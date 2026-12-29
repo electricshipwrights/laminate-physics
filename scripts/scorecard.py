@@ -48,7 +48,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 1
+SCHEMA = 2
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
 _ARROW_RE = re.compile(r"\s*(?:->|>>)\s*(\S.*?)\s+(PASSED|FAILED)\b(.*)")
@@ -602,7 +602,7 @@ def result_problem(suite: Suite, meta: dict) -> str:
 
 
 def score_suite(suite: Suite, ctx: Ctx) -> dict:
-    entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "script": f"scripts/{suite.script}"}
+    entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "vv": suite.vv, "script": f"scripts/{suite.script}"}
     run_path = f"{RUNS_DIR}/{suite.id}.json"
     if not os.path.isfile(_abs(run_path)):
         return {**entry, "run": {"status": "not_run"}, "status_lines": {}, "checks": []}
@@ -630,31 +630,104 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
             entry["extract_error"] = f"{type(e).__name__}: {e}"
     ids = [c.id for c in checks]
     dupes = sorted({i for i in ids if ids.count(i) > 1})
+    errors: list[str] = []
     if dupes:
-        entry["extract_error"] = f"duplicate check ids: {', '.join(dupes[:5])}"
+        errors.append(f"duplicate check ids: {', '.join(dupes[:5])}")
+    bad_vv = sorted({c.vv_category for c in checks if c.vv_category not in reg.VV_KINDS})
+    if bad_vv:
+        errors.append(f"unknown vv category: {', '.join(bad_vv)}")
+    if errors:
+        prev = entry.get("extract_error")
+        joined = "; ".join(errors)
+        entry["extract_error"] = f"{prev}; {joined}" if prev else joined
     entry["checks"] = [c.to_json() for c in checks]
     return entry
 
 
+_VERIF_BUCKETS = ("code_analytic", "code_cross", "solution")
+
+
+def _check_vv(c: dict) -> str:
+    return c.get("vv") or reg.vv_for_ref(c.get("ref", reg.REF_EFD))
+
+
+def _verif_bucket(c: dict) -> str | None:
+    vv = _check_vv(c)
+    if vv == reg.VV_SOLUTION:
+        return "solution"
+    if vv == reg.VV_CODE:
+        return "code_cross" if c.get("ref") == reg.REF_CROSS else "code_analytic"
+    return None
+
+
 def summarize(suites: list[dict]) -> dict:
     by_solver: dict[str, dict] = {}
+    vv_by_solver: dict[str, dict] = {}
+    verif_by_solver: dict[str, dict] = {}
+    val_by_solver: dict[str, dict] = {}
     for s in suites:
         for c in s["checks"]:
             if c["status"] == "info":
                 continue
-            cell = by_solver.setdefault(c.get("solver", s["solver"]), {}).setdefault(c["ref"], {"met": 0, "total": 0})
+            solver = c.get("solver", s["solver"])
+            met = c["status"] == "met"
+            cell = by_solver.setdefault(solver, {}).setdefault(c["ref"], {"met": 0, "total": 0})
             cell["total"] += 1
-            cell["met"] += c["status"] == "met"
+            cell["met"] += met
+
+            vv = _check_vv(c)
+            if vv not in reg.VV_KINDS:
+                continue
+            vcell = vv_by_solver.setdefault(solver, {}).setdefault(vv, {"met": 0, "total": 0})
+            vcell["total"] += 1
+            vcell["met"] += met
+
+            vb = _verif_bucket(c)
+            if vb is not None:
+                bcell = verif_by_solver.setdefault(solver, {}).setdefault(vb, {"met": 0, "total": 0})
+                bcell["total"] += 1
+                bcell["met"] += met
+            elif vv == reg.VV_VALIDATION:
+                ecell = val_by_solver.setdefault(solver, {"met": 0, "total": 0})
+                ecell["total"] += 1
+                ecell["met"] += met
+
     totals = {ref: {"met": 0, "total": 0} for ref in reg.REF_KINDS}
     for cells in by_solver.values():
         for ref, cell in cells.items():
             totals[ref]["met"] += cell["met"]
             totals[ref]["total"] += cell["total"]
+
+    totals_by_vv = {vv: {"met": 0, "total": 0} for vv in reg.VV_KINDS}
+    for cells in vv_by_solver.values():
+        for vv, cell in cells.items():
+            totals_by_vv[vv]["met"] += cell["met"]
+            totals_by_vv[vv]["total"] += cell["total"]
+
+    verif_totals = {b: {"met": 0, "total": 0} for b in _VERIF_BUCKETS}
+    for cells in verif_by_solver.values():
+        for b, cell in cells.items():
+            verif_totals[b]["met"] += cell["met"]
+            verif_totals[b]["total"] += cell["total"]
+
     runs = [s["run"]["status"] for s in suites]
+    statuses = ("ok", "failed", "timeout", "skipped", "not_run")
+    suites_by_vv = {vv: {st: 0 for st in statuses} for vv in reg.VV_KINDS}
+    for s in suites:
+        svv = s.get("vv", reg.VV_CODE)
+        st = s["run"]["status"]
+        if svv in suites_by_vv and st in suites_by_vv[svv]:
+            suites_by_vv[svv][st] += 1
+
     return {
         "targets": totals,
         "targets_by_solver": by_solver,
-        "suites": {st: runs.count(st) for st in ("ok", "failed", "timeout", "skipped", "not_run")},
+        "targets_by_vv": totals_by_vv,
+        "targets_by_vv_and_solver": vv_by_solver,
+        "verification": {"totals": verif_totals, "by_solver": verif_by_solver},
+        "validation": {"total": totals_by_vv[reg.VV_VALIDATION], "by_solver": val_by_solver},
+        "suites": {st: runs.count(st) for st in statuses},
+        "suites_by_vv": suites_by_vv,
     }
 
 
@@ -667,8 +740,8 @@ def build_scorecard() -> dict:
 def cmd_score(_args) -> int:
     card = build_scorecard()
     _dump(SCORECARD_JSON, card)
-    t = card["summary"]["targets"]
-    print("targets met: " + ", ".join(f"{reg.REF_LABEL[r]} {t[r]['met']}/{t[r]['total']}" for r in reg.REF_KINDS))
+    tv = card["summary"]["targets_by_vv"]
+    print("targets met: " + ", ".join(f"{reg.VV_LABEL[v]} {tv[v]['met']}/{tv[v]['total']}" for v in reg.VV_KINDS))
     print("suites: " + ", ".join(f"{n} {st}" for st, n in card["summary"]["suites"].items() if n))
     errors = [(s["id"], s["extract_error"]) for s in card["suites"] if "extract_error" in s]
     for sid, err in errors:
@@ -737,14 +810,44 @@ def _md_cell(text: str) -> str:
     return " ".join(text.splitlines()).replace("|", r"\|")
 
 
+def _e4_bound(c: dict) -> str:
+    """Format deterministic numerical bias bounds E4 (Roache GCI / grid-shift spread)."""
+    parts: list[str] = []
+    units = c.get("units", "")
+    for key, tag in (("e4_gci", "GCI"), ("e4_shift_spread", "shift")):
+        val = c.get(key)
+        if val is None:
+            continue
+        if c["kind"] == "rel":
+            parts.append(f"{tag} ±{_num(100 * val)}%")
+        elif units == "%":
+            parts.append(f"{tag} ±{_num(val)}%")
+        elif c["kind"] == "abs" and units:
+            parts.append(f"{tag} ±{_num(val)} {units}")
+        else:
+            parts.append(f"{tag} ±{_num(val)}")
+    return "; ".join(parts)
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
+    mixed_vv = len({_check_vv(c) for c in checks}) > 1
     plain = [c for c in checks if not c.get("variant")]
     if plain:
-        out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
+        has_e4 = any(c.get("e4_gci") is not None or c.get("e4_shift_spread") is not None for c in plain)
+        cols = ["Check"] + (["V&V"] if mixed_vv else []) + ["Measured", "Reference", "Error", "Target"] + (["E4 bound"] if has_e4 else []) + [""]
+        align = ["---"] + (["---"] if mixed_vv else []) + ["---:", "---:", "---:", "---:"] + (["---:"] if has_e4 else []) + ["---"]
+        out += ["| " + " | ".join(cols) + " |", "|" + "|".join(align) + "|"]
         for c in plain:
             units = f" {c['units']}" if c.get("units") else ""
-            out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
+            row = [_md_cell(c["label"])]
+            if mixed_vv:
+                row.append(reg.VV_SHORT[_check_vv(c)])
+            row += [f"{_num(c.get('measured'))}{units}", _num(c.get("reference")), _err(c), _target(c)]
+            if has_e4:
+                row.append(_e4_bound(c))
+            row.append(_MARK[c["status"]])
+            out.append("| " + " | ".join(row) + " |")
     groups = _variant_groups(checks)
     if groups:
         variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))
@@ -752,8 +855,12 @@ def _check_table(checks: list[dict]) -> list[str]:
             out.append("")
         out.append("One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.")
         out.append("")
-        out.append("| Case | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
-        out.append("|---|---:|---:|" + "---:|" * len(variants))
+        if mixed_vv:
+            out.append("| Case | V&V | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
+            out.append("|---|---|---:|---:|" + "---:|" * len(variants))
+        else:
+            out.append("| Case | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
+            out.append("|---|---:|---:|" + "---:|" * len(variants))
         for g in groups:
             by_variant = {c["variant"]: c for c in g}
             first = g[0]
@@ -766,10 +873,16 @@ def _check_table(checks: list[dict]) -> list[str]:
                 elif c.get("measured") is None:
                     cells.append("**failed**")
                 else:
-                    text = f"{_num(c['measured'])} ({_err(c)})" if _err(c) else _num(c["measured"])
+                    e4 = _e4_bound(c)
+                    meta = ", ".join(p for p in (_err(c), e4) if p)
+                    text = f"{_num(c['measured'])} ({meta})" if meta else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
-            out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
+            if mixed_vv:
+                vv_cell = reg.VV_SHORT[_check_vv(first)]
+                out.append(f"| {_md_cell(label)} | {vv_cell} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
+            else:
+                out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
     return out
 
 
@@ -781,16 +894,19 @@ def _pipeline_rank(variant: str) -> tuple:
 
 
 def closure_comparison(suites: list[dict]) -> list[dict]:
-    """Per suite and per set of pipelines run on the same cases: how many cases each pipeline brings
-    within target, and its median absolute error over the cases every pipeline of the set produced a
-    number for. Like for like, so a pipeline that only finished the easy cases cannot look better."""
+    """Per suite, V&V category, and set of pipelines run on the same cases: how many cases each
+    pipeline brings within target, and its median absolute error over the cases every pipeline of
+    the set produced a number for. Like for like, so a pipeline that only finished the easy cases
+    cannot look better, and verification cases are not pooled with empirical validation."""
     rows = []
     for s in suites:
         sets: dict[tuple, list[list[dict]]] = {}
         for g in _variant_groups(s["checks"]):
             if len(g) > 1 and all(c["kind"] == "rel" and "target" in c for c in g):
-                sets.setdefault(tuple(sorted({c["variant"] for c in g}, key=_pipeline_rank)), []).append(g)
-        for variants, groups in sets.items():
+                vv = _check_vv(g[0])
+                key = (vv, tuple(sorted({c["variant"] for c in g}, key=_pipeline_rank)))
+                sets.setdefault(key, []).append(g)
+        for (vv, variants), groups in sets.items():
             complete = [g for g in groups if all(c.get("error") is not None for c in g)]
             by_variant = {}
             for v in variants:
@@ -801,7 +917,7 @@ def closure_comparison(suites: list[dict]) -> list[dict]:
                     "failed": sum(1 for g in groups for c in g if c["variant"] == v and c.get("error") is None),
                     "median_abs_error": (errs[mid] if len(errs) % 2 else 0.5 * (errs[mid - 1] + errs[mid])) if errs else None,
                 }
-            rows.append({"suite": s["id"], "variants": list(variants), "cases": len(groups), "compared": len(complete), "by_variant": by_variant})
+            rows.append({"suite": s["id"], "vv": vv, "variants": list(variants), "cases": len(groups), "compared": len(complete), "by_variant": by_variant})
     return rows
 
 
@@ -814,10 +930,25 @@ def _miss_size(c: dict) -> float:
     return got / t if c["op"] == "<=" else t / max(got, 1e-300)
 
 
+def _format_run_counts(counts: dict) -> str:
+    parts = [
+        f"{counts[st]} {label}"
+        for st, label in (("ok", "ran clean"), ("failed", "failed"), ("timeout", "timed out"), ("skipped", "skipped"), ("not_run", "not yet run"))
+        if counts.get(st)
+    ]
+    return ", ".join(parts) or "none"
+
+
 def render(card: dict) -> str:
+    schema_ver = card.get("schema", 1)
+    if schema_ver < SCHEMA:
+        raise ValueError(
+            f"validation/scorecard.json has schema {schema_ver} (< {SCHEMA}); "
+            "run `python3 scripts/scorecard.py score` to regenerate it before rendering."
+        )
     L: list[str] = []
     add = L.append
-    add("# Validation scorecard")
+    add("# Verification & validation scorecard")
     add("")
     add("<!-- Generated by `python3 scripts/scorecard.py render` from validation/scorecard.json. Do not edit by hand. -->")
     add("")
@@ -827,40 +958,82 @@ def render(card: dict) -> str:
         "`python3 scripts/scorecard.py stale` lists suites whose solver sources have changed since they were measured."
     )
     add("")
-    add("A target is an accuracy goal, not a regression bound: a miss means the solver is not yet within the goal for that benchmark. "
-        "Targets come from `validation/baselines.json`. Rows marked — are reported without a target.")
+    add(
+        "Following Oberkampf & Trucano (2002, SAND2002-0529 / AIAA G-077-1998), discrepancy against nature decomposes as "
+        "$\\Delta = E_1 + E_2 + E_3 + E_4$. **Verification** (*solving the equations right*) bounds discrete formulation, code, "
+        "and numerical solution errors ($E_3, E_4$) via exact analytical solutions, DNS, grid convergence, parity, and cross-code "
+        "comparisons (OpenFOAM, Capytaine, strip theory). **Empirical validation** (*solving the right equations*) compares against "
+        "**physical experiments only** ($E_1$) to assess physical model fidelity ($E_2$)."
+    )
+    add("")
+    add(
+        "A **target** (`validation/baselines.json`) is an accuracy/qualification goal, not a regression bound: a miss means the solver "
+        "is not yet within the goal for that benchmark. Runner exit codes and `Regression log pass / fail` lines enforce stability "
+        "against recorded regression bounds. Rows marked — are reported without a target."
+    )
     add("")
 
     # --- summary ---
     summary = card["summary"]
     add("## Summary")
     add("")
-    add("Accuracy targets met, by what the solver is compared against:")
+    add("### Verification (Code & Solution Verification — $E_3, E_4$)")
     add("")
-    add("| Solver | " + " | ".join(reg.REF_LABEL[r] for r in reg.REF_KINDS) + " |")
-    add("|---|" + "---:|" * len(reg.REF_KINDS))
+    add(
+        "Checks against exact analytical solutions, spectral DNS, cross-code references (OpenFOAM v2512, Capytaine, strip theory), "
+        "and spatial/temporal grid-convergence order. Cross-code comparisons test consistency between implementations and are counted "
+        "under verification, not empirical validation."
+    )
+    add("")
+    verif = summary["verification"]
+    add("| Solver | Analytic / DNS (Code) | Cross-code (Code) | Convergence (Solution) |")
+    add("|---|---:|---:|---:|")
     for solver in reg.SOLVER_TITLE:
-        cells = summary["targets_by_solver"].get(solver)
+        cells = verif["by_solver"].get(solver)
         if not cells or solver == "multi":
             continue
-        row = [f"{cells[r]['met']} / {cells[r]['total']}" if r in cells else "" for r in reg.REF_KINDS]
+        row = [f"{cells[b]['met']} / {cells[b]['total']}" if b in cells else "" for b in _VERIF_BUCKETS]
         add(f"| {reg.SOLVER_TITLE[solver]} | " + " | ".join(row) + " |")
-    t = summary["targets"]
-    add("| **All** | " + " | ".join(f"**{t[r]['met']} / {t[r]['total']}**" for r in reg.REF_KINDS) + " |")
+    vt = verif["totals"]
+    add("| **All verification** | " + " | ".join(f"**{vt[b]['met']} / {vt[b]['total']}**" for b in _VERIF_BUCKETS) + " |")
     add("")
-    counts = summary["suites"]
-    parts = [f"{counts[st]} {label}" for st, label in (("ok", "ran clean"), ("failed", "failed"), ("timeout", "timed out"), ("skipped", "skipped"), ("not_run", "not yet run")) if counts.get(st)]
-    add(f"Suites: {', '.join(parts)}.")
+    sbv = summary["suites_by_vv"]
+    add(
+        f"Verification suites — Code verification: {_format_run_counts(sbv[reg.VV_CODE])}; "
+        f"Solution verification: {_format_run_counts(sbv[reg.VV_SOLUTION])}."
+    )
+    add("")
+
+    add("### Empirical Validation (Physical Experiments — $E_1, E_2$)")
+    add("")
+    add("Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only.")
+    add("")
+    val = summary["validation"]
+    add("| Solver | Lab / EFD targets met |")
+    add("|---|---:|")
+    for solver in reg.SOLVER_TITLE:
+        cell = val["by_solver"].get(solver)
+        if not cell or solver == "multi":
+            continue
+        add(f"| {reg.SOLVER_TITLE[solver]} | {cell['met']} / {cell['total']} |")
+    add(f"| **All empirical validation** | **{val['total']['met']} / {val['total']['total']}** |")
+    add("")
+    add(f"Empirical validation suites: {_format_run_counts(sbv[reg.VV_VALIDATION])}.")
+    add("")
+    add(f"All suites combined: {_format_run_counts(summary['suites'])}.")
     add("")
 
     # --- suite status ---
     add("## Suites")
     add("")
-    add("`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. "
-        "`scorecard.py stale` compares content, not commits, so it stays correct either way.")
+    add(
+        "`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. "
+        "`scorecard.py stale` compares content, not commits, so it stays correct either way. "
+        "`Regression log pass / fail` reflects runner stability checks; `Targets met` reflects accuracy goals."
+    )
     add("")
-    add("| Suite | Runner | Run | Wall time | Log lines pass / fail | Targets met | Measured at |")
-    add("|---|---|---|---:|---:|---:|---|")
+    add("| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Targets met | Measured at |")
+    add("|---|---|---|---|---:|---:|---:|---|")
     for s in card["suites"]:
         run = s["run"]
         scored = [c for c in s["checks"] if c["status"] != "info"]
@@ -871,7 +1044,8 @@ def render(card: dict) -> str:
         wall = f"{run['wall_s']:.0f} s" if "wall_s" in run else ""
         lines = s.get("status_lines") or {}
         line_cell = f"{lines.get('pass', 0)} / {lines.get('fail', 0)}" if lines.get("pass") or lines.get("fail") else ""
-        add(f"| [{s['id']}](#{s['id']}) | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {when} |")
+        vv_cell = reg.VV_SHORT.get(s.get("vv", reg.VV_CODE), "")
+        add(f"| [{s['id']}](#{s['id']}) | {vv_cell} | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {when} |")
     add("")
 
     # --- pipelines side by side ---
@@ -883,8 +1057,8 @@ def render(card: dict) -> str:
             "then the median absolute error over the cases where every pipeline in that row produced a number.")
         add("")
         columns = sorted({v for r in comparison for v in r["variants"]}, key=_pipeline_rank)
-        add(f"| Suite | Cases | {' | '.join(columns)} |")
-        add(f"|---|---:|{'---:|' * len(columns)}")
+        add(f"| Suite | V&V | Cases | {' | '.join(columns)} |")
+        add(f"|---|---|---:|{'---:|' * len(columns)}")
         for r in comparison:
             cells = []
             for v in columns:
@@ -898,7 +1072,8 @@ def render(card: dict) -> str:
                 if b["failed"]:
                     cell += f" · {b['failed']} failed"
                 cells.append(cell)
-            add(f"| [{r['suite']}](#{r['suite']}) | {r['cases']} | {' | '.join(cells)} |")
+            vv_cell = reg.VV_SHORT.get(r.get("vv", reg.VV_VALIDATION), "")
+            add(f"| [{r['suite']}](#{r['suite']}) | {vv_cell} | {r['cases']} | {' | '.join(cells)} |")
         add("")
 
     # --- gap list ---
@@ -908,12 +1083,13 @@ def render(card: dict) -> str:
     if misses:
         add(f"{len(misses)} in all, largest overshoot first. The ratio is how many times past its target the measurement is.")
         add("")
-        add("| Suite | Check | Measured | Reference | Error | Target | × target |")
-        add("|---|---|---:|---:|---:|---:|---:|")
+        add("| Suite | V&V | Check | Measured | Reference | Error | Target | × target |")
+        add("|---|---|---|---:|---:|---:|---:|---:|")
         ranked = sorted(misses, key=lambda sc: -_miss_size(sc[1]))
         for s, c in ranked[:MAX_GAP_ROWS]:
             label = _md_cell(c["label"] + (f" ({c['variant']})" if c.get("variant") else ""))
-            add(f"| [{s['id']}](#{s['id']}) | {label} | {_num(c.get('measured'))} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_miss_size(c):.1f} |")
+            vv_cell = reg.VV_SHORT[_check_vv(c)]
+            add(f"| [{s['id']}](#{s['id']}) | {vv_cell} | {label} | {_num(c.get('measured'))} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_miss_size(c):.1f} |")
         if len(ranked) > MAX_GAP_ROWS:
             add("")
             add(f"{len(ranked) - MAX_GAP_ROWS} smaller misses are not listed here; each is marked in its suite's table below.")
@@ -928,7 +1104,8 @@ def render(card: dict) -> str:
         add("")
         add(f"### {s['id']}")
         add("")
-        add(f"{s['title']}.")
+        vv_label = reg.VV_LABEL.get(s.get("vv", reg.VV_CODE), "")
+        add(f"{s['title']}. *(Primary category: **{vv_label}**)*")
         add("")
         if run["status"] == "not_run":
             add("Not yet run.")
@@ -993,6 +1170,8 @@ def registry_problems() -> list[str]:
     for s in reg.SUITES:
         if s.solver not in reg.SOLVER_SOURCES or s.solver not in reg.SOLVER_TITLE:
             problems.append(f"suite {s.id} has unknown solver group {s.solver}")
+        if s.vv not in reg.VV_KINDS:
+            problems.append(f"suite {s.id} has unknown vv category {s.vv}")
         if s.extract and not s.raw_path:
             problems.append(f"suite {s.id} has an extractor but no result file")
     return problems
@@ -1115,7 +1294,7 @@ def cmd_list(_args) -> int:
         if s.rust_suite:
             needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
-        print(f"{s.id:24s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
+        print(f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
     print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
     for script, why in reg.EXCLUDED.items():
         print(f"  scripts/{script}: {why}")

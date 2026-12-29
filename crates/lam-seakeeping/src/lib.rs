@@ -29,7 +29,7 @@ pub use strip::{
 };
 pub use wave_tank::{
     SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver, WaveTankConfig,
-    WaveTankHullKind, WaveTankWaveSpec,
+    WaveTankFrameSnapshot, WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec,
 };
 
 pub const SEAKEEPING_GUIDE_MD: &str = r#"# 6-DOF Seakeeping, Irregular Seas, Roll Co-Design & Two-Phase FSI (`lamx seakeeping`)

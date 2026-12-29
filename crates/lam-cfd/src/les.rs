@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -513,6 +513,25 @@ impl LesSolver {
         &self,
         cfg: &TaylorGreenConfig,
     ) -> Result<(LesRolloutSummary, TableArtifact), String> {
+        let (summary, table, _) = self.run_taylor_green_vortex_impl(cfg, false)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_taylor_green_vortex` and also captures the final 3D [`VolumeFieldArtifact`]
+    /// (`rho`, `nu_sgs`, `velocity`, `u_mag`, `vorticity_mag`).
+    pub fn run_taylor_green_vortex_with_field(
+        &self,
+        cfg: &TaylorGreenConfig,
+    ) -> Result<(LesRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let (summary, table, field) = self.run_taylor_green_vortex_impl(cfg, true)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_taylor_green_vortex_impl(
+        &self,
+        cfg: &TaylorGreenConfig,
+        capture_field: bool,
+    ) -> Result<(LesRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String> {
         let n = cfg.nx.max(8);
         let dims = [n, n, n];
         let n_cells = n * n * n;
@@ -627,7 +646,25 @@ impl LesSolver {
             rows,
             summary: tbl_sum,
         };
-        Ok((summary, table))
+        let field = if capture_field {
+            let xs: Vec<f64> = (0..n).map(|i| ((i as f64) + 0.5) * k0).collect();
+            let ys = xs.clone();
+            let zs = xs.clone();
+            let mut vf = unpack_les_volume_field(
+                "les_taylor_green_vortex",
+                xs,
+                ys,
+                zs,
+                &state.to_vec(),
+                None,
+                1.0,
+            );
+            vf.compute_derived_velocity_fields();
+            Some(vf)
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     /// Runs a 3D curved-wall SDF wake simulation (`les0_sdf_two_level_{geom,craft_geom}` +
@@ -637,6 +674,27 @@ impl LesSolver {
         body: &LesBodyKind,
         cfg: &LesSdfWakeConfig,
     ) -> Result<(LesRolloutSummary, TableArtifact), String> {
+        let (summary, table, _) = self.run_sdf_wake_impl(body, cfg, false)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_sdf_wake` and also captures the final 3D [`VolumeFieldArtifact`]
+    /// (`rho`, `nu_sgs`, `phi`, `bc`, `velocity`, `u_mag`, `vorticity_mag`).
+    pub fn run_sdf_wake_with_field(
+        &self,
+        body: &LesBodyKind,
+        cfg: &LesSdfWakeConfig,
+    ) -> Result<(LesRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let (summary, table, field) = self.run_sdf_wake_impl(body, cfg, true)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_sdf_wake_impl(
+        &self,
+        body: &LesBodyKind,
+        cfg: &LesSdfWakeConfig,
+        capture_field: bool,
+    ) -> Result<(LesRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String> {
         let [nx, ny, nz] = cfg.dims;
         let n_cells = nx * ny * nz;
         if n_cells == 0 {
@@ -782,7 +840,32 @@ impl LesSolver {
             rows,
             summary: tbl_sum,
         };
-        Ok((summary, table))
+        let field = if capture_field {
+            let xs: Vec<f64> = (0..nx)
+                .map(|i| cfg.grid_origin[0] + ((i as f64) + 0.5) * cfg.dx_phys)
+                .collect();
+            let ys: Vec<f64> = (0..ny)
+                .map(|j| cfg.grid_origin[1] + ((j as f64) + 0.5) * cfg.dx_phys)
+                .collect();
+            let zs: Vec<f64> = (0..nz)
+                .map(|k| cfg.grid_origin[2] + ((k as f64) + 0.5) * cfg.dx_phys)
+                .collect();
+            let geom_host = geom_run.to_vec();
+            let mut vf = unpack_les_volume_field(
+                "les_sdf_wake",
+                xs,
+                ys,
+                zs,
+                &state.to_vec(),
+                Some(&geom_host),
+                cfg.dx_phys,
+            );
+            vf.compute_derived_velocity_fields();
+            Some(vf)
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     pub fn bake_sdf_geom(
@@ -874,6 +957,66 @@ impl LesSolver {
             flow: unpack_flow_diag(out._1),
             force: [out._2.x as f64, out._2.y as f64, out._2.z as f64],
         })
+    }
+}
+
+fn unpack_les_volume_field(
+    name: &str,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    zs: Vec<f64>,
+    states: &[lg::Tuple2_9],
+    geom: Option<&[lg::Tuple2_17]>,
+    dx_phys: f64,
+) -> VolumeFieldArtifact {
+    let n = states.len();
+    let mut rho_vec = Vec::with_capacity(n);
+    let mut nu_sgs_vec = Vec::with_capacity(n);
+    let mut velocity = Vec::with_capacity(n);
+    for s in states {
+        let pop = D3Q19Populations::from_raw(s._1);
+        let mut rho = 0.0_f64;
+        let mut ux = 0.0_f64;
+        let mut uy = 0.0_f64;
+        let mut uz = 0.0_f64;
+        for i in 0..19 {
+            let fi = pop.f[i];
+            rho += fi;
+            ux += D3Q19_C[i][0] * fi;
+            uy += D3Q19_C[i][1] * fi;
+            uz += D3Q19_C[i][2] * fi;
+        }
+        let inv_rho = if rho.abs() > 1.0e-12 { 1.0 / rho } else { 0.0 };
+        rho_vec.push(rho as f32);
+        nu_sgs_vec.push(s._2._2);
+        velocity.push([
+            (ux * inv_rho) as f32,
+            (uy * inv_rho) as f32,
+            (uz * inv_rho) as f32,
+        ]);
+    }
+    let mut scalars = BTreeMap::new();
+    scalars.insert("rho".to_string(), rho_vec);
+    scalars.insert("nu_sgs".to_string(), nu_sgs_vec);
+    if let Some(g_cells) = geom {
+        let mut bc_vec = Vec::with_capacity(n);
+        let mut phi_vec = Vec::with_capacity(n);
+        for g in g_cells {
+            bc_vec.push(g._1 as f32);
+            phi_vec.push((g._2 as f64 * dx_phys) as f32);
+        }
+        scalars.insert("bc".to_string(), bc_vec);
+        scalars.insert("phi".to_string(), phi_vec);
+    }
+    let mut vectors = BTreeMap::new();
+    vectors.insert("velocity".to_string(), velocity);
+    VolumeFieldArtifact {
+        name: name.to_string(),
+        xs,
+        ys,
+        zs,
+        scalars,
+        vectors,
     }
 }
 

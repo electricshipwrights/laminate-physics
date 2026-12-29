@@ -16,6 +16,8 @@
       <a href="../validation.html" class="active" aria-current="page">Validation</a>
       <a href="../hummingbird.html">Hummingbird CFD</a>
       <a href="../sdf-brick.html">SDF Bricks</a>
+      <a href="../hydro-architecture.html">Architecture</a>
+      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
       <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
@@ -33,7 +35,7 @@
 </nav>
 <main>
 <section class="rung-body" id="rung2">
-<div class="eyebrow">Validation &middot; Rung 2 of 6</div><h1>Rung 2: Making waves</h1><p class="q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p><p>A moving hull keeps feeding energy into the V-shaped wave pattern behind it. These solvers ignore viscosity and compute those waves directly. That makes them fast enough for shape optimization, but they leave out friction, breaking waves and, in most cases, lift.</p>
+<div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 2 of 6</div><h1>Rung 2: Making waves</h1><p class="q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p><p>A moving hull keeps feeding energy into the V-shaped wave pattern behind it. These solvers ignore viscosity and compute those waves directly. That makes them fast enough for shape optimization, but they leave out friction, breaking waves and, in most cases, lift.</p>
 <figure><h4>Raymarched live GPU solve: DTMB 5415 warship nonlinear Kelvin wake at Fn = 0.41</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_hullwave_dtmb5415.mp4" type="video/mp4"></video><figcaption>Steady nonlinear free surface and dry raked transom from <code>hullwave</code> (clipped-surface WLS + active-set Anderson, −1.56 cm squat, −0.54° trim, 100% ventilated transom), raymarched directly from the two-level <a href="../sdf-brick.html">SDF brick</a> on Metal GPU (4× SSAA, Beer–Lambert ocean shading).</figcaption>
 </figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_kochin/kochin.lay">kochin</a></h3><p>Thin-ship wave drag and far-field wakes.</p>

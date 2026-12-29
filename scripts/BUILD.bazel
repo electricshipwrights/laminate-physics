@@ -3,6 +3,7 @@ load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "install_lamx.py",
     "lam_sim.py",
     "lam_cli.py",
     "lam_cache.py",
@@ -231,6 +232,15 @@ lam_py_test(
 lam_py_test(
     name = "test_scorecard",
     script = "test_scorecard.py",
+    data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "test_vv_convergence",
+    script = "test_vv_convergence.py",
     data = [":all_scripts"],
     needs_lam = False,
     size = "small",

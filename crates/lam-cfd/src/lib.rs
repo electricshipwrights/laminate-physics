@@ -23,9 +23,9 @@ pub use foil_sdf::{
 pub use interfoam::{
     CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, HydrofoilPolarPoint,
     HydrofoilPolarSummary, InterfoamBodyKind, InterfoamCflDiag, InterfoamForceDiag,
-    InterfoamPressureSolver, InterfoamRolloutSummary, InterfoamSolver, InterfoamTurbulence,
-    InterfoamVofScheme, SdfTowingTankConfig, StretchedGrid3D, make_stretched_axis,
-    make_wall_bounded_stretched_axis,
+    InterfoamFrameSnapshot, InterfoamPressureSolver, InterfoamRolloutSummary, InterfoamSolver,
+    InterfoamTurbulence, InterfoamVofScheme, SdfTowingTankConfig, StretchedGrid3D,
+    make_stretched_axis, make_wall_bounded_stretched_axis,
 };
 pub use les::{
     D3Q19Populations, LesBodyKind, LesCollideResult, LesFlowDiag, LesMomentsResult,
@@ -66,11 +66,13 @@ Exact-Galerkin Multigrid (`if4_*_prgh_mg`) or 8-level MG-PCG (`if4_*_prgh_poisso
 ## Commands
 
 ```bash
-# Axis-aligned MARIN SPHERIC Test 2 dam-break tank (block-mask MYC-PLIC + MG)
-lamx interfoam dambreak --preset marin --dx 0.04 --steps 40 -o marin.table.json --csv marin.csv
+# Axis-aligned MARIN SPHERIC Test 2 dam-break tank (block-mask MYC-PLIC + MG) + in-loop APNG/storyboard
+lamx interfoam dambreak --preset marin --dx 0.04 --steps 40 --frame-every 4 \
+  --apng marin.apng --storyboard marin_sb.png --snapshots-dir marin_snaps -o marin.table.json
 
 # Two-phase viscous towing tank on an SDFBrick hull or H105+strut craft (uniform or stretched grid)
-lamx interfoam tank --brick hull.sdf --speed 1.25 --dx 0.04 --steps 30 --stretched -o tow.table.json
+lamx interfoam tank --brick hull.sdf --speed 1.25 --dx 0.04 --steps 30 --stretched \
+  --frame-every 3 --layout split --apng tow.apng --storyboard tow_sb.png -o tow.table.json
 
 # 3D water-tunnel viscous hydrofoil polar (e.g. AMC 300mm tapered NACA 0009 vs Zarruk et al. 2014)
 lamx interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 \
@@ -81,7 +83,7 @@ lamx interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 \
 - SI units (`m`, `s`, `kg`, `Pa`, `N`). Water (`alpha = 1`): `rho = 1000 kg/m^3`, `nu = 1.0e-6 m^2/s`;
   air (`alpha = 0`): `rho = 1.2 kg/m^3`, `mu = 1.8e-5 Pa*s`.
 - Calm waterline at `z = z_ref`: `gz = 9.81 * (z - z_ref)` (`gz < 0` in water).
-- Hydrofoil polars decompose total force via linear `p_rgh` rescaling in `if6_sdf_*_two_phase_forces`
-  into lift `CL`, pressure drag `CD_p`, Spalding skin-friction drag `CD_v`, fairing-disk `CD_plus_disk`,
-  and nose-up pitching moment `CM` about the mid-root-chord `y` axis.
+- Hydrofoil polars use native 6-component wrench kernels `if6_sdf_{stretched_,}forces_moments`
+  to compute lift `CL`, pressure drag `CD_p`, Spalding skin-friction drag `CD_v`, fairing-disk
+  `CD_plus_disk`, and nose-up pitching moment `CM` about the mid-root-chord `y` axis.
 "#;
