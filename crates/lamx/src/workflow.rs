@@ -115,7 +115,7 @@ lamx schema workflow
 - **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
 - **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
 - **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
-- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
+- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
 - **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
@@ -1099,6 +1099,9 @@ pub enum WorkflowStep {
         /// Optional stretched grid cell counts `[nx, ny, nz]` (defaults to `[48, 24, 20]` when `stretched = true`).
         #[serde(default)]
         dims: Option<[usize; 3]>,
+        /// Optional core longitudinal spacing `dx_core` [m] when `stretched = true` (auto-sized from brick if omitted).
+        #[serde(default)]
+        dx_core: Option<f64>,
         /// Optional in-memory `$hullwave_step` reference to warm-start stretched VOF via `project_hullwave_to_vof_ic`.
         #[serde(default)]
         warm_start: Option<String>,
@@ -1164,7 +1167,8 @@ pub enum WorkflowStep {
         hw_cells_per_len: usize,
         #[serde(default = "default_hw_nz")]
         hw_nz: usize,
-        #[serde(default)]
+        /// Rotate canonical bow-at-`-x` bricks 180 deg into HullWave so HullWave and VOF freestreams align (default `true`).
+        #[serde(default = "default_true")]
         yaw180: bool,
         #[serde(default)]
         free_2dof: bool,
@@ -2240,8 +2244,16 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                 check_ref(wave, "wave")?;
             }
             WorkflowStep::SeakeepingTank {
-                brick, warm_start, ..
+                brick,
+                stretched,
+                warm_start,
+                ..
             } => {
+                if (*stretched || warm_start.is_some()) && brick.is_none() {
+                    return Err(format!(
+                        "step #{idx} (`seakeeping.tank`): `stretched = true` or `warm_start` requires `brick`"
+                    ));
+                }
                 if let Some(b) = brick {
                     check_ref(b, "brick")?;
                 }
@@ -2538,6 +2550,13 @@ pub fn run_workflow(
             WorkflowStep::RenderSdf { wave, .. } | WorkflowStep::ViewSdf { wave, .. } => {
                 if let Some(w) = wave
                     && let Some(id) = w.strip_prefix('$')
+                {
+                    needed_field_ids.insert(id.to_string());
+                }
+            }
+            WorkflowStep::SeakeepingTank { warm_start, .. } => {
+                if let Some(ws) = warm_start
+                    && let Some(id) = ws.strip_prefix('$')
                 {
                     needed_field_ids.insert(id.to_string());
                 }
@@ -2941,15 +2960,24 @@ pub fn run_workflow(
                 slot.brick = Some(art.clone());
                 if *with_grad {
                     let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
-                    let (_, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
-                    let wf = field.to_wave_field_artifact()?;
-                    let wave_json = if let Some(wp) = wave_out {
-                        Some(wf.write_laminate(&resolve_out(wp))?)
+                    let need_wave = wave_out.is_some()
+                        || step_id
+                            .as_deref()
+                            .is_some_and(|sid| needed_field_ids.contains(sid));
+                    let wave_json = if need_wave {
+                        let (_, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                        let wf = field.to_wave_field_artifact()?;
+                        let wj = if let Some(wp) = wave_out {
+                            Some(wf.write_laminate(&resolve_out(wp))?)
+                        } else {
+                            None
+                        };
+                        slot.wave_field = Some(wf);
+                        slot.steady_wave_field = Some(field);
+                        wj
                     } else {
                         None
                     };
-                    slot.wave_field = Some(wf);
-                    slot.steady_wave_field = Some(field);
                     let coarse_l2: f64 = g.d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
                     let pool_l2: f64 = g.d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
                     json!({
@@ -3865,6 +3893,7 @@ pub fn run_workflow(
                 hybrid,
                 tare_static,
                 dims,
+                dx_core,
                 warm_start,
                 out,
                 csv,
@@ -3962,7 +3991,7 @@ pub fn run_workflow(
                     })?;
                     let sdims = dims.unwrap_or([48, 24, 20]);
                     let tank_grid =
-                        StretchedTankGrid::auto_for_brick(brick_art, sdims, Some(*dx))?;
+                        StretchedTankGrid::auto_for_brick(brick_art, sdims, *dx_core)?;
                     let ws_opt = if let Some(ws_ref) = warm_start {
                         let ref_id = ws_ref.strip_prefix('$').ok_or_else(|| {
                             format!("`warm_start` must be `$step_id`, got `{ws_ref}`")
@@ -3997,7 +4026,7 @@ pub fn run_workflow(
                         brick_art,
                         sdims,
                         *u_inf,
-                        Some(*dx),
+                        *dx_core,
                     );
                     scfg.use_hybrid = *hybrid;
                     scfg.use_pcg = *use_pcg;

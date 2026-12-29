@@ -937,6 +937,9 @@ enum SeakeepingCmd {
         ny: Option<usize>,
         #[arg(long)]
         nz: Option<usize>,
+        /// Optional core longitudinal spacing `dx_core` [m] when `--stretched` is set (auto-sized from brick if omitted).
+        #[arg(long)]
+        dx_core: Option<f64>,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -1009,9 +1012,9 @@ enum SeakeepingCmd {
         hw_cells_per_len: usize,
         #[arg(long, default_value_t = 6)]
         hw_nz: usize,
-        /// Rotate brick 180 deg into HullWave for canonical `forward = -x` bricks.
+        /// Disable 180 deg yaw rotation into HullWave (default rotates canonical bow-at-`-x` bricks so HullWave and VOF freestreams align).
         #[arg(long)]
-        yaw180: bool,
+        no_yaw180: bool,
         /// Enable free 2-DOF sinkage + trim in HullWave and free heave + pitch in VOF.
         #[arg(long)]
         free_2dof: bool,
@@ -4056,6 +4059,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             nx,
             ny,
             nz,
+            dx_core,
             out,
             csv,
             vtr,
@@ -4157,12 +4161,12 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`".to_string()
                 })?;
                 let dims = [nx.unwrap_or(48), ny.unwrap_or(24), nz.unwrap_or(20)];
-                let tank_grid = StretchedTankGrid::auto_for_brick(brick_art, dims, Some(dx))?;
+                let tank_grid = StretchedTankGrid::auto_for_brick(brick_art, dims, dx_core)?;
                 let mut scfg = StretchedWaveTankConfig::auto_for_brick(
                     brick_art,
                     dims,
                     speed,
-                    Some(dx),
+                    dx_core,
                 );
                 scfg.use_hybrid = !no_hybrid;
                 scfg.use_pcg = pcg;
@@ -4454,7 +4458,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             dt,
             hw_cells_per_len,
             hw_nz,
-            yaw180,
+            no_yaw180,
             free_2dof,
             mass_kg,
             iyy_kg_m2,
@@ -4488,7 +4492,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     dt,
                     hw_cells_per_len,
                     hw_nz,
-                    yaw180,
+                    yaw180: !no_yaw180,
                     free_2dof,
                     mass_kg,
                     iyy_kg_m2,

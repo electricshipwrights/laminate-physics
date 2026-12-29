@@ -57,12 +57,30 @@ pub fn make_stretched_axis(
         (mid - half, mid + half, nf)
     };
 
-    // Ensure at least 2 margin cells (1 low, 1 high) if n_total <= n_fine_raw + 1
+    // Ensure at least 2 margin cells (1 low, 1 high) if n_total <= n_fine_raw + 1.
+    // When `snap_face` is set, trim symmetrically from both ends while keeping `snap_face`
+    // an exact cell face inside `[fine_lo_eff, fine_hi_eff]` whenever it was in the requested core.
     let (fine_lo_eff, n_fine) = if n_fine_raw + 2 > n_total {
         let nf = n_total - 2;
         if let Some(sf) = snap_face {
-            let k_lo = ((fine_lo - sf) / h_fine).floor() as isize;
-            let k_hi = k_lo + (nf as isize);
+            let k_lo_raw = ((fine_lo - sf) / h_fine).floor() as isize;
+            let k_hi_raw = ((fine_hi - sf) / h_fine).ceil() as isize;
+            let excess = n_fine_raw - nf;
+            let trim_lo = excess / 2;
+            let trim_hi = excess - trim_lo;
+            let mut k_lo = k_lo_raw + (trim_lo as isize);
+            let mut k_hi = k_hi_raw - (trim_hi as isize);
+            if k_lo_raw <= 0 && k_hi_raw >= 0 {
+                if k_lo > 0 {
+                    let shift = k_lo;
+                    k_lo -= shift;
+                    k_hi -= shift;
+                } else if k_hi < 0 {
+                    let shift = -k_hi;
+                    k_lo += shift;
+                    k_hi += shift;
+                }
+            }
             let _ = k_hi;
             (sf + (k_lo as f64) * h_fine, nf)
         } else {
@@ -156,7 +174,9 @@ impl StretchedTankGrid {
                 "stretched tank dims ({nx}, {ny}, {nz}) too small (require nx>=8, ny>=6, nz>=8)"
             ));
         }
-        let n_fine_x = (((fine_x_hi - fine_x_lo) / dx_core).round() as usize).max(1);
+        let n_fine_x = (((fine_x_hi - fine_x_lo) / dx_core).round() as usize)
+            .max(1)
+            .min(nx.saturating_sub(2));
         let rem_x = nx.saturating_sub(n_fine_x);
         let n_lo_x = if rem_x >= 4 {
             ((rem_x * 2) / 5).max(2).min(rem_x.saturating_sub(2))
@@ -166,7 +186,7 @@ impl StretchedTankGrid {
 
         let k_lo_z = (fine_z_lo / dz_core).floor() as isize;
         let k_hi_z = (fine_z_hi / dz_core).ceil() as isize;
-        let n_fine_z = (k_hi_z - k_lo_z).max(1) as usize;
+        let n_fine_z = ((k_hi_z - k_lo_z).max(1) as usize).min(nz.saturating_sub(2));
         let rem_z = nz.saturating_sub(n_fine_z);
         let n_hi_z = if rem_z >= 4 {
             (rem_z / 4).max(2).min(rem_z.saturating_sub(2))
@@ -309,7 +329,9 @@ impl StretchedTankGrid {
         })
     }
 
-    /// Auto-sizes a stretched VOF basin around an `SDFBrick` hull using the exact `multifidelity_hull.py` heuristic.
+    /// Auto-sizes a stretched VOF basin around an `SDFBrick` hull using the `multifidelity_hull.py`
+    /// heuristic while scaling default core spacings to `dims` so sponges and stretched margins
+    /// always clear the hull (never clipping the bow on compact `[48, 24, 20]` grids).
     pub fn auto_for_brick(
         brick: &SdfBrickArtifact,
         dims: [usize; 3],
@@ -317,26 +339,48 @@ impl StretchedTankGrid {
     ) -> Result<Self, String> {
         let [nx, ny, nz] = dims;
         let (l_est, b_est, t_est, f_est) = estimate_brick_dimensions(brick);
-        let dx_c = dx_core_override.unwrap_or_else(|| (l_est / 40.0).max(0.02));
-        let dy_c = (b_est / 8.0).max(0.70 * dx_c);
-        let dz_c = (t_est / 4.5).max(0.45 * dx_c);
+        let fine_x_lo = -0.65 * l_est;
+        let fine_x_hi = 0.95 * l_est;
+        let fine_y_half = (0.75 * b_est).max(0.20 * l_est);
+        let fine_z_lo = -1.6 * t_est;
+        let fine_z_hi = (0.8 * f_est).max(0.06 * l_est);
+
+        // Cap default fine core to ~55% of each axis so stretched margins + 4-wall sponges fit cleanly;
+        // on production grids (e.g. nx=160), `l_est / 40.0` still governs verbatim.
+        let min_dx_fit = (fine_x_hi - fine_x_lo) / ((0.55 * (nx as f64)).max(4.0));
+        let dx_c = dx_core_override.unwrap_or_else(|| (l_est / 40.0).max(min_dx_fit).max(0.02));
+        let min_dy_fit = (2.0 * fine_y_half) / ((0.55 * (ny as f64)).max(4.0));
+        let dy_c = (b_est / 8.0).max(0.70 * dx_c).max(min_dy_fit);
+        let min_dz_fit = (fine_z_hi - fine_z_lo) / ((0.55 * (nz as f64)).max(4.0));
+        let dz_c = (t_est / 4.5).max(0.45 * dx_c).max(min_dz_fit);
+
         let nx_sp = (nx / 10).clamp(3, 12);
         let ny_sp = (ny / 8).clamp(2, 8);
-        Self::build(
+        let tank = Self::build(
             nx,
             ny,
             nz,
-            -0.65 * l_est,
-            0.95 * l_est,
+            fine_x_lo,
+            fine_x_hi,
             dx_c,
-            (0.75 * b_est).max(0.20 * l_est),
+            fine_y_half,
             dy_c,
-            -1.6 * t_est,
-            (0.8 * f_est).max(0.06 * l_est),
+            fine_z_lo,
+            fine_z_hi,
             dz_c,
             nx_sp,
             ny_sp,
-        )
+        )?;
+        let m = &brick.meta;
+        let hull_x_lo = m.origin[0];
+        let hull_x_hi = m.origin[0] + ((m.dims[0].saturating_sub(1)) as f64) * m.spacing[0];
+        if tank.fx[1] > hull_x_lo || tank.fx[nx - 1] < hull_x_hi {
+            return Err(format!(
+                "stretched tank x-interior [{:.3}, {:.3}] m clips hull [{:.3}, {:.3}] m at dims={:?}, dx_core={:.4} m (increase `nx` or coarsen `dx_core`)",
+                tank.fx[1], tank.fx[nx - 1], hull_x_lo, hull_x_hi, dims, dx_c
+            ));
+        }
+        Ok(tank)
     }
 }
 
@@ -402,8 +446,10 @@ fn grad1d_nonuniform(f: &[f64], x: &[f64]) -> Vec<f64> {
             let b = hs / (h1 * h2);
             let c = -h1 / (h2 * hs);
             out[0] = a * f[0] + b * f[1] + c * f[2];
+        } else if h1.abs() > 1.0e-14 {
+            out[0] = (f[1] - f[0]) / h1;
         } else {
-            out[0] = (f[1] - f[0]) / (x[1] - x[0]);
+            out[0] = 0.0;
         }
     }
     // Right boundary (second-order one-sided on x[n-3], x[n-2], x[n-1])
@@ -416,8 +462,10 @@ fn grad1d_nonuniform(f: &[f64], x: &[f64]) -> Vec<f64> {
             let b = -hs / (h1 * h2);
             let c = (2.0 * h2 + h1) / (h2 * hs);
             out[n - 1] = a * f[n - 3] + b * f[n - 2] + c * f[n - 1];
+        } else if h2.abs() > 1.0e-14 {
+            out[n - 1] = (f[n - 1] - f[n - 2]) / h2;
         } else {
-            out[n - 1] = (f[n - 1] - f[n - 2]) / (x[n - 1] - x[n - 2]);
+            out[n - 1] = 0.0;
         }
     }
     out
@@ -716,6 +764,11 @@ pub fn project_hullwave_to_vof_ic(
                 let w_air = smoothstep01(0.5 + (eta_3d - z_sk) / (2.0 * dz_sk));
                 let w_vel = w_tot * w_air;
 
+                // Note on `yaw180`: `lam_hullwave` always advances in `+x` (freestream `-U` along `-x`,
+                // Kelvin wake trailing into `-x`), whereas `lam_seakeeping` always flows `+u_inf` along
+                // `+x` (inlet at `-x`, wake downstream at `+x`). Therefore canonical bow-at-`-x` bricks
+                // MUST run HullWave with `yaw180 = true`, so rotating the HullWave field 180 deg around
+                // `z` maps HullWave's `-U` freestream and Kelvin wake onto Seakeeping's `+u_inf` frame.
                 let (vx, vy, vz) = if bc <= -1.125 && bc >= -1.75 {
                     (0.0, 0.0, 0.0)
                 } else if bc < -1.75 {
@@ -756,10 +809,11 @@ pub fn project_hullwave_to_vof_ic(
 }
 
 /// Earliest step index after which the rolling mean stays within `rel_tol` of the tail mean.
+/// Returns `series.len()` if the series is too short or contains any non-finite (`NaN`/`Inf`) value.
 pub fn measure_settling_step(series: &[f64], rel_tol: f64, tail_frac: f64, window: usize) -> usize {
     let n = series.len();
     let w = window.max(1);
-    if n < w.max(10) {
+    if n < w.max(10) || !series.iter().all(|v| v.is_finite()) {
         return n;
     }
     let tail_n = ((tail_frac * (n as f64)).round() as usize).clamp(10, n);
@@ -1423,8 +1477,14 @@ impl SeakeepingWaveTankSolver {
         });
         let fz_tare_eff = if cfg.tare_static && fz_tare.abs() > 1.0e-6 {
             fz_tare
-        } else if free_hp.is_some() {
-            w0._2._1.z as f64
+        } else if let Some((mass_kg, _)) = free_hp {
+            // When calm-water tare is disabled, balance against weight `m * g` rather than
+            // `w0._2._1.z` at a warm-started wavy/sunken pose (which would cancel sinkage restoring force).
+            if warm_start.is_some() {
+                mass_kg * 9.81
+            } else {
+                w0._2._1.z as f64
+            }
         } else {
             0.0
         };
@@ -1459,12 +1519,13 @@ impl SeakeepingWaveTankSolver {
                 scalars.insert("bc".to_string(), bc);
                 let mut vectors = BTreeMap::new();
                 vectors.insert("velocity".to_string(), velocity);
+                let name = if cfg.use_hybrid {
+                    "seakeeping_stretched_hybrid"
+                } else {
+                    "seakeeping_stretched"
+                };
                 let mut vf = VolumeFieldArtifact {
-                    name: if cfg.use_hybrid {
-                        "seakeeping_stretched_hybrid".to_string()
-                    } else {
-                        "seakeeping_stretched".to_string()
-                    },
+                    name: name.to_string(),
                     xs: tank.cx.clone(),
                     ys: tank.cy.clone(),
                     zs: tank.cz.clone(),
@@ -1472,7 +1533,7 @@ impl SeakeepingWaveTankSolver {
                     vectors,
                 };
                 vf.compute_derived_velocity_fields();
-                let wf = vf.extract_wave_field(0.0, false)?;
+                let wf = extract_stretched_wave_field(tank, &cells, name);
                 Ok((vf, wf))
             };
 
@@ -1500,6 +1561,7 @@ impl SeakeepingWaveTankSolver {
             pitch_deg: pitch_rad.to_degrees(),
         };
         let mut final_fields: Option<(VolumeFieldArtifact, WaveFieldArtifact)> = None;
+        let mut sliced_for_step = 1usize;
 
         for step_idx in 1..=n_steps {
             let t_cur = ((step_idx - 1) as f64) * dt;
@@ -1507,12 +1569,13 @@ impl SeakeepingWaveTankSolver {
             let sk_cfg = make_sk_cfg(cfg.u_inf, cfg.wave.amp_m, t_cur, cg, pitch_rad, vz, wy);
             let sk_sea = make_sk_sea(t_cur);
 
-            if free_hp.is_some() && step_idx > 1 {
+            if free_hp.is_some() && step_idx > sliced_for_step {
                 grid = kernels
                     .sk0_sdf_stretched_two_level_hull(
                         &grid, &pool_b, &slots_b, &coarse_b, bdims, bgeom, demi, sk_cfg,
                     )
                     .map_err(|e| e.to_string())?;
+                sliced_for_step = step_idx;
             }
 
             let (g2, kw_next) = if cfg.use_hybrid {
@@ -1591,8 +1654,11 @@ impl SeakeepingWaveTankSolver {
                     }
                 }
 
-                if step_idx == n_steps && (capture_field || frame_every > 0) {
-                    let final_cfg = make_sk_cfg(
+                let want_this_frame =
+                    (frame_every > 0 && (step_idx % frame_every == 0 || step_idx == n_steps))
+                        || (step_idx == n_steps && capture_field);
+                if want_this_frame {
+                    let sync_cfg = make_sk_cfg(
                         cfg.u_inf,
                         cfg.wave.amp_m,
                         t_next,
@@ -1603,12 +1669,15 @@ impl SeakeepingWaveTankSolver {
                     );
                     grid = kernels
                         .sk0_sdf_stretched_two_level_hull(
-                            &grid, &pool_b, &slots_b, &coarse_b, bdims, bgeom, demi, final_cfg,
+                            &grid, &pool_b, &slots_b, &coarse_b, bdims, bgeom, demi, sync_cfg,
                         )
                         .map_err(|e| e.to_string())?;
+                    sliced_for_step = step_idx + 1;
                 }
             }
 
+            // Note: stretched kernels do not ship a dedicated per-cell CFL/clip reduction yet;
+            // `est_co` uses the convective + heave velocity estimate while clip counters stay 0.
             let est_co = (cfg.u_inf.abs() + vz.abs()) * dt / min_dx.min(min_dz).max(1.0e-6);
             peak_co = peak_co.max(est_co);
             sum_fx += force[0];
@@ -1748,6 +1817,106 @@ impl SeakeepingWaveTankSolver {
     }
 }
 
+/// Integrates column water heights on a rectilinear stretched tank using exact cell widths
+/// `tank.wz` and exact bed face `tank.fz[1]` (zero calm-water DC offset), then bilinearly
+/// resamples onto a uniform `(x, y)` grid for spatially faithful `WaveFieldArtifact` rendering.
+pub fn extract_stretched_wave_field(
+    tank: &StretchedTankGrid,
+    cells: &[sk::Tuple2_22],
+    name: &str,
+) -> WaveFieldArtifact {
+    let nx = tank.nx;
+    let ny = tank.ny;
+    let nz = tank.nz;
+    let z_floor = tank.fz[1];
+
+    // Interior fluid span along x and y (`1..nx-1`, `1..ny-1` excluding outer -1.25 wall cells)
+    let x_start = if nx > 2 { 1 } else { 0 };
+    let x_end = if nx > 2 { nx - 1 } else { nx };
+    let y_start = if ny > 2 { 1 } else { 0 };
+    let y_end = if ny > 2 { ny - 1 } else { ny };
+    let inx = x_end - x_start;
+    let iny = y_end - y_start;
+
+    let mut eta_st = vec![0.0f64; inx * iny];
+    for ix_loc in 0..inx {
+        let ix = x_start + ix_loc;
+        for iy_loc in 0..iny {
+            let iy = y_start + iy_loc;
+            let mut h_col = 0.0f64;
+            let mut has_fluid = false;
+            for iz in 1..nz.saturating_sub(1) {
+                let c = &cells[(ix * ny + iy) * nz + iz]._1;
+                let bc = c._1._1._2 as f64;
+                if bc > -1.125 {
+                    has_fluid = true;
+                    let a = (c._1._1._1.re as f64).clamp(0.0, 1.0);
+                    h_col += a * tank.wz[iz];
+                }
+            }
+            eta_st[ix_loc * iny + iy_loc] = if has_fluid { z_floor + h_col } else { 0.0 };
+        }
+    }
+
+    let xs_in = &tank.cx[x_start..x_end];
+    let ys_in = &tank.cy[y_start..y_end];
+    let x_lo = xs_in[0];
+    let x_hi = xs_in[inx - 1];
+    let y_lo = ys_in[0];
+    let y_hi = ys_in[iny - 1];
+
+    // Resample onto a uniform grid preserving resolution across the full interior span
+    let dx_min = tank.wx[x_start..x_end]
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .max(1.0e-6);
+    let dy_min = tank.wy[y_start..y_end]
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .max(1.0e-6);
+    let unx = ((((x_hi - x_lo) / dx_min).round() as usize) + 1).clamp(inx.max(2), 256);
+    let uny = ((((y_hi - y_lo) / dy_min).round() as usize) + 1).clamp(iny.max(2), 192);
+    let udx = if unx > 1 {
+        (x_hi - x_lo) / ((unx - 1) as f64)
+    } else {
+        dx_min
+    };
+    let udy = if uny > 1 {
+        (y_hi - y_lo) / ((uny - 1) as f64)
+    } else {
+        dy_min
+    };
+
+    let mut eta_u = vec![0.0f32; unx * uny];
+    for ix in 0..unx {
+        let xq = x_lo + (ix as f64) * udx;
+        let (ix0, ix1, tx) = interp1d_weight(xs_in, xq);
+        for iy in 0..uny {
+            let yq = y_lo + (iy as f64) * udy;
+            let (iy0, iy1, ty) = interp1d_weight(ys_in, yq);
+            let v00 = eta_st[ix0 * iny + iy0];
+            let v10 = eta_st[ix1 * iny + iy0];
+            let v01 = eta_st[ix0 * iny + iy1];
+            let v11 = eta_st[ix1 * iny + iy1];
+            let v = (1.0 - tx) * ((1.0 - ty) * v00 + ty * v01)
+                + tx * ((1.0 - ty) * v10 + ty * v11);
+            eta_u[ix * uny + iy] = v as f32;
+        }
+    }
+
+    WaveFieldArtifact {
+        name: name.to_string(),
+        nx: unx,
+        ny: uny,
+        origin: [x_lo, y_lo],
+        spacing: [udx, udy],
+        sym_y: false,
+        eta: eta_u,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1818,12 +1987,91 @@ mod tests {
     }
 
     #[test]
-    fn measure_settling_step_detects_converged_tail() {
+    fn measure_settling_step_detects_converged_tail_and_rejects_nan() {
         let mut s = vec![10.0; 100];
         for i in 0..20 {
             s[i] = 15.0;
         }
         let step = measure_settling_step(&s, 0.03, 0.25, 10);
         assert!(step <= 35, "expected early settling step, got {step}");
+
+        let mut s_nan = vec![10.0; 50];
+        s_nan[25] = f64::NAN;
+        assert_eq!(measure_settling_step(&s_nan, 0.03, 0.25, 10), 50);
+    }
+
+    #[test]
+    fn stretched_axis_clamping_preserves_symmetry_and_zero_face_and_dc_free_wave() {
+        // 1. Clamped symmetric y-axis keeps y = 0 exact face & symmetry
+        let (cy, _, fy) = make_stretched_axis(10, -2.0, 2.0, 0.25, None, None, 1.14, Some(0.0)).unwrap();
+        assert!(fy.iter().any(|&f| f.abs() < 1.0e-12), "y=0 face missing: {fy:?}");
+        assert!((cy[0] + cy[cy.len() - 1]).abs() < 1.0e-10, "y symmetry broken: {cy:?}");
+
+        // 2. Clamped z-axis keeps z = 0 exact face
+        let (_, _, fz) = make_stretched_axis(8, -1.5, 0.5, 0.15, None, Some(2), 1.14, Some(0.0)).unwrap();
+        assert!(fz.iter().any(|&f| f.abs() < 1.0e-12), "z=0 face missing: {fz:?}");
+
+        // 3. Calm-water stretched wave field has zero DC bias (< 1e-6 m)
+        let tank = StretchedTankGrid::build(
+            16, 10, 12, -1.0, 1.5, 0.25, 0.6, 0.25, -0.5, 0.25, 0.15, 3, 2,
+        )
+        .unwrap();
+        let n = tank.nx * tank.ny * tank.nz;
+        let mut cells = vec![sk::Tuple2_22::default(); n];
+        for ix in 0..tank.nx {
+            for iy in 0..tank.ny {
+                for iz in 0..tank.nz {
+                    let k = (ix * tank.ny + iy) * tank.nz + iz;
+                    let bc = tank.bc[k];
+                    let alpha = if bc <= -1.125 {
+                        0.0f32
+                    } else if tank.cz[iz] < 0.0 {
+                        1.0f32
+                    } else {
+                        0.0f32
+                    };
+                    cells[k]._1._1._1.re = alpha;
+                    cells[k]._1._1._2 = bc;
+                }
+            }
+        }
+        let wf = extract_stretched_wave_field(&tank, &cells, "calm_check");
+        assert!(
+            wf.max_abs_eta() < 1.0e-6,
+            "calm water stretched wave field had non-zero DC bias: {}",
+            wf.max_abs_eta()
+        );
+
+        // 4. Default `auto_for_brick` at compact `[48, 24, 20]` never clips a 2m Wigley hull bow
+        let fake_brick = SdfBrickArtifact {
+            meta: lam_artifacts::SdfBrickMeta {
+                format_version: 2,
+                dims: [21, 5, 7],
+                origin: [-1.0, 0.0, -0.25],
+                spacing: [0.1, 0.1, 0.1],
+                band: 0.35,
+                block_size: 4,
+                block_dims: [6, 2, 2],
+                active_blocks: 1,
+                sym_axis: 1,
+                sym_value: 0.0,
+                coarse: lam_artifacts::SdfCoarseMeta {
+                    dims: [11, 3, 4],
+                    origin: [-1.0, 0.0, -0.25],
+                    spacing: [0.2, 0.2, 0.2],
+                },
+            },
+            pool: vec![1.0; 64],
+            slots: vec![-1; 24],
+            coarse: vec![1.0; 132],
+        };
+        let auto_tank = StretchedTankGrid::auto_for_brick(&fake_brick, [48, 24, 20], None)
+            .expect("auto_for_brick at default [48,24,20]");
+        assert!(
+            auto_tank.fx[1] < -1.0 && auto_tank.fx[47] > 1.0,
+            "hull [-1, 1] clipped by [{}, {}]",
+            auto_tank.fx[1],
+            auto_tank.fx[47]
+        );
     }
 }

@@ -307,8 +307,11 @@ def hwgSolveSteadyAndersonFields[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   )
   val (nx, ny, _) = dims
   val uFilled = hwgFillFromMaskShift3D(bestU, sMask, (nx, ny, 1))
+  val phiFull = View.map(grid, bestPhi, bestPhiS) { (g, p, pS) =>
+    g.bMask.x * pS + (1.0 - g.bMask.x) * p
+  }.toBuf
   val frc = hwgForcesVecShift3D[F64, N](grid, bestPhi, bestCd, bestPhiS, bestEta, h, rho, grav, uFrame, pose.cg, dims)
-  ((uFilled, bestPhi), frc)
+  ((uFilled, phiFull), frc)
 }
 
 // ============================================================================
