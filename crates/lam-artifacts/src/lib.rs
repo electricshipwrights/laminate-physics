@@ -1057,7 +1057,7 @@ impl SdfBrickArtifact {
             (i_node + 1, [0.5 * a * a, 0.75 - s * s, 0.5 * b_w * b_w])
         };
 
-        if in_fine && !self.slots.is_empty() && !self.pool.is_empty() {
+        if b > 0 && in_fine && !self.slots.is_empty() && !self.pool.is_empty() {
             let (ix, wx) = quad_basis(ux, nx);
             let (iy, wy) = quad_basis(uy, ny);
             let (iz, wz) = quad_basis(uz, nz);

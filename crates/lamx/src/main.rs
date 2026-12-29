@@ -657,8 +657,9 @@ enum SeakeepingCmd {
         stations: Option<PathBuf>,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
         zwl: f64,
-        #[arg(long, default_value_t = 1025.0)]
-        rho: f64,
+        /// Optional water density override [kg/m^3] (presets keep their intrinsic density when omitted; stations default to 1025.0).
+        #[arg(long)]
+        rho: Option<f64>,
         #[arg(long)]
         kg: Option<f64>,
         #[arg(long, default_value_t = 0.0)]
@@ -690,8 +691,9 @@ enum SeakeepingCmd {
         stations: Option<PathBuf>,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
         zwl: f64,
-        #[arg(long, default_value_t = 1025.0)]
-        rho: f64,
+        /// Optional water density override [kg/m^3] (presets keep their intrinsic density when omitted; stations default to 1025.0).
+        #[arg(long)]
+        rho: Option<f64>,
         #[arg(long)]
         kg: Option<f64>,
         #[arg(long, default_value_t = 0.0)]
@@ -2413,11 +2415,21 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
             let sys = if let Some(p) = spec {
                 let w = FoilWingSpec::load_json(&p)?;
                 FoilSystemSpec::from_wing(&w, 0.12)?
-            } else if preset == "rectangular" {
-                let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                FoilSystemSpec::from_wing(&w, 0.12)?
             } else {
-                FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                match preset.as_str() {
+                    "rectangular" => {
+                        let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                        FoilSystemSpec::from_wing(&w, 0.12)?
+                    }
+                    "t-foil" | "t_foil" => {
+                        FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
+                        ));
+                    }
+                }
             };
             let flow = FoilFlowConfig {
                 u_inf: speed,
@@ -2704,11 +2716,25 @@ pub(crate) fn vbs_hull_length(vbs: &VbsHullSpec) -> f64 {
     }
 }
 
+pub(crate) fn vbs_hull_beam(vbs: &VbsHullSpec) -> f64 {
+    let mut y_max = 0.0f64;
+    for c in &vbs.constraints {
+        if c.target[1].is_finite() {
+            y_max = y_max.max(c.target[1].abs());
+        }
+    }
+    if y_max > 1.0e-3 {
+        2.0 * y_max
+    } else {
+        0.8
+    }
+}
+
 pub(crate) fn resolve_strip_vessel(
     preset: Option<&str>,
     stations_path: Option<&Path>,
     zwl: f64,
-    rho: f64,
+    rho: Option<f64>,
     kg: Option<f64>,
     chine: f64,
 ) -> Result<StripVesselSpec, String> {
@@ -2716,7 +2742,7 @@ pub(crate) fn resolve_strip_vessel(
         (Some(_), Some(_)) => Err("specify either `preset` or `stations`, not both".to_string()),
         (None, Some(p)) => {
             let st = StationsSpec::load_json(p)?;
-            StripVesselSpec::from_stations_spec(&st, zwl, rho, kg, chine, false)
+            StripVesselSpec::from_stations_spec(&st, zwl, rho.unwrap_or(1025.0), kg, chine, false)
         }
         (opt_name, None) => {
             let mut v = match opt_name.unwrap_or("journee-iv") {
@@ -2729,7 +2755,9 @@ pub(crate) fn resolve_strip_vessel(
                     ));
                 }
             };
-            v.rho = rho;
+            if let Some(rho_override) = rho {
+                v.rho = rho_override;
+            }
             if chine != 0.0 {
                 v.chine_factor = chine;
             }
@@ -2997,8 +3025,11 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 (None, None) => VbsHullSpec::wigley(length, beam, draft, freeboard),
             };
             let hull_len = vbs_hull_length(&vbs);
+            let hull_beam = vbs_hull_beam(&vbs);
             let l_bk_max = (0.60 * hull_len).max(0.5);
             let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
+            let b_bk_max = (0.12 * hull_beam).max(0.02);
+            let b_bk_min = (0.008 * hull_beam).min(0.5 * b_bk_max);
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullRollOptSolver::new(&rt)?;
             let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
@@ -3012,8 +3043,8 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                         ..RollPhysConfig::default()
                     },
                     zeta_target,
-                    b_bk_min_m: 0.005,
-                    b_bk_max_m: 0.080,
+                    b_bk_min_m: b_bk_min,
+                    b_bk_max_m: b_bk_max,
                     l_bk_min_m: l_bk_min,
                     l_bk_max_m: l_bk_max,
                     max_hull_beam_frac: 0.12,
@@ -3082,8 +3113,11 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             if out.is_some() && grad {
                 return Err("`--out` timeseries export is incompatible with `--grad`".to_string());
             }
-            if out.is_some() && use_f32 {
-                return Err("`--out` 6-DOF timeseries export requires f64 (omit `--f32`)".to_string());
+            if use_f32 && (out.is_some() || grad || dof_mask != 0) {
+                return Err(
+                    "`--f32` is only supported for fixed-pose forward drag (`dof_mask == 0`, no `--grad`, no `--out`)"
+                        .to_string(),
+                );
             }
             let tank = FsiTankSpec::auto_for_brick(&art, cells_across_beam, dom);
             let phys = FsiPhysSpec {

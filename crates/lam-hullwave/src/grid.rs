@@ -325,7 +325,7 @@ impl TankGridSpec {
 /// Stretched 1D grid generator matching HullWave's `stretched_nodes(a, b, delta, core, ratio)`.
 pub fn stretched_nodes(a: f64, b: f64, delta: f64, core: (f64, f64), ratio: f64) -> Vec<f64> {
     let (mut ca, mut cb) = core;
-    if cb <= ca {
+    if !(cb > ca) {
         let mid = 0.5 * (a + b);
         let half = (0.1 * (b - a).abs()).max(1e-6);
         ca = mid - half;

@@ -541,6 +541,8 @@ impl SeakeepingWaveTankSolver {
         let initial_vol = fm0._1.re as f64;
 
         let n_steps = steps.max(1);
+        let mut az_eff = 0.0f64;
+        let mut ay_eff = 0.0f64;
         let mut rows = Vec::with_capacity(n_steps);
         let mut sum_fx = 0.0;
         let mut sum_fz = 0.0;
@@ -616,10 +618,12 @@ impl SeakeepingWaveTankSolver {
                     mass_kg * 9.81
                 };
                 let gamma_relax = 0.5;
-                let az = gamma_relax * (f[2] - fz_tare) / mass_kg;
-                let ay = gamma_relax * m[1] / i_yy;
-                vz = (vz + az * cfg.dt).clamp(-2.0, 2.0);
-                wy = (wy + ay * cfg.dt).clamp(-2.0, 2.0);
+                let az_raw = (f[2] - fz_tare) / mass_kg;
+                let ay_raw = m[1] / i_yy;
+                az_eff = (1.0 - gamma_relax) * az_eff + gamma_relax * az_raw;
+                ay_eff = (1.0 - gamma_relax) * ay_eff + gamma_relax * ay_raw;
+                vz = (vz + az_eff * cfg.dt).clamp(-2.0, 2.0);
+                wy = (wy + ay_eff * cfg.dt).clamp(-2.0, 2.0);
                 let z_lim = (0.45 * (water_depth as f64)).max(0.1);
                 cg[2] = (cg[2] + vz * cfg.dt).clamp(cfg.cg0[2] - z_lim, cfg.cg0[2] + z_lim);
                 pitch_rad = (pitch_rad + wy * cfg.dt).clamp(-0.35, 0.35);

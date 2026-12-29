@@ -1167,6 +1167,7 @@ impl SeakeepingFsiSolver {
         steps: usize,
         eps_sdf: Option<f64>,
     ) -> Result<(Fsi6DofResult, TableArtifact), String> {
+        Self::validate_domain_wave(tank, wave)?;
         let rt = self.runtime();
         let (
             pts_b,
@@ -1187,7 +1188,6 @@ impl SeakeepingFsiSolver {
             pivot,
             eps,
         ) = self.prepare_6dof_buffers(tank, brick, rigid, phys, eps_sdf)?;
-        Self::validate_domain_wave(tank, wave)?;
         let foils = [fg::SdfFoil3D_lay_F64::default(); 4];
         let z0 = st_rig.cg.z;
 

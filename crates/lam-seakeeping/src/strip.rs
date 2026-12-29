@@ -1232,25 +1232,20 @@ impl StripSeakeepingSolver {
             .iter()
             .any(|&m| m < cfg.min_beam_scale - 1e-12 || m > cfg.max_beam_scale + 1e-12)
         {
-            let mut c_lo = cfg.min_beam_scale
-                / lbfgs
-                    .x
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min)
-                    .max(1e-12);
-            let mut c_hi = cfg.max_beam_scale
-                / lbfgs
-                    .x
-                    .iter()
-                    .copied()
-                    .fold(0.0f64, f64::max)
-                    .max(1e-12);
-            if c_lo > c_hi {
-                std::mem::swap(&mut c_lo, &mut c_hi);
-            }
-            c_lo *= 0.5;
-            c_hi *= 2.0;
+            let s_min = lbfgs
+                .x
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                .max(1e-12);
+            let s_max = lbfgs
+                .x
+                .iter()
+                .copied()
+                .fold(0.0f64, f64::max)
+                .max(1e-12);
+            let mut c_lo = (cfg.min_beam_scale / s_max) * 0.5;
+            let mut c_hi = (cfg.max_beam_scale / s_min) * 2.0;
             for _ in 0..64 {
                 let c_mid = 0.5 * (c_lo + c_hi);
                 let cand: Vec<f64> = lbfgs
