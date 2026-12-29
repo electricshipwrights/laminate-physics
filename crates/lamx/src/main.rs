@@ -799,7 +799,7 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
             } else {
                 println!(
                     "2-DOF Equilibrium ({}) @ disp={:.6} m^3 (cap={:.4} m^3):\n  zwl  = {:.6} m\n  trim = {:.4} deg ({:.6} rad)\n  GZ   = {:.6} m",
-                    res.backend, res.enclosed_volume_capacity, disp, res.zwl, res.trim_deg, res.trim_rad, res.gz
+                    res.backend, disp, res.enclosed_volume_capacity, res.zwl, res.trim_deg, res.trim_rad, res.gz
                 );
                 Ok(())
             }
@@ -1055,22 +1055,17 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
             title,
             focus,
         } => {
+            let loaded = SdfBrickArtifact::read_laminate(&brick)?;
             let base = SdfBrickArtifact::resolve_base_path(&brick);
             let json_file = PathBuf::from(format!("{}.json", base.to_string_lossy()));
             let abs_json = abs_path(&json_file)?;
-            let mut args = json!({
-                "path": abs_json,
-                "provides": "sdf_brick",
-                "open_view": true,
-                "focus": focus,
-            });
-            if let Some(v) = id {
-                args["id"] = json!(v);
-            }
-            if let Some(t) = title {
-                args["title"] = json!(t);
-            }
-            let (res, _) = client.call_tool("provide_from_file", args)?;
+            let res = client.open_sdf_brick_view(
+                Path::new(&abs_json),
+                &loaded.meta,
+                id.as_deref(),
+                title.as_deref(),
+                focus,
+            )?;
             if json_mode {
                 emit_json(&res)
             } else {

@@ -72,12 +72,12 @@ impl StationsSpec {
                 let x = (u - 0.5) * length;
                 let xi = 2.0 * u - 1.0;
                 let fx = (1.0 - xi * xi).max(0.0);
-                // 8-vertex symmetric section: keel -> 3 starboard -> deck-port -> 2 port -> back toward keel
+                // 7-vertex exact port/starboard symmetric CCW section:
+                // keel -> mid-draft starboard -> waterline starboard -> deck starboard -> deck port -> waterline port -> mid-draft port
                 let z0 = -draft;
-                let z1 = -2.0 * draft / 3.0;
-                let z2 = -draft / 3.0;
-                let z3 = 0.0;
-                let z4 = freeboard;
+                let z1 = -0.5 * draft;
+                let z2 = 0.0;
+                let z3 = freeboard;
                 let y_at = |z: f64| -> f64 {
                     if z >= 0.0 {
                         hb * fx
@@ -87,16 +87,14 @@ impl StationsSpec {
                     }
                 };
                 let y1 = y_at(z1);
-                let y2 = y_at(z2);
-                let y3 = y_at(z3).max(1e-6);
+                let y2 = y_at(z2).max(1e-6);
                 let verts = vec![
                     [0.0, z0],
                     [y1, z1],
                     [y2, z2],
-                    [y3, z3],
-                    [y3, z4],
-                    [-y3, z4],
-                    [-y3, z3],
+                    [y2, z3],
+                    [-y2, z3],
+                    [-y2, z2],
                     [-y1, z1],
                 ];
                 HullStation { x, vertices: verts }
@@ -668,9 +666,9 @@ impl MeshArtifact {
         let scale = 1.0e7 / diag;
         let qpt = |x: f32, y: f32, z: f32| -> (i64, i64, i64) {
             (
-                ((x as f64) * scale).round() as i64,
-                ((y as f64) * scale).round() as i64,
-                ((z as f64) * scale).round() as i64,
+                (((x as f64) - bmin[0]) * scale).round() as i64,
+                (((y as f64) - bmin[1]) * scale).round() as i64,
+                (((z as f64) - bmin[2]) * scale).round() as i64,
             )
         };
 
@@ -713,7 +711,7 @@ impl MeshArtifact {
             enclosed_volume: vol6 / 6.0,
             open_edges,
             non_manifold_edges,
-            is_watertight: !self.tris.is_empty() && open_edges == 0 && non_manifold_edges == 0,
+            is_watertight: !undirected.is_empty() && open_edges == 0 && non_manifold_edges == 0,
         }
     }
 
@@ -789,13 +787,35 @@ impl MeshArtifact {
         let text = String::from_utf8(data)
             .map_err(|_| format!("{}: unrecognized binary/ASCII STL", path.display()))?;
         let mut verts: Vec<f32> = Vec::new();
-        for line in text.lines() {
+        for (line_no, line) in text.lines().enumerate() {
             let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("vertex") {
-                for tok in rest.split_whitespace().take(3) {
-                    let v: f32 = tok
-                        .parse()
-                        .map_err(|e| format!("{}: invalid vertex float `{tok}`: {e}", path.display()))?;
+            if let Some(rest) = trimmed.strip_prefix("vertex")
+                && rest.starts_with(char::is_whitespace)
+            {
+                let toks: Vec<&str> = rest.split_whitespace().collect();
+                if toks.len() != 3 {
+                    return Err(format!(
+                        "{}:{}: expected 3 floats after `vertex`, got {}",
+                        path.display(),
+                        line_no + 1,
+                        toks.len()
+                    ));
+                }
+                for tok in toks {
+                    let v: f32 = tok.parse().map_err(|e| {
+                        format!(
+                            "{}:{}: invalid vertex float `{tok}`: {e}",
+                            path.display(),
+                            line_no + 1
+                        )
+                    })?;
+                    if !v.is_finite() {
+                        return Err(format!(
+                            "{}:{}: non-finite vertex coordinate `{tok}`",
+                            path.display(),
+                            line_no + 1
+                        ));
+                    }
                     verts.push(v);
                 }
             }
@@ -900,12 +920,102 @@ impl SdfBrickArtifact {
         let slots = read_i32_le(&PathBuf::from(format!("{s}.blocks.bin")))?;
         let pool = read_f32_le(&PathBuf::from(format!("{s}.pool.bin")))?;
         let coarse = read_f32_le(&PathBuf::from(format!("{s}.coarse.bin")))?;
-        Ok(Self {
+        let brick = Self {
             meta,
             slots,
             pool,
             coarse,
-        })
+        };
+        brick.validate().map_err(|e| format!("{}: {e}", json_path.display()))?;
+        Ok(brick)
+    }
+
+    /// Validates structural invariants so `sample_phi` and GPU kernels never divide by zero or index OOB.
+    pub fn validate(&self) -> Result<(), String> {
+        let m = &self.meta;
+        if m.format_version != 2 {
+            return Err(format!("unsupported formatVersion {} (expected 2)", m.format_version));
+        }
+        if m.block_size == 0 {
+            return Err("blockSize must be >= 1".to_string());
+        }
+        for k in 0..3 {
+            if m.dims[k] < 2 {
+                return Err(format!("fine dims[{k}] = {} must be >= 2", m.dims[k]));
+            }
+            if !m.spacing[k].is_finite() || m.spacing[k] <= 0.0 {
+                return Err(format!("fine spacing[{k}] = {} must be finite and > 0", m.spacing[k]));
+            }
+            if !m.origin[k].is_finite() {
+                return Err(format!("fine origin[{k}] must be finite"));
+            }
+            let expect_bd = m.dims[k].div_ceil(m.block_size);
+            if m.block_dims[k] != expect_bd {
+                return Err(format!(
+                    "blockDims[{k}] = {} does not match ceil(dims[{k}]/blockSize) = {expect_bd}",
+                    m.block_dims[k]
+                ));
+            }
+            if m.coarse.dims[k] < 2 {
+                return Err(format!("coarse dims[{k}] = {} must be >= 2", m.coarse.dims[k]));
+            }
+            if !m.coarse.spacing[k].is_finite() || m.coarse.spacing[k] <= 0.0 {
+                return Err(format!(
+                    "coarse spacing[{k}] = {} must be finite and > 0",
+                    m.coarse.spacing[k]
+                ));
+            }
+            if !m.coarse.origin[k].is_finite() {
+                return Err(format!("coarse origin[{k}] must be finite"));
+            }
+        }
+        if !m.sym_value.is_finite() {
+            return Err("symValue must be finite".to_string());
+        }
+        let expect_slots = m.block_dims[0]
+            .checked_mul(m.block_dims[1])
+            .and_then(|v| v.checked_mul(m.block_dims[2]))
+            .ok_or_else(|| "blockDims overflow".to_string())?;
+        if self.slots.len() != expect_slots {
+            return Err(format!(
+                "blocks.bin length {} != blockDims product {expect_slots}",
+                self.slots.len()
+            ));
+        }
+        let e = m.block_size + 2;
+        let block_elems = e
+            .checked_mul(e)
+            .and_then(|v| v.checked_mul(e))
+            .ok_or_else(|| "blockSize overflow".to_string())?;
+        let expect_pool = m
+            .active_blocks
+            .checked_mul(block_elems)
+            .ok_or_else(|| "activeBlocks * (blockSize+2)^3 overflow".to_string())?;
+        if self.pool.len() < expect_pool {
+            return Err(format!(
+                "pool.bin length {} < activeBlocks * (blockSize+2)^3 ({expect_pool})",
+                self.pool.len()
+            ));
+        }
+        let max_pool_slots = self.pool.len() / block_elems;
+        for (i, &sl) in self.slots.iter().enumerate() {
+            if sl >= 0 && (sl as usize) >= max_pool_slots {
+                return Err(format!(
+                    "slots[{i}] = {sl} exceeds pool slot capacity {max_pool_slots}"
+                ));
+            }
+        }
+        let expect_coarse = (m.coarse.dims[0] + 2)
+            .checked_mul(m.coarse.dims[1] + 2)
+            .and_then(|v| v.checked_mul(m.coarse.dims[2] + 2))
+            .ok_or_else(|| "coarse dims overflow".to_string())?;
+        if self.coarse.len() != expect_coarse {
+            return Err(format!(
+                "coarse.bin length {} != padded coarse dims product {expect_coarse}",
+                self.coarse.len()
+            ));
+        }
+        Ok(())
     }
 
     /// Exact quadratic B-spline two-level `phi(x, y, z)` evaluation matching `stdlib/sdf_brick.lay`.

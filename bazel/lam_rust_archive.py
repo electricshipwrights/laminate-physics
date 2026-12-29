@@ -150,11 +150,18 @@ def main() -> int:
         os.makedirs(os.path.dirname(out_archive), exist_ok=True)
         if os.path.exists(out_archive):
             os.remove(out_archive)
+        ar_env = os.environ.copy()
+        ar_env["ZERO_AR_DATE"] = "1"
         if os.path.basename(ar) == "libtool":
             ar_cmd = [ar, "-static", "-no_warning_for_no_symbols", "-o", out_archive, *objs]
+            ar_res = subprocess.run(ar_cmd, capture_output=True, text=True, env=ar_env)
         else:
-            ar_cmd = [ar, "rcs", out_archive, *objs]
-        ar_res = subprocess.run(ar_cmd, capture_output=True, text=True)
+            # Prefer deterministic mode (`rcsD` for GNU/LLVM ar); fall back to `rcs` + ZERO_AR_DATE=1 on Apple/BSD ar.
+            ar_res = subprocess.run([ar, "rcsD", out_archive, *objs], capture_output=True, text=True, env=ar_env)
+            if ar_res.returncode != 0:
+                if os.path.exists(out_archive):
+                    os.remove(out_archive)
+                ar_res = subprocess.run([ar, "rcs", out_archive, *objs], capture_output=True, text=True, env=ar_env)
         if ar_res.returncode != 0:
             raise RuntimeError(f"ar failed:\n{ar_res.stdout}\n{ar_res.stderr}")
 

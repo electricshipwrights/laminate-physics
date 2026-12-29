@@ -61,6 +61,7 @@ op = "view.plot"
 table = "$gz"
 x = "heel_deg"
 y = "gz_m"
+window_id = "wigley_gz"
 if_connected = true
 TOML
 ```

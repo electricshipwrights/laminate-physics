@@ -101,6 +101,7 @@ impl From<WorkflowBackend> for BackendArg {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowSpec {
     /// Human-readable name for this workflow run.
     #[serde(default = "default_workflow_name")]
@@ -188,7 +189,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "op")]
+#[serde(tag = "op", deny_unknown_fields)]
 pub enum WorkflowStep {
     /// Generate a reference `.stations.json` hull (`barge` or `wigley`) in memory and/or on disk.
     #[serde(rename = "hydro.preset")]
@@ -553,14 +554,76 @@ pub fn load_workflow_toml(path: &Path) -> Result<(WorkflowSpec, PathBuf), String
     Ok((spec, base_dir))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ProducedKinds {
+    mesh: bool,
+    brick: bool,
+    stations: bool,
+    table: bool,
+}
+
+fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
+    match step {
+        WorkflowStep::HydroPreset { .. } | WorkflowStep::HydroOpt { .. } => ProducedKinds {
+            stations: true,
+            ..Default::default()
+        },
+        WorkflowStep::HullSolve {
+            bake_direct_sdf,
+            sdf,
+            ..
+        } => ProducedKinds {
+            mesh: true,
+            stations: true,
+            brick: *bake_direct_sdf || sdf.is_some(),
+            ..Default::default()
+        },
+        WorkflowStep::SdfBake { .. } => ProducedKinds {
+            brick: true,
+            ..Default::default()
+        },
+        WorkflowStep::HydroGz { .. } => ProducedKinds {
+            table: true,
+            ..Default::default()
+        },
+        WorkflowStep::SdfInspect { .. }
+        | WorkflowStep::HydroBml { .. }
+        | WorkflowStep::HydroEq { .. }
+        | WorkflowStep::ViewMesh { .. }
+        | WorkflowStep::ViewSdf { .. }
+        | WorkflowStep::ViewPlot { .. }
+        | WorkflowStep::ViewSnapshot { .. } => ProducedKinds::default(),
+    }
+}
+
+fn validate_step_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
-    let mut defined: HashMap<&str, &'static str> = HashMap::new();
+    let mut defined: HashMap<&str, (&'static str, ProducedKinds)> = HashMap::new();
     for (idx, step) in spec.steps.iter().enumerate() {
         let check_ref = |arg: &str, kind: &str| -> Result<(), String> {
             if let Some(ref_id) = arg.strip_prefix('$') {
-                if !defined.contains_key(ref_id) {
+                let Some(&(prod_op, kinds)) = defined.get(ref_id) else {
                     return Err(format!(
                         "step #{idx} (`{}`): unknown in-memory reference `${ref_id}` for `{kind}` (must match an earlier step `id`)",
+                        step.op_name()
+                    ));
+                };
+                let ok = match kind {
+                    "mesh" => kinds.mesh,
+                    "brick" => kinds.brick,
+                    "stations" => kinds.stations,
+                    "table" => kinds.table,
+                    _ => true,
+                };
+                if !ok {
+                    return Err(format!(
+                        "step #{idx} (`{}`): reference `${ref_id}` (from `{prod_op}`) does not produce a `{kind}` artifact",
                         step.op_name()
                     ));
                 }
@@ -590,13 +653,16 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
         }
 
         if let Some(id) = step.step_id() {
-            if id.is_empty() || id.starts_with('$') {
+            if !validate_step_id(id) {
                 return Err(format!(
-                    "step #{idx} (`{}`): invalid step id `{id}` (omit leading `$` in `id = ...`)",
+                    "step #{idx} (`{}`): invalid step id `{id}` (must match `[A-Za-z0-9_-]+`)",
                     step.op_name()
                 ));
             }
-            if defined.insert(id, step.op_name()).is_some() {
+            if defined
+                .insert(id, (step.op_name(), step_produced_kinds(step)))
+                .is_some()
+            {
                 return Err(format!("duplicate step id `{id}` at step #{idx}"));
             }
         }
@@ -733,7 +799,8 @@ pub fn run_workflow(
         let step_id = step.step_id().map(str::to_string);
         let mut slot = ArtifactSlot::default();
 
-        let result_json: Value = match step {
+        let result_json: Value = (|| -> Result<Value, String> {
+            Ok(match step {
             WorkflowStep::HydroPreset {
                 kind,
                 length,
@@ -1089,35 +1156,32 @@ pub fn run_workflow(
                 if !client.is_reachable() && *if_connected {
                     json!({ "skipped": true, "reason": "Lam Studio offline" })
                 } else {
-                    let json_file = if let Some(id) = brick.strip_prefix('$') {
-                        if let Some(existing) = slots.get(id).and_then(|s| s.brick_json_path.clone())
+                    let (json_file, brick_meta) = if let Some(id) = brick.strip_prefix('$') {
+                        let b = get_brick(brick, &slots)?;
+                        let p = if let Some(existing) =
+                            slots.get(id).and_then(|s| s.brick_json_path.clone())
                         {
                             existing
                         } else {
-                            let b = get_brick(brick, &slots)?;
                             let tmp_base = out_root.join(format!("_stage_{id}.sdf"));
                             b.write_laminate(&tmp_base)?
-                        }
+                        };
+                        (p, b.meta)
                     } else {
-                        let base = SdfBrickArtifact::resolve_base_path(&resolve_in(Path::new(brick)));
-                        PathBuf::from(format!("{}.json", base.to_string_lossy()))
+                        let in_path = resolve_in(Path::new(brick));
+                        let b = SdfBrickArtifact::read_laminate(&in_path)?;
+                        let base = SdfBrickArtifact::resolve_base_path(&in_path);
+                        (PathBuf::from(format!("{}.json", base.to_string_lossy())), b.meta)
                     };
                     let abs = fs::canonicalize(&json_file)
                         .map_err(|e| format!("resolve {}: {e}", json_file.display()))?;
-                    let mut args = json!({
-                        "path": abs,
-                        "provides": "sdf_brick",
-                        "open_view": true,
-                        "focus": focus,
-                    });
-                    if let Some(w) = window_id {
-                        args["id"] = json!(w);
-                    }
-                    if let Some(t) = title {
-                        args["title"] = json!(t);
-                    }
-                    let (res, _) = client.call_tool("provide_from_file", args)?;
-                    res
+                    client.open_sdf_brick_view(
+                        &abs,
+                        &brick_meta,
+                        window_id.as_deref(),
+                        title.as_deref(),
+                        *focus,
+                    )?
                 }
             }
 
@@ -1190,8 +1254,9 @@ pub fn run_workflow(
                     json!({ "out_path": dst, "bytes": bytes.len(), "stage_meta": res })
                 }
             }
-        }
-        .map_step_ctx(idx, op)?;
+        })
+        })()
+        .map_err(|e| format!("step #{idx} (`{op}`): {e}"))?;
 
         let elapsed_ms = t_step.elapsed().as_secs_f64() * 1000.0;
         if let Some(id) = &step_id {
@@ -1232,14 +1297,4 @@ pub fn run_workflow(
         );
     }
     Ok(())
-}
-
-trait StepValExt {
-    fn map_step_ctx(self, idx: usize, op: &str) -> Result<Value, String>;
-}
-
-impl StepValExt for Value {
-    fn map_step_ctx(self, _idx: usize, _op: &str) -> Result<Value, String> {
-        Ok(self)
-    }
 }
