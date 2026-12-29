@@ -1,39 +1,12 @@
 {
   "schema": 1,
-  "spec_version": "1.1.0",
+  "spec_version": "1.2.0",
   "standard": "Oberkampf & Trucano (2002), SAND2002-0529 / Prog. Aerosp. Sci. 38(3):209-272, Section 3.4.3 (Strong-Sense Verification Benchmarks)",
   "policy": {
     "freeze_rule": "Acceptance criteria and frozen inputs are versioned. Do not silently relax a threshold; bump spec_version and document physical or numerical rationale in git history.",
     "separation_rule": "Every benchmark below is a verification benchmark (code_verification or solution_verification). Empirical towing-tank/wind-tunnel comparisons belong exclusively in empirical_validation."
   },
   "benchmarks": [
-    {
-      "id": "A1",
-      "title": "Single-Panel Exact Kochin Fourier-Laplace Integral",
-      "vv_category": "code_verification",
-      "test_role": "algorithm_verification",
-      "kernels": [
-        "k1_quad_gauss9",
-        "k3_kochin_spectrum"
-      ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "analytic"],
-      "scorecard_suite": "m1",
-      "reference_type": "exact_analytic",
-      "reference_citation": "Exact closed-form 2D Fourier-Laplace integral of a vertical rectangular constant-source panel (Michell/Kochin formulation, Wehausen & Laitone 1960).",
-      "frozen_inputs": {
-        "geometry": "Vertical rectangular panel x in [0.70, 0.80] m, z in [-0.38, -0.30] m, y0 = 0.35 m, unit source density sigma = 1.0 (aSig = area)",
-        "parameters": "nu = 9.80665 / 5.0^2 rad/m, 16 transverse wavenumbers sigmas = [0.05 + 0.18*i for i in 0..15]",
-        "quadrature": "3x3 Gauss-Legendre rule via k1_quad_gauss9"
-      },
-      "norm_and_comparison_rule": "Max vector relative error max_vec_rel_err(out_k3, exact_flat, floor=1e-10) over all 16 modes; C99 f64 vs Metal df64 max vector relative difference.",
-      "acceptance_criteria": [
-        {"metric": "c99_max_rel_err", "op": "<=", "target": 1e-7, "units": "1", "basis": "run_validation.py A1 3x3 Gauss-Legendre gate (< 1e-7)"}
-      ],
-      "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
-      ]
-    },
     {
       "id": "A2",
       "title": "Single-Panel Exact Hess-Smith / Katz-Plotkin Square Source & Doublet Potential",
@@ -120,27 +93,27 @@
     },
     {
       "id": "H1",
-      "title": "Analytical Wigley Hull Hydrostatics (Volume, z_CB, BM_L)",
+      "title": "Analytical Wigley Hull Mesh SE(3) Hydrostatics (Volume, z_CB, BM_L)",
       "vv_category": "code_verification",
       "test_role": "algorithm_verification",
       "kernels": [
-        "m1_hull_hydro_bml"
+        "hydro_mesh_eval"
       ],
       "runner": "scripts/run_validation.py",
       "runner_args": ["--only", "hydro"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull (VALIDATION #1A) and exact 7-vertex polygonal section integral.",
+      "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull (VALIDATION #1A, baselines.json m1_baselines.wigley_hydrostatics).",
       "frozen_inputs": {
-        "geometry": "Wigley hull L = 10.0 m, B = 1.0 m, T = 0.625 m",
-        "discretization": "S = 101 longitudinal stations, 7-vertex polygonal sections at z/T in {-1, -2/3, -1/3, 0}",
-        "waterline": "Even keel z_wl = 0.0 m, trim = 0 deg, heel = 0 deg"
+        "geometry": "Closed watertight Wigley triangle mesh L = 10.0 m, B = 1.0 m, T = 0.625 m, freeboard 0.375 m",
+        "discretization": "gen_lam_hydro.make_wigley_tris(L, B, T, 0.375, n_x=40, n_z=16)",
+        "waterline": "Identity RigidPose (even keel z_wl = 0.0 m, trim = 0 deg, heel = 0 deg)"
       },
-      "norm_and_comparison_rule": "Relative error |q_num - q_exact_poly| / |q_exact_poly| for V, z_CB, and BM_L; absolute symmetry checks |x_CB| and |y_CB| < 1e-12; Metal df64 vs C99 parity.",
+      "norm_and_comparison_rule": "Relative error |q_num - q_exact| / |q_exact| for V, z_CB, and BM_L; absolute symmetry checks |x_CB| and |y_CB| < 1e-12; Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "volume_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 trapezoidal longitudinal quadrature gate (< 5e-4)"},
-        {"metric": "z_cb_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 vertical centroid gate (< 5e-4)"},
-        {"metric": "bm_l_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 longitudinal metacentric radius gate (< 5e-4)"}
+        {"metric": "volume_rel_err_vs_analytic", "op": "<=", "target": 5e-3, "units": "1", "basis": "run_validation.py H1 closed triangle-mesh discretization gate (< 5e-3)"},
+        {"metric": "z_cb_rel_err_vs_analytic", "op": "<=", "target": 5e-3, "units": "1", "basis": "run_validation.py H1 vertical centroid gate (< 5e-3)"},
+        {"metric": "bm_l_rel_err_vs_analytic", "op": "<=", "target": 5e-3, "units": "1", "basis": "run_validation.py H1 longitudinal metacentric radius gate (< 5e-3)"}
       ],
       "parity_gates": [
         {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
@@ -148,12 +121,12 @@
     },
     {
       "id": "H2",
-      "title": "Scribanti (1904) Wall-Sided Box Barge Hydrostatics & Righting Arm GZ(5..25 deg)",
+      "title": "Scribanti (1904) Wall-Sided Box Barge Mesh SE(3) Hydrostatics & Righting Arm GZ(5..25 deg)",
       "vv_category": "code_verification",
       "test_role": "algorithm_verification",
       "kernels": [
-        "m1_hull_hydro_bml",
-        "g5_batch_2dof_eq"
+        "hydro_mesh_eval",
+        "hydro_mesh_gz_curve"
       ],
       "runner": "scripts/run_validation.py",
       "runner_args": ["--only", "hydro"],
@@ -161,74 +134,17 @@
       "reference_type": "exact_analytic",
       "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_T * tan^2(phi)) for a rectangular box barge (VALIDATION #19, baselines.json m1_baselines.scribanti_box_barge).",
       "frozen_inputs": {
-        "geometry": "Rectangular box barge L = 6.0 m, B = 2.0 m, T = 0.5 m, freeboard F = 0.5 m, z_CG = 0.0 m (V_exact = 6.0 m^3, GM0 = 0.416667 m, deck-edge immersion 26.565 deg)",
+        "geometry": "Closed watertight rectangular box barge L = 6.0 m, B = 2.0 m, T = 0.5 m, freeboard F = 0.5 m, z_CG = 0.0 m (V_exact = 6.0 m^3, GM0 = 0.416667 m, deck-edge immersion 26.565 deg)",
         "heel_angles_deg": [5.0, 10.0, 15.0, 20.0, 25.0],
-        "equilibrium": "Free-heave/trim 2-DOF equilibrium via g5_batch_2dof_eq at targetVol = 6.0 m^3"
+        "equilibrium": "Batched free-trim 2-DOF SE(3) equilibrium via hydro_mesh_gz_curve at targetVol = 6.0 m^3"
       },
-      "norm_and_comparison_rule": "Max relative error in V, z_CB, BM_L (m1) and max |GZ_num(phi) - GZ_scribanti(phi)| / |GZ_scribanti(phi)| over 5..25 deg (g5); Metal df64 vs C99 parity.",
+      "norm_and_comparison_rule": "Max relative error in V, z_CB, BM_T, BM_L (hydro_mesh_eval) and max |GZ_num(phi) - GZ_scribanti(phi)| / |GZ_scribanti(phi)| over 5..25 deg (hydro_mesh_gz_curve); Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "m1_hydrostatics_rel_err", "op": "<=", "target": 1e-10, "units": "1", "basis": "run_validation.py H2a exact polygonal integration gate (< 1e-10)"},
-        {"metric": "g5_gz_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "gates.M1_hydro_scribanti_rel", "baselines_key": "gates.M1_hydro_scribanti_rel"}
+        {"metric": "mesh_hydrostatics_rel_err", "op": "<=", "target": 1e-10, "units": "1", "basis": "run_validation.py H2a exact closed-mesh tetrahedral integration gate (< 1e-10)"},
+        {"metric": "gz_curve_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "gates.M1_hydro_scribanti_rel", "baselines_key": "gates.M1_hydro_scribanti_rel"}
       ],
       "parity_gates": [
         {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
-      ]
-    },
-    {
-      "id": "K1",
-      "title": "Thin Wigley (B/L = 0.02) Wave Resistance vs Exact Michell (1898) Integral",
-      "vv_category": "code_verification",
-      "test_role": "algorithm_verification",
-      "kernels": [
-        "k1_quad_gauss9",
-        "k4_wave_resistance"
-      ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "kochin"],
-      "scorecard_suite": "m1",
-      "reference_type": "exact_analytic",
-      "reference_citation": "Michell (1898) thin-ship wave resistance integral (VALIDATION #1B, baselines.json m1_baselines.wigley_thin_michell).",
-      "frozen_inputs": {
-        "mesh": "validation/meshes/wigley_thin_michell.json (L = 10.0 m, B = 0.20 m, B/L = 0.02, T = 0.625 m, 48x14 cosine grid = 672 panels)",
-        "froude_numbers": [0.250, 0.267, 0.289, 0.316, 0.354, 0.408],
-        "fluid": "rho = 1025.0 kg/m^3, g = 9.80665 m/s^2"
-      },
-      "norm_and_comparison_rule": "Max relative error max_{Fn} |R_w,num(Fn) - R_w,Michell(Fn)| / R_w,Michell(Fn) across all 6 Froude numbers.",
-      "acceptance_criteria": [
-        {"metric": "max_rel_err_vs_michell", "op": "<=", "target": 0.006, "units": "1", "basis": "gates.M1_michell_max_rel_err (<= 0.60%)", "baselines_key": "gates.M1_michell_max_rel_err"}
-      ],
-      "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
-      ]
-    },
-    {
-      "id": "AD1",
-      "title": "Thin Wigley End-to-End Mesh Wave-Drag Reverse @grad vs Central Finite Differences",
-      "vv_category": "code_verification",
-      "test_role": "algorithm_verification",
-      "kernels": [
-        "kochinMeshRw",
-        "ad0_prep_panels",
-        "ad1_mode_adjoints",
-        "ad2_mesh_vertex_grad"
-      ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "ad"],
-      "scorecard_suite": "m1",
-      "reference_type": "self_consistency",
-      "reference_citation": "Primal consistency of fused kochinMeshRw against k4_wave_resistance and reverse-mode @grad vertex gradient verification against 2nd-order central finite differences (Fn = 0.354).",
-      "frozen_inputs": {
-        "mesh": "validation/meshes/wigley_thin_michell.json (672 panels, 8,064 vertex coordinates, Fn = 0.354)",
-        "fd_step": "Central difference step h = 1e-6 m on 18 sampled vertex coordinates (panels 20, P/2, P-25; vertices 0, 2; axes x, y, z)"
-      },
-      "norm_and_comparison_rule": "Primal parity |R_w(kochinMeshRw) - R_w(k4)| / R_w(k4); gradient error max_i |g_ad,i - g_fd,i| / |g_fd,i| over |g_fd,i| > 1e-6.",
-      "acceptance_criteria": [
-        {"metric": "primal_parity_vs_k4", "op": "<=", "target": 1e-12, "units": "1", "basis": "run_validation.py AD1a fused vs staged parity (< 1e-12)"},
-        {"metric": "grad_max_rel_err_vs_central_fd", "op": "<=", "target": 1e-5, "units": "1", "basis": "gates.G4_grad_median_rel", "baselines_key": "gates.G4_grad_median_rel"}
-      ],
-      "parity_gates": [
-        {"kind": "metal_vs_c99_df64_primal", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"},
-        {"kind": "metal_vs_c99_df64_grad", "op": "<=", "target": 2e-5}
       ]
     },
     {

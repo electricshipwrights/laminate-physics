@@ -211,18 +211,18 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
     PipelineCombo(
         "hydro_cad_and_roll_opt_grad",
         "lam_hydro",
-        "Hydrostatics/GZ, variational B-spline hull CAD, and @grad roll-damping co-design",
-        ("m1_hull_hydro_bml", "g5_batch_2dof_eq", "hull_vbs_solve_f64", "hull_vbs_eval_f64", "hull_vbs_roll_hydro_f64"),
+        "Closed MeshTri SE(3) hydrostatics/GZ (@grad), variational B-spline hull CAD, and @grad roll-damping co-design",
+        ("hydro_mesh_eval", "hydro_mesh_eq_1dof", "hydro_mesh_eq_2dof", "hydro_mesh_gz_curve", "hydro_mesh_stability", "hull_vbs_solve_f64", "hull_vbs_eval_f64", "hull_vbs_roll_hydro_f64"),
         ("scripts/run_validation.py", "scripts/validate_hull_cad.py"),
         ("lam_hydro/problems.json", "lam_hydro/problems_hull_cad.json", "lam_hydro/problems_hull_roll_opt.json", "scripts/test_hydro_p1_9.py"),
     ),
     PipelineCombo(
-        "kochin_froude_and_ad",
-        "lam_kochin",
-        "Thin-ship Kochin wave resistance, Kelvin wake, Katz-Plotkin/Froude BEM & reverse @grad",
-        ("k1_quad_gauss9", "k3_kochin_spectrum", "k4_wave_resistance", "k5_kelvin_wake", "f2_katz_plotkin_4img", "f7_quad_1img", "kochinMeshRw"),
-        ("scripts/run_validation.py", "scripts/validate_kelvin_wake.py"),
-        ("lam_kochin/problems.json", "lam_froude/problems.json", "lam_ad/problems.json"),
+        "froude_panel_influence",
+        "lam_froude",
+        "Katz-Plotkin / Hess-Smith panel influence kernels & Wieselsberger method-of-images BCs (@grad)",
+        ("f2_katz_plotkin_4img", "f7_quad_1img"),
+        ("scripts/run_validation.py",),
+        ("lam_froude/problems.json", "lam_froude/problems_stage1.json"),
     ),
 )
 

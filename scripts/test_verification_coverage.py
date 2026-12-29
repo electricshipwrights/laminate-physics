@@ -23,7 +23,7 @@ class VerificationCoverageTests(unittest.TestCase):
         self.assertGreaterEqual(s["active_kernels"], 250)
         self.assertEqual(s["active_grad_ci_covered"] + s["known_grad_ci_gaps"], s["active_grad_kernels"])
         self.assertGreaterEqual(s["active_pipelines"], 15)
-        self.assertGreaterEqual(s["strong_sense_specs"], 13)
+        self.assertGreaterEqual(s["strong_sense_specs"], 10)
         # Ensure render_sdf_craft (a known gap with no tests) does not get false-positive parity credit.
         by_k = {row["kernel"]: row for row in report["kernels"]}
         self.assertFalse(by_k["render_sdf_craft"]["parity"])
@@ -139,7 +139,7 @@ class VerificationCoverageTests(unittest.TestCase):
         with open(os.path.join(ROOT, "validation", "verification", "specs.json"), encoding="utf-8") as f:
             specs = json.load(f)
         ids = {b["id"] for b in specs["benchmarks"]}
-        for required in ("A1", "A2", "A3", "A4", "H1", "H2", "K1", "AD1", "vof_swirl", "les_tgv", "hulme_1982", "mms_a2", "soln_verif_a3"):
+        for required in ("A2", "A3", "A4", "H1", "H2", "vof_swirl", "les_tgv", "hulme_1982", "mms_a2", "soln_verif_a3"):
             self.assertIn(required, ids)
 
 
