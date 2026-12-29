@@ -692,7 +692,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     hb60_0 = np.asarray(s60["half_breadths_m"], dtype=np.float64)
     hb60_x = np.column_stack([np.interp(xs60_r, s60["stations_m"], hb60_0[:, j]) for j in range(hb60_0.shape[1])])
     hb60_r = np.vstack([np.interp(zs60_r, s60["levels_m"], hb60_x[i, :]) for i in range(len(xs60_r))])
-    xs_hw, zs_hw, hb_hw, bk60, tris60, Awp60, IL60 = prepare_hw_hull(xs60_r, zs60_r, hb60_r, L60, h_brick=0.010, stride_x=1, stride_z=1, tag_transom=False)
+    xs_hw, zs_hw, hb_hw, bk60, tris60, Awp60, IL60 = prepare_hw_hull(xs60_r, zs60_r, hb60_r, L60, h_brick=0.010, stride_x=1, stride_z=1, tag_transom=True)
     x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L60, delta_over_L=0.02)
     sol0 = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk60, tris60, U=1.0, use_surface_forces=True)
     sol0.eval_and_precond(np.zeros(sol0.NF), np.zeros(sol0.NF), do_forces=True, do_precond=False)
@@ -816,7 +816,8 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         )
         res = solve_steady_active_set_anderson(
             sol, free_heave_pitch=True, mass=RHO_FW * V_a, A_wp=Awp_a, I_L=IL_a,
-            transom_mode="auto", max_outer=4, maxiter_inner=35, mixing=0.45 if fn >= 0.65 else 0.50,
+            transom_mode="dry" if fn >= 0.50 else "auto",
+            max_outer=4, maxiter_inner=35, mixing=0.45 if fn >= 0.65 else 0.50,
         )
         rw_n = -float(sol.last_surf_forces[0])
         rf_n = k1_a * ittc57_cf(U * L_a / nu_20c) * q_dyn
