@@ -1334,7 +1334,7 @@ impl InterfoamSolver {
                     };
                     let u0 = if is_fl || is_atm { cfg.u_inf } else { 0.0 };
                     let nu_t = if is_fl { 1.0e-5 } else { 0.0 };
-                    init_cells.push(ifg::Tuple2_10 {
+                    init_cells.push(ifg::Tuple2_11 {
                         _1: make_sdf_cell(
                             alpha,
                             nu_t,
@@ -1594,7 +1594,7 @@ impl InterfoamSolver {
                             sp
                         };
                         let fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                        base_cells.push(ifg::Tuple2_10 {
+                        base_cells.push(ifg::Tuple2_11 {
                             _1: make_sdf_cell(
                                 fl,
                                 1.0e-5 * fl,
@@ -1943,12 +1943,12 @@ impl InterfoamSolver {
 
     fn bake_stretched_sdf_geom(
         &self,
-        base_cells: &[ifg::Tuple2_10],
+        base_cells: &[ifg::Tuple2_11],
         sgrid: &StretchedGrid3D,
         z_shift: f64,
         body: &InterfoamBodyKind,
         pose: &SdfPoseSpec,
-    ) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    ) -> Result<Buffer<ifg::Tuple2_11>, String> {
         let rt = self.runtime();
         let dims = sgrid.dims();
         match body {
@@ -2120,7 +2120,7 @@ impl InterfoamSolver {
     #[allow(clippy::too_many_arguments)]
     fn step_stretched_sdf(
         &self,
-        grid: &mut Buffer<ifg::Tuple2_10>,
+        grid: &mut Buffer<ifg::Tuple2_11>,
         kw: &mut Buffer<ifg::Complex>,
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
@@ -2183,63 +2183,52 @@ impl InterfoamSolver {
     }
 
     /// Computes nose-up pressure pitching moment `M_y` [N*m] about `x = z = 0` plus wall-shear-only
-    /// `(fx_visc, fz_visc)` [N] on a uniform `IfSdfCell` grid via linear `p_rgh` rescaling.
+    /// `(fx_visc, fz_visc)` [N] on a uniform `IfSdfCell` grid using native `if6_sdf_forces_moments`.
     pub fn eval_uniform_pressure_moment_y(
         &self,
         grid: &Buffer<ifg::Tuple2_7>,
-        dims: [usize; 3],
+        _dims: [usize; 3],
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
         origin: [f64; 3],
-        dx: f64,
+        _dx: f64,
     ) -> Result<(f64, f64, f64), String> {
         let rt = self.runtime();
-        let [nx, ny, nz] = dims;
-        let orig = grid.to_vec();
-        let mut work = orig.clone();
+        let grid_origin = ifg::Vec3 {
+            x: origin[0] as f32,
+            y: origin[1] as f32,
+            z: origin[2] as f32,
+        };
+        let x_ref = ifg::Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let w_tot = self
+            .kernels
+            .if6_sdf_forces_moments(grid, dims_raw, if_cfg, grid_origin, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        // 1. p_rgh = 0 -> pure Spalding wall-shear force `(fx_v, fz_v)`.
+        // p_rgh = 0 -> pure Spalding wall-shear wrench `(fx_v, fz_v, my_v)`.
+        let mut work = grid.to_vec();
         for c in &mut work {
             c._2._2._1.x = 0.0;
         }
         let g0 = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let f_visc = self.read_sdf_forces(&g0, dims_raw, if_cfg)?;
+        let w_visc = self
+            .kernels
+            .if6_sdf_forces_moments(&g0, dims_raw, if_cfg, grid_origin, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        // 2. p_rgh = p * x_c -> `sum(x_c * fz_p) + fz_v`.
-        for ix in 0..nx {
-            let xc = (origin[0] + ((ix as f64) + 0.5) * dx) as f32;
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._2._2._1.x = orig[idx]._2._2._1.x * xc;
-                }
-            }
-        }
-        let gx = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fx_res = self.read_sdf_forces(&gx, dims_raw, if_cfg)?;
-
-        // 3. p_rgh = p * z_c -> `sum(z_c * fx_p) + fx_v`.
-        for ix in 0..nx {
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let zc = (origin[2] + ((iz as f64) + 0.5) * dx) as f32;
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._2._2._1.x = orig[idx]._2._2._1.x * zc;
-                }
-            }
-        }
-        let gz_buf = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fz_res = self.read_sdf_forces(&gz_buf, dims_raw, if_cfg)?;
-
-        let my = (fz_res.fx_n - f_visc.fx_n) - (fx_res.fz_n - f_visc.fz_n);
-        Ok((my, f_visc.fx_n, f_visc.fz_n))
+        let my_p = (w_tot._2._2.y - w_visc._2._2.y) as f64;
+        Ok((my_p, w_visc._2._1.x as f64, w_visc._2._1.z as f64))
     }
 
     /// Computes nose-up pressure pitching moment `M_y` [N*m] about `x = z = 0` plus wall-shear-only
-    /// `(fx_visc, fz_visc)` [N] on a stretched `IfSdfSCell` grid.
+    /// `(fx_visc, fz_visc)` [N] on a stretched `IfSdfSCell` grid using native `if6_sdf_stretched_forces_moments`.
     pub fn eval_stretched_pressure_moment_y(
         &self,
-        grid: &Buffer<ifg::Tuple2_10>,
+        grid: &Buffer<ifg::Tuple2_11>,
         dims: [usize; 3],
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
@@ -2248,41 +2237,42 @@ impl InterfoamSolver {
     ) -> Result<(f64, f64, f64), String> {
         let rt = self.runtime();
         let [nx, ny, nz] = dims;
-        let orig = grid.to_vec();
-        let mut work = orig.clone();
+        let mut pos_vec = Vec::with_capacity(nx * ny * nz);
+        for &x in cx.iter().take(nx) {
+            let xf = x as f32;
+            for _ in 0..ny {
+                for &z in cz.iter().take(nz) {
+                    pos_vec.push(ifg::Vec3 {
+                        x: xf,
+                        y: 0.0,
+                        z: z as f32,
+                    });
+                }
+            }
+        }
+        let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
+        let x_ref = ifg::Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let w_tot = self
+            .kernels
+            .if6_sdf_stretched_forces_moments(grid, &pos_buf, dims_raw, if_cfg, x_ref)
+            .map_err(|e| e.to_string())?;
 
+        let mut work = grid.to_vec();
         for c in &mut work {
             c._1._2._2._1.x = 0.0;
         }
         let g0 = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let f_visc = self.read_stretched_forces(&g0, dims_raw, if_cfg)?;
+        let w_visc = self
+            .kernels
+            .if6_sdf_stretched_forces_moments(&g0, &pos_buf, dims_raw, if_cfg, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        for ix in 0..nx {
-            let x = cx[ix] as f32;
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._1._2._2._1.x = orig[idx]._1._2._2._1.x * x;
-                }
-            }
-        }
-        let gx = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fx_res = self.read_stretched_forces(&gx, dims_raw, if_cfg)?;
-
-        for ix in 0..nx {
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let z = cz[iz] as f32;
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._1._2._2._1.x = orig[idx]._1._2._2._1.x * z;
-                }
-            }
-        }
-        let gz_buf = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fz_res = self.read_stretched_forces(&gz_buf, dims_raw, if_cfg)?;
-
-        let my = (fz_res.fx_n - f_visc.fx_n) - (fx_res.fz_n - f_visc.fz_n);
-        Ok((my, f_visc.fx_n, f_visc.fz_n))
+        let my_p = (w_tot._2._2.y - w_visc._2._2.y) as f64;
+        Ok((my_p, w_visc._2._1.x as f64, w_visc._2._1.z as f64))
     }
 
     pub fn read_block_forces(
@@ -2339,7 +2329,7 @@ impl InterfoamSolver {
 
     pub fn read_stretched_forces(
         &self,
-        grid: &Buffer<ifg::Tuple2_10>,
+        grid: &Buffer<ifg::Tuple2_11>,
         dims: ifg::Tuple2_4,
         cfg: ifg::Tuple2_6,
     ) -> Result<InterfoamForceDiag, String> {
@@ -2585,8 +2575,8 @@ fn zero_all_vel_uniform(
 
 fn zero_solid_vel_stretched(
     rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_10>,
-) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    grid: &Buffer<ifg::Tuple2_11>,
+) -> Result<Buffer<ifg::Tuple2_11>, String> {
     let mut cells = grid.to_vec();
     for sc in &mut cells {
         if sc._1._1._2.re <= 0.0 {
@@ -2599,8 +2589,8 @@ fn zero_solid_vel_stretched(
 
 fn zero_all_vel_stretched(
     rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_10>,
-) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    grid: &Buffer<ifg::Tuple2_11>,
+) -> Result<Buffer<ifg::Tuple2_11>, String> {
     let mut cells = grid.to_vec();
     for sc in &mut cells {
         sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -2608,7 +2598,7 @@ fn zero_all_vel_stretched(
     rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
 }
 
-fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_10>, dt: f64) -> InterfoamCflDiag {
+fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_11>, dt: f64) -> InterfoamCflDiag {
     let cells = grid.to_vec();
     let mut max_co = 0.0f64;
     let mut max_face_co = 0.0f64;
@@ -2713,7 +2703,7 @@ fn can_skip_csg_phi(op: i32, acc: f64, aabb_dist: f64, k: f64) -> bool {
 /// rectilinear stretched grid (`IfSdfSCell`), transforming world coordinates through `pose`
 /// and composing with any optional hull `brick` via full CSG ops `0..=5`.
 fn rasterize_foils_onto_stretched_cells(
-    cells: &mut [ifg::Tuple2_10],
+    cells: &mut [ifg::Tuple2_11],
     sgrid: &StretchedGrid3D,
     z_shift: f64,
     brick: Option<&SdfBrickArtifact>,
