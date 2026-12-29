@@ -2225,7 +2225,9 @@ kernel def sk6_cfl_diag[N](
 // Courant flux ONCE with stored 5x5 cut-cell opening `skFaceOpenVof`, picks
 // `nSub = vofAdaptiveSubcycles(maxPhiFull)` (`nSub = 2` bit-identically when `maxPhiFull <= 0.33`,
 // scaling up to `16` subcycles for `Co_face <= 2.64` without clipping), runs `nSub` volume-fraction-
-// aware Zalesak-MULES + 3D CICSAM subcycles dividing divergence by `skCellVolFrac(chi)`, corrects
+// aware Zalesak-MULES + 3D CICSAM subcycles with dynamic per-substep dilatation masking
+// (`skBodyCutMask` + `vofBulkPhaseRamp7`) so moving-hull piston displacement stays exact while
+// interior free-surface wave cells conserve water mass without spurious dilatation drain, corrects
 // velocity `u* -> u^{n+1}`, and shifts `p_rgh` continuously across the density change.
 kernel def sk5_vof_vel_step[N](
   grid: Buf[SkCell, N],
@@ -2233,33 +2235,29 @@ kernel def sk5_vof_vel_step[N](
   cfg:  SkCfg,
   sea:  SkSea,
 ): Buf[SkCell, N] = {
+  val dx = cfg._1._1._1.im
   val wCic = cfg._1._1._2._1.im.clamp(0.0, 1.0)
-  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = skEastOpPhiAlphaVf(grid, dims, cfg)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs, bodyCut) = gSt.map { st =>
+    val c = st.c
+    (
+      skEastOpenAndPhi(c, st.xp, 0, cfg),
+      skEastOpenAndPhi(c, st.yp, 1, cfg),
+      skEastOpenAndPhi(c, st.zp, 2, cfg),
+      c._1._1._1.re,
+      skCellVolFrac(c._1._2.im),
+      skBodyCutMask(st, dx),
+    )
+  }.toBufs
   val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
   val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
   val invN: F32 = 1.0 / (nSub * 1.0)
 
-  val phiW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val phiS = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
-  val phiB = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
-  val lo: F32 = -0.165
-  val hi: F32 = 0.165
-  val divPhi = View.map(opPhiX, phiW, opPhiY, phiS, opPhiZ, phiB) { (ex, wx, ny, sy, tz, bz) =>
-    val exS = (ex.im * invN).clamp(lo, hi)
-    val wxS = (wx.im * invN).clamp(lo, hi)
-    val nyS = (ny.im * invN).clamp(lo, hi)
-    val syS = (sy.im * invN).clamp(lo, hi)
-    val tzS = (tz.im * invN).clamp(lo, hi)
-    val bzS = (bz.im * invN).clamp(lo, hi)
-    (exS - wxS) + (nyS - syS) + (tzS - bzS)
-  }
-
-  val gSt = grid.stencil6(dims, Halo.Periodic)
   val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
     val aSt = aCur.stencil6(dims, Halo.Periodic)
-    val divTot = cicsamMulesDivFrozenVolFracScaled(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
-    View.map(gSt, aSt, divTot, divPhi) { (st, ast, dtot, dphi) =>
-      skAlphaSubstep(ast, st, dtot, dphi, cfg, sea)
+    val divTot = cicsamMulesMaskDivFrozenVolFracScaled(aCur, volFracs.view, bodyCut.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
+    View.map(gSt, aSt, divTot) { (st, ast, dtot) =>
+      skAlphaSubstep(ast, st, dtot, 0.0, cfg, sea)
     }.toBuf
   }
 
@@ -2442,18 +2440,27 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
         val dFace = select(ax == 0, dC.y.min(dC.z), select(ax == 1, dC.x.min(dC.z), dC.x.min(dC.y))).max(1.0e-6)
         val invD5 = 5.0 / dFace
         val faceBand = 1.15 * dMax
+        val dN = select(ax == 0, dC.x, select(ax == 1, dC.y, dC.z))
         val bFc = bCenter + stepN * 0.5
-        val (fSum, _) = (0 until 25).foldLeft((0.0, false)) { (st, k) =>
-          val (sAcc, done) = st
-          if (done) {
+        val (fSum, (fcMinAx, _)) = (0 until 29).foldLeft((0.0, (phi, false))) { (st, k) =>
+          val (sAcc, (fcM, done)) = st
+          val isSeg = k >= 25
+          val segDist = select(k == 25 || k == 28, 0.33333334, 0.16666667)
+          val segSkip = isSeg && !(phi > 0.0 && fcM > 0.0 && !done && fcM <= 1.45 * segDist * dN)
+          if ((done && !isSeg) || segSkip) {
             st
           } else {
-            val kMap = select(k == 0, 12, select(k <= 12, k - 1, k))
-            val iu = kMap / 5
-            val iv = kMap - iu * 5
-            val su = (iu - 2) * 0.2
-            val sv = (iv - 2) * 0.2
-            val bRaw = bFc + stepT1 * su + stepT2 * sv
+            val bRaw = if (isSeg) {
+              val segOff = select(k == 25, -0.33333334, select(k == 26, -0.16666667, select(k == 27, 0.16666667, 0.33333334)))
+              bFc + stepN * segOff
+            } else {
+              val kMap = select(k == 0, 12, select(k <= 12, k - 1, k))
+              val iu = kMap / 5
+              val iv = kMap - iu * 5
+              val su = (iu - 2) * 0.2
+              val sv = (iv - 2) * 0.2
+              bFc + stepT1 * su + stepT2 * sv
+            }
             val bPt = sdfFoldBodyPointPhi(bRaw, brickDims.symAxis, brickGeom.symValue, demiOff)
             val (inFine, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
             val (useFine, phiFine) = if (inFine) {
@@ -2523,16 +2530,19 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
                 + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
               (cwx.x * s0 + cwx.y * s1 + cwx.z * s2) + skAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
             }
-            if (k == 0 && ph >= faceBand) {
-              (25.0, true)
+            if (isSeg) {
+              (sAcc, (fcM.min(ph), done))
+            } else if (k == 0 && ph >= faceBand) {
+              (25.0, (ph, true))
             } else if (k == 0 && ph <= -faceBand) {
-              (0.0, true)
+              (0.0, (ph, true))
             } else {
-              (sAcc + (0.5 + ph * invD5).clamp(0.0, 1.0), false)
+              val nextFc = select(k == 0, ph, fcM)
+              (sAcc + (0.5 + ph * invD5).clamp(0.0, 1.0), (nextFc, false))
             }
           }
         }
-        val faceOpen = fSum * 0.04
+        val faceOpen = select(phi > 0.0 && fcMinAx <= 0.0, 0.0, fSum * 0.04)
         openAcc + Vec3(select(ax == 0, faceOpen, 0.0), select(ax == 1, faceOpen, 0.0), select(ax == 2, faceOpen, 0.0))
       }
     }
@@ -2892,7 +2902,7 @@ kernel def sk5_stretched_vof_vel_step[N](
   val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
   val wCic = cfg._1._1._2._1.im.clamp(0.0, 1.0)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val (opQX, opQY, opQZ, a0, volCell, volEff, dxyzBuf) = gSt.map { st =>
+  val (opQX, opQY, opQZ, a0, volCell, volEff, dxyzBuf, bodyCut) = gSt.map { st =>
     val cL = st.c._1
     val dL = st.c._2
     val actL = skSActVof(st.c)
@@ -2928,25 +2938,19 @@ kernel def sk5_stretched_vof_vel_step[N](
 
     val vc = cutCellVol(dL) / dxRef3
     val ve = skCellVolFrac(cL._1._2.im) * vc
-    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, vc, ve, dL)
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, vc, ve, dL, skStretchedBodyCutMask(st))
   }.toBufs
 
   val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
   val nSub: I32 = vofAdaptiveSubcycles(maxCo)
   val invN: F32 = 1.0 / (nSub * 1.0)
-
-  val qW = opQX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val qS = opQY.shift3d(dims, (0, -1, 0), Halo.Periodic)
-  val qB = opQZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
-  val divQ = View.map(opQX, qW, opQY, qS, opQZ, qB) { (ex, wx, ny, sy, tz, bz) =>
-    ((ex.im - wx.im) + (ny.im - sy.im) + (tz.im - bz.im)) * invN
-  }
+  val divQRaw = vofStretchedDivQSub(volCell, opQX, opQY, opQZ, dims, invN)
 
   val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
     val aSt = aCur.stencil6(dims, Halo.Periodic)
-    val divVol = cicsamStretchedMulesDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volEff.view, opQX, opQY, opQZ, dims, wCic, invN)
-    View.map(gSt, aSt, divVol, divQ, volEff) { (st, ast, dv, dq, ve) =>
-      skStretchedAlphaSubstep(ast, st, dv, dq, ve, cfg, sea)
+    val divVol = cicsamStretchedMulesAdvDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volEff.view, bodyCut.view, divQRaw, opQX, opQY, opQZ, dims, wCic, invN)
+    View.map(gSt, aSt, divVol, volEff) { (st, ast, dv, ve) =>
+      skStretchedAlphaSubstep(ast, st, dv, 0.0, ve, cfg, sea)
     }.toBuf
   }
 
