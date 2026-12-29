@@ -24,58 +24,23 @@ import stdlib.vec.*
 import stdlib.sdf_brick.*
 
 // Smooth C1 cubic open-fraction aperture with precomputed `inv2Eps = 0.5 / eps.max(1e-12)`.
-def hwgSmoothOpenInv[T: Float](phi: T, inv2Eps: T): T = {
-  val halfT: T = 0.5
-  val t = (phi * inv2Eps + halfT).clamp(0.0, 1.0)
-  t * t * (3.0 - 2.0 * t)
-}
+def hwgSmoothOpenInv[T: Float](phi: T, inv2Eps: T): T = sdfSmoothOpenInv(phi, inv2Eps)
 
 // Smooth C1 cubic open-fraction aperture: 0 for phi <= -eps, 1 for phi >= +eps.
 def hwgSmoothOpen[T: Float](phi: T, eps: T): T = {
   val halfT: T = 0.5
   val epsFloor: T = selectPrec(1.0e-6, 1.0e-12)
-  hwgSmoothOpenInv(phi, halfT / eps.max(epsFloor))
+  sdfSmoothOpenInv(phi, halfT / eps.max(epsFloor))
 }
 
-// Symmetric 4-point positive-weight C1 smooth quadrature on a linear triangle (a, b, c)
-// (centroids of the 4 congruent sub-triangles: exact for degree-1 contours, C1-smooth, zero division).
-def hwgTriOpen4[T: Float](a: T, b: T, c: T, inv2Eps: T): T = {
-  val third: T = 0.3333333333333333
-  val twoThird: T = 0.6666666666666666
-  val sixth: T = 0.16666666666666666
-  val q: T = 0.25
-  val s0 = hwgSmoothOpenInv(third * (a + b + c), inv2Eps)
-  val s1 = hwgSmoothOpenInv(twoThird * a + sixth * (b + c), inv2Eps)
-  val s2 = hwgSmoothOpenInv(twoThird * b + sixth * (a + c), inv2Eps)
-  val s3 = hwgSmoothOpenInv(twoThird * c + sixth * (a + b), inv2Eps)
-  q * (s0 + s1 + s2 + s3)
-}
+// Symmetric 4-point positive-weight C1 smooth quadrature on a linear triangle (a, b, c).
+def hwgTriOpen4[T: Float](a: T, b: T, c: T, inv2Eps: T): T = sdfTriOpen4(a, b, c, inv2Eps)
 
 // Direct 5-point (exact face center pC + 4 exact face corners c00..c01) 4-triangle fan
-// smooth cut-face open-area fraction: resolves thin bows, sterns, and y=0 medial-axis cusps
-// without cell-center averaging error while remaining C1-smooth and bitwise symmetric via `.shift3d`.
-// Exact saturation fast-path: whenever all 5 vertices lie in `[+eps, +inf)` or `(-inf, -eps]`,
-// every sub-triangle centroid saturates `hwgSmoothOpenInv` to exact 1.0 or 0.0 with zero derivative.
+// smooth cut-face open-area fraction (delegated to `stdlib.sdf_brick.sdfFan4SmoothOpen`).
 def hwgFan4Open[T: Float](pC: T, c00: T, c10: T, c11: T, c01: T, eps: T): T = {
   val epsFloor: T = selectPrec(1.0e-6, 1.0e-12)
-  val epsSafe = eps.max(epsFloor)
-  val pMin = pC.min(c00).min(c10).min(c11).min(c01)
-  val pMax = pC.max(c00).max(c10).max(c11).max(c01)
-  if (pMin >= epsSafe) {
-    1.0
-  } else if (pMax <= -epsSafe) {
-    0.0
-  } else {
-    val q: T = 0.25
-    val halfT: T = 0.5
-    val inv2Eps = halfT / epsSafe
-    q * (
-      hwgTriOpen4(pC, c00, c10, inv2Eps) +
-      hwgTriOpen4(pC, c10, c11, inv2Eps) +
-      hwgTriOpen4(pC, c11, c01, inv2Eps) +
-      hwgTriOpen4(pC, c01, c00, inv2Eps)
-    )
-  }
+  sdfFan4SmoothOpen(pC, c00, c10, c11, c01, eps.max(epsFloor))
 }
 
 // Analytical derivative of `hwgSmoothOpenInv(phi, inv2Eps)` wrt `phi` (exact C1, 0 outside `(-eps, +eps)`).

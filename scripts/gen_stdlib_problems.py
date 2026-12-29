@@ -2622,6 +2622,153 @@ def main():
         _build_plic32_case([0.04, 0.05, 0.06, 0.07], [0.045, 0.055, 0.065, 0.075], [0.035, 0.045, 0.055, 0.065], 0.05, uniform_vel=False, add_div=True),
     ]
 
+    # --- std33_hydro_shared (@grad) ---
+    def _eval_std33(pt, x_g, u_body, omega, quat, wave_p, wave_ang, sdf_p, fan5):
+        (amp, k), ((w_om, depth), (grav, z_pt)) = wave_p
+        psi, cos_b, sin_b = wave_ang
+        phi, (grad, fine_sp) = sdf_p
+        (p_c, c00), ((c10, c11), (c01, eps)) = fan5
+        r = (pt[0] - x_g[0], pt[1] - x_g[1], pt[2] - x_g[2])
+        v_pt = (
+            u_body[0] + (omega[1] * r[2] - omega[2] * r[1]),
+            u_body[1] + (omega[2] * r[0] - omega[0] * r[2]),
+            u_body[2] + (omega[0] * r[1] - omega[1] * r[0]),
+        )
+        rt = _q_rot_t(quat)
+        r_pt = tuple(sum(rt[j][i] * r[j] for j in range(3)) for i in range(3))
+        amp_phi = grav * amp / max(w_om, 1.0e-12)
+        c_inv_den = (amp_phi * k) / (1.0 + math.exp(-2.0 * k * depth))
+        fs = (amp * math.cos(psi), amp_phi * math.sin(psi))
+        c_ekz = c_inv_den * math.exp(k * z_pt)
+        e2kzh = math.exp(-2.0 * k * (z_pt + depth))
+        uh = c_ekz * (1.0 + e2kzh) * math.cos(psi)
+        uz = c_ekz * (1.0 - e2kzh) * math.sin(psi)
+        v_orb = (uh * cos_b, uh * sin_b, uz)
+        g2 = grad[0] ** 2 + grad[1] ** 2 + grad[2] ** 2
+        if phi <= 0.0 and g2 < 0.25:
+            side = 1.0 if pt[1] >= x_g[1] else -1.0
+            pt_side = (pt[0], pt[1] + side * 1.5 * fine_sp[1], pt[2])
+        else:
+            pt_side = pt
+        step = phi / max(g2, 0.25)
+        pt_proj = (pt_side[0] - step * grad[0], pt_side[1] - step * grad[1], pt_side[2] - step * grad[2])
+        if g2 > 1.0e-24:
+            inv_m = 1.0 / math.sqrt(g2)
+            n_hat = (grad[0] * inv_m, grad[1] * inv_m, grad[2] * inv_m)
+        else:
+            n_hat = (0.0, 0.0, 1.0)
+
+        def _sm_inv(v, inv2e):
+            t = min(1.0, max(0.0, v * inv2e + 0.5))
+            return t * t * (3.0 - 2.0 * t)
+
+        def _tri4(a, b, c, inv2e):
+            return 0.25 * (
+                _sm_inv((a + b + c) / 3.0, inv2e)
+                + _sm_inv((2.0 / 3.0) * a + (1.0 / 6.0) * (b + c), inv2e)
+                + _sm_inv((2.0 / 3.0) * b + (1.0 / 6.0) * (a + c), inv2e)
+                + _sm_inv((2.0 / 3.0) * c + (1.0 / 6.0) * (a + b), inv2e)
+            )
+
+        p_min = min(p_c, c00, c10, c11, c01)
+        p_max = max(p_c, c00, c10, c11, c01)
+        if p_min >= eps:
+            op_fan = 1.0
+        elif p_max <= -eps:
+            op_fan = 0.0
+        else:
+            inv2e = 0.5 / eps
+            op_fan = 0.25 * (
+                _tri4(p_c, c00, c10, inv2e)
+                + _tri4(p_c, c10, c11, inv2e)
+                + _tri4(p_c, c11, c01, inv2e)
+                + _tri4(p_c, c01, c00, inv2e)
+            )
+        return (v_pt, r_pt, fs, v_orb, pt_proj, n_hat, op_fan)
+
+    std33_cases = [
+        # Smooth interior cut-face + regular normal (away from thin-hull branch)
+        (
+            (0.45, 0.18, -0.09),
+            (0.10, 0.02, -0.03),
+            (1.25, -0.15, 0.08),
+            (0.14, -0.22, 0.09),
+            _q_norm((0.985, 0.08, -0.11, 0.09)),
+            ((0.04, 2.1), ((4.5, 1.8), (9.81, -0.12))),
+            (0.73, -0.8660254037844386, 0.5),
+            (0.015, ((0.22, 0.91, -0.35), (0.01, 0.01, 0.01))),
+            ((0.004, -0.012), ((0.018, 0.021), (-0.006, 0.03))),
+        ),
+        # Interior thin-bow point triggering sideways centreplane guard (phi < 0, |grad| < 0.5)
+        (
+            (-0.32, 0.012, -0.14),
+            (0.0, 0.0, -0.05),
+            (0.85, 0.04, -0.06),
+            (-0.08, 0.15, -0.05),
+            _q_norm((0.992, -0.05, 0.09, -0.06)),
+            ((0.03, 1.6), ((3.9, 2.4), (9.81, -0.25))),
+            (1.42, -1.0, 0.0),
+            (-0.008, ((0.18, 0.21, -0.14), (0.012, 0.008, 0.01))),
+            ((-0.005, 0.011), ((-0.014, 0.008), (0.002, 0.025))),
+        ),
+    ]
+    std33_tests = []
+    for c33 in std33_cases:
+        pt, x_g, u_body, omega, quat, wave_p, wave_ang, sdf_p, fan5 = c33
+        v_pt, r_pt, fs, v_orb, pt_proj, n_hat, op_fan = _eval_std33(*c33)
+        jq = jpair(jpair(quat[0], quat[1]), jpair(quat[2], quat[3]))
+        jwp = jpair(jpair(wave_p[0][0], wave_p[0][1]), jpair(jpair(wave_p[1][0][0], wave_p[1][0][1]), jpair(wave_p[1][1][0], wave_p[1][1][1])))
+        jsp = jpair(sdf_p[0], jpair(j_v3(sdf_p[1][0]), j_v3(sdf_p[1][1])))
+        jfan = jpair(jpair(fan5[0][0], fan5[0][1]), jpair(jpair(fan5[1][0][0], fan5[1][0][1]), jpair(fan5[1][1][0], fan5[1][1][1])))
+        std33_tests.append({
+            "in": [j_v3(pt), j_v3(x_g), j_v3(u_body), j_v3(omega), jq, jwp, j_v3(wave_ang), jsp, jfan],
+            "out": jpair(
+                jpair(j_v3(v_pt), j_v3(r_pt)),
+                jpair(jpair(jpair(fs[0], fs[1]), j_v3(v_orb)), jpair(jpair(j_v3(pt_proj), j_v3(n_hat)), op_fan)),
+            ),
+        })
+
+    # --- std34_sdf_thin_helpers (primal) ---
+    std34_cases = [
+        # (uCoord, nAxis, hint, minPt, maxPt, bPt, segJ, ((phi, fcM), (dN, rawOpen)))
+        (4.28, 16, 4, (-1.0, 0.0, -0.5), (1.0, 0.5, 0.2), (0.2, 0.1, -0.1), 0, ((0.02, -0.002), (0.05, 0.65))),
+        (5.12, 16, 4, (-1.0, 0.0, -0.5), (1.0, 0.5, 0.2), (1.2, 0.1, -0.1), 1, ((0.02, 0.008), (0.05, 0.72))),
+        (2.85, 16, 4, (-1.0, 0.0, -0.5), (1.0, 0.5, 0.2), (0.0, 0.5, 0.2), 2, ((0.02, 0.030), (0.05, 0.80))),
+        (11.40, 16, 3, (-1.0, 0.0, -0.5), (1.0, 0.5, 0.2), (-1.1, 0.0, 0.0), 3, ((-0.01, -0.005), (0.05, 0.40))),
+    ]
+    std34_tests = []
+    for u_c, n_ax, hint, min_p, max_p, b_p, seg_j, ((phi_s, fc_m), (d_n, raw_op)) in std34_cases:
+        max_idx = n_ax - 1
+        u_cl = min(max(u_c, 0.0), float(max_idx))
+        i_node = min(max_idx, int(math.floor(u_cl + 0.5)))
+        s = u_cl - i_node
+        w = (0.5 * (0.5 - s) ** 2, 0.75 - s * s, 0.5 * (0.5 + s) ** 2)
+        inside = (
+            min_p[0] <= b_p[0] <= max_p[0]
+            and min_p[1] <= b_p[1] <= max_p[1]
+            and min_p[2] <= b_p[2] <= max_p[2]
+        )
+        s_off = (-0.33333334, -0.16666667, 0.16666667, 0.33333334)[seg_j]
+        s_dist = 0.33333334 if seg_j in (0, 3) else 0.16666667
+        skip = not (phi_s > 0.0 and fc_m > 0.0 and fc_m <= 1.45 * s_dist * d_n)
+        op_s = 0.0 if (phi_s > 0.0 and fc_m <= 0.0) else raw_op
+        std34_tests.append({
+            "in": [
+                u_c,
+                jint(n_ax),
+                jint(hint),
+                j_v3(min_p),
+                j_v3(max_p),
+                j_v3(b_p),
+                jint(seg_j),
+                jpair(jpair(phi_s, fc_m), jpair(d_n, raw_op)),
+            ],
+            "out": jpair(
+                jpair(jint(i_node + 1), j_v3(w)),
+                jpair(jpair(inside, skip), jpair(s_off, jpair(s_dist, op_s))),
+            ),
+        })
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2694,6 +2841,8 @@ def main():
         {"id": "std30_stretched_cutcell", "max_dispatches": 28, "max_w_dyn": 8000.0, "tests": std30_tests},
         {"id": "std31_gcibm_stretched", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std31_tests},
         {"id": "std32_stretched_plic_vof", "max_dispatches": 32, "max_w_dyn": 23500.0, "tests": std32_tests},
+        {"id": "std33_hydro_shared", "max_dispatches": 1, "max_w_dyn": 2500.0, "tests": std33_tests},
+        {"id": "std34_sdf_thin_helpers", "max_dispatches": 1, "max_w_dyn": 300.0, "tests": std34_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

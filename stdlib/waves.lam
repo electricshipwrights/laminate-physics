@@ -376,3 +376,42 @@ def stokesSeaEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave, sea) = {
   val prghP = rhoWater * gravZ * etaP * (epPlusEm / den.im) * aWave
   (aWave, (velP + velS, prghP + rhoWater * gravZ * pS * aWave))
 }
+
+// Finite-depth linear Airy free-surface potential amplitude `g * A / omega` (shared by `lam_hullwave`
+// and VOF wave-kinematics callers).
+def waveAiryPhiAmp(amp, omega, grav) = grav * amp / omega.max(1.0e-12)
+
+// Overflow-free finite-depth Airy orbital-velocity prefactor
+//   `(g * A / omega * k) / (1 + exp(-2 * k * depth))`
+// matching `cosh(k*(z + h)) / cosh(k*h)` and `sinh(k*(z + h)) / cosh(k*h)` when multiplied by
+// `exp(k * z) * (1 +- exp(-2 * k * (z + depth)))`.
+def waveAiryOrbScale(amp, k, omega, depth, grav) = {
+  val waveC = waveAiryPhiAmp(amp, omega, grav) * k
+  val e2kh = (-2.0 * k * depth).exp
+  waveC / (1.0 + e2kh)
+}
+
+// Linear Airy free-surface target `Complex(eta, phi)` at phase `psi = kx*x + ky*y + phBase`:
+//   `eta = amp * cos(psi)`, `phi = ampPhi * sin(psi)`.
+def waveAiryFreeSurf(amp, ampPhi, psi) = {
+  val cs = psi.cis
+  Complex(amp * cs.re, ampPhi * cs.im)
+}
+
+// Overflow-free finite-depth linear Airy horizontal & vertical orbital velocity `Complex(uh, uz)`
+// at vertical elevation `z <= 0` and phase `psi`:
+//   `uh = cInvDen * exp(k*z) * (1 + exp(-2*k*(z + h))) * cos(psi)`
+//   `uz = cInvDen * exp(k*z) * (1 - exp(-2*k*(z + h))) * sin(psi)`
+def waveAiryOrbitalHZ(cInvDen, k, depth, z, psi) = {
+  val cs = psi.cis
+  val ekz = (k * z).exp
+  val e2kzh = (-2.0 * k * (z + depth)).exp
+  val cEkz = cInvDen * ekz
+  Complex(cEkz * (1.0 + e2kzh) * cs.re, cEkz * (1.0 - e2kzh) * cs.im)
+}
+
+// Finite-depth linear Airy 3D orbital velocity vector `(uh * cosB, uh * sinB, uz)`.
+def waveAiryOrbitalVel(cInvDen, k, depth, z, cosB, sinB, psi) = {
+  val hz = waveAiryOrbitalHZ(cInvDen, k, depth, z, psi)
+  Vec3(hz.re * cosB, hz.re * sinB, hz.im)
+}

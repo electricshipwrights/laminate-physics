@@ -1532,50 +1532,20 @@ def skGet4F(v: SkF4, j: I32): F32 =
 def skGet4B(v: SkB4, j: I32): Bool =
   select(j == 0, v._1._1, select(j == 1, v._1._2, select(j == 2, v._2._1, v._2._2)))
 
-def skQuadWeightsFromS(s: F32): Vec3[F32] = {
-  val a = 0.5 - s
-  val b = 0.5 + s
-  Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
-}
+def skQuadWeightsFromS(s: F32): Vec3[F32] = quadWeightsFromS(s)
 
-// Bit-exact hinted 1D node lookup `(iNode in [0, nAxis - 1], uClamped)`: tests `hint`, `hint+1`, `hint-1`
-// in 2-4 float compares before falling back to hardware `.floorI32`.
-def skNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) = {
-  val maxIdx = nAxis - 1
-  val hiF = (maxIdx * 1.0).clamp(0.0, 65535.0)
-  val uClamped = uCoord.clamp(0.0, hiF)
-  val uHalf = uClamped + 0.5
-  val hF = hint * 1.0
-  val hp1F = (hint + 1) * 1.0
-  if (uHalf >= hF && uHalf < hp1F) {
-    (hint, uClamped)
-  } else if (uHalf >= hp1F && uHalf < (hint + 2) * 1.0) {
-    (select(hint + 1 > maxIdx, maxIdx, hint + 1), uClamped)
-  } else if (hint > 0 && uHalf >= (hint - 1) * 1.0 && uHalf < hF) {
-    (hint - 1, uClamped)
-  } else {
-    val iRaw = uHalf.floorI32
-    (select(iRaw > maxIdx, maxIdx, iRaw), uClamped)
-  }
-}
+// Bit-exact hinted 1D node lookup (delegated to `stdlib.sdf_brick.sdfNodeIdxHinted`).
+def skNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) =
+  sdfNodeIdxHinted(uCoord, nAxis, hint)
 
-def skQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) = {
-  val (iNode, uClamped) = skNodeIdxHinted(uCoord, nAxis, hint)
-  (iNode + 1, skQuadWeightsFromS(uClamped - iNode * 1.0))
-}
+def skQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) =
+  quadBasis1DPhiHint(uCoord, nAxis, hint)
 
-def skAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 = {
-  val ex = sdfAxisOvershoot(bPt.x, minPt.x, maxPt.x)
-  val ey = sdfAxisOvershoot(bPt.y, minPt.y, maxPt.y)
-  val ez = sdfAxisOvershoot(bPt.z, minPt.z, maxPt.z)
-  val ext2 = ex.sq + ey.sq + ez.sq
-  if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
-}
+def skAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 =
+  sdfAabbDistBox(minPt, maxPt, bPt)
 
 def skInBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): Bool =
-  bPt.x >= minPt.x && bPt.x <= maxPt.x
-    && bPt.y >= minPt.y && bPt.y <= maxPt.y
-    && bPt.z >= minPt.z && bPt.z <= maxPt.z
+  sdfInBox(minPt, maxPt, bPt)
 
 def skFoilSeedDualAt(section: H105Params[F32], u: F32): SkH105SeedPT = {
   val c = h105Resolve(section)
@@ -2445,14 +2415,13 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
         val (fSum, (fcMinAx, _)) = (0 until 29).foldLeft((0.0, (phi, false))) { (st, k) =>
           val (sAcc, (fcM, done)) = st
           val isSeg = k >= 25
-          val segDist = select(k == 25 || k == 28, 0.33333334, 0.16666667)
-          val segSkip = isSeg && !(phi > 0.0 && fcM > 0.0 && !done && fcM <= 1.45 * segDist * dN)
+          val segDist = sdfThinSheetSegDist(k - 25)
+          val segSkip = isSeg && sdfThinSheetCanSkip(phi, fcM, done, segDist, dN)
           if ((done && !isSeg) || segSkip) {
             st
           } else {
             val bRaw = if (isSeg) {
-              val segOff = select(k == 25, -0.33333334, select(k == 26, -0.16666667, select(k == 27, 0.16666667, 0.33333334)))
-              bFc + stepN * segOff
+              bFc + stepN * sdfThinSheetSegOff(k - 25)
             } else {
               val kMap = select(k == 0, 12, select(k <= 12, k - 1, k))
               val iu = kMap / 5
@@ -2542,7 +2511,7 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
             }
           }
         }
-        val faceOpen = select(phi > 0.0 && fcMinAx <= 0.0, 0.0, fSum * 0.04)
+        val faceOpen = sdfThinSheetSealOpen(phi, fcMinAx, fSum * 0.04)
         openAcc + Vec3(select(ax == 0, faceOpen, 0.0), select(ax == 1, faceOpen, 0.0), select(ax == 2, faceOpen, 0.0))
       }
     }

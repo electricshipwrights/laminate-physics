@@ -16,6 +16,7 @@ import stdlib.vof.*
 import stdlib.turbulence.*
 import stdlib.waves.*
 import stdlib.cutcell.*
+import stdlib.rigid6dof.*
 
 def isAtmOf(bc) = select(bc < -1.75, 1.0, 0.0)
 def isFluidDomOf(bc) = select(bc > -1.125, 1.0, 0.0)
@@ -91,29 +92,10 @@ def hullBodyVel(pos, cfg) = {
   val cg = hull19._2._1._1
   val vCg = hull19._2._2._1
   val omega = hull19._2._2._2
-  vCg + omega.cross(pos - cg)
+  rigidPointVel(pos, cg, vCg, omega)
 }
 
-def quatRotTranspose(q1, q2) = {
-  val qw = q1.re
-  val qx = q1.im
-  val qy = q2.re
-  val qz = q2.im
-  val xx = qx.sq
-  val yy = qy.sq
-  val zz = qz.sq
-  val xy = qx * qy
-  val xz = qx * qz
-  val yz = qy * qz
-  val wx = qw * qx
-  val wy = qw * qy
-  val wz = qw * qz
-  Mat3(
-    Vec3(1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)),
-    Vec3(2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)),
-    Vec3(2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy)),
-  )
-}
+def quatRotTranspose(q1, q2) = Quat2x2(q1, q2).toRotTranspose
 
 def hullSdfPhiBody(pb, cfg) = {
   val geom6 = cfg._2._1

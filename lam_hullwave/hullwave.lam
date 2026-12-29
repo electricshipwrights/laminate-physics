@@ -69,43 +69,15 @@ def hwSeriesAvg(a, b) = {
   if (s > 1.0e-24) { (a * b) / s } else { 0.0 }
 }
 
-// Guarded Newton projection step onto the zero level set phi_sdf = 0:
-//   x_next = x - (phi / max(|grad|^2, 0.25)) * grad
-def hwNewtonStep(pt, phi, grad) = {
-  val g2 = (grad.x * grad.x + grad.y * grad.y + grad.z * grad.z).max(0.25)
-  val step = phi / g2
-  Vec3(pt.x - step * grad.x, pt.y - step * grad.y, pt.z - step * grad.z)
-}
+// Guarded Newton projection step onto the zero level set phi_sdf = 0 (delegated to `stdlib.sdf_brick`).
+def hwNewtonStep(pt, phi, grad) = sdfNewtonStep(pt, phi, grad)
 
-// Issue #87 thin-hull centreplane guard: if an interior point has a weak SDF gradient (|grad| < 0.5),
-// step 1.5 fine brick cells away from the symmetry plane before running Newton projection.
-def hwSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing) = {
-  val g2 = grad.x * grad.x + grad.y * grad.y + grad.z * grad.z
-  val weak = phi <= 0.0 && g2 < 0.25
-  if (weak && symAxis == 1) {
-    val side = select(pt.y >= cg.y + symValue, 1.0, -1.0)
-    Vec3(pt.x, pt.y + side * 1.5 * fineSpacing.y, pt.z)
-  } else if (weak && symAxis == 0) {
-    val side = select(pt.x >= cg.x + symValue, 1.0, -1.0)
-    Vec3(pt.x + side * 1.5 * fineSpacing.x, pt.y, pt.z)
-  } else if (weak && symAxis == 2) {
-    val side = select(pt.z >= cg.z + symValue, 1.0, -1.0)
-    Vec3(pt.x, pt.y, pt.z + side * 1.5 * fineSpacing.z)
-  } else {
-    pt
-  }
-}
+// Issue #87 thin-hull centreplane guard (delegated to `stdlib.sdf_brick`).
+def hwSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing) =
+  sdfThinHullSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing)
 
-// Normalizes a 3D SDF gradient to a unit outward normal (falling back to (0, 0, 1) if degenerate).
-def hwUnitNormal(grad) = {
-  val g2 = grad.x * grad.x + grad.y * grad.y + grad.z * grad.z
-  if (g2 > 1.0e-24) {
-    val invMag = 1.0 / g2.sqrt
-    Vec3(grad.x * invMag, grad.y * invMag, grad.z * invMag)
-  } else {
-    Vec3(0.0, 0.0, 1.0)
-  }
-}
+// Normalizes a 3D SDF gradient to a unit outward normal (delegated to `stdlib.sdf_brick`).
+def hwUnitNormal(grad) = sdfUnitNormal(grad)
 
 // Hinted value-only 1D C1 quadratic B-spline stencil: checks exact floor offsets [-2..+2] around `iHint`
 // in O(1) float comparisons before falling back to `floorNonNegFast` — 100% bit-identical to `quadBasis1DPhi`.
@@ -128,10 +100,7 @@ def hwQuadBasis1DPhiHint(uCoord, nAxis, iHint) = {
     floorNonNegFast(uSh, nAxis)
   }
   val iNode = if (iRaw > maxIdx) { maxIdx } else if (iRaw < 0) { 0 } else { iRaw }
-  val s = uClamped - iNode
-  val a = 0.5 - s
-  val b = 0.5 + s
-  (iNode, Vec3(0.5 * a * a, 0.75 - s * s, 0.5 * b * b))
+  (iNode, quadWeightsFromS(uClamped - iNode))
 }
 
 // Inline 3x3x3 quadratic B-spline value + gradient contraction helpers (zero Arr(27) allocation).

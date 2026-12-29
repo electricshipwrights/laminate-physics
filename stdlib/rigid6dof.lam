@@ -57,6 +57,13 @@ def quatMul(a, b) = {
 // Body-to-world rotation matrix `R` (transpose of `q.toRotTranspose`).
 def quatToRot(q) = q.toRotTranspose.transpose
 
+// Rigid-body world-frame velocity of point `pt` on a body with CG `xG`, linear velocity `uBody`,
+// and angular velocity `omega`: `V(pt) = uBody + omega x (pt - xG)`.
+def rigidPointVel(pt, xG, uBody, omega) = {
+  val r = pt - xG
+  uBody + omega.cross(r)
+}
+
 // 9-term odd Horner polynomial for `atan(u)` on `|u| <= tan(pi/12) = 0.26795`
 // (< 7e-13 max error in F64, <= 2 ULP in F32, zero `if` branches for compact `@grad` codegen).
 def atanPoly9(u) = {
