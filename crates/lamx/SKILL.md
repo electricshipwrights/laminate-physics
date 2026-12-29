@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -11,7 +11,7 @@ Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) f
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | view | all)
+lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 ```
 
@@ -83,5 +83,8 @@ lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,1
 lamx --json seakeeping irregular --preset s175 --hs 4.0 --tp 10.0 --heading-deg 135 --speed 8.0
 lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0 --wave-amp 0.02
+lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40
+lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20
+lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 --stretched -o /tmp/study/amc_polar.table.json
 lamx view status
 ```
