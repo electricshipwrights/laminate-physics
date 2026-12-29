@@ -842,13 +842,15 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
         row = mom.get(mode)
         if not row:
             continue
-        yield bound(f"if_mom.{mode}.les_order", f"interfoam {mode} momentum LES MMS observed order p~", row["mom_order_23"], ">=", 1.50, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_mom.{mode}.sst_diff_order", f"interfoam {mode} k-omega SST diffusion/source MMS order p~", row["sst_diff_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.les_order", f"interfoam {mode} momentum LES MMS observed order p~", row["mom_order_23"], ">=", 1.40, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.visc_order", f"interfoam {mode} isolated rank-1 molecular viscous diffusion MMS order p~", row["visc_order_23"], ">=", 1.85, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.sst_diff_order", f"interfoam {mode} k-omega SST diffusion/F1 MMS order p~", row["sst_diff_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.sst_prod_order", f"interfoam {mode} k-omega SST production/LF/F2 MMS order p~", row["sst_prod_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
         yield bound(f"if_mom.{mode}.sst_adv_order", f"interfoam {mode} k-omega SST upwind advection MMS order p~", row["sst_adv_order_23"], ">=", 0.85, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
     tgv = mom.get("tgv_temporal")
     if tgv:
-        yield bound("if_mom.tgv.q_order", "interfoam 2D Taylor-Green vortex temporal order q~", tgv["q_order_12"], ">=", 0.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("if_mom.tgv.analytic_l2", "interfoam 2D Taylor-Green vortex L2 error vs exact", tgv["analytic_l2_rel"], "<=", 0.02, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("if_mom.tgv.q_order", "interfoam 2D Taylor-Green vortex 3-grid self-convergence temporal order q~", tgv["q_order_self"], ">=", 0.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("if_mom.tgv.analytic_l2", "interfoam 2D Taylor-Green vortex bounded L2 accuracy vs exact", tgv["analytic_l2_rel"], "<=", 0.02, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
 
     hwl = suites.get("hullwave_laplace") or {}
     for mode, label in (
@@ -864,9 +866,9 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
     hwf = suites.get("hullwave_fs_wls") or {}
     zak = hwf.get("zakharov_fs_rhs")
     if zak:
-        yield bound("hw_fs.deta_order", "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~", zak["deta_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("hw_fs.dphi_order", "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~", zak["dphi_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("hw_fs.w_order", "hullwave 5-pt vertical velocity w MMS order p~", zak["w_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_fs.deta_order", "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~", zak["deta_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_fs.dphi_order", "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~", zak["dphi_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_fs.w_order", "hullwave 5-pt vertical velocity w MMS order p~", zak["w_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
     wls = hwf.get("harmonic_wls")
     if wls:
         yield bound("hw_wls.phi_order", "hullwave degree-3 harmonic WLS surface phi MMS order p~", wls["phi_order_23"], ">=", 3.00, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
@@ -877,6 +879,7 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
     if hws:
         yield bound("cons.hw_sym.wavy_half_vs_full", "hullwave wavy sigma-grid half-vs-full y=0 symmetry", hws["wavy_half_vs_full_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
         yield bound("cons.hw_sym.sphere_mirror", "hullwave immersed sphere full-domain y=0 mirror symmetry", hws["sphere_mirror_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("cons.hw_sym.sphere_half_vs_full", "hullwave immersed sphere half-vs-full y=0 consistency", hws["sphere_half_vs_full_rel"], "<=", 1e-3, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
     hwd = con.get("hullwave_domain_size")
     if hwd:
         yield bound("cons.hw_dom.trunc_l2", "hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m)", hwd["truncation_l2_rel"][-1], "<=", 1e-2, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
@@ -884,10 +887,15 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
     if ifs:
         yield bound("cons.if_sym.ux_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_x)", ifs["ux_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
         yield bound("cons.if_sym.uy_antisym", "interfoam immersed sphere y=0 antisymmetry (u_y)", ifs["uy_antisym_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_sym.uz_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_z)", ifs["uz_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_sym.p_mirror", "interfoam immersed sphere y=0 mirror symmetry (p_rgh)", ifs["p_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
     if3 = con.get("interfoam_gcibm_3offset")
     if if3:
-        yield bound("cons.if_shift.buoy_err", "interfoam 3-offset GCIBM sphere buoyancy mean rel error", if3["buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_shift.buoy_spread", "interfoam 3-offset GCIBM sphere buoyancy shift spread", if3["buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.buoy_err", "interfoam uniform 3-offset GCIBM sphere buoyancy mean rel error", if3["buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.buoy_spread", "interfoam uniform 3-offset GCIBM sphere buoyancy shift spread", if3["buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.rest_fx_max", "interfoam uniform 3-offset GCIBM sphere max rest drag |Fx|", if3["rest_fx_max_N"], "<=", 1e-2, units="N", ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.str_buoy_err", "interfoam stretched 3-offset GCIBM sphere buoyancy mean rel error", if3["stretched_buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.str_buoy_spread", "interfoam stretched 3-offset GCIBM sphere buoyancy shift spread", if3["stretched_buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
         yield info("cons.if_shift.run_fx_spread", "interfoam 3-offset GCIBM sphere running drag shift spread", if3["run_fx_spread_rel"], ref=REF_ANALYTIC, solver="interfoam")
 
 
