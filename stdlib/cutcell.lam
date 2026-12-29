@@ -254,3 +254,62 @@ def gcibmGhostMirrorStretched(
   val oz = (dzIp / select(dzIp >= 0.0, distZp, distZm).max(1.0e-12)).clamp(-1.0, 1.0)
   (Vec3(ox, oy, oz), (dG / dIp, (dG, dIp)))
 }
+
+// Shared octant neighbor index helper for connectivity-masked 2x2x2 GCIBM fluid interpolation.
+// Returns `(((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ)))`.
+def gcibmOctantIdx(idx, dims, off) = {
+  val (nx, ny, nz) = dims
+  val yz = ny * nz
+  val ix = idx / yz
+  val rem = idx % yz
+  val iy = rem / nz
+  val iz = rem % nz
+  val sxPos = off.x >= 0.0
+  val syPos = off.y >= 0.0
+  val szPos = off.z >= 0.0
+  val ix1 = select(sxPos, select(ix + 1 < nx, ix + 1, 0), select(ix > 0, ix - 1, nx - 1))
+  val iy1 = select(syPos, select(iy + 1 < ny, iy + 1, 0), select(iy > 0, iy - 1, ny - 1))
+  val iz1 = select(szPos, select(iz + 1 < nz, iz + 1, 0), select(iz > 0, iz - 1, nz - 1))
+  val needXY = off.x != 0.0 && off.y != 0.0
+  val needXZ = off.x != 0.0 && off.z != 0.0
+  val needYZ = off.y != 0.0 && off.z != 0.0
+  val needXYZ = needXY && off.z != 0.0
+  (
+    (((ix1 * ny + iy1) * nz + iz, (ix1 * ny + iy) * nz + iz1), ((ix * ny + iy1) * nz + iz1, (ix1 * ny + iy1) * nz + iz1)),
+    ((needXY, needXZ), (needYZ, needXYZ)),
+  )
+}
+
+// Stretched-grid fluid-side GCIBM outward normal & projected wetted area (`(nHat, (dArea, anyCut))`)
+// with thin-sheet medial-axis protection across cut faces (`lam_interfoam` & `lam_seakeeping`).
+def gcibmStretchedCutNormalArea(
+  phiC, pxm, pxp, pym, pyp, pzm, pzp,
+  phi2, dC, dXm, dXp, dYm, dYp, dZm, dZp,
+  cutXm, cutXp, cutYm, cutYp, cutZm, cutZp,
+) = {
+  val anyCut = cutXm || cutXp || cutYm || cutYp || cutZm || cutZp
+  if (!anyCut) {
+    (Vec3(0.0, 0.0, 0.0), (0.0, false))
+  } else {
+    val ((pxm2, pxp2), ((pym2, pyp2), (pzm2, pzp2))) = phi2
+    val badXm = cutXm && (pxm > 0.0 || pxm2 > 0.0)
+    val badXp = cutXp && (pxp > 0.0 || pxp2 > 0.0)
+    val badYm = cutYm && (pym > 0.0 || pym2 > 0.0)
+    val badYp = cutYp && (pyp > 0.0 || pyp2 > 0.0)
+    val badZm = cutZm && (pzm > 0.0 || pzm2 > 0.0)
+    val badZp = cutZp && (pzp > 0.0 || pzp2 > 0.0)
+
+    val nHat = gcibmFluidNormalStretched(
+      phiC, pxm, pxp, pym, pyp, pzm, pzp,
+      cutFaceDist(dXm, dC.x), cutFaceDist(dC.x, dXp),
+      cutFaceDist(dYm, dC.y), cutFaceDist(dC.y, dYp),
+      cutFaceDist(dZm, dC.z), cutFaceDist(dC.z, dZp),
+      badXm, badXp, badYm, badYp, badZm, badZp,
+    )
+    val cx = select(cutXm, 1.0, 0.0) + select(cutXp, 1.0, 0.0)
+    val cy = select(cutYm, 1.0, 0.0) + select(cutYp, 1.0, 0.0)
+    val cz = select(cutZm, 1.0, 0.0) + select(cutZp, 1.0, 0.0)
+    val dArea = cx * nHat.x.abs * (dC.y * dC.z) + cy * nHat.y.abs * (dC.x * dC.z) + cz * nHat.z.abs * (dC.x * dC.y)
+    (nHat, (dArea, true))
+  }
+}

@@ -260,6 +260,42 @@ def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
   phi * qFace
 }
 
+// Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction
+// (shared by `lam_interfoam` and `lam_seakeeping` cut-cell momentum predictors):
+//   - In single-phase water (`wQuick -> 1.0`), uses bounded QUICK/LUST (`0.375 * dDn + 0.125 * dUp`,
+//     clamped within `25%` of `|dq|` around `[min(qL, qR), max(qL, qR)]`) so smooth leading-edge
+//     velocity peaks are not clipped back to 1st-order upwind.
+//   - Across sharp 833:1 air-water interfaces (`wQuick -> 0.0`), smoothly blends to monotone
+//     2nd-order Monotonized-Central (MC) TVD for bounded free-surface transport.
+def vofQuickCflWeight(coF) = {
+  val c1 = (0.5 * coF + (coF - 0.65).posPart * 1.45).min(1.0)
+  1.0 - c1
+}
+
+def vofQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQuick) = {
+  val qD = select(pos, qL, qR)
+  val dDn = select(pos, dq, -dq)
+  val dUp = select(pos, dupPos, dupNeg)
+  val s = select(dUp >= 0.0, 1.0, -1.0)
+  val a = s * dUp
+  val b = (s * dDn).posPart
+  val qTvd = qD + wF * s * (a.min(b).min(0.25 * (a + b)))
+  val qQuickRaw = qD + wF * (0.375 * dDn + 0.125 * dUp)
+  val qLo = qL.min(qR) - 0.25 * dq.abs
+  val qHi = qL.max(qR) + 0.25 * dq.abs
+  val qQuick = qQuickRaw.clamp(qLo, qHi)
+  lerp(qTvd, qQuick, wQuick)
+}
+
+def vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF, wQuick) = {
+  val pos = uFn >= 0.0
+  Vec3(
+    vofQuickTvdFaceScalar(qL.x, qR.x, dq.x, dupPos.x, dupNeg.x, pos, wF, wQuick),
+    vofQuickTvdFaceScalar(qL.y, qR.y, dq.y, dupPos.y, dupNeg.y, pos, wF, wQuick),
+    vofQuickTvdFaceScalar(qL.z, qR.z, dq.z, dupPos.z, dupNeg.z, pos, wF, wQuick),
+  )
+}
+
 // ============================================================================
 // 3D Geometric VOF (PLIC / Scardovelli-Zaleski 2000 + MYC Normal) Primitives
 // ============================================================================
