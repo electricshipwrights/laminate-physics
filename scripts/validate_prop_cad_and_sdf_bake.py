@@ -2,10 +2,10 @@
 """
 Validation, Fixture Generator, & Metal GPU Benchmark for `.lamp`-Ready CAD & SDF Bake Corpora:
   - `lam_sdf_brick/sdf_mesh_bake.lay` (`geom.sdf_mesh_bake`)
-  - `lam_hullwave/prop_cad.lay`       (`hydro.prop_cad`)
+  - `lam_cad/prop_cad.lay`       (`hydro.prop_cad`)
 
 1. Generates verified fixture JSONs (`lam_sdf_brick/problems_mesh_bake.json`,
-   `lam_hullwave/problems_prop_cad.json`) for VM/C99/Metal/Swift CI parity.
+   `lam_cad/problems_prop_cad.json`) for VM/C99/Metal/Swift CI parity.
 2. Verifies exact numerical parity between `prop_cad.lay` (C99) and Python
    `export_propeller_cad_and_verify.py` on the real 5-blade `Opt-B` propeller:
      - 3D suction/pressure blade surface points (`< 1e-11 mm`)
@@ -255,7 +255,7 @@ def verify_prop_cad_parity_and_gen_fixtures(lam_bin: str, out_fixture_path: str)
     class PropTriF32(ctypes.Structure):
         _fields_ = [("a", Vec3F32), ("b", Vec3F32), ("c", Vec3F32)]
 
-    corpus = os.path.join(ROOT, "lam_hullwave", "prop_cad.lay")
+    corpus = os.path.join(ROOT, "lam_cad", "prop_cad.lay")
     with tempfile.TemporaryDirectory(prefix="prop_cad_val_") as td:
         lib_surf = compile_c_so(lam_bin, corpus, "prop_cad_blade_surfaces_f64", td)
         lib_fit = compile_c_so(lam_bin, corpus, "prop_cad_bspline_fit_f64", td)
@@ -647,7 +647,7 @@ def main():
     if args.gen_fixtures:
         generate_mesh_bake_fixtures(os.path.join(ROOT, "lam_sdf_brick", "problems_mesh_bake.json"))
         results["prop_cad"] = verify_prop_cad_parity_and_gen_fixtures(
-            lam_bin, os.path.join(ROOT, "lam_hullwave", "problems_prop_cad.json")
+            lam_bin, os.path.join(ROOT, "lam_cad", "problems_prop_cad.json")
         )
     if args.bench_gpu:
         results["sdf_mesh_bake_metal"] = benchmark_gpu_sdf_mesh_bake(lam_bin)

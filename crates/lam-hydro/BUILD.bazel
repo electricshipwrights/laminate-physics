@@ -10,7 +10,7 @@ rust_library(
         "//bazel:lam_rt",
         "//crates/lam-artifacts:lam_artifacts",
         "//crates/lam-opt:lam_opt",
-        "//lam_hydro:hull_cad_rust",
+        "//lam_cad:hull_cad_rust",
         "//lam_hydro:hydrostatics_rust",
         "@crates//:schemars",
         "@crates//:serde",

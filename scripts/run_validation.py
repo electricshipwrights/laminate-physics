@@ -11,9 +11,9 @@ Metal `df64`/`f32` GPU) against:
           + Wieselsberger rigid-lid / zero-potential free-surface duality (VALIDATION #20)
           + extreme G2 geometry checks (thin foil panel, near-waterline, transom corner)
   [hydro]
-    - H1. Analytical Wigley exact hydrostatics V, z_CB, BM_L (VALIDATION #1A, `m1_hull_hydro_bml`)
-    - H2. Scribanti (1904) wall-sided box barge GZ(5..25 deg), GM_0, BM_L (VALIDATION #19, `m1` + `g5`)
-    - H3. Southampton NPL 10-model Report 71 hydrostatics Cb & slenderness (VALIDATION #34, `m1`)
+    - H1. Analytical Wigley exact hydrostatics V, z_CB, BM_T, BM_L, A_wp (VALIDATION #1A, `hydro_mesh_eval`)
+    - H2. Scribanti (1904) wall-sided box barge GZ(5..25 deg), GM_0, BM_T, BM_L (VALIDATION #19, `hydro_mesh_eval` + `hydro_mesh_gz_curve`)
+    - H3. Southampton NPL 10-model Report 71 hydrostatics Cb & slenderness (VALIDATION #34, `hydro_mesh_eval`)
   [kochin]
     - K1. Thin Wigley (B/L=0.02) vs exact Michell (1898) integral (VALIDATION #1B, `<= 0.6%`)
     - K2. Standard Wigley (L=2.5m) vs Kajitani et al. (1983) / ITTC (VALIDATION #2)
@@ -292,7 +292,7 @@ def eval_kochin_rw(
     else:
         flat_quads = [c for q in quads for p in q for c in p]
         q9_c, flt_k1 = cache.run(
-            "lam_kochin/kochin.lay",
+            "archive/lam_kochin/kochin.lay",
             "k1_quad_gauss9",
             flat_quads + gl9_grid_flat() + [0.0],
             dims={"P": P},
@@ -301,7 +301,7 @@ def eval_kochin_rw(
         require(flt_k1 == 0, f"k1_quad_gauss9 C99 fault=0x{flt_k1:x}")
         if "metal" in backends:
             q9_m, flt_k1m = cache.run(
-                "lam_kochin/kochin.lay",
+                "archive/lam_kochin/kochin.lay",
                 "k1_quad_gauss9",
                 flat_quads + gl9_grid_flat() + [0.0],
                 dims={"P": P},
@@ -333,7 +333,7 @@ def eval_kochin_rw(
     out: dict[str, float] = {}
     for bk in backends:
         res, flt = cache.run(
-            "lam_kochin/kochin.lay",
+            "archive/lam_kochin/kochin.lay",
             "k4_wave_resistance",
             in_vals,
             dims={"P": P, "W": 1, "M": M},
@@ -348,62 +348,61 @@ def eval_kochin_rw(
 # Suite 1: Analytic Closed-Form Single-Panel & Duality Checks
 # =============================================================================
 
-def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[str]:
+def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict, include_kochin: bool = False) -> list[str]:
     failures: list[str] = []
     print("=== Suite A: Tight Closed-Form Analytic Single-Panel & Duality Checks ===")
 
-    # A1. Exact single-panel Kochin Fourier-Laplace integral
-    # Vertical rectangular panel [x0, x1] x [z0, z1] at y = y0 with unit source strength (aSig = area).
-    # Sized so kappa*dz <= 0.4 across all 16 modes where 3x3 Gauss-Legendre is exact to < 1e-10.
-    x0, x1 = 0.70, 0.80
-    z0, z1 = -0.38, -0.30
-    y0 = 0.35
-    quad_rect = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]
-    area = (x1 - x0) * (z1 - z0)
+    if include_kochin:
+        # A1. Exact single-panel Kochin Fourier-Laplace integral (archived archive/lam_kochin)
+        # Vertical rectangular panel [x0, x1] x [z0, z1] at y = y0 with unit source strength (aSig = area).
+        # Sized so kappa*dz <= 0.4 across all 16 modes where 3x3 Gauss-Legendre is exact to < 1e-10.
+        x0, x1 = 0.70, 0.80
+        z0, z1 = -0.38, -0.30
+        y0 = 0.35
+        quad_rect = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]
+        area = (x1 - x0) * (z1 - z0)
 
-    q9_c, flt = cache.run(
-        "lam_kochin/kochin.lay",
-        "k1_quad_gauss9",
-        [c for p in quad_rect for c in p] + gl9_grid_flat() + [0.0],
-        dims={"P": 1},
-        backend="c",
-    )
-    require(flt == 0, f"A1 k1_quad_gauss9 C99 fault=0x{flt:x}")
-    nu = 9.80665 / (5.0 * 5.0)
-    sigmas = [0.05 + 0.18 * i for i in range(16)]
-    M = len(sigmas)
-    # Note: PanelCoeffs5 stores aSig = area * sigma; quadGauss9 weights sum to 1.0 (normalized),
-    # so panelModeEval computes aSig * sum(w_q * exp(k*z) * cis(-kx*x -/+ ky*y)) = sigma * integral_S ...
-    bp_flat = [area, 0.0, 0.0, 0.0, 0.0] + q9_c
-    in_k3 = bp_flat + [0.0] * 8 + [nu, 1.0, 0.0] + sigmas
+        q9_c, flt = cache.run(
+            "archive/lam_kochin/kochin.lay",
+            "k1_quad_gauss9",
+            [c for p in quad_rect for c in p] + gl9_grid_flat() + [0.0],
+            dims={"P": 1},
+            backend="c",
+        )
+        require(flt == 0, f"A1 k1_quad_gauss9 C99 fault=0x{flt:x}")
+        nu = 9.80665 / (5.0 * 5.0)
+        sigmas = [0.05 + 0.18 * i for i in range(16)]
+        M = len(sigmas)
+        bp_flat = [area, 0.0, 0.0, 0.0, 0.0] + q9_c
+        in_k3 = bp_flat + [0.0] * 8 + [nu, 1.0, 0.0] + sigmas
 
-    exact_flat: list[float] = []
-    for sig in sigmas:
-        kappa = nu + sig * sig
-        kx = math.sqrt(nu * kappa)
-        ky = sig * math.sqrt(kappa)
-        iz = (math.exp(kappa * z1) - math.exp(kappa * z0)) / kappa
-        ix = (cmath.exp(-1j * kx * x1) - cmath.exp(-1j * kx * x0)) / (-1j * kx)
-        ep = iz * ix * cmath.exp(-1j * ky * y0)
-        em = iz * ix * cmath.exp(+1j * ky * y0)
-        exact_flat.extend([ep.real, ep.imag, em.real, em.imag])
+        exact_flat: list[float] = []
+        for sig in sigmas:
+            kappa = nu + sig * sig
+            kx = math.sqrt(nu * kappa)
+            ky = sig * math.sqrt(kappa)
+            iz = (math.exp(kappa * z1) - math.exp(kappa * z0)) / kappa
+            ix = (cmath.exp(-1j * kx * x1) - cmath.exp(-1j * kx * x0)) / (-1j * kx)
+            ep = iz * ix * cmath.exp(-1j * ky * y0)
+            em = iz * ix * cmath.exp(+1j * ky * y0)
+            exact_flat.extend([ep.real, ep.imag, em.real, em.imag])
 
-    res_by_bk = {}
-    for bk in backends:
-        out_k3, flt_k3 = cache.run("lam_kochin/kochin.lay", "k3_kochin_spectrum", in_k3, dims={"P": 1, "W": 1, "M": M}, backend=bk)
-        res_by_bk[bk] = out_k3
-        err_exact = max_vec_rel_err(out_k3, exact_flat, floor=1e-10)
-        ok = (flt_k3 == 0) and (err_exact < 1e-7)
-        status = "PASS" if ok else "FAIL"
-        print(f"  [{status}] A1 single-panel Kochin exact integral ({bk:5s}): max_rel={err_exact:.3e}, fault=0x{flt_k3:x}")
-        if not ok:
-            failures.append(f"A1 Kochin single-panel ({bk}): err={err_exact:.3e}, fault=0x{flt_k3:x}")
-    if "c" in res_by_bk and "metal" in res_by_bk:
-        par = max_vec_rel_err(res_by_bk["metal"], res_by_bk["c"], floor=1e-10)
-        ok = par < gates["G2_backend_parity_rel"]
-        print(f"  [{'PASS' if ok else 'FAIL'}] A1 Metal df64 vs C99 parity: max_rel={par:.3e}")
-        if not ok:
-            failures.append(f"A1 Metal vs C99 parity: {par:.3e}")
+        res_by_bk = {}
+        for bk in backends:
+            out_k3, flt_k3 = cache.run("archive/lam_kochin/kochin.lay", "k3_kochin_spectrum", in_k3, dims={"P": 1, "W": 1, "M": M}, backend=bk)
+            res_by_bk[bk] = out_k3
+            err_exact = max_vec_rel_err(out_k3, exact_flat, floor=1e-10)
+            ok = (flt_k3 == 0) and (err_exact < 1e-7)
+            status = "PASS" if ok else "FAIL"
+            print(f"  [{status}] A1 single-panel Kochin exact integral ({bk:5s}): max_rel={err_exact:.3e}, fault=0x{flt_k3:x}")
+            if not ok:
+                failures.append(f"A1 Kochin single-panel ({bk}): err={err_exact:.3e}, fault=0x{flt_k3:x}")
+        if "c" in res_by_bk and "metal" in res_by_bk:
+            par = max_vec_rel_err(res_by_bk["metal"], res_by_bk["c"], floor=1e-10)
+            ok = par < gates["G2_backend_parity_rel"]
+            print(f"  [{'PASS' if ok else 'FAIL'}] A1 Metal df64 vs C99 parity: max_rel={par:.3e}")
+            if not ok:
+                failures.append(f"A1 Metal vs C99 parity: {par:.3e}")
 
     # A2. Exact single-panel Katz-Plotkin / Hess-Smith square-panel potential on normal axis
     # Square [-a, a]^2 in z = 0 plane, normal +z (0, 0, 1).
@@ -557,144 +556,100 @@ def pad_stations9(stations: list[tuple[float, list[tuple[float, float]]]]) -> li
 
 
 def run_hydro_suite(cache: KernelCache, backends: list[str], baselines: dict, gates: dict) -> list[str]:
-    failures: list[str] = []
-    print("=== Suite H: Hydrostatics Validation (VALIDATION #1A, #19, #34) ===")
+    import gen_lam_hydro as h_ref
 
-    # H1. VALIDATION #1A — Exact Analytical Wigley Hull (L=10m, B=1.0m, T=0.625m) via m1_hull_hydro_bml
+    failures: list[str] = []
+    print("=== Suite H: Mesh SE(3) Hydrostatics Validation (VALIDATION #1A, #19, #34) ===")
+
+    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+
+    # H1. VALIDATION #1A — Exact Analytical Wigley Hull (L=10m, B=1.0m, T=0.625m) via hydro_mesh_eval
     L, B, T = 10.0, 1.0, 0.625
     b_w = baselines["m1_baselines"]["wigley_hydrostatics"]
-    # Build 101 stations x 8-vertex CCW cross-sections (keel + 3 port + 1 deck-port/starboard + 3 starboard = 8 pts)
-    # Use parabolic z-samples on [-T, 0] + tiny freeboard cap above zwl=0 so polygon is closed above waterline.
-    S = 101
-    hull_flat: list[float] = []
-    z_fracs = [-1.0, -0.75, -0.40, 0.0]  # 4 levels from keel to waterline
-    for i in range(S):
-        x = -0.5 * L + L * (i / (S - 1))
-        fx = max(0.0, 1.0 - (2.0 * x / L) ** 2)
-        # 8-vertex symmetric CCW polygon (keel -> stbd -> deck -> port):
-        # (0, -T), (y1, z1), (y2, z2), (y3, 0), (y3, 0.2), (-y3, 0.2), (-y3, 0), (-y2, z2) -- wait keep exact symmetry!
-        # Exact 8-vertex symmetric polygon:
-        # 0: (0, -T), 1: (+y1, z1), 2: (+y2, z2), 3: (+y3, 0.0), 4: (+y3, 0.1), 5: (-y3, 0.1), 6: (-y3, 0.0), 7: (-y1, z1) -> keep symmetric!
-        # Symmetric 7-vertex polygon padded to 8:
-        # (0, -T), (+y1, -0.7*T), (+y2, -0.35*T), (+y3, 0.05), (-y3, 0.05), (-y2, -0.35*T), (-y1, -0.7*T)
-        # Better: 8 exact symmetric vertices (no freeboard waste; waterline is zwl=0, cap at z=+0.05):
-        # 0:(0,-T), 1:(+y1,-0.75T), 2:(+y2,-0.40T), 3:(+y3,0.0), 4:(-y3,0.0) -- wait: if top edge is AT zwl=0, clipping at zwl=0 works cleanest when top is slightly above zwl!
-        # With 7 symmetric points: keel + 2 intermediate + 2 waterline-above (at +0.01 with y=y_wl) + 2 intermediate = 7 pts -> pad 8th!
-        # Wait: let's use exact Simpson-optimal z levels for parabolic section y(z) = (B/2)*fx*(1 - (z/T)^2):
-        # With 3 sub-intervals on [-T, 0], polygon area of parabola with vertices at z = -T, -2T/3, -T/3, 0 has error 1/(3^2) = 1.85%!
-        # Wait: 4 intervals on [-T, 0] would need 9 vertices, so with 8 vertices we have 3 intervals per side (keel + 2 mid + wl_stbd + wl_port + 2 mid = 7 pts -> 8th is redundant).
-        # WAIT: if zwl = 0.0 and polygon top edge is at z = +0.0001 with y = y_wl, then we get 3 sub-intervals:
-        # Let's check: with 3 uniform sub-intervals on y(z)=1-z^2, trapezoidal area = (2/3)*(1 - 1/(2*3^2)) = 0.6296 vs 0.6667 (-5.5%!).
-        # Oh! That's because an 8-vertex polygon only has 3 linear segments per side of a curved parabola!
-        # Wait: with optimal Chebyshev/Gauss-Lobatto z placement for a parabola: z/T = -1, -0.6667, -0.3333, 0 -> trapezoidal error is (1/6)*sum(dz_k^3) / (2/3) = (1/4)*(1/9) = 2.78% (wait: for f(z)=1-z^2, error per interval [a,b] is (b-a)^3/6, total for 3 equal intervals is 3*(1/27)/6 = 1/54, relative error = (1/54)/(2/3) = 1/36 = 2.78%!).
-        # Even better: check BOTH:
-        #  (a) Exact 8-vertex polygonal Wigley (analytic polygonal section integral vs m1_hull_hydro_bml -> < 1e-4)
-        #  (b) Note the 8-vertex curved-section discretization floor (~2.78% on V, while Awp & BM_L depend only on waterline breadth y(0) so Awp is exact to O(1/S^2) ~ 0.01%!)
-        y_wl = 0.5 * B * fx
-        z1, z2 = -2.0 * T / 3.0, -T / 3.0
-        y1 = y_wl * (1.0 - (z1 / T) ** 2)
-        y2 = y_wl * (1.0 - (z2 / T) ** 2)
-        poly = [
-            (0.0, -T),
-            (y1, z1),
-            (y2, z2),
-            (y_wl, 0.0),
-            (y_wl, 0.05),
-            (-y_wl, 0.05),
-            (-y_wl, 0.0),
-            (-y2, z2),
-        ]
-        # Wait: above has 8 pts asymmetric (missing (-y1, z1))! Use 7 symmetric pts:
-        # (0, -T), (y1, z1), (y2, z2), (y_wl, 1e-4), (-y_wl, 1e-4), (-y2, z2), (-y1, z1) -> 7 symmetric pts!
-        poly = [
-            (0.0, -T),
-            (y1, z1),
-            (y2, z2),
-            (y_wl, 1e-6),
-            (-y_wl, 1e-6),
-            (-y2, z2),
-            (-y1, z1),
-        ]
-        hull_flat.append(x)
-        hull_flat.extend(pad_poly8(poly))
-
-    # Exact volume/zCB/BM_L of the 7-vertex piecewise-linear Wigley section (3 equal dz=T/3 intervals):
-    # A_sec_poly = (2/3)*(1 - 1/36) * B * T * fx = (35/54) * B * T * fx  => V_poly = (35/36) * V_exact
-    # Exact waterplane I_L is IDENTICAL to smooth Wigley (only depends on y_wl = 0.5*B*fx), so BM_L_poly = (36/35) * BM_L_exact!
-    v_poly_exact = (35.0 / 36.0) * b_w["V_exact_m3"]
-    bml_poly_exact = (36.0 / 35.0) * b_w["BML_exact_m"]
-    # Exact z_CB of 3-interval trapezoid on y(z)=1-(z/T)^2:
-    # sum over 3 intervals of int z*y_lin(z) dz / int y_lin(z) dz
-    sec_pts_z = [-1.0, -2.0 / 3.0, -1.0 / 3.0, 0.0]
-    sec_pts_y = [1.0 - z * z for z in sec_pts_z]
-    a_num = sum(0.5 * (sec_pts_y[k] + sec_pts_y[k + 1]) * (sec_pts_z[k + 1] - sec_pts_z[k]) for k in range(3))
-    mz_num = sum(
-        (sec_pts_z[k + 1] - sec_pts_z[k])
-        * (sec_pts_y[k] * (2 * sec_pts_z[k] + sec_pts_z[k + 1]) + sec_pts_y[k + 1] * (sec_pts_z[k] + 2 * sec_pts_z[k + 1]))
-        / 6.0
-        for k in range(3)
-    )
-    zcb_poly_exact = (mz_num / a_num) * T
-
+    wigley_tris = h_ref.make_wigley_tris(L, B, T, 0.375, n_x=40, n_z=16)
+    wigley_flat = h_ref.flatten_tris(wigley_tris)
     res_h1 = {}
     for bk in backends:
-        out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hull_flat + [0.0, 0.0], dims={"S": S}, backend=bk)
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_eval",
+            wigley_flat + id_pose,
+            dims={"NT": len(wigley_tris)},
+            backend=bk,
+        )
         res_h1[bk] = out
-        vol, cbx, cby, cbz, bml = out
-        ev = rel_err(vol, v_poly_exact)
-        ev_smooth = (vol - b_w["V_exact_m3"]) / b_w["V_exact_m3"]
-        ez = rel_err(cbz, zcb_poly_exact)
-        eb = rel_err(bml, bml_poly_exact)
-        ok = (flt == 0) and (ev < 5e-4) and (ez < 5e-4) and (eb < 5e-4) and (abs(cbx) < 1e-12) and (abs(cby) < 1e-12)
+        vol, cbx, cby, cbz, swet, awp, cfx, cfy, bmt, bml, vol_tot = out
+        ev = rel_err(vol, b_w["V_exact_m3"])
+        ez = rel_err(cbz, b_w["zCB_exact_m"])
+        eb = rel_err(bml, b_w["BML_exact_m"])
+        ok = (
+            (flt == 0)
+            and (ev < 5e-3)
+            and (ez < 5e-3)
+            and (eb < 5e-3)
+            and (abs(cbx) < 1e-12)
+            and (abs(cby) < 1e-12)
+            and (vol_tot > vol)
+        )
         print(
-            f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley M1 hydrostatics ({bk:5s}, S={S}, 7-vtx poly): "
-            f"V={vol:.6f} (vs 7-vtx exact {v_poly_exact:.6f}: {ev:.2e}; vs smooth analytic {b_w['V_exact_m3']:.4f}: {ev_smooth:+.2%}), "
-            f"zCB={cbz:.6f} (poly_err={ez:.2e}), BM_L={bml:.4f} (poly_err={eb:.2e})"
+            f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley Mesh Hydrostatics ({bk:5s}, NT={len(wigley_tris)}): "
+            f"V={vol:.6f} (exact {b_w['V_exact_m3']:.6f}: {ev:.2e}), "
+            f"zCB={cbz:.6f} ({ez:.2e}), BM_L={bml:.4f} ({eb:.2e}), BM_T={bmt:.4f}, A_wp={awp:.4f}"
         )
         if not ok:
-            failures.append(f"H1 Wigley M1 ({bk}): ev={ev:.2e}, ez={ez:.2e}, eb={eb:.2e}")
+            failures.append(f"H1 Wigley Mesh ({bk}): ev={ev:.2e}, ez={ez:.2e}, eb={eb:.2e}")
     if "c" in res_h1 and "metal" in res_h1:
         par = max_vec_rel_err(res_h1["metal"], res_h1["c"], 1e-10)
         ok = par < gates["G2_backend_parity_rel"]
-        print(f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley M1 Metal df64 vs C99 parity: max_rel={par:.3e}")
+        print(f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley Mesh Metal df64 vs C99 parity: max_rel={par:.3e}")
         if not ok:
             failures.append(f"H1 Metal vs C99 parity: {par:.3e}")
 
     # H2. VALIDATION #19 — Scribanti (1904) Exact Wall-Sided Box Barge (L=6m, B=2m, T=0.5m, F=0.5m, zCG=0)
-    # Fits EXACTLY in 4 vertices x 2 stations (0% geometric discretization error!)
     b_sc = baselines["m1_baselines"]["scribanti_box_barge"]
-    box_poly = [(-1.0, -0.5), (1.0, -0.5), (1.0, 0.5), (-1.0, 0.5)]
-    box_stations = [(-3.0, box_poly), (3.0, box_poly)]
-    box_flat_2 = [-3.0] + pad_poly8(box_poly) + [3.0] + pad_poly8(box_poly)
-    box_flat_9 = pad_stations9(box_stations)
+    box_tris = h_ref.make_box_tris(-3.0, 3.0, -1.0, 1.0, -0.5, 0.5)
+    box_flat = h_ref.flatten_tris(box_tris)
 
-    # H2a: m1_hull_hydro_bml exact V, zCB, BM_L
+    # H2a: hydro_mesh_eval exact V, zCB, BM_T, BM_L
     for bk in backends:
-        out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", box_flat_2 + [0.0, 0.0], dims={"S": 2}, backend=bk)
-        vol, cbx, cby, cbz, bml = out
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_eval",
+            box_flat + id_pose,
+            dims={"NT": len(box_tris)},
+            backend=bk,
+        )
+        vol, cbx, cby, cbz, swet, awp, cfx, cfy, bmt, bml, vol_tot = out
         ev = rel_err(vol, b_sc["V_exact_m3"])
         ez = rel_err(cbz, b_sc["zCB_exact_m"])
-        eb = rel_err(bml, b_sc["BML_exact_m"])
-        ok = (flt == 0) and (max(ev, ez, eb) < 1e-10)
+        ebt = rel_err(bmt, b_sc["BMT_exact_m"])
+        ebl = rel_err(bml, b_sc["BML_exact_m"])
+        ok = (flt == 0) and (max(ev, ez, ebt, ebl) < 1e-10)
         print(
-            f"  [{'PASS' if ok else 'FAIL'}] H2a Scribanti Box M1 ({bk:5s}): "
-            f"V={vol:.6f}, zCB={cbz:.6f}, BM_L={bml:.6f} (max_err={max(ev,ez,eb):.2e})"
+            f"  [{'PASS' if ok else 'FAIL'}] H2a Scribanti Box Mesh ({bk:5s}): "
+            f"V={vol:.6f}, zCB={cbz:.6f}, BM_T={bmt:.6f}, BM_L={bml:.6f} (max_err={max(ev,ez,ebt,ebl):.2e})"
         )
         if not ok:
-            failures.append(f"H2a Scribanti M1 ({bk}): max_err={max(ev,ez,eb):.2e}")
+            failures.append(f"H2a Scribanti Mesh ({bk}): max_err={max(ev,ez,ebt,ebl):.2e}")
 
-    # H2b: g5_batch_2dof_eq exact Scribanti GZ(phi) at 5, 10, 15, 20, 25 deg
+    # H2b: hydro_mesh_gz_curve exact Scribanti GZ(phi) at 5, 10, 15, 20, 25 deg
     heels_deg = [5.0, 10.0, 15.0, 20.0, 25.0]
     heels_rad = [math.radians(d) for d in heels_deg]
-    # Note: in hydrostatics.lam, kg is height above z=0 (zCG = 0.0 -> kg = 0.0), lcg = 0.0, targetVol = 6.0
-    g5_in = box_flat_9 + [0.0, 0.0, 6.0] + heels_rad
+    gz_in = box_flat + id_pose + heels_rad + [b_sc["V_exact_m3"]]
     res_h2b = {}
     for bk in backends:
-        out, flt = cache.run("lam_hydro/hydrostatics.lay", "g5_batch_2dof_eq", g5_in, dims={"H": len(heels_rad)}, backend=bk)
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_gz_curve",
+            gz_in,
+            dims={"NT": len(box_tris), "H": len(heels_rad)},
+            backend=bk,
+        )
         res_h2b[bk] = out
         max_gz_err = 0.0
         for idx, deg in enumerate(heels_deg):
-            zwl_s, theta_s, gz_s = out[3 * idx : 3 * idx + 3]
+            # MeshGzPoint = [phi, dz, trim, gz, pose(10)]
+            gz_s = out[14 * idx + 3]
             phi = math.radians(deg)
             gz_exact = math.sin(phi) * (b_sc["GM0_exact_m"] + 0.5 * b_sc["BMT_exact_m"] * (math.tan(phi) ** 2))
             max_gz_err = max(max_gz_err, rel_err(gz_s, gz_exact))
@@ -713,65 +668,32 @@ def run_hydro_suite(cache: KernelCache, backends: list[str], baselines: dict, ga
     with open(os.path.join(LIT_DIR, "southampton_npl_r71.json")) as f:
         npl = json.load(f)
     L_npl = npl["L_m"]
-    xs_n = npl["x_over_L"]
+    xs_n = [-0.5 * L_npl + xoL * L_npl for xoL in npl["x_over_L"]]
     zs_n = npl["z_over_T"]
     hb_n = npl["half_breadth_over_half_beam"]
-    # Sample 4 submerged z-levels per station (keel, 1/3, 2/3, wl) -> 7 symmetric vertices
     max_cb_err = 0.0
     max_slend_err = 0.0
     for m_name, m_spec in npl["models"].items():
         B_m = L_npl / m_spec["LB"]
         T_m = B_m / m_spec["BT"]
-        st_flat: list[float] = []
-        for si, xoL in enumerate(xs_n):
-            x = -0.5 * L_npl + xoL * L_npl
-            row = hb_n[si]
-            # Find keel z/T and sample 3 levels below z/T = 1.0 (waterline)
-            # In southampton_npl_r71.json, z_over_T = 0 is keel baseline, z_over_T = 1.0 is DWL!
-            # Wait: let's sample at z_over_T indices below 1.0 (e.g. keel, 0.33, 0.67, 1.02)
-            def y_at_zt(zt: float) -> float:
-                # linear interp on zs_n
-                for k in range(len(zs_n) - 1):
-                    if zs_n[k] <= zt <= zs_n[k + 1]:
-                        t = (zt - zs_n[k]) / (zs_n[k + 1] - zs_n[k])
-                        return 0.5 * B_m * (row[k] + t * (row[k + 1] - row[k]))
-                return 0.5 * B_m * row[-1]
-
-            zk_n = 1.0
-            for zv, yv in zip(zs_n, row):
-                if yv > 1e-4:
-                    zk_n = min(zv, 1.0)
-                    break
-            if zk_n >= 0.99:
-                poly = [(0.0, 0.01), (1e-6, 0.01), (1e-6, 0.02), (-1e-6, 0.02)]
-            else:
-                z0 = (zk_n - 1.0) * T_m
-                z1 = (zk_n + (1.0 - zk_n) / 3.0 - 1.0) * T_m
-                z2 = (zk_n + 2.0 * (1.0 - zk_n) / 3.0 - 1.0) * T_m
-                y1 = y_at_zt(zk_n + (1.0 - zk_n) / 3.0)
-                y2 = y_at_zt(zk_n + 2.0 * (1.0 - zk_n) / 3.0)
-                yw = y_at_zt(1.0)
-                poly = [
-                    (0.0, z0),
-                    (y1, z1),
-                    (y2, z2),
-                    (yw, 1e-5),
-                    (-yw, 1e-5),
-                    (-y2, z2),
-                    (-y1, z1),
-                ]
-            st_flat.append(x)
-            st_flat.extend(pad_poly8(poly))
-        out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st_flat + [0.0, 0.0], dims={"S": len(xs_n)}, backend="c")
-        require(flt == 0, f"H3 m1_hull_hydro_bml ({m_name}) fault=0x{flt:x}")
+        zs_m = [(zt - 1.0) * T_m for zt in zs_n]
+        hb_m = [[0.5 * B_m * v for v in row] for row in hb_n]
+        npl_tris = h_ref.offset_table_to_closed_tris(xs_n, zs_m, hb_m, z_cap=None)
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_eval",
+            h_ref.flatten_tris(npl_tris) + id_pose,
+            dims={"NT": len(npl_tris)},
+            backend="c",
+        )
+        require(flt == 0, f"H3 hydro_mesh_eval ({m_name}) fault=0x{flt:x}")
         vol = out[0]
         cb = vol / (L_npl * B_m * T_m)
         slend = L_npl / (vol ** (1.0 / 3.0))
         max_cb_err = max(max_cb_err, rel_err(cb, npl["Cb"]))
         max_slend_err = max(max_slend_err, rel_err(slend, m_spec["slenderness"]))
-    # 7-vertex polygonal section discretization on round-bilge NPL sections is within ~3% on Cb / ~1% on L/Vol^(1/3)
     ok_h3 = (max_cb_err < 0.04) and (max_slend_err < 0.015)
-    print(f"  [{'PASS' if ok_h3 else 'FAIL'}] H3 Southampton NPL 10-model series (m1_hull_hydro_bml): max_Cb_rel={max_cb_err:.3%}, max_slend_rel={max_slend_err:.3%}")
+    print(f"  [{'PASS' if ok_h3 else 'FAIL'}] H3 Southampton NPL 10-model series (hydro_mesh_eval): max_Cb_rel={max_cb_err:.3%}, max_slend_rel={max_slend_err:.3%}")
     if not ok_h3:
         failures.append(f"H3 NPL 10-model hydrostatics: Cb_rel={max_cb_err:.3%}, slend_rel={max_slend_err:.3%}")
 
@@ -959,7 +881,7 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
 
     def _run_kochin(bk: str):
         def _fn(entry: str, vals: list[float], dims: dict[str, int]) -> list[float]:
-            out, flt = cache.run("lam_kochin/kochin.lay", entry, vals, dims=dims, backend=bk)
+            out, flt = cache.run("archive/lam_kochin/kochin.lay", entry, vals, dims=dims, backend=bk)
             require(flt == 0, f"K5 {entry} ({bk}) fault=0x{flt:x}")
             return out
         return _fn
@@ -1015,7 +937,7 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
     in_mesh_rw = qm_flat + gl_ctx + wake_dummy + wave_params + sw_flat
     rw_ad = {}
     for bk in backends:
-        out, flt = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", in_mesh_rw, dims={"P": P, "W": 1, "M": M}, backend=bk)
+        out, flt = cache.run("archive/lam_ad/kochin_ad.lay", "kochinMeshRw", in_mesh_rw, dims={"P": P, "W": 1, "M": M}, backend=bk)
         require(flt == 0, f"AD1a kochinMeshRw ({bk}) fault=0x{flt:x}")
         rw_ad[bk] = out[0]
     err_k4 = rel_err(rw_ad["c"], rw_k4["c"])
@@ -1027,17 +949,17 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
 
     # AD1b: Full reverse-mode vertex gradient via ad0 -> ad1 -> ad2 vs central FD on representative panels
     # (Exhaustive G4 across all coordinates is already enforced by `lam check -grad` on `kochin_ad.lay`!)
-    ad0_out, f0 = cache.run("lam_ad/kochin_ad.lay", "ad0_prep_panels", qm_flat + gl_ctx, dims={"P": P}, backend="c")
+    ad0_out, f0 = cache.run("archive/lam_ad/kochin_ad.lay", "ad0_prep_panels", qm_flat + gl_ctx, dims={"P": P}, backend="c")
     require(f0 == 0, f"AD1b ad0_prep_panels fault=0x{f0:x}")
-    ad1_out, f1 = cache.run("lam_ad/kochin_ad.lay", "ad1_mode_adjoints", ad0_out + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+    ad1_out, f1 = cache.run("archive/lam_ad/kochin_ad.lay", "ad1_mode_adjoints", ad0_out + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
     require(f1 == 0, f"AD1b ad1_mode_adjoints fault=0x{f1:x}")
     # ad2 inputs: quadsWithMeta(P*16), glCtx(28), modeAdjoints(M*10)
     ad2_in = qm_flat + gl_ctx + ad1_out
-    grad_c, f2 = cache.run("lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="c")
+    grad_c, f2 = cache.run("archive/lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="c")
     require(f2 == 0, f"AD1b ad2_mesh_vertex_grad C99 fault=0x{f2:x}")
     par_grad = 0.0
     if "metal" in backends:
-        grad_m, f2m = cache.run("lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="metal")
+        grad_m, f2m = cache.run("archive/lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="metal")
         require(f2m == 0, f"AD1b ad2_mesh_vertex_grad Metal fault=0x{f2m:x}")
         par_grad = max_vec_rel_err(grad_m, grad_c, floor=1e-6)
 
@@ -1052,8 +974,8 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
                 grad_idx = p_idx * 12 + v_idx * 3 + ax
                 qmp = list(qm_flat); qmp[qm_idx] += h_fd
                 qmm = list(qm_flat); qmm[qm_idx] -= h_fd
-                rp, fp = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmp + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
-                rm, fm = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmm + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+                rp, fp = cache.run("archive/lam_ad/kochin_ad.lay", "kochinMeshRw", qmp + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+                rm, fm = cache.run("archive/lam_ad/kochin_ad.lay", "kochinMeshRw", qmm + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
                 require(fp == 0 and fm == 0, f"AD1b FD kochinMeshRw fault: fp=0x{fp:x}, fm=0x{fm:x}")
                 fd = (rp[0] - rm[0]) / (2.0 * h_fd)
                 ad_val = grad_c[grad_idx]
@@ -1075,10 +997,13 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run Laminate v2 Phase 1 (M1) hydrodynamic validation suite.")
     ap.add_argument("--backend", default="both", choices=["c", "metal", "both"], help="Backends to execute (default: both)")
-    ap.add_argument("--only", default="analytic,hydro,kochin,ad", help="Comma-separated suites: analytic,hydro,kochin,ad")
+    ap.add_argument("--only", default="analytic,hydro", help="Comma-separated suites: analytic,hydro (archived opt-in: kochin,ad)")
+    ap.add_argument("--include-archived", action="store_true", help="Also run archived kochin and ad suites")
     args = ap.parse_args()
 
     suites = {s.strip() for s in args.only.split(",") if s.strip()}
+    if args.include_archived:
+        suites |= {"kochin", "ad"}
     backends = ["c", "metal"] if args.backend == "both" else [args.backend]
     lam_bin = find_lam_bin(ROOT)
     baselines = json.load(open(os.path.join(VAL_DIR, "baselines.json")))
@@ -1090,7 +1015,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lam_val_") as work_dir:
         cache = KernelCache(lam_bin, work_dir, build_metal=("metal" in backends))
         if "analytic" in suites:
-            failures.extend(run_analytic_suite(cache, backends, gates))
+            failures.extend(run_analytic_suite(cache, backends, gates, include_kochin=("kochin" in suites)))
         if "hydro" in suites:
             failures.extend(run_hydro_suite(cache, backends, baselines, gates))
         if "kochin" in suites:

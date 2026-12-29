@@ -55,11 +55,11 @@ Campaign milestones:
 
 | Corpus Module | Kernels | Methods | `L_compute` | `L_plumbing` | `L_static` | `W_dyn_total` (`9ec4357`) | Key Delivered Wins |
 |---|---:|---:|---:|---:|---:|---:|---|
-| [`lam_hydro/hull_cad.lay`](../lam_hydro/hull_cad.lay) | 9 | 45 | 5,615.0 | 419.2 | 6,034.2 | **245,802.3** | Differentiable parametric hull NURBS/mesh CAD; `.toBufs` sibling map fusion, `0` `PERF_*` warnings & budgets (`#187`) |
+| [`lam_cad/hull_cad.lay`](../lam_cad/hull_cad.lay) | 9 | 45 | 5,615.0 | 419.2 | 6,034.2 | **245,802.3** | Differentiable parametric hull NURBS/mesh CAD; `.toBufs` sibling map fusion, `0` `PERF_*` warnings & budgets (`#187`) |
 | [`lam_hullwave/hullwave_grad_foiling.lay`](../lam_hullwave/hullwave_grad_foiling.lay) | 6 | 135 | 10,617.5 | 1,062.0 | 11,679.5 | **226,098.9** | Coupled 3-DOF hull + hydrofoil steady equilibrium `@grad`; `126 -> 0` `PERF_*`, `-209` dynamic dispatches, `.bwd` static `561 -> 487`, `-2.78 MB` DRAM (`#190`) |
 | [`lam_hullwave/prop_vlm_grad.lay`](../lam_hullwave/prop_vlm_grad.lay) | 1 | 32 | 931.0 | 73.9 | 1,004.9 | **26,894.7** | Differentiable `@grad` lifting-surface propeller optimization with `Solver.krylovLinearSolve` + `.toBufs` (`#169`) |
 | [`lam_sdf_brick/sdf_mesh_bake.lay`](../lam_sdf_brick/sdf_mesh_bake.lay) | 4 | 35 | 636.0 | 54.5 | 690.5 | **2,655.7** | Two-level narrow-band SDF brick mesh baking; `selectPrec(1.0e-6, 1.0e-12)` + hardware `atan2` in `meshTriSolidAngle`, `0` `PERF_*` warnings & budgets (`#187`) |
-| [`lam_hullwave/prop_cad.lay`](../lam_hullwave/prop_cad.lay) | 3 | 34 | 1,297.0 | 86.3 | 1,383.3 | **2,181.5** | AP214 NURBS/STL/PFF propeller CAD export; `.toBufs` fusion (`-60%` dispatches), `0` `PERF_*` warnings & budgets (`#187`) |
+| [`lam_cad/prop_cad.lay`](../lam_cad/prop_cad.lay) | 3 | 34 | 1,297.0 | 86.3 | 1,383.3 | **2,181.5** | AP214 NURBS/STL/PFF propeller CAD export; `.toBufs` fusion (`-60%` dispatches), `0` `PERF_*` warnings & budgets (`#187`) |
 | **Subtotal (5 New CAD / Propeller / Foiling Corpora)** | **23** | — | **19,096.5** | **1,695.9** | **20,792.4** | **503,633.1** | — |
 | **Grand Total (All 30 Corpora: 29 Fixture + Raymarcher)** | **266** | — | **189,776.0** | **16,658.4** | **206,434.4** | **2,083,103.3** | **`0` `[PERF_*]` warnings across 30/30 corpora** |
 

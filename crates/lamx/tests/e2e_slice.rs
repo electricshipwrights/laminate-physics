@@ -4,7 +4,7 @@
 //!      station healing and unreachable-displacement safety.
 //!   2. Analytic 4x4 flat-sided wedge variational B-spline solve, surface eval, watertight STL audit,
 //!      direct Newton SDF, and full Envelope-Theorem + `@grad` `hull_vbs_solve_f64_bwd` target pullback
-//!      matching `lam_hydro/hull_cad.guide.md` and central finite differences.
+//!      matching `lam_cad/hull_cad.guide.md` and central finite differences.
 //!   3. Closed-mesh -> format-v2 two-level `SDFBrick` baking (`lam-sdf`) on CPU vs Metal, plus disk
 //!      round-trip and quadratic B-spline probe accuracy.
 //!   4. `@grad` L-BFGS-B station-beam optimization (`lam-hydro` + `lam-opt`) conserving displacement
@@ -16,8 +16,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use lam_artifacts::{HullStation, MeshArtifact, SdfBrickArtifact, StationsSpec, VbsHullSpec};
-use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
+use lam_artifacts::{HullStation, MeshArtifact, SdfBrickArtifact, VbsHullSpec};
+use lam_hydro::{
+    EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
+};
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
@@ -41,77 +43,104 @@ fn available_backends() -> Vec<Backend> {
 #[test]
 fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
     let backends = available_backends();
-    let barge = StationsSpec::box_barge(4.0, 1.0, 1.0, 5);
+    let barge = MeshArtifact::box_barge(4.0, 1.0, 1.0);
 
     let mut cpu_gz_rows = Vec::new();
     for &be in &backends {
         let rt = Runtime::new(be).expect("init runtime");
         let solver = HydrostaticsSolver::new(&rt).expect("init hydro solver");
 
-        // 1. At zwl = 0, draft = 0.5 -> Volume = 4 * 1 * 0.5 = 2.0, CB = (2.0, 0.0, -0.25),
-        //    BM_L = (1 * 4^3 / 12) / 2 = 8/3 = 2.6666667, @grad dVol/dzwl = A_wp = 4.0!
-        let bml = solver
-            .eval_bml(&barge, 0.0, 0.0, true)
-            .expect("eval_bml");
-        assert!((bml.volume - 2.0).abs() < 1e-6, "{be:?}: vol={}", bml.volume);
-        assert!((bml.cb[0] - 2.0).abs() < 1e-6, "{be:?}: cb_x={}", bml.cb[0]);
-        assert!((bml.cb[2] + 0.25).abs() < 1e-6, "{be:?}: cb_z={}", bml.cb[2]);
-        assert!(
-            (bml.bm_l - 8.0 / 3.0).abs() < 1e-5,
-            "{be:?}: bm_l={}",
-            bml.bm_l
-        );
-        let awp = bml.waterplane_area_grad_zwl.unwrap();
-        assert!((awp - 4.0).abs() < 1e-6, "{be:?}: grad dVol/dzwl={awp}");
+        // 1. At identity pose, draft = 0.5 -> Volume = 4 * 1 * 0.5 = 2.0, CB = (2.0, 0.0, -0.25),
+        //    S_wet = 4*1 + 2*(4*0.5 + 1*0.5) = 9.0, A_wp = 4.0,
+        //    BM_T = (4 * 1^3 / 12) / 2 = 1/6, BM_L = (1 * 4^3 / 12) / 2 = 8/3,
+        //    @grad -dVol/d(cg.z) = A_wp = 4.0!
+        let eval = solver
+            .eval(&barge, &RigidPose::identity(), true)
+            .expect("eval");
+        assert!((eval.volume - 2.0).abs() < 1e-6, "{be:?}: vol={}", eval.volume);
+        assert!((eval.cb[0] - 2.0).abs() < 1e-6, "{be:?}: cb_x={}", eval.cb[0]);
+        assert!(eval.cb[1].abs() < 1e-6, "{be:?}: cb_y={}", eval.cb[1]);
+        assert!((eval.cb[2] + 0.25).abs() < 1e-6, "{be:?}: cb_z={}", eval.cb[2]);
+        assert!((eval.wetted_area - 9.0).abs() < 1e-5, "{be:?}: swet={}", eval.wetted_area);
+        assert!((eval.waterplane_area - 4.0).abs() < 1e-5, "{be:?}: awp={}", eval.waterplane_area);
+        assert!((eval.bm_t - 1.0 / 6.0).abs() < 1e-5, "{be:?}: bm_t={}", eval.bm_t);
+        assert!((eval.bm_l - 8.0 / 3.0).abs() < 1e-5, "{be:?}: bm_l={}", eval.bm_l);
+        let awp = eval.waterplane_area_grad_z.unwrap();
+        assert!((awp - 4.0).abs() < 1e-6, "{be:?}: grad -dVol/d(cg.z)={awp}");
 
-        // 2. Float at half displacement (target_vol = 1.0) -> zwl = -0.25, trim = 0, GZ = 0
+        // 2. Float at half displacement (target_vol = 1.0 -> T = 0.25 -> hull rises by +0.25 m)
         let eq = solver
             .solve_equilibrium_2dof(
                 &barge,
                 &EquilibriumConfig {
                     heel_deg: 0.0,
                     lcg: 2.0,
+                    tcg: 0.0,
                     kg: -0.2,
                     target_vol: 1.0,
                     ext_pitch_moment_vol: 0.0,
-                    zwl0: 0.0,
-                    theta0: 0.0,
+                    cg_z0: None,
+                    pitch_deg0: 0.0,
                 },
             )
             .expect("equilibrium");
-        assert!((eq.zwl + 0.25).abs() < 1e-6, "{be:?}: zwl={}", eq.zwl);
+        assert!((eq.dz - 0.25).abs() < 1e-6, "{be:?}: dz={}", eq.dz);
         assert!(eq.trim_rad.abs() < 1e-7);
         assert!(eq.gz.abs() < 1e-7);
 
-        // 3. Unreachable displacement (> enclosed volume 4.0) is cleanly rejected instead of zwl = 450!
+        // 3. Unreachable displacement (> enclosed volume 4.0) is cleanly rejected
         let bad = solver.solve_equilibrium_2dof(
             &barge,
             &EquilibriumConfig {
                 heel_deg: 0.0,
                 lcg: 2.0,
+                tcg: 0.0,
                 kg: -0.2,
                 target_vol: 10.0,
                 ext_pitch_moment_vol: 0.0,
-                zwl0: 0.0,
-                theta0: 0.0,
+                cg_z0: None,
+                pitch_deg0: 0.0,
             },
         );
         assert!(bad.is_err(), "{be:?}: expected unreachable displacement error");
 
-        // 4. Clockwise polygons are normalized to CCW automatically instead of integrating to zero
-        let mut cw_barge = barge.clone();
-        for st in &mut cw_barge.stations {
-            st.vertices.reverse();
+        // 4. Inverted-winding mesh (negative enclosed volume) is cleanly rejected
+        let mut inverted = barge.clone();
+        for t in &mut inverted.tris {
+            // swap vertex b (3..6) and c (6..9)
+            let b = [t[3], t[4], t[5]];
+            t[3] = t[6];
+            t[4] = t[7];
+            t[5] = t[8];
+            t[6] = b[0];
+            t[7] = b[1];
+            t[8] = b[2];
         }
-        let cw_bml = solver.eval_bml(&cw_barge, 0.0, 0.0, false).unwrap();
-        assert!((cw_bml.volume - 2.0).abs() < 1e-6);
+        assert!(
+            solver.solve_equilibrium_2dof(
+                &inverted,
+                &EquilibriumConfig {
+                    heel_deg: 0.0,
+                    lcg: 2.0,
+                    tcg: 0.0,
+                    kg: -0.2,
+                    target_vol: 1.0,
+                    ext_pitch_moment_vol: 0.0,
+                    cg_z0: None,
+                    pitch_deg0: 0.0,
+                },
+            ).is_err(),
+            "{be:?}: expected inverted mesh error"
+        );
 
-        // 5. GZ sweep parity between CPU and Metal
+        // 5. GZ sweep parity between CPU and Metal (exact Scribanti: z_CB = -0.375, KG = -0.2, BM_T = 1/3
+        //    -> GM_T0 = 0.158333, GZ(20 deg) = sin(20)*(0.158333 + 0.5*(1/3)*tan^2(20)) = 0.06170467)
         let (summary, table) = solver
             .sweep_gz_curve(
                 &barge,
                 &GzSweepConfig {
                     lcg: 2.0,
+                    tcg: 0.0,
                     kg: -0.2,
                     target_vol: 1.0,
                     heel_min_deg: 0.0,
@@ -120,7 +149,11 @@ fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
                 },
             )
             .expect("gz sweep");
-        assert!(summary.max_gz_m > 0.04, "{be:?}: max_gz={}", summary.max_gz_m);
+        assert!(
+            (summary.max_gz_m - 0.06170467).abs() < 1e-5,
+            "{be:?}: max_gz={}",
+            summary.max_gz_m
+        );
         if be == Backend::Cpu {
             cpu_gz_rows = table.rows;
         } else {
@@ -257,15 +290,16 @@ fn sdf_mesh_bake_cpu_metal_and_disk_roundtrip() {
 
 #[test]
 fn hydro_grad_lbfgs_optimization_conserves_volume() {
-    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 9);
+    let wigley = MeshArtifact::wigley(4.0, 0.8, 0.25, 0.20, 20, 10);
     for be in available_backends() {
         let rt = Runtime::new(be).unwrap();
         let solver = HydrostaticsSolver::new(&rt).unwrap();
-        let (_opt_spec, report) = solver
-            .optimize_station_beams_bml(
+        let (_opt_mesh, report) = solver
+            .optimize_mesh_beam_bml(
                 &wigley,
                 &HydroOptConfig {
-                    zwl: 0.0,
+                    cg_z: 0.0,
+                    n_bands: 9,
                     min_beam_scale: 0.75,
                     max_beam_scale: 1.25,
                     smoothness_weight: 0.05,
@@ -276,7 +310,7 @@ fn hydro_grad_lbfgs_optimization_conserves_volume() {
                     },
                 },
             )
-            .expect("optimize_station_beams_bml");
+            .expect("optimize_mesh_beam_bml");
 
         let fd = report.fd_check.expect("fd_check");
         assert!(
@@ -314,7 +348,7 @@ fn lamx_cli_end_to_end_pipeline() {
     let stations = tmp.join("wigley.stations.json");
     let sdf = tmp.join("wigley_mesh.sdf");
     let gz_table = tmp.join("wigley_gz.table.json");
-    let opt_stations = tmp.join("wigley_opt.stations.json");
+    let opt_stl = tmp.join("wigley_opt.stl");
 
     // 1. `lamx --json list`
     let out = Command::new(&bin).args(["--json", "list"]).output().unwrap();
@@ -364,7 +398,7 @@ fn lamx_cli_end_to_end_pipeline() {
             "--json",
             "hydro",
             "gz",
-            stations.to_str().unwrap(),
+            stl.to_str().unwrap(),
             "--disp",
             "0.22",
             "--lcg",
@@ -386,12 +420,12 @@ fn lamx_cli_end_to_end_pipeline() {
             "--json",
             "hydro",
             "opt",
-            stations.to_str().unwrap(),
-            "--zwl",
+            stl.to_str().unwrap(),
+            "--cg-z",
             "0.0",
             "--check-fd",
             "-o",
-            opt_stations.to_str().unwrap(),
+            opt_stl.to_str().unwrap(),
         ])
         .output()
         .unwrap();
@@ -446,14 +480,14 @@ probes = [[0.0, 0.0, -0.05], [0.0, 0.8, 0.0]]
 [[step]]
 op = "hydro.opt"
 id = "opt"
-stations = "$hull"
-zwl = 0.0
+mesh = "$hull"
+cg_z = 0.0
 check_fd = true
 
 [[step]]
 op = "hydro.gz"
 id = "gz_opt"
-stations = "$opt"
+mesh = "$opt"
 disp = 0.22
 lcg = 0.0
 kg = -0.05
@@ -1022,15 +1056,15 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
         assert!(w[1].objective <= w[0].objective + 1e-12);
     }
 
-    // 2. StationsSpec::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
+    // 2. MeshArtifact::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
     let rt = Runtime::new(Backend::Cpu).unwrap();
     let hydro = HydrostaticsSolver::new(&rt).unwrap();
-    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 11);
-    let bml = hydro.eval_bml(&wigley, 0.0, 0.0, false).unwrap();
+    let wigley = MeshArtifact::wigley(4.0, 0.8, 0.25, 0.20, 20, 10);
+    let eval = hydro.eval(&wigley, &RigidPose::identity(), false).unwrap();
     assert!(
-        bml.cb[1].abs() < 1e-12,
+        eval.cb[1].abs() < 1e-12,
         "expected symmetric wigley CB_y=0, got {}",
-        bml.cb[1]
+        eval.cb[1]
     );
     let eq0 = hydro
         .solve_equilibrium_2dof(
@@ -1038,22 +1072,24 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
             &EquilibriumConfig {
                 heel_deg: 0.0,
                 lcg: 0.0,
+                tcg: 0.0,
                 kg: -0.05,
-                target_vol: bml.volume,
+                target_vol: eval.volume,
                 ext_pitch_moment_vol: 0.0,
-                zwl0: 0.0,
-                theta0: 0.0,
+                cg_z0: None,
+                pitch_deg0: 0.0,
             },
         )
         .unwrap();
     assert!(eq0.gz.abs() < 1e-12, "expected upright GZ=0, got {}", eq0.gz);
 
     // 3. Applied beam scales strictly obey [min_beam_scale, max_beam_scale] while conserving volume
-    let (_opt_spec, opt_rep) = hydro
-        .optimize_station_beams_bml(
+    let (_opt_mesh, opt_rep) = hydro
+        .optimize_mesh_beam_bml(
             &wigley,
             &HydroOptConfig {
-                zwl: 0.0,
+                cg_z: 0.0,
+                n_bands: 9,
                 min_beam_scale: 0.80,
                 max_beam_scale: 1.20,
                 smoothness_weight: 0.05,
@@ -1118,7 +1154,7 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
     let bad_type = tmp.join("bad_type.toml");
     fs::write(
         &bad_type,
-        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.bake\"\nmesh = \"$st\"\n",
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.inspect\"\nbrick = \"$st\"\n",
     )
     .unwrap();
     let out = Command::new(&bin)
@@ -1604,6 +1640,101 @@ tp_s = 1.5
     let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
     assert_eq!(reloc_val["passed"].as_bool(), Some(true));
 
+    // 15. Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow & CLI
+    let mf_wf = tmp.join("multifidelity.workflow.toml");
+    let mf_out = tmp.join("mf_out");
+    fs::write(
+        &mf_wf,
+        r#"
+name = "e2e_multifidelity_stage2_hybrid"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "wigley_mf"
+
+[[step]]
+op = "hullwave.steady"
+id = "hw"
+brick = "$hull"
+speed = 1.1
+cells_per_len = 8
+nz = 5
+yaw180 = true
+free_2dof = true
+wave_out = "hw_wake"
+
+[[step]]
+op = "seakeeping.tank"
+id = "vof_warm"
+brick = "$hull"
+stretched = true
+hybrid = true
+dims = [20, 10, 12]
+steps = 3
+u_inf = 1.1
+free_heave_pitch = true
+warm_start = "$hw"
+wave_out = "vof_wake"
+out = "vof_warm.table.json"
+
+[[step]]
+op = "render.wave"
+id = "hw_wave_png"
+wave = "$hw"
+width = 200
+out = "hw_wave.png"
+
+[[step]]
+op = "seakeeping.multifidelity"
+id = "mf"
+brick = "$hull"
+speed = 1.1
+steps = 3
+dims = [20, 10, 12]
+hw_cells_per_len = 8
+hw_nz = 5
+free_2dof = true
+compare_cold = true
+out = "mf.table.json"
+"#,
+    )
+    .unwrap();
+    let r_mf = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            mf_wf.to_str().unwrap(),
+            "--out-dir",
+            mf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_mf.status.success(),
+        "multifidelity workflow failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&r_mf.stdout),
+        String::from_utf8_lossy(&r_mf.stderr)
+    );
+    let mf_json: serde_json::Value = serde_json::from_slice(&r_mf.stdout).unwrap();
+    let mf_steps = mf_json["steps"].as_array().unwrap();
+    assert_eq!(mf_steps.len(), 5);
+    assert!(mf_out.join("hw_wake.wave.json").is_file());
+    assert!(mf_out.join("hw_wave.png").is_file());
+    assert!(mf_out.join("vof_warm.table.json").is_file());
+    assert!(mf_out.join("mf.table.json").is_file());
+    assert!(
+        mf_steps[4]["result"]["cold_comparison"]["cold_settle_step"]
+            .as_u64()
+            .is_some()
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 

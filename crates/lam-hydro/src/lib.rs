@@ -1,5 +1,6 @@
-//! Hydrostatics, 2-DOF equilibrium, free-trim `GZ` stability, `@grad` shape optimization,
-//! and variational bicubic B-spline hull CAD (`lam_hydro/{hydrostatics,hull_cad}.lay`).
+//! Closed watertight triangle-mesh hydrostatics (`MeshTri[F64]` + `SE(3)` `RigidPose`),
+//! 1-DOF / 2-DOF equilibrium, free-trim `GZ` stability, `@grad` mesh optimization,
+//! and variational bicubic B-spline hull CAD (`lam_hydro/hydrostatics.lay`, `lam_cad/hull_cad.lay`).
 
 use std::collections::BTreeMap;
 
@@ -15,42 +16,39 @@ use serde::{Deserialize, Serialize};
 pub use lam_gen_hull_cad as hull_cad_gen;
 pub use lam_gen_hydrostatics as hydrostatics_gen;
 
-pub const HYDRO_GUIDE_MD: &str = r#"# Hull Hydrostatics, Equilibrium, GZ & `@grad` Optimization (`lamx hydro`)
+pub const HYDRO_GUIDE_MD: &str = r#"# Watertight Mesh Hydrostatics, SE(3) Equilibrium, GZ & `@grad` Optimization (`lamx hydro`)
 
-Integrates transverse hull station polygons in `f64` (`df64` on Apple Metal GPU, IEEE `double` on C99 CPU)
-to compute displaced volume, centre of buoyancy, longitudinal metacentric radius `BM_L`, 2-DOF sinkage/trim
-equilibrium, free-trim `GZ` righting-arm curves, and `@grad` reverse-mode shape optimization.
+Integrates closed outward-oriented triangle meshes (`MeshTri[F64]`) under canonical `SE(3)` poses
+(`p_world = cg + R(quat) * (p_body - pivot)`, still water at `z = 0`) in `f64` (`df64` on Apple Metal
+GPU, IEEE `double` on C99 CPU) to compute exact displaced volume, centre of buoyancy, wetted surface
+area, waterplane area & flotation centre, `BM_T` & `BM_L`, coupled 2-DOF heave/pitch equilibrium,
+free-trim `GZ` curves, and `@grad` L-BFGS-B shape optimization.
 
 ## Commands
 
 ```bash
-# Generate a reference Wigley or box-barge station file
-lamx hydro preset wigley -o wigley.stations.json
+# Generate a reference watertight Wigley or box-barge .stl mesh
+lamx hydro preset wigley -o wigley.stl
 
-# Fixed-waterline volume, centre of buoyancy, BM_L, and @grad d(Volume)/d(zwl)
-lamx hydro bml wigley.stations.json --zwl 0.0 --heel-deg 0.0 --json
+# Fixed-pose volume, CB, S_wet, A_wp, BM_T, BM_L, and @grad d(Volume)/d(-cg.z)
+lamx hydro eval wigley.stl --cg-z 0.0 --heel-deg 0.0 --json
 
-# Coupled 2-DOF sinkage + trim equilibrium (validates target_vol < enclosed_vol)
-lamx hydro eq wigley.stations.json --disp 0.078 --lcg 0.0 --kg -0.04 --json
+# Coupled 2-DOF heave + pitch equilibrium (validates target_vol < enclosed_vol)
+lamx hydro eq wigley.stl --disp 0.22 --lcg 0.0 --kg -0.05 --json
 
 # Free-trim GZ righting-arm curve & stability summary
-lamx hydro gz wigley.stations.json --disp 0.078 --lcg 0.0 --kg -0.04 -o wigley_gz.table.json
+lamx hydro gz wigley.stl --disp 0.22 --lcg 0.0 --kg -0.05 -o wigley_gz.table.json
 
-# @grad L-BFGS-B station-beam optimization (maximizes BM_L at exact conserved displacement!)
-lamx hydro opt wigley.stations.json --zwl 0.0 --check-fd -o wigley_opt.stations.json
+# @grad L-BFGS-B longitudinal beam-scale optimization (maximizes BM_L at exact conserved volume!)
+lamx hydro opt wigley.stl --check-fd -o wigley_opt.stl
 ```
-
-## Safeguards Built In
-- Clockwise station polygons are automatically normalized to counter-clockwise on load.
-- `lamx hydro eq` / `gz` verifies `target_vol` against total enclosed volume before solving and checks
-  Laminate `fault_bits`, eliminating silent unreachable-displacement results.
 "#;
 
 pub const HULL_GUIDE_MD: &str = r#"# Variational Bicubic B-Spline Hull CAD (`lamx hull`)
 
-Fits intrinsically fair bicubic B-spline hulls (`lam_hydro/hull_cad.lay`) with optional triple-knot
-hard/fading chines and round-bilge keel tangency, exports watertight audited `.stl` meshes, extracts
-hydrostatic `.stations.json`, and bakes zero-facetization format-v2 `SDFBrick`s directly from the spline.
+Fits intrinsically fair bicubic B-spline hulls (`lam_cad/hull_cad.lay`) with optional triple-knot
+hard/fading chines and round-bilge keel tangency, exports watertight audited `.stl` meshes,
+and bakes zero-facetization format-v2 `SDFBrick`s directly from the spline.
 
 ## Commands
 
@@ -58,51 +56,139 @@ hydrostatic `.stations.json`, and bakes zero-facetization format-v2 `SDFBrick`s 
 # List built-in parametric hull presets (wedge, wigley, warped-planing)
 lamx hull presets
 
-# Solve a variational B-spline hull, export watertight STL + stations + direct Newton SDFBrick
-lamx hull solve --preset wigley --stl wigley.stl --stations wigley.stations.json --sdf wigley.sdf
+# Solve a variational B-spline hull, export watertight STL + direct Newton SDFBrick
+lamx hull solve --preset wigley --stl wigley.stl --sdf wigley.sdf
 ```
 "#;
 
 // ============================================================================
-// 1. Hydrostatics, Equilibrium, GZ Curves, and `@grad` Optimization
+// 1. Watertight Mesh SE(3) Hydrostatics, Equilibrium, GZ Curves & `@grad` Opt
 // ============================================================================
 
+/// Canonical `SE(3)` rigid-body pose (`p_world = cg + R(quat) * (p_body - pivot)`, still water `z = 0`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RigidPose {
+    pub cg: [f64; 3],
+    pub pivot: [f64; 3],
+    /// Unit quaternion `[w, x, y, z]`.
+    pub quat: [f64; 4],
+}
+
+impl Default for RigidPose {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl RigidPose {
+    pub fn identity() -> Self {
+        Self {
+            cg: [0.0, 0.0, 0.0],
+            pivot: [0.0, 0.0, 0.0],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// Right-hand heel `heel_deg` about `+x`, then right-hand pitch `pitch_deg` about world `+y` (+ = bow down).
+    pub fn from_heel_pitch(cg: [f64; 3], pivot: [f64; 3], heel_deg: f64, pitch_deg: f64) -> Self {
+        let hr = 0.5 * heel_deg.to_radians();
+        let pr = 0.5 * pitch_deg.to_radians();
+        let qx = [hr.cos(), hr.sin(), 0.0, 0.0];
+        let qy = [pr.cos(), 0.0, pr.sin(), 0.0];
+        // q = qy * qx
+        let quat = [
+            qy[0] * qx[0] - qy[1] * qx[1] - qy[2] * qx[2] - qy[3] * qx[3],
+            qy[0] * qx[1] + qy[1] * qx[0] + qy[2] * qx[3] - qy[3] * qx[2],
+            qy[0] * qx[2] - qy[1] * qx[3] + qy[2] * qx[0] + qy[3] * qx[1],
+            qy[0] * qx[3] + qy[1] * qx[2] - qy[2] * qx[1] + qy[3] * qx[0],
+        ];
+        Self { cg, pivot, quat }
+    }
+
+    fn to_gen(self) -> hydrostatics_gen::RigidPose_lay_F64 {
+        hydrostatics_gen::RigidPose_lay_F64 {
+            cg: hydrostatics_gen::Vec3_F64 {
+                x: self.cg[0],
+                y: self.cg[1],
+                z: self.cg[2],
+            },
+            pivot: hydrostatics_gen::Vec3_F64 {
+                x: self.pivot[0],
+                y: self.pivot[1],
+                z: self.pivot[2],
+            },
+            quat: hydrostatics_gen::Quat2x2_F64 {
+                wx: hydrostatics_gen::Complex_F64 {
+                    re: self.quat[0],
+                    im: self.quat[1],
+                },
+                yz: hydrostatics_gen::Complex_F64 {
+                    re: self.quat[2],
+                    im: self.quat[3],
+                },
+            },
+        }
+    }
+
+    fn from_gen(p: hydrostatics_gen::RigidPose_lay_F64) -> Self {
+        Self {
+            cg: [p.cg.x, p.cg.y, p.cg.z],
+            pivot: [p.pivot.x, p.pivot.y, p.pivot.z],
+            quat: [p.quat.wx.re, p.quat.wx.im, p.quat.yz.re, p.quat.yz.im],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct HydroBmlResult {
+pub struct HydroEvalResult {
     pub backend: String,
     pub volume: f64,
     pub cb: [f64; 3],
+    pub wetted_area: f64,
+    pub waterplane_area: f64,
+    pub cf: [f64; 2],
+    pub bm_t: f64,
     pub bm_l: f64,
-    pub waterplane_area_grad_zwl: Option<f64>,
+    pub enclosed_volume: f64,
+    pub waterplane_area_grad_z: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EquilibriumConfig {
+    #[serde(default)]
     pub heel_deg: f64,
     pub lcg: f64,
+    #[serde(default)]
+    pub tcg: f64,
     pub kg: f64,
     pub target_vol: f64,
     #[serde(default)]
     pub ext_pitch_moment_vol: f64,
     #[serde(default)]
-    pub zwl0: f64,
+    pub cg_z0: Option<f64>,
     #[serde(default)]
-    pub theta0: f64,
+    pub pitch_deg0: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EquilibriumResult {
     pub backend: String,
-    pub zwl: f64,
+    pub pose: RigidPose,
+    pub dz: f64,
     pub trim_rad: f64,
     pub trim_deg: f64,
     pub gz: f64,
+    pub wetted_area: f64,
+    pub bm_t: f64,
+    pub bm_l: f64,
     pub enclosed_volume_capacity: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GzSweepConfig {
     pub lcg: f64,
+    #[serde(default)]
+    pub tcg: f64,
     pub kg: f64,
     pub target_vol: f64,
     #[serde(default)]
@@ -125,14 +211,19 @@ pub struct GzSummary {
     pub backend: String,
     pub trim0_deg: f64,
     pub max_gz_m: f64,
+    pub phi_max_gz_deg: f64,
     pub avs_deg: f64,
     pub dynamic_area_m_rad: f64,
+    pub gm_t0_m: f64,
     pub n_heels: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct HydroOptConfig {
-    pub zwl: f64,
+    #[serde(default)]
+    pub cg_z: f64,
+    #[serde(default = "default_n_bands")]
+    pub n_bands: usize,
     #[serde(default = "default_min_scale")]
     pub min_beam_scale: f64,
     #[serde(default = "default_max_scale")]
@@ -145,6 +236,9 @@ pub struct HydroOptConfig {
     pub lbfgs: LbfgsConfig,
 }
 
+fn default_n_bands() -> usize {
+    9
+}
 fn default_min_scale() -> f64 {
     0.70
 }
@@ -182,19 +276,19 @@ impl HydrostaticsSolver {
         self.kernels.runtime()
     }
 
-    fn pack_hull_buffer(
+    fn pack_tris_f64(
         &self,
-        spec: &StationsSpec,
-    ) -> Result<Buffer<hydrostatics_gen::Tuple2_3>, String> {
-        let packed = spec.pack_stations_8v()?;
-        let elems: Vec<hydrostatics_gen::Tuple2_3> = packed
-            .into_iter()
-            .map(|(x, verts)| {
-                let mut c = [hydrostatics_gen::Complex_F64::default(); 8];
-                for (i, v) in verts.into_iter().enumerate() {
-                    c[i] = hydrostatics_gen::Complex_F64 { re: v[0], im: v[1] };
-                }
-                hydrostatics_gen::Tuple2_3 { _1: x, _2: c }
+        tris: &[[f64; 9]],
+    ) -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
+        if tris.is_empty() {
+            return Err("MeshTri buffer must contain at least 1 triangle".to_string());
+        }
+        let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = tris
+            .iter()
+            .map(|t| hydrostatics_gen::MeshTri_lay_F64 {
+                a: hydrostatics_gen::Vec3_F64 { x: t[0], y: t[1], z: t[2] },
+                b: hydrostatics_gen::Vec3_F64 { x: t[3], y: t[4], z: t[5] },
+                c: hydrostatics_gen::Vec3_F64 { x: t[6], y: t[7], z: t[8] },
             })
             .collect();
         self.runtime()
@@ -202,83 +296,150 @@ impl HydrostaticsSolver {
             .map_err(|e| e.to_string())
     }
 
-    fn pack_hull_fixed_9(
-        &self,
-        spec: &StationsSpec,
-    ) -> Result<[hydrostatics_gen::Tuple2_3; 9], String> {
-        let fixed = spec.pack_fixed_9_stations()?;
-        let mut out = [hydrostatics_gen::Tuple2_3::default(); 9];
-        for (k, (x, verts)) in fixed.into_iter().enumerate() {
-            let mut c = [hydrostatics_gen::Complex_F64::default(); 8];
-            for (i, v) in verts.into_iter().enumerate() {
-                c[i] = hydrostatics_gen::Complex_F64 { re: v[0], im: v[1] };
-            }
-            out[k] = hydrostatics_gen::Tuple2_3 { _1: x, _2: c };
+    fn pack_mesh(&self, mesh: &MeshArtifact) -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
+        if mesh.tris.is_empty() {
+            return Err(format!("mesh `{}` contains no triangles", mesh.name));
         }
-        Ok(out)
+        let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = mesh
+            .tris
+            .iter()
+            .map(|t| hydrostatics_gen::MeshTri_lay_F64 {
+                a: hydrostatics_gen::Vec3_F64 { x: t[0] as f64, y: t[1] as f64, z: t[2] as f64 },
+                b: hydrostatics_gen::Vec3_F64 { x: t[3] as f64, y: t[4] as f64, z: t[5] as f64 },
+                c: hydrostatics_gen::Vec3_F64 { x: t[6] as f64, y: t[7] as f64, z: t[8] as f64 },
+            })
+            .collect();
+        self.runtime()
+            .buffer_from_slice(&elems)
+            .map_err(|e| e.to_string())
     }
 
-    pub fn eval_bml(
+    pub fn eval_tris_f64(
         &self,
-        spec: &StationsSpec,
-        phi_rad: f64,
-        zwl: f64,
-        with_grad_zwl: bool,
-    ) -> Result<HydroBmlResult, String> {
-        let hull_buf = self.pack_hull_buffer(spec)?;
-        if with_grad_zwl {
-            let seed = hydrostatics_gen::Tuple2_18 {
-                _1: 1.0,
-                _2: hydrostatics_gen::Tuple2_19 {
-                    _1: hydrostatics_gen::Vec3_F64 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    _2: 0.0,
-                },
-            };
+        tris: &[[f64; 9]],
+        pose: &RigidPose,
+        with_grad_z: bool,
+    ) -> Result<HydroEvalResult, String> {
+        let buf = self.pack_tris_f64(tris)?;
+        self.eval_buf(&buf, pose, with_grad_z)
+    }
+
+    pub fn eval(
+        &self,
+        mesh: &MeshArtifact,
+        pose: &RigidPose,
+        with_grad_z: bool,
+    ) -> Result<HydroEvalResult, String> {
+        let buf = self.pack_mesh(mesh)?;
+        self.eval_buf(&buf, pose, with_grad_z)
+    }
+
+    fn eval_buf(
+        &self,
+        buf: &Buffer<hydrostatics_gen::MeshTri_lay_F64>,
+        pose: &RigidPose,
+        with_grad_z: bool,
+    ) -> Result<HydroEvalResult, String> {
+        let gpose = pose.to_gen();
+        if with_grad_z {
+            let mut seed = hydrostatics_gen::MeshHydroResult::default();
+            seed.vol = 1.0;
             let (res, grad) = self
                 .kernels
-                .m1_hull_hydro_bml_vjp(&hull_buf, phi_rad, zwl, seed)
+                .hydro_mesh_eval_vjp(buf, gpose, seed)
                 .map_err(|e| e.to_string())?;
-            let cb = res._2._1;
-            Ok(HydroBmlResult {
+            Ok(HydroEvalResult {
                 backend: self.runtime().backend().to_string(),
-                volume: res._1,
-                cb: [cb.x, cb.y, cb.z],
-                bm_l: res._2._2,
-                waterplane_area_grad_zwl: Some(grad.d_zwl),
+                volume: res.vol,
+                cb: [res.cb.x, res.cb.y, res.cb.z],
+                wetted_area: res.swet,
+                waterplane_area: res.awp,
+                cf: [res.cf.re, res.cf.im],
+                bm_t: res.bmT,
+                bm_l: res.bmL,
+                enclosed_volume: res.volTotal,
+                // Lifting cg.z decreases submerged volume: -dV/d(cg.z) == A_wp
+                waterplane_area_grad_z: Some(-grad.d_pose.cg.z),
             })
         } else {
             let res = self
                 .kernels
-                .m1_hull_hydro_bml(&hull_buf, phi_rad, zwl)
+                .hydro_mesh_eval(buf, gpose)
                 .map_err(|e| e.to_string())?;
-            let cb = res._2._1;
-            Ok(HydroBmlResult {
+            Ok(HydroEvalResult {
                 backend: self.runtime().backend().to_string(),
-                volume: res._1,
-                cb: [cb.x, cb.y, cb.z],
-                bm_l: res._2._2,
-                waterplane_area_grad_zwl: None,
+                volume: res.vol,
+                cb: [res.cb.x, res.cb.y, res.cb.z],
+                wetted_area: res.swet,
+                waterplane_area: res.awp,
+                cf: [res.cf.re, res.cf.im],
+                bm_t: res.bmT,
+                bm_l: res.bmL,
+                enclosed_volume: res.volTotal,
+                waterplane_area_grad_z: None,
             })
         }
     }
 
-    pub fn enclosed_volume(&self, spec: &StationsSpec) -> Result<f64, String> {
-        let hull_buf = self.pack_hull_buffer(spec)?;
-        let (_z_min, z_max) = spec.z_bounds();
-        let res = self
+    pub fn enclosed_volume(&self, mesh: &MeshArtifact) -> Result<f64, String> {
+        let res = self.eval(mesh, &RigidPose::identity(), false)?;
+        Ok(res.enclosed_volume)
+    }
+
+    pub fn solve_equilibrium_1dof(
+        &self,
+        mesh: &MeshArtifact,
+        pose0: &RigidPose,
+        target_vol: f64,
+    ) -> Result<RigidPose, String> {
+        let buf = self.pack_mesh(mesh)?;
+        let cap = self
             .kernels
-            .g2_hull_volume_cb(&hull_buf, 0.0, z_max + 1.0)
+            .hydro_mesh_eval(&buf, pose0.to_gen())
+            .map_err(|e| e.to_string())?
+            .volTotal;
+        if cap <= 0.0 {
+            return Err(format!(
+                "mesh `{}` has non-positive signed enclosed volume {:.6} (inverted or open mesh)",
+                mesh.name, cap
+            ));
+        }
+        if target_vol <= 0.0 || target_vol >= 0.995 * cap {
+            return Err(format!(
+                "unreachable target displacement volume {:.6} (must lie in (0, {:.6}))",
+                target_vol,
+                0.995 * cap
+            ));
+        }
+        let out = self
+            .kernels
+            .hydro_mesh_eq_1dof(&buf, pose0.to_gen(), target_vol)
             .map_err(|e| e.to_string())?;
-        Ok(res._1)
+        Ok(RigidPose::from_gen(out))
+    }
+
+    pub fn solve_equilibrium_2dof_tris_f64(
+        &self,
+        tris: &[[f64; 9]],
+        cfg: &EquilibriumConfig,
+    ) -> Result<EquilibriumResult, String> {
+        let buf = self.pack_tris_f64(tris)?;
+        self.solve_eq_2dof_buf(&buf, "tris_f64", cfg)
     }
 
     pub fn solve_equilibrium_2dof(
         &self,
-        spec: &StationsSpec,
+        mesh: &MeshArtifact,
+        cfg: &EquilibriumConfig,
+    ) -> Result<EquilibriumResult, String> {
+        let buf = self.pack_mesh(mesh)?;
+        self.solve_eq_2dof_buf(&buf, &mesh.name, cfg)
+    }
+
+    fn solve_eq_2dof_buf(
+        &self,
+        buf: &Buffer<hydrostatics_gen::MeshTri_lay_F64>,
+        label: &str,
         cfg: &EquilibriumConfig,
     ) -> Result<EquilibriumResult, String> {
         if cfg.target_vol <= 0.0 {
@@ -287,48 +448,76 @@ impl HydrostaticsSolver {
                 cfg.target_vol
             ));
         }
-        let cap = self.enclosed_volume(spec)?;
+        let cg_z0 = cfg.cg_z0.unwrap_or(cfg.kg);
+        let pose0 = RigidPose::from_heel_pitch(
+            [cfg.lcg, cfg.tcg, cg_z0],
+            [cfg.lcg, cfg.tcg, cfg.kg],
+            cfg.heel_deg,
+            cfg.pitch_deg0,
+        );
+        let cap = self
+            .kernels
+            .hydro_mesh_eval(buf, pose0.to_gen())
+            .map_err(|e| e.to_string())?
+            .volTotal;
+        if cap <= 0.0 {
+            return Err(format!(
+                "mesh `{label}` has non-positive signed enclosed volume {cap:.6} (inverted or open mesh)"
+            ));
+        }
         if cfg.target_vol >= 0.995 * cap {
             return Err(format!(
                 "unreachable target displacement volume {:.6} >= 99.5% of total enclosed hull volume {:.6}",
                 cfg.target_vol, cap
             ));
         }
-        let hull_buf = self.pack_hull_buffer(spec)?;
         let out = self
             .kernels
-            .m2_hull_equilibrium(
-                &hull_buf,
-                cfg.heel_deg.to_radians(),
-                cfg.lcg,
-                cfg.kg,
-                cfg.target_vol,
-                cfg.ext_pitch_moment_vol,
-                cfg.zwl0,
-                cfg.theta0,
-            )
+            .hydro_mesh_eq_2dof(buf, pose0.to_gen(), cfg.target_vol, cfg.ext_pitch_moment_vol)
             .map_err(|e| e.to_string())?;
+        let pose_eq = RigidPose::from_gen(out.pose);
+        // Extract pitch increment about world +y from q_rel = q_eq * conj(q0)
+        let q0 = pose0.quat;
+        let qe = pose_eq.quat;
+        let q_rel_w = qe[0] * q0[0] + qe[1] * q0[1] + qe[2] * q0[2] + qe[3] * q0[3];
+        let q_rel_y = -qe[0] * q0[2] + qe[1] * q0[3] + qe[2] * q0[0] - qe[3] * q0[1];
+        let trim_rad = cfg.pitch_deg0.to_radians() + 2.0 * q_rel_y.atan2(q_rel_w);
         Ok(EquilibriumResult {
             backend: self.runtime().backend().to_string(),
-            zwl: out.x,
-            trim_rad: out.y,
-            trim_deg: out.y.to_degrees(),
-            gz: out.z,
+            pose: pose_eq,
+            dz: pose_eq.cg[2] - cg_z0,
+            trim_rad,
+            trim_deg: trim_rad.to_degrees(),
+            gz: out.gz,
+            wetted_area: out.swet,
+            bm_t: out.bmT,
+            bm_l: out.bmL,
             enclosed_volume_capacity: cap,
         })
     }
 
     pub fn sweep_gz_curve(
         &self,
-        spec: &StationsSpec,
+        mesh: &MeshArtifact,
         cfg: &GzSweepConfig,
     ) -> Result<(GzSummary, TableArtifact), String> {
-        let cap = self.enclosed_volume(spec)?;
-        if cfg.target_vol <= 0.0 || cfg.target_vol >= 0.995 * cap {
+        let buf = self.pack_mesh(mesh)?;
+        let base_pose = RigidPose {
+            cg: [cfg.lcg, cfg.tcg, cfg.kg],
+            pivot: [cfg.lcg, cfg.tcg, cfg.kg],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        };
+        let cap = self
+            .kernels
+            .hydro_mesh_eval(&buf, base_pose.to_gen())
+            .map_err(|e| e.to_string())?
+            .volTotal;
+        if cap <= 0.0 || cfg.target_vol <= 0.0 || cfg.target_vol >= 0.995 * cap {
             return Err(format!(
-                "target_vol {:.6} must lie in (0, {:.6})",
+                "target_vol {:.6} must lie in (0, {:.6}) (signed enclosed volume = {:.6})",
                 cfg.target_vol,
-                0.995 * cap
+                0.995 * cap.max(0.0),
+                cap
             ));
         }
         let n = cfg.n_heels.max(3);
@@ -343,47 +532,87 @@ impl HydrostaticsSolver {
             .runtime()
             .buffer_from_slice(&heels_rad)
             .map_err(|e| e.to_string())?;
-        let hull9 = self.pack_hull_fixed_9(spec)?;
 
         let curve_buf = self
             .kernels
-            .g5_batch_2dof_eq(hull9, cfg.lcg, cfg.kg, cfg.target_vol, &heels_buf)
+            .hydro_mesh_gz_curve(&buf, base_pose.to_gen(), &heels_buf, cfg.target_vol)
             .map_err(|e| e.to_string())?;
-        let stats = self
+        let curve = curve_buf.as_slice();
+        let trim0 = curve[0].trim;
+        let mut max_gz = f64::NEG_INFINITY;
+        let mut phi_max_gz = curve[0].phi;
+        let mut max_heel = f64::NEG_INFINITY;
+        let mut min_cross_phi = f64::INFINITY;
+        for (i, pt0) in curve.iter().enumerate() {
+            if pt0.gz > max_gz {
+                max_gz = pt0.gz;
+                phi_max_gz = pt0.phi;
+            }
+            if pt0.phi > max_heel {
+                max_heel = pt0.phi;
+            }
+            if i + 1 < curve.len() {
+                let pt1 = &curve[i + 1];
+                if pt0.gz > 0.0 && pt1.gz <= 0.0 {
+                    let denom = pt0.gz - pt1.gz;
+                    if denom > 0.0 {
+                        let cross = pt0.phi + (pt1.phi - pt0.phi) * (pt0.gz / denom);
+                        if cross < min_cross_phi {
+                            min_cross_phi = cross;
+                        }
+                    }
+                }
+            }
+        }
+        let avs = if min_cross_phi <= max_heel {
+            min_cross_phi
+        } else {
+            max_heel
+        };
+        let mut dyn_area = 0.0;
+        for w in curve.windows(2) {
+            let (pt0, pt1) = (&w[0], &w[1]);
+            if pt1.phi <= avs {
+                dyn_area += 0.5 * (pt0.gz + pt1.gz) * (pt1.phi - pt0.phi);
+            } else if pt0.phi < avs && pt1.phi > avs {
+                dyn_area += 0.5 * pt0.gz * (avs - pt0.phi);
+            }
+        }
+        let res0 = self
             .kernels
-            .g6_free_trim_stability(hull9, cfg.lcg, cfg.kg, cfg.target_vol, &heels_buf)
+            .hydro_mesh_eval(&buf, curve[0].pose)
             .map_err(|e| e.to_string())?;
-
-        let trim0_rad = stats._1;
-        let max_gz = stats._2._1;
-        let avs_rad = stats._2._2._1;
-        let dyn_area = stats._2._2._2;
+        let gm_t0 = (res0.cb.z + res0.bmT) - curve[0].pose.cg.z;
 
         let rows: Vec<Vec<f64>> = heels_deg
             .iter()
-            .zip(curve_buf.as_slice().iter())
-            .map(|(&hd, pt)| vec![hd, pt.x, pt.y.to_degrees(), pt.z])
+            .zip(curve.iter())
+            .map(|(&hd, pt)| vec![hd, pt.dz, pt.trim.to_degrees(), pt.gz])
             .collect();
 
         let mut summary_map = BTreeMap::new();
-        summary_map.insert("trim0_deg".to_string(), trim0_rad.to_degrees());
+        summary_map.insert("trim0_deg".to_string(), trim0.to_degrees());
         summary_map.insert("max_gz_m".to_string(), max_gz);
-        summary_map.insert("avs_deg".to_string(), avs_rad.to_degrees());
+        summary_map.insert("phi_max_gz_deg".to_string(), phi_max_gz.to_degrees());
+        summary_map.insert("avs_deg".to_string(), avs.to_degrees());
         summary_map.insert("dynamic_area_m_rad".to_string(), dyn_area);
+        summary_map.insert("gm_t0_m".to_string(), gm_t0);
 
         let summary = GzSummary {
             backend: self.runtime().backend().to_string(),
-            trim0_deg: trim0_rad.to_degrees(),
+            trim0_deg: trim0.to_degrees(),
             max_gz_m: max_gz,
-            avs_deg: avs_rad.to_degrees(),
+            phi_max_gz_deg: phi_max_gz.to_degrees(),
+            avs_deg: avs.to_degrees(),
             dynamic_area_m_rad: dyn_area,
+            gm_t0_m: gm_t0,
             n_heels: n,
         };
         let table = TableArtifact {
-            title: format!("{} Free-Trim GZ Curve", spec.name),
+            title: format!("{} Free-Trim GZ Curve", mesh.name),
             columns: vec![
                 "heel_deg".to_string(),
-                "zwl_m".to_string(),
+                "dz_m".to_string(),
                 "trim_deg".to_string(),
                 "gz_m".to_string(),
             ],
@@ -400,12 +629,13 @@ impl HydrostaticsSolver {
     }
 
     /// Maximizes longitudinal metacentric radius `BM_L` at **exact conserved displaced volume**
-    /// by optimizing per-station beam multipliers `w_i` with reverse-mode `@grad` (`m1_hull_hydro_bml_vjp`).
-    pub fn optimize_station_beams_bml(
+    /// by optimizing longitudinal beam-scale control knots `w_0..w_{M-1}` interpolated across
+    /// every triangle vertex via reverse-mode `@grad` (`hydro_mesh_eval_vjp`).
+    pub fn optimize_mesh_beam_bml(
         &self,
-        base_spec: &StationsSpec,
+        base_mesh: &MeshArtifact,
         cfg: &HydroOptConfig,
-    ) -> Result<(StationsSpec, HydroOptReport), String> {
+    ) -> Result<(MeshArtifact, HydroOptReport), String> {
         if !cfg.min_beam_scale.is_finite()
             || !cfg.max_beam_scale.is_finite()
             || cfg.min_beam_scale <= 0.0
@@ -422,35 +652,69 @@ impl HydrostaticsSolver {
                 cfg.min_beam_scale, cfg.max_beam_scale
             ));
         }
-        let base_packed = base_spec.pack_stations_8v()?;
-        let ns = base_packed.len();
-        if ns < 3 {
-            return Err("station beam optimization requires at least 3 stations".to_string());
+        let nb = cfg.n_bands.max(3);
+        if base_mesh.tris.is_empty() {
+            return Err(format!("mesh `{}` contains no triangles", base_mesh.name));
         }
-        let base_res = self.eval_bml(base_spec, 0.0, cfg.zwl, false)?;
+
+        let base_tris: Vec<[f64; 9]> = base_mesh
+            .tris
+            .iter()
+            .map(|t| [
+                t[0] as f64, t[1] as f64, t[2] as f64,
+                t[3] as f64, t[4] as f64, t[5] as f64,
+                t[6] as f64, t[7] as f64, t[8] as f64,
+            ])
+            .collect();
+        let mut x_min = f64::INFINITY;
+        let mut x_max = f64::NEG_INFINITY;
+        for t in &base_tris {
+            for k in [0usize, 3, 6] {
+                x_min = x_min.min(t[k]);
+                x_max = x_max.max(t[k]);
+            }
+        }
+        let x_span = (x_max - x_min).max(1e-12);
+        let pose = RigidPose {
+            cg: [0.0, 0.0, cfg.cg_z],
+            pivot: [0.0, 0.0, 0.0],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        };
+        let gpose = pose.to_gen();
+
+        let base_res = self.eval_tris_f64(&base_tris, &pose, false)?;
         let target_vol = base_res.volume;
         if target_vol <= 1e-12 {
             return Err(format!(
-                "submerged volume at zwl={} is zero ({target_vol}); raise zwl above keel",
-                cfg.zwl
+                "submerged volume at cg_z={} is zero ({target_vol}); lower cg_z below waterline",
+                cfg.cg_z
             ));
         }
 
-        // Helper: build scaled hull buffer for raw weights `w`, compute exact volume-normalizer `c = target_vol / V(w)`,
-        // and evaluate objective `J(w) = -BM_L(c * w) + smooth_pen(w)` + exact `@grad` VJP gradient!
-        let build_hull = |scales: &[f64]| -> Result<Buffer<hydrostatics_gen::Tuple2_3>, String> {
-            let elems: Vec<hydrostatics_gen::Tuple2_3> = base_packed
+        // Precompute piecewise-linear band interpolation `(band_idx, frac)` per vertex
+        let vert_band = |x: f64| -> (usize, f64) {
+            let u = ((x - x_min) / x_span).clamp(0.0, 1.0) * ((nb - 1) as f64);
+            let k = (u.floor() as usize).min(nb - 2);
+            (k, (u - (k as f64)).clamp(0.0, 1.0))
+        };
+        let tri_bands: Vec<[(usize, f64); 3]> = base_tris
+            .iter()
+            .map(|t| [vert_band(t[0]), vert_band(t[3]), vert_band(t[6])])
+            .collect();
+
+        let build_scaled_buf = |scales: &[f64]| -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
+            let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = base_tris
                 .iter()
-                .zip(scales.iter())
-                .map(|(&(x, verts), &sc)| {
-                    let mut c = [hydrostatics_gen::Complex_F64::default(); 8];
-                    for (k, v) in verts.into_iter().enumerate() {
-                        c[k] = hydrostatics_gen::Complex_F64 {
-                            re: v[0] * sc,
-                            im: v[1],
-                        };
+                .zip(tri_bands.iter())
+                .map(|(t, b)| {
+                    let s0 = (1.0 - b[0].1) * scales[b[0].0] + b[0].1 * scales[b[0].0 + 1];
+                    let s1 = (1.0 - b[1].1) * scales[b[1].0] + b[1].1 * scales[b[1].0 + 1];
+                    let s2 = (1.0 - b[2].1) * scales[b[2].0] + b[2].1 * scales[b[2].0 + 1];
+                    hydrostatics_gen::MeshTri_lay_F64 {
+                        a: hydrostatics_gen::Vec3_F64 { x: t[0], y: t[1] * s0, z: t[2] },
+                        b: hydrostatics_gen::Vec3_F64 { x: t[3], y: t[4] * s1, z: t[5] },
+                        c: hydrostatics_gen::Vec3_F64 { x: t[6], y: t[7] * s2, z: t[8] },
                     }
-                    hydrostatics_gen::Tuple2_3 { _1: x, _2: c }
                 })
                 .collect();
             self.runtime()
@@ -458,63 +722,49 @@ impl HydrostaticsSolver {
                 .map_err(|e| e.to_string())
         };
 
+        let pullback_y = |d_tris: &[hydrostatics_gen::MeshTri_lay_F64]| -> Vec<f64> {
+            let mut g = vec![0.0_f64; nb];
+            for ((dt, t), b) in d_tris.iter().zip(base_tris.iter()).zip(tri_bands.iter()) {
+                let c0 = dt.a.y * t[1];
+                let c1 = dt.b.y * t[4];
+                let c2 = dt.c.y * t[7];
+                g[b[0].0] += (1.0 - b[0].1) * c0;
+                g[b[0].0 + 1] += b[0].1 * c0;
+                g[b[1].0] += (1.0 - b[1].1) * c1;
+                g[b[1].0 + 1] += b[1].1 * c1;
+                g[b[2].0] += (1.0 - b[2].1) * c2;
+                g[b[2].0 + 1] += b[2].1 * c2;
+            }
+            g
+        };
+
         let eval_obj_and_grad = |w: &[f64]| -> Result<(f64, Vec<f64>), String> {
-            // Step 1: Volume of raw `w` + gradient `dV_raw / dw_i` via `@grad`
-            let raw_buf = build_hull(w)?;
-            let vol_seed = hydrostatics_gen::Tuple2_18 {
-                _1: 1.0,
-                _2: hydrostatics_gen::Tuple2_19 {
-                    _1: hydrostatics_gen::Vec3_F64::default(),
-                    _2: 0.0,
-                },
-            };
+            let raw_buf = build_scaled_buf(w)?;
+            let mut vol_seed = hydrostatics_gen::MeshHydroResult::default();
+            vol_seed.vol = 1.0;
             let (raw_out, raw_grad) = self
                 .kernels
-                .m1_hull_hydro_bml_vjp(&raw_buf, 0.0, cfg.zwl, vol_seed)
+                .hydro_mesh_eval_vjp(&raw_buf, gpose, vol_seed)
                 .map_err(|e| e.to_string())?;
-            let v_raw = raw_out._1;
-            let mut dv_dw = vec![0.0; ns];
-            for (i, g_st) in raw_grad.d_hull.as_slice().iter().enumerate() {
-                let mut acc = 0.0;
-                for (k, c_grad) in g_st._2.iter().enumerate() {
-                    acc += c_grad.re * base_packed[i].1[k][0];
-                }
-                dv_dw[i] = acc;
-            }
+            let v_raw = raw_out.vol;
+            let dv_dw = pullback_y(raw_grad.d_tris.as_slice());
 
-            // Exact volume-preserving effective beam scales: `s_i = c * w_i` where `c = target_vol / v_raw`
             let c_norm = target_vol / v_raw;
             let s_eff: Vec<f64> = w.iter().map(|&wi| c_norm * wi).collect();
-            let eff_buf = build_hull(&s_eff)?;
+            let eff_buf = build_scaled_buf(&s_eff)?;
 
-            // Step 2: Objective `-BM_L(s_eff)` + gradient w.r.t. `s_eff` via `@grad`
-            let bml_seed = hydrostatics_gen::Tuple2_18 {
-                _1: 0.0,
-                _2: hydrostatics_gen::Tuple2_19 {
-                    _1: hydrostatics_gen::Vec3_F64::default(),
-                    _2: -1.0,
-                },
-            };
+            let mut bml_seed = hydrostatics_gen::MeshHydroResult::default();
+            bml_seed.bmL = -1.0;
             let (eff_out, eff_grad) = self
                 .kernels
-                .m1_hull_hydro_bml_vjp(&eff_buf, 0.0, cfg.zwl, bml_seed)
+                .hydro_mesh_eval_vjp(&eff_buf, gpose, bml_seed)
                 .map_err(|e| e.to_string())?;
-            let bml = eff_out._2._2;
+            let bml = eff_out.bmL;
+            let mut dj_ds = pullback_y(eff_grad.d_tris.as_slice());
 
-            let mut dj_ds = vec![0.0; ns];
-            for (i, g_st) in eff_grad.d_hull.as_slice().iter().enumerate() {
-                let mut acc = 0.0;
-                for (k, c_grad) in g_st._2.iter().enumerate() {
-                    acc += c_grad.re * base_packed[i].1[k][0];
-                }
-                dj_ds[i] = acc;
-            }
-
-            // Regularization & exact box bounds evaluated on **applied** scales `s_eff[i] = c * w_i`
-            // (folding gradients into `dj_ds` BEFORE quotient-rule pullback removes scale-invariance loopholes!).
             let mut reg = 0.0;
             let alpha = cfg.smoothness_weight.max(0.0);
-            for i in 1..(ns - 1) {
+            for i in 1..(nb - 1) {
                 let d2 = s_eff[i + 1] - 2.0 * s_eff[i] + s_eff[i - 1];
                 reg += 0.5 * alpha * d2 * d2;
                 dj_ds[i - 1] += alpha * d2;
@@ -522,7 +772,7 @@ impl HydrostaticsSolver {
                 dj_ds[i + 1] += alpha * d2;
             }
             let box_pen_k = 1.0e4;
-            for i in 0..ns {
+            for i in 0..nb {
                 if s_eff[i] < cfg.min_beam_scale {
                     let viol = s_eff[i] - cfg.min_beam_scale;
                     reg += 0.5 * box_pen_k * viol * viol;
@@ -534,29 +784,25 @@ impl HydrostaticsSolver {
                 }
             }
 
-            // Quotient-rule pullback through `s_k(w) = (target_vol / v_raw(w)) * w_k`:
-            // ds_k / dw_i = c_norm * delta_{ki} - (c_norm / v_raw) * w_k * dv_dw[i]
             let dot_ws: f64 = w.iter().zip(dj_ds.iter()).map(|(wk, gk)| wk * gk).sum();
-            let mut grad_w: Vec<f64> = (0..ns)
+            let mut grad_w: Vec<f64> = (0..nb)
                 .map(|i| c_norm * dj_ds[i] - (c_norm / v_raw) * dot_ws * dv_dw[i])
                 .collect();
 
-            // Gauge anchor `0.5 * 1.0e-2 * (v_raw / target_vol - 1)^2` fixes the neutral scale gauge `w -> c * w`.
             let gauge_k = 1.0e-2;
             let vol_ratio_err = v_raw / target_vol - 1.0;
             reg += 0.5 * gauge_k * vol_ratio_err * vol_ratio_err;
             let dg_dv = gauge_k * vol_ratio_err / target_vol;
-            for i in 0..ns {
+            for i in 0..nb {
                 grad_w[i] += dg_dv * dv_dw[i];
             }
 
             Ok((-bml + reg, grad_w))
         };
 
-        let w0 = vec![1.0; ns];
+        let w0 = vec![1.0; nb];
         let fd_check = if cfg.check_fd {
-            // Probe at a non-uniform point so both terms of the quotient rule are exercised
-            let w_probe: Vec<f64> = (0..ns)
+            let w_probe: Vec<f64> = (0..nb)
                 .map(|i| 1.0 + 0.05 * ((i as f64) * 1.1).cos())
                 .collect();
             let (_f_p, g_ana) = eval_obj_and_grad(&w_probe)?;
@@ -567,19 +813,16 @@ impl HydrostaticsSolver {
             None
         };
 
-        let bounds = vec![(cfg.min_beam_scale, cfg.max_beam_scale); ns];
+        let bounds = vec![(cfg.min_beam_scale, cfg.max_beam_scale); nb];
         let lbfgs = lbfgs_b_minimize(&w0, &bounds, &cfg.lbfgs, eval_obj_and_grad)?;
 
-        // Reconstruct final volume-normalized stations, projecting onto `[min_beam_scale, max_beam_scale]`
-        // via monotone bisection on `s_i(c) = clamp(c * w_i, min, max)` so both exact volume conservation
-        // AND applied beam-scale bounds hold strictly.
         let eval_vol_for_scales = |scales: &[f64]| -> Result<f64, String> {
-            let buf = build_hull(scales)?;
+            let buf = build_scaled_buf(scales)?;
             Ok(self
                 .kernels
-                .m1_hull_hydro_bml(&buf, 0.0, cfg.zwl)
+                .hydro_mesh_eval(&buf, gpose)
                 .map_err(|e| e.to_string())?
-                ._1)
+                .vol)
         };
         let v_raw_final = eval_vol_for_scales(&lbfgs.x)?;
         let c_final = target_vol / v_raw_final;
@@ -588,18 +831,8 @@ impl HydrostaticsSolver {
             .iter()
             .any(|&s| s < cfg.min_beam_scale - 1e-12 || s > cfg.max_beam_scale + 1e-12);
         if any_oob {
-            let w_min = lbfgs
-                .x
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min)
-                .max(1e-12);
-            let w_max = lbfgs
-                .x
-                .iter()
-                .copied()
-                .fold(0.0f64, f64::max)
-                .max(1e-12);
+            let w_min = lbfgs.x.iter().copied().fold(f64::INFINITY, f64::min).max(1e-12);
+            let w_max = lbfgs.x.iter().copied().fold(0.0f64, f64::max).max(1e-12);
             let mut c_lo = (cfg.min_beam_scale / w_max) * 0.5;
             let mut c_hi = (cfg.max_beam_scale / w_min) * 2.0;
             for _ in 0..64 {
@@ -622,19 +855,26 @@ impl HydrostaticsSolver {
             }
         }
 
-        let mut opt_spec = base_spec.clone();
-        opt_spec.name = format!("{}_bml_opt", base_spec.name);
-        opt_spec.validate_and_normalize_ccw()?;
-        for (st, &sc) in opt_spec.stations.iter_mut().zip(final_scales.iter()) {
-            for v in &mut st.vertices {
-                v[0] *= sc;
-            }
-        }
-        let opt_res = self.eval_bml(&opt_spec, 0.0, cfg.zwl, false)?;
+        let opt_tris_f64: Vec<[f64; 9]> = base_tris
+            .iter()
+            .zip(tri_bands.iter())
+            .map(|(t, b)| {
+                let s0 = (1.0 - b[0].1) * final_scales[b[0].0] + b[0].1 * final_scales[b[0].0 + 1];
+                let s1 = (1.0 - b[1].1) * final_scales[b[1].0] + b[1].1 * final_scales[b[1].0 + 1];
+                let s2 = (1.0 - b[2].1) * final_scales[b[2].0] + b[2].1 * final_scales[b[2].0 + 1];
+                [
+                    t[0], t[1] * s0, t[2],
+                    t[3], t[4] * s1, t[5],
+                    t[6], t[7] * s2, t[8],
+                ]
+            })
+            .collect();
+        let opt_res = self.eval_tris_f64(&opt_tris_f64, &pose, false)?;
+        let opt_mesh = MeshArtifact::from_tris_f64(format!("{}_bml_opt", base_mesh.name), &opt_tris_f64);
         let gain_pct = 100.0 * (opt_res.bm_l - base_res.bm_l) / base_res.bm_l.abs().max(1e-12);
 
         Ok((
-            opt_spec,
+            opt_mesh,
             HydroOptReport {
                 backend: self.runtime().backend().to_string(),
                 conserved_volume: target_vol,

@@ -1031,12 +1031,12 @@ impl SeakeepingWaveTankSolver {
     }
 }
 
-struct JonswapComp {
-    amp: f64,
-    kx: f64,
-    ky: f64,
-    omega0: f64,
-    eps: f64,
+pub(crate) struct JonswapComp {
+    pub(crate) amp: f64,
+    pub(crate) kx: f64,
+    pub(crate) ky: f64,
+    pub(crate) omega0: f64,
+    pub(crate) eps: f64,
 }
 
 fn splitmix64(state: &mut u64) -> f64 {
@@ -1049,7 +1049,7 @@ fn splitmix64(state: &mut u64) -> f64 {
     ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
-fn solve_dispersion_k(omega: f64, depth: f64) -> f64 {
+pub(crate) fn solve_dispersion_k(omega: f64, depth: f64) -> f64 {
     const G: f64 = 9.81;
     let om2 = omega * omega;
     let mut k = (om2 / G).max(1.0e-5);
@@ -1068,7 +1068,7 @@ fn solve_dispersion_k(omega: f64, depth: f64) -> f64 {
     k
 }
 
-fn synthesize_jonswap_components(
+pub(crate) fn synthesize_jonswap_components(
     spec: &WaveTankIrregularSeaSpec,
     water_depth: f64,
 ) -> Vec<JonswapComp> {

@@ -17,13 +17,7 @@ package geom.sdf_mesh_bake
 
 import stdlib.core.*
 import stdlib.vec.*
-
-// Outward-oriented triangle `(a, b, c)` (`(b - a) x (c - a)` points outward).
-case class MeshTri[T: Float](
-  a: Vec3[T],
-  b: Vec3[T],
-  c: Vec3[T],
-)
+import stdlib.mesh.*
 
 // Axis-aligned bounding box `[lo, hi]`.
 case class MeshAabb[T: Float](

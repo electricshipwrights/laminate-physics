@@ -77,7 +77,6 @@ from gen_froude_stage1_problems import (
     validate_near_pairs,
     wake_4img,
 )
-from gen_lam_ad import DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py
 
 
 def _check(cond: bool, msg: str) -> None:
@@ -760,13 +759,19 @@ def pack_kochin_inputs(quads, coeffs, wakes, vel, rho, grav, tr_w, hollow_len, y
 
 
 def verify_kochin_f32_scale(lam_bin: str, backends: list[str], build_root: str, compile_only: bool, rebuild: bool) -> None:
+    archive_scripts = os.path.join(ROOT, "archive", "scripts")
+    if archive_scripts not in sys.path:
+        sys.path.insert(0, archive_scripts)
+    global DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py
+    from gen_lam_ad import DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py  # noqa: E402
+
     print("\n=== Suite 3: Full-Scale kochinCoeffsRwF32 Accuracy (P=806, W=19, M=128) ===")
     P, W, M = 806, 19, 128
-    lay_path = os.path.join(ROOT, "lam_ad", "kochin_ad.lay")
+    lay_path = os.path.join(ROOT, "archive", "lam_ad", "kochin_ad.lay")
     watch = [
         lay_path,
-        os.path.join(ROOT, "lam_kochin", "kochin_core.lay"),
-        os.path.join(ROOT, "lam_kochin", "kochin_core.lam"),
+        os.path.join(ROOT, "archive", "lam_kochin", "kochin_core.lay"),
+        os.path.join(ROOT, "archive", "lam_kochin", "kochin_core.lam"),
         os.path.join(ROOT, "stdlib", "waves.lam"),
     ]
     want_metal = "metal" in backends
@@ -894,7 +899,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Verify Stage-1 Froude BEM derivatives, near-pair contract, and P=806 Kochin F32 accuracy.")
     ap.add_argument("--backend", default="all", choices=["c", "metal", "all"], help="Backends to verify (default: all)")
     ap.add_argument("--skip-froude", action="store_true")
-    ap.add_argument("--skip-kochin", action="store_true")
+    ap.add_argument("--skip-kochin", action="store_true", help="(Deprecated: archived kochin suite is skipped by default)")
+    ap.add_argument("--include-kochin", action="store_true", help="Also run archived archive/lam_ad kochinCoeffsRwF32 check")
     ap.add_argument("--compile-only", action="store_true", help="Compile/cache runners without executing tests")
     ap.add_argument("--rebuild", action="store_true", help="Force recompilation of cached runners")
     ap.add_argument(
@@ -910,7 +916,7 @@ def main() -> int:
 
     if not args.skip_froude:
         verify_froude_stage1(lam_bin, backends, build_dir, args.compile_only, args.rebuild)
-    if not args.skip_kochin:
+    if args.include_kochin and not args.skip_kochin:
         verify_kochin_f32_scale(lam_bin, backends, build_dir, args.compile_only, args.rebuild)
 
     print("\nAll Stage-1 G7 regression checks passed.")

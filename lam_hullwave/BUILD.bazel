@@ -242,20 +242,6 @@ lam_corpus(
     ]
 ]
 lam_corpus(
-    name = "prop_cad",
-    lay = "prop_cad.lay",
-    problems = "problems_prop_cad.json",
-    deps = [
-        "//stdlib:core",
-        "//stdlib:vec",
-    ],
-    has_grad = False,
-    vm_size = "medium",
-    c_size = "large",
-    c_timeout = "long",
-)
-
-lam_corpus(
     name = "self_propulsion",
     lay = "self_propulsion.lay",
     problems = "problems_self_propulsion.json",
@@ -280,7 +266,6 @@ exports_files([
     "problems_surface.json",
     "problems_vlm.json",
     "problems_prop_grad.json",
-    "problems_prop_cad.json",
     "problems_vlm_grad.json",
     "problems_self_propulsion.json",
 ])

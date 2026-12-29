@@ -1172,6 +1172,8 @@ def registry_problems() -> list[str]:
             problems.append(f"suite {s.id} has unknown solver group {s.solver}")
         if s.vv not in reg.VV_KINDS:
             problems.append(f"suite {s.id} has unknown vv category {s.vv}")
+        if s.test_role not in reg.ROLE_KINDS:
+            problems.append(f"suite {s.id} has unknown test_role {s.test_role}")
         if s.extract and not s.raw_path:
             problems.append(f"suite {s.id} has an extractor but no result file")
     return problems
@@ -1284,8 +1286,14 @@ def cmd_diff(args) -> int:
     return 0
 
 
-def cmd_list(_args) -> int:
-    for s in reg.SUITES:
+def cmd_list(args) -> int:
+    vv_filter = getattr(args, "vv", "")
+    role_filter = getattr(args, "role", "")
+    shown = [
+        s for s in reg.SUITES
+        if (not vv_filter or s.vv == vv_filter) and (not role_filter or s.test_role == role_filter)
+    ]
+    for s in shown:
         needs = []
         if s.no_metal_args is None:
             needs.append("Metal")
@@ -1294,8 +1302,11 @@ def cmd_list(_args) -> int:
         if s.rust_suite:
             needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
-        print(f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
-    print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
+        print(
+            f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {reg.ROLE_SHORT[s.test_role]:11s} {s.tier:5s} {scored:12s} "
+            f"scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else "")
+        )
+    print(f"\n{len(shown)}/{len(reg.SUITES)} suites shown; {len(reg.EXCLUDED)} runners excluded:")
     for script, why in reg.EXCLUDED.items():
         print(f"  scripts/{script}: {why}")
     return 0
@@ -1341,7 +1352,9 @@ def main() -> int:
     p.add_argument("new", nargs="?", default="")
     p.add_argument("--min-move", type=float, default=0.05, help="report checks whose error moved by more than this fraction")
     p.add_argument("--flips-only", action="store_true")
-    sub.add_parser("list", help="list registered suites")
+    p_list = sub.add_parser("list", help="list registered suites")
+    p_list.add_argument("--vv", choices=reg.VV_KINDS, default="", help="filter by V&V category")
+    p_list.add_argument("--role", choices=reg.ROLE_KINDS, default="", help="filter by test purpose (regression_stability, algorithm_verification, empirical_validation)")
     sub.add_parser("files", help="list the files a refreshed scorecard consists of, to stage after a run")
     sub.add_parser("rescan", help="re-read verdict lines from the logs kept under validation/results/scorecard/logs/")
     args = ap.parse_args()
