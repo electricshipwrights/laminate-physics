@@ -1010,8 +1010,13 @@ struct ProducedKinds {
 
 fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
     match step {
-        WorkflowStep::CadImport { .. } | WorkflowStep::PropMesh { .. } => ProducedKinds {
+        WorkflowStep::CadImport { .. } => ProducedKinds {
             mesh: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropMesh { .. } => ProducedKinds {
+            mesh: true,
+            prop: true,
             ..Default::default()
         },
         WorkflowStep::HydroPreset { .. } | WorkflowStep::HydroOpt { .. } => ProducedKinds {
@@ -1032,8 +1037,16 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             brick: true,
             ..Default::default()
         },
+        WorkflowStep::HullwaveSteady { .. } => ProducedKinds {
+            brick: true,
+            ..Default::default()
+        },
+        WorkflowStep::HullwavePolar { .. } => ProducedKinds {
+            brick: true,
+            table: true,
+            ..Default::default()
+        },
         WorkflowStep::HydroGz { .. }
-        | WorkflowStep::HullwavePolar { .. }
         | WorkflowStep::FoilPolar { .. }
         | WorkflowStep::SelfPropSolve { .. } => ProducedKinds {
             table: true,
@@ -1053,13 +1066,13 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         },
         WorkflowStep::PropPolar { .. } => ProducedKinds {
             table: true,
+            prop: true,
             prop_curve: true,
             ..Default::default()
         },
         WorkflowStep::SdfInspect { .. }
         | WorkflowStep::HydroBml { .. }
         | WorkflowStep::HydroEq { .. }
-        | WorkflowStep::HullwaveSteady { .. }
         | WorkflowStep::ViewMesh { .. }
         | WorkflowStep::ViewSdf { .. }
         | WorkflowStep::ViewPlot { .. }
@@ -1924,14 +1937,27 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if wing.is_some() && preset.is_some() {
+                    return Err("specify either `wing` or `preset`, not both".to_string());
+                }
                 let sys = if let Some(w_src) = wing {
                     let w = get_foil(w_src, &slots)?;
                     FoilSystemSpec::from_wing(&w, 0.12)?
-                } else if preset.as_deref() == Some("rectangular") {
-                    let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                    FoilSystemSpec::from_wing(&w, 0.12)?
                 } else {
-                    FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                    match preset.as_deref().unwrap_or("t-foil") {
+                        "rectangular" => {
+                            let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                            FoilSystemSpec::from_wing(&w, 0.12)?
+                        }
+                        "t-foil" | "t_foil" => {
+                            FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
+                            ));
+                        }
+                    }
                 };
                 let flow = FoilFlowConfig {
                     u_inf: *u_inf,
@@ -1978,6 +2004,9 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let base_p = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {
@@ -2031,6 +2060,9 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let p_spec = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {
@@ -2086,6 +2118,9 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let p_spec = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {

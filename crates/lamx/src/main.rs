@@ -2024,11 +2024,21 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
             let sys = if let Some(p) = spec {
                 let w = FoilWingSpec::load_json(&p)?;
                 FoilSystemSpec::from_wing(&w, 0.12)?
-            } else if preset == "rectangular" {
-                let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                FoilSystemSpec::from_wing(&w, 0.12)?
             } else {
-                FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                match preset.as_str() {
+                    "rectangular" => {
+                        let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                        FoilSystemSpec::from_wing(&w, 0.12)?
+                    }
+                    "t-foil" | "t_foil" => {
+                        FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
+                        ));
+                    }
+                }
             };
             let flow = FoilFlowConfig {
                 u_inf: speed,
