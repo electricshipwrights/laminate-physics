@@ -18,16 +18,16 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics |  | 3 / 3 |  |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels |  | 1 / 1 |  |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 4 / 4 | 6 / 6 |  |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 8 / 8 | 6 / 6 |  |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  |  |
 | `lam_seakeeping` strip theory | 3 / 3 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
 | `lam_les` — single-phase LBM | 4 / 6 |  |  |
 | `lam_interfoam` — two-phase viscous | 25 / 32 | 6 / 6 |  |
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 |  |
-| **All verification** | **50 / 60** | **29 / 43** | **1 / 1** |
+| **All verification** | **54 / 64** | **29 / 43** | **1 / 1** |
 
-Verification suites — Code verification: 23 ran clean; Solution verification: 1 ran clean, 1 failed.
+Verification suites — Code verification: 24 ran clean; Solution verification: 1 failed.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -37,12 +37,12 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 |---|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 64 / 85 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |
 | `lam_seakeeping` strip theory | 7 / 27 |
 | `lam_interfoam` — two-phase viscous | 85 / 168 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |
-| **All empirical validation** | **203 / 376** |
+| **All empirical validation** | **199 / 372** |
 
 Empirical validation suites: 16 ran clean.
 
@@ -74,7 +74,7 @@ All suites combined: 40 ran clean, 1 failed.
 | [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | Code verif. | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `7c46fb1` |
-| [vof_swirl](#vof_swirl) | Solution verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
+| [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  | 2026-12-27 at `7c46fb1` |
@@ -100,16 +100,17 @@ All suites combined: 40 ran clean, 1 failed.
 
 Cases a suite ran with more than one turbulence closure or interface scheme. Each cell is targets met out of the cases run, then the median absolute error over the cases where every pipeline in that row produced a number.
 
-| Suite | Cases | SA | LES | SST | SST + PLIC |
-|---|---:|---:|---:|---:|---:|
-| [hummingbird](#hummingbird) | 2 | 2 / 2 · 0.9% | 2 / 2 · 4.1% |  |  |
-| [u1_foil](#u1_foil) | 12 | 0 / 12 · 70.2% | 0 / 12 · 67.5% | 0 / 12 · 64.4% |  |
-| [kw_sst](#kw_sst) | 5 | 3 / 5 · 5.3% |  | 3 / 5 · 5.0% |  |
-| [cavitation](#cavitation) | 1 |  | 1 / 1 · 0.1% | 1 / 1 · 0.0% |  |
-| [lit_viscous](#lit_viscous) | 3 | 0 / 3 · 32.3% | 0 / 3 · 32.9% | 0 / 3 · 29.5% |  |
-| [lit_viscous](#lit_viscous) | 20 | 14 / 20 · 6.6% | 12 / 20 · 11.7% | 14 / 20 · 6.9% | 15 / 20 · 6.7% |
-| [lit_pass2](#lit_pass2) | 4 | 4 / 4 · 10.3% | 4 / 4 · 10.3% | 4 / 4 · 9.2% | 4 / 4 · 9.3% |
-| [stretched_grid](#stretched_grid) | 3 | 3 / 3 · 9.6% | 3 / 3 · 9.4% | 3 / 3 · 8.0% |  |
+| Suite | V&V | Cases | SA | LES | SST | SST + PLIC |
+|---|---|---:|---:|---:|---:|---:|
+| [hummingbird](#hummingbird) | Code verif. | 2 | 2 / 2 · 0.9% | 2 / 2 · 4.1% |  |  |
+| [u1_foil](#u1_foil) | Empirical val. | 12 | 0 / 12 · 70.2% | 0 / 12 · 67.5% | 0 / 12 · 64.4% |  |
+| [kw_sst](#kw_sst) | Code verif. | 2 | 2 / 2 · 0.7% |  | 2 / 2 · 1.1% |  |
+| [kw_sst](#kw_sst) | Empirical val. | 3 | 1 / 3 · 41.8% |  | 1 / 3 · 41.8% |  |
+| [cavitation](#cavitation) | Code verif. | 1 |  | 1 / 1 · 0.1% | 1 / 1 · 0.0% |  |
+| [lit_viscous](#lit_viscous) | Empirical val. | 3 | 0 / 3 · 32.3% | 0 / 3 · 32.9% | 0 / 3 · 29.5% |  |
+| [lit_viscous](#lit_viscous) | Empirical val. | 20 | 14 / 20 · 6.6% | 12 / 20 · 11.7% | 14 / 20 · 6.9% | 15 / 20 · 6.7% |
+| [lit_pass2](#lit_pass2) | Empirical val. | 4 | 4 / 4 · 10.3% | 4 / 4 · 10.3% | 4 / 4 · 9.2% | 4 / 4 · 9.3% |
+| [stretched_grid](#stretched_grid) | Empirical val. | 3 | 3 / 3 · 9.6% | 3 / 3 · 9.4% | 3 / 3 · 8.0% |  |
 
 ## Missed targets
 
@@ -522,50 +523,50 @@ Wadlin 1955 submerged foil and 2026 catamaran Hull Vane. *(Primary category: **E
 
 `python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
 
-| Check | Measured | Reference | Error | Target | |
-|---|---:|---:|---:|---:|---|
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method) | 0.9916 | 0.9949 | -0.3% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | 0.9685 | 0.9848 | -1.7% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | 0.9072 | 0.9444 | -3.9% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | 0.8355 | 0.8679 | -3.7% | ±10% | met |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | 18.18 N | 21.81 | -16.6% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | 0.0579 deg | -0.2211 | +0.279 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | 1.07 % pts | 5.424 | -4.35 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | 1.038 deg | 0.3391 | +0.699 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | 2.213 % pts | 11.58 | -9.37 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | 1.553 deg | 0.4229 | +1.13 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 45.33 N | 52.47 | -13.6% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | -1.257 deg | -1.419 | +0.162 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | -20.68 % pts | -7.806 | -12.9 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | 1.502 deg | -0.07564 | +1.58 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | -20.53 % pts | -2.143 | -18.4 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | 2.112 deg | 0.196 | +1.92 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | 65.91 N | 77.74 | -15.2% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | -1.799 deg | -2.581 | +0.782 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | -4.023 % pts | -1.11 | -2.91 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | 1.6 deg | -1.046 | +2.65 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | -3.852 % pts | 3.935 | -7.79 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | 3.314 deg | -0.6256 | +3.94 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | 79.59 N | 84.83 | -6.2% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | -1.671 deg | -2.149 | +0.478 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | 10.96 % pts | 5.222 | +5.74 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | 0.7595 deg | -0.5626 | +1.32 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | 16.82 % pts | 9.249 | +7.57 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | 2.97 deg | 0.09444 | +2.88 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | 88.26 N | 93.02 | -5.1% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | -1.641 deg | -1.904 | +0.263 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | 13.34 % pts | 3.007 | +10.3 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | 0.6791 deg | -0.265 | +0.944 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | 20.02 % pts | 14.38 | +5.64 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | 3.013 deg | 0.4333 | +2.58 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | -22.06 % pts | -7.799 | -14.3 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | -21.35 % pts | -7.085 | -14.3 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | -20.68 % pts | -7.806 | -12.9 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | -19.45 % pts | -6.588 | -12.9 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | -22.25 % pts | -3.278 | -19 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | -21.37 % pts | -3.654 | -17.7 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | -20.53 % pts | -2.143 | -18.4 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | -19.35 % pts | -2.247 | -17.1 |  | — |
+| Check | V&V | Measured | Reference | Error | Target | |
+|---|---|---:|---:|---:|---:|---|
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method) | Code verif. | 0.9916 | 0.9949 | -0.3% | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | Code verif. | 0.9685 | 0.9848 | -1.7% | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | Code verif. | 0.9072 | 0.9444 | -3.9% | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | Code verif. | 0.8355 | 0.8679 | -3.7% | ±10% | met |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | Empirical val. | 18.18 N | 21.81 | -16.6% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.0579 deg | -0.2211 | +0.279 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 1.07 % pts | 5.424 | -4.35 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 1.038 deg | 0.3391 | +0.699 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 2.213 % pts | 11.58 | -9.37 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.553 deg | 0.4229 | +1.13 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | Empirical val. | 45.33 N | 52.47 | -13.6% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.257 deg | -1.419 | +0.162 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.502 deg | -0.07564 | +1.58 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.112 deg | 0.196 | +1.92 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 65.91 N | 77.74 | -15.2% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.799 deg | -2.581 | +0.782 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -4.023 % pts | -1.11 | -2.91 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.6 deg | -1.046 | +2.65 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -3.852 % pts | 3.935 | -7.79 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 3.314 deg | -0.6256 | +3.94 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 79.59 N | 84.83 | -6.2% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.671 deg | -2.149 | +0.478 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 10.96 % pts | 5.222 | +5.74 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 0.7595 deg | -0.5626 | +1.32 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 16.82 % pts | 9.249 | +7.57 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.97 deg | 0.09444 | +2.88 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | Empirical val. | 88.26 N | 93.02 | -5.1% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.641 deg | -1.904 | +0.263 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 13.34 % pts | 3.007 | +10.3 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 0.6791 deg | -0.265 | +0.944 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 20.02 % pts | 14.38 | +5.64 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.013 deg | 0.4333 | +2.58 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -22.06 % pts | -7.799 | -14.3 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -21.35 % pts | -7.085 | -14.3 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -19.45 % pts | -6.588 | -12.9 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -22.25 % pts | -3.278 | -19 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -21.37 % pts | -3.654 | -17.7 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -19.35 % pts | -2.247 | -17.1 |  | — |
 
 ### roll_hulme
 
@@ -661,7 +662,7 @@ No structured results yet; this suite is tracked by its exit code only.
 
 ### vof_swirl
 
-LeVeque 3D swirl advection, 64-128 cubed. *(Primary category: **Solution verification**)*
+LeVeque 3D swirl advection, 64-128 cubed. *(Primary category: **Code verification**)*
 
 `python3 scripts/run_vof_convergence.py`
 
@@ -986,7 +987,7 @@ Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Pr
 | DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): trim | Empirical val. | 0.902 deg | 6.777 | -5.87 |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.166 | 0.136 | +22.0% | ±15% | **miss** |
 | DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): trim | Empirical val. | 1.009 deg | 6.537 | -5.53 |  | — |
-| USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet) | Empirical val. | 43.2 N |  |  |  | — |
+| USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet) | Code verif. | 43.2 N |  |  |  | — |
 
 One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
 
@@ -1007,15 +1008,15 @@ Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep 
 |---|---|---:|---:|---:|---:|---|
 | DARPA SUBOFF AFF-1 rest buoyancy, stretched grid | Code verif. | 6862 N | 6859 | +0.0% | ±1% | met |
 | DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09818 | 0.074 | +32.7% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): trim (no deep-water reference on file) | Empirical val. | 0.8734 deg |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): trim (no deep-water reference on file) | Code verif. | 0.8734 deg |  |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1206 | 0.108 | +11.7% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): trim (no deep-water reference on file) | Empirical val. | 1.521 deg |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): trim (no deep-water reference on file) | Code verif. | 1.521 deg |  |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1373 | 0.12 | +14.4% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): trim (no deep-water reference on file) | Empirical val. | 1.852 deg |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): trim (no deep-water reference on file) | Code verif. | 1.852 deg |  |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1619 | 0.132 | +22.6% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): trim (no deep-water reference on file) | Empirical val. | 1.855 deg |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): trim (no deep-water reference on file) | Code verif. | 1.855 deg |  |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1788 | 0.136 | +31.5% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): trim (no deep-water reference on file) | Empirical val. | 1.843 deg |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): trim (no deep-water reference on file) | Code verif. | 1.843 deg |  |  |  | — |
 
 One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
 

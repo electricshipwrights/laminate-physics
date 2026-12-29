@@ -135,9 +135,14 @@ def test_failed_closure_is_a_miss() -> None:
     both = [c.to_json() for r, tag in ((row, "a"), (other, "b")) for c in reg._per_closure(f"hull.{tag}.rt", f"Hull {tag}", r, "R_{tag}_N", r["R_efd_N"], 0.15)]
     (cmp_row,) = sc.closure_comparison([{"id": "hulls", "checks": both}])
     assert cmp_row["variants"] == ["SA", "SST", "SST + PLIC"] and cmp_row["cases"] == 2 and cmp_row["compared"] == 1, cmp_row
+    assert cmp_row["vv"] == reg.VV_VALIDATION
     assert cmp_row["by_variant"]["SST + PLIC"] == {"met": 1, "failed": 1, "median_abs_error": 0.1}, cmp_row
     assert cmp_row["by_variant"]["SA"]["met"] == 1 and abs(cmp_row["by_variant"]["SA"]["median_abs_error"] - 0.02) < 1e-12
-    print("  [PASS] a closure that diverged is scored as a missed target, not dropped, and is compared like for like")
+    # Verification and empirical validation checks in the same suite are not pooled into one comparison row.
+    code_case = [c.to_json() for c in reg._per_closure("wave.hs", "Wave Hs", {"R_SA_N": 99.0, "R_SST_N": 100.0}, "R_{tag}_N", 100.0, 0.05, ref=reg.REF_ANALYTIC)]
+    mixed_rows = sc.closure_comparison([{"id": "mixed", "checks": both + code_case}])
+    assert len(mixed_rows) == 2 and {r["vv"] for r in mixed_rows} == {reg.VV_VALIDATION, reg.VV_CODE}, mixed_rows
+    print("  [PASS] a closure that diverged is scored as a missed target, not dropped, and is compared like for like (split by V&V)")
 
 
 def test_render_orders_gaps_and_is_stable() -> None:
@@ -184,7 +189,16 @@ def test_render_orders_gaps_and_is_stable() -> None:
     near = suite("near", [reg.rel("n", "near | pipe", 115.02, 100.0, 0.15)])
     near_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
-    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows excluded")
+    # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema v1 fails clearly in render().
+    bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
+    bad_sum = sc.summarize([bad_suite])
+    assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}
+    try:
+        sc.render({"schema": 1, "summary": bad_sum, "suites": []})
+        raise AssertionError("expected ValueError for schema 1")
+    except ValueError as e:
+        assert "scorecard.py score" in str(e), e
+    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows & invalid vv guarded")
 
 
 def test_diff_keeps_suites_apart() -> None:

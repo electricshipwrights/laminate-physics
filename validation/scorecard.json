@@ -3,12 +3,12 @@
  "summary": {
   "targets": {
    "efd": {
-    "met": 203,
-    "total": 376
+    "met": 199,
+    "total": 372
    },
    "analytic": {
-    "met": 51,
-    "total": 61
+    "met": 55,
+    "total": 65
    },
    "cross-code": {
     "met": 29,
@@ -38,16 +38,16 @@
    },
    "hullwave": {
     "efd": {
-     "met": 68,
-     "total": 89
+     "met": 64,
+     "total": 85
     },
     "cross-code": {
      "met": 6,
      "total": 6
     },
     "analytic": {
-     "met": 4,
-     "total": 4
+     "met": 8,
+     "total": 8
     }
    },
    "interfoam": {
@@ -113,16 +113,16 @@
   },
   "targets_by_vv": {
    "code_verification": {
-    "met": 79,
-    "total": 103
+    "met": 83,
+    "total": 107
    },
    "solution_verification": {
     "met": 1,
     "total": 1
    },
    "empirical_validation": {
-    "met": 203,
-    "total": 376
+    "met": 199,
+    "total": 372
    }
   },
   "targets_by_vv_and_solver": {
@@ -148,12 +148,12 @@
    },
    "hullwave": {
     "empirical_validation": {
-     "met": 68,
-     "total": 89
+     "met": 64,
+     "total": 85
     },
     "code_verification": {
-     "met": 10,
-     "total": 10
+     "met": 14,
+     "total": 14
     }
    },
    "interfoam": {
@@ -216,8 +216,8 @@
   "verification": {
    "totals": {
     "code_analytic": {
-     "met": 50,
-     "total": 60
+     "met": 54,
+     "total": 64
     },
     "code_cross": {
      "met": 29,
@@ -247,8 +247,8 @@
       "total": 6
      },
      "code_analytic": {
-      "met": 4,
-      "total": 4
+      "met": 8,
+      "total": 8
      }
     },
     "interfoam": {
@@ -303,8 +303,8 @@
   },
   "validation": {
    "total": {
-    "met": 203,
-    "total": 376
+    "met": 199,
+    "total": 372
    },
    "by_solver": {
     "hydro": {
@@ -316,8 +316,8 @@
      "total": 16
     },
     "hullwave": {
-     "met": 68,
-     "total": 89
+     "met": 64,
+     "total": 85
     },
     "prop": {
      "met": 2,
@@ -346,14 +346,14 @@
   },
   "suites_by_vv": {
    "code_verification": {
-    "ok": 23,
+    "ok": 24,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
     "not_run": 0
    },
    "solution_verification": {
-    "ok": 1,
+    "ok": 0,
     "failed": 1,
     "timeout": 0,
     "skipped": 0,
@@ -3985,8 +3985,8 @@
      "id": "wadlin1955.h3p50",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method)",
      "status": "met",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 0.991647,
      "reference": 0.994949,
@@ -4000,8 +4000,8 @@
      "id": "wadlin1955.h2p00",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method)",
      "status": "met",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 0.968458,
      "reference": 0.984848,
@@ -4015,8 +4015,8 @@
      "id": "wadlin1955.h1p00",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method)",
      "status": "met",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 0.90718,
      "reference": 0.944444,
@@ -4030,8 +4030,8 @@
      "id": "wadlin1955.h0p59",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method)",
      "status": "met",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 0.83553,
      "reference": 0.867893,
@@ -5245,7 +5245,7 @@
    "id": "vof_swirl",
    "title": "LeVeque 3D swirl advection, 64-128 cubed",
    "solver": "vof",
-   "vv": "solution_verification",
+   "vv": "code_verification",
    "script": "scripts/run_vof_convergence.py",
    "run": {
     "status": "ok",
@@ -10175,8 +10175,8 @@
      "id": "usna_n15.fx",
      "label": "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 43.2003,
      "units": "N",
@@ -10397,8 +10397,8 @@
      "id": "series62.fnv1p21.trim",
      "label": "DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): trim (no deep-water reference on file)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 0.873385,
      "units": "deg",
@@ -10423,8 +10423,8 @@
      "id": "series62.fnv1p68.trim",
      "label": "DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): trim (no deep-water reference on file)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 1.52063,
      "units": "deg",
@@ -10449,8 +10449,8 @@
      "id": "series62.fnv2p08.trim",
      "label": "DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): trim (no deep-water reference on file)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 1.85181,
      "units": "deg",
@@ -10475,8 +10475,8 @@
      "id": "series62.fnv2p50.trim",
      "label": "DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): trim (no deep-water reference on file)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 1.85533,
      "units": "deg",
@@ -10501,8 +10501,8 @@
      "id": "series62.fnv2p73.trim",
      "label": "DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): trim (no deep-water reference on file)",
      "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
+     "ref": "analytic",
+     "vv": "code_verification",
      "kind": "rel",
      "measured": 1.84328,
      "units": "deg",

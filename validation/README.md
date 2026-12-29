@@ -33,9 +33,9 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 ## Verification vs. Validation Taxonomy
 
-Following **Oberkampf & Trucano (2002)** (*Verification and Validation in Computational Fluid Dynamics*, SAND2002-0529 / AIAA G-077-1998), the total discrepancy between nature and a numerical simulation decomposes into four components:
+Following **Oberkampf & Trucano (2002)** (*Verification and Validation in Computational Fluid Dynamics*, SAND2002-0529 / AIAA G-077-1998), the observable validation comparison error between experiment and discrete simulation decomposes into four components:
 
-$$\Delta = u_{\text{nature}} - u_{\text{discrete}} = \underbrace{(u_{\text{nature}} - u_{\text{exp}})}_{E_1:\text{ experimental}} + \underbrace{(u_{\text{exp}} - u_{\text{exact}})}_{E_2:\text{ physical model}} + \underbrace{(u_{\text{exact}} - u_{h,\tau\to 0})}_{E_3:\text{ discrete formulation}} + \underbrace{(u_{h,\tau\to 0} - u_{h,\tau,I,C})}_{E_4:\text{ solution \& code}}$$
+$$\Delta_{\text{val}} = u_{\text{exp}} - u_{\text{discrete}} = \underbrace{(u_{\text{exp}} - u_{\text{nature}})}_{E_1:\text{ experimental}} + \underbrace{(u_{\text{nature}} - u_{\text{exact}})}_{E_2:\text{ physical model}} + \underbrace{(u_{\text{exact}} - u_{h,\tau\to 0})}_{E_3:\text{ discrete formulation}} + \underbrace{(u_{h,\tau\to 0} - u_{h,\tau,I,C})}_{E_4:\text{ solution \& code}}$$
 
 Every suite and check in `scripts/scorecard_suites.py` is classified into one of three categories:
 

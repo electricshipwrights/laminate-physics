@@ -656,9 +656,10 @@ def hullwave_foiling_efd(raw: dict, ctx: Ctx) -> Iterator[Check]:
     t = ctx.targets
     for row in (raw.get("wadlin_1955") or {}).get("depths", []):
         h = row["h_over_c"]
-        # the sigma-split ratio is calibrated to the same table, so only the image-method ratio is a prediction
+        # the sigma-split ratio is calibrated to the same table, so only the image-method ratio is a prediction;
+        # the reference is the closed-form biplane formula (1 + 16*(h/c)^2)/(2 + 16*(h/c)^2), so tag REF_ANALYTIC
         yield rel(f"wadlin1955.h{_p(h, '.2f')}", f"Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = {h:g} (image method)", row["CL_over_CL_inf_image"],
-                  row["wadlin_1955_ref_ratio"], t["lift_rel"], solver="hullwave", target_source="scorecard_targets.lift_rel")
+                  row["wadlin_1955_ref_ratio"], t["lift_rel"], ref=REF_ANALYTIC, solver="hullwave", target_source="scorecard_targets.lift_rel")
     cat = raw.get("catamaran_hull_vane_2026") or {}
     for row in cat.get("speed_sweep", []):
         fn = row["Fn"]
@@ -831,7 +832,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
                       solver="seakeeping", target_source="scorecard_targets.resistance_rel")
             yield absolute(f"series62.{tag}.trim", f"{head} trim", row["trim_deg"], row["tank_trim_deg"], units="deg", solver="seakeeping")
         n15 = pl["usna_n15_fr4"]
-        yield info("usna_n15.fx", "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)", n15["mean_fx_N"], units="N", solver="seakeeping")
+        yield info("usna_n15.fx", "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)", n15["mean_fx_N"], units="N", ref=REF_ANALYTIC, solver="seakeeping")
 
 
 def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -858,7 +859,7 @@ def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"series62.{tag}.r_over_w", f"{head} R/Δ vs deep-water Clement and Blount", row["R_over_W"], row["CB1963_R_over_W"], solver="seakeeping", **res_t)
             # The tank trim on file was measured in 1.05 m of water (depth Froude 0.5 to 1.14 at these speeds),
             # so it is not a reference for this deep-water run.
-            yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", solver="seakeeping")
+            yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", ref=REF_ANALYTIC, solver="seakeeping")
 
 
 def irregular_head(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -999,7 +1000,7 @@ SUITES: tuple[Suite, ...] = (
         "run_vof_convergence.py",
         result_path="lam_vof/convergence_results.json",
         extract=_legacy("vof", lambda _l: REF_ANALYTIC, "vof", vv_for=_vof_vv),
-        vv=VV_SOLUTION,
+        vv=VV_CODE,
     ),
     Suite(
         "les_tgv",

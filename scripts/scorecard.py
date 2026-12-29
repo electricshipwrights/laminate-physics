@@ -630,11 +630,16 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
             entry["extract_error"] = f"{type(e).__name__}: {e}"
     ids = [c.id for c in checks]
     dupes = sorted({i for i in ids if ids.count(i) > 1})
+    errors: list[str] = []
     if dupes:
-        entry["extract_error"] = f"duplicate check ids: {', '.join(dupes[:5])}"
+        errors.append(f"duplicate check ids: {', '.join(dupes[:5])}")
     bad_vv = sorted({c.vv_category for c in checks if c.vv_category not in reg.VV_KINDS})
     if bad_vv:
-        entry["extract_error"] = f"unknown vv category: {', '.join(bad_vv)}"
+        errors.append(f"unknown vv category: {', '.join(bad_vv)}")
+    if errors:
+        prev = entry.get("extract_error")
+        joined = "; ".join(errors)
+        entry["extract_error"] = f"{prev}; {joined}" if prev else joined
     entry["checks"] = [c.to_json() for c in checks]
     return entry
 
@@ -671,6 +676,8 @@ def summarize(suites: list[dict]) -> dict:
             cell["met"] += met
 
             vv = _check_vv(c)
+            if vv not in reg.VV_KINDS:
+                continue
             vcell = vv_by_solver.setdefault(solver, {}).setdefault(vv, {"met": 0, "total": 0})
             vcell["total"] += 1
             vcell["met"] += met
@@ -680,7 +687,7 @@ def summarize(suites: list[dict]) -> dict:
                 bcell = verif_by_solver.setdefault(solver, {}).setdefault(vb, {"met": 0, "total": 0})
                 bcell["total"] += 1
                 bcell["met"] += met
-            else:
+            elif vv == reg.VV_VALIDATION:
                 ecell = val_by_solver.setdefault(solver, {"met": 0, "total": 0})
                 ecell["total"] += 1
                 ecell["met"] += met
@@ -863,16 +870,19 @@ def _pipeline_rank(variant: str) -> tuple:
 
 
 def closure_comparison(suites: list[dict]) -> list[dict]:
-    """Per suite and per set of pipelines run on the same cases: how many cases each pipeline brings
-    within target, and its median absolute error over the cases every pipeline of the set produced a
-    number for. Like for like, so a pipeline that only finished the easy cases cannot look better."""
+    """Per suite, V&V category, and set of pipelines run on the same cases: how many cases each
+    pipeline brings within target, and its median absolute error over the cases every pipeline of
+    the set produced a number for. Like for like, so a pipeline that only finished the easy cases
+    cannot look better, and verification cases are not pooled with empirical validation."""
     rows = []
     for s in suites:
         sets: dict[tuple, list[list[dict]]] = {}
         for g in _variant_groups(s["checks"]):
             if len(g) > 1 and all(c["kind"] == "rel" and "target" in c for c in g):
-                sets.setdefault(tuple(sorted({c["variant"] for c in g}, key=_pipeline_rank)), []).append(g)
-        for variants, groups in sets.items():
+                vv = _check_vv(g[0])
+                key = (vv, tuple(sorted({c["variant"] for c in g}, key=_pipeline_rank)))
+                sets.setdefault(key, []).append(g)
+        for (vv, variants), groups in sets.items():
             complete = [g for g in groups if all(c.get("error") is not None for c in g)]
             by_variant = {}
             for v in variants:
@@ -883,7 +893,7 @@ def closure_comparison(suites: list[dict]) -> list[dict]:
                     "failed": sum(1 for g in groups for c in g if c["variant"] == v and c.get("error") is None),
                     "median_abs_error": (errs[mid] if len(errs) % 2 else 0.5 * (errs[mid - 1] + errs[mid])) if errs else None,
                 }
-            rows.append({"suite": s["id"], "variants": list(variants), "cases": len(groups), "compared": len(complete), "by_variant": by_variant})
+            rows.append({"suite": s["id"], "vv": vv, "variants": list(variants), "cases": len(groups), "compared": len(complete), "by_variant": by_variant})
     return rows
 
 
@@ -906,6 +916,12 @@ def _format_run_counts(counts: dict) -> str:
 
 
 def render(card: dict) -> str:
+    schema_ver = card.get("schema", 1)
+    if schema_ver < SCHEMA:
+        raise ValueError(
+            f"validation/scorecard.json has schema {schema_ver} (< {SCHEMA}); "
+            "run `python3 scripts/scorecard.py score` to regenerate it before rendering."
+        )
     L: list[str] = []
     add = L.append
     add("# Verification & validation scorecard")
@@ -1017,8 +1033,8 @@ def render(card: dict) -> str:
             "then the median absolute error over the cases where every pipeline in that row produced a number.")
         add("")
         columns = sorted({v for r in comparison for v in r["variants"]}, key=_pipeline_rank)
-        add(f"| Suite | Cases | {' | '.join(columns)} |")
-        add(f"|---|---:|{'---:|' * len(columns)}")
+        add(f"| Suite | V&V | Cases | {' | '.join(columns)} |")
+        add(f"|---|---|---:|{'---:|' * len(columns)}")
         for r in comparison:
             cells = []
             for v in columns:
@@ -1032,7 +1048,8 @@ def render(card: dict) -> str:
                 if b["failed"]:
                     cell += f" · {b['failed']} failed"
                 cells.append(cell)
-            add(f"| [{r['suite']}](#{r['suite']}) | {r['cases']} | {' | '.join(cells)} |")
+            vv_cell = reg.VV_SHORT.get(r.get("vv", reg.VV_VALIDATION), "")
+            add(f"| [{r['suite']}](#{r['suite']}) | {vv_cell} | {r['cases']} | {' | '.join(cells)} |")
         add("")
 
     # --- gap list ---
