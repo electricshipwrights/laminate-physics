@@ -824,8 +824,8 @@ pub enum WorkflowStep {
         stations: Option<String>,
         #[serde(default)]
         zwl: f64,
-        #[serde(default = "default_rho_seawater")]
-        rho: f64,
+        #[serde(default)]
+        rho: Option<f64>,
         #[serde(default)]
         kg: Option<f64>,
         #[serde(default)]
@@ -861,8 +861,8 @@ pub enum WorkflowStep {
         stations: Option<String>,
         #[serde(default)]
         zwl: f64,
-        #[serde(default = "default_rho_seawater")]
-        rho: f64,
+        #[serde(default)]
+        rho: Option<f64>,
         #[serde(default)]
         kg: Option<f64>,
         #[serde(default)]
@@ -1362,8 +1362,13 @@ struct ProducedKinds {
 
 fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
     match step {
-        WorkflowStep::CadImport { .. } | WorkflowStep::PropMesh { .. } => ProducedKinds {
+        WorkflowStep::CadImport { .. } => ProducedKinds {
             mesh: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropMesh { .. } => ProducedKinds {
+            mesh: true,
+            prop: true,
             ..Default::default()
         },
         WorkflowStep::HydroPreset { .. }
@@ -1391,6 +1396,15 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             brick: true,
             ..Default::default()
         },
+        WorkflowStep::HullwaveSteady { .. } => ProducedKinds {
+            brick: true,
+            ..Default::default()
+        },
+        WorkflowStep::HullwavePolar { .. } => ProducedKinds {
+            brick: true,
+            table: true,
+            ..Default::default()
+        },
         WorkflowStep::SeakeepingFsi { out, dof_mask, with_grad, .. } => ProducedKinds {
             brick: true,
             table: out.is_some() || (*dof_mask != 0 && !*with_grad),
@@ -1402,7 +1416,6 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             ..Default::default()
         },
         WorkflowStep::HydroGz { .. }
-        | WorkflowStep::HullwavePolar { .. }
         | WorkflowStep::FoilPolar { .. }
         | WorkflowStep::SelfPropSolve { .. }
         | WorkflowStep::SeakeepingRao { .. } => ProducedKinds {
@@ -1423,13 +1436,13 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         },
         WorkflowStep::PropPolar { .. } => ProducedKinds {
             table: true,
+            prop: true,
             prop_curve: true,
             ..Default::default()
         },
         WorkflowStep::SdfInspect { .. }
         | WorkflowStep::HydroBml { .. }
         | WorkflowStep::HydroEq { .. }
-        | WorkflowStep::HullwaveSteady { .. }
         | WorkflowStep::SeakeepingIrregular { .. }
         | WorkflowStep::ViewMesh { .. }
         | WorkflowStep::ViewSdf { .. }
@@ -1796,9 +1809,7 @@ pub fn run_workflow(
                         StationsSpec::wigley(*length, *beam, *draft, *freeboard, *n_stations)
                     }
                     other => {
-                        return Err(format!(
-                            "step #{idx} (`{op}`): unknown station preset `{other}`"
-                        ));
+                        return Err(format!("unknown station preset `{other}`"));
                     }
                 };
                 let saved = if let Some(p) = out {
@@ -1834,6 +1845,9 @@ pub fn run_workflow(
                 sdf,
                 ..
             } => {
+                if vbs.is_some() && (preset.is_some() || spec_path.is_some()) {
+                    return Err("specify `vbs`, `preset`, or `spec` — not multiple".to_string());
+                }
                 let vbs_spec = if let Some(v_src) = vbs {
                     get_vbs(v_src, &slots)?
                 } else {
@@ -1845,16 +1859,12 @@ pub fn run_workflow(
                                 VbsHullSpec::warped_planing(*length, *beam, *draft, *freeboard, 18.0)
                             }
                             other => {
-                                return Err(format!(
-                                    "step #{idx} (`{op}`): unknown preset `{other}`"
-                                ));
+                                return Err(format!("unknown preset `{other}`"));
                             }
                         },
                         (None, Some(path)) => VbsHullSpec::load_json(&resolve_in(path))?,
                         (Some(_), Some(_)) => {
-                            return Err(format!(
-                                "step #{idx} (`{op}`): specify `preset` or `spec`, not both"
-                            ));
+                            return Err("specify `preset` or `spec`, not both".to_string());
                         }
                         (None, None) => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
                     }
@@ -2337,14 +2347,27 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if wing.is_some() && preset.is_some() {
+                    return Err("specify either `wing` or `preset`, not both".to_string());
+                }
                 let sys = if let Some(w_src) = wing {
                     let w = get_foil(w_src, &slots)?;
                     FoilSystemSpec::from_wing(&w, 0.12)?
-                } else if preset.as_deref() == Some("rectangular") {
-                    let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                    FoilSystemSpec::from_wing(&w, 0.12)?
                 } else {
-                    FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                    match preset.as_deref().unwrap_or("t-foil") {
+                        "rectangular" => {
+                            let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                            FoilSystemSpec::from_wing(&w, 0.12)?
+                        }
+                        "t-foil" | "t_foil" => {
+                            FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
+                            ));
+                        }
+                    }
                 };
                 let flow = FoilFlowConfig {
                     u_inf: *u_inf,
@@ -2391,6 +2414,9 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let base_p = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {
@@ -2444,6 +2470,9 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let p_spec = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {
@@ -2499,6 +2528,9 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
                 let p_spec = if let Some(p_src) = prop {
                     get_prop(p_src, &slots)?
                 } else {
@@ -2608,7 +2640,12 @@ pub fn run_workflow(
                 let vessel = if let Some(st_src) = stations {
                     let st = get_stations(st_src, &slots)?;
                     lam_seakeeping::StripVesselSpec::from_stations_spec(
-                        &st, *zwl, *rho, *kg, *chine, false,
+                        &st,
+                        *zwl,
+                        rho.unwrap_or(1025.0),
+                        *kg,
+                        *chine,
+                        false,
                     )?
                 } else {
                     crate::resolve_strip_vessel(preset.as_deref(), None, *zwl, *rho, *kg, *chine)?
@@ -2672,7 +2709,12 @@ pub fn run_workflow(
                 let vessel = if let Some(st_src) = stations {
                     let st = get_stations(st_src, &slots)?;
                     lam_seakeeping::StripVesselSpec::from_stations_spec(
-                        &st, *zwl, *rho, *kg, *chine, false,
+                        &st,
+                        *zwl,
+                        rho.unwrap_or(1025.0),
+                        *kg,
+                        *chine,
+                        false,
                     )?
                 } else {
                     crate::resolve_strip_vessel(preset.as_deref(), None, *zwl, *rho, *kg, *chine)?
@@ -2799,8 +2841,11 @@ pub fn run_workflow(
                     }
                 };
                 let hull_len = crate::vbs_hull_length(&base_vbs);
+                let hull_beam = crate::vbs_hull_beam(&base_vbs);
                 let l_bk_max = (0.60 * hull_len).max(0.5);
                 let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
+                let b_bk_max = (0.12 * hull_beam).max(0.02);
+                let b_bk_min = (0.008 * hull_beam).min(0.5 * b_bk_max);
                 let solver = session.roll_opt()?;
                 let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
                     &base_vbs,
@@ -2813,8 +2858,8 @@ pub fn run_workflow(
                             ..RollPhysConfig::default()
                         },
                         zeta_target: *zeta_target,
-                        b_bk_min_m: 0.005,
-                        b_bk_max_m: 0.080,
+                        b_bk_min_m: b_bk_min,
+                        b_bk_max_m: b_bk_max,
                         l_bk_min_m: l_bk_min,
                         l_bk_max_m: l_bk_max,
                         max_hull_beam_frac: 0.12,
@@ -2885,8 +2930,11 @@ pub fn run_workflow(
                 if out.is_some() && *with_grad {
                     return Err("`out` timeseries export is incompatible with `with_grad = true`".to_string());
                 }
-                if out.is_some() && *use_f32 {
-                    return Err("`out` 6-DOF timeseries export requires f64 (`use_f32 = false`)".to_string());
+                if *use_f32 && (out.is_some() || *with_grad || *dof_mask != 0) {
+                    return Err(
+                        "`use_f32 = true` is only supported for fixed-pose forward drag (`dof_mask == 0`, `with_grad = false`, no `out`)"
+                            .to_string(),
+                    );
                 }
                 let solver = session.fsi(*use_f32)?;
                 slot.brick = Some(art.clone());

@@ -244,7 +244,7 @@ where
                 d = sd_dir();
             }
             alpha = 1.0;
-            for _ in 0..10 {
+            for _ in 0..24 {
                 let x_try: Vec<f64> = (0..n)
                     .map(|i| (x[i] + alpha * d[i]).clamp(bounds[i].0, bounds[i].1))
                     .collect();

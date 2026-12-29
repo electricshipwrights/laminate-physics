@@ -620,9 +620,13 @@ impl FoilVlmSolver {
         if !flow.rho.is_finite() || flow.rho <= 0.0 {
             return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
         }
-        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+        if !flow.alpha_deg.is_finite()
+            || !flow.beta_deg.is_finite()
+            || flow.alpha_deg.abs() > 1e-12
+            || flow.beta_deg.abs() > 1e-12
+        {
             return Err(format!(
-                "eval_wing does not support non-zero inflow angles (alpha_deg={}, beta_deg={}); use eval_multifoil(&FoilSystemSpec::from_wing(..), flow)",
+                "eval_wing does not support non-zero/non-finite inflow angles (alpha_deg={}, beta_deg={}); use eval_multifoil(&FoilSystemSpec::from_wing(..), flow)",
                 flow.alpha_deg, flow.beta_deg
             ));
         }
@@ -676,9 +680,13 @@ impl FoilVlmSolver {
         if !flow.rho.is_finite() || flow.rho <= 0.0 {
             return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
         }
-        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+        if !flow.alpha_deg.is_finite()
+            || !flow.beta_deg.is_finite()
+            || flow.alpha_deg.abs() > 1e-12
+            || flow.beta_deg.abs() > 1e-12
+        {
             return Err(format!(
-                "eval_wing_vjp does not support non-zero inflow angles (alpha_deg={}, beta_deg={})",
+                "eval_wing_vjp does not support non-zero/non-finite inflow angles (alpha_deg={}, beta_deg={})",
                 flow.alpha_deg, flow.beta_deg
             ));
         }
@@ -837,7 +845,11 @@ impl FoilVlmSolver {
                 flow.u_inf, flow.rho
             ));
         }
-        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+        if !flow.alpha_deg.is_finite()
+            || !flow.beta_deg.is_finite()
+            || flow.alpha_deg.abs() > 1e-12
+            || flow.beta_deg.abs() > 1e-12
+        {
             return Err(format!(
                 "optimize_wing_twist requires alpha_deg=0, beta_deg=0 (got alpha_deg={}, beta_deg={})",
                 flow.alpha_deg, flow.beta_deg
@@ -908,6 +920,24 @@ impl FoilVlmSolver {
         sys: &FoilSystemSpec,
         flow: &FoilFlowConfig,
     ) -> Result<FoilMultiMetrics, String> {
+        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
+            return Err(format!(
+                "invalid flow.u_inf={} (must be finite and > 0)",
+                flow.u_inf
+            ));
+        }
+        if !flow.rho.is_finite() || flow.rho <= 0.0 {
+            return Err(format!(
+                "invalid flow.rho={} (must be finite and > 0)",
+                flow.rho
+            ));
+        }
+        if !flow.alpha_deg.is_finite() || !flow.beta_deg.is_finite() {
+            return Err(format!(
+                "invalid inflow angles (alpha_deg={}, beta_deg={})",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
         let p = pack_multifoil_surfaces(sys)?;
         let rt = self.runtime();
         let x_c4 = rt.buffer_from_slice(&p.x_c4).map_err(|e| e.to_string())?;
