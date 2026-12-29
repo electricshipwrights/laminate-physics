@@ -209,6 +209,25 @@ impl SelfPropulsionSolver {
             .collect())
     }
 
+    fn validate_prop_curve(prop: PropQuadraticCurve) -> Result<(), String> {
+        if !prop.rho.is_finite() || prop.rho <= 0.0 {
+            return Err(format!("PropQuadraticCurve.rho must be finite and > 0 (got {})", prop.rho));
+        }
+        if !prop.d_prop.is_finite() || prop.d_prop <= 0.0 {
+            return Err(format!(
+                "PropQuadraticCurve.d_prop must be finite and > 0 (got {})",
+                prop.d_prop
+            ));
+        }
+        if !prop.eta_shaft.is_finite() || prop.eta_shaft <= 0.0 {
+            return Err(format!(
+                "PropQuadraticCurve.eta_shaft must be finite and > 0 (got {})",
+                prop.eta_shaft
+            ));
+        }
+        Ok(())
+    }
+
     /// Solves exact nonlinear ITTC-78 self-propulsion operating points across `speeds`.
     pub fn solve_operating_points(
         &self,
@@ -218,6 +237,7 @@ impl SelfPropulsionSolver {
         if speeds.is_empty() {
             return Err("solve_operating_points requires at least one speed point".to_string());
         }
+        Self::validate_prop_curve(prop)?;
         let rt = self.runtime();
         let raw_speeds: Vec<sp::SpHullSpeed> = speeds
             .iter()
@@ -346,6 +366,10 @@ impl SelfPropulsionSolver {
         speeds: &[SelfPropSpeedInput],
         prop: PropQuadraticCurve,
     ) -> Result<(f64, Vec<f64>, f64), String> {
+        if speeds.is_empty() {
+            return Err("eval_delivered_power_vjp requires at least one speed point".to_string());
+        }
+        Self::validate_prop_curve(prop)?;
         let rt = self.runtime();
         let raw_speeds: Vec<sp::SpHullSpeed> = speeds
             .iter()

@@ -76,7 +76,8 @@ impl PropSpec {
 
     /// 5-bladed PPTC VP1304-like controllable-pitch benchmark propeller scaled to `diam_m` [m].
     pub fn vp1304_like(diam_m: f64) -> Self {
-        let r_tip = 0.5 * diam_m.max(0.05);
+        let diam_m = diam_m.max(0.05);
+        let r_tip = 0.5 * diam_m;
         let r_fracs = [0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.96, 0.995];
         let r_nodes = r_fracs.iter().map(|&f| f * r_tip).collect();
         Self {
@@ -99,7 +100,8 @@ impl PropSpec {
     /// Parametric Wageningen B-series-like `z_blades`-bladed marine propeller.
     pub fn wageningen_b_like(diam_m: f64, z_blades: usize, pitch_ratio: f64) -> Self {
         let z = z_blades.clamp(2, 7);
-        let r_tip = 0.5 * diam_m.max(0.05);
+        let diam_m = diam_m.max(0.05);
+        let r_tip = 0.5 * diam_m;
         let r_fracs = [0.22, 0.35, 0.50, 0.65, 0.80, 0.92, 0.99];
         let p = pitch_ratio.clamp(0.6, 1.8);
         Self {
@@ -124,8 +126,17 @@ impl PropSpec {
         if ns < 2 {
             return Err("PropSpec requires at least 2 radial stations".to_string());
         }
-        if self.diam_m <= 0.0 {
-            return Err(format!("PropSpec.diam_m must be > 0 (got {})", self.diam_m));
+        if !self.diam_m.is_finite() || self.diam_m <= 0.0 {
+            return Err(format!("PropSpec.diam_m must be finite and > 0 (got {})", self.diam_m));
+        }
+        let r_max = 0.5 * self.diam_m * (1.0 + 1e-6);
+        for (i, &r) in self.r_nodes.iter().enumerate() {
+            if !r.is_finite() || r <= 0.0 || r > r_max {
+                return Err(format!(
+                    "PropSpec.r_nodes[{i}] = {r} outside (0, diam_m/2 = {}]",
+                    0.5 * self.diam_m
+                ));
+            }
         }
         if self.z_blades == 0 {
             return Err("PropSpec.z_blades must be >= 1".to_string());
@@ -695,6 +706,12 @@ impl PropVlmSolver {
         spec: &PropSpec,
         cfg: &PropPolarConfig,
     ) -> Result<(PropPolarSummary, TableArtifact), String> {
+        if !cfg.j_min.is_finite() || !cfg.j_max.is_finite() || !(cfg.j_min < cfg.j_max) {
+            return Err(format!(
+                "PropPolarConfig requires finite j_min < j_max (got [{}, {}])",
+                cfg.j_min, cfg.j_max
+            ));
+        }
         let n = cfg.n_points.max(3);
         let mut eval_cfg = cfg.eval.clone();
         let mut rows = Vec::with_capacity(n);

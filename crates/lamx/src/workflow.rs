@@ -92,6 +92,13 @@ TOML
 # Emit the full JSON Schema for `workflow.toml`
 lamx schema workflow
 ```
+
+## Available Step Operations
+
+- **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
+- **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
+- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
+- **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -114,6 +121,7 @@ impl From<WorkflowBackend> for BackendArg {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowSpec {
     /// Human-readable name for this workflow run.
     #[serde(default = "default_workflow_name")]
@@ -369,7 +377,7 @@ fn default_tank_steps() -> usize {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "op")]
+#[serde(tag = "op", deny_unknown_fields)]
 pub enum WorkflowStep {
     /// Import a STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), or Rhino 3DM (`.3dm`) CAD file; binds `MeshArtifact` under `id`.
     #[serde(rename = "cad.import")]
@@ -1330,14 +1338,107 @@ pub fn load_workflow_toml(path: &Path) -> Result<(WorkflowSpec, PathBuf), String
     Ok((spec, base_dir))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ProducedKinds {
+    mesh: bool,
+    brick: bool,
+    stations: bool,
+    table: bool,
+    foil: bool,
+    prop: bool,
+    prop_curve: bool,
+}
+
+fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
+    match step {
+        WorkflowStep::CadImport { .. } | WorkflowStep::PropMesh { .. } => ProducedKinds {
+            mesh: true,
+            ..Default::default()
+        },
+        WorkflowStep::HydroPreset { .. } | WorkflowStep::HydroOpt { .. } => ProducedKinds {
+            stations: true,
+            ..Default::default()
+        },
+        WorkflowStep::HullSolve {
+            bake_direct_sdf,
+            sdf,
+            ..
+        } => ProducedKinds {
+            mesh: true,
+            stations: true,
+            brick: *bake_direct_sdf || sdf.is_some(),
+            ..Default::default()
+        },
+        WorkflowStep::SdfBake { .. } => ProducedKinds {
+            brick: true,
+            ..Default::default()
+        },
+        WorkflowStep::HydroGz { .. }
+        | WorkflowStep::HullwavePolar { .. }
+        | WorkflowStep::FoilPolar { .. }
+        | WorkflowStep::SelfPropSolve { .. } => ProducedKinds {
+            table: true,
+            ..Default::default()
+        },
+        WorkflowStep::FoilEval { preset, wing, .. } => ProducedKinds {
+            foil: wing.is_some() || preset.as_deref() != Some("t-foil"),
+            ..Default::default()
+        },
+        WorkflowStep::FoilOpt { .. } => ProducedKinds {
+            foil: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropOpt { .. } => ProducedKinds {
+            prop: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropPolar { .. } => ProducedKinds {
+            table: true,
+            prop_curve: true,
+            ..Default::default()
+        },
+        WorkflowStep::SdfInspect { .. }
+        | WorkflowStep::HydroBml { .. }
+        | WorkflowStep::HydroEq { .. }
+        | WorkflowStep::HullwaveSteady { .. }
+        | WorkflowStep::ViewMesh { .. }
+        | WorkflowStep::ViewSdf { .. }
+        | WorkflowStep::ViewPlot { .. }
+        | WorkflowStep::ViewSnapshot { .. } => ProducedKinds::default(),
+    }
+}
+
+fn validate_step_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
-    let mut defined: HashMap<&str, &'static str> = HashMap::new();
+    let mut defined: HashMap<&str, (&'static str, ProducedKinds)> = HashMap::new();
     for (idx, step) in spec.steps.iter().enumerate() {
         let check_ref = |arg: &str, kind: &str| -> Result<(), String> {
             if let Some(ref_id) = arg.strip_prefix('$') {
-                if !defined.contains_key(ref_id) {
+                let Some(&(prod_op, kinds)) = defined.get(ref_id) else {
                     return Err(format!(
                         "step #{idx} (`{}`): unknown in-memory reference `${ref_id}` for `{kind}` (must match an earlier step `id`)",
+                        step.op_name()
+                    ));
+                };
+                let ok = match kind {
+                    "mesh" => kinds.mesh,
+                    "brick" => kinds.brick,
+                    "stations" => kinds.stations,
+                    "table" | "polar" => kinds.table,
+                    "wing" => kinds.foil,
+                    "prop" => kinds.prop,
+                    "prop_curve" => kinds.prop_curve || kinds.table,
+                    _ => true,
+                };
+                if !ok {
+                    return Err(format!(
+                        "step #{idx} (`{}`): reference `${ref_id}` (from `{prod_op}`) does not produce a `{kind}` artifact",
                         step.op_name()
                     ));
                 }
@@ -1410,13 +1511,16 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
         }
 
         if let Some(id) = step.step_id() {
-            if id.is_empty() || id.starts_with('$') {
+            if !validate_step_id(id) {
                 return Err(format!(
-                    "step #{idx} (`{}`): invalid step id `{id}` (omit leading `$` in `id = ...`)",
+                    "step #{idx} (`{}`): invalid step id `{id}` (must match `[A-Za-z0-9_-]+`)",
                     step.op_name()
                 ));
             }
-            if defined.insert(id, step.op_name()).is_some() {
+            if defined
+                .insert(id, (step.op_name(), step_produced_kinds(step)))
+                .is_some()
+            {
                 return Err(format!("duplicate step id `{id}` at step #{idx}"));
             }
         }
@@ -1509,8 +1613,7 @@ pub fn run_workflow(
         } else {
             let p = resolve_in(Path::new(src));
             if crate::is_cad_extension(&p) {
-                let mut opts = TessellationOptions::default();
-                opts.to_metres = true;
+                let opts = TessellationOptions::default();
                 CadImporter::import_mesh_artifact(&p, &opts)
                     .map_err(|e| e.to_string())
                     .map(|(m, _)| m)
@@ -1598,7 +1701,8 @@ pub fn run_workflow(
         let step_id = step.step_id().map(str::to_string);
         let mut slot = ArtifactSlot::default();
 
-        let result_json: Value = match step {
+        let result_json: Value = (|| -> Result<Value, String> {
+            Ok(match step {
             WorkflowStep::CadImport {
                 path,
                 out,
@@ -1624,7 +1728,7 @@ pub fn run_workflow(
 
                 let src_path = resolve_in(path);
                 let (mesh, summary) = CadImporter::import_mesh_artifact(&src_path, &opts)
-                    .map_err(|e| format!("step #{idx} (`{op}`): {e}"))?;
+                    .map_err(|e| e.to_string())?;
                 let audit = mesh.audit();
                 let stl_out = if let Some(p) = out {
                     let dst = resolve_out(p);
@@ -2076,8 +2180,11 @@ pub fn run_workflow(
                     x_ref: *x_ref,
                     ..FoilFlowConfig::default()
                 };
+                if wing.is_some() && preset.is_some() {
+                    return Err("specify either `wing` or `preset` in `foil.eval`, not both".to_string());
+                }
                 let solver = session.foil()?;
-                if preset.as_deref() == Some("t-foil") && wing.is_none() {
+                if preset.as_deref() == Some("t-foil") {
                     let sys = FoilSystemSpec::t_foil(
                         *span,
                         *chord,
@@ -2091,32 +2198,45 @@ pub fn run_workflow(
                 } else {
                     let w = if let Some(w_src) = wing {
                         get_foil(w_src, &slots)?
-                    } else if preset.as_deref() == Some("tapered") {
-                        FoilWingSpec::tapered(
-                            *span,
-                            1.25 * *chord,
-                            0.75 * *chord,
-                            twist_deg.to_radians(),
-                            *camber,
-                            0.05 * *span,
-                            *depth_m,
-                            *ns,
-                            *nc,
-                        )
                     } else {
-                        FoilWingSpec::rectangular(
-                            *span,
-                            *chord,
-                            twist_deg.to_radians(),
-                            *camber,
-                            *depth_m,
-                            *ns,
-                            *nc,
-                        )
+                        match preset.as_deref() {
+                            None | Some("rectangular") => FoilWingSpec::rectangular(
+                                *span,
+                                *chord,
+                                twist_deg.to_radians(),
+                                *camber,
+                                *depth_m,
+                                *ns,
+                                *nc,
+                            ),
+                            Some("tapered") => FoilWingSpec::tapered(
+                                *span,
+                                1.25 * *chord,
+                                0.75 * *chord,
+                                twist_deg.to_radians(),
+                                *camber,
+                                0.05 * *span,
+                                *depth_m,
+                                *ns,
+                                *nc,
+                            ),
+                            Some(other) => {
+                                return Err(format!(
+                                    "unknown foil preset `{other}` (expected `rectangular`, `tapered`, or `t-foil`)"
+                                ));
+                            }
+                        }
                     };
-                    let m = solver.eval_wing(&w, &flow)?;
+                    let val = if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+                        let sys = FoilSystemSpec::from_wing(&w, 0.12)?;
+                        let m = solver.eval_multifoil(&sys, &flow)?;
+                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    } else {
+                        let m = solver.eval_wing(&w, &flow)?;
+                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    };
                     slot.foil = Some(w);
-                    serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    val
                 }
             }
 
@@ -2867,7 +2987,15 @@ pub fn run_workflow(
                             tmp
                         }
                     } else {
-                        resolve_in(Path::new(mesh))
+                        let p = resolve_in(Path::new(mesh));
+                        if crate::is_cad_extension(&p) {
+                            let m = get_mesh(mesh, &slots)?;
+                            let tmp = out_root.join(format!("_stage_view_{idx}.stl"));
+                            m.write_binary_stl(&tmp)?;
+                            tmp
+                        } else {
+                            p
+                        }
                     };
                     let abs = fs::canonicalize(&stl_file)
                         .map_err(|e| format!("resolve {}: {e}", stl_file.display()))?;
@@ -2895,35 +3023,32 @@ pub fn run_workflow(
                 if !client.is_reachable() && *if_connected {
                     json!({ "skipped": true, "reason": "Lam Studio offline" })
                 } else {
-                    let json_file = if let Some(id) = brick.strip_prefix('$') {
-                        if let Some(existing) = slots.get(id).and_then(|s| s.brick_json_path.clone())
+                    let (json_file, brick_meta) = if let Some(id) = brick.strip_prefix('$') {
+                        let b = get_brick(brick, &slots)?;
+                        let p = if let Some(existing) =
+                            slots.get(id).and_then(|s| s.brick_json_path.clone())
                         {
                             existing
                         } else {
-                            let b = get_brick(brick, &slots)?;
                             let tmp_base = out_root.join(format!("_stage_{id}.sdf"));
                             b.write_laminate(&tmp_base)?
-                        }
+                        };
+                        (p, b.meta)
                     } else {
-                        let base = SdfBrickArtifact::resolve_base_path(&resolve_in(Path::new(brick)));
-                        PathBuf::from(format!("{}.json", base.to_string_lossy()))
+                        let in_path = resolve_in(Path::new(brick));
+                        let b = SdfBrickArtifact::read_laminate(&in_path)?;
+                        let base = SdfBrickArtifact::resolve_base_path(&in_path);
+                        (PathBuf::from(format!("{}.json", base.to_string_lossy())), b.meta)
                     };
                     let abs = fs::canonicalize(&json_file)
                         .map_err(|e| format!("resolve {}: {e}", json_file.display()))?;
-                    let mut args = json!({
-                        "path": abs,
-                        "provides": "sdf_brick",
-                        "open_view": true,
-                        "focus": focus,
-                    });
-                    if let Some(w) = window_id {
-                        args["id"] = json!(w);
-                    }
-                    if let Some(t) = title {
-                        args["title"] = json!(t);
-                    }
-                    let (res, _) = client.call_tool("provide_from_file", args)?;
-                    res
+                    client.open_sdf_brick_view(
+                        &abs,
+                        &brick_meta,
+                        window_id.as_deref(),
+                        title.as_deref(),
+                        *focus,
+                    )?
                 }
             }
 
@@ -2996,8 +3121,9 @@ pub fn run_workflow(
                     json!({ "out_path": dst, "bytes": bytes.len(), "stage_meta": res })
                 }
             }
-        }
-        .map_step_ctx(idx, op)?;
+        })
+        })()
+        .map_err(|e| format!("step #{idx} (`{op}`): {e}"))?;
 
         let elapsed_ms = t_step.elapsed().as_secs_f64() * 1000.0;
         if let Some(id) = &step_id {
@@ -3038,14 +3164,4 @@ pub fn run_workflow(
         );
     }
     Ok(())
-}
-
-trait StepValExt {
-    fn map_step_ctx(self, idx: usize, op: &str) -> Result<Value, String>;
-}
-
-impl StepValExt for Value {
-    fn map_step_ctx(self, _idx: usize, _op: &str) -> Result<Value, String> {
-        Ok(self)
-    }
 }

@@ -53,8 +53,12 @@ fn read_tables(a: &mut Rhino3dmArchive<'_>, scene: &mut Scene) -> Result<(), Cad
                 Rhino3dmCode::END_OF_FILE => return Ok(true),
                 Rhino3dmCode::PROPERTIES_TABLE => {
                     records(a, |a, h| {
-                        if h.code == Rhino3dmCode::OPEN_NURBS_VERSION && h.value > 0 {
-                            a.writer = h.value as u32;
+                        if h.code == Rhino3dmCode::OPEN_NURBS_VERSION {
+                            if let Ok(v) = u32::try_from(h.value)
+                                && v > 0
+                            {
+                                a.writer = v;
+                            }
                         }
                         Ok(())
                     })?;
@@ -1335,6 +1339,16 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
     }
     let vertex_count_u = vertex_count as usize;
     let face_count_u = face_count as usize;
+    if face_count_u > CadModel::MAX_MESH_TRIANGLES
+        || vertex_count_u > CadModel::MAX_MESH_TRIANGLES.saturating_mul(4)
+    {
+        return Err(CadError::InvalidGeometry(format!(
+            "3DM: mesh exceeds triangle/vertex safety cap (faces={face_count_u}, vertices={vertex_count_u})"
+        )));
+    }
+    if face_count_u == 0 {
+        return Ok(Vec::new());
+    }
     let mut quads = Vec::with_capacity(face_count_u);
     for _ in 0..face_count_u {
         let q = match width {
@@ -1357,6 +1371,11 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
     let mut points = Vec::new();
     if major == 1 {
         let n = a.count(12)?;
+        if n != vertex_count_u {
+            return Err(CadError::Malformed(
+                "3DM: mesh vertex count mismatch".to_string(),
+            ));
+        }
         points.reserve(n);
         for _ in 0..n {
             let x = f64::from(a.f32()?);
@@ -1365,7 +1384,18 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
             points.push(V3::new(x, y, z));
         }
     } else if vertex_count_u > 0 {
-        let raw = a.compressed_buffer(true)?.unwrap_or_default();
+        let expected_raw = vertex_count_u
+            .checked_mul(12)
+            .ok_or_else(|| CadError::Malformed("3DM: mesh vertex byte size overflow".to_string()))?;
+        let raw = a
+            .compressed_buffer_bounded(true, expected_raw)?
+            .unwrap_or_default();
+        if raw.len() != expected_raw {
+            return Err(CadError::Malformed(format!(
+                "3DM: mesh vertex buffer length {} != expected {expected_raw}",
+                raw.len()
+            )));
+        }
         points = raw
             .chunks_exact(12)
             .map(|c| {
@@ -1387,7 +1417,10 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
             "3DM: mesh vertex buffer has the wrong size".to_string(),
         ));
     }
-    let mut out = Vec::with_capacity(2 * face_count_u);
+    let out_cap = face_count_u
+        .saturating_mul(2)
+        .min(CadModel::MAX_MESH_TRIANGLES);
+    let mut out = Vec::with_capacity(out_cap);
     for (q0, q1, q2, q3) in quads {
         if ![q0, q1, q2, q3]
             .into_iter()
@@ -1434,10 +1467,13 @@ fn double_vertices(
         if major != 1 || (a.u32()? as usize) != vertex_count {
             return Ok(None);
         }
-        let Some(raw) = a.compressed_buffer(true)? else {
+        let expected_raw = vertex_count
+            .checked_mul(24)
+            .ok_or_else(|| CadError::Malformed("3DM: double vertex byte size overflow".to_string()))?;
+        let Some(raw) = a.compressed_buffer_bounded(true, expected_raw)? else {
             return Ok(None);
         };
-        if raw.len() != 24 * vertex_count {
+        if raw.len() != expected_raw {
             return Ok(None);
         }
         let pts = raw

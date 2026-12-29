@@ -424,6 +424,56 @@ impl HullwaveGradSolver {
         self.eval_laplace_objective(tank, brick, 0.0, rho, grav, pose, 1.0e-11, 800, 1.0, 0.0)
     }
 
+    fn resolve_2dof_mass(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<f64, String> {
+        match cfg.mass_kg {
+            Some(m) if m.is_finite() && m > 0.0 => Ok(m),
+            Some(m) => Err(format!("SteadyWaveConfig.mass_kg must be finite and > 0 (got {m})")),
+            None => {
+                let fz0 = self.calm_water_buoyancy(tank, brick, cfg.rho, cfg.grav, cfg.pose)?;
+                if !fz0.is_finite() || fz0 <= 1.0e-6 {
+                    return Err(
+                        "hull has zero submerged buoyancy at reference pose; lower pose.cg.z or check brick"
+                            .to_string(),
+                    );
+                }
+                Ok(fz0 / cfg.grav)
+            }
+        }
+    }
+
+    fn validate_steady_cfg(cfg: &SteadyWaveConfig) -> Result<(), String> {
+        if !cfg.speed.is_finite() || cfg.speed <= 0.0 {
+            return Err(format!(
+                "SteadyWaveConfig.speed must be finite and > 0 (got {})",
+                cfg.speed
+            ));
+        }
+        if !cfg.rho.is_finite() || cfg.rho <= 0.0 {
+            return Err(format!(
+                "SteadyWaveConfig.rho must be finite and > 0 (got {})",
+                cfg.rho
+            ));
+        }
+        if !cfg.grav.is_finite() || cfg.grav <= 0.0 {
+            return Err(format!(
+                "SteadyWaveConfig.grav must be finite and > 0 (got {})",
+                cfg.grav
+            ));
+        }
+        if !cfg.nu_m2_s.is_finite() || cfg.nu_m2_s <= 0.0 {
+            return Err(format!(
+                "SteadyWaveConfig.nu_m2_s must be finite and > 0 (got {})",
+                cfg.nu_m2_s
+            ));
+        }
+        Ok(())
+    }
+
     /// Solves nonlinear steady wave resistance at `cfg.speed` (either fixed attitude or 2-DOF free sinkage+trim).
     pub fn eval_steady(
         &self,
@@ -431,6 +481,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveResult, String> {
+        Self::validate_steady_cfg(cfg)?;
         let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
         self.eval_steady_with_kelvin(tank, &kelvin, brick, cfg)
     }
@@ -442,6 +493,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveResult, String> {
+        Self::validate_steady_cfg(cfg)?;
         let l_wl = cfg
             .waterline_length_m
             .unwrap_or_else(|| estimate_brick_length(brick));
@@ -456,19 +508,7 @@ impl HullwaveGradSolver {
         let bb = BrickBuffersF64::from_artifact(rt, brick)?;
 
         if cfg.free_2dof {
-            let mass = match cfg.mass_kg {
-                Some(m) if m > 0.0 => m,
-                _ => {
-                    let fz0 = self.calm_water_buoyancy(tank, brick, cfg.rho, cfg.grav, cfg.pose)?;
-                    if fz0 <= 1.0e-6 {
-                        return Err(
-                            "hull has zero submerged buoyancy at reference pose; lower pose.cg.z or check brick"
-                                .to_string(),
-                        );
-                    }
-                    fz0 / cfg.grav
-                }
-            };
+            let mass = self.resolve_2dof_mass(tank, brick, cfg)?;
             let (awp_est, il_est) = estimate_awp_il(brick);
             let a_wp = cfg.a_wp.unwrap_or(awp_est).max(1.0e-4);
             let i_l = cfg.i_l.unwrap_or(il_est).max(1.0e-6);
@@ -786,6 +826,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveGradResult, String> {
+        Self::validate_steady_cfg(cfg)?;
         let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
         let (k0, k2) = self.ad_kernels();
         let rt = k0.runtime();
@@ -801,10 +842,7 @@ impl HullwaveGradSolver {
         });
 
         if cfg.free_2dof {
-            let mass = match cfg.mass_kg {
-                Some(m) if m > 0.0 => m,
-                _ => self.calm_water_buoyancy(tank, brick, cfg.rho, cfg.grav, cfg.pose)? / cfg.grav,
-            };
+            let mass = self.resolve_2dof_mass(tank, brick, cfg)?;
             let (awp_est, il_est) = estimate_awp_il(brick);
             let a_wp = cfg.a_wp.unwrap_or(awp_est).max(1.0e-4);
             let i_l = cfg.i_l.unwrap_or(il_est).max(1.0e-6);
@@ -989,14 +1027,9 @@ impl HullwaveGradSolver {
         }
         let mut step_cfg = cfg.base.clone();
         if step_cfg.free_2dof && step_cfg.mass_kg.is_none() {
-            let fz0 = self.calm_water_buoyancy(
-                tank,
-                brick,
-                step_cfg.rho,
-                step_cfg.grav,
-                step_cfg.pose,
-            )?;
-            step_cfg.mass_kg = Some(fz0 / step_cfg.grav);
+            step_cfg.speed = cfg.speeds[0];
+            Self::validate_steady_cfg(&step_cfg)?;
+            step_cfg.mass_kg = Some(self.resolve_2dof_mass(tank, brick, &step_cfg)?);
         }
 
         let mut rows = Vec::with_capacity(cfg.speeds.len());

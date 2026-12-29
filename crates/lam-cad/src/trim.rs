@@ -1,6 +1,5 @@
 //! Trimmed B-Rep face boundary extraction, periodic seam unwrapping, and pole bridging (`TrimBuilder`).
 
-use std::cmp::Ordering;
 
 use crate::math::{V2, V3, clamped_int, clamped_usize, dot, length};
 use crate::model::{CadEdge, CadFace, EdgeGeometry, TrimSide};
@@ -1113,7 +1112,7 @@ impl<'a> TrimBuilder<'a> {
                 mean,
             });
         }
-        winds.sort_by(|a, b| a.mean.partial_cmp(&b.mean).unwrap_or(Ordering::Equal));
+        winds.sort_by(|a, b| a.mean.total_cmp(&b.mean));
 
         let base_inside = if winds.is_empty() {
             true
@@ -1154,7 +1153,7 @@ impl<'a> TrimBuilder<'a> {
                     (base, base + (hi - lo))
                 })
                 .collect();
-            spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut best_gap = f64::NEG_INFINITY;
             let mut reach = spans[0].1;
             for &(s0, s1) in &spans[1..] {
@@ -1204,7 +1203,7 @@ impl<'a> TrimBuilder<'a> {
                             xs.push(x);
                         }
                     }
-                    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+                    xs.sort_by(f64::total_cmp);
                     xs.push(at + period);
                     let ab: Vec<V2> = xs.iter().map(|&x| V2::new(x, b)).collect();
                     let mut xyz: Vec<V3> = ab[..ab.len() - 1].iter().map(|&p| point(p)).collect();
