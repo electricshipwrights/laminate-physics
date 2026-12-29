@@ -2415,15 +2415,22 @@ fn unpack_sdf_volume_field(
     };
     for c in cells {
         let a = c._1._1._1.re;
+        let bc_v = c._1._1._2.im;
+        let phi_v = c._1._2.re;
         alpha.push(a);
         nu_t.push(c._1._1._1.im);
-        bc.push(c._1._1._2.im);
-        phi.push(c._1._2.re);
+        bc.push(bc_v);
+        phi.push(phi_v);
         chi.push(c._1._2.im);
         p_rgh.push(c._2._2._1.x);
         velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
         if with_cavitation {
-            alpha_v.push((1.0 - a).clamp(0.0, 1.0));
+            let av = if bc_v > -0.5 && phi_v > 0.0 {
+                (1.0 - a).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            alpha_v.push(av);
         }
     }
     let mut scalars = BTreeMap::new();

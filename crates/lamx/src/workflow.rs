@@ -1946,7 +1946,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     "prop" => kinds.prop,
                     "prop_curve" => kinds.prop_curve || kinds.table,
                     "field" => kinds.volume_field,
-                    "wave" => kinds.wave_field || kinds.volume_field,
+                    "wave" => kinds.wave_field,
                     _ => true,
                 };
                 if !ok {
@@ -3845,18 +3845,17 @@ pub fn run_workflow(
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
                     let w_p = wave_out.as_ref().map(|p| resolve_out(p));
                     let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
                     let ex = crate::export_volume_field(
                         &vf,
-                        None,
+                        wf_opt.as_ref(),
                         0.0,
                         vtr_p.as_deref(),
                         f_p.as_deref(),
                         w_p.as_deref(),
                         iso_p.as_deref(),
                     )?;
-                    if let Ok(wf) = vf.extract_wave_field(0.0, false) {
-                        slot.wave_field = Some(wf);
-                    }
+                    slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
                     (s, t, Some(ex))
                 } else {
@@ -4037,18 +4036,17 @@ pub fn run_workflow(
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
                     let w_p = wave_out.as_ref().map(|p| resolve_out(p));
                     let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let wf_opt = vf.extract_wave_field(cfg.z_ref, false).ok();
                     let ex = crate::export_volume_field(
                         &vf,
-                        None,
+                        wf_opt.as_ref(),
                         cfg.z_ref,
                         vtr_p.as_deref(),
                         f_p.as_deref(),
                         w_p.as_deref(),
                         iso_p.as_deref(),
                     )?;
-                    if let Ok(wf) = vf.extract_wave_field(cfg.z_ref, false) {
-                        slot.wave_field = Some(wf);
-                    }
+                    slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
                     (s, t, Some(ex))
                 } else {

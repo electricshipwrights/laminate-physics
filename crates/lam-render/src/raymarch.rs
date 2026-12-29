@@ -226,6 +226,7 @@ impl SdfRaymarchRenderer {
                 opts.width, opts.height
             ));
         }
+        brick.validate()?;
         if let Some(w) = wave {
             w.validate()?;
         }
@@ -288,26 +289,59 @@ impl SdfRaymarchRenderer {
             }
         };
 
-        let mut bmin = m.origin;
-        let mut bmax = [
+        let qn = (opts.quat[0] * opts.quat[0]
+            + opts.quat[1] * opts.quat[1]
+            + opts.quat[2] * opts.quat[2]
+            + opts.quat[3] * opts.quat[3])
+            .sqrt();
+        let q = if qn > 1.0e-12 {
+            [
+                opts.quat[0] / qn,
+                opts.quat[1] / qn,
+                opts.quat[2] / qn,
+                opts.quat[3] / qn,
+            ]
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+
+        let mut local_min = m.origin;
+        let mut local_max = [
             m.origin[0] + (m.dims[0].saturating_sub(1) as f64) * m.spacing[0],
             m.origin[1] + (m.dims[1].saturating_sub(1) as f64) * m.spacing[1],
             m.origin[2] + (m.dims[2].saturating_sub(1) as f64) * m.spacing[2],
         ];
         if (0..=2).contains(&m.sym_axis) {
             let ax = m.sym_axis as usize;
-            let half = (bmax[ax] - m.sym_value).abs();
-            bmin[ax] = m.sym_value - half;
-            bmax[ax] = m.sym_value + half;
+            let half = (local_max[ax] - m.sym_value).abs();
+            local_min[ax] = m.sym_value - half;
+            local_max[ax] = m.sym_value + half;
         }
         if opts.demihull_offset.abs() > 1.0e-9 {
             let off = opts.demihull_offset.abs();
-            bmin[1] -= off;
-            bmax[1] += off;
+            local_min[1] -= off;
+            local_max[1] += off;
         }
-        for ax in 0..3 {
-            bmin[ax] += opts.cg[ax] - opts.pivot[ax];
-            bmax[ax] += opts.cg[ax] - opts.pivot[ax];
+
+        // Transform all 8 local brick corners by `cg + R(q) * (corner - pivot)` so pitched/rolled
+        // poses are never clipped by the world raymarch AABB.
+        let mut bmin = [f64::INFINITY; 3];
+        let mut bmax = [f64::NEG_INFINITY; 3];
+        for sx in 0..2 {
+            let cx = if sx == 0 { local_min[0] } else { local_max[0] };
+            for sy in 0..2 {
+                let cy = if sy == 0 { local_min[1] } else { local_max[1] };
+                for sz in 0..2 {
+                    let cz = if sz == 0 { local_min[2] } else { local_max[2] };
+                    let rel = [cx - opts.pivot[0], cy - opts.pivot[1], cz - opts.pivot[2]];
+                    let rot = quat_rotate_vec(q, rel);
+                    for ax in 0..3 {
+                        let w = opts.cg[ax] + rot[ax];
+                        bmin[ax] = bmin[ax].min(w);
+                        bmax[ax] = bmax[ax].max(w);
+                    }
+                }
+            }
         }
 
         let center = [
@@ -330,22 +364,6 @@ impl SdfRaymarchRenderer {
             center[1] + dist * el.cos() * az.sin(),
             center[2] + dist * el.sin(),
         ];
-
-        let qn = (opts.quat[0] * opts.quat[0]
-            + opts.quat[1] * opts.quat[1]
-            + opts.quat[2] * opts.quat[2]
-            + opts.quat[3] * opts.quat[3])
-            .sqrt();
-        let q = if qn > 1.0e-12 {
-            [
-                opts.quat[0] / qn,
-                opts.quat[1] / qn,
-                opts.quat[2] / qn,
-                opts.quat[3] / qn,
-            ]
-        } else {
-            [1.0, 0.0, 0.0, 0.0]
-        };
 
         let bdims = rm::SdfTwoLevelDims {
             nx: m.dims[0] as i32,
@@ -424,6 +442,7 @@ impl SdfRaymarchRenderer {
         } else {
             &[(0.5, 0.5)]
         };
+        let use_linear = jitters.len() > 1;
 
         let mut accum = vec![[0.0_f32; 3]; n_pix];
         for &(jx, jy) in jitters {
@@ -477,7 +496,7 @@ impl SdfRaymarchRenderer {
                 showFloor: LamBool::from(opts.show_floor),
                 floorZ: bmin[2] as f32,
                 adjScale: opts.adj_scale as f32,
-                outputLinear: LamBool::from(false),
+                outputLinear: LamBool::from(use_linear),
             };
 
             let out = self
@@ -509,7 +528,12 @@ impl SdfRaymarchRenderer {
         let mut rgb = Vec::with_capacity(n_pix * 3);
         for c in accum {
             for ch in 0..3 {
-                let srgb = (c[ch] * inv_n).clamp(0.0, 1.0);
+                let v = c[ch] * inv_n;
+                let srgb = if use_linear {
+                    linear_to_display_1(v)
+                } else {
+                    v.clamp(0.0, 1.0)
+                };
                 rgb.push((srgb * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
             }
         }
@@ -539,4 +563,30 @@ impl SdfRaymarchRenderer {
             output_path: out_png.display().to_string(),
         })
     }
+}
+
+/// Exact match to `linearToDisplay` in `lam_sdf_brick/sdf_raymarch.lam`:
+/// Narkowicz ACES Filmic tone mapping (`e = 1.12`) + IEC 61966-2-1 sRGB transfer.
+#[inline]
+fn linear_to_display_1(c: f32) -> f32 {
+    let x = c.max(0.0) * 1.12;
+    let tm = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+    if tm <= 0.003_130_8 {
+        (12.92 * tm).clamp(0.0, 1.0)
+    } else {
+        (1.055 * tm.powf(1.0 / 2.4) - 0.055).clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
+fn quat_rotate_vec(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, x, y, z] = q;
+    let tx = 2.0 * (y * v[2] - z * v[1]);
+    let ty = 2.0 * (z * v[0] - x * v[2]);
+    let tz = 2.0 * (x * v[1] - y * v[0]);
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
 }

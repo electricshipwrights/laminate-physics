@@ -213,6 +213,24 @@ pub fn render_volume_slice_png(
     out_png: &Path,
 ) -> Result<SliceRenderSummary, String> {
     vf.validate()?;
+    if opts.height == Some(0) {
+        return Err("slice render `height` must be > 0".to_string());
+    }
+    if let Some(c) = opts.coord
+        && !c.is_finite()
+    {
+        return Err(format!("slice `coord` must be finite (got {c})"));
+    }
+    if let Some(v) = opts.vmin
+        && !v.is_finite()
+    {
+        return Err(format!("slice `vmin` must be finite (got {v})"));
+    }
+    if let Some(v) = opts.vmax
+        && !v.is_finite()
+    {
+        return Err(format!("slice `vmax` must be finite (got {v})"));
+    }
     let data = vf.scalars.get(&opts.field).ok_or_else(|| {
         let avail: Vec<&str> = vf.scalars.keys().map(String::as_str).collect();
         format!(
@@ -443,14 +461,23 @@ pub fn render_wave_field_png(
     out_png: &Path,
 ) -> Result<WaveRenderSummary, String> {
     wave.validate()?;
+    if opts.height == Some(0) {
+        return Err("wave render `height` must be > 0".to_string());
+    }
+    if let Some(v) = opts.vmax
+        && (!v.is_finite() || v <= 0.0)
+    {
+        return Err(format!("wave render `vmax` must be finite and > 0 (got {v})"));
+    }
     let (min_eta, max_eta, max_abs_eta) = wave.min_max();
 
     let x_lo = wave.origin[0];
     let x_hi = wave.origin[0] + (wave.nx.saturating_sub(1) as f64) * wave.spacing[0];
     let mirror = opts.mirror_y && wave.sym_y;
-    let y_max = wave.origin[1] + (wave.ny.saturating_sub(1) as f64) * wave.spacing[1];
-    let y_lo = if mirror { -y_max.abs() } else { wave.origin[1] };
-    let y_hi = if mirror { y_max.abs() } else { y_max };
+    let y0 = wave.origin[1];
+    let y_extent = (wave.ny.saturating_sub(1) as f64) * wave.spacing[1];
+    let y_lo = if mirror { y0 - y_extent } else { y0 };
+    let y_hi = y0 + y_extent;
 
     let x_span = (x_hi - x_lo).abs().max(1.0e-6);
     let y_span = (y_hi - y_lo).abs().max(1.0e-6);
@@ -469,6 +496,8 @@ pub fn render_wave_field_png(
     let lim = opts.vmax.unwrap_or_else(|| max_abs_eta.max(1.0e-6));
     let (vmin, vmax) = if cmap == ColorMap::RdBu {
         (-lim, lim)
+    } else if let Some(hi) = opts.vmax {
+        (min_eta.min(hi - 1.0e-6), hi)
     } else {
         (min_eta, max_eta.max(min_eta + 1.0e-6))
     };
@@ -482,7 +511,7 @@ pub fn render_wave_field_png(
     }
 
     let sample_eta = |x: f64, y: f64| -> f32 {
-        let y_q = if mirror { y.abs() } else { y };
+        let y_q = if mirror { y0 + (y - y0).abs() } else { y };
         let fx = ((x - wave.origin[0]) / wave.spacing[0].max(1.0e-12))
             .clamp(0.0, (wave.nx.saturating_sub(1)) as f64);
         let fy = ((y_q - wave.origin[1]) / wave.spacing[1].max(1.0e-12))

@@ -48,7 +48,24 @@ impl WaveFieldArtifact {
         if self.nx == 0 || self.ny == 0 {
             return Err(format!("WaveFieldArtifact dims must be > 0 (got {}x{})", self.nx, self.ny));
         }
-        if self.eta.len() != self.nx * self.ny {
+        if !self.origin[0].is_finite() || !self.origin[1].is_finite() {
+            return Err(format!("WaveFieldArtifact origin must be finite (got {:?})", self.origin));
+        }
+        if !self.spacing[0].is_finite()
+            || self.spacing[0] <= 0.0
+            || !self.spacing[1].is_finite()
+            || self.spacing[1] <= 0.0
+        {
+            return Err(format!(
+                "WaveFieldArtifact spacing must be finite and > 0 (got {:?})",
+                self.spacing
+            ));
+        }
+        let expected = self
+            .nx
+            .checked_mul(self.ny)
+            .ok_or_else(|| format!("WaveFieldArtifact dims overflow ({}x{})", self.nx, self.ny))?;
+        if self.eta.len() != expected {
             return Err(format!(
                 "WaveFieldArtifact eta length {} != {}*{}",
                 self.eta.len(),
@@ -149,11 +166,22 @@ impl WaveFieldArtifact {
             .map_err(|e| format!("read {}: {e}", json_path.display()))?;
         let meta: WaveFieldMeta = serde_json::from_str(&txt)
             .map_err(|e| format!("parse {}: {e}", json_path.display()))?;
+        if meta.format != "laminate_wave_field_v1" {
+            return Err(format!(
+                "unsupported wave field format `{}` (expected `laminate_wave_field_v1`)",
+                meta.format
+            ));
+        }
+        let eta_file = validate_single_filename(&meta.eta_file, "eta_file")?;
         let dir = json_path.parent().unwrap_or_else(|| Path::new("."));
-        let bin_path = dir.join(&meta.eta_file);
+        let bin_path = dir.join(eta_file);
         let bytes = fs::read(&bin_path)
             .map_err(|e| format!("read {}: {e}", bin_path.display()))?;
-        let expected = meta.nx * meta.ny * 4;
+        let expected = meta
+            .nx
+            .checked_mul(meta.ny)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| format!("wave field size overflow ({}x{})", meta.nx, meta.ny))?;
         if bytes.len() != expected {
             return Err(format!(
                 "{} has {} bytes, expected {expected}",
@@ -165,7 +193,7 @@ impl WaveFieldArtifact {
             .chunks_exact(4)
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        Ok(Self {
+        let art = Self {
             name: meta.name,
             nx: meta.nx,
             ny: meta.ny,
@@ -173,7 +201,9 @@ impl WaveFieldArtifact {
             spacing: meta.spacing,
             sym_y: meta.sym_y,
             eta,
-        })
+        };
+        art.validate()?;
+        Ok(art)
     }
 }
 
@@ -246,12 +276,29 @@ impl VolumeFieldArtifact {
 
     pub fn validate(&self) -> Result<(), String> {
         let [nx, ny, nz] = self.dims();
-        if nx < 2 || ny < 2 || nz < 2 {
+        if nx < 1 || ny < 1 || nz < 1 {
             return Err(format!(
-                "VolumeFieldArtifact dims must be >= 2 along each axis (got {nx}x{ny}x{nz})"
+                "VolumeFieldArtifact dims must be >= 1 along each axis (got {nx}x{ny}x{nz})"
             ));
         }
-        let n = nx * ny * nz;
+        for (axis_name, coords) in [("xs", &self.xs), ("ys", &self.ys), ("zs", &self.zs)] {
+            for (i, &c) in coords.iter().enumerate() {
+                if !c.is_finite() {
+                    return Err(format!("VolumeFieldArtifact `{axis_name}[{i}]` is non-finite"));
+                }
+                if i > 0 && c <= coords[i - 1] {
+                    return Err(format!(
+                        "VolumeFieldArtifact `{axis_name}` must be strictly increasing ({} <= {} at index {i})",
+                        c,
+                        coords[i - 1]
+                    ));
+                }
+            }
+        }
+        let n = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| format!("VolumeFieldArtifact dims overflow ({nx}x{ny}x{nz})"))?;
         for (k, v) in &self.scalars {
             if v.len() != n {
                 return Err(format!("scalar field `{k}` len {} != {n}", v.len()));
@@ -266,14 +313,14 @@ impl VolumeFieldArtifact {
     }
 
     /// Computes derived `"u_mag"` and `"vorticity_mag"` scalars from `"velocity"` on the exact
-    /// uniform or stretched `(xs, ys, zs)` grid.
+    /// uniform or stretched `(xs, ys, zs)` grid (supports 1-cell 2D axes cleanly).
     pub fn compute_derived_velocity_fields(&mut self) {
         let Some(vel) = self.vectors.get("velocity") else {
             return;
         };
         let [nx, ny, nz] = self.dims();
         let n = nx * ny * nz;
-        if vel.len() != n || nx < 2 || ny < 2 || nz < 2 {
+        if vel.len() != n || nx == 0 || ny == 0 || nz == 0 {
             return;
         }
         let mut u_mag = Vec::with_capacity(n);
@@ -284,15 +331,27 @@ impl VolumeFieldArtifact {
         for ix in 0..nx {
             let i0 = ix.saturating_sub(1);
             let i1 = (ix + 1).min(nx - 1);
-            let dx = (self.xs[i1] - self.xs[i0]).abs().max(1.0e-12) as f32;
+            let inv_dx = if i1 > i0 {
+                1.0 / (self.xs[i1] - self.xs[i0]).abs().max(1.0e-12) as f32
+            } else {
+                0.0
+            };
             for iy in 0..ny {
                 let j0 = iy.saturating_sub(1);
                 let j1 = (iy + 1).min(ny - 1);
-                let dy = (self.ys[j1] - self.ys[j0]).abs().max(1.0e-12) as f32;
+                let inv_dy = if j1 > j0 {
+                    1.0 / (self.ys[j1] - self.ys[j0]).abs().max(1.0e-12) as f32
+                } else {
+                    0.0
+                };
                 for iz in 0..nz {
                     let k0 = iz.saturating_sub(1);
                     let k1 = (iz + 1).min(nz - 1);
-                    let dz = (self.zs[k1] - self.zs[k0]).abs().max(1.0e-12) as f32;
+                    let inv_dz = if k1 > k0 {
+                        1.0 / (self.zs[k1] - self.zs[k0]).abs().max(1.0e-12) as f32
+                    } else {
+                        0.0
+                    };
 
                     let vx0 = vel[(i0 * ny + iy) * nz + iz];
                     let vx1 = vel[(i1 * ny + iy) * nz + iz];
@@ -301,12 +360,12 @@ impl VolumeFieldArtifact {
                     let vz0 = vel[(ix * ny + iy) * nz + k0];
                     let vz1 = vel[(ix * ny + iy) * nz + k1];
 
-                    let dw_dy = (vy1[2] - vy0[2]) / dy;
-                    let dv_dz = (vz1[1] - vz0[1]) / dz;
-                    let du_dz = (vz1[0] - vz0[0]) / dz;
-                    let dw_dx = (vx1[2] - vx0[2]) / dx;
-                    let dv_dx = (vx1[1] - vx0[1]) / dx;
-                    let du_dy = (vy1[0] - vy0[0]) / dy;
+                    let dw_dy = (vy1[2] - vy0[2]) * inv_dy;
+                    let dv_dz = (vz1[1] - vz0[1]) * inv_dz;
+                    let du_dz = (vz1[0] - vz0[0]) * inv_dz;
+                    let dw_dx = (vx1[2] - vx0[2]) * inv_dx;
+                    let dv_dx = (vx1[1] - vx0[1]) * inv_dx;
+                    let du_dy = (vy1[0] - vy0[0]) * inv_dy;
 
                     let ox = dw_dy - dv_dz;
                     let oy = du_dz - dw_dx;
@@ -331,6 +390,11 @@ impl VolumeFieldArtifact {
             .get("alpha")
             .ok_or_else(|| "VolumeFieldArtifact has no `alpha` VOF scalar field".to_string())?;
         let [nx, ny, nz] = self.dims();
+        if nz < 2 {
+            return Err(format!(
+                "extract_wave_field requires nz >= 2 (got {nx}x{ny}x{nz})"
+            ));
+        }
 
         // Compute cell heights `dz_k` from cell centers `zs`
         let mut dzs = vec![0.0_f64; nz];
@@ -426,12 +490,16 @@ impl VolumeFieldArtifact {
         }
 
         // Smoothly fill obstructed (hull/obstacle) columns from surrounding open-water columns
-        // so the hull's displaced volume never creates a false negative trench in `eta(x, y)`.
+        // using synchronized Jacobi passes (`known_next` swapped after each sweep so `0.0`
+        // placeholders never leak into neighbors) so wide hulls fill cleanly to the centerline.
         if valid.iter().any(|&v| !v) && valid.iter().any(|&v| v) {
             let mut next = eta.clone();
             let mut known = valid.clone();
-            for _ in 0..32 {
-                let mut changed = false;
+            let mut known_next = known.clone();
+            let n_iters = onx.max(ony) + 16;
+            for _ in 0..n_iters {
+                let mut any_newly_known = false;
+                let mut max_delta = 0.0_f32;
                 for ox in 0..onx {
                     for oy in 0..ony {
                         let i = ox * ony + oy;
@@ -453,37 +521,76 @@ impl VolumeFieldArtifact {
                             }
                         }
                         if cnt > 0.0 {
-                            next[i] = sum / cnt;
-                            known[i] = true;
-                            changed = true;
+                            let val = sum / cnt;
+                            if !known[i] {
+                                known_next[i] = true;
+                                any_newly_known = true;
+                            } else {
+                                max_delta = max_delta.max((val - eta[i]).abs());
+                            }
+                            next[i] = val;
                         }
                     }
                 }
                 eta.copy_from_slice(&next);
-                if !changed {
+                known.copy_from_slice(&known_next);
+                if !any_newly_known && max_delta < 1.0e-5 {
                     break;
                 }
             }
         }
 
+        let x_slice = &self.xs[ix_lo..ix_hi];
+        let y_slice = &self.ys[iy_lo..iy_hi];
         let dx_avg = if onx > 1 {
-            (self.xs[ix_hi - 1] - self.xs[ix_lo]) / ((onx - 1) as f64)
+            (x_slice[onx - 1] - x_slice[0]) / ((onx - 1) as f64)
         } else {
             1.0
         };
         let dy_avg = if ony > 1 {
-            (self.ys[iy_hi - 1] - self.ys[iy_lo]) / ((ony - 1) as f64)
+            (y_slice[ony - 1] - y_slice[0]) / ((ony - 1) as f64)
         } else {
             1.0
         };
+
+        // If the source grid is stretched (non-uniform `xs` or `ys`), bilinearly resample `eta`
+        // onto a uniform `(onx, ony)` grid so uniform-grid consumers (`sdf_raymarch`, `render wave`)
+        // preserve exact world-space alignment with the hull.
+        let is_non_uniform = |coords: &[f64], h: f64| -> bool {
+            coords.windows(2).any(|w| ((w[1] - w[0]) - h).abs() > 1.0e-5 * h.abs().max(1.0))
+        };
+        let eta_out = if (onx > 2 && is_non_uniform(x_slice, dx_avg))
+            || (ony > 2 && is_non_uniform(y_slice, dy_avg))
+        {
+            let mut resampled = vec![0.0_f32; onx * ony];
+            for ux in 0..onx {
+                let xq = x_slice[0] + (ux as f64) * dx_avg;
+                let (x0, x1, tx) = locate_1d_axis(x_slice, xq);
+                for uy in 0..ony {
+                    let yq = y_slice[0] + (uy as f64) * dy_avg;
+                    let (y0, y1, ty) = locate_1d_axis(y_slice, yq);
+                    let c00 = eta[x0 * ony + y0];
+                    let c10 = eta[x1 * ony + y0];
+                    let c01 = eta[x0 * ony + y1];
+                    let c11 = eta[x1 * ony + y1];
+                    let a = c00 + (c10 - c00) * tx;
+                    let b = c01 + (c11 - c01) * tx;
+                    resampled[ux * ony + uy] = a + (b - a) * ty;
+                }
+            }
+            resampled
+        } else {
+            eta
+        };
+
         Ok(WaveFieldArtifact {
             name: format!("{}_wave", self.name),
             nx: onx,
             ny: ony,
-            origin: [self.xs[ix_lo], self.ys[iy_lo]],
+            origin: [x_slice[0], y_slice[0]],
             spacing: [dx_avg, dy_avg],
             sym_y,
-            eta,
+            eta: eta_out,
         })
     }
 
@@ -499,7 +606,7 @@ impl VolumeFieldArtifact {
         let [nx, ny, nz] = self.dims();
         let mut xml = String::with_capacity(4096);
         xml.push_str("<?xml version=\"1.0\"?>\n");
-        xml.push_str("<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n");
+        xml.push_str("<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n");
         xml.push_str(&format!(
             "  <RectilinearGrid WholeExtent=\"0 {} 0 {} 0 {}\">\n",
             nx - 1,
@@ -528,10 +635,10 @@ impl VolumeFieldArtifact {
             .unwrap_or("");
         xml.push_str("      <PointData");
         if !default_scalar.is_empty() {
-            xml.push_str(&format!(" Scalars=\"{default_scalar}\""));
+            xml.push_str(&format!(" Scalars=\"{}\"", xml_escape(default_scalar)));
         }
         if !default_vec.is_empty() {
-            xml.push_str(&format!(" Vectors=\"{default_vec}\""));
+            xml.push_str(&format!(" Vectors=\"{}\"", xml_escape(default_vec)));
         }
         xml.push_str(">\n");
 
@@ -545,9 +652,10 @@ impl VolumeFieldArtifact {
                     }
                 }
             }
-            let b64 = encode_vtk_f32_binary(&tmp);
+            let b64 = encode_vtk_f32_binary(&tmp)?;
             xml.push_str(&format!(
-                "        <DataArray type=\"Float32\" Name=\"{name}\" NumberOfComponents=\"1\" format=\"binary\">\n          {b64}\n        </DataArray>\n"
+                "        <DataArray type=\"Float32\" Name=\"{}\" NumberOfComponents=\"1\" format=\"binary\">\n          {b64}\n        </DataArray>\n",
+                xml_escape(name)
             ));
         }
 
@@ -562,9 +670,10 @@ impl VolumeFieldArtifact {
                     }
                 }
             }
-            let b64 = encode_vtk_f32_binary(&vtmp);
+            let b64 = encode_vtk_f32_binary(&vtmp)?;
             xml.push_str(&format!(
-                "        <DataArray type=\"Float32\" Name=\"{name}\" NumberOfComponents=\"3\" format=\"binary\">\n          {b64}\n        </DataArray>\n"
+                "        <DataArray type=\"Float32\" Name=\"{}\" NumberOfComponents=\"3\" format=\"binary\">\n          {b64}\n        </DataArray>\n",
+                xml_escape(name)
             ));
         }
         xml.push_str("      </PointData>\n");
@@ -573,7 +682,7 @@ impl VolumeFieldArtifact {
         xml.push_str("      <Coordinates>\n");
         for (axis_name, coords) in [("x", &self.xs), ("y", &self.ys), ("z", &self.zs)] {
             let f32s: Vec<f32> = coords.iter().map(|&v| v as f32).collect();
-            let b64 = encode_vtk_f32_binary(&f32s);
+            let b64 = encode_vtk_f32_binary(&f32s)?;
             xml.push_str(&format!(
                 "        <DataArray type=\"Float32\" Name=\"{axis_name}\" format=\"binary\">\n          {b64}\n        </DataArray>\n"
             ));
@@ -588,12 +697,25 @@ impl VolumeFieldArtifact {
 
     /// Pure-Rust 3D Surface Nets isosurface mesh extractor on uniform or stretched rectilinear grids.
     ///
-    /// Extracts a smooth quad-triangulated `MeshArtifact` of `field == iso` (e.g. `alpha = 0.5`
-    /// free surface, `phi = 0.0` solid hull, `alpha_v = 0.1` cavitation cavity, or vorticity core).
+    /// Normals point from `val >= iso` toward `val < iso` (upward for VOF `alpha = 0.5`; use
+    /// [`Self::extract_isosurface_mesh_oriented`] with `invert = true` for outward SDF `phi = 0.0`
+    /// where solid interior is `< 0`).
     pub fn extract_isosurface_mesh(
         &self,
         field_name: &str,
         iso: f32,
+        mesh_name: impl Into<String>,
+    ) -> Result<MeshArtifact, String> {
+        self.extract_isosurface_mesh_oriented(field_name, iso, false, mesh_name)
+    }
+
+    /// Surface Nets isosurface extractor with explicit normal orientation (`invert = true` flips
+    /// triangle winding so normals point from `val < iso` toward `val >= iso`, e.g. SDF `phi = 0`).
+    pub fn extract_isosurface_mesh_oriented(
+        &self,
+        field_name: &str,
+        iso: f32,
+        invert: bool,
         mesh_name: impl Into<String>,
     ) -> Result<MeshArtifact, String> {
         self.validate()?;
@@ -602,6 +724,11 @@ impl VolumeFieldArtifact {
             format!("scalar field `{field_name}` not found (available: {})", avail.join(", "))
         })?;
         let [nx, ny, nz] = self.dims();
+        if nx < 2 || ny < 2 || nz < 2 {
+            return Err(format!(
+                "Surface Nets isosurface requires dims >= 2 along each axis (got {nx}x{ny}x{nz})"
+            ));
+        }
         let (cx, cy, cz) = (nx - 1, ny - 1, nz - 1);
 
         // 1. Place one dual vertex inside every active cube whose 8 corners straddle `iso`.
@@ -678,7 +805,8 @@ impl VolumeFieldArtifact {
             if q.iter().any(|&v| v == u32::MAX) {
                 return;
             }
-            let [a, b, c, d] = if flip {
+            let eff_flip = flip ^ invert;
+            let [a, b, c, d] = if eff_flip {
                 [verts[q[0] as usize], verts[q[3] as usize], verts[q[2] as usize], verts[q[1] as usize]]
             } else {
                 [verts[q[0] as usize], verts[q[1] as usize], verts[q[2] as usize], verts[q[3] as usize]]
@@ -828,12 +956,43 @@ impl VolumeFieldArtifact {
             .map_err(|e| format!("read {}: {e}", json_path.display()))?;
         let meta: VolumeFieldMeta = serde_json::from_str(&txt)
             .map_err(|e| format!("parse {}: {e}", json_path.display()))?;
+        if meta.format != "laminate_volume_field_v1" {
+            return Err(format!(
+                "unsupported volume field format `{}` (expected `laminate_volume_field_v1`)",
+                meta.format
+            ));
+        }
+        if meta.dims != [meta.xs.len(), meta.ys.len(), meta.zs.len()] {
+            return Err(format!(
+                "volume field dims {:?} mismatch coordinate lengths ({}, {}, {})",
+                meta.dims,
+                meta.xs.len(),
+                meta.ys.len(),
+                meta.zs.len()
+            ));
+        }
+        let data_file = validate_single_filename(&meta.data_file, "data_file")?;
         let dir = json_path.parent().unwrap_or_else(|| Path::new("."));
-        let bin_path = dir.join(&meta.data_file);
+        let bin_path = dir.join(data_file);
         let bytes = fs::read(&bin_path)
             .map_err(|e| format!("read {}: {e}", bin_path.display()))?;
-        let n = meta.dims[0] * meta.dims[1] * meta.dims[2];
-        let expected = (meta.scalar_names.len() * n + meta.vector_names.len() * n * 3) * 4;
+        let n = meta.dims[0]
+            .checked_mul(meta.dims[1])
+            .and_then(|v| v.checked_mul(meta.dims[2]))
+            .ok_or_else(|| format!("volume field dims overflow {:?}", meta.dims))?;
+        let expected = meta
+            .scalar_names
+            .len()
+            .checked_mul(n)
+            .and_then(|s_cnt| {
+                meta.vector_names
+                    .len()
+                    .checked_mul(n)
+                    .and_then(|v_cnt| v_cnt.checked_mul(3))
+                    .and_then(|v_floats| s_cnt.checked_add(v_floats))
+            })
+            .and_then(|floats| floats.checked_mul(4))
+            .ok_or_else(|| "volume field binary byte count overflow".to_string())?;
         if bytes.len() != expected {
             return Err(format!(
                 "{} has {} bytes, expected {expected}",
@@ -870,15 +1029,58 @@ impl VolumeFieldArtifact {
             vectors.insert(name, vals);
         }
 
-        Ok(Self {
+        let art = Self {
             name: meta.name,
             xs: meta.xs,
             ys: meta.ys,
             zs: meta.zs,
             scalars,
             vectors,
-        })
+        };
+        art.validate()?;
+        Ok(art)
     }
+}
+
+fn validate_single_filename<'a>(name: &'a str, field: &str) -> Result<&'a str, String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return Err(format!("invalid `{field}` filename `{name}`"));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(name),
+        _ => Err(format!("invalid `{field}` filename `{name}` (must be a single normal filename)")),
+    }
+}
+
+fn locate_1d_axis(coords: &[f64], x: f64) -> (usize, usize, f32) {
+    let n = coords.len();
+    if n <= 1 || x <= coords[0] {
+        return (0, 0, 0.0);
+    }
+    if x >= coords[n - 1] {
+        return (n - 1, n - 1, 0.0);
+    }
+    let hi = coords.partition_point(|&c| c < x).clamp(1, n - 1);
+    let lo = hi - 1;
+    let span = (coords[hi] - coords[lo]).max(1.0e-12);
+    let t = ((x - coords[lo]) / span).clamp(0.0, 1.0) as f32;
+    (lo, hi, t)
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn encode_base64(data: &[u8]) -> String {
@@ -906,14 +1108,19 @@ fn encode_base64(data: &[u8]) -> String {
 }
 
 /// Encodes `f32` slice in VTK XML `format="binary"` (little-endian `u32` byte-count header + `f32` payload, base64).
-fn encode_vtk_f32_binary(vals: &[f32]) -> String {
-    let payload_bytes = vals.len() * 4;
+fn encode_vtk_f32_binary(vals: &[f32]) -> Result<String, String> {
+    let payload_bytes = vals
+        .len()
+        .checked_mul(4)
+        .ok_or_else(|| "VTK binary array byte length overflow".to_string())?;
+    let header_len = u32::try_from(payload_bytes)
+        .map_err(|_| format!("VTK binary array exceeds u32 UInt32 header ({payload_bytes} bytes)"))?;
     let mut buf = Vec::with_capacity(4 + payload_bytes);
-    buf.extend_from_slice(&(payload_bytes as u32).to_le_bytes());
+    buf.extend_from_slice(&header_len.to_le_bytes());
     for &v in vals {
         buf.extend_from_slice(&v.to_le_bytes());
     }
-    encode_base64(&buf)
+    Ok(encode_base64(&buf))
 }
 
 #[cfg(test)]
@@ -977,6 +1184,69 @@ mod tests {
         let w_loaded = WaveFieldArtifact::read_laminate(&w_json).unwrap();
         assert_eq!(w_loaded.eta, wave.eta);
 
+        // Path traversal guard in read_laminate
+        let bad_json = tmp.join("bad.wave.json");
+        fs::write(
+            &bad_json,
+            r#"{"format":"laminate_wave_field_v1","name":"x","nx":2,"ny":2,"origin":[0,0],"spacing":[1,1],"sym_y":false,"max_abs_eta":0,"min_eta":0,"max_eta":0,"eta_file":"../secret.bin"}"#,
+        )
+        .unwrap();
+        assert!(WaveFieldArtifact::read_laminate(&bad_json).is_err());
+
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stretched_wave_resampling_inpainting_and_2d_slice_support() {
+        // 1. Stretched grid linear slope `eta(x) = 0.05 * x` with wide obstructed hull patch
+        let xs: Vec<f64> = vec![-2.0, -1.2, -0.6, -0.3, 0.0, 0.3, 0.6, 1.2, 2.0];
+        let ys: Vec<f64> = vec![-1.0, -0.4, -0.2, 0.0, 0.2, 0.4, 1.0];
+        let zs: Vec<f64> = vec![-0.4, -0.2, 0.0, 0.2, 0.4];
+        let (nx, ny, nz) = (xs.len(), ys.len(), zs.len());
+        let mut alpha = vec![0.0_f32; nx * ny * nz];
+        let mut phi = vec![1.0_f32; nx * ny * nz];
+        for ix in 0..nx {
+            let eta_true = 0.05 * xs[ix];
+            for iy in 0..ny {
+                let in_hull = xs[ix].abs() <= 0.35 && ys[iy].abs() <= 0.25;
+                for iz in 0..nz {
+                    let i = (ix * ny + iy) * nz + iz;
+                    if in_hull && zs[iz] <= 0.05 {
+                        phi[i] = -0.1;
+                        alpha[i] = 0.0;
+                    } else {
+                        alpha[i] = ((eta_true - zs[iz]) / 0.2 + 0.5).clamp(0.0, 1.0) as f32;
+                    }
+                }
+            }
+        }
+        let mut scalars = BTreeMap::new();
+        scalars.insert("alpha".to_string(), alpha);
+        scalars.insert("phi".to_string(), phi);
+        let vf = VolumeFieldArtifact {
+            name: "stretched".to_string(),
+            xs,
+            ys,
+            zs,
+            scalars,
+            vectors: BTreeMap::new(),
+        };
+        let wf = vf.extract_wave_field(0.0, false).unwrap();
+        // Uniform resampling puts ix = 1 at x = -1.5 -> eta ~ -0.075 (not warped to xs[1] = -1.2!)
+        let x1 = wf.origin[0] + wf.spacing[0];
+        assert!((wf.eta[wf.ny] as f64 - 0.05 * x1).abs() < 0.015);
+        // Obstructed center column (x = 0) stays smooth near 0.0 without leaking false trenches
+        let c = wf.eta[(wf.nx / 2) * wf.ny + (wf.ny / 2)];
+        assert!(c.abs() < 0.02, "inpainted center eta={c}");
+
+        // 2. 2D `ny == 1` field (`FallingBlock` 4x1x6) validates, computes derived fields & writes VTR
+        let mut vf2d = VolumeFieldArtifact::uniform("falling_2d", [4, 1, 6], [0.0, 0.0, 0.0], [0.05, 0.05, 0.05]);
+        vf2d.scalars.insert("alpha".to_string(), vec![0.5_f32; 24]);
+        vf2d.vectors.insert("velocity".to_string(), vec![[1.0, 0.0, -2.0]; 24]);
+        vf2d.validate().unwrap();
+        vf2d.compute_derived_velocity_fields();
+        assert!(vf2d.scalars.contains_key("u_mag"));
+        assert!(vf2d.scalars.contains_key("vorticity_mag"));
+        assert!(vf2d.extract_isosurface_mesh("alpha", 0.5, "iso").is_err());
     }
 }
