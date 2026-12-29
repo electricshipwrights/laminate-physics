@@ -231,6 +231,26 @@ def test_catamaran_dual_focus_vof_projection():
     assert float(np.max(np.abs(v0[..., 0] - v0[:, ::-1, :, 0]))) < 1e-5, "Projected u0 broke catamaran y-symmetry"
     assert float(np.max(np.abs(v0[..., 1] + v0[:, ::-1, :, 1]))) < 1e-5, "Projected v0 must be odd in y"
     assert float(np.max(np.abs(v0[..., 2] - v0[:, ::-1, :, 2]))) < 1e-5, "Projected w0 broke catamaran y-symmetry"
+
+    # Edge cases: tight spacing (s/L = 0.20 -> demi = 0.16), compact ny = 24, and odd ny rejection
+    tank_tight = mf.build_stretched_vof_tank_grid(
+        32, 24, 16,
+        -1.0, 1.4, 0.10,
+        0.12, 0.025,
+        -0.30, 0.14, 0.06,
+        nx_sp=4, ny_sp=4,
+        demihull_offset=0.16,
+    )
+    assert len(tank_tight["cy"]) == 24
+    assert float(np.min(np.abs(tank_tight["fy"]))) < 1e-10
+    try:
+        mf.build_stretched_vof_tank_grid(
+            32, 55, 16, -1.0, 1.4, 0.10, 0.10, 0.025, -0.30, 0.14, 0.06, demihull_offset=0.24
+        )
+        raise AssertionError("Expected ValueError for odd ny in dual-focus catamaran grid")
+    except ValueError:
+        pass
+
     print(
         f"  [PASS] test_catamaran_dual_focus_vof_projection | ny={len(cy)}, dy(+-{demi})={wy[iy_pos]*1e3:.1f}mm, "
         f"sym_err={float(np.max(np.abs(a0 - a0[:, ::-1, :]))):.1e}"

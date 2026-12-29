@@ -1262,7 +1262,7 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val gR = gB * rScale
       val zOff = -h64 - xb.z
       val ybBody = xb.x * eY.x + xb.y * eY.y + xb.z * eY.z + yBodyOff
-      val nbBodyY = nb.x * eY.x + nb.y * eY.y + nb.z * eY.z
+      val nbBodyY = e3.x * eY.x + e3.y * eY.y + e3.z * eY.z
       val checkOwn = nbBodyY.abs > 0.25
       val yCenter = if (hasDemi) { select(ybBody >= 0.0, demi64, -demi64) } else { 0.0 }
       val ybRel = ybBody - yCenter

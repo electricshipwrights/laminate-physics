@@ -1539,16 +1539,15 @@ def test_8_9_foiling_irregular_seas(lib: ctypes.CDLL):
 
 def test_8_10_catamaran_6dof_waves(lib: ctypes.CDLL):
     """Test 8.10: Symmetric catamaran (NPL 4b, s/L = 0.30, zero-bake demihullOffset = s/2)
-    transverse roll hydrostatics, regular head seas (2-DOF), and oblique bow-quartering
-    5-DOF waves exercising the exact 6-DOF body-frame catamaran centerplane WLS guard."""
+    transverse roll hydrostatics, regular head seas (3-DOF), and oblique bow-quartering
+    3-DOF waves exercising the exact 6-DOF body-frame catamaran centerplane WLS guard."""
     print("\n=== Test 8.10: Catamaran 6-DOF Head & Oblique Waves + Body-Frame Tunnel WLS Guard (NPL 4b, s/L = 0.30) ===")
     import bake_reference_bricks as brb
     from hull_sdf_baker import OffsetHull, bake_two_level_brick
-    from validate_hullwave_surface import build_catamaran_grid, make_catamaran_tris
+    from validate_hullwave_surface import make_catamaran_tris
 
     hull_ref, info = brb.hull_npl4b()
     L_n = info["L_m"]
-    B_demi = info["B_m"]
     s_over_L = 0.30
     y_demi = 0.5 * s_over_L * L_n  # 0.24 m
 

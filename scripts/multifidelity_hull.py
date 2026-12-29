@@ -73,6 +73,7 @@ class HullCaseSpec:
     brick_forward: str = "-x"  # canonical validation/bricks/* convention
     demihull_offset: float = 0.0  # s / 2 for symmetric catamarans (0 for monohulls)
     tris_demi: np.ndarray | None = None  # optional HullWave (+x advance) demihull mesh for surface steady solver
+    brick_hw: dict[str, Any] | None = None  # optional +x-forward brick for MetalSurfaceSteadySolver when brick_forward == "-x"
     efd: dict[str, float] = dataclasses.field(default_factory=dict)
 
 
@@ -653,28 +654,50 @@ def build_stretched_vof_tank_grid(
     cx, wx, fx = make_stretched_axis(nx, fine_x_lo, fine_x_hi, dx_core, n_lo=n_lo_x_eff, max_ratio=1.14)
     y_demi = abs(float(demihull_offset))
     if y_demi > 1.0e-6:
-        # Dual-focus transverse axis: symmetric fine windows around y = +-y_demi with even tunnel cells
+        # Dual-focus transverse axis: symmetric fine windows around y = +-y_demi with even
+        # tunnel cells so the symmetry centerplane y = 0 sits on an exact cell face.
+        if ny % 2 != 0:
+            raise ValueError(f"Dual-focus catamaran grid requires even ny for exact y=0 face-snap, got ny={ny}")
+        if ny < 12:
+            raise ValueError(f"Dual-focus catamaran grid requires ny >= 12, got ny={ny}")
+        max_ratio_y = 1.20
         half_pad = min(max(float(fine_y_half), 1.5 * dy_core), 0.72 * y_demi)
-        n_focus = max(6, int(round((2.0 * half_pad) / dy_core)))
+        # Ensure enough clear tunnel gap for at least 2 cells without violating max_ratio_y.
+        if 2.0 * (y_demi - half_pad) < 1.85 * dy_core:
+            half_pad = max(0.5 * dy_core, y_demi - 0.925 * dy_core)
+        n_focus = max(4, int(round((2.0 * half_pad) / dy_core)))
+        dx_f = (2.0 * half_pad) / float(n_focus)
         gap = max(2.0 * (y_demi - half_pad), 1.0e-6)
-        n_mid = max(6, int(round(gap / (1.15 * dy_core))))
+        # Choose even n_mid so mid-tunnel cell width stays close to dx_f (never trips max_ratio_y
+        # even at tight s/L <= 0.20).
+        n_mid_max_ratio = max(2, int(math.floor(gap / (dx_f / 1.15))))
+        if n_mid_max_ratio % 2 != 0:
+            n_mid_max_ratio = max(2, n_mid_max_ratio - 1)
+        n_mid = max(2, min(n_mid_max_ratio, int(round(gap / (1.05 * dx_f)))))
         if n_mid % 2 != 0:
-            n_mid += 1
-        # Keep symmetric outer cell counts `n_up == n_dn` (and adjust `n_mid` by 2 if needed to match `ny`)
-        while 2 * n_focus + n_mid + 2 * max(ny_sp + 2, 4) > ny and n_focus > 4:
+            n_mid = max(2, n_mid - 1)
+        # First prefer outer sponge margin; then guarantee exact cell count `2*n_focus + n_mid + 2*n_out == ny`
+        # with `n_out >= 2` (never silently overrunning `ny`).
+        min_out_pref = max(ny_sp + 2, 4)
+        while 2 * n_focus + n_mid + 2 * min_out_pref > ny and n_focus > 4:
             n_focus -= 1
-        while 2 * n_focus + n_mid + 2 * max(ny_sp + 2, 4) > ny and n_mid > 4:
+        while 2 * n_focus + n_mid + 2 * min_out_pref > ny and n_mid > 4:
+            n_mid -= 2
+        while 2 * n_focus + n_mid + 4 > ny and n_focus > 2:
+            n_focus -= 1
+        while 2 * n_focus + n_mid + 4 > ny and n_mid > 2:
             n_mid -= 2
         rem_y = ny - (2 * n_focus + n_mid)
-        if rem_y % 2 != 0:
-            n_mid += 1
-            rem_y -= 1
-        n_out = max(2, rem_y // 2)
+        n_out = rem_y // 2
+        assert n_out >= 2 and 2 * n_focus + n_mid + 2 * n_out == ny, (
+            f"Dual-focus cell allocation mismatch: ny={ny}, n_focus={n_focus}, n_mid={n_mid}, n_out={n_out}"
+        )
         cy, wy, fy = make_dual_focus_axis(
             -y_demi - half_pad, -y_demi + half_pad, n_focus,
             +y_demi - half_pad, +y_demi + half_pad, n_focus,
-            n_mid=n_mid, n_up=n_out, n_dn=n_out, max_ratio=1.20,
+            n_mid=n_mid, n_up=n_out, n_dn=n_out, max_ratio=max_ratio_y,
         )
+        assert len(cy) == ny, f"Dual-focus axis produced {len(cy)} cells, expected {ny}"
     else:
         cy, wy, fy = make_stretched_axis(ny, -fine_y_half, fine_y_half, dy_core, max_ratio=1.16, snap_face=0.0)
     cz, wz, fz = make_stretched_axis(nz, fine_z_lo, fine_z_hi, dz_core, n_hi=n_hi_z_eff, max_ratio=1.16, snap_face=0.0)
@@ -848,6 +871,7 @@ def make_npl4b_spec(Fn: float = 0.45) -> HullCaseSpec:
 def make_npl4b_catamaran_spec(s_over_L: float = 0.30, Fn: float = 0.45) -> HullCaseSpec:
     """Southampton NPL 4b symmetric catamaran (`s/L`, zero-bake `demihull_offset = s/2`)."""
     import bake_reference_bricks as brb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
     from validate_hullwave_surface import make_offset_hull_tris
     from validate_literature_viscous import load_lit
 
@@ -861,6 +885,7 @@ def make_npl4b_catamaran_spec(s_over_L: float = 0.30, Fn: float = 0.45) -> HullC
     xs_hw = (x_mid - xs)[::-1].copy()
     hb_hw = hb[::-1, :].copy()
     tris_demi = make_offset_hull_tris(xs_hw, zs_h, hb_hw, stride_x=2, stride_z=2)
+    brick_hw = bake_two_level_brick(OffsetHull(xs_hw, zs_h, hb_hw), h=0.005, coarse_factor=2)
 
     npl = load_lit("southampton_npl_r71.json")
     S_cat = 2.0 * mono.S_wet
@@ -894,6 +919,7 @@ def make_npl4b_catamaran_spec(s_over_L: float = 0.30, Fn: float = 0.45) -> HullC
         brick_forward="-x",
         demihull_offset=y_demi,
         tris_demi=tris_demi,
+        brick_hw=brick_hw,
         efd=efd,
     )
 
@@ -925,23 +951,23 @@ def run_hullwave_steady_fidelity(
         lib = build_metal_surface_lib(lam_bin, hw_build_dir)
         L = spec.L
         fn = spec.U / math.sqrt(GRAV * L)
-        xw, yw, sigw, h_hw, nu = build_catamaran_grid(
+        xw, yw, sigw, h_hw_cat, nu = build_catamaran_grid(
             L, spec.demihull_offset, spec.B, delta_over_L=0.025, fn=fn,
         )
+        # Match or cap against the VOF basin water depth so sigma-to-z projection never exceeds tank depth.
+        h_hw = float(min(h_hw_cat, spec.water_depth)) if spec.water_depth > 0.0 else float(h_hw_cat)
         tris_cat = (
             make_catamaran_tris(spec.tris_demi, spec.demihull_offset)
             if spec.tris_demi is not None
             else np.zeros((0, 13), dtype=np.float32)
         )
-        from hull_sdf_baker import OffsetHull, bake_two_level_brick
-        import bake_reference_bricks as brb
-        if spec.name.startswith("npl4b_cat"):
-            hull_ref, _ = brb.hull_npl4b()
-            xs = np.asarray(hull_ref.xs, dtype=np.float64)
-            zs_h = np.asarray(hull_ref.zs, dtype=np.float64)
-            hb = np.asarray(hull_ref.hb, dtype=np.float64)
-            x_mid = 0.5 * (xs[0] + xs[-1])
-            bk_hw = bake_two_level_brick(OffsetHull((x_mid - xs)[::-1].copy(), zs_h, hb[::-1, :].copy()), h=0.005, coarse_factor=2)
+        if spec.brick_hw is not None:
+            bk_hw = spec.brick_hw
+        elif yaw180:
+            raise ValueError(
+                f"Catamaran HullCaseSpec '{spec.name}' has brick_forward='-x' without a '+x'-forward `brick_hw` "
+                "for MetalSurfaceSteadySolver."
+            )
         else:
             bk_hw = spec.brick
 
@@ -1041,18 +1067,22 @@ def run_hullwave_steady_fidelity(
         wall_s = time.perf_counter() - t0
         solver.close()
         form_factor = 1.0
+        xB_hw = 0.0
 
     Rw = float(res["R"])
     Rf_base, cf = ittc57_friction_drag(spec.U, spec.L, spec.S_wet)
     Rf = form_factor * Rf_base
     z_eq_hw = float(res["z"])
     theta_eq_hw = float(res["pitch"])
-    z_eq_sk, pitch_eq_sk = hw_to_sk_pose(z_eq_hw, theta_eq_hw, yaw180=yaw180)
+    # Translate heave from HullWave's LCB pivot (`xB_hw`) to amidships (`x = 0`) for the VOF runner:
+    # under right-handed +y pitch `theta`, `z(0) = z(xB) - (0 - xB) * sin(theta) = z(xB) + xB * sin(theta)`.
+    z_eq_hw_mid = z_eq_hw + xB_hw * math.sin(theta_eq_hw)
+    z_eq_sk, pitch_eq_sk = hw_to_sk_pose(z_eq_hw_mid, theta_eq_hw, yaw180=yaw180)
     return {
         "xw": xw, "yw": yw, "sigw": sigw, "h_hw": h_hw,
         "eta_hw": eta_hw, "phi_hw": phi_hw,
         "Rw_N": Rw, "Rf_ITTC57_N": Rf, "R_tot_N": Rw + Rf, "CF": cf,
-        "z_eq_hw_m": z_eq_hw, "theta_eq_hw_rad": theta_eq_hw,
+        "z_eq_hw_m": z_eq_hw_mid, "z_eq_hw_lcb_m": z_eq_hw, "theta_eq_hw_rad": theta_eq_hw,
         "z_eq_sk_m": z_eq_sk, "pitch_eq_sk_deg": math.degrees(pitch_eq_sk),
         "iters": int(res["iters"]), "converged": bool(res["converged"]),
         "wall_s": wall_s,
