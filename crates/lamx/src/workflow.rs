@@ -12,6 +12,12 @@ use std::time::Instant;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, StationsSpec, TableArtifact, VbsHullSpec};
 use lam_cad::{CadImporter, TessellationOptions};
+use lam_cfd::{
+    CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamBodyKind,
+    InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme,
+    LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec, SdfPoseSpec,
+    SdfTowingTankConfig, TaylorGreenConfig,
+};
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
     HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve,
@@ -323,6 +329,51 @@ fn default_sk_depth() -> f64 {
 }
 fn default_hs_m() -> f64 {
     2.5
+}
+fn default_les_tgv_n() -> usize {
+    32
+}
+fn default_les_tgv_u0() -> f64 {
+    0.08
+}
+fn default_les_tgv_re() -> f64 {
+    1600.0
+}
+fn default_les_steps() -> usize {
+    20
+}
+fn default_cfd_foil_preset() -> String {
+    "amc-naca0009".to_string()
+}
+fn default_if_craft_preset() -> String {
+    "h105-tstrut".to_string()
+}
+fn default_cfd_alpha() -> f64 {
+    4.0
+}
+fn default_les_cpc() -> usize {
+    12
+}
+fn default_cfd_dx() -> f64 {
+    0.05
+}
+fn default_les_u_lat() -> f64 {
+    0.075
+}
+fn default_les_wake_re() -> f64 {
+    50_000.0
+}
+fn default_amc_re_wf() -> f64 {
+    1.0e6
+}
+fn default_amc_alphas_wf() -> Vec<f64> {
+    vec![0.0, 2.0, 4.0, 6.0]
+}
+fn default_amc_cpc_wf() -> f64 {
+    24.0
+}
+fn default_amc_transits_wf() -> f64 {
+    5.0
 }
 fn default_tp_s() -> f64 {
     8.0
@@ -1017,6 +1068,141 @@ pub enum WorkflowStep {
         csv: Option<PathBuf>,
     },
 
+    /// Run 3D periodic Taylor-Green vortex decay (`lam_les`); binds `TableArtifact` under `id`.
+    #[serde(rename = "les.tgv")]
+    LesTgv {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default = "default_les_tgv_n")]
+        nx: usize,
+        #[serde(default = "default_les_tgv_u0")]
+        u0: f64,
+        #[serde(default = "default_les_tgv_re")]
+        reynolds: f64,
+        #[serde(default)]
+        sgs: LesSgsModel,
+        #[serde(default = "default_les_steps")]
+        steps: usize,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Run 3D curved-wall SDF submerged wake (`lam_les`); binds `TableArtifact` under `id`.
+    #[serde(rename = "les.wake")]
+    LesWake {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        brick: Option<String>,
+        #[serde(default = "default_cfd_foil_preset")]
+        preset: String,
+        #[serde(default = "default_cfd_alpha")]
+        alpha_deg: f64,
+        #[serde(default = "default_les_cpc")]
+        cells_per_chord: usize,
+        #[serde(default = "default_cfd_dx")]
+        dx: f64,
+        #[serde(default = "default_les_u_lat")]
+        u_lat: f64,
+        #[serde(default = "default_les_wake_re")]
+        reynolds: f64,
+        #[serde(default)]
+        sgs: LesSgsModel,
+        #[serde(default = "default_les_steps")]
+        steps: usize,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Run axis-aligned block-mask two-phase VOF dam-break / falling-block (`lam_interfoam`); binds `TableArtifact`.
+    #[serde(rename = "interfoam.dambreak")]
+    InterfoamDambreak {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: DambreakPreset,
+        #[serde(default = "default_cfd_dx")]
+        dx: f64,
+        #[serde(default)]
+        dt: Option<f64>,
+        #[serde(default = "default_les_steps")]
+        steps: usize,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Run sharp-GCIBM SDF two-phase viscous towing tank (`lam_interfoam`); binds `TableArtifact`.
+    #[serde(rename = "interfoam.tank")]
+    InterfoamTank {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        brick: Option<String>,
+        #[serde(default = "default_if_craft_preset")]
+        preset: String,
+        #[serde(default = "default_cfd_alpha")]
+        alpha_deg: f64,
+        #[serde(default = "default_cfd_dx")]
+        dx: f64,
+        #[serde(default)]
+        dt: Option<f64>,
+        #[serde(default = "default_hw_speed")]
+        u_inf: f64,
+        #[serde(default)]
+        z_ref: f64,
+        #[serde(default)]
+        stretched: bool,
+        #[serde(default)]
+        turbulence: InterfoamTurbulence,
+        #[serde(default)]
+        use_pcg: bool,
+        #[serde(default)]
+        vof_scheme: InterfoamVofScheme,
+        #[serde(default)]
+        cav_sigma: Option<f64>,
+        #[serde(default = "default_les_steps")]
+        steps: usize,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Sweep 3D water-tunnel viscous hydrofoil polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014); binds `TableArtifact`.
+    #[serde(rename = "interfoam.foil_polar")]
+    InterfoamFoilPolar {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default = "default_cfd_foil_preset")]
+        preset: String,
+        #[serde(default = "default_amc_re_wf")]
+        reynolds: f64,
+        #[serde(default = "default_amc_alphas_wf")]
+        alphas_deg: Vec<f64>,
+        #[serde(default = "default_amc_cpc_wf")]
+        cells_per_chord: f64,
+        #[serde(default = "default_amc_transits_wf")]
+        transits: f64,
+        #[serde(default)]
+        steps_override: Option<usize>,
+        #[serde(default = "default_true")]
+        stretched: bool,
+        #[serde(default)]
+        turbulence: InterfoamTurbulence,
+        #[serde(default)]
+        three_z_offsets: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
     /// Open or update a 3D mesh window in `Lam Studio` (`if_connected = true` skips cleanly when headless).
     #[serde(rename = "view.mesh")]
     ViewMesh {
@@ -1113,6 +1299,11 @@ impl WorkflowStep {
             Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
             Self::SeakeepingFsi { .. } => "seakeeping.fsi",
             Self::SeakeepingTank { .. } => "seakeeping.tank",
+            Self::LesTgv { .. } => "les.tgv",
+            Self::LesWake { .. } => "les.wake",
+            Self::InterfoamDambreak { .. } => "interfoam.dambreak",
+            Self::InterfoamTank { .. } => "interfoam.tank",
+            Self::InterfoamFoilPolar { .. } => "interfoam.foil_polar",
             Self::ViewMesh { .. } => "view.mesh",
             Self::ViewSdf { .. } => "view.sdf",
             Self::ViewPlot { .. } => "view.plot",
@@ -1146,6 +1337,11 @@ impl WorkflowStep {
             | Self::SeakeepingRollOpt { id, .. }
             | Self::SeakeepingFsi { id, .. }
             | Self::SeakeepingTank { id, .. }
+            | Self::LesTgv { id, .. }
+            | Self::LesWake { id, .. }
+            | Self::InterfoamDambreak { id, .. }
+            | Self::InterfoamTank { id, .. }
+            | Self::InterfoamFoilPolar { id, .. }
             | Self::ViewMesh { id, .. }
             | Self::ViewSdf { id, .. }
             | Self::ViewPlot { id, .. }
@@ -1185,6 +1381,8 @@ struct SolverSession {
     fsi_solver: Option<SeakeepingFsiSolver>,
     fsi_f32_solver: Option<SeakeepingFsiSolver>,
     wave_tank_solver: Option<SeakeepingWaveTankSolver>,
+    les_solver: Option<LesSolver>,
+    interfoam_solver: Option<InterfoamSolver>,
 }
 
 impl SolverSession {
@@ -1205,6 +1403,8 @@ impl SolverSession {
             fsi_solver: None,
             fsi_f32_solver: None,
             wave_tank_solver: None,
+            les_solver: None,
+            interfoam_solver: None,
         }
     }
 
@@ -1319,6 +1519,22 @@ impl SolverSession {
         }
         Ok(self.wave_tank_solver.as_ref().unwrap())
     }
+
+    fn les(&mut self) -> Result<&LesSolver, String> {
+        if self.les_solver.is_none() {
+            let rt = self.ensure_gpu_field_rt()?.clone();
+            self.les_solver = Some(LesSolver::new(&rt)?);
+        }
+        Ok(self.les_solver.as_ref().unwrap())
+    }
+
+    fn interfoam(&mut self) -> Result<&InterfoamSolver, String> {
+        if self.interfoam_solver.is_none() {
+            let rt = self.ensure_gpu_field_rt()?.clone();
+            self.interfoam_solver = Some(InterfoamSolver::new(&rt)?);
+        }
+        Ok(self.interfoam_solver.as_ref().unwrap())
+    }
 }
 
 pub fn load_workflow_toml(path: &Path) -> Result<(WorkflowSpec, PathBuf), String> {
@@ -1410,7 +1626,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             table: out.is_some() || (*dof_mask != 0 && !*with_grad),
             ..Default::default()
         },
-        WorkflowStep::SeakeepingTank { brick, .. } => ProducedKinds {
+        WorkflowStep::SeakeepingTank { brick, .. }
+        | WorkflowStep::LesWake { brick, .. }
+        | WorkflowStep::InterfoamTank { brick, .. } => ProducedKinds {
             brick: brick.is_some(),
             table: true,
             ..Default::default()
@@ -1418,7 +1636,10 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         WorkflowStep::HydroGz { .. }
         | WorkflowStep::FoilPolar { .. }
         | WorkflowStep::SelfPropSolve { .. }
-        | WorkflowStep::SeakeepingRao { .. } => ProducedKinds {
+        | WorkflowStep::SeakeepingRao { .. }
+        | WorkflowStep::LesTgv { .. }
+        | WorkflowStep::InterfoamDambreak { .. }
+        | WorkflowStep::InterfoamFoilPolar { .. } => ProducedKinds {
             table: true,
             ..Default::default()
         },
@@ -1506,7 +1727,9 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             | WorkflowStep::ViewSdf { brick, .. } => {
                 check_ref(brick, "brick")?;
             }
-            WorkflowStep::SeakeepingTank { brick, .. } => {
+            WorkflowStep::SeakeepingTank { brick, .. }
+            | WorkflowStep::LesWake { brick, .. }
+            | WorkflowStep::InterfoamTank { brick, .. } => {
                 if let Some(b) = brick {
                     check_ref(b, "brick")?;
                 }
@@ -1551,6 +1774,9 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             }
             WorkflowStep::CadImport { .. }
             | WorkflowStep::HydroPreset { .. }
+            | WorkflowStep::LesTgv { .. }
+            | WorkflowStep::InterfoamDambreak { .. }
+            | WorkflowStep::InterfoamFoilPolar { .. }
             | WorkflowStep::ViewSnapshot { .. } => {}
         }
 
@@ -3076,6 +3302,352 @@ pub fn run_workflow(
                     "table_json": json_out,
                     "csv": csv_out,
                 })
+            }
+
+            WorkflowStep::LesTgv {
+                nx,
+                u0,
+                reynolds,
+                sgs,
+                steps,
+                out,
+                csv,
+                ..
+            } => {
+                let solver = session.les()?;
+                let (summary, tbl) = solver.run_taylor_green_vortex(&TaylorGreenConfig {
+                    nx: *nx,
+                    u0: *u0,
+                    reynolds: *reynolds,
+                    sgs: *sgs,
+                    sigma_hrr: 0.98,
+                    steps: *steps,
+                    diag_every: (*steps / 4).max(1),
+                })?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
+            }
+
+            WorkflowStep::LesWake {
+                brick,
+                preset,
+                alpha_deg,
+                cells_per_chord,
+                dx,
+                u_lat,
+                reynolds,
+                sgs,
+                steps,
+                out,
+                csv,
+                ..
+            } => {
+                if !dx.is_finite() || *dx <= 0.0 {
+                    return Err(format!("`les.wake` requires finite positive `dx` (got {dx})"));
+                }
+                if !u_lat.is_finite() || *u_lat <= 0.0 {
+                    return Err(format!(
+                        "`les.wake` requires finite positive `u_lat` (got {u_lat})"
+                    ));
+                }
+                if !reynolds.is_finite() || *reynolds <= 0.0 {
+                    return Err(format!(
+                        "`les.wake` requires finite positive `reynolds` (got {reynolds})"
+                    ));
+                }
+                let (body, mut cfg) = if let Some(b_src) = brick {
+                    let art = get_brick(b_src, &slots)?;
+                    let c = LesSdfWakeConfig::auto_for_brick(&art, *dx, *reynolds, *steps);
+                    slot.brick = Some(art.clone());
+                    (LesBodyKind::Brick(art), c)
+                } else {
+                    let foil = match preset.to_ascii_lowercase().as_str() {
+                        "amc-naca0009" | "amc0009" => SdfFoil3DSpec::amc_naca0009(*alpha_deg),
+                        "helmbold-ar4" => SdfFoil3DSpec::helmbold_naca0012(4.0, 0.12, *alpha_deg),
+                        "helmbold-ar6" => SdfFoil3DSpec::helmbold_naca0012(6.0, 0.12, *alpha_deg),
+                        other => return Err(format!("unknown foil preset `{other}`")),
+                    };
+                    let c = LesSdfWakeConfig::auto_for_foil(&foil, *cells_per_chord, *reynolds, *steps);
+                    (
+                        LesBodyKind::Craft {
+                            brick: None,
+                            foils: vec![foil],
+                        },
+                        c,
+                    )
+                };
+                cfg.u_lat = *u_lat;
+                cfg.sgs = *sgs;
+                let solver = session.les()?;
+                let (summary, tbl) = solver.run_sdf_wake(&body, &cfg)?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
+            }
+
+            WorkflowStep::InterfoamDambreak {
+                preset,
+                dx,
+                dt,
+                steps,
+                out,
+                csv,
+                ..
+            } => {
+                let solver = session.interfoam()?;
+                let (summary, tbl) = solver.run_dambreak(&DambreakConfig {
+                    preset: *preset,
+                    dx: *dx,
+                    dt: *dt,
+                    steps: *steps,
+                    diag_every: (*steps / 4).max(1),
+                })?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
+            }
+
+            WorkflowStep::InterfoamTank {
+                brick,
+                preset,
+                alpha_deg,
+                dx,
+                dt,
+                u_inf,
+                z_ref,
+                stretched,
+                turbulence,
+                use_pcg,
+                vof_scheme,
+                cav_sigma,
+                steps,
+                out,
+                csv,
+                ..
+            } => {
+                if !dx.is_finite() || *dx <= 0.0 {
+                    return Err(format!(
+                        "`interfoam.tank` requires finite positive `dx` (got {dx})"
+                    ));
+                }
+                if let Some(d) = dt
+                    && (!d.is_finite() || *d <= 0.0)
+                {
+                    return Err(format!(
+                        "`interfoam.tank` requires finite positive `dt` (got {d})"
+                    ));
+                }
+                if !u_inf.is_finite() || !z_ref.is_finite() {
+                    return Err(
+                        "`interfoam.tank` requires finite `u_inf` and `z_ref`".to_string()
+                    );
+                }
+                let (body, mut cfg) = if let Some(b_src) = brick {
+                    let art = get_brick(b_src, &slots)?;
+                    let c = SdfTowingTankConfig::auto_for_brick(&art, *dx, *u_inf, *stretched, *steps);
+                    slot.brick = Some(art.clone());
+                    (InterfoamBodyKind::Brick(art), c)
+                } else {
+                    let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
+                        "h105-tstrut" | "h105" => {
+                            let nx = ((2.4 / *dx).ceil() as usize).clamp(24, 128);
+                            let ny = ((1.2 / *dx).ceil() as usize).clamp(12, 64);
+                            let nz = ((1.4 / *dx).ceil() as usize).clamp(16, 64);
+                            let n_below = ((0.65 * (nz as f64)).round() as usize)
+                                .clamp(3, nz.saturating_sub(2).max(3));
+                            let z0 = *z_ref - (n_below as f64) * *dx;
+                            (
+                                SdfFoil3DSpec::h105_with_tstrut(*alpha_deg),
+                                [nx, ny, nz],
+                                [-0.2, -0.5 * (ny as f64) * *dx, z0],
+                                SdfPoseSpec::default(),
+                            )
+                        }
+                        "amc-naca0009" | "amc0009" => {
+                            let nx = ((0.96 / *dx).ceil() as usize).clamp(24, 128);
+                            let ny = ((0.60 / *dx).ceil() as usize).clamp(12, 64);
+                            let nz = ((0.60 / *dx).ceil() as usize).clamp(16, 64);
+                            let x0 = -0.35 * (nx as f64) * *dx;
+                            let y0 = -*dx;
+                            let closed_submerged =
+                                matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
+                                    || cav_sigma.is_some();
+                            let n_below = if closed_submerged {
+                                nz / 2
+                            } else {
+                                ((0.65 * (nz as f64)).round() as usize)
+                                    .clamp(3, nz.saturating_sub(2).max(3))
+                            };
+                            let z0 = *z_ref - (n_below as f64) * *dx;
+                            let mut pose = SdfPoseSpec::default();
+                            if !closed_submerged && *z_ref < 0.12 {
+                                let submerge = (0.24_f64).min(0.45 * (n_below as f64) * *dx);
+                                pose.cg[2] = *z_ref - submerge;
+                            }
+                            (
+                                vec![SdfFoil3DSpec::amc_naca0009(*alpha_deg)],
+                                [nx, ny, nz],
+                                [x0, y0, z0],
+                                pose,
+                            )
+                        }
+                        other => return Err(format!("unknown craft preset `{other}`")),
+                    };
+                    let c = SdfTowingTankConfig {
+                        dims,
+                        grid_origin,
+                        dx: *dx,
+                        dt: dt.unwrap_or_else(|| (0.25 * *dx / u_inf.abs().max(1.0)).min(0.01)),
+                        z_ref: *z_ref,
+                        u_inf: *u_inf,
+                        pose,
+                        stretched: *stretched,
+                        turbulence: *turbulence,
+                        pressure_solver: if *use_pcg {
+                            InterfoamPressureSolver::MgPcg8
+                        } else {
+                            InterfoamPressureSolver::Mg5
+                        },
+                        vof_scheme: *vof_scheme,
+                        cavitation: cav_sigma.map(|s| CavitationConfig {
+                            sigma: s,
+                            c_v: 1.0,
+                            c_c: 1.0,
+                            n0: 1.0e11,
+                            alpha_nuc: 5.0e-4,
+                        }),
+                        steps: *steps,
+                        diag_every: (*steps / 4).max(1),
+                    };
+                    (
+                        InterfoamBodyKind::Craft {
+                            brick: None,
+                            foils,
+                        },
+                        c,
+                    )
+                };
+                if let Some(d) = dt {
+                    cfg.dt = *d;
+                }
+                cfg.z_ref = *z_ref;
+                cfg.turbulence = *turbulence;
+                cfg.vof_scheme = *vof_scheme;
+                cfg.pressure_solver = if *use_pcg {
+                    InterfoamPressureSolver::MgPcg8
+                } else {
+                    InterfoamPressureSolver::Mg5
+                };
+                cfg.cavitation = cav_sigma.map(|s| CavitationConfig {
+                    sigma: s,
+                    c_v: 1.0,
+                    c_c: 1.0,
+                    n0: 1.0e11,
+                    alpha_nuc: 5.0e-4,
+                });
+                let solver = session.interfoam()?;
+                let (summary, tbl) = solver.run_sdf_towing_tank(&body, &cfg)?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
+            }
+
+            WorkflowStep::InterfoamFoilPolar {
+                preset,
+                reynolds,
+                alphas_deg,
+                cells_per_chord,
+                transits,
+                steps_override,
+                stretched,
+                turbulence,
+                three_z_offsets,
+                out,
+                csv,
+                ..
+            } => {
+                let solver = session.interfoam()?;
+                let (summary, tbl) = solver.run_hydrofoil_polar(&HydrofoilPolarConfig {
+                    preset: preset.clone(),
+                    custom_foil: None,
+                    reynolds: *reynolds,
+                    alphas_deg: alphas_deg.clone(),
+                    stretched: *stretched,
+                    turbulence: *turbulence,
+                    cells_per_chord: *cells_per_chord,
+                    transits: *transits,
+                    steps_override: *steps_override,
+                    three_z_offsets: *three_z_offsets,
+                })?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
             }
 
             WorkflowStep::ViewMesh {

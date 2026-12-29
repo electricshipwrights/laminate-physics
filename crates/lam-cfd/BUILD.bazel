@@ -1,0 +1,39 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "lam_cfd",
+    srcs = [
+        "src/foil_sdf.rs",
+        "src/interfoam.rs",
+        "src/les.rs",
+        "src/lib.rs",
+    ],
+    edition = "2024",
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//lam_interfoam:interfoam_rust",
+        "//lam_les:les_rust",
+        "@crates//:schemars",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_cfd_test",
+    size = "small",
+    srcs = ["tests/cfd_tests.rs"],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_cfd",
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+    ],
+)

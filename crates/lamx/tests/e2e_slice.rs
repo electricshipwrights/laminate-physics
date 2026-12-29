@@ -872,6 +872,116 @@ out = "tank_hist.table.json"
     assert!(sk_out.join("rao.table.json").is_file());
     assert!(sk_out.join("tank_hist.table.json").is_file());
 
+    // 11. Single-phase LES + two-phase InterFoam SDF + AMC NACA 0009 viscous hydrofoil polar `workflow.toml`!
+    let cfd_wf = tmp.join("cfd.workflow.toml");
+    let cfd_out = tmp.join("cfd_outputs");
+    fs::write(
+        &cfd_wf,
+        r#"
+name = "e2e_cfd_les_interfoam_and_amc_foil"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.12
+
+[[step]]
+op = "les.wake"
+id = "wake"
+brick = "$hull"
+dx = 0.20
+u_lat = 0.06
+reynolds = 2000.0
+steps = 3
+out = "les_wake.table.json"
+
+[[step]]
+op = "interfoam.tank"
+id = "tow"
+brick = "$hull"
+dx = 0.20
+u_inf = 0.6
+stretched = true
+steps = 3
+out = "if_tow.table.json"
+
+[[step]]
+op = "interfoam.dambreak"
+id = "fb"
+preset = "falling-block"
+dx = 0.05
+dt = 0.002
+steps = 2
+
+[[step]]
+op = "interfoam.foil_polar"
+id = "amc_polar"
+preset = "amc-naca0009"
+reynolds = 1000000.0
+alphas_deg = [0.0, 4.0]
+cells_per_chord = 10.0
+steps_override = 3
+stretched = true
+out = "amc_polar.table.json"
+csv = "amc_polar.csv"
+"#,
+    )
+    .unwrap();
+
+    let cfd_run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            cfd_wf.to_str().unwrap(),
+            "--out-dir",
+            cfd_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cfd_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cfd_run.stderr)
+    );
+    let cfd_json: serde_json::Value = serde_json::from_slice(&cfd_run.stdout).unwrap();
+    let cfd_steps = cfd_json["steps"].as_array().unwrap();
+    assert_eq!(cfd_steps.len(), 5);
+    assert!(
+        cfd_steps[1]["result"]["summary"]["mass_drift_rel"]
+            .as_f64()
+            .unwrap()
+            < 0.05
+    );
+    assert!(
+        cfd_steps[2]["result"]["summary"]["vol_drift_pct"]
+            .as_f64()
+            .unwrap()
+            < 1.0
+    );
+    assert!(
+        (cfd_steps[3]["result"]["summary"]["final_pz_kg_mps"]
+            .as_f64()
+            .unwrap()
+            - (-0.0196))
+            .abs()
+            < 1.0e-3
+    );
+    let amc_pts = cfd_steps[4]["result"]["summary"]["points"].as_array().unwrap();
+    assert_eq!(amc_pts.len(), 2);
+    assert!(amc_pts[1]["cl"].as_f64().unwrap() > 0.05);
+    assert!(amc_pts[1]["cm"].as_f64().unwrap() > 0.0);
+    assert_eq!(amc_pts[1]["cl_efd"].as_f64(), Some(0.32632));
+    assert!(cfd_out.join("les_wake.table.json").is_file());
+    assert!(cfd_out.join("if_tow.table.json").is_file());
+    assert!(cfd_out.join("amc_polar.table.json").is_file());
+    assert!(cfd_out.join("amc_polar.csv").is_file());
+
     let _ = fs::remove_dir_all(&tmp);
     let _ = HullStation {
         x: 0.0,
