@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_coupled",
- "started_utc": "2026-12-29T00:29:53Z",
- "git_sha": "7dc44bca64521492b8cad585481baf304df51522",
+ "started_utc": "2026-12-29T03:13:45Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "f051eacadb7c79bac48c",
+ "sources_digest": "d7af35ddd4280dcf0292",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_coupled.py",
- "wall_s": 3.9,
+ "wall_s": 8.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": []

@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_grad",
- "started_utc": "2026-12-28T23:08:30Z",
- "git_sha": "2f9d7325a663a71a9fb0564c85953906578c1cd2",
+ "started_utc": "2026-12-29T02:20:48Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "171a9d3e099f2182b0a1",
+ "sources_digest": "ba8ec10de8cede2195aa",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_grad.py",
- "wall_s": 216.0,
+ "wall_s": 257.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -39,7 +39,7 @@
   },
   {
    "status": "pass",
-   "text": "Test 5.6 (primal=9.67 ms, vjp=21.59 ms, R_inv=5.748 -> R_tot=8.432 N)"
+   "text": "Test 5.6 (primal=6.80 ms, vjp=16.30 ms, R_inv=6.228 -> R_tot=8.312 N)"
   }
  ]
 }
