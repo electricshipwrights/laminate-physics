@@ -4,7 +4,7 @@
 //!      station healing and unreachable-displacement safety.
 //!   2. Analytic 4x4 flat-sided wedge variational B-spline solve, surface eval, watertight STL audit,
 //!      direct Newton SDF, and full Envelope-Theorem + `@grad` `hull_vbs_solve_f64_bwd` target pullback
-//!      matching `lam_hydro/hull_cad.guide.md` and central finite differences.
+//!      matching `lam_cad/hull_cad.guide.md` and central finite differences.
 //!   3. Closed-mesh -> format-v2 two-level `SDFBrick` baking (`lam-sdf`) on CPU vs Metal, plus disk
 //!      round-trip and quadratic B-spline probe accuracy.
 //!   4. `@grad` L-BFGS-B station-beam optimization (`lam-hydro` + `lam-opt`) conserving displacement
@@ -1640,6 +1640,101 @@ tp_s = 1.5
     let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
     assert_eq!(reloc_val["passed"].as_bool(), Some(true));
 
+    // 15. Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow & CLI
+    let mf_wf = tmp.join("multifidelity.workflow.toml");
+    let mf_out = tmp.join("mf_out");
+    fs::write(
+        &mf_wf,
+        r#"
+name = "e2e_multifidelity_stage2_hybrid"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "wigley_mf"
+
+[[step]]
+op = "hullwave.steady"
+id = "hw"
+brick = "$hull"
+speed = 1.1
+cells_per_len = 8
+nz = 5
+yaw180 = true
+free_2dof = true
+wave_out = "hw_wake"
+
+[[step]]
+op = "seakeeping.tank"
+id = "vof_warm"
+brick = "$hull"
+stretched = true
+hybrid = true
+dims = [20, 10, 12]
+steps = 3
+u_inf = 1.1
+free_heave_pitch = true
+warm_start = "$hw"
+wave_out = "vof_wake"
+out = "vof_warm.table.json"
+
+[[step]]
+op = "render.wave"
+id = "hw_wave_png"
+wave = "$hw"
+width = 200
+out = "hw_wave.png"
+
+[[step]]
+op = "seakeeping.multifidelity"
+id = "mf"
+brick = "$hull"
+speed = 1.1
+steps = 3
+dims = [20, 10, 12]
+hw_cells_per_len = 8
+hw_nz = 5
+free_2dof = true
+compare_cold = true
+out = "mf.table.json"
+"#,
+    )
+    .unwrap();
+    let r_mf = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            mf_wf.to_str().unwrap(),
+            "--out-dir",
+            mf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_mf.status.success(),
+        "multifidelity workflow failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&r_mf.stdout),
+        String::from_utf8_lossy(&r_mf.stderr)
+    );
+    let mf_json: serde_json::Value = serde_json::from_slice(&r_mf.stdout).unwrap();
+    let mf_steps = mf_json["steps"].as_array().unwrap();
+    assert_eq!(mf_steps.len(), 5);
+    assert!(mf_out.join("hw_wake.wave.json").is_file());
+    assert!(mf_out.join("hw_wave.png").is_file());
+    assert!(mf_out.join("vof_warm.table.json").is_file());
+    assert!(mf_out.join("mf.table.json").is_file());
+    assert!(
+        mf_steps[4]["result"]["cold_comparison"]["cold_settle_step"]
+            .as_u64()
+            .is_some()
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 

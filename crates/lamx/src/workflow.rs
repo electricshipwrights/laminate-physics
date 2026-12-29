@@ -24,7 +24,7 @@ use lam_cfd::{
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
     HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve,
-    PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
+    PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig, SteadyWaveField, TankGridSpec,
     WavePolarConfig,
 };
 use lam_hydro::{
@@ -41,8 +41,9 @@ use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use lam_seakeeping::{
     FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
     IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
-    SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
-    WaveTankConfig, WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec,
+    SeakeepingWaveTankSolver, StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig,
+    StripPolarConfig, StripSeakeepingSolver, WaveTankConfig, WaveTankHullKind,
+    WaveTankIrregularSeaSpec, WaveTankWaveSpec, project_hullwave_to_vof_ic,
     seakeeping_strip_gen as strip_gen,
 };
 use schemars::JsonSchema;
@@ -116,7 +117,7 @@ lamx schema workflow
 - **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
 - **Hydrostatics:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
 - **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
-- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
+- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
 - **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
@@ -501,7 +502,7 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Fit a variational bicubic B-spline hull (`lam_hydro/hull_cad.lay`); binds mesh, stations, and optional direct SDF under `id`.
+    /// Fit a variational bicubic B-spline hull (`lam_cad/hull_cad.lay`); binds mesh, stations, and optional direct SDF under `id`.
     #[serde(rename = "hull.solve")]
     HullSolve {
         #[serde(default)]
@@ -672,6 +673,10 @@ pub enum WorkflowStep {
         wetted_area_m2: Option<f64>,
         #[serde(default)]
         waterline_length_m: Option<f64>,
+        #[serde(default)]
+        yaw180: bool,
+        #[serde(default)]
+        wave_out: Option<PathBuf>,
         #[serde(default)]
         with_grad: bool,
     },
@@ -1103,6 +1108,24 @@ pub enum WorkflowStep {
         iyy_kg_m2: Option<f64>,
         #[serde(default)]
         use_pcg: bool,
+        /// Use Stage-2 rectilinear stretched grid (`sk*_stretched_*` kernels; requires `brick`).
+        #[serde(default)]
+        stretched: bool,
+        /// Use Stage-2 Hybrid Spalding wall-law SST when `stretched = true` (default `true`).
+        #[serde(default = "default_true")]
+        hybrid: bool,
+        /// Compute 2-step calm-water hydrostatic tare when `stretched = true` & free 2-DOF (default `true`).
+        #[serde(default = "default_true")]
+        tare_static: bool,
+        /// Optional stretched grid cell counts `[nx, ny, nz]` (defaults to `[48, 24, 20]` when `stretched = true`).
+        #[serde(default)]
+        dims: Option<[usize; 3]>,
+        /// Optional core longitudinal spacing `dx_core` [m] when `stretched = true` (auto-sized from brick if omitted).
+        #[serde(default)]
+        dx_core: Option<f64>,
+        /// Optional in-memory `$hullwave_step` reference to warm-start stretched VOF via `project_hullwave_to_vof_ic`.
+        #[serde(default)]
+        warm_start: Option<String>,
         #[serde(default)]
         out: Option<PathBuf>,
         #[serde(default)]
@@ -1143,6 +1166,59 @@ pub enum WorkflowStep {
         frames_dir: Option<PathBuf>,
         #[serde(default)]
         snapshots_dir: Option<PathBuf>,
+    },
+
+    /// Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow; binds `TableArtifact`, `VolumeFieldArtifact` & `WaveFieldArtifact`.
+    #[serde(rename = "seakeeping.multifidelity")]
+    SeakeepingMultifidelity {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        #[serde(default = "default_hw_speed")]
+        speed: f64,
+        #[serde(default = "default_tank_steps")]
+        steps: usize,
+        #[serde(default = "default_mf_dims")]
+        dims: [usize; 3],
+        #[serde(default)]
+        dx_core: Option<f64>,
+        #[serde(default)]
+        dt: Option<f64>,
+        #[serde(default = "default_hw_cpl")]
+        hw_cells_per_len: usize,
+        #[serde(default = "default_hw_nz")]
+        hw_nz: usize,
+        /// Rotate canonical bow-at-`-x` bricks 180 deg into HullWave so HullWave and VOF freestreams align (default `true`).
+        #[serde(default = "default_true")]
+        yaw180: bool,
+        #[serde(default)]
+        free_2dof: bool,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default)]
+        iyy_kg_m2: Option<f64>,
+        #[serde(default)]
+        wetted_area_m2: Option<f64>,
+        #[serde(default)]
+        compare_cold: bool,
+        #[serde(default = "default_true")]
+        hybrid: bool,
+        #[serde(default)]
+        use_pcg: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+        #[serde(default)]
+        vtr: Option<PathBuf>,
+        #[serde(default)]
+        field_out: Option<PathBuf>,
+        #[serde(default)]
+        wave_out: Option<PathBuf>,
+        #[serde(default)]
+        iso_stl: Option<PathBuf>,
+        #[serde(default)]
+        capture_field: bool,
     },
 
     /// Run 3D periodic Taylor-Green vortex decay (`lam_les`); binds `TableArtifact` & `VolumeFieldArtifact` under `id`.
@@ -1629,6 +1705,7 @@ impl WorkflowStep {
             Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
             Self::SeakeepingFsi { .. } => "seakeeping.fsi",
             Self::SeakeepingTank { .. } => "seakeeping.tank",
+            Self::SeakeepingMultifidelity { .. } => "seakeeping.multifidelity",
             Self::LesTgv { .. } => "les.tgv",
             Self::LesWake { .. } => "les.wake",
             Self::InterfoamDambreak { .. } => "interfoam.dambreak",
@@ -1672,6 +1749,7 @@ impl WorkflowStep {
             | Self::SeakeepingRollOpt { id, .. }
             | Self::SeakeepingFsi { id, .. }
             | Self::SeakeepingTank { id, .. }
+            | Self::SeakeepingMultifidelity { id, .. }
             | Self::LesTgv { id, .. }
             | Self::LesWake { id, .. }
             | Self::InterfoamDambreak { id, .. }
@@ -1704,6 +1782,11 @@ struct ArtifactSlot {
     prop_curve: Option<PropQuadraticCurve>,
     volume_field: Option<VolumeFieldArtifact>,
     wave_field: Option<WaveFieldArtifact>,
+    steady_wave_field: Option<SteadyWaveField>,
+}
+
+fn default_mf_dims() -> [usize; 3] {
+    [48, 24, 20]
 }
 
 fn default_render_width() -> u32 {
@@ -1977,6 +2060,7 @@ struct ProducedKinds {
     prop_curve: bool,
     volume_field: bool,
     wave_field: bool,
+    steady_wave_field: bool,
 }
 
 fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
@@ -2017,6 +2101,8 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         },
         WorkflowStep::HullwaveSteady { .. } => ProducedKinds {
             brick: true,
+            wave_field: true,
+            steady_wave_field: true,
             ..Default::default()
         },
         WorkflowStep::HullwavePolar { .. } => ProducedKinds {
@@ -2032,6 +2118,13 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         WorkflowStep::SeakeepingTank { brick, .. }
         | WorkflowStep::InterfoamTank { brick, .. } => ProducedKinds {
             brick: brick.is_some(),
+            table: true,
+            volume_field: true,
+            wave_field: true,
+            ..Default::default()
+        },
+        WorkflowStep::SeakeepingMultifidelity { .. } => ProducedKinds {
+            brick: true,
             table: true,
             volume_field: true,
             wave_field: true,
@@ -2128,6 +2221,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     "prop_curve" => kinds.prop_curve || kinds.table,
                     "field" => kinds.volume_field,
                     "wave" => kinds.wave_field,
+                    "steady_wave" => kinds.steady_wave_field,
                     _ => true,
                 };
                 if !ok {
@@ -2157,7 +2251,8 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::SdfInspect { brick, .. }
             | WorkflowStep::HullwaveSteady { brick, .. }
             | WorkflowStep::HullwavePolar { brick, .. }
-            | WorkflowStep::SeakeepingFsi { brick, .. } => {
+            | WorkflowStep::SeakeepingFsi { brick, .. }
+            | WorkflowStep::SeakeepingMultifidelity { brick, .. } => {
                 check_ref(brick, "brick")?;
             }
             WorkflowStep::RenderSdf { brick, wave, .. }
@@ -2174,8 +2269,30 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::RenderWave { wave, .. } => {
                 check_ref(wave, "wave")?;
             }
-            WorkflowStep::SeakeepingTank { brick, .. }
-            | WorkflowStep::LesWake { brick, .. }
+            WorkflowStep::SeakeepingTank {
+                brick,
+                stretched,
+                warm_start,
+                ..
+            } => {
+                if (*stretched || warm_start.is_some()) && brick.is_none() {
+                    return Err(format!(
+                        "step #{idx} (`seakeeping.tank`): `stretched = true` or `warm_start` requires `brick`"
+                    ));
+                }
+                if let Some(b) = brick {
+                    check_ref(b, "brick")?;
+                }
+                if let Some(ws) = warm_start {
+                    if !ws.starts_with('$') {
+                        return Err(format!(
+                            "step #{idx} (`seakeeping.tank`): `warm_start` must reference an earlier `hullwave.steady` step as `$step_id` (got `{ws}`)"
+                        ));
+                    }
+                    check_ref(ws, "steady_wave")?;
+                }
+            }
+            WorkflowStep::LesWake { brick, .. }
             | WorkflowStep::InterfoamTank { brick, .. }
             | WorkflowStep::RenderSequence { brick, .. } => {
                 if let Some(b) = brick {
@@ -2455,6 +2572,13 @@ pub fn run_workflow(
             WorkflowStep::RenderSdf { wave, .. } | WorkflowStep::ViewSdf { wave, .. } => {
                 if let Some(w) = wave
                     && let Some(id) = w.strip_prefix('$')
+                {
+                    needed_field_ids.insert(id.to_string());
+                }
+            }
+            WorkflowStep::SeakeepingTank { warm_start, .. } => {
+                if let Some(ws) = warm_start
+                    && let Some(id) = ws.strip_prefix('$')
                 {
                     needed_field_ids.insert(id.to_string());
                 }
@@ -2847,6 +2971,8 @@ pub fn run_workflow(
                 h_depth,
                 wetted_area_m2,
                 waterline_length_m,
+                yaw180,
+                wave_out,
                 with_grad,
                 ..
             } => {
@@ -2858,13 +2984,34 @@ pub fn run_workflow(
                     mass_kg: *mass_kg,
                     wetted_area_m2: *wetted_area_m2,
                     waterline_length_m: *waterline_length_m,
-                    pose: HullPoseSpec::default(),
+                    pose: HullPoseSpec {
+                        yaw180: *yaw180,
+                        ..HullPoseSpec::default()
+                    },
                     ..SteadyWaveConfig::default()
                 };
                 let solver = session.hullwave()?;
                 slot.brick = Some(art.clone());
                 if *with_grad {
                     let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
+                    let need_wave = wave_out.is_some()
+                        || step_id
+                            .as_deref()
+                            .is_some_and(|sid| needed_field_ids.contains(sid));
+                    let wave_json = if need_wave {
+                        let (_, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                        let wf = field.to_wave_field_artifact()?;
+                        let wj = if let Some(wp) = wave_out {
+                            Some(wf.write_laminate(&resolve_out(wp))?)
+                        } else {
+                            None
+                        };
+                        slot.wave_field = Some(wf);
+                        slot.steady_wave_field = Some(field);
+                        wj
+                    } else {
+                        None
+                    };
                     let coarse_l2: f64 = g.d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
                     let pool_l2: f64 = g.d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
                     json!({
@@ -2873,10 +3020,25 @@ pub fn run_workflow(
                         "d_mass": g.d_mass,
                         "d_coarse_l2": coarse_l2,
                         "d_pool_l2": pool_l2,
+                        "wave_json": wave_json,
                     })
                 } else {
-                    let res = solver.eval_steady(&tank, &art, &cfg)?;
-                    serde_json::to_value(&res).map_err(|e| e.to_string())?
+                    let (res, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                    let wf = field.to_wave_field_artifact()?;
+                    let wave_json = if let Some(wp) = wave_out {
+                        Some(wf.write_laminate(&resolve_out(wp))?)
+                    } else {
+                        None
+                    };
+                    slot.wave_field = Some(wf);
+                    slot.steady_wave_field = Some(field);
+                    let mut v = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    if let Some(wj) = wave_json
+                        && let Some(obj) = v.as_object_mut()
+                    {
+                        obj.insert("wave_json".to_string(), json!(wj));
+                    }
+                    v
                 }
             }
 
@@ -3761,6 +3923,12 @@ pub fn run_workflow(
                 mass_kg,
                 iyy_kg_m2,
                 use_pcg,
+                stretched,
+                hybrid,
+                tare_static,
+                dims,
+                dx_core,
+                warm_start,
                 out,
                 csv,
                 vtr,
@@ -3849,7 +4017,200 @@ pub fn run_workflow(
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let (res, tbl, exports, video_summary, snap_summary) = if want_frames {
+                let use_stretched = *stretched || warm_start.is_some();
+                let (res, tbl, exports, video_summary, snap_summary) = if use_stretched {
+                    let brick_art = brick_for_render.as_ref().ok_or_else(|| {
+                        "`seakeeping.tank` with `stretched = true` or `warm_start` requires `brick`"
+                            .to_string()
+                    })?;
+                    let sdims = dims.unwrap_or([48, 24, 20]);
+                    let tank_grid =
+                        StretchedTankGrid::auto_for_brick(brick_art, sdims, *dx_core)?;
+                    let ws_opt = if let Some(ws_ref) = warm_start {
+                        let ref_id = ws_ref.strip_prefix('$').ok_or_else(|| {
+                            format!("`warm_start` must be `$step_id`, got `{ws_ref}`")
+                        })?;
+                        let hw = slots
+                            .get(ref_id)
+                            .and_then(|s| s.steady_wave_field.as_ref())
+                            .ok_or_else(|| {
+                                format!(
+                                    "step `${ref_id}` did not produce a HullWave SteadyWaveField"
+                                )
+                            })?;
+                        Some(project_hullwave_to_vof_ic(
+                            &hw.x,
+                            &hw.y,
+                            &hw.sig,
+                            hw.h_depth,
+                            &hw.eta,
+                            &hw.phi_3d,
+                            *u_inf,
+                            &tank_grid,
+                            hw.sinkage_m,
+                            hw.trim_rad,
+                            hw.yaw180,
+                            1.25,
+                            0.08,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let mut scfg = StretchedWaveTankConfig::auto_for_brick(
+                        brick_art,
+                        sdims,
+                        *u_inf,
+                        *dx_core,
+                    );
+                    scfg.use_hybrid = *hybrid;
+                    scfg.use_pcg = *use_pcg;
+                    scfg.tare_static = *tare_static;
+                    scfg.wave = cfg.wave;
+                    scfg.irregular_sea = cfg.irregular_sea;
+                    scfg.free_heave_pitch = cfg.free_heave_pitch;
+                    scfg.free_heave_pitch_auto = cfg.free_heave_pitch_auto;
+
+                    if want_frames {
+                        let need_3d = want_video
+                            && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split);
+                        if need_3d {
+                            let _ = session.renderer()?;
+                        }
+                        let _ = session.wave_tank()?;
+                        let renderer_ref = if need_3d {
+                            session.renderer.as_ref()
+                        } else {
+                            None
+                        };
+                        let solver = session.wave_tank_solver.as_ref().unwrap();
+                        let wave_ref = irregular_sea
+                            .map(|s| 0.5 * s.hs_m)
+                            .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
+                        let sdf_opts = SdfRenderOptions {
+                            width: *video_width,
+                            height: *video_height,
+                            ssaa: *ssaa,
+                            show_water: true,
+                            show_lines: true,
+                            wave_amp_scale: *wave_amp_scale,
+                            wave_max_amp_ref: wave_ref,
+                            lock_camera_to_rest_pose: true,
+                            ..SdfRenderOptions::default()
+                        };
+                        let slice_opts = SliceRenderOptions {
+                            field: slice_field.clone(),
+                            axis: SliceAxis::Y,
+                            coord: Some(0.0),
+                            width: *video_width,
+                            ..SliceRenderOptions::default()
+                        };
+                        let mut writer = if want_video {
+                            Some(VideoSequenceWriter::new(vid_cfg)?)
+                        } else {
+                            None
+                        };
+                        let mut recorder = match snapshots_dir {
+                            Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
+                            None => None,
+                        };
+                        let (r, t, vf, wf) = solver.run_stretched_simulation_with_frames(
+                            brick_art,
+                            &tank_grid,
+                            &scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                            *frame_every,
+                            |snap| {
+                                if let Some(rec) = recorder.as_mut() {
+                                    rec.record(
+                                        snap.step,
+                                        snap.t_s,
+                                        0.0,
+                                        snap.cg,
+                                        snap.pitch_rad,
+                                        &snap.field,
+                                        Some(&snap.wave),
+                                    )?;
+                                }
+                                if let Some(wr) = writer.as_mut() {
+                                    let (w, h, rgb) = crate::render_tank_frame(
+                                        eff_layout,
+                                        renderer_ref,
+                                        Some(brick_art),
+                                        &sdf_opts,
+                                        &slice_opts,
+                                        &snap,
+                                    )?;
+                                    wr.push_frame(w, h, rgb)?;
+                                }
+                                Ok(())
+                            },
+                        )?;
+                        let vid_sum = match writer {
+                            Some(wr) => Some(wr.finish()?),
+                            None => None,
+                        };
+                        let snap_sum = match recorder {
+                            Some(rec) => Some(rec.finish()?),
+                            None => None,
+                        };
+                        let ex = if want_field {
+                            let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                            let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                            let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                            let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                            Some(crate::export_volume_field(
+                                &vf,
+                                Some(&wf),
+                                0.0,
+                                vtr_p.as_deref(),
+                                f_p.as_deref(),
+                                w_p.as_deref(),
+                                iso_p.as_deref(),
+                            )?)
+                        } else {
+                            None
+                        };
+                        slot.volume_field = Some(vf);
+                        slot.wave_field = Some(wf);
+                        (r, t, ex, vid_sum, snap_sum)
+                    } else if want_field {
+                        let solver = session.wave_tank()?;
+                        let (r, t, vf, wf) = solver.run_stretched_simulation_with_field(
+                            brick_art,
+                            &tank_grid,
+                            &scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                        )?;
+                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                        let ex = crate::export_volume_field(
+                            &vf,
+                            Some(&wf),
+                            0.0,
+                            vtr_p.as_deref(),
+                            f_p.as_deref(),
+                            w_p.as_deref(),
+                            iso_p.as_deref(),
+                        )?;
+                        slot.volume_field = Some(vf);
+                        slot.wave_field = Some(wf);
+                        (r, t, Some(ex), None, None)
+                    } else {
+                        let solver = session.wave_tank()?;
+                        let (r, t) = solver.run_stretched_simulation(
+                            brick_art,
+                            &tank_grid,
+                            &scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                        )?;
+                        (r, t, None, None, None)
+                    }
+                } else if want_frames {
                     // Ensure renderer & wave tank share the same GPU runtime before borrowing
                     let need_3d = want_video
                         && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
@@ -4000,6 +4361,110 @@ pub fn run_workflow(
                     "video": video_summary,
                     "snapshots": snap_summary,
                 })
+            }
+
+            WorkflowStep::SeakeepingMultifidelity {
+                id,
+                brick,
+                speed,
+                steps,
+                dims,
+                dx_core,
+                dt,
+                hw_cells_per_len,
+                hw_nz,
+                yaw180,
+                free_2dof,
+                mass_kg,
+                iyy_kg_m2,
+                wetted_area_m2,
+                compare_cold,
+                hybrid,
+                use_pcg,
+                out,
+                csv,
+                vtr,
+                field_out,
+                wave_out,
+                iso_stl,
+                capture_field,
+            } => {
+                let art = get_brick(brick, &slots)?;
+                slot.brick = Some(art.clone());
+                let want_field = *capture_field
+                    || vtr.is_some()
+                    || field_out.is_some()
+                    || wave_out.is_some()
+                    || iso_stl.is_some()
+                    || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
+                let _ = session.hullwave()?;
+                let _ = session.wave_tank()?;
+                let hw_solver = session.hullwave_solver.as_ref().unwrap();
+                let vof_solver = session.wave_tank_solver.as_ref().unwrap();
+                let (mut summary_val, tbl, fields) = crate::run_multifidelity_pipeline(
+                    hw_solver,
+                    vof_solver,
+                    &art,
+                    crate::MultifidelityParams {
+                        speed: *speed,
+                        steps: *steps,
+                        dims: *dims,
+                        dx_core: *dx_core,
+                        dt: *dt,
+                        hw_cells_per_len: *hw_cells_per_len,
+                        hw_nz: *hw_nz,
+                        yaw180: *yaw180,
+                        free_2dof: *free_2dof,
+                        mass_kg: *mass_kg,
+                        iyy_kg_m2: *iyy_kg_m2,
+                        wetted_area_m2: *wetted_area_m2,
+                        compare_cold: *compare_cold,
+                        use_hybrid: *hybrid,
+                        use_pcg: *use_pcg,
+                        capture_field: want_field,
+                    },
+                )?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let exports = if let Some((vf, wf)) = fields {
+                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let ex = crate::export_volume_field(
+                        &vf,
+                        Some(&wf),
+                        0.0,
+                        vtr_p.as_deref(),
+                        f_p.as_deref(),
+                        w_p.as_deref(),
+                        iso_p.as_deref(),
+                    )?;
+                    slot.volume_field = Some(vf);
+                    slot.wave_field = Some(wf);
+                    Some(ex)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                if let Some(m) = summary_val.as_object_mut() {
+                    m.insert("table_json".into(), json!(json_out));
+                    m.insert("csv".into(), json!(csv_out));
+                    m.insert("exports".into(), json!(exports));
+                }
+                summary_val
             }
 
             WorkflowStep::LesTgv {

@@ -14,18 +14,15 @@ Oberkampf & Trucano distinguish informal sanity checks from **strong-sense verif
 
 All entries in `specs.json` are statically audited on every PR by [`bazel/check_verification_coverage.py`](../../bazel/check_verification_coverage.py) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists under `scripts/`, every `scorecard_suite` is registered in `scripts/scorecard_suites.py`, and every strong-sense field is populated.
 
-## Canonical Benchmark Index (`specs.json` v1.1.0)
+## Canonical Benchmark Index (`specs.json` v1.2.0)
 
 | ID | Title | V&V Category | Test Role | Reference Type | Runner | Scorecard Suite |
 |---|---|---|---|---|---|---|
-| **A1** | Single-panel exact Kochin Fourier–Laplace integral | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only analytic` | `m1` |
 | **A2** | Single-panel exact Hess–Smith / Katz–Plotkin square $B, C$ | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only analytic` | `m1` |
 | **A3** | Method-of-Images analytic BCs (rigid lid, $\phi=0$ FS, $y$-sym) | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only analytic` | `m1` |
 | **A4** | Extreme G2 panel geometries numerical robustness | `code_verification` | `regression_stability` | `self_consistency` | `scripts/run_validation.py --only analytic` | `m1` |
-| **H1** | Analytical Wigley exact hydrostatics ($V, z_{CB}, BM_L$) | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only hydro` | `m1` |
+| **H1** | Analytical Wigley closed-mesh `SE(3)` hydrostatics ($V, z_{CB}, A_{wp}, BM_T, BM_L$) | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only hydro` | `m1` |
 | **H2** | Scribanti (1904) wall-sided box barge $GZ(5^\circ\text{–}25^\circ)$ | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only hydro` | `m1` |
-| **K1** | Thin Wigley ($B/L=0.02$) vs exact Michell (1898) integral | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only kochin` | `m1` |
-| **AD1** | Thin Wigley end-to-end mesh wave-drag reverse `@grad` vs FD | `code_verification` | `algorithm_verification` | `self_consistency` | `scripts/run_validation.py --only ad` | `m1` |
 | **vof_swirl** | LeVeque (1996) 3D swirling sphere MYC-PLIC advection & order | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_vof_convergence.py` | `vof_swirl` |
 | **les_tgv** | 3D Taylor–Green vortex $Re=1600$ vs spectral DNS | `code_verification` | `algorithm_verification` | `spectral_dns` | `scripts/run_les_taylor_green.py` | `les_tgv` |
 | **hulme_1982** | Hulme (1982) floating hemisphere finite-frequency radiation | `code_verification` | `algorithm_verification` | `semi_analytic_table` | `scripts/validate_roll_damping_and_hulme.py --only hulme` | `roll_hulme` |

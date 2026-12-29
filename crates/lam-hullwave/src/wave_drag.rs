@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_artifacts::{SdfBrickArtifact, TableArtifact, WaveFieldArtifact};
 use lam_rt::{ActiveBackend, Backend, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,10 @@ pub struct HullPoseSpec {
     pub heel_rad: f64,
     #[serde(default)]
     pub demihull_offset: f64,
+    /// Rotate brick 180 deg about `+z` (`q_pose * q_yaw180`) so canonical `forward = -x`
+    /// bricks advance along HullWave's `+x` axis.
+    #[serde(default)]
+    pub yaw180: bool,
 }
 
 impl Default for HullPoseSpec {
@@ -40,6 +44,7 @@ impl Default for HullPoseSpec {
             trim_rad: 0.0,
             heel_rad: 0.0,
             demihull_offset: 0.0,
+            yaw180: false,
         }
     }
 }
@@ -53,7 +58,12 @@ impl HullPoseSpec {
         let x = ct * sh;
         let y = st * ch;
         let z = -st * sh;
-        (w, x, y, z)
+        if self.yaw180 {
+            // Compose q * q_yaw180 where q_yaw180 = (0, 0, 0, 1): (-z, y, -x, w).
+            (-z, y, -x, w)
+        } else {
+            (w, x, y, z)
+        }
     }
 
     pub(crate) fn to_pose0(&self) -> g0::SdfPose_lay_F64 {
@@ -220,6 +230,90 @@ pub struct SteadyWaveResult {
     pub trim_rad: f64,
     pub trim_deg: f64,
     pub mass_kg: f64,
+}
+
+/// Converged 3D nonlinear potential-flow wave field `(eta, phi_s, phi_3d)` on the HullWave
+/// sigma-grid `(x, y, sig)` for wake rendering (`WaveFieldArtifact`) and VOF warm-starting.
+#[derive(Clone, Debug)]
+pub struct SteadyWaveField {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub sig: Vec<f64>,
+    pub h_depth: f64,
+    /// Waterplane-filled free-surface elevation `eta[ix * ny + iy]` [m].
+    pub eta: Vec<f64>,
+    /// Waterplane-filled free-surface potential `phi_s[ix * ny + iy]` [m^2/s].
+    pub phi_s: Vec<f64>,
+    /// Converged 3D perturbation potential `phi[(ix * ny + iy) * nz + iz]` [m^2/s].
+    pub phi_3d: Vec<f64>,
+    pub speed_mps: f64,
+    pub sinkage_m: f64,
+    pub trim_rad: f64,
+    pub yaw180: bool,
+}
+
+impl SteadyWaveField {
+    /// Converts the free-surface elevation `eta(x, y)` into a canonical uniform-grid [`WaveFieldArtifact`]
+    /// (bilinearly resampling stretched HullWave `(x, y)` coordinates onto uniform `(nx, ny)` spacing).
+    /// When `self.yaw180` is true (HullWave ran with canonical `-x` forward brick rotated 180 deg),
+    /// remaps `(x_hw, y_hw) -> (-x_hw, -y_hw)` so the exported wave field matches the original brick frame.
+    pub fn to_wave_field_artifact(&self) -> Result<WaveFieldArtifact, String> {
+        let nx = self.x.len();
+        let ny = self.y.len();
+        if nx < 2 || ny < 2 || self.eta.len() != nx * ny {
+            return Err(format!(
+                "SteadyWaveField invalid dims nx={nx}, ny={ny}, eta_len={}",
+                self.eta.len()
+            ));
+        }
+        let (xs, ys, eta_src): (Vec<f64>, Vec<f64>, Vec<f64>) = if self.yaw180 {
+            let xs: Vec<f64> = self.x.iter().rev().map(|&v| -v).collect();
+            let ys: Vec<f64> = self.y.iter().rev().map(|&v| -v).collect();
+            let mut eta = vec![0.0f64; nx * ny];
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    eta[ix * ny + iy] = self.eta[(nx - 1 - ix) * ny + (ny - 1 - iy)];
+                }
+            }
+            (xs, ys, eta)
+        } else {
+            (self.x.clone(), self.y.clone(), self.eta.clone())
+        };
+
+        let dx = (xs[nx - 1] - xs[0]) / ((nx - 1) as f64);
+        let dy = (ys[ny - 1] - ys[0]) / ((ny - 1) as f64);
+        let interp = |axis: &[f64], q: f64| -> (usize, usize, f64) {
+            let n = axis.len();
+            let qc = q.clamp(axis[0], axis[n - 1]);
+            let i1 = axis.partition_point(|&v| v <= qc).clamp(1, n - 1);
+            let i0 = i1 - 1;
+            let t = ((qc - axis[i0]) / (axis[i1] - axis[i0]).max(1.0e-12)).clamp(0.0, 1.0);
+            (i0, i1, t)
+        };
+        let mut eta_u = vec![0.0f32; nx * ny];
+        for ix in 0..nx {
+            let xq = xs[0] + (ix as f64) * dx;
+            let (ix0, ix1, tx) = interp(&xs, xq);
+            for iy in 0..ny {
+                let yq = ys[0] + (iy as f64) * dy;
+                let (iy0, iy1, ty) = interp(&ys, yq);
+                let v = (1.0 - tx) * (1.0 - ty) * eta_src[ix0 * ny + iy0]
+                    + tx * (1.0 - ty) * eta_src[ix1 * ny + iy0]
+                    + (1.0 - tx) * ty * eta_src[ix0 * ny + iy1]
+                    + tx * ty * eta_src[ix1 * ny + iy1];
+                eta_u[ix * ny + iy] = v as f32;
+            }
+        }
+        Ok(WaveFieldArtifact {
+            name: "hullwave_steady".to_string(),
+            nx,
+            ny,
+            origin: [xs[0], ys[0]],
+            spacing: [dx, dy],
+            sym_y: false,
+            eta: eta_u,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -486,6 +580,19 @@ impl HullwaveGradSolver {
         self.eval_steady_with_kelvin(tank, &kelvin, brick, cfg)
     }
 
+    /// Evaluates steady nonlinear cut-cell wave resistance AND returns the converged 3D potential-flow
+    /// state `(eta, phi_s, phi_3d, sinkage, trim)` in a single Anderson solve.
+    pub fn eval_steady_with_fields(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<(SteadyWaveResult, SteadyWaveField), String> {
+        Self::validate_steady_cfg(cfg)?;
+        let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
+        self.eval_steady_with_kelvin_fields(tank, &kelvin, brick, cfg)
+    }
+
     pub fn eval_steady_with_kelvin(
         &self,
         tank: &TankGridSpec,
@@ -493,6 +600,17 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveResult, String> {
+        let (res, _field) = self.eval_steady_with_kelvin_fields(tank, kelvin, brick, cfg)?;
+        Ok(res)
+    }
+
+    pub fn eval_steady_with_kelvin_fields(
+        &self,
+        tank: &TankGridSpec,
+        kelvin: &KelvinTables,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<(SteadyWaveResult, SteadyWaveField), String> {
         Self::validate_steady_cfg(cfg)?;
         let l_wl = cfg
             .waterline_length_m
@@ -534,11 +652,9 @@ impl HullwaveGradSolver {
             );
             let att0 = g2::Complex_F64 { re: 0.0, im: 0.0 };
 
-            // Forward drag (wZ=0, wTh=0), plus two auxiliary weight probes to extract exact (sinkage, trim)
-            // on ANY backend (including Metal GPU!) without needing backward tape execution.
-            let rx = self
+            let (u_buf, phi_buf, out_vec) = self
                 .kernels2
-                .hw_grad_steady_2dof_wave_drag_f64(
+                .hw_steady_2dof_fields_f64(
                     &grid_buf,
                     &fs_buf,
                     &u0,
@@ -564,8 +680,6 @@ impl HullwaveGradSolver {
                     cfg.pcg_max_it,
                     cfg.conv_tol,
                     cfg.conv_max_it,
-                    0.0,
-                    0.0,
                     &bb.pool,
                     &bb.slots,
                     &bb.coarse,
@@ -575,88 +689,15 @@ impl HullwaveGradSolver {
                 )
                 .map_err(|e| e.to_string())?;
 
-            let j_z = self
-                .kernels2
-                .hw_grad_steady_2dof_wave_drag_f64(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0,
-                    att0,
-                    &x_shape,
-                    wsig,
-                    &a_mat,
-                    &k_inv,
-                    &vy,
-                    &vy_inv,
-                    &nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    mass,
-                    a_wp,
-                    i_l,
-                    dims2,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    1.0,
-                    0.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims2,
-                    bb.geom2,
-                    cfg.pose.to_pose2(),
-                )
-                .map_err(|e| e.to_string())?;
-
-            let j_th = self
-                .kernels2
-                .hw_grad_steady_2dof_wave_drag_f64(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0,
-                    att0,
-                    &x_shape,
-                    wsig,
-                    &a_mat,
-                    &k_inv,
-                    &vy,
-                    &vy_inv,
-                    &nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    mass,
-                    a_wp,
-                    i_l,
-                    dims2,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    0.0,
-                    1.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims2,
-                    bb.geom2,
-                    cfg.pose.to_pose2(),
-                )
-                .map_err(|e| e.to_string())?;
-
-            let sinkage = j_z - rx;
-            let trim_rad = j_th - rx;
+            let rx = out_vec.x;
+            let sinkage = out_vec.y;
+            let trim_rad = out_vec.z;
+            let u_vec = u_buf.to_vec();
+            let eta: Vec<f64> = u_vec.iter().map(|c| c.re).collect();
+            let phi_s: Vec<f64> = u_vec.iter().map(|c| c.im * cfg.speed).collect();
+            let phi_3d = phi_buf.to_vec();
             let r_tot = rx + r_fric;
-            Ok(SteadyWaveResult {
+            let res = SteadyWaveResult {
                 backend: rt.backend().to_string(),
                 speed_mps: cfg.speed,
                 froude_number: fn_num,
@@ -670,7 +711,21 @@ impl HullwaveGradSolver {
                 trim_rad,
                 trim_deg: trim_rad.to_degrees(),
                 mass_kg: mass,
-            })
+            };
+            let field = SteadyWaveField {
+                x: tank.x.clone(),
+                y: tank.y.clone(),
+                sig: tank.sig.clone(),
+                h_depth: tank.h_depth,
+                eta,
+                phi_s,
+                phi_3d,
+                speed_mps: cfg.speed,
+                sinkage_m: sinkage,
+                trim_rad,
+                yaw180: cfg.pose.yaw180,
+            };
+            Ok((res, field))
         } else {
             let grid_cells = pack_grid_cells_0dof(tank);
             let fs_cells = kelvin.pack_fs_cells_0dof(tank);
@@ -692,9 +747,9 @@ impl HullwaveGradSolver {
                 g0::Tuple2_2::new(ny as i32, nz as i32),
             );
 
-            let rx = self
+            let (u_buf, phi_buf, frc) = self
                 .kernels0
-                .hw_grad_steady_wave_drag_f64(
+                .hw_steady_wave_fields_f64(
                     &grid_buf,
                     &fs_buf,
                     &u0,
@@ -716,8 +771,6 @@ impl HullwaveGradSolver {
                     cfg.pcg_max_it,
                     cfg.conv_tol,
                     cfg.conv_max_it,
-                    0.0,
-                    0.0,
                     &bb.pool,
                     &bb.slots,
                     &bb.coarse,
@@ -727,80 +780,15 @@ impl HullwaveGradSolver {
                 )
                 .map_err(|e| e.to_string())?;
 
-            let j_fz = self
-                .kernels0
-                .hw_grad_steady_wave_drag_f64(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0,
-                    &x_shape,
-                    wsig,
-                    &a_mat,
-                    &k_inv,
-                    &vy,
-                    &vy_inv,
-                    &nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    dims0,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    1.0,
-                    0.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims0,
-                    bb.geom0,
-                    cfg.pose.to_pose0(),
-                )
-                .map_err(|e| e.to_string())?;
-
-            let j_my = self
-                .kernels0
-                .hw_grad_steady_wave_drag_f64(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0,
-                    &x_shape,
-                    wsig,
-                    &a_mat,
-                    &k_inv,
-                    &vy,
-                    &vy_inv,
-                    &nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    dims0,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    0.0,
-                    1.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims0,
-                    bb.geom0,
-                    cfg.pose.to_pose0(),
-                )
-                .map_err(|e| e.to_string())?;
-
-            let fz = j_fz - rx;
-            let my = j_my - rx;
+            let rx = frc.x;
+            let fz = frc.y;
+            let my = frc.z;
+            let u_vec = u_buf.to_vec();
+            let eta: Vec<f64> = u_vec.iter().map(|c| c.re).collect();
+            let phi_s: Vec<f64> = u_vec.iter().map(|c| c.im * cfg.speed).collect();
+            let phi_3d = phi_buf.to_vec();
             let r_tot = rx + r_fric;
-            Ok(SteadyWaveResult {
+            let res = SteadyWaveResult {
                 backend: rt.backend().to_string(),
                 speed_mps: cfg.speed,
                 froude_number: fn_num,
@@ -814,7 +802,21 @@ impl HullwaveGradSolver {
                 trim_rad: cfg.pose.trim_rad,
                 trim_deg: cfg.pose.trim_rad.to_degrees(),
                 mass_kg: fz / cfg.grav,
-            })
+            };
+            let field = SteadyWaveField {
+                x: tank.x.clone(),
+                y: tank.y.clone(),
+                sig: tank.sig.clone(),
+                h_depth: tank.h_depth,
+                eta,
+                phi_s,
+                phi_3d,
+                speed_mps: cfg.speed,
+                sinkage_m: 0.0,
+                trim_rad: cfg.pose.trim_rad,
+                yaw180: cfg.pose.yaw180,
+            };
+            Ok((res, field))
         }
     }
 

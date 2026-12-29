@@ -42,23 +42,6 @@ lam_corpus(
 ]
 
 lam_corpus(
-    name = "hull_cad",
-    lay = "hull_cad.lay",
-    problems = "problems_hull_cad.json",
-    deps = [
-        "//stdlib:core",
-        "//stdlib:mesh",
-        "//stdlib:vec",
-    ],
-    has_grad = True,
-    vm_size = "medium",
-    c_size = "large",
-    c_timeout = "long",
-    grad_size = "medium",
-    grad_timeout = "moderate",
-)
-
-lam_corpus(
     name = "hull_roll_opt",
     lay = "hull_roll_opt.lay",
     problems = "problems_hull_roll_opt.json",
@@ -76,6 +59,5 @@ lam_corpus(
 
 exports_files([
     "problems.json",
-    "problems_hull_cad.json",
     "problems_hull_roll_opt.json",
 ])

@@ -171,6 +171,7 @@ meaning and layout here.
 |---|---|---|
 | `hw_grad_steady_2dof_wave_drag_f64` | free sinkage and trim, inviscid `@grad` | Solves the steady free surface, sinkage and trim together at speed `uFrame` for a boat of mass `mass`, and returns `J = Rx + wZ*sinkage + wTh*trim`. Takes every input of `hw_grad_steady_wave_drag_f64` except `wFz` and `wMy`, plus `att0`, `mass`, `aWp`, `iL`, `wZ`, `wTh`. |
 | `hw_grad_steady_2dof_transom_drag_f64` | free sinkage and trim, wet-to-dry transom + ITTC-78 friction, `@grad` | Same coupled 2-DOF steady solve and IFT adjoint as `hw_grad_steady_2dof_wave_drag_f64`, plus `transomCfg` ($C^1$ Doctors `Fr_T` ventilation & wet-transom base suction `c_base`) and `viscCfg` (`(1+k) C_F(Re)` skin friction on dynamic wetted area). |
+| `hw_steady_2dof_fields_f64` | free sinkage and trim fields (forward) | Runs the same coupled 2-DOF steady solve in one call and returns `((uFilled, phi3D), Vec3(Rx, sinkage, trim))` — waterplane-filled `(eta, phiS/uFrame)`, converged 3D velocity potential `phi`, drag, sinkage, and trim for wave visualization and multi-fidelity VOF warm-starting. |
 
 ## Pipeline
 

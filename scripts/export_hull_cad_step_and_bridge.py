@@ -3,7 +3,7 @@
 Exact-NURBS AP214 STEP Exporter & `network-surface` <-> `hull_cad.lamp` Bridge
 ==============================================================================
 
-Loads the compiled `.lamp` plugin bundle for `lam_hydro/hull_cad.lay` via
+Loads the compiled `.lamp` plugin bundle for `lam_cad/hull_cad.lay` via
 `scripts/lamp_runtime.py` (`LamBundleDesc` C99 + Apple Silicon Metal GPU host) and:
 
   1. Solves the variational bicubic B-spline hull (`hull_vbs_metric_f64` .. `hull_vbs_solve_f64`)
@@ -1146,7 +1146,7 @@ def main() -> None:
     ap.add_argument("--h-coarse", type=float, default=0.12, help="Coarse SDFBrick grid spacing in metres (default 0.12 m)")
     args = ap.parse_args()
 
-    hull_lay = os.path.join(ROOT, "lam_hydro", "hull_cad.lay")
+    hull_lay = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
     bundle_dir = compile_lamp_bundle([hull_lay], "hull_cad")
     print(f"Loaded .lamp plugin bundle: {bundle_dir}")
 
