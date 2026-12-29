@@ -1227,18 +1227,65 @@ def registry_problems() -> list[str]:
             problems.append(f"suite {s.id} has an extractor but no result file")
     manifest_path = _abs(CALIBRATION_MANIFEST)
     lit_files = sorted(os.path.basename(p) for p in glob.glob(_abs("validation/literature/*.json")))
-    if lit_files and os.path.isfile(manifest_path):
-        manifest = _load(CALIBRATION_MANIFEST)
-        valid_splits = {*reg.VAL_SPLITS, "verification_or_forcing"}
-        entries = manifest.get("datasets", [])
-        listed = {e.get("file"): e.get("split") for e in entries if isinstance(e, dict)}
-        for f in sorted(set(lit_files) - set(listed)):
-            problems.append(f"validation/literature/{f} is missing from {CALIBRATION_MANIFEST}")
-        for f in sorted(set(listed) - set(lit_files)):
-            problems.append(f"{CALIBRATION_MANIFEST} lists nonexistent dataset validation/literature/{f}")
-        for f, sp in sorted(listed.items()):
-            if sp not in valid_splits:
-                problems.append(f"{CALIBRATION_MANIFEST} dataset {f} has invalid split {sp!r}")
+    if lit_files:
+        if not os.path.isfile(manifest_path):
+            problems.append(f"{CALIBRATION_MANIFEST} is missing (required to classify {len(lit_files)} validation/literature/*.json datasets)")
+        else:
+            try:
+                manifest = _load(CALIBRATION_MANIFEST)
+            except (OSError, ValueError) as e:
+                problems.append(f"{CALIBRATION_MANIFEST} could not be parsed: {e}")
+                manifest = None
+            if isinstance(manifest, dict):
+                valid_splits = {*reg.VAL_SPLITS, "verification_or_forcing"}
+                entries = manifest.get("datasets")
+                if not isinstance(entries, list):
+                    problems.append(f"{CALIBRATION_MANIFEST} must contain a `datasets` list")
+                    entries = []
+                listed: dict[str, str] = {}
+                for idx, e in enumerate(entries):
+                    if not isinstance(e, dict):
+                        problems.append(f"{CALIBRATION_MANIFEST} datasets[{idx}] must be an object")
+                        continue
+                    fname = e.get("file")
+                    split = e.get("split")
+                    if not isinstance(fname, str) or not fname.strip():
+                        problems.append(f"{CALIBRATION_MANIFEST} datasets[{idx}] missing non-empty string `file`")
+                        continue
+                    if fname in listed:
+                        problems.append(f"{CALIBRATION_MANIFEST} has duplicate dataset entry `{fname}`")
+                        continue
+                    if not isinstance(split, str) or split not in valid_splits:
+                        problems.append(f"{CALIBRATION_MANIFEST} dataset `{fname}` has invalid split {split!r}")
+                    if not isinstance(e.get("solvers"), list) or not e["solvers"]:
+                        problems.append(f"{CALIBRATION_MANIFEST} dataset `{fname}` missing non-empty `solvers` list")
+                    if not isinstance(e.get("rationale"), str) or not e["rationale"].strip():
+                        problems.append(f"{CALIBRATION_MANIFEST} dataset `{fname}` missing non-empty `rationale`")
+                    listed[fname] = split if isinstance(split, str) else ""
+                for f in sorted(set(lit_files) - set(listed)):
+                    problems.append(f"validation/literature/{f} is missing from {CALIBRATION_MANIFEST}")
+                for f in sorted(set(listed) - set(lit_files)):
+                    problems.append(f"{CALIBRATION_MANIFEST} lists nonexistent dataset validation/literature/{f}")
+                ledger = manifest.get("model_parameter_ledger")
+                if isinstance(ledger, list):
+                    for idx, item in enumerate(ledger):
+                        if not isinstance(item, dict):
+                            problems.append(f"{CALIBRATION_MANIFEST} model_parameter_ledger[{idx}] must be an object")
+                            continue
+                        lid = item.get("id", f"index_{idx}")
+                        for rel_f in item.get("files") or []:
+                            if not isinstance(rel_f, str) or not os.path.isfile(_abs(rel_f)):
+                                problems.append(f"{CALIBRATION_MANIFEST} ledger `{lid}` references missing file `{rel_f}`")
+                        for ds in item.get("informed_by_datasets") or []:
+                            if ds not in listed:
+                                problems.append(f"{CALIBRATION_MANIFEST} ledger `{lid}` informed_by_datasets references unknown dataset `{ds}`")
+                            elif listed[ds] == reg.SPLIT_BLIND:
+                                problems.append(
+                                    f"{CALIBRATION_MANIFEST} ledger `{lid}` lists `{ds}` in informed_by_datasets, "
+                                    f"which is classified as `{reg.SPLIT_BLIND}` (must be reclassified to `{reg.SPLIT_CALIBRATION}`)"
+                                )
+            elif manifest is not None:
+                problems.append(f"{CALIBRATION_MANIFEST} root must be a JSON object")
     return problems
 
 

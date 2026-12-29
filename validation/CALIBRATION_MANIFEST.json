@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "standard": "Oberkampf & Trucano (2002), SAND2002-0529 / Prog. Aerosp. Sci. 38(3):209-272, Sections 4.1.2, 4.3 (Guideline 4), and 4.6",
   "independence_policy": {
     "rule": "No solver constant, closure switch, wall-function cap, smoothing kernel width, or grid-placement parameter may be tuned against any dataset or suite tagged `blind_validation`. If a `blind_validation` case is ever used to tune a parameter or select a closure, it MUST be permanently reclassified to `calibration_dev` in this manifest and in `scripts/scorecard_suites.py` in the same PR.",
@@ -34,6 +34,24 @@
       "informed_by_datasets": []
     },
     {
+      "id": "spalart_allmaras_1994",
+      "model": "Spalart-Allmaras (1994) one-equation eddy-viscosity turbulence closure (attached-flow baseline)",
+      "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam"],
+      "constants": {
+        "cb1": 0.1355,
+        "cb2": 0.622,
+        "sigma": 0.6666666667,
+        "kappa": 0.41,
+        "cw2": 0.3,
+        "cw3": 2.0,
+        "cv1": 7.1
+      },
+      "origin": "published_literature",
+      "citation": "Spalart & Allmaras (1994), A One-Equation Turbulence Model for Aerodynamic Flows, La Recherche Aerospatiale 1:5-21.",
+      "laminate_tuning": "Exact published SA constants with Egorov free-surface damping (0.5 * dx^2 in interfoam.lam, 0.125 index-space in uniform seakeeping.lam).",
+      "informed_by_datasets": ["journee_1992_wigley.json", "hummingbird_openfoam.json"]
+    },
+    {
       "id": "larsen_fuhrman_2018_wave_limiter",
       "model": "Larsen & Fuhrman (2018) irrotational wave-stability limiter for k-omega SST",
       "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam"],
@@ -52,12 +70,12 @@
       "constants": {
         "B_egorov": 100.0,
         "wFsTgt_cap": 10000.0,
-        "egorov_coeff_interfoam": "0.5 * dx^2 (turbulence), 4.0 * dx^2 (wQuick)",
-        "egorov_coeff_seakeeping": "0.125 (uniform), 0.5 * dVol^2 (stretched)"
+        "fsDampCoeff_sst_and_les": "4.0 * dx^2 (both k-omega SST fsDampCoeff=4.0 and Vreman LES wQuick)",
+        "fsDampCoeff_sa_only": "0.5 * dx^2 (SA interfoam.lam), 0.125 on index-space |grad_idx alpha|^2 (uniform seakeeping.lam)"
       },
       "origin": "published_with_laminate_tuning",
       "citation": "Egorov, Boucker, Martin, Pigny, Scheuerer & Willemsen (2004), Validation of CFD codes with PTS-relevant test cases, EVOL-ECORA-D07.",
-      "laminate_tuning": "Uses published B = 100 with Laminate-specific Patankar relaxation cap (1e4 s^-1) and interface width scaling (0.5..4.0 dx^2) chosen for 60 s JONSWAP wave-height retention and Stokes wave damping.",
+      "laminate_tuning": "Uses published B = 100 with Laminate-specific Patankar relaxation cap (1e4 s^-1) and interface width scaling chosen for 60 s JONSWAP wave-height retention and Stokes wave damping.",
       "informed_by_datasets": ["journee_1992_wigley.json", "hummingbird_openfoam.json"]
     },
     {
@@ -92,22 +110,27 @@
     },
     {
       "id": "gcibm_sdf_interface",
-      "model": "Sharp fluid-side GCIBM SDF immersion width & VOF dilatation masking",
+      "model": "Sharp fluid-side GCIBM SDF immersion width, if6 flow-parallel curvature reconstruction & CFL-adaptive VOF",
       "files": ["lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam", "scripts/validate_seakeeping_journee.py", "scripts/validate_viscous_hydrofoil.py"],
       "constants": {
         "eps_sdf_over_dx": 0.60,
         "gamma_sdf": 1.0,
-        "uCap_over_dx_dt": 2.5
+        "uCap_over_dx_dt": 2.5,
+        "co3d_quick_ramp": 0.65,
+        "if6FluidCurvWallP_kPhi_max": 0.36,
+        "if6FluidCurvWallP_phi_over_dWall": 0.80,
+        "if6FluidCurvWallP_wStag": 0.75,
+        "if6FluidCurvWallP_stag_exp": 4
       },
       "origin": "laminate_calibrated",
-      "citation": "Laminate v2 sharp fluid-side Ghost-Cell Immersed Boundary Method (GCIBM) and CFL-adaptive VOF sub-stepping (Issues #174, #196, #202).",
-      "laminate_tuning": "eps_sdf = 0.60*dx, gamma = 1.0, flow-parallel if6 curvature reconstruction, and uCap = 2.5*dx/dt developed against NACA 0012/2412, AMC NACA 0009, MARIN dam break, Journée Wigley IV, and HB-5/HB-9.",
-      "informed_by_datasets": ["naca0012_ladson_tmr.json", "zarruk_2014_amc_naca0009.json", "journee_1992_wigley.json", "hummingbird_openfoam.json"]
+      "citation": "Laminate v2 sharp fluid-side Ghost-Cell Immersed Boundary Method (GCIBM), flow-parallel if6 curvature reconstruction, and CFL-adaptive VOF sub-stepping (Issues #174, #196, #202, PR #230).",
+      "laminate_tuning": "eps_sdf = 0.60*dx, gamma = 1.0, if6FluidCurvWallP (kPhi<=0.36, phi<=0.80*dWall, wStag=0.75, (-nC.ax)^4), co3d ramp 0.65, and uCap = 2.5*dx/dt developed against NACA 0012/2412, AMC NACA 0009, DARPA SUBOFF, MARIN dam break, Journée Wigley IV, and HB-5/HB-9.",
+      "informed_by_datasets": ["naca0012_ladson_tmr.json", "zarruk_2014_amc_naca0009.json", "darpa_suboff.json", "journee_1992_wigley.json", "hummingbird_openfoam.json"]
     },
     {
       "id": "hullwave_transom_ventilation",
       "model": "HullWave wet-to-dry transom ventilation & separated base-suction model",
-      "files": ["lam_hullwave/hullwave_surface.lay", "lam_hullwave/hullwave_surface.guide.md"],
+      "files": ["lam_hullwave/hullwave_surface.lay", "lam_hullwave/hullwave_surface.guide.md", "lam_hullwave/hullwave_grad_2dof.guide.md", "scripts/validate_hullwave_surface.py"],
       "constants": {
         "FrT_wet_onset": 1.5,
         "FrT_dry_complete": 2.5,
@@ -115,8 +138,22 @@
       },
       "origin": "published_with_laminate_tuning",
       "citation": "Doctors (2003) / Maki et al. (2006) transom Froude-number ventilation transition (Fr_T = U / sqrt(g * T_t)); Hoerner (1965) bluff-base suction.",
-      "laminate_tuning": "Smoothstep Fr_T in [1.5, 2.5] and base-pressure suction C_p,base = -0.14 calibrated against R/V Athena 5365 and Southampton NPL 4b monohull/catamaran transom drag curves.",
+      "laminate_tuning": "Base suction cBaseWet = 0.14 in hullwave_surface.lay and Doctors smoothstep Fr_T in [1.5, 2.5] in validate_hullwave_surface.py (transom_dry_frac_doctors) calibrated against R/V Athena 5365 and Southampton NPL 4b monohull/catamaran transom drag curves.",
       "informed_by_datasets": ["athena_5365.json", "athena_5365_compendium_2007.json", "southampton_npl_r71.json"]
+    },
+    {
+      "id": "hullwave_catamaran_tunnel_interference",
+      "model": "Insel-Molland catamaran viscous form-factor tunnel interference beta(s/L)",
+      "files": ["scripts/validate_hullwave_surface.py"],
+      "constants": {
+        "beta_coeff": 0.22,
+        "s_over_L_floor": 0.15,
+        "formula": "beta(s/L) = 1 + 0.22 / max(s/L, 0.15)"
+      },
+      "origin": "published_with_laminate_tuning",
+      "citation": "Insel & Molland (1992), Trans. RINA 134; Molland, Wellicome & Couser (1994), Ship Science Report 71; PR #226.",
+      "laminate_tuning": "Tunnel viscous interference multiplier beta(s/L) = 1 + 0.22 / max(s/L, 0.15) calibrated against Southampton NPL 4b catamaran spacing series (s/L = 0.2..0.5).",
+      "informed_by_datasets": ["southampton_npl_r71.json"]
     },
     {
       "id": "kato_ikeda_roll_damping",
@@ -148,7 +185,7 @@
     }
   ],
   "datasets": [
-    {"file": "literature_validation.json", "split": "calibration_dev", "solvers": ["hydro", "kochin", "hullwave", "interfoam"], "rationale": "Master summary table combining calibration/dev baselines (Wigley, NPL, Athena, NACA) alongside reference hulls."},
+    {"file": "literature_validation.json", "split": "calibration_dev", "solvers": ["hydro", "kochin", "hullwave", "interfoam"], "rationale": "Master summary table combining calibration/dev baselines (Wigley, NPL, Athena, NACA) alongside reference hulls; note DTC and KVLCC2 calm drag entries stored here were never used for tuning and are scored as blind_validation in lit_viscous."},
     {"file": "t2015_kcs_seakeeping.json", "split": "blind_validation", "solvers": ["hullwave", "interfoam", "seakeeping"], "rationale": "Frozen-parameter evaluation on CAD KCS brick for calm resistance, Case 2.10 head-wave RAOs, and added resistance (no closure tuning to KCS)."},
     {"file": "t2015_jbc_wave_wake.json", "split": "blind_validation", "solvers": ["hullwave", "prop"], "rationale": "Frozen-parameter evaluation for JBC Case 1.3a hull wave profile and Case 1.5a self-propulsion point."},
     {"file": "t2015_onrt_5613.json", "split": "blind_validation", "solvers": ["seakeeping"], "rationale": "Full-appendage CAD ONRT 5613 evaluated blindly with frozen seakeeping solver parameters."},
@@ -165,8 +202,8 @@
     {"file": "series64_5s.json", "split": "blind_validation", "solvers": ["hydro", "kochin", "hullwave"], "rationale": "Untouched held-out slender transom-hull validation dataset."},
     {"file": "series64_yeh1965.json", "split": "blind_validation", "solvers": ["kochin", "hullwave"], "rationale": "Untouched 27-model high-speed displacement series reserved for blind validation."},
     {"file": "dsyhs_yachts.json", "split": "blind_validation", "solvers": ["hydro", "kochin", "hullwave", "interfoam"], "rationale": "DSYHS canoe-body hydrostatics and calm resistance evaluated with frozen parameters (Sysser 16/19/20 and Walker 702 runs untouched for tuning)."},
-    {"file": "dsyhs_raw_added_resistance.json", "split": "blind_validation", "solvers": ["hullwave", "seakeeping"], "rationale": "TU Delft added-resistance-in-waves polynomial tables evaluated blindly with frozen HullWave parameters."},
-    {"file": "southampton_npl_r71.json", "split": "calibration_dev", "solvers": ["hydro", "kochin", "hullwave", "interfoam"], "rationale": "Used during HullWave transom ventilation and catamaran tunnel interference development."},
+    {"file": "dsyhs_raw_added_resistance.json", "split": "blind_validation", "solvers": ["hullwave", "seakeeping"], "rationale": "TU Delft added-resistance-in-waves polynomial tables evaluated untuned in status-only roll_hulme (Sysser01/16) with Sysser19/20 untouched."},
+    {"file": "southampton_npl_r71.json", "split": "calibration_dev", "solvers": ["hydro", "kochin", "hullwave", "interfoam"], "rationale": "Used during HullWave transom ventilation and catamaran tunnel interference beta(s/L) development."},
     {"file": "hummingbird_openfoam.json", "split": "verification_or_forcing", "solvers": ["hydro", "kochin", "hullwave", "interfoam", "seakeeping"], "rationale": "Cross-code OpenFOAM v2512 CFD benchmark (code verification, not empirical validation)."},
     {"file": "glasgow_swath_chun1988.json", "split": "blind_validation", "solvers": ["interfoam"], "rationale": "SWATH 1 & 3 analytical hulls evaluated blindly with frozen SA/LES/SST/SST+PLIC parameters (16/16 met)."},
     {"file": "catamaran_hull_vane_2026.json", "split": "blind_validation", "solvers": ["hullwave"], "rationale": "2026 CC-BY-4.0 Catamaran Hull Vane towing-tank series evaluated blindly with frozen HullWave VLM+surface parameters."},
@@ -174,8 +211,8 @@
     {"file": "dtmb_series62_4667.json", "split": "blind_validation", "solvers": ["interfoam", "seakeeping"], "rationale": "Warped-deadrise planing hull evaluated blindly on uniform and stretched grids with frozen parameters."},
     {"file": "usna_n15_stepped_planing.json", "split": "blind_validation", "solvers": ["interfoam", "seakeeping"], "rationale": "Double-stepped planing hull (2026 Zenodo archive) reserved as blind validation (VPMM force scoring pending)."},
     {"file": "wedge_slamming_drop_tests.json", "split": "blind_validation", "solvers": ["interfoam", "seakeeping"], "rationale": "Untouched 3-facility wedge & pyramid water-entry slamming archive reserved for blind slamming validation."},
-    {"file": "darpa_suboff.json", "split": "calibration_dev", "solvers": ["interfoam"], "rationale": "Used to evaluate single-phase stretched-grid resolution and k-omega SST / LES / SA drag parity."},
-    {"file": "wadlin_1955_naca1232.json", "split": "calibration_dev", "solvers": ["hullwave", "interfoam"], "rationale": "Used during submerged foil free-surface lift-ratio development (sigma-split calibration noted in scorecard_suites.py)."},
+    {"file": "darpa_suboff.json", "split": "calibration_dev", "solvers": ["interfoam"], "rationale": "Used to evaluate single-phase stretched-grid resolution, if6FluidCurvWallP, and k-omega SST / LES / SA drag parity."},
+    {"file": "wadlin_1955_naca1232.json", "split": "calibration_dev", "solvers": ["hullwave", "interfoam"], "rationale": "Used during submerged foil free-surface lift-ratio development (note: wadlin1955.* checks in hullwave_foiling_efd compare the untuned image-method ratio against the closed-form biplane formula as REF_ANALYTIC / code_verification, not empirical blind_validation)."},
     {"file": "naca0012_ladson_tmr.json", "split": "calibration_dev", "solvers": ["hullwave", "interfoam"], "rationale": "Used during sharp GCIBM, Spalding slip cap, and 2D viscous hydrofoil U1 development (VLM Ladson slope remains untuned)."},
     {"file": "mcalister_1991_naca0015_wing.json", "split": "blind_validation", "solvers": ["hullwave", "les", "interfoam"], "rationale": "NASA TP-3151 3D wing polar & spanwise loading evaluated blindly by frozen HullWave VLM (tip-vortex EFD untouched)."},
     {"file": "zarruk_2014_amc_naca0009.json", "split": "calibration_dev", "solvers": ["interfoam"], "rationale": "Used to develop flow-parallel if6 curvature reconstruction, cut-cell VOF dilatation masking, and stretched SST+PLIC foil settings."},

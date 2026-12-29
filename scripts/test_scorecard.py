@@ -80,6 +80,18 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["u1_foil"].val_split == reg.SPLIT_CALIBRATION
     assert reg.by_id()["self_propulsion"].val_split == reg.SPLIT_BLIND
     assert reg.by_id()["hullwave_foiling_efd"].val_split == reg.SPLIT_BLIND
+    # Partition invariant on live scorecard: blind_validation + calibration_dev == total empirical validation (overall & per solver).
+    if os.path.isfile(sc._abs(sc.BASELINES)):
+        live = sc.build_scorecard()
+        val = live["summary"]["validation"]
+        by_sp = val["by_split"]
+        assert by_sp[reg.SPLIT_BLIND]["total"] + by_sp[reg.SPLIT_CALIBRATION]["total"] == val["total"]["total"]
+        assert by_sp[reg.SPLIT_BLIND]["met"] + by_sp[reg.SPLIT_CALIBRATION]["met"] == val["total"]["met"]
+        for solver, cell in val["by_solver"].items():
+            scells = val["by_solver_split"].get(solver, {})
+            tot_s = sum(scells.get(sp, {}).get("total", 0) for sp in reg.VAL_SPLITS)
+            met_s = sum(scells.get(sp, {}).get("met", 0) for sp in reg.VAL_SPLITS)
+            assert tot_s == cell["total"] and met_s == cell["met"], (solver, cell, scells)
     for script, why in reg.EXCLUDED.items():
         assert why.strip(), f"{script} is excluded without a reason"
     print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")
@@ -358,6 +370,38 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             err_entry = sc.score_suite(miss_suite, sc.make_ctx())
             ex_err = err_entry.get("extract_error", "")
             assert "missing val_split" in ex_err and "unknown val_split" in ex_err and "val_split set on non-empirical" in ex_err, ex_err
+
+            # Calibration manifest audit: missing manifest, missing/duplicate/invalid entries, and blind provenance drift.
+            lit_dir = os.path.join(tmp, "validation", "literature")
+            os.makedirs(lit_dir, exist_ok=True)
+            with open(os.path.join(lit_dir, "ds_a.json"), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+            with open(os.path.join(lit_dir, "ds_b.json"), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+            reg.SUITES = [fake]
+            probs = sc.registry_problems()
+            assert any("CALIBRATION_MANIFEST.json is missing" in p for p in probs), probs
+            with open(os.path.join(tmp, sc.CALIBRATION_MANIFEST), "w", encoding="utf-8") as f:
+                json.dump({
+                    "datasets": [
+                        {"file": "ds_a.json", "split": "blind_validation", "solvers": ["hydro"], "rationale": "ok"},
+                        {"file": "ds_a.json", "split": "calibration_dev", "solvers": ["hydro"], "rationale": "dup"},
+                        {"split": "bogus", "solvers": [], "rationale": ""},
+                        {"file": "ghost.json", "split": "bogus", "solvers": ["hydro"], "rationale": "extra"},
+                    ],
+                    "model_parameter_ledger": [
+                        {"id": "m1", "files": ["does/not/exist.lam"], "informed_by_datasets": ["ds_a.json", "unknown.json"]},
+                    ],
+                }, f)
+            probs = "\n".join(sc.registry_problems())
+            assert "duplicate dataset entry `ds_a.json`" in probs, probs
+            assert "missing non-empty string `file`" in probs, probs
+            assert "invalid split 'bogus'" in probs, probs
+            assert "validation/literature/ds_b.json is missing" in probs, probs
+            assert "nonexistent dataset validation/literature/ghost.json" in probs, probs
+            assert "missing file `does/not/exist.lam`" in probs, probs
+            assert "unknown dataset `unknown.json`" in probs, probs
+            assert "classified as `blind_validation`" in probs, probs
         finally:
             sc.REPO, reg.SUITES, reg.EXCLUDED = saved
     print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
