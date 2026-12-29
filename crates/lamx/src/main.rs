@@ -14,7 +14,7 @@ use lam_cfd::{
     CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, INTERFOAM_GUIDE_MD,
     InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence,
     InterfoamVofScheme, LES_GUIDE_MD, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver,
-    SdfFoil3DSpec, SdfTowingTankConfig, TaylorGreenConfig,
+    SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
     FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec,
@@ -956,9 +956,13 @@ enum InterfoamCmd {
         transits: f64,
         #[arg(long)]
         steps: Option<usize>,
-        #[arg(long)]
+        /// Use wall-bounded rectilinear stretched tunnel grid (default: true; pass `--uniform` to disable).
+        #[arg(long, conflicts_with = "uniform")]
         stretched: bool,
-        /// Turbulence model (`sst`, `les`).
+        /// Disable stretched grid and use a uniform Cartesian tunnel grid.
+        #[arg(long, conflicts_with = "stretched")]
+        uniform: bool,
+        /// Turbulence model (`sst`, `les`, `sa`).
         #[arg(long, default_value = "sst")]
         turbulence: String,
         /// Average over 3 mirror-paired sub-cell vertical offsets `(0, -1/3, +1/3) * dz`.
@@ -3367,6 +3371,15 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
             csv,
         } => {
             let sgs_model = parse_les_sgs(&sgs)?;
+            if !dx.is_finite() || dx <= 0.0 {
+                return Err(format!("`--dx` must be finite and positive (got {dx})"));
+            }
+            if !u_lat.is_finite() || u_lat <= 0.0 {
+                return Err(format!("`--u-lat` must be finite and positive (got {u_lat})"));
+            }
+            if !re.is_finite() || re <= 0.0 {
+                return Err(format!("`--re` must be finite and positive (got {re})"));
+            }
             let (body, mut cfg) = if let Some(bp) = &brick {
                 let art = SdfBrickArtifact::read_laminate(bp)?;
                 let c = LesSdfWakeConfig::auto_for_brick(&art, dx, re, steps);
@@ -3482,6 +3495,17 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             csv,
         } => {
             let turb = parse_if_turb(&turbulence)?;
+            if !dx.is_finite() || dx <= 0.0 {
+                return Err(format!("`--dx` must be finite and positive (got {dx})"));
+            }
+            if let Some(d) = dt
+                && (!d.is_finite() || d <= 0.0)
+            {
+                return Err(format!("`--dt` must be finite and positive (got {d})"));
+            }
+            if !speed.is_finite() || !z_ref.is_finite() {
+                return Err("`--speed` and `--z-ref` must be finite".to_string());
+            }
             let vof_scheme = match vof.to_ascii_lowercase().as_str() {
                 "plic" | "myc-plic" => InterfoamVofScheme::MycPlic,
                 "mules" | "cicsam" => InterfoamVofScheme::CoupledMules,
@@ -3493,22 +3517,59 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 let c = SdfTowingTankConfig::auto_for_brick(&art, dx, speed, stretched, steps);
                 (InterfoamBodyKind::Brick(art), c)
             } else {
-                let foils = match preset.to_ascii_lowercase().as_str() {
-                    "h105-tstrut" | "h105" => SdfFoil3DSpec::h105_with_tstrut(alpha_deg),
-                    "amc-naca0009" | "amc0009" => vec![SdfFoil3DSpec::amc_naca0009(alpha_deg)],
+                let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
+                    "h105-tstrut" | "h105" => {
+                        let nx = ((2.4 / dx).ceil() as usize).clamp(24, 128);
+                        let ny = ((1.2 / dx).ceil() as usize).clamp(12, 64);
+                        let nz = ((1.4 / dx).ceil() as usize).clamp(16, 64);
+                        let n_below = ((0.65 * (nz as f64)).round() as usize)
+                            .clamp(3, nz.saturating_sub(2).max(3));
+                        let z0 = z_ref - (n_below as f64) * dx;
+                        (
+                            SdfFoil3DSpec::h105_with_tstrut(alpha_deg),
+                            [nx, ny, nz],
+                            [-0.2, -0.5 * (ny as f64) * dx, z0],
+                            SdfPoseSpec::default(),
+                        )
+                    }
+                    "amc-naca0009" | "amc0009" => {
+                        let nx = ((0.96 / dx).ceil() as usize).clamp(24, 128);
+                        let ny = ((0.60 / dx).ceil() as usize).clamp(12, 64);
+                        let nz = ((0.60 / dx).ceil() as usize).clamp(16, 64);
+                        let x0 = -0.35 * (nx as f64) * dx;
+                        let y0 = -dx; // root at y = 0 flush with iy = 0 wall face
+                        let closed_submerged = matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
+                            || cav_sigma.is_some();
+                        let n_below = if closed_submerged {
+                            nz / 2
+                        } else {
+                            ((0.65 * (nz as f64)).round() as usize)
+                                .clamp(3, nz.saturating_sub(2).max(3))
+                        };
+                        let z0 = z_ref - (n_below as f64) * dx;
+                        let mut pose = SdfPoseSpec::default();
+                        if !closed_submerged && z_ref < 0.12 {
+                            // Keep foil cleanly submerged below free surface `z_ref` and above tank floor.
+                            let submerge = (0.24_f64).min(0.45 * (n_below as f64) * dx);
+                            pose.cg[2] = z_ref - submerge;
+                        }
+                        (
+                            vec![SdfFoil3DSpec::amc_naca0009(alpha_deg)],
+                            [nx, ny, nz],
+                            [x0, y0, z0],
+                            pose,
+                        )
+                    }
                     other => return Err(format!("unknown craft preset `{other}`")),
                 };
-                let nx = ((2.4 / dx).ceil() as usize).clamp(24, 128);
-                let ny = ((1.2 / dx).ceil() as usize).clamp(12, 64);
-                let nz = ((1.4 / dx).ceil() as usize).clamp(16, 64);
                 let c = SdfTowingTankConfig {
-                    dims: [nx, ny, nz],
-                    grid_origin: [-0.2, -0.5 * (ny as f64) * dx, -0.65 * (nz as f64) * dx],
+                    dims,
+                    grid_origin,
                     dx,
                     dt: dt.unwrap_or_else(|| (0.25 * dx / speed.abs().max(1.0)).min(0.01)),
                     z_ref,
                     u_inf: speed,
-                    pose: Default::default(),
+                    pose,
                     stretched,
                     turbulence: turb,
                     pressure_solver: if pcg {
@@ -3586,11 +3647,14 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             transits,
             steps,
             stretched,
+            uniform,
             turbulence,
             three_z_offsets,
             out,
             csv,
         } => {
+            let _ = stretched;
+            let use_stretched = !uniform;
             let turb = parse_if_turb(&turbulence)?;
             let alphas_deg: Vec<f64> = alphas
                 .split(',')
@@ -3606,7 +3670,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 custom_foil: None,
                 reynolds: re,
                 alphas_deg,
-                stretched,
+                stretched: use_stretched,
                 turbulence: turb,
                 cells_per_chord,
                 transits,

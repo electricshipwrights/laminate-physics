@@ -1,8 +1,10 @@
-use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
+use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, TableArtifact};
 use lam_cfd::{
-    D3Q19Populations, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamBodyKind,
-    InterfoamSolver, InterfoamTurbulence, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver,
-    SdfFoil3DSpec, SdfPoseSpec, TaylorGreenConfig, interfoam_gen as ifg, les_gen as lg,
+    CavitationConfig, D3Q19Populations, DambreakConfig, DambreakPreset, H105SectionSpec,
+    HydrofoilPolarConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver,
+    InterfoamTurbulence, InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel,
+    LesSolver, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
+    interfoam::make_wall_bounded_stretched_axis, interfoam_gen as ifg, les_gen as lg,
 };
 use lam_rt::{Backend, Runtime};
 
@@ -507,4 +509,190 @@ fn amc_naca0009_sdf_parity_and_viscous_polar_antisymmetry() {
     assert_eq!(pp4.cl_efd, Some(0.32632));
     assert_eq!(pp4.cd_efd, Some(0.01432));
     assert_eq!(pp4.cm_efd, Some(0.08899));
+
+    // Verify TableArtifact with non-EFD angle (`-4.0`) contains no NaN/null and JSON-roundtrips cleanly.
+    let tmp = std::env::temp_dir().join("lam_cfd_polar_roundtrip.table.json");
+    polar_tbl.save_json(&tmp).expect("save polar table");
+    let reloaded = TableArtifact::load_json(&tmp).expect("reload polar table without NaN/null");
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(reloaded.rows.len(), 3);
+    assert!(
+        !reloaded.columns.iter().any(|c| c == "cl_efd"),
+        "partial EFD must omit cl_efd column instead of emitting NaN"
+    );
+}
+
+#[test]
+fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = InterfoamSolver::new(&rt).expect("InterfoamSolver");
+
+    // 1. Cambered H105 with blunt TE (`te_thickness = 0.015`) parity vs `if0_sdf_two_level_craft_geom`.
+    let cambered_blunt = SdfFoil3DSpec {
+        section: H105SectionSpec {
+            thickness: 0.14,
+            camber: 0.035,
+            x_camber: 0.45,
+            te_thickness: 0.015,
+            ..H105SectionSpec::default()
+        },
+        span_min: 0.0,
+        span_max: 0.25,
+        chord_root: 0.20,
+        chord_tip: 0.16,
+        sweep_tip: 0.02,
+        dihedral_tip: 0.0,
+        twist_root_deg: 3.0,
+        twist_tip_deg: 1.0,
+        d_thickness_tip: 0.0,
+        d_camber_tip: 0.0,
+        tip_radius: 0.01,
+        cap_min: true,
+        mount_origin: [0.0, 0.0, 0.0],
+        mount_quat: [1.0, 0.0, 0.0, 0.0],
+        sym_axis: -1,
+        sym_value: 0.0,
+        demi_off: 0.0,
+        csg_op: 0,
+        smooth_k: 0.0,
+        active: true,
+    };
+
+    let dims = [16usize, 8usize, 12usize];
+    let dx = 0.02;
+    let origin = [-0.04, -0.02, -0.10];
+    let angle = 12.0_f64.to_radians();
+    let pose = SdfPoseSpec {
+        cg: [0.05, 0.03, -0.01],
+        pivot: [0.01, 0.0, 0.0],
+        quat: [(0.5 * angle).cos(), 0.0, (0.5 * angle).sin(), 0.0],
+        demihull_offset: 0.0,
+    };
+    let dummy_cells = vec![
+        lam_cfd::interfoam::make_sdf_cell(1.0, 0.0, -1.0e-3, 0.0, 10.0, 0.0, [0.0; 3], 0.0, [1.0; 3]);
+        dims[0] * dims[1] * dims[2]
+    ];
+    let grid_in = rt.buffer_from_slice(&dummy_cells).unwrap();
+    let baked = solver
+        .bake_uniform_sdf_geom(
+            &grid_in,
+            &InterfoamBodyKind::Craft {
+                brick: None,
+                foils: vec![cambered_blunt],
+            },
+            dims,
+            origin,
+            dx,
+            &pose,
+        )
+        .unwrap();
+    let baked_vec = baked.to_vec();
+    let mut max_diff = 0.0f64;
+    let mut inside = 0usize;
+    for ix in 0..dims[0] {
+        let x = origin[0] + ((ix as f64) + 0.5) * dx;
+        for iy in 0..dims[1] {
+            let y = origin[1] + ((iy as f64) + 0.5) * dx;
+            for iz in 0..dims[2] {
+                let z = origin[2] + ((iz as f64) + 0.5) * dx;
+                let idx = (ix * dims[1] + iy) * dims[2] + iz;
+                let phi_k = baked_vec[idx]._1._2.re as f64;
+                if phi_k < 0.08 {
+                    let p_body = pose.world_to_body([x, y, z]);
+                    let phi_r = cambered_blunt.eval_world_phi(p_body);
+                    if phi_k < 0.0 {
+                        inside += 1;
+                    }
+                    max_diff = max_diff.max((phi_k - phi_r).abs());
+                }
+            }
+        }
+    }
+    assert!(inside > 0, "expected interior cells on posed cambered blunt-TE foil");
+    assert!(
+        max_diff < 8.0e-4,
+        "cambered blunt-TE H105 parity mismatch: {max_diff}"
+    );
+
+    // 2. Verify wall-bounded stretched axis invariants & edge cases.
+    let (cz, wz) = make_wall_bounded_stretched_axis(
+        -0.30,
+        0.30,
+        -0.05,
+        0.05,
+        0.02,
+        20, // n_lo * h_fine (0.40) > need_lo (0.24)
+        0,  // n_hi == 0 with need_hi > 0
+        1.15,
+        Some(0.0),
+    )
+    .expect("wall-bounded edge case");
+    let interior_len: f64 = wz[1..wz.len() - 1].iter().sum();
+    assert!((interior_len - 0.60).abs() < 1.0e-10, "len={interior_len}");
+    // Verify `snap_face = 0.0` is an exact face.
+    let mut face: f64 = -0.30;
+    let mut hit_zero = false;
+    for &w in &wz[1..wz.len() - 1] {
+        if face.abs() < 1.0e-10 {
+            hit_zero = true;
+        }
+        face += w;
+    }
+    assert!(hit_zero, "snap_face = 0.0 was shifted");
+    assert!((face - 0.30).abs() < 1.0e-10, "hi wall={face}");
+    assert_eq!(cz.len(), wz.len());
+    assert!(make_wall_bounded_stretched_axis(0.5, 0.5, 0.5, 0.5, 0.01, 2, 2, 1.1, None).is_err());
+    assert!(make_wall_bounded_stretched_axis(0.0, 1.0, 0.2, 0.8, 0.0, 2, 2, 1.1, None).is_err());
+    assert!(make_wall_bounded_stretched_axis(0.0, 1.0, 0.2, 0.8, 0.05, 2, 2, 0.9, None).is_err());
+
+    // 3. Reject `stretched && cavitation.is_some()`.
+    let bad_cav = SdfTowingTankConfig {
+        dims: [8, 4, 8],
+        grid_origin: [0.0, 0.0, -0.2],
+        dx: 0.05,
+        dt: 0.002,
+        z_ref: 0.0,
+        u_inf: 1.0,
+        pose: SdfPoseSpec::default(),
+        stretched: true,
+        turbulence: InterfoamTurbulence::Sst,
+        pressure_solver: InterfoamPressureSolver::Mg5,
+        vof_scheme: InterfoamVofScheme::MycPlic,
+        cavitation: Some(CavitationConfig {
+            sigma: 1.0,
+            c_v: 1.0,
+            c_c: 1.0,
+            n0: 1.0e11,
+            alpha_nuc: 5.0e-4,
+        }),
+        steps: 1,
+        diag_every: 1,
+    };
+    let err = solver.run_sdf_towing_tank(
+        &InterfoamBodyKind::Brick(build_interfoam_guide_bulkhead_brick()),
+        &bad_cav,
+    );
+    assert!(err.is_err(), "stretched + cavitation must return Err");
+
+    // 4. Verify `LesSdfWakeConfig::auto_for_foil` respects `mount_origin`, `sym_axis`, and `!cap_min`.
+    let amc = SdfFoil3DSpec::amc_naca0009(4.0);
+    let wake_amc = LesSdfWakeConfig::auto_for_foil(&amc, 12, 1.0e5, 5);
+    assert!(
+        (wake_amc.grid_origin[1] - 0.0).abs() < 1.0e-12,
+        "uncapped root must start at y=0, got {}",
+        wake_amc.grid_origin[1]
+    );
+    let h105 = &SdfFoil3DSpec::h105_with_tstrut(4.0)[0];
+    let wake_h105 = LesSdfWakeConfig::auto_for_foil(h105, 10, 1.0e5, 5);
+    assert!(
+        wake_h105.grid_origin[0] > 0.0 && wake_h105.grid_origin[2] < -0.5,
+        "auto_for_foil must follow mount_origin={:?}, got {:?}",
+        h105.mount_origin,
+        wake_h105.grid_origin
+    );
+    let y_center = wake_h105.grid_origin[1] + 0.5 * (wake_h105.dims[1] as f64) * wake_h105.dx_phys;
+    assert!(
+        (y_center - h105.sym_value).abs() < 1.0e-9,
+        "mirrored foil must center around sym_value=0, got {y_center}"
+    );
 }

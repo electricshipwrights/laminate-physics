@@ -315,15 +315,40 @@ impl LesSdfWakeConfig {
     /// Compact submerged tunnel box around an `SdfFoil3DSpec` (e.g. `amc_naca0009`).
     pub fn auto_for_foil(foil: &SdfFoil3DSpec, cells_per_chord: usize, reynolds: f64, steps: usize) -> Self {
         let c_mean = foil.mean_chord().max(0.02);
+        let c_ref = foil.chord_root.max(c_mean);
         let dx = c_mean / (cells_per_chord.max(6) as f64);
-        let nx = ((4.5 * foil.chord_root.max(c_mean) / dx).ceil() as usize).clamp(24, 160);
-        let ny = (((foil.span() + 4.0 * dx) / dx).ceil() as usize).clamp(12, 128);
-        let nz = ((2.4 * foil.chord_root.max(c_mean) / dx).ceil() as usize).clamp(16, 128);
-        let origin = [
-            -1.8 * foil.chord_root.max(c_mean),
-            foil.span_min - 2.0 * dx,
-            -1.2 * foil.chord_root.max(c_mean),
-        ];
+        let nx = ((4.5 * c_ref / dx).ceil() as usize).clamp(24, 160);
+        let nz = ((2.4 * c_ref / dx).ceil() as usize).clamp(16, 128);
+
+        // Compute world mid-root-chord `mount_origin + R(mount_quat) * [0.5 * c_root, 0, 0]`.
+        let [qw, qx, qy, qz] = foil.mount_quat;
+        let qn = (qw * qw + qx * qx + qy * qy + qz * qz).sqrt();
+        let (w, x, y, z) = if qn > 1.0e-12 {
+            (qw / qn, qx / qn, qy / qn, qz / qn)
+        } else {
+            (1.0, 0.0, 0.0, 0.0)
+        };
+        let r00 = 1.0 - 2.0 * (y * y + z * z);
+        let r20 = 2.0 * (x * z - w * y);
+        let mid_x = foil.mount_origin[0] + 0.5 * foil.chord_root * r00;
+        let mid_z = foil.mount_origin[2] + 0.5 * foil.chord_root * r20;
+
+        let (ny, y0) = if foil.sym_axis == 1 {
+            let y_half = (foil.mount_origin[1] + foil.span_max - foil.sym_value)
+                .abs()
+                .max(foil.span());
+            let ny = (((2.0 * y_half + 4.0 * dx) / dx).ceil() as usize).clamp(12, 128);
+            (ny, foil.sym_value - 0.5 * (ny as f64) * dx)
+        } else if !foil.cap_min {
+            // Uncapped root (`y < y_root` is solid): start domain at `y_root` so solid never
+            // extrudes across `-y` into periodic LBM wrap.
+            let ny = (((foil.span() + 4.0 * dx) / dx).ceil() as usize).clamp(12, 128);
+            (ny, foil.mount_origin[1] + foil.span_min)
+        } else {
+            let ny = (((foil.span() + 4.0 * dx) / dx).ceil() as usize).clamp(12, 128);
+            (ny, foil.mount_origin[1] + foil.span_min - 2.0 * dx)
+        };
+        let origin = [mid_x - 1.8 * c_ref, y0, mid_z - 1.2 * c_ref];
         Self {
             dims: [nx, ny, nz],
             grid_origin: origin,
@@ -616,6 +641,15 @@ impl LesSolver {
         let n_cells = nx * ny * nz;
         if n_cells == 0 {
             return Err("LES grid dimensions must be positive".to_string());
+        }
+        if !cfg.dx_phys.is_finite() || cfg.dx_phys <= 0.0 {
+            return Err(format!("LES `dx_phys` must be finite and positive (got {})", cfg.dx_phys));
+        }
+        if !cfg.u_lat.is_finite() || cfg.u_lat <= 0.0 {
+            return Err(format!("LES `u_lat` must be finite and positive (got {})", cfg.u_lat));
+        }
+        if !cfg.reynolds.is_finite() || cfg.reynolds <= 0.0 {
+            return Err(format!("LES `reynolds` must be finite and positive (got {})", cfg.reynolds));
         }
         let l_cells = (cfg.l_ref_m / cfg.dx_phys.max(1.0e-9)).max(1.0);
         let nu0 = (cfg.u_lat.abs() * l_cells / cfg.reynolds.max(1.0)).max(1.0e-6);

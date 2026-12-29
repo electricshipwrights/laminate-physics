@@ -49,6 +49,26 @@ impl Default for SdfPoseSpec {
 }
 
 impl SdfPoseSpec {
+    /// Transforms a world-space point into craft body coordinates:
+    /// `p_body = pivot + R(quat)^T * (p_world - cg)` (matching `stdlib/sdf_brick.lay`).
+    pub fn world_to_body(&self, p: [f64; 3]) -> [f64; 3] {
+        let [w, x, y, z] = self.quat;
+        let qn = (w * w + x * x + y * y + z * z).sqrt();
+        let q = if qn > 1.0e-12 {
+            [w / qn, x / qn, y / qn, z / qn]
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+        let rot_t = quat_to_rot_t(q);
+        let d = [p[0] - self.cg[0], p[1] - self.cg[1], p[2] - self.cg[2]];
+        let r = mat3_mul(rot_t, d);
+        [
+            self.pivot[0] + r[0],
+            self.pivot[1] + r[1],
+            self.pivot[2] + r[2],
+        ]
+    }
+
     pub fn to_interfoam(&self) -> ifg::SdfPose_lay_F32 {
         ifg::SdfPose_lay_F32 {
             cg: ifg::Vec3 {
@@ -169,7 +189,7 @@ impl H105SectionSpec {
     /// Symmetric NACA 00xx section (`thickness` e.g. `0.12` for NACA 0012).
     pub fn naca00xx(thickness: f64) -> Self {
         // Classic NACA 4-digit LE radius `1.1019 * t^2` and closed-TE wedge `2 * atan(1.16925 * t)`.
-        let le_r = 0.595 * thickness * thickness;
+        let le_r = 1.1019 * thickness * thickness;
         let te_w_deg = 2.0 * (1.16925 * thickness).atan().to_degrees();
         Self {
             thickness,
@@ -1000,7 +1020,7 @@ impl H105Resolved {
         let yc = Jet {
             v: yc_v,
             d: dyc.v * xi.d,
-            dd: dyc.d * xi.d * xi.d + dyc.v * xi.dd,
+            dd: dyc.d * xi.d + dyc.v * xi.dd,
         };
 
         let den_t = Jet::c(1.0).add(xi.scale(self.g_t - 1.0));
@@ -1089,36 +1109,69 @@ impl H105Resolved {
         let (px, pz) = self.point_jet(u_best);
         let dx = q[0] - px.v;
         let dz = q[1] - pz.v;
-        let dist = (dx * dx + dz * dz).sqrt();
         // Curve parameter `u` runs from lower TE (-1) through LE (0) to upper TE (+1),
-        // so outward unit normal is `(-pz.d, px.d) / |P'|`? Check at upper mid-chord `u > 0`:
-        // `px.d > 0` (moving aft toward +x), so outward (+z) normal is `(-pz.d, +px.d)`.
+        // so outward unit normal is `(-pz.d, px.d) / |P'|`.
         let tp_norm = (px.d * px.d + pz.d * pz.d).sqrt().max(1.0e-14);
         let n_out = [-pz.d / tp_norm, px.d / tp_norm];
-        // At TE corner `|u_best| > 1 - 1e-7`, check trailing-edge wedge sign.
-        let cross = if u_best.abs() > 1.0 - 1.0e-6 {
+
+        // Closed-form cancellation-free TE segment unit tangent `pU -> pL` and outward normal
+        // matching `h105TeMeta` / `h105Classify` / `h105FinalizeFromFoot` in `stdlib/sdf_foil.lam`.
+        let dyc1 = -(self.s_c * H_BC[4] + self.dm_te) / self.g_c;
+        let inv_h1 = 1.0 / (1.0 + dyc1 * dyc1).sqrt();
+        let t_unit = [dyc1 * inv_h1, -inv_h1];
+        let n_seg = [inv_h1, dyc1 * inv_h1];
+
+        let (phi_c, g_c) = if u_best.abs() > 1.0 - 1.0e-6 {
             let (pu_x, pu_z) = self.point_jet(1.0);
             let (pl_x, pl_z) = self.point_jet(-1.0);
-            let nu = [-pu_z.d, pu_x.d];
-            let nl = [-pl_z.d, pl_x.d];
-            let du = (q[0] - pu_x.v) * nu[0] + (q[1] - pu_z.v) * nu[1];
-            let dl = (q[0] - pl_x.v) * nl[0] + (q[1] - pl_z.v) * nl[1];
-            // Outside TE if downstream of TE (`q.x > px.v`) or outside either surface normal.
-            if q[0] >= px.v - 1.0e-12 || (du > 0.0 && dl > 0.0) {
-                1.0
+            let nu_len = (pu_x.d * pu_x.d + pu_z.d * pu_z.d).sqrt().max(1.0e-14);
+            let nl_len = (pl_x.d * pl_x.d + pl_z.d * pl_z.d).sqrt().max(1.0e-14);
+            let n_u = [-pu_z.d / nu_len, pu_x.d / nu_len];
+            let n_l = [-pl_z.d / nl_len, pl_x.d / nl_len];
+            let is_u = u_best > 0.0;
+            let (p_te_x, p_te_z, n1) = if is_u {
+                (pu_x.v, pu_z.v, n_u)
             } else {
-                du.max(dl)
+                (pl_x.v, pl_z.v, n_l)
+            };
+            let n2 = if self.te_thk > 0.0 {
+                n_seg
+            } else if is_u {
+                n_l
+            } else {
+                n_u
+            };
+            let dtx = q[0] - p_te_x;
+            let dtz = q[1] - p_te_z;
+            let d_te = (dtx * dtx + dtz * dtz).sqrt();
+            let proj1 = dtx * n1[0] + dtz * n1[1];
+            let proj2 = dtx * n2[0] + dtz * n2[1];
+            let sgn = if proj1 < 0.0 && proj2 < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let g_te = if d_te > 1.0e-12 {
+                [sgn * dtx / d_te, sgn * dtz / d_te]
+            } else {
+                n1
+            };
+            (sgn * d_te, g_te)
+        } else {
+            (dx * n_out[0] + dz * n_out[1], n_out)
+        };
+
+        if self.te_thk > 0.0 {
+            let (pu_x, pu_z) = self.point_jet(1.0);
+            let qx = q[0] - pu_x.v;
+            let qz = q[1] - pu_z.v;
+            let w = ((qx * t_unit[0] + qz * t_unit[1]) / self.te_thk.max(1.0e-12)).clamp(0.0, 1.0);
+            let phi_seg = qx * n_seg[0] + qz * n_seg[1];
+            if phi_seg.abs() < phi_c.abs() && w > 0.0 && w < 1.0 {
+                return (phi_seg, n_seg, u_best);
             }
-        } else {
-            dx * n_out[0] + dz * n_out[1]
-        };
-        let sgn = if cross >= 0.0 { 1.0 } else { -1.0 };
-        let g = if dist > 1.0e-12 {
-            [sgn * dx / dist, sgn * dz / dist]
-        } else {
-            n_out
-        };
-        (sgn * dist, g, u_best)
+        }
+        (phi_c, g_c, u_best)
     }
 
     fn point_deriv_s(
@@ -1144,7 +1197,7 @@ impl H105Resolved {
     }
 }
 
-fn quat_to_rot_t(q: [f64; 4]) -> [[f64; 3]; 3] {
+pub(crate) fn quat_to_rot_t(q: [f64; 4]) -> [[f64; 3]; 3] {
     let [w, x, y, z] = q;
     let r00 = 1.0 - 2.0 * (y * y + z * z);
     let r01 = 2.0 * (x * y - w * z);
@@ -1158,7 +1211,7 @@ fn quat_to_rot_t(q: [f64; 4]) -> [[f64; 3]; 3] {
     [[r00, r10, r20], [r01, r11, r21], [r02, r12, r22]]
 }
 
-fn mat3_mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mat3_mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
@@ -1166,7 +1219,7 @@ fn mat3_mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn fold_point(pt: [f64; 3], sym_axis: i32, sym_val: f64, demi: f64) -> [f64; 3] {
+pub(crate) fn fold_point(pt: [f64; 3], sym_axis: i32, sym_val: f64, demi: f64) -> [f64; 3] {
     let mut out = pt;
     if (0..=2).contains(&sym_axis) {
         let ax = sym_axis as usize;

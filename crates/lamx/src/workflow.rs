@@ -15,8 +15,8 @@ use lam_cad::{CadImporter, TessellationOptions};
 use lam_cfd::{
     CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamBodyKind,
     InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme,
-    LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec, SdfTowingTankConfig,
-    TaylorGreenConfig,
+    LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec, SdfPoseSpec,
+    SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
@@ -1191,7 +1191,7 @@ pub enum WorkflowStep {
         transits: f64,
         #[serde(default)]
         steps_override: Option<usize>,
-        #[serde(default)]
+        #[serde(default = "default_true")]
         stretched: bool,
         #[serde(default)]
         turbulence: InterfoamTurbulence,
@@ -1612,7 +1612,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             table: out.is_some() || (*dof_mask != 0 && !*with_grad),
             ..Default::default()
         },
-        WorkflowStep::SeakeepingTank { brick, .. } => ProducedKinds {
+        WorkflowStep::SeakeepingTank { brick, .. }
+        | WorkflowStep::LesWake { brick, .. }
+        | WorkflowStep::InterfoamTank { brick, .. } => ProducedKinds {
             brick: brick.is_some(),
             table: true,
             ..Default::default()
@@ -1621,7 +1623,10 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         | WorkflowStep::HullwavePolar { .. }
         | WorkflowStep::FoilPolar { .. }
         | WorkflowStep::SelfPropSolve { .. }
-        | WorkflowStep::SeakeepingRao { .. } => ProducedKinds {
+        | WorkflowStep::SeakeepingRao { .. }
+        | WorkflowStep::LesTgv { .. }
+        | WorkflowStep::InterfoamDambreak { .. }
+        | WorkflowStep::InterfoamFoilPolar { .. } => ProducedKinds {
             table: true,
             ..Default::default()
         },
@@ -3303,6 +3308,19 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if !dx.is_finite() || *dx <= 0.0 {
+                    return Err(format!("`les.wake` requires finite positive `dx` (got {dx})"));
+                }
+                if !u_lat.is_finite() || *u_lat <= 0.0 {
+                    return Err(format!(
+                        "`les.wake` requires finite positive `u_lat` (got {u_lat})"
+                    ));
+                }
+                if !reynolds.is_finite() || *reynolds <= 0.0 {
+                    return Err(format!(
+                        "`les.wake` requires finite positive `reynolds` (got {reynolds})"
+                    ));
+                }
                 let (body, mut cfg) = if let Some(b_src) = brick {
                     let art = get_brick(b_src, &slots)?;
                     let c = LesSdfWakeConfig::auto_for_brick(&art, *dx, *reynolds, *steps);
@@ -3399,28 +3417,82 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if !dx.is_finite() || *dx <= 0.0 {
+                    return Err(format!(
+                        "`interfoam.tank` requires finite positive `dx` (got {dx})"
+                    ));
+                }
+                if let Some(d) = dt
+                    && (!d.is_finite() || *d <= 0.0)
+                {
+                    return Err(format!(
+                        "`interfoam.tank` requires finite positive `dt` (got {d})"
+                    ));
+                }
+                if !u_inf.is_finite() || !z_ref.is_finite() {
+                    return Err(
+                        "`interfoam.tank` requires finite `u_inf` and `z_ref`".to_string()
+                    );
+                }
                 let (body, mut cfg) = if let Some(b_src) = brick {
                     let art = get_brick(b_src, &slots)?;
                     let c = SdfTowingTankConfig::auto_for_brick(&art, *dx, *u_inf, *stretched, *steps);
                     slot.brick = Some(art.clone());
                     (InterfoamBodyKind::Brick(art), c)
                 } else {
-                    let foils = match preset.to_ascii_lowercase().as_str() {
-                        "h105-tstrut" | "h105" => SdfFoil3DSpec::h105_with_tstrut(*alpha_deg),
-                        "amc-naca0009" | "amc0009" => vec![SdfFoil3DSpec::amc_naca0009(*alpha_deg)],
+                    let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
+                        "h105-tstrut" | "h105" => {
+                            let nx = ((2.4 / *dx).ceil() as usize).clamp(24, 128);
+                            let ny = ((1.2 / *dx).ceil() as usize).clamp(12, 64);
+                            let nz = ((1.4 / *dx).ceil() as usize).clamp(16, 64);
+                            let n_below = ((0.65 * (nz as f64)).round() as usize)
+                                .clamp(3, nz.saturating_sub(2).max(3));
+                            let z0 = *z_ref - (n_below as f64) * *dx;
+                            (
+                                SdfFoil3DSpec::h105_with_tstrut(*alpha_deg),
+                                [nx, ny, nz],
+                                [-0.2, -0.5 * (ny as f64) * *dx, z0],
+                                SdfPoseSpec::default(),
+                            )
+                        }
+                        "amc-naca0009" | "amc0009" => {
+                            let nx = ((0.96 / *dx).ceil() as usize).clamp(24, 128);
+                            let ny = ((0.60 / *dx).ceil() as usize).clamp(12, 64);
+                            let nz = ((0.60 / *dx).ceil() as usize).clamp(16, 64);
+                            let x0 = -0.35 * (nx as f64) * *dx;
+                            let y0 = -*dx;
+                            let closed_submerged =
+                                matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
+                                    || cav_sigma.is_some();
+                            let n_below = if closed_submerged {
+                                nz / 2
+                            } else {
+                                ((0.65 * (nz as f64)).round() as usize)
+                                    .clamp(3, nz.saturating_sub(2).max(3))
+                            };
+                            let z0 = *z_ref - (n_below as f64) * *dx;
+                            let mut pose = SdfPoseSpec::default();
+                            if !closed_submerged && *z_ref < 0.12 {
+                                let submerge = (0.24_f64).min(0.45 * (n_below as f64) * *dx);
+                                pose.cg[2] = *z_ref - submerge;
+                            }
+                            (
+                                vec![SdfFoil3DSpec::amc_naca0009(*alpha_deg)],
+                                [nx, ny, nz],
+                                [x0, y0, z0],
+                                pose,
+                            )
+                        }
                         other => return Err(format!("unknown craft preset `{other}`")),
                     };
-                    let nx = ((2.4 / *dx).ceil() as usize).clamp(24, 128);
-                    let ny = ((1.2 / *dx).ceil() as usize).clamp(12, 64);
-                    let nz = ((1.4 / *dx).ceil() as usize).clamp(16, 64);
                     let c = SdfTowingTankConfig {
-                        dims: [nx, ny, nz],
-                        grid_origin: [-0.2, -0.5 * (ny as f64) * *dx, -0.65 * (nz as f64) * *dx],
+                        dims,
+                        grid_origin,
                         dx: *dx,
                         dt: dt.unwrap_or_else(|| (0.25 * *dx / u_inf.abs().max(1.0)).min(0.01)),
                         z_ref: *z_ref,
                         u_inf: *u_inf,
-                        pose: Default::default(),
+                        pose,
                         stretched: *stretched,
                         turbulence: *turbulence,
                         pressure_solver: if *use_pcg {

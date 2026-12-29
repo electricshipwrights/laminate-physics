@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::foil_sdf::{
     SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, far_away_hull_brick,
-    pack_interfoam_foils,
+    fold_point, pack_interfoam_foils,
 };
 use crate::interfoam_gen as ifg;
 
@@ -313,7 +313,7 @@ pub struct HydrofoilPolarConfig {
     pub reynolds: f64,
     #[serde(default = "default_amc_alphas")]
     pub alphas_deg: Vec<f64>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub stretched: bool,
     #[serde(default)]
     pub turbulence: InterfoamTurbulence,
@@ -345,6 +345,9 @@ fn default_c_over_dz() -> f64 {
 }
 fn default_transits() -> f64 {
     5.0
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Default for HydrofoilPolarConfig {
@@ -543,6 +546,61 @@ fn h0_floor(h: f64) -> f64 {
     h.max(1.0e-9)
 }
 
+fn build_margin_widths(
+    need: f64,
+    n_req: usize,
+    h_fine: f64,
+    max_ratio: f64,
+    reverse: bool,
+) -> Vec<f64> {
+    if need <= 1.0e-12 {
+        return Vec::new();
+    }
+    let mut n_eff = if n_req > 0 {
+        n_req
+    } else if max_ratio <= 1.0 + 1.0e-12 || need <= h_fine {
+        (need / h_fine).ceil().max(1.0) as usize
+    } else {
+        let mut n = 1usize;
+        while geom_series_sum(h_fine, max_ratio, n) < need - 1.0e-12 {
+            n += 1;
+        }
+        n
+    };
+
+    let mut out = if need < (n_eff as f64) * h_fine - 1.0e-12 || max_ratio <= 1.0 + 1.0e-12 {
+        let n_u = if need < (n_eff as f64) * h_fine - 1.0e-12 {
+            ((need / h_fine).round() as usize).clamp(1, n_eff)
+        } else {
+            (need / h_fine).round().max(1.0) as usize
+        };
+        vec![need / (n_u as f64); n_u]
+    } else {
+        while geom_series_sum(h_fine, max_ratio, n_eff) < need - 1.0e-12 {
+            n_eff += 1;
+        }
+        let r = solve_stretch_ratio(h_fine, n_eff, need, max_ratio);
+        let mut w = Vec::with_capacity(n_eff);
+        let mut sum = 0.0;
+        for k in 0..n_eff {
+            let dk = h_fine * r.powi((k + 1) as i32);
+            sum += dk;
+            w.push(dk);
+        }
+        if sum > 0.0 {
+            let scale = need / sum;
+            for v in &mut w {
+                *v *= scale;
+            }
+        }
+        w
+    };
+    if reverse {
+        out.reverse();
+    }
+    out
+}
+
 /// Constructs a wall-bounded 1D stretched axis `(centers, widths)` whose interior fluid cells
 /// `1..len-1` span `[lo, hi]` with 1 solid-wall ghost cell at index `0` and `len - 1`.
 pub fn make_wall_bounded_stretched_axis(
@@ -556,46 +614,88 @@ pub fn make_wall_bounded_stretched_axis(
     max_ratio: f64,
     snap_face: Option<f64>,
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let (fine_lo_adj, fine_hi_adj, n_fine) = if let Some(sf) = snap_face {
-        let k_lo = ((fine_lo - sf) / h_fine + 1.0e-9).floor() as isize;
-        let k_hi = ((fine_hi - sf) / h_fine - 1.0e-9).ceil() as isize;
-        let nf = (k_hi - k_lo).max(1) as usize;
-        (sf + (k_lo as f64) * h_fine, sf + (k_hi as f64) * h_fine, nf)
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return Err(format!(
+            "wall-bounded stretched axis requires finite lo < hi (got [{lo}, {hi}])"
+        ));
+    }
+    if !fine_lo.is_finite() || !fine_hi.is_finite() {
+        return Err("fine_lo and fine_hi must be finite".to_string());
+    }
+    if !h_fine.is_finite() || h_fine <= 0.0 {
+        return Err(format!("h_fine must be finite and positive (got {h_fine})"));
+    }
+    if !max_ratio.is_finite() || max_ratio < 1.0 {
+        return Err(format!(
+            "max_ratio must be finite and >= 1.0 (got {max_ratio})"
+        ));
+    }
+    if let Some(sf) = snap_face
+        && !sf.is_finite()
+    {
+        return Err(format!("snap_face must be finite (got {sf})"));
+    }
+
+    let fl = fine_lo.clamp(lo, hi);
+    let fh = fine_hi.clamp(fl, hi);
+    let (fine_lo_adj, fine_hi_adj, w_fine_vec) = if let Some(sf) = snap_face {
+        let mut k_lo = ((fl - sf) / h_fine + 1.0e-9).floor() as isize;
+        let mut k_hi = ((fh - sf) / h_fine - 1.0e-9).ceil() as isize;
+        if k_hi <= k_lo {
+            k_hi = k_lo + 1;
+        }
+        while sf + (k_lo as f64) * h_fine < lo - 1.0e-12 && k_lo < k_hi {
+            k_lo += 1;
+        }
+        while sf + (k_hi as f64) * h_fine > hi + 1.0e-12 && k_hi > k_lo {
+            k_hi -= 1;
+        }
+        if k_hi <= k_lo {
+            if sf > lo + 1.0e-12 && sf < hi - 1.0e-12 {
+                (lo, hi, vec![sf - lo, hi - sf])
+            } else {
+                (lo, hi, vec![hi - lo])
+            }
+        } else {
+            let nf = (k_hi - k_lo) as usize;
+            (
+                sf + (k_lo as f64) * h_fine,
+                sf + (k_hi as f64) * h_fine,
+                vec![h_fine; nf],
+            )
+        }
+    } else if h_fine >= hi - lo {
+        (lo, hi, vec![hi - lo])
     } else {
-        let nf = (((fine_hi - fine_lo) / h_fine).round() as usize).max(1);
-        let mid = 0.5 * (fine_lo + fine_hi);
+        let max_nf = (((hi - lo) / h_fine).floor() as usize).max(1);
+        let nf = ((((fh - fl) / h_fine).round() as usize).max(1)).min(max_nf);
         let half = 0.5 * (nf as f64) * h_fine;
-        (mid - half, mid + half, nf)
+        let mid = 0.5 * (fl + fh);
+        let mut a = mid - half;
+        let mut b = mid + half;
+        if a < lo {
+            b += lo - a;
+            a = lo;
+        }
+        if b > hi {
+            a -= b - hi;
+            b = hi;
+        }
+        a = a.max(lo);
+        b = b.min(hi);
+        (a, b, vec![h_fine; nf])
     };
+
     let need_lo = (fine_lo_adj - lo).max(0.0);
     let need_hi = (hi - fine_hi_adj).max(0.0);
-    // Automatically add stretching cells if `max_ratio` cannot span `need_lo`/`need_hi` in `n_lo`/`n_hi`.
-    let mut n_lo_eff = n_lo;
-    while n_lo_eff > 0 && geom_series_sum(h_fine, max_ratio, n_lo_eff) < need_lo - 1.0e-9 {
-        n_lo_eff += 1;
-    }
-    let mut n_hi_eff = n_hi;
-    while n_hi_eff > 0 && geom_series_sum(h_fine, max_ratio, n_hi_eff) < need_hi - 1.0e-9 {
-        n_hi_eff += 1;
-    }
-    let r_lo = if n_lo_eff > 0 {
-        solve_stretch_ratio(h_fine, n_lo_eff, need_lo, max_ratio)
-    } else {
-        1.0
-    };
-    let r_hi = if n_hi_eff > 0 {
-        solve_stretch_ratio(h_fine, n_hi_eff, need_hi, max_ratio)
-    } else {
-        1.0
-    };
-    let mut w_fl = Vec::with_capacity(n_lo_eff + n_fine + n_hi_eff);
-    for k in 0..n_lo_eff {
-        w_fl.push(h_fine * r_lo.powi((n_lo_eff - k) as i32));
-    }
-    w_fl.extend(std::iter::repeat_n(h_fine, n_fine));
-    for k in 0..n_hi_eff {
-        w_fl.push(h_fine * r_hi.powi((k + 1) as i32));
-    }
+    let w_lo = build_margin_widths(need_lo, n_lo, h_fine, max_ratio, true);
+    let w_hi = build_margin_widths(need_hi, n_hi, h_fine, max_ratio, false);
+
+    let mut w_fl = Vec::with_capacity(w_lo.len() + w_fine_vec.len() + w_hi.len());
+    w_fl.extend_from_slice(&w_lo);
+    w_fl.extend_from_slice(&w_fine_vec);
+    w_fl.extend_from_slice(&w_hi);
+
     let mut widths = Vec::with_capacity(w_fl.len() + 2);
     widths.push(w_fl[0]);
     widths.extend_from_slice(&w_fl);
@@ -661,6 +761,14 @@ impl InterfoamSolver {
         &self,
         cfg: &DambreakConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
+            return Err(format!("dambreak `dx` must be finite and positive (got {})", cfg.dx));
+        }
+        if let Some(d) = cfg.dt
+            && (!d.is_finite() || d <= 0.0)
+        {
+            return Err(format!("dambreak `dt` must be finite and positive (got {d})"));
+        }
         let rt = self.runtime();
         let (dims, dx, dt, init_cells) = match cfg.preset {
             DambreakPreset::FallingBlock => {
@@ -864,13 +972,33 @@ impl InterfoamSolver {
         body: &InterfoamBodyKind,
         cfg: &SdfTowingTankConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
-        if cfg.stretched && cfg.cavitation.is_none() {
+        if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
+            return Err(format!("towing-tank `dx` must be finite and positive (got {})", cfg.dx));
+        }
+        if !cfg.dt.is_finite() || cfg.dt <= 0.0 {
+            return Err(format!("towing-tank `dt` must be finite and positive (got {})", cfg.dt));
+        }
+        if !cfg.u_inf.is_finite() || !cfg.z_ref.is_finite() {
+            return Err("towing-tank `u_inf` and `z_ref` must be finite".to_string());
+        }
+        if cfg.dims[0] < 2 || cfg.dims[1] < 1 || cfg.dims[2] < 2 {
+            return Err(format!("invalid towing-tank dims {:?}", cfg.dims));
+        }
+        if cfg.stretched && cfg.cavitation.is_some() {
+            return Err(
+                "stretched grid is not supported with Schnerr-Sauer cavitation (set stretched = false)"
+                    .to_string(),
+            );
+        }
+        if cfg.stretched {
             return self.run_sdf_towing_tank_stretched(body, cfg);
         }
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
         let n_cells = nx * ny * nz;
         let dims_raw = pack_dims(cfg.dims);
+        let closed_submerged =
+            matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cfg.cavitation.is_some();
         let c_alpha = if matches!(cfg.vof_scheme, InterfoamVofScheme::CoupledMules) {
             0.65
         } else {
@@ -897,7 +1025,7 @@ impl InterfoamSolver {
                     let gz = GRAV * (z - cfg.z_ref);
                     let bc = if iz == 0 || y_wall {
                         -1.0
-                    } else if iz == nz - 1 && !matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) {
+                    } else if iz == nz - 1 && !closed_submerged {
                         -2.0
                     } else if iz == nz - 1 {
                         -1.0
@@ -908,7 +1036,7 @@ impl InterfoamSolver {
                     let is_atm = bc < -1.75;
                     let alpha = if !is_fl {
                         0.0
-                    } else if matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) {
+                    } else if closed_submerged {
                         1.0
                     } else {
                         ((cfg.z_ref - z) / cfg.dx + 0.5).clamp(0.0, 1.0)
@@ -1014,13 +1142,15 @@ impl InterfoamSolver {
         let y0 = cfg.grid_origin[1];
         let z0 = cfg.grid_origin[2];
 
+        // Stretch outer margins beyond the fine near-body box (`r > 1.0`) for larger far-field
+        // sponge / clearance budgets at the same `[nx, ny, nz]` cell count.
         let (cx, wx) = make_stretched_axis(
             nx,
             x0 + 0.25 * lx,
             x0 + 0.70 * lx,
             cfg.dx,
-            x0,
-            x0 + lx,
+            x0 - 0.35 * lx,
+            x0 + 1.55 * lx,
             None,
             1.14,
             None,
@@ -1030,8 +1160,8 @@ impl InterfoamSolver {
             y0 + 0.30 * ly,
             y0 + 0.70 * ly,
             cfg.dx,
-            y0,
-            y0 + ly,
+            y0 - 0.35 * ly,
+            y0 + 1.35 * ly,
             None,
             1.14,
             Some(0.0),
@@ -1041,8 +1171,8 @@ impl InterfoamSolver {
             cfg.z_ref - 0.30 * lz,
             cfg.z_ref + 0.15 * lz,
             cfg.dx,
-            z0,
-            z0 + lz,
+            z0 - 0.25 * lz,
+            z0 + 1.25 * lz,
             None,
             1.12,
             Some(cfg.z_ref),
@@ -1126,21 +1256,17 @@ impl InterfoamSolver {
         let rest_grid = zero_all_vel_stretched(rt, &grid)?;
         let f_rest = self.read_stretched_forces(&rest_grid, dims_raw, if_cfg)?;
         let f0 = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
+        let c0 = compute_stretched_cfl(&grid, cfg.dt);
         let mut kw: Buffer<ifg::Complex> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
 
-        let zero_cfl = InterfoamCflDiag {
-            max_courant: cfg.u_inf.abs() * cfg.dt / dx_ref.max(1.0e-9),
-            max_u_water_mps: cfg.u_inf.abs(),
-            max_u_air_mps: cfg.u_inf.abs(),
-            vel_clip_hits: 0,
-            vof_clip_hits: 0,
-            max_face_courant: cfg.u_inf.abs() * cfg.dt / dx_ref.max(1.0e-9),
-        };
         let mut cols = alloc_towing_cols();
-        push_towing_row(&mut cols, 0, cfg.dt, f0, zero_cfl, f_rest.fz_n);
+        push_towing_row(&mut cols, 0, cfg.dt, f0, c0, f_rest.fz_n);
 
         let stride = cfg.diag_every.max(1);
         let mut f_last = f0;
+        let mut max_co = c0.max_courant;
+        let mut vel_clips = c0.vel_clip_hits;
+        let mut vof_clips = c0.vof_clip_hits;
         for step in 1..=cfg.steps {
             self.step_stretched_sdf(
                 &mut grid,
@@ -1154,7 +1280,11 @@ impl InterfoamSolver {
             )?;
             if step % stride == 0 || step == cfg.steps {
                 f_last = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
-                push_towing_row(&mut cols, step, cfg.dt, f_last, zero_cfl, f_rest.fz_n);
+                let cd = compute_stretched_cfl(&grid, cfg.dt);
+                max_co = max_co.max(cd.max_courant);
+                vel_clips += cd.vel_clip_hits;
+                vof_clips += cd.vof_clip_hits;
+                push_towing_row(&mut cols, step, cfg.dt, f_last, cd, f_rest.fz_n);
             }
         }
 
@@ -1177,9 +1307,9 @@ impl InterfoamSolver {
             final_ke_j: f_last.kinetic_energy_j,
             final_px_kg_mps: f_last.px_kg_mps,
             final_pz_kg_mps: f_last.pz_kg_mps,
-            max_courant: zero_cfl.max_courant,
-            vel_clip_hits: 0,
-            vof_clip_hits: 0,
+            max_courant: max_co,
+            vel_clip_hits: vel_clips,
+            vof_clip_hits: vof_clips,
         };
         let table = make_towing_table("interfoam_sdf_stretched_towing_tank", cols, &summary);
         Ok((summary, table))
@@ -1192,6 +1322,21 @@ impl InterfoamSolver {
         &self,
         cfg: &HydrofoilPolarConfig,
     ) -> Result<(HydrofoilPolarSummary, TableArtifact), String> {
+        if !cfg.reynolds.is_finite() || cfg.reynolds <= 0.0 {
+            return Err(format!("`reynolds` must be finite and positive (got {})", cfg.reynolds));
+        }
+        if !cfg.cells_per_chord.is_finite() || cfg.cells_per_chord <= 0.0 {
+            return Err(format!(
+                "`cells_per_chord` must be finite and positive (got {})",
+                cfg.cells_per_chord
+            ));
+        }
+        if !cfg.transits.is_finite() || cfg.transits <= 0.0 {
+            return Err(format!("`transits` must be finite and positive (got {})", cfg.transits));
+        }
+        if cfg.alphas_deg.is_empty() || cfg.alphas_deg.iter().any(|a| !a.is_finite()) {
+            return Err("`alphas_deg` must be non-empty with finite values".to_string());
+        }
         let rt = self.runtime();
         let is_amc = cfg.custom_foil.is_none()
             && (cfg.preset.eq_ignore_ascii_case("amc-naca0009")
@@ -1417,8 +1562,10 @@ impl InterfoamSolver {
             let dx = dz_fine;
             let nx = (((4.5 * c_root / dx).round() as usize).max(20)).div_ceil(4) * 4;
             let ny = (((ref_foil.span() + 4.0 * dx) / dx).ceil() as usize).max(10) + 2;
-            // Multiple of 16 so all 5 Exact-Galerkin MG levels preserve exact `z -> -z` symmetry.
-            let nz = ((((2.4 * c_root) / dx).round() as usize).max(14) + 2).div_ceil(16) * 16;
+            // Full tunnel height (`>= 4.0 * c_root`, matching stretched `2 * z_half = 0.60 m` for AMC),
+            // rounded up to a multiple of 16 so all 5 Exact-Galerkin MG levels preserve `z -> -z` symmetry.
+            let tunnel_h = (2.0 * z_half).max(4.0 * c_root);
+            let nz = (((tunnel_h / dx).round() as usize).max(14) + 2).div_ceil(16) * 16;
             final_dims = [nx, ny, nz];
             let n_cells = nx * ny * nz;
             let dt = 0.35 * dx / u_inf;
@@ -1536,6 +1683,13 @@ impl InterfoamSolver {
             }
         }
 
+        let include_efd = is_amc
+            && !points.is_empty()
+            && points.iter().all(|p| {
+                p.cl_efd.is_some_and(f64::is_finite)
+                    && p.cd_efd.is_some_and(f64::is_finite)
+                    && p.cm_efd.is_some_and(f64::is_finite)
+            });
         let mut col_order = vec![
             "alpha_deg".to_string(),
             "cl".to_string(),
@@ -1546,7 +1700,7 @@ impl InterfoamSolver {
             "cm".to_string(),
             "l_over_d".to_string(),
         ];
-        if is_amc {
+        if include_efd {
             col_order.extend([
                 "cl_efd".to_string(),
                 "cd_efd".to_string(),
@@ -1565,10 +1719,10 @@ impl InterfoamSolver {
                 p.cm,
                 p.l_over_d,
             ];
-            if is_amc {
-                row.push(p.cl_efd.unwrap_or(f64::NAN));
-                row.push(p.cd_efd.unwrap_or(f64::NAN));
-                row.push(p.cm_efd.unwrap_or(f64::NAN));
+            if include_efd {
+                row.push(p.cl_efd.unwrap());
+                row.push(p.cd_efd.unwrap());
+                row.push(p.cm_efd.unwrap());
             }
             rows.push(row);
         }
@@ -1724,7 +1878,15 @@ impl InterfoamSolver {
                     base_cells.to_vec()
                 };
                 if !foils.is_empty() {
-                    rasterize_foils_onto_stretched_cells(&mut cells, sgrid, z_shift, foils, 0.65);
+                    rasterize_foils_onto_stretched_cells(
+                        &mut cells,
+                        sgrid,
+                        z_shift,
+                        brick.as_ref(),
+                        foils,
+                        pose,
+                        0.65,
+                    );
                 }
                 rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
             }
@@ -2226,54 +2388,159 @@ fn zero_all_vel_stretched(
     rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
 }
 
+fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_10>, dt: f64) -> InterfoamCflDiag {
+    let cells = grid.to_vec();
+    let mut max_co = 0.0f64;
+    let mut max_face_co = 0.0f64;
+    let mut max_u_w = 0.0f64;
+    let mut max_u_a = 0.0f64;
+    let mut vel_clips = 0usize;
+    let mut vof_clips = 0usize;
+    for sc in &cells {
+        let alpha = sc._1._1._1._1.re as f64;
+        let bc = sc._1._1._1._2.im as f64;
+        let chi = sc._1._1._2.im as f64;
+        if bc <= -0.5 || chi >= 0.999 {
+            continue;
+        }
+        let u = sc._1._2._1;
+        let ux = u.x as f64;
+        let uy = u.y as f64;
+        let uz = u.z as f64;
+        let u_mag = (ux * ux + uy * uy + uz * uz).sqrt();
+        if !u_mag.is_finite() || u_mag >= 49.9 {
+            vel_clips += 1;
+        }
+        if !alpha.is_finite() || alpha < -1.0e-4 || alpha > 1.0 + 1.0e-4 {
+            vof_clips += 1;
+        }
+        let dx = (sc._2.x as f64).max(1.0e-9);
+        let dy = (sc._2.y as f64).max(1.0e-9);
+        let dz = (sc._2.z as f64).max(1.0e-9);
+        let co = (ux.abs() / dx + uy.abs() / dy + uz.abs() / dz) * dt;
+        let face_co = (ux.abs() / dx).max(uy.abs() / dy).max(uz.abs() / dz) * dt;
+        if co.is_finite() {
+            max_co = max_co.max(co);
+        }
+        if face_co.is_finite() {
+            max_face_co = max_face_co.max(face_co);
+        }
+        if alpha >= 0.5 {
+            max_u_w = max_u_w.max(u_mag);
+        } else {
+            max_u_a = max_u_a.max(u_mag);
+        }
+    }
+    InterfoamCflDiag {
+        max_courant: max_co,
+        max_u_water_mps: max_u_w,
+        max_u_air_mps: max_u_a,
+        vel_clip_hits: vel_clips,
+        vof_clip_hits: vof_clips,
+        max_face_courant: max_face_co,
+    }
+}
+
+fn eval_csg_op(op: i32, acc: f64, d: f64, k: f64) -> f64 {
+    let smax = |a: f64, b: f64, sm_k: f64| -> f64 {
+        if sm_k > 1.0e-12 {
+            let h = (sm_k - (a - b).abs()).max(0.0) / sm_k;
+            a.max(b) + (sm_k / 6.0) * h * h * h
+        } else {
+            a.max(b)
+        }
+    };
+    match op {
+        0 => acc.min(d),
+        1 => {
+            if k > 1.0e-12 {
+                let h = (k - (acc - d).abs()).max(0.0) / k;
+                acc.min(d) - (k / 6.0) * h * h * h
+            } else {
+                acc.min(d)
+            }
+        }
+        2 => acc.max(-d),
+        3 => smax(acc, -d, k),
+        4 => acc.max(d),
+        _ => smax(acc, d, k),
+    }
+}
+
+fn can_skip_csg_phi(op: i32, acc: f64, aabb_dist: f64, k: f64) -> bool {
+    if aabb_dist <= 0.0 {
+        return false;
+    }
+    match op {
+        0 => aabb_dist > acc,
+        1 => aabb_dist > acc + k,
+        2 => aabb_dist > -acc,
+        3 => aabb_dist > -acc + k,
+        _ => false,
+    }
+}
+
 /// Evaluates OBB-culled analytic 3D `SdfFoil3DSpec` signed distance, smoothstep `chi`,
 /// and anisotropic 5x5 east-face open fractions + 5-point segment thin-foil seals on a
-/// rectilinear stretched grid (`IfSdfSCell`).
+/// rectilinear stretched grid (`IfSdfSCell`), transforming world coordinates through `pose`
+/// and composing with any optional hull `brick` via full CSG ops `0..=5`.
 fn rasterize_foils_onto_stretched_cells(
     cells: &mut [ifg::Tuple2_10],
     sgrid: &StretchedGrid3D,
     z_shift: f64,
+    brick: Option<&SdfBrickArtifact>,
     foils: &[SdfFoil3DSpec],
+    pose: &SdfPoseSpec,
     eps_scale: f64,
 ) {
     let [nx, ny, nz] = sgrid.dims();
     let n_cells = nx * ny * nz;
-    let eval_phi = |p: [f64; 3], cur_acc: f64, skip_far: f64| -> f64 {
+    let eval_brick_body = |p_body: [f64; 3]| -> f64 {
+        match brick {
+            Some(bk) => {
+                let folded = fold_point(
+                    p_body,
+                    bk.meta.sym_axis,
+                    bk.meta.sym_value,
+                    pose.demihull_offset,
+                );
+                bk.sample_phi(folded)
+            }
+            None => 10.0,
+        }
+    };
+    let eval_foils_body = |p_body: [f64; 3], cur_acc: f64| -> f64 {
         let mut acc = cur_acc;
         for f in foils {
             if !f.active {
                 continue;
             }
-            let lb = f.box_lower_bound_phi(p);
-            if lb > skip_far && lb > acc {
-                acc = acc.min(lb);
+            let lb = f.box_lower_bound_phi(p_body);
+            if can_skip_csg_phi(f.csg_op, acc, lb, f.smooth_k) {
                 continue;
             }
-            let d = f.eval_world_phi(p);
-            if f.csg_op == 1 && f.smooth_k > 1.0e-12 {
-                let h = ((f.smooth_k - (acc - d).abs()).max(0.0)) / f.smooth_k;
-                acc = acc.min(d) - (f.smooth_k / 6.0) * h * h * h;
-            } else {
-                acc = acc.min(d);
-            }
+            let d = f.eval_world_phi(p_body);
+            acc = eval_csg_op(f.csg_op, acc, d, f.smooth_k);
         }
         acc
+    };
+    let eval_world = |p_world: [f64; 3]| -> f64 {
+        let p_body = pose.world_to_body(p_world);
+        let base_phi = eval_brick_body(p_body);
+        eval_foils_body(p_body, base_phi)
     };
 
     let mut phi = vec![10.0f32; n_cells];
     for ix in 0..nx {
         let x = sgrid.cx[ix];
-        let wx = sgrid.wx[ix];
         for iy in 0..ny {
             let y = sgrid.cy[iy];
-            let wy = sgrid.wy[iy];
             for iz in 0..nz {
                 let z = sgrid.cz[iz] + z_shift;
-                let wz = sgrid.wz[iz];
                 let idx = (ix * ny + iy) * nz + iz;
                 let cur = cells[idx]._1._1._2.re as f64;
-                let band = 2.5 * wx.max(wy).max(wz);
-                phi[idx] = eval_phi([x, y, z], cur, band) as f32;
+                let p_body = pose.world_to_body([x, y, z]);
+                phi[idx] = eval_foils_body(p_body, cur) as f32;
             }
         }
     }
@@ -2316,6 +2583,11 @@ fn rasterize_foils_onto_stretched_cells(
                         re: p_c as f32,
                         im: chi as f32,
                     };
+                    cells[idx]._1._2._2._2 = ifg::Vec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    };
                     continue;
                 }
 
@@ -2326,13 +2598,13 @@ fn rasterize_foils_onto_stretched_cells(
                 let mut area_x = 0.0;
                 for &u in &su {
                     for &v in &su {
-                        let pf = eval_phi([x_fc, y + u * wy, z + v * wz], 10.0, df_x);
+                        let pf = eval_world([x_fc, y + u * wy, z + v * wz]);
                         area_x += (0.5 + pf * (5.0 / df_x)).clamp(0.0, 1.0);
                     }
                 }
                 let mut fc_x = f64::INFINITY;
                 for dx_seg in [-wx / 3.0, -wx / 6.0, 0.0, wx_p / 6.0, wx_p / 3.0] {
-                    fc_x = fc_x.min(eval_phi([x_fc + dx_seg, y, z], 10.0, d_max));
+                    fc_x = fc_x.min(eval_world([x_fc + dx_seg, y, z]));
                 }
                 let ox = seal_thin_axis(
                     area_x * 0.04,
@@ -2350,13 +2622,13 @@ fn rasterize_foils_onto_stretched_cells(
                 let mut area_y = 0.0;
                 for &u in &su {
                     for &v in &su {
-                        let pf = eval_phi([x + u * wx, y_fc, z + v * wz], 10.0, df_y);
+                        let pf = eval_world([x + u * wx, y_fc, z + v * wz]);
                         area_y += (0.5 + pf * (5.0 / df_y)).clamp(0.0, 1.0);
                     }
                 }
                 let mut fc_y = f64::INFINITY;
                 for dy_seg in [-wy / 3.0, -wy / 6.0, 0.0, wy_p / 6.0, wy_p / 3.0] {
-                    fc_y = fc_y.min(eval_phi([x, y_fc + dy_seg, z], 10.0, d_max));
+                    fc_y = fc_y.min(eval_world([x, y_fc + dy_seg, z]));
                 }
                 let oy = seal_thin_axis(
                     area_y * 0.04,
@@ -2374,13 +2646,13 @@ fn rasterize_foils_onto_stretched_cells(
                 let mut area_z = 0.0;
                 for &u in &su {
                     for &v in &su {
-                        let pf = eval_phi([x + u * wx, y + v * wy, z_fc], 10.0, df_z);
+                        let pf = eval_world([x + u * wx, y + v * wy, z_fc]);
                         area_z += (0.5 + pf * (5.0 / df_z)).clamp(0.0, 1.0);
                     }
                 }
                 let mut fc_z = f64::INFINITY;
                 for dz_seg in [-wz / 3.0, -wz / 6.0, 0.0, wz_p / 6.0, wz_p / 3.0] {
-                    fc_z = fc_z.min(eval_phi([x, y, z_fc + dz_seg], 10.0, d_max));
+                    fc_z = fc_z.min(eval_world([x, y, z_fc + dz_seg]));
                 }
                 let oz = seal_thin_axis(
                     area_z * 0.04,
@@ -2396,11 +2668,10 @@ fn rasterize_foils_onto_stretched_cells(
                     re: p_c as f32,
                     im: chi as f32,
                 };
-                let cur_open = cells[idx]._1._2._2._2;
                 cells[idx]._1._2._2._2 = ifg::Vec3 {
-                    x: cur_open.x.min(ox as f32),
-                    y: cur_open.y.min(oy as f32),
-                    z: cur_open.z.min(oz as f32),
+                    x: ox as f32,
+                    y: oy as f32,
+                    z: oz as f32,
                 };
             }
         }
