@@ -94,9 +94,11 @@ TOML
 ```bash
 lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
 lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
+lamx --json hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --check-fd -o /tmp/study/wigley_opt.sdf
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
 lamx --json seakeeping irregular --preset s175 --hs 4.0 --tp 10.0 --heading-deg 135 --speed 8.0
 lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
+lamx --json seakeeping fsi-opt /tmp/study/wigley.sdf --speed 0.8 --steps 6 --check-fd -o /tmp/study/wigley_fsi_opt.sdf
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --stretched --steps 15 --speed 1.0 --wave-amp 0.02 --vtr /tmp/study/tank.vtr --field-out /tmp/study/tank --wave-out /tmp/study/wake --iso-stl /tmp/study/free_surface.stl
 lamx --json seakeeping multifidelity /tmp/study/wigley.sdf --speed 1.2 --steps 40 --free-2dof --compare-cold --vtr /tmp/study/mf.vtr -o /tmp/study/mf.table.json
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 60 --speed 1.0 --hs 0.06 --tp 1.5 --spread-deg 15 --free-heave-pitch --frame-every 5 --layout split --apng /tmp/study/irreg_sea.apng --storyboard /tmp/study/irreg_storyboard.png

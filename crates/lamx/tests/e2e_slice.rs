@@ -2159,3 +2159,118 @@ apng = "tow_3d_rerender.apng"
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn hullwave_opt_fsi_opt_and_expanded_validate_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_opt_val_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Single-process workflow: hull.solve -> hullwave.opt (2-DOF + FD check) -> seakeeping.fsi_opt (FD check)
+    let wf_path = tmp.join("opt_chain.workflow.toml");
+    let wf_out = tmp.join("opt_out");
+    fs::write(
+        &wf_path,
+        r#"
+name = "e2e_grad_opt_chain"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "base_hull"
+
+[[step]]
+op = "hullwave.opt"
+id = "hw_opt"
+brick = "$hull"
+speed = 1.35
+free_2dof = true
+cells_per_len = 10
+nz = 6
+max_morph_m = 0.02
+reg_weight = 10.0
+max_iters = 4
+check_fd = true
+out = "hw_opt_hull"
+
+[[step]]
+op = "seakeeping.fsi_opt"
+id = "fsi_opt"
+brick = "$hw_opt"
+domain = "stream_channel"
+cells_across_beam = 4
+steps = 3
+dt = 0.01
+u_inf = 0.8
+max_iters = 3
+check_fd = true
+out = "fsi_opt_hull"
+"#,
+    )
+    .unwrap();
+
+    let run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            wf_path.to_str().unwrap(),
+            "--out-dir",
+            wf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "grad opt workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let steps = parsed["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert!(
+        steps[1]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 5.0e-3,
+        "hullwave.opt FD check failed: {}",
+        steps[1]["result"]
+    );
+    assert!(
+        steps[2]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 5.0e-3,
+        "seakeeping.fsi_opt FD check failed: {}",
+        steps[2]["result"]
+    );
+    assert!(wf_out.join("hw_opt_hull.json").is_file());
+    assert!(wf_out.join("fsi_opt_hull.json").is_file());
+
+    // 2. Verify `lamx validate list` includes the 3 newly ported fast suites
+    let vlist = Command::new(&bin)
+        .args(["--json", "validate", "list"])
+        .output()
+        .unwrap();
+    assert!(vlist.status.success(), "{}", String::from_utf8_lossy(&vlist.stderr));
+    let vlist_json: serde_json::Value = serde_json::from_slice(&vlist.stdout).unwrap();
+    let ids: Vec<&str> = vlist_json["suites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect();
+    for expected in ["hull_cad", "prop_cad", "hullwave_grad"] {
+        assert!(ids.contains(&expected), "missing {expected} in {ids:?}");
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

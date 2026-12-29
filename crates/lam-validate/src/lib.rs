@@ -4,8 +4,11 @@
 //! compiled C99 + Apple Metal Rust bindings while emitting the exact structured JSON
 //! schemas and `[PASS]` / `[FAIL]` status lines expected by `scripts/scorecard.py`.
 
+pub mod hull_cad;
+pub mod hullwave_grad;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
+pub mod prop_cad;
 pub mod self_propulsion;
 pub mod strip;
 
@@ -34,7 +37,10 @@ lamx validate list
 # Run a single suite (optionally benchmarking Apple Metal GPU vs C99 CPU parity)
 lamx validate run strip --bench-gpu --json-out /tmp/strip.json
 lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
+lamx validate run hullwave_grad
 lamx validate run hullwave_vlm_grad
+lamx validate run hull_cad --bench-gpu
+lamx validate run prop_cad --bench-gpu
 lamx validate run hydro_m1
 
 # Run all fast Rust validation suites in a single process
@@ -120,11 +126,35 @@ pub const SUITES: &[SuiteInfo] = &[
         default_result_path: Some("validation/results/self_propulsion_lamp.json"),
     },
     SuiteInfo {
+        id: "hullwave_grad",
+        title: "@grad steady wave drag, 2-DOF equilibrium & SDF shape optimization vs FD",
+        solver: "hw_ad",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
         id: "hullwave_vlm_grad",
         title: "@grad vortex-lattice hydrofoil validation and co-design (Tests 1-7)",
         solver: "hw_ad",
         tier: "fast",
         supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hull_cad",
+        title: "Variational B-spline hull CAD, watertight STL & direct Newton SDF bake",
+        solver: "geometry",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "prop_cad",
+        title: "Watertight 5-face propeller CAD & GPU/CPU mesh-to-SDFBrick bake",
+        solver: "geometry",
+        tier: "fast",
+        supports_gpu_bench: true,
         default_result_path: None,
     },
     SuiteInfo {
@@ -291,7 +321,10 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
     let (backend, checks, json_result) = match id {
         "strip" => strip::run(opts)?,
         "self_propulsion" => self_propulsion::run(opts)?,
+        "hullwave_grad" => hullwave_grad::run(opts)?,
         "hullwave_vlm_grad" => hullwave_vlm_grad::run(opts)?,
+        "hull_cad" => hull_cad::run(opts)?,
+        "prop_cad" => prop_cad::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
         _ => unreachable!(),
     };
@@ -331,6 +364,65 @@ pub fn max_or_nan(a: f64, b: f64) -> f64 {
     } else {
         b
     }
+}
+
+/// Computes `(coarse_max_abs_diff, fine_pool_max_abs_diff)` between two format-v2 `SdfBrickArtifact`s,
+/// preserving `NaN` via [`max_or_nan`] and comparing every active fine narrow-band block by `(bx, by, bz)`
+/// slot mapping (so slot permutation on GPU cannot mask or falsely flag voxel differences).
+pub(crate) fn sdf_brick_parity_diff(
+    a: &lam_artifacts::SdfBrickArtifact,
+    b: &lam_artifacts::SdfBrickArtifact,
+) -> Result<(f64, f64), String> {
+    if a.coarse.len() != b.coarse.len() {
+        return Err(format!(
+            "SDFBrick coarse length mismatch: {} vs {}",
+            a.coarse.len(),
+            b.coarse.len()
+        ));
+    }
+    if a.slots.len() != b.slots.len() {
+        return Err(format!(
+            "SDFBrick slots length mismatch: {} vs {}",
+            a.slots.len(),
+            b.slots.len()
+        ));
+    }
+    if a.meta.block_size != b.meta.block_size {
+        return Err(format!(
+            "SDFBrick block_size mismatch: {} vs {}",
+            a.meta.block_size, b.meta.block_size
+        ));
+    }
+    let mut coarse_max = 0.0_f64;
+    for (&va, &vb) in a.coarse.iter().zip(b.coarse.iter()) {
+        coarse_max = max_or_nan(coarse_max, (va as f64 - vb as f64).abs());
+    }
+    let bs = a.meta.block_size;
+    let eb = bs + 2;
+    let blk_len = eb * eb * eb;
+    let mut pool_max = 0.0_f64;
+    for (idx, (&sa, &sb)) in a.slots.iter().zip(b.slots.iter()).enumerate() {
+        if (sa >= 0) != (sb >= 0) {
+            return Err(format!(
+                "SDFBrick active block mismatch at slot {idx}: {sa} vs {sb}"
+            ));
+        }
+        if sa >= 0 {
+            let off_a = (sa as usize) * blk_len;
+            let off_b = (sb as usize) * blk_len;
+            if off_a + blk_len > a.pool.len() || off_b + blk_len > b.pool.len() {
+                return Err(format!(
+                    "SDFBrick pool out of bounds at slot {idx} (sa={sa}, sb={sb}, blk_len={blk_len})"
+                ));
+            }
+            for k in 0..blk_len {
+                let da = a.pool[off_a + k] as f64;
+                let db = b.pool[off_b + k] as f64;
+                pool_max = max_or_nan(pool_max, (da - db).abs());
+            }
+        }
+    }
+    Ok((coarse_max, pool_max))
 }
 
 pub(crate) fn load_json(root: &Path, rel: &str) -> Result<Value, String> {
