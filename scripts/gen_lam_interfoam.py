@@ -1666,6 +1666,17 @@ def j_diag6(d):
     return jpair(jpair(float(wv), float(ke)), jpair(jpair(float(px), float(pz)), jpair(float(fx), float(fz))))
 
 
+def j_wrench8(w):
+    (wv, ke), ((fx, fy, fz), (mx, my, mz)) = w
+    return jpair(
+        jpair(float(wv), float(ke)),
+        jpair(
+            jpair(float(fx), jpair(float(fy), float(fz))),
+            jpair(float(mx), jpair(float(my), float(mz))),
+        ),
+    )
+
+
 # =============================================================================
 # 64-bit Reference Oracles for SDF Cut-Cell + Shared Spalding interFoam (`if0_sdf`..`if6_sdf`)
 # Cell tuple (15 floats): (alpha, nu_t, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs, open_x, open_y, open_z)
@@ -3176,89 +3187,217 @@ def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
     return out
 
 
-def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
+def _cross3_py(a, b):
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
     _, dx, _, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
     nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+    pts = grid_pts_py(dims, grid_origin, dx) if grid_origin is not None else None
     area = dx * dx
     dv = dx * area
 
+    def _med_ax_grad(pc, pm, pp, dm, dp):
+        gm = (pc - pm) / max(dm, 1.0e-12)
+        gp = (pp - pc) / max(dp, 1.0e-12)
+        gc = (pp - pm) / max(dm + dp, 1.0e-12)
+        if gm * gp < -0.05:
+            return gp if abs(gp) >= abs(gm) else gm
+        return gc
+
+    n_buf = []
+    for idx, c in enumerate(grid):
+        phi_c = c[4]
+        cm = [nbr_m[ax][idx] for ax in range(3)]
+        cp = [nbr_p[ax][idx] for ax in range(3)]
+        gx = _med_ax_grad(phi_c, cm[0][4], cp[0][4], dx, dx)
+        gy = _med_ax_grad(phi_c, cm[1][4], cp[1][4], dx, dx)
+        gz_n = _med_ax_grad(phi_c, cm[2][4], cp[2][4], dx, dx)
+        invm = 1.0 / math.sqrt(gx * gx + gy * gy + gz_n * gz_n + 1.0e-12)
+        has_cut = (
+            c[12] < 1.0 or c[13] < 1.0 or c[14] < 1.0 or
+            cm[0][12] < 1.0 or cm[1][13] < 1.0 or cm[2][14] < 1.0 or
+            any(nb[3] > -0.5 and not sdf_is_p_active_py(nb) for nb in (*cm, *cp))
+        )
+        near_body = 1.0 if (phi_c <= 0.0 or (sdf_is_fluid_py(c) and has_cut)) else 0.0
+        n_buf.append(((gx * invm, gy * invm, gz_n * invm), near_body))
+    n_m = [shift3d_grid(n_buf, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    n_p = [shift3d_grid(n_buf, dims, d) for d in axes]
+
+    pw_buf = []
+    for idx, c in enumerate(grid):
+        p_c, phi_c = c[9], c[4]
+        n_c, near_c = n_buf[idx]
+        if not sdf_is_fluid_py(c) or near_c < 0.5:
+            pw_buf.append((p_c, 0.0))
+            continue
+        cm = [nbr_m[ax][idx] for ax in range(3)]
+        cp = [nbr_p[ax][idx] for ax in range(3)]
+        dp_loc = max((abs(nb[9] - p_c) if sdf_is_p_active_py(nb) else 0.0) for nb in (*cm, *cp))
+        if dp_loc <= 1.0e-6:
+            pw_buf.append((p_c, 0.0))
+            continue
+        da_sq = sum((cp[ax][0] - cm[ax][0]) ** 2 for ax in range(3))
+        fs_clean = clamp_py(1.0 - 4.0 * da_sq, 0.0, 1.0)
+        vel = c[6:9]
+        vn = sum(vel[j] * n_c[j] for j in range(3))
+        u_imp = max(-vn, 0.0)
+        ut = [vel[j] - n_c[j] * vn for j in range(3)]
+        ut2 = sum(u_j * u_j for u_j in ut)
+        dn = []
+        for ax in range(3):
+            (nm_a, near_m), (np_a, near_p) = n_m[ax][idx], n_p[ax][idx]
+            ok_m = (near_m > 0.5) and (sum(n_c[j] * nm_a[j] for j in range(3)) > 0.45) and (cm[ax][3] > -0.5) and (cm[ax][4] < 1.6 * dx)
+            ok_p = (near_p > 0.5) and (sum(n_c[j] * np_a[j] for j in range(3)) > 0.45) and (cp[ax][3] > -0.5) and (cp[ax][4] < 1.6 * dx)
+            if ok_m and ok_p:
+                dn.append([(np_a[j] - nm_a[j]) / (2.0 * dx) for j in range(3)])
+            elif ok_p:
+                dn.append([(np_a[j] - n_c[j]) / dx for j in range(3)])
+            elif ok_m:
+                dn.append([(n_c[j] - nm_a[j]) / dx for j in range(3)])
+            else:
+                dn.append([0.0, 0.0, 0.0])
+        ut_grad_n = [dn[0][j] * ut[0] + dn[1][j] * ut[1] + dn[2][j] * ut[2] for j in range(3)]
+        cent = max(sum(ut[j] * ut_grad_n[j] for j in range(3)), 0.0)
+        kap_c = (cent / ut2) if ut2 > 1.0e-8 else 0.0
+        kap_iso = max(dn[0][0] + dn[1][1] + dn[2][2], 0.0)
+        d_wall = max(math.sqrt(sum((n_c[j] * dx) ** 2 for j in range(3))), dx)
+        kap_trans = max(kap_iso - kap_c, 0.0)
+        w_res = clamp_py((0.45 - kap_trans * d_wall) * 5.0, 0.0, 1.0)
+        phi_eff = min(max(phi_c, 0.0), 0.80 * d_wall)
+        w_stag = clamp_py(kap_iso * phi_eff * 6.0, 0.0, 1.0)
+        k_phi = min(kap_c * phi_eff, 0.36)
+        suct_fac = k_phi / (1.0 - k_phi)
+        rho_c = rho_of(c[0])
+        dp_bern = fs_clean * w_res * rho_c * (0.5 * w_stag * (u_imp * u_imp) - ut2 * suct_fac)
+        pw_buf.append((p_c + dp_bern, w_res))
+
+    pw_m = [shift3d_grid(pw_buf, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    pw_p = [shift3d_grid(pw_buf, dims, d) for d in axes]
+
     ap = []
     for idx, c in enumerate(grid):
-        alpha, phi, p_rgh = c[0], c[4], c[9]
+        alpha, phi = c[0], c[4]
         if phi > 0.0:
-            ap.append((alpha, p_rgh))
+            ap.append((alpha, c[9], pw_buf[idx][0]))
         else:
+            n_c = n_buf[idx][0]
             cm = [nbr_m[ax][idx] for ax in range(3)]
             cp = [nbr_p[ax][idx] for ax in range(3)]
             g_xy = a_g_xy = w_xy = a_w_xy = 0.0
-            g_sum = p_g = w_sum = p_w = 0.0
+            g_sum = p_g = g_sum0 = p_g0 = p_g0_b = w_res_g0 = s_sum = p_s = p_s_b = 0.0
+            is_sheet = False
             for ax in range(3):
                 wm = 1.0 if sdf_is_fluid_py(cm[ax]) else 0.0
                 wp = 1.0 if sdf_is_fluid_py(cp[ax]) else 0.0
-                gm = wm * cm[ax][12 + ax]
-                gp = wp * c[12 + ax]
+                if wm > 0.0 and wp > 0.0:
+                    is_sheet = True
+                gm0 = wm * cm[ax][12 + ax]
+                gp0 = wp * c[12 + ax]
                 if ax < 2:
-                    g_xy += gm + gp
-                    a_g_xy += gm * cm[ax][0] + gp * cp[ax][0]
+                    g_xy += gm0 + gp0
+                    a_g_xy += gm0 * cm[ax][0] + gp0 * cp[ax][0]
                     w_xy += wm + wp
                     a_w_xy += wm * cm[ax][0] + wp * cp[ax][0]
+                gm = gm0 * (max(-n_c[ax], 0.0) ** 4)
+                gp = gp0 * (max(n_c[ax], 0.0) ** 4)
                 g_sum += gm + gp
-                p_g += gm * cm[ax][9] + gp * cp[ax][9]
-                w_sum += wm + wp
-                p_w += wm * cm[ax][9] + wp * cp[ax][9]
+                p_g += gm * pw_m[ax][idx][0] + gp * pw_p[ax][idx][0]
+                g_sum0 += gm0 + gp0
+                p_g0 += gm0 * pw_m[ax][idx][0] + gp0 * pw_p[ax][idx][0]
+                w_res_g0 += gm0 * pw_m[ax][idx][1] + gp0 * pw_p[ax][idx][1]
+                p_g0_b += gm0 * cm[ax][9] + gp0 * cp[ax][9]
+                sm = 0.0 if (wp > 0.0 and cm[ax][4] < cp[ax][4]) else wm
+                sp = 0.0 if (wm > 0.0 and cp[ax][4] <= cm[ax][4]) else wp
+                s_sum += sm + sp
+                p_s += sm * pw_m[ax][idx][0] + sp * pw_p[ax][idx][0]
+                p_s_b += sm * cm[ax][9] + sp * cp[ax][9]
             if g_xy > 1e-6:
                 a_eff = a_g_xy / g_xy
             elif w_xy > 1e-6:
                 a_eff = a_w_xy / w_xy
             else:
                 a_eff = alpha
-            if g_sum > 1e-6:
-                p_ext = p_g / g_sum
-            elif w_sum > 1e-6:
-                p_ext = p_w / w_sum
+            if g_sum0 > 1e-6:
+                p_ext_base = p_g0_b / g_sum0
+            elif s_sum > 1e-6:
+                p_ext_base = p_s_b / s_sum
             else:
-                p_ext = 0.0
-            ap.append((a_eff, p_ext))
+                p_ext_base = 0.0
+            if g_sum0 > 1e-6:
+                p_iso = p_g0 / g_sum0
+                if g_sum > 1e-6 and not is_sheet:
+                    w_res_nb = w_res_g0 / g_sum0
+                    p_norm = p_g / g_sum
+                    p_ext_curv = p_iso + w_res_nb * (p_norm - p_iso)
+                else:
+                    p_ext_curv = p_iso
+            elif s_sum > 1e-6:
+                p_ext_curv = p_s / s_sum
+            else:
+                p_ext_curv = 0.0
+            ap.append((a_eff, p_ext_base, p_ext_curv))
     ap_zp = shift3d_grid(ap, dims, (0, 0, 1))
 
-    water_vol = mix_ke = px_mom = pz_mom = fx_craft = fz_craft = 0.0
+    water_vol = mix_ke = px_mom = pz_mom = 0.0
+    fx_craft = fy_craft = fz_craft = 0.0
+    mx_craft = my_craft = mz_craft = 0.0
     for idx, c in enumerate(grid):
         alpha, _, gz, bc, phi, chi, u, v, w = c[:9]
         if -1.75 <= bc <= -0.5:
             continue
+        pos = pts[idx] if pts is not None else (0.0, 0.0, 0.0)
+        r_arm = (pos[0] - x_ref[0], pos[1] - x_ref[1], pos[2] - x_ref[2])
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        a_eff_c, p_ext_c = ap[idx]
-        a_eff_zp, _ = ap_zp[idx]
+        a_eff_c, p_base_c, p_curv_c = ap[idx]
+        a_eff_zp = ap_zp[idx][0]
         if bc < -1.75:
             op_tank_zp = not_solid_of(cp[2][3])
             op_block_zp = op_tank_zp * (1.0 - c[14])
             if op_block_zp != 0.0:
-                fz_craft += area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_of(a_eff_c))
+                fz_if = area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_of(a_eff_c))
+                fz_craft += fz_if
+                dm = _cross3_py(r_arm, (0.0, 0.0, fz_if))
+                mx_craft += dm[0]
+                my_craft += dm[1]
+                mz_craft += dm[2]
             continue
 
         ns_m = [not_solid_of(cm[ax][3]) for ax in range(3)]
         ns_p = [not_solid_of(cp[ax][3]) for ax in range(3)]
         op_xm = ns_m[0] * cm[0][12]
         op_xp = ns_p[0] * c[12]
+        op_ym = ns_m[1] * cm[1][13]
+        op_yp = ns_p[1] * c[13]
         op_zm = ns_m[2] * cm[2][14]
         op_zp = ns_p[2] * c[14]
         wall_xm = 1.0 - ns_m[0]
         wall_xp = 1.0 - ns_p[0]
+        wall_ym = 1.0 - ns_m[1]
+        wall_yp = 1.0 - ns_p[1]
         wall_zm = 1.0 - ns_m[2]
         wall_zp = 1.0 - ns_p[2]
         wall_wet = 1.0 if phi > -0.49 * dx else 0.0
         op_block_zp = ns_p[2] - op_zp
         dop_x = (op_xm + wall_xm * wall_wet * cm[0][12]) - (op_xp + wall_xp * wall_wet * c[12])
+        dop_y = (op_ym + wall_ym * wall_wet * cm[1][13]) - (op_yp + wall_yp * wall_wet * c[13])
         dop_z = (op_zm + wall_zm * wall_wet * cm[2][14]) - (op_zp + wall_zp * wall_wet * c[14])
 
         rho_eff_c = rho_of(a_eff_c)
-        fx_pres = area * dop_x * (p_ext_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
-        fz_dyn = area * dop_z * p_ext_c if dop_z != 0.0 else 0.0
+        fx_pres = area * dop_x * (p_curv_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
+        fx_pres_base = area * dop_x * (p_base_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
+        fy_pres = area * dop_y * (p_base_c - rho_eff_c * gz) if dop_y != 0.0 else 0.0
+        fz_dyn = area * dop_z * p_base_c if dop_z != 0.0 else 0.0
         fz_iface = area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_eff_c) if op_block_zp != 0.0 else 0.0
         fz_buoy = rho_eff_c * ((cp[2][2] - cm[2][2]) / (2.0 * dx)) * chi * dv if chi > 0.0 else 0.0
         if wall_zm > 0.0 or wall_zp > 0.0:
@@ -3268,9 +3407,16 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
             )
         else:
             fz_contact = 0.0
+        fz_pres = fz_dyn + fz_iface + fz_buoy + fz_contact
 
         fx_craft += fx_pres
-        fz_craft += fz_dyn + fz_iface + fz_buoy + fz_contact
+        fy_craft += fy_pres
+        fz_craft += fz_pres
+        if fx_pres_base != 0.0 or fy_pres != 0.0 or fz_pres != 0.0:
+            dm_p = _cross3_py(r_arm, (fx_pres_base, fy_pres, fz_pres))
+            mx_craft += dm_p[0]
+            my_craft += dm_p[1]
+            mz_craft += dm_p[2]
 
         if phi > 0.0:
             rho_c = rho_of(alpha)
@@ -3286,10 +3432,32 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
                 nu_mol = mu_of(alpha) / rho_c
                 u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
                 tau_area = rho_c * (u_tau * u_tau) * d_area
-                fx_craft += t_hat[0] * tau_area
-                fz_craft += t_hat[2] * tau_area
+                df_s = (t_hat[0] * tau_area, t_hat[1] * tau_area, t_hat[2] * tau_area)
+                fx_craft += df_s[0]
+                fy_craft += df_s[1]
+                fz_craft += df_s[2]
+                step_surf = min(phi, dx)
+                r_surf = (
+                    r_arm[0] - n_hat[0] * step_surf,
+                    r_arm[1] - n_hat[1] * step_surf,
+                    r_arm[2] - n_hat[2] * step_surf,
+                )
+                dm_s = _cross3_py(r_surf, df_s)
+                mx_craft += dm_s[0]
+                my_craft += dm_s[1]
+                mz_craft += dm_s[2]
 
-    return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
+    return water_vol, mix_ke, px_mom, pz_mom, (fx_craft, fy_craft, fz_craft), (mx_craft, my_craft, mz_craft)
+
+
+def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
+    wv, ke, px, pz, f_vec, _ = _if6_sdf_wrench_core(grid, dims, cfg, None, (0.0, 0.0, 0.0))
+    return ((wv, ke), ((px, pz), (f_vec[0], f_vec[2])))
+
+
+def oracle_if6_sdf_forces_moments(grid, dims, cfg, grid_origin, x_ref):
+    wv, ke, _, _, f_vec, m_vec = _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref)
+    return ((wv, ke), (f_vec, m_vec))
 
 
 def cav_bubble_radius_py(alpha_l, n0, a_nuc):
@@ -4280,6 +4448,27 @@ def generate_problems():
             "description": "Pore-weighted water volume / KE / momentum + exact cut-cell pressure ds*pTot + Spalding tau_w*dA friction.",
             "tests": make_sdf_tc(oracle_if6_sdf_two_phase_forces, is_diag=True),
         },
+        {
+            "id": "if6_sdf_forces_moments",
+            "title": "SDF Cut-Cell 6-Component Force & Moment Wrench Reducer",
+            "effect": "( SdfGrid Dims Cfg Origin XRef -- Wrench8 )",
+            "description": "Reduces water volume, mixture KE, 3D force (fx, fy, fz), and 3D moment (mx, my, mz) about xRef including surface-extrapolated pressure and Spalding wall shear.",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_cell(cell) for cell in g],
+                        j_dims(d),
+                        j_cfg(c),
+                        jpair(-0.25, jpair(-0.18, -0.20)),
+                        jpair(0.05, jpair(-0.02, -0.04)),
+                    ],
+                    "out": j_wrench8(
+                        oracle_if6_sdf_forces_moments(g, d, c, (-0.25, -0.18, -0.20), (0.05, -0.02, -0.04))
+                    ),
+                }
+                for g, d, c in [(s1_grid, s1_dims, s1_cfg), (s2_grid, s2_dims, s2_cfg)]
+            ],
+        },
     ])
 
     # Optional Schnerr-Sauer (2001) cavitation SDF cut-cell milestones:
@@ -4475,7 +4664,7 @@ def generate_problems():
     _ug0_craft = so.oracle_if0_sdf_stretched_two_level_craft_geom(_ug0_in, _ug0_pos, bk, pose, foils4, g0_dims, sg0_eps_scale, if_s_helpers)
     assert max(abs(a[0][j] - b[j]) for a, b in zip(_ug0_craft, g0_craft_out) for j in (4, 5, 12, 13, 14)) < 1e-13
 
-    ss1_raw, _ = wrap_stretched_sdf(s1_raw, s1_dims, wx_s, wy_s, wz_s)
+    ss1_raw, ss1_pos = wrap_stretched_sdf(s1_raw, s1_dims, wx_s, wy_s, wz_s)
     ss1_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss1_raw, s1_dims, s1_cfg, if_s_helpers)
     ss1_act_rhs = [sc[0][11] for sc in ss1_rhs if sdf_is_fluid_py(sc[0])]
     ss1_rhs_mean = sum(ss1_act_rhs) / max(len(ss1_act_rhs), 1)
@@ -4485,7 +4674,7 @@ def generate_problems():
     ]
     ss1_grid = so.oracle_if4_sdf_stretched_prgh_poisson_pcg(ss1_rhs, s1_dims, s1_cfg, if_s_helpers)
 
-    ss2_raw, _ = wrap_stretched_sdf(s2_grid, s2_dims, wx_s, wy_s, wz_s)
+    ss2_raw, ss2_pos = wrap_stretched_sdf(s2_grid, s2_dims, wx_s, wy_s, wz_s)
     ss2_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss2_raw, s2_dims, s2_cfg, if_s_helpers)
     ss2_grid = so.oracle_if4_sdf_stretched_prgh_poisson_pcg(ss2_rhs, s2_dims, s2_cfg, if_s_helpers)
 
@@ -4683,6 +4872,30 @@ def generate_problems():
             "description": "Reduces stretched-cell water volume, mixture KE, momentum, divergence-exact cut-cell pressure force, and Spalding wall shear.",
             "tests": make_stretched_sdf_tc(so.oracle_if6_sdf_stretched_two_phase_forces, is_diag=True),
         },
+        {
+            "id": "if6_sdf_stretched_forces_moments",
+            "title": "Stretched-Grid SDF Cut-Cell 6-Component Force & Moment Wrench Reducer",
+            "effect": "( SdfSGrid Pos Dims Cfg XRef -- Wrench8 )",
+            "description": "Reduces stretched-cell water volume, mixture KE, 3D force (fx, fy, fz), and 3D moment (mx, my, mz) about xRef including surface-extrapolated pressure and Spalding wall shear.",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [j_vec3_s(p) for p in p_lst],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_vec3_s((0.05, -0.02, -0.04)),
+                    ],
+                    "out": j_wrench8(
+                        so.oracle_if6_sdf_stretched_forces_moments(g, p_lst, d, c, (0.05, -0.02, -0.04), if_s_helpers)
+                    ),
+                }
+                for g, p_lst, d, c in [
+                    (ss1_grid, ss1_pos, s1_dims, s1_cfg),
+                    (ss2_grid, ss2_pos, s2_dims, s2_cfg),
+                ]
+            ],
+        },
     ])
 
     perf_budgets = {
@@ -4715,7 +4928,8 @@ def generate_problems():
         "if5_sdf_vel_correct": (2, 85.0),
         "if5_sdf_vof_vel_step": (48, 2250.0),
         "if5_sdf_plic_vof_vel_step": (98, 4200.0),
-        "if6_sdf_two_phase_forces": (4, 235.0),
+        "if6_sdf_two_phase_forces": (5, 450.0),
+        "if6_sdf_forces_moments": (5, 480.0),
         "if6_sdf_cfl_diag": (3, 75.0),
         "if2_sdf_mom_les_cav_predict": (2, 900.0),
         "if2_sdf_mom_sst_cav_predict": (2, 1100.0),
@@ -4735,7 +4949,8 @@ def generate_problems():
         "if5_sdf_stretched_vel_correct": (2, 115.0),
         "if5_sdf_stretched_vof_vel_step": (32, 1650.0),
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
-        "if6_sdf_stretched_two_phase_forces": (4, 275.0),
+        "if6_sdf_stretched_two_phase_forces": (5, 510.0),
+        "if6_sdf_stretched_forces_moments": (5, 520.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
