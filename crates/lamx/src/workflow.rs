@@ -502,7 +502,7 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Fit a variational bicubic B-spline hull (`lam_hydro/hull_cad.lay`); binds mesh, stations, and optional direct SDF under `id`.
+    /// Fit a variational bicubic B-spline hull (`lam_cad/hull_cad.lay`); binds mesh, stations, and optional direct SDF under `id`.
     #[serde(rename = "hull.solve")]
     HullSolve {
         #[serde(default)]

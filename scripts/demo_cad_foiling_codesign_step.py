@@ -3,14 +3,14 @@
 End-to-End Differentiable Variational B-Spline Hull CAD -> 2-DOF + VLM Foiling Co-Design -> AP214 STEP
 ======================================================================================================
 
-Chains Laminate's pure-`.lay` variational bicubic B-spline CAD engine (`lam_hydro/hull_cad.lay`),
+Chains Laminate's pure-`.lay` variational bicubic B-spline CAD engine (`lam_cad/hull_cad.lay`),
 direct 2x2 safeguarded Newton B-spline two-level `SDFBrick` baking & Envelope-Theorem pullback,
 differentiable 3D nonlinear free-surface + 2-DOF free sinkage/trim + two-way potential-split VLM
 hydrofoil steady equilibrium (`lam_hullwave/hullwave_grad_foiling.lay`), and zero-dependency
 multi-solid ISO 10303-21 AP214 NURBS B-Rep STEP & watertight binary STL export.
 
 9 Joint Co-Design Parameters (at conserved variational B-spline displacement M = 19.989 kg, Fn = 0.32):
-  - Variational B-Spline Hull CAD Curve-Network Parameters (`lam_hydro/hull_cad.lay`):
+  - Variational B-Spline Hull CAD Curve-Network Parameters (`lam_cad/hull_cad.lay`):
       1. `cad_prism_m`    [m]   : prismatic shoulder vs midship beam redistribution (zero-volume mode)
       2. `cad_lcb_m`      [m]   : fore-aft LCB fullness shift (odd zero-volume mode)
       3. `cad_rocker_m`   [m]   : aft buttock rocker / forefoot draft distribution (odd zero-volume mode)
@@ -349,7 +349,7 @@ class DirectVbsTwoLevelBrickBaker:
 
 
 # ============================================================================
-# 2. Parametric Variational B-Spline Hull CAD Engine (`lam_hydro/hull_cad.lay`)
+# 2. Parametric Variational B-Spline Hull CAD Engine (`lam_cad/hull_cad.lay`)
 # ============================================================================
 
 # 16-point Gauss-Legendre nodes/weights on [-1, 1] for exact displacement-volume normalization
@@ -384,7 +384,7 @@ def _hull_target_volume_and_grad(theta_hull: np.ndarray, L: float, B0: float, T0
 
 class VariationalHullCadEngine:
     """
-    Compiled C99 driver for `lam_hydro/hull_cad.lay` providing:
+    Compiled C99 driver for `lam_cad/hull_cad.lay` providing:
       - Constant-displacement parametric cruiser curve network `targets(theta_hull)` + analytic `dT/dTheta`
       - Frozen physical arc-length metric thin-plate SPD fairing system `(sysX, sysY, sysZ, cProjW)`
       - `@grad hull_vbs_solve_f64` & `.vjp`
@@ -449,8 +449,8 @@ class VariationalHullCadEngine:
         self.cSide = np.ones(len(self.cU), dtype=np.int32)
         self.NC = len(self.cU)
 
-        # Compile all needed C99 shared libraries from `lam_hydro/hull_cad.lay`
-        corpus = os.path.join(ROOT, "lam_hydro", "hull_cad.lay")
+        # Compile all needed C99 shared libraries from `lam_cad/hull_cad.lay`
+        corpus = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
         c_dp = ctypes.POINTER(ctypes.c_double)
         c_i32p = ctypes.POINTER(ctypes.c_int32)
         c_u32p = ctypes.POINTER(ctypes.c_uint32)

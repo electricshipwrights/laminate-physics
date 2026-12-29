@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Validation, `network-surface` Parity Suite, Fixture Generator, & Metal GPU Benchmark for
-`lam_hydro/hull_cad.lay` (Variational Bicubic B-Spline Hull CAD + Direct Newton SDF Baker).
+`lam_cad/hull_cad.lay` (Variational Bicubic B-Spline Hull CAD + Direct Newton SDF Baker).
 
 Verifies:
   1. Exact numerical parity against sibling `../network-surface` (`setupParametricVariationalSurface`
@@ -15,7 +15,7 @@ Verifies:
   3. Live Apple Silicon Metal GPU direct 2x2 B-spline Newton SDF baking (`hull_vbs_sdf_bake_f64`)
      throughput and exact parity vs `network-surface`'s `createSolidSDF`.
   4. Watertight STL audit of `hull_vbs_watertight_tris_f32` (`0` open/non-manifold edges).
-  5. Deterministic compact CI fixtures `lam_hydro/problems_hull_cad.json` for all 10 kernels
+  5. Deterministic compact CI fixtures `lam_cad/problems_hull_cad.json` for all 10 kernels
      (including exhaustive G4 central-FD `@grad` tests on `hull_vbs_solve_f64` & `hull_vbs_eval_f64`).
 
 Usage:
@@ -65,7 +65,7 @@ def enc_v3(v) -> dict:
     return enc_pair([float(v[0]), float(v[1]), float(v[2])])
 
 
-# ---- C99 ctypes structs matching `lam_hydro/hull_cad.lay` ----
+# ---- C99 ctypes structs matching `lam_cad/hull_cad.lay` ----
 class Vec3F64(ctypes.Structure):
     _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
 
@@ -485,7 +485,7 @@ def run_hull_cad_pipeline_c(libs: dict, ref: dict):
 
 def benchmark_gpu_bspline_sdf_bake(lam_bin: str, ctrl_np: np.ndarray, ctrl_buf, uK: np.ndarray, vK: np.ndarray, ref: dict, bk: dict) -> dict:
     """Compile `hull_vbs_sdf_bake_f64` to Apple Silicon Metal GPU and benchmark exact Newton SDF baking."""
-    corpus = os.path.join(ROOT, "lam_hydro", "hull_cad.lay")
+    corpus = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
     nx, ny, nz = bk["dims"]
     ox, oy, oz = bk["origin"]
     hx, hy, hz = bk["spacing"]
@@ -657,7 +657,7 @@ int main(int argc, char** argv) {{
 
 
 def generate_compact_fixtures(libs: dict, out_path: str):
-    """Generate compact deterministic CI fixtures `lam_hydro/problems_hull_cad.json` for all 10 kernels."""
+    """Generate compact deterministic CI fixtures `lam_cad/problems_hull_cad.json` for all 10 kernels."""
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_i32p = ctypes.POINTER(ctypes.c_int32)
     c_u32p = ctypes.POINTER(ctypes.c_uint32)
@@ -968,7 +968,7 @@ def main():
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
-    corpus = os.path.join(ROOT, "lam_hydro", "hull_cad.lay")
+    corpus = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_i32p = ctypes.POINTER(ctypes.c_int32)
     c_u32p = ctypes.POINTER(ctypes.c_uint32)
@@ -1031,13 +1031,13 @@ def main():
         libs["pullback"].argtypes = [ctypes.c_int32] * 4 + [c_i32p, c_dp, c_dp, ctypes.POINTER(VbsSdfHitC), c_dp, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(Vec3F64), c_u32p]
 
         if args.gen_fixtures:
-            generate_compact_fixtures(libs, os.path.join(ROOT, "lam_hydro", "problems_hull_cad.json"))
+            generate_compact_fixtures(libs, os.path.join(ROOT, "lam_cad", "problems_hull_cad.json"))
 
         results = {}
         if os.path.isdir(NS_ROOT):
             hull_ids = ["warped-planing", "fading-chine", "plumb-stem"]
             refs = extract_network_surface_refs(hull_ids)
-            print("\n=== `lam_hydro/hull_cad.lay` Parity vs `../network-surface` (`HULL_ZOO`) ===")
+            print("\n=== `lam_cad/hull_cad.lay` Parity vs `../network-surface` (`HULL_ZOO`) ===")
             for hid in hull_ids:
                 ref = refs[hid]
                 solved = run_hull_cad_pipeline_c(libs, ref)

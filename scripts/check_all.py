@@ -44,7 +44,7 @@ CORPORA: list[tuple[str, str, str]] = [
     # older `.lay` fold analysis unrolls the foil's Newton loops and overflows the SSA budget.
     ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json"),
     ("lam_hydro", "hydrostatics.lay", "problems.json"),
-    ("lam_hydro", "hull_cad.lay", "problems_hull_cad.json"),
+    ("lam_cad", "hull_cad.lay", "problems_hull_cad.json"),
     ("lam_froude", "froude.lay", "problems.json"),
     ("lam_froude", "froude_stage1.lay", "problems_stage1.json"),
     ("lam_les", "les.lay", "problems.json"),
@@ -63,7 +63,7 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_hullwave", "hullwave_surface.lay", "problems_surface.json"),
     ("lam_hullwave", "hullwave_vlm.lay", "problems_vlm.json"),
     ("lam_hullwave", "prop_vlm_grad.lay", "problems_prop_grad.json"),
-    ("lam_hullwave", "prop_cad.lay", "problems_prop_cad.json"),
+    ("lam_cad", "prop_cad.lay", "problems_prop_cad.json"),
     ("lam_hullwave", "self_propulsion.lay", "problems_self_propulsion.json"),
     ("lam_hullwave", "hullwave_vlm_grad.lay", "problems_vlm_grad.json"),
 ]

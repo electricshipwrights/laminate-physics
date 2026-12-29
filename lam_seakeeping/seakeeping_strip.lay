@@ -3,7 +3,7 @@
 // (`.lamp` / Metal GPU / C99 / Swift 6 / `@grad`).
 //
 // Operates on arbitrary hull cross-section station tables `StripStation[NS]` (analytic Wigley I-IV,
-// ITTC S-175 / KCS offset tables, or sections sliced directly from `lam_hydro/hull_cad.lay`),
+// ITTC S-175 / KCS offset tables, or sections sliced directly from `lam_cad/hull_cad.lay`),
 // vectorizing across arbitrary `(frequency, heading)` query tables `StripWaveQuery[NF]` via
 // tiled `reduce2d` passes with full reverse-mode `@grad` differentiation.
 //

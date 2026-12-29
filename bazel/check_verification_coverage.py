@@ -190,7 +190,7 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         "Propeller CAD/VLM (@grad) and coupled actuator-disk self-propulsion governor (@grad)",
         ("prop_cad_bspline_fit_f64", "prop_vlm_eval_f64", "sp_operating_point_f64", "sp_disk_sample_f64", "sp_disk_inject_f64", "sp_coupled_governor_step_f64"),
         ("scripts/validate_prop_cad_and_sdf_bake.py", "scripts/validate_self_propulsion.py"),
-        ("lam_hullwave/problems_prop_cad.json", "lam_hullwave/problems_prop_grad.json", "lam_hullwave/problems_self_propulsion.json"),
+        ("lam_cad/problems_prop_cad.json", "lam_hullwave/problems_prop_grad.json", "lam_hullwave/problems_self_propulsion.json"),
     ),
     PipelineCombo(
         "les_periodic_and_sdf_cutcell",
@@ -211,18 +211,18 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
     PipelineCombo(
         "hydro_cad_and_roll_opt_grad",
         "lam_hydro",
-        "Hydrostatics/GZ, variational B-spline hull CAD, and @grad roll-damping co-design",
-        ("m1_hull_hydro_bml", "g5_batch_2dof_eq", "hull_vbs_solve_f64", "hull_vbs_eval_f64", "hull_vbs_roll_hydro_f64"),
+        "Closed-mesh SE(3) hydrostatics/GZ, variational B-spline hull CAD, and @grad roll-damping co-design",
+        ("hydro_mesh_eval", "hydro_mesh_eq_2dof", "hydro_mesh_gz_curve", "hull_vbs_solve_f64", "hull_vbs_eval_f64", "hull_vbs_roll_hydro_f64"),
         ("scripts/run_validation.py", "scripts/validate_hull_cad.py"),
-        ("lam_hydro/problems.json", "lam_hydro/problems_hull_cad.json", "lam_hydro/problems_hull_roll_opt.json", "scripts/test_hydro_p1_9.py"),
+        ("lam_hydro/problems.json", "lam_cad/problems_hull_cad.json", "lam_hydro/problems_hull_roll_opt.json", "scripts/test_hydro_p1_9.py"),
     ),
     PipelineCombo(
-        "kochin_froude_and_ad",
-        "lam_kochin",
-        "Thin-ship Kochin wave resistance, Kelvin wake, Katz-Plotkin/Froude BEM & reverse @grad",
-        ("k1_quad_gauss9", "k3_kochin_spectrum", "k4_wave_resistance", "k5_kelvin_wake", "f2_katz_plotkin_4img", "f7_quad_1img", "kochinMeshRw"),
-        ("scripts/run_validation.py", "scripts/validate_kelvin_wake.py"),
-        ("lam_kochin/problems.json", "lam_froude/problems.json", "lam_ad/problems.json"),
+        "froude_panel_bem",
+        "lam_froude",
+        "Hess-Smith / Katz-Plotkin 3D constant-source & doublet panel influence BEM with method of images",
+        ("f2_katz_plotkin_4img", "f7_quad_1img"),
+        ("scripts/run_validation.py",),
+        ("lam_froude/problems.json",),
     ),
 )
 

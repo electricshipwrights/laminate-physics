@@ -18,7 +18,8 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}`, `hull_cad.lay`, `hull_roll_opt.lay` | Watertight triangle-mesh (`MeshTri[F64]`) + `SE(3)` hydrostatics (volume, $CB$, $S_{\text{wet}}$, $A_{\text{wp}}$, $BM_T$, $BM_L$), 1-DOF/2-DOF equilibrium (`Solver.converge`), free-trim $GZ$ stability curves, variational B-spline hull CAD, and `@grad` roll-damping co-design. |
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}`, `hull_roll_opt.lay` | Watertight triangle-mesh (`MeshTri[F64]`) + `SE(3)` hydrostatics (volume, $CB$, $S_{\text{wet}}$, $A_{\text{wp}}$, $BM_T$, $BM_L$), 1-DOF/2-DOF equilibrium (`Solver.converge`), free-trim $GZ$ stability curves, and `@grad` roll-damping co-design. |
+| [`lam_cad/`](lam_cad/) | `cad_import.lamp`, `hull_cad.lay`, `prop_cad.lay` | Native STEP/IGES/3DM importer, variational bicubic B-spline hull CAD + direct GPU Newton SDF baker, and watertight 3D propeller blade CAD. |
 | [`lam_froude/`](lam_froude/) | `froude`, `froude_stage1` | 1-image and 4-image Katz–Plotkin quad source/doublet panel and trailing-wake influence kernels, `@grad` Jacobians, and split far-field/near-field BEM assembly. |
 | [`lam_hullwave/`](lam_hullwave/) | `hullwave*`, `hullwave_grad*`, `prop_vlm_grad`, `self_propulsion` | 3D nonlinear σ-grid potential flow, 6-DOF seakeeping, dry-transom BC, WLS, VLM hydrofoils & propellers, self-propulsion, and `@grad` shape co-design directly on two-level SDF bricks. |
 
