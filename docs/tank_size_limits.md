@@ -60,7 +60,7 @@ All `interFoam` SDF sweeps below used `if0_sdf_two_level_geom` + `if2_sdf_mom_sa
 
 | Validation Run | Tank | Status |
 |---|---|---|
-| `validate_sdf_grid_convergence.py` Study F (stretched wide Wigley `128×64×48`) | `9.9 × 5.9 × 2.8 m` (`h = 2.06 m`) | **PASS** (`W/L = 2.37, h/L = 0.82, Fn_h = 0.275`) |
+| `validate_sdf_grid_convergence.py` Study F (stretched wide Wigley `128×64×48`) | `9.9 × 5.04 × 2.8 m` fluid (`h = 2.06 m`) | **PASS** (`W_eff/L = 2.02, h/L = 0.82, blk = 0.25%, Fn_h = 0.275`) |
 | `study_sdf_position.py wigley` (`SETTLED_CASES["wigley"]`) | `4.7 × 1.5 × 1.5 m` (`h = 0.80 m`) | **WARNS** as intended (`W/L = 0.57, h/L = 0.32, blk = 2.2%`) |
 | `validate_interfoam_sdf.py` Test 3 & Study C (`wigley`) | `4.7 × 1.5 × 1.5 m` (`1.3 s` regression) | **Opt-out** (legacy start-up regression; Study F covers settled wide-tank drag) |
 | `validate_interfoam_sdf.py` Test 2 & Studies D/E (`h105`) | `3.84 × 1.92 × 1.92 m` (`h = 1.00 m`) | **Opt-out** (lifting foil + strut benchmark: projected foil blockage & `Fn_h = 0.62`) |

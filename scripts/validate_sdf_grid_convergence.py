@@ -158,6 +158,7 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         chunk = round(SAMPLE_S / dt)
         run(pipe_dir, "pipe_metal", state_in, state_out, round(settle_s / dt))
         append_tail(state_out, state_in, dims, cfg)
+        vol_settle, _, _ = diag()
         samples = []
         for _ in range(round(average_s / SAMPLE_S)):
             run(pipe_dir, "pipe_metal", state_in, state_out, chunk)
@@ -167,7 +168,8 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         _, drag, fz = np.mean(samples, axis=0)
         halves = tuple(float(np.mean([s[1] for s in part])) for part in (samples[:half], samples[half:]))
         dvol = 100.0 * abs(samples[-1][0] - vol0) / vol0
-        dvol_win = 100.0 * abs(samples[-1][0] - samples[0][0]) / vol0
+        win_vols = [vol_settle, *(s[0] for s in samples)]
+        dvol_win = 100.0 * (max(win_vols) - min(win_vols)) / vol0
         yield SettledForces(shift, float(drag), float(fz - buoyancy), halves, dvol, dvol_win)
 
 
@@ -178,8 +180,8 @@ def settled_wigley_wide_stretched(
 ) -> tuple[SettledForces, float, float]:
     """
     Settled Fn = 0.25 Wigley hull in a deep, wide rectilinear stretched open-water tank
-    (`128x64x48 = 393,216` cells, `W/L = 2.37`, `h/L = 0.82`, `Fn_h = 0.275`, `B/dy = 15.6`,
-    `T/dz = 10.4`) using the preferred stretched sharp-GCIBM + 5-level MG pipeline.
+    (`128x64x48 = 393,216` cells, fluid `W/L = 2.02`, `h/L = 0.82`, `Fn_h = 0.275`,
+    `B/dy = 15.6`, `T/dz = 10.4`) using the preferred stretched sharp-GCIBM + 5-level MG pipeline.
 
     Returns `(SettledForces, rest_buoy_err_pct, rest_fx_N)`.
     """
@@ -192,7 +194,7 @@ def settled_wigley_wide_stretched(
     cy, wy, fy_faces = make_stretched_axis(ny, -0.18, 0.18, 0.016, max_ratio=1.18, snap_face=0.0)
     cz, wz, fz_faces = make_stretched_axis(nz, -0.22, 0.08, 0.015, n_hi=8, max_ratio=1.18, snap_face=0.0)
     pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
-    W = float(fy_faces[-1] - fy_faces[0])
+    W = float(fy_faces[-2] - fy_faces[1])
     H = float(-fz_faces[1])
     fn_h = speed / math.sqrt(GRAV * H)
     assert W / L >= 1.0 and H / L >= 0.45 and fn_h <= 0.55, (
@@ -215,15 +217,15 @@ def settled_wigley_wide_stretched(
     )
     compile_pipeline(lam_bin, IF_CORPUS, sched, n, pipe_dir)
 
+    # Periodic x-channel with wave-absorbing sponges ramping to i = 0 and i = nx - 1
+    # (matches open-water towing tanks across validate_interfoam_sdf / validate_literature_viscous).
     bc = np.zeros(dims, dtype=np.float32)
-    for i in range(1, 13):
-        s = 1.0 - (i - 0.5) / 12.0
+    for i in range(12):
+        s = 1.0 - (i + 0.5) / 12.0
         bc[i, :, :] = np.maximum(bc[i, :, :], 0.65 * s * s)
-    for i in range(nx - 13, nx - 1):
-        s = 1.0 - (nx - 2 - i + 0.5) / 12.0
+    for i in range(nx - 12, nx):
+        s = 1.0 - (nx - 1 - i + 0.5) / 12.0
         bc[i, :, :] = np.maximum(bc[i, :, :], 0.65 * s * s)
-    bc[0, :, :] = -1.0
-    bc[-1, :, :] = -1.0
     bc[:, 0, :] = -1.0
     bc[:, -1, :] = -1.0
     bc[:, :, 0] = -1.0
@@ -255,7 +257,9 @@ def settled_wigley_wide_stretched(
         np.array([nx, ny, nz, 0.65], dtype=np.float32).tofile(f)
     subprocess.run([os.path.join(geom_dir, "bench_metal"), g_in, g_out, "1"], check=True, capture_output=True)
     st0 = np.fromfile(g_out, dtype=np.float32).reshape(dims + (18,))
-    st0[st0[..., 4] <= 0.0, 6:9] = 0.0
+    solid_mask = st0[..., 4] <= 0.0
+    st0[solid_mask, 1] = 0.0
+    st0[solid_mask, 6:9] = 0.0
 
     tail = np.array([nx, ny, nz, *cfg], dtype=np.float32)
     st_in, st_out, diag_out = os.path.join(work, "in.bin"), os.path.join(work, "out.bin"), os.path.join(work, "diag.bin")
@@ -279,6 +283,7 @@ def settled_wigley_wide_stretched(
         tail.tofile(f)
     subprocess.run([os.path.join(pipe_dir, "pipe_metal"), st_in, st_out, str(round(settle_s / dt))], check=True, capture_output=True)
     cur = np.fromfile(st_out, dtype=np.float32)
+    vol_settle, _, _ = run_diag(cur)
     n_samps = 40
     chunk = round((average_s / n_samps) / dt)
     samples = []
@@ -294,7 +299,8 @@ def settled_wigley_wide_stretched(
     _, drag, fz = np.mean(samples, axis=0)
     halves = tuple(float(np.mean([s[1] for s in part])) for part in (samples[:half], samples[half:]))
     dvol = 100.0 * abs(samples[-1][0] - vol0) / vol0
-    dvol_win = 100.0 * abs(samples[-1][0] - samples[0][0]) / vol0
+    win_vols = [vol_settle, *(s[0] for s in samples)]
+    dvol_win = 100.0 * (max(win_vols) - min(win_vols)) / vol0
     return SettledForces(0.0, float(drag), float(fz - buoyancy), halves, dvol, dvol_win), float(buoy_err_pct), float(rest_fx)
 
 
@@ -779,6 +785,12 @@ def main():
         for k, v in conv_records["study_f"].items():
             if not v["dvol_pct"] <= bounds["study_f_dvol_pct_max"]:
                 violations.append(f"Study F {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_f_dvol_pct_max']:.2f}%")
+            buoy_f_max = bounds.get("study_f_buoy_err_pct_max")
+            if buoy_f_max is not None and not abs(v["buoy_err_pct"]) <= buoy_f_max:
+                violations.append(f"Study F {k} |buoy_err|={abs(v['buoy_err_pct']):.2f}% > {buoy_f_max:.2f}%")
+            rest_fx_f_max = bounds.get("study_f_rest_fx_max")
+            if rest_fx_f_max is not None and not abs(v["rest_fx_N"]) <= rest_fx_f_max:
+                violations.append(f"Study F {k} |rest_fx|={abs(v['rest_fx_N']):.2e} N > {rest_fx_f_max:.2e} N")
             if not (bounds["study_f_ct_min"] <= v["ct"] <= bounds["study_f_ct_max"]):
                 violations.append(f"Study F {k} settled Ct={v['ct']:.5f} outside [{bounds['study_f_ct_min']}, {bounds['study_f_ct_max']}]")
         if known_failures:
