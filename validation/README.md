@@ -31,9 +31,25 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 ---
 
+## Verification vs. Validation Taxonomy
+
+Following **Oberkampf & Trucano (2002)** (*Verification and Validation in Computational Fluid Dynamics*, SAND2002-0529 / AIAA G-077-1998), the observable validation comparison error between experiment and discrete simulation decomposes into four components:
+
+$$\Delta_{\text{val}} = u_{\text{exp}} - u_{\text{discrete}} = \underbrace{(u_{\text{exp}} - u_{\text{nature}})}_{E_1:\text{ experimental}} + \underbrace{(u_{\text{nature}} - u_{\text{exact}})}_{E_2:\text{ physical model}} + \underbrace{(u_{\text{exact}} - u_{h,\tau\to 0})}_{E_3:\text{ discrete formulation}} + \underbrace{(u_{h,\tau\to 0} - u_{h,\tau,I,C})}_{E_4:\text{ solution \& code}}$$
+
+Every suite and check in `scripts/scorecard_suites.py` is classified into one of three categories:
+
+1. **Code Verification (`code_verification`)** — *"Are we solving the equations right?"* Bounds $E_3$ and code-side $E_4$ (bugs, boundary conditions, C99/Metal parity, `@grad`/FD parity) against exact analytical solutions, spectral DNS, manufactured solutions, conservation invariants, and **cross-code comparisons** (OpenFOAM v2512, Capytaine, strip theory, Chine port baselines). Cross-code comparisons test implementation consistency and are always verification, never empirical validation.
+2. **Solution Verification (`solution_verification`)** — Quantifies acknowledged numerical error $E_4$ on specific calculations (spatial/temporal grid refinement, observed convergence order $\tilde{p}$, Richardson/GCI bounds, iterative residual sensitivity, domain-size sensitivity).
+3. **Empirical Validation (`empirical_validation`)** — *"Are we solving the right equations?"* Compares verified numerical solutions against **physical experiments only** (towing tank, water/wind tunnel, drop test, full-scale trials) to assess physical model fidelity ($E_2$) relative to experimental uncertainty ($E_1$).
+
+Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines measure **code stability** against recorded baselines; accuracy targets in [`baselines.json`](baselines.json) (`future_phase_gates`, `scorecard_targets`) are **qualification goals** for engineering accuracy and are tracked separately in [`SCORECARD.md`](SCORECARD.md).
+
+---
+
 ## Scorecard
 
-[`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement. For the dedicated 3D water-tunnel & viscous hydrofoil comparison study (`U1_urans_foil` & Zarruk et al. 2014 AMC NACA 0009 vs. body-fitted OpenFOAM `k-ω SST`), see [`HYDROFOIL_VALIDATION_REPORT.md`](HYDROFOIL_VALIDATION_REPORT.md).
+[`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver, split into **Verification (Code & Solution Verification)** and **Empirical Validation (Physical Experiments)**: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement. For the dedicated 3D water-tunnel & viscous hydrofoil comparison study (`U1_urans_foil` & Zarruk et al. 2014 AMC NACA 0009 vs. body-fitted OpenFOAM `k-ω SST`), see [`HYDROFOIL_VALIDATION_REPORT.md`](HYDROFOIL_VALIDATION_REPORT.md).
 
 ```bash
 python3 scripts/scorecard.py all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
@@ -120,9 +136,9 @@ Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/
 
 ---
 
-## Hummingbird (NACRA F18) OpenFOAM v2512 Cross-Code Benchmark (`scripts/validate_hummingbird.py`, [web](https://electricshipwrights.github.io/laminate-physics/hummingbird.html))
+## Hummingbird (NACRA F18) OpenFOAM v2512 Cross-Code Verification Benchmark (`scripts/validate_hummingbird.py`, [web](https://electricshipwrights.github.io/laminate-physics/hummingbird.html))
 
-Cross-code CFD benchmark extracted from Electric Shipwrights' open Hummingbird (NACRA F18) catamaran study (`validation/literature/hummingbird_openfoam.json`: $L=5.488\text{ m}$, $B_{\text{demi}}=0.370\text{ m}$, $T=0.241\text{ m}$, spacing $S=2.211\text{ m}$, mass $520.2\text{ kg}$ at $\rho=1025\text{ kg/m}^3$, $U=6.0\text{ m/s}$, $F_n=0.818$). Primary calm-water bare-hull reference: OpenFOAM v2512 `interFoam` (`kOmegaSST`, 2.83M cells, 3 inflation layers, $y^+\approx 26$), `w6_m2` fixed attitude (`Fx = 374.79 N` = `145.51 N` pressure + `229.28 N` viscous, `Fz_dyn = -565.2 N`), plus free 2-DOF calm trim (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`), meshed foil+strut calm (`wv_aft_z12_T630`), regular head-wave seakeeping ($H=0.36\text{ m}, T=2.4\text{ s}$, bare `wv_fwd_waves` + foil-stabilized + Ventus meshed cross-check + parametric foil/inertia/speed matrix), and isolated T-foil+strut `simpleFoam` RANS polars.
+Cross-code CFD verification benchmark (classified under `code_verification` in `SCORECARD.md`, not empirical validation) extracted from Electric Shipwrights' open Hummingbird (NACRA F18) catamaran study (`validation/literature/hummingbird_openfoam.json`: $L=5.488\text{ m}$, $B_{\text{demi}}=0.370\text{ m}$, $T=0.241\text{ m}$, spacing $S=2.211\text{ m}$, mass $520.2\text{ kg}$ at $\rho=1025\text{ kg/m}^3$, $U=6.0\text{ m/s}$, $F_n=0.818$). Primary calm-water bare-hull reference: OpenFOAM v2512 `interFoam` (`kOmegaSST`, 2.83M cells, 3 inflation layers, $y^+\approx 26$), `w6_m2` fixed attitude (`Fx = 374.79 N` = `145.51 N` pressure + `229.28 N` viscous, `Fz_dyn = -565.2 N`), plus free 2-DOF calm trim (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`), meshed foil+strut calm (`wv_aft_z12_T630`), regular head-wave seakeeping ($H=0.36\text{ m}, T=2.4\text{ s}$, bare `wv_fwd_waves` + foil-stabilized + Ventus meshed cross-check + parametric foil/inertia/speed matrix), and isolated T-foil+strut `simpleFoam` RANS polars.
 
 | ID | Solver / Benchmark | OpenFOAM v2512 Reference | Laminate Measured Result | Solve Time (cached, Apple Metal / C99) | Status |
 |---|---|---|---|---|---|

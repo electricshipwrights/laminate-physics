@@ -16,6 +16,8 @@
       <a href="../validation.html" class="active" aria-current="page">Validation</a>
       <a href="../hummingbird.html">Hummingbird CFD</a>
       <a href="../sdf-brick.html">SDF Bricks</a>
+      <a href="../hydro-architecture.html">Architecture</a>
+      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
       <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
@@ -33,7 +35,7 @@
 </nav>
 <main>
 <section class="rung-body" id="propulsion">
-<div class="eyebrow">Validation &middot; Rung 6 of 6</div><h1>Rung 6: Propellers &amp; self-propulsion</h1><p class="q">Can the same solvers drive a boat under its own propeller thrust, resolve rotating 3D blades directly — and differentiate through them with <code>@grad</code> to optimize blade shape?</p><p>Four propulsion benchmarks exercise the full pipeline on newly archived towing-tank datasets: a zero-kernel-edit fixed-pitch propeller (FPP) actuator disk coupled into <code>seakeeping</code> on Metal GPU, a blade-resolved rotating 5-blade Vortex-Lattice Method (VLM) solver using unmodified <code>hullwave</code> M7 kernels, a steady cyclic-symmetric <code>@grad</code> propeller VLM kernel (<code>prop_vlm_grad.lay</code>) performing constrained maximum-efficiency blade shape optimization, and a native <code>.lamp</code>/<code>@grad</code> self-propulsion &amp; 3D actuator-disk coupling corpus (<code>self_propulsion.lay</code>) unifying ITTC operating-point solving, exact thrust/torque-conserving disk injection, and PI RPM governing across VM/C99/Metal/Swift.</p>
+<div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 6 of 6</div><h1>Rung 6: Propellers &amp; self-propulsion</h1><p class="q">Can the same solvers drive a boat under its own propeller thrust, resolve rotating 3D blades directly — and differentiate through them with <code>@grad</code> to optimize blade shape?</p><p>Four propulsion benchmarks exercise the full pipeline on newly archived towing-tank datasets: a zero-kernel-edit fixed-pitch propeller (FPP) actuator disk coupled into <code>seakeeping</code> on Metal GPU, a blade-resolved rotating 5-blade Vortex-Lattice Method (VLM) solver using unmodified <code>hullwave</code> M7 kernels, a steady cyclic-symmetric <code>@grad</code> propeller VLM kernel (<code>prop_vlm_grad.lay</code>) performing constrained maximum-efficiency blade shape optimization, and a native <code>.lamp</code>/<code>@grad</code> self-propulsion &amp; 3D actuator-disk coupling corpus (<code>self_propulsion.lay</code>) unifying ITTC operating-point solving, exact thrust/torque-conserving disk injection, and PI RPM governing across VM/C99/Metal/Swift.</p>
 <div class="figs">
 <figure><h4>Raymarched live GPU solve: self-propelled Tokyo 2015 JBC in head waves (3-DOF, FPP actuator disk)</h4><video autoplay loop muted playsinline controls preload="metadata" poster="../self_propelled_jbc_fpp_preview.png" width="640" height="360"><source src="../video_self_propelled_jbc_fpp.mp4" type="video/mp4"></video><figcaption>Free-running 3-DOF (surge, heave, pitch) Tokyo 2015 JBC bulk carrier (L<sub>pp</sub> = 7.0 m, Fn = 0.142) driven solely by a stern NMRI MP687 FPP actuator disk at constant shaft RPM (16.33 rps, zero tow rope or surge spring) in H = 0.18 m, λ = L head waves (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_self_propelled_fpp.py"><code>demo_self_propelled_fpp.py</code></a>, 176×32×36 Metal GPU, 1.81 s raymarch).</figcaption>
 </figure>

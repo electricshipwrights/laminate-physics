@@ -4,6 +4,27 @@ exports_files([
     "requirements.txt",
 ])
 
+# Convenience aliases for the unified cross-platform Rust CLI (`lamx`).
+# Build/install onto `$PATH` (~/.local/bin/lamx) with:
+#   bazel run -c opt //:install_lamx -- --install-skill agents
+alias(
+    name = "lamx",
+    actual = "//crates/lamx:lamx",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "lamx_dist",
+    actual = "//crates/lamx:lamx_dist",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "install_lamx",
+    actual = "//crates/lamx:install_lamx",
+    visibility = ["//visibility:public"],
+)
+
 # All 25 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
 # Build with: bazel build --repo_env=LAM_BIN=/path/to/lam //:studio_lamps
 # Every bundle listed here needs a sibling `<pkg>/<name>.guide.md`, which ships inside the plugin as `guide.md`

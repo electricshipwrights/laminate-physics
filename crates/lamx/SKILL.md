@@ -1,17 +1,32 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless CFD/wave PNG & ParaView .vtr rendering, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
 
 Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) for multi-step jobs: it keeps `Runtime`, compiled Metal PSOs, and typed `$step_id` artifacts in memory across steps with zero startup or disk-serialization overhead. Use standalone `lamx <domain> <verb>` commands for quick one-off inspections.
 
+## 0. Install & Diagnostics
+
+```bash
+# Install standalone `lamx` + validation data onto `$PATH` (~/.local/bin/lamx)
+bazel run -c opt //:install_lamx -- --install-skill agents
+
+# Check active GPU/CPU backend, validation data discovery, ffmpeg & Lam Studio
+lamx doctor
+lamx --json doctor
+
+# Print or install this embedded SKILL.md from any directory (no repo checkout needed)
+lamx skill
+lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir <path>`
+```
+
 ## 1. Discover Capabilities, Guides & Schemas
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | view | all)
+lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 ```
 
@@ -82,12 +97,18 @@ lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
 lamx --json seakeeping irregular --preset s175 --hs 4.0 --tp 10.0 --heading-deg 135 --speed 8.0
 lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
-lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0 --wave-amp 0.02
-lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40
-lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20
+lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0 --wave-amp 0.02 --vtr /tmp/study/tank.vtr --field-out /tmp/study/tank --wave-out /tmp/study/wake --iso-stl /tmp/study/free_surface.stl
+lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 60 --speed 1.0 --hs 0.06 --tp 1.5 --spread-deg 15 --free-heave-pitch --frame-every 5 --layout split --apng /tmp/study/irreg_sea.apng --storyboard /tmp/study/irreg_storyboard.png
+lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40 --vtr /tmp/study/tgv.vtr
+lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20 --vtr /tmp/study/marin.vtr --field-out /tmp/study/marin
 lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 --stretched -o /tmp/study/amc_polar.table.json
+lamx --json render sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --ssaa 2 --show-lines -o /tmp/study/hull_wake.png
+lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coord 0.0 -o /tmp/study/slice_alpha.png
+lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
+lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast
 lamx view status
+lamx view sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --mode shaded --show-lines
 ```

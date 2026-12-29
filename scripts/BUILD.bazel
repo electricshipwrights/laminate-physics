@@ -3,6 +3,7 @@ load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "install_lamx.py",
     "lam_sim.py",
     "lam_cli.py",
     "lam_cache.py",

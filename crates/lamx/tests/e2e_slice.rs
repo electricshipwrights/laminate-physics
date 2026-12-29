@@ -1166,3 +1166,443 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cfd_free_surface_viz_and_render_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_viz_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Full in-memory CFD -> 2D slice PNG + wave heatmap PNG + 3D raymarched hull+wave PNG
+    // + Surface Nets free-surface STL + ParaView .vtr export workflow!
+    let viz_wf = tmp.join("viz.workflow.toml");
+    let viz_out = tmp.join("viz_outputs");
+    fs::write(
+        &viz_wf,
+        r#"
+name = "e2e_cfd_free_surface_viz"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "hull.sdf"
+
+[[step]]
+op = "seakeeping.tank"
+id = "tank"
+brick = "$hull"
+dx = 0.20
+steps = 3
+u_inf = 0.6
+wave_amp_m = 0.02
+wavelength_m = 1.6
+vtr = "tank.vtr"
+field_out = "tank"
+wave_out = "wake"
+iso_stl = "free_surface_direct.stl"
+
+[[step]]
+op = "render.slice"
+id = "slice_alpha"
+field = "$tank"
+scalar = "alpha"
+axis = "y"
+coord = 0.0
+width = 240
+out = "slice_alpha.png"
+
+[[step]]
+op = "render.slice"
+id = "slice_umag"
+field = "$tank"
+scalar = "u_mag"
+axis = "y"
+coord = 0.0
+width = 240
+out = "slice_umag.png"
+
+[[step]]
+op = "render.wave"
+id = "wave_map"
+wave = "$tank"
+width = 240
+out = "wave_eta.png"
+
+[[step]]
+op = "render.sdf"
+id = "hull_3d"
+brick = "$hull"
+wave = "$tank"
+mode = "shaded"
+width = 160
+height = 100
+ssaa = 2
+show_lines = true
+out = "hull_wave_3d.png"
+
+[[step]]
+op = "render.isosurface"
+id = "iso"
+field = "$tank"
+scalar = "alpha"
+iso = 0.5
+stl = "free_surface_step.stl"
+"#,
+    )
+    .unwrap();
+
+    let run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            viz_wf.to_str().unwrap(),
+            "--out-dir",
+            viz_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "viz workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let steps = parsed["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 7);
+    assert!(steps[6]["result"]["triangles"].as_u64().unwrap() > 10);
+
+    // Check PNG magic headers for all 4 rendered images
+    for png_name in [
+        "slice_alpha.png",
+        "slice_umag.png",
+        "wave_eta.png",
+        "hull_wave_3d.png",
+    ] {
+        let bytes = fs::read(viz_out.join(png_name)).expect(png_name);
+        assert!(bytes.len() > 200, "{png_name} too small");
+        assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "{png_name}");
+    }
+
+    // Check ParaView .vtr XML and free-surface STLs
+    let vtr_txt = fs::read_to_string(viz_out.join("tank.vtr")).unwrap();
+    assert!(vtr_txt.contains("<RectilinearGrid"));
+    assert!(vtr_txt.contains("Name=\"alpha\""));
+    assert!(vtr_txt.contains("Name=\"vorticity_mag\""));
+    assert!(viz_out.join("free_surface_direct.stl").is_file());
+    assert!(viz_out.join("free_surface_step.stl").is_file());
+
+    // Check `lamx artifact inspect` on `.field.json` and `.wave.json`
+    let insp_f = Command::new(&bin)
+        .args([
+            "--json",
+            "artifact",
+            "inspect",
+            viz_out.join("tank.field.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(insp_f.status.success(), "{}", String::from_utf8_lossy(&insp_f.stderr));
+    let f_json: serde_json::Value = serde_json::from_slice(&insp_f.stdout).unwrap();
+    assert_eq!(f_json["kind"], "volume_field");
+
+    let insp_w = Command::new(&bin)
+        .args([
+            "--json",
+            "artifact",
+            "inspect",
+            viz_out.join("wake.wave.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(insp_w.status.success(), "{}", String::from_utf8_lossy(&insp_w.stderr));
+    let w_json: serde_json::Value = serde_json::from_slice(&insp_w.stdout).unwrap();
+    assert_eq!(w_json["kind"], "wave_field");
+
+    // Check standalone CLI `lamx render slice` from saved `.field.json`
+    let cli_slice = viz_out.join("cli_slice.png");
+    let r_cli = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "slice",
+            viz_out.join("tank.field.json").to_str().unwrap(),
+            "--field",
+            "vorticity_mag",
+            "--axis",
+            "y",
+            "--width",
+            "200",
+            "-o",
+            cli_slice.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(r_cli.status.success(), "{}", String::from_utf8_lossy(&r_cli.stderr));
+    let cli_bytes = fs::read(&cli_slice).unwrap();
+    assert_eq!(&cli_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    // Check JONSWAP 32-component irregular sea + free 2-DOF heave/pitch + split 3D/2D APNG & storyboard!
+    let irreg_apng = viz_out.join("irreg_sea.apng");
+    let irreg_sb = viz_out.join("irreg_storyboard.png");
+    let r_irreg = Command::new(&bin)
+        .args([
+            "--json",
+            "seakeeping",
+            "tank",
+            "--brick",
+            viz_out.join("hull.sdf.json").to_str().unwrap(),
+            "--dx",
+            "0.22",
+            "--steps",
+            "4",
+            "--speed",
+            "0.6",
+            "--hs",
+            "0.04",
+            "--tp",
+            "1.4",
+            "--spread-deg",
+            "15",
+            "--free-heave-pitch",
+            "--frame-every",
+            "2",
+            "--layout",
+            "split",
+            "--video-width",
+            "160",
+            "--video-height",
+            "100",
+            "--apng",
+            irreg_apng.to_str().unwrap(),
+            "--storyboard",
+            irreg_sb.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_irreg.status.success(),
+        "irregular sea video CLI failed:\n{}",
+        String::from_utf8_lossy(&r_irreg.stderr)
+    );
+    let irreg_json: serde_json::Value = serde_json::from_slice(&r_irreg.stdout).unwrap();
+    assert_eq!(irreg_json["video"]["frame_count"].as_u64(), Some(2));
+    let apng_bytes = fs::read(&irreg_apng).unwrap();
+    assert_eq!(&apng_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert!(apng_bytes.windows(4).any(|w| w == b"acTL"));
+    let sb_bytes = fs::read(&irreg_sb).unwrap();
+    assert_eq!(&sb_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    // Verify `workflow.toml` deserializes `layout = "3d"`, `"slice"`, and `"split"` cleanly
+    let wf_layouts = tmp.join("layouts.workflow.toml");
+    fs::write(
+        &wf_layouts,
+        r#"
+name = "layout_serde_check"
+
+[[step]]
+op = "hull.solve"
+id = "h"
+preset = "wigley"
+bake_direct_sdf = true
+h_fine = 0.12
+
+[[step]]
+op = "seakeeping.tank"
+id = "t1"
+brick = "$h"
+layout = "3d"
+apng = "t1.apng"
+
+[[step]]
+op = "seakeeping.tank"
+id = "t2"
+layout = "slice"
+storyboard = "t2.png"
+
+[[step]]
+op = "seakeeping.tank"
+id = "t3"
+brick = "$h"
+layout = "split"
+free_heave_pitch = true
+video_width = 96
+apng = "t3.apng"
+[step.irregular_sea]
+hs_m = 0.05
+tp_s = 1.5
+"#,
+    )
+    .unwrap();
+    let dry = Command::new(&bin)
+        .args(["run", wf_layouts.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "workflow layout serde dry-run failed:\n{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+
+    // 14. Embedded `lamx skill`, `lamx doctor`, relocatable `lamx-dist.tar.gz`, and standalone prefix install
+    let r_skill = Command::new(&bin)
+        .args(["--json", "skill"])
+        .output()
+        .unwrap();
+    assert!(
+        r_skill.status.success(),
+        "lamx skill failed:\n{}",
+        String::from_utf8_lossy(&r_skill.stderr)
+    );
+    let skill_json: serde_json::Value = serde_json::from_slice(&r_skill.stdout).unwrap();
+    assert_eq!(skill_json["name"].as_str(), Some("laminate-physics-cli"));
+    let skill_md = skill_json["skill_markdown"].as_str().unwrap();
+    assert!(skill_md.contains("name: laminate-physics-cli"));
+    assert!(skill_md.contains("lamx --json run"));
+
+    let skill_dir = tmp.join("custom_skill");
+    let r_skill_install = Command::new(&bin)
+        .args([
+            "--json",
+            "skill",
+            "--dir",
+            skill_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_skill_install.status.success(),
+        "lamx skill --dir failed:\n{}",
+        String::from_utf8_lossy(&r_skill_install.stderr)
+    );
+    let installed_skill = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+    assert_eq!(installed_skill, skill_md);
+
+    // Conflicting `--target` + `--dir` must fail fast
+    let r_conflict = Command::new(&bin)
+        .args([
+            "skill",
+            "--target",
+            "claude",
+            "--dir",
+            skill_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!r_conflict.status.success());
+
+    // `--target claude` implies `--install` (no need to pass `--install` separately)
+    let fake_home = tmp.join("fake_home");
+    fs::create_dir_all(&fake_home).unwrap();
+    let r_target_install = Command::new(&bin)
+        .env("HOME", &fake_home)
+        .args(["--json", "skill", "--target", "claude"])
+        .output()
+        .unwrap();
+    assert!(
+        r_target_install.status.success(),
+        "lamx skill --target claude failed:\n{}",
+        String::from_utf8_lossy(&r_target_install.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fake_home.join(".claude/skills/laminate-physics-cli/SKILL.md")).unwrap(),
+        skill_md
+    );
+
+    let r_doc = Command::new(&bin)
+        .args(["--json", "doctor", "--strict"])
+        .output()
+        .unwrap();
+    assert!(
+        r_doc.status.success(),
+        "lamx doctor --strict failed:\n{}",
+        String::from_utf8_lossy(&r_doc.stderr)
+    );
+    let doc_json: serde_json::Value = serde_json::from_slice(&r_doc.stdout).unwrap();
+    assert_eq!(doc_json["version"].as_str(), Some("0.1.0"));
+    assert!(doc_json["active_backend"].as_str().is_some());
+    assert!(doc_json["validation_data_root"].as_str().is_some());
+    assert!(doc_json["skill_embedded_bytes"].as_u64().unwrap() > 500);
+
+    // Unpack `lamx-dist.tar.gz` via `scripts/install_lamx.py` into an isolated temp prefix
+    // (exercising both the built-in strict doctor smoke check and `--install-skill agents`).
+    let dist_tar = std::env::var("LAMX_DIST_TAR").expect("LAMX_DIST_TAR env");
+    let install_script = std::env::var("LAMX_INSTALL_SCRIPT").expect("LAMX_INSTALL_SCRIPT env");
+    let prefix = tmp.join("standalone_prefix");
+    let r_inst = Command::new("python3")
+        .env("HOME", &fake_home)
+        .args([
+            &install_script,
+            "--dist-tar",
+            &dist_tar,
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--install-skill",
+            "agents",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_inst.status.success(),
+        "install_lamx.py failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&r_inst.stdout),
+        String::from_utf8_lossy(&r_inst.stderr)
+    );
+
+    let installed_bin = prefix.join("bin").join("lamx");
+    assert!(installed_bin.is_file());
+    assert!(prefix.join("share/lamx/SKILL.md").is_file());
+    assert!(prefix.join("share/lamx/README.txt").is_file());
+    assert!(prefix.join("share/lamx/validation/baselines.json").is_file());
+    assert_eq!(
+        fs::read_to_string(fake_home.join(".agents/skills/laminate-physics-cli/SKILL.md")).unwrap(),
+        skill_md
+    );
+
+    let unrelated_cwd = tmp.join("empty_cwd");
+    fs::create_dir_all(&unrelated_cwd).unwrap();
+    let r_reloc_doc = Command::new(&installed_bin)
+        .current_dir(&unrelated_cwd)
+        .env_remove("BUILD_WORKSPACE_DIRECTORY")
+        .env_remove("TEST_SRCDIR")
+        .env_remove("LAMX_DATA_DIR")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        r_reloc_doc.status.success(),
+        "relocated lamx doctor failed:\n{}",
+        String::from_utf8_lossy(&r_reloc_doc.stderr)
+    );
+    let reloc_doc: serde_json::Value = serde_json::from_slice(&r_reloc_doc.stdout).unwrap();
+    let expected_share = fs::canonicalize(prefix.join("share/lamx")).unwrap();
+    let actual_share =
+        fs::canonicalize(reloc_doc["validation_data_root"].as_str().unwrap()).unwrap();
+    assert_eq!(actual_share, expected_share);
+
+    let r_reloc_val = Command::new(&installed_bin)
+        .current_dir(&unrelated_cwd)
+        .env_remove("BUILD_WORKSPACE_DIRECTORY")
+        .env_remove("TEST_SRCDIR")
+        .env_remove("LAMX_DATA_DIR")
+        .args(["--json", "validate", "run", "hydro_m1"])
+        .output()
+        .unwrap();
+    assert!(
+        r_reloc_val.status.success(),
+        "relocated lamx validate failed:\n{}",
+        String::from_utf8_lossy(&r_reloc_val.stderr)
+    );
+    let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
+    assert_eq!(reloc_val["passed"].as_bool(), Some(true));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

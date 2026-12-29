@@ -331,7 +331,7 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
                 0.0
             };
             let gz = 9.81 * (zcs[iz] - 0.3);
-            s_cells.push(ifg::Tuple2_10 {
+            s_cells.push(ifg::Tuple2_11 {
                 _1: lam_cfd::interfoam::make_sdf_cell(
                     alpha,
                     0.0,

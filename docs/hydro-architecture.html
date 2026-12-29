@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laminate Physics — Unified Hydrodynamic Solver Architecture</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f8fafc, #0b0f17);
+    --surface: light-dark(#ffffff, #111827);
+    --pale: light-dark(#f1f5f9, #151e2e);
+    --ink: light-dark(#0f172a, #e5e9f0);
+    --ink-muted: light-dark(#475569, #94a3b8);
+    --ink-subtle: light-dark(#64748b, #64748b);
+    --border: light-dark(#e2e8f0, #1f2937);
+    --border-strong: light-dark(#cbd5e1, #334155);
+    --accent: #0284c7;
+    --link: light-dark(#0369a1, #7dd3fc);
+    /* Family colors */
+    --pot: light-dark(#0369a1, #38bdf8);
+    --pot-bg: light-dark(#f0f9ff, #0c2236);
+    --pot-bd: light-dark(#bae6fd, #164e63);
+    --vof: light-dark(#0f766e, #2dd4bf);
+    --vof-bg: light-dark(#f0fdfa, #0b2928);
+    --vof-bd: light-dark(#99f6e4, #115e59);
+    --std: light-dark(#4338ca, #a5b4fc);
+    --std-bg: light-dark(#eef2ff, #1b1e3b);
+    --std-bd: light-dark(#c7d2fe, #3730a3);
+    --mf: light-dark(#b45309, #fbbf24);
+    --mf-bg: light-dark(#fffbeb, #2c200b);
+    --mf-bd: light-dark(#fde68a, #78350f);
+    /* Status */
+    --ok-fg: light-dark(#047857, #34d399);
+    --ok-bg: light-dark(#ecfdf5, #062c22);
+    --ok-bd: light-dark(#a7f3d0, #065f46);
+    --warn-fg: light-dark(#b45309, #fbbf24);
+    --warn-bg: light-dark(#fef3c7, #2d2108);
+    --warn-bd: light-dark(#fcd34d, #78350f);
+    --bad-fg: light-dark(#be123c, #fda4af);
+    --bad-bg: light-dark(#ffe4e6, #31101a);
+    --bad-bd: light-dark(#fda4af, #881337);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; min-width: 0; }
+  html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15.5px/1.6 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Site bar */
+  .site-bar {
+    background: #050b16;
+    border-bottom: 1px solid #1e293b;
+    padding: 0.5rem max(4vw, 16px);
+    font-size: 0.84rem;
+  }
+  .site-bar-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .site-brand {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: #f8fafc;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .site-brand .tag {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+  }
+  .site-switch {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    background: rgba(30, 41, 59, 0.75);
+    padding: 0.22rem;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+  }
+  .site-switch a {
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 0.8rem;
+    padding: 0.26rem 0.78rem;
+    border-radius: 999px;
+    color: #cbd5e1;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .site-switch a:hover { color: #ffffff; }
+  .site-switch a.active { background: var(--accent); color: #ffffff; }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(155deg, #07101f 0%, #0c2340 55%, #0a3652 100%);
+    color: #f8fafc;
+    padding: clamp(28px, 4vw, 48px) max(4vw, 16px) clamp(24px, 3vw, 38px);
+    border-bottom: 1px solid #1e3a5f;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: clamp(1.75rem, 3.2vw, 2.55rem);
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+  }
+  .hero .lead {
+    margin: 0;
+    color: #cbd5e1;
+    max-width: 78ch;
+    font-size: 0.98rem;
+  }
+  .toc {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(148, 163, 184, 0.22);
+    font-size: 0.86rem;
+  }
+  .toc a {
+    color: #e2e8f0;
+    text-decoration: none;
+    border-bottom: 1px solid rgba(125, 211, 252, 0.35);
+    padding-bottom: 2px;
+  }
+  .toc a:hover { color: #ffffff; border-color: #7dd3fc; }
+
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .kpi {
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 10px;
+    padding: 12px 15px;
+  }
+  .kpi b {
+    display: block;
+    font-size: 1.38rem;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi span { font-size: 0.8rem; color: #94a3b8; }
+
+  /* Bands & layout */
+  .band {
+    padding: clamp(28px, 4vw, 48px) max(4vw, 16px);
+    border-bottom: 1px solid var(--border);
+  }
+  .band.alt { background: var(--pale); }
+  h2 {
+    margin: 0 0 10px;
+    font-size: clamp(1.3rem, 2.2vw, 1.72rem);
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  h3 {
+    margin: 0 0 8px;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+  }
+  p { margin: 0 0 12px; max-width: 78ch; }
+  p.muted { color: var(--ink-muted); font-size: 0.92rem; }
+  a { color: var(--link); }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.84em;
+    background: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.08));
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+  }
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    border-radius: 10px;
+    background: light-dark(#0f172a, #060a12);
+    color: #e2e8f0;
+    border: 1px solid #1e293b;
+    font: 13px/1.55 var(--font-mono);
+    overflow-x: auto;
+  }
+  pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 920px) {
+    .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .card.pot { border-top: 3px solid var(--pot); }
+  .card.vof { border-top: 3px solid var(--vof); }
+  .card.std { border-top: 3px solid var(--std); }
+  .card.mf  { border-top: 3px solid var(--mf); }
+
+  .callout {
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin: 16px 0;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    font-size: 0.93rem;
+  }
+  .callout.note { border-left: 4px solid var(--pot); background: var(--pot-bg); border-color: var(--pot-bd); border-left-color: var(--pot); }
+  .callout.win  { border-left: 4px solid var(--ok-fg); background: var(--ok-bg); border-color: var(--ok-bd); border-left-color: var(--ok-fg); }
+  .callout.warn { border-left: 4px solid var(--warn-fg); background: var(--warn-bg); border-color: var(--warn-bd); border-left-color: var(--warn-fg); }
+  .callout strong { color: var(--ink); }
+
+  /* Diagram container */
+  .diagram-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+    margin: 18px 0;
+    overflow-x: auto;
+  }
+  .diagram-box svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 720px;
+    background: #ffffff;
+    border-radius: 8px;
+  }
+  .diagram-caption {
+    margin-top: 10px;
+    font-size: 0.84rem;
+    color: var(--ink-muted);
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin: 14px 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+  }
+  th, td {
+    padding: 10px 13px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--pale);
+    font-weight: 600;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.14rem 0.52rem;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .badge-ok   { color: var(--ok-fg);   background: var(--ok-bg);   border: 1px solid var(--ok-bd); }
+  .badge-warn { color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--warn-bd); }
+  .badge-bad  { color: var(--bad-fg);  background: var(--bad-bg);  border: 1px solid var(--bad-bd); }
+  .badge-pot  { color: var(--pot);     background: var(--pot-bg);  border: 1px solid var(--pot-bd); }
+  .badge-vof  { color: var(--vof);     background: var(--vof-bg);  border: 1px solid var(--vof-bd); }
+  .badge-std  { color: var(--std);     background: var(--std-bg);  border: 1px solid var(--std-bd); }
+  .badge-mf   { color: var(--mf);      background: var(--mf-bg);   border: 1px solid var(--mf-bd); }
+
+  /* Bar comparisons */
+  .bar-group { margin: 10px 0 4px; }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 145px minmax(0, 1fr) 92px;
+    gap: 10px;
+    align-items: center;
+    margin: 7px 0;
+    font-size: 0.84rem;
+  }
+  .bar-track {
+    background: var(--pale);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    height: 18px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 5px;
+  }
+  .bar-val {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .eq-box {
+    background: var(--pale);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 15px;
+    margin: 10px 0 14px;
+    font-family: var(--font-mono);
+    font-size: 0.83rem;
+    line-height: 1.7;
+    overflow-x: auto;
+  }
+
+  footer {
+    padding: 24px max(4vw, 16px) 40px;
+    font-size: 0.83rem;
+    color: var(--ink-muted);
+  }
+  footer .wrap {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+</style>
+</head>
+<body>
+
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="index.html">
+      Laminate Physics
+      <span class="tag">Architecture</span>
+    </a>
+    <nav class="site-switch" aria-label="Site">
+      <a href="index.html">Home</a>
+      <a href="solvers.html">Solver Feature Matrix</a>
+      <a href="validation.html">Validation</a>
+      <a href="hummingbird.html">Hummingbird CFD</a>
+      <a href="sdf-brick.html">SDF Bricks</a>
+      <a href="hydro-architecture.html" class="active" aria-current="page">Architecture</a>
+      <a href="lamx.html">Rust CLI &amp; Workflows</a>
+      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>Unified Hydrodynamic Solver Architecture</h1>
+    <p class="lead">
+      How <code>lam_hullwave</code> (potential flow), <code>lam_interfoam</code> (stationary 2-phase VOF RANS), and
+      <code>lam_seakeeping</code> (6-DOF moving-hull VOF RANS) share one canonical curved-hull geometry, wave, rigid-body,
+      turbulence, and cut-cell <code>stdlib</code> layer — while keeping distinct PDE cores where the physics demands it
+      and bridging both fidelities via zero-translation field projection and VOF warm-starting.
+    </p>
+    <div class="kpi-row">
+      <div class="kpi">
+        <b>PR #225 &ndash; #231</b>
+        <span>4 phases merged cleanly into <code>main</code> (26/26 CI green)</span>
+      </div>
+      <div class="kpi">
+        <b>7 Shared Modules</b>
+        <span><code>sdf_brick</code>, <code>waves</code>, <code>rigid6dof</code>, <code>turbulence</code>, <code>vof</code>, <code>cutcell</code></span>
+      </div>
+      <div class="kpi">
+        <b>&minus;22 to &minus;37 pp</b>
+        <span>Stage-2 Hybrid drag error cut across drift, waves &amp; planing at 1 fused dispatch</span>
+      </div>
+      <div class="kpi">
+        <b>2.45&times; Spin-Up</b>
+        <span>HullWave &rarr; VOF warm-start speedup with 4.6&ndash;5.7&times; lower heave overshoot</span>
+      </div>
+    </div>
+    <nav class="toc" aria-label="Architecture sections">
+      <a href="#overview">1. System Topology</a>
+      <a href="#guardrails">2. Empirical Guardrails</a>
+      <a href="#stdlib">3. Shared stdlib Layer</a>
+      <a href="#hybrid">4. Stage-2 Hybrid VOF</a>
+      <a href="#multifidelity">5. Multi-Fidelity Bridge</a>
+      <a href="#traceability">6. PRs, Verification &amp; CLI</a>
+    </nav>
+  </div>
+</header>
+
+<!-- ====================================================================== -->
+<!-- SECTION 1: SYSTEM TOPOLOGY                                             -->
+<!-- ====================================================================== -->
+<section class="band" id="overview">
+  <div class="wrap">
+    <div class="eyebrow">01 &middot; System Topology</div>
+    <h2>Shared Infrastructure, Specialized PDE Cores, Multi-Fidelity Coupling</h2>
+    <p>
+      The target domain is <strong>curved boat hulls</strong> (displacement, semi-displacement, transom-stern,
+      planing, and thin-bilge-keel/appendage craft) across calm resistance, static drift, 2-DOF/6-DOF planing,
+      and regular or irregular wave seakeeping. Rather than forcing potential flow and two-phase Navier&ndash;Stokes
+      into a single monolithic PDE kernel, the architecture unifies everything they share into Laminate&rsquo;s
+      <code>stdlib</code> and connects the two PDE cores through an exact frame-and-field bridge.
+    </p>
+
+    <div class="diagram-box">
+      <svg viewBox="0 0 1120 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Unified hydrodynamic solver architecture diagram">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b"/>
+          </marker>
+          <marker id="arr-mf" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706"/>
+          </marker>
+        </defs>
+
+        <!-- Layer 1: Canonical Contracts -->
+        <rect x="20" y="14" width="1080" height="72" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+        <text x="40" y="39" fill="#7dd3fc" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.08em">CANONICAL CURVED-HULL CONTRACT (ZERO-TRANSLATION)</text>
+        <text x="40" y="64" fill="#f8fafc" font-family="-apple-system, Inter, sans-serif" font-size="13.5" font-weight="600">Two-Level Format-v2 SDFBrick (forward: &minus;x, starboard: +y, up: +z) &nbsp;&bull;&nbsp; Unified Wave Spectrum (A, k, &omega;&#8320;, &beta;) &nbsp;&bull;&nbsp; SE(3) Pose &amp; Inertia (xG, q, M, I)</text>
+
+        <!-- Layer 2: Shared stdlib -->
+        <rect x="20" y="110" width="1080" height="142" rx="12" fill="rgba(79,70,229,0.07)" stroke="#6366f1" stroke-width="1.5"/>
+        <text x="40" y="134" fill="#4f46e5" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.08em">SHARED STDLIB LAYER (ALL 3 SOLVERS &middot; PR #227 + PR #229)</text>
+
+        <!-- 6 stdlib boxes -->
+        <g font-family="-apple-system, Inter, sans-serif">
+          <rect x="38" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="50" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/sdf_brick</text>
+          <text x="50" y="187" fill="#475569" font-size="11">5-pt thin-sheet sealing</text>
+          <text x="50" y="203" fill="#475569" font-size="11">Thin-bow |&nabla;&phi;|&lt;0.5 guard</text>
+          <text x="50" y="219" fill="#475569" font-size="11">RMS normals &amp; fan4 open</text>
+
+          <rect x="214" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="226" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/waves</text>
+          <text x="226" y="187" fill="#475569" font-size="11">Airy &amp; Stokes V waves</text>
+          <text x="226" y="203" fill="#475569" font-size="11">Finite-depth dispersion</text>
+          <text x="226" y="219" fill="#475569" font-size="11">Canonical heading &beta;</text>
+
+          <rect x="390" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="402" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/rigid6dof</text>
+          <text x="402" y="187" fill="#475569" font-size="11">SE(3) quatRot / T</text>
+          <text x="402" y="203" fill="#475569" font-size="11">Rigid bodyVel(r, cfg)</text>
+          <text x="402" y="219" fill="#475569" font-size="11">Unified 6-DOF wrench</text>
+
+          <rect x="566" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="578" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/turbulence</text>
+          <text x="578" y="187" fill="#475569" font-size="11">Stretched k-&omega; SST</text>
+          <text x="578" y="203" fill="#475569" font-size="11">Egorov FS damping</text>
+          <text x="578" y="219" fill="#475569" font-size="11">Spalding wall law</text>
+
+          <rect x="742" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="754" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/vof</text>
+          <text x="754" y="187" fill="#475569" font-size="11">MULES CICSAM / PLIC</text>
+          <text x="754" y="203" fill="#475569" font-size="11">vofBulkPhaseRamp7</text>
+          <text x="754" y="219" fill="#475569" font-size="11">Bounded QUICK / TVD</text>
+
+          <rect x="918" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
+          <text x="930" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/cutcell</text>
+          <text x="930" y="187" fill="#475569" font-size="11">cutMgSolvePeriodicPcg8</text>
+          <text x="930" y="203" fill="#475569" font-size="11">gcibmStretchedCutNormal</text>
+          <text x="930" y="219" fill="#475569" font-size="11">2&times;2&times;2 trilinear probe</text>
+        </g>
+
+        <!-- Vertical connectors -->
+        <line x1="250" y1="86" x2="250" y2="108" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+        <line x1="820" y1="86" x2="820" y2="108" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+        <line x1="250" y1="252" x2="250" y2="288" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+        <line x1="820" y1="252" x2="820" y2="288" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+
+        <!-- Layer 3 Left: lam_hullwave -->
+        <rect x="20" y="292" width="445" height="208" rx="12" fill="rgba(2,132,199,0.07)" stroke="#0284c7" stroke-width="1.8"/>
+        <text x="40" y="317" fill="#0369a1" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.06em">FIDELITY 1 &middot; POTENTIAL FLOW (SEPARATE PDE CORE)</text>
+        <text x="40" y="340" fill="#0f172a" font-family="-apple-system, Inter, sans-serif" font-size="16" font-weight="700">lam_hullwave</text>
+        <text x="40" y="363" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; 15-pt &sigma;-transformed Laplace (Dirichlet top, Neumann bed, f32/f64)</text>
+        <text x="40" y="384" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Kelvin-preconditioned direct steady Anderson (~3&ndash;4 s Metal GPU)</text>
+        <text x="40" y="405" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; 6-DOF coupled RK4 seakeeping + modal &psi;&#8320;..&psi;&#8326; added mass</text>
+        <text x="40" y="426" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Full reverse-mode @grad hull shape optimization</text>
+        <rect x="40" y="446" width="405" height="36" rx="7" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
+        <text x="52" y="469" fill="#0c4a6e" font-family="ui-monospace, Menlo, monospace" font-size="11.5">Exports: &eta;(x,y), &phi;(x,y,&sigma;), z_eq, &theta;_eq, R_w + R_ITTC57</text>
+
+        <!-- Layer 3 Right: Unified VOF RANS -->
+        <rect x="615" y="292" width="485" height="208" rx="12" fill="rgba(15,118,110,0.07)" stroke="#0f766e" stroke-width="1.8"/>
+        <text x="635" y="317" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700" letter-spacing="0.06em">FIDELITY 2 &middot; UNIFIED TWO-PHASE VOF RANS CORE</text>
+        <text x="635" y="340" fill="#0f172a" font-family="-apple-system, Inter, sans-serif" font-size="16" font-weight="700">lam_interfoam (u_body = 0) &amp; lam_seakeeping (6-DOF)</text>
+        <text x="635" y="363" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Smooth 5&times;5 apertures + 5-pt thin-sheet sealing in Stages 0/3/4/5</text>
+        <text x="635" y="384" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Dynamic per-substep VOF dilatation masking (dVol &le; 0.03%)</text>
+        <text x="635" y="405" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Stage-2 Hybrid: fluid-side GCIBM Spalding shear + QUICK/LUST</text>
+        <text x="635" y="426" fill="#334155" font-family="-apple-system, Inter, sans-serif" font-size="12.5">&bull; Captures viscous separation, transom drag, breaking waves, planing</text>
+        <rect x="635" y="446" width="445" height="36" rx="7" fill="#ccfbf1" stroke="#5eead4" stroke-width="1"/>
+        <text x="647" y="469" fill="#134e4a" font-family="ui-monospace, Menlo, monospace" font-size="11.5">1 fused dispatch (sk2_hybrid) &middot; Exact 3rd-law force (sk6_hybrid)</text>
+
+        <!-- Bridge arrow between Fidelity 1 and Fidelity 2 -->
+        <rect x="480" y="344" width="120" height="106" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+        <text x="540" y="366" text-anchor="middle" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">PHASE 4 BRIDGE</text>
+        <text x="540" y="385" text-anchor="middle" fill="#78350f" font-family="-apple-system, Inter, sans-serif" font-size="11.2">q_pitch &otimes; q_yaw180</text>
+        <text x="540" y="402" text-anchor="middle" fill="#78350f" font-family="-apple-system, Inter, sans-serif" font-size="11.2">&sigma;-chain &nabla;&phi; &rarr; u&#8320;</text>
+        <text x="540" y="419" text-anchor="middle" fill="#78350f" font-family="-apple-system, Inter, sans-serif" font-size="11.2">&eta; &rarr; &alpha;&#8320; (~45 ms)</text>
+        <text x="540" y="436" text-anchor="middle" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">2.45&times; spin-up</text>
+        <line x1="465" y1="397" x2="478" y2="397" stroke="#d97706" stroke-width="2" marker-end="url(#arr-mf)"/>
+        <line x1="600" y1="397" x2="613" y2="397" stroke="#d97706" stroke-width="2" marker-end="url(#arr-mf)"/>
+      </svg>
+      <div class="diagram-caption">
+        <strong>Figure 1.</strong> Layered architecture: all three hydrodynamic solvers share one canonical hull/wave/pose contract and six <code>stdlib</code> modules, while keeping <code>lam_hullwave</code>&rsquo;s &sigma;-grid potential-flow PDE algebra cleanly separated from the unified two-phase VOF RANS core.
+      </div>
+    </div>
+
+    <div class="callout note">
+      <strong>Why <code>lam_hullwave</code>&rsquo;s PDE core stays separate:</strong>
+      Its 15-point &sigma;-transformed Laplace operator (<code>x-&sigma;</code>/<code>y-&sigma;</code> cross derivatives,
+      non-periodic Dirichlet free-surface / Neumann bed BCs, <code>f64</code> support), RK4 free-surface <code>&eta;/&phi;_s</code>,
+      modal <code>&psi;&#8320;..&psi;&#8326;</code>, and harmonic WLS do not share linear algebra with 2-phase 833:1 air-water
+      VOF RANS. Sharing geometry, waves, and SE(3) kinematics while keeping the two PDE cores clean gives 100&times; faster
+      screening + exact <code>@grad</code> optimization on one side and full viscous free-surface fidelity on the other.
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- SECTION 2: EMPIRICAL GUARDRAILS                                        -->
+<!-- ====================================================================== -->
+<section class="band alt" id="guardrails">
+  <div class="wrap">
+    <div class="eyebrow">02 &middot; Empirical Design Guardrails</div>
+    <h2>Why Stage-2 Hybrid Beat Pure-Binary Moving GCIBM on Curved Hulls</h2>
+    <p>
+      Before writing any unification code, we ran a head-to-head Apple Silicon Metal GPU A/B experiment comparing
+      smooth 5&times;5 sub-cell cut-cell apertures (<code>sk0..sk6</code>) against a full pure-binary moving-body
+      sharp GCIBM prototype (<code>skg0..skg6</code>) on real curved boat hulls. The data established a sharp
+      architectural boundary:
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Curved-Hull Regime</th>
+            <th>Smooth 5&times;5 Cut-Cell (<code>sk</code>)</th>
+            <th>Pure-Binary Moving GCIBM (<code>skg</code>)</th>
+            <th>Stage-2 Hybrid (<code>skh</code> &middot; Shipped)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>DTMB 5415 Static Drift</strong><br><span class="muted">(&beta; = 10&deg;, Fn = 0.138..0.410)</span></td>
+            <td>Over-predicts drag (+65%..+99%) due to 1st-order TVD clipping &amp; 6-nbr wall probe</td>
+            <td><span class="badge badge-ok">Wins drag</span> (&minus;6.8% at Fn=0.41)</td>
+            <td><span class="badge badge-ok">Wins drag</span> <strong>&minus;22 to &minus;32 pp</strong> drag error cut; <code>MZ &minus;0.1%</code>; <code>dVol &le; 0.08%</code></td>
+          </tr>
+          <tr>
+            <td><strong>Journ&eacute;e Wigley IV 2-DOF Waves</strong><br><span class="muted">(&lambda;/L = 1.00..2.00, Fn = 0.20)</span></td>
+            <td><span class="badge badge-ok">Smooth Fz_jit</span> &amp; accurate RAOs, but higher calm drag &amp; &sigma;<sub>aw</sub></td>
+            <td><span class="badge badge-bad">Regresses</span> 10&ndash;18 N binary cell-crossing snaps; 2.2&ndash;3.4&times; worse <code>Fz_jit</code>; &sigma;<sub>aw</sub> corrupted</td>
+            <td><span class="badge badge-ok">Wins all 4 &lambda;/L</span> &minus;33% calm drag error, better Heave RAOs (+0.8% at 1.25), &minus;35..&minus;168 pp &sigma;<sub>aw</sub>, smooth <code>Fz_jit</code></td>
+          </tr>
+          <tr>
+            <td><strong>DTMB Series 62 2-DOF Planing</strong><br><span class="muted">(Fn<sub>&nabla;</sub> = 1.21..2.73, T/dx = 2.2)</span></td>
+            <td><span class="badge badge-ok">Smooth rise &amp; trim</span>, higher R/W (+50%..+151%)</td>
+            <td><span class="badge badge-bad">Collapses</span> Planing trim collapses at Fn<sub>&nabla;</sub> &ge; 2.08</td>
+            <td><span class="badge badge-ok">Wins all 5 speeds</span> R/W &minus;7..&minus;37 pp better, <strong>improved trim</strong> (+3.00&deg; vs +2.81&deg;), rise within 0.7 mm of EFD</td>
+          </tr>
+          <tr>
+            <td><strong>Moving-Body VOF Volume Drift</strong></td>
+            <td>Baseline drift without per-substep masking</td>
+            <td><span class="badge badge-ok">2&times;&ndash;11&times; lower</span> (via PR #218 dilatation masking)</td>
+            <td><span class="badge badge-ok">&le; 0.028%</span> Dynamic per-substep masking + <code>vofBulkPhaseRamp7</code> ported in PR #225</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout win">
+      <strong>Core Architectural Principle:</strong>
+      Use <strong>smooth 5&times;5 sub-cell apertures</strong> (<code>volFrac</code>, <code>open</code>) everywhere mass
+      and pressure continuity act on a moving hull (Stages 0, 3, 4, 5) — eliminating binary plane-crossing jumps —
+      and apply <strong>fluid-side sharp GCIBM wall treatment + bounded QUICK/LUST</strong> strictly in the momentum
+      predictor (Stage 2) and its Newton&rsquo;s-3rd-law force counterpart (Stage 6).
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- SECTION 3: SHARED STDLIB LAYER                                         -->
+<!-- ====================================================================== -->
+<section class="band" id="stdlib">
+  <div class="wrap">
+    <div class="eyebrow">03 &middot; Shared stdlib Layer</div>
+    <h2>Single Source of Truth Across All Three Hydrodynamic Solvers</h2>
+    <p>
+      Phases 2 and 3 consolidated ~500+ net lines of duplicated geometry, wave, rigid-body, turbulence, advection,
+      and multigrid code into Laminate&rsquo;s <code>stdlib</code>, backed by primal + reverse-mode <code>@grad</code>
+      unit tests and strict Bazel dependency graph synchronization.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>Unified Primitives</th>
+            <th>Consumers</th>
+            <th>Verification</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>stdlib/sdf_brick.lam</code></td>
+            <td>
+              5-pt thin-sheet segment sealing (1-Lipschitz pruned <code>fcM &le; 1.45 &middot; segDist &middot; dN</code>),
+              thin-bow centreplane guard (<code>|&nabla;&phi;| &lt; 0.5</code>), medial-axis-safe RMS face normals,
+              <code>hwgFan4Open</code> C<sup>1</sup> 4-triangle fan apertures
+            </td>
+            <td>
+              <span class="badge badge-pot">hullwave</span>
+              <span class="badge badge-vof">seakeeping</span>
+              <span class="badge badge-vof">interfoam</span>
+            </td>
+            <td><code>std34_sdf_thin_helpers</code> (4/4), 24/24 curved bilge-keel sealing test (0 leaks)</td>
+          </tr>
+          <tr>
+            <td><code>stdlib/waves.lam</code></td>
+            <td>
+              Canonical finite-depth Airy &amp; Stokes V elevation, dispersion <code>&omega;&#8320;&sup2; = g k tanh(kh)</code>,
+              heading <code>&beta;</code>, phase origin, and 3D orbital velocity evaluators
+            </td>
+            <td>
+              <span class="badge badge-pot">hullwave</span>
+              <span class="badge badge-vof">seakeeping</span>
+            </td>
+            <td><code>std5_waves_stokes</code>, <code>std11_waves_ext</code>, <code>std33_hydro_shared</code> (<code>@grad</code>)</td>
+          </tr>
+          <tr>
+            <td><code>stdlib/rigid6dof.lam</code></td>
+            <td>
+              SE(3) unit-quaternion rotation (<code>quatRot</code>, <code>quatRotTranspose</code>),
+              rigid surface velocity <code>vCg + &omega; &times; (r &minus; xG)</code>, unified 6-DOF wrench &amp; inertia frame
+            </td>
+            <td>
+              <span class="badge badge-pot">hullwave</span>
+              <span class="badge badge-vof">seakeeping</span>
+            </td>
+            <td><code>std19_rigid6dof</code>, <code>std33_hydro_shared</code> (<code>@grad</code> VJP <code>med_rel=8.93e-12</code>)</td>
+          </tr>
+          <tr>
+            <td><code>stdlib/turbulence.lam</code></td>
+            <td>
+              <code>sstResolveKw</code>, <code>sstStretchedFsWidth</code>, <code>sstStretchedWallCellWidth</code>,
+              <code>sstStretchedAxisStatCore</code>, <code>spaldingWallFromRelVel</code>, <code>egorovFsDamp</code>
+            </td>
+            <td>
+              <span class="badge badge-vof">interfoam</span>
+              <span class="badge badge-vof">seakeeping</span>
+            </td>
+            <td><code>std20</code>, <code>std22</code>, uniform-limit parity <code>0.000e+00</code> / <code>1.078e-13</code></td>
+          </tr>
+          <tr>
+            <td><code>stdlib/vof.lam</code></td>
+            <td>
+              <code>vofBulkPhaseRamp7</code> (PR #218/225 dilatation ramp), <code>vofQuickCflWeight</code>,
+              <code>vofQuickTvdFaceScalar</code>, <code>vofQuickTvdFaceVec3</code> (bounded QUICK/LUST + MC-TVD),
+              Zalesak-MULES CICSAM &amp; MYC-PLIC
+            </td>
+            <td>
+              <span class="badge badge-vof">interfoam</span>
+              <span class="badge badge-vof">seakeeping</span>
+              <span class="badge badge-std">lam_vof</span>
+            </td>
+            <td><code>std8</code>, <code>std13</code>, <code>std14</code>, <code>std23</code>, <code>std32</code>, <code>vof3d</code> 5/5</td>
+          </tr>
+          <tr>
+            <td><code>stdlib/cutcell.lam</code><br><code>stdlib/cutcell.lay</code></td>
+            <td>
+              <code>cutMgSolvePeriodicPcg8</code> (8-level FV-scaled Exact-Galerkin MG-PCG with closed-domain
+              mean-RHS projection &amp; gauge pin), <code>gcibmOctantIdx</code>, <code>gcibmStretchedCutNormalArea</code>,
+              <code>gcibmInterpFluid8Vec3</code>
+            </td>
+            <td>
+              <span class="badge badge-vof">interfoam</span>
+              <span class="badge badge-vof">seakeeping</span>
+            </td>
+            <td><code>std18</code>, <code>std21</code>, <code>std28&ndash;31</code>, <code>interfoam</code> 50/50, <code>seakeeping</code> 32/32</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- SECTION 4: STAGE-2 HYBRID VOF PIPELINE                                 -->
+<!-- ====================================================================== -->
+<section class="band" id="hybrid">
+  <div class="wrap">
+    <div class="eyebrow">04 &middot; Unified VOF Core &amp; Stage-2 Hybrid</div>
+    <h2>Stretched-Grid 6-DOF VOF Pipeline &amp; Empirical Curved-Hull Results</h2>
+    <p>
+      Each timestep of the Stage-2 Hybrid stretched VOF solver runs 6 stages on a 20-float rectilinear stretched cell
+      (<code>SkSCell</code>) with zero ABI change to the cell layout. By keeping <code>thin</code> and <code>phiView</code>
+      as fused Laminate <code>View</code>s (no intermediate buffer writes), the hybrid momentum predictor compiles into
+      a <strong>single GPU dispatch</strong> with zero <code>PERF_*</code> warnings.
+    </p>
+
+    <div class="diagram-box">
+      <svg viewBox="0 0 1120 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Stage-2 Hybrid 6-stage stretched VOF pipeline">
+        <defs>
+          <marker id="pa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+          </marker>
+        </defs>
+        <g font-family="-apple-system, Inter, sans-serif">
+          <!-- Stage 0 -->
+          <rect x="12" y="24" width="166" height="122" rx="9" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="24" y="45" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 0 &middot; 2 DISP</text>
+          <text x="24" y="65" fill="#0f172a" font-size="12.5" font-weight="700">sk0_sdf_stretched</text>
+          <text x="24" y="84" fill="#475569" font-size="11">Smooth 5&times;5 open/chi</text>
+          <text x="24" y="100" fill="#475569" font-size="11">5-pt thin-sheet seal</text>
+          <text x="24" y="116" fill="#475569" font-size="11">1-Lipschitz pruned</text>
+          <text x="24" y="134" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10">Smooth apertures</text>
+
+          <line x1="178" y1="85" x2="196" y2="85" stroke="#475569" stroke-width="1.8" marker-end="url(#pa)"/>
+
+          <!-- Stage 2 Hybrid -->
+          <rect x="198" y="16" width="186" height="138" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="2"/>
+          <text x="210" y="38" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 2 &middot; 1 FUSED DISP</text>
+          <text x="210" y="58" fill="#0f172a" font-size="12.5" font-weight="700">sk2_..._sst_hybrid</text>
+          <text x="210" y="77" fill="#475569" font-size="11">Stretched k-&omega; SST</text>
+          <text x="210" y="93" fill="#475569" font-size="11">GCIBM fluid normal</text>
+          <text x="210" y="109" fill="#475569" font-size="11">2&times;2&times;2 outer probe</text>
+          <text x="210" y="125" fill="#475569" font-size="11">QUICK/LUST + MC-TVD</text>
+          <text x="210" y="143" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10">Sharp wall shear sink</text>
+
+          <line x1="384" y1="85" x2="402" y2="85" stroke="#475569" stroke-width="1.8" marker-end="url(#pa)"/>
+
+          <!-- Stage 3 -->
+          <rect x="404" y="24" width="154" height="122" rx="9" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="416" y="45" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 3 &middot; 1 DISP</text>
+          <text x="416" y="65" fill="#0f172a" font-size="12.5" font-weight="700">sk3_..._rhs_init</text>
+          <text x="416" y="84" fill="#475569" font-size="11">Area-weighted div</text>
+          <text x="416" y="100" fill="#475569" font-size="11">Balanced buoyancy</text>
+          <text x="416" y="116" fill="#475569" font-size="11">833:1 Rhie&ndash;Chow</text>
+          <text x="416" y="134" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10">Smooth apertures</text>
+
+          <line x1="558" y1="85" x2="576" y2="85" stroke="#475569" stroke-width="1.8" marker-end="url(#pa)"/>
+
+          <!-- Stage 4 -->
+          <rect x="578" y="24" width="160" height="122" rx="9" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="590" y="45" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 4 &middot; MG / PCG</text>
+          <text x="590" y="65" fill="#0f172a" font-size="12.5" font-weight="700">sk4_..._prgh_mg</text>
+          <text x="590" y="84" fill="#475569" font-size="11">FV Exact-Galerkin</text>
+          <text x="590" y="100" fill="#475569" font-size="11">5-lvl V-cycle or</text>
+          <text x="590" y="116" fill="#475569" font-size="11">8-lvl MG-PCG</text>
+          <text x="590" y="134" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10">Smooth pressure</text>
+
+          <line x1="738" y1="85" x2="756" y2="85" stroke="#475569" stroke-width="1.8" marker-end="url(#pa)"/>
+
+          <!-- Stage 5 -->
+          <rect x="758" y="24" width="162" height="122" rx="9" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="770" y="45" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 5 &middot; VOF</text>
+          <text x="770" y="65" fill="#0f172a" font-size="12.5" font-weight="700">sk5_..._vof_vel</text>
+          <text x="770" y="84" fill="#475569" font-size="11">Zalesak-MULES</text>
+          <text x="770" y="100" fill="#475569" font-size="11">Per-substep mask</text>
+          <text x="770" y="116" fill="#475569" font-size="11">vofBulkPhaseRamp7</text>
+          <text x="770" y="134" fill="#0f766e" font-family="ui-monospace, Menlo, monospace" font-size="10">dVol &le; 0.03%</text>
+
+          <line x1="920" y1="85" x2="938" y2="85" stroke="#475569" stroke-width="1.8" marker-end="url(#pa)"/>
+
+          <!-- Stage 6 Hybrid -->
+          <rect x="940" y="16" width="168" height="138" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="2"/>
+          <text x="952" y="38" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">STAGE 6 &middot; 3 DISP</text>
+          <text x="952" y="58" fill="#0f172a" font-size="12.5" font-weight="700">sk6_..._hybrid</text>
+          <text x="952" y="77" fill="#475569" font-size="11">Smooth F_p + F_buoy</text>
+          <text x="952" y="93" fill="#475569" font-size="11">Exact matching GCIBM</text>
+          <text x="952" y="109" fill="#475569" font-size="11">Spalding wall shear</text>
+          <text x="952" y="125" fill="#475569" font-size="11">6-DOF wrench (F, M)</text>
+          <text x="952" y="143" fill="#b45309" font-family="ui-monospace, Menlo, monospace" font-size="10">Newton 3rd-law pair</text>
+
+          <!-- Newton 3rd law bracket -->
+          <path d="M 291 156 L 291 182 L 1024 182 L 1024 156" fill="none" stroke="#d97706" stroke-width="1.5" stroke-dasharray="5 4"/>
+          <rect x="520" y="170" width="275" height="22" rx="5" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+          <text x="657" y="185" text-anchor="middle" fill="#92400e" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">F_craft_shear == &minus;dP_fluid / dt (exact)</text>
+        </g>
+      </svg>
+      <div class="diagram-caption">
+        <strong>Figure 2.</strong> Stage-2 Hybrid stretched VOF step. Teal stages retain smooth 5&times;5 sub-cell apertures; amber stages pair fluid-side stretched GCIBM wall shear and bounded QUICK/LUST advection with exact momentum-force reciprocity.
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-top: 16px;">
+      <div class="card vof">
+        <h3>1. Thin-Sheet Sealing (PR #225)</h3>
+        <p class="muted">
+          <code>sk0_sdf_stretched_two_level_hull</code> tests 5 points along each cell-to-cell segment whenever
+          1-Lipschitz pruning <code>fcM &le; 1.45 &middot; segDist &middot; dN</code> cannot rule out a crossing,
+          sealing <code>&lt; 0.5 dx</code> bilge keels and rudders (<code>24/24</code> crossings sealed, 0 leaks)
+          at zero extra cost in open water.
+        </p>
+      </div>
+      <div class="card mf">
+        <h3>2. Fluid-Side GCIBM Probe (PR #229)</h3>
+        <p class="muted">
+          <code>gcibmStretchedCutNormalArea</code> computes a medial-axis-protected outward fluid normal
+          <code>nHat</code> and projected wetted area <code>dArea</code>. <code>skhWallProbeView</code> samples
+          the outer fluid velocity <code>uRef</code> via connectivity-masked 2&times;2&times;2 trilinear
+          interpolation at <code>yRef = &phi; + dNorm</code>, never bleeding across thin hulls.
+        </p>
+      </div>
+      <div class="card mf">
+        <h3>3. Free-Surface QUICK/LUST (PR #229)</h3>
+        <p class="muted">
+          <code>vofQuickTvdFaceVec3</code> blends bounded 3rd-order QUICK/LUST (<code>0.375 dDn + 0.125 dUp</code>)
+          in single-phase water with monotone 2nd-order MC-TVD across the 833:1 air-water interface via
+          <code>wQuick = egorovFsDamp(|&nabla;&alpha;|&sup2;, 4 d<sub>fs</sub>&sup2;) &middot; cflRamp</code>.
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin-top: 26px;">Apple Silicon Metal GPU A/B Benchmark (<code>sk_hybrid_sst</code> vs <code>sk_smooth_sst</code>)</h3>
+    <p class="muted">
+      All runs executed with <code>fault = 0x0</code>, <code>clamp_hits = 0</code>, and 0&ndash;3% wall-time delta on the exact same grids and bricks.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Curved-Hull Benchmark</th>
+            <th>Condition</th>
+            <th>Baseline (<code>sk_smooth_sst</code>)</th>
+            <th>Stage-2 Hybrid (<code>sk_hybrid_sst</code>)</th>
+            <th>Delta / Impact</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td rowspan="3"><strong>DTMB 5415 Static Drift</strong><br><span class="muted">&beta; = +10&deg;, 120&times;48&times;36 stretched, 56 MCUPS</span></td>
+            <td><code>Fn = 0.138</code> (EFD &minus;16.2 N)</td>
+            <td>FX = &minus;32.2 N (+98.5%)</td>
+            <td><strong>FX = &minus;27.0 N (+66.4%)</strong></td>
+            <td><span class="badge badge-ok">&minus;32.1 pp drag err</span> &middot; MZ &minus;0.1%</td>
+          </tr>
+          <tr>
+            <td><code>Fn = 0.280</code> (EFD &minus;72.9 N)</td>
+            <td>FX = &minus;125.8 N (+72.6%)</td>
+            <td><strong>FX = &minus;105.0 N (+44.0%)</strong></td>
+            <td><span class="badge badge-ok">&minus;28.6 pp drag err</span> &middot; dVol +0.001%</td>
+          </tr>
+          <tr>
+            <td><code>Fn = 0.410</code> (EFD &minus;216.9 N)</td>
+            <td>FX = &minus;357.2 N (+64.7%)</td>
+            <td><strong>FX = &minus;308.6 N (+42.3%)</strong></td>
+            <td><span class="badge badge-ok">&minus;22.4 pp drag err</span></td>
+          </tr>
+          <tr>
+            <td rowspan="5"><strong>Journ&eacute;e Wigley IV 2-DOF Waves</strong><br><span class="muted">160&times;96&times;44, Fn = 0.20, 19.7 vs 19.2 ms/step</span></td>
+            <td>Calm 2-DOF (6 s)</td>
+            <td>R<sub>calm</sub> = 15.18 N</td>
+            <td><strong>R<sub>calm</sub> = 13.42 N</strong></td>
+            <td><span class="badge badge-ok">&minus;33% calm err</span></td>
+          </tr>
+          <tr>
+            <td><code>&lambda;/L = 1.00</code></td>
+            <td>H &minus;21.3% &middot; P &minus;11.5% &middot; &sigma;<sub>aw</sub> +67.9%</td>
+            <td><strong>H &minus;18.9% &middot; P &minus;10.6% &middot; &sigma;<sub>aw</sub> +33.2%</strong></td>
+            <td><span class="badge badge-ok">Wins H, P, &sigma;<sub>aw</sub></span> &middot; dVol &minus;0.026%</td>
+          </tr>
+          <tr>
+            <td><code>&lambda;/L = 1.25</code> (resonance)</td>
+            <td>H +2.3% &middot; P &minus;12.0% &middot; &sigma;<sub>aw</sub> +139.9%</td>
+            <td><strong>H +0.8% &middot; P &minus;11.9% &middot; &sigma;<sub>aw</sub> +80.9%</strong></td>
+            <td><span class="badge badge-ok">Heave +0.8%</span> &middot; &minus;59 pp &sigma;<sub>aw</sub></td>
+          </tr>
+          <tr>
+            <td><code>&lambda;/L = 1.50</code></td>
+            <td>H +6.4% &middot; P &minus;5.7% &middot; &sigma;<sub>aw</sub> +367.4%</td>
+            <td><strong>H +4.8% &middot; P &minus;6.3% &middot; &sigma;<sub>aw</sub> +261.8%</strong></td>
+            <td><span class="badge badge-ok">&minus;106 pp &sigma;<sub>aw</sub></span> &middot; smooth Fz<sub>jit</sub></td>
+          </tr>
+          <tr>
+            <td><code>&lambda;/L = 2.00</code></td>
+            <td>H +4.7% &middot; P &minus;9.0% &middot; &sigma;<sub>aw</sub> +800.2%</td>
+            <td><strong>H +4.0% &middot; P &minus;9.8% &middot; &sigma;<sub>aw</sub> +632.5%</strong></td>
+            <td><span class="badge badge-ok">&minus;168 pp &sigma;<sub>aw</sub></span> &middot; dVol +0.022%</td>
+          </tr>
+          <tr>
+            <td rowspan="5"><strong>DTMB Series 62 2-DOF Planing</strong><br><span class="muted">176&times;32&times;36, 12.80 vs 12.92 ms/step (0% overhead)</span></td>
+            <td><code>Fn<sub>&nabla;</sub> = 1.21</code></td>
+            <td>R/W 0.186 (+151%) &middot; trim +3.08&deg;</td>
+            <td><strong>R/W 0.173 (+134%) &middot; trim +3.12&deg;</strong></td>
+            <td><span class="badge badge-ok">&minus;17.1 pp R/W</span> &middot; rise &minus;1.0 mm</td>
+          </tr>
+          <tr>
+            <td><code>Fn<sub>&nabla;</sub> = 1.68</code> (tank 0.154)</td>
+            <td>R/W 0.162 (+50%) &middot; rise +13.8 mm</td>
+            <td><strong>R/W 0.155 (+44%) &middot; rise +11.1 mm</strong></td>
+            <td><span class="badge badge-ok">&minus;6.6 pp R/W</span> (matches tank)</td>
+          </tr>
+          <tr>
+            <td><code>Fn<sub>&nabla;</sub> = 2.08</code> (tank 0.180)</td>
+            <td>R/W 0.220 (+83%) &middot; dVol +0.42%</td>
+            <td><strong>R/W 0.194 (+61%) &middot; dVol +0.32%</strong></td>
+            <td><span class="badge badge-ok">&minus;21.9 pp R/W</span> &middot; lower dVol</td>
+          </tr>
+          <tr>
+            <td><code>Fn<sub>&nabla;</sub> = 2.50</code> (EFD rise 15.0 mm)</td>
+            <td>R/W 0.283 &middot; trim +2.49&deg; &middot; rise 20.1 mm</td>
+            <td><strong>R/W 0.235 &middot; trim +2.82&deg; &middot; rise 17.0 mm</strong></td>
+            <td><span class="badge badge-ok">&minus;37.0 pp R/W</span> &middot; better trim &amp; rise</td>
+          </tr>
+          <tr>
+            <td><code>Fn<sub>&nabla;</sub> = 2.73</code> (EFD rise 18.4 mm)</td>
+            <td>R/W 0.303 &middot; trim +2.81&deg; &middot; rise 22.2 mm</td>
+            <td><strong>R/W 0.260 &middot; trim +3.00&deg; &middot; rise 19.1 mm</strong></td>
+            <td><span class="badge badge-ok">&minus;32.0 pp R/W</span> &middot; rise +0.7 mm vs EFD</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- SECTION 5: MULTI-FIDELITY BRIDGE                                       -->
+<!-- ====================================================================== -->
+<section class="band alt" id="multifidelity">
+  <div class="wrap">
+    <div class="eyebrow">05 &middot; Phase 4 Multi-Fidelity Bridge</div>
+    <h2>Zero-Translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> Projection &amp; Warm-Start</h2>
+    <p>
+      Because every canonical hull brick in <code>validation/bricks/*</code> uses one frame
+      (<code>forward: &minus;x, starboard: +y, up: +z</code>), <code>scripts/multifidelity_hull.py</code> runs the
+      exact same brick through both solvers with zero re-baking, then projects the converged 3D potential-flow
+      solution into VOF&rsquo;s stretched grid in ~45&ndash;50 ms.
+    </p>
+
+    <div class="grid-2" style="margin-top: 16px;">
+      <div class="card pot">
+        <h3>Frame Alignment &amp; Static LCB Taring</h3>
+        <p class="muted">
+          <code>lam_hullwave</code> advances a hull along <code>+x<sub>hw</sub></code> through still water, whereas
+          <code>lam_seakeeping</code> sends a stream <code>(+U, 0, 0)</code> past a bow facing <code>&minus;x<sub>sk</sub></code>.
+          Composing world-frame pitch with a 180&deg; z-yaw aligns them identically:
+        </p>
+        <div class="eq-box">
+          q<sub>hw</sub> = q<sub>pitch</sub>(&theta;<sub>hw</sub>) &otimes; q<sub>yaw180</sub> = (0, sin(&theta;<sub>hw</sub>/2), 0, cos(&theta;<sub>hw</sub>/2))<br>
+          (x<sub>hw</sub>, y<sub>hw</sub>, z<sub>hw</sub>) = (&minus;x<sub>sk</sub>, &minus;y<sub>sk</sub>, +z<sub>sk</sub>)<br>
+          heave<sub>sk</sub> = +z<sub>eq,hw</sub> &nbsp;&nbsp;|&nbsp;&nbsp; pitch<sub>sk</sub> = &minus;&theta;<sub>eq,hw</sub><br>
+          v<sub>sk</sub> = (+U &minus; &part;&phi;/&part;x<sub>hw</sub>, &minus;&part;&phi;/&part;y<sub>hw</sub>, +&part;&phi;/&part;z<sub>hw</sub>)
+        </div>
+        <p class="muted" style="margin-bottom:0;">
+          At the bow stagnation point (<code>&part;&phi;/&part;x<sub>hw</sub> = +U</code>), <code>u<sub>sk</sub> = U &minus; U = 0</code>
+          to machine precision (<code>8.88e-16</code>). With <code>tare_static=True</code>, <code>solve_steady_anderson</code>
+          subtracts static <code>U = 0</code> buoyancy/moment <code>(Fz&#8320;, My&#8320;)</code> identically to <code>lam_seakeeping</code>,
+          eliminating LCB offset bias on asymmetric hulls like NPL 4b.
+        </p>
+      </div>
+
+      <div class="card mf">
+        <h3>Exact &sigma;-Grid Chain Rule &rarr; VOF Initial Condition</h3>
+        <p class="muted">
+          <code>MetalSteadySolver.get_fields()</code> reads waterplane-filled <code>&eta;(x, y)</code> and 3D potential
+          <code>&phi;(x, y, &sigma;)</code> directly from Metal shared memory. Letting
+          <code>s<sub>01</sub> = (&sigma; &minus; &sigma;<sub>0</sub>) / (&sigma;<sub>1</sub> &minus; &sigma;<sub>0</sub>) &isin; [0, 1]</code>
+          and <code>H = h + &eta;</code>:
+        </p>
+        <div class="eq-box">
+          &part;&phi;/&part;z = (1 / H) &middot; &part;&phi;/&part;s<sub>01</sub><br>
+          &part;&phi;/&part;x = (&part;&phi;/&part;x)|<sub>s01</sub> &minus; (s<sub>01</sub> / H) (&part;&eta;/&part;x) (&part;&phi;/&part;s<sub>01</sub>)<br>
+          &part;&phi;/&part;y = (&part;&phi;/&part;y)|<sub>s01</sub> &minus; (s<sub>01</sub> / H) (&part;&eta;/&part;y) (&part;&phi;/&part;s<sub>01</sub>)<br>
+          &alpha;&#8320; = clamp(0.5 + (&eta;<sub>sk</sub> &minus; z<sub>sk</sub>) / dz, 0, 1)
+        </div>
+        <p class="muted" style="margin-bottom:0;">
+          Perturbation velocities are trilinearly interpolated onto VOF cell centers, capped at <code>1.25 U</code>
+          inside hull cut-cell corners, smoothstep-tapered into air and sponge margins (<code>w<sub>sp</sub> = 1 &minus; |bc|</code>),
+          and paired with initial body pose <code>(z<sub>0,sk</sub>, pitch<sub>0,sk</sub>)</code>.
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin-top: 24px;">Curved-Hull Warm-Start Performance (Metal GPU, 128&times;64&times;40 Stretched Stage-2 Hybrid VOF)</h3>
+    <div class="grid-2" style="margin-top: 12px;">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">Journ&eacute;e Wigley IV (<code>Fn = 0.20</code>, 2-DOF)</h3>
+          <span class="badge badge-ok">2.45&times; faster spin-up</span>
+        </div>
+        <p class="muted">
+          <code>lam_hullwave</code> solved in <strong>3.62 s</strong> (<code>heave = &minus;4.05 mm</code>, matching VOF
+          <code>&minus;4.10 mm</code> within <strong>0.05 mm</strong>) and projected onto VOF in <strong>45.5 ms</strong>
+          with <code>dVol = &minus;0.000%</code>.
+        </p>
+        <div class="bar-group">
+          <div class="bar-row">
+            <span>Cold settle steps</span>
+            <div class="bar-track"><div class="bar-fill" style="width:80.5%; background:#94a3b8;"></div></div>
+            <span class="bar-val">644 / 800</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm settle steps</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:32.9%; background:#059669;"></div></div>
+            <span class="bar-val"><strong>263 / 800</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Cold early F<sub>x</sub> RMS</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%; background:#94a3b8;"></div></div>
+            <span class="bar-val">16.78 N</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm early F<sub>x</sub> RMS</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:32.8%; background:#0284c7;"></div></div>
+            <span class="bar-val"><strong>5.50 N (3.05&times;)</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Cold heave overshoot</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%; background:#94a3b8;"></div></div>
+            <span class="bar-val">4.41 mm</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm heave overshoot</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:17.7%; background:#0f766e;"></div></div>
+            <span class="bar-val"><strong>0.78 mm (5.65&times;)</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">Southampton NPL 4b (<code>Fn = 0.45</code>, Asymmetric Transom)</h3>
+          <span class="badge badge-ok">4.60&times; less heave overshoot</span>
+        </div>
+        <p class="muted">
+          <code>lam_hullwave</code> solved in <strong>4.32 s</strong> (<code>trim = +0.88&deg;</code> vs EFD
+          <code>+0.99&deg;</code>, <code>heave = &minus;3.55 mm</code>), while Stage-2 Hybrid VOF captured full
+          transom separation (<code>trim = +1.042&deg;</code>, <code>R<sub>tot</sub> = 6.09 N</code> vs EFD <code>4.99 N</code>,
+          <code>dVol = +0.002%</code>).
+        </p>
+        <div class="bar-group">
+          <div class="bar-row">
+            <span>Cold settle steps</span>
+            <div class="bar-track"><div class="bar-fill" style="width:80.6%; background:#94a3b8;"></div></div>
+            <span class="bar-val">645 / 800</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm settle steps</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:71.3%; background:#059669;"></div></div>
+            <span class="bar-val"><strong>570 / 800</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Cold early F<sub>x</sub> RMS</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%; background:#94a3b8;"></div></div>
+            <span class="bar-val">2.09 N</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm early F<sub>x</sub> RMS</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:48.6%; background:#0284c7;"></div></div>
+            <span class="bar-val"><strong>1.02 N (2.06&times;)</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Cold heave overshoot</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%; background:#94a3b8;"></div></div>
+            <span class="bar-val">6.03 mm</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm heave overshoot</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:21.7%; background:#0f766e;"></div></div>
+            <span class="bar-val"><strong>1.31 mm (4.60&times;)</strong></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- SECTION 6: TRACEABILITY, VERIFICATION & USAGE                          -->
+<!-- ====================================================================== -->
+<section class="band" id="traceability">
+  <div class="wrap">
+    <div class="eyebrow">06 &middot; Shipped Roadmap, Verification &amp; Usage</div>
+    <h2>Pull Request Traceability &amp; Continuous Verification Gates</h2>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Phase</th>
+            <th>PR</th>
+            <th>Status</th>
+            <th>Scope Delivered</th>
+            <th>Key Verification</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Phase 1</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/225">#225</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Dynamic per-substep VOF dilatation masking (<code>vofBulkPhaseRamp7</code>) + 5-pt thin-sheet segment sealing in <code>lam_seakeeping</code></td>
+            <td>24/24 curved bilge-keel crossings sealed, 0 leaks; Journ&eacute;e dVol &le; 0.03%</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 2</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/227">#227</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Unified <code>stdlib/rigid6dof</code>, <code>stdlib/waves</code>, and <code>stdlib/sdf_brick</code> across <code>lam_hullwave</code>, <code>lam_seakeeping</code>, and <code>lam_interfoam</code></td>
+            <td>26/26 CI green; <code>std33_hydro_shared</code> <code>@grad</code> VJP <code>med_rel = 8.93e-12</code>; <code>std34</code> 4/4</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 3</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/229">#229</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Unified stretched SST / Spalding / 8-lvl MG-PCG / QUICK-LUST / GCIBM helpers + Stage-2 Hybrid stretched seakeeping kernels (<code>sk2_..._sst_hybrid_predict</code>, <code>sk6_..._hybrid</code>) + <code>seakeeping.guide.md</code> + <code>stdlib</code> <code>c_timeout="long"</code></td>
+            <td>26/26 CI green; 0 <code>PERF_*</code> warnings across <code>seakeeping</code> (32/32), <code>interfoam</code> (50/50), <code>stdlib</code> (34/34), <code>fsi_grad</code> (5/5), <code>vof3d</code> (5/5); uniform-limit parity <code>0.000e+00</code>; 8/8 Metal snapshots</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 4</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Zero-translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> field projector, <code>yaw180</code> &amp; <code>tare_static</code> steady solver extensions, Stage-2 Hybrid warm-start runner, and Bazel unit test suite</td>
+            <td>26/26 CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync (67 files, 31 corpora, 14 test suites) &amp; 25 <code>.lamp</code> guides PASS</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid-2" style="margin-top: 18px;">
+      <div>
+        <h3>Run Multi-Fidelity Curved-Hull Workflow (Metal GPU)</h3>
+        <pre><code># Run Wigley IV (Fn=0.20) &amp; asymmetric NPL 4b (Fn=0.45):
+# Fidelity 1 (lam_hullwave) -&gt; 45 ms projection -&gt; Cold vs Warm VOF
+python3 scripts/multifidelity_hull.py --cases wigley4,npl4b --vof-steps 800
+
+# Run fast deterministic CPU bridge &amp; chain-rule unit tests
+python3 scripts/test_multifidelity_phase4.py</code></pre>
+      </div>
+      <div>
+        <h3>Verify Full Build, Guide, Snapshot &amp; Strict-Perf Gates</h3>
+        <pre><code>python3 bazel/check_build_sync.py
+python3 bazel/check_lamp_guides.py
+python3 scripts/regen_metal_snapshots.py --check
+lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
+          -problems lam_seakeeping/problems.json</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Laminate Physics &middot; Unified Hydrodynamic Solver Architecture (<code>lam_hullwave</code> + <code>lam_interfoam</code> + <code>lam_seakeeping</code>)</span>
+    <span>PRs <a href="https://github.com/electricshipwrights/laminate-physics/pull/225">#225</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/227">#227</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/229">#229</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
