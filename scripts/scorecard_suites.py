@@ -38,6 +38,37 @@ REF_CROSS = "cross-code"  # another code: OpenFOAM, Capytaine, strip theory, a s
 REF_KINDS = (REF_EFD, REF_ANALYTIC, REF_CROSS)
 REF_LABEL = {REF_EFD: "Lab data", REF_ANALYTIC: "Analytic / DNS", REF_CROSS: "Cross-code"}
 
+# Verification vs. Validation categories (Oberkampf & Trucano 2002, SAND2002-0529 / AIAA G-077-1998):
+#   - code_verification:     "Are we solving the equations right?" Exact analytical solutions, MMS,
+#                            C99/Metal & @grad/FD parity, conservation/symmetry checks, and cross-code
+#                            comparisons (OpenFOAM, Capytaine, strip theory — §3.4.3: code comparisons
+#                            are verification, never validation). Bounds E3 and code-side E4.
+#   - solution_verification: Quantifying acknowledged discretization/iterative error E4 on specific
+#                            calculations (grid/timestep convergence, observed order p~, GCI,
+#                            iterative residual and domain-size sensitivity).
+#   - empirical_validation:  "Are we solving the right equations?" Comparisons against physical
+#                            experiments only (towing tank, water/wind tunnel, drop test, sea trials)
+#                            to assess physical model fidelity E2 against experimental uncertainty E1.
+VV_CODE = "code_verification"
+VV_SOLUTION = "solution_verification"
+VV_VALIDATION = "empirical_validation"
+VV_KINDS = (VV_CODE, VV_SOLUTION, VV_VALIDATION)
+VV_LABEL = {
+    VV_CODE: "Code verification",
+    VV_SOLUTION: "Solution verification",
+    VV_VALIDATION: "Empirical validation",
+}
+VV_SHORT = {
+    VV_CODE: "Code verif.",
+    VV_SOLUTION: "Solution verif.",
+    VV_VALIDATION: "Empirical val.",
+}
+
+
+def vv_for_ref(ref: str) -> str:
+    """Default V&V category implied by a check's reference type."""
+    return VV_VALIDATION if ref == REF_EFD else VV_CODE
+
 # Sources whose edits make a recorded run stale, per solver group (`scorecard.py stale`).
 _SHARED = ("stdlib", "scripts/lam_sim.py", "laminate.toml")
 SOLVER_SOURCES = {
@@ -86,9 +117,14 @@ class Check:
     op: str = "<="
     target: float | None = None
     ref: str = REF_EFD
+    vv: str = ""  # optional explicit override: code_verification | solution_verification | empirical_validation
     variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
     target_source: str = ""
     solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
+
+    @property
+    def vv_category(self) -> str:
+        return self.vv or vv_for_ref(self.ref)
 
     @property
     def status(self) -> str:
@@ -103,7 +139,14 @@ class Check:
         return "met" if ok else "miss"
 
     def to_json(self) -> dict:
-        d = {"id": self.id, "label": self.label, "status": self.status, "ref": self.ref, "kind": self.kind}
+        d = {
+            "id": self.id,
+            "label": self.label,
+            "status": self.status,
+            "ref": self.ref,
+            "vv": self.vv_category,
+            "kind": self.kind,
+        }
         for key in ("measured", "reference", "error", "target"):
             val = getattr(self, key)
             if val is not None:
@@ -177,6 +220,7 @@ class Suite:
     tier: str = "full"  # "fast" suites finish in a few minutes and run without Metal
     timeout_s: int = 3 * 3600
     extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
+    vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
     rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
@@ -198,16 +242,27 @@ class Suite:
 # ---------------------------------------------------------------------------------------------
 
 
-def _legacy(group: str, ref_for: Callable[[str], str], prefix: str) -> Callable[[dict, Ctx], Iterator[Check]]:
+def _legacy(
+    group: str,
+    ref_for: Callable[[str], str],
+    prefix: str,
+    vv_for: Callable[[str], str] | None = None,
+) -> Callable[[dict, Ctx], Iterator[Check]]:
     """Wrap a `check_validation_targets.py` group, which already knows its own result layout."""
 
     def extract(_raw: dict, ctx: Ctx) -> Iterator[Check]:
         import check_validation_targets as cvt
 
         for label, got, op, target in getattr(cvt, group)(ctx.root, ctx.gates):
-            yield bound(f"{prefix}.{_slug(label)}", label, got, op, target, ref=ref_for(label), target_source="future_phase_gates")
+            ref = ref_for(label)
+            vv = vv_for(label) if vv_for is not None else vv_for_ref(ref)
+            yield bound(f"{prefix}.{_slug(label)}", label, got, op, target, ref=ref, vv=vv, target_source="future_phase_gates")
 
     return extract
+
+
+def _vof_vv(label: str) -> str:
+    return VV_SOLUTION if "convergence order" in label else VV_CODE
 
 
 def _slug(text: str) -> str:
@@ -585,7 +640,7 @@ def cavitation(raw: dict, ctx: Ctx) -> Iterator[Check]:
             continue
         base = sec["baseline_noncav"]
         yield info(f"naca0015.wet_cl.{variant.lower()}", f"NACA 0015 at α = {sec['alpha_deg']:g}°, non-cavitating C_L, {sec['c_cells']} cells per chord", base["CL"],
-                   variant=variant, solver="interfoam")
+                   ref=REF_ANALYTIC, variant=variant, solver="interfoam")
         for row in sec["sweep"]:
             sigma = row["sigma"]
             tag = f"naca0015.s{_p(sigma, '.1f')}.{variant.lower()}"
@@ -594,16 +649,17 @@ def cavitation(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"{tag}.cp", f"NACA 0015 sheet cavity at σ = {sigma:g}: cavity pressure −C_p vs σ", -row["Cp_cav_mean"], sigma,
                       0.03 if row["Lc_over_c_10_mean"] >= 0.15 else 0.10, variant=variant, ref=REF_ANALYTIC, solver="interfoam",
                       target_source="validate_cavitation.py sweep_pressure_pinning")
-            yield info(f"{tag}.lc", f"NACA 0015 sheet cavity at σ = {sigma:g}: cavity length / chord", row["Lc_over_c_10_mean"], variant=variant, solver="interfoam")
+            yield info(f"{tag}.lc", f"NACA 0015 sheet cavity at σ = {sigma:g}: cavity length / chord", row["Lc_over_c_10_mean"], ref=REF_ANALYTIC, variant=variant, solver="interfoam")
 
 
 def hullwave_foiling_efd(raw: dict, ctx: Ctx) -> Iterator[Check]:
     t = ctx.targets
     for row in (raw.get("wadlin_1955") or {}).get("depths", []):
         h = row["h_over_c"]
-        # the sigma-split ratio is calibrated to the same table, so only the image-method ratio is a prediction
+        # the sigma-split ratio is calibrated to the same table, so only the image-method ratio is a prediction;
+        # the reference is the closed-form biplane formula (1 + 16*(h/c)^2)/(2 + 16*(h/c)^2), so tag REF_ANALYTIC
         yield rel(f"wadlin1955.h{_p(h, '.2f')}", f"Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = {h:g} (image method)", row["CL_over_CL_inf_image"],
-                  row["wadlin_1955_ref_ratio"], t["lift_rel"], solver="hullwave", target_source="scorecard_targets.lift_rel")
+                  row["wadlin_1955_ref_ratio"], t["lift_rel"], ref=REF_ANALYTIC, solver="hullwave", target_source="scorecard_targets.lift_rel")
     cat = raw.get("catamaran_hull_vane_2026") or {}
     for row in cat.get("speed_sweep", []):
         fn = row["Fn"]
@@ -776,7 +832,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
                       solver="seakeeping", target_source="scorecard_targets.resistance_rel")
             yield absolute(f"series62.{tag}.trim", f"{head} trim", row["trim_deg"], row["tank_trim_deg"], units="deg", solver="seakeeping")
         n15 = pl["usna_n15_fr4"]
-        yield info("usna_n15.fx", "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)", n15["mean_fx_N"], units="N", solver="seakeeping")
+        yield info("usna_n15.fx", "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)", n15["mean_fx_N"], units="N", ref=REF_ANALYTIC, solver="seakeeping")
 
 
 def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -803,7 +859,7 @@ def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"series62.{tag}.r_over_w", f"{head} R/Δ vs deep-water Clement and Blount", row["R_over_W"], row["CB1963_R_over_W"], solver="seakeeping", **res_t)
             # The tank trim on file was measured in 1.05 m of water (depth Froude 0.5 to 1.14 at these speeds),
             # so it is not a reference for this deep-water run.
-            yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", solver="seakeeping")
+            yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", ref=REF_ANALYTIC, solver="seakeeping")
 
 
 def irregular_head(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -835,6 +891,7 @@ SUITES: tuple[Suite, ...] = (
         "run_validation.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
+        vv=VV_CODE,
         extra_sources=("lam_hydro",),
     ),
     Suite(
@@ -844,6 +901,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_kelvin_wake.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
+        vv=VV_CODE,
     ),
     Suite(
         "lit_potential",
@@ -854,22 +912,24 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani", "npl4b"),
         extract=lit_potential,
+        vv=VV_VALIDATION,
     ),
     Suite(
         "hummingbird",
-        "Hummingbird (NACRA F18) vs OpenFOAM v2512",
+        "Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification)",
         "multi",
         "validate_hummingbird.py",
         args=("--all", "--backend", "metal"),
         json_flag="--json-out",
         bricks=("hummingbird",),
         extract=hummingbird,
+        vv=VV_CODE,
     ),
     # --- Rung 2: nonlinear potential flow ---------------------------------------------------
-    Suite("hullwave_m1", "M1 cut-cell Laplace solve", "hullwave", "validate_hullwave_m1.py"),
-    Suite("hullwave_rk4", "M2-M3 RK4 free surface and forces", "hullwave", "validate_hullwave_rk4.py"),
-    Suite("hullwave_coupled", "M3 coupled 6-DOF acceleration potential", "hullwave", "validate_hullwave_coupled.py"),
-    Suite("hullwave_steady", "M4 direct steady solve", "hullwave", "validate_hullwave_steady.py"),
+    Suite("hullwave_m1", "M1 cut-cell Laplace solve", "hullwave", "validate_hullwave_m1.py", vv=VV_CODE),
+    Suite("hullwave_rk4", "M2-M3 RK4 free surface and forces", "hullwave", "validate_hullwave_rk4.py", vv=VV_CODE),
+    Suite("hullwave_coupled", "M3 coupled 6-DOF acceleration potential", "hullwave", "validate_hullwave_coupled.py", vv=VV_CODE),
+    Suite("hullwave_steady", "M4 direct steady solve", "hullwave", "validate_hullwave_steady.py", vv=VV_CODE),
     Suite(
         "hullwave_surface",
         "M6 clipped-surface quadrature, WLS and wet-to-dry transom",
@@ -877,9 +937,10 @@ SUITES: tuple[Suite, ...] = (
         "validate_hullwave_surface.py",
         json_flag="--json-out",
         extract=hullwave_surface,
+        vv=VV_VALIDATION,
     ),
-    Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=()),
-    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600),
+    Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE),
+    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600, vv=VV_VALIDATION),
     Suite(
         "hullwave_cad_seakeeping",
         "M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique",
@@ -888,6 +949,7 @@ SUITES: tuple[Suite, ...] = (
         result_path="validation/results/hullwave_m8_cad_seakeeping_efd.json",
         bricks=("kcs", "dtmb5415"),
         extract=hullwave_cad_seakeeping,
+        vv=VV_VALIDATION,
     ),
     Suite(
         "hullwave_foiling_efd",
@@ -896,10 +958,11 @@ SUITES: tuple[Suite, ...] = (
         "validate_hullwave_foiling_efd.py",
         json_flag="--json-out",
         extract=hullwave_foiling_efd,
+        vv=VV_VALIDATION,
     ),
-    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py"),
-    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=()),
-    Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), rust_suite="hullwave_vlm_grad"),
+    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py", vv=VV_VALIDATION),
+    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE),
+    Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
     Suite(
         "self_propulsion",
@@ -911,6 +974,7 @@ SUITES: tuple[Suite, ...] = (
         result_path="validation/results/self_propulsion_lamp.json",
         tier="fast",
         extract=self_propulsion,
+        vv=VV_VALIDATION,
         rust_suite="self_propulsion",
     ),
     Suite(
@@ -923,10 +987,11 @@ SUITES: tuple[Suite, ...] = (
         result_path="validation/results/seakeeping_strip_validation.json",
         tier="fast",
         extract=strip,
+        vv=VV_VALIDATION,
         rust_suite="strip",
     ),
-    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),
-    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),
+    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
+    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
     # --- Rung 3: single-phase and advection testbeds ----------------------------------------
     Suite(
         "vof_swirl",
@@ -934,7 +999,8 @@ SUITES: tuple[Suite, ...] = (
         "vof",
         "run_vof_convergence.py",
         result_path="lam_vof/convergence_results.json",
-        extract=_legacy("vof", lambda _l: REF_ANALYTIC, "vof"),
+        extract=_legacy("vof", lambda _l: REF_ANALYTIC, "vof", vv_for=_vof_vv),
+        vv=VV_CODE,
     ),
     Suite(
         "les_tgv",
@@ -943,9 +1009,10 @@ SUITES: tuple[Suite, ...] = (
         "run_les_taylor_green.py",
         result_path="lam_les/tgv_validation_results.json",
         extract=_legacy("les", lambda _l: REF_ANALYTIC, "les"),
+        vv=VV_CODE,
     ),
-    Suite("les_tandem", "Tandem foil tip-vortex wake", "les", "run_les_tandem_wake.py", result_path="lam_les/tandem_wake_results.json"),
-    Suite("lbm_sdf", "LBM on SDF cut cells: sphere drag, H105 foil", "les", "validate_lbm_sdf.py"),
+    Suite("les_tandem", "Tandem foil tip-vortex wake", "les", "run_les_tandem_wake.py", result_path="lam_les/tandem_wake_results.json", vv=VV_CODE),
+    Suite("lbm_sdf", "LBM on SDF cut cells: sphere drag, H105 foil", "les", "validate_lbm_sdf.py", vv=VV_CODE),
     # --- Rung 4: two-phase viscous ----------------------------------------------------------
     Suite(
         "interfoam_les",
@@ -955,10 +1022,11 @@ SUITES: tuple[Suite, ...] = (
         args=("--suite", "all", "--include-plic"),
         result_path="lam_interfoam/les_validation_results.json",
         extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
+        vv=VV_VALIDATION,
     ),
-    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json"),
-    Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",)),
-    Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), extra_sources=("lam_les",)),
+    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json", vv=VV_VALIDATION),
+    Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",), vv=VV_CODE),
+    Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), vv=VV_SOLUTION, extra_sources=("lam_les",)),
     Suite(
         "u1_foil",
         "U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil",
@@ -967,6 +1035,7 @@ SUITES: tuple[Suite, ...] = (
         args=("--mode", "all", "--strict"),
         json_flag="--json-out",
         extract=u1_foil,
+        vv=VV_VALIDATION,
     ),
     Suite(
         "kw_sst",
@@ -976,15 +1045,17 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         bricks=("hummingbird", "dtmb5415"),
         extract=kw_sst,
+        vv=VV_VALIDATION,
         extra_sources=("lam_seakeeping",),
     ),
-    Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation),
+    Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation, vv=VV_CODE),
     Suite(
         "high_speed_cfl",
         "Adaptive-CFL stepping at 10-15 m/s",
         "interfoam",
         "validate_high_speed_cfl.py",
         bricks=("hummingbird", "usna_n15"),
+        vv=VV_CODE,
         extra_sources=("lam_seakeeping",),
     ),
     Suite(
@@ -996,6 +1067,7 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         bricks=(*_HULL_BRICKS, "athena_5365", "npl4b", "dtmb5415", "s175"),
         extract=lit_viscous,
+        vv=VV_VALIDATION,
     ),
     Suite(
         "lit_pass2",
@@ -1005,6 +1077,7 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         bricks=("glasgow_swath1", "glasgow_swath3", "dtmb5415", "onrt_5613", "dtmb_series62_4667", "usna_n15"),
         extract=lit_pass2,
+        vv=VV_VALIDATION,
     ),
     Suite(
         "stretched_grid",
@@ -1014,6 +1087,7 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         bricks=("dtmb_series62_4667",),
         extract=stretched_grid,
+        vv=VV_VALIDATION,
     ),
     # --- Rung 5: two-phase 6-DOF ------------------------------------------------------------
     Suite(
@@ -1024,6 +1098,7 @@ SUITES: tuple[Suite, ...] = (
         args=("--strict",),
         result_path="lam_seakeeping/journee_efd_results.json",
         extract=_legacy("journee_efd", lambda _l: REF_EFD, "journee"),
+        vv=VV_VALIDATION,
     ),
     Suite(
         "seakeeping_waves",
@@ -1033,6 +1108,7 @@ SUITES: tuple[Suite, ...] = (
         args=("--run-gpu",),
         result_path="lam_seakeeping/seakeeping_results.json",
         extract=_legacy("seakeeping", _seakeeping_ref, "seakeeping"),
+        vv=VV_CODE,
     ),
     Suite(
         "irregular_head",
@@ -1042,6 +1118,7 @@ SUITES: tuple[Suite, ...] = (
         args=("--tank", "head"),
         result_path="lam_seakeeping/irregular_results.json",
         extract=irregular_head,
+        vv=VV_CODE,
     ),
     Suite(
         "irregular_basin",
@@ -1051,9 +1128,10 @@ SUITES: tuple[Suite, ...] = (
         args=("--tank", "basin"),
         result_path="lam_seakeeping/irregular_basin_results.json",
         extract=irregular_basin,
+        vv=VV_CODE,
     ),
-    Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c")),
-    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", extra_sources=("lam_vof",)),
+    Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c"), vv=VV_CODE),
+    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", vv=VV_CODE, extra_sources=("lam_vof",)),
 )
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.

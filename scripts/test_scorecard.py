@@ -50,8 +50,11 @@ def test_check_scoring() -> None:
     assert reg.bound("a", "a", 0.04, "<=", 0.05).status == "met"
     j = reg.rel("x.y", "label", 1.23456789, 1.0, 0.1, variant="SST", units="N").to_json()
     assert j["measured"] == 1.23457 and j["status"] == "miss" and j["variant"] == "SST" and j["op"] == "<="
+    assert j["vv"] == reg.VV_VALIDATION
+    assert reg.rel("c", "c", 1.0, 1.0, 0.1, ref=reg.REF_CROSS).to_json()["vv"] == reg.VV_CODE
+    assert reg.bound("s", "s", 2.0, ">=", 1.0, ref=reg.REF_ANALYTIC, vv=reg.VV_SOLUTION).to_json()["vv"] == reg.VV_SOLUTION
     assert "target" not in reg.info("i", "i", 1.0).to_json()
-    print("  [PASS] check scoring: rel / abs / bound, sign convention, ties, missing values")
+    print("  [PASS] check scoring: rel / abs / bound, sign convention, ties, missing values, V&V tags")
 
 
 def test_registry_is_complete() -> None:
@@ -59,9 +62,14 @@ def test_registry_is_complete() -> None:
     assert not problems, "\n".join(problems)
     for suite in reg.SUITES:
         assert suite.tier in ("fast", "full"), suite.id
+        assert suite.vv in reg.VV_KINDS, f"{suite.id}: unknown vv category {suite.vv}"
         assert not (suite.json_flag and suite.result_path), f"{suite.id}: give json_flag or result_path, not both"
         if suite.tier == "fast":
             assert suite.no_metal_args is not None, f"{suite.id}: a fast suite must run without Metal"
+    # Cross-code Hummingbird comparison is verification, not empirical validation.
+    assert reg.by_id()["hummingbird"].vv == reg.VV_CODE
+    assert reg.by_id()["sdf_grid"].vv == reg.VV_SOLUTION
+    assert reg.by_id()["journee"].vv == reg.VV_VALIDATION
     for script, why in reg.EXCLUDED.items():
         assert why.strip(), f"{script} is excluded without a reason"
     print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")
@@ -127,34 +135,70 @@ def test_failed_closure_is_a_miss() -> None:
     both = [c.to_json() for r, tag in ((row, "a"), (other, "b")) for c in reg._per_closure(f"hull.{tag}.rt", f"Hull {tag}", r, "R_{tag}_N", r["R_efd_N"], 0.15)]
     (cmp_row,) = sc.closure_comparison([{"id": "hulls", "checks": both}])
     assert cmp_row["variants"] == ["SA", "SST", "SST + PLIC"] and cmp_row["cases"] == 2 and cmp_row["compared"] == 1, cmp_row
+    assert cmp_row["vv"] == reg.VV_VALIDATION
     assert cmp_row["by_variant"]["SST + PLIC"] == {"met": 1, "failed": 1, "median_abs_error": 0.1}, cmp_row
     assert cmp_row["by_variant"]["SA"]["met"] == 1 and abs(cmp_row["by_variant"]["SA"]["median_abs_error"] - 0.02) < 1e-12
-    print("  [PASS] a closure that diverged is scored as a missed target, not dropped, and is compared like for like")
+    # Verification and empirical validation checks in the same suite are not pooled into one comparison row.
+    code_case = [c.to_json() for c in reg._per_closure("wave.hs", "Wave Hs", {"R_SA_N": 99.0, "R_SST_N": 100.0}, "R_{tag}_N", 100.0, 0.05, ref=reg.REF_ANALYTIC)]
+    mixed_rows = sc.closure_comparison([{"id": "mixed", "checks": both + code_case}])
+    assert len(mixed_rows) == 2 and {r["vv"] for r in mixed_rows} == {reg.VV_VALIDATION, reg.VV_CODE}, mixed_rows
+    print("  [PASS] a closure that diverged is scored as a missed target, not dropped, and is compared like for like (split by V&V)")
 
 
 def test_render_orders_gaps_and_is_stable() -> None:
-    def suite(sid, checks):
-        return {"id": sid, "title": "T", "solver": "interfoam", "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
+    def suite(sid, checks, vv=reg.VV_VALIDATION):
+        return {"id": sid, "title": "T", "solver": "interfoam", "vv": vv, "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
                 "status_lines": {"pass": 1, "fail": 0, "failing": []}, "checks": [c.to_json() for c in checks]}
 
     suites = [
         suite("one", [reg.rel("small", "small miss", 117.0, 100.0, 0.15), reg.rel("ok", "fine", 101.0, 100.0, 0.15)]),
-        suite("two", [reg.rel("big", "big miss", 190.0, 100.0, 0.15), reg.bound("b", "order", 0.5, ">=", 1.0, ref=reg.REF_ANALYTIC), reg.info("i", "note", 3.0)]),
+        suite(
+            "two",
+            [
+                reg.rel("big", "big miss", 190.0, 100.0, 0.15),
+                reg.bound("b", "order", 0.5, ">=", 1.0, ref=reg.REF_ANALYTIC, vv=reg.VV_SOLUTION),
+                reg.rel("cc", "cross ok", 102.0, 100.0, 0.15, ref=reg.REF_CROSS),
+                reg.info("i", "note", 3.0),
+            ],
+            vv=reg.VV_SOLUTION,
+        ),
     ]
     card = {"schema": sc.SCHEMA, "summary": sc.summarize(suites), "suites": suites}
     assert card["summary"]["targets"][reg.REF_EFD] == {"met": 1, "total": 3}
     assert card["summary"]["targets"][reg.REF_ANALYTIC] == {"met": 0, "total": 1}
+    assert card["summary"]["targets"][reg.REF_CROSS] == {"met": 1, "total": 1}
+    # Solution verification and cross-code verification are kept separate from empirical validation without double-counting.
+    assert card["summary"]["targets_by_vv"][reg.VV_VALIDATION] == {"met": 1, "total": 3}
+    assert card["summary"]["targets_by_vv"][reg.VV_CODE] == {"met": 1, "total": 1}
+    assert card["summary"]["targets_by_vv"][reg.VV_SOLUTION] == {"met": 0, "total": 1}
+    assert card["summary"]["verification"]["totals"] == {
+        "code_analytic": {"met": 0, "total": 0},
+        "code_cross": {"met": 1, "total": 1},
+        "solution": {"met": 0, "total": 1},
+    }
+    assert card["summary"]["validation"]["total"] == {"met": 1, "total": 3}
     md = sc.render(card)
     assert md == sc.render(json.loads(json.dumps(card))), "render must be a pure function of the JSON"
+    assert "### Verification (Code & Solution Verification" in md
+    assert "### Empirical Validation (Physical Experiments" in md
     gaps = md[md.index("## Missed targets"):md.index("## Results by suite")]
     assert gaps.index("big miss") < gaps.index("order") < gaps.index("small miss"), gaps
-    assert "fine" not in gaps and "note" not in gaps
+    assert "fine" not in gaps and "note" not in gaps and "cross ok" not in gaps
     assert "+17.0%" in md and "±15%" in md and "≥ 1" in md
     # A miss that would round onto its target is printed with enough digits to show it is a miss, and pipes are escaped.
     near = suite("near", [reg.rel("n", "near | pipe", 115.02, 100.0, 0.15)])
     near_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
-    print("  [PASS] render: deterministic, gap list sorted by overshoot, info rows excluded from totals")
+    # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema v1 fails clearly in render().
+    bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
+    bad_sum = sc.summarize([bad_suite])
+    assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}
+    try:
+        sc.render({"schema": 1, "summary": bad_sum, "suites": []})
+        raise AssertionError("expected ValueError for schema 1")
+    except ValueError as e:
+        assert "scorecard.py score" in str(e), e
+    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows & invalid vv guarded")
 
 
 def test_diff_keeps_suites_apart() -> None:
