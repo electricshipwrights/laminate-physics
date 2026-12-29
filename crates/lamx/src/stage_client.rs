@@ -202,16 +202,33 @@ impl StageClient {
             .ok_or_else(|| format!("load_sdf_brick response missing `coarse` buffer id: {loaded}"))?
             .to_string();
 
-        let (dummy_resp, _) = self.call_tool(
-            "write_buffer",
-            json!({ "dtype": "f32", "values": [0.0] }),
-        )?;
-        let dummy_id = dummy_resp
-            .get("id")
-            .or_else(|| dummy_resp.get("buffer"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("write_buffer response missing `id`: {dummy_resp}"))?
-            .to_string();
+        let lookup_buf = |key: &str| -> Option<String> {
+            loaded
+                .get(key)
+                .or_else(|| loaded.get("buffers").and_then(|b| b.get(key)))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        };
+        let alloc_placeholder = || -> Result<String, String> {
+            let (resp, _) = self.call_tool("alloc_buffer", json!({ "dtype": "f32", "length": 1 }))?;
+            resp.get("id")
+                .or_else(|| resp.get("buffer"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))
+        };
+        let d_pool_id = match lookup_buf("dPool") {
+            Some(id) => id,
+            None => alloc_placeholder()?,
+        };
+        let d_coarse_id = match lookup_buf("dCoarse") {
+            Some(id) => id,
+            None => alloc_placeholder()?,
+        };
+        let wave_eta_id = match lookup_buf("waveEta") {
+            Some(id) => id,
+            None => alloc_placeholder()?,
+        };
 
         let mut bmin = meta.origin;
         let mut bmax = [
@@ -268,9 +285,9 @@ impl StageClient {
                 "pool": pool_id,
                 "slots": slots_id,
                 "coarse": coarse_id,
-                "dPool": dummy_id,
-                "dCoarse": dummy_id,
-                "waveEta": dummy_id,
+                "dPool": d_pool_id,
+                "dCoarse": d_coarse_id,
+                "waveEta": wave_eta_id,
             },
             "params": {
                 "dims": dims_param,
