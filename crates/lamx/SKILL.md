@@ -11,7 +11,7 @@ Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) f
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | view | all)
+lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 ```
 
@@ -86,5 +86,8 @@ lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0
 lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40
 lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20
 lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 --stretched -o /tmp/study/amc_polar.table.json
+lamx validate list
+lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
+lamx validate all --tier fast
 lamx view status
 ```

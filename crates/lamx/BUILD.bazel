@@ -19,6 +19,7 @@ rust_binary(
         "//crates/lam-opt:lam_opt",
         "//crates/lam-sdf:lam_sdf",
         "//crates/lam-seakeeping:lam_seakeeping",
+        "//crates/lam-validate:lam_validate",
         "@crates//:clap",
         "@crates//:schemars",
         "@crates//:serde",
@@ -34,6 +35,7 @@ rust_test(
     data = [
         ":lamx",
         "//lam_cad:fixtures",
+        "//validation:validate_data",
     ],
     edition = "2024",
     env = {
@@ -64,6 +66,7 @@ rust_test(
     data = [
         ":lamx",
         "//lam_cad:fixtures",
+        "//validation:validate_data",
     ],
     edition = "2024",
     env = {

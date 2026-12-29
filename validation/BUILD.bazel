@@ -32,6 +32,18 @@ filegroup(
 )
 
 filegroup(
+    name = "validate_data",
+    srcs = glob(
+        [
+            "baselines.json",
+            "literature/**",
+            "results/demo_propeller_grad_opt.json",
+        ],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
     name = "all_data",
     srcs = glob(
         [

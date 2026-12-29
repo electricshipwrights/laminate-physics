@@ -1,0 +1,309 @@
+//! Native Rust validation & scorecard suite runners (`lamx validate`).
+//!
+//! Replaces ad-hoc Python `ctypes` / `lam compile` / `clang` subprocess harnesses with
+//! compiled C99 + Apple Metal Rust bindings while emitting the exact structured JSON
+//! schemas and `[PASS]` / `[FAIL]` status lines expected by `scripts/scorecard.py`.
+
+pub mod hullwave_vlm_grad;
+pub mod hydro_m1;
+pub mod self_propulsion;
+pub mod strip;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use lam_rt::Backend;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const VALIDATE_GUIDE_MD: &str = r#"# Native Rust Validation & Scorecard Runners (`lamx validate`)
+
+Runs Laminate Physics empirical & analytical validation suites directly on compiled C99 and
+Apple Metal bindings in a single process — zero Python `ctypes`, zero `lam compile` subprocesses,
+and zero `clang` invocations — emitting the exact JSON schemas and `[PASS]` / `[FAIL]` status
+lines consumed by `scripts/scorecard.py`.
+
+## Commands
+
+```bash
+# List all registered Rust validation suites
+lamx validate list
+
+# Run a single suite (optionally benchmarking Apple Metal GPU vs C99 CPU parity)
+lamx validate run strip --bench-gpu --json-out /tmp/strip.json
+lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
+lamx validate run hullwave_vlm_grad
+lamx validate run hydro_m1
+
+# Run all fast Rust validation suites in a single process
+lamx validate all --tier fast
+```
+
+## Scorecard Integration
+
+`scripts/scorecard.py` can execute any Rust-backed suite directly via `--runner rust` (or
+`--runner auto` when `LAMX_BIN` / `bazel-bin/crates/lamx/lamx` is present):
+
+```bash
+python3 scripts/scorecard.py run --runner rust --only strip,self_propulsion,hullwave_vlm_grad
+```
+"#;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SuiteInfo {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub solver: &'static str,
+    pub tier: &'static str,
+    pub supports_gpu_bench: bool,
+    pub default_result_path: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CheckLine {
+    pub status: String,
+    pub text: String,
+}
+
+impl CheckLine {
+    pub fn pass(text: impl Into<String>) -> Self {
+        Self {
+            status: "pass".to_string(),
+            text: text.into(),
+        }
+    }
+
+    pub fn fail(text: impl Into<String>) -> Self {
+        Self {
+            status: "fail".to_string(),
+            text: text.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SuiteOutcome {
+    pub suite: String,
+    pub title: String,
+    pub backend: String,
+    pub passed: bool,
+    pub wall_s: f64,
+    pub checks: Vec<CheckLine>,
+    pub json_result: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct ValidateOptions {
+    pub repo_root: PathBuf,
+    pub backend: Backend,
+    pub bench_gpu: bool,
+    pub json_out: Option<PathBuf>,
+}
+
+pub const SUITES: &[SuiteInfo] = &[
+    SuiteInfo {
+        id: "strip",
+        title: "6-DOF strip theory vs Journée Wigley IV and ITTC S-175",
+        solver: "strip",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: Some("validation/results/seakeeping_strip_validation.json"),
+    },
+    SuiteInfo {
+        id: "self_propulsion",
+        title: "JBC Case 1.5a self-propulsion point and actuator disk",
+        solver: "prop",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: Some("validation/results/self_propulsion_lamp.json"),
+    },
+    SuiteInfo {
+        id: "hullwave_vlm_grad",
+        title: "@grad vortex-lattice hydrofoil validation and co-design (Tests 1-7)",
+        solver: "hw_ad",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hydro_m1",
+        title: "M1 analytic hydrostatics & Scribanti box-barge GZ gates",
+        solver: "hydro",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+];
+
+pub fn list_suites() -> &'static [SuiteInfo] {
+    SUITES
+}
+
+pub fn find_suite(id: &str) -> Option<&'static SuiteInfo> {
+    SUITES.iter().find(|s| s.id == id)
+}
+
+/// Resolves the repository root containing `validation/baselines.json`.
+/// Checks an explicit override first, then walks up from the current directory,
+/// and also checks Bazel's `TEST_SRCDIR` runfiles layout when running under `bazel test`.
+pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(p) = explicit {
+        if p.join("validation/baselines.json").is_file() {
+            return Ok(p.to_path_buf());
+        }
+        return Err(format!(
+            "repo root `{}` does not contain validation/baselines.json",
+            p.display()
+        ));
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            if dir.join("validation/baselines.json").is_file() {
+                return Ok(dir.to_path_buf());
+            }
+            cur = dir.parent();
+        }
+    }
+
+    if let Ok(srcdir) = std::env::var("TEST_SRCDIR") {
+        let base = PathBuf::from(&srcdir);
+        for candidate in [
+            base.join("_main"),
+            base.join("laminate_physics"),
+            base.clone(),
+        ] {
+            if candidate.join("validation/baselines.json").is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(
+        "could not locate repository root containing validation/baselines.json; pass --repo-root <path>"
+            .to_string(),
+    )
+}
+
+pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, String> {
+    let info = find_suite(id).ok_or_else(|| {
+        let known: Vec<&str> = SUITES.iter().map(|s| s.id).collect();
+        format!(
+            "unknown validation suite `{id}` (available: {})",
+            known.join(", ")
+        )
+    })?;
+
+    let t0 = Instant::now();
+    let (backend, checks, json_result) = match id {
+        "strip" => strip::run(opts)?,
+        "self_propulsion" => self_propulsion::run(opts)?,
+        "hullwave_vlm_grad" => hullwave_vlm_grad::run(opts)?,
+        "hydro_m1" => hydro_m1::run(opts)?,
+        _ => unreachable!(),
+    };
+    let wall_s = t0.elapsed().as_secs_f64();
+    let passed = checks.iter().all(|c| c.status == "pass");
+
+    if let Some(out_path) = &opts.json_out {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        }
+        let body = serde_json::to_string_pretty(&json_result).map_err(|e| e.to_string())?;
+        fs::write(out_path, format!("{body}\n"))
+            .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+    }
+
+    Ok(SuiteOutcome {
+        suite: info.id.to_string(),
+        title: info.title.to_string(),
+        backend,
+        passed,
+        wall_s,
+        checks,
+        json_result,
+    })
+}
+
+pub(crate) fn load_json(root: &Path, rel: &str) -> Result<Value, String> {
+    let path = root.join(rel);
+    let txt = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    serde_json::from_str(&txt).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+pub(crate) fn round_dp(x: f64, dp: i32) -> f64 {
+    let scale = 10.0_f64.powi(dp);
+    (x * scale).round() / scale
+}
+
+/// Exact ordinary-least-squares quadratic fit `y(x) = c0 + c1*x + c2*x^2` matching `np.polyfit(x, y, 2)[::-1]`.
+pub(crate) fn polyfit_quad(xs: &[f64], ys: &[f64]) -> Result<[f64; 3], String> {
+    if xs.len() != ys.len() || xs.len() < 3 {
+        return Err(format!(
+            "polyfit_quad requires matching slices of length >= 3 (got {}, {})",
+            xs.len(),
+            ys.len()
+        ));
+    }
+    let mut s = [0.0_f64; 5];
+    let mut b = [0.0_f64; 3];
+    for (&x, &y) in xs.iter().zip(ys.iter()) {
+        let x2 = x * x;
+        s[0] += 1.0;
+        s[1] += x;
+        s[2] += x2;
+        s[3] += x2 * x;
+        s[4] += x2 * x2;
+        b[0] += y;
+        b[1] += x * y;
+        b[2] += x2 * y;
+    }
+    let mut a = [
+        [s[0], s[1], s[2], b[0]],
+        [s[1], s[2], s[3], b[1]],
+        [s[2], s[3], s[4], b[2]],
+    ];
+    // Gaussian elimination with partial pivoting
+    for col in 0..3 {
+        let mut piv = col;
+        for row in (col + 1)..3 {
+            if a[row][col].abs() > a[piv][col].abs() {
+                piv = row;
+            }
+        }
+        a.swap(col, piv);
+        let diag = a[col][col];
+        if diag.abs() < 1e-18 {
+            return Err("singular normal matrix in polyfit_quad".to_string());
+        }
+        for row in (col + 1)..3 {
+            let f = a[row][col] / diag;
+            for k in col..4 {
+                a[row][k] -= f * a[col][k];
+            }
+        }
+    }
+    let mut c = [0.0_f64; 3];
+    for i in (0..3).rev() {
+        let mut rhs = a[i][3];
+        for j in (i + 1)..3 {
+            rhs -= a[i][j] * c[j];
+        }
+        c[i] = rhs / a[i][i];
+    }
+    Ok(c)
+}
+
+pub(crate) fn trapz(ys: &[f64], xs: &[f64]) -> f64 {
+    let mut acc = 0.0;
+    for i in 1..xs.len().min(ys.len()) {
+        acc += 0.5 * (ys[i - 1] + ys[i]) * (xs[i] - xs[i - 1]);
+    }
+    acc
+}

@@ -30,6 +30,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -300,8 +301,29 @@ def failure_tail(log_text: str) -> list[str]:
     return kept[-MAX_TAIL_LINES:]
 
 
-def suite_command(suite: Suite) -> list[str] | None:
+def resolve_lamx_bin() -> str | None:
+    """Locate the compiled Rust `lamx` CLI binary (`$LAMX_BIN`, `bazel-bin/crates/lamx/lamx`, or PATH)."""
+    env = os.environ.get("LAMX_BIN", "").strip()
+    if env and os.path.isfile(env) and os.access(env, os.X_OK):
+        return env
+    local = _abs("bazel-bin/crates/lamx/lamx")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
+    return shutil.which("lamx")
+
+
+def suite_command(suite: Suite, runner: str = "python", lamx_bin: str | None = None) -> list[str] | None:
     """argv relative to the repo root, or None when the suite cannot run on this machine."""
+    use_rust = bool(suite.rust_suite) and (runner == "rust" or (runner == "auto" and lamx_bin))
+    if use_rust:
+        if not lamx_bin:
+            return None
+        cmd = [lamx_bin, "validate", "run", suite.rust_suite]
+        if _has_metal() and "--bench-gpu" in suite.args:
+            cmd.append("--bench-gpu")
+        if suite.raw_path:
+            cmd += ["--json-out", suite.raw_path]
+        return cmd
     if _has_metal():
         args = suite.args
     elif suite.no_metal_args is not None:
@@ -318,7 +340,14 @@ def missing_bricks(suite: Suite) -> list[str]:
     return [b for b in suite.bricks if not os.path.isfile(_abs(f"validation/bricks/{b}.json"))]
 
 
-def run_suite(suite: Suite, lam_bin: str, pinned: bool, host: dict) -> dict:
+def run_suite(
+    suite: Suite,
+    lam_bin: str,
+    pinned: bool,
+    host: dict,
+    runner: str = "python",
+    lamx_bin: str | None = None,
+) -> dict:
     meta = {
         "suite": suite.id,
         "started_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -329,14 +358,16 @@ def run_suite(suite: Suite, lam_bin: str, pinned: bool, host: dict) -> dict:
         "lam_bin_pinned": pinned,
         "host": host,
     }
-    cmd = suite_command(suite)
+    cmd = suite_command(suite, runner=runner, lamx_bin=lamx_bin)
     if cmd is None:
-        return {**meta, "status": "skipped", "skip_reason": "needs Apple Metal"}
+        reason = "missing lamx binary (build //crates/lamx:lamx or set LAMX_BIN)" if (runner == "rust" and suite.rust_suite) else "needs Apple Metal"
+        return {**meta, "status": "skipped", "skip_reason": reason}
     lacking = missing_bricks(suite)
     if lacking:
         return {**meta, "status": "skipped", "skip_reason": f"missing baked bricks: {', '.join(lacking)} (see validation/bricks/README.md)"}
 
-    meta["command"] = " ".join(["python3", *cmd[1:]])
+    used_rust = bool(lamx_bin) and cmd[0] == lamx_bin
+    meta["command"] = " ".join(["lamx" if used_rust else "python3", *cmd[1:]])
     os.makedirs(_abs(LOGS_DIR), exist_ok=True)
     os.makedirs(_abs(RAW_DIR), exist_ok=True)
     if suite.json_flag and os.path.exists(_abs(suite.raw_path)):
@@ -427,13 +458,24 @@ def cmd_run(args) -> int:
     if not suites:
         print("nothing to run")
         return 0
-    lam_bin, pinned = resolve_lam_bin()
+    runner = getattr(args, "runner", "python")
+    lamx_bin = resolve_lamx_bin() if runner in ("rust", "auto") else None
+    if runner == "rust" and any(s.rust_suite for s in suites) and not lamx_bin:
+        raise SystemExit("`--runner rust` requested, but `lamx` binary was not found (build //crates/lamx:lamx or set LAMX_BIN)")
+    need_python = any(not (s.rust_suite and (runner == "rust" or (runner == "auto" and lamx_bin))) for s in suites)
+    if need_python:
+        lam_bin, pinned = resolve_lam_bin()
+    else:
+        lam_bin, pinned = lamx_bin or "", True
     host = host_info()
-    print(f"lam: {lam_bin}{'' if pinned else '  (WARNING: not the commit pinned in laminate.toml)'}")
+    if lamx_bin and runner in ("rust", "auto"):
+        print(f"lamx: {lamx_bin} (runner={runner})")
+    if need_python:
+        print(f"lam: {lam_bin}{'' if pinned else '  (WARNING: not the commit pinned in laminate.toml)'}")
     failed = 0
     for i, suite in enumerate(suites, 1):
         print(f"[{i}/{len(suites)}] {suite.id}: {suite.title} ...", flush=True)
-        meta = run_suite(suite, lam_bin, pinned, host)
+        meta = run_suite(suite, lam_bin, pinned, host, runner=runner, lamx_bin=lamx_bin)
         _dump(f"{RUNS_DIR}/{suite.id}.json", meta)
         if meta["status"] == "skipped":
             print(f"      skipped: {meta['skip_reason']}")
@@ -976,6 +1018,8 @@ def cmd_list(_args) -> int:
             needs.append("Metal")
         if s.bricks:
             needs.append(f"bricks: {', '.join(s.bricks)}")
+        if s.rust_suite:
+            needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
         print(f"{s.id:24s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
     print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
@@ -1009,6 +1053,7 @@ def main() -> int:
         p.add_argument("--tier", choices=("fast", "full"), default="full", help="`fast` keeps to suites that need no GPU")
         p.add_argument("--stale", action="store_true", help="only suites that `stale` lists: never run, skipped, or measured on different sources")
         p.add_argument("--fail-fast", action="store_true", help="stop at the first suite that fails")
+        p.add_argument("--runner", choices=("python", "rust", "auto"), default="python", help="use native Rust `lamx validate` for ported suites (`rust` or `auto` when `lamx` is built)")
 
     add_run_args(sub.add_parser("run", help="run suites and record their results"))
     add_run_args(sub.add_parser("all", help="run, then score, then render"))

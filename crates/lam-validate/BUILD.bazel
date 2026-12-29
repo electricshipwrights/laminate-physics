@@ -1,0 +1,63 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "lam_validate",
+    srcs = glob(["src/*.rs"]),
+    crate_name = "lam_validate",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//crates/lam-hullwave:lam_hullwave",
+        "//crates/lam-hydro:lam_hydro",
+        "//crates/lam-seakeeping:lam_seakeeping",
+        "@crates//:schemars",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_validate_test",
+    size = "medium",
+    srcs = ["tests/validate_tests.rs"],
+    data = [
+        "//validation:validate_data",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_validate",
+        "//bazel:lam_rt",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_validate_metal_test",
+    size = "medium",
+    srcs = ["tests/validate_tests.rs"],
+    data = [
+        "//validation:validate_data",
+    ],
+    edition = "2024",
+    env = {
+        "LAMX_REQUIRE_METAL": "1",
+    },
+    tags = [
+        "exclusive-if-local",
+        "metal",
+        "no-remote-cache",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":lam_validate",
+        "//bazel:lam_rt",
+        "@crates//:serde_json",
+    ],
+)

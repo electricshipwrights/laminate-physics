@@ -37,6 +37,10 @@ use lam_seakeeping::{
     StripVesselSpec, WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec,
     seakeeping_fsi_grad_gen as fsi_gen, seakeeping_strip_gen as strip_gen,
 };
+use lam_validate::{
+    SuiteOutcome, VALIDATE_GUIDE_MD, ValidateOptions, find_suite, list_suites, resolve_repo_root,
+    run_suite,
+};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
@@ -168,6 +172,11 @@ enum TopCmd {
     Interfoam {
         #[command(subcommand)]
         cmd: InterfoamCmd,
+    },
+    /// Native Rust validation & scorecard suite runners (zero Python/clang subprocesses).
+    Validate {
+        #[command(subcommand)]
+        cmd: ValidateCmd,
     },
     /// Inspect and audit canonical on-disk artifacts (`.stl`, `.sdf`, `.stations.json`, `.vbs.json`, `.foil.json`, `.prop.json`, `.table.json`).
     Artifact {
@@ -978,6 +987,44 @@ enum InterfoamCmd {
 }
 
 #[derive(Subcommand)]
+enum ValidateCmd {
+    /// List registered native Rust validation suites.
+    List,
+    /// Run a single validation suite and optionally write its scorecard JSON result.
+    Run {
+        /// Suite id (see `lamx validate list`).
+        suite: String,
+        /// Write the suite's structured JSON result to this path.
+        #[arg(long)]
+        json_out: Option<PathBuf>,
+        /// Also benchmark Apple Metal GPU vs C99 CPU parity (for suites supporting GPU benches).
+        #[arg(long)]
+        bench_gpu: bool,
+        /// Repository root containing `validation/baselines.json` (auto-detected if omitted).
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+    },
+    /// Run multiple validation suites sequentially in a single process.
+    All {
+        /// Filter by tier (`fast` or `full`).
+        #[arg(long, default_value = "full")]
+        tier: String,
+        /// Optional comma-separated list of suite ids to run.
+        #[arg(long)]
+        only: Option<String>,
+        /// Benchmark Apple Metal GPU vs C99 CPU parity where supported.
+        #[arg(long)]
+        bench_gpu: bool,
+        /// Stop on the first failing suite.
+        #[arg(long)]
+        fail_fast: bool,
+        /// Repository root containing `validation/baselines.json` (auto-detected if omitted).
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ArtifactCmd {
     /// Inspect any canonical artifact file (`.stl`, `.sdf`/`.json`, `.stations.json`, `.vbs.json`, `.table.json`).
     Inspect { path: PathBuf },
@@ -1070,6 +1117,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "seakeeping", "commands": ["rao", "irregular", "strip-opt", "roll-opt", "fsi", "tank"], "summary": "6-DOF STF strip RAOs, JONSWAP irregular seas, @grad roll co-design & two-phase FSI/wave tank"}),
                 json!({"domain": "les", "commands": ["tgv", "wake"], "summary": "Single-phase 3D D3Q19 Lattice-Boltzmann LES for wakes & Taylor-Green vortex decay"}),
                 json!({"domain": "interfoam", "commands": ["dambreak", "tank", "foil-polar"], "summary": "Two-phase VOF free-surface & viscous GCIBM Navier-Stokes (k-omega SST / LES / MYC-PLIC / AMC foil polars)"}),
+                json!({"domain": "validate", "commands": ["list", "run", "all"], "summary": "Native Rust empirical & analytical validation runners (scorecard JSON + Metal parity)"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows"}),
             ];
@@ -1116,13 +1164,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 "les" | "lbm" => LES_GUIDE_MD.to_string(),
                 "interfoam" | "vof" | "cfd" => INTERFOAM_GUIDE_MD.to_string(),
+                "validate" | "scorecard" => VALIDATE_GUIDE_MD.to_string(),
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VALIDATE_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `view`, or `all`)"
                     ));
                 }
             };
@@ -1164,6 +1213,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "interfoam-tank",
                 "hydrofoil-polar",
                 "sdf-foil3d",
+                "validate-outcome",
             ];
             let Some(t) = target else {
                 if json_mode {
@@ -1201,6 +1251,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "interfoam-tank" => serde_json::to_value(schema_for!(SdfTowingTankConfig)),
                 "hydrofoil-polar" => serde_json::to_value(schema_for!(HydrofoilPolarConfig)),
                 "sdf-foil3d" => serde_json::to_value(schema_for!(SdfFoil3DSpec)),
+                "validate-outcome" => serde_json::to_value(schema_for!(SuiteOutcome)),
                 other => {
                     return Err(format!(
                         "unknown schema `{other}` (available: {})",
@@ -1228,6 +1279,7 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Seakeeping { cmd } => run_seakeeping(cli.backend, json_mode, cmd),
         TopCmd::Les { cmd } => run_les(cli.backend, json_mode, cmd),
         TopCmd::Interfoam { cmd } => run_interfoam(cli.backend, json_mode, cmd),
+        TopCmd::Validate { cmd } => run_validate(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
     }
@@ -3735,6 +3787,143 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     );
                 }
                 Ok(())
+            }
+        }
+    }
+}
+
+fn print_validate_outcome(out: &SuiteOutcome) {
+    println!(
+        "=== {} — {} ({}, {:.2}s) ===",
+        out.suite, out.title, out.backend, out.wall_s
+    );
+    for c in &out.checks {
+        let tag = if c.status == "pass" { "PASS" } else { "FAIL" };
+        println!("  [{tag}] {}", c.text);
+    }
+    let n_pass = out.checks.iter().filter(|c| c.status == "pass").count();
+    let status = if out.passed { "PASSED" } else { "FAILED" };
+    println!(
+        "  -> {} {} ({}/{} checks, {:.2}s)",
+        out.suite,
+        status,
+        n_pass,
+        out.checks.len(),
+        out.wall_s
+    );
+}
+
+fn run_validate(backend_arg: BackendArg, json_mode: bool, cmd: ValidateCmd) -> Result<(), String> {
+    let backend = backend_arg.resolve(false);
+    match cmd {
+        ValidateCmd::List => {
+            let suites = list_suites();
+            if json_mode {
+                emit_json(&json!({ "suites": suites }))
+            } else {
+                for s in suites {
+                    let gpu = if s.supports_gpu_bench { " [gpu-bench]" } else { "" };
+                    println!("{:<20} {:<5} {:<8} {}{}", s.id, s.tier, s.solver, s.title, gpu);
+                }
+                Ok(())
+            }
+        }
+        ValidateCmd::Run {
+            suite,
+            json_out,
+            bench_gpu,
+            repo_root,
+        } => {
+            let root = resolve_repo_root(repo_root.as_deref())?;
+            let out = run_suite(
+                &suite,
+                &ValidateOptions {
+                    repo_root: root,
+                    backend,
+                    bench_gpu,
+                    json_out,
+                },
+            )?;
+            if json_mode {
+                emit_json(&out)?;
+            } else {
+                print_validate_outcome(&out);
+            }
+            if out.passed {
+                Ok(())
+            } else {
+                Err(format!("validation suite `{}` failed", out.suite))
+            }
+        }
+        ValidateCmd::All {
+            tier,
+            only,
+            bench_gpu,
+            fail_fast,
+            repo_root,
+        } => {
+            let root = resolve_repo_root(repo_root.as_deref())?;
+            let selected: Vec<&str> = if let Some(only_str) = &only {
+                let ids: Vec<&str> = only_str
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                for id in &ids {
+                    if find_suite(id).is_none() {
+                        return Err(format!("unknown validation suite `{id}`"));
+                    }
+                }
+                ids
+            } else {
+                list_suites()
+                    .iter()
+                    .filter(|s| tier != "fast" || s.tier == "fast")
+                    .map(|s| s.id)
+                    .collect()
+            };
+
+            let mut outcomes = Vec::with_capacity(selected.len());
+            let mut failed = Vec::new();
+            for id in selected {
+                let info = find_suite(id).unwrap();
+                let out = run_suite(
+                    id,
+                    &ValidateOptions {
+                        repo_root: root.clone(),
+                        backend,
+                        bench_gpu: bench_gpu && info.supports_gpu_bench,
+                        json_out: None,
+                    },
+                )?;
+                if !json_mode {
+                    print_validate_outcome(&out);
+                }
+                if !out.passed {
+                    failed.push(id.to_string());
+                    outcomes.push(out);
+                    if fail_fast {
+                        break;
+                    }
+                } else {
+                    outcomes.push(out);
+                }
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "passed": failed.is_empty(),
+                    "failed": failed,
+                    "suites": outcomes,
+                }))?;
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{} validation suite(s) failed: {}",
+                    failed.len(),
+                    failed.join(", ")
+                ))
             }
         }
     }

@@ -391,6 +391,18 @@ pub struct FoilMultiMetrics {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FoilMultiGrads {
+    pub d_x_c4: Vec<f64>,
+    pub d_y_c4: Vec<f64>,
+    pub d_z_c4: Vec<f64>,
+    pub d_chord: Vec<f64>,
+    pub d_twist: Vec<f64>,
+    pub d_camber: Vec<f64>,
+    pub d_roll: Vec<f64>,
+    pub d_thick: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct FoilOptConfig {
     pub target_lift_n: f64,
     #[serde(default = "default_min_twist_deg")]
@@ -586,6 +598,10 @@ impl FoilVlmSolver {
 
     pub fn runtime(&self) -> &Runtime {
         self.kernels.runtime()
+    }
+
+    pub fn raw_kernels(&self) -> &vg::HullwaveVlmGradKernels {
+        &self.kernels
     }
 
     fn wing_metrics(&self, out: vg::HwVlmGradMetrics, flow: &FoilFlowConfig) -> FoilWingMetrics {
@@ -1039,6 +1055,147 @@ impl FoilVlmSolver {
             cav_pen_m2: out.cavPen,
             s_ref_m2: out.sRef,
         })
+    }
+
+    /// Evaluates coupled multi-surface hydrofoil forces together with exact `@grad` VJP gradients
+    /// wrt all 8 `[NST]` station geometry arrays `(x_c4, y_c4, z_c4, chord, twist, camber, roll, thick)`.
+    pub fn eval_multifoil_vjp(
+        &self,
+        sys: &FoilSystemSpec,
+        flow: &FoilFlowConfig,
+        seed: vg::HwVlmMultiMetrics,
+    ) -> Result<(FoilMultiMetrics, FoilMultiGrads), String> {
+        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
+            return Err(format!(
+                "invalid flow.u_inf={} (must be finite and > 0)",
+                flow.u_inf
+            ));
+        }
+        if !flow.rho.is_finite() || flow.rho <= 0.0 {
+            return Err(format!(
+                "invalid flow.rho={} (must be finite and > 0)",
+                flow.rho
+            ));
+        }
+        if !flow.alpha_deg.is_finite() || !flow.beta_deg.is_finite() {
+            return Err(format!(
+                "invalid inflow angles (alpha_deg={}, beta_deg={})",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
+        let p = pack_multifoil_surfaces(sys)?;
+        let rt = self.runtime();
+        let x_c4 = rt.buffer_from_slice(&p.x_c4).map_err(|e| e.to_string())?;
+        let y_c4 = rt.buffer_from_slice(&p.y_c4).map_err(|e| e.to_string())?;
+        let z_c4 = rt.buffer_from_slice(&p.z_c4).map_err(|e| e.to_string())?;
+        let chord = rt.buffer_from_slice(&p.chord).map_err(|e| e.to_string())?;
+        let twist = rt.buffer_from_slice(&p.twist).map_err(|e| e.to_string())?;
+        let camber = rt.buffer_from_slice(&p.camber).map_err(|e| e.to_string())?;
+        let roll = rt.buffer_from_slice(&p.roll).map_err(|e| e.to_string())?;
+        let thick = rt.buffer_from_slice(&p.thick).map_err(|e| e.to_string())?;
+
+        let panel_st0 = rt.buffer_from_slice(&p.panel_st0).map_err(|e| e.to_string())?;
+        let panel_strip = rt
+            .buffer_from_slice(&p.panel_strip)
+            .map_err(|e| e.to_string())?;
+        let panel_surf = rt
+            .buffer_from_slice(&p.panel_surf)
+            .map_err(|e| e.to_string())?;
+        let panel_up = rt.buffer_from_slice(&p.panel_up).map_err(|e| e.to_string())?;
+        let panel_is_te = rt
+            .buffer_from_slice(&p.panel_is_te)
+            .map_err(|e| e.to_string())?;
+        let panel_e0 = rt.buffer_from_slice(&p.panel_e0).map_err(|e| e.to_string())?;
+        let panel_e1 = rt.buffer_from_slice(&p.panel_e1).map_err(|e| e.to_string())?;
+        let panel_e3 = rt.buffer_from_slice(&p.panel_e3).map_err(|e| e.to_string())?;
+        let panel_s0 = rt.buffer_from_slice(&p.panel_s0).map_err(|e| e.to_string())?;
+        let panel_s1 = rt.buffer_from_slice(&p.panel_s1).map_err(|e| e.to_string())?;
+        let edge_panel = rt
+            .buffer_from_slice(&p.edge_panel)
+            .map_err(|e| e.to_string())?;
+        let edge_kind = rt
+            .buffer_from_slice(&p.edge_kind)
+            .map_err(|e| e.to_string())?;
+        let te_panel_idx = rt
+            .buffer_from_slice(&p.te_panel_idx)
+            .map_err(|e| e.to_string())?;
+        let strip_st0 = rt
+            .buffer_from_slice(&p.strip_st0)
+            .map_err(|e| e.to_string())?;
+
+        let (out, g) = self
+            .kernels
+            .hw_vlm_grad_multifoil_f64_vjp(
+                &x_c4,
+                &y_c4,
+                &z_c4,
+                &chord,
+                &twist,
+                &camber,
+                &roll,
+                &thick,
+                &panel_st0,
+                &panel_strip,
+                &panel_surf,
+                &panel_up,
+                &panel_is_te,
+                &panel_e0,
+                &panel_e1,
+                &panel_e3,
+                &panel_s0,
+                &panel_s1,
+                &edge_panel,
+                &edge_kind,
+                &te_panel_idx,
+                &strip_st0,
+                flow.u_inf,
+                flow.alpha_deg.to_radians(),
+                flow.beta_deg.to_radians(),
+                flow.rho,
+                flow.nu_cst,
+                flow.g_acc,
+                flow.sigma_surf,
+                flow.core_eps,
+                flow.wake_len,
+                flow.image_mode,
+                flow.z_img,
+                flow.x_ref,
+                flow.z_ref,
+                seed,
+            )
+            .map_err(|e| e.to_string())?;
+
+        let drag_tot = out.dragI + out.dragV;
+        let metrics = FoilMultiMetrics {
+            backend: rt.backend().to_string(),
+            alpha_deg: flow.alpha_deg,
+            lift_n: out.lift,
+            drag_i_n: out.dragI,
+            drag_v_n: out.dragV,
+            drag_total_n: drag_tot,
+            l_over_d: if drag_tot.abs() > 1.0e-12 {
+                out.lift / drag_tot
+            } else {
+                0.0
+            },
+            side_f_n: out.sideF,
+            pitch_m_nm: out.pitchM,
+            d_my_d_alpha_nm_rad: out.dMyDAlpha,
+            m_root_nm: out.mRoot,
+            cav_pen_m2: out.cavPen,
+            s_ref_m2: out.sRef,
+        };
+        let grads = FoilMultiGrads {
+            d_x_c4: g.d_x_c4.to_vec(),
+            d_y_c4: g.d_y_c4.to_vec(),
+            d_z_c4: g.d_z_c4.to_vec(),
+            d_chord: g.d_chord.to_vec(),
+            d_twist: g.d_twist.to_vec(),
+            d_camber: g.d_camber.to_vec(),
+            d_roll: g.d_roll.to_vec(),
+            d_thick: g.d_thick.to_vec(),
+        };
+        Ok((metrics, grads))
     }
 
     /// Sweeps angle of attack `alpha_deg` across `[alpha_min..alpha_max]` for a multi-surface hydrofoil system.

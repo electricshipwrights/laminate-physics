@@ -280,6 +280,55 @@ def test_end_to_end_in_a_temporary_tree() -> None:
     print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
 
 
+def test_rust_runner_integration() -> None:
+    """`--runner rust` / `auto` invokes `lamx validate run <rust_suite>` and scores its JSON output."""
+    saved = (sc.REPO, reg.SUITES, reg.EXCLUDED)
+    with tempfile.TemporaryDirectory(prefix="test_scorecard_rust_") as tmp:
+        for d in ("scripts", "validation", "lam_hydro", "stdlib"):
+            os.makedirs(os.path.join(tmp, d))
+        with open(os.path.join(tmp, "scripts", "validate_fake.py"), "w") as f:
+            f.write("pass\n")
+        with open(os.path.join(tmp, "laminate.toml"), "w") as f:
+            f.write('laminate @ "' + "0" * 40 + '"\n')
+        with open(os.path.join(tmp, "validation", "baselines.json"), "w") as f:
+            json.dump({"future_phase_gates": {}, "scorecard_targets": {"resistance_rel": 0.15}}, f)
+        fake_lamx = os.path.join(tmp, "fake_lamx")
+        with open(fake_lamx, "w", encoding="utf-8") as f:
+            f.write(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "assert sys.argv[1:4] == ['validate', 'run', 'fake_rust'], sys.argv\n"
+                "out = sys.argv[sys.argv.index('--json-out') + 1]\n"
+                "os.makedirs(os.path.dirname(out), exist_ok=True)\n"
+                "print('  [PASS] rust fake gate')\n"
+                "json.dump({'drag_N': 105.0, 'efd_N': 100.0}, open(out, 'w'))\n"
+            )
+        os.chmod(fake_lamx, 0o755)
+        suite = reg.Suite(
+            "fake",
+            "Stand-in rust suite",
+            "hydro",
+            "validate_fake.py",
+            result_path="validation/results/fake_rust.json",
+            tier="fast",
+            extract=_fake_extract,
+            rust_suite="fake_rust",
+        )
+        try:
+            sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [suite], {}
+            meta = sc.run_suite(suite, lam_bin="unused", pinned=True, host={}, runner="rust", lamx_bin=fake_lamx)
+            assert meta["status"] == "ok" and meta["command"].startswith("lamx validate run fake_rust"), meta
+            assert meta["status_lines"] == [{"status": "pass", "text": "rust fake gate"}], meta
+            sc._dump(f"{sc.RUNS_DIR}/fake.json", meta)
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sc.cmd_score(None) == 0 and sc.cmd_render(None) == 0 and sc.cmd_check(None) == 0
+            card = sc._load(sc.SCORECARD_JSON)
+            assert card["suites"][0]["checks"][0]["status"] == "met", card
+        finally:
+            sc.REPO, reg.SUITES, reg.EXCLUDED = saved
+    print("  [PASS] rust runner integration: `lamx validate run` invoked, JSON scored, check clean")
+
+
 def main() -> int:
     test_check_scoring()
     test_registry_is_complete()
@@ -289,6 +338,7 @@ def main() -> int:
     test_render_orders_gaps_and_is_stable()
     test_diff_keeps_suites_apart()
     test_end_to_end_in_a_temporary_tree()
+    test_rust_runner_integration()
     print("ALL scorecard TESTS PASSED!")
     return 0
 
