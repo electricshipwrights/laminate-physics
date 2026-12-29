@@ -1155,17 +1155,37 @@ impl InterfoamSolver {
             1.14,
             None,
         )?;
-        let (cy, wy) = make_stretched_axis(
-            ny,
-            y0 + 0.30 * ly,
-            y0 + 0.70 * ly,
-            cfg.dx,
-            y0 - 0.35 * ly,
-            y0 + 1.35 * ly,
-            None,
-            1.14,
-            Some(0.0),
-        )?;
+        let (cy, wy) = if y0 >= -1.5 * cfg.dx {
+            // Ceiling-mounted `y = 0` water-tunnel tank (e.g. `amc-naca0009` with `grid_origin[1] = -dx`,
+            // `cap_min = false`): keep interior fluid strictly in `y > 0` with 1 ghost wall cell at `iy = 0`.
+            let y_lo = (y0 + cfg.dx).max(0.0);
+            let y_hi = (y_lo + 1.35 * ly).max(y_lo + 4.0 * cfg.dx);
+            let fine_hi = (y_lo + 0.70 * ly).clamp(y_lo + cfg.dx, y_hi);
+            let n_hi = (ny.saturating_sub(2) / 3).max(2);
+            make_wall_bounded_stretched_axis(
+                y_lo,
+                y_hi,
+                y_lo,
+                fine_hi,
+                cfg.dx,
+                0,
+                n_hi,
+                1.14,
+                Some(y_lo),
+            )?
+        } else {
+            make_stretched_axis(
+                ny,
+                y0 + 0.30 * ly,
+                y0 + 0.70 * ly,
+                cfg.dx,
+                y0 - 0.35 * ly,
+                y0 + 1.35 * ly,
+                None,
+                1.14,
+                Some(0.0),
+            )?
+        };
         let (cz, wz) = make_stretched_axis(
             nz,
             cfg.z_ref - 0.30 * lz,
@@ -2408,15 +2428,23 @@ fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_10>, dt: f64) -> InterfoamCfl
         let uy = u.y as f64;
         let uz = u.z as f64;
         let u_mag = (ux * ux + uy * uy + uz * uz).sqrt();
-        if !u_mag.is_finite() || u_mag >= 49.9 {
+        let dx = (sc._2.x as f64).max(1.0e-9);
+        let dy = (sc._2.y as f64).max(1.0e-9);
+        let dz = (sc._2.z as f64).max(1.0e-9);
+        let dt_safe = dt.max(1.0e-12);
+        // Stretched kernel clamps each velocity component to `+-2.5 * d_axis / dt` (`interfoam.guide.md:47`).
+        if !ux.is_finite()
+            || !uy.is_finite()
+            || !uz.is_finite()
+            || ux.abs() >= 2.5 * dx / dt_safe - 1.0e-6
+            || uy.abs() >= 2.5 * dy / dt_safe - 1.0e-6
+            || uz.abs() >= 2.5 * dz / dt_safe - 1.0e-6
+        {
             vel_clips += 1;
         }
         if !alpha.is_finite() || alpha < -1.0e-4 || alpha > 1.0 + 1.0e-4 {
             vof_clips += 1;
         }
-        let dx = (sc._2.x as f64).max(1.0e-9);
-        let dy = (sc._2.y as f64).max(1.0e-9);
-        let dz = (sc._2.z as f64).max(1.0e-9);
         let co = (ux.abs() / dx + uy.abs() / dy + uz.abs() / dz) * dt;
         let face_co = (ux.abs() / dx).max(uy.abs() / dy).max(uz.abs() / dz) * dt;
         if co.is_finite() {

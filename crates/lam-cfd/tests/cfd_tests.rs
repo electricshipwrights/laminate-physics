@@ -695,4 +695,36 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
         (y_center - h105.sym_value).abs() < 1.0e-9,
         "mirrored foil must center around sym_value=0, got {y_center}"
     );
+
+    // 5. Verify stretched Craft baking with a coarse-only brick (`block_size == 0`) does not divide by zero,
+    //    and ceiling-mounted `amc-naca0009` (`grid_origin[1] = -dx`) runs cleanly on a stretched tank.
+    let coarse_only = build_interfoam_guide_bulkhead_brick();
+    assert_eq!(coarse_only.meta.block_size, 0);
+    assert!(coarse_only.sample_phi([0.0, 0.0, 0.0]).is_finite());
+    let (st_sum, _st_tbl) = solver
+        .run_sdf_towing_tank(
+            &InterfoamBodyKind::Craft {
+                brick: Some(coarse_only),
+                foils: vec![amc],
+            },
+            &SdfTowingTankConfig {
+                dims: [12, 8, 8],
+                grid_origin: [-0.25, -0.05, -0.20],
+                dx: 0.05,
+                dt: 0.002,
+                z_ref: 0.0,
+                u_inf: 1.0,
+                pose: SdfPoseSpec::default(),
+                stretched: true,
+                turbulence: InterfoamTurbulence::Sst,
+                pressure_solver: InterfoamPressureSolver::Mg5,
+                vof_scheme: InterfoamVofScheme::SinglePhaseFrozen,
+                cavitation: None,
+                steps: 1,
+                diag_every: 1,
+            },
+        )
+        .expect("stretched coarse-only brick + ceiling-mounted amc-naca0009 tank");
+    assert!(st_sum.final_fx_n.is_finite());
+    assert_eq!(st_sum.vel_clip_hits, 0);
 }
