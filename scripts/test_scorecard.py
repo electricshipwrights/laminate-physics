@@ -324,6 +324,7 @@ def test_rust_runner_integration() -> None:
             "Stand-in rust suite",
             "hydro",
             "validate_fake.py",
+            no_metal_args=(),
             result_path="validation/results/fake_rust.json",
             tier="fast",
             extract=_fake_extract,
