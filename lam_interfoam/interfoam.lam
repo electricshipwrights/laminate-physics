@@ -1094,30 +1094,8 @@ def ifSdfGcibmGeom(s1, phi2, dx) = {
   }
 }
 
-// Shared octant neighbor index helper for connectivity-masked 2x2x2 GCIBM interpolation.
-// Returns `((idx110, idx101), (idx011, idx111))` and `((needXY, needXZ), (needYZ, needXYZ))`.
-def ifSdfOctantIdx(idx, dims, off) = {
-  val (nx, ny, nz) = dims
-  val yz = ny * nz
-  val ix = idx / yz
-  val rem = idx % yz
-  val iy = rem / nz
-  val iz = rem % nz
-  val sxPos = off.x >= 0.0
-  val syPos = off.y >= 0.0
-  val szPos = off.z >= 0.0
-  val ix1 = select(sxPos, select(ix + 1 < nx, ix + 1, 0), select(ix > 0, ix - 1, nx - 1))
-  val iy1 = select(syPos, select(iy + 1 < ny, iy + 1, 0), select(iy > 0, iy - 1, ny - 1))
-  val iz1 = select(szPos, select(iz + 1 < nz, iz + 1, 0), select(iz > 0, iz - 1, nz - 1))
-  val needXY = off.x != 0.0 && off.y != 0.0
-  val needXZ = off.x != 0.0 && off.z != 0.0
-  val needYZ = off.y != 0.0 && off.z != 0.0
-  val needXYZ = needXY && off.z != 0.0
-  (
-    (((ix1 * ny + iy1) * nz + iz, (ix1 * ny + iy) * nz + iz1), ((ix * ny + iy1) * nz + iz1, (ix1 * ny + iy1) * nz + iz1)),
-    ((needXY, needXZ), (needYZ, needXYZ)),
-  )
-}
+// Shared octant neighbor index helper delegated to `stdlib.cutcell.gcibmOctantIdx`.
+def ifSdfOctantIdx(idx, dims, off) = gcibmOctantIdx(idx, dims, off)
 
 // Shared connectivity-masked 2x2x2 octant fluid-only velocity interpolation at `x_C + off * dx`
 // (`stdlib.cutcell.gcibmInterpFluid8Vec3`). Returns `(uInterp, hasNb)` where `hasNb` is true iff
@@ -1204,42 +1182,10 @@ def ifSdfApplyWallAndBcActive(velPred, bc, uTau, dArea, tHat, uInf, dt, dx) = {
   if (bc > 0.0) velDamped.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else velDamped
 }
 
-// Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction for SDF
-// cut-cell momentum advection (shared by both SA and LES predictors):
-//   - In single-phase water (`wQuick = fFs -> 1.0`), uses Lax-Wendroff-stabilized bounded QUICK/LUST
-//     (`0.375 * dDn + 0.125 * dUp`, clamped within `25%` of `|dq|` around `[min(qL, qR), max(qL, qR)]`)
-//     so smooth leading-edge velocity peaks are never clipped back to 1st-order upwind.
-//   - Across sharp 833:1 air-water interfaces (`wQuick = fFs -> 0.0`), smoothly blends to monotone
-//     2nd-order Monotonized-Central (MC) TVD for bounded free-surface transport.
-def sdfQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQuick) = {
-  val qD = select(pos, qL, qR)
-  val dDn = select(pos, dq, -dq)
-  val dUp = select(pos, dupPos, dupNeg)
-  val s = select(dUp >= 0.0, 1.0, -1.0)
-  val a = s * dUp
-  val b = (s * dDn).posPart
-  val qTvd = qD + wF * s * (a.min(b).min(0.25 * (a + b)))
-  val qQuickRaw = qD + wF * (0.375 * dDn + 0.125 * dUp)
-  val qLo = qL.min(qR) - 0.25 * dq.abs
-  val qHi = qL.max(qR) + 0.25 * dq.abs
-  val qQuick = qQuickRaw.clamp(qLo, qHi)
-  lerp(qTvd, qQuick, wQuick)
-}
-
-def sdfQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF, wQuick) = {
-  val pos = uFn >= 0.0
-  Vec3(
-    sdfQuickTvdFaceScalar(qL.x, qR.x, dq.x, dupPos.x, dupNeg.x, pos, wF, wQuick),
-    sdfQuickTvdFaceScalar(qL.y, qR.y, dq.y, dupPos.y, dupNeg.y, pos, wF, wQuick),
-    sdfQuickTvdFaceScalar(qL.z, qR.z, dq.z, dupPos.z, dupNeg.z, pos, wF, wQuick),
-  )
-}
-
-def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) = {
-  val coF = uFn.abs * dtOverDx
-  val c1 = (0.5 * coF + (coF - 0.65).posPart * 1.45).min(1.0)
-  sdfQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, 1.0 - c1, wQuick)
-}
+// Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction
+// (delegated to `stdlib.vof.vofQuickTvdFaceVec3` + `vofQuickCflWeight`).
+def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) =
+  vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, vofQuickCflWeight(uFn.abs * dtOverDx), wQuick)
 
 def ifSdfSaAxisStat(alpha, nuT, velC, cm, cp, uMEff, uPEff, opM, opP, cutM, cutP, va, invDx, inv2Dx, invDx2) = {
   val aM = lerp(alpha, cm._1._1._1.re, opM)
@@ -1423,8 +1369,7 @@ def if2SdfMomSaCell(s1, nbr6_2, gcibm, cfg) = {
   }
 }
 
-def ifSdfSstResolveKw(kwCell, kwInf) =
-  if (kwCell.re > 0.0 && kwCell.im > 0.0) kwCell else kwInf
+def ifSdfSstResolveKw(kwCell, kwInf) = sstResolveKw(kwCell, kwInf)
 
 def ifSdfSstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, uMEff, uPEff, opM, opP, cutM, cutP, va, invDx, inv2Dx, invDx2) = {
   val aM = lerp(alpha, cm._1._1._1.re, opM)
@@ -2141,7 +2086,6 @@ def ifSdfCavAlphaPost(c, aAdv, cfg, cav) = {
 // symmetric FV Poisson conductances `(A_f / dist_f) / dxRef`, and anisotropic GCIBM + Spalding.
 
 def ifSdfStretchedGcibmGeom(s1, phi2) = {
-  val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val c = s1.c._1
   val dC = s1.c._2
   val openC = c._2._2._2
@@ -2159,39 +2103,11 @@ def ifSdfStretchedGcibmGeom(s1, phi2) = {
   val cutZm = sdfFaceIsBodyCut(zm, zm._2._2._2.z)
   val cutZp = sdfFaceIsBodyCut(zp, openC.z)
 
-  val anyCut = cutXm || cutXp || cutYm || cutYp || cutZm || cutZp
-  if (!anyCut) {
-    (zeroV3, (0.0, false))
-  } else {
-    val phiC = c._1._2.re
-    val pxm = xm._1._2.re
-    val pxp = xp._1._2.re
-    val pym = ym._1._2.re
-    val pyp = yp._1._2.re
-    val pzm = zm._1._2.re
-    val pzp = zp._1._2.re
-    val ((pxm2, pxp2), ((pym2, pyp2), (pzm2, pzp2))) = phi2
-
-    val badXm = cutXm && (pxm > 0.0 || pxm2 > 0.0)
-    val badXp = cutXp && (pxp > 0.0 || pxp2 > 0.0)
-    val badYm = cutYm && (pym > 0.0 || pym2 > 0.0)
-    val badYp = cutYp && (pyp > 0.0 || pyp2 > 0.0)
-    val badZm = cutZm && (pzm > 0.0 || pzm2 > 0.0)
-    val badZp = cutZp && (pzp > 0.0 || pzp2 > 0.0)
-
-    val nHat = gcibmFluidNormalStretched(
-      phiC, pxm, pxp, pym, pyp, pzm, pzp,
-      cutFaceDist(s1.xm._2.x, dC.x), cutFaceDist(dC.x, s1.xp._2.x),
-      cutFaceDist(s1.ym._2.y, dC.y), cutFaceDist(dC.y, s1.yp._2.y),
-      cutFaceDist(s1.zm._2.z, dC.z), cutFaceDist(dC.z, s1.zp._2.z),
-      badXm, badXp, badYm, badYp, badZm, badZp,
-    )
-    val cx = select(cutXm, 1.0, 0.0) + select(cutXp, 1.0, 0.0)
-    val cy = select(cutYm, 1.0, 0.0) + select(cutYp, 1.0, 0.0)
-    val cz = select(cutZm, 1.0, 0.0) + select(cutZp, 1.0, 0.0)
-    val dArea = cx * nHat.x.abs * (dC.y * dC.z) + cy * nHat.y.abs * (dC.x * dC.z) + cz * nHat.z.abs * (dC.x * dC.y)
-    (nHat, (dArea, true))
-  }
+  gcibmStretchedCutNormalArea(
+    c._1._2.re, xm._1._2.re, xp._1._2.re, ym._1._2.re, yp._1._2.re, zm._1._2.re, zp._1._2.re,
+    phi2, dC, s1.xm._2.x, s1.xp._2.x, s1.ym._2.y, s1.yp._2.y, s1.zm._2.z, s1.zp._2.z,
+    cutXm, cutXp, cutYm, cutYp, cutZm, cutZp,
+  )
 }
 
 def ifSdfStretchedInterpFluid8Cells(s1, c110, c101, c011, c111, off) = {
@@ -2852,31 +2768,13 @@ def ifSdfStretchedSstAxisStat(
   cm, cp, kwm, kwp, uMEff, uPEff,
   opM, opP, cutM, cutP, va, dC, distM, distP,
 ) = {
-  val invSpan = 1.0 / (distM + distP).max(1.0e-12)
-  val invDc = 1.0 / dC.max(1.0e-12)
-  val dM = distM.max(1.0e-12)
-  val dP = distP.max(1.0e-12)
-  val aM = lerp(alpha, cm._1._1._1.re, opM)
-  val aP = lerp(alpha, cp._1._1._1.re, opP)
-  val daSq = ((aP - aM) * invSpan).sq
-
-  val kwM = ifSdfSstResolveKw(kwm, kwInf)
-  val kwP = ifSdfSstResolveKw(kwp, kwInf)
-  val kM = lerp(kC, kwM.re, opM)
-  val kP = lerp(kC, kwP.re, opP)
-  val wMl = lerp(wC, kwM.im, opM)
-  val wPl = lerp(wC, kwP.im, opP)
-
-  val lapK = ((kP - kC) / dP - (kC - kM) / dM) * invDc
-  val lapW = ((wPl - wC) / dP - (wC - wMl) / dM) * invDc
-  val advK = select(va >= 0.0, (kC - kM) / dM, (kP - kC) / dP) * va
-  val advW = select(va >= 0.0, (wC - wMl) / dM, (wPl - wC) / dP) * va
-  val gkw = ((kP - kM) * invSpan) * ((wPl - wMl) * invSpan)
-
   val vM = v3Select(opM > 0.0 || cutM, uMEff, velC)
   val vP = v3Select(opP > 0.0 || cutP, uPEff, velC)
-  val gVec = (vP - vM) * invSpan
-  ((Complex(daSq, gkw), (Complex(lapK, lapW), Complex(advK, advW))), gVec)
+  sstStretchedAxisStatCore(
+    alpha, kC, wC, kwInf,
+    cm._1._1._1.re, cp._1._1._1.re, kwm, kwp, vM, vP,
+    opM, opP, va, dC, distM, distP,
+  )
 }
 
 def ifSdfStretchedViscAxis(
@@ -2997,17 +2895,13 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
+      val dFs2 = dFs.sq
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = egorovFsDamp(gradASq, 4.0 * dFs2) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)
@@ -3111,14 +3005,9 @@ def if2SdfStretchedMomSstViscCell(s1, kw1, gcibm, cfg) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)

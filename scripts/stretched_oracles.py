@@ -2707,3 +2707,416 @@ def oracle_sk1_stretched_plic_advect(sgrid, dims, cfg, sea, helpers):
             p_warm = p_old
         out.append(((a_new, c[1], c[2], c[3], c[4], c[5], c[6], c[7], *v_new, p_warm, p_old, c[13], *c[14:17]), d_c))
     return out
+
+
+# ============================================================================
+# Stage-2 Hybrid Stretched Sharp Wall-Shear + QUICK/LUST Seakeeping Oracles
+# ============================================================================
+
+def _skh_is_fluid(c) -> bool:
+    return c[2] > -1.125 and c[3] > 0.0
+
+
+def _skh_is_p_active(c) -> bool:
+    return _skh_is_fluid(c) or c[2] < -1.75
+
+
+def _skh_face_is_body_cut(nb, op_geom: float) -> bool:
+    return nb[2] > -1.125 and (nb[3] <= 0.0 or op_geom < 0.5)
+
+
+def _skh_wall_probe_grid_py(sgrid, dims):
+    nx, ny, nz = dims
+    yz = ny * nz
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
+    phis = [sc[0][3] for sc in sgrid]
+    pm2 = [shift3d_grid(phis, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    pp2 = [shift3d_grid(phis, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+    out = []
+    for idx, (c, d_c) in enumerate(sgrid):
+        if not _skh_is_fluid(c):
+            out.append(([0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0], False))
+            continue
+        scm1 = [nm1[ax][idx] for ax in range(3)]
+        scp1 = [np1[ax][idx] for ax in range(3)]
+        cm1 = [s[0] for s in scm1]
+        cp1 = [s[0] for s in scp1]
+        cut_m = [_skh_face_is_body_cut(cm1[ax], cm1[ax][14 + ax]) for ax in range(3)]
+        cut_p = [_skh_face_is_body_cut(cp1[ax], c[14 + ax]) for ax in range(3)]
+        if not (any(cut_m) or any(cut_p)):
+            out.append(([0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0], False))
+            continue
+
+        phi_c = c[3]
+        pm = [cm1[ax][3] for ax in range(3)]
+        pp = [cp1[ax][3] for ax in range(3)]
+        dm = [max(cut_face_dist(scm1[ax][1][ax], d_c[ax]), 1.0e-12) for ax in range(3)]
+        dp = [max(cut_face_dist(d_c[ax], scp1[ax][1][ax]), 1.0e-12) for ax in range(3)]
+        bm = [cut_m[ax] and (pm[ax] > 0.0 or pm2[ax][idx] > 0.0) for ax in range(3)]
+        bp = [cut_p[ax] and (pp[ax] > 0.0 or pp2[ax][idx] > 0.0) for ax in range(3)]
+        n_hat = _gcibm_fluid_normal_stretched_py(phi_c, pm, pp, dm, dp, bm, bp)
+        cx = (1.0 if cut_m[0] else 0.0) + (1.0 if cut_p[0] else 0.0)
+        cy = (1.0 if cut_m[1] else 0.0) + (1.0 if cut_p[1] else 0.0)
+        cz = (1.0 if cut_m[2] else 0.0) + (1.0 if cut_p[2] else 0.0)
+        d_area = cx * abs(n_hat[0]) * d_c[1] * d_c[2] + cy * abs(n_hat[1]) * d_c[0] * d_c[2] + cz * abs(n_hat[2]) * d_c[0] * d_c[1]
+
+        off = n_hat
+        ix = idx // yz
+        rem = idx % yz
+        iy = rem // nz
+        iz = rem % nz
+        sx_pos = off[0] >= 0.0
+        sy_pos = off[1] >= 0.0
+        sz_pos = off[2] >= 0.0
+        ix1 = (ix + 1 if ix + 1 < nx else 0) if sx_pos else (ix - 1 if ix > 0 else nx - 1)
+        iy1 = (iy + 1 if iy + 1 < ny else 0) if sy_pos else (iy - 1 if iy > 0 else ny - 1)
+        iz1 = (iz + 1 if iz + 1 < nz else 0) if sz_pos else (iz - 1 if iz > 0 else nz - 1)
+        need_xy = (off[0] != 0.0) and (off[1] != 0.0)
+        need_xz = (off[0] != 0.0) and (off[2] != 0.0)
+        need_yz = (off[1] != 0.0) and (off[2] != 0.0)
+        need_xyz = need_xy and (off[2] != 0.0)
+
+        c110 = sgrid[(ix1 * ny + iy1) * nz + iz][0] if need_xy else c
+        c101 = sgrid[(ix1 * ny + iy) * nz + iz1][0] if need_xz else c
+        c011 = sgrid[(ix * ny + iy1) * nz + iz1][0] if need_yz else c
+        c111 = sgrid[(ix1 * ny + iy1) * nz + iz1][0] if need_xyz else c
+
+        c100 = cp1[0] if sx_pos else cm1[0]
+        c010 = cp1[1] if sy_pos else cm1[1]
+        c001 = cp1[2] if sz_pos else cm1[2]
+        ok100 = (_skh_is_p_active(cp1[0]) and c[14] > 0.0) if sx_pos else (_skh_is_p_active(cm1[0]) and cm1[0][14] > 0.0)
+        ok010 = (_skh_is_p_active(cp1[1]) and c[15] > 0.0) if sy_pos else (_skh_is_p_active(cm1[1]) and cm1[1][15] > 0.0)
+        ok001 = (_skh_is_p_active(cp1[2]) and c[16] > 0.0) if sz_pos else (_skh_is_p_active(cm1[2]) and cm1[2][16] > 0.0)
+
+        op100_110 = (c100[15] > 0.0) if sy_pos else (c110[15] > 0.0)
+        op010_110 = (c010[14] > 0.0) if sx_pos else (c110[14] > 0.0)
+        ok110 = need_xy and _skh_is_p_active(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
+
+        op100_101 = (c100[16] > 0.0) if sz_pos else (c101[16] > 0.0)
+        op001_101 = (c001[14] > 0.0) if sx_pos else (c101[14] > 0.0)
+        ok101 = need_xz and _skh_is_p_active(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
+
+        op010_011 = (c010[16] > 0.0) if sz_pos else (c011[16] > 0.0)
+        op001_011 = (c001[15] > 0.0) if sy_pos else (c011[15] > 0.0)
+        ok011 = need_yz and _skh_is_p_active(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
+
+        op110_111 = (c110[16] > 0.0) if sz_pos else (c111[16] > 0.0)
+        op101_111 = (c101[15] > 0.0) if sy_pos else (c111[15] > 0.0)
+        op011_111 = (c011[14] > 0.0) if sx_pos else (c111[14] > 0.0)
+        ok111 = need_xyz and _skh_is_p_active(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
+
+        ax_w = min(abs(off[0]), 1.0)
+        ay_w = min(abs(off[1]), 1.0)
+        az_w = min(abs(off[2]), 1.0)
+        mx, my, mz = 1.0 - ax_w, 1.0 - ay_w, 1.0 - az_w
+        ws = [
+            mx * my * mz,
+            ax_w * my * mz if ok100 else 0.0,
+            mx * ay_w * mz if ok010 else 0.0,
+            mx * my * az_w if ok001 else 0.0,
+            ax_w * ay_w * mz if ok110 else 0.0,
+            ax_w * my * az_w if ok101 else 0.0,
+            mx * ay_w * az_w if ok011 else 0.0,
+            ax_w * ay_w * az_w if ok111 else 0.0,
+        ]
+        us = [c[8:11], c100[8:11], c010[8:11], c001[8:11], c110[8:11], c101[8:11], c011[8:11], c111[8:11]]
+        inv_w = 1.0 / max(sum(ws), 1.0e-12)
+        u_ref = [sum(w * u[j] for w, u in zip(ws, us)) * inv_w for j in range(3)]
+        has_nb = (ok100 and off[0] != 0.0) or (ok010 and off[1] != 0.0) or (ok001 and off[2] != 0.0) or ok110 or ok101 or ok011 or ok111
+        out.append((n_hat, d_area, u_ref, has_nb))
+    return out
+
+
+def _skh_spalding_from_probe_py(phi_c, pos_c, u_ref, has_nb, n_hat, d_area, d_norm, nu_mol, cfg, helpers):
+    if d_area <= 0.0:
+        return 0.0, 0.0, [0.0, 0.0, 0.0]
+    y_ref = (phi_c + d_norm) if has_nb else max(phi_c, 1.0e-4 * d_norm)
+    ub = helpers["hull_body_vel_py"](pos_c[0] - n_hat[0] * phi_c, pos_c[1] - n_hat[1] * phi_c, pos_c[2] - n_hat[2] * phi_c, cfg)
+    u_rel = [u_ref[j] - ub[j] for j in range(3)]
+    un = sum(u_rel[j] * n_hat[j] for j in range(3))
+    u_tan = [u_rel[j] - un * n_hat[j] for j in range(3)]
+    ut2 = sum(v * v for v in u_tan)
+    if ut2 > 1.0e-24:
+        ut2s = ut2 + 1.0e-24
+        inv_ut = 1.0 / math.sqrt(ut2s)
+        u_mag = ut2s * inv_ut
+        t_hat = [u_tan[j] * inv_ut for j in range(3)]
+        u_tau, nu_tw = helpers["spalding_wall_law_py"](u_mag, y_ref, nu_mol)
+        return u_tau, nu_tw, t_hat
+    return 0.0, 0.0, [0.0, 0.0, 0.0]
+
+
+def _vof_quick_tvd_face_vec3_py(q_l, q_r, dq, dup_pos, dup_neg, u_fn, w_f, w_quick):
+    pos = u_fn >= 0.0
+    out = []
+    for j in range(3):
+        ql, qr, dqj = q_l[j], q_r[j], dq[j]
+        qd = ql if pos else qr
+        ddn = dqj if pos else -dqj
+        dup = dup_pos[j] if pos else dup_neg[j]
+        s = 1.0 if dup >= 0.0 else -1.0
+        a = s * dup
+        b = max(s * ddn, 0.0)
+        q_tvd = qd + w_f * s * min(a, b, 0.25 * (a + b))
+        q_quick_raw = qd + w_f * (0.375 * ddn + 0.125 * dup)
+        q_lo = min(ql, qr) - 0.25 * abs(dqj)
+        q_hi = max(ql, qr) + 0.25 * abs(dqj)
+        q_quick = clamp_py(q_quick_raw, q_lo, q_hi)
+        out.append(lerp_py(q_tvd, q_quick, w_quick))
+    return out
+
+
+def oracle_sk2_stretched_mom_sst_hybrid_predict(sgrid, kw_in, dims, cfg, sea, helpers):
+    dt = cfg[0]
+    u_inf = cfg[2]
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
+    nm2 = [shift3d_grid(sgrid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    np2 = [shift3d_grid(sgrid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+    kw_m1 = [shift3d_grid(kw_in, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    kw_p1 = [shift3d_grid(kw_in, dims, d) for d in axes]
+    wall_probe = _skh_wall_probe_grid_py(sgrid, dims)
+    apply_vel_sponge = helpers["apply_vel_bc_py"]
+    hull_body_vel = helpers["hull_body_vel_py"]
+
+    def _rkw_py(kw, kw_inf):
+        return kw_inf if (kw[0] <= 0.0 or kw[1] <= 0.0) else kw
+
+    out_grid, out_kw = [], []
+    for idx, sc in enumerate(sgrid):
+        c, d_c = sc
+        alpha, bc, phi, chi = c[0], c[2], c[3], c[4]
+        pos = (c[5], c[6], c[7])
+        scm1 = [nm1[ax][idx] for ax in range(3)]
+        scp1 = [np1[ax][idx] for ax in range(3)]
+        scm2 = [nm2[ax][idx] for ax in range(3)]
+        scp2 = [np2[ax][idx] for ax in range(3)]
+        if bc <= -1.125:
+            vel_out = scm1[2][0][8:11] if bc < -1.75 else (0.0, 0.0, 0.0)
+            out_grid.append(((alpha, 0.0, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
+            out_kw.append((0.0, 0.0))
+            continue
+        d_min = max(min(d_c), 1.0e-6)
+        neg_cut = -0.45 * d_min
+        if phi <= neg_cut:
+            vel_out = apply_vel_sponge(hull_body_vel(*pos, cfg), phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+            out_grid.append(((alpha, 0.0, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
+            out_kw.append((0.0, 0.0))
+            continue
+
+        d_min2 = d_min * d_min
+        dv = max(cut_cell_vol(d_c), 1.0e-18)
+        vel_c = list(c[8:11])
+        pore = clamp_py(1.0 - chi, 0.0, 1.0)
+        rho_c = rho_of(alpha)
+        inv_rho_c = 1.0 / rho_c
+        mu_mol = mu_of(alpha)
+        nu_mol = mu_mol * inv_rho_c
+        nu_cap = max(0.0, 0.08 * d_min2 / dt - nu_mol)
+        kw_inf = _sst_freestream_init_py(u_inf, nu_mol)
+        k_c, w_c = _rkw_py(kw_in[idx], kw_inf)
+
+        am = [_sk_s_act_p(scm1[ax]) for ax in range(3)]
+        ap = [_sk_s_act_p(scp1[ax]) for ax in range(3)]
+        op_m = [am[ax] * scm1[ax][0][14 + ax] for ax in range(3)]
+        op_p = [ap[ax] * c[14 + ax] for ax in range(3)]
+
+        da_axes = []
+        lap_k = lap_w = adv_k = adv_w = gkw = 0.0
+        g_rows = []
+        for ax in range(3):
+            cm1, cp1 = scm1[ax][0], scp1[ax][0]
+            dist_m = max(cut_face_dist(scm1[ax][1][ax], d_c[ax]), 1.0e-12)
+            dist_p = max(cut_face_dist(d_c[ax], scp1[ax][1][ax]), 1.0e-12)
+            inv_span = 1.0 / max(dist_m + dist_p, 1.0e-12)
+            inv_dc = 1.0 / max(d_c[ax], 1.0e-12)
+            da_m = (cm1[0] - alpha) * op_m[ax]
+            da_p = (cp1[0] - alpha) * op_p[ax]
+            da_axes.append(((da_p - da_m) * inv_span) ** 2)
+            kw_m = _rkw_py(kw_m1[ax][idx], kw_inf)
+            kw_p = _rkw_py(kw_p1[ax][idx], kw_inf)
+            dk_m = (kw_m[0] - k_c) * op_m[ax]
+            dk_p = (kw_p[0] - k_c) * op_p[ax]
+            dw_m = (kw_m[1] - w_c) * op_m[ax]
+            dw_p = (kw_p[1] - w_c) * op_p[ax]
+            lap_k += (dk_p / dist_p + dk_m / dist_m) * inv_dc
+            lap_w += (dw_p / dist_p + dw_m / dist_m) * inv_dc
+            va = vel_c[ax]
+            adv_k += va * (-dk_m / dist_m if va >= 0.0 else dk_p / dist_p)
+            adv_w += va * (-dw_m / dist_m if va >= 0.0 else dw_p / dist_p)
+            gkw += ((dk_p - dk_m) * inv_span) * ((dw_p - dw_m) * inv_span)
+            g_rows.append([((cp1[8 + j] - vel_c[j]) * op_p[ax] - (cm1[8 + j] - vel_c[j]) * op_m[ax]) * inv_span for j in range(3)])
+
+        grad_a_sq = sum(da_axes)
+        d_fs2 = max((da_axes[0] * d_c[0] ** 2 + da_axes[1] * d_c[1] ** 2 + da_axes[2] * d_c[2] ** 2) / grad_a_sq, d_min2) if grad_a_sq > 1.0e-12 else d_min2
+        d_fs = math.sqrt(d_fs2)
+        co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
+        w_quick = (1.0 / (1.0 + grad_a_sq * (4.0 * d_fs2))) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
+
+        n_hat, d_area, u_ref, has_nb = wall_probe[idx]
+        d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
+        u_tau, nu_tw, t_hat = _skh_spalding_from_probe_py(phi, pos, u_ref, has_nb, n_hat, d_area, d_norm, nu_mol, cfg, helpers)
+        has_wall = 1.0 if d_area > 0.0 else 0.0
+        d_wall = max(math.sqrt((n_hat[0] * d_c[0]) ** 2 + (n_hat[1] * d_c[1]) ** 2 + (n_hat[2] * d_c[2]) ** 2), d_min)
+        y_wall = max(phi, 0.5 * d_wall)
+        kw_st, nu_sst_raw = _sst_step_cell_py(
+            k_c, w_c, y_wall, g_rows, grad_a_sq,
+            lap_k, lap_w, adv_k, adv_w, gkw,
+            nu_mol, u_tau, nu_tw, has_wall,
+            d_fs, dt, nu_cap, 0.05, 4.0,
+        )
+        sp_tot = min(abs(bc), 1.0)
+        kw_out = (lerp_py(kw_st[0], kw_inf[0], sp_tot), lerp_py(kw_st[1], kw_inf[1], sp_tot)) if sp_tot > 0.0 else kw_st
+        nu_new = nu_sst_raw * pore
+        mu_c = mu_mol + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, d_min))
+
+        vf_tot = [0.0, 0.0, 0.0]
+        dv_tot = 0.0
+        adv_tot = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            cm1, cp1 = scm1[ax][0], scp1[ax][0]
+            cm2, cp2 = scm2[ax][0], scp2[ax][0]
+            op_m2 = _sk_s_act_p(scm2[ax]) * am[ax] * cm2[14 + ax]
+            op_p2 = ap[ax] * _sk_s_act_p(scp2[ax]) * cp1[14 + ax]
+            inv_dc = 1.0 / max(d_c[ax], 1.0e-12)
+            for is_east, nbr, q2, q_opp, op_f, op2, op_opp, d_n in [
+                (False, cm1, cm2[8:11], cp1[8:11], op_m[ax], op_m2, op_p[ax], scm1[ax][1][ax]),
+                (True, cp1, cp2[8:11], cm1[8:11], op_p[ax], op_p2, op_m[ax], scp1[ax][1][ax]),
+            ]:
+                if op_f <= 0.0:
+                    continue
+                q_n = nbr[8:11]
+                a_n = nbr[0]
+                d_sum = max(d_c[ax] + d_n, 1.0e-12)
+                dist_f = 0.5 * d_sum
+                rho_n = rho_c if a_n == alpha else rho_of(a_n)
+                mu_n = mu_of(a_n) + rho_n * (nbr[1] + vof_air_stab_nu_py(a_n, q_n, d_n))
+                g_f = harm_mean_py(mu_c, mu_n) * op_f / dist_f
+                for j in range(3):
+                    vf_tot[j] += ((q_n[j] - vel_c[j]) * g_f) * inv_dc
+                dv_tot += g_f * inv_dc
+                w_c, w_n = d_n / d_sum, d_c[ax] / d_sum
+                if a_n == alpha:
+                    uf = [vel_c[j] * w_c + q_n[j] * w_n for j in range(3)]
+                else:
+                    den = max(rho_c * w_c + rho_n * w_n, 1.0e-12)
+                    uf = [(vel_c[j] * (rho_c * w_c) + q_n[j] * (rho_n * w_n)) / den for j in range(3)]
+                u_fn = uf[ax] * op_f
+                co_f = abs(u_fn) * (dt / dist_f)
+                c1 = min(0.5 * co_f + max(co_f - 0.65, 0.0) * 1.45, 1.0)
+                w_f = (1.0 - c1) * op_f
+                dq = [(q_n[j] - vel_c[j]) if is_east else (vel_c[j] - q_n[j]) for j in range(3)]
+                if is_east:
+                    qf = _vof_quick_tvd_face_vec3_py(vel_c, q_n, dq, [(vel_c[j] - q_opp[j]) * op_opp for j in range(3)], [(q_n[j] - q2[j]) * op2 for j in range(3)], u_fn, w_f, w_quick)
+                else:
+                    qf = _vof_quick_tvd_face_vec3_py(q_n, vel_c, dq, [(q_n[j] - q2[j]) * op2 for j in range(3)], [(vel_c[j] - q_opp[j]) * op_opp for j in range(3)], u_fn, w_f, w_quick)
+                for j in range(3):
+                    adv_tot[j] += (((qf[j] - vel_c[j]) * u_fn) if is_east else ((vel_c[j] - qf[j]) * u_fn)) * inv_dc
+
+        denom_visc = 1.0 + max(0.0, (dv_tot * inv_rho_c) * dt - 0.5)
+        denom_adv = 1.0 + max(0.0, co3d - 0.55)
+        vel_pred = [vel_c[j] + (vf_tot[j] * (inv_rho_c / denom_visc) - adv_tot[j] / denom_adv) * dt for j in range(3)]
+        if d_area > 0.0:
+            sc_w = -(u_tau * u_tau) * d_area * dt / dv
+            vel_pred = [vel_pred[j] + t_hat[j] * sc_w for j in range(3)]
+        vel_out = apply_vel_sponge(vel_pred, phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+        out_grid.append(((alpha, nu_new, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
+        out_kw.append(kw_out)
+    return out_grid, out_kw
+
+
+def oracle_sk6_stretched_forces_moments_hybrid(sgrid, dims, cfg, helpers):
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
+    wall_probe = _skh_wall_probe_grid_py(sgrid, dims)
+    not_wall = helpers["not_wall_of"]
+    gz_of = helpers["gz_of"]
+    sk_vol_frac = helpers["sk_cell_vol_frac"]
+    cg = (cfg[18], cfg[19], cfg[20])
+
+    a_eff = []
+    for i, (c, d_c) in enumerate(sgrid):
+        if c[3] > -0.45 * min(d_c):
+            a_eff.append(c[0])
+        else:
+            w_xy = num_xy = 0.0
+            for sc_n in (nm1[0][i], np1[0][i], nm1[1][i], np1[1][i]):
+                w = _sk_s_act_vof(sc_n) * clamp_py(1.0 - sc_n[0][4], 0.0, 1.0)
+                w_xy += w
+                num_xy += w * sc_n[0][0]
+            a_eff.append(num_xy / w_xy if w_xy > 1.0e-6 else c[0])
+    a_eff_zp = shift3d_grid(a_eff, dims, (0, 0, 1))
+
+    water_vol = mix_ke = 0.0
+    f_tot = [0.0, 0.0, 0.0]
+    m_tot = [0.0, 0.0, 0.0]
+    for i, sc in enumerate(sgrid):
+        c, d_c = sc
+        bc = c[2]
+        if bc <= -1.125:
+            continue
+        neg_cut = -0.45 * min(d_c)
+        area_x, area_y, area_z = d_c[1] * d_c[2], d_c[0] * d_c[2], d_c[0] * d_c[1]
+        dv = cut_cell_vol(d_c)
+        phi, chi = c[3], c[4]
+        pos = (c[5], c[6], c[7])
+        scm1 = [nm1[ax][i] for ax in range(3)]
+        scp1 = [np1[ax][i] for ax in range(3)]
+        gz_c = gz_of(pos[2])
+        gzf_zp = cut_face_interp(gz_c, gz_of(scp1[2][0][7]), d_c[2], scp1[2][1][2])
+        gzf_zm = cut_face_interp(gz_of(scm1[2][0][7]), gz_c, scm1[2][1][2], d_c[2])
+        ae_c, ae_zp = a_eff[i], a_eff_zp[i]
+
+        if phi <= neg_cut:
+            rho_ec = rho_of(ae_c)
+            nw_zp = not_wall(scp1[2][0][2])
+            fz_if = area_z * nw_zp * gzf_zp * (rho_of(ae_zp) - rho_ec) if (nw_zp > 0.0 and ae_zp != ae_c) else 0.0
+            fz_b = rho_ec * 9.81 * chi * dv if chi > 0.0 else 0.0
+            w_zm, w_zp = 1.0 - not_wall(scm1[2][0][2]), 1.0 - nw_zp
+            fz_ct = area_z * rho_ec * (w_zm * gzf_zm - w_zp * gzf_zp) if (w_zm > 0.0 or w_zp > 0.0) else 0.0
+            df = [0.0, 0.0, fz_if + fz_b + fz_ct]
+        else:
+            alpha = c[0]
+            vel = c[8:11]
+            p_rgh = c[11]
+            d_min = max(min(d_c), 1.0e-6)
+            vf = sk_vol_frac(chi)
+            rho_c = rho_of(alpha)
+            water_vol += vf * alpha * dv
+            mix_ke += 0.5 * rho_c * vf * (vel[0] ** 2 + vel[1] ** 2 + vel[2] ** 2) * dv
+
+            op_m = [_sk_s_act_p(scm1[ax]) * scm1[ax][0][14 + ax] for ax in range(3)]
+            op_p = [_sk_s_act_p(scp1[ax]) * c[14 + ax] for ax in range(3)]
+            nw_m = [1.0 if op_m[ax] > 0.0 else not_wall(scm1[ax][0][2]) for ax in range(3)]
+            nw_p = [1.0 if op_p[ax] > 0.0 else not_wall(scp1[ax][0][2]) for ax in range(3)]
+            w_m = [1.0 - nw_m[ax] for ax in range(3)]
+            w_p = [1.0 - nw_p[ax] for ax in range(3)]
+            dop = [(op_m[ax] + w_m[ax] * scm1[ax][0][14 + ax]) - (op_p[ax] + w_p[ax] * c[14 + ax]) for ax in range(3)]
+            p_tot = p_rgh - rho_c * gz_c
+            fx_p = area_x * dop[0] * p_tot if dop[0] != 0.0 else 0.0
+            fy_p = area_y * dop[1] * p_tot if dop[1] != 0.0 else 0.0
+            fz_d = area_z * dop[2] * p_rgh
+            op_blk_zp = nw_p[2] - op_p[2]
+            fz_if = area_z * op_blk_zp * gzf_zp * (rho_of(ae_zp) - rho_of(ae_c)) if (op_blk_zp != 0.0 and ae_zp != ae_c) else 0.0
+            fz_b = rho_of(ae_c) * 9.81 * chi * dv if chi > 0.0 else 0.0
+            fz_ct = area_z * rho_of(ae_c) * (w_m[2] * (1.0 - scm1[2][0][16]) * gzf_zm - w_p[2] * (1.0 - c[16]) * gzf_zp) if (w_m[2] > 0.0 or w_p[2] > 0.0) else 0.0
+            df_sh = [0.0, 0.0, 0.0]
+            n_hat, d_area, u_ref, has_nb = wall_probe[i]
+            if phi > 0.0 and d_area > 0.0:
+                d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
+                u_tau, _, t_hat = _skh_spalding_from_probe_py(phi, pos, u_ref, has_nb, n_hat, d_area, d_norm, mu_of(alpha) / rho_c, cfg, helpers)
+                sc_sh = rho_c * (u_tau * u_tau) * d_area
+                df_sh = [t_hat[j] * sc_sh for j in range(3)]
+            df = [fx_p + df_sh[0], fy_p + df_sh[1], fz_d + fz_if + fz_b + fz_ct + df_sh[2]]
+
+        rx, ry, rz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
+        dm = [ry * df[2] - rz * df[1], rz * df[0] - rx * df[2], rx * df[1] - ry * df[0]]
+        for j in range(3):
+            f_tot[j] += df[j]
+            m_tot[j] += dm[j]
+    return (water_vol, mix_ke, f_tot[0], f_tot[1], f_tot[2], m_tot[0], m_tot[1], m_tot[2])

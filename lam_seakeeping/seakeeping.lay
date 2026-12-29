@@ -2015,39 +2015,12 @@ kernel def sk4_prgh_poisson_pcg[N](
     (ac, bx, by, bz, gamma, rRaw)
   }.toBufs
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
-  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsenFV(mgL0)
-  val mgL2 = cutMgCoarsenFV(mgL1)
-  val mgL3 = cutMgCoarsenFV(mgL2)
-  val mgL4 = cutMgCoarsenFV(mgL3)
-  val mgL5 = cutMgCoarsenFV(mgL4)
-  val mgL6 = cutMgCoarsenFV(mgL5)
-  val mgL7 = cutMgCoarsenFV(mgL6)
-  val (rhsVec, p0) = if (isClosed > 0.5) {
-    val zeroF: F32 = 0.0
-    val zeroV = Vec3(zeroF, zeroF, zeroF)
-    val stats = View.map(0 until N, active, rhsRaw, grid) { (i, ac, r, c) =>
-      Vec3(ac, r, select(i == pinIdx, c._2._2._2._1.x, zeroF))
-    }.fold(zeroV) { (a, b) => a + b }
-    val rhsMean = stats.y / stats.x.max(1.0)
-    val pPin = stats.z
-    View.map(rhsRaw, grid, activeEff) { (r, c, ae) =>
-      ((r - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
-    }.toBufs
-  } else {
-    val p0Open = View.map(grid, activeEff) { (c, ae) => c._2._2._2._1.x * ae }.toBuf
-    (rhsRaw, p0Open)
-  }
-  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
-  )
-  View.map(grid, pSolved, activeEff) { (c, pSol, ae) =>
+  val pInit = grid.view.map { c => c._2._2._2._1.x }.toBuf
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  View.map(grid, pSolved) { (c, pNext) =>
     val pos = c._2._1
     val pOld = c._2._2._2._1.x
     val rhs = c._2._2._2._1.z
-    val pNext = pSol * ae
     (c._1, (pos, (c._2._2._1, (Vec3(pNext, pOld, rhs), c._2._2._2._2))))
   }.toBuf
 }
@@ -2812,41 +2785,13 @@ kernel def sk4_stretched_prgh_poisson_pcg[N](
     (ac, bx, by, bz, dEx, rWav)
   }.toBufs
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
-  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsenFV(mgL0)
-  val mgL2 = cutMgCoarsenFV(mgL1)
-  val mgL3 = cutMgCoarsenFV(mgL2)
-  val mgL4 = cutMgCoarsenFV(mgL3)
-  val mgL5 = cutMgCoarsenFV(mgL4)
-  val mgL6 = cutMgCoarsenFV(mgL5)
-  val mgL7 = cutMgCoarsenFV(mgL6)
-  val (rhsVec, p0) = if (isClosed > 0.5) {
-    val zeroF: F32 = 0.0
-    val zeroV = Vec3(zeroF, zeroF, zeroF)
-    val stats = View.map(0 until N, active, grid, rhsWave) { (i, ac, sc, rw) =>
-      val c = sc._1
-      Vec3(ac, (-c._2._2._2._1.z + rw) * ac, select(i == pinIdx, c._2._2._2._1.x, zeroF))
-    }.fold(zeroV) { (a, b) => a + b }
-    val rhsMean = stats.y / stats.x.max(1.0)
-    val pPin = stats.z
-    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
-      val c = sc._1
-      (((-c._2._2._2._1.z + rw) - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
-    }.toBufs
-  } else {
-    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
-      val c = sc._1
-      ((-c._2._2._2._1.z + rw) * ae, c._2._2._2._1.x * ae)
-    }.toBufs
-  }
-  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
-  )
-  View.map(grid, pSolved, activeEff) { (sc, pSol, ae) =>
+  val (rhsRaw, pInit) = View.map(grid, rhsWave) { (sc, rw) =>
     val c = sc._1
-    val pNext = pSol * ae
+    (-c._2._2._2._1.z + rw, c._2._2._2._1.x)
+  }.toBufs
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  View.map(grid, pSolved) { (sc, pNext) =>
+    val c = sc._1
     ((c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, c._2._2._2._1.x, c._2._2._2._1.z), c._2._2._2._2)))), sc._2)
   }.toBuf
 }
@@ -2940,6 +2885,89 @@ kernel def sk6_stretched_forces_moments[N](
   val zeroW: SkWrench8 = (Complex(0.0, 0.0), (zeroV, zeroV))
   View.map(gSt, aEff, aEffZp) { (st, aeC, aeZp) =>
     sk6StretchedForceCell(st, aeC, aeZp, cfg)
+  }.fold(zeroW) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+type SkhWallInfo = ((Vec3[F32], F32), (Vec3[F32], Bool))
+
+def skhWallProbeView[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+): View[SkhWallInfo, N] = {
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val phiView = grid.view.map { sc => sc._1._1._2.re }
+  val phi2View = View.map(
+    phiView.shift3d(dims, (-2, 0, 0), Halo.Periodic),
+    phiView.shift3d(dims, (2, 0, 0), Halo.Periodic),
+    phiView.shift3d(dims, (0, -2, 0), Halo.Periodic),
+    phiView.shift3d(dims, (0, 2, 0), Halo.Periodic),
+    phiView.shift3d(dims, (0, 0, -2), Halo.Periodic),
+    phiView.shift3d(dims, (0, 0, 2), Halo.Periodic),
+  ) { (xm2, xp2, ym2, yp2, zm2, zp2) => ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) }
+  View.map(0 until N, grid.stencil6(dims, Halo.Periodic), phi2View) { (idx, s1, phi2) =>
+    val c = s1.c._1
+    if (!skhIsFluid(c)) {
+      ((zeroV3, 0.0), (zeroV3, false))
+    } else {
+      val (nHat, (dArea, anyCut)) = skhStretchedGcibmGeom(s1, phi2)
+      if (!anyCut) {
+        ((zeroV3, 0.0), (zeroV3, false))
+      } else {
+        val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = gcibmOctantIdx(idx, dims, nHat)
+        val c110 = if (needXY) grid(idx110)._1 else c
+        val c101 = if (needXZ) grid(idx101)._1 else c
+        val c011 = if (needYZ) grid(idx011)._1 else c
+        val c111 = if (needXYZ) grid(idx111)._1 else c
+        val (uRef, hasNb) = skhInterpFluid8Cells(s1, c110, c101, c011, c111, nHat)
+        ((nHat, dArea), (uRef, hasNb))
+      }
+    }
+  }
+}
+
+kernel def sk2_stretched_mom_sst_hybrid_predict[N](
+  grid: Buf[SkSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkSCell, N], Buf[Complex[F32], N]) = {
+  val thin = grid.view.map { sc =>
+    val c = sc._1
+    (c._2._2._1, (skSActP(sc), c._2._2._2._2))
+  }
+  val xm2 = thin.shift3d(dims, (-2, 0, 0), Halo.Periodic)
+  val xp2 = thin.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val ym2 = thin.shift3d(dims, (0, -2, 0), Halo.Periodic)
+  val yp2 = thin.shift3d(dims, (0, 2, 0), Halo.Periodic)
+  val zm2 = thin.shift3d(dims, (0, 0, -2), Halo.Periodic)
+  val zp2 = thin.shift3d(dims, (0, 0, 2), Halo.Periodic)
+  val wallView = skhWallProbeView(grid, dims)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    xm2, xp2, ym2, yp2, zm2, zp2,
+    wallView,
+  ) { (st1, kw1, x2m, x2p, y2m, y2p, z2m, z2p, wallInfo) =>
+    sk2StretchedMomSstHybridCell(st1, kw1, x2m, x2p, y2m, y2p, z2m, z2p, wallInfo, cfg, sea)
+  }.toBufs
+}
+
+kernel def sk6_stretched_forces_moments_hybrid[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): SkWrench8 = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val aEff = gSt.map { st => sk6StretchedAlphaEffCell(st) }.toBuf
+  val aEffZp = aEff.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val wallView = skhWallProbeView(grid, dims)
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  val zeroW: SkWrench8 = (Complex(0.0, 0.0), (zeroV, zeroV))
+  View.map(gSt, wallView, aEff, aEffZp) { (st, wallInfo, aeC, aeZp) =>
+    sk6StretchedForceHybridCell(st, wallInfo, aeC, aeZp, cfg)
   }.fold(zeroW) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }

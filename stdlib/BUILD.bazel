@@ -111,6 +111,7 @@ lam_corpus(
         ":waves",
     ],
     has_grad = True,
+    c_timeout = "long",
 )
 
 exports_files(["problems.json"])

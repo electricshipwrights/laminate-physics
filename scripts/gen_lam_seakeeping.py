@@ -2610,6 +2610,42 @@ if __name__ == "__main__":
                 "max_w_dyn": 295.0,
                 "tests": wrap_sk_s_tests(so.oracle_sk6_stretched_forces_moments, sg_a, sg_b, out_is_grid=False),
             },
+            {
+                "id": "sk2_stretched_mom_sst_hybrid_predict",
+                "tol": 5e-5,
+                "g3_budget": "F32 stretched k-omega SST + fluid-side sharp GCIBM wall probe + QUICK/LUST momentum across hull-wall and free-surface cells",
+                "max_dispatches": 2,
+                "max_w_dyn": 1950.0,
+                "tests": [
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in g_cur],
+                            [jpair(float(k), float(w)) for k, w in kw_cur],
+                            j_dims(dims),
+                            j_cfg(cfg_cur),
+                            j_sea(sea_cur),
+                        ],
+                        "out": jpair(
+                            [j_sk_scell(sc) for sc in og],
+                            [jpair(float(k), float(w)) for k, w in okw],
+                        ),
+                    }
+                    for (g_cur, cfg_cur, sea_cur), kw_cur in [
+                        ((sg_a, cfg_a, sea_a), [(0.0, 0.0)] * len(sg_a)),
+                        (
+                            (sg_b, cfg_b, SEA_OFF),
+                            [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(sg_b))],
+                        ),
+                    ]
+                    for og, okw in [so.oracle_sk2_stretched_mom_sst_hybrid_predict(g_cur, kw_cur, dims, cfg_cur, sea_cur, sk_s_helpers)]
+                ],
+            },
+            {
+                "id": "sk6_stretched_forces_moments_hybrid",
+                "max_dispatches": 5,
+                "max_w_dyn": 500.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk6_stretched_forces_moments_hybrid, sg_a, sg_b, out_is_grid=False),
+            },
         ])
         default_out = os.path.join(sk_dir, "problems.json")
 

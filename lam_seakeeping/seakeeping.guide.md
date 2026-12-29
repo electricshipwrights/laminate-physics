@@ -168,6 +168,7 @@ along each axis.
 | `sk6_cfl_diag` | diagnostic | Courant numbers, largest speeds and the two clip counters. Inputs `grid`, `dims`, `cfg`. |
 | `sk0_sdf_stretched_two_level_hull` | 1, stretched | `sk0_sdf_two_level_hull` for the 20-value grid, with the same inputs. |
 | `sk2_stretched_mom_sst_predict` | 2, stretched | `sk2_mom_sst_predict` for the 20-value grid. Inputs `grid`, `kw`, `dims`, `cfg`, `sea`; outputs `out_0`, `out_1`. |
+| `sk2_stretched_mom_sst_hybrid_predict` | 2, stretched, optional | Stage-2 hybrid `sk2_stretched_mom_sst_predict` pairing smooth 5x5 cut-cell apertures with fluid-side stretched GCIBM wall shear (trilinear outer probe) and free-surface-blended QUICK/LUST momentum. Pair with `sk6_stretched_forces_moments_hybrid`. Inputs `grid`, `kw`, `dims`, `cfg`, `sea`; outputs `out_0`, `out_1`. |
 | `sk2_stretched_mom_sa_predict` | 2, stretched, optional | `sk2_mom_sa_predict` for the 20-value grid. |
 | `sk3_stretched_prgh_rhs_init` | 3, stretched | `sk3_prgh_rhs_init` for the 20-value grid. |
 | `sk4_stretched_prgh_mg` | 4, stretched | `sk4_prgh_mg` for the 20-value grid. Extra inputs `s1..s4`. |
@@ -177,6 +178,7 @@ along each axis.
 | `sk1_stretched_plic_advect` | stretched, optional | Start-of-step consistent geometric MYC-PLIC transport of `alpha` and momentum on the 20-value grid. |
 | `sk2_stretched_mom_sst_visc` | stretched, optional | Viscous, wall-friction and k-omega SST update without velocity advection, used after `sk1_stretched_plic_advect`. Inputs `grid`, `kw`, `dims`, `cfg`, `sea`; outputs `out_0`, `out_1`. |
 | `sk6_stretched_forces_moments` | diagnostic, stretched | `sk6_forces_moments` for the 20-value grid. |
+| `sk6_stretched_forces_moments_hybrid` | diagnostic, stretched, optional | Exact Newton's 3rd law force and moment counterpart to `sk2_stretched_mom_sst_hybrid_predict` (smooth 5x5 pressure/buoyancy/waterplane + matching fluid-side stretched GCIBM Spalding wall shear). |
 | `sk1_plic_advect` | optional | Geometric (PLIC) transport of `alpha` and momentum at the start of a step, for the alternative step order below. |
 | `sk2_mom_sa_visc` | optional | Viscous and wall-friction part of the predictor, used after `sk1_plic_advect`. |
 | `sk5_vel_correct` | optional | Velocity correction with the new pressure, the last kernel of a step that began with `sk1_plic_advect`. |
