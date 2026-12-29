@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "spec_version": "1.0.0",
+  "spec_version": "1.1.0",
   "standard": "Oberkampf & Trucano (2002), SAND2002-0529 / Prog. Aerosp. Sci. 38(3):209-272, Section 3.4.3 (Strong-Sense Verification Benchmarks)",
   "policy": {
     "freeze_rule": "Acceptance criteria and frozen inputs are versioned. Do not silently relax a threshold; bump spec_version and document physical or numerical rationale in git history.",
@@ -20,18 +20,18 @@
       "runner_args": ["--only", "analytic"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Exact closed-form 2D Fourier-Laplace integral of unit constant-source rectangular panel (Michell/Kochin formulation, Wehausen & Laitone 1960).",
+      "reference_citation": "Exact closed-form 2D Fourier-Laplace integral of a vertical rectangular constant-source panel (Michell/Kochin formulation, Wehausen & Laitone 1960).",
       "frozen_inputs": {
-        "geometry": "Axis-aligned rectangular panel x in [-0.5, 0.5] m, z in [-0.8, -0.2] m, y = 0, sigma = 1.0",
-        "parameters": "k0 = 2.0 rad/m, theta sweep over [0, pi/2)",
+        "geometry": "Vertical rectangular panel x in [0.70, 0.80] m, z in [-0.38, -0.30] m, y0 = 0.35 m, unit source density sigma = 1.0 (aSig = area)",
+        "parameters": "nu = 9.80665 / 5.0^2 rad/m, 16 transverse wavenumbers sigmas = [0.05 + 0.18*i for i in 0..15]",
         "quadrature": "3x3 Gauss-Legendre rule via k1_quad_gauss9"
       },
-      "norm_and_comparison_rule": "Max relative complex magnitude error |H_num(theta) - H_exact(theta)| / |H_exact(theta)| across the angle sweep; C99 f64 vs Metal df64 max relative difference.",
+      "norm_and_comparison_rule": "Max vector relative error max_vec_rel_err(out_k3, exact_flat, floor=1e-10) over all 16 modes; C99 f64 vs Metal df64 max vector relative difference.",
       "acceptance_criteria": [
-        {"metric": "c99_max_rel_err", "op": "<=", "target": 1e-7, "units": "1", "basis": "3x3 Gauss-Legendre truncation order"}
+        {"metric": "c99_max_rel_err", "op": "<=", "target": 1e-7, "units": "1", "basis": "run_validation.py A1 3x3 Gauss-Legendre gate (< 1e-7)"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-11}
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
       ]
     },
     {
@@ -48,17 +48,17 @@
       "reference_type": "exact_analytic",
       "reference_citation": "Hess & Smith (1964) / Katz & Plotkin (2001) exact closed-form constant-source (B) and constant-doublet (C) influence of a square panel on its normal axis.",
       "frozen_inputs": {
-        "geometry": "Square panel side a = 1.0 m centered at origin in z = 0 plane",
-        "evaluation_points": "Near-field h/a <= 3 (exact solid-angle & log formulas) and far-field h/a >= 10 (monopole/dipole blend)",
-        "image_mode": "Single free-space panel evaluation (image weight = 0)"
+        "geometry": "Square panel [-a, a]^2 with half-side a = 0.5 m (side 1.0 m) in z = 0 plane, outward normal +z",
+        "evaluation_points": "Normal-axis heights h in {0.05, 0.25, 1.0} m (near-field) and h = 15.0 m (far-field monopole/dipole blend)",
+        "image_mode": "Single free-space panel evaluation"
       },
-      "norm_and_comparison_rule": "Max relative error |B_num - B_exact|/|B_exact| and |C_num - C_exact|/|C_exact| separately in near-field and far-field regimes; C99 vs Metal f32 max relative difference.",
+      "norm_and_comparison_rule": "Max relative error |B_num - B_exact|/|B_exact| and |C_num - C_exact|/|C_exact| separately for near-field (h <= 1.0) and far-field (h = 15.0); C99 vs Metal f32 max vector relative difference (floor=1e-10).",
       "acceptance_criteria": [
-        {"metric": "near_field_rel_err", "op": "<=", "target": 1e-11, "units": "1", "basis": "Exact Hess-Smith formula in f64"},
-        {"metric": "far_field_rel_err", "op": "<=", "target": 2e-3, "units": "1", "basis": "O(a^2/h^2) multipole blend truncation"}
+        {"metric": "near_field_rel_err", "op": "<=", "target": 1e-11, "units": "1", "basis": "run_validation.py A2 near-field exact Hess-Smith gate (< 1e-11)"},
+        {"metric": "far_field_rel_err", "op": "<=", "target": 2e-3, "units": "1", "basis": "run_validation.py A2 far-field O(a^2/h^2) multipole blend gate (< 2e-3)"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 5e-6}
+        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 2e-6}
       ]
     },
     {
@@ -73,19 +73,20 @@
       "runner_args": ["--only", "analytic"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Wieselsberger method of images for rigid-lid (dphi/dz = 0 at z = 0), zero-potential free surface (phi = 0 at z = 0), and port/starboard y = 0 symmetry.",
+      "reference_citation": "Wieselsberger method of images (VALIDATION #20) for rigid-lid (dphi/dz = 0 at z = 0), zero-potential free surface (phi = 0 at z = 0), and port/starboard y = 0 symmetry.",
       "frozen_inputs": {
-        "geometry": "Submerged rectangular source/doublet panel at z < 0 with 4-image reflection kernel",
-        "boundary_checks": "On-axis and off-axis probes on z = 0 (phi_fs = 0, finite-difference dphi_lid/dz = 0) and symmetric +-y probes"
+        "geometry": "Horizontal square [-0.2, 0.2]^2 at z = -0.8 m (normal +z) and off-axis panel centered at y_c = 0.5 m; free surface at z = 0",
+        "boundary_checks": "On-axis superposition at (0, 0, -0.4); off-axis probes at (0.6, 0.3, 0) and (0.6, 0.3, +-dz_bc) with dz_bc = 1e-4 (C99) / 2e-3 (Metal); y-symmetry probe at (0.6, 0, -0.4)"
       },
-      "norm_and_comparison_rule": "Absolute BC residual |phi_fs(z=0)|, |dphi_lid/dz(z=0)|, and |phi(+y) - phi(-y)| normalized by single-panel reference magnitude.",
+      "norm_and_comparison_rule": "On-axis image superposition relative error (err_gnd, err_fs), off-axis free-surface absolute residual err_fs_bc = max(|B|,|C|) at z=0, centered-FD rigid-lid Neumann residual err_gnd_neumann, and y-symmetry doubling relative error err_ysym.",
       "acceptance_criteria": [
-        {"metric": "rigid_lid_bc_residual", "op": "<=", "target": 1e-12, "units": "1", "basis": "Machine-precision image cancellation in f64"},
-        {"metric": "free_surface_bc_residual", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact sign-inverted image cancellation"},
-        {"metric": "y_symmetry_residual", "op": "<=", "target": 1e-14, "units": "1", "basis": "Exact port/starboard mirror symmetry"}
+        {"metric": "on_axis_and_fs_bc_residual_c99", "op": "<=", "target": 1e-11, "units": "1", "basis": "run_validation.py A3 tol_a3 (1e-11 in C99 f64)"},
+        {"metric": "rigid_lid_neumann_fd_residual_c99", "op": "<=", "target": 1e-8, "units": "1", "basis": "run_validation.py A3 tol_neumann (1e-8 in C99 centered FD dz=1e-4)"},
+        {"metric": "y_symmetry_residual_c99", "op": "<=", "target": 1e-11, "units": "1", "basis": "run_validation.py A3 tol_a3 y-symmetry plane doubling"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 5e-6}
+        {"kind": "metal_f32_tol_a3", "op": "<=", "target": 5e-6},
+        {"kind": "metal_f32_tol_neumann", "op": "<=", "target": 2e-4}
       ]
     },
     {
@@ -103,18 +104,18 @@
       "reference_citation": "G2 numerical robustness gate for degenerate and high-aspect-ratio quadrilateral panels in C99 f64 and Metal f32 (MTLMathModeSafe).",
       "frozen_inputs": {
         "cases": [
-          "Near-waterline panel (z -> -1e-5 m)",
-          "High-aspect-ratio foil panel (AR = 50)",
-          "Sharp transom corner evaluation near panel vertex/edge"
+          "near_waterline: probe (0.5, 0.2, -1e-4), panel z = -2e-4 m",
+          "thin_foil_AR50: probe (2.05, 0.5, -0.35), 0.02 m x 1.0 m panel (AR = 50)",
+          "transom_corner: probe (5.05, 0.42, -0.05), vertical transom panel x = 5.0 m"
         ]
       },
-      "norm_and_comparison_rule": "Zero runtime fault bits (fault == 0x0), all outputs finite (no NaN/Inf), and bounded C99-vs-Metal f32 relative discrepancy.",
+      "norm_and_comparison_rule": "Zero runtime fault bits (fault == 0x0), all outputs finite (no NaN/Inf), and C99-vs-Metal f32 max_vec_rel_err (floor=1e-8).",
       "acceptance_criteria": [
         {"metric": "fault_bits", "op": "==", "target": 0, "units": "bitmask", "basis": "Strict finite IEEE arithmetic"},
         {"metric": "finite_outputs", "op": "==", "target": 1, "units": "bool", "basis": "No NaN or Inf under extreme aspect ratios"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 1e-5}
+        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 5e-5}
       ]
     },
     {
@@ -129,20 +130,20 @@
       "runner_args": ["--only", "hydro"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull y(x, z) = (B/2)(1 - (2x/L)^2)(1 - (z/T)^2) and exact 7-vertex polygonal section integral.",
+      "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull (VALIDATION #1A) and exact 7-vertex polygonal section integral.",
       "frozen_inputs": {
         "geometry": "Wigley hull L = 10.0 m, B = 1.0 m, T = 0.625 m",
-        "discretization": "S = 101 longitudinal stations, 7-vertex polygonal half-sections",
+        "discretization": "S = 101 longitudinal stations, 7-vertex polygonal sections at z/T in {-1, -2/3, -1/3, 0}",
         "waterline": "Even keel z_wl = 0.0 m, trim = 0 deg, heel = 0 deg"
       },
-      "norm_and_comparison_rule": "Relative error |q_num - q_exact_poly| / |q_exact_poly| for displaced volume V, vertical center of buoyancy z_CB, and longitudinal metacentric radius BM_L.",
+      "norm_and_comparison_rule": "Relative error |q_num - q_exact_poly| / |q_exact_poly| for V, z_CB, and BM_L; absolute symmetry checks |x_CB| and |y_CB| < 1e-12; Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "volume_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "Trapezoidal longitudinal quadrature error at S=101"},
-        {"metric": "z_cb_rel_err_vs_poly_exact", "op": "<=", "target": 1e-4, "units": "1", "basis": "Vertical centroid quadrature"},
-        {"metric": "bm_l_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "Waterplane longitudinal moment of inertia"}
+        {"metric": "volume_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 trapezoidal longitudinal quadrature gate (< 5e-4)"},
+        {"metric": "z_cb_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 vertical centroid gate (< 5e-4)"},
+        {"metric": "bm_l_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "run_validation.py H1 longitudinal metacentric radius gate (< 5e-4)"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-5}
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
       ]
     },
     {
@@ -158,19 +159,19 @@
       "runner_args": ["--only", "hydro"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_0 * tan^2(phi)) for a rectangular box barge prior to deck-edge immersion.",
+      "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_T * tan^2(phi)) for a rectangular box barge (VALIDATION #19, baselines.json m1_baselines.scribanti_box_barge).",
       "frozen_inputs": {
-        "geometry": "Rectangular box barge L = 20.0 m, B = 4.0 m, T = 1.0 m, D = 3.0 m (wall-sided through 25 deg)",
-        "heel_angles_deg": [5, 10, 15, 20, 25],
-        "equilibrium": "Free-heave 2-DOF equilibrium via g5_batch_2dof_eq at fixed target displacement"
+        "geometry": "Rectangular box barge L = 6.0 m, B = 2.0 m, T = 0.5 m, freeboard F = 0.5 m, z_CG = 0.0 m (V_exact = 6.0 m^3, GM0 = 0.416667 m, deck-edge immersion 26.565 deg)",
+        "heel_angles_deg": [5.0, 10.0, 15.0, 20.0, 25.0],
+        "equilibrium": "Free-heave/trim 2-DOF equilibrium via g5_batch_2dof_eq at targetVol = 6.0 m^3"
       },
-      "norm_and_comparison_rule": "Max absolute/relative error in V, z_CB, BM_L (m1) and max |GZ_num(phi) - GZ_scribanti(phi)| / max(|GZ_scribanti|) over 5..25 deg (g5).",
+      "norm_and_comparison_rule": "Max relative error in V, z_CB, BM_L (m1) and max |GZ_num(phi) - GZ_scribanti(phi)| / |GZ_scribanti(phi)| over 5..25 deg (g5); Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "m1_hydrostatics_rel_err", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact polygonal integration on rectangular sections"},
-        {"metric": "g5_gz_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "Equilibrium root-finder and wall-sided GZ accuracy"}
+        {"metric": "m1_hydrostatics_rel_err", "op": "<=", "target": 1e-10, "units": "1", "basis": "run_validation.py H2a exact polygonal integration gate (< 1e-10)"},
+        {"metric": "g5_gz_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "gates.M1_hydro_scribanti_rel", "baselines_key": "gates.M1_hydro_scribanti_rel"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-7}
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
       ]
     },
     {
@@ -186,18 +187,18 @@
       "runner_args": ["--only", "kochin"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
-      "reference_citation": "Michell (1898) thin-ship wave resistance integral evaluated to 12-digit accuracy for the parabolic Wigley hull (B/L = 0.02).",
+      "reference_citation": "Michell (1898) thin-ship wave resistance integral (VALIDATION #1B, baselines.json m1_baselines.wigley_thin_michell).",
       "frozen_inputs": {
-        "mesh": "validation/meshes/wigley_thin_michell.json (L = 10.0 m, B/L = 0.02, T = 0.625 m, 48x14 cosine grid = 672 panels)",
-        "froude_numbers": [0.25, 0.30, 0.35, 0.40, 0.45, 0.50],
+        "mesh": "validation/meshes/wigley_thin_michell.json (L = 10.0 m, B = 0.20 m, B/L = 0.02, T = 0.625 m, 48x14 cosine grid = 672 panels)",
+        "froude_numbers": [0.250, 0.267, 0.289, 0.316, 0.354, 0.408],
         "fluid": "rho = 1025.0 kg/m^3, g = 9.80665 m/s^2"
       },
       "norm_and_comparison_rule": "Max relative error max_{Fn} |R_w,num(Fn) - R_w,Michell(Fn)| / R_w,Michell(Fn) across all 6 Froude numbers.",
       "acceptance_criteria": [
-        {"metric": "max_rel_err_vs_michell", "op": "<=", "target": 0.006, "units": "1", "basis": "M1 exact thin-ship verification gate (<= 0.60%)"}
+        {"metric": "max_rel_err_vs_michell", "op": "<=", "target": 0.006, "units": "1", "basis": "gates.M1_michell_max_rel_err (<= 0.60%)", "baselines_key": "gates.M1_michell_max_rel_err"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-11}
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
       ]
     },
     {
@@ -215,19 +216,19 @@
       "runner_args": ["--only", "ad"],
       "scorecard_suite": "m1",
       "reference_type": "self_consistency",
-      "reference_citation": "Primal consistency of fused kochinMeshRw against k4_wave_resistance and reverse-mode @grad vertex gradient verification against 2nd-order central finite differences.",
+      "reference_citation": "Primal consistency of fused kochinMeshRw against k4_wave_resistance and reverse-mode @grad vertex gradient verification against 2nd-order central finite differences (Fn = 0.354).",
       "frozen_inputs": {
-        "mesh": "validation/meshes/wigley_thin_michell.json (672 panels, 8,064 vertex coordinates)",
-        "fd_step": "Central difference step h = 1e-6 m on sampled vertex coordinates across bow, midship, stern, and keel"
+        "mesh": "validation/meshes/wigley_thin_michell.json (672 panels, 8,064 vertex coordinates, Fn = 0.354)",
+        "fd_step": "Central difference step h = 1e-6 m on 18 sampled vertex coordinates (panels 20, P/2, P-25; vertices 0, 2; axes x, y, z)"
       },
-      "norm_and_comparison_rule": "Primal parity |R_w(kochinMeshRw) - R_w(k4)| / R_w(k4); gradient error max_i |g_ad,i - g_fd,i| / max(|g_fd,i|, 1e-12).",
+      "norm_and_comparison_rule": "Primal parity |R_w(kochinMeshRw) - R_w(k4)| / R_w(k4); gradient error max_i |g_ad,i - g_fd,i| / |g_fd,i| over |g_fd,i| > 1e-6.",
       "acceptance_criteria": [
-        {"metric": "primal_parity_vs_k4", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact algorithmic equivalence of fused and staged pipelines"},
-        {"metric": "grad_max_rel_err_vs_central_fd", "op": "<=", "target": 1e-5, "units": "1", "basis": "Reverse-mode AD exactness within O(h^2) central FD truncation"}
+        {"metric": "primal_parity_vs_k4", "op": "<=", "target": 1e-12, "units": "1", "basis": "run_validation.py AD1a fused vs staged parity (< 1e-12)"},
+        {"metric": "grad_max_rel_err_vs_central_fd", "op": "<=", "target": 1e-5, "units": "1", "basis": "gates.G4_grad_median_rel", "baselines_key": "gates.G4_grad_median_rel"}
       ],
       "parity_gates": [
-        {"kind": "metal_vs_c99_df64_primal", "op": "<=", "target": 1e-11},
-        {"kind": "metal_vs_c99_df64_grad", "op": "<=", "target": 1e-8}
+        {"kind": "metal_vs_c99_df64_primal", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"},
+        {"kind": "metal_vs_c99_df64_grad", "op": "<=", "target": 2e-5}
       ]
     },
     {
@@ -253,10 +254,10 @@
       },
       "norm_and_comparison_rule": "At t = T: relative L1 shape error ||alpha(T) - alpha(0)||_1 / ||alpha(0)||_1, interface thickness (cells with 0.05 < alpha < 0.95 divided by sphere area/dx^2), relative volume drift |V(T) - V(0)| / V(0), log-log convergence order fit across 64^3, 96^3, 128^3, and 3-grid Roache GCI E4 bound.",
       "acceptance_criteria": [
-        {"metric": "shape_error_l1_128", "op": "<=", "target": 0.015, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_shape_error_rel"},
-        {"metric": "interface_thickness_cells_128", "op": "<=", "target": 2.0, "units": "cells", "basis": "future_phase_gates.A1_vof_advection.swirl_interface_thickness_cells"},
-        {"metric": "volume_drift_rel_128", "op": "<=", "target": 1e-4, "units": "1", "basis": "future_phase_gates.A1_vof_advection.volume_drift_rel"},
-        {"metric": "convergence_order_p", "op": ">=", "target": 1.8, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_convergence_order_min"}
+        {"metric": "shape_error_l1_128", "op": "<=", "target": 0.05, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_shape_error_rel", "baselines_key": "future_phase_gates.A1_vof_advection.swirl_shape_error_rel"},
+        {"metric": "interface_thickness_cells_128", "op": "<=", "target": 1.0, "units": "cells", "basis": "future_phase_gates.A1_vof_advection.swirl_interface_thickness_cells", "baselines_key": "future_phase_gates.A1_vof_advection.swirl_interface_thickness_cells"},
+        {"metric": "volume_drift_rel_128", "op": "<=", "target": 0.001, "units": "1", "basis": "future_phase_gates.A1_vof_advection.volume_drift_rel", "baselines_key": "future_phase_gates.A1_vof_advection.volume_drift_rel"},
+        {"metric": "convergence_order_p", "op": ">=", "target": 1.0, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_convergence_order_min", "baselines_key": "future_phase_gates.A1_vof_advection.swirl_convergence_order_min"}
       ],
       "parity_gates": [
         {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
@@ -281,13 +282,13 @@
         "initial_condition": "Chapman-Enskog consistent D3Q19 populations for u0 = 0.08 (Ma = 0.1386), Re = 1600",
         "grids": ["64^3", "128^3"],
         "closures": "HRR D3Q19 (sigma_hrr = 0.98) with Vreman SGS (c_vreman = 0.036) and WALE SGS (c_wale = 0.105625), compared against no-SGS baseline",
-        "time_horizon": "t* = t * u0 / L_ref in [0, 20]"
+        "time_horizon": "t* = t * u0 / L_ref in [0, 16] (32 snapshots at dt* = 0.5)"
       },
-      "norm_and_comparison_rule": "RMSE of normalized kinetic energy E_k(t*)/E_0 against spectral DNS over t* in [0, 20], relative error of peak dissipation rate max(-dE_k/dt*), and ratio of SGS RMSE to no-SGS RMSE.",
+      "norm_and_comparison_rule": "RMSE of normalized kinetic energy E_k(t*)/E_0 against spectral DNS over t* in [0, 16], relative error of peak dissipation rate max(-dE_k/dt*), and ratio of SGS RMSE to no-SGS RMSE.",
       "acceptance_criteria": [
-        {"metric": "ek_rmse_over_e0_128", "op": "<=", "target": 0.015, "units": "1", "basis": "future_phase_gates.L1_les_tgv.ek_rmse_over_e0"},
-        {"metric": "peak_dissipation_rel_err_128", "op": "<=", "target": 0.06, "units": "1", "basis": "future_phase_gates.L1_les_tgv.peak_dissipation_rel"},
-        {"metric": "sgs_over_no_model_rmse_ratio", "op": "<=", "target": 0.90, "units": "1", "basis": "future_phase_gates.L1_les_tgv.sgs_over_no_model_ek_rmse_max"}
+        {"metric": "ek_rmse_over_e0_128", "op": "<=", "target": 0.02, "units": "1", "basis": "future_phase_gates.L1_les_tgv.ek_rmse_over_e0", "baselines_key": "future_phase_gates.L1_les_tgv.ek_rmse_over_e0"},
+        {"metric": "peak_dissipation_rel_err_128", "op": "<=", "target": 0.10, "units": "1", "basis": "future_phase_gates.L1_les_tgv.peak_dissipation_rel", "baselines_key": "future_phase_gates.L1_les_tgv.peak_dissipation_rel"},
+        {"metric": "sgs_over_no_model_rmse_ratio", "op": "<=", "target": 1.0, "units": "1", "basis": "future_phase_gates.L1_les_tgv.sgs_over_no_model_ek_rmse_max", "baselines_key": "future_phase_gates.L1_les_tgv.sgs_over_no_model_ek_rmse_max"}
       ],
       "parity_gates": [
         {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
@@ -318,10 +319,10 @@
       },
       "norm_and_comparison_rule": "40-sample least-squares harmonic extraction of non-dimensional added mass A_ii/M and radiation damping B_ii/(M*omega), compared by relative error against Hulme (1982) Tables 1 & 2 and k0*R -> inf asymptotes (A33/M = 0.5000, A11/M = 0.2732).",
       "acceptance_criteria": [
-        {"metric": "heave_a33_inf_rel_err", "op": "<=", "target": 0.02, "units": "1", "basis": "Infinite-frequency heave added mass asymptote"},
-        {"metric": "surge_a11_inf_rel_err", "op": "<=", "target": 0.05, "units": "1", "basis": "Infinite-frequency surge added mass asymptote"},
-        {"metric": "finite_freq_heave_a33_b33_rel_err", "op": "<=", "target": 0.06, "units": "1", "basis": "Finite-frequency heave added mass and wave radiation damping"},
-        {"metric": "finite_freq_surge_a11_b11_rel_err", "op": "<=", "target": 0.10, "units": "1", "basis": "Finite-frequency surge added mass and wave radiation damping"}
+        {"metric": "heave_a33_inf_rel_err", "op": "<=", "target": 0.02, "units": "1", "basis": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.inf_a33_rel_max", "baselines_key": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.inf_a33_rel_max"},
+        {"metric": "surge_a11_inf_rel_err", "op": "<=", "target": 0.05, "units": "1", "basis": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.inf_a11_rel_max", "baselines_key": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.inf_a11_rel_max"},
+        {"metric": "finite_freq_added_mass_a_rel_err", "op": "<=", "target": 0.12, "units": "1", "basis": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.finite_freq_a_rel_max", "baselines_key": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.finite_freq_a_rel_max"},
+        {"metric": "finite_freq_radiation_damping_b_rel_err", "op": "<=", "target": 0.10, "units": "1", "basis": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.finite_freq_b_rel_max", "baselines_key": "hullwave_radiation_and_roll_damping_gpu.hulme_1982_hemisphere.gates.finite_freq_b_rel_max"}
       ],
       "parity_gates": [
         {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
@@ -345,6 +346,8 @@
         "if2_sdf_stretched_mom_sst_predict",
         "if0_sdf_two_level_geom",
         "if0_sdf_stretched_two_level_geom",
+        "if6_sdf_two_phase_forces",
+        "if6_sdf_stretched_two_phase_forces",
         "hw1_cutcell_assemble_f64",
         "hw1_cutcell_solve_f64",
         "hw_fs_rhs_f64",
@@ -364,13 +367,18 @@
       },
       "norm_and_comparison_rule": "Discrete L2 and L_inf errors against exact manufactured fields and discrete observed order p~ = log(e2/e3) / log(r) on consecutive refined grids; relative mirror/antisymmetry L2 norms and peak-to-peak shift spread.",
       "acceptance_criteria": [
-        {"metric": "interfoam_proj_p_and_u_order_p", "op": ">=", "target": 1.85, "units": "1", "basis": "2nd-order finite-volume projection & Neumann wall BC"},
-        {"metric": "interfoam_visc_and_sst_diff_order_p", "op": ">=", "target": 1.75, "units": "1", "basis": "2nd-order centered diffusion & F1/F2/LF operators"},
-        {"metric": "interfoam_sst_adv_and_tgv_q", "op": ">=", "target": 0.80, "units": "1", "basis": "1st-order upwind scalar advection & forward-Euler temporal self-convergence"},
-        {"metric": "hullwave_laplace_order_p", "op": ">=", "target": 1.80, "units": "1", "basis": "2nd-order wavy sigma-grid elliptic operator"},
-        {"metric": "hullwave_zakharov_fs_order_p", "op": ">=", "target": 3.50, "units": "1", "basis": "4th-order 5-point free-surface finite differences"},
-        {"metric": "hullwave_wls_phi_and_grad_order_p", "op": ">=", "target": 2.00, "units": "1", "basis": "Degree-3 harmonic WLS (>=3.0 on phi, >=2.0 on grad phi)"},
-        {"metric": "symmetry_and_3offset_shift_consistency", "op": "<=", "target": 0.03, "units": "1", "basis": "Mirror residuals <= 1e-4 (interfoam) / 1e-11 (hullwave); 3-offset GCIBM buoyancy error & spread <= 3%"}
+        {"metric": "interfoam_proj_p_and_u_order_p", "op": ">=", "target": 1.80, "units": "1", "basis": "validate_mms_and_consistency.py projection MMS order (>= 1.80)"},
+        {"metric": "interfoam_mom_les_order_p", "op": ">=", "target": 1.40, "units": "1", "basis": "validate_mms_and_consistency.py momentum LES MMS order (>= 1.40)"},
+        {"metric": "interfoam_visc_diff_order_p", "op": ">=", "target": 1.85, "units": "1", "basis": "validate_mms_and_consistency.py isolated molecular diffusion MMS order (>= 1.85)"},
+        {"metric": "interfoam_sst_diff_and_prod_order_p", "op": ">=", "target": 1.75, "units": "1", "basis": "validate_mms_and_consistency.py k-omega SST diffusion/F1 & production/LF/F2 order (>= 1.75)"},
+        {"metric": "interfoam_sst_adv_order_p", "op": ">=", "target": 0.85, "units": "1", "basis": "validate_mms_and_consistency.py 1st-order upwind SST advection order (>= 0.85)"},
+        {"metric": "interfoam_tgv_temporal_order_q", "op": ">=", "target": 0.80, "units": "1", "basis": "validate_mms_and_consistency.py 2D TGV 3-grid temporal self-convergence order (>= 0.80)"},
+        {"metric": "hullwave_laplace_l2_order_p", "op": ">=", "target": 1.85, "units": "1", "basis": "validate_mms_and_consistency.py wavy sigma-grid Laplace L2 order (>= 1.85)"},
+        {"metric": "hullwave_laplace_linf_order_p", "op": ">=", "target": 1.80, "units": "1", "basis": "validate_mms_and_consistency.py wavy sigma-grid Laplace L_inf order (>= 1.80)"},
+        {"metric": "hullwave_zakharov_fs_order_p", "op": ">=", "target": 3.50, "units": "1", "basis": "validate_mms_and_consistency.py 5-pt Zakharov FS RHS order (>= 3.50)"},
+        {"metric": "hullwave_wls_phi_order_p", "op": ">=", "target": 3.00, "units": "1", "basis": "validate_mms_and_consistency.py degree-3 harmonic WLS phi order (>= 3.00)"},
+        {"metric": "hullwave_wls_grad_order_p", "op": ">=", "target": 2.00, "units": "1", "basis": "validate_mms_and_consistency.py degree-3 harmonic WLS grad phi order (>= 2.00)"},
+        {"metric": "gcibm_3offset_buoyancy_err_and_spread", "op": "<=", "target": 0.03, "units": "1", "basis": "validate_mms_and_consistency.py 3-offset uniform/stretched buoyancy error & spread (<= 3%)"}
       ],
       "parity_gates": [
         {"kind": "c99_deterministic_ci", "op": "==", "target": 0}
@@ -405,18 +413,21 @@
       "reference_type": "grid_convergence",
       "reference_citation": "Oberkampf & Trucano (2002, SAND2002-0529 Section 3.3.1 & 3.3.3), Roache (1998) Grid Convergence Index (GCI), and Roy et al. (2003) Eq. 10 mixed 1st/2nd-order extrapolation.",
       "frozen_inputs": {
-        "hullwave": "3-grid (h = 0.06, 0.03, 0.015 m; r = 2) cut-cell f64 Laplace solve on submerged sphere dipole + PCG tolerance sensitivity",
-        "les": "3-grid (N = 16^3, 32^3, 64^3; r = 2) 3D Taylor-Green vortex Re = 1600 HRR-Vreman LES at t* = 2.0",
+        "hullwave": "3-grid (h = 0.06, 0.03, 0.015 m; r = 2) cut-cell f64 Laplace solve on submerged sphere dipole + PCG tolerance sensitivity (rtol 1e-6 vs 1e-8)",
+        "les": "3-grid (N = 16^3, 32^3, 64^3; r = 2) 3D Taylor-Green vortex Re = 1600 HRR-Vreman LES at t* = 2.01",
         "interfoam": "3-grid (h = 0.10, 0.05, 0.025 m; r = 2) unsteady standing gravity wave with SDF + k-omega SST + MYC-PLIC + MG-PCG, plus MG vs MG-PCG iterative and dt vs dt/2 temporal sensitivity",
         "seakeeping": "3-grid (h = 0.10, 0.05, 0.025 m; r = 2) unsteady standing gravity wave with sk1_plic_advect + k-omega SST + MG-PCG, plus MG vs MG-PCG iterative and dt vs dt/2 temporal sensitivity"
       },
       "norm_and_comparison_rule": "Three-grid Richardson extrapolation observed order p~ = ln((f1-f2)/(f2-f3))/ln(r), deterministic Roache GCI_fine = F_s * |f3 - f2| / (|f3| * (r^p_used - 1)) with safety factor F_s = 1.25 (asymptotic) or 3.0 (non-asymptotic/mixed), and relative iterative/temporal sensitivity |f_tight - f_base| / |f_tight|.",
       "acceptance_criteria": [
-        {"metric": "hullwave_gci_fine_e4", "op": "<=", "target": 0.02, "units": "1", "basis": "Deterministic fine-grid GCI bound E4 <= 2%"},
-        {"metric": "les_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Deterministic fine-grid GCI bound E4 <= 5%"},
-        {"metric": "interfoam_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Standing-wave energy fine-grid GCI E4 <= 5%"},
-        {"metric": "seakeeping_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Standing-wave energy fine-grid GCI E4 <= 5%"},
-        {"metric": "iterative_and_temporal_sensitivity", "op": "<=", "target": 0.03, "units": "1", "basis": "Iterative and dt -> dt/2 discretization sensitivities bounded"}
+        {"metric": "hullwave_iz_rel_err_and_order", "op": ">=", "target": 1.5, "units": "1", "basis": "validate_solution_verification.py HullWave I_z & L2 observed order p~ >= 1.5 (I_z err <= 2%, L2 <= 1%)"},
+        {"metric": "hullwave_pcg_iterative_sensitivity", "op": "<=", "target": 1e-4, "units": "1", "basis": "validate_solution_verification.py HullWave PCG rtol 1e-6 vs 1e-8 sensitivity (<= 1e-4)"},
+        {"metric": "les_tgv_ek_order_p", "op": ">=", "target": 1.5, "units": "1", "basis": "validate_solution_verification.py LES TGV Ek observed order p~ >= 1.5 (fine err <= 2%, e4_ek <= 2%)"},
+        {"metric": "les_tgv_enst_order_p", "op": ">=", "target": 1.0, "units": "1", "basis": "validate_solution_verification.py LES TGV enstrophy observed order p~ >= 1.0 (fine err <= 5%, e4_enst <= 20%)"},
+        {"metric": "interfoam_wave_etot_retention_err", "op": "<=", "target": 0.05, "units": "1", "basis": "validate_solution_verification.py interfoam standing-wave energy retention vs 1.0 (<= 5%)"},
+        {"metric": "interfoam_and_seakeeping_gci_e4", "op": "<=", "target": 0.15, "units": "1", "basis": "validate_solution_verification.py interfoam & seakeeping E_tot / KE fine-grid GCI bound E4 (<= 15%)"},
+        {"metric": "interfoam_and_seakeeping_iter_temp_sensitivity", "op": "<=", "target": 0.02, "units": "1", "basis": "validate_solution_verification.py MG vs MG-PCG iterative & dt vs dt/2 temporal sensitivity (<= 2%)"},
+        {"metric": "interfoam_and_seakeeping_vol_drift", "op": "<=", "target": 1e-4, "units": "1", "basis": "validate_solution_verification.py max VOF volume drift (<= 1e-4)"}
       ],
       "parity_gates": [
         {"kind": "c99_deterministic_ci", "op": "==", "target": 0}

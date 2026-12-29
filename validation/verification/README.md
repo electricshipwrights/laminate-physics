@@ -14,7 +14,7 @@ Oberkampf & Trucano distinguish informal sanity checks from **strong-sense verif
 
 All entries in `specs.json` are statically audited on every PR by [`bazel/check_verification_coverage.py`](../../bazel/check_verification_coverage.py) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists under `scripts/`, every `scorecard_suite` is registered in `scripts/scorecard_suites.py`, and every strong-sense field is populated.
 
-## Canonical Benchmark Index (`specs.json` v1.0.0)
+## Canonical Benchmark Index (`specs.json` v1.1.0)
 
 | ID | Title | V&V Category | Test Role | Reference Type | Runner | Scorecard Suite |
 |---|---|---|---|---|---|---|

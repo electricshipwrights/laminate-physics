@@ -35,7 +35,9 @@ from __future__ import annotations
 import argparse
 import ast
 import glob
+import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -72,6 +74,13 @@ SUPERSEDED_KERNELS: dict[str, str] = {
 KNOWN_COVERAGE_GAPS: dict[str, str] = {
     "render_sdf_craft": "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet (covered by sdf_raymarch.guide.md)",
     "render_two_level_craft": "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet (covered by sdf_raymarch.guide.md)",
+}
+
+# Explicit, auditable allowlist of active `@grad` kernels not yet executed in Linux CI `@grad` jobs.
+# CI fails if any UNLISTED `@grad` kernel lacks CI `@grad` coverage OR if a listed kernel gains it.
+KNOWN_GRAD_CI_GAPS: dict[str, str] = {
+    "sk_evolve_two_level_6dof_f64": "seakeeping_fsi_grad_grad_test is local_only in Bazel; CI seakeeping-revolve-grad (test_seakeeping_revolve_f32.py) only exercises sk_evolve_two_level_fsi_{f64,f32} so far",
+    "sk_evolve_two_level_6dof_f32": "seakeeping_fsi_grad_grad_test is local_only in Bazel; CI seakeeping-revolve-grad (test_seakeeping_revolve_f32.py) only exercises sk_evolve_two_level_fsi_{f64,f32} so far",
 }
 
 # Active solver pipeline / feature-option combinations that must stay covered by active kernels
@@ -348,21 +357,37 @@ def _load_script_texts(root: str) -> dict[str, IndexedText]:
 
 
 def _load_rust_texts(root: str) -> dict[str, IndexedText]:
+    """Scan the Bazel-staged `crates/lam-render` Rust sources so local and sandboxed CI runs match 1-to-1."""
     out: dict[str, IndexedText] = {}
-    for pat in ("crates/*/src/**/*.rs", "crates/*/tests/**/*.rs"):
-        for path in sorted(glob.glob(os.path.join(root, pat), recursive=True)):
+    for pat in ("crates/lam-render/src/*.rs", "crates/lam-render/tests/*.rs"):
+        for path in sorted(glob.glob(os.path.join(root, pat))):
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             out[rel] = _index_text(_read_text(path))
     return out
 
 
 def _load_scorecard_registry(root: str):
-    scripts_dir = os.path.join(root, "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import scorecard_suites as reg
+    mod_name = "_vv_cov_scorecard_suites"
+    mod_path = os.path.join(root, "scripts", "scorecard_suites.py")
+    spec = importlib.util.spec_from_file_location(mod_name, mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(mod_name, None)
+    return mod
 
-    return reg
+
+def _resolve_dotted_key(obj: dict, dotted: str):
+    cur = obj
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None, False
+        cur = cur[part]
+    return cur, True
 
 
 def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
@@ -390,15 +415,22 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
         if rel in script_texts and any(s.vv == reg.VV_VALIDATION for s in suites)
     }
     focused_test_scripts = {
-        rel for rel in script_texts if os.path.basename(rel).startswith("test_")
+        rel for rel in script_texts
+        if os.path.basename(rel).startswith("test_") and os.path.basename(rel) != "test_verification_coverage.py"
+    }
+    test_or_val_scripts = {
+        rel for rel in script_texts
+        if os.path.basename(rel).startswith(("validate_", "run_", "test_"))
+        and os.path.basename(rel) != "test_verification_coverage.py"
     }
     metal_parity_scripts = {
-        rel for rel, idx in script_texts.items()
+        rel for rel in test_or_val_scripts
         if (
-            ("metal" in idx.raw_lower and ("backend" in idx.raw_lower or "parity" in idx.raw_lower))
-            or "mtlcreatesystemdefaultdevice" in idx.raw_lower
+            ("metal" in script_texts[rel].raw_lower and ("backend" in script_texts[rel].raw_lower or "parity" in script_texts[rel].raw_lower))
+            or "mtlcreatesystemdefaultdevice" in script_texts[rel].raw_lower
         )
     }
+    revolve_test_idx = script_texts.get("scripts/test_seakeeping_revolve_f32.py")
 
     # Discover all active `.lay` corpora and kernels under stdlib/ and lam_*/.
     pkg_dirs = [os.path.join(root, "stdlib")] + sorted(glob.glob(os.path.join(root, "lam_*")))
@@ -427,8 +459,9 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
 
             grad_target = f"//{pkg}:{corpus_name}_grad_test"
             c_emu_target = f"//{pkg}:{corpus_name}_c_emu_test"
-            corpus_has_grad_ci = (grad_target in grad_ci_targets) or (
-                pkg == "lam_seakeeping" and corpus_name == "seakeeping_fsi_grad" and has_revolve_grad
+            corpus_in_grad_matrix = grad_target in grad_ci_targets
+            corpus_has_revolve_ci = (
+                pkg == "lam_seakeeping" and corpus_name == "seakeeping_fsi_grad" and has_revolve_grad and revolve_test_idx is not None
             )
             corpus_has_c_emu_ci = c_emu_target in c_emu_ci_targets
 
@@ -438,15 +471,25 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
                 "problems": problems_rel or None,
                 "n_kernels": len(kernels),
                 "n_grad": len(grad_kernels),
-                "grad_ci": corpus_has_grad_ci if grad_kernels else None,
+                "grad_ci": (corpus_in_grad_matrix or corpus_has_revolve_ci) if grad_kernels else None,
                 "c_emu_ci": corpus_has_c_emu_ci,
             })
 
             for k in kernels:
+                if k in all_kernels:
+                    failures.append(
+                        f"duplicate kernel name `{k}` in `{pkg}/{lay_name}` (already defined in `{all_kernels[k]['corpus']}`)"
+                    )
+                    continue
                 is_grad = k in grad_kernels
                 is_superseded = k in SUPERSEDED_KERNELS
                 has_primal = k in problems_ids
-                has_grad_ci = (not is_grad) or corpus_has_grad_ci
+                # `lam check -grad` only checks kernels present in `problems*.json`; Revolve CI only tests kernels referenced by test_seakeeping_revolve_f32.py.
+                has_grad_ci = (
+                    (not is_grad)
+                    or (corpus_in_grad_matrix and has_primal)
+                    or (corpus_has_revolve_ci and _kernel_referenced(k, revolve_test_idx))
+                )
 
                 ref_focused = sorted(rel for rel in focused_test_scripts if _kernel_referenced(k, script_texts[rel]))
                 ref_code_verif = sorted(rel for rel in code_verif_scripts if _kernel_referenced(k, script_texts[rel]))
@@ -456,7 +499,8 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
 
                 has_rust_test = any("/tests/" in r or "lam-render/src/raymarch.rs" in r for r in ref_rust)
                 has_regression = has_primal or bool(ref_focused) or has_rust_test
-                has_parity = bool(ref_metal_parity) or corpus_has_c_emu_ci or (is_grad and corpus_has_grad_ci) or has_rust_test
+                # Note: `lam_render_test` runs CPU-only in Linux CI, so Rust render refs do not count as Metal parity.
+                has_parity = bool(ref_metal_parity) or (corpus_has_c_emu_ci and has_primal) or (is_grad and has_grad_ci)
                 has_algorithm_verif = bool(ref_code_verif)
 
                 all_kernels[k] = {
@@ -466,7 +510,7 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
                     "is_grad": is_grad,
                     "superseded": is_superseded,
                     "primal_c99": has_primal,
-                    "grad_ci": corpus_has_grad_ci if is_grad else None,
+                    "grad_ci": has_grad_ci if is_grad else None,
                     "parity": has_parity,
                     "regression_tests": has_regression,
                     "algorithm_verif": has_algorithm_verif,
@@ -476,13 +520,20 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
                     "emp_val_scripts": ref_emp_val,
                     "rust_refs": ref_rust,
                     "known_gap_reason": KNOWN_COVERAGE_GAPS.get(k),
+                    "known_grad_ci_gap_reason": KNOWN_GRAD_CI_GAPS.get(k),
                 }
 
                 if not is_superseded:
                     if is_grad and not has_grad_ci:
+                        if k not in KNOWN_GRAD_CI_GAPS:
+                            failures.append(
+                                f"@grad kernel `{k}` in `{pkg}/{lay_name}` has no CI @grad test "
+                                f"(add to `{problems_rel or pkg + '/problems.json'}` + `{grad_target}` in `.github/workflows/ci.yml`, or document in KNOWN_GRAD_CI_GAPS)"
+                            )
+                    elif is_grad and k in KNOWN_GRAD_CI_GAPS:
                         failures.append(
-                            f"@grad kernel `{k}` in `{pkg}/{lay_name}` has no CI @grad test "
-                            f"(expected `{grad_target}` in `.github/workflows/ci.yml`)"
+                            f"@grad kernel `{k}` is listed in KNOWN_GRAD_CI_GAPS but now has CI @grad coverage; "
+                            f"remove it from KNOWN_GRAD_CI_GAPS"
                         )
                     if not has_regression:
                         if k not in KNOWN_COVERAGE_GAPS:
@@ -496,7 +547,7 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
                             f"remove it from KNOWN_COVERAGE_GAPS"
                         )
 
-    # 1. Verify SUPERSEDED_KERNELS and KNOWN_COVERAGE_GAPS contain no stale/unknown names.
+    # 1. Verify SUPERSEDED_KERNELS, KNOWN_COVERAGE_GAPS, and KNOWN_GRAD_CI_GAPS contain no stale/unknown names.
     for k in sorted(SUPERSEDED_KERNELS):
         if k not in all_kernels:
             failures.append(f"SUPERSEDED_KERNELS lists `{k}`, which does not exist in any active `.lay` corpus")
@@ -505,6 +556,11 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
             failures.append(f"KNOWN_COVERAGE_GAPS lists `{k}`, which does not exist in any active `.lay` corpus")
         elif k in SUPERSEDED_KERNELS:
             failures.append(f"KNOWN_COVERAGE_GAPS lists superseded kernel `{k}` (remove it)")
+    for k in sorted(KNOWN_GRAD_CI_GAPS):
+        if k not in all_kernels:
+            failures.append(f"KNOWN_GRAD_CI_GAPS lists `{k}`, which does not exist in any active `.lay` corpus")
+        elif not all_kernels[k]["is_grad"]:
+            failures.append(f"KNOWN_GRAD_CI_GAPS lists non-@grad kernel `{k}` (remove it)")
 
     # 2. Verify ACTIVE_PIPELINES (active option/feature combinations).
     pipeline_reports: list[dict] = []
@@ -553,6 +609,14 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
     # 3. Audit frozen strong-sense verification benchmark specs (`validation/verification/specs.json`).
     specs_rel = "validation/verification/specs.json"
     specs_path = os.path.join(root, specs_rel)
+    baselines_path = os.path.join(root, "validation", "baselines.json")
+    baselines_obj: dict | None = None
+    if os.path.isfile(baselines_path):
+        try:
+            with open(baselines_path, encoding="utf-8") as f:
+                baselines_obj = json.load(f)
+        except Exception as exc:
+            failures.append(f"Failed to parse `validation/baselines.json`: {exc}")
     specs_summary: dict = {"path": specs_rel, "n_benchmarks": 0, "spec_version": None, "ids": []}
     if not os.path.isfile(specs_path):
         failures.append(f"Missing frozen strong-sense verification specs file `{specs_rel}`")
@@ -605,14 +669,27 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
                             failures.append(f"`{specs_rel}` benchmark `{bid}` references unknown kernel `{k}`")
                         elif k in SUPERSEDED_KERNELS:
                             failures.append(f"`{specs_rel}` benchmark `{bid}` references superseded kernel `{k}`")
-                    for ac in bm.get("acceptance_criteria") or []:
-                        if not isinstance(ac, dict):
-                            failures.append(f"`{specs_rel}` benchmark `{bid}` has malformed acceptance_criteria item")
-                            continue
-                        if ac.get("op") not in _VALID_OPS:
-                            failures.append(f"`{specs_rel}` benchmark `{bid}` criterion `{ac.get('metric')}` has invalid op `{ac.get('op')}`")
-                        if not isinstance(ac.get("target"), (int, float)):
-                            failures.append(f"`{specs_rel}` benchmark `{bid}` criterion `{ac.get('metric')}` has non-numeric target")
+                    for section_name in ("acceptance_criteria", "parity_gates"):
+                        for ac in bm.get(section_name) or []:
+                            if not isinstance(ac, dict):
+                                failures.append(f"`{specs_rel}` benchmark `{bid}` has malformed {section_name} item")
+                                continue
+                            label = ac.get("metric") or ac.get("kind")
+                            if ac.get("op") not in _VALID_OPS:
+                                failures.append(f"`{specs_rel}` benchmark `{bid}` {section_name} `{label}` has invalid op `{ac.get('op')}`")
+                            if not isinstance(ac.get("target"), (int, float)):
+                                failures.append(f"`{specs_rel}` benchmark `{bid}` {section_name} `{label}` has non-numeric target")
+                            elif ac.get("baselines_key") and baselines_obj is not None:
+                                bkey = ac["baselines_key"]
+                                bval, found = _resolve_dotted_key(baselines_obj, bkey)
+                                if not found or not isinstance(bval, (int, float)):
+                                    failures.append(
+                                        f"`{specs_rel}` benchmark `{bid}` `{label}` references missing/non-numeric baselines_key `{bkey}`"
+                                    )
+                                elif not math.isclose(float(ac["target"]), float(bval), rel_tol=1e-12, abs_tol=1e-15):
+                                    failures.append(
+                                        f"`{specs_rel}` benchmark `{bid}` `{label}` target {ac['target']} != baselines.json `{bkey}` ({bval})"
+                                    )
                 specs_summary["n_benchmarks"] = len(benchmarks)
         elif specs is not None:
             failures.append(f"`{specs_rel}` root must be a JSON object")
@@ -634,6 +711,7 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
         "active_algorithm_verif": sum(1 for v in active_list if v["algorithm_verif"]),
         "active_empirical_val": sum(1 for v in active_list if v["empirical_val"]),
         "known_coverage_gaps": len(KNOWN_COVERAGE_GAPS),
+        "known_grad_ci_gaps": len(KNOWN_GRAD_CI_GAPS),
         "active_pipelines": len(pipeline_reports),
         "strong_sense_specs": specs_summary["n_benchmarks"],
     }
@@ -644,6 +722,7 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
         "pipelines": pipeline_reports,
         "specs": specs_summary,
         "known_coverage_gaps": KNOWN_COVERAGE_GAPS,
+        "known_grad_ci_gaps": KNOWN_GRAD_CI_GAPS,
         "kernels": [all_kernels[k] for k in sorted(all_kernels)],
     }
     return report, failures
@@ -656,7 +735,7 @@ def print_report(report: dict) -> None:
     print(f"Total kernels:              {s['total_kernels']} ({s['active_kernels']} active, {s['superseded_kernels']} superseded)")
     print(f"Active primal VM+C99:       {s['active_primal_c99']}/{s['active_kernels']}")
     print(f"Active regression-covered:  {s['active_regression_covered']}/{s['active_kernels']} (known gaps: {s['known_coverage_gaps']})")
-    print(f"Active @grad CI-covered:    {s['active_grad_ci_covered']}/{s['active_grad_kernels']}")
+    print(f"Active @grad CI-covered:    {s['active_grad_ci_covered']}/{s['active_grad_kernels']} (known gaps: {s['known_grad_ci_gaps']})")
     print(f"Active parity-covered:      {s['active_parity_covered']}/{s['active_kernels']} (Metal / c-emu / @grad / Rust)")
     print(f"Active algorithm-verif:     {s['active_algorithm_verif']}/{s['active_kernels']} (VV_CODE / VV_SOLUTION runners)")
     print(f"Active empirical-val:       {s['active_empirical_val']}/{s['active_kernels']} (VV_VALIDATION runners)")
@@ -682,6 +761,10 @@ def print_report(report: dict) -> None:
     if report["known_coverage_gaps"]:
         print("\n--- Explicit Known Coverage Gaps ---")
         for k, why in sorted(report["known_coverage_gaps"].items()):
+            print(f"  - {k}: {why}")
+    if report.get("known_grad_ci_gaps"):
+        print("\n--- Explicit Known @grad CI Gaps ---")
+        for k, why in sorted(report["known_grad_ci_gaps"].items()):
             print(f"  - {k}: {why}")
 
 
@@ -711,7 +794,7 @@ def main() -> int:
     print(
         f"verification_coverage OK: {s['active_regression_covered']}/{s['active_kernels']} active kernels covered "
         f"({s['known_coverage_gaps']} known gaps, {s['superseded_kernels']} superseded), "
-        f"{s['active_grad_ci_covered']}/{s['active_grad_kernels']} @grad CI, "
+        f"{s['active_grad_ci_covered']}/{s['active_grad_kernels']} @grad CI ({s['known_grad_ci_gaps']} known gaps), "
         f"{s['active_pipelines']} active pipelines, {s['strong_sense_specs']} strong-sense specs."
     )
     return 0

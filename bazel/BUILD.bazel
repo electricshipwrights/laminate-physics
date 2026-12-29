@@ -133,6 +133,7 @@ filegroup(
         "//lam_vof:build_sync_srcs",
         "//lam_vof:problems.json",
         "//scripts:all_scripts",
+        "//validation:baselines.json",
         "//validation:verification",
     ],
     visibility = ["//scripts:__pkg__"],
