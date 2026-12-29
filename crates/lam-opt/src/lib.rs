@@ -61,11 +61,20 @@ fn l2_norm(a: &[f64]) -> f64 {
 }
 
 fn proj_grad_inf_norm(x: &[f64], g: &[f64], bounds: &[(f64, f64)]) -> f64 {
-    x.iter()
-        .zip(g.iter())
-        .zip(bounds.iter())
-        .map(|((&xi, &gi), &(lo, hi))| (xi - (xi - gi).clamp(lo, hi)).abs())
-        .fold(0.0f64, f64::max)
+    let mut best = 0.0f64;
+    for ((&xi, &gi), &(lo, hi)) in x.iter().zip(g.iter()).zip(bounds.iter()) {
+        if !xi.is_finite() || !gi.is_finite() {
+            return f64::NAN;
+        }
+        let v = (xi - (xi - gi).clamp(lo, hi)).abs();
+        if !v.is_finite() {
+            return f64::NAN;
+        }
+        if v > best {
+            best = v;
+        }
+    }
+    best
 }
 
 /// Minimizes a differentiable objective `f(x) -> (val, grad)` subject to box `bounds` using
@@ -80,6 +89,12 @@ where
     F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), E>,
 {
     assert_eq!(x0.len(), bounds.len(), "x0 and bounds must have equal length");
+    for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        assert!(
+            lo.is_finite() && hi.is_finite() && lo <= hi,
+            "invalid box bound at coordinate {i}: [{lo}, {hi}]"
+        );
+    }
     let n = x0.len();
     let mut x: Vec<f64> = x0
         .iter()
@@ -98,6 +113,17 @@ where
         step_alpha: 0.0,
         x: x.clone(),
     });
+
+    if !f.is_finite() || !pg_inf.is_finite() {
+        return Ok(LbfgsResult {
+            x,
+            initial_objective,
+            final_objective: f,
+            iterations: 0,
+            converged: false,
+            history,
+        });
+    }
 
     if pg_inf <= cfg.gtol {
         return Ok(LbfgsResult {
@@ -122,9 +148,11 @@ where
                 !((x[i] <= lo + 1e-12 && g[i] > 0.0) || (x[i] >= hi - 1e-12 && g[i] < 0.0))
             })
             .collect();
+        let g_free: Vec<f64> = (0..n).map(|i| if free[i] { g[i] } else { 0.0 }).collect();
+        let g_free_norm = l2_norm(&g_free);
 
         // Two-loop L-BFGS recursion restricted to currently free coordinates
-        let mut q: Vec<f64> = (0..n).map(|i| if free[i] { g[i] } else { 0.0 }).collect();
+        let mut q = g_free.clone();
         let k_len = s_hist.len();
         let mut alphas = vec![0.0; k_len];
         let mut rhos = vec![0.0; k_len];
@@ -188,53 +216,75 @@ where
             }
         }
 
+        let sd_dir = || -> Vec<f64> {
+            let denom = g_free_norm.max(1.0);
+            g_free.iter().map(|&gi| -gi / denom).collect()
+        };
+
+        let mut used_lbfgs = k_len > 0;
         let mut d: Vec<f64> = r.into_iter().map(|ri| -ri).collect();
-        if dot(&g, &d) >= -1e-12 * l2_norm(&g) * l2_norm(&d).max(1e-12) {
+        let d_norm = l2_norm(&d);
+        if !d_norm.is_finite() || dot(&g_free, &d) >= -1e-12 * g_free_norm * d_norm.max(1e-12) {
             s_hist.clear();
             y_hist.clear();
-            let g_free_norm = l2_norm(
-                &(0..n)
-                    .map(|i| if free[i] { g[i] } else { 0.0 })
-                    .collect::<Vec<_>>(),
-            )
-            .max(1.0);
-            d = (0..n)
-                .map(|i| if free[i] { -g[i] / g_free_norm } else { 0.0 })
-                .collect();
+            used_lbfgs = false;
+            d = sd_dir();
         }
 
-        // Projected Armijo backtracking line search
+        // Projected Armijo backtracking line search with steepest-descent fallback if L-BFGS stalls.
         let mut alpha = 1.0;
         let mut accepted = false;
-        for _ in 0..10 {
-            let x_try: Vec<f64> = (0..n)
-                .map(|i| (x[i] + alpha * d[i]).clamp(bounds[i].0, bounds[i].1))
-                .collect();
-            let dx: Vec<f64> = (0..n).map(|i| x_try[i] - x[i]).collect();
-            let dx_norm = l2_norm(&dx);
-            if dx_norm < 1e-14 {
-                break;
-            }
-            let (f_try, g_try) = obj_and_grad(&x_try)?;
-            if f_try <= f + 1e-4 * dot(&g, &dx) {
-                let dy: Vec<f64> = (0..n).map(|i| g_try[i] - g[i]).collect();
-                let sy = dot(&dx, &dy);
-                if sy > 1e-12 * dx_norm * l2_norm(&dy) {
-                    s_hist.push(dx);
-                    y_hist.push(dy);
-                    if s_hist.len() > cfg.history_size.max(1) {
-                        s_hist.remove(0);
-                        y_hist.remove(0);
-                    }
+        for attempt in 0..2 {
+            if attempt == 1 {
+                if !used_lbfgs {
+                    break;
                 }
-                x = x_try;
-                f = f_try;
-                g = g_try;
-                iterations = it;
-                accepted = true;
+                s_hist.clear();
+                y_hist.clear();
+                d = sd_dir();
+            }
+            alpha = 1.0;
+            for _ in 0..10 {
+                let x_try: Vec<f64> = (0..n)
+                    .map(|i| (x[i] + alpha * d[i]).clamp(bounds[i].0, bounds[i].1))
+                    .collect();
+                let dx: Vec<f64> = (0..n).map(|i| x_try[i] - x[i]).collect();
+                let dx_norm = l2_norm(&dx);
+                if dx_norm < 1e-14 {
+                    break;
+                }
+                let g_dx = dot(&g, &dx);
+                if !g_dx.is_finite() || g_dx >= 0.0 {
+                    alpha *= 0.5;
+                    continue;
+                }
+                let (f_try, g_try) = obj_and_grad(&x_try)?;
+                if f_try.is_finite()
+                    && g_try.iter().all(|v| v.is_finite())
+                    && f_try <= f + 1e-4 * g_dx
+                {
+                    let dy: Vec<f64> = (0..n).map(|i| g_try[i] - g[i]).collect();
+                    let sy = dot(&dx, &dy);
+                    if sy > 1e-12 * dx_norm * l2_norm(&dy) {
+                        s_hist.push(dx);
+                        y_hist.push(dy);
+                        if s_hist.len() > cfg.history_size.max(1) {
+                            s_hist.remove(0);
+                            y_hist.remove(0);
+                        }
+                    }
+                    x = x_try;
+                    f = f_try;
+                    g = g_try;
+                    iterations = it;
+                    accepted = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            if accepted {
                 break;
             }
-            alpha *= 0.5;
         }
 
         pg_inf = proj_grad_inf_norm(&x, &g, bounds);
@@ -246,6 +296,9 @@ where
                 step_alpha: alpha,
                 x: x.clone(),
             });
+        }
+        if !f.is_finite() || !pg_inf.is_finite() {
+            break;
         }
         if pg_inf <= cfg.gtol {
             converged = true;

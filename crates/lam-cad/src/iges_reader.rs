@@ -607,19 +607,14 @@ impl<'a> IgesReader<'a> {
                 let v0 = p[c_off + 3 * (k + 1)];
                 let v1 = p[c_off + 3 * (k + 1) + 1];
                 let (lo, hi) = c.domain();
-                if v1 > v0 {
-                    Ok(vec![Piece {
-                        curve: c,
-                        t0: lo.max(v0),
-                        t1: hi.min(v1),
-                    }])
+                let (t0, t1) = if v1 > v0 {
+                    let c0 = v0.clamp(lo, hi);
+                    let c1 = v1.clamp(lo, hi);
+                    if c1 > c0 { (c0, c1) } else { (lo, hi) }
                 } else {
-                    Ok(vec![Piece {
-                        curve: c,
-                        t0: lo,
-                        t1: hi,
-                    }])
-                }
+                    (lo, hi)
+                };
+                Ok(vec![Piece { curve: c, t0, t1 }])
             }
             _ => {
                 self.model.skip(format!("IGES {entity_type} as a curve"));

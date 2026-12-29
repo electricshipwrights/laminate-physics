@@ -519,7 +519,7 @@ impl Default for IrregularSeaConfig {
             tp_s: 8.0,
             gamma: 3.3,
             heading_deg: 180.0,
-            spread_s: 0.0,
+            spread_s: default_spread_s(),
             speed_mps: 5.0,
             depth_m: 100.0,
             omega_moor: 0.0,
@@ -643,9 +643,9 @@ impl StripSeakeepingSolver {
         &self.kernels
     }
 
-    fn hydro_summary(&self, h: sg::StripHydro) -> StripHydroSummary {
+    fn hydro_summary(&self, h: sg::StripHydro, grav: f64) -> StripHydroSummary {
         let gm_t = if h.vol > 1.0e-12 {
-            h.c44 / (h.mass.max(1.0e-12) * 9.81)
+            h.c44 / (h.mass.max(1.0e-12) * grav.max(1.0e-9))
         } else {
             0.0
         };
@@ -682,7 +682,7 @@ impl StripSeakeepingSolver {
             .kernels
             .strip_hydrostatics_f64(&sta_buf, vessel.to_gen_params())
             .map_err(|e| e.to_string())?;
-        Ok(self.hydro_summary(h))
+        Ok(self.hydro_summary(h, vessel.grav))
     }
 
     /// Evaluates a vectorized `(heading x wavelength)` 6-DOF RAO polar & Gerritsma–Beukelman added resistance.
@@ -783,7 +783,7 @@ impl StripSeakeepingSolver {
             peak_roll_rao: peak_roll,
             peak_pitch_rao: peak_pitch,
             peak_sigma_aw_x: peak_saw_x,
-            hydro: self.hydro_summary(hydro),
+            hydro: self.hydro_summary(hydro, vessel.grav),
         };
         let table = TableArtifact {
             title: format!("{} 6-DOF STF Strip RAO Polar", vessel.name),
@@ -955,7 +955,7 @@ impl StripSeakeepingSolver {
             p_bow_emergence: resp.pBowEmerge,
             p_slam: resp.pSlam,
             msi_pct,
-            hydro: self.hydro_summary(hydro),
+            hydro: self.hydro_summary(hydro, vessel.grav),
         })
     }
 
@@ -1037,7 +1037,7 @@ impl StripSeakeepingSolver {
             p_bow_emergence: resp.pBowEmerge,
             p_slam: resp.pSlam,
             msi_pct: ohanlon_mccauley_msi_pct(resp.rmsBowAccelG, sea.exposure_hours),
-            hydro: self.hydro_summary(hydro),
+            hydro: self.hydro_summary(hydro, vessel.grav),
         };
         Ok(IrregularSeaGrad {
             primal,
@@ -1070,6 +1070,17 @@ impl StripSeakeepingSolver {
             return Err("submerged volume at zwl is zero; increase zwl or check stations".to_string());
         }
 
+        if !cfg.min_beam_scale.is_finite()
+            || !cfg.max_beam_scale.is_finite()
+            || cfg.min_beam_scale <= 0.0
+            || cfg.min_beam_scale > 1.0
+            || cfg.max_beam_scale < 1.0
+        {
+            return Err(format!(
+                "invalid StripOptConfig beam scale bounds [{}, {}] (require finite 0 < min <= 1.0 <= max)",
+                cfg.min_beam_scale, cfg.max_beam_scale
+            ));
+        }
         let (queries, weights, _m0) = self.build_jonswap_bins(&base_vessel, &cfg.sea)?;
         let rt = self.runtime();
         let q_buf = rt.buffer_from_slice(&queries).map_err(|e| e.to_string())?;
@@ -1128,9 +1139,28 @@ impl StripSeakeepingSolver {
             let mut loss = cfg.accel_weight * resp.rmsBowAccelG
                 + cfg.added_drag_weight * (resp.rawMeanN / raw_scale)
                 + cfg.pitch_weight * resp.rmsPitchDeg;
+            // Evaluate smoothness and box-bound penalties on **applied** multipliers `mults`,
+            // eliminating the scale-invariance loophole (`scales -> c * scales`).
+            let mut dm_reg = vec![0.0; ns];
             for i in 1..(ns - 1) {
-                let d2 = scales[i - 1] - 2.0 * scales[i] + scales[i + 1];
+                let d2 = mults[i - 1] - 2.0 * mults[i] + mults[i + 1];
                 loss += 0.5 * cfg.smoothness_weight * d2 * d2;
+                let g_sm = cfg.smoothness_weight * d2;
+                dm_reg[i - 1] += g_sm;
+                dm_reg[i] -= 2.0 * g_sm;
+                dm_reg[i + 1] += g_sm;
+            }
+            let box_pen_k = 1.0e4;
+            for i in 0..ns {
+                if mults[i] < cfg.min_beam_scale {
+                    let viol = mults[i] - cfg.min_beam_scale;
+                    loss += 0.5 * box_pen_k * viol * viol;
+                    dm_reg[i] += box_pen_k * viol;
+                } else if mults[i] > cfg.max_beam_scale {
+                    let viol = mults[i] - cfg.max_beam_scale;
+                    loss += 0.5 * box_pen_k * viol * viol;
+                    dm_reg[i] += box_pen_k * viol;
+                }
             }
 
             let mut seed = sg::StripSpectralResp::default();
@@ -1157,7 +1187,8 @@ impl StripSeakeepingSolver {
             let mut dot = 0.0;
             for i in 0..ns {
                 dm[i] = (dr[i].b + dh[i].b) * base_vessel.sections[i].half_beam
-                    + (dr[i].area + dh[i].area) * base_vessel.sections[i].area;
+                    + (dr[i].area + dh[i].area) * base_vessel.sections[i].area
+                    + dm_reg[i];
                 dot += dm[i] * mults[i];
             }
 
@@ -1165,11 +1196,13 @@ impl StripSeakeepingSolver {
             for k in 0..ns {
                 grad[k] = alpha * dm[k] - (dot / v_raw) * w_vol[k];
             }
-            for i in 1..(ns - 1) {
-                let g_sm = cfg.smoothness_weight * (scales[i - 1] - 2.0 * scales[i] + scales[i + 1]);
-                grad[i - 1] += g_sm;
-                grad[i] -= 2.0 * g_sm;
-                grad[i + 1] += g_sm;
+            // Gauge-fixing anchor `0.5 * 1e-2 * (v_raw / v0 - 1)^2` pins the neutral scale degree of freedom.
+            let w_gauge = 1.0e-2;
+            let vr_err = v_raw / v0 - 1.0;
+            loss += 0.5 * w_gauge * vr_err * vr_err;
+            let dg_dv = w_gauge * vr_err / v0;
+            for k in 0..ns {
+                grad[k] += dg_dv * w_vol[k];
             }
             Ok((loss, grad, resp))
         };
@@ -1193,8 +1226,51 @@ impl StripSeakeepingSolver {
                 Ok((f, g))
             })?;
 
-        let (final_obj, _fg, final_resp) = eval_obj_and_grad(&lbfgs.x)?;
-        let (_v_opt, final_mults, _) = build_scaled_vessel(&lbfgs.x);
+        // Enforce exact volume conservation AND strict `[min_beam_scale, max_beam_scale]` bounds on applied `final_mults`
+        let (_v_opt, mut final_mults, _) = build_scaled_vessel(&lbfgs.x);
+        if final_mults
+            .iter()
+            .any(|&m| m < cfg.min_beam_scale - 1e-12 || m > cfg.max_beam_scale + 1e-12)
+        {
+            let mut c_lo = cfg.min_beam_scale
+                / lbfgs
+                    .x
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min)
+                    .max(1e-12);
+            let mut c_hi = cfg.max_beam_scale
+                / lbfgs
+                    .x
+                    .iter()
+                    .copied()
+                    .fold(0.0f64, f64::max)
+                    .max(1e-12);
+            if c_lo > c_hi {
+                std::mem::swap(&mut c_lo, &mut c_hi);
+            }
+            c_lo *= 0.5;
+            c_hi *= 2.0;
+            for _ in 0..64 {
+                let c_mid = 0.5 * (c_lo + c_hi);
+                let cand: Vec<f64> = lbfgs
+                    .x
+                    .iter()
+                    .map(|&s| (c_mid * s).clamp(cfg.min_beam_scale, cfg.max_beam_scale))
+                    .collect();
+                let v_mid: f64 = w_vol.iter().zip(cand.iter()).map(|(&w, &m)| w * m).sum();
+                if v_mid < v0 {
+                    c_lo = c_mid;
+                } else {
+                    c_hi = c_mid;
+                }
+                final_mults = cand;
+                if (v_mid - v0).abs() <= 1e-13 * v0.max(1.0) {
+                    break;
+                }
+            }
+        }
+        let (final_obj, _fg, final_resp) = eval_obj_and_grad(&final_mults)?;
         let final_vol: f64 = w_vol
             .iter()
             .zip(final_mults.iter())
@@ -1236,8 +1312,6 @@ pub fn ohanlon_mccauley_msi_pct(rms_accel_g: f64, exposure_hours: f64) -> f64 {
     if rms_accel_g <= 1.0e-7 {
         return 0.0;
     }
-    let mu_msi = -0.819 + 2.32 * (rms_accel_g.log10()).powi(2);
-    let _ = mu_msi;
     // Standard Lloyd / O'Hanlon-McCauley log-normal cumulative incidence scaled by sqrt(t_hr / 2.0)
     let t_fac = (exposure_hours.max(0.05) / 2.0).sqrt();
     let a_eff = rms_accel_g * t_fac;

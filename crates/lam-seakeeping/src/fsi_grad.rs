@@ -603,6 +603,16 @@ impl SeakeepingFsiSolver {
         &self.kernels
     }
 
+    fn validate_domain_wave(tank: &FsiTankSpec, wave: &FsiWaveSpec) -> Result<(), String> {
+        if tank.domain == FsiDomainKind::StreamChannel && wave.amp_m.abs() > 0.0 {
+            return Err(
+                "StreamChannel domain does not support wave_amp > 0 (wave-maker/beach sponges are disabled and open outlet is unstable with waves); use ClosedWaveTank"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// Evaluates static-pose two-phase / submerged FSI drag `F_x` (`sk_evolve_two_level_fsi_f64` or `_f32`).
     #[allow(clippy::too_many_arguments)]
     pub fn eval_fsi_drag(
@@ -617,6 +627,7 @@ impl SeakeepingFsiSolver {
         eps_sdf: Option<f64>,
         use_f32: bool,
     ) -> Result<FsiDragResult, String> {
+        Self::validate_domain_wave(tank, wave)?;
         let rt = self.runtime();
         let arrays = build_tank_arrays(tank, phys);
         let [nx, ny, nz] = tank.dims;
@@ -851,6 +862,7 @@ impl SeakeepingFsiSolver {
         steps: i32,
         eps_sdf: Option<f64>,
     ) -> Result<FsiDragGradResult, String> {
+        Self::validate_domain_wave(tank, wave)?;
         let rt = self.runtime();
         let arrays = build_tank_arrays(tank, phys);
         let [nx, ny, nz] = tank.dims;
@@ -997,6 +1009,7 @@ impl SeakeepingFsiSolver {
         steps: i32,
         eps_sdf: Option<f64>,
     ) -> Result<Fsi6DofResult, String> {
+        Self::validate_domain_wave(tank, wave)?;
         let rt = self.runtime();
         let (
             pts_b,
@@ -1071,6 +1084,7 @@ impl SeakeepingFsiSolver {
         eps_sdf: Option<f64>,
         d_out: fg::SkCut6DofOut__Cot,
     ) -> Result<Fsi6DofGradResult, String> {
+        Self::validate_domain_wave(tank, wave)?;
         let rt = self.runtime();
         let (
             pts_b,
@@ -1173,15 +1187,16 @@ impl SeakeepingFsiSolver {
             pivot,
             eps,
         ) = self.prepare_6dof_buffers(tank, brick, rigid, phys, eps_sdf)?;
+        Self::validate_domain_wave(tank, wave)?;
         let foils = [fg::SdfFoil3D_lay_F64::default(); 4];
         let z0 = st_rig.cg.z;
 
-        let mut st_alpha = a0_b
-            .runtime_clone()
-            .unwrap_or_else(|_| rt.buffer_from_slice(a0_b.as_slice()).unwrap());
-        let mut st_vel = v0_b
-            .runtime_clone()
-            .unwrap_or_else(|_| rt.buffer_from_slice(v0_b.as_slice()).unwrap());
+        let mut st_alpha = rt
+            .buffer_from_slice(a0_b.as_slice())
+            .map_err(|e| e.to_string())?;
+        let mut st_vel = rt
+            .buffer_from_slice(v0_b.as_slice())
+            .map_err(|e| e.to_string())?;
         let mut st_p = p0_b;
 
         let mut t_cur = 0.0;
@@ -1437,7 +1452,7 @@ impl SeakeepingFsiSolver {
                 y: rigid.inertia_b[1],
                 z: rigid.inertia_b[2],
             },
-            gravity: if phys.grav_z > 0.0 { phys.grav_z } else { 9.81 },
+            gravity: phys.grav_z.max(0.0),
             gammaRelax: 1.0,
             omegaMoor: rigid.omega_moor,
             fTare: fg::Vec3_F64::default(),
@@ -1464,16 +1479,6 @@ impl SeakeepingFsiSolver {
             pts_b, bc_b, sw_b, a0_b, v0_b, p0_b, sea_b, pool_b, slots_b, coarse_b, rigid0,
             rigid_cfg, dims_tup, bdims, bgeom, pivot, eps,
         ))
-    }
-}
-
-trait BufferCloneExt<T: lam_rt::PodValue> {
-    fn runtime_clone(&self) -> Result<Buffer<T>, String>;
-}
-
-impl<T: lam_rt::PodValue> BufferCloneExt<T> for Buffer<T> {
-    fn runtime_clone(&self) -> Result<Buffer<T>, String> {
-        Err("clone via slice".to_string())
     }
 }
 

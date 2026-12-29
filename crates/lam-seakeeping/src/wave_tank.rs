@@ -180,10 +180,29 @@ impl SeakeepingWaveTankSolver {
     ) -> Result<(SeakeepingTankResult, TableArtifact), String> {
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
+        if nx < 4 || ny < 3 || cfg.water_layers < 1 {
+            return Err(format!(
+                "invalid wave tank dims={:?}, water_layers={} (require nx>=4, ny>=3, water_layers>=1)",
+                cfg.dims, cfg.water_layers
+            ));
+        }
         if nz < cfg.water_layers + 3 {
             return Err(format!(
                 "nz={nz} must be >= water_layers ({}) + 3 (bed + water + air + atmosphere)",
                 cfg.water_layers
+            ));
+        }
+        if !cfg.dx.is_finite() || cfg.dx <= 0.0 || !cfg.dt.is_finite() || cfg.dt <= 0.0 {
+            return Err(format!(
+                "invalid wave tank spacing/step dx={}, dt={} (must be finite and > 0)",
+                cfg.dx, cfg.dt
+            ));
+        }
+        if let Some((mass_kg, i_yy)) = cfg.free_heave_pitch
+            && (!mass_kg.is_finite() || mass_kg <= 0.0 || !i_yy.is_finite() || i_yy <= 0.0)
+        {
+            return Err(format!(
+                "invalid free_heave_pitch=(mass_kg={mass_kg}, i_yy={i_yy}) (must be finite and > 0)"
             ));
         }
         let n = nx * ny * nz;
@@ -518,6 +537,7 @@ impl SeakeepingWaveTankSolver {
             .kernels
             .sk6_forces_moments(&grid, dims_tup, cfg0)
             .map_err(|e| e.to_string())?;
+        let fz_tare_init = fm0._2._1.z as f64;
         let initial_vol = fm0._1.re as f64;
 
         let n_steps = steps.max(1);
@@ -590,32 +610,41 @@ impl SeakeepingWaveTankSolver {
             ];
 
             if let Some((mass_kg, i_yy)) = cfg.free_heave_pitch {
-                let az = (f[2] - mass_kg * 9.81) / mass_kg.max(1.0e-3);
-                let ay = m[1] / i_yy.max(1.0e-4);
-                vz += az * cfg.dt;
-                wy += ay * cfg.dt;
-                cg[2] += vz * cfg.dt;
-                pitch_rad += wy * cfg.dt;
-                let next_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
-                grid = match &brick_bufs {
-                    None => self
-                        .kernels
-                        .sk0_sdf_hull(&grid, dims_tup, next_cfg)
-                        .map_err(|e| e.to_string())?,
-                    Some((pool_b, slots_b, coarse_b, bdims, bgeom)) => self
-                        .kernels
-                        .sk0_sdf_two_level_hull(
-                            &grid,
-                            pool_b,
-                            slots_b,
-                            coarse_b,
-                            *bdims,
-                            *bgeom,
-                            cfg.demihull_offset as f32,
-                            next_cfg,
-                        )
-                        .map_err(|e| e.to_string())?,
+                let fz_tare = if fz_tare_init.is_finite() && fz_tare_init > 1.0e-6 {
+                    fz_tare_init
+                } else {
+                    mass_kg * 9.81
                 };
+                let gamma_relax = 0.5;
+                let az = gamma_relax * (f[2] - fz_tare) / mass_kg;
+                let ay = gamma_relax * m[1] / i_yy;
+                vz = (vz + az * cfg.dt).clamp(-2.0, 2.0);
+                wy = (wy + ay * cfg.dt).clamp(-2.0, 2.0);
+                let z_lim = (0.45 * (water_depth as f64)).max(0.1);
+                cg[2] = (cg[2] + vz * cfg.dt).clamp(cfg.cg0[2] - z_lim, cfg.cg0[2] + z_lim);
+                pitch_rad = (pitch_rad + wy * cfg.dt).clamp(-0.35, 0.35);
+                if step_idx < steps {
+                    let next_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
+                    grid = match &brick_bufs {
+                        None => self
+                            .kernels
+                            .sk0_sdf_hull(&grid, dims_tup, next_cfg)
+                            .map_err(|e| e.to_string())?,
+                        Some((pool_b, slots_b, coarse_b, bdims, bgeom)) => self
+                            .kernels
+                            .sk0_sdf_two_level_hull(
+                                &grid,
+                                pool_b,
+                                slots_b,
+                                coarse_b,
+                                *bdims,
+                                *bgeom,
+                                cfg.demihull_offset as f32,
+                                next_cfg,
+                            )
+                            .map_err(|e| e.to_string())?,
+                    };
+                }
             }
 
             let max_co = cfl._1.re as f64;

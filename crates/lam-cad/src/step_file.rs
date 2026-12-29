@@ -488,7 +488,9 @@ impl StepFile {
                 while *i < n && p[*i] != b'"' {
                     *i += 1;
                 }
-                *i += 1;
+                if *i < n {
+                    *i += 1;
+                }
                 return StepValue::Null;
             }
             b'(' => {

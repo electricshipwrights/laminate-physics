@@ -5,7 +5,6 @@
 //! directions, so the free boundaries of the face meshes are matched in space and orientation
 //! is propagated across them; closed groups are then turned outwards.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::math::{V3, clamped_int, clamped_usize, cross, dot, length, length_sq, normalize};
@@ -386,11 +385,7 @@ impl Healing {
         let mut group = vec![-1_isize; nf];
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut seeds: Vec<usize> = (0..nf).collect();
-        seeds.sort_by(|&a, &b| {
-            face_area[b]
-                .partial_cmp(&face_area[a])
-                .unwrap_or(Ordering::Equal)
-        });
+        seeds.sort_by(|&a, &b| face_area[b].total_cmp(&face_area[a]));
         for seed in seeds {
             if group[seed] >= 0 {
                 continue;
@@ -429,7 +424,7 @@ impl Healing {
             }
         }
         if !conflicts.is_empty() {
-            conflicts.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal));
+            conflicts.sort_by(|a, b| b.2.total_cmp(&a.2));
             let shown: Vec<String> = conflicts
                 .iter()
                 .take(4)

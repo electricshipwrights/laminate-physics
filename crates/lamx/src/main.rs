@@ -1446,8 +1446,7 @@ fn run_sdf(backend: BackendArg, json_mode: bool, cmd: SdfCmd) -> Result<(), Stri
             band_cells,
         } => {
             let mesh_art = if is_cad_extension(&mesh) {
-                let mut opts = TessellationOptions::default();
-                opts.to_metres = true;
+                let opts = TessellationOptions::default();
                 CadImporter::import_mesh_artifact(&mesh, &opts)
                     .map_err(|e| e.to_string())?
                     .0
@@ -1620,7 +1619,7 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
             } else {
                 println!(
                     "2-DOF Equilibrium ({}) @ disp={:.6} m^3 (cap={:.4} m^3):\n  zwl  = {:.6} m\n  trim = {:.4} deg ({:.6} rad)\n  GZ   = {:.6} m",
-                    res.backend, res.enclosed_volume_capacity, disp, res.zwl, res.trim_deg, res.trim_rad, res.gz
+                    res.backend, disp, res.enclosed_volume_capacity, res.zwl, res.trim_deg, res.trim_rad, res.gz
                 );
                 Ok(())
             }
@@ -1904,22 +1903,17 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
             title,
             focus,
         } => {
+            let loaded = SdfBrickArtifact::read_laminate(&brick)?;
             let base = SdfBrickArtifact::resolve_base_path(&brick);
             let json_file = PathBuf::from(format!("{}.json", base.to_string_lossy()));
             let abs_json = abs_path(&json_file)?;
-            let mut args = json!({
-                "path": abs_json,
-                "provides": "sdf_brick",
-                "open_view": true,
-                "focus": focus,
-            });
-            if let Some(v) = id {
-                args["id"] = json!(v);
-            }
-            if let Some(t) = title {
-                args["title"] = json!(t);
-            }
-            let (res, _) = client.call_tool("provide_from_file", args)?;
+            let res = client.open_sdf_brick_view(
+                Path::new(&abs_json),
+                &loaded.meta,
+                id.as_deref(),
+                title.as_deref(),
+                focus,
+            )?;
             if json_mode {
                 emit_json(&res)
             } else {
@@ -2265,6 +2259,9 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
                 x_ref,
                 ..FoilFlowConfig::default()
             };
+            if spec.is_some() && preset.is_some() {
+                return Err("pass either `--spec` or `--preset`, not both".to_string());
+            }
             if preset.as_deref() == Some("t-foil") {
                 let sys = FoilSystemSpec::t_foil(
                     span,
@@ -2280,36 +2277,64 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
                 }
                 println!(
                     "Multi-Surface T-Foil ({}) @ U={:.2} m/s, alpha={:.2} deg: L={:.2} N, Di={:.2} N, Dv={:.2} N, L/D={:.2}, dMy/da={:.1} N*m/rad",
-                    m.backend, m.alpha_deg, flow.u_inf, m.lift_n, m.drag_i_n, m.drag_v_n, m.l_over_d, m.d_my_d_alpha_nm_rad
+                    m.backend, flow.u_inf, m.alpha_deg, m.lift_n, m.drag_i_n, m.drag_v_n, m.l_over_d, m.d_my_d_alpha_nm_rad
                 );
                 return Ok(());
             }
             let wing = if let Some(p) = spec {
                 FoilWingSpec::load_json(&p)?
-            } else if preset.as_deref() == Some("tapered") {
-                FoilWingSpec::tapered(
-                    span,
-                    1.25 * chord,
-                    0.75 * chord,
-                    twist_deg.to_radians(),
-                    camber,
-                    0.05 * span,
-                    depth,
-                    ns,
-                    nc,
-                )
             } else {
-                FoilWingSpec::rectangular(span, chord, twist_deg.to_radians(), camber, depth, ns, nc)
+                match preset.as_deref() {
+                    None | Some("rectangular") => FoilWingSpec::rectangular(
+                        span,
+                        chord,
+                        twist_deg.to_radians(),
+                        camber,
+                        depth,
+                        ns,
+                        nc,
+                    ),
+                    Some("tapered") => FoilWingSpec::tapered(
+                        span,
+                        1.25 * chord,
+                        0.75 * chord,
+                        twist_deg.to_radians(),
+                        camber,
+                        0.05 * span,
+                        depth,
+                        ns,
+                        nc,
+                    ),
+                    Some(other) => {
+                        return Err(format!(
+                            "unknown foil preset `{other}` (expected `rectangular`, `tapered`, or `t-foil`)"
+                        ));
+                    }
+                }
             };
-            let m = solver.eval_wing(&wing, &flow)?;
-            if json_mode {
-                emit_json(&m)
+            if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+                let sys = FoilSystemSpec::from_wing(&wing, 0.12)?;
+                let m = solver.eval_multifoil(&sys, &flow)?;
+                if json_mode {
+                    emit_json(&m)
+                } else {
+                    println!(
+                        "Hydrofoil Wing `{}` ({}) @ U={:.2} m/s, alpha={:.2} deg: L={:.3} N, Di={:.3} N, Dv={:.3} N, L/D={:.2}, M_root={:.2} N*m",
+                        wing.name, m.backend, flow.u_inf, m.alpha_deg, m.lift_n, m.drag_i_n, m.drag_v_n, m.l_over_d, m.m_root_nm
+                    );
+                    Ok(())
+                }
             } else {
-                println!(
-                    "Hydrofoil Wing `{}` ({}) @ U={:.2} m/s: L={:.3} N (CL={:.3}), Di={:.3} N, L/Di={:.1}, M_root={:.2} N*m",
-                    wing.name, flow.u_inf, m.backend, m.lift_n, m.cl, m.drag_i_n, m.l_over_d_i, m.m_root_nm
-                );
-                Ok(())
+                let m = solver.eval_wing(&wing, &flow)?;
+                if json_mode {
+                    emit_json(&m)
+                } else {
+                    println!(
+                        "Hydrofoil Wing `{}` ({}) @ U={:.2} m/s: L={:.3} N (CL={:.3}), Di={:.3} N, L/Di={:.1}, M_root={:.2} N*m",
+                        wing.name, m.backend, flow.u_inf, m.lift_n, m.cl, m.drag_i_n, m.l_over_d_i, m.m_root_nm
+                    );
+                    Ok(())
+                }
             }
         }
 
@@ -2659,6 +2684,22 @@ fn emit_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn vbs_hull_length(vbs: &VbsHullSpec) -> f64 {
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    for c in &vbs.constraints {
+        if c.target[0].is_finite() {
+            xmin = xmin.min(c.target[0]);
+            xmax = xmax.max(c.target[0]);
+        }
+    }
+    if xmax > xmin {
+        xmax - xmin
+    } else {
+        4.0
+    }
+}
+
 pub(crate) fn resolve_strip_vessel(
     preset: Option<&str>,
     stations_path: Option<&Path>,
@@ -2673,8 +2714,8 @@ pub(crate) fn resolve_strip_vessel(
             let st = StationsSpec::load_json(p)?;
             StripVesselSpec::from_stations_spec(&st, zwl, rho, kg, chine, false)
         }
-        (Some(name), None) => {
-            let mut v = match name {
+        (opt_name, None) => {
+            let mut v = match opt_name.unwrap_or("journee-iv") {
                 "wigley" => StripVesselSpec::wigley(3.0, 0.60, 0.1875, 32),
                 "journee-iv" | "journee_iv" | "journee" => StripVesselSpec::journee_iv(32),
                 "s175" | "s175-container" => StripVesselSpec::s175_container(24),
@@ -2684,12 +2725,15 @@ pub(crate) fn resolve_strip_vessel(
                     ));
                 }
             };
+            v.rho = rho;
+            if chine != 0.0 {
+                v.chine_factor = chine;
+            }
             if let Some(kg_override) = kg {
                 v.kg_m = kg_override;
             }
             Ok(v)
         }
-        (None, None) => Ok(StripVesselSpec::journee_iv(32)),
     }
 }
 
@@ -2948,6 +2992,9 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 }
                 (None, None) => VbsHullSpec::wigley(length, beam, draft, freeboard),
             };
+            let hull_len = vbs_hull_length(&vbs);
+            let l_bk_max = (0.60 * hull_len).max(0.5);
+            let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullRollOptSolver::new(&rt)?;
             let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
@@ -2963,8 +3010,8 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     zeta_target,
                     b_bk_min_m: 0.005,
                     b_bk_max_m: 0.080,
-                    l_bk_min_m: 0.30,
-                    l_bk_max_m: (0.60 * length).max(1.0),
+                    l_bk_min_m: l_bk_min,
+                    l_bk_max_m: l_bk_max,
                     max_hull_beam_frac: 0.12,
                     ns_quad: 13,
                     ng_quad: 15,
@@ -3019,8 +3066,21 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             let art = SdfBrickArtifact::read_laminate(&brick)?;
             let dom = match domain.as_str() {
                 "stream-channel" | "stream_channel" | "channel" => FsiDomainKind::StreamChannel,
-                _ => FsiDomainKind::ClosedWaveTank,
+                "closed-wave-tank" | "closed_wave_tank" | "wave-tank" | "tank" => {
+                    FsiDomainKind::ClosedWaveTank
+                }
+                other => {
+                    return Err(format!(
+                        "unknown FSI domain `{other}` (expected `closed-wave-tank` or `stream-channel`)"
+                    ));
+                }
             };
+            if out.is_some() && grad {
+                return Err("`--out` timeseries export is incompatible with `--grad`".to_string());
+            }
+            if out.is_some() && use_f32 {
+                return Err("`--out` 6-DOF timeseries export requires f64 (omit `--f32`)".to_string());
+            }
             let tank = FsiTankSpec::auto_for_brick(&art, cells_across_beam, dom);
             let phys = FsiPhysSpec {
                 u_inf: speed,
