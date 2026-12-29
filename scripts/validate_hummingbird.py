@@ -875,7 +875,7 @@ def run_trim2dof(
         dz = float(eq_h[2]) - vcg
         qw, qx, qy, qz = eq_h[6:10]
         theta = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
-        return -dz, -theta  # (sink +down [m], trim +bow-up [rad])
+        return -dz, theta  # (sink +down [m], trim +bow-up [rad]; quatPitchY has +theta = bow-up)
 
     b = bounds.get("trim2dof", {})
     rk_tol = float(b.get("rankine_pitch_err_deg_max", 0.50))

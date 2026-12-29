@@ -302,7 +302,7 @@ kernel def hydro_mesh_stability[NT, H](
     val phi1 = pt1.phi
     val gz0 = pt0.gz
     val gz1 = pt1.gz
-    val minCross = if ((i > 0) && (i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)) {
+    val minCross = if ((i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)) {
       phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
     } else {
       1.0e30

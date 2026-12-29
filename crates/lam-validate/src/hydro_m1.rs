@@ -84,7 +84,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 kg: 0.0,
                 target_vol: v_sc,
                 ext_pitch_moment_vol: 0.0,
-                cg_z0: 0.0,
+                cg_z0: None,
                 pitch_deg0: 0.0,
             },
         )?;

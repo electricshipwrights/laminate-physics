@@ -342,7 +342,9 @@
         ]
       }
     ],
-    "tol": 1e-06
+    "tol": 1e-06,
+    "max_dispatches": 1,
+    "max_w_dyn": 1.0
   },
   {
     "id": "hydro_mesh_eval",
@@ -3387,7 +3389,9 @@
         }
       }
     ],
-    "tol": 1e-09
+    "tol": 1e-09,
+    "max_dispatches": 4,
+    "max_w_dyn": 2000.0
   },
   {
     "id": "hydro_mesh_eq_1dof",
@@ -4578,7 +4582,9 @@
         }
       }
     ],
-    "tol": 1e-09
+    "tol": 1e-09,
+    "max_dispatches": 7,
+    "max_w_dyn": 4000.0
   },
   {
     "id": "hydro_mesh_eq_2dof",
@@ -6587,7 +6593,9 @@
         }
       }
     ],
-    "tol": 1e-09
+    "tol": 1e-09,
+    "max_dispatches": 16,
+    "max_w_dyn": 8500.0
   },
   {
     "id": "hydro_mesh_gz_curve",
@@ -8662,7 +8670,9 @@
         ]
       }
     ],
-    "tol": 1e-08
+    "tol": 1e-08,
+    "max_dispatches": 36,
+    "max_w_dyn": 198000.0
   },
   {
     "id": "hydro_mesh_stability",
@@ -10019,6 +10029,8 @@
         }
       }
     ],
-    "tol": 1e-08
+    "tol": 1e-08,
+    "max_dispatches": 40,
+    "max_w_dyn": 198000.0
   }
 ]

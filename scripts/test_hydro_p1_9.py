@@ -11,7 +11,7 @@ Compiles `lam_hydro/hydrostatics.lay` kernels to 64-bit C99 (`-O3`) via `lam` an
   2. `hydro_mesh_gz_curve` and `hydro_mesh_stability` succeed with `fault=0x0`, exact volume
      & trim residuals `< 1e-8`, and exact Scribanti (1904) `GZ(phi)` on a box barge + V-wedge.
   3. Unreachable target volumes (`targetVol > volTotal` or `targetVol <= 0`) and inverted-winding
-     meshes (`volTotal <= 0`) trigger a non-zero fault (`FAULT_DOMAIN` `0x2`) instead of returning
+     meshes (`volTotal <= 0`) trigger a non-zero fault (`FAULT_ASSERT` `0x10`) instead of returning
      garbage.
 """
 from __future__ import annotations
@@ -300,7 +300,7 @@ def test_gz_and_fault_guards(cache: KernelCache) -> None:
     )
     require(max_rv < 1e-8 and max_rm < 1e-8, f"valid box residuals too large ({max_rv:.2e}, {max_rm:.2e})")
 
-    # 2. Unreachable target volume (> V_max or <= 0) must set FAULT_DOMAIN (0x2)
+    # 2. Unreachable target volume (> V_max or <= 0) must set FAULT_ASSERT (0x10)
     for label, bad_vol in [("targetVol > V_max (15.0)", 15.0), ("targetVol <= 0 (-1.0)", -1.0)]:
         _, flt_e = cache.run(
             "lam_hydro/hydrostatics.lay",
@@ -328,7 +328,7 @@ def test_gz_and_fault_guards(cache: KernelCache) -> None:
         require((flt_g & FAULT_ASSERT) != 0, f"{label}: gz expected FAULT_ASSERT, got 0x{flt_g:x}")
         require((flt_s & FAULT_ASSERT) != 0, f"{label}: stab expected FAULT_ASSERT, got 0x{flt_s:x}")
 
-    # 3. Inverted-winding mesh (volTotal < 0) must set FAULT_DOMAIN (0x2)
+    # 3. Inverted-winding mesh (volTotal < 0) must set FAULT_ASSERT (0x10)
     inv_box = [(a, c, b) for (a, b, c) in box]
     inv_flat = ref.flatten_tris(inv_box)
     _, flt_inv = cache.run(

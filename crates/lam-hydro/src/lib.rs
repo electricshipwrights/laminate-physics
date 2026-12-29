@@ -165,7 +165,7 @@ pub struct EquilibriumConfig {
     #[serde(default)]
     pub ext_pitch_moment_vol: f64,
     #[serde(default)]
-    pub cg_z0: f64,
+    pub cg_z0: Option<f64>,
     #[serde(default)]
     pub pitch_deg0: f64,
 }
@@ -448,8 +448,9 @@ impl HydrostaticsSolver {
                 cfg.target_vol
             ));
         }
+        let cg_z0 = cfg.cg_z0.unwrap_or(cfg.kg);
         let pose0 = RigidPose::from_heel_pitch(
-            [cfg.lcg, cfg.tcg, cfg.cg_z0],
+            [cfg.lcg, cfg.tcg, cg_z0],
             [cfg.lcg, cfg.tcg, cfg.kg],
             cfg.heel_deg,
             cfg.pitch_deg0,
@@ -484,7 +485,7 @@ impl HydrostaticsSolver {
         Ok(EquilibriumResult {
             backend: self.runtime().backend().to_string(),
             pose: pose_eq,
-            dz: pose_eq.cg[2] - cfg.cg_z0,
+            dz: pose_eq.cg[2] - cg_z0,
             trim_rad,
             trim_deg: trim_rad.to_degrees(),
             gz: out.gz,
@@ -536,33 +537,75 @@ impl HydrostaticsSolver {
             .kernels
             .hydro_mesh_gz_curve(&buf, base_pose.to_gen(), &heels_buf, cfg.target_vol)
             .map_err(|e| e.to_string())?;
-        let stats = self
+        let curve = curve_buf.as_slice();
+        let trim0 = curve[0].trim;
+        let mut max_gz = f64::NEG_INFINITY;
+        let mut phi_max_gz = curve[0].phi;
+        let mut max_heel = f64::NEG_INFINITY;
+        let mut min_cross_phi = f64::INFINITY;
+        for (i, pt0) in curve.iter().enumerate() {
+            if pt0.gz > max_gz {
+                max_gz = pt0.gz;
+                phi_max_gz = pt0.phi;
+            }
+            if pt0.phi > max_heel {
+                max_heel = pt0.phi;
+            }
+            if i + 1 < curve.len() {
+                let pt1 = &curve[i + 1];
+                if pt0.gz > 0.0 && pt1.gz <= 0.0 {
+                    let denom = pt0.gz - pt1.gz;
+                    if denom > 0.0 {
+                        let cross = pt0.phi + (pt1.phi - pt0.phi) * (pt0.gz / denom);
+                        if cross < min_cross_phi {
+                            min_cross_phi = cross;
+                        }
+                    }
+                }
+            }
+        }
+        let avs = if min_cross_phi <= max_heel {
+            min_cross_phi
+        } else {
+            max_heel
+        };
+        let mut dyn_area = 0.0;
+        for w in curve.windows(2) {
+            let (pt0, pt1) = (&w[0], &w[1]);
+            if pt1.phi <= avs {
+                dyn_area += 0.5 * (pt0.gz + pt1.gz) * (pt1.phi - pt0.phi);
+            } else if pt0.phi < avs && pt1.phi > avs {
+                dyn_area += 0.5 * pt0.gz * (avs - pt0.phi);
+            }
+        }
+        let res0 = self
             .kernels
-            .hydro_mesh_stability(&buf, base_pose.to_gen(), &heels_buf, cfg.target_vol)
+            .hydro_mesh_eval(&buf, curve[0].pose)
             .map_err(|e| e.to_string())?;
+        let gm_t0 = (res0.cb.z + res0.bmT) - curve[0].pose.cg.z;
 
         let rows: Vec<Vec<f64>> = heels_deg
             .iter()
-            .zip(curve_buf.as_slice().iter())
+            .zip(curve.iter())
             .map(|(&hd, pt)| vec![hd, pt.dz, pt.trim.to_degrees(), pt.gz])
             .collect();
 
         let mut summary_map = BTreeMap::new();
-        summary_map.insert("trim0_deg".to_string(), stats.trim0.to_degrees());
-        summary_map.insert("max_gz_m".to_string(), stats.maxGz);
-        summary_map.insert("phi_max_gz_deg".to_string(), stats.phiMaxGz.to_degrees());
-        summary_map.insert("avs_deg".to_string(), stats.avs.to_degrees());
-        summary_map.insert("dynamic_area_m_rad".to_string(), stats.dynArea);
-        summary_map.insert("gm_t0_m".to_string(), stats.gmT0);
+        summary_map.insert("trim0_deg".to_string(), trim0.to_degrees());
+        summary_map.insert("max_gz_m".to_string(), max_gz);
+        summary_map.insert("phi_max_gz_deg".to_string(), phi_max_gz.to_degrees());
+        summary_map.insert("avs_deg".to_string(), avs.to_degrees());
+        summary_map.insert("dynamic_area_m_rad".to_string(), dyn_area);
+        summary_map.insert("gm_t0_m".to_string(), gm_t0);
 
         let summary = GzSummary {
             backend: self.runtime().backend().to_string(),
-            trim0_deg: stats.trim0.to_degrees(),
-            max_gz_m: stats.maxGz,
-            phi_max_gz_deg: stats.phiMaxGz.to_degrees(),
-            avs_deg: stats.avs.to_degrees(),
-            dynamic_area_m_rad: stats.dynArea,
-            gm_t0_m: stats.gmT0,
+            trim0_deg: trim0.to_degrees(),
+            max_gz_m: max_gz,
+            phi_max_gz_deg: phi_max_gz.to_degrees(),
+            avs_deg: avs.to_degrees(),
+            dynamic_area_m_rad: dyn_area,
+            gm_t0_m: gm_t0,
             n_heels: n,
         };
         let table = TableArtifact {

@@ -79,7 +79,7 @@ fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
                     kg: -0.2,
                     target_vol: 1.0,
                     ext_pitch_moment_vol: 0.0,
-                    cg_z0: -0.2,
+                    cg_z0: None,
                     pitch_deg0: 0.0,
                 },
             )
@@ -98,7 +98,7 @@ fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
                 kg: -0.2,
                 target_vol: 10.0,
                 ext_pitch_moment_vol: 0.0,
-                cg_z0: -0.2,
+                cg_z0: None,
                 pitch_deg0: 0.0,
             },
         );
@@ -126,7 +126,7 @@ fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
                     kg: -0.2,
                     target_vol: 1.0,
                     ext_pitch_moment_vol: 0.0,
-                    cg_z0: -0.2,
+                    cg_z0: None,
                     pitch_deg0: 0.0,
                 },
             ).is_err(),
@@ -1076,7 +1076,7 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
                 kg: -0.05,
                 target_vol: eval.volume,
                 ext_pitch_moment_vol: 0.0,
-                cg_z0: -0.05,
+                cg_z0: None,
                 pitch_deg0: 0.0,
             },
         )

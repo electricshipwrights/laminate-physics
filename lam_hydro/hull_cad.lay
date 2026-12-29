@@ -22,9 +22,9 @@
 //                                       respecting left/right triple-knot chine limits (`side = -1/+1`).
 //   7. `hull_vbs_watertight_tris_f32` : Outward-CCW watertight capped hull triangle mesh matching
 //                                       `stdlib.mesh.MeshTri[F32]` binary ABI layout zero-copy.
-//   7b. `@grad hull_vbs_watertight_tris_f64` : Differentiable F64 outward-CCW watertight capped
-//                                       hull mesh (`MeshTri[F64]`) composing directly with
-//                                       `@grad` `hydro_mesh_eval` / `hydro_mesh_eq_2dof`.
+//   7b. `hull_vbs_watertight_tris_f64` : F64 outward-CCW watertight capped hull triangle mesh
+//                                       (`MeshTri[F64]`) composing directly with
+//                                       `hydro_mesh_eval` / `hydro_mesh_eq_2dof`.
 //   8. `hull_vbs_sdf_bake_f64`        : Direct GPU 2x2 safeguarded Newton B-spline footpoint SDF
 //                                       baker (smooth panels + hard chine + ruled caps + exact sign)
 //                                       with zero facetization error, matching `network-surface/src/sdf.ts`.

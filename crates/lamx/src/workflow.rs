@@ -2622,7 +2622,7 @@ pub fn run_workflow(
                         kg: *kg,
                         target_vol: *disp,
                         ext_pitch_moment_vol: *moment_vol,
-                        cg_z0: *kg,
+                        cg_z0: None,
                         pitch_deg0: 0.0,
                     },
                 )?;

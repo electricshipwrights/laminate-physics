@@ -87,7 +87,7 @@ Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` 
 ```bash
 # Build prebuilt kernels or Swift 6 bindings directly
 bazel build //lam_hydro:hydrostatics_swift
-bazel build //lam_hydro:m2_hull_equilibrium_f64
+bazel build //lam_hydro:hydro_mesh_eq_2dof_f64
 
 # Run M1 validation interactively using cached prebuilt kernels
 bazel run //scripts:run_validation -- --backend c --only hydro

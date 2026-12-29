@@ -194,9 +194,10 @@ def meshEq2DofStep(dz, dth, cgCur, moms, targetVol, mYExtVol, volTotal, hullLen,
     val fM = (mx - vol * cgCur.x) - mYExtVol
 
     val awpSafe = awp.max(awpFloor)
-    val hasWp = awp > awpFloor
+    val awpTiny = (2.0e-5 * awpFloor).max(1.0e-12)
+    val hasWp = awp > awpTiny
     val (dxCf, iL) = if (hasWp) {
-      val xCf = mxWp / awpSafe
+      val xCf = mxWp / awp
       ((xCf - cgCur.x).clamp(-0.5 * hullLen, 0.5 * hullLen), (iyyWp - awp * xCf * xCf).max(0.0))
     } else {
       (0.0, 0.0)

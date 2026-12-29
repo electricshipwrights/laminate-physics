@@ -481,7 +481,7 @@ def solve_stability_py(tris, base_pose, heels: Sequence[float], target_vol: floa
     max_gz = best["gz"]
     phi_max_gz = best["phi"]
     min_cross = 1.0e30
-    for i in range(1, n - 1):
+    for i in range(n - 1):
         gz0, gz1 = pts[i]["gz"], pts[i + 1]["gz"]
         if gz0 > 0.0 and gz1 <= 0.0:
             phi0, phi1 = pts[i]["phi"], pts[i + 1]["phi"]
@@ -701,6 +701,8 @@ def main() -> int:
                 "entry": "hydro_mesh_widen_f32",
                 "tests": t_widen,
                 "tol": 1e-6,
+                "max_dispatches": 1,
+                "max_w_dyn": 1.0,
             },
             {
                 "id": "hydro_mesh_eval",
@@ -709,6 +711,8 @@ def main() -> int:
                 "entry": "hydro_mesh_eval",
                 "tests": t_eval,
                 "tol": 1e-9,
+                "max_dispatches": 4,
+                "max_w_dyn": 2000.0,
             },
             {
                 "id": "hydro_mesh_eq_1dof",
@@ -717,6 +721,8 @@ def main() -> int:
                 "entry": "hydro_mesh_eq_1dof",
                 "tests": t_eq1,
                 "tol": 1e-9,
+                "max_dispatches": 7,
+                "max_w_dyn": 4000.0,
             },
             {
                 "id": "hydro_mesh_eq_2dof",
@@ -725,6 +731,8 @@ def main() -> int:
                 "entry": "hydro_mesh_eq_2dof",
                 "tests": t_eq2,
                 "tol": 1e-9,
+                "max_dispatches": 16,
+                "max_w_dyn": 8500.0,
             },
             {
                 "id": "hydro_mesh_gz_curve",
@@ -733,6 +741,8 @@ def main() -> int:
                 "entry": "hydro_mesh_gz_curve",
                 "tests": t_gz,
                 "tol": 1e-8,
+                "max_dispatches": 36,
+                "max_w_dyn": 198000.0,
             },
             {
                 "id": "hydro_mesh_stability",
@@ -741,6 +751,8 @@ def main() -> int:
                 "entry": "hydro_mesh_stability",
                 "tests": t_stab,
                 "tol": 1e-8,
+                "max_dispatches": 40,
+                "max_w_dyn": 198000.0,
             },
     ]
 
