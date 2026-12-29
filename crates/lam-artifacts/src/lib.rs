@@ -598,32 +598,158 @@ pub struct MeshArtifact {
 }
 
 impl MeshArtifact {
-    pub fn unit_box(lx: f64, ly: f64, lz: f64) -> Self {
-        let (hx, hy, hz) = ((0.5 * lx) as f32, (0.5 * ly) as f32, (0.5 * lz) as f32);
-        let tris = vec![
-            // -z
-            [-hx, -hy, -hz, hx, hy, -hz, hx, -hy, -hz],
-            [-hx, -hy, -hz, -hx, hy, -hz, hx, hy, -hz],
-            // +z
-            [-hx, -hy, hz, hx, -hy, hz, hx, hy, hz],
-            [-hx, -hy, hz, hx, hy, hz, -hx, hy, hz],
-            // -y
-            [-hx, -hy, -hz, hx, -hy, -hz, hx, -hy, hz],
-            [-hx, -hy, -hz, hx, -hy, hz, -hx, -hy, hz],
-            // +y
-            [-hx, hy, -hz, -hx, hy, hz, hx, hy, hz],
-            [-hx, hy, -hz, hx, hy, hz, hx, hy, -hz],
-            // -x
-            [-hx, -hy, -hz, -hx, -hy, hz, -hx, hy, hz],
-            [-hx, -hy, -hz, -hx, hy, hz, -hx, hy, -hz],
-            // +x
-            [hx, -hy, -hz, hx, hy, -hz, hx, hy, hz],
-            [hx, -hy, -hz, hx, hy, hz, hx, -hy, hz],
-        ];
+    pub fn box_tris_f64(x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) -> Vec<[f64; 9]> {
+        let p000 = [x0, y0, z0];
+        let p100 = [x1, y0, z0];
+        let p110 = [x1, y1, z0];
+        let p010 = [x0, y1, z0];
+        let p001 = [x0, y0, z1];
+        let p101 = [x1, y0, z1];
+        let p111 = [x1, y1, z1];
+        let p011 = [x0, y1, z1];
+        let tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+            [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]
+        };
+        vec![
+            // Bottom (-z)
+            tri(p000, p010, p110),
+            tri(p000, p110, p100),
+            // Top (+z)
+            tri(p001, p101, p111),
+            tri(p001, p111, p011),
+            // Back (-x)
+            tri(p000, p001, p011),
+            tri(p000, p011, p010),
+            // Front (+x)
+            tri(p100, p110, p111),
+            tri(p100, p111, p101),
+            // Starboard (-y)
+            tri(p000, p100, p101),
+            tri(p000, p101, p001),
+            // Port (+y)
+            tri(p010, p011, p111),
+            tri(p010, p111, p110),
+        ]
+    }
+
+    pub fn from_tris_f64(name: impl Into<String>, tris_f64: &[[f64; 9]]) -> Self {
+        let tris = tris_f64
+            .iter()
+            .map(|t| [
+                t[0] as f32, t[1] as f32, t[2] as f32,
+                t[3] as f32, t[4] as f32, t[5] as f32,
+                t[6] as f32, t[7] as f32, t[8] as f32,
+            ])
+            .collect();
         Self {
-            name: format!("box_{lx}x{ly}x{lz}"),
+            name: name.into(),
             tris,
         }
+    }
+
+    pub fn unit_box(lx: f64, ly: f64, lz: f64) -> Self {
+        let (hx, hy, hz) = (0.5 * lx, 0.5 * ly, 0.5 * lz);
+        Self::from_tris_f64(
+            format!("box_{lx}x{ly}x{lz}"),
+            &Self::box_tris_f64(-hx, hx, -hy, hy, -hz, hz),
+        )
+    }
+
+    /// Outward-CCW watertight box barge on `x in [0, length], y in [-beam/2, beam/2], z in [-depth/2, depth/2]`.
+    pub fn box_barge(length: f64, beam: f64, depth: f64) -> Self {
+        Self::from_tris_f64(
+            format!("box_barge_{length}x{beam}x{depth}"),
+            &Self::box_tris_f64(0.0, length, -0.5 * beam, 0.5 * beam, -0.5 * depth, 0.5 * depth),
+        )
+    }
+
+    /// Outward-CCW watertight parabolic Wigley hull (`x in [-L/2, +L/2]`, keel `-draft`, deck `+freeboard`).
+    pub fn wigley_tris_f64(
+        length: f64,
+        beam: f64,
+        draft: f64,
+        freeboard: f64,
+        n_u: usize,
+        n_v: usize,
+    ) -> Vec<[f64; 9]> {
+        let nu = n_u.max(8);
+        let nv_sub = n_v.max(4);
+        let nv_tot = nv_sub + 1; // nv_sub points from keel (-draft) to WL (0.0), plus deck (+freeboard)
+        let hb = 0.5 * beam;
+        let tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+            [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]
+        };
+
+        // Grid of starboard (y >= 0) surface points: grid[i][j] for i in 0..nu, j in 0..=nv_tot
+        let mut grid = vec![vec![[0.0_f64; 3]; nv_tot + 1]; nu];
+        for i in 0..nu {
+            let u = (i as f64) / ((nu - 1) as f64);
+            let x = (u - 0.5) * length;
+            let xi = 2.0 * u - 1.0;
+            let fx = (1.0 - xi * xi).max(0.0);
+            for j in 0..=nv_sub {
+                let s = (j as f64) / (nv_sub as f64); // 0 at keel, 1 at WL
+                let z = -draft * (1.0 - s);
+                let z_norm = 1.0 - s;
+                let y = hb * fx * (1.0 - z_norm * z_norm);
+                grid[i][j] = [x, y, z];
+            }
+            grid[i][nv_tot] = [x, hb * fx, freeboard];
+        }
+
+        let mir = |p: [f64; 3]| [p[0], -p[1], p[2]];
+        let mut tris = Vec::with_capacity(4 * (nu - 1) * nv_tot + 2 * (nu - 1));
+        for i in 0..(nu - 1) {
+            for j in 0..nv_tot {
+                let p00 = grid[i][j];
+                let p10 = grid[i + 1][j];
+                let p11 = grid[i + 1][j + 1];
+                let p01 = grid[i][j + 1];
+                // Port (+y) & mirrored starboard (-y) skin with fore-aft symmetric quad diagonals
+                // so a symmetric Wigley hull has bit-exact CB_x == 0 and CB_y == 0.
+                let m00 = mir(p00);
+                let m10 = mir(p10);
+                let m11 = mir(p11);
+                let m01 = mir(p01);
+                if 2 * i < nu - 1 {
+                    tris.push(tri(p00, p01, p11));
+                    tris.push(tri(p00, p11, p10));
+                    tris.push(tri(m00, m11, m01));
+                    tris.push(tri(m00, m10, m11));
+                } else {
+                    tris.push(tri(p00, p01, p10));
+                    tris.push(tri(p01, p11, p10));
+                    tris.push(tri(m00, m10, m01));
+                    tris.push(tri(m01, m10, m11));
+                }
+            }
+            // Deck cap (+z outward)
+            let p0 = grid[i][nv_tot];
+            let p1 = grid[i + 1][nv_tot];
+            let m0 = mir(p0);
+            let m1 = mir(p1);
+            if i > 0 {
+                tris.push(tri(p0, m0, m1));
+            }
+            if i + 2 < nu {
+                tris.push(tri(p0, m1, p1));
+            }
+        }
+        tris
+    }
+
+    pub fn wigley(
+        length: f64,
+        beam: f64,
+        draft: f64,
+        freeboard: f64,
+        n_u: usize,
+        n_v: usize,
+    ) -> Self {
+        Self::from_tris_f64(
+            format!("wigley_{length}x{beam}x{draft}"),
+            &Self::wigley_tris_f64(length, beam, draft, freeboard, n_u, n_v),
+        )
     }
 
     pub fn audit(&self) -> MeshAudit {

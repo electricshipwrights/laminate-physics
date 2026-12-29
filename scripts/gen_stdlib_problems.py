@@ -8,11 +8,54 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-import gen_lam_kochin as gk
 import gen_lam_seakeeping as gsk
 import gen_lam_interfoam as gif
 import gen_froude_problems as gfr
 import roll_damping as rd
+
+
+def _gl_3x3_grid():
+    s = math.sqrt(3.0 / 5.0)
+    g1d = [-s, 0.0, s]
+    w1d = [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
+    return [[g1d[i], g1d[j], w1d[i] * w1d[j]] for i in range(3) for j in range(3)]
+
+
+GL9 = _gl_3x3_grid()
+
+
+def _quad_gauss9_one(quad, gl_grid, surface_z):
+    p0, p1, p2, p3 = quad
+    pts = []
+    raw_w = []
+    sum_w = 0.0
+    for xi, eta, w2d in gl_grid:
+        n0 = 0.25 * (1.0 - xi) * (1.0 - eta)
+        n1 = 0.25 * (1.0 + xi) * (1.0 - eta)
+        n2 = 0.25 * (1.0 + xi) * (1.0 + eta)
+        n3 = 0.25 * (1.0 - xi) * (1.0 + eta)
+        pt = [n0 * p0[c] + n1 * p1[c] + n2 * p2[c] + n3 * p3[c] for c in range(3)]
+        pts.append([pt[0], pt[1], min(pt[2] - surface_z, 0.0)])
+        dxi = [0.25 * ((1.0 - eta) * (p1[c] - p0[c]) + (1.0 + eta) * (p2[c] - p3[c])) for c in range(3)]
+        deta = [0.25 * ((1.0 - xi) * (p3[c] - p0[c]) + (1.0 + xi) * (p2[c] - p1[c])) for c in range(3)]
+        cx = dxi[1] * deta[2] - dxi[2] * deta[1]
+        cy = dxi[2] * deta[0] - dxi[0] * deta[2]
+        cz = dxi[0] * deta[1] - dxi[1] * deta[0]
+        rw = math.sqrt(cx * cx + cy * cy + cz * cz + 1e-30) * w2d
+        raw_w.append(rw)
+        sum_w += rw
+    inv_sum = 1.0 / max(sum_w, 1e-20)
+    return [[pts[g][0], pts[g][1], pts[g][2], raw_w[g] * inv_sum] for g in range(9)]
+
+
+def _hollow_transfer(kx, hollow_len):
+    beta = 0.5 * kx * hollow_len
+    if abs(beta) < 0.20:
+        b2 = beta * beta
+        amp = 1.0 - b2 * (0.1 - b2 * ((1.0 / 280.0) - b2 * (1.0 / 15120.0)))
+    else:
+        amp = 3.0 * (math.sin(beta) - beta * math.cos(beta)) / (beta * beta * beta)
+    return [amp, -beta]
 
 
 def jint(n):
@@ -486,7 +529,7 @@ def main():
         kx = math.sqrt(nu) * math.sqrt(kap)
         ky = sig * math.sqrt(kap)
         lam_w = math.sqrt(kap) / math.sqrt(nu)
-        h_tr = gk.hollow_transfer(kx, h_len)
+        h_tr = _hollow_transfer(kx, h_len)
         eta = amp * cos_psi + 0.5 * wk * (amp * amp) * (2.0 * cos_psi * cos_psi - 1.0)
         ch_pr = wave_ch_pr_exact(z_pt, eta, wk, depth)
         hyp_vel = wave_hyp_vel_py(z_pt, eta, wk, depth)
@@ -505,7 +548,7 @@ def main():
 
     # 6. std6_panels_bem: near-field + far-field evaluation points
     quad = [[-0.5, -0.4, -0.3], [0.5, -0.4, -0.3], [0.5, 0.4, -0.2], [-0.5, 0.4, -0.2]]
-    q9 = gk.quad_gauss9_one(quad, gk.GL9, 0.0)
+    q9 = _quad_gauss9_one(quad, GL9, 0.0)
     centroid = [0.0, 0.0, -0.25]
     normal = [0.0, -0.12403473458920847, 0.9922778767136677]
     area = 0.806225774829855
@@ -517,7 +560,7 @@ def main():
         in6 = jpair(
             jpair(
                 jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
-                jpair([j_v3(g) for g in gk.GL9], 0.0),
+                jpair([j_v3(g) for g in GL9], 0.0),
             ),
             jpair(
                 jpair(

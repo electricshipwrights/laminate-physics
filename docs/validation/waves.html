@@ -38,34 +38,6 @@
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 2 of 6</div><h1>Rung 2: Making waves</h1><p class="q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p><p>A moving hull keeps feeding energy into the V-shaped wave pattern behind it. These solvers ignore viscosity and compute those waves directly. That makes them fast enough for shape optimization, but they leave out friction, breaking waves and, in most cases, lift.</p>
 <figure><h4>Raymarched live GPU solve: DTMB 5415 warship nonlinear Kelvin wake at Fn = 0.41</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_hullwave_dtmb5415.mp4" type="video/mp4"></video><figcaption>Steady nonlinear free surface and dry raked transom from <code>hullwave</code> (clipped-surface WLS + active-set Anderson, −1.56 cm squat, −0.54° trim, 100% ventilated transom), raymarched directly from the two-level <a href="../sdf-brick.html">SDF brick</a> on Metal GPU (4× SSAA, Beer–Lambert ocean shading).</figcaption>
 </figure>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_kochin/kochin.lay">kochin</a></h3><p>Thin-ship wave drag and far-field wakes.</p>
-<div class="scroll"><table class="t">
-<thead>
-<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
-</tr></thead>
-<tbody>
-<tr><td>Very thin Wigley hull (Michell 1898, exact integral)</td><td>Within 0.38% at six speeds</td><td>0.6%</td><td><span class="s pass">✓ Meets target</span></td>
-</tr>
-<tr><td>Kelvin wake (Fourier Green’s function)</td><td>Within 1.9% at 2.4–3.4 wavelengths behind the hull and 3.6% at 1.1; wake energy matches the drag</td><td>3% far, 10% near</td><td><span class="s pass">✓ Meets all 2</span></td>
-</tr>
-<tr><td>NPL 4b catamaran, hull interference in the tank (Molland et al. 1994)</td><td>Within 10.3% across five cases</td><td>15%</td><td><span class="s pass">✓ Meets target</span></td>
-</tr>
-<tr><td>Standard Wigley hull in the tank (Kajitani et al. 1983)</td><td>0.91 to 1.48 times the measured wave drag at six speeds: theory exaggerates the humps</td><td>15% *</td><td><span class="s part">◐ Meets 2 of 6</span></td>
-</tr>
-<tr><td>Series 60 (SRI), R/V Athena (Ratcliffe 2007) &amp; DSYHS Sysser 01/16 (UCI #1 &amp; #16)</td><td>Athena total drag within −21% to −25% for Fn ≥ 0.53 (wave-cut C<sub>w</sub> within 0.8% at Fn 0.62 and +15.5% at Fn 0.83). Expected thin-ship breakdown on full-form Series 60 (+61% to +139% C<sub>t</sub>) and beamy DSYHS yachts (2.0–5.1× R<sub>r</sub>/W).</td><td>15%</td><td><span class="s miss">✕ Meets 0 of 26</span></td>
-</tr>
-</tbody></table></div>
-</article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_ad/kochin_ad.lay">kochin_ad</a></h3><p>Drag gradient with respect to every hull vertex.</p>
-<div class="scroll"><table class="t">
-<thead>
-<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
-</tr></thead>
-<tbody>
-<tr><td>Central finite differences, 8,064 coordinates (sampled)</td><td>Within 7×10<sup>−8</sup></td><td>10<sup>−5</sup></td><td><span class="s pass">✓ Meets target</span></td>
-</tr>
-</tbody></table></div>
-</article>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_froude/froude.lay">froude</a></h3><p>Panel influence kernels with free-surface images. It produces matrices, not forces.</p>
 <div class="scroll"><table class="t">
 <thead>

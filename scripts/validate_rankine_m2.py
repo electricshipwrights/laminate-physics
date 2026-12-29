@@ -869,37 +869,45 @@ def run_athena_benchmark(
     failures: list[str] = []
     regressions: list[str] = []
 
+    import gen_lam_hydro as h_ref
+
     ath = json.load(open(os.path.join(LIT_DIR, "athena_5365.json")))
     L_ath, H_ath, S_ath, cb_ref = float(ath["Lpp_m"]), float(ath["H_m"]), float(ath["S_m2"]), float(ath["Cb_mid"])
-    st_vals, n_st = pack_offset_hull_for_lam_hydro(ath["stations_m"], ath["levels_m"], ath["half_breadths_m"], n_stations=31)
-    # 1. Exact hydrostatics via lam_hydro m1_hull_hydro_bml (phi=0, zwl=0)
-    out_h, flt_h, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st_vals + [0.0, 0.0], {"S": n_st})
-    require_no_fault(flt_h, "M2-5 Athena m1_hull_hydro_bml")
-    vol_ath, xcb_ath, _, zcb_ath, bml_ath = out_h[:5]
-    out_hp, flt_hp, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st_vals + [0.0, 1e-4], {"S": n_st})
-    require_no_fault(flt_hp, "M2-5 Athena m1_hull_hydro_bml (+dz)")
-    out_hm, flt_hm, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st_vals + [0.0, -1e-4], {"S": n_st})
-    require_no_fault(flt_hm, "M2-5 Athena m1_hull_hydro_bml (-dz)")
-    awp_ath = (out_hp[0] - out_hm[0]) / 2e-4
+    ath_tris = h_ref.offset_table_to_closed_tris(ath["stations_m"], ath["levels_m"], ath["half_breadths_m"], z_cap=None)
+    ath_tris_flat = h_ref.flatten_tris(ath_tris)
+    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+    # 1. Exact mesh hydrostatics via lam_hydro hydro_mesh_eval (identity SE(3) pose)
+    out_h, flt_h, _ = kcache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", ath_tris_flat + id_pose, {"NT": len(ath_tris)})
+    require_no_fault(flt_h, "M2-5 Athena hydro_mesh_eval")
+    vol_ath, xcb_ath, _, zcb_ath, _, awp_ath, _, _, _, bml_ath = out_h[:10]
     cb_mid_sim = vol_ath / (L_ath * (0.1332 * L_ath) * H_ath)
     cb_err = abs(cb_mid_sim - cb_ref) / cb_ref
-    # 2. Verify m2_hull_equilibrium recovers exact (zwl=0, theta=0, GZ=0) at targetVol=vol_ath, lcg=xcb_ath, kg=0.0
-    eq_h_in = st_vals + [0.0, xcb_ath, 0.0, vol_ath, 0.0, -0.02, 0.01]
-    out_eqh, flt_eqh, dt_eqh = kcache.run("lam_hydro/hydrostatics.lay", "m2_hull_equilibrium", eq_h_in, {"S": n_st})
-    require_no_fault(flt_eqh, "M2-5 Athena m2_hull_equilibrium")
-    hydro_ok = (cb_err <= 0.035) and (abs(out_eqh[0]) <= 1e-6) and (abs(out_eqh[1]) <= 1e-6) and (abs(out_eqh[2]) <= 1e-12)
+    # 2. Verify hydro_mesh_eq_2dof recovers exact (dz=0, theta=0, GZ=0) at targetVol=vol_ath, lcg=xcb_ath, kg=0.0
+    pose_ath0 = h_ref.flatten_pose((xcb_ath, 0.0, 0.0), (xcb_ath, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+    out_eqh, flt_eqh, dt_eqh = kcache.run(
+        "lam_hydro/hydrostatics.lay",
+        "hydro_mesh_eq_2dof",
+        ath_tris_flat + pose_ath0 + [vol_ath, 0.0],
+        {"NT": len(ath_tris)},
+    )
+    require_no_fault(flt_eqh, "M2-5 Athena hydro_mesh_eq_2dof")
+    dz_eqh = float(out_eqh[2])
+    qw0, qx0, qy0, qz0 = out_eqh[6:10]
+    th_eqh = math.asin(max(-1.0, min(1.0, 2.0 * (qw0 * qy0 - qz0 * qx0))))
+    gz_eqh = float(out_eqh[10])
+    hydro_ok = (cb_err <= 0.035) and (abs(dz_eqh) <= 1e-6) and (abs(th_eqh) <= 1e-6) and (abs(gz_eqh) <= 1e-12)
     h_status = "PASS" if hydro_ok else "REGR"
     print(
-        f"  [{h_status}] Athena 5365 hydrostatics (`m1`+`m2`): V={vol_ath:.4f} m^3, "
+        f"  [{h_status}] Athena 5365 mesh hydrostatics (`hydro_mesh_eval`+`eq_2dof`): V={vol_ath:.4f} m^3, "
         f"Cb_mid={cb_mid_sim:.4f} vs {cb_ref:.4f} ({cb_err:.2%}), Awp={awp_ath:.3f} m^2, BML={bml_ath:.2f}m, "
-        f"m2_eq state=(zwl={out_eqh[0]:.2e}, theta={out_eqh[1]:.2e}, GZ={out_eqh[2]:.2e}) ({dt_eqh:.2f} ms)"
+        f"eq_2dof state=(dz={dz_eqh:.2e}, theta={th_eqh:.2e}, GZ={gz_eqh:.2e}) ({dt_eqh:.2f} ms)"
     )
     if not hydro_ok:
         ok = False
-        msg = f"M2-5 Athena hydrostatics: Cb_err={cb_err:.2%}, zwl={out_eqh[0]:.2e}, theta={out_eqh[1]:.2e}, GZ={out_eqh[2]:.2e}"
+        msg = f"M2-5 Athena hydrostatics: Cb_err={cb_err:.2%}, dz={dz_eqh:.2e}, theta={th_eqh:.2e}, GZ={gz_eqh:.2e}"
         failures.append(msg)
         regressions.append(msg)
-    notes.append(f"[{h_status}] Athena hydrostatics: Cb_mid={cb_mid_sim:.4f} ({cb_err:.2%}), m2_eq=(zwl={out_eqh[0]:.1e}, theta={out_eqh[1]:.1e}, GZ={out_eqh[2]:.1e})")
+    notes.append(f"[{h_status}] Athena hydrostatics: Cb_mid={cb_mid_sim:.4f} ({cb_err:.2%}), eq_2dof=(dz={dz_eqh:.1e}, theta={th_eqh:.1e}, GZ={gz_eqh:.1e})")
 
     # 3. Coupled Rankine BEM + 2-DOF sinkage-trim equilibrium (`r5_rankine_equilibrium` + `r4_rankine_fs_loads`)
     nu_a, nv_a, nx_a, ny_a = 20, 6, 40, 8
@@ -925,11 +933,16 @@ def run_athena_benchmark(
         vals_r4 = body_a_f + gs_a_f + fs_a_f + daw_a_f + wl_a_f + cidx_a + [u, rho, g, 0.0, xcb_ath, 1.0]
         ld_a, flt_l, dt_a = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_r4, {"NB": nb_a, "NF": nf_a, "M": nb_a + nf_a, "NW": nw_a})
         require_no_fault(flt_l, f"M2-5 Athena Fn={target_fn:.2f} r4_rankine_fs_loads")
-        # Couple Rankine hydrodynamic (fZDyn, mYDyn) into lam_hydro m2_hull_equilibrium (Solver.converge)
+        # Couple Rankine hydrodynamic (fZDyn, mYDyn) into lam_hydro hydro_mesh_eq_2dof (Solver.converge)
         target_vol_a = vol_ath - ld_a[1] / (rho * g)
         my_ext_a = ld_a[2] / (rho * g)
-        eq_ha, flt_ha, _ = kcache.run("lam_hydro/hydrostatics.lay", "m2_hull_equilibrium", st_vals + [0.0, xcb_ath, 0.0, target_vol_a, my_ext_a, 0.0, 0.0], {"S": n_st})
-        require_no_fault(flt_ha, f"M2-5 Athena Fn={target_fn:.2f} m2_hull_equilibrium")
+        eq_ha, flt_ha, _ = kcache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_eq_2dof",
+            ath_tris_flat + pose_ath0 + [target_vol_a, my_ext_a],
+            {"NT": len(ath_tris)},
+        )
+        require_no_fault(flt_ha, f"M2-5 Athena Fn={target_fn:.2f} hydro_mesh_eq_2dof")
         # Also verify in-kernel r5_rankine_equilibrium (Solver.converge + Solver.luSolve) at displacement speed Fn=0.28
         if abs(target_fn - 0.28) < 1e-3:
             vals_r5 = body_a_f + gs_a_f + fs_a_f + daw_a_f + wl_a_f + cidx_a + [u, rho, g, 0.0, xcb_ath, 1.0, k_heave_a, k_pitch_a, 0.0, 0.0, 0.0]
@@ -941,9 +954,9 @@ def run_athena_benchmark(
         ct_e3 = (cw + cf) * 1e3
         ct_ref = float(row["CT_fixed_e3"])
         ct_rel = abs(ct_e3 - ct_ref) / ct_ref
-        # lam_hydro uses zWorld = x*sin(theta) + z*cos(theta) (+theta lifts +x stern),
-        # so bow-up trim (matching Rankine/Jenkins convention) is -theta.
-        trim_deg = -math.degrees(eq_ha[1])
+        # hydro_mesh_eq_2dof uses right-handed quatPitchY (+theta = bow-up matching Rankine/Jenkins).
+        qwa, qxa, qya, qza = eq_ha[6:10]
+        trim_deg = math.degrees(math.asin(max(-1.0, min(1.0, 2.0 * (qwa * qya - qza * qxa)))))
         trim_efd = math.degrees(math.asin(row["Ctau_e2"] * 1e-2))
         reg_max = float(reg_ct[f"{target_fn:.2f}"])
         reg_ok = ct_rel <= reg_max
@@ -972,19 +985,20 @@ def run_series64_benchmark(
     failures: list[str] = []
     regressions: list[str] = []
 
+    import gen_lam_hydro as h_ref
+
     s64 = json.load(open(os.path.join(LIT_DIR, "series64_5s.json")))
     L_64, B_64, T_64, cb_64_ref = float(s64["L_m"]), float(s64["B_m"]), float(s64["T_m"]), float(s64["Cb"])
-    st64_vals, n64 = pack_offset_hull_for_lam_hydro(s64["stations_m"], s64["levels_m"], s64["half_breadths_m"], n_stations=31)
-    out64, flt64, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st64_vals + [0.0, 0.0], {"S": n64})
-    require_no_fault(flt64, "M2-6 Series64 m1_hull_hydro_bml")
-    vol64, xcb64, _, _, bml64 = out64[:5]
-    out64p, flt64p, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st64_vals + [0.0, 1e-4], {"S": n64})
-    require_no_fault(flt64p, "M2-6 Series64 m1_hull_hydro_bml (+dz)")
-    out64m, flt64m, _ = kcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st64_vals + [0.0, -1e-4], {"S": n64})
-    require_no_fault(flt64m, "M2-6 Series64 m1_hull_hydro_bml (-dz)")
-    awp64 = (out64p[0] - out64m[0]) / 2e-4
+    s64_tris = h_ref.offset_table_to_closed_tris(s64["stations_m"], s64["levels_m"], s64["half_breadths_m"], z_cap=None)
+    s64_tris_flat = h_ref.flatten_tris(s64_tris)
+    id_pose64 = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+    out64, flt64, _ = kcache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", s64_tris_flat + id_pose64, {"NT": len(s64_tris)})
+    require_no_fault(flt64, "M2-6 Series64 hydro_mesh_eval")
+    vol64, xcb64, _, _, _, awp64, _, _, _, bml64 = out64[:10]
     cb64_sim = vol64 / (L_64 * B_64 * T_64)
-    print(f"  Series 64 5s hydrostatics (`m1`): V={vol64:.5f} m^3, Cb={cb64_sim:.3f} vs {cb_64_ref:.3f}, BML={bml64:.2f}m")
+    print(f"  Series 64 5s mesh hydrostatics (`hydro_mesh_eval`): V={vol64:.5f} m^3, Cb={cb64_sim:.3f} vs {cb_64_ref:.3f}, BML={bml64:.2f}m")
+    kg64 = -2.0 * T_64 / 3.0
+    pose64_0 = h_ref.flatten_pose((xcb64, 0.0, kg64), (xcb64, 0.0, kg64), (1.0, 0.0, 0.0, 0.0))
 
     nu_6, nv_6, nx_6, ny_6 = 18, 6, 36, 8
     body_6, gs_6, wlx_6, wlyo_6, _ = build_offset_hull_panels(s64["stations_m"], s64["levels_m"], s64["half_breadths_m"], nu_6, nv_6)
@@ -1010,18 +1024,24 @@ def run_series64_benchmark(
         require_no_fault(flt_l6, f"M2-6 Series64 Fn={target_fn:.2f} r4_rankine_fs_loads")
         target_vol_dyn = vol64 - ld_6[1] / (rho * g)
         my_ext_vol = ld_6[2] / (rho * g)
-        eq_h6, flt_h6, _ = kcache.run("lam_hydro/hydrostatics.lay", "m2_hull_equilibrium", st64_vals + [0.0, xcb64, -2.0 * T_64 / 3.0, target_vol_dyn, my_ext_vol, 0.0, 0.0], {"S": n64})
-        require_no_fault(flt_h6, f"M2-6 Series64 Fn={target_fn:.2f} m2_hull_equilibrium")
+        eq_h6, flt_h6, _ = kcache.run(
+            "lam_hydro/hydrostatics.lay",
+            "hydro_mesh_eq_2dof",
+            s64_tris_flat + pose64_0 + [target_vol_dyn, my_ext_vol],
+            {"NT": len(s64_tris)},
+        )
+        require_no_fault(flt_h6, f"M2-6 Series64 Fn={target_fn:.2f} hydro_mesh_eq_2dof")
         if abs(target_fn - 0.30) < 1e-3:
             vals_r5 = body_6_f + gs_6_f + fs_6_f + daw_6_f + wl_6_f + cidx_6 + [u, rho, g, 0.0, xcb64, 1.0, k_heave_6, k_pitch_6, 0.0, 0.0, 0.0]
             eq_65, flt_65, dt_65 = kcache.run("archive/lam_rankine/rankine.lay", "r5_rankine_equilibrium", vals_r5, {"NB": nb_6, "NF": nf_6, "M": nb_6 + nf_6, "NW": nw_6})
             require_no_fault(flt_65, "M2-6 Series64 Fn=0.30 r5_rankine_equilibrium")
             print(f"    Series64 Fn=0.30 in-kernel r5_rankine_equilibrium: sink={eq_65[0]/T_64*100:+.2f}%T, trim={math.degrees(eq_65[1]):+.4f}deg ({dt_65:.1f} ms)")
 
-        sink_pct = (eq_h6[0] / T_64) * 100.0
+        sink_pct = (-(float(eq_h6[2]) - kg64) / T_64) * 100.0
         sink_efd = float(row["mono_sinkage"])
         sink_err = abs(sink_pct - sink_efd)
-        trim_m2 = -math.degrees(eq_h6[1])
+        qw6, qx6, qy6, qz6 = eq_h6[6:10]
+        trim_m2 = math.degrees(math.asin(max(-1.0, min(1.0, 2.0 * (qw6 * qy6 - qz6 * qx6)))))
         trim_efd = float(row["mono_trim"])
         trim_err = abs(trim_m2 - trim_efd)
         fn_key = f"{target_fn:.2f}"

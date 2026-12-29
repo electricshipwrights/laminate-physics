@@ -53,26 +53,26 @@
     </div>
     <h3>Floating and tipping</h3>
     <p class="rc-q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p>
-    <p class="rc-sum">Exact Scribanti righting arms to 4×10⁻¹⁶, NPL/Athena form checks within 1–3%, 30° heeled volume conservation to 1.9×10⁻¹⁶, .lamp variational bicubic B-spline hull CAD (hull_cad.lay: 0.4 µm direct GPU Newton SDF, 5×10⁻⁸–2×10⁻⁶ @grad+Envelope FD parity, 0.0 mm seam AP214 NURBS STEP), plus @grad hull + bilge-keel roll-damping co-design (hull_roll_opt.lay: 3.35×10⁻¹⁰ VJP parity, ζ_roll 0.0224 → 0.0844).</p>
+    <p class="rc-sum">Closed-mesh SE(3) hydrostatics: exact Scribanti righting arms to 2.4×10⁻¹⁶, smooth Wigley within 0.06%, NPL 10-model Cb within 0.045%, Fridsma A 0.01% / S-175 0.04% / Hummingbird 0.00%, 30° heeled volume conservation to 1.9×10⁻¹⁶, .lamp variational bicubic B-spline hull CAD (hull_cad.lay: 0.4 µm direct GPU Newton SDF, 5×10⁻⁸–2×10⁻⁶ @grad+Envelope FD parity, 0.0 mm seam AP214 NURBS STEP), plus @grad hull + bilge-keel roll-damping co-design (hull_roll_opt.lay: 3.35×10⁻¹⁰ VJP parity, ζ_roll 0.0224 → 0.0844).</p>
     <div class="rc-solvers"><span>hydro</span><span>hull_cad (.lamp)</span><span>hull_roll_opt</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:88.9%"></i><i class="ba" style="width:11.1%"></i><i class="bm" style="width:0.0%"></i><i class="bi" style="width:0.0%"></i></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:100.0%"></i><i class="ba" style="width:0.0%"></i><i class="bm" style="width:0.0%"></i><i class="bi" style="width:0.0%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 8 pass</span><span class="ta">◐ 1 partial</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 9 pass</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>
   <a class="rung-card" href="validation/waves.html">
     <div class="rc-top">
       <span class="rc-num">Rung 2</span>
-      <span class="rc-meta">38 checks &middot; 6 charts &middot; 3 videos</span>
+      <span class="rc-meta">32 checks &middot; 6 charts &middot; 3 videos</span>
     </div>
     <h3>Making waves</h3>
     <p class="rc-q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p>
     <p class="rc-sum">Southampton NPL 4b monohull 9/9 met (−7.4%..+6.9%) &amp; Catamaran Tunnel Series 20/20 met across s/L = 0.2–0.5 (−10.6%..+12.1%, MAPE 5.8%, 100% WLS), Hummingbird HB-3b 2-DOF +5.7%..+8.2% vs OpenFOAM, R/V Athena 5365 wet-to-dry 10/10 met (−6.6%..+8.4%), Series 60 4/4 C_T &amp; 4/4 trim met, DTMB 5415 2/2 met, Kajitani Wigley 6/6 met, Wadlin 1955 ≤1.5%, Catamaran Hull Vane 5/5 regimes (HV0 3/5: −13.6%/−6.2%/−5.1% at Fn 0.46/0.72/0.78), C¹ @grad 2-DOF transom+ITTC-78 &amp; tunnel spacing (4.29×10⁻⁸ FD), 3-surface 35 kt VLM @grad (−22.8% drag), B-spline hull @grad (−17.8% R_T), and CAD → 2-DOF VLM foiling STEP (−52.9% R_T).</p>
-    <div class="rc-solvers"><span>kochin</span><span>kochin_ad</span><span>froude</span><span>hullwave</span><span>hullwave VLM</span><span>hullwave_grad</span><span>hull_cad (.lamp)</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:78.9%"></i><i class="ba" style="width:13.2%"></i><i class="bm" style="width:5.3%"></i><i class="bi" style="width:2.6%"></i></div>
+    <div class="rc-solvers"><span>froude</span><span>hullwave</span><span>hullwave VLM</span><span>hullwave_grad</span><span>hull_cad (.lamp)</span></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:81.3%"></i><i class="ba" style="width:12.5%"></i><i class="bm" style="width:3.1%"></i><i class="bi" style="width:3.1%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 30 pass</span><span class="ta">◐ 5 partial</span><span class="tm">✕ 2 miss</span><span>• 1 other</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 26 pass</span><span class="ta">◐ 4 partial</span><span class="tm">✕ 1 miss</span><span>• 1 other</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>

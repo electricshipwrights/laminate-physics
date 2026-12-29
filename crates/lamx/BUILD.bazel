@@ -10,6 +10,7 @@ rust_binary(
     name = "lamx",
     srcs = [
         "src/main.rs",
+        "src/sequence.rs",
         "src/stage_client.rs",
         "src/workflow.rs",
     ],

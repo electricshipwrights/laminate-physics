@@ -16,8 +16,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use lam_artifacts::{HullStation, MeshArtifact, SdfBrickArtifact, StationsSpec, VbsHullSpec};
-use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
+use lam_artifacts::{HullStation, MeshArtifact, SdfBrickArtifact, VbsHullSpec};
+use lam_hydro::{
+    EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
+};
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
@@ -41,77 +43,104 @@ fn available_backends() -> Vec<Backend> {
 #[test]
 fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
     let backends = available_backends();
-    let barge = StationsSpec::box_barge(4.0, 1.0, 1.0, 5);
+    let barge = MeshArtifact::box_barge(4.0, 1.0, 1.0);
 
     let mut cpu_gz_rows = Vec::new();
     for &be in &backends {
         let rt = Runtime::new(be).expect("init runtime");
         let solver = HydrostaticsSolver::new(&rt).expect("init hydro solver");
 
-        // 1. At zwl = 0, draft = 0.5 -> Volume = 4 * 1 * 0.5 = 2.0, CB = (2.0, 0.0, -0.25),
-        //    BM_L = (1 * 4^3 / 12) / 2 = 8/3 = 2.6666667, @grad dVol/dzwl = A_wp = 4.0!
-        let bml = solver
-            .eval_bml(&barge, 0.0, 0.0, true)
-            .expect("eval_bml");
-        assert!((bml.volume - 2.0).abs() < 1e-6, "{be:?}: vol={}", bml.volume);
-        assert!((bml.cb[0] - 2.0).abs() < 1e-6, "{be:?}: cb_x={}", bml.cb[0]);
-        assert!((bml.cb[2] + 0.25).abs() < 1e-6, "{be:?}: cb_z={}", bml.cb[2]);
-        assert!(
-            (bml.bm_l - 8.0 / 3.0).abs() < 1e-5,
-            "{be:?}: bm_l={}",
-            bml.bm_l
-        );
-        let awp = bml.waterplane_area_grad_zwl.unwrap();
-        assert!((awp - 4.0).abs() < 1e-6, "{be:?}: grad dVol/dzwl={awp}");
+        // 1. At identity pose, draft = 0.5 -> Volume = 4 * 1 * 0.5 = 2.0, CB = (2.0, 0.0, -0.25),
+        //    S_wet = 4*1 + 2*(4*0.5 + 1*0.5) = 9.0, A_wp = 4.0,
+        //    BM_T = (4 * 1^3 / 12) / 2 = 1/6, BM_L = (1 * 4^3 / 12) / 2 = 8/3,
+        //    @grad -dVol/d(cg.z) = A_wp = 4.0!
+        let eval = solver
+            .eval(&barge, &RigidPose::identity(), true)
+            .expect("eval");
+        assert!((eval.volume - 2.0).abs() < 1e-6, "{be:?}: vol={}", eval.volume);
+        assert!((eval.cb[0] - 2.0).abs() < 1e-6, "{be:?}: cb_x={}", eval.cb[0]);
+        assert!(eval.cb[1].abs() < 1e-6, "{be:?}: cb_y={}", eval.cb[1]);
+        assert!((eval.cb[2] + 0.25).abs() < 1e-6, "{be:?}: cb_z={}", eval.cb[2]);
+        assert!((eval.wetted_area - 9.0).abs() < 1e-5, "{be:?}: swet={}", eval.wetted_area);
+        assert!((eval.waterplane_area - 4.0).abs() < 1e-5, "{be:?}: awp={}", eval.waterplane_area);
+        assert!((eval.bm_t - 1.0 / 6.0).abs() < 1e-5, "{be:?}: bm_t={}", eval.bm_t);
+        assert!((eval.bm_l - 8.0 / 3.0).abs() < 1e-5, "{be:?}: bm_l={}", eval.bm_l);
+        let awp = eval.waterplane_area_grad_z.unwrap();
+        assert!((awp - 4.0).abs() < 1e-6, "{be:?}: grad -dVol/d(cg.z)={awp}");
 
-        // 2. Float at half displacement (target_vol = 1.0) -> zwl = -0.25, trim = 0, GZ = 0
+        // 2. Float at half displacement (target_vol = 1.0 -> T = 0.25 -> hull rises by +0.25 m)
         let eq = solver
             .solve_equilibrium_2dof(
                 &barge,
                 &EquilibriumConfig {
                     heel_deg: 0.0,
                     lcg: 2.0,
+                    tcg: 0.0,
                     kg: -0.2,
                     target_vol: 1.0,
                     ext_pitch_moment_vol: 0.0,
-                    zwl0: 0.0,
-                    theta0: 0.0,
+                    cg_z0: None,
+                    pitch_deg0: 0.0,
                 },
             )
             .expect("equilibrium");
-        assert!((eq.zwl + 0.25).abs() < 1e-6, "{be:?}: zwl={}", eq.zwl);
+        assert!((eq.dz - 0.25).abs() < 1e-6, "{be:?}: dz={}", eq.dz);
         assert!(eq.trim_rad.abs() < 1e-7);
         assert!(eq.gz.abs() < 1e-7);
 
-        // 3. Unreachable displacement (> enclosed volume 4.0) is cleanly rejected instead of zwl = 450!
+        // 3. Unreachable displacement (> enclosed volume 4.0) is cleanly rejected
         let bad = solver.solve_equilibrium_2dof(
             &barge,
             &EquilibriumConfig {
                 heel_deg: 0.0,
                 lcg: 2.0,
+                tcg: 0.0,
                 kg: -0.2,
                 target_vol: 10.0,
                 ext_pitch_moment_vol: 0.0,
-                zwl0: 0.0,
-                theta0: 0.0,
+                cg_z0: None,
+                pitch_deg0: 0.0,
             },
         );
         assert!(bad.is_err(), "{be:?}: expected unreachable displacement error");
 
-        // 4. Clockwise polygons are normalized to CCW automatically instead of integrating to zero
-        let mut cw_barge = barge.clone();
-        for st in &mut cw_barge.stations {
-            st.vertices.reverse();
+        // 4. Inverted-winding mesh (negative enclosed volume) is cleanly rejected
+        let mut inverted = barge.clone();
+        for t in &mut inverted.tris {
+            // swap vertex b (3..6) and c (6..9)
+            let b = [t[3], t[4], t[5]];
+            t[3] = t[6];
+            t[4] = t[7];
+            t[5] = t[8];
+            t[6] = b[0];
+            t[7] = b[1];
+            t[8] = b[2];
         }
-        let cw_bml = solver.eval_bml(&cw_barge, 0.0, 0.0, false).unwrap();
-        assert!((cw_bml.volume - 2.0).abs() < 1e-6);
+        assert!(
+            solver.solve_equilibrium_2dof(
+                &inverted,
+                &EquilibriumConfig {
+                    heel_deg: 0.0,
+                    lcg: 2.0,
+                    tcg: 0.0,
+                    kg: -0.2,
+                    target_vol: 1.0,
+                    ext_pitch_moment_vol: 0.0,
+                    cg_z0: None,
+                    pitch_deg0: 0.0,
+                },
+            ).is_err(),
+            "{be:?}: expected inverted mesh error"
+        );
 
-        // 5. GZ sweep parity between CPU and Metal
+        // 5. GZ sweep parity between CPU and Metal (exact Scribanti: z_CB = -0.375, KG = -0.2, BM_T = 1/3
+        //    -> GM_T0 = 0.158333, GZ(20 deg) = sin(20)*(0.158333 + 0.5*(1/3)*tan^2(20)) = 0.06170467)
         let (summary, table) = solver
             .sweep_gz_curve(
                 &barge,
                 &GzSweepConfig {
                     lcg: 2.0,
+                    tcg: 0.0,
                     kg: -0.2,
                     target_vol: 1.0,
                     heel_min_deg: 0.0,
@@ -120,7 +149,11 @@ fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
                 },
             )
             .expect("gz sweep");
-        assert!(summary.max_gz_m > 0.04, "{be:?}: max_gz={}", summary.max_gz_m);
+        assert!(
+            (summary.max_gz_m - 0.06170467).abs() < 1e-5,
+            "{be:?}: max_gz={}",
+            summary.max_gz_m
+        );
         if be == Backend::Cpu {
             cpu_gz_rows = table.rows;
         } else {
@@ -257,15 +290,16 @@ fn sdf_mesh_bake_cpu_metal_and_disk_roundtrip() {
 
 #[test]
 fn hydro_grad_lbfgs_optimization_conserves_volume() {
-    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 9);
+    let wigley = MeshArtifact::wigley(4.0, 0.8, 0.25, 0.20, 20, 10);
     for be in available_backends() {
         let rt = Runtime::new(be).unwrap();
         let solver = HydrostaticsSolver::new(&rt).unwrap();
-        let (_opt_spec, report) = solver
-            .optimize_station_beams_bml(
+        let (_opt_mesh, report) = solver
+            .optimize_mesh_beam_bml(
                 &wigley,
                 &HydroOptConfig {
-                    zwl: 0.0,
+                    cg_z: 0.0,
+                    n_bands: 9,
                     min_beam_scale: 0.75,
                     max_beam_scale: 1.25,
                     smoothness_weight: 0.05,
@@ -276,7 +310,7 @@ fn hydro_grad_lbfgs_optimization_conserves_volume() {
                     },
                 },
             )
-            .expect("optimize_station_beams_bml");
+            .expect("optimize_mesh_beam_bml");
 
         let fd = report.fd_check.expect("fd_check");
         assert!(
@@ -314,7 +348,7 @@ fn lamx_cli_end_to_end_pipeline() {
     let stations = tmp.join("wigley.stations.json");
     let sdf = tmp.join("wigley_mesh.sdf");
     let gz_table = tmp.join("wigley_gz.table.json");
-    let opt_stations = tmp.join("wigley_opt.stations.json");
+    let opt_stl = tmp.join("wigley_opt.stl");
 
     // 1. `lamx --json list`
     let out = Command::new(&bin).args(["--json", "list"]).output().unwrap();
@@ -364,7 +398,7 @@ fn lamx_cli_end_to_end_pipeline() {
             "--json",
             "hydro",
             "gz",
-            stations.to_str().unwrap(),
+            stl.to_str().unwrap(),
             "--disp",
             "0.22",
             "--lcg",
@@ -386,12 +420,12 @@ fn lamx_cli_end_to_end_pipeline() {
             "--json",
             "hydro",
             "opt",
-            stations.to_str().unwrap(),
-            "--zwl",
+            stl.to_str().unwrap(),
+            "--cg-z",
             "0.0",
             "--check-fd",
             "-o",
-            opt_stations.to_str().unwrap(),
+            opt_stl.to_str().unwrap(),
         ])
         .output()
         .unwrap();
@@ -446,14 +480,14 @@ probes = [[0.0, 0.0, -0.05], [0.0, 0.8, 0.0]]
 [[step]]
 op = "hydro.opt"
 id = "opt"
-stations = "$hull"
-zwl = 0.0
+mesh = "$hull"
+cg_z = 0.0
 check_fd = true
 
 [[step]]
 op = "hydro.gz"
 id = "gz_opt"
-stations = "$opt"
+mesh = "$opt"
 disp = 0.22
 lcg = 0.0
 kg = -0.05
@@ -1022,15 +1056,15 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
         assert!(w[1].objective <= w[0].objective + 1e-12);
     }
 
-    // 2. StationsSpec::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
+    // 2. MeshArtifact::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
     let rt = Runtime::new(Backend::Cpu).unwrap();
     let hydro = HydrostaticsSolver::new(&rt).unwrap();
-    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 11);
-    let bml = hydro.eval_bml(&wigley, 0.0, 0.0, false).unwrap();
+    let wigley = MeshArtifact::wigley(4.0, 0.8, 0.25, 0.20, 20, 10);
+    let eval = hydro.eval(&wigley, &RigidPose::identity(), false).unwrap();
     assert!(
-        bml.cb[1].abs() < 1e-12,
+        eval.cb[1].abs() < 1e-12,
         "expected symmetric wigley CB_y=0, got {}",
-        bml.cb[1]
+        eval.cb[1]
     );
     let eq0 = hydro
         .solve_equilibrium_2dof(
@@ -1038,22 +1072,24 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
             &EquilibriumConfig {
                 heel_deg: 0.0,
                 lcg: 0.0,
+                tcg: 0.0,
                 kg: -0.05,
-                target_vol: bml.volume,
+                target_vol: eval.volume,
                 ext_pitch_moment_vol: 0.0,
-                zwl0: 0.0,
-                theta0: 0.0,
+                cg_z0: None,
+                pitch_deg0: 0.0,
             },
         )
         .unwrap();
     assert!(eq0.gz.abs() < 1e-12, "expected upright GZ=0, got {}", eq0.gz);
 
     // 3. Applied beam scales strictly obey [min_beam_scale, max_beam_scale] while conserving volume
-    let (_opt_spec, opt_rep) = hydro
-        .optimize_station_beams_bml(
+    let (_opt_mesh, opt_rep) = hydro
+        .optimize_mesh_beam_bml(
             &wigley,
             &HydroOptConfig {
-                zwl: 0.0,
+                cg_z: 0.0,
+                n_bands: 9,
                 min_beam_scale: 0.80,
                 max_beam_scale: 1.20,
                 smoothness_weight: 0.05,
@@ -1118,7 +1154,7 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
     let bad_type = tmp.join("bad_type.toml");
     fs::write(
         &bad_type,
-        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.bake\"\nmesh = \"$st\"\n",
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.inspect\"\nbrick = \"$st\"\n",
     )
     .unwrap();
     let out = Command::new(&bin)
@@ -1603,6 +1639,428 @@ tp_s = 1.5
     );
     let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
     assert_eq!(reloc_val["passed"].as_bool(), Some(true));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn interfoam_animation_render_sequence_and_view_play_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_if_anim_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. InterFoam dambreak in-loop APNG + storyboard + snapshots-dir export
+    let db_apng = tmp.join("db.apng");
+    let db_sb = tmp.join("db_sb.png");
+    let db_snaps = tmp.join("db_snaps");
+    let db_run = Command::new(&bin)
+        .args([
+            "--json",
+            "interfoam",
+            "dambreak",
+            "--preset",
+            "falling-block",
+            "--dx",
+            "0.1",
+            "--steps",
+            "4",
+            "--frame-every",
+            "2",
+            "--video-width",
+            "160",
+            "--apng",
+            db_apng.to_str().unwrap(),
+            "--storyboard",
+            db_sb.to_str().unwrap(),
+            "--snapshots-dir",
+            db_snaps.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        db_run.status.success(),
+        "interfoam dambreak anim failed:\n{}",
+        String::from_utf8_lossy(&db_run.stderr)
+    );
+    let db_json: serde_json::Value = serde_json::from_slice(&db_run.stdout).unwrap();
+    assert_eq!(db_json["video"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(db_json["snapshots"]["frame_count"].as_u64(), Some(2));
+    let db_apng_bytes = fs::read(&db_apng).unwrap();
+    assert!(db_apng_bytes.windows(4).any(|w| w == b"acTL"));
+    assert_eq!(&fs::read(&db_sb).unwrap()[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert!(db_snaps.join("sequence.json").is_file());
+    assert!(db_snaps.join("step_00002.field.json").is_file());
+    assert!(db_snaps.join("step_00004.field.json").is_file());
+
+    // 2. Single-process workflow: hull.solve -> interfoam.tank (stretched + split APNG + snapshots_dir)
+    //    -> render.sequence (offline re-render of u_mag slice from saved snapshots)
+    let wf_path = tmp.join("if_anim.workflow.toml");
+    let wf_out = tmp.join("wf_out");
+    fs::write(
+        &wf_path,
+        r#"
+name = "interfoam_anim_and_sequence_e2e"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "hull.sdf"
+
+[[step]]
+op = "interfoam.tank"
+id = "tow"
+brick = "$hull"
+dx = 0.25
+steps = 4
+u_inf = 0.8
+stretched = true
+frame_every = 2
+layout = "split"
+video_width = 144
+video_height = 96
+apng = "tow_split.apng"
+storyboard = "tow_sb.png"
+snapshots_dir = "tow_snaps"
+
+[[step]]
+op = "render.sequence"
+id = "re_slice"
+snapshots_dir = "tow_snaps"
+layout = "slice"
+slice_field = "u_mag"
+width = 144
+apng = "tow_umag.apng"
+storyboard = "tow_umag_sb.png"
+
+[[step]]
+op = "render.sequence"
+id = "re_3d"
+snapshots_dir = "tow_snaps"
+brick = "$hull"
+layout = "3d"
+width = 144
+height = 96
+show_lines = true
+apng = "tow_3d_rerender.apng"
+"#,
+    )
+    .unwrap();
+    let wf_run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            wf_path.to_str().unwrap(),
+            "--out-dir",
+            wf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wf_run.status.success(),
+        "interfoam anim workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&wf_run.stdout),
+        String::from_utf8_lossy(&wf_run.stderr)
+    );
+    let wf_json: serde_json::Value = serde_json::from_slice(&wf_run.stdout).unwrap();
+    let steps = wf_json["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[1]["result"]["video"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[1]["result"]["snapshots"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[2]["result"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[3]["result"]["frame_count"].as_u64(), Some(2));
+    for f in ["tow_split.apng", "tow_umag.apng", "tow_3d_rerender.apng"] {
+        let bytes = fs::read(wf_out.join(f)).expect(f);
+        assert!(bytes.windows(4).any(|w| w == b"acTL"), "{f} missing acTL");
+    }
+
+    // 3. Offline CLI `lamx render sequence` with `sequence.json` removed (filename-based discovery)
+    let tow_snaps = wf_out.join("tow_snaps");
+    fs::remove_file(tow_snaps.join("sequence.json")).unwrap();
+    let cli_seq_apng = tmp.join("cli_seq.apng");
+    let seq_cli = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            tow_snaps.to_str().unwrap(),
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--layout",
+            "3d",
+            "--width",
+            "128",
+            "--height",
+            "80",
+            "--apng",
+            cli_seq_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        seq_cli.status.success(),
+        "lamx render sequence CLI failed:\n{}",
+        String::from_utf8_lossy(&seq_cli.stderr)
+    );
+    let seq_json: serde_json::Value = serde_json::from_slice(&seq_cli.stdout).unwrap();
+    assert_eq!(seq_json["frame_count"].as_u64(), Some(2));
+    assert!(fs::read(&cli_seq_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 3b. Regression: mixed numbered + unnumbered stems in filename-based discovery must sort
+    //     under a strict total order without panicking.
+    let mixed_snaps = tmp.join("mixed_snaps");
+    fs::create_dir_all(&mixed_snaps).unwrap();
+    let copy_field_pair = |src_stem: &str, dst_stem: &str| {
+        let json_txt = fs::read_to_string(tow_snaps.join(format!("{src_stem}.field.json")))
+            .unwrap()
+            .replace(src_stem, dst_stem);
+        fs::write(mixed_snaps.join(format!("{dst_stem}.field.json")), json_txt).unwrap();
+        fs::copy(
+            tow_snaps.join(format!("{src_stem}.field.bin")),
+            mixed_snaps.join(format!("{dst_stem}.field.bin")),
+        )
+        .unwrap();
+    };
+    copy_field_pair("step_00002", "a_10");
+    copy_field_pair("step_00004", "final");
+    copy_field_pair("step_00002", "c_2");
+    let mixed_apng = tmp.join("mixed.apng");
+    let mixed_run = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            mixed_snaps.to_str().unwrap(),
+            "--layout",
+            "slice",
+            "--width",
+            "96",
+            "--apng",
+            mixed_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mixed_run.status.success(),
+        "mixed numbered/unnumbered render sequence failed:\n{}",
+        String::from_utf8_lossy(&mixed_run.stderr)
+    );
+    let mixed_json: serde_json::Value = serde_json::from_slice(&mixed_run.stdout).unwrap();
+    assert_eq!(mixed_json["frame_count"].as_u64(), Some(3));
+    assert!(fs::read(&mixed_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 3c. Regression: single-phase (`--vof frozen`) snapshot sequence records `wave_json: null`
+    //     and `lamx render sequence --layout 3d` respects that without synthesizing a ceiling wave.
+    let frozen_snaps = tmp.join("frozen_snaps");
+    let frozen_run = Command::new(&bin)
+        .args([
+            "--json",
+            "interfoam",
+            "tank",
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--dx",
+            "0.25",
+            "--steps",
+            "2",
+            "--vof",
+            "frozen",
+            "--frame-every",
+            "1",
+            "--snapshots-dir",
+            frozen_snaps.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        frozen_run.status.success(),
+        "frozen single-phase interfoam tank failed:\n{}",
+        String::from_utf8_lossy(&frozen_run.stderr)
+    );
+    let frozen_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(frozen_snaps.join("sequence.json")).unwrap()).unwrap();
+    let frozen_frames = frozen_manifest["frames"].as_array().unwrap();
+    assert_eq!(frozen_frames.len(), 2);
+    assert!(frozen_frames[0]["wave_json"].is_null());
+    let frozen_3d_apng = tmp.join("frozen_3d.apng");
+    let frozen_seq = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            frozen_snaps.to_str().unwrap(),
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--layout",
+            "3d",
+            "--width",
+            "96",
+            "--height",
+            "64",
+            "--apng",
+            frozen_3d_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        frozen_seq.status.success(),
+        "frozen render sequence 3d failed:\n{}",
+        String::from_utf8_lossy(&frozen_seq.stderr)
+    );
+    assert!(fs::read(&frozen_3d_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 4. Live Lam Studio `lamx view play` tested end-to-end against a local mock Unix socket server,
+    //    including a sequence manifest with non-zero frame-1 `cg`/`pitch_rad` verifying transformed
+    //    world raymarch bounds (`rcfg.boxMin`/`boxMax`).
+    #[cfg(unix)]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+
+        let play_manifest = serde_json::json!({
+            "version": 1,
+            "solver": "interfoam.tank",
+            "fps": 120.0,
+            "frames": [
+                {
+                    "step": 2,
+                    "t_s": 0.02,
+                    "wave_json": "step_00002.wave.json",
+                    "cg": [0.0, 0.0, 0.0],
+                    "pitch_rad": 0.0
+                },
+                {
+                    "step": 4,
+                    "t_s": 0.04,
+                    "wave_json": "step_00004.wave.json",
+                    "cg": [0.0, 0.0, 0.25],
+                    "pitch_rad": 0.30
+                }
+            ]
+        });
+        fs::write(
+            tow_snaps.join("sequence.json"),
+            serde_json::to_vec_pretty(&play_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let sock_path = tmp.join("mock_stage.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock stage.sock");
+        let seen_tools: Arc<Mutex<Vec<(String, bool, Option<(f64, f64)>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen_tools);
+        let server = std::thread::spawn(move || {
+            let mut next_buf = 1usize;
+            for stream_res in listener.incoming() {
+                let Ok(mut stream) = stream_res else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let tool = req["tool"].as_str().unwrap_or("").to_string();
+                let has_camera = req["arguments"].get("camera").is_some();
+                let box_z = req["arguments"]
+                    .pointer("/params/rcfg/boxMin/z")
+                    .and_then(|v| v.as_f64())
+                    .zip(
+                        req["arguments"]
+                            .pointer("/params/rcfg/boxMax/z")
+                            .and_then(|v| v.as_f64()),
+                    );
+                seen_bg.lock().unwrap().push((tool.clone(), has_camera, box_z));
+                let payload = match tool.as_str() {
+                    "load_sdf_brick" => serde_json::json!({
+                        "pool": "b_pool",
+                        "slots": "b_slots",
+                        "coarse": "b_coarse",
+                    }),
+                    "alloc_buffer" => {
+                        let id = format!("b_alloc_{next_buf}");
+                        next_buf += 1;
+                        serde_json::json!({ "id": id })
+                    }
+                    "write_buffer" => serde_json::json!({ "ok": true }),
+                    "open_view_kernel" => serde_json::json!({
+                        "id": req["arguments"]["id"].as_str().unwrap_or("lamx_play"),
+                    }),
+                    "__stop__" => break,
+                    _ => serde_json::json!({ "ok": true }),
+                };
+                let resp = serde_json::json!({
+                    "isError": false,
+                    "content": [{ "type": "text", "text": payload.to_string() }]
+                });
+                let mut out = serde_json::to_vec(&resp).unwrap();
+                out.push(b'\n');
+                let _ = stream.write_all(&out);
+                let _ = stream.flush();
+            }
+        });
+
+        let play_run = Command::new(&bin)
+            .env("LAM_STAGE_SOCKET", &sock_path)
+            .args([
+                "--json",
+                "view",
+                "play",
+                wf_out.join("hull.sdf.json").to_str().unwrap(),
+                "--waves-dir",
+                tow_snaps.to_str().unwrap(),
+                "--fps",
+                "120",
+                "--loops",
+                "2",
+                "--id",
+                "test_play",
+            ])
+            .output()
+            .unwrap();
+        // Shut down mock server cleanly
+        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(&sock_path) {
+            let _ = s.write_all(b"{\"tool\":\"__stop__\",\"arguments\":{}}\n");
+        }
+        let _ = server.join();
+
+        assert!(
+            play_run.status.success(),
+            "lamx view play failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&play_run.stdout),
+            String::from_utf8_lossy(&play_run.stderr)
+        );
+        let play_json: serde_json::Value = serde_json::from_slice(&play_run.stdout).unwrap();
+        assert_eq!(play_json["frames_in_sequence"].as_u64(), Some(2));
+        assert_eq!(play_json["loops_completed"].as_u64(), Some(2));
+        assert_eq!(play_json["total_frames_streamed"].as_u64(), Some(4));
+
+        let tools = seen_tools.lock().unwrap();
+        let open_calls: Vec<(bool, Option<(f64, f64)>)> = tools
+            .iter()
+            .filter(|(t, _, _)| t == "open_view_kernel")
+            .map(|(_, cam, bz)| (*cam, *bz))
+            .collect();
+        // Frame 0 sets initial camera; subsequent 3 updates omit `camera` so orbit state is preserved!
+        let cam_flags: Vec<bool> = open_calls.iter().map(|(c, _)| *c).collect();
+        assert_eq!(cam_flags, vec![true, false, false, false]);
+        // Frame 1 has shifted cg.z (+0.25) and pitch (+0.30 rad), so world raymarch boxMax.z must grow!
+        let (_, zmax0) = open_calls[0].1.expect("frame 0 box_z");
+        let (_, zmax1) = open_calls[1].1.expect("frame 1 box_z");
+        assert!(
+            zmax1 > zmax0 + 0.15,
+            "expected rotated/heaved world boxMax.z to grow: frame0={zmax0}, frame1={zmax1}"
+        );
+        let write_calls = tools.iter().filter(|(t, _, _)| t == "write_buffer").count();
+        assert_eq!(write_calls, 4);
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }

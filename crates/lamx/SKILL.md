@@ -100,15 +100,18 @@ lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0 --wave-amp 0.02 --vtr /tmp/study/tank.vtr --field-out /tmp/study/tank --wave-out /tmp/study/wake --iso-stl /tmp/study/free_surface.stl
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 60 --speed 1.0 --hs 0.06 --tp 1.5 --spread-deg 15 --free-heave-pitch --frame-every 5 --layout split --apng /tmp/study/irreg_sea.apng --storyboard /tmp/study/irreg_storyboard.png
 lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40 --vtr /tmp/study/tgv.vtr
-lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20 --vtr /tmp/study/marin.vtr --field-out /tmp/study/marin
+lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20 --frame-every 2 --apng /tmp/study/marin.apng --storyboard /tmp/study/marin_sb.png --snapshots-dir /tmp/study/marin_snaps
+lamx --json interfoam tank --brick /tmp/study/wigley.sdf --speed 1.25 --dx 0.08 --steps 20 --stretched --frame-every 2 --layout split --apng /tmp/study/tow.apng --storyboard /tmp/study/tow_sb.png --snapshots-dir /tmp/study/tow_snaps
 lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 --stretched -o /tmp/study/amc_polar.table.json
 lamx --json render sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --ssaa 2 --show-lines -o /tmp/study/hull_wake.png
 lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coord 0.0 -o /tmp/study/slice_alpha.png
 lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
 lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
+lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --layout split --slice-field u_mag --apng /tmp/study/tow_vel.apng --storyboard /tmp/study/tow_vel_sb.png
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast
 lamx view status
 lamx view sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --mode shaded --show-lines
+lamx view play /tmp/study/wigley.sdf --waves-dir /tmp/study/tow_snaps --fps 15 --loops 2 --show-lines
 ```

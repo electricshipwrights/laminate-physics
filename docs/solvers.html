@@ -610,7 +610,6 @@
       <h3>Quick Decision Guide</h3>
       <ul class="decision-list">
         <li><span>Static flotation, BM<sub>L</sub>, or capsize GZ curves</span><code>lam_hydro</code></li>
-        <li><span>Fast slender-hull wave drag R<sub>W</sub> &amp; shape opt</span><code>kochin + kochin_ad</code></li>
         <li><span>Nonlinear SDF wave drag, 2-DOF trim, lifting VLM foils &amp; 6-DOF head-wave seakeeping</span><code>lam_hullwave</code></li>
         <li><span>Optimization-ready 0/2-DOF <code>@grad</code> steady nonlinear wave drag wrt SDFBrick / pose</span><code>hw_ad (hullwave_grad)</code></li>
         <li><span>Constrained <code>@grad</code> marine propeller blade-shape optimization &amp; self-propulsion coupling</span><code>prop_ad (prop_vlm_grad + self_propulsion)</code></li>
@@ -628,7 +627,7 @@
         <li><strong>Uniform benchmark platform:</strong> All runtimes were measured live on <code>origin/main</code> on an <strong>Apple M4 Max</strong> (14-core CPU, 36 GB unified memory, Metal GPU). GPU solvers run via compiled Metal (<code>f32</code> or <code>df64</code>); reverse-mode FSI (<code>sk_ad</code>), differentiable steady wave drag (<code>hw_ad</code>), and cyclic propeller VLM (<code>prop_ad</code>) run on 1-core <code>clang -O3</code> C99 where CPU is faster or required.</li>
         <li><strong>Recent <code>main</code> upgrades:</strong> <code>lam_hullwave</code> 3D nonlinear &sigma;-grid potential-flow suite — M1 cut-cell/ghost &sigma;-Laplace with 5-level GMG (PR #90), M2–M3 cut-cell Zakharov RK4 &amp; 6-DOF coupled acceleration potential (PR #97), M4 direct steady Kelvin-Anderson solver (PR #99), M5 optimization-ready 0/2-DOF <code>@grad</code> Anderson + BiCGSTAB IFT + 5-point fan apertures &amp; RMS normals + C&sup1; outward waterline transition (PRs #101, #119, #124, #144), closed-loop fair variational B-spline hull <code>@grad</code> optimization chaining <code>hull_cad.lamp</code> + <code>hullwave_grad_2dof.lay</code> (<code>-17.8%</code> R<sub>T</sub>, <code>-46.6%</code> R<sub>w</sub>, GM<sub>T</sub> <code>31.4 mm</code>, confirmed <code>-17.4%</code> by <code>hullwave_steady</code>, <code>0.0 mm</code> AP214 STEP, PR #184), and end-to-end B-spline hull CAD &rarr; 2-DOF VLM foiling co-design &rarr; 4-solid AP214 STEP (<code>demo_cad_foiling_codesign_step.py</code>: <code>-52.89%</code> R<sub>T</sub> / <code>-21.33%</code> below bare hull, <code>4.49e-6</code> 9-param FD, confirmed <code>-50.48%</code> on forward Metal GPU M6+M7, PR #186), M6 GPU waterline-clipped surface quadrature &amp; single-dispatch degree-3 harmonic WLS + dry-transom ventilation BC &amp; active-set Anderson for real CAD hulls (PRs #131, #133, #135, #164), M7 potential-split VLM + circular-buffer wake for submerged lifting foils (PRs #139, #146), M8 6-DOF seakeeping validation + live Metal GPU unsteady dry-transom BC, 6-DOF VLM &amp; tandem-foiling irregular-sea coupling, 6-wavelength Journ&eacute;e &sigma;<sub>aw</sub> sweep, practical CAD-hull KCS/DTMB EFD, multi-component directional &amp; equal-energy JONSWAP/cos-2s irregular seas, Hulme (1982) floating hemisphere radiation (14/14 gates), and <code>@grad</code> Kato/Ikeda/bilge-keel roll damping w/ <code>RollForceLedger</code> (DTMB 5512 Fr=0.069 BK&minus;BH <code>+0.5%</code> vs EFD, ACE roll<sub>rms</sub> <code>-15.0%</code>, DSYHS ranking, PRs #140, #147, #153, #159, #188, #194), plus <code>hullwave_vlm_grad.lay</code> differentiable steady single-wing &amp; multi-surface 3D VLM <code>@grad</code> hydrofoil craft co-design &amp; AP214 STEP/STL CAD export (<code>-27.5%</code> Prandtl twist <code>D_i</code>, <code>-13.9%</code> 45-DOF <code>M_root</code>, <code>-22.7%</code> 35 kt 3-surface T-foil total drag verified in M7/Metal FS, PRs #160, #166), <code>prop_vlm_grad.lay</code> end-to-end <code>@grad</code> cyclic-symmetric propeller VLM, constrained blade optimizer &amp; AP214 NURBS STEP/STL/PFF CAD export independently verified in unsteady M7 VLM (<code>+3.14/+3.51/+4.62 pts &eta;<sub>O</sub></code>, PRs #157, #161), and native <code>.lamp</code>/<code>@grad</code> <code>self_propulsion.lay</code> ITTC operating-point, PI governor &amp; 202k-cell Metal GPU actuator-disk coupling (JBC n<sub>SP</sub> <code>+0.47%</code>, Opt-B P<sub>D</sub> <code>-4.5%</code>, <code>0.283 ms</code> GPU disk, PR #185); <code>lam_seakeeping</code> <code>.lamp</code> 6-DOF STF strip theory <code>seakeeping_strip.lay</code> with <code>@grad</code> (<code>179.9&times;</code> GPU RAO polar speedup in <code>2.85 ms</code>, S-175 MGF &amp; Ochi slamming, PR #182), full Menter (2003) two-equation <code>k-&omega; SST</code> turbulence closure with Larsen–Fuhrman (2018) wave limiter &amp; Egorov (2004) free-surface damping in <code>stdlib/turbulence.lam</code>, <code>lam_interfoam</code> (<code>if2_sdf_mom_sst_predict</code>), and <code>lam_seakeeping</code> (<code>sk2_mom_sst_predict</code>, upgrading <code>seakeep</code> turbulence <code>◐ → ✓</code>, 60 s JONSWAP H<sub>s</sub> <code>99.6%</code>, PR #196), 3D Geometric MYC-PLIC + consistent mass&ndash;momentum VOF across <code>stdlib/vof</code>, <code>lam_vof</code> (<code>0.41%</code> L1, <code>p = 2.03</code>), <code>lam_interfoam</code> (Stokes 3T loss cut <code>4.2&times;</code> to <code>3.15%</code>), and <code>lam_seakeeping</code> (PR #197), rectilinear stretched grids (<code>IfSdfSCell</code>, <code>SkSCell</code>) extended to <code>if0_sdf_stretched_two_level_craft_geom</code>, <code>k-&omega; SST</code>, 3D Geometric MYC-PLIC, native 6-component wrench (<code>if6_sdf{,_stretched}_forces_moments</code>), flow-parallel streamline-curvature wall-pressure reconstruction (<code>pExtCurv</code>/<code>pExtBase</code> split), LE-clustered chord stretching (<code>make_foil_chord_axis</code>), and cut-cell VOF dilatation masking across <code>stdlib/vof</code>, <code>lam_interfoam</code>, and <code>lam_seakeeping</code> (SUBOFF <code>-4.6%..+2.3%</code>, SST <code>+1.0%/-4.6%/-1.1%</code>; single-wing Helmbold <code>+2.9%/+2.8%</code> <code>2/2</code> MET; AMC NACA 0009 <code>8/9</code> MET on both <code>s90</code> <code>1.58M</code> &amp; <code>s128</code> <code>2.56M</code> w/ <code>CM 3/3 &le;3.5%</code> &amp; <code>CD+disk 3/3 +3.2%/+7.6%/+2.6%</code>; Glasgow SWATH 3 &amp; 1 <code>16/16</code> within <code>15%</code>, 12-case wet-to-dry transom suite <code>42/48</code> met &amp; <code>11/12</code> speeds w/ SST &amp; SST+PLIC across Athena <code>6/6</code>, NPL 4b <code>4/4</code> &amp; DTMB 5415, 6-hull open-water suite <code>13/32</code> met incl. KCS <code>+2.8%/-3.8%</code>, DSYHS 01 <code>-2.5%/-7.4%</code>, Fridsma A <code>+12.9%..+13.7%</code> &amp; Series 60 <code>+16.2%..+18.7%</code>, DTMB 5415 static drift <code>5/10</code> at identical 207k cells, Issues #209 &amp; #210), 3.20 m 4-wall irregular basin with <code>gamma=1.0</code> (4/4 midship H<sub>s</sub> targets met, PR #141), deep-water Journ&eacute;e (1992) Wigley IV EFD validation (10/11 <code>S1</code> <code>--strict</code> targets at <code>dx=3.75 cm</code>, PRs #142, #183), and tank-confinement warnings (PR #143); 35-dataset / 61-file empirical &amp; semi-analytic towing-tank &amp; wind-tunnel validation campaigns — KCS, JBC, S-175, Series 60, DSYHS yachts &amp; RAW, Athena, DARPA SUBOFF, Fridsma/Series 62/USNA N15 planing, Glasgow SWATH 1/3, DTMB 5415/5512 roll/drift, ONRT 5613, Hulme 1982, ACE Southern Ocean, NASA TP-3151/Ladson wings, and Molland &amp; Turnock rudder (PRs #145, #150, #152, #194; see <code>validation/LITERATURE_VALIDATION_REPORT.md</code>); viscous SDF hydrofoil fixes, sharp fluid-side GCIBM reconstruction (<code>phi &gt; 0</code> in <code>stdlib/cutcell.lam</code> &amp; <code>lam_interfoam</code>: HB-5 within <code>-1.3%..-1.9%</code> vs OF, HB-9 8 mm shift span <code>-31%/-27%</code>, SUBOFF cut <code>4.5–5&times;</code> to <code>+28..+36%</code>, single-wing Helmbold AR=4/6 <code>-6.7%/-8.3%</code> on 3-offset means, PR #200), optional Schnerr&ndash;Sauer (2001) + Reboud (1998) cavitation (<code>17/17</code> PASS, <code>C<sub>p,cav</sub></code> within <code>0.00%–0.17%</code> of <code>-&sigma;</code>, PR #199), CFL-adaptive VOF sub-stepping (<code>2..16</code> MULES / <code>1..8</code> PLIC pairs, unclipped to <code>Co<sub>face</sub> &le; 2.64</code>), point-implicit momentum &amp; air-phase stabilization, lifted <code>&plusmn;2.5 &Delta;x/&Delta;t</code> overflow guard, and on-GPU CFL diagnostics (<code>if6_cfl_diag</code>, <code>if6_sdf_cfl_diag</code>, <code>sk6_cfl_diag</code>: fault-free <code>U = 10&ndash;15 m/s</code> w/ <code>0</code> clip hits &amp; <code>|dVol| &le; 0.5%</code>, PR #202), sync-free 5-level Exact-Galerkin MG + 8-level FV-scaled branch-free <code>V(2,2)</code> MG-PCG (<code>5×–13×</code> fine-grid &amp; <code>79.6×</code> MARIN speedup in <code>lam_interfoam</code> &amp; <code>lam_seakeeping</code>, PRs #158, #162), Galilean wall-law physics, bounded QUICK/TVD-MC profile drag reduction, and <code>U1_urans_foil</code> suite in <code>lam_les</code> and <code>lam_interfoam</code> (PRs #149, #154, #156); Rung 6 self-propelled JBC FPP actuator-disk (<code>1-t = 0.820</code> vs <code>0.803</code> EFD) and blade-resolved rotating PPTC VP1304 VLM propeller demos (PR #155); plus the repo-wide Wave 1 &amp; Wave 2 performance campaigns (<code>0</code> <code>[PERF_*]</code> warnings across all <code>30/30</code> corpora, <code>6.89&times;</code> cumulative <code>W_dyn</code> speedup; see <code>docs/performance_audit.md</code>, PRs #103–#138, #146, #148, #151, #158, #162, #165–#193).</li>
         <li><strong>Support &amp; testbed modules (omitted from matrix):</strong> B-spline SDF brick &amp; analytic H105 foil evaluation/CSG live in <code>stdlib/sdf_brick</code>, <code>stdlib/sdf_foil</code>, <code>lam_sdf_brick</code> (including the 6-mode GPU raymarcher and <code>sdf_mesh_bake.lay</code> <code>.lamp</code> GPU direct-mesh CSG baker — <code>993 ms</code>, <code>36.2&times;</code> speedup over 14-core Python, PR #163), <code>lam_sdf_foil</code>, <code>lam_hydro/hull_cad.lay</code> (<code>.lamp</code> variational bicubic B-spline hull CAD, direct GPU 2&times;2 Newton SDF baker in <code>25.7 ms</code> / <code>20.6&times;</code> speedup, Envelope-Theorem <code>@grad</code> pullback, generic <code>scripts/lamp_runtime.py</code> host, and zero-tessellation <code>0.0 mm</code> seam AP214 NURBS STEP &amp; <code>network-surface</code> bridge, PRs #173, #180), <code>lam_hydro/hull_roll_opt.lay</code> &amp; <code>stdlib/roll_damping.lam</code> (<code>@grad</code> Kato/Ikeda/bilge-keel roll damping &amp; variational B-spline hull + bilge-keel co-design, <code>VJP vs FD = 3.35e-10</code>, <code>&zeta;<sub>roll</sub>: 0.0224 &rarr; 0.0844</code>, PR #194), and <code>lam_hullwave/prop_cad.lay</code> (<code>.lamp</code> NURBS B-spline fit &amp; watertight blade STL, PR #163); passive scalar VOF advection benchmarks (including 3D Geometric MYC-PLIC <code>0.41%</code> L1 / <code>p = 2.03</code>, PR #197) live in <code>lam_vof</code> (<code>vof1..vof3</code>).</li>
-        <li><strong>Archived solvers (omitted from matrix):</strong> Superseded solver packages are preserved under <code>archive/</code> (excluded from Bazel <code>//...</code> via <code>.bazelignore</code> and from <code>//:studio_lamps</code>): <code>archive/lam_urans</code> (superseded by <code>lam_les</code> &amp; <code>lam_interfoam</code> SDF <code>k-&omega; SST</code>), <code>archive/lam_wave_ib</code>, and <code>archive/lam_rankine</code> (both superseded by <code>lam_hullwave</code> + <code>hw_ad</code>).</li>
+        <li><strong>Archived solvers (omitted from matrix):</strong> Superseded solver packages are preserved under <code>archive/</code> (excluded from Bazel <code>//...</code> via <code>.bazelignore</code> and from <code>//:studio_lamps</code>): <code>archive/lam_urans</code> (superseded by <code>lam_les</code> &amp; <code>lam_interfoam</code> SDF <code>k-&omega; SST</code>), <code>archive/lam_wave_ib</code>, <code>archive/lam_rankine</code>, <code>archive/lam_kochin</code>, and <code>archive/lam_ad</code> (all superseded by <code>lam_hullwave</code> + <code>hw_ad</code>).</li>
         <li><strong>Hard bounds:</strong> <code>lam_interfoam</code> &amp; <code>lam_seakeeping (6DOF)</code> use CFL-adaptive VOF sub-stepping (<code>2..16</code> MULES subcycles / <code>1..8</code> PLIC pairs, unclipped up to <code>Co<sub>face</sub> &le; 2.64</code>), point-implicit momentum &amp; air-phase stabilization, an overflow guard at <code>&plusmn;2.5 &Delta;x/&Delta;t</code>, and on-GPU diagnostics (<code>if6_cfl_diag</code>, <code>if6_sdf_cfl_diag</code>, <code>sk6_cfl_diag</code>), verified fault-free at <code>U = 10&ndash;15 m/s</code> (<code>0</code> clip hits, <code>|dVol| &le; 0.5%</code>).</li>
       </ul>
     </div>
@@ -663,84 +662,28 @@ const SOLVERS = [
     short: "hydro",
     shortSub: "Hydrostatics",
     name: "lam_hydro",
-    sub: "3D section hydrostatics & 2-DOF equilibrium",
+    sub: "Closed-mesh SE(3) hydrostatics & 2-DOF equilibrium",
     files: "lam_hydro/hydrostatics.{lam,lay}",
     runTime: "~6 ms",
-    runWhat: "4k GZ (Metal)",
-    speedDetail: "Apple M4 Max Metal GPU (df64): 4,096-angle 2-DOF GZ curve (g5_batch_2dof_eq) takes 5.18 ms GPU / 5.79 ms wall (47.3 ms on 1-core C99). Single m2_hull_equilibrium (S=31, F64) takes ~15 ms.",
-    geomDetail: "Cross-section 2D polygons (8 vertices/station): runtime [S] stations for g2/g4/m1/m2; fixed 9 stations for g3/g5/g6 register root-finders.",
-    forceDetail: "Polygon-exact ∇, CB, BM_L, GZ(φ), AVS, and static/prescribed-load sinkage & trim (2.7e-16 vs. Scribanti box barge).",
-    caveat: "8-vertex polygons lose ~2.8% volume on smooth curved hulls (Wigley). Light-draft m2 equilibrium convergence and g5/g6 bracket certification were hardened in PR #67.",
+    runWhat: "GZ curve (Metal)",
+    speedDetail: "Apple M4 Max Metal GPU (df64) & 1-core C99: closed outward MeshTri[F64] + SE(3) RigidPose[F64] 3D Divergence & 2D Green's Theorem integration (hydro_mesh_eval, hydro_mesh_eq_1dof, hydro_mesh_eq_2dof, hydro_mesh_gz_curve, hydro_mesh_stability).",
+    geomDetail: "Arbitrary closed outward-CCW triangle meshes (MeshTri[F64], or F32 widened on GPU via hydro_mesh_widen_f32) under canonical SE(3) RigidPose[F64] — monohulls, multihulls, SWATHs, bulbs & moonpools with zero station-polygon truncation.",
+    forceDetail: "Mesh-exact ∇, CB, S_wet, A_wp, CF, BM_T, BM_L, GZ(φ), GM_T0, AVS, and static/prescribed-load sinkage & trim (2.4e-16 vs. Scribanti box barge).",
+    caveat: "Requires closed outward-oriented meshes (volTotal > targetVol > 0, enforced via faultBits). Balances static or externally prescribed loads only.",
     cells: {
-      poly:     ["ok", "2D station polygons (8 verts/stn; 9 fixed or runtime [S])."],
-      d0:       ["ok", "Fixed waterline / heel / pitch evaluation (g1, g2, g4, m1)."],
-      d1:       ["ok", "1-DOF sinkage equilibrium via x.solves IFT (g3)."],
-      d2:       ["ok", "2-DOF sinkage + trim equilibrium (g5, g6, m2_hull_equilibrium)."],
-      heel:     ["ok", "Parallel [H]-thread free-trim heel & GZ stability sweeps (g5, g6)."],
-      adpos:    ["ok", "@grad wrt heel, pitch, waterline, and equilibrium loads."],
-      adshp:    ["ok", "@grad wrt station polygon vertices."],
+      poly:     ["ok", "Closed outward MeshTri[F64] triangle meshes (arbitrary NT & topology, SE(3) RigidPose)."],
+      d0:       ["ok", "Fixed SE(3) pose evaluation: V, CB, S_wet, A_wp, CF, BM_T, BM_L (hydro_mesh_eval)."],
+      d1:       ["ok", "1-DOF heave equilibrium via Solver.converge IFT (hydro_mesh_eq_1dof)."],
+      d2:       ["ok", "2-DOF heave + pitch equilibrium with exact waterplane Jacobian (hydro_mesh_eq_2dof)."],
+      heel:     ["ok", "Parallel [H]-thread free-trim heel & GZ stability sweeps (hydro_mesh_gz_curve, hydro_mesh_stability)."],
+      adpos:    ["ok", "@grad wrt SE(3) RigidPose (cg, pivot, quat) and equilibrium loads (-dVol/dz = A_wp)."],
+      adshp:    ["ok", "@grad wrt all mesh triangle vertices (hydro_mesh_eval, hydro_mesh_eq_1dof, hydro_mesh_eq_2dof)."],
       zero_spd: ["ok", "Zero-speed calm-water flotation, trim, and large-angle capsize GZ."],
       freesurf: ["pt", "Flat hydrostatic waterplane only (no dynamic surface waves)."],
-      hydr:     ["ok", "Polygon-exact ∇, CB, BM_L, GZ (2.7e-16 vs. Scribanti barge)."],
-      sqtr:     ["pt", "Exact static or externally prescribed lift/moment sinkage & trim (no internal hydrodynamics; light-draft m2 hardened in PR #67)."],
-      val_efd:  ["pt", "Static hull geometry tables: Southampton NPL 10-model R71 (Cb < 4%, slenderness < 1.5%), R/V Athena 5365, DSYHS Sysser 01/16/19/20 (LCB 0.0–0.6 mm, 30° heel dV ≤ 1.9e-16), Series 60, ITTC S-175 (0.07% Lpp LCB), and Fridsma A (8-vtx clips 2.2–4.5% on flat/chine hulls, PR #145)."],
-      val_ref:  ["ok", "Exact Scribanti (1904) box barge GZ(5–25°) & BM_L (2.7e-16), analytical Wigley (H1), and central-FD @grad parity."],
-    },
-  },
-  {
-    id: "kochin",
-    family: "pot",
-    short: "kochin",
-    shortSub: "Wave Drag",
-    name: "lam_kochin",
-    sub: "Havelock wave drag & Kelvin wake",
-    files: "lam_kochin/kochin.{lam,lay}, kochin_core.{lam,lay}",
-    runTime: "~5 ms",
-    runWhat: "256p + wake (Metal)",
-    speedDetail: "Apple M4 Max Metal GPU (df64): 256 curved panels + 32 wakes × 1,024 modes (k3: 2.02 ms GPU / 2.37 ms wall) + 4,096-pt Kelvin wake (k5: 2.52 ms GPU / 2.89 ms wall) = 4.5 ms GPU / 5.3 ms wall total (952 ms 1-core C99).",
-    geomDetail: "Curved 3D quadrilateral body panels (3×3 Gauss–Legendre) + 3D trailing-edge lifting-wake segments; supports ySym and transom-stern hollow transfer.",
-    forceDetail: "Linearized inviscid Havelock wave resistance R_W (matches exact Michell integral to 0.38% on thin Wigley), catamaran interference τ, and 2D Kelvin free-surface wake elevation ζ (k5 amplitude & phase fixed on main).",
-    caveat: "Inviscid thin-ship / linearized free-surface theory only: no viscous/frictional drag, no form/separation drag, no dynamic squat/trim (F_z, M_y), and no wave breaking.",
-    cells: {
-      quad:     ["ok", "Curved 3D quad panels with 3×3 Gauss–Legendre quadrature."],
-      wake:     ["ok", "3D trailing-edge lifting-wake segments (Fourier–Laplace integral)."],
-      d0:       ["ok", "Fixed rigid attitude and forward speed."],
-      adshp:    ["ok", "All 5 kernels (k1..k5) are @grad differentiable."],
-      calm_fwd: ["ok", "Steady forward speed in calm water (flat incident surface)."],
-      freesurf: ["pt", "Linearized Kelvin/Havelock free surface (wave radiation, no breaking)."],
-      liftwake: ["ok", "Explicit 3D trailing lifting-wake segments integrated into Kochin spectrum."],
-      cfoil:    ["ok", "Submerged lifting hydrofoils with trailing wakes."],
-      rw:       ["ok", "Matches exact Michell integral within 0.38% on thin Wigley (B/L=0.02); qualitative on fuller hulls."],
-      zeta:     ["ok", "2D Kelvin free-surface ship wake ζ(x,y) (2× amplitude & 90° phase fixed in PR #48)."],
-      val_efd:  ["tr", "Tested vs. Kajitani (1983) Wigley (0.45–1.85×), Molland (1994) NPL 4b cat τ (≤15% gate), Ratcliffe (2007) Athena (-21%..-25% Fn≥0.53, 0.8% Cw at Fn=0.62), Series 60 & DSYHS 01/16 (2–5× wide-hull thin-ship breakdown, PR #145)."],
-      val_ref:  ["ok", "Exact Michell (1898) thin Wigley (≤0.38%), closed-form panel integral (A1), k5 energy flux & 2D Kelvin Green's fn, and Chine port-regression (≤2%)."],
-    },
-  },
-  {
-    id: "kochin_ad",
-    family: "pot",
-    short: "kochin_ad",
-    shortSub: "Wave AD",
-    name: "kochin_ad (lam_ad)",
-    sub: "Reverse-mode AD Kochin shape gradients",
-    files: "lam_ad/kochin_ad.{lam,lay}",
-    runTime: "~14 ms",
-    runWhat: "3k-DOF grad (Metal)",
-    speedDetail: "Apple M4 Max Metal GPU (df64): single full reverse-mode gradient wrt all 3,072 vertex coords (ad1: 2.40 ms GPU / 2.96 ms wall + ad2: 9.86 ms GPU / 11.25 ms wall) = 12.3 ms GPU / 14.2 ms wall (~0.15 s GPU compute for 10 L-BFGS evals; CLI script optimize_hull_ad.py with subprocess/disk I/O + FD check runs 10 iters in 23.1 s).",
-    geomDetail: "Same curved 3D quad panels + wakes as lam_kochin (F64 or native F32).",
-    forceDetail: "Exact reverse-mode gradients ∂R_W / ∂x_vertex (2.55e-7–5.07e-7 vs. 64-bit central FD) plus panel-coeff and wake-segment adjoints.",
-    caveat: "Same inviscid linearized-theory limits as lam_kochin; unconstrained wave-drag optimization can exploit potential-flow blind spots. Keep coords near origin when using kochinCoeffsRwF32.",
-    cells: {
-      quad:     ["ok", "Curved 3D quad panels (F64 or native F32)."],
-      wake:     ["ok", "3D trailing-edge lifting-wake segments."],
-      d0:       ["ok", "Fixed speed & attitude during gradient evaluation."],
-      adshp:    ["ok", "Single-pass reverse-mode @grad to all 12P vertex coords, coeffs, and wakes."],
-      calm_fwd: ["ok", "Steady calm-water wave-drag shape optimization."],
-      freesurf: ["pt", "Linearized Kelvin/Havelock free surface."],
-      liftwake: ["ok", "Differentiates through 3D trailing lifting-wake segments."],
-      cfoil:    ["ok", "Includes main/aft submerged hydrofoils for hull–foil wave cancellation."],
-      rw:       ["ok", "Same primal R_W as lam_kochin + exact ∂R_W/∂x (2.5e-7 vs. FD64)."],
-      val_ref:  ["ok", "Primal parity vs. k4 & Chine (3.5e-7–6.4e-7) + reverse-mode @grad within 2.55e-7 of 64-bit central FD across hull & foil vertices (AD1)."],
+      hydr:     ["ok", "Mesh-exact ∇, CB, S_wet, A_wp, BM_T, BM_L, GZ (2.4e-16 vs. Scribanti barge)."],
+      sqtr:     ["pt", "Exact static or externally prescribed lift/moment sinkage & trim (no internal hydrodynamics)."],
+      val_efd:  ["pt", "Static hull geometry tables: Southampton NPL 10-model R71 (Cb 0.045%, slenderness 0.30%), Hummingbird (0.00% vol/LCB, 0.01% BM_L), DSYHS Sysser 01/16/19/20 (0.02%–0.93% vol, 30° heel dV ≤ 1.9e-16), Series 60 (1.11%), ITTC S-175 (0.04% vs Capytaine), and Fridsma A (0.01%)."],
+      val_ref:  ["ok", "Exact Scribanti (1904) box barge GZ(5–25°) & BM_T/BM_L (2.4e-16), smooth analytical Wigley (<0.06%), and exhaustive central-FD @grad parity (med_rel 1.2e-11..1.1e-10)."],
     },
   },
   {

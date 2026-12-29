@@ -65,6 +65,7 @@ def test_registry_is_complete() -> None:
     for suite in reg.SUITES:
         assert suite.tier in ("fast", "full"), suite.id
         assert suite.vv in reg.VV_KINDS, f"{suite.id}: unknown vv category {suite.vv}"
+        assert suite.test_role in reg.ROLE_KINDS, f"{suite.id}: unknown test_role {suite.test_role}"
         assert not (suite.json_flag and suite.result_path), f"{suite.id}: give json_flag or result_path, not both"
         if suite.tier == "fast":
             assert suite.no_metal_args is not None, f"{suite.id}: a fast suite must run without Metal"
@@ -80,6 +81,14 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["interfoam_dambreak"].val_tier == reg.VAL_TIER_UNIT
     assert reg.by_id()["journee"].val_tier == reg.VAL_TIER_BENCHMARK
     assert reg.by_id()["self_propulsion"].val_tier == reg.VAL_TIER_SUBSYSTEM
+    # Test-role hygiene separates regression-stability suites from algorithm-verification and empirical-validation suites.
+    assert reg.by_id()["high_speed_cfl"].test_role == reg.ROLE_REGRESSION
+    assert reg.by_id()["mms_consistency"].test_role == reg.ROLE_ALGORITHM
+    assert reg.by_id()["journee"].test_role == reg.ROLE_VALIDATION
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        sc.cmd_list(argparse.Namespace(vv="", role=reg.ROLE_REGRESSION))
+    assert "high_speed_cfl" in out.getvalue() and "journee" not in out.getvalue(), out.getvalue()
     for script, why in reg.EXCLUDED.items():
         assert why.strip(), f"{script} is excluded without a reason"
     print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")
@@ -215,7 +224,7 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
     assert "| E4 bound |" in near_md and "GCI ±1.2%; shift ±0.3%" in near_md, near_md
     assert "GCI ±0.5%" in near_md, near_md
-    # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema v1 fails clearly in render().
+    # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema < sc.SCHEMA fails clearly in render().
     bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
     bad_sum = sc.summarize([bad_suite])
     assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}

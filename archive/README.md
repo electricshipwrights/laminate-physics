@@ -5,6 +5,8 @@ These solver packages are preserved for historical reference but have been super
 - **`archive/lam_urans`** — Single-phase 3D HRR-D3Q19 LBM + SA-noft2 URANS. Superseded by `lam_les` (faster, DNS-validated 3D TGV, tighter tip-vortex wakes, higher SDF foil `L/D`) and `lam_interfoam` SDF + Menter (2003) `k-ω SST` (EFD-validated 2D/3D viscous hydrofoils and hulls).
 - **`archive/lam_wave_ib`** — Linearized Dawson free-surface 3D SDF cut-cell potential solver (`nx ≤ 512`). Superseded by `lam_hullwave` (faster, nonlinear free surface, 6-DOF, dry-transom BC, WLS, VLM foils) and `lam_hullwave/hullwave_grad{,_2dof}.lay` (differentiable nonlinear 0/2-DOF `@grad` shape optimization without 20–38% upwind damping).
 - **`archive/lam_rankine`** — Linearized Dawson free-surface panel BEM (`r1..r5`). Superseded by `lam_hullwave` + `hullwave_grad{,_2dof}.lay` (nonlinear free surface directly on CAD/SDF bricks without surface-panel meshing, better Wigley/CAD EFD, no `Fn ≥ 0.45` trim/sinkage breakdown).
+- **`archive/lam_kochin`** — Linearized thin-ship (Michell/Havelock) far-field wave resistance and Kelvin wake (`k1..k5`). Superseded by `lam_hullwave` (fast GPU 3D nonlinear free surface, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnel guard, without thin-ship 2–5× breakdown on full/wide hulls).
+- **`archive/lam_ad`** — Reverse-mode `@grad` thin-ship mesh-vertex wave drag (`kochin_ad.lay`, `ad0..ad2`, `kochinMeshRw`). Superseded by `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_hydro/hull_cad.lay` (end-to-end `@grad` nonlinear 2-DOF hull & foiling co-design with AP214 STEP export).
 
 `archive/` is listed in `.bazelignore` so Bazel `//...` ignores these packages cleanly.
 
@@ -12,12 +14,15 @@ These solver packages are preserved for historical reference but have been super
 
 Standalone fixture generators and render exporters belonging solely to archived solvers have also been moved here:
 
+- `archive/scripts/gen_lam_ad.py`
+- `archive/scripts/gen_lam_kochin.py`
+- `archive/scripts/gen_lam_rankine.py`
 - `archive/scripts/gen_lam_urans.py`
 - `archive/scripts/gen_lam_wave_ib.py`
-- `archive/scripts/gen_lam_rankine.py`
 - `archive/scripts/export_wave_ib_render_fields.py`
+- `archive/scripts/optimize_hull_ad.py`
 
-*(Validation helpers `scripts/validate_rankine_m2.py`, `scripts/validate_wave_ib.py`, and `scripts/run_urans_hydrofoil.py` remain in `scripts/` for now because active multi-solver literature/tandem-wake scripts import utility functions from them.)*
+*(Validation helpers `scripts/validate_kelvin_wake.py`, `scripts/validate_rankine_m2.py`, `scripts/validate_wave_ib.py`, and `scripts/run_urans_hydrofoil.py` remain in `scripts/` for now because active multi-solver literature/tandem-wake scripts import utility functions from them.)*
 
 ## Superseded Internal Kernels Still in Active `.lay` Files
 

@@ -103,6 +103,18 @@ APP_LABEL = {
     APP_PROPULSION: "Self-propelled marine vessel",
 }
 
+# Test-purpose roles separating fast regression-stability checks from algorithm-verification
+# accuracy/order checks and empirical validation (Oberkampf & Trucano 2002 §3.4.1-3.4.3).
+ROLE_REGRESSION = "regression_stability"
+ROLE_ALGORITHM = "algorithm_verification"
+ROLE_VALIDATION = "empirical_validation"
+ROLE_KINDS = (ROLE_REGRESSION, ROLE_ALGORITHM, ROLE_VALIDATION)
+ROLE_SHORT = {
+    ROLE_REGRESSION: "Regression",
+    ROLE_ALGORITHM: "Algorithm",
+    ROLE_VALIDATION: "Empirical",
+}
+
 
 def vv_for_ref(ref: str) -> str:
     """Default V&V category implied by a check's reference type."""
@@ -112,7 +124,7 @@ def vv_for_ref(ref: str) -> str:
 _SHARED = ("stdlib", "scripts/lam_sim.py", "laminate.toml")
 SOLVER_SOURCES = {
     "hydro": ("lam_hydro",),
-    "kochin": ("lam_kochin", "lam_ad", "lam_froude"),
+    "froude": ("lam_froude",),
     "hullwave": ("lam_hullwave", "lam_sdf_brick"),
     "hw_ad": ("lam_hullwave", "lam_hydro"),
     "prop": ("lam_hullwave",),
@@ -123,11 +135,11 @@ SOLVER_SOURCES = {
     "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
     "sk_ad": ("lam_seakeeping",),
     "geometry": ("lam_hydro", "lam_hullwave", "lam_sdf_brick"),
-    "multi": ("lam_hydro", "lam_kochin", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
+    "multi": ("lam_hydro", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
 }
 SOLVER_TITLE = {
     "hydro": "`lam_hydro` — hydrostatics",
-    "kochin": "`lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels",
+    "froude": "`lam_froude` — panel influence kernels",
     "hullwave": "`lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils",
     "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag and foil design",
     "prop": "`lam_hullwave` propeller and self-propulsion",
@@ -265,9 +277,16 @@ class Suite:
     vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
     val_tier: str = ""  # primary validation hierarchy tier for VV_VALIDATION suites: unit | benchmark | subsystem | system
     applications: tuple[str, ...] = field(default=())  # application pyramid(s) from APP_PYRAMIDS
+    role: str = ""  # test purpose: regression_stability | algorithm_verification | empirical_validation (default from vv)
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
     rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
+
+    @property
+    def test_role(self) -> str:
+        if self.role:
+            return self.role
+        return ROLE_VALIDATION if self.vv == VV_VALIDATION else ROLE_ALGORITHM
 
     @property
     def raw_path(self) -> str:
@@ -376,25 +395,6 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     continue  # same as the upright row above
                 yield absolute(f"hydro.dsyhs{sid}.lcb_heel{h['heel_deg']:g}", f"DSYHS Sysser {sid} LCB at {h['heel_deg']:g}° heel, free to trim and sink",
                                h["lcb_dsyhs_m"], h["lcb_ref_m"], units="m", solver="hydro")
-
-    ko = suites.get("kochin")
-    if ko:
-        for row in ko["series60_cb060"]:
-            fn = row["Fn"]
-            yield rel(f"kochin.series60.ct.{_fn_tag(fn)}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Ct_est_e3"], row["Ct_efd_e3"],
-                      solver="kochin", **res_t)
-        for row in ko["athena_5365_2007"]:
-            if row.get("Rt_rel_err") is None:
-                continue
-            fn = row["Fn"]
-            yield rel(f"kochin.athena.rt.{_fn_tag(fn)}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Rt_est_N"], row["Rt_efd_N"],
-                      units="N", solver="kochin", **res_t)
-        for bname, rows in ko["dsyhs"].items():
-            sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
-            for row in rows:
-                fn = row["Fn"]
-                yield info(f"kochin.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
-                           row["Rw_over_W_kochin_e3"], row["Rr_over_W_efd_e3"], solver="kochin")
 
     hw = suites.get("hullwave")
     if hw:
@@ -623,11 +623,6 @@ def hummingbird(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     target_source="scorecard_targets.hydrostatics_rel", **cross)
         yield bound("hb1.lcb", "HB-1 LCB, relative error vs OpenFOAM mesh", hy["err_lcb_rel"], "<=", t["hydrostatics_rel"], solver="hydro",
                     target_source="scorecard_targets.hydrostatics_rel", **cross)
-    ko = suites.get("kochin")
-    if ko:
-        yield rel("hb2.rt", "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)", ko["Rt_est_N"], ko["of_w6_m2_Fx_total_N"], t["resistance_rel"],
-                  units="N", solver="kochin", target_source="scorecard_targets.resistance_rel", **cross)
-        yield info("hb2.rw", "HB-2 catamaran wave resistance vs OpenFOAM pressure drag", ko["Rw_cat_N"], ko["of_w6_m2_Fx_pressure_N"], units="N", solver="kochin", **cross)
     hw = suites.get("hullwave")
     if hw:
         yield rel("hb3b.vol", "HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh", hw["V_cat_m3"], hw["of_V_cat_m3"], t["hydrostatics_rel"],
@@ -1263,11 +1258,11 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
 _HULL_BRICKS = ("series60_cb060", "dsyhs_sysser01", "kcs", "dtc", "kvlcc2", "fridsma_a")
 
 SUITES: tuple[Suite, ...] = (
-    # --- Rung 1: hydrostatics, thin-ship, panel kernels -------------------------------------
+    # --- Rung 1: hydrostatics and panel kernels ---------------------------------------------
     Suite(
         "m1",
-        "M1 analytic, hydrostatics, Kochin and AD gates",
-        "kochin",
+        "M1 analytic panel and hydrostatics gates",
+        "froude",
         "run_validation.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
@@ -1275,20 +1270,11 @@ SUITES: tuple[Suite, ...] = (
         extra_sources=("lam_hydro",),
     ),
     Suite(
-        "kelvin_wake",
-        "Kelvin wake elevation vs stationary phase and Green's function",
-        "kochin",
-        "validate_kelvin_wake.py",
-        no_metal_args=("--backend", "c"),
-        tier="fast",
-        vv=VV_CODE,
-    ),
-    Suite(
         "lit_potential",
-        "Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks",
+        "Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks",
         "multi",
         "validate_literature_suite.py",
-        args=("--only", "hydro,kochin,hullwave", "--backend", "metal"),
+        args=("--only", "hydro,hullwave", "--backend", "metal"),
         json_flag="--json-out",
         bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani", "npl4b"),
         extract=lit_potential,
@@ -1480,6 +1466,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_high_speed_cfl.py",
         bricks=("hummingbird", "usna_n15"),
         vv=VV_CODE,
+        role=ROLE_REGRESSION,
         extra_sources=("lam_seakeeping",),
     ),
     Suite(
@@ -1593,6 +1580,7 @@ SUITES: tuple[Suite, ...] = (
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.
 EXCLUDED: dict[str, str] = {
+    "validate_kelvin_wake.py": "archived solver (archive/lam_kochin)",
     "validate_rankine_m2.py": "archived solver (archive/lam_rankine)",
     "validate_wave_ib.py": "archived solver (archive/lam_wave_ib)",
     "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
