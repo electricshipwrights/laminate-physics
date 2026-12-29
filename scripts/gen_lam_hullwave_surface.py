@@ -343,14 +343,17 @@ def main():
                 f"{dtype.upper()} GPU compact hull cut-cell WLS query builder",
             )
 
-            # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification + catamaran tunnel guard!)
+            # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification + 6-DOF catamaran tunnel guard!)
             NQ = len(wls_queries)
             row_shape = np.zeros(NQ * 15, dtype=np.int32)
             aug_shape = np.zeros(NQ * 240, dtype=np.int32)
+            xG_id = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+            piv_id = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+            q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
             wls_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [wls_queries.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, radius_factor, 0.0, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, radius_factor, xG_id, piv_id, q_id, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls = wls_out.reshape(NQ, 14)
@@ -417,7 +420,7 @@ def main():
             wls_unguarded, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, 3.2, 0.0, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, 3.2, xG_id, piv_id, q_id, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls_ug = wls_unguarded.reshape(NQ, 14)
@@ -426,7 +429,7 @@ def main():
             wls_cat_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, 3.2, demi_off_cat, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, 3.2, xG_id, piv_id, q_id, demi_off_cat, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls_cat = wls_cat_out.reshape(NQ, 14)
@@ -463,7 +466,7 @@ def main():
             wls_opp_ug, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [q_opp.ravel(), phi_opp.ravel(), cut_cat.ravel(), eta.ravel(), phiS_opp.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, 3.2, 0.0, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, 3.2, xG_id, piv_id, q_id, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             assert abs(wls_opp_ug.reshape(NQ, 14)[0, 0] - pv_k) > 0.2, (
@@ -472,17 +475,100 @@ def main():
             wls_opp_g, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [q_opp.ravel(), phi_opp.ravel(), cut_cat.ravel(), eta.ravel(), phiS_opp.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, 3.2, demi_off_cat, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, 3.2, xG_id, piv_id, q_id, demi_off_cat, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             assert abs(wls_opp_g.reshape(NQ, 14)[0, 0] - pv_k) < (2e-3 if as_f32 else 1e-10), (
                 "Expected crossOpp guard to block opposite-demihull outboard jump!"
             )
-            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery + catamaran demihullOffset={demi_off_cat} guard verified")
+
+            # Verify exact 6-DOF rotated+swayed+rolled body-frame centerplane guard (`roll=14 deg, yaw=18 deg, sway=+0.08 m`):
+            roll_6 = math.radians(14.0)
+            yaw_6 = math.radians(18.0)
+            qr_6 = np.array([math.cos(0.5 * roll_6), math.sin(0.5 * roll_6), 0.0, 0.0], dtype=np.float64)
+            qy_6 = np.array([math.cos(0.5 * yaw_6), 0.0, 0.0, math.sin(0.5 * yaw_6)], dtype=np.float64)
+            # q_6dof = q_yaw * q_roll
+            q_6dof = np.array([
+                qy_6[0] * qr_6[0] - qy_6[1] * qr_6[1] - qy_6[2] * qr_6[2] - qy_6[3] * qr_6[3],
+                qy_6[0] * qr_6[1] + qy_6[1] * qr_6[0] + qy_6[2] * qr_6[3] - qy_6[3] * qr_6[2],
+                qy_6[0] * qr_6[2] - qy_6[1] * qr_6[3] + qy_6[2] * qr_6[0] + qy_6[3] * qr_6[1],
+                qy_6[0] * qr_6[3] + qy_6[1] * qr_6[2] - qy_6[2] * qr_6[1] + qy_6[3] * qr_6[0],
+            ], dtype=np.float64)
+            qw, qx, qy, qz = q_6dof
+            R_6 = np.array([
+                [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy)],
+                [2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)],
+                [2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)],
+            ], dtype=np.float64)
+            eY_6 = R_6[:, 1]
+            xG_6dof = np.array([0.02, 0.08, -0.02], dtype=np.float64)
+            piv_6dof = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+            phi_6 = phi.copy()
+            phiS_6 = phiS.copy()
+            for i_c in range(Nx):
+                for j_c in range(Ny):
+                    eij_c = float(eta[i_c, j_c])
+                    p_top = np.array([float(x[i_c]), float(y[j_c]), eij_c])
+                    yb_top = float(np.dot(eY_6, p_top - xG_6dof) + piv_6dof[1])
+                    jump_top = 10.0 if yb_top > demi_off_cat else (-15.0 if yb_top < -demi_off_cat else 0.0)
+                    phiS_6[i_c, j_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), eij_c)[0] + jump_top
+                    for k_c in range(Nz - 1):
+                        pz_c = -h_depth + (float(sig[k_c]) + 1.0) * (eij_c + h_depth)
+                        p_nd = np.array([float(x[i_c]), float(y[j_c]), pz_c])
+                        yb_nd = float(np.dot(eY_6, p_nd - xG_6dof) + piv_6dof[1])
+                        jump_nd = 10.0 if yb_nd > demi_off_cat else (-15.0 if yb_nd < -demi_off_cat else 0.0)
+                        phi_6[i_c, j_c, k_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), pz_c)[0] + jump_nd
+            q_6_arr = np.zeros((4, 8), dtype=np.float64)
+            ex_6 = []
+            for qi_c, (pb_c, nb_body_raw) in enumerate([
+                (np.array([-0.02, +0.14, -0.26]), np.array([-0.75, -0.45, -0.48])),  # starboard inboard tunnel
+                (np.array([-0.03, -0.14, -0.26]), np.array([-0.75, +0.45, -0.48])),  # port inboard tunnel
+                (np.array([-0.02, +0.18, -0.26]), np.array([-0.75, +0.45, -0.48])),  # starboard outboard (+10)
+            ]):
+                pw_c = xG_6dof + R_6 @ (pb_c - piv_6dof)
+                nb_w = R_6 @ (nb_body_raw / np.linalg.norm(nb_body_raw))
+                pv_c, gv_c, Hv_c = harm_phi_grad_hess(float(pw_c[0]), float(pw_c[1]), float(pw_c[2]))
+                if float(pb_c[1]) > demi_off_cat:
+                    pv_c += 10.0
+                elif float(pb_c[1]) < -demi_off_cat:
+                    pv_c -= 15.0
+                q_6_arr[qi_c, 0:3] = pw_c
+                q_6_arr[qi_c, 3:6] = nb_w
+                q_6_arr[qi_c, 6] = float(np.dot(gv_c, nb_w))
+                q_6_arr[qi_c, 7] = 1.0
+                ex_6.append((pv_c, gv_c, Hv_c @ nb_w))
+            # World-frame identity pose MUST be corrupted by rotated outboard jumps:
+            wls_6_world, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [q_6_arr.ravel(), phi_6.ravel(), cut_cat.ravel(), eta.ravel(), phiS_6.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, xG_id, piv_id, q_id, demi_off_cat, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            assert abs(wls_6_world.reshape(NQ, 14)[0, 0] - ex_6[0][0]) > 0.5, (
+                "Expected world-frame guard to bleed across rotated 6-DOF catamaran demihull!"
+            )
+            # Exact 6-DOF body-frame pose MUST recover exact degree-3 harmonic potential & gradient:
+            wls_6_out, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [q_6_arr.ravel(), phi_6.ravel(), cut_cat.ravel(), eta.ravel(), phiS_6.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, xG_6dof, piv_6dof, q_6dof, demi_off_cat, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls_6 = wls_6_out.reshape(NQ, 14)
+            for qi_c in range(3):
+                assert round(wls_6[qi_c, 13]) == 1, f"6-DOF catamaran WLS {dtype} q={qi_c} failed!"
+                pv_c, gv_c, _ = ex_6[qi_c]
+                tol_c = 2e-3 if as_f32 else 1e-10
+                assert abs(wls_6[qi_c, 0] - pv_c) < tol_c and float(np.linalg.norm(wls_6[qi_c, 1:4] - gv_c)) < tol_c, (
+                    f"6-DOF catamaran WLS {dtype} q={qi_c} mismatch: got phi={wls_6[qi_c, 0]} vs {pv_c}"
+                )
+            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery + 6-DOF body-frame catamaran demihullOffset={demi_off_cat} guard verified")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
             j_wr = [encode_wls_result(row, as_f32) for row in wls]
             j_wq_cat = [encode_wls_query(row, as_f32) for row in cat_queries]
             j_wr_cat = [encode_wls_result(row, as_f32) for row in wls_cat]
+            j_wq_6 = [encode_wls_query(row, as_f32) for row in q_6_arr]
+            j_wr_6 = [encode_wls_result(row, as_f32) for row in wls_6]
             j_cut_cat = [encode_cutcell_data(row, as_f32) for row in cut_cat.reshape(N, 20)]
             problems.append({
                 "id": f"hw_wls_eval_{dtype}",
@@ -491,18 +577,31 @@ def main():
                     {
                         "in": [j_wq, j_phi, j_cut, j_eta, j_phiS, j_x, j_y, j_sig,
                                encode_int_buf(row_shape), encode_int_buf(aug_shape),
-                               jflt(h_depth, as_f32), jflt(radius_factor, as_f32), jflt(0.0, as_f32), j_dims3],
+                               jflt(h_depth, as_f32), jflt(radius_factor, as_f32),
+                               jvec3(xG_id, as_f32), jvec3(piv_id, as_f32), jquat(q_id, as_f32),
+                               jflt(0.0, as_f32), j_dims3],
                         "out": j_wr,
                     },
                     {
                         "in": [j_wq_cat, encode_float_buf(phi_cat, as_f32), j_cut_cat, j_eta,
                                encode_float_buf(phiS_cat, as_f32), j_x, j_y, j_sig,
                                encode_int_buf(row_shape), encode_int_buf(aug_shape),
-                               jflt(h_depth, as_f32), jflt(3.2, as_f32), jflt(demi_off_cat, as_f32), j_dims3],
+                               jflt(h_depth, as_f32), jflt(3.2, as_f32),
+                               jvec3(xG_id, as_f32), jvec3(piv_id, as_f32), jquat(q_id, as_f32),
+                               jflt(demi_off_cat, as_f32), j_dims3],
                         "out": j_wr_cat,
                     },
+                    {
+                        "in": [j_wq_6, encode_float_buf(phi_6, as_f32), j_cut_cat, j_eta,
+                               encode_float_buf(phiS_6, as_f32), j_x, j_y, j_sig,
+                               encode_int_buf(row_shape), encode_int_buf(aug_shape),
+                               jflt(h_depth, as_f32), jflt(3.2, as_f32),
+                               jvec3(xG_6dof, as_f32), jvec3(piv_6dof, as_f32), jquat(q_6dof, as_f32),
+                               jflt(demi_off_cat, as_f32), j_dims3],
+                        "out": j_wr_6,
+                    },
                 ],
-                "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + catamaran tunnel guard)",
+                "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + 6-DOF body-frame catamaran tunnel guard)",
             })
 
             # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
@@ -609,7 +708,7 @@ def main():
             wls_hull_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cq.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
-                 h_row_shape, h_aug_shape, h_depth, radius_factor, 0.0, np.array([Nx, Ny, Nz])],
+                 h_row_shape, h_aug_shape, h_depth, radius_factor, xG_id, piv_id, q_id, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NH, NQ15=NH * 15, NQ240=NH * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls_hull = wls_hull_out.reshape(NH, 14)

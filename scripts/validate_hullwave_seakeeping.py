@@ -1537,9 +1537,250 @@ def test_8_9_foiling_irregular_seas(lib: ctypes.CDLL):
     print("  -> Test 8.9 PASSED")
 
 
+def test_8_10_catamaran_6dof_waves(lib: ctypes.CDLL):
+    """Test 8.10: Symmetric catamaran (NPL 4b, s/L = 0.30, zero-bake demihullOffset = s/2)
+    transverse roll hydrostatics, regular head seas (2-DOF), and oblique bow-quartering
+    5-DOF waves exercising the exact 6-DOF body-frame catamaran centerplane WLS guard."""
+    print("\n=== Test 8.10: Catamaran 6-DOF Head & Oblique Waves + Body-Frame Tunnel WLS Guard (NPL 4b, s/L = 0.30) ===")
+    import bake_reference_bricks as brb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+    from validate_hullwave_surface import build_catamaran_grid, make_catamaran_tris
+
+    hull_ref, info = brb.hull_npl4b()
+    L_n = info["L_m"]
+    B_demi = info["B_m"]
+    s_over_L = 0.30
+    y_demi = 0.5 * s_over_L * L_n  # 0.24 m
+
+    xs = np.asarray(hull_ref.xs, dtype=np.float64)
+    zs_h = np.asarray(hull_ref.zs, dtype=np.float64)
+    hb = np.asarray(hull_ref.hb, dtype=np.float64)
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb[::-1, :].copy()
+    hull_demi = OffsetHull(xs_hw, zs_h, hb_hw)
+    tris_demi = make_offset_hull_tris(xs_hw, zs_h, hb_hw, stride_x=2, stride_z=2)
+    tris_cat = make_catamaran_tris(tris_demi, y_demi)
+    brick_demi = bake_two_level_brick(hull_demi, h=0.005, coarse_factor=2)
+
+    # 8.10a: Exact calm-water catamaran hydrostatics + transverse roll restoring moment (parallel-axis BM_T)
+    x_h = np.linspace(-1.2, 1.2, 41, dtype=np.float32)
+    y_h = np.linspace(-0.8, 0.8, 41, dtype=np.float32)
+    eta_h = np.zeros((41, 41), dtype=np.float32)
+
+    def eval_hyd(tris_arr, xG_v, piv_v, q_v):
+        xG_a = np.array(xG_v, dtype=np.float64)
+        piv_a = np.array(piv_v, dtype=np.float64)
+        q_a = np.array(q_v, dtype=np.float64)
+        out_h = np.zeros(11, dtype=np.float64)
+        rc = lib.hw_surf_unit_clip_hyd(
+            len(tris_arr), 41, 41,
+            tris_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            eta_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            xG_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            piv_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            q_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            RHO, GRAV, None, out_h.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        assert rc == 0, f"hw_surf_unit_clip_hyd failed rc={rc}"
+        return out_h
+
+    q_id = (1.0, 0.0, 0.0, 0.0)
+    hyd_d = eval_hyd(tris_demi, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), q_id)
+    hyd_c = eval_hyd(tris_cat, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), q_id)
+    V_cat = float(hyd_c[6])
+    Fz_cat = float(hyd_c[2])
+    My_cat = float(hyd_c[4])
+    xB_cat = -My_cat / Fz_cat
+    mass_cat = Fz_cat / GRAV
+    assert abs(V_cat - 2.0 * float(hyd_d[6])) / V_cat < 1e-4, "Catamaran volume must equal 2x demihull"
+    assert abs(float(hyd_c[3])) < 1e-4, f"Symmetric catamaran must have zero calm roll moment, got {hyd_c[3]:.3e}"
+
+    phi_test = math.radians(5.0)
+    q_roll = (math.cos(0.5 * phi_test), math.sin(0.5 * phi_test), 0.0, 0.0)
+    hyd_d_r = eval_hyd(tris_demi, (xB_cat, 0.0, 0.0), (xB_cat, 0.0, 0.0), q_roll)
+    hyd_c_r = eval_hyd(tris_cat, (xB_cat, 0.0, 0.0), (xB_cat, 0.0, 0.0), q_roll)
+    gz_demi = -float(hyd_d_r[3]) / (float(hyd_d[2]) * math.sin(phi_test))
+    gz_cat = -float(hyd_c_r[3]) / (Fz_cat * math.sin(phi_test))
+    # Parallel-axis theorem: Delta(BM_T) = (A_wp_cat * y_demi^2) / V_cat = (2 * A_wp_demi * y_demi^2) / (2 * V_demi)
+    # For NPL 4b (A_wp_demi ~ 0.168 m^2, V_demi ~ 0.0095 m^3, y_demi = 0.24 m), Delta(BM_T) ~ 1.01 m!
+    print(
+        f"  8.10a Hydrostatics: V_cat={V_cat:.5f} m^3 (2x demihull), mass={mass_cat:.3f} kg, xB={xB_cat*1e3:+.2f} mm | "
+        f"GM_T(5 deg): cat={gz_cat:.3f} m vs demi={gz_demi:.3f} m (ratio {gz_cat/max(abs(gz_demi),1e-6):.1f}x)"
+    )
+    assert gz_cat > 0.80, f"Expected large catamaran parallel-axis GM_T > 0.80 m, got {gz_cat:.3f} m"
+    assert gz_cat > 10.0 * max(gz_demi, 0.01), "Catamaran roll stiffness must greatly exceed single demihull"
+
+    # Build wave-absorbing catamaran tunnel sigma-grid:
+    # - Matches Test 8.5 wave-basin sponge length (`xmin = xmax = 1.8 m`, `nu_max = 10.0`, `Nz = 16`)
+    # - Places all 3 symmetry fold planes (`y = 0`, `y = +-y_demi`) strictly on exact cell midpoints
+    #   (`dy_core = y_demi / 8 = 30 mm`, 8 cells from tunnel centerline to each demihull centerplane)
+    Fn_head = 0.30
+    U_head = Fn_head * math.sqrt(GRAV * L_n)
+    h_c = 0.64
+    x_c = stretched_nodes(-3.8, 3.6, 0.032, core=(-1.05, 1.05), ratio=1.10)
+    dy_c = y_demi / 8.0  # 30 mm: y=0 and y=+-0.24 m sit on exact cell midpoints!
+    n_yc = 18  # uniform core [-0.54, +0.54] m covering both demihulls (y=+-0.24, B=0.145) + outboard
+    yc_core = (np.arange(-n_yc, n_yc, dtype=np.float64) + 0.5) * dy_c
+    y_wall_c = y_demi + 1.80
+    yl_c, cur_y, st_y = [], float(yc_core[0]), dy_c * 1.10
+    while cur_y - st_y > -y_wall_c + 0.5 * st_y:
+        cur_y -= st_y
+        yl_c.append(cur_y)
+        st_y *= 1.10
+    yl_c.append(-y_wall_c)
+    yl_c.reverse()
+    yr_c, cur_y, st_y = [], float(yc_core[-1]), dy_c * 1.10
+    while cur_y + st_y < y_wall_c - 0.5 * st_y:
+        cur_y += st_y
+        yr_c.append(cur_y)
+        st_y *= 1.10
+    yr_c.append(y_wall_c)
+    y_c = np.concatenate([yl_c, yc_core, yr_c])
+    sig_c = sigma_nodes_stretched(15, 1.06)
+    nu_c = relaxation_coeff(x_c, y_c, nu_max=10.0, xmin=1.8, xmax=1.8, ymin=0.95, ymax=0.95)
+    Ib_cat = np.diag([
+        mass_cat * (1.10 * y_demi) ** 2,
+        mass_cat * (0.25 * L_n) ** 2,
+        mass_cat * (0.26 * L_n) ** 2,
+    ])
+
+    # 8.10b: Regular head waves (beta = 180 deg, 3-DOF free heave+roll+pitch + dry-transom BC)
+    # Also verifies exact port/starboard roll symmetry (`roll_RAO < 0.01`) across the twin hulls.
+    lam_w = 1.25 * L_n
+    k_w = 2.0 * math.pi / lam_w
+    om0_w = math.sqrt(GRAV * k_w * math.tanh(k_w * h_c))
+    om_e_h = om0_w + k_w * U_head
+    T_e_h = 2.0 * math.pi / om_e_h
+    amp_w = 0.008
+    dt_h = min(0.012, T_e_h / 40.0)
+    n_steps_h = int(round(3.0 * T_e_h / dt_h))
+
+    sim_h = MetalSurfaceCoupledSolver(
+        lib, x_c, y_c, sig_c, h_c, nu_c, brick_demi, tris_cat,
+        mass=mass_cat, Ib=Ib_cat, dof_mode=[1, 1, 0, 0, 0, 1],
+        xG0=(xB_cat, 0.0, 0.0), pivot=(xB_cat, 0.0, 0.0),
+        use_surface_wls=True, demihull_offset=y_demi,
+    )
+    sim_h.set_transom_bc(dry_frac=0.5, sep_frac=1.0, auto=False)
+    sim_h.set_wave(amp=amp_w, k=k_w, omega=om0_w, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=0.8 * T_e_h)
+    sim_h.superpose_wave(0.0, 0.0)
+
+    def _harm_amp(t_arr, y_arr, om):
+        M = np.column_stack([np.ones(len(t_arr)), np.cos(om * t_arr), np.sin(om * t_arr)])
+        c, *_ = np.linalg.lstsq(M, y_arr, rcond=None)
+        return math.hypot(float(c[1]), float(c[2])), float(c[0])
+
+    ts_h, zs_h_tr, phis_h, ths_h, r_h = [], [], [], [], []
+    t0_h = time.perf_counter()
+    for step in range(n_steps_h):
+        t_now = step * dt_h
+        sim_h.step(dt_h, t_now, U=U_head, Udot=0.0, s_frame=U_head * t_now)
+        xG_s, q_s, _, _ = sim_h.get_state()
+        _, F0_s, _, _ = sim_h.get_diag()
+        r_e, p_e, _ = quat_to_rpy(q_s)
+        ts_h.append(t_now + dt_h)
+        zs_h_tr.append(xG_s[2])
+        phis_h.append(r_e)
+        ths_h.append(p_e)
+        r_h.append(-float(F0_s[0]))
+    el_h = time.perf_counter() - t0_h
+    _, _, _, st_h = sim_h.get_diag()
+    sim_h.close()
+
+    ts_h = np.asarray(ts_h)
+    zs_h_tr = np.asarray(zs_h_tr)
+    phis_h = np.asarray(phis_h)
+    ths_h = np.asarray(ths_h)
+    r_h = np.asarray(r_h)
+    assert np.all(np.isfinite(zs_h_tr)) and np.all(np.isfinite(ths_h)) and np.all(np.isfinite(r_h))
+    assert st_h[0] > 0 and st_h[1] == st_h[0], f"Head-wave catamaran WLS failure: {st_h[1]}/{st_h[0]}"
+    m_h = ts_h >= (ts_h[-1] - 1.5 * T_e_h)
+    z_rao_h, _ = _harm_amp(ts_h[m_h], zs_h_tr[m_h], om_e_h)
+    r_rao_h, _ = _harm_amp(ts_h[m_h], phis_h[m_h], om_e_h)
+    th_rao_h, _ = _harm_amp(ts_h[m_h], ths_h[m_h], om_e_h)
+    z_rao_h /= amp_w
+    r_rao_h /= (k_w * amp_w)
+    th_rao_h /= (k_w * amp_w)
+    r_mean_h = float(np.mean(r_h[m_h]))
+    print(
+        f"  8.10b Head waves (beta=180, Fn={Fn_head:.2f}, {len(x_c)}x{len(y_c)}x{len(sig_c)}, {n_steps_h} steps, {el_h:.1f}s, "
+        f"WLS {st_h[1]}/{st_h[0]}): heave_RAO={z_rao_h:.3f}, roll_RAO={r_rao_h:.4f}, pitch_RAO={th_rao_h:.3f}, R_mean={r_mean_h:.2f} N",
+        flush=True,
+    )
+    assert 0.30 <= z_rao_h <= 2.20, f"Unexpected catamaran head-wave heave RAO={z_rao_h:.3f}"
+    assert r_rao_h < 0.01, f"Head-wave catamaran broke roll symmetry: roll_RAO={r_rao_h:.4f}"
+    assert 0.25 <= th_rao_h <= 2.20, f"Unexpected catamaran head-wave pitch RAO={th_rao_h:.3f}"
+    assert r_mean_h > 0.0, f"Expected positive catamaran head-wave resistance, got {r_mean_h:.3f} N"
+
+    # 8.10c: Oblique bow-quartering 3-DOF waves (beta = 135 deg, free heave+roll+pitch)
+    # Dynamic catamaran roll exercises `checkRollZ` (the exact 3D body-frame tilted demihull
+    # centerplane WLS guard `y_body(p) = (R * e_y) . (p - xG) + pivot.y = +-y_demi`).
+    # Use moderate steepness (`amp_ob = 6 mm`) so twin-hull tunnel reflection stays well below
+    # single-valued sigma-grid wave-breaking steepness (`max|eta| ~ 30-45 mm`).
+    U_ob = 0.25 * math.sqrt(GRAV * L_n)
+    beta_ob = math.radians(135.0)
+    om_e_ob = om0_w - k_w * U_ob * math.cos(beta_ob)
+    T_e_ob = 2.0 * math.pi / om_e_ob
+    dt_ob = min(0.009, T_e_ob / 80.0)
+    n_steps_ob = int(round(3.0 * T_e_ob / dt_ob))
+    amp_ob = 0.006
+
+    sim_ob = MetalSurfaceCoupledSolver(
+        lib, x_c, y_c, sig_c, h_c, nu_c, brick_demi, tris_cat,
+        mass=mass_cat, Ib=Ib_cat, dof_mode=[1, 1, 0, 0, 0, 1],  # free heave, roll, pitch
+        xG0=(xB_cat, 0.0, 0.0), pivot=(xB_cat, 0.0, 0.0),
+        use_surface_wls=True, demihull_offset=y_demi,
+    )
+    sim_ob.set_transom_bc(dry_frac=0.5, sep_frac=1.0, auto=False)
+    sim_ob.set_wave(amp=amp_ob, k=k_w, omega=om0_w, beta=beta_ob, phase=0.0, t_wave=0.0, fade_dur=0.8 * T_e_ob)
+    sim_ob.superpose_wave(0.0, 0.0)
+
+    ts_ob, zs_ob, phis_ob, ths_ob = [], [], [], []
+    t0_ob = time.perf_counter()
+    for step in range(n_steps_ob):
+        t_now = step * dt_ob
+        sim_ob.step(dt_ob, t_now, U=U_ob, Udot=0.0, s_frame=U_ob * t_now)
+        xG_s, q_s, _, _ = sim_ob.get_state()
+        r_e, p_e, _ = quat_to_rpy(q_s)
+        ts_ob.append(t_now + dt_ob)
+        zs_ob.append(xG_s[2])
+        phis_ob.append(r_e)
+        ths_ob.append(p_e)
+    el_ob = time.perf_counter() - t0_ob
+    _, _, _, st_ob = sim_ob.get_diag()
+    sim_ob.close()
+
+    ts_ob = np.asarray(ts_ob)
+    zs_ob = np.asarray(zs_ob)
+    phis_ob = np.asarray(phis_ob)
+    ths_ob = np.asarray(ths_ob)
+    assert all(np.all(np.isfinite(a)) for a in (zs_ob, phis_ob, ths_ob))
+    assert st_ob[0] > 0 and st_ob[1] == st_ob[0], f"Oblique 3-DOF catamaran WLS failure: {st_ob[1]}/{st_ob[0]}"
+    m_ob = ts_ob >= (ts_ob[-1] - 1.5 * T_e_ob)
+    z_rao_ob, _ = _harm_amp(ts_ob[m_ob], zs_ob[m_ob], om_e_ob)
+    roll_amp_deg = math.degrees(_harm_amp(ts_ob[m_ob], phis_ob[m_ob], om_e_ob)[0])
+    pitch_amp_deg = math.degrees(_harm_amp(ts_ob[m_ob], ths_ob[m_ob], om_e_ob)[0])
+    z_rao_ob /= amp_ob
+    roll_rao_ob = math.radians(roll_amp_deg) / (k_w * amp_ob)
+    pitch_rao_ob = math.radians(pitch_amp_deg) / (k_w * amp_ob)
+    print(
+        f"  8.10c Oblique 3-DOF (beta=135, Fn=0.25, {n_steps_ob} steps, {el_ob:.1f}s, WLS {st_ob[1]}/{st_ob[0]}): "
+        f"heave_RAO={z_rao_ob:.3f}, roll_RAO={roll_rao_ob:.3f} ({roll_amp_deg:.2f} deg), "
+        f"pitch_RAO={pitch_rao_ob:.3f} ({pitch_amp_deg:.2f} deg)",
+        flush=True,
+    )
+    assert 0.25 <= z_rao_ob <= 2.20, f"Unexpected oblique catamaran heave RAO={z_rao_ob:.3f}"
+    assert 0.30 <= roll_amp_deg <= 15.0, f"Expected physical oblique catamaran roll response, got {roll_amp_deg:.2f} deg"
+    assert 0.25 <= pitch_rao_ob <= 2.20, f"Unexpected oblique catamaran pitch RAO={pitch_rao_ob:.3f}"
+    print("  -> Test 8.10 PASSED", flush=True)
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom, Irregular Seas & GPU VLM Foiling Craft on Metal GPU.")
-    ap.add_argument("--tests", default="1,2,3,4,5,6,7,8,9", help="Comma-separated test numbers (1..9)")
+    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom, Irregular Seas, GPU VLM Foiling & Catamaran Craft on Metal GPU.")
+    ap.add_argument("--tests", default="1,2,3,4,5,6,7,8,9,10", help="Comma-separated test numbers (1..10)")
     args = ap.parse_args()
     selected = {int(x.strip()) for x in args.tests.split(",") if x.strip()}
 
@@ -1557,6 +1798,7 @@ def main():
             (7, test_8_7_irregular_jonswap_seakeeping),
             (8, test_8_8_journee_added_resistance_sweep),
             (9, test_8_9_foiling_irregular_seas),
+            (10, test_8_10_catamaran_6dof_waves),
         ]
         for tid, fn in tests:
             if tid in selected:

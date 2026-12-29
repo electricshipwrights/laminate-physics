@@ -182,10 +182,66 @@ def test_ittc57_and_settling():
     print(f"  [PASS] test_ittc57_and_settling | CF={cf:.5f}, Rf={rf:.3f} N, k_fast={k_fast} < k_slow={k_slow}")
 
 
+def test_catamaran_dual_focus_vof_projection():
+    # Verify symmetric dual-focus catamaran stretched tank + HullWave->VOF tunnel wave projection:
+    #   - Exact y=0 symmetry face snap and symmetric widths around y = +-demihull_offset
+    #   - Symmetric twin-hull standing tunnel wave `eta(x, y) = A * cos(kx * x) * cos(ky * y)`
+    #     projects symmetrically onto both port & starboard demihull cores with exact orbital velocities.
+    demi = 0.24
+    tank = mf.build_stretched_vof_tank_grid(
+        48, 56, 24,
+        -1.0, 1.4, 0.08,
+        0.10, 0.025,
+        -0.30, 0.14, 0.05,
+        nx_sp=5, ny_sp=4,
+        demihull_offset=demi,
+    )
+    cy, wy, fy = tank["cy"], tank["wy"], tank["fy"]
+    assert len(cy) == 56
+    # Symmetry: cy == -cy[::-1], wy == wy[::-1], and exact face at y = 0.0
+    assert float(np.max(np.abs(cy + cy[::-1]))) < 1e-10, "Dual-focus y-centers must be mirror symmetric"
+    assert float(np.max(np.abs(wy - wy[::-1]))) < 1e-10, "Dual-focus y-widths must be mirror symmetric"
+    assert float(np.min(np.abs(fy))) < 1e-10, "y = 0 centerplane must sit on an exact cell face"
+    # Fine cells must cover both demihull centerplanes y = +-demi
+    iy_pos = int(np.argmin(np.abs(cy - demi)))
+    iy_neg = int(np.argmin(np.abs(cy + demi)))
+    assert wy[iy_pos] <= 0.028 and wy[iy_neg] <= 0.028, f"Expected fine cells at +-demi, got {wy[iy_pos]:.4f}"
+
+    h = 1.2
+    U = 1.8
+    kx, ky = 1.6, math.pi / (2.0 * demi)
+    km = math.hypot(kx, ky)
+    A, P0 = 0.025, 0.10
+    xw = np.linspace(-3.0, 3.0, 73)
+    yw = np.linspace(-2.0, 2.0, 81)
+    sigw = np.linspace(-1.0, 0.0, 25)
+    X, Y = np.meshgrid(xw, yw, indexing="ij")
+    eta = A * np.cos(kx * X) * np.cos(ky * Y)
+    Z = eta[:, :, None] + sigw[None, None, :] * (h + eta[:, :, None])
+    phi = P0 * np.cosh(km * (Z + h)) * np.sin(kx * X[:, :, None]) * np.cos(ky * Y[:, :, None])
+
+    out = mf.project_hullwave_to_vof_ic(
+        xw, yw, sigw, h, eta, phi, U, tank["pos"], tank["dxyz"], tank["bc"],
+        z_eq_hw=-0.008, theta_eq_hw=-0.015, yaw180=True, domain_taper_frac=0.05,
+    )
+    a0, v0 = out["alpha0"], out["vel0"]
+    # Mirror symmetry across y=0 for symmetric catamaran potential:
+    # alpha, u, w are even in y; v is odd in y!
+    assert float(np.max(np.abs(a0 - a0[:, ::-1, :]))) < 1e-5, "Projected alpha0 broke catamaran y-symmetry"
+    assert float(np.max(np.abs(v0[..., 0] - v0[:, ::-1, :, 0]))) < 1e-5, "Projected u0 broke catamaran y-symmetry"
+    assert float(np.max(np.abs(v0[..., 1] + v0[:, ::-1, :, 1]))) < 1e-5, "Projected v0 must be odd in y"
+    assert float(np.max(np.abs(v0[..., 2] - v0[:, ::-1, :, 2]))) < 1e-5, "Projected w0 broke catamaran y-symmetry"
+    print(
+        f"  [PASS] test_catamaran_dual_focus_vof_projection | ny={len(cy)}, dy(+-{demi})={wy[iy_pos]*1e3:.1f}mm, "
+        f"sym_err={float(np.max(np.abs(a0 - a0[:, ::-1, :]))):.1e}"
+    )
+
+
 if __name__ == "__main__":
     print("=== Phase 4 Multi-Fidelity Bridge Unit Tests ===")
     test_pose_and_bow_stagnation()
     test_sigma_chain_rule_gradient()
     test_vof_projection_airy_and_sponges()
     test_ittc57_and_settling()
+    test_catamaran_dual_focus_vof_projection()
     print("ALL PHASE 4 MULTI-FIDELITY UNIT TESTS PASSED!")
