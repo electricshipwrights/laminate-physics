@@ -712,11 +712,10 @@ int hw_ss_eval_and_precond(
     if (rc & ~0x10) return 4100 + rc;
     {
         const float* sol_p = (const float*)[c->bsol_tmp contents];
-        int all_fin = 1;
         for (int32_t i = 0; i < c->N; i++) {
-            if (!isfinite(sol_p[i])) { all_fin = 0; break; }
+            if (!isfinite(sol_p[i])) return 4104;
         }
-        if (all_fin) memcpy([c->bphi contents], sol_p, (size_t)c->N * 4u);
+        memcpy([c->bphi contents], sol_p, (size_t)c->N * 4u);
     }
     {
         float* ph = (float*)[c->bphi contents];
@@ -2618,8 +2617,10 @@ def make_offset_hull_tris(
 
 def transom_dry_frac_doctors(U: float, transom_depth: float, fr_wet: float = 1.5, fr_dry: float = 2.5) -> float:
     """Smoothstep transom ventilation fraction gamma_dry(Fr_T) in [0, 1] (Doctors 2003 / Robards & Doctors 2003)."""
-    if transom_depth <= 1e-6 or U <= 1e-6:
+    if U <= 1e-6:
         return 0.0
+    if transom_depth <= 1e-6:
+        return 1.0
     fr_t = U / math.sqrt(GRAV * transom_depth)
     t = max(0.0, min(1.0, (fr_t - fr_wet) / (fr_dry - fr_wet)))
     return t * t * (3.0 - 2.0 * t)
@@ -2848,25 +2849,27 @@ def solve_steady_active_set_anderson(
         dry_frac, sep_frac = transom_dry_frac_doctors(U, t_tr0), 1.0
     solver.set_transom_bc(dry_frac, sep_frac)
 
-    C_inv = None
-    if free_heave_pitch:
-        dz, dth = 0.002, 0.002
-        _, _, _, _, f_zp = solver.eval_and_precond(z_0, z_0, z_off=+dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_zm = solver.eval_and_precond(z_0, z_0, z_off=-dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_tp = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=+dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_tm = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=-dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
+    sW_flat = solver.sW.ravel()
+    weights = np.concatenate([sW_flat, sW_flat, np.full(nb, math.sqrt(A_wp) if free_heave_pitch else 1.0)])
+    u = np.zeros(2 * NF + nb, dtype=np.float64)
+    C_inv = np.eye(2, dtype=np.float64) if free_heave_pitch else None
+
+    def update_c_inv(eta_ref: np.ndarray, phiS_ref: np.ndarray, z_ref: float = 0.0, th_ref: float = 0.0, freeze_m: bool = True):
+        dz, dth = 0.0015, 0.0015
+        _, _, _, _, f_zp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref + dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_zm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref - dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_tp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref + dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_tm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref - dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
         C = np.array([
             [-(f_zp[2] - f_zm[2]) / (2 * dz), -(f_tp[2] - f_tm[2]) / (2 * dth)],
             [-(f_zp[4] - f_zm[4]) / (2 * dz), -(f_tp[4] - f_tm[4]) / (2 * dth)],
         ], dtype=np.float64)
         Dr = np.array([1.0 / (rho_g * math.sqrt(A_wp)), 1.0 / (rho_g * math.sqrt(I_L))], dtype=np.float64)
         Du = np.array([1.0, L_th], dtype=np.float64)
-        C_inv = np.linalg.inv(-(Dr[:, None] * C / Du[None, :]))
-        solver.reset_warm()
-
-    sW_flat = solver.sW.ravel()
-    weights = np.concatenate([sW_flat, sW_flat, np.full(nb, math.sqrt(A_wp) if free_heave_pitch else 1.0)])
-    u = np.zeros(2 * NF + nb, dtype=np.float64)
+        J_att = -(Dr[:, None] * C / Du[None, :])
+        J_att[0, 0] = max(J_att[0, 0], 0.5) if J_att[0, 0] >= 0 else J_att[0, 0]
+        J_att[1, 1] = max(J_att[1, 1], 0.5) if J_att[1, 1] >= 0 else J_att[1, 1]
+        return np.linalg.inv(J_att)
 
     def eval_u(u_vec, freeze_mask: bool, lock_att: bool = False):
         eta = u_vec[:NF]
@@ -2889,10 +2892,6 @@ def solve_steady_active_set_anderson(
                     (frc[4] + my_tow) / (rho_g * math.sqrt(I_L)),
                 ], dtype=np.float64)
                 db = C_inv @ rb
-                if abs(db[0]) > 0.008:
-                    db[0] = math.copysign(0.008, db[0])
-                if abs(db[1]) > math.radians(0.6) * L_th:
-                    db[1] = math.copysign(math.radians(0.6) * L_th, db[1])
             r = np.concatenate([re, rp, rb])
             f = -np.concatenate([de, dp, db])
         else:
@@ -2902,13 +2901,16 @@ def solve_steady_active_set_anderson(
 
     t0 = time.perf_counter()
     # Settle wave field for 6 fixed-attitude steps before unlocking heave & pitch so high-Fn
-    # dry-transom unbalanced calm-water moment never overshoots into a locked false waterplane mask.
+    # dry-transom unbalanced calm-water moment never overshoots into a locked false waterplane mask,
+    # then linearize C_inv around the speed-U flow state so dynamic lift/moment stiffness is captured.
     dz_top = solver.h * float(solver.sig[-1] - solver.sig[-2])
-    eta_warm_cap = min(0.25 * solver.h, 1.5 * dz_top)
-    eta_max_cap = min(0.35 * solver.h, 3.0 * dz_top)
-    deta_cap = 0.65 * dz_top
-    dphi_cap = 0.35 * solver.h
-    phi_max_cap = 1.25 * solver.h
+    eta_warm_cap = min(0.25 * solver.h, 2.5 * dz_top)
+    eta_max_cap = 0.40 * solver.h
+    deta_cap = max(0.85 * dz_top, 0.08 * solver.h)
+    dphi_cap = 0.45 * solver.h
+    phi_max_cap = 1.60 * solver.h
+    dz_cap = max(0.015, 0.6 * dz_top)
+    dth_cap = math.radians(1.0) * L_th
     if free_heave_pitch:
         _, f_w, _ = eval_u(u, freeze_mask=False, lock_att=True)
         for _ in range(6):
@@ -2918,6 +2920,7 @@ def solve_steady_active_set_anderson(
             u[:NF] = np.clip(u[:NF] + (0.35 * sc_w) * f_w[:NF], -eta_warm_cap, eta_warm_cap)
             u[NF:2 * NF] = np.clip(u[NF:2 * NF] + (0.35 * sc_w) * f_w[NF:2 * NF], -phi_max_cap, phi_max_cap)
             _, f_w, _ = eval_u(u, freeze_mask=True, lock_att=True)
+        C_inv = update_c_inv(u[:NF], u[NF:2 * NF] * U, 0.0, 0.0, freeze_m=True)
 
     rms0 = None
     live_rms = None
@@ -2990,33 +2993,46 @@ def solve_steady_active_set_anderson(
                     X_hist.clear(); F_hist.clear()
                     fresh = True
 
-            du_e = unew[:NF] - u[:NF]
-            du_p = unew[NF:2 * NF] - u[NF:2 * NF]
-            max_de = float(np.max(np.abs(du_e)))
-            max_dp = float(np.max(np.abs(du_p)))
-            sc_tr = min(1.0, deta_cap / max(max_de, 1e-30), dphi_cap / max(max_dp, 1e-30))
-            if sc_tr < 1.0:
-                unew[:2 * NF] = u[:2 * NF] + sc_tr * (unew[:2 * NF] - u[:2 * NF])
-                if sc_tr < 0.5:
-                    X_hist.clear(); F_hist.clear()
-                    fresh = True
-            unew[:NF] = np.clip(unew[:NF], -eta_max_cap, eta_max_cap)
-            unew[NF:2 * NF] = np.clip(unew[NF:2 * NF], -phi_max_cap, phi_max_cap)
+            du = unew - u
+            max_de = float(np.max(np.abs(du[:NF])))
+            max_dp = float(np.max(np.abs(du[NF:2 * NF])))
+            sc_step = min(1.0, deta_cap / max(max_de, 1e-30), dphi_cap / max(max_dp, 1e-30))
             if free_heave_pitch:
-                dz_step = unew[2 * NF] - u[2 * NF]
-                dth_step = unew[2 * NF + 1] - u[2 * NF + 1]
-                sc_att = min(1.0, dz_cap / max(abs(dz_step), 1e-30), dth_cap / max(abs(dth_step), 1e-30))
-                if sc_att < 1.0:
-                    unew[2 * NF:] = u[2 * NF:] + sc_att * (unew[2 * NF:] - u[2 * NF:])
-                z_box = max(0.04, 3.0 * dz_top)
-                th_box = math.radians(3.5) * L_th
-                unew[2 * NF] = float(np.clip(unew[2 * NF], -z_box, z_box))
-                unew[2 * NF + 1] = float(np.clip(unew[2 * NF + 1], -th_box, th_box))
+                sc_step = min(
+                    sc_step,
+                    dz_cap / max(abs(float(du[2 * NF])), 1e-30),
+                    dth_cap / max(abs(float(du[2 * NF + 1])), 1e-30),
+                )
+            if sc_step < 1.0:
+                unew = u + sc_step * du
+            clipped = False
+            if np.any(np.abs(unew[:NF]) > eta_max_cap) or np.any(np.abs(unew[NF:2 * NF]) > phi_max_cap):
+                unew[:NF] = np.clip(unew[:NF], -eta_max_cap, eta_max_cap)
+                unew[NF:2 * NF] = np.clip(unew[NF:2 * NF], -phi_max_cap, phi_max_cap)
+                clipped = True
+            if free_heave_pitch:
+                z_box = max(0.06, 4.0 * dz_top)
+                th_box = math.radians(4.5) * L_th
+                if abs(unew[2 * NF]) > z_box or abs(unew[2 * NF + 1]) > th_box:
+                    unew[2 * NF] = float(np.clip(unew[2 * NF], -z_box, z_box))
+                    unew[2 * NF + 1] = float(np.clip(unew[2 * NF + 1], -th_box, th_box))
+                    clipped = True
+            if clipped:
+                X_hist.clear(); F_hist.clear()
+                fresh = True
 
             xprev = u.copy()
             fprev = f.copy()
             u = unew
-            r, f, frc = eval_u(u, freeze_mask=True)
+            try:
+                r, f, frc = eval_u(u, freeze_mask=True)
+            except RuntimeError:
+                u = best[1].copy()
+                beta = max(0.15, beta * 0.5)
+                X_hist.clear(); F_hist.clear()
+                r, f, frc = eval_u(u, freeze_mask=True)
+                fresh = True
+                continue
             rms = float(np.linalg.norm(r)) / math.sqrt(solver.area)
             if rms < best[0]:
                 best = (rms, u.copy())
@@ -3773,10 +3789,10 @@ def build_scaled_isotropic_grid(
     fn: float | None = None,
 ):
     """Scale the proven face-aligned Wigley grid isotropically by L / 2.0 (preserving dz_top ~ dx_core).
-    For `fn <= 0.38` (`h_over_L <= 0.45`), returns the exact 15-node `build_wigley_grid_face_aligned`
+    For `fn <= 0.38` (`h_over_L <= 0.45`), returns the exact 25-node `build_wigley_grid_face_aligned`
     grid (`h = 0.40 * L`, `kh >= 2.77`, `Fn_h <= 0.60`). For higher Froude numbers, deepens the tank to
-    `max(h_over_L, 2.8 * fn^2) * L` (`kh >= 2.80`, `Fn_h <= 0.598`) using a smooth 21-node geometric
-    `sigma_nodes_stretched(20, r)` profile with exact top spacing `dz_top = delta_over_L * L`."""
+    `min(1.55, max(h_over_L, 2.8 * fn^2)) * L` using a smooth 25-node (`Nz = 25 = 3*2^3 + 1`) geometric
+    `sigma_nodes_stretched(24, r)` profile with exact top spacing `dz_top = delta_over_L * L`."""
     sc = L / 2.0
     x2, y2, sig, h2 = build_wigley_grid_face_aligned(delta_over_L * 2.0)
     fn_eff = 0.35 if fn is None else float(fn)
@@ -4019,7 +4035,8 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
         )
         res_f = solve_steady_active_set_anderson(
             sol, free_heave_pitch=True, mass=RHO * V0, A_wp=A_wp, I_L=I_L,
-            transom_mode="auto", max_outer=4, maxiter_inner=35, mixing=0.45 if fn >= 0.65 else 0.50,
+            transom_mode="auto", max_outer=4, maxiter_inner=40 if fn >= 0.75 else 35,
+            mixing=0.45 if fn >= 0.65 else 0.50,
         )
         q_s = 0.5 * RHO * U * U * S0
         cw_tr = (-sol.last_surf_forces[0] / q_s) * 1e3
@@ -4037,6 +4054,7 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
         tr_str = f"{tr_efd:+5.2f}" if tr_efd is not None else "  n/a"
         print(f"    Fn={fn:.2f} (dry={res_f['dry_frac']:.2f}, conv={str(res_f['converged']):5s}): "
               f"Cw+tr={cw_tr:5.2f} Ct={ct_pred:5.2f} vs EFD {ct_efd:5.2f} ({rel_err:+.1%}) | trim={tr_pred:+5.2f} (EFD {tr_str})")
+        assert res_f["converged"], f"NPL 4b Fn={fn} free 2-DOF did not converge: rms={res_f['rms']:.2e}"
         assert abs(rel_err) < 0.15, f"NPL 4b Fn={fn} Ct error {rel_err:+.1%} exceeded 15%"
         free_rows.append({
             "Fn": fn,

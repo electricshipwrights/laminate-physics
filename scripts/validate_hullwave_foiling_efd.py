@@ -1020,22 +1020,23 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     print(f"  {'Cfg':>4s} {'X/LWL':>7s} {'AoA':>5s} | {'Rt_pred':>8s} {'dRt_pred%':>9s} {'dRt_EFD%':>9s} | {'Trim_pred':>9s} {'Trim_EFD':>9s} | {'Foil_D_inv':>10s} {'Upwash':>8s}")
     matrix_rows = []
     u_seed_0 = r0_hump["u_sol"]
-    u_seed_35 = None
+    u_seed_by_xaft = {}
     for hv_id, hvp in hv_matrix.items():
         sol_c = MetalSurfaceSteadySolver(
             metal_lib, xh_g, yh_g, sigh_g, hh_g, nuh_g, brick_cat, tris_cat,
             U=U_hump, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
             upwind=upw_hump, max_it=200, use_surface_forces=True,
         )
-        u_start = u_seed_0 if hvp["alpha_deg"] < 1.0 else (u_seed_35 if u_seed_35 is not None else u_seed_0)
+        x_key = round(float(hvp["x_aft"]), 6)
+        u_start = u_seed_0 if hvp["alpha_deg"] < 1.0 else u_seed_by_xaft.get(x_key, u_seed_0)
         rc = solve_coupled_catamaran_2dof(
             sol_c, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
             s_wet_0=S_cat, k1_cat=k1_cat,
             vlm_lib=vlm_lib, hv_params=hvp, u_init=u_start,
             max_outer=3, maxiter_inner=22, mixing=0.55,
         )
-        if hvp["alpha_deg"] < 1.0 and u_seed_35 is None:
-            u_seed_35 = rc["u_sol"]
+        if hvp["alpha_deg"] < 1.0:
+            u_seed_by_xaft[x_key] = rc["u_sol"]
         sol_c.close()
         rt_e, tr_e = interp_efd(hv_id, U_hump)
         drt_pred = (rc["R_total_N"] - r0_hump["R_total_N"]) / r0_hump["R_total_N"] * 100.0

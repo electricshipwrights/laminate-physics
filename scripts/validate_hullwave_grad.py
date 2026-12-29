@@ -1010,6 +1010,7 @@ def test_steady_2dof_transom_grad(runner: KernelRunner, runner_2dof: KernelRunne
     for name, g_ad, g_fd in checks:
         rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
         print(f"  FD check dJ/d({name:16s}): ad={g_ad:+.10e}, fd={g_fd:+.10e}, rel_err={rel:.2e}")
+        assert abs(g_fd) > 1e-3, f"Expected non-trivial sensitivity on {name}, got fd={g_fd:.3e}"
         assert rel < 1e-5, f"Transom 2DOF grad mismatch on {name}: rel={rel:.2e}"
     print(f"  -> Test 5.6 PASSED (primal={p_ms:.2f} ms, vjp={v_ms:.2f} ms, R_inv={j_inv[0]:.3f} -> R_tot={j_tot[0]:.3f} N)")
 

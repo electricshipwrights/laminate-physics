@@ -138,14 +138,15 @@ meaning and layout here.
   inputs `{x, y, z}` adding $C^1$-differentiable wet-to-dry transom ventilation, wet-transom
   recirculating base suction, and ITTC-1957 $(1+k)$ friction to `Rx`:
   - `transomCfg = {x: x_tr, y: eps_x, z: c_base}`: body-frame longitudinal transom threshold
-    `x_tr` (m, cells aft of `x_tr` with outward normal `n_x < -0.60` are classified as stern
-    transom over smoothing half-width `eps_x` m) and separated wet-transom base-suction coefficient
-    `c_base` (dimensionless, typically `0.14`; Hoerner 1965 / Doctors 2003). Effective transom
-    immersion `T_eff = 2 * M_tr / A_tr` and transom Froude number `Fr_T = |uFrame| / sqrt(g * T_eff)`
-    drive a $C^1$ Doctors ventilation fraction `f_dry(Fr_T)` across `Fr_T in [1.5, 2.5]` that
-    interpolates between wet separated base suction `0.5 * rho * uFrame^2 * c_base * (1 - f_dry)`
-    and dry ventilated atmospheric release (`p = 0`). Pass `c_base = 0` and `x_tr` far aft of the
-    stern (e.g. `-100`) to disable transom modifications.
+    `x_tr` (m, cells aft of `x_tr` with body-frame cut-cell area normal `n_x < -0.60`, smoothed
+    over `eps_x` m in `x` and `0.15` in `n_x`, are classified as stern transom) and separated
+    wet-transom base-suction coefficient `c_base` (dimensionless, typically `0.14`; Hoerner 1965 /
+    Doctors 2003). Effective transom immersion `T_eff = 2 * M_tr / A_tr` and transom Froude number
+    `Fr_T = |uFrame| / sqrt(g * T_eff)` drive a $C^1$ Doctors ventilation fraction `f_dry(Fr_T)`
+    across `Fr_T in [1.5, 2.5]` that blends longitudinal transom-face pressure between wet
+    separated base suction `0.5 * rho * uFrame^2 * c_base * (1 - f_dry)` and dry ventilated
+    atmospheric release (`p = 0`), while subtracting `w_tr * f_dry * A_x` from wetted area. Pass
+    `c_base = 0` and `x_tr` far aft of the stern (e.g. `-100`) to disable transom modifications.
   - `viscCfg = {x: k_form, y: L_ref, z: nu_e6}`: ITTC-1978 form factor `1 + k` (`k_form`, pass `0`
     for inviscid-only drag), reference hull waterline length `L_ref` (m), and kinematic viscosity
     in `10^-6 m^2/s` (`nu_e6`, e.g. `1.004` for fresh water at 20 °C or `1.19` for seawater at

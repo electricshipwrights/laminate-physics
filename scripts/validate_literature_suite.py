@@ -788,7 +788,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     ath_geom = load_lit("athena_5365.json")
     ath_2007 = load_lit("athena_5365_compendium_2007.json")
     L_a = ath_geom["Lpp_m"]
-    # Ratcliffe et al. (2007) bare-hull 397 kg displacement condition (7 mm lighter than appended DWL)
+    # Ratcliffe et al. (2007) bare-hull 397 kg displacement condition (T = 0.190 m, 7 mm deeper/heavier than Jenkins 1984 373 kg / 0.183 m DWL)
     zs_a_in = np.asarray(ath_geom["levels_m"], dtype=np.float64) - 0.0070
     xs_hw, zs_hw, hb_hw, bk_a, tris_a, Awp_a, IL_a = prepare_hw_hull(ath_geom["stations_m"], zs_a_in, ath_geom["half_breadths_m"], L_a, h_brick=0.020, stride_x=1, stride_z=1)
     x_g0, y_g0, sig_g0, h_g0, nu_g0 = build_scaled_isotropic_grid(L_a, delta_over_L=0.02)
@@ -816,8 +816,8 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         )
         res = solve_steady_active_set_anderson(
             sol, free_heave_pitch=True, mass=RHO_FW * V_a, A_wp=Awp_a, I_L=IL_a,
-            transom_mode="dry" if fn >= 0.50 else "auto",
-            max_outer=4, maxiter_inner=35, mixing=0.45 if fn >= 0.65 else 0.50,
+            transom_mode="auto",
+            max_outer=4, maxiter_inner=40 if fn >= 0.75 else 35, mixing=0.45 if fn >= 0.65 else 0.50,
         )
         rw_n = -float(sol.last_surf_forces[0])
         rf_n = k1_a * ittc57_cf(U * L_a / nu_20c) * q_dyn
