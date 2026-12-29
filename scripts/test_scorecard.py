@@ -72,6 +72,14 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["hummingbird"].vv == reg.VV_CODE
     assert reg.by_id()["sdf_grid"].vv == reg.VV_SOLUTION
     assert reg.by_id()["journee"].vv == reg.VV_VALIDATION
+    # Every empirical validation suite carries an Oberkampf & Trucano 4-tier tag and application pyramid(s).
+    for suite in reg.SUITES:
+        if suite.vv == reg.VV_VALIDATION:
+            assert suite.val_tier in reg.VAL_TIERS, f"{suite.id}: invalid val_tier {suite.val_tier!r}"
+            assert suite.applications and all(a in reg.APP_PYRAMIDS for a in suite.applications), f"{suite.id}: invalid applications {suite.applications!r}"
+    assert reg.by_id()["interfoam_dambreak"].val_tier == reg.VAL_TIER_UNIT
+    assert reg.by_id()["journee"].val_tier == reg.VAL_TIER_BENCHMARK
+    assert reg.by_id()["self_propulsion"].val_tier == reg.VAL_TIER_SUBSYSTEM
     for script, why in reg.EXCLUDED.items():
         assert why.strip(), f"{script} is excluded without a reason"
     print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")
@@ -148,16 +156,19 @@ def test_failed_closure_is_a_miss() -> None:
 
 
 def test_render_orders_gaps_and_is_stable() -> None:
-    def suite(sid, checks, vv=reg.VV_VALIDATION):
-        return {"id": sid, "title": "T", "solver": "interfoam", "vv": vv, "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
-                "status_lines": {"pass": 1, "fail": 0, "failing": []}, "checks": [c.to_json() for c in checks]}
+    def suite(sid, checks, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK):
+        d = {"id": sid, "title": "T", "solver": "interfoam", "vv": vv, "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
+             "status_lines": {"pass": 1, "fail": 0, "failing": []}, "checks": [c.to_json() for c in checks]}
+        if vv == reg.VV_VALIDATION:
+            d["val_tier"] = val_tier
+        return d
 
     suites = [
-        suite("one", [reg.rel("small", "small miss", 117.0, 100.0, 0.15), reg.rel("ok", "fine", 101.0, 100.0, 0.15)]),
+        suite("one", [reg.rel("small", "small miss", 117.0, 100.0, 0.15, val_tier=reg.VAL_TIER_UNIT), reg.rel("ok", "fine", 101.0, 100.0, 0.15)], val_tier=reg.VAL_TIER_BENCHMARK),
         suite(
             "two",
             [
-                reg.rel("big", "big miss", 190.0, 100.0, 0.15),
+                reg.rel("big", "big miss", 190.0, 100.0, 0.15, val_tier=reg.VAL_TIER_SUBSYSTEM),
                 reg.bound("b", "order", 0.5, ">=", 1.0, ref=reg.REF_ANALYTIC, vv=reg.VV_SOLUTION),
                 reg.rel("cc", "cross ok", 102.0, 100.0, 0.15, ref=reg.REF_CROSS),
                 reg.info("i", "note", 3.0),
@@ -179,10 +190,18 @@ def test_render_orders_gaps_and_is_stable() -> None:
         "solution": {"met": 0, "total": 1},
     }
     assert card["summary"]["validation"]["total"] == {"met": 1, "total": 3}
+    assert card["summary"]["validation"]["by_tier"] == {
+        reg.VAL_TIER_UNIT: {"met": 0, "total": 1},
+        reg.VAL_TIER_BENCHMARK: {"met": 1, "total": 1},
+        reg.VAL_TIER_SUBSYSTEM: {"met": 0, "total": 1},
+        reg.VAL_TIER_SYSTEM: {"met": 0, "total": 0},
+    }
     md = sc.render(card)
     assert md == sc.render(json.loads(json.dumps(card))), "render must be a pure function of the JSON"
     assert "### Verification (Code & Solution Verification" in md
     assert "### Empirical Validation (Physical Experiments" in md
+    assert "#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy" in md
+    assert "| 4. Complete system | none | 0 / 0 |" in md
     gaps = md[md.index("## Missed targets"):md.index("## Results by suite")]
     assert gaps.index("big miss") < gaps.index("order") < gaps.index("small miss"), gaps
     assert "fine" not in gaps and "note" not in gaps and "cross ok" not in gaps
