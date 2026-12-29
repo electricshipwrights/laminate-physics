@@ -1,12 +1,15 @@
+load("//bazel:lam.bzl", "lam_corpus")
 load(":defs.bzl", "swift_lamp")
 
 package(default_visibility = ["//visibility:public"])
 
-# The guide and its data are listed here, as in every plugin package, so the guide check sees them.
+# All Laminate corpora and guides in lam_cad, so build-graph and guide sync checks see them.
 filegroup(
     name = "build_sync_srcs",
     srcs = ["BUILD.bazel"] + glob(
         [
+            "*.lam",
+            "*.lay",
             "*.guide.md",
             "*.guide.data.json",
         ],
@@ -31,8 +34,44 @@ swift_lamp(
     target_compatible_with = ["@platforms//os:macos"],
 )
 
+lam_corpus(
+    name = "hull_cad",
+    lay = "hull_cad.lay",
+    problems = "problems_hull_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:mesh",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "medium",
+    grad_timeout = "moderate",
+)
+
+lam_corpus(
+    name = "prop_cad",
+    lay = "prop_cad.lay",
+    problems = "problems_prop_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
 # CAD files with closed-form volumes and areas (regenerate with tools/gen_fixtures.sh).
 filegroup(
     name = "fixtures",
     srcs = glob(["Tests/CadImportTests/Fixtures/*"]),
 )
+
+exports_files([
+    "problems_hull_cad.json",
+    "problems_prop_cad.json",
+])

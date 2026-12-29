@@ -14,7 +14,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 | `archive/lam_wave_ib` | Linearized Dawson free surface, `nx ≤ 512` cap, 20–38% upwind damping | `lam_hullwave` (3D nonlinear σ-grid, 6-DOF, WLS, dry-transom BC, VLM foils) + `lam_hullwave/hullwave_grad{,_2dof}.lay` (`@grad`) |
 | `archive/lam_rankine` | Linearized Dawson panel BEM; requires surface-panel meshing; breaks down at `Fn ≥ 0.45` | `lam_hullwave` + `lam_hullwave/hullwave_grad{,_2dof}.lay` (operates directly on two-level SDF bricks) |
 | `archive/lam_kochin` | Linearized thin-ship (Michell/Havelock) wave resistance at fixed attitude; breaks down 2–5× on non-slender hulls | `lam_hullwave` (3D nonlinear σ-grid, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnels) |
-| `archive/lam_ad` | Thin-ship `@grad` mesh-vertex wave drag (`kochin_ad.lay`); same linearized fixed-attitude limits | `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_hydro/hull_cad.lay` (`@grad` nonlinear 2-DOF hull & foiling co-design) |
+| `archive/lam_ad` | Thin-ship `@grad` mesh-vertex wave drag (`kochin_ad.lay`); same linearized fixed-attitude limits | `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_cad/hull_cad.lay` (`@grad` nonlinear 2-DOF hull & foiling co-design) |
 
 ### Superseded Internal Kernels (Active `.lay` Files)
 
@@ -29,8 +29,8 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ### Active Solver Selection Quick Map
 
-- **CAD file import (STEP / IGES / Rhino 3DM → outward `MeshTri[F32]` triangles for `lam_sdf_brick/sdf_mesh_bake.lay`):** `lam_cad` (`cad_import.lamp`, a native Swift plugin rather than a `.lay` corpus; `swift test --package-path lam_cad`)
-- **Hydrostatics, GZ, B-spline hull CAD, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_cad.lay`, `hull_roll_opt.lay`)
+- **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `lam_cad` (`cad_import.lamp` native Swift STEP/IGES/3DM importer, `hull_cad.lay`, `prop_cad.lay`; `swift test --package-path lam_cad`)
+- **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
 - **Propeller VLM `@grad` optimization & self-propulsion / actuator disk:** `lam_hullwave/prop_vlm_grad.lay`, `lam_hullwave/self_propulsion.lay`

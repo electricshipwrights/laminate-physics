@@ -1,6 +1,6 @@
 //! Closed watertight triangle-mesh hydrostatics (`MeshTri[F64]` + `SE(3)` `RigidPose`),
 //! 1-DOF / 2-DOF equilibrium, free-trim `GZ` stability, `@grad` mesh optimization,
-//! and variational bicubic B-spline hull CAD (`lam_hydro/{hydrostatics,hull_cad}.lay`).
+//! and variational bicubic B-spline hull CAD (`lam_hydro/hydrostatics.lay`, `lam_cad/hull_cad.lay`).
 
 use std::collections::BTreeMap;
 
@@ -46,7 +46,7 @@ lamx hydro opt wigley.stl --check-fd -o wigley_opt.stl
 
 pub const HULL_GUIDE_MD: &str = r#"# Variational Bicubic B-Spline Hull CAD (`lamx hull`)
 
-Fits intrinsically fair bicubic B-spline hulls (`lam_hydro/hull_cad.lay`) with optional triple-knot
+Fits intrinsically fair bicubic B-spline hulls (`lam_cad/hull_cad.lay`) with optional triple-knot
 hard/fading chines and round-bilge keel tangency, exports watertight audited `.stl` meshes,
 and bakes zero-facetization format-v2 `SDFBrick`s directly from the spline.
 

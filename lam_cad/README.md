@@ -1,9 +1,14 @@
-# `lam_cad` — `cad_import.lamp`
+# `lam_cad` — CAD Import (`cad_import.lamp`) & Parametric Geometry (`hull_cad.lamp`, `prop_cad.lamp`)
 
-A native Lam Studio plugin that reads **STEP** (AP203 / AP214 / AP242 B-rep), **IGES** 5.x and
-**Rhino 3DM** (archive versions 2–8) files and returns an outward-oriented triangle mesh.
+`lam_cad` groups the repository's three CAD geometry plugins:
 
-Unlike the other plugins in this repository it is not compiled from a `.lay` corpus. It is a
+- **`hull_cad.lamp`** ([`hull_cad.lay`](hull_cad.lay), [`hull_cad.guide.md`](hull_cad.guide.md)): Laminate `.lay` variational bicubic B-spline hull CAD engine, direct GPU Newton SDF baker, and watertight `MeshTri` generator (`package hydro.hull_cad`).
+- **`prop_cad.lamp`** ([`prop_cad.lay`](prop_cad.lay), [`prop_cad.guide.md`](prop_cad.guide.md)): Laminate `.lay` marine propeller B-spline lofting and watertight blade mesh generator (`package hydro.prop_cad`).
+- **`cad_import.lamp`** (native SwiftPM plugin, detailed below): reads **STEP** (AP203 / AP214 / AP242 B-rep), **IGES** 5.x, and **Rhino 3DM** (archive versions 2–8) files and returns an outward-oriented triangle mesh.
+
+## `cad_import.lamp`
+
+Unlike `hull_cad.lamp`, `prop_cad.lamp`, and the other compiled `.lay` plugins in this repository, `cad_import.lamp` is a
 SwiftPM package with no dependencies beyond Foundation (no Open CASCADE, no openNURBS): the three
 file formats, NURBS evaluation, trimming, tessellation and zlib inflate are all implemented here.
 It exports the same `lam_bundle_descriptor()` bundle ABI as compiled plugins, so Lam Studio loads
@@ -18,7 +23,8 @@ ships inside the bundle as `guide.md`, and its worked example (a STEP sphere thr
 
 ```sh
 bazel build //lam_cad:cad_import_lamp        # -> bazel-bin/lam_cad/cad_import.lamp (also in //:studio_lamps)
-lam_cad/package_lamp.sh [OUT_DIR]            # same bundle without Bazel (default lam_cad/.build/cad_import.lamp)
+bazel build //lam_cad:hull_cad_lamp //lam_cad:prop_cad_lamp  # compiled .lay CAD plugins
+lam_cad/package_lamp.sh [OUT_DIR]            # same cad_import bundle without Bazel (default lam_cad/.build/cad_import.lamp)
 swift test --package-path lam_cad            # readers, tessellator, plugin ABI (macOS and Linux)
 bazel test //scripts:test_cad_import_lamp    # end to end through the .lamp ABI and into sdf_mesh_bake (macOS)
 ```
@@ -156,6 +162,8 @@ swift run -c release --package-path lam_cad cad-import hull.igs --rel-tol 1e-4 -
 
 | Path | Contents |
 |---|---|
+| `hull_cad.lay`, `hull_cad.guide.md`, `problems_hull_cad.json` | Variational bicubic B-spline hull CAD corpus, agent guide, and compact CI fixtures (`hull_cad.lamp`) |
+| `prop_cad.lay`, `prop_cad.guide.md`, `problems_prop_cad.json` | Parametric propeller B-spline CAD corpus, agent guide, and compact CI fixtures (`prop_cad.lamp`) |
 | `Sources/CadImport` | Readers (`StepReader`, `IgesReader`, `Rhino3dmReader`), NURBS and analytic surfaces, trimming, tessellation, healing |
 | `Sources/CadImportPlugin` | The bundle descriptor, manifest, and the `call_c` and `encode_metal` entry points |
 | `Sources/CLamBundleABI` | C declaration of the `.lamp` bundle ABI |
