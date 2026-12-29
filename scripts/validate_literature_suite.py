@@ -601,10 +601,12 @@ def run_wave_ib_suite(lam_bin: str, work_dir: str, backend: str) -> dict:
 def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     from validate_hullwave_surface import (
         MetalSurfaceSteadySolver,
+        build_catamaran_grid,
         build_metal_surface_lib,
         build_scaled_isotropic_grid,
         compute_waterplane_props,
         ittc78_form_factor_1pk,
+        make_catamaran_tris,
         make_offset_hull_tris,
         solve_steady_active_set_anderson,
     )
@@ -870,6 +872,83 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         rows_dt.append({"Fn": fn, "Cw_tr_e3": cw_tr, "Ct_pred_e3": ct_pred, "Ct_efd_e3": ct_efd, "dry_frac": res["dry_frac"], "trim_pred_deg": -math.degrees(res["pitch"]), "wall_s": res["wall_s"]})
         print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw+tr={cw_tr:.2f} Ct={ct_pred:.2f} vs EFD {ct_efd:.2f} ({(ct_pred-ct_efd)/ct_efd:+.1%}) ({res['wall_s']:.1f}s)")
     results["dtmb5415"] = rows_dt
+
+    # 5g. Southampton NPL 4b Catamaran Tunnel Series (Molland, Wellicome & Couser 1994 Report 71:
+    #     s/L = 0.2, 0.3, 0.4, 0.5 x Fn = 0.30, 0.45, 0.50, 0.60, 0.80 = 20 EFD points)
+    import bake_reference_bricks as brb
+    r71 = load_lit("southampton_npl_r71.json")
+    npl_recs = {(r["config"], round(r["Fn"], 2)): r for r in r71["records"] if r["model"] == "4b"}
+    hull_npl_ref, info_npl = brb.hull_npl4b()
+    L_npl = float(info_npl["L_m"])
+    B_npl = L_npl / 9.0
+    T_npl = B_npl / 2.0
+    S_npl_cat_ref = 2.0 * float(r71["models"]["4b"]["area_m2"])
+    _, _, _, bk_npl, tris_npl_demi, Awp_npl1, IL_npl1 = prepare_hw_hull(
+        hull_npl_ref.xs, hull_npl_ref.zs, hull_npl_ref.hb, L_npl, h_brick=0.005, stride_x=1, stride_z=1,
+    )
+    Awp_npl_cat = 2.0 * Awp_npl1
+    IL_npl_cat = 2.0 * IL_npl1
+    nu_15c = 1.139e-6
+    npl_cat_rows = []
+    print(f"  [Southampton NPL 4b Catamaran Series] Zero-bake demihullOffset + tunnel WLS guard (L={L_npl}m, S_cat={S_npl_cat_ref:.3f}m^2):")
+    for cfg_npl, s_over_L in [("s0.2", 0.2), ("s0.3", 0.3), ("s0.4", 0.4), ("s0.5", 0.5)]:
+        y_demi_npl = 0.5 * s_over_L * L_npl
+        tris_npl_cat = make_catamaran_tris(tris_npl_demi, y_demi_npl)
+        x_n0, y_n0, sig_n0, h_n0, nu_n0 = build_catamaran_grid(L_npl, y_demi_npl, B_npl, delta_over_L=0.02)
+        sol_n0 = MetalSurfaceSteadySolver(
+            lib, x_n0, y_n0, sig_n0, h_n0, nu_n0, bk_npl, tris_npl_cat,
+            U=1.0, use_surface_forces=True, demihull_offset=y_demi_npl,
+        )
+        sol_n0.eval_and_precond(np.zeros(sol_n0.NF), np.zeros(sol_n0.NF), do_forces=True, do_precond=False)
+        V_npl_cat = float(sol_n0.last_hyd[6])
+        LCB_npl = float(-sol_n0.last_hyd[4] / max(sol_n0.last_hyd[2], 1e-12))
+        sol_n0.close()
+        k1_npl_cat = ittc78_form_factor_1pk(L_npl, B_npl, T_npl, V_npl_cat, n_hulls=2, s_over_L=s_over_L)
+        for fn in (0.30, 0.45, 0.50, 0.60, 0.80):
+            U = fn * math.sqrt(G * L_npl)
+            x_g, y_g, sig_g, h_g, nu_g = build_catamaran_grid(L_npl, y_demi_npl, B_npl, delta_over_L=0.02, fn=fn)
+            upw = max(1.15 if s_over_L <= 0.25 else 1.0, (fn / 0.43) ** 2)
+            use_cr = 0 if fn >= 0.65 else 1
+            sol = MetalSurfaceSteadySolver(
+                lib, x_g, y_g, sig_g, h_g, nu_g, bk_npl, tris_npl_cat, U=U,
+                xG0=(LCB_npl, 0.0, 0.0), pivot=(LCB_npl, 0.0, 0.0),
+                upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
+                demihull_offset=y_demi_npl,
+            )
+            res = solve_steady_active_set_anderson(
+                sol, free_heave_pitch=True, mass=RHO_FW * V_npl_cat, A_wp=Awp_npl_cat, I_L=IL_npl_cat,
+                transom_mode="auto", max_outer=4, maxiter_inner=40 if fn >= 0.75 else 35,
+                mixing=0.45 if fn >= 0.65 else 0.50,
+            )
+            q_s = 0.5 * RHO_FW * U * U * S_npl_cat_ref
+            cw_tr = (-float(sol.last_surf_forces[0]) / q_s) * 1e3
+            cf_e3 = ittc57_cf(U * L_npl / nu_15c) * 1e3
+            ct_pred = cw_tr + k1_npl_cat * cf_e3
+            rec = npl_recs[(cfg_npl, fn)]
+            ct_efd = float(rec["CT_e3"])
+            sink_efd = float(rec["sinkage_pct_T"])
+            tr_efd = float(rec["trim_deg"])
+            sink_pred = (-res["z"] / T_npl) * 100.0
+            tr_pred = -math.degrees(res["pitch"])
+            n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+            sol.close()
+            rel_e = (ct_pred - ct_efd) / ct_efd
+            npl_cat_rows.append({
+                "config": cfg_npl, "s_over_L": s_over_L, "Fn": fn, "dry_frac": float(res["dry_frac"]),
+                "Cw_tr_e3": cw_tr, "Ct_pred_e3": ct_pred, "Ct_efd_e3": ct_efd, "Ct_rel_err": rel_e,
+                "sink_pct_T_pred": sink_pred, "sink_pct_T_efd": sink_efd,
+                "trim_pred_deg": tr_pred, "trim_efd_deg": tr_efd,
+                "wls_ok": n_ok, "wls_wet": n_wet,
+                "rms": float(res["rms"]), "rms0": float(res["rms0"]),
+                "converged": bool(res["converged"]), "wall_s": res["wall_s"],
+            })
+            print(
+                f"    {cfg_npl} Fn={fn:.2f} (dry={res['dry_frac']:.2f}, WLS={n_ok}/{n_wet}, "
+                f"rms={res['rms']:.1e}, conv={res['converged']}): "
+                f"Ct={ct_pred:5.2f} vs EFD {ct_efd:5.2f} ({rel_e:+.1%}) | "
+                f"sink/T={sink_pred:+5.2f}% (EFD {sink_efd:+5.2f}%) | trim={tr_pred:+5.2f}d (EFD {tr_efd:+5.2f}d) ({res['wall_s']:.1f}s)"
+            )
+    results["npl4b_catamaran"] = npl_cat_rows
 
     return results
 

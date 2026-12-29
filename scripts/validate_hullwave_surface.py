@@ -299,7 +299,7 @@ int hw_surf_unit_wls(
         id<MTLBuffer> bres  = mk_buf((size_t)NQ * 14 * sizeof(float));
 
         int32_t dims[8] = { NQ, NQ * 15, NQ * 240, N, Nx, Ny, Nz, NF };
-        double sc[5] = { h, radiusFactor, (double)Nx, (double)Ny, (double)Nz };
+        double sc[6] = { h, radiusFactor, 0.0, (double)Nx, (double)Ny, (double)Nz };
         void* bufs[11] = {
             (__bridge void*)bq, (__bridge void*)bphi, (__bridge void*)bcut,
             (__bridge void*)beta, (__bridge void*)bphiS, (__bridge void*)bx,
@@ -332,6 +332,7 @@ typedef struct {
     double h, grav, rho, upwind, rtol, radiusFactor;
     int32_t max_it, use_cross, has_hull, use_surface_forces;
     double brick_meta[35];
+    double wls_demi_off;
     double wsig[5];
     double pivot[3];
 
@@ -393,6 +394,7 @@ void* hw_ss_create(
     c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
     c->use_surface_forces = use_surface_forces;
     memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
+    c->wls_demi_off = fabs(c->brick_meta[34]);
     memcpy(c->wsig, wsig, 5 * sizeof(double));
     memcpy(c->pivot, pivot, 3 * sizeof(double));
 
@@ -559,7 +561,7 @@ int hw_ss_eval_and_precond(
     c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = xG[2];
     c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
     c->brick_meta[30] = q[0]; c->brick_meta[31] = q[1]; c->brick_meta[32] = q[2]; c->brick_meta[33] = q[3];
-    c->brick_meta[34] = 0.0;
+    c->brick_meta[34] = c->wls_demi_off;
 
     memcpy([c->beta_raw contents], eta_in, (size_t)c->NF * 4u);
     memcpy([c->bphiS_raw contents], phiS_in, (size_t)c->NF * 4u);
@@ -796,7 +798,7 @@ int hw_ss_eval_and_precond(
             if ((rc = k_sq_run(dp, qp, d_sq, b_sq, sc_sq, NULL))) return 6300 + rc;
 
             int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+            double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
             void* b_wls[11] = {
                 (__bridge void*)c->bsq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
                 (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx,
@@ -914,6 +916,7 @@ typedef struct {
     double h, grav, rho, upwind, rtol, radiusFactor;
     int32_t max_it, use_cross, has_hull, use_surface_wls;
     double brick_meta[35];
+    double wls_demi_off;
     double wsig[5];
 
     double mass, Ib[9], pivot[3];
@@ -1238,6 +1241,7 @@ void* hw_sc_create(
     c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
     c->use_surface_wls = use_surface_wls;
     memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
+    c->wls_demi_off = fabs(c->brick_meta[34]);
     memcpy(c->wsig, wsig, 5 * sizeof(double));
     c->mass = mass;
     c->forced_dof = -1;
@@ -1498,7 +1502,7 @@ static int sc_wls_eval_split(HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, 
     }
 
     int32_t d_wls[8] = { nq, nq * 15, nq * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-    double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+    double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
     void* b_wls[11] = {
         (__bridge void*)bq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
         (__bridge void*)c->beta, (__bridge void*)(c->has_vlm ? c->bphiS_r : c->bphiS), (__bridge void*)c->bx,
@@ -1569,7 +1573,7 @@ static int sc_eval_stage(
     c->brick_meta[26] = c->has_hull ? s.xG[2] : 1.0e6;
     c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
     c->brick_meta[30] = s.q[0]; c->brick_meta[31] = s.q[1]; c->brick_meta[32] = s.q[2]; c->brick_meta[33] = s.q[3];
-    c->brick_meta[34] = 0.0;
+    c->brick_meta[34] = c->wls_demi_off;
 
     if ((rc = sc_update_airy_target(c, t, s_frame))) return 900 + rc;
     double cw = wave_transparency(c, t);
@@ -1832,7 +1836,7 @@ static int sc_eval_stage(
                 if ((rc = k_smq_run(dp, qp, d_smq, b_smq, sc_smq, NULL))) return 4400 + j*10 + rc;
 
                 int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-                double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+                double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
                 void* b_wls[11] = {
                     (__bridge void*)c->bsq, (__bridge void*)c->bpsi[j], (__bridge void*)c->bcut,
                     (__bridge void*)c->beta, (__bridge void*)c->bzeroNF, (__bridge void*)c->bx,
@@ -2615,6 +2619,22 @@ def make_offset_hull_tris(
     return pack_surf_tris(v0s, v1s, v2s, ns, flags_list)
 
 
+def make_catamaran_tris(tris_demi: np.ndarray, demihull_offset: float) -> np.ndarray:
+    """Mirror and shift a single-demihull body-frame triangle mesh (`y = 0` centerplane) to
+    `y = +-demihull_offset`, matching `sdfFoldBodyPointFull(..., symAxis=1, symValue=0, demihullOffset)`."""
+    off = abs(float(demihull_offset))
+    stbd = np.array(tris_demi, dtype=np.float32, copy=True)
+    port = np.array(tris_demi, dtype=np.float32, copy=True)
+    for col in (1, 4, 7):
+        stbd[:, col] += off
+        port[:, col] = -(port[:, col] + off)
+    v1_copy = port[:, 3:6].copy()
+    port[:, 3:6] = port[:, 6:9]
+    port[:, 6:9] = v1_copy
+    port[:, 10] = -port[:, 10]
+    return np.ascontiguousarray(np.vstack([stbd, port]), dtype=np.float32)
+
+
 def transom_dry_frac_doctors(U: float, transom_depth: float, fr_wet: float = 1.5, fr_dry: float = 2.5) -> float:
     """Smoothstep transom ventilation fraction gamma_dry(Fr_T) in [0, 1] (Doctors 2003 / Robards & Doctors 2003)."""
     if U <= 1e-6:
@@ -2626,18 +2646,28 @@ def transom_dry_frac_doctors(U: float, transom_depth: float, fr_wet: float = 1.5
     return t * t * (3.0 - 2.0 * t)
 
 
-def ittc78_form_factor_1pk(L: float, B_hull: float, T: float, V_total: float, n_hulls: int = 1) -> float:
+def ittc78_form_factor_1pk(
+    L: float,
+    B_hull: float,
+    T: float,
+    V_total: float,
+    n_hulls: int = 1,
+    s_over_L: float | None = None,
+) -> float:
     """ITTC-1978 viscous form factor (1 + k) from hull geometry:
     - Monohulls (`n_hulls == 1`): Holtrop & Mennen (1982, ISP 29) `(1 + k_1)` regression.
-    - Twin-demihull catamarans (`n_hulls >= 2`): Insel & Molland (1992, Trans. RINA 134 Eq. 11 &
-      Table 3) catamaran viscous interference factor `(1 + beta * k)` accounting for symmetric
-      inter-demihull flow acceleration.
+    - Twin-demihull catamarans (`n_hulls >= 2`): Insel & Molland (1992, Trans. RINA 134 Eq. 11)
+      demihull form factor `k_1 = 2.76 * (L / V_1^(1/3))^(-0.40) - 1` scaled by the spacing-aware
+      Molland, Wellicome & Couser (1994, Ship Science Report 71 Table 4) viscous tunnel interference
+      factor `beta(s/L) = 1 + 0.22 / max(s/L, 0.15)` (`1 + beta * k_1 -> 1 + k_1` as `s/L -> inf`).
     """
     v1 = max(V_total / max(n_hulls, 1), 1e-12)
     if n_hulls >= 2:
         slend = L / (v1 ** (1.0 / 3.0))
-        im_1pk = 2.76 * (slend ** -0.40)
-        return 1.0 + 1.65 * max(0.08, im_1pk - 1.0)
+        k1 = max(0.06, 2.76 * (slend ** -0.40) - 1.0)
+        s_eff = 0.30 if s_over_L is None else max(float(s_over_L), 0.15)
+        beta = 1.0 + 0.22 / s_eff
+        return 1.0 + beta * k1
     cb = min(0.85, max(0.30, v1 / max(L * B_hull * T, 1e-12)))
     cp = min(0.85, cb / 0.96)
     lr = L * max(0.15, 1.0 - cp)
@@ -2663,7 +2693,7 @@ class MetalSurfaceSteadySolver:
         pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
         upwind: float = 1.0, rtol: float = 1e-7, radius_factor: float = 2.5,
         max_it: int = 120, use_cross: int = 1, has_hull: bool = True,
-        use_surface_forces: bool = True,
+        use_surface_forces: bool = True, demihull_offset: float = 0.0,
     ):
         self.lib = lib
         self.x, self.y, self.sig, self.h = x, y, sig, h
@@ -2701,6 +2731,7 @@ class MetalSurfaceSteadySolver:
         slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
         coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
         meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
+        meta[34] = float(demihull_offset)
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
         trisf = np.ascontiguousarray(tris, dtype=np.float32)
 
@@ -2807,6 +2838,7 @@ def solve_steady_active_set_anderson(
     A_wp: float = 0.0,
     I_L: float = 0.0,
     vcg_tow_arm: float = 0.0,
+    ext_my_nm: float = 0.0,
     rf_fn=None,
     transom_mode: str = "auto",
     max_outer: int = 3,
@@ -2867,8 +2899,9 @@ def solve_steady_active_set_anderson(
         Dr = np.array([1.0 / (rho_g * math.sqrt(A_wp)), 1.0 / (rho_g * math.sqrt(I_L))], dtype=np.float64)
         Du = np.array([1.0, L_th], dtype=np.float64)
         J_att = -(Dr[:, None] * C / Du[None, :])
-        J_att[0, 0] = max(J_att[0, 0], 0.5) if J_att[0, 0] >= 0 else J_att[0, 0]
-        J_att[1, 1] = max(J_att[1, 1], 0.5) if J_att[1, 1] >= 0 else J_att[1, 1]
+        for i_d in range(2):
+            if abs(J_att[i_d, i_d]) < 0.5:
+                J_att[i_d, i_d] = math.copysign(0.5, J_att[i_d, i_d]) if J_att[i_d, i_d] != 0.0 else -0.5
         return np.linalg.inv(J_att)
 
     def eval_u(u_vec, freeze_mask: bool, lock_att: bool = False):
@@ -2889,7 +2922,7 @@ def solve_steady_active_set_anderson(
                 my_tow = -vcg_tow_arm * max(0.0, -float(frc[0]) + rf_cur)
                 rb = np.array([
                     (frc[2] - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
-                    (frc[4] + my_tow) / (rho_g * math.sqrt(I_L)),
+                    (frc[4] + my_tow + ext_my_nm) / (rho_g * math.sqrt(I_L)),
                 ], dtype=np.float64)
                 db = C_inv @ rb
             r = np.concatenate([re, rp, rb])
@@ -2976,22 +3009,23 @@ def solve_steady_active_set_anderson(
                 m = len(X_hist)
                 Fm = np.column_stack(F_hist) * weights[:, None]
                 fw = f * weights
-                G = Fm.T @ Fm
-                reg = 1e-10 * max(float(np.trace(G)) / m, 1e-30)
-                G[np.arange(m), np.arange(m)] += reg
-                try:
-                    gamma = np.linalg.solve(G, Fm.T @ fw)
-                    if not np.all(np.isfinite(gamma)):
-                        raise np.linalg.LinAlgError("non-finite gamma")
-                    Xm = np.column_stack(X_hist)
-                    Fm_raw = np.column_stack(F_hist)
-                    unew = u + beta * f - (Xm + beta * Fm_raw) @ gamma
-                    if not np.all(np.isfinite(unew)):
-                        raise np.linalg.LinAlgError("non-finite unew")
-                except np.linalg.LinAlgError:
-                    unew = u + beta * f
-                    X_hist.clear(); F_hist.clear()
-                    fresh = True
+                with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                    G = Fm.T @ Fm
+                    reg = 1e-10 * max(float(np.trace(G)) / m, 1e-30)
+                    G[np.arange(m), np.arange(m)] += reg
+                    try:
+                        gamma = np.linalg.solve(G, Fm.T @ fw)
+                        if not np.all(np.isfinite(gamma)):
+                            raise np.linalg.LinAlgError("non-finite gamma")
+                        Xm = np.column_stack(X_hist)
+                        Fm_raw = np.column_stack(F_hist)
+                        unew = u + beta * f - (Xm + beta * Fm_raw) @ gamma
+                        if not np.all(np.isfinite(unew)):
+                            raise np.linalg.LinAlgError("non-finite unew")
+                    except np.linalg.LinAlgError:
+                        unew = u + beta * f
+                        X_hist.clear(); F_hist.clear()
+                        fresh = True
 
             du = unew - u
             max_de = float(np.max(np.abs(du[:NF])))
@@ -3085,7 +3119,14 @@ def solve_steady_active_set_anderson(
 
 
 class MetalSurfaceCoupledSolver:
-    """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes."""
+    """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes.
+
+    Note: when `demihull_offset > 0` for a symmetric catamaran, `hw_wls_eval_*` evaluates the
+    per-demihull centerplane guard against world-frame `y = +-demihull_offset` (without rotating
+    by `(xG, pivot, quat)`). That is exact for straight-ahead 2-DOF heave+pitch (`xG.y = 0`, zero
+    roll/yaw); for wide catamarans undergoing large sway, yaw, or roll, the demihull centerplanes
+    shift in world `y` and `crossOwn` may drop valid same-side nodes near thin bow/stern ends.
+    """
     def __init__(
         self, lib: ctypes.CDLL,
         x: np.ndarray, y: np.ndarray, sig: np.ndarray, h: float,
@@ -3096,7 +3137,7 @@ class MetalSurfaceCoupledSolver:
         q0: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
         upwind: float = 1.0, rtol: float = 1e-7, radius_factor: float = 2.5,
         max_it: int = 40, use_cross: int = 1, use_surface_wls: bool = True,
-        has_hull: bool = True,
+        has_hull: bool = True, demihull_offset: float = 0.0,
     ):
         self.lib = lib
         self.Nx, self.Ny, self.Nz = len(x), len(y), len(sig)
@@ -3120,6 +3161,7 @@ class MetalSurfaceCoupledSolver:
         slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
         coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
         meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
+        meta[34] = float(demihull_offset)
         trisf = np.ascontiguousarray(tris, dtype=np.float32) if len(tris) > 0 else np.zeros((0, 13), dtype=np.float32)
         Ib64 = np.ascontiguousarray(Ib, dtype=np.float64).ravel()
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
@@ -3825,6 +3867,62 @@ def build_scaled_isotropic_grid(
         xmin=1.2 * sc, xmax=1.2 * sc, ymin=1.2 * sc, ymax=1.2 * sc,
     )
     return x, y, sig_deep, h_eff, nu
+
+
+def build_catamaran_grid(
+    L: float,
+    demihull_offset: float,
+    B_demi: float,
+    delta_over_L: float = 0.02,
+    h_over_L: float = 0.40,
+    fn: float | None = None,
+):
+    """Build a 3D sigma-grid for a symmetric twin-demihull catamaran (`y = +-demihull_offset`):
+    - Places all three symmetry fold planes (`y = 0` tunnel centerline and `y = +-demihull_offset`
+      demihull centerplanes) strictly at exact cell midpoints (`yc = (j + 0.5) * dy_core` with
+      `dy_core = demihull_offset / m_tunnel`), guaranteeing zero grid nodes on any medial/fold axis.
+    - Guarantees >= 6 uniform fluid cells across the clear water tunnel gap `2 * demihull_offset - B_demi`
+      even at narrow `s/L = 0.2`, extends the uniform core outboard to `demihull_offset + max(2.5*B_demi, 0.35*L)`,
+      and widens the tank walls by `demihull_offset` (`y_wall = demihull_offset + 1.20*L`) with `0.60*L` lateral sponges.
+    """
+    x, _, sig, h_eff, _ = build_scaled_isotropic_grid(L, delta_over_L=delta_over_L, h_over_L=h_over_L, fn=fn)
+    y_demi = max(abs(float(demihull_offset)), 0.05 * L)
+    gap = max(2.0 * y_demi - float(B_demi), 0.04 * L)
+    dy_target = min(delta_over_L * L, max(gap / 6.0, 0.008 * L))
+    m_tunnel = max(6, int(round(y_demi / dy_target)))
+    dy_core = y_demi / m_tunnel
+
+    y_wall = y_demi + 1.20 * L
+    y_core_half = min(y_demi + max(2.5 * float(B_demi), 0.35 * L), y_wall - 0.20 * L)
+    n_core_half = max(m_tunnel + 4, int(round(y_core_half / dy_core)))
+    yc = (np.arange(-n_core_half, n_core_half, dtype=np.float64) + 0.5) * dy_core
+    ratio = 1.07
+    left, cur, step = [], float(yc[0]), dy_core * ratio
+    while cur - step > -y_wall + 0.5 * step:
+        cur -= step
+        left.append(cur)
+        step *= ratio
+    left.append(-y_wall)
+    left.reverse()
+    right, cur, step = [], float(yc[-1]), dy_core * ratio
+    while cur + step < y_wall - 0.5 * step:
+        cur += step
+        right.append(cur)
+        step *= ratio
+    right.append(y_wall)
+    y = np.concatenate([left, yc, right])
+
+    sc = L / 2.0
+    fn_eff = 0.35 if fn is None else float(fn)
+    nu_max = (4.0 / math.sqrt(sc)) * (
+        1.0 if (h_over_L <= 0.45 and 2.8 * fn_eff * fn_eff <= 0.41) else min(1.85, max(1.0, fn_eff / 0.38))
+    )
+    nu = relaxation_coeff(
+        x, y,
+        nu_max=nu_max,
+        xmin=0.60 * L, xmax=0.60 * L, ymin=0.60 * L, ymax=0.60 * L,
+    )
+    return x, y, sig, h_eff, nu
 
 
 def compute_waterplane_props(xs_hw: np.ndarray, zs: np.ndarray, hb_hw: np.ndarray):

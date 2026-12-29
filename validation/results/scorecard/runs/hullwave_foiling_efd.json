@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_foiling_efd",
- "started_utc": "2026-12-29T03:08:45Z",
- "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
+ "started_utc": "2026-12-29T15:21:32Z",
+ "git_sha": "e45f4db6bdbd1ebb11ca3fdcca202d0dea0e4e5e",
  "sources_dirty": false,
- "sources_digest": "844c114e417fbf44965f",
+ "sources_digest": "fc67a4ede7b906dd69ee",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,18 +13,18 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json",
- "wall_s": 298.2,
+ "wall_s": 471.1,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Wadlin (1955) NACA 1232 EFD gate: max_rel_err = 3.95% (<= 8%), max_time = 18.9 ms/pt (< 500 ms)"
+   "text": "Wadlin (1955) NACA 1232 EFD gate: max_rel_err = 3.95% (<= 8%), max_time = 18.5 ms/pt (< 500 ms)"
   },
   {
    "status": "pass",
-   "text": "Catamaran Hull Vane (2026) EFD gates: HV1-HV4 wave-hump dRt = -21.83%..-19.09% (EFD -7.89%..-6.67%), bow-up trim reduced across all Fn, and HV1-HV4 < HV5-HV8 ranking reproduced at Fn=0.457 & Fn=0.784"
+   "text": "Catamaran Hull Vane (2026) EFD gates: HV1-HV4 wave-hump dRt = -22.06%..-19.45% (EFD -7.89%..-6.67%), bow-up trim reduced across all Fn, and HV1-HV4 < HV5-HV8 ranking reproduced at Fn=0.457 & Fn=0.784"
   }
  ],
- "result_sha256": "65c0490d1be564abdadd5e60eab2a74774339ba8742f1a43ed00fe5ad9d2dc6b"
+ "result_sha256": "95359d9a092e3c5bbfbfcfba707be3403fe4177d5cd56f0913e28f7b69dc9311"
 }

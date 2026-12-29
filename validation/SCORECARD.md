@@ -14,14 +14,14 @@ Accuracy targets met, by what the solver is compared against:
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 3 / 3 |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |  | 1 / 1 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 47 / 69 | 4 / 4 | 2 / 2 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 | 4 / 4 | 6 / 6 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 2 / 2 |  |
 | `lam_seakeeping` strip theory | 7 / 27 | 3 / 3 |  |
 | `lam_vof` — interface advection |  | 4 / 4 |  |
 | `lam_les` — single-phase LBM |  | 4 / 6 |  |
 | `lam_interfoam` — two-phase viscous | 85 / 168 | 25 / 32 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 9 / 10 | 13 / 27 |
-| **All** | **182 / 356** | **51 / 61** | **25 / 39** |
+| **All** | **203 / 376** | **51 / 61** | **29 / 43** |
 
 Suites: 40 ran clean, 1 failed.
 
@@ -33,21 +33,21 @@ Suites: 40 ran clean, 1 failed.
 |---|---|---|---:|---:|---:|---|
 | [m1](#m1) | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
 | [kelvin_wake](#kelvin_wake) | `scripts/validate_kelvin_wake.py` | ran | 9 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 454 s |  | 23 / 39 | 2026-12-29 at `750d0f4` |
-| [hummingbird](#hummingbird) | `scripts/validate_hummingbird.py` | ran | 565 s | 24 / 0 | 14 / 27 | 2026-12-27 at `7c46fb1` |
-| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 57 s |  |  | 2026-12-29 at `750d0f4` |
-| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 120 s |  |  | 2026-12-29 at `750d0f4` |
-| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 8 s |  |  | 2026-12-29 at `750d0f4` |
-| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-29 at `750d0f4` |
+| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 43 / 59 | 2026-12-29 at `e45f4db` |
+| [hummingbird](#hummingbird) | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 18 / 31 | 2026-12-29 at `fff40db` |
+| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-29 at `fff40db` |
 | [hullwave_surface](#hullwave_surface) | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 2026-12-29 at `750d0f4` |
-| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 15 s | 7 / 0 |  | 2026-12-29 at `750d0f4` |
+| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 12 s | 7 / 0 |  | 2026-12-29 at `fff40db` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 2026-12-27 at `7c46fb1` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 298 s | 2 / 0 | 6 / 9 | 2026-12-29 at `750d0f4` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 257 s | 6 / 0 |  | 2026-12-29 at `750d0f4` |
-| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 37 s | 7 / 0 |  | 2026-12-29 at `750d0f4` |
-| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 5 s |  | 4 / 4 | 2026-12-29 at `750d0f4` |
+| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  | 2026-12-29 at `fff40db` |
+| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  | 2026-12-29 at `fff40db` |
+| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 2026-12-29 at `fff40db` |
 | [strip](#strip) | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | `scripts/validate_hull_cad.py` | ran | 15 s |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `7c46fb1` |
@@ -90,7 +90,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-198 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+197 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | Check | Measured | Reference | Error | Target | × target |
 |---|---|---:|---:|---:|---:|---:|
@@ -155,7 +155,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | -74.3% | ±20% | 3.7 |
 | [lit_viscous](#lit_viscous) | KVLCC2 Fn 0.142 total resistance (SST) | 28.19 | 18.11 | +55.7% | ±15% | 3.7 |
 
-138 smaller misses are not listed here; each is marked in its suite's table below.
+137 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -277,6 +277,66 @@ Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towin
 | R/V Athena 5365 trim at Fn = 0.83 | 1.577 deg | 1.113 | +0.464 |  | — |
 | DTMB 5415 C_T ×10³ at Fn = 0.28 (raked transom + ITTC-78 1+k, free sink and trim) | 4.435 | 4.23 | +4.9% | ±15% | met |
 | DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | 6.584 | 6.48 | +1.6% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | 9.549 | 8.519 | +12.1% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | 4.569 % T | 4.256 | +0.313 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | 0.2954 deg | 0.25 | +0.0454 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | 11.47 | 11.63 | -1.4% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | 10.5 % T | 10 | +0.501 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.45 | 1.43 deg | 1.918 | -0.488 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.5 (transitional transom + Insel–Molland 1+βk, free sink and trim) | 11.49 | 12.22 | -6.0% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.5 | 10.78 % T | 9.128 | +1.66 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.5 | 1.931 deg | 2.497 | -0.566 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | 10.36 | 10.82 | -4.3% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.6 | 5.442 % T | 4.394 | +1.05 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.6 | 2.405 deg | 2.969 | -0.564 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | 7.564 | 7.076 | +6.9% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.8 | -0.9295 % T | -3.504 | +2.57 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.8 | 2.039 deg | 2.223 | -0.184 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | 9.096 | 8.321 | +9.3% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | 4.168 % T | 3.749 | +0.419 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | 0.3117 deg | 0.2 | +0.112 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | 10.52 | 11.65 | -9.7% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | 8.393 % T | 9.261 | -0.868 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.45 | 1.263 deg | 2.009 | -0.746 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | 10.25 | 11.47 | -10.6% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.5 | 8.793 % T | 7.887 | +0.906 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.5 | 1.449 deg | 2.521 | -1.07 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | 9.14 | 9.137 | +0.0% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | 5.117 % T | 4.106 | +1.01 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.6 | 1.807 deg | 2.532 | -0.725 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | 7.033 | 6.797 | +3.5% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | 0.6637 % T | 0.774 | -0.11 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.8 | 1.749 deg | 2.235 | -0.486 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | 8.911 | 8.357 | +6.6% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | 4.002 % T | 3.175 | +0.827 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | 0.3215 deg | 0.144 | +0.178 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | 9.992 | 10.96 | -8.8% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | 7.657 % T | 8.552 | -0.895 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.45 | 1.062 deg | 1.535 | -0.473 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | 9.716 | 10.72 | -9.4% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.5 | 8.411 % T | 7.64 | +0.771 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.5 | 1.25 deg | 1.805 | -0.555 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | 8.939 | 8.981 | -0.5% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | 5.615 % T | 4.491 | +1.12 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.6 | 1.766 deg | 1.925 | -0.159 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | 6.899 | 6.911 | -0.2% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | 1.946 % T | 0.645 | +1.3 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.8 | 1.761 deg | 1.998 | -0.237 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | 8.778 | 8.11 | +8.2% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | 3.86 % T | 3.331 | +0.529 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | 0.3047 deg | 0.226 | +0.0787 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | 9.745 | 10.62 | -8.2% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | 7.333 % T | 8.078 | -0.745 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.45 | 0.9839 deg | 1.45 | -0.466 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | 9.519 | 10.38 | -8.3% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.5 | 8.342 % T | 7.346 | +0.996 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.5 | 1.189 deg | 1.754 | -0.565 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | 8.846 | 8.875 | -0.3% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | 5.914 % T | 4.928 | +0.986 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.6 | 1.768 deg | 2.037 | -0.269 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | 6.875 | 6.992 | -1.7% | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | 2.648 % T | 0.836 | +1.81 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.8 | 1.825 deg | 2.185 | -0.36 |  | — |
 
 ### hummingbird
 
@@ -290,6 +350,14 @@ Hummingbird (NACRA F18) vs OpenFOAM v2512.
 | HB-1 LCB, relative error vs OpenFOAM mesh | 0.000165 |  |  | ≤ 0.05 | met |
 | HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction) | 390.3 N | 374.8 | +4.1% | ±15% | met |
 | HB-2 catamaran wave resistance vs OpenFOAM pressure drag | 116.5 N | 145.5 | -20.0% |  | — |
+| HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh | 0.5072 m³ | 0.5072 | -0.0% | ±5% | met |
+| HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat) | 434.5 N | 374.8 | +15.9% |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_free` | 428 N | 395.5 | +8.2% | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_free` | 1.161 deg | 1.36 | -0.199 |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_lcg2589` | 435.6 N | 412.1 | +5.7% | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_lcg2589` | -0.04607 deg | 0.1709 | -0.217 |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_fwd_T400` | 437.1 N | 410.2 | +6.6% | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_fwd_T400` | -0.05781 deg | 0.1868 | -0.245 |  | — |
 | HB-5 demihull rest buoyancy on the 8 cm grid | 2503 N | 2488 | +0.6% | ±1% | met |
 | HB-7 calm free-running trim at 6 m/s | 1.245 deg | 1.36 | -0.115 |  | — |
 | HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): heave RAO | 1.066 | 1.128 | -5.5% | ±10% | met |
@@ -317,7 +385,7 @@ One row per case, one column per pipeline: measured value and error against the 
 
 | Case | Reference | Target | SA | LES |
 |---|---:|---:|---:|---:|
-| HB-5 catamaran drag at 6 m/s, fixed attitude | 374.8 N | ±15% | 370.6 (-1.1%) | 368.6 (-1.6%) |
+| HB-5 catamaran drag at 6 m/s, fixed attitude | 374.8 N | ±15% | 370.4 (-1.2%) | 368.5 (-1.7%) |
 | HB-9 isolated T-foil lift slope, 8mm grid | 484.3 N/deg | ±10% | 480.8 (-0.7%) | 452.4 (-6.6%) |
 
 ### hullwave_m1
@@ -437,44 +505,44 @@ Wadlin 1955 submerged foil and 2026 catamaran Hull Vane.
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | 0.9685 | 0.9848 | -1.7% | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | 0.9072 | 0.9444 | -3.9% | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | 0.8355 | 0.8679 | -3.7% | ±10% | met |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | 17.93 N | 21.81 | -17.8% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | 0.04459 deg | -0.2211 | +0.266 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | 0.219 % pts | 5.424 | -5.21 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | 1.045 deg | 0.3391 | +0.706 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | 1.707 % pts | 11.58 | -9.88 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | 1.543 deg | 0.4229 | +1.12 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 44.38 N | 52.47 | -15.4% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | -1.263 deg | -1.419 | +0.156 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | -20.17 % pts | -7.806 | -12.4 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | 1.428 deg | -0.07564 | +1.5 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | -20.11 % pts | -2.143 | -18 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | 2.075 deg | 0.196 | +1.88 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | 64.05 N | 77.74 | -17.6% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | -1.766 deg | -2.581 | +0.814 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | -4.454 % pts | -1.11 | -3.34 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | 1.612 deg | -1.046 | +2.66 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | -3.782 % pts | 3.935 | -7.72 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | 3.232 deg | -0.6256 | +3.86 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | 76.36 N | 84.83 | -10.0% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | -1.571 deg | -2.149 | +0.577 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | 11.23 % pts | 5.222 | +6.01 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | 0.8693 deg | -0.5626 | +1.43 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | 19.55 % pts | 9.249 | +10.3 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | 3.001 deg | 0.09444 | +2.91 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | 84.9 N | 93.02 | -8.7% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | -1.561 deg | -1.904 | +0.343 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | 13.01 % pts | 3.007 | +10 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | 0.7804 deg | -0.265 | +1.05 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | 20.85 % pts | 14.38 | +6.46 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | 3.114 deg | 0.4333 | +2.68 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | -21.83 % pts | -7.799 | -14 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | -21.16 % pts | -7.085 | -14.1 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | -20.17 % pts | -7.806 | -12.4 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | -19.09 % pts | -6.588 | -12.5 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | -21.47 % pts | -3.278 | -18.2 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | -21.07 % pts | -3.654 | -17.4 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | -20.11 % pts | -2.143 | -18 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | -18.67 % pts | -2.247 | -16.4 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | 18.18 N | 21.81 | -16.6% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | 0.0579 deg | -0.2211 | +0.279 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | 1.07 % pts | 5.424 | -4.35 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | 1.038 deg | 0.3391 | +0.699 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | 2.213 % pts | 11.58 | -9.37 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | 1.553 deg | 0.4229 | +1.13 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 45.33 N | 52.47 | -13.6% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | -1.257 deg | -1.419 | +0.162 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | -20.68 % pts | -7.806 | -12.9 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | 1.502 deg | -0.07564 | +1.58 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | -20.53 % pts | -2.143 | -18.4 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | 2.112 deg | 0.196 | +1.92 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | 65.91 N | 77.74 | -15.2% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | -1.799 deg | -2.581 | +0.782 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | -4.023 % pts | -1.11 | -2.91 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | 1.6 deg | -1.046 | +2.65 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | -3.852 % pts | 3.935 | -7.79 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | 3.314 deg | -0.6256 | +3.94 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | 79.59 N | 84.83 | -6.2% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | -1.671 deg | -2.149 | +0.478 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | 10.96 % pts | 5.222 | +5.74 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | 0.7595 deg | -0.5626 | +1.32 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | 16.82 % pts | 9.249 | +7.57 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | 2.97 deg | 0.09444 | +2.88 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | 88.26 N | 93.02 | -5.1% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | -1.641 deg | -1.904 | +0.263 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | 13.34 % pts | 3.007 | +10.3 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | 0.6791 deg | -0.265 | +0.944 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | 20.02 % pts | 14.38 | +5.64 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | 3.013 deg | 0.4333 | +2.58 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | -22.06 % pts | -7.799 | -14.3 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | -21.35 % pts | -7.085 | -14.3 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | -20.68 % pts | -7.806 | -12.9 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | -19.45 % pts | -6.588 | -12.9 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | -22.25 % pts | -3.278 | -19 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | -21.37 % pts | -3.654 | -17.7 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | -20.53 % pts | -2.143 | -18.4 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | -19.35 % pts | -2.247 | -17.1 |  | — |
 
 ### roll_hulme
 
