@@ -83,7 +83,7 @@ SOLVER_SOURCES = {
     "interfoam": ("lam_interfoam", "lam_sdf_brick", "lam_sdf_foil"),
     "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
     "sk_ad": ("lam_seakeeping",),
-    "geometry": ("lam_hydro", "lam_hullwave", "lam_sdf_brick"),
+    "geometry": ("lam_cad", "lam_sdf_brick"),
     "multi": ("lam_hydro", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
 }
 SOLVER_TITLE = {
