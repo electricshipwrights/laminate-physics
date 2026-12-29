@@ -151,6 +151,37 @@ def make_steady_2dof_args(
     return arrs, dim_map
 
 
+def make_steady_2dof_transom_args(
+    grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
+    h, u_frame, upwind, beta_mix, mass, awp, il, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
+    w_z, w_th, transom_cfg, visc_cfg, brick, cg, att0=(0.0, 0.0),
+):
+    Nx, Ny, Nz = dims
+    N, NF = Nx * Ny * Nz, Nx * Ny
+    b_pool, b_slots, b_coarse = brick["pool_f64"], brick["slots"], brick["coarse_f64"]
+    b_meta = pack_brick_meta(brick, cg)
+    arrs = [
+        grid_cells, fs_cells, np.zeros((NF, 2), dtype=np.float64),
+        np.array([float(att0[0]), float(att0[1])], dtype=np.float64), x,
+        np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
+        np.array([h]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
+        np.array([upwind]), np.array([beta_mix]),
+        np.array([mass]), np.array([awp]), np.array([il]),
+        np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([pcg_max_it]),
+        np.array([conv_tol]), np.array([conv_max_it]),
+        np.array([w_z]), np.array([w_th]),
+        np.asarray(transom_cfg, dtype=np.float64),
+        np.asarray(visc_cfg, dtype=np.float64),
+        b_pool, b_slots, b_coarse, b_meta,
+    ]
+    dim_map = dict(
+        N=N, NX=Nx, NY=Ny, NF=NF,
+        NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
+        P=len(b_pool), S=len(b_slots), C=len(b_coarse),
+    )
+    return arrs, dim_map
+
+
 def test_surface_piercing_suite(runner: KernelRunner):
     print("\n================ TEST 5.1: SURFACE-PIERCING GEOMETRY STRESS SUITE ================")
     cases = [
@@ -891,6 +922,99 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, runner_2dof: KernelRunn
     print("  -> Test 5.5 PASSED (2-DOF free-trim equilibrium, coupled @grad FD, and constant-displacement shape opt verified)")
 
 
+def test_steady_2dof_transom_grad(runner: KernelRunner, runner_2dof: KernelRunner):
+    print("\n================ TEST 5.6: 2-DOF WET-TO-DRY TRANSOM + ITTC-78 VISCOUS @GRAD ================")
+    br_tr = bake_surface_piercing_hull_brick(0.42, 0.31, 0.34)
+    cg_tr = (0.017, 0.013, -0.013)
+    x_sp = np.array([-1.35, -0.80, -0.22, 0.0, 0.22, 0.75, 1.25], dtype=np.float64)
+    y_sp = np.array([-0.85, -0.35, -0.08, 0.08, 0.35, 0.85], dtype=np.float64)
+    sig_sp = np.array([-1.0, -0.68, -0.42, -0.22, -0.09, 0.0], dtype=np.float64)
+    h_sp = 0.80
+    Nx, Ny, Nz = len(x_sp), len(y_sp), len(sig_sp)
+    N = Nx * Ny * Nz
+    nu_sp = relaxation_coeff(x_sp, y_sp, nu_max=4.0, xmin=0.55, xmax=0.45, ymin=0.0, ymax=0.0)
+    grid_sp = pack_hwg_grid_cells(x_sp, y_sp, sig_sp, h_sp, eps_scale=0.35)
+
+    lap_arrs, lap_dims = make_laplace_args(
+        grid_sp, np.zeros(N), np.zeros(N), h_sp, 0.0, (Nx, Ny, Nz), 1e-11, 300, 1.0, 0.0, br_tr, cg_tr,
+    )
+    fz0, _, _, _ = runner.run("hw_grad_laplace_drag_f64", lap_arrs, lap_dims)
+    mass_tr = 1.02 * float(fz0[0]) / GRAV
+    awp_tr = math.pi * 0.42 * 0.31
+    il_tr = 0.25 * math.pi * (0.42 ** 3) * 0.31
+
+    u_tr = 0.65
+    wx1, wx4, wy1, wy4, wsig, A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_for_shift3d(
+        x_sp, y_sp, sig_sp, h_sp, nu_sp, u_tr, upwind=1.0, grav=GRAV,
+    )
+    fs_tr = pack_hwg_fs_cells(x_sp, y_sp, sW, nu_sp, wx1, wx4, wy1, wy4)
+    tr_cfg = np.array([-0.15, 0.22, 0.14], dtype=np.float64)
+    vs_cfg = np.array([1.15, 0.84, 1.004], dtype=np.float64)
+
+    arrs, dims = make_steady_2dof_transom_args(
+        grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m,
+        h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz),
+        1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cfg, br_tr, cg_tr,
+    )
+    j_tot, p_ms, _, flt = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", arrs, dims)
+    assert flt == 0, f"Transom 2DOF primal faulted: flt=0x{flt:x}"
+
+    # Verify wet-transom base drag (cBase > 0) and ITTC-78 friction (1+k > 0) strictly increase positive drag
+    arrs_inv, _ = make_steady_2dof_transom_args(
+        grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m,
+        h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz),
+        1e-13, 300, 1e-12, 150, 0.0, 0.0, np.array([-0.15, 0.22, 0.0]), np.array([0.0, 0.84, 1.004]), br_tr, cg_tr,
+    )
+    j_inv, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", arrs_inv, dims)
+    assert float(j_tot[0]) > float(j_inv[0]) + 0.05, f"Expected base suction + friction drag rise: {j_inv[0]} -> {j_tot[0]}"
+
+    vjp_out, v_ms, _, fv = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64.vjp", arrs + [np.array([1.0])], dims)
+    assert fv == 0, f"Transom 2DOF VJP faulted: flt=0x{fv:x}"
+    P_len = len(br_tr["pool_f64"])
+    C_len = len(br_tr["coarse_f64"])
+    # Tail of Grad: [..., transomCfg(3), viscCfg(3), pool(P), coarse(C), brickGeom(13), pose(11)]
+    tail_off = 11 + 13 + C_len + P_len
+    d_visc = vjp_out[-(tail_off + 3):-tail_off]
+    d_tr = vjp_out[-(tail_off + 6):-(tail_off + 3)]
+    d_pose = vjp_out[-11:]
+
+    eps_fd = 1e-6
+    checks = []
+    # 1. dJ/d(cBase) (transomCfg.z)
+    tp, tm = tr_cfg.copy(), tr_cfg.copy()
+    tp[2] += eps_fd; tm[2] -= eps_fd
+    ap, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tp, vs_cfg, br_tr, cg_tr)
+    am, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tm, vs_cfg, br_tr, cg_tr)
+    jp, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", ap, dims)
+    jm, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", am, dims)
+    checks.append(("transomCfg.cBase", float(d_tr[2]), (float(jp[0]) - float(jm[0])) / (2 * eps_fd)))
+
+    # 2. dJ/d(1+k) (viscCfg.x)
+    vp, vm = vs_cfg.copy(), vs_cfg.copy()
+    vp[0] += eps_fd; vm[0] -= eps_fd
+    ap, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vp, br_tr, cg_tr)
+    am, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vm, br_tr, cg_tr)
+    jp, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", ap, dims)
+    jm, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", am, dims)
+    checks.append(("viscCfg.k_form", float(d_visc[0]), (float(jp[0]) - float(jm[0])) / (2 * eps_fd)))
+
+    # 3. dJ/d(cg.x) through coupled 2-DOF equilibrium + Fr_T(T_eff)
+    cp, cm = list(cg_tr), list(cg_tr)
+    cp[0] += eps_fd; cm[0] -= eps_fd
+    ap, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cfg, br_tr, tuple(cp))
+    am, _ = make_steady_2dof_transom_args(grid_sp, fs_tr, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m, h_sp, u_tr, 1.0, 0.50, mass_tr, awp_tr, il_tr, (Nx, Ny, Nz), 1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cfg, br_tr, tuple(cm))
+    jp, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", ap, dims)
+    jm, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", am, dims)
+    checks.append(("pose.cg.x", float(d_pose[0]), (float(jp[0]) - float(jm[0])) / (2 * eps_fd)))
+
+    for name, g_ad, g_fd in checks:
+        rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
+        print(f"  FD check dJ/d({name:16s}): ad={g_ad:+.10e}, fd={g_fd:+.10e}, rel_err={rel:.2e}")
+        assert abs(g_fd) > 1e-3, f"Expected non-trivial sensitivity on {name}, got fd={g_fd:.3e}"
+        assert rel < 1e-5, f"Transom 2DOF grad mismatch on {name}: rel={rel:.2e}"
+    print(f"  -> Test 5.6 PASSED (primal={p_ms:.2f} ms, vjp={v_ms:.2f} ms, R_inv={j_inv[0]:.3f} -> R_tot={j_tot[0]:.3f} N)")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Validate Milestone 5 differentiable wave drag kernels.")
     ap.add_argument("--compare-pr99", action="store_true", help="Also run PR #99 Metal steady solver on the same Wigley grid.")
@@ -909,6 +1033,7 @@ def main():
         test_vjp_benchmark_and_fd_spotcheck(runner)
         test_waterline_cell_flip_sweep(runner, full_sweep=args.full_sweep)
         test_steady_2dof_and_shape_opt(runner, runner_2dof, compare_pr99=args.compare_pr99)
+        test_steady_2dof_transom_grad(runner, runner_2dof)
 
     print("\nALL MILESTONE 5 VALIDATION TESTS PASSED!")
 

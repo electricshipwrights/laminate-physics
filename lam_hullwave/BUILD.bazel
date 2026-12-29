@@ -111,7 +111,7 @@ lam_corpus(
     has_grad = True,
     vm_size = "medium",
     c_size = "large",
-    c_timeout = "long",
+    c_timeout = "eternal",
     grad_size = "large",
     grad_timeout = "eternal",
 )
@@ -153,6 +153,8 @@ lam_corpus(
         ("hw_grad_steady_wave_drag_f64_vjp_c99", "hullwave_grad.lay", ":hullwave_grad_lib", "hw_grad_steady_wave_drag_f64.vjp"),
         ("hw_grad_steady_2dof_wave_drag_f64_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_wave_drag_f64"),
         ("hw_grad_steady_2dof_wave_drag_f64_vjp_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_wave_drag_f64.vjp"),
+        ("hw_grad_steady_2dof_transom_drag_f64_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_transom_drag_f64"),
+        ("hw_grad_steady_2dof_transom_drag_f64_vjp_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_transom_drag_f64.vjp"),
         ("hw_grad_steady_2dof_foiling_drag_f64_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_grad_steady_2dof_foiling_drag_f64"),
         ("hw_grad_steady_2dof_foiling_drag_f64_vjp_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_grad_steady_2dof_foiling_drag_f64.vjp"),
         ("hw_foiling_steady_2dof_diag_f64_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_foiling_steady_2dof_diag_f64"),

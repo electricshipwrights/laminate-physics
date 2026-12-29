@@ -14,14 +14,14 @@ Accuracy targets met, by what the solver is compared against:
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 3 / 3 |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |  | 1 / 1 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 22 / 53 |  |  |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 47 / 69 | 4 / 4 | 2 / 2 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 2 / 2 |  |
 | `lam_seakeeping` strip theory | 7 / 27 | 3 / 3 |  |
 | `lam_vof` — interface advection |  | 4 / 4 |  |
 | `lam_les` — single-phase LBM |  | 4 / 6 |  |
 | `lam_interfoam` — two-phase viscous | 85 / 168 | 25 / 32 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 9 / 10 | 13 / 27 |
-| **All** | **157 / 340** | **47 / 57** | **23 / 37** |
+| **All** | **182 / 356** | **51 / 61** | **25 / 39** |
 
 Suites: 40 ran clean, 1 failed.
 
@@ -33,21 +33,21 @@ Suites: 40 ran clean, 1 failed.
 |---|---|---|---:|---:|---:|---|
 | [m1](#m1) | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
 | [kelvin_wake](#kelvin_wake) | `scripts/validate_kelvin_wake.py` | ran | 9 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 356 s |  | 11 / 35 | 2026-12-27 at `7c46fb1` |
+| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 454 s |  | 23 / 39 | 2026-12-29 at `750d0f4` |
 | [hummingbird](#hummingbird) | `scripts/validate_hummingbird.py` | ran | 565 s | 24 / 0 | 14 / 27 | 2026-12-27 at `7c46fb1` |
-| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 39 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_surface](#hullwave_surface) | `scripts/validate_hullwave_surface.py` | ran | 1301 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 14 s | 7 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 57 s |  |  | 2026-12-29 at `750d0f4` |
+| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 120 s |  |  | 2026-12-29 at `750d0f4` |
+| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 8 s |  |  | 2026-12-29 at `750d0f4` |
+| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-29 at `750d0f4` |
+| [hullwave_surface](#hullwave_surface) | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 2026-12-29 at `750d0f4` |
+| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 15 s | 7 / 0 |  | 2026-12-29 at `750d0f4` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 2026-12-27 at `7c46fb1` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 161 s | 2 / 0 | 4 / 9 | 2026-12-27 at `7c46fb1` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 298 s | 2 / 0 | 6 / 9 | 2026-12-29 at `750d0f4` |
 | [roll_hulme](#roll_hulme) | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 189 s | 5 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 39 s | 7 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 5 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
+| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 257 s | 6 / 0 |  | 2026-12-29 at `750d0f4` |
+| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 37 s | 7 / 0 |  | 2026-12-29 at `750d0f4` |
+| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 5 s |  | 4 / 4 | 2026-12-29 at `750d0f4` |
 | [strip](#strip) | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | `scripts/validate_hull_cad.py` | ran | 15 s |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `7c46fb1` |
@@ -90,7 +90,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-207 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+198 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | Check | Measured | Reference | Error | Target | × target |
 |---|---|---:|---:|---:|---:|---:|
@@ -149,13 +149,13 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [strip](#strip) | Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | 0.633 | 3 | -78.9% | ±20% | 3.9 |
 | [hummingbird](#hummingbird) | HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 | 3.29 | +39.3% | ±10% | 3.9 |
 | [lit_viscous](#lit_viscous) | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 2.844 | 1.596 | +78.2% | ±20% | 3.9 |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 22.43 | 52.47 | -57.3% | ±15% | 3.8 |
 | [strip](#strip) | Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.35 | 0.9276 | 1.498 | -38.1% | ±10% | 3.8 |
 | [interfoam_les](#interfoam_les) | SA: Stokes amplitude loss | 0.1887 |  |  | ≤ 0.05 | 3.8 |
 | [lit_pass2](#lit_pass2) | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | -338.3 | -216.9 | +56.0% | ±15% | 3.7 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | -74.3% | ±20% | 3.7 |
+| [lit_viscous](#lit_viscous) | KVLCC2 Fn 0.142 total resistance (SST) | 28.19 | 18.11 | +55.7% | ±15% | 3.7 |
 
-147 smaller misses are not listed here; each is marked in its suite's table below.
+138 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -233,44 +233,50 @@ Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towin
 | DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | 91.27 | 25.18 | +262.5% |  | — |
 | DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | 128.8 | 62.42 | +106.3% |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | 0.8831 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | 0.9176 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | 0.907 |  |  |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | 0.9181 |  |  |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | 0.9062 |  |  |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316 | 0.9081 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | 0.9047 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | 0.8598 |  |  |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.044 | 3.4 | +18.9% | ±15% | **miss** |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | -1.69 | -2.088 | +0.399 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.25 | 0.07359 deg | 0.08791 | -0.0143 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.837 | 4.248 | +13.9% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | -2.3 | -2.78 | +0.48 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.28 | 0.03307 deg | 0.06216 | -0.0291 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.316 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.947 | 4.863 | +1.7% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | -2.983 | -3.608 | +0.626 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.316 | 0.09166 deg | 0.07288 | +0.0188 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.35 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 5.901 | 4.963 | +18.9% | ±15% | **miss** |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.35 | -3.907 | -4.268 | +0.361 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.35 | -0.04088 deg | 0.08589 | -0.127 |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | 1.863 | 3.76 | -50.4% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | 7.56 | 7.16 | +5.6% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | 20.56 | 20.11 | +2.2% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | 44.1 | 49.49 | -10.9% |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | 0.9046 |  |  |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | 0.8596 |  |  |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 3.759 | 3.4 | +10.6% | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | -1.691 | -2.088 | +0.398 |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.25 | 0.07378 deg | 0.08791 | -0.0141 |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.546 | 4.248 | +7.0% | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | -2.303 | -2.78 | +0.477 |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.28 | 0.03197 deg | 0.06216 | -0.0302 |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.316 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.63 | 4.863 | -4.8% | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | -2.984 | -3.608 | +0.624 |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.316 | 0.09175 deg | 0.07288 | +0.0189 |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | 4.733 | 4.963 | -4.6% | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.34 | -3.488 | -4.268 | +0.78 |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.34 | 0.09745 deg | 0.08589 | +0.0116 |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | 1.875 | 3.76 | -50.1% |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | 7.16 | 7.16 | +0.0% |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | 20.67 | 20.11 | +2.8% |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | 43.73 | 49.49 | -11.6% |  | — |
 | JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | 0.886 |  |  |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.25 (dry transom, free sink and trim) | 34.72 N | 43.66 | -20.5% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.25 | -0.04073 deg | 0.0112 | -0.0519 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.29 (dry transom, free sink and trim) | 44.3 N | 57.94 | -23.5% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.29 | -0.05599 deg | 0.0375 | -0.0935 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.36 (dry transom, free sink and trim) | 69.02 N | 85.63 | -19.4% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.36 | 0.02947 deg | 0.096 | -0.0665 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.43 (dry transom, free sink and trim) | 122.9 N | 136.2 | -9.8% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.43 | 0.8162 deg | 0.5182 | +0.298 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.53 (dry transom, free sink and trim) | 144 N | 200 | -28.0% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.53 | 0.4843 deg | 1.034 | -0.55 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.62 (dry transom, free sink and trim) | 285.6 N | 245.5 | +16.3% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.62 | 2.72 deg | 1.164 | +1.56 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.72 (dry transom, free sink and trim) | 257.1 N | 296.5 | -13.3% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.72 | 1.376 deg | 1.161 | +0.215 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.83 (dry transom, free sink and trim) | 234.8 N | 366.2 | -35.9% | ±15% | **miss** |
-| R/V Athena 5365 trim at Fn = 0.83 | 0.7689 deg | 1.113 | -0.344 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.14 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 13.79 N | 12.72 | +8.4% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.14 | -0.004949 deg | -0.0056 | +0.000651 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.21 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 31.89 N | 30.91 | +3.1% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.21 | -0.01147 deg | -0.0015 | -0.00997 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.25 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 43.08 N | 43.66 | -1.3% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.25 | -0.006514 deg | 0.0112 | -0.0177 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.29 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 54.11 N | 57.94 | -6.6% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.29 | -0.007751 deg | 0.0375 | -0.0453 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.36 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 85.11 N | 85.63 | -0.6% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.36 | 0.1528 deg | 0.096 | +0.0568 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.43 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 146.8 N | 136.2 | +7.8% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.43 | 0.9342 deg | 0.5182 | +0.416 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.53 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 210.4 N | 200 | +5.2% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.53 | 1.498 deg | 1.034 | +0.464 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.62 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 249.3 N | 245.5 | +1.5% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.62 | 1.54 deg | 1.164 | +0.376 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.72 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 291 N | 296.5 | -1.9% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.72 | 1.515 deg | 1.161 | +0.354 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.83 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | 354.7 N | 366.2 | -3.1% | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.83 | 1.577 deg | 1.113 | +0.464 |  | — |
+| DTMB 5415 C_T ×10³ at Fn = 0.28 (raked transom + ITTC-78 1+k, free sink and trim) | 4.435 | 4.23 | +4.9% | ±15% | met |
+| DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | 6.584 | 6.48 | +1.6% | ±15% | met |
 
 ### hummingbird
 
@@ -348,11 +354,35 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 ### hullwave_surface
 
-M6 clipped-surface quadrature, WLS and dry transom.
+M6 clipped-surface quadrature, WLS and wet-to-dry transom.
 
-`python3 scripts/validate_hullwave_surface.py`
+`python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json`
 
-No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
+| Check | Measured | Reference | Error | Target | |
+|---|---:|---:|---:|---:|---|
+| Clipped-surface submerged sphere volume | 0.06519 m³ | 0.06545 | -0.4% | ±5% | met |
+| Clipped-surface half-submerged sphere volume | 0.03259 m³ | 0.03272 | -0.4% | ±5% | met |
+| Clipped-surface Wigley hull displaced volume | 0.02219 m³ | 0.02222 | -0.1% | ±5% | met |
+| Submerged sphere heave added mass A_33 vs infinite-fluid exact | 17.36 kg | 16.76 | +3.6% | ±5% | met |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.25 | 1.378 | 1.03 | +33.8% | ±15% | **miss** |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.316 | 1.982 | 1.75 | +13.2% | ±15% | met |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.408 | 2.345 | 2.69 | -12.8% | ±15% | met |
+| Wigley IV heave RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | 0.7186 | 0.68 | +5.7% | ±10% | met |
+| Wigley IV pitch RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | 1.236 | 1.16 | +6.6% | ±10% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.2 (wet transom + ITTC-78 1+k, free sink and trim) | 7.588 | 7.193 | +5.5% | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.25 (wet transom + ITTC-78 1+k, free sink and trim) | 7.478 | 6.998 | +6.9% | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.3 (wet transom + ITTC-78 1+k, free sink and trim) | 7.505 | 7.74 | -3.0% | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.3 | 0.3007 deg | 0.107 | +0.194 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.35 (transitional transom + ITTC-78 1+k, free sink and trim) | 7.966 | 7.814 | +2.0% | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.4 (transitional transom + ITTC-78 1+k, free sink and trim) | 8.616 | 8.348 | +3.2% | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.45 (transitional transom + ITTC-78 1+k, free sink and trim) | 8.639 | 9.28 | -6.9% | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.45 | 1.044 deg | 0.989 | +0.0555 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.5 (dry transom + ITTC-78 1+k, free sink and trim) | 8.586 | 9.187 | -6.5% | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.5 | 1.379 deg | 1.717 | -0.338 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.6 (dry transom + ITTC-78 1+k, free sink and trim) | 7.544 | 7.942 | -5.0% | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.6 | 1.661 deg | 1.846 | -0.185 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.8 (dry transom + ITTC-78 1+k, free sink and trim) | 5.854 | 6.32 | -7.4% | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.8 | 1.805 deg | 1.883 | -0.0781 |  | — |
 
 ### hullwave_vlm
 
@@ -407,44 +437,44 @@ Wadlin 1955 submerged foil and 2026 catamaran Hull Vane.
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | 0.9685 | 0.9848 | -1.7% | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | 0.9072 | 0.9444 | -3.9% | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | 0.8355 | 0.8679 | -3.7% | ±10% | met |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | 13.64 N | 21.81 | -37.4% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | 0.05601 deg | -0.2211 | +0.277 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | 5.783 % pts | 5.424 | +0.359 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | 1.055 deg | 0.3391 | +0.715 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | 6.901 % pts | 11.58 | -4.68 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | 1.556 deg | 0.4229 | +1.13 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 22.43 N | 52.47 | -57.3% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | -0.1482 deg | -1.419 | +1.27 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | -20.92 % pts | -7.806 | -13.1 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | 1.948 deg | -0.07564 | +2.02 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | -15.23 % pts | -2.143 | -13.1 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | 2.591 deg | 0.196 | +2.39 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | 61.63 N | 77.74 | -20.7% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | -2.169 deg | -2.581 | +0.411 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | 4.061 % pts | -1.11 | +5.17 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | 1.204 deg | -1.046 | +2.25 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | 8.156 % pts | 3.935 | +4.22 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | 2.676 deg | -0.6256 | +3.3 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | 64.18 N | 84.83 | -24.3% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | -1.65 deg | -2.149 | +0.499 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | 10.33 % pts | 5.222 | +5.11 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | 0.742 deg | -0.5626 | +1.3 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | 15.34 % pts | 9.249 | +6.09 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | 2.85 deg | 0.09444 | +2.76 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | 67.79 N | 93.02 | -27.1% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | -1.47 deg | -1.904 | +0.434 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | 13.44 % pts | 3.007 | +10.4 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | 0.8441 deg | -0.265 | +1.11 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | 21.14 % pts | 14.38 | +6.76 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | 3.04 deg | 0.4333 | +2.61 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | -21.94 % pts | -7.799 | -14.1 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | -20.18 % pts | -7.085 | -13.1 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | -20.92 % pts | -7.806 | -13.1 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | -16.43 % pts | -6.588 | -9.84 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | -19.64 % pts | -3.278 | -16.4 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | -17.9 % pts | -3.654 | -14.2 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | -15.25 % pts | -2.143 | -13.1 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | -14.97 % pts | -2.247 | -12.7 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | 17.93 N | 21.81 | -17.8% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | 0.04459 deg | -0.2211 | +0.266 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | 0.219 % pts | 5.424 | -5.21 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | 1.045 deg | 0.3391 | +0.706 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | 1.707 % pts | 11.58 | -9.88 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | 1.543 deg | 0.4229 | +1.12 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 44.38 N | 52.47 | -15.4% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | -1.263 deg | -1.419 | +0.156 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | -20.17 % pts | -7.806 | -12.4 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | 1.428 deg | -0.07564 | +1.5 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | -20.11 % pts | -2.143 | -18 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | 2.075 deg | 0.196 | +1.88 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | 64.05 N | 77.74 | -17.6% | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | -1.766 deg | -2.581 | +0.814 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | -4.454 % pts | -1.11 | -3.34 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | 1.612 deg | -1.046 | +2.66 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | -3.782 % pts | 3.935 | -7.72 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | 3.232 deg | -0.6256 | +3.86 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | 76.36 N | 84.83 | -10.0% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | -1.571 deg | -2.149 | +0.577 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | 11.23 % pts | 5.222 | +6.01 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | 0.8693 deg | -0.5626 | +1.43 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | 19.55 % pts | 9.249 | +10.3 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | 3.001 deg | 0.09444 | +2.91 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | 84.9 N | 93.02 | -8.7% | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | -1.561 deg | -1.904 | +0.343 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | 13.01 % pts | 3.007 | +10 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | 0.7804 deg | -0.265 | +1.05 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | 20.85 % pts | 14.38 | +6.46 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | 3.114 deg | 0.4333 | +2.68 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | -21.83 % pts | -7.799 | -14 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | -21.16 % pts | -7.085 | -14.1 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | -20.17 % pts | -7.806 | -12.4 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | -19.09 % pts | -6.588 | -12.5 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | -21.47 % pts | -3.278 | -18.2 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | -21.07 % pts | -3.654 | -17.4 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | -20.11 % pts | -2.143 | -18 |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | -18.67 % pts | -2.247 | -16.4 |  | — |
 
 ### roll_hulme
 
@@ -460,7 +490,7 @@ No structured results yet; this suite is tracked by its exit code only.
 
 `python3 scripts/validate_hullwave_grad.py`
 
-No structured results yet; this suite is tracked by its exit code and its log: 5 checks passed, 0 failed.
+No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
 
 ### hullwave_vlm_grad
 

@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_grad",
- "started_utc": "2026-12-27T23:47:23Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T02:20:48Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "b08d85731c653252c7d4",
+ "sources_digest": "ba8ec10de8cede2195aa",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_grad.py",
- "wall_s": 189.4,
+ "wall_s": 257.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -36,6 +36,10 @@
   {
    "status": "pass",
    "text": "Test 5.5 (2-DOF free-trim equilibrium, coupled @grad FD, and constant-displacement shape opt verified)"
+  },
+  {
+   "status": "pass",
+   "text": "Test 5.6 (primal=6.80 ms, vjp=16.30 ms, R_inv=6.228 -> R_tot=8.312 N)"
   }
  ]
 }

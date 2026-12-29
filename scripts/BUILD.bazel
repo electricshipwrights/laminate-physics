@@ -390,6 +390,8 @@ lam_py_test(
         "//lam_hullwave:hw_grad_steady_wave_drag_f64_vjp_c99",
         "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_c99",
         "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_vjp_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_transom_drag_f64_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_transom_drag_f64_vjp_c99",
     ],
     size = "large",
     timeout = "long",

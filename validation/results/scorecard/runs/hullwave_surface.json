@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_surface",
- "started_utc": "2026-12-27T16:43:18Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T02:22:03Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "ab1b18561725ba2638c3",
+ "sources_digest": "fe7e49d014e980e47a5d",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -12,8 +12,8 @@
   "cpu": "Apple M4 Max",
   "mem_gb": 36
  },
- "command": "python3 scripts/validate_hullwave_surface.py",
- "wall_s": 1301.0,
+ "command": "python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json",
+ "wall_s": 2346.1,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -41,5 +41,6 @@
    "status": "pass",
    "text": "Test 6.7"
   }
- ]
+ ],
+ "result_sha256": "926dc7455324659e7ac213d540c9ed1610fe3068061e393ed2e0b1249af78129"
 }
