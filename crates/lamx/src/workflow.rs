@@ -27,7 +27,9 @@ use lam_hullwave::{
     PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
     WavePolarConfig,
 };
-use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
+use lam_hydro::{
+    EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
+};
 use lam_opt::LbfgsConfig;
 use lam_render::{
     ColorMap, FrameLayout, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis,
@@ -91,14 +93,14 @@ sym_y = true
 [[step]]
 op = "hydro.opt"
 id = "opt"
-stations = "$hull"
-zwl = 0.0
+mesh = "$hull"
+cg_z = 0.0
 check_fd = true
 
 [[step]]
 op = "hydro.gz"
 id = "gz_opt"
-stations = "$opt"
+mesh = "$opt"
 disp = 0.22
 lcg = 0.0
 kg = -0.05
@@ -111,7 +113,7 @@ lamx schema workflow
 ## Available Step Operations
 
 - **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
-- **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
+- **Hydrostatics:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
 - **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
 - **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
 - **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`
@@ -181,6 +183,15 @@ fn default_v_samples() -> usize {
 }
 fn default_n_stations() -> usize {
     11
+}
+fn default_mesh_nx() -> usize {
+    24
+}
+fn default_mesh_nz() -> usize {
+    12
+}
+fn default_opt_bands() -> usize {
+    9
 }
 fn default_h_fine() -> f64 {
     0.05
@@ -467,7 +478,7 @@ pub enum WorkflowStep {
         heal: bool,
     },
 
-    /// Generate a reference `.stations.json` hull (`barge` or `wigley`) in memory and/or on disk.
+    /// Generate a reference watertight hull mesh (`barge` or `wigley`) in memory and/or as `.stl`.
     #[serde(rename = "hydro.preset")]
     HydroPreset {
         #[serde(default)]
@@ -481,8 +492,10 @@ pub enum WorkflowStep {
         draft: f64,
         #[serde(default = "default_hull_freeboard")]
         freeboard: f64,
-        #[serde(default = "default_n_stations")]
-        n_stations: usize,
+        #[serde(default = "default_mesh_nx")]
+        n_x: usize,
+        #[serde(default = "default_mesh_nz")]
+        n_z: usize,
         #[serde(default)]
         out: Option<PathBuf>,
     },
@@ -558,26 +571,30 @@ pub enum WorkflowStep {
         probes: Vec<[f64; 3]>,
     },
 
-    /// Evaluate fixed-waterline displaced volume, centre of buoyancy, `BM_L`, and `@grad` `dVol/dzwl`.
-    #[serde(rename = "hydro.bml")]
-    HydroBml {
+    /// Evaluate fixed-pose displaced volume, CB, `S_wet`, `A_wp`, `BM_T`, `BM_L`, and `@grad` `-dVol/d(cg.z)`.
+    #[serde(rename = "hydro.eval", alias = "hydro.bml")]
+    HydroEval {
         #[serde(default)]
         id: Option<String>,
-        stations: String,
+        mesh: String,
         #[serde(default)]
-        zwl: f64,
+        cg_z: f64,
         #[serde(default)]
         heel_deg: f64,
+        #[serde(default)]
+        pitch_deg: f64,
     },
 
-    /// Solve coupled 2-DOF `(zwl, trim)` hydrostatic equilibrium and righting arm `GZ`.
+    /// Solve coupled 2-DOF `(dz, trim)` SE(3) hydrostatic equilibrium and righting arm `GZ`.
     #[serde(rename = "hydro.eq")]
     HydroEq {
         #[serde(default)]
         id: Option<String>,
-        stations: String,
+        mesh: String,
         disp: f64,
         lcg: f64,
+        #[serde(default)]
+        tcg: f64,
         kg: f64,
         #[serde(default)]
         heel_deg: f64,
@@ -590,9 +607,11 @@ pub enum WorkflowStep {
     HydroGz {
         #[serde(default)]
         id: Option<String>,
-        stations: String,
+        mesh: String,
         disp: f64,
         lcg: f64,
+        #[serde(default)]
+        tcg: f64,
         kg: f64,
         #[serde(default)]
         heel_min: f64,
@@ -606,14 +625,16 @@ pub enum WorkflowStep {
         csv: Option<PathBuf>,
     },
 
-    /// Optimize station beam distribution via `@grad` L-BFGS-B at conserved displacement; binds optimized `StationsSpec` under `id`.
+    /// Optimize longitudinal mesh beam distribution via `@grad` L-BFGS-B at conserved displacement; binds optimized `MeshArtifact` under `id`.
     #[serde(rename = "hydro.opt")]
     HydroOpt {
         #[serde(default)]
         id: Option<String>,
-        stations: String,
+        mesh: String,
         #[serde(default)]
-        zwl: f64,
+        cg_z: f64,
+        #[serde(default = "default_opt_bands")]
+        n_bands: usize,
         #[serde(default = "default_min_scale")]
         min_scale: f64,
         #[serde(default = "default_max_scale")]
@@ -1478,7 +1499,7 @@ impl WorkflowStep {
             Self::HullSolve { .. } => "hull.solve",
             Self::SdfBake { .. } => "sdf.bake",
             Self::SdfInspect { .. } => "sdf.inspect",
-            Self::HydroBml { .. } => "hydro.bml",
+            Self::HydroEval { .. } => "hydro.eval",
             Self::HydroEq { .. } => "hydro.eq",
             Self::HydroGz { .. } => "hydro.gz",
             Self::HydroOpt { .. } => "hydro.opt",
@@ -1520,7 +1541,7 @@ impl WorkflowStep {
             | Self::HullSolve { id, .. }
             | Self::SdfBake { id, .. }
             | Self::SdfInspect { id, .. }
-            | Self::HydroBml { id, .. }
+            | Self::HydroEval { id, .. }
             | Self::HydroEq { id, .. }
             | Self::HydroGz { id, .. }
             | Self::HydroOpt { id, .. }
@@ -1847,7 +1868,9 @@ struct ProducedKinds {
 
 fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
     match step {
-        WorkflowStep::CadImport { .. } => ProducedKinds {
+        WorkflowStep::CadImport { .. }
+        | WorkflowStep::HydroPreset { .. }
+        | WorkflowStep::HydroOpt { .. } => ProducedKinds {
             mesh: true,
             ..Default::default()
         },
@@ -1856,9 +1879,7 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             prop: true,
             ..Default::default()
         },
-        WorkflowStep::HydroPreset { .. }
-        | WorkflowStep::HydroOpt { .. }
-        | WorkflowStep::SeakeepingStripOpt { .. } => ProducedKinds {
+        WorkflowStep::SeakeepingStripOpt { .. } => ProducedKinds {
             stations: true,
             ..Default::default()
         },
@@ -1951,7 +1972,7 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             ..Default::default()
         },
         WorkflowStep::SdfInspect { .. }
-        | WorkflowStep::HydroBml { .. }
+        | WorkflowStep::HydroEval { .. }
         | WorkflowStep::HydroEq { .. }
         | WorkflowStep::SeakeepingIrregular { .. }
         | WorkflowStep::RenderSdf { .. }
@@ -2006,7 +2027,12 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
         };
 
         match step {
-            WorkflowStep::SdfBake { mesh, .. } | WorkflowStep::ViewMesh { mesh, .. } => {
+            WorkflowStep::SdfBake { mesh, .. }
+            | WorkflowStep::ViewMesh { mesh, .. }
+            | WorkflowStep::HydroEval { mesh, .. }
+            | WorkflowStep::HydroEq { mesh, .. }
+            | WorkflowStep::HydroGz { mesh, .. }
+            | WorkflowStep::HydroOpt { mesh, .. } => {
                 check_ref(mesh, "mesh")?;
             }
             WorkflowStep::HullSolve { vbs, .. } | WorkflowStep::SeakeepingRollOpt { vbs, .. } => {
@@ -2069,11 +2095,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     check_ref(pc, "prop_curve")?;
                 }
             }
-            WorkflowStep::HydroBml { stations, .. }
-            | WorkflowStep::HydroEq { stations, .. }
-            | WorkflowStep::HydroGz { stations, .. }
-            | WorkflowStep::HydroOpt { stations, .. }
-            | WorkflowStep::SeakeepingStripOpt { stations, .. } => {
+            WorkflowStep::SeakeepingStripOpt { stations, .. } => {
                 check_ref(stations, "stations")?;
             }
             WorkflowStep::ViewPlot { table, .. } => {
@@ -2384,32 +2406,36 @@ pub fn run_workflow(
                 beam,
                 draft,
                 freeboard,
-                n_stations,
+                n_x,
+                n_z,
                 out,
                 ..
             } => {
-                let st_spec = match kind.as_str() {
-                    "barge" | "box" => {
-                        StationsSpec::box_barge(*length, *beam, *draft + *freeboard, *n_stations)
-                    }
-                    "wigley" => {
-                        StationsSpec::wigley(*length, *beam, *draft, *freeboard, *n_stations)
-                    }
+                let mesh = match kind.as_str() {
+                    "barge" | "box" => MeshArtifact::box_barge(*length, *beam, *draft + *freeboard),
+                    "wigley" => MeshArtifact::wigley(*length, *beam, *draft, *freeboard, *n_x, *n_z),
                     other => {
-                        return Err(format!("unknown station preset `{other}`"));
+                        return Err(format!("unknown mesh preset `{other}`"));
                     }
                 };
+                let audit = mesh.audit();
                 let saved = if let Some(p) = out {
                     let dst = resolve_out(p);
-                    st_spec.save_json(&dst)?;
+                    mesh.write_binary_stl(&dst)?;
+                    slot.mesh_path = Some(dst.clone());
                     Some(dst)
                 } else {
                     None
                 };
-                let n = st_spec.stations.len();
-                let name = st_spec.name.clone();
-                slot.stations = Some(st_spec);
-                json!({ "name": name, "n_stations": n, "out": saved })
+                let n_tris = mesh.tris.len();
+                let name = mesh.name.clone();
+                slot.mesh = Some(mesh);
+                json!({
+                    "name": name,
+                    "n_triangles": n_tris,
+                    "mesh_audit": audit,
+                    "out": saved,
+                })
             }
 
             WorkflowStep::HullSolve {
@@ -2561,49 +2587,53 @@ pub fn run_workflow(
                 })
             }
 
-            WorkflowStep::HydroBml {
-                stations,
-                zwl,
+            WorkflowStep::HydroEval {
+                mesh,
+                cg_z,
                 heel_deg,
+                pitch_deg,
                 ..
             } => {
-                let st_spec = get_stations(stations, &slots)?;
+                let mesh_art = get_mesh(mesh, &slots)?;
                 let solver = session.hydro()?;
-                let res = solver.eval_bml(&st_spec, heel_deg.to_radians(), *zwl, true)?;
+                let pose = RigidPose::from_heel_pitch([0.0, 0.0, *cg_z], [0.0, 0.0, 0.0], *heel_deg, *pitch_deg);
+                let res = solver.eval(&mesh_art, &pose, true)?;
                 serde_json::to_value(&res).map_err(|e| e.to_string())?
             }
 
             WorkflowStep::HydroEq {
-                stations,
+                mesh,
                 disp,
                 lcg,
+                tcg,
                 kg,
                 heel_deg,
                 moment_vol,
                 ..
             } => {
-                let st_spec = get_stations(stations, &slots)?;
-                let (z_min, z_max) = st_spec.z_bounds();
+                let mesh_art = get_mesh(mesh, &slots)?;
                 let solver = session.hydro()?;
                 let res = solver.solve_equilibrium_2dof(
-                    &st_spec,
+                    &mesh_art,
                     &EquilibriumConfig {
                         heel_deg: *heel_deg,
                         lcg: *lcg,
+                        tcg: *tcg,
                         kg: *kg,
                         target_vol: *disp,
                         ext_pitch_moment_vol: *moment_vol,
-                        zwl0: 0.5 * (z_min + z_max),
-                        theta0: 0.0,
+                        cg_z0: *kg,
+                        pitch_deg0: 0.0,
                     },
                 )?;
                 serde_json::to_value(&res).map_err(|e| e.to_string())?
             }
 
             WorkflowStep::HydroGz {
-                stations,
+                mesh,
                 disp,
                 lcg,
+                tcg,
                 kg,
                 heel_min,
                 heel_max,
@@ -2612,12 +2642,13 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
-                let st_spec = get_stations(stations, &slots)?;
+                let mesh_art = get_mesh(mesh, &slots)?;
                 let solver = session.hydro()?;
                 let (summary, table) = solver.sweep_gz_curve(
-                    &st_spec,
+                    &mesh_art,
                     &GzSweepConfig {
                         lcg: *lcg,
+                        tcg: *tcg,
                         kg: *kg,
                         target_vol: *disp,
                         heel_min_deg: *heel_min,
@@ -2648,8 +2679,9 @@ pub fn run_workflow(
             }
 
             WorkflowStep::HydroOpt {
-                stations,
-                zwl,
+                mesh,
+                cg_z,
+                n_bands,
                 min_scale,
                 max_scale,
                 smoothness,
@@ -2658,12 +2690,13 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
-                let st_spec = get_stations(stations, &slots)?;
+                let mesh_art = get_mesh(mesh, &slots)?;
                 let solver = session.hydro()?;
-                let (opt_spec, report) = solver.optimize_station_beams_bml(
-                    &st_spec,
+                let (opt_mesh, report) = solver.optimize_mesh_beam_bml(
+                    &mesh_art,
                     &HydroOptConfig {
-                        zwl: *zwl,
+                        cg_z: *cg_z,
+                        n_bands: *n_bands,
                         min_beam_scale: *min_scale,
                         max_beam_scale: *max_scale,
                         smoothness_weight: *smoothness,
@@ -2676,15 +2709,16 @@ pub fn run_workflow(
                 )?;
                 let out_path = if let Some(p) = out {
                     let dst = resolve_out(p);
-                    opt_spec.save_json(&dst)?;
+                    opt_mesh.write_binary_stl(&dst)?;
+                    slot.mesh_path = Some(dst.clone());
                     Some(dst)
                 } else {
                     None
                 };
-                slot.stations = Some(opt_spec);
+                slot.mesh = Some(opt_mesh);
                 json!({
                     "report": report,
-                    "optimized_stations": out_path,
+                    "optimized_mesh": out_path,
                 })
             }
 

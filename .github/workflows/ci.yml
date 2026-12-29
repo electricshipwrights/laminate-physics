@@ -119,10 +119,6 @@ jobs:
             target: //lam_hydro:hull_cad_grad_test
           - name: lam_hydro-hull-roll-opt
             target: //lam_hydro:hull_roll_opt_grad_test
-          - name: lam_kochin
-            target: //lam_kochin:kochin_grad_test
-          - name: lam_ad
-            target: //lam_ad:kochin_ad_grad_test
           - name: lam_froude
             target: //lam_froude:froude_grad_test
           - name: lam_hullwave-grad

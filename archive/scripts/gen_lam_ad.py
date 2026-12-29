@@ -13,14 +13,14 @@ import json
 import math
 import os
 import sys as _sys
-_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 import random
 import subprocess
 import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-AD_DIR = os.path.join(ROOT, "lam_ad")
+AD_DIR = os.path.join(ROOT, "archive", "lam_ad")
 PI = 3.141592653589793
 DEPTH_CUTOFF = -45.0
 

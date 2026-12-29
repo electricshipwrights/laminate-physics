@@ -21,7 +21,10 @@
 //   6. `@grad hull_vbs_eval_f64`      : Differentiable bicubic B-spline surface `(pt, dU, dV)` evaluator
 //                                       respecting left/right triple-knot chine limits (`side = -1/+1`).
 //   7. `hull_vbs_watertight_tris_f32` : Outward-CCW watertight capped hull triangle mesh matching
-//                                       `geom.sdf_mesh_bake.MeshTri[F32]` binary ABI layout zero-copy.
+//                                       `stdlib.mesh.MeshTri[F32]` binary ABI layout zero-copy.
+//   7b. `@grad hull_vbs_watertight_tris_f64` : Differentiable F64 outward-CCW watertight capped
+//                                       hull mesh (`MeshTri[F64]`) composing directly with
+//                                       `@grad` `hydro_mesh_eval` / `hydro_mesh_eq_2dof`.
 //   8. `hull_vbs_sdf_bake_f64`        : Direct GPU 2x2 safeguarded Newton B-spline footpoint SDF
 //                                       baker (smooth panels + hard chine + ruled caps + exact sign)
 //                                       with zero facetization error, matching `network-surface/src/sdf.ts`.
@@ -31,6 +34,7 @@ package hydro.hull_cad
 
 import stdlib.core.*
 import stdlib.vec.*
+import stdlib.mesh.*
 
 // Clamped cubic B-spline basis values and 1st/2nd derivatives on a 4-function span.
 case class CubicDerivs4(
@@ -983,6 +987,124 @@ kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
         if (half == 0) { HullTriF32(s0, m1, s1) } else { HullTriF32(s0, m0, m1) }
       }
     }
+  }.toBuf
+}
+
+// F64 twin of `hull_vbs_watertight_tris_f32` returning `Buf[MeshTri[F64], NT]`
+// directly for zero-rounding composition with `hydro_mesh_eval` / `hydro_mesh_eq_2dof` / `hydro_mesh_gz_curve`.
+// Takes precomputed non-degenerate knot spans `(uSpansG, vSpansG)` (matching `hull_vbs_eval_f64`).
+kernel def hull_vbs_watertight_tris_f64[N, NUK, NVK, US, VS, NT](
+  controls:   Buf[Vec3[F64], N],
+  uKnots:     Buf[F64, NUK],
+  vKnots:     Buf[F64, NVK],
+  uGrid:      Buf[F64, US],
+  vGrid:      Buf[F64, VS],
+  uSpansG:    Buf[I32, US],
+  vSpansG:    Buf[I32, VS],
+  triIdx:     Buf[I32, NT],
+  nu:         I32,
+  symY:       F64,
+  capTransom: I32,
+  capBow:     I32,
+): Buf[MeshTri[F64], NT] = {
+  val nU = nu
+  val nUs = uGrid.size
+  val nVs = vGrid.size
+
+  val grid = (0 until US).tabulate2d(0 until VS) { (i, j) =>
+    val u = uGrid(i)
+    val v = vGrid(j)
+    val us = uSpansG(i)
+    val vs = vSpansG(j)
+    val dU = vbsCubicDerivs(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+    val dV = vbsCubicDerivs(v, vKnots(vs - 2), vKnots(vs - 1), vKnots(vs), vKnots(vs + 1), vKnots(vs + 2), vKnots(vs + 3))
+    val r0 = (vs - 3) * nU + (us - 3)
+    val r1 = (vs - 2) * nU + (us - 3)
+    val r2 = (vs - 1) * nU + (us - 3)
+    val r3 = vs * nU + (us - 3)
+    val p0 = controls(r0) * dU.b0 + controls(r0 + 1) * dU.b1 + controls(r0 + 2) * dU.b2 + controls(r0 + 3) * dU.b3
+    val p1 = controls(r1) * dU.b0 + controls(r1 + 1) * dU.b1 + controls(r1 + 2) * dU.b2 + controls(r1 + 3) * dU.b3
+    val p2 = controls(r2) * dU.b0 + controls(r2 + 1) * dU.b1 + controls(r2 + 2) * dU.b2 + controls(r2 + 3) * dU.b3
+    val p3 = controls(r3) * dU.b0 + controls(r3 + 1) * dU.b1 + controls(r3 + 2) * dU.b2 + controls(r3 + 3) * dU.b3
+    val rawPt = p0 * dV.b0 + p1 * dV.b1 + p2 * dV.b2 + p3 * dV.b3
+    val onCenter = (j == 0) || (capBow == 0 && i == 0) || (capTransom == 0 && i == nUs - 1)
+    if (onCenter) { Vec3(rawPt.x, symY, rawPt.z) } else { Vec3(rawPt.x, rawPt.y.max(symY), rawPt.z) }
+  }
+
+  val us1 = nUs - 1
+  val vs1 = nVs - 1
+  val nStbd = 2 * us1 * vs1
+  val nPort = nStbd
+  val nDeck = 2 * us1 - (if (capBow == 0) { 1 } else { 0 }) - (if (capTransom == 0) { 1 } else { 0 })
+  val nEndCap = 1 + 2 * (nVs - 2)
+  val nTr = if (capTransom != 0) { nEndCap } else { 0 }
+
+  triIdx.view.map { tid =>
+    val ((ia, ja, ma), (ib, jb, mb), (ic, jc, mc)) =
+      if (tid < nStbd) {
+        val q = tid / 2
+        val half = tid - q * 2
+        val i = q / vs1
+        val j = q - i * vs1
+        if (capTransom == 0 && i == us1 - 1 && j == 0) {
+          if (half == 0) { ((i, j, 0), (i, j + 1, 0), (i + 1, j, 0)) }
+          else           { ((i + 1, j, 0), (i, j + 1, 0), (i + 1, j + 1, 0)) }
+        } else {
+          if (half == 0) { ((i, j, 0), (i, j + 1, 0), (i + 1, j + 1, 0)) }
+          else           { ((i, j, 0), (i + 1, j + 1, 0), (i + 1, j, 0)) }
+        }
+      } else if (tid < nStbd + nPort) {
+        val loc = tid - nStbd
+        val q = loc / 2
+        val half = loc - q * 2
+        val i = q / vs1
+        val j = q - i * vs1
+        if (capTransom == 0 && i == us1 - 1 && j == 0) {
+          if (half == 0) { ((i, j, 1), (i + 1, j, 1), (i, j + 1, 1)) }
+          else           { ((i + 1, j, 1), (i + 1, j + 1, 1), (i, j + 1, 1)) }
+        } else {
+          if (half == 0) { ((i, j, 1), (i + 1, j + 1, 1), (i, j + 1, 1)) }
+          else           { ((i, j, 1), (i + 1, j, 1), (i + 1, j + 1, 1)) }
+        }
+      } else if (tid < nStbd + nPort + nDeck) {
+        val loc0 = tid - (nStbd + nPort)
+        val loc = if (capBow == 0) { loc0 + 1 } else { loc0 }
+        val i = loc / 2
+        val half = loc - i * 2
+        val jTop = nVs - 1
+        if (half == 0) { ((i, jTop, 0), (i, jTop, 1), (i + 1, jTop, 1)) }
+        else           { ((i, jTop, 0), (i + 1, jTop, 1), (i + 1, jTop, 0)) }
+      } else if (tid < nStbd + nPort + nDeck + nTr) {
+        val loc = tid - (nStbd + nPort + nDeck)
+        val iTr = nUs - 1
+        if (loc == 0) {
+          ((iTr, 0, 0), (iTr, 1, 0), (iTr, 1, 1))
+        } else {
+          val q = (loc - 1) / 2
+          val half = (loc - 1) - q * 2
+          val j = q + 1
+          if (half == 0) { ((iTr, j, 0), (iTr, j + 1, 0), (iTr, j + 1, 1)) }
+          else           { ((iTr, j, 0), (iTr, j + 1, 1), (iTr, j, 1)) }
+        }
+      } else {
+        val loc = tid - (nStbd + nPort + nDeck + nTr)
+        if (loc == 0) {
+          ((0, 0, 0), (0, 1, 1), (0, 1, 0))
+        } else {
+          val q = (loc - 1) / 2
+          val half = (loc - 1) - q * 2
+          val j = q + 1
+          if (half == 0) { ((0, j, 0), (0, j + 1, 1), (0, j + 1, 0)) }
+          else           { ((0, j, 0), (0, j, 1), (0, j + 1, 1)) }
+        }
+      }
+    val pa0 = grid(ia, ja)
+    val pb0 = grid(ib, jb)
+    val pc0 = grid(ic, jc)
+    val pa = if (ma != 0) { vbsMirrorY(pa0, symY) } else { pa0 }
+    val pb = if (mb != 0) { vbsMirrorY(pb0, symY) } else { pb0 }
+    val pc = if (mc != 0) { vbsMirrorY(pc0, symY) } else { pc0 }
+    MeshTri(pa, pb, pc)
   }.toBuf
 }
 

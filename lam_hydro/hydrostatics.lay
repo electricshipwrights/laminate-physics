@@ -1,197 +1,339 @@
 // Typed `.lay` half of `hydro.hydrostatics`:
-// - Fixed-waterline 2D/3D hydrostatics (`g1`, `g2`, `g4`) and closed-form M1 `(Volume, CB, BM_L)` (`m1_hull_hydro_bml`)
-//   over runtime-sized `[V]` / `[S]` buffers with `@grad` reverse-mode AD.
-// - 1-DOF `x.solves` IFT sinkage equilibrium (`g3`, `@grad`) and parallel `[H]`-thread 2-DOF free-trim sweeps (`g5`, `g6`).
+// Closed watertight triangle-mesh hydrostatics, waterplane inertias (BM_T, BM_L),
+// coupled SE(3) 1-DOF / 2-DOF equilibrium (`@grad` via `Solver.converge` IFT),
+// and parallel runtime-`[NT, H]` free-trim GZ stability curves.
 //
-// Hull array layout & padding rule:
-// - Every station stores a fixed-size register polygon `Arr[Complex[F64], 8]` (8 vertices per station).
-// - `g2`, `g4`, and `m1_hull_hydro_bml` accept runtime-sized `Buf[HullStationTuple, S]` (any station count `S >= 2`).
-// - `g3`, `g5`, and `g6` run per-thread register root-finders (`x.solves` / nested 12x12 Pegasus across `[H]` GPU threads)
-//   and therefore require fixed-size `Arr[HullStationTuple, 9]` (9 stations x 8 vertices).
-// - Smaller hulls (< 8 vertices/station or < 9 stations) are padded with zero numerical change by repeating the final
-//   vertex of each polygon (zero-length cyclic edge) and repeating the final station (zero `dx` trapezoidal interval).
+// Conventions:
+//   - Geometry: `tris: Buf[MeshTri[F64], NT]` (closed outward-oriented triangles from `lam_cad`,
+//     `hull_cad`, STL, etc.; use `hydro_mesh_widen_f32` to widen `MeshTri[F32]` directly on GPU).
+//   - Pose: `RigidPose[F64](cg, pivot, quat)` (`pWorld = cg + R(quat) * (pBody - pivot)`),
+//     still water at `z = 0`, `+x` forward, `+y` port, `+z` up.
+//   - Right-hand heel `phi` about `+x`, right-hand pitch `theta` about `+y` (+theta = bow down).
+//   - Restoring righting arm `GZ = cg.y - cb.y` (positive pushes `+phi` back upright).
 package hydro.hydrostatics
 
 import stdlib.core.*
 import stdlib.vec.*
+import stdlib.mesh.*
+import stdlib.rigid6dof.*
 
-type HullStationTuple = (F64, Arr[Complex[F64], 8])
-type HullStationSlopesRot = (F64, (Arr[Complex[F64], 8], Arr[F64, 8]))
+// Full fixed-pose hydrostatic & waterplane summary (12 F64 scalars).
+case class MeshHydroResult(
+  vol:      F64,          // Displaced submerged volume [m^3]
+  cb:       Vec3[F64],    // Center of buoyancy in world frame [m]
+  swet:     F64,          // Wetted surface area [m^2]
+  awp:      F64,          // Waterplane area [m^2]
+  cf:       Complex[F64], // Waterplane center of flotation (xCF, yCF) in world frame [m]
+  bmT:      F64,          // Transverse metacentric radius I_T / vol [m]
+  bmL:      F64,          // Longitudinal metacentric radius I_L / vol [m]
+  volTotal: F64,          // Signed enclosed volume of full mesh [m^3] (> 0 if closed outward)
+)
 
-@grad
-kernel def g1_section_hydro[V](
-  poly: Buf[Complex[F64], V],
-  phi:  F64,
-  zwl:  F64,
-): Vec3[F64] = {
-  val n = poly.size
-  val cs = phi.cis
-  val shifted = poly.map { p =>
-    val r = p.rotateCwBy(cs)
-    Complex(r.re, r.im - zwl)
+// Coupled 2-DOF equilibrium result (14 F64 scalars: RigidPose = 10, plus gz, swet, bmT, bmL).
+case class MeshEqResult(
+  pose: RigidPose[F64], // Converged SE(3) equilibrium pose
+  gz:   F64,            // Transverse righting arm cg.y - cb.y [m]
+  swet: F64,            // Wetted surface area at equilibrium [m^2]
+  bmT:  F64,            // Transverse metacentric radius at equilibrium [m]
+  bmL:  F64,            // Longitudinal metacentric radius at equilibrium [m]
+)
+
+// One point on a free-trim GZ stability curve (14 F64 scalars).
+case class MeshGzPoint(
+  phi:  F64,            // Heel angle [rad]
+  dz:   F64,            // Equilibrium heave shift cg.z - basePose.cg.z [m]
+  trim: F64,            // Equilibrium pitch about world +y [rad] (+ = bow down)
+  gz:   F64,            // Free-trim righting arm cg.y - cb.y [m]
+  pose: RigidPose[F64], // Converged SE(3) pose at this heel angle
+)
+
+// Regulatory intact-stability summary over a free-trim GZ sweep (6 F64 scalars).
+case class MeshStabilitySummary(
+  trim0:    F64, // Equilibrium trim at first heel angle [rad]
+  maxGz:    F64, // Peak righting arm over the sweep [m]
+  phiMaxGz: F64, // Heel angle at peak righting arm [rad]
+  avs:      F64, // Angle of vanishing stability [rad] (max heel if never vanishes)
+  dynArea:  F64, // Area under GZ curve from heels(0) to avs [m*rad]
+  gmT0:     F64, // Initial transverse metacentric height (cb.z + bmT - cg.z) at first heel [m]
+)
+
+def zeroHydroMom10: ((Vec3[F64], Complex[F64]), (Vec3[F64], Complex[F64])) = (
+  (Vec3(0.0, 0.0, 0.0), Complex(0.0, 0.0)),
+  (Vec3(0.0, 0.0, 0.0), Complex(0.0, 0.0)),
+)
+
+def integrateMeshMoments[NT](
+  tris:  Buf[MeshTri[F64], NT],
+  cg:    Vec3[F64],
+  pivot: Vec3[F64],
+  rot:   Mat3[Vec3[F64]],
+): ((Vec3[F64], Complex[F64]), (Vec3[F64], Complex[F64])) = {
+  tris.view.map { tr =>
+    triHydroMoments(tr.a, tr.b, tr.c, cg, pivot, rot)
+  }.fold(zeroHydroMom10) { (u, v) => addHydroMom10(u, v) }
+}
+
+def summarizeMeshGeom[NT](
+  tris: Buf[MeshTri[F64], NT],
+): (F64, (Vec3[F64], Vec3[F64])) = {
+  val initBox: (F64, (Vec3[F64], Vec3[F64])) = (
+    0.0,
+    (Vec3(1.0e30, 1.0e30, 1.0e30), Vec3(-1.0e30, -1.0e30, -1.0e30)),
+  )
+  tris.view.map { tr =>
+    triGeomSummary(tr.a, tr.b, tr.c)
+  }.fold(initBox) { (u, v) => combineGeomSummary(u, v) }
+}
+
+def finishMeshHydroResult(
+  moms:     ((Vec3[F64], Complex[F64]), (Vec3[F64], Complex[F64])),
+  volTotal: F64,
+): MeshHydroResult = {
+  val vol = moms._1._1.x
+  val mx = moms._1._1.y
+  val my = moms._1._1.z
+  val mz = moms._1._2.re
+  val swet = moms._1._2.im
+  val awp = moms._2._1.x
+  val mxWp = moms._2._1.y
+  val myWp = moms._2._1.z
+  val ixxWp = moms._2._2.re
+  val iyyWp = moms._2._2.im
+
+  val invVol = if (vol > 1.0e-24) { 1.0 / vol } else { 0.0 }
+  val cb = Vec3(mx * invVol, my * invVol, mz * invVol)
+
+  val (xCf, yCf, iT, iL) = if (awp > 1.0e-24) {
+    val invAwp = 1.0 / awp
+    val xc = mxWp * invAwp
+    val yc = myWp * invAwp
+    (xc, yc, (ixxWp - awp * yc * yc).max(0.0), (iyyWp - awp * xc * xc).max(0.0))
+  } else {
+    (0.0, 0.0, 0.0, 0.0)
   }
-  val nextPts = shifted.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val rawSum = View.map(shifted, nextPts) { (a, b) =>
-    sectionEdgeContrib(a, b)
-  }.sum
-  finishSectionHydro(rawSum, zwl)
+  val bmT = iT * invVol
+  val bmL = iL * invVol
+
+  MeshHydroResult(vol, cb, swet, awp, Complex(xCf, yCf), bmT, bmL, volTotal)
 }
 
-// 6-scalar fold returning unnormalized `(Vec3(vol, mxLoc, mzLoc), Vec3(A_wp, M_x, I_xx0))` on already
-// heel-rotated `hullRot` with precomputed edge slopes (ZERO F64 divisions inside `Solver.converge`!).
-def integratePitchedHullWp6SlopesRot[S](
-  hullRot: Buf[HullStationSlopesRot, S],
-  csT:     Complex[F64],
-  invCt:   F64,
-  zwl:     F64,
-): (Vec3[F64], Vec3[F64]) = {
-  val n = hullRot.size
-  val moms = hullRot.map { st => pitchedStationMomAwpSlopesRot(st, csT, invCt, zwl) }
-  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroPair: (Vec3[F64], Vec3[F64]) = (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
-  View.map(moms, nextMoms) { (cur, nxt) =>
-    if (nxt._1 > cur._1) trapzHullAndTrapzWp6Pair(cur, nxt) else zeroPair
-  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+// 1. Zero-host-copy GPU adapter widening `MeshTri[F32]` (from `lam_cad` / `hull_cad`) to `MeshTri[F64]`.
+kernel def hydro_mesh_widen_f32[NT](
+  trisF32: Buf[MeshTri[F32], NT],
+): Buf[MeshTri[F64], NT] = {
+  trisF32.view.map { tr =>
+    MeshTri(
+      Vec3(tr.a.x.toF64, tr.a.y.toF64, tr.a.z.toF64),
+      Vec3(tr.b.x.toF64, tr.b.y.toF64, tr.b.z.toF64),
+      Vec3(tr.c.x.toF64, tr.c.y.toF64, tr.c.z.toF64),
+    )
+  }.toBuf
 }
 
-// Lightweight division-free post-convergence `(vol, my)` pass for `m2_hull_equilibrium` (skips `mx`, `mz`, `breadth`,
-// shrinking the per-station intermediate buffer from 40*S B to 24*S B).
-def integratePitchedHullVolMySlopesRot[S](
-  hullRot: Buf[HullStationSlopesRot, S],
-  theta:   F64,
-  zwl:     F64,
-): Complex[F64] = {
-  val n = hullRot.size
-  val csT = theta.cis
-  val invCt = 1.0 / csT.re
-  val vms = hullRot.map { st => pitchedStationVolMySlopesRot(st, csT, invCt, zwl) }
-  val nextVms = vms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroC: Complex[F64] = Complex(0.0, 0.0)
-  View.map(vms, nextVms) { (cur, nxt) =>
-    if (nxt._1 > cur._1) trapzVolMyPair(cur, nxt) else zeroC
-  }.fold(zeroC) { (a, b) => a + b }
-}
-
-def integratePitchedHullCsFast[S](
-  hull:  Buf[HullStationTuple, S],
-  csPhi: Complex[F64],
-  theta: F64,
-  zwl:   F64,
-): (F64, Vec3[F64]) = {
-  val n = hull.size
-  val csT = theta.cis
-  val invCt = 1.0 / csT.re
-  val moms = hull.map { st => pitchedStationMomCsFast(st, csPhi, csT, invCt, zwl) }
-  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
-  val (vol, mom3) = View.map(moms, nextMoms) { (cur, nxt) =>
-    if (nxt._1 > cur._1) trapzHullPair(cur, nxt) else zeroPair
-  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
-  finishPitchedHullCb(vol, mom3, csT)
-}
-
-def integratePitchedHullCsBranchless[S](
-  hull:  Buf[HullStationTuple, S],
-  csPhi: Complex[F64],
-  theta: F64,
-  zwl:   F64,
-): (F64, Vec3[F64]) = {
-  val n = hull.size
-  val csT = theta.cis
-  val invCt = 1.0 / csT.re
-  val moms = hull.map { st => pitchedStationMomCsBranchless(st, csPhi, csT, invCt, zwl) }
-  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
-  val (vol, mom3) = View.map(moms, nextMoms) { (cur, nxt) =>
-    if (nxt._1 > cur._1) trapzHullPair(cur, nxt) else zeroPair
-  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
-  finishPitchedHullCb(vol, mom3, csT)
-}
-
-kernel def g2_hull_volume_cb[S](
-  hull: Buf[HullStationTuple, S],
-  phi:  F64,
-  zwl:  F64,
-): (F64, F64, F64, F64) = {
-  val zTheta: F64 = 0.0
-  val (vol, cb) = integratePitchedHullCsFast(hull, phi.cis, zTheta, zwl)
-  (vol, cb.x, cb.y, cb.z)
-}
-
+// 2. Fixed-pose exact hydrostatics & waterplane stability (`@grad` wrt vertices and SE(3) pose).
 @grad
-kernel def g3_equilibrium_zwl(
-  hull:      Arr[HullStationTuple, 9],
-  phi:       F64,
-  targetVol: F64,
-): F64 = {
-  equilibriumZwlIftArr(hull, phi, targetVol)
+kernel def hydro_mesh_eval[NT](
+  tris: Buf[MeshTri[F64], NT],
+  pose: RigidPose[F64],
+): MeshHydroResult = {
+  val qNorm = quatNormalize(pose.quat)
+  val rot = quatToRot(qNorm)
+  val moms = integrateMeshMoments(tris, pose.cg, pose.pivot, rot)
+  val volTotal = tris.view.map { tr => triSignedVol6(tr.a, tr.b, tr.c) }.sum
+  finishMeshHydroResult(moms, volTotal)
 }
 
+// 3. 1-DOF heave (`cg.z`) equilibrium at fixed orientation (`@grad` via `Solver.converge` IFT).
 @grad
-kernel def g4_pitched_hull_cb[S](
-  hull:  Buf[HullStationTuple, S],
-  phi:   F64,
-  theta: F64,
-  zwl:   F64,
-): (F64, F64, F64, F64) = {
-  val (vol, cb) = integratePitchedHullCsBranchless(hull, phi.cis, theta, zwl)
-  (vol, cb.x, cb.y, cb.z)
+kernel def hydro_mesh_eq_1dof[NT](
+  tris:      Buf[MeshTri[F64], NT],
+  pose0:     RigidPose[F64],
+  targetVol: F64,
+): RigidPose[F64] = {
+  val qNorm = quatNormalize(pose0.quat)
+  val rot = quatToRot(qNorm)
+  val (volTotal, (lo, hi)) = summarizeMeshGeom(tris)
+  val span = hi - lo
+  val diagLen = (span.normSq + 1.0e-24).sqrt
+  val depthEff = span.z.max(0.05 * diagLen).max(1.0e-6)
+  val awpFloor = (targetVol.abs / depthEff).max(1.0e-12) * 0.05
+
+  val dzEq = Solver.converge(0.0, 1.0e-10, 200) { dz =>
+    val cgCur = Vec3(pose0.cg.x, pose0.cg.y, pose0.cg.z + dz)
+    val moms = integrateMeshMoments(tris, cgCur, pose0.pivot, rot)
+    meshEq1DofStep(dz, moms, targetVol, volTotal, depthEff, awpFloor)
+  }
+  RigidPose(Vec3(pose0.cg.x, pose0.cg.y, pose0.cg.z + dzEq), pose0.pivot, qNorm)
 }
 
-kernel def g5_batch_2dof_eq[H](
-  hull:      Arr[HullStationTuple, 9],
-  lcg:       F64,
-  kg:        F64,
+// 4. Coupled 2-DOF heave + pitch equilibrium with exact waterplane Newton Jacobian & IFT `@grad`.
+//    `mYExtVol = M_y,ext / (rho * g)` (right-handed about `+y`: positive = bow-down, 0 = static float).
+@grad
+kernel def hydro_mesh_eq_2dof[NT](
+  tris:      Buf[MeshTri[F64], NT],
+  pose0:     RigidPose[F64],
   targetVol: F64,
-  heels:     Buf[F64, H],
-): Buf[Vec3[F64], H] = {
-  val (hullPre, (volTotal, xBounds)) = packHullPreArr(hull)
-  heels.map { phi => equilibrium2DofPreArr(hullPre, volTotal, xBounds, phi, targetVol, lcg, kg) }
+  mYExtVol:  F64,
+): MeshEqResult = {
+  val q0 = quatNormalize(pose0.quat)
+  val (volTotal, (lo, hi)) = summarizeMeshGeom(tris)
+  val span = hi - lo
+  val diagLen = (span.normSq + 1.0e-24).sqrt
+  val hullLen = span.x.max(0.1 * diagLen).max(1.0e-6)
+  val depthEff = span.z.max(0.05 * diagLen).max(1.0e-6)
+  val vRef = targetVol.abs.max(1.0e-12)
+  val awpRef = vRef / depthEff
+  val awpFloor = 0.05 * awpRef
+  val iLFloor = 0.01 * awpRef * hullLen * hullLen
+
+  val (dzEq, dthEq) = Solver.converge((0.0, 0.0), 1.0e-10, 250) { st =>
+    val (dz, dth) = st
+    val qCur = quatMul(quatPitchY(dth), q0)
+    val rotCur = quatToRot(qCur)
+    val cgCur = Vec3(pose0.cg.x, pose0.cg.y, pose0.cg.z + dz)
+    val moms = integrateMeshMoments(tris, cgCur, pose0.pivot, rotCur)
+    meshEq2DofStep(dz, dth, cgCur, moms, targetVol, mYExtVol, volTotal, hullLen, depthEff, awpFloor, iLFloor)
+  }
+
+  val qEq = quatMul(quatPitchY(dthEq), q0)
+  val rotEq = quatToRot(qEq)
+  val cgEq = Vec3(pose0.cg.x, pose0.cg.y, pose0.cg.z + dzEq)
+  val res = finishMeshHydroResult(integrateMeshMoments(tris, cgEq, pose0.pivot, rotEq), volTotal)
+  val gz = cgEq.y - res.cb.y
+  MeshEqResult(RigidPose(cgEq, pose0.pivot, qEq), gz, res.swet, res.bmT, res.bmL)
 }
 
-kernel def g6_free_trim_stability[H](
-  hull:      Arr[HullStationTuple, 9],
-  lcg:       F64,
-  kg:        F64,
-  targetVol: F64,
+// Helper: batched free-trim GZ equilibrium over arbitrary `[NT]` triangles and `[H]` heel angles
+// using tiled 2D parallel `reduce2d` over `(H, NT)` per Newton step inside `Solver.converge`.
+def solveGzCurveCore[NT, H](
+  tris:      Buf[MeshTri[F64], NT],
+  basePose:  RigidPose[F64],
   heels:     Buf[F64, H],
-): (F64, F64, F64, F64) = {
+  targetVol: F64,
+): (Buf[MeshGzPoint, H], F64) = {
+  val q0 = quatNormalize(basePose.quat)
+  val (volTotal, (lo, hi)) = summarizeMeshGeom(tris)
+  val span = hi - lo
+  val diagLen = (span.normSq + 1.0e-24).sqrt
+  val hullLen = span.x.max(0.1 * diagLen).max(1.0e-6)
+  val depthEff = span.z.max(0.05 * diagLen).max(1.0e-6)
+  val vRef = targetVol.abs.max(1.0e-12)
+  val awpRef = vRef / depthEff
+  val awpFloor = 0.05 * awpRef
+  val iLFloor = 0.01 * awpRef * hullLen * hullLen
+  val zZero = 0.0
+
+  // Precompute heeled base quaternion & zero initial `(dz, dth)` in one fused pass over `heels`.
+  val (qHeels, initDzDth) = heels.view.map { phi =>
+    (quatMul(quatRollX(phi), q0), Complex(zZero, zZero))
+  }.toBufs
+
+  val dzDthFinal = Solver.converge(initDzDth, 1.0e-10, 120) { curBuf =>
+    val poseStates = View.map(qHeels, curBuf) { (qh, cd) =>
+      val qCur = quatMul(quatPitchY(cd.im), qh)
+      val rotCur = quatToRot(qCur)
+      val cgCur = Vec3(basePose.cg.x, basePose.cg.y, basePose.cg.z + cd.re)
+      (cgCur, rotCur)
+    }
+    val momsAll = poseStates.reduce2d(tris.view, zeroHydroMom10) { (ps, tr) =>
+      triHydroMoments(tr.a, tr.b, tr.c, ps._1, basePose.pivot, ps._2)
+    }
+    val stepAll = View.map(curBuf, momsAll) { (cd, moms) =>
+      val cgCur = Vec3(basePose.cg.x, basePose.cg.y, basePose.cg.z + cd.re)
+      meshEq2DofStep(cd.re, cd.im, cgCur, moms, targetVol, zZero, volTotal, hullLen, depthEff, awpFloor, iLFloor)
+    }
+    val nextBuf = stepAll.map { s => Complex(s._1._1, s._1._2) }.toBuf
+    val maxErr = stepAll.map { s => s._2 }.fold(0.0) { (a, b) => a.max(b) }
+    (nextBuf, maxErr)
+  }
+
+  // Final evaluation pass for exact GZ at converged poses (1 tiled `reduce2d`).
+  val finalStates = View.map(qHeels, dzDthFinal) { (qh, cd) =>
+    val qEq = quatMul(quatPitchY(cd.im), qh)
+    val rotEq = quatToRot(qEq)
+    val cgEq = Vec3(basePose.cg.x, basePose.cg.y, basePose.cg.z + cd.re)
+    (qEq, (cgEq, rotEq))
+  }
+  val finalMoms = finalStates.reduce2d(tris.view, zeroHydroMom10) { (fs, tr) =>
+    triHydroMoments(tr.a, tr.b, tr.c, fs._2._1, basePose.pivot, fs._2._2)
+  }
+  val curve = View.map(heels, dzDthFinal, finalStates, finalMoms) { (phi, cd, fs, moms) =>
+    val res = finishMeshHydroResult(moms, volTotal)
+    val cgEq = fs._2._1
+    val gz = cgEq.y - res.cb.y
+    MeshGzPoint(phi, cd.re, cd.im, gz, RigidPose(cgEq, basePose.pivot, fs._1))
+  }.toBuf
+
+  // Initial GM_T at first heel angle (`heels(0)`).
+  val res0 = finishMeshHydroResult(finalMoms(0), volTotal)
+  val cg0Z = basePose.cg.z + dzDthFinal(0).re
+  val gmT0 = (res0.cb.z + res0.bmT) - cg0Z
+
+  (curve, gmT0)
+}
+
+// 5. Batched free-trim GZ righting-arm curve over arbitrary runtime `[NT]` tris and `[H]` heels.
+kernel def hydro_mesh_gz_curve[NT, H](
+  tris:      Buf[MeshTri[F64], NT],
+  basePose:  RigidPose[F64],
+  heels:     Buf[F64, H],
+  targetVol: F64,
+): Buf[MeshGzPoint, H] = {
+  val (curve, _) = solveGzCurveCore(tris, basePose, heels, targetVol)
+  curve
+}
+
+// 6. Single-call regulatory intact-stability summary over a free-trim GZ sweep.
+kernel def hydro_mesh_stability[NT, H](
+  tris:      Buf[MeshTri[F64], NT],
+  basePose:  RigidPose[F64],
+  heels:     Buf[F64, H],
+  targetVol: F64,
+): MeshStabilitySummary = {
   val n = heels.size
   val idx = 0 until n
-  val (hullPre, (volTotal, xBounds)) = packHullPreArr(hull)
-  val eqPts = heels.map { phi => equilibrium2DofPreArr(hullPre, volTotal, xBounds, phi, targetVol, lcg, kg) }
+  val (curve, gmT0) = solveGzCurveCore(tris, basePose, heels, targetVol)
+  val nextCurve = curve.view.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
 
-  val nextHeels = heels.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val nextEqPts = eqPts.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-
-  // Fuse trim0, maxGz, maxHeel, and AVS crossing into one reduction pass directly over `heels` and `eqPts`
-  // (drops both `curve.toBuf` and a separate AVS reduction pass).
-  val summaryInit: (Vec3[F64], F64) = (Vec3(0.0, -1e30, -1e30), 1e30)
-  val (summary, minCrossPhi) = View.map(idx, heels, nextHeels, eqPts, nextEqPts) { (i, phi0, phi1, pt0, pt1) =>
-    val gz0 = pt0.z
-    val gz1 = pt1.z
+  // Fused reduction: (trim0, maxGz, phiMaxGz, maxHeel, minCrossPhi)
+  val initS: ((Vec3[F64], F64), F64) = ((Vec3(0.0, -1.0e30, 0.0), -1.0e30), 1.0e30)
+  val ((tmm, maxHeel), minCrossPhi) = View.map(idx, curve, nextCurve) { (i, pt0, pt1) =>
+    val phi0 = pt0.phi
+    val phi1 = pt1.phi
+    val gz0 = pt0.gz
+    val gz1 = pt1.gz
     val minCross = if ((i > 0) && (i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)) {
       phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
     } else {
-      1e30
+      1.0e30
     }
-    (Vec3(select(i == 0, pt0.y, 0.0), gz0, phi0), minCross)
-  }.fold(summaryInit) { (a, b) =>
+    ((Vec3(select(i == 0, pt0.trim, 0.0), gz0, phi0), phi0), minCross)
+  }.fold(initS) { (a, b) =>
+    val aBest = a._1._1.y >= b._1._1.y
     (
-      Vec3(a._1.x + b._1.x, select(a._1.y >= b._1.y, a._1.y, b._1.y), select(a._1.z >= b._1.z, a._1.z, b._1.z)),
+      (
+        Vec3(
+          a._1._1.x + b._1._1.x,
+          select(aBest, a._1._1.y, b._1._1.y),
+          select(aBest, a._1._1.z, b._1._1.z),
+        ),
+        select(a._1._2 >= b._1._2, a._1._2, b._1._2),
+      ),
       select(a._2 <= b._2, a._2, b._2),
     )
   }
-  val trim0 = summary.x
-  val maxGz = summary.y
-  val maxHeel = summary.z
+  val trim0 = tmm.x
+  val maxGz = tmm.y
+  val phiMaxGz = tmm.z
   val avs = select(minCrossPhi <= maxHeel, minCrossPhi, maxHeel)
 
-  val dynArea = View.map(idx, heels, nextHeels, eqPts, nextEqPts) { (i, phi0, phi1, pt0, pt1) =>
+  val dynArea = View.map(idx, curve, nextCurve) { (i, pt0, pt1) =>
     if (i + 1 < n) {
-      val gz0 = pt0.z
+      val phi0 = pt0.phi
+      val phi1 = pt1.phi
+      val gz0 = pt0.gz
       if (phi1 <= avs) {
-        0.5 * (gz0 + pt1.z) * (phi1 - phi0)
+        0.5 * (gz0 + pt1.gz) * (phi1 - phi0)
       } else if ((phi0 < avs) && (phi1 > avs)) {
         0.5 * gz0 * (avs - phi0)
       } else {
@@ -202,73 +344,5 @@ kernel def g6_free_trim_stability[H](
     }
   }.sum
 
-  (trim0, maxGz, avs, dynArea)
-}
-
-// Phase 1 Closed-Form M1 Hydrostatics (`Volume, CB, BM_L`) with `@grad` over runtime `[S]` stations.
-@grad
-kernel def m1_hull_hydro_bml[S](
-  hull: Buf[HullStationTuple, S],
-  phi:  F64,
-  zwl:  F64,
-): (F64, (Vec3[F64], F64)) = {
-  val n = hull.size
-  val csPhi = phi.cis
-  val csZero: Complex[F64] = Complex(1.0, 0.0)
-  val moms = hull.map { st => pitchedStationMomAndBreadthCsBranchless(st, csPhi, csZero, 1.0, zwl) }
-  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroAll: ((F64, Vec3[F64]), Vec3[F64]) = ((0.0, Vec3(0.0, 0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
-  val ((vol, mom3), wpMoms) = View.map(moms, nextMoms) { (cur, nxt) =>
-    if (nxt._1 > cur._1) trapzHullAndWpPair(cur, nxt) else zeroAll
-  }.fold(zeroAll) { (a, b) =>
-    ((a._1._1 + b._1._1, a._1._2 + b._1._2), a._2 + b._2)
-  }
-  val (volOut, cb) = finishPitchedHullCb(vol, mom3, csZero)
-  val bml = finishHullBml(volOut, wpMoms)
-  (volOut, (cb, bml))
-}
-
-// Phase 2 M2 Runtime-`[S]` Coupled 2-DOF `(zwl, theta)` Sinkage-Trim Equilibrium via `Solver.converge` + IFT `@grad`.
-// Supports arbitrary runtime station counts `[S]` (including laterally offset catamaran demihulls) and optional
-// external right-handed hydrodynamic pitching moment `mYExtVol = M_y / (rho * g)` (positive = bow-up, i.e. -x rises,
-// +x sinks -> negative `theta` in `lam_hydro`'s `zWorld = x*sin(theta) + z*cos(theta)` convention).
-// Pass `targetVol = (W - F_z_hydro) / (rho * g)` for dynamic sinkage coupling, or `mYExtVol = 0.0` for static free-trim.
-@grad
-kernel def m2_hull_equilibrium[S](
-  hull:      Buf[HullStationTuple, S],
-  phi:       F64,
-  lcg:       F64,
-  kg:        F64,
-  targetVol: F64,
-  mYExtVol:  F64,
-  zwl0:      F64,
-  theta0:    F64,
-): Vec3[F64] = {
-  val csPhi = phi.cis
-  val kgCosPhi = kg * csPhi.re
-  val kgSinPhi = kg * csPhi.im
-  val hullRot = hull.map { st => rotateStationSlopesByCs(st, csPhi) }
-  val spanInit: Vec3[F64] = Vec3(1e30, -1e30, 0.0)
-  val span = hullRot.view.map { hst => stationSpanDepthSlopesRot(hst) }.fold(spanInit) { (a, b) =>
-    Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
-  }
-  val hullLen = (span.y - span.x).max(1e-24)
-  val depthEff = span.z.max(1e-15 * hullLen)
-  val xMid = 0.5 * (span.x + span.y)
-  val vScale = targetVol.abs.max(1e-24)
-  val invVScale = 1.0 / vScale
-  val invVScaleLen = invVScale / hullLen
-  val awpRef = vScale / depthEff
-  // Exact discrete trapezoidal 2x2 Newton inside `Solver.converge` on hoisted `hullRot`.
-  // `1e-10` tolerance preserves high precision even when `0 < kThRaw < iLFloor` (under-relaxed regime).
-  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-10, 1000) { st =>
-    val (zwl, theta) = st
-    val csT = theta.cis
-    val invCt = 1.0 / csT.re.max(1e-3)
-    val (volMxMz, wpMoms) = integratePitchedHullWp6SlopesRot(hullRot, csT, invCt, zwl)
-    hydroEqNewtonStepFast(zwl, theta, csT, invCt, volMxMz, wpMoms, xMid, hullLen, depthEff, targetVol, invVScale, invVScaleLen, awpRef, lcg, kgCosPhi, mYExtVol)
-  }
-  val vmEq = integratePitchedHullVolMySlopesRot(hullRot, thetaEq, zwlEq)
-  val cbY = if (vmEq.re > 0.0) vmEq.im / vmEq.re else 0.0
-  Vec3(zwlEq, thetaEq, cbY - kgSinPhi)
+  MeshStabilitySummary(trim0, maxGz, phiMaxGz, avs, dynArea, gmT0)
 }

@@ -35,7 +35,7 @@ probes = [[0.0, 0.0, -0.05], [0.0, 0.6, 0.0]]
 [[step]]
 op = "hydro.eq"
 id = "eq_baseline"
-stations = "$hull"
+mesh = "$hull"
 disp = 0.22
 lcg = 0.0
 kg = -0.05
@@ -43,19 +43,19 @@ kg = -0.05
 [[step]]
 op = "hydro.opt"
 id = "opt"
-stations = "$hull"
-zwl = 0.0
+mesh = "$hull"
+cg_z = 0.0
 min_scale = 0.75
 max_scale = 1.25
 smoothness = 0.05
 max_iters = 20
 check_fd = true
-out = "wigley_opt.stations.json"
+out = "wigley_opt.stl"
 
 [[step]]
 op = "hydro.gz"
 id = "gz_optimized"
-stations = "$opt"
+mesh = "$opt"
 disp = 0.22
 lcg = 0.0
 kg = -0.05

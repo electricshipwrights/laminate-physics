@@ -16,7 +16,7 @@ Usage:
   python3 scripts/check_all.py --grad                   # Primal + auto-detected exhaustive G4 central-FD gradient & VJP parity
   python3 scripts/check_all.py --backend c --grad-only  # Exhaustive G4 central-FD gradient & VJP parity only
   python3 scripts/check_all.py --swift-only             # Compile Swift 6 Metal bindings for all 20 corpora only
-  python3 scripts/check_all.py --only lam_kochin        # Restrict to one or more corpora (subdir or subdir/file.lay)
+  python3 scripts/check_all.py --only lam_hydro         # Restrict to one or more corpora (subdir or subdir/file.lay)
   python3 scripts/check_all.py --validate               # Also run Python SDF oracle, reference bricks, M1/G7/M2 & focused physics tests
 """
 from __future__ import annotations
@@ -45,8 +45,6 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json"),
     ("lam_hydro", "hydrostatics.lay", "problems.json"),
     ("lam_hydro", "hull_cad.lay", "problems_hull_cad.json"),
-    ("lam_kochin", "kochin.lay", "problems.json"),
-    ("lam_ad", "kochin_ad.lay", "problems.json"),
     ("lam_froude", "froude.lay", "problems.json"),
     ("lam_froude", "froude_stage1.lay", "problems_stage1.json"),
     ("lam_les", "les.lay", "problems.json"),

@@ -1,0 +1,35 @@
+// Shared watertight triangle mesh (`MeshTri[T]`) and canonical SE(3) rigid-body pose (`RigidPose[T]`)
+// types used across `lam_hydro`, `lam_sdf_brick`, `lam_cad`, and `lam_hullwave`.
+//
+// Conventions:
+//   - `MeshTri(a, b, c)`: outward-oriented triangle where `(b - a) x (c - a)` points outward into fluid.
+//   - `RigidPose(cg, pivot, quat)`: maps body-frame point `pBody` to world-frame
+//       `pWorld = cg + R(quat) * (pBody - pivot)`
+//     where `quat` is a unit quaternion `(w, x, y, z)` stored as `Quat2x2(Complex(w, x), Complex(y, z))`
+//     (identical to `stdlib.sdf_brick.SdfPose` and `lam_hullwave/hullwave_surface.lay`).
+package stdlib.mesh
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Outward-oriented 3D triangle `(a, b, c)` (`(b - a) x (c - a)` points outward into fluid).
+case class MeshTri[T: Float](
+  a: Vec3[T],
+  b: Vec3[T],
+  c: Vec3[T],
+) {
+  def +(other: MeshTri[T]): MeshTri[T] = MeshTri(a + other.a, b + other.b, c + other.c)
+}
+
+// Canonical SE(3) rigid-body pose: `pWorld = cg + R(quat) * (pBody - pivot)`.
+case class RigidPose[T: Float](
+  cg:    Vec3[T],
+  pivot: Vec3[T],
+  quat:  Quat2x2[Complex[T]],
+) {
+  def +(other: RigidPose[T]): RigidPose[T] = RigidPose(
+    cg + other.cg,
+    pivot + other.pivot,
+    Quat2x2(quat.wx + other.quat.wx, quat.yz + other.quat.yz),
+  )
+}

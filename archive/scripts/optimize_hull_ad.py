@@ -22,11 +22,12 @@ import sys
 import tempfile
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
-AD_DIR = os.path.join(ROOT, "lam_ad")
+AD_DIR = os.path.join(ROOT, "archive", "lam_ad")
 AD_CORPUS = os.path.join(AD_DIR, "kochin_ad.lay")
 PI = 3.141592653589793
 

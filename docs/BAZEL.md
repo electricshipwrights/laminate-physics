@@ -33,7 +33,7 @@ Keep it set for every command in that shell; changing it reruns the affected act
 
 ### Fine-Grained Dependency Graph
 
-Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Superseded solvers `lam_urans`, `lam_wave_ib`, and `lam_rankine` are archived under `archive/` and excluded via `.bazelignore`.)
+Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_froude`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Superseded solvers `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, and `lam_ad` are archived under `archive/` and excluded via `.bazelignore`.)
 
 `//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
 
@@ -74,7 +74,7 @@ bazel test --config=ci //...
 bazel test --config=ci-fast //...
 
 # Single package (only tests affected targets in that solver)
-bazel test //lam_kochin/...
+bazel test //lam_hydro/...
 bazel test //lam_hydro:hydrostatics_c_test //scripts:test_hydro_p1_9
 ```
 
@@ -86,7 +86,7 @@ Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` 
 
 ```bash
 # Build prebuilt kernels or Swift 6 bindings directly
-bazel build //lam_kochin:kochin_swift
+bazel build //lam_hydro:hydrostatics_swift
 bazel build //lam_hydro:m2_hull_equilibrium_f64
 
 # Run M1 validation interactively using cached prebuilt kernels
@@ -98,7 +98,7 @@ bazel run //scripts:run_validation -- --backend c --only hydro
 To test against an uncommitted local build of `electricshipwrights/laminate`, pass `--repo_env=LAM_BIN`:
 
 ```bash
-bazel test --repo_env=LAM_BIN=/path/to/laminate/lam //lam_kochin/...
+bazel test --repo_env=LAM_BIN=/path/to/laminate/lam //lam_hydro/...
 ```
 
 Because Bazel hashes the `lam` binary content as an action input, cache entries stay strictly segregated between the pinned compiler and your local build.
