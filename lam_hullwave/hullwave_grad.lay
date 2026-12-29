@@ -77,9 +77,9 @@ def hwgSteadyStepWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   (dStep, phi, cd, eta3D, phiS3D, rms)
 }
 
-// In-kernel safeguarded Anderson(m=8) nonlinear steady solver returning converged `(bestU, bestDrag)`
-// directly from the final `(bestPhi, bestCd, bestEta3D, bestPhiS3D)` without re-assembling or re-solving PCG!
-def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+// In-kernel safeguarded Anderson(m=8) nonlinear steady solver returning converged
+// `(bestU, bestPhi, bestCd, bestEta3D, bestPhiS3D)` without re-assembling or re-solving PCG!
+def hwgSolveSteadyAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   u0:        Buf[Complex[F64], NF],
   sMask:     Buf[F64, NF],
   grid:      Buf[HwgGridCell[F64], N],
@@ -91,7 +91,6 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   vyInv:     Buf[F64, NY2],
   nuM:       Buf[F64, NY],
   h:         F64,
-  rho:       F64,
   grav:      F64,
   uFrame:    F64,
   upwind:    F64,
@@ -101,15 +100,13 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   pcgMaxIt:  I32,
   convTol:   F64,
   convMaxIt: I32,
-  wFz:       F64,
-  wMy:       F64,
   pool:      Buf[F64, P],
   slots:     Buf[I32, S],
   coarse:    Buf[F64, C],
   brickDims: SdfTwoLevelDims,
   brickGeom: SdfTwoLevelGeom[F64],
   pose:      SdfPose[F64],
-): (Buf[Complex[F64], NF], F64) = {
+): (Buf[Complex[F64], NF], Buf[F64, N], Buf[HwgCutCell[F64], N], Buf[F64, N], Buf[F64, N]) = {
   val zC = Complex(0.0, 0.0)
   val zV = Vec3(0.0, 0.0, 0.0)
   val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
@@ -231,8 +228,87 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
       rms,
     )
   }
+  (bestU, bestPhi, bestCd, bestEta, bestPhiS)
+}
+
+def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  u0:        Buf[Complex[F64], NF],
+  sMask:     Buf[F64, NF],
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  wFz:       F64,
+  wMy:       F64,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): (Buf[Complex[F64], NF], F64) = {
+  val (bestU, bestPhi, bestCd, bestEta, bestPhiS) = hwgSolveSteadyAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, sMask, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, grav, uFrame, upwind, betaMix, dims, pcgTol, pcgMaxIt, convTol, convMaxIt,
+    pool, slots, coarse, brickDims, brickGeom, pose,
+  )
   val drag = hwgForcesShift3D[F64, N](grid, bestPhi, bestCd, bestPhiS, bestEta, h, rho, grav, uFrame, pose.cg, dims, wFz, wMy)
   (bestU, drag)
+}
+
+def hwgSolveSteadyAndersonFields[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  u0:        Buf[Complex[F64], NF],
+  sMask:     Buf[F64, NF],
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): ((Buf[Complex[F64], NF], Buf[F64, N]), Vec3[F64]) = {
+  val (bestU, bestPhi, bestCd, bestEta, bestPhiS) = hwgSolveSteadyAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, sMask, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, grav, uFrame, upwind, betaMix, dims, pcgTol, pcgMaxIt, convTol, convMaxIt,
+    pool, slots, coarse, brickDims, brickGeom, pose,
+  )
+  val (nx, ny, _) = dims
+  val uFilled = hwgFillFromMaskShift3D(bestU, sMask, (nx, ny, 1))
+  val frc = hwgForcesVecShift3D[F64, N](grid, bestPhi, bestCd, bestPhiS, bestEta, h, rho, grav, uFrame, pose.cg, dims)
+  ((uFilled, bestPhi), frc)
 }
 
 // ============================================================================
@@ -626,4 +702,49 @@ grad hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C] {
       pose = dPoseObj + dPoseB + gMask.pose,
     )
   }
+}
+
+// ============================================================================
+// 4. Forward Entry Kernel: 0-DOF Converged Steady Wave Fields + Forces
+// ============================================================================
+
+kernel def hw_steady_wave_fields_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  u0:        Buf[Complex[F64], NF],
+  xShape:    Buf[F64, NX],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): ((Buf[Complex[F64], NF], Buf[F64, N]), Vec3[F64]) = {
+  val _ = xShape
+  val (_, _, nz) = dims
+  val sMask = hwgComputeSwlMask[N, NF, P, S, C](
+    grid, nz, pool, slots, coarse, brickDims, brickGeom, pose,
+  )
+  hwgSolveSteadyAndersonFields[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, sMask, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, rho, grav, uFrame, upwind, betaMix, dims, pcgTol, pcgMaxIt, convTol, convMaxIt,
+    pool, slots, coarse, brickDims, brickGeom, pose,
+  )
 }
