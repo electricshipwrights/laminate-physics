@@ -728,3 +728,77 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
     assert!(st_sum.final_fx_n.is_finite());
     assert_eq!(st_sum.vel_clip_hits, 0);
 }
+
+#[test]
+fn interfoam_dambreak_and_towing_tank_with_frames() {
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = InterfoamSolver::new(&rt).expect("InterfoamSolver");
+
+    // 1. Dambreak with in-loop frame snapshots
+    let db_cfg = DambreakConfig {
+        preset: DambreakPreset::FallingBlock,
+        dx: 0.1,
+        dt: Some(0.002),
+        steps: 4,
+        diag_every: 2,
+    };
+    let mut db_steps = Vec::new();
+    let (db_sum, _db_tbl, db_final) = solver
+        .run_dambreak_with_frames(&db_cfg, 2, |snap| {
+            assert!(snap.field.scalars.contains_key("alpha"));
+            assert!(snap.field.scalars.contains_key("u_mag"));
+            assert!(snap.wave.is_some());
+            db_steps.push(snap.step);
+            Ok(())
+        })
+        .expect("run_dambreak_with_frames");
+    assert_eq!(db_steps, vec![2, 4]);
+    assert_eq!(db_final.dims(), db_sum.dims);
+
+    // 2. Uniform SDF towing tank with MYC-PLIC free surface
+    let brick = build_interfoam_guide_bulkhead_brick();
+    let uni_cfg = SdfTowingTankConfig {
+        dims: [12, 6, 8],
+        grid_origin: [-0.3, -0.15, -0.2],
+        dx: 0.05,
+        dt: 0.002,
+        z_ref: 0.0,
+        u_inf: 0.8,
+        pose: SdfPoseSpec::default(),
+        stretched: false,
+        turbulence: InterfoamTurbulence::Sst,
+        pressure_solver: InterfoamPressureSolver::Mg5,
+        vof_scheme: InterfoamVofScheme::MycPlic,
+        cavitation: None,
+        steps: 4,
+        diag_every: 2,
+    };
+    let mut uni_steps = Vec::new();
+    let (uni_sum, _uni_tbl, uni_final) = solver
+        .run_sdf_towing_tank_with_frames(&InterfoamBodyKind::Brick(brick.clone()), &uni_cfg, 2, |snap| {
+            assert!(snap.field.scalars.contains_key("alpha"));
+            assert!(snap.field.scalars.contains_key("phi"));
+            assert!(snap.wave.is_some());
+            uni_steps.push(snap.step);
+            Ok(())
+        })
+        .expect("uniform run_sdf_towing_tank_with_frames");
+    assert_eq!(uni_steps, vec![2, 4]);
+    assert_eq!(uni_final.dims(), uni_sum.dims);
+
+    // 3. Stretched SDF towing tank with SinglePhaseFrozen (wave must be None)
+    let mut st_cfg = uni_cfg.clone();
+    st_cfg.stretched = true;
+    st_cfg.vof_scheme = InterfoamVofScheme::SinglePhaseFrozen;
+    let mut st_steps = Vec::new();
+    let (st_sum, _st_tbl, st_final) = solver
+        .run_sdf_towing_tank_with_frames(&InterfoamBodyKind::Brick(brick), &st_cfg, 2, |snap| {
+            assert!(snap.field.scalars.contains_key("u_mag"));
+            assert!(snap.wave.is_none());
+            st_steps.push(snap.step);
+            Ok(())
+        })
+        .expect("stretched run_sdf_towing_tank_with_frames");
+    assert_eq!(st_steps, vec![2, 4]);
+    assert_eq!(st_final.dims(), st_sum.dims);
+}

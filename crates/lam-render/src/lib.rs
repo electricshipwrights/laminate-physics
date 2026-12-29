@@ -43,5 +43,9 @@ lamx render wave wake.wave.json -o wave_eta.png
 
 # Pure-Rust 3D Surface Nets isosurface extraction (e.g. VOF alpha = 0.5 free surface -> STL)
 lamx render isosurface tank.field.json --field alpha --iso 0.5 -o free_surface.stl
+
+# Offline re-rendering of a saved CFD snapshot directory (`--snapshots-dir`) to APNG / MP4 / Storyboard
+lamx render sequence tank_snaps --brick hull.sdf --layout split --slice-field u_mag \
+  --fps 15 --apng wake_vel.apng --storyboard wake_vel_sb.png
 ```
 "#;

@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::BackendArg;
+use crate::sequence::{SnapshotRecorder, render_frame_rgb, render_snapshot_sequence};
 use crate::stage_client::{SdfViewOptions, StageClient};
 
 pub const WORKFLOW_GUIDE_MD: &str = r#"# Single-Process TOML Workflows (`lamx run`)
@@ -114,7 +115,7 @@ lamx schema workflow
 - **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
 - **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
 - **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
-- **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`
+- **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
 
@@ -1119,6 +1120,8 @@ pub enum WorkflowStep {
         storyboard: Option<PathBuf>,
         #[serde(default)]
         frames_dir: Option<PathBuf>,
+        #[serde(default)]
+        snapshots_dir: Option<PathBuf>,
     },
 
     /// Run 3D periodic Taylor-Green vortex decay (`lam_les`); binds `TableArtifact` & `VolumeFieldArtifact` under `id`.
@@ -1210,6 +1213,28 @@ pub enum WorkflowStep {
         iso_stl: Option<PathBuf>,
         #[serde(default)]
         capture_field: bool,
+        #[serde(default = "default_frame_every")]
+        frame_every: usize,
+        #[serde(default = "default_video_fps")]
+        fps: u32,
+        #[serde(default = "default_video_width")]
+        video_width: u32,
+        #[serde(default = "default_slice_field")]
+        slice_field: String,
+        #[serde(default)]
+        slice_axis: SliceAxis,
+        #[serde(default)]
+        slice_coord: Option<f64>,
+        #[serde(default)]
+        apng: Option<PathBuf>,
+        #[serde(default)]
+        mp4: Option<PathBuf>,
+        #[serde(default)]
+        storyboard: Option<PathBuf>,
+        #[serde(default)]
+        frames_dir: Option<PathBuf>,
+        #[serde(default)]
+        snapshots_dir: Option<PathBuf>,
     },
 
     /// Run sharp-GCIBM SDF two-phase viscous towing tank (`lam_interfoam`); binds `TableArtifact` & `VolumeFieldArtifact`.
@@ -1257,6 +1282,36 @@ pub enum WorkflowStep {
         iso_stl: Option<PathBuf>,
         #[serde(default)]
         capture_field: bool,
+        #[serde(default = "default_frame_every")]
+        frame_every: usize,
+        #[serde(default = "default_video_fps")]
+        fps: u32,
+        #[serde(default)]
+        layout: Option<FrameLayout>,
+        #[serde(default = "default_video_width")]
+        video_width: u32,
+        #[serde(default = "default_video_height")]
+        video_height: u32,
+        #[serde(default = "default_one_u32")]
+        ssaa: u32,
+        #[serde(default = "default_one_f64")]
+        wave_amp_scale: f64,
+        #[serde(default = "default_slice_field")]
+        slice_field: String,
+        #[serde(default)]
+        slice_axis: SliceAxis,
+        #[serde(default)]
+        slice_coord: Option<f64>,
+        #[serde(default)]
+        apng: Option<PathBuf>,
+        #[serde(default)]
+        mp4: Option<PathBuf>,
+        #[serde(default)]
+        storyboard: Option<PathBuf>,
+        #[serde(default)]
+        frames_dir: Option<PathBuf>,
+        #[serde(default)]
+        snapshots_dir: Option<PathBuf>,
     },
 
     /// Sweep 3D water-tunnel viscous hydrofoil polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014); binds `TableArtifact`.
@@ -1387,6 +1442,62 @@ pub enum WorkflowStep {
         stl: Option<PathBuf>,
     },
 
+    /// Re-render a saved directory of `.field.json` / `.wave.json` CFD snapshots into APNG, MP4, storyboard PNG, or PNG frames.
+    #[serde(rename = "render.sequence")]
+    RenderSequence {
+        #[serde(default)]
+        id: Option<String>,
+        snapshots_dir: PathBuf,
+        #[serde(default)]
+        brick: Option<String>,
+        #[serde(default)]
+        layout: Option<FrameLayout>,
+        #[serde(default)]
+        mode: SdfRenderMode,
+        #[serde(default = "default_slice_field")]
+        slice_field: String,
+        #[serde(default)]
+        axis: SliceAxis,
+        #[serde(default)]
+        coord: Option<f64>,
+        #[serde(default)]
+        cmap: ColorMap,
+        #[serde(default)]
+        vmin: Option<f32>,
+        #[serde(default)]
+        vmax: Option<f32>,
+        #[serde(default = "default_video_width")]
+        width: u32,
+        #[serde(default = "default_video_height")]
+        height: u32,
+        #[serde(default = "default_render_azimuth")]
+        azimuth_deg: f64,
+        #[serde(default = "default_render_elevation")]
+        elevation_deg: f64,
+        #[serde(default = "default_render_distance")]
+        distance_scale: f64,
+        #[serde(default = "default_one_u32")]
+        ssaa: u32,
+        #[serde(default = "default_true")]
+        show_water: bool,
+        #[serde(default)]
+        show_lines: bool,
+        #[serde(default = "default_one_f64")]
+        wave_amp_scale: f64,
+        #[serde(default)]
+        z_ref: Option<f64>,
+        #[serde(default = "default_video_fps")]
+        fps: u32,
+        #[serde(default)]
+        apng: Option<PathBuf>,
+        #[serde(default)]
+        mp4: Option<PathBuf>,
+        #[serde(default)]
+        storyboard: Option<PathBuf>,
+        #[serde(default)]
+        frames_dir: Option<PathBuf>,
+    },
+
     /// Open or update a 3D mesh window in `Lam Studio` (`if_connected = true` skips cleanly when headless).
     #[serde(rename = "view.mesh")]
     ViewMesh {
@@ -1506,6 +1617,7 @@ impl WorkflowStep {
             Self::RenderSlice { .. } => "render.slice",
             Self::RenderWave { .. } => "render.wave",
             Self::RenderIsosurface { .. } => "render.isosurface",
+            Self::RenderSequence { .. } => "render.sequence",
             Self::ViewMesh { .. } => "view.mesh",
             Self::ViewSdf { .. } => "view.sdf",
             Self::ViewPlot { .. } => "view.plot",
@@ -1548,6 +1660,7 @@ impl WorkflowStep {
             | Self::RenderSlice { id, .. }
             | Self::RenderWave { id, .. }
             | Self::RenderIsosurface { id, .. }
+            | Self::RenderSequence { id, .. }
             | Self::ViewMesh { id, .. }
             | Self::ViewSdf { id, .. }
             | Self::ViewPlot { id, .. }
@@ -1957,6 +2070,7 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         | WorkflowStep::RenderSdf { .. }
         | WorkflowStep::RenderSlice { .. }
         | WorkflowStep::RenderWave { .. }
+        | WorkflowStep::RenderSequence { .. }
         | WorkflowStep::ViewMesh { .. }
         | WorkflowStep::ViewSdf { .. }
         | WorkflowStep::ViewPlot { .. }
@@ -2036,7 +2150,8 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             }
             WorkflowStep::SeakeepingTank { brick, .. }
             | WorkflowStep::LesWake { brick, .. }
-            | WorkflowStep::InterfoamTank { brick, .. } => {
+            | WorkflowStep::InterfoamTank { brick, .. }
+            | WorkflowStep::RenderSequence { brick, .. } => {
                 if let Some(b) = brick {
                     check_ref(b, "brick")?;
                 }
@@ -3631,6 +3746,7 @@ pub fn run_workflow(
                 mp4,
                 storyboard,
                 frames_dir,
+                snapshots_dir,
             } => {
                 let (hull_kind, brick_for_render, l_ref) = if let Some(b_src) = brick {
                     let art = get_brick(b_src, &slots)?;
@@ -3681,6 +3797,7 @@ pub fn run_workflow(
                     ..VideoOutputConfig::default()
                 };
                 let want_video = vid_cfg.any_enabled();
+                let want_frames = want_video || snapshots_dir.is_some();
                 if want_video && brick_for_render.is_none() && *layout == FrameLayout::Split {
                     return Err(
                         "`seakeeping.tank` with `layout = \"split\"` requires `brick` for the 3D raymarch panel (use `layout = \"slice\"` for analytic hulls)"
@@ -3698,9 +3815,10 @@ pub fn run_workflow(
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let (res, tbl, exports, video_summary) = if want_video {
+                let (res, tbl, exports, video_summary, snap_summary) = if want_frames {
                     // Ensure renderer & wave tank share the same GPU runtime before borrowing
-                    let need_3d = matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                    let need_3d = want_video
+                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
                         && brick_for_render.is_some();
                     if need_3d {
                         let _ = session.renderer()?;
@@ -3733,25 +3851,54 @@ pub fn run_workflow(
                         width: *video_width,
                         ..SliceRenderOptions::default()
                     };
-                    let mut writer = VideoSequenceWriter::new(vid_cfg)?;
+                    let mut writer = if want_video {
+                        Some(VideoSequenceWriter::new(vid_cfg)?)
+                    } else {
+                        None
+                    };
+                    let mut recorder = match snapshots_dir {
+                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
+                        None => None,
+                    };
                     let (r, t, vf, wf) = solver.run_simulation_with_frames(
                         &hull_kind,
                         &cfg,
                         *steps,
                         *frame_every,
                         |snap| {
-                            let (w, h, rgb) = crate::render_tank_frame(
-                                eff_layout,
-                                renderer_ref,
-                                brick_for_render.as_ref(),
-                                &sdf_opts,
-                                &slice_opts,
-                                &snap,
-                            )?;
-                            writer.push_frame(w, h, rgb)
+                            if let Some(rec) = recorder.as_mut() {
+                                rec.record(
+                                    snap.step,
+                                    snap.t_s,
+                                    0.0,
+                                    snap.cg,
+                                    snap.pitch_rad,
+                                    &snap.field,
+                                    Some(&snap.wave),
+                                )?;
+                            }
+                            if let Some(wr) = writer.as_mut() {
+                                let (w, h, rgb) = crate::render_tank_frame(
+                                    eff_layout,
+                                    renderer_ref,
+                                    brick_for_render.as_ref(),
+                                    &sdf_opts,
+                                    &slice_opts,
+                                    &snap,
+                                )?;
+                                wr.push_frame(w, h, rgb)?;
+                            }
+                            Ok(())
                         },
                     )?;
-                    let vid_sum = writer.finish()?;
+                    let vid_sum = match writer {
+                        Some(wr) => Some(wr.finish()?),
+                        None => None,
+                    };
+                    let snap_sum = match recorder {
+                        Some(rec) => Some(rec.finish()?),
+                        None => None,
+                    };
                     let ex = if want_field {
                         let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
                         let f_p = field_out.as_ref().map(|p| resolve_out(p));
@@ -3771,7 +3918,7 @@ pub fn run_workflow(
                     };
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
-                    (r, t, ex, Some(vid_sum))
+                    (r, t, ex, vid_sum, snap_sum)
                 } else if want_field {
                     let solver = session.wave_tank()?;
                     let (r, t, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, *steps)?;
@@ -3790,11 +3937,11 @@ pub fn run_workflow(
                     )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
-                    (r, t, Some(ex), None)
+                    (r, t, Some(ex), None, None)
                 } else {
                     let solver = session.wave_tank()?;
                     let (r, t) = solver.run_simulation(&hull_kind, &cfg, *steps)?;
-                    (r, t, None, None)
+                    (r, t, None, None, None)
                 };
                 let json_out = if let Some(p) = out {
                     let dst = resolve_out(p);
@@ -3817,6 +3964,7 @@ pub fn run_workflow(
                     "csv": csv_out,
                     "exports": exports,
                     "video": video_summary,
+                    "snapshots": snap_summary,
                 })
             }
 
@@ -3992,7 +4140,28 @@ pub fn run_workflow(
                 wave_out,
                 iso_stl,
                 capture_field,
+                frame_every,
+                fps,
+                video_width,
+                slice_field,
+                slice_axis,
+                slice_coord,
+                apng,
+                mp4,
+                storyboard,
+                frames_dir,
+                snapshots_dir,
             } => {
+                let vid_cfg = VideoOutputConfig {
+                    fps: *fps,
+                    apng: apng.as_ref().map(|p| resolve_out(p)),
+                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
+                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
+                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
+                    ..VideoOutputConfig::default()
+                };
+                let want_video = vid_cfg.any_enabled();
+                let want_frames = want_video || snapshots_dir.is_some();
                 let want_field = *capture_field
                     || vtr.is_some()
                     || field_out.is_some()
@@ -4007,7 +4176,82 @@ pub fn run_workflow(
                     diag_every: (*steps / 4).max(1),
                 };
                 let solver = session.interfoam()?;
-                let (summary, tbl, exports) = if want_field {
+                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
+                    let slice_opts = SliceRenderOptions {
+                        field: slice_field.clone(),
+                        axis: *slice_axis,
+                        coord: *slice_coord,
+                        width: *video_width,
+                        ..SliceRenderOptions::default()
+                    };
+                    let dummy_sdf = SdfRenderOptions::default();
+                    let mut writer = if want_video {
+                        Some(VideoSequenceWriter::new(vid_cfg)?)
+                    } else {
+                        None
+                    };
+                    let mut recorder = match snapshots_dir {
+                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
+                        None => None,
+                    };
+                    let (s, t, vf) = solver.run_dambreak_with_frames(&cfg, *frame_every, |snap| {
+                        if let Some(rec) = recorder.as_mut() {
+                            rec.record(
+                                snap.step,
+                                snap.t_s,
+                                snap.z_ref,
+                                [0.0; 3],
+                                0.0,
+                                &snap.field,
+                                snap.wave.as_ref(),
+                            )?;
+                        }
+                        if let Some(wr) = writer.as_mut() {
+                            let (w, h, rgb) = render_frame_rgb(
+                                FrameLayout::Slice2d,
+                                None,
+                                None,
+                                &dummy_sdf,
+                                &slice_opts,
+                                Some(&snap.field),
+                                snap.wave.as_ref(),
+                                [0.0; 3],
+                                0.0,
+                            )?;
+                            wr.push_frame(w, h, rgb)?;
+                        }
+                        Ok(())
+                    })?;
+                    let vid_sum = match writer {
+                        Some(wr) => Some(wr.finish()?),
+                        None => None,
+                    };
+                    let snap_sum = match recorder {
+                        Some(rec) => Some(rec.finish()?),
+                        None => None,
+                    };
+                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
+                    let ex = if want_field {
+                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                        Some(crate::export_volume_field(
+                            &vf,
+                            wf_opt.as_ref(),
+                            0.0,
+                            vtr_p.as_deref(),
+                            f_p.as_deref(),
+                            w_p.as_deref(),
+                            iso_p.as_deref(),
+                        )?)
+                    } else {
+                        None
+                    };
+                    slot.wave_field = wf_opt;
+                    slot.volume_field = Some(vf);
+                    (s, t, ex, vid_sum, snap_sum)
+                } else if want_field {
                     let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
                     let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
@@ -4025,10 +4269,10 @@ pub fn run_workflow(
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex))
+                    (s, t, Some(ex), None, None)
                 } else {
                     let (s, t) = solver.run_dambreak(&cfg)?;
-                    (s, t, None)
+                    (s, t, None, None, None)
                 };
                 let json_out = if let Some(p) = out {
                     let dst = resolve_out(p);
@@ -4045,7 +4289,14 @@ pub fn run_workflow(
                     None
                 };
                 slot.table = Some(tbl);
-                json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                    "exports": exports,
+                    "video": video_summary,
+                    "snapshots": snap_summary,
+                })
             }
 
             WorkflowStep::InterfoamTank {
@@ -4070,6 +4321,21 @@ pub fn run_workflow(
                 wave_out,
                 iso_stl,
                 capture_field,
+                frame_every,
+                fps,
+                layout,
+                video_width,
+                video_height,
+                ssaa,
+                wave_amp_scale,
+                slice_field,
+                slice_axis,
+                slice_coord,
+                apng,
+                mp4,
+                storyboard,
+                frames_dir,
+                snapshots_dir,
             } => {
                 if !dx.is_finite() || *dx <= 0.0 {
                     return Err(format!(
@@ -4088,11 +4354,11 @@ pub fn run_workflow(
                         "`interfoam.tank` requires finite `u_inf` and `z_ref`".to_string()
                     );
                 }
-                let (body, mut cfg) = if let Some(b_src) = brick {
+                let (body, brick_for_render, mut cfg) = if let Some(b_src) = brick {
                     let art = get_brick(b_src, &slots)?;
                     let c = SdfTowingTankConfig::auto_for_brick(&art, *dx, *u_inf, *stretched, *steps);
                     slot.brick = Some(art.clone());
-                    (InterfoamBodyKind::Brick(art), c)
+                    (InterfoamBodyKind::Brick(art.clone()), Some(art), c)
                 } else {
                     let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
                         "h105-tstrut" | "h105" => {
@@ -4170,6 +4436,7 @@ pub fn run_workflow(
                             brick: None,
                             foils,
                         },
+                        None,
                         c,
                     )
                 };
@@ -4191,20 +4458,155 @@ pub fn run_workflow(
                     n0: 1.0e11,
                     alpha_nuc: 5.0e-4,
                 });
+                let vid_cfg = VideoOutputConfig {
+                    fps: *fps,
+                    apng: apng.as_ref().map(|p| resolve_out(p)),
+                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
+                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
+                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
+                    ..VideoOutputConfig::default()
+                };
+                let want_video = vid_cfg.any_enabled();
+                let want_frames = want_video || snapshots_dir.is_some();
+                let eff_layout = layout.unwrap_or_else(|| {
+                    if brick_for_render.is_some() {
+                        FrameLayout::Raymarch3d
+                    } else {
+                        FrameLayout::Slice2d
+                    }
+                });
+                if want_video
+                    && brick_for_render.is_none()
+                    && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                {
+                    return Err(format!(
+                        "`interfoam.tank` with `layout = \"{eff_layout}\"` requires `brick` for 3D raymarching (use `layout = \"slice\"` for analytic presets)"
+                    ));
+                }
                 let want_field = *capture_field
                     || vtr.is_some()
                     || field_out.is_some()
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let solver = session.interfoam()?;
-                let (summary, tbl, exports) = if want_field {
+                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
+                    let need_3d = want_video
+                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                        && brick_for_render.is_some();
+                    if need_3d {
+                        let _ = session.renderer()?;
+                    }
+                    let _ = session.interfoam()?;
+                    let renderer_ref = if need_3d {
+                        session.renderer.as_ref()
+                    } else {
+                        None
+                    };
+                    let solver = session.interfoam_solver.as_ref().unwrap();
+                    let closed_submerged =
+                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                    let sdf_opts = SdfRenderOptions {
+                        width: *video_width,
+                        height: *video_height,
+                        ssaa: *ssaa,
+                        show_water: !closed_submerged,
+                        show_lines: true,
+                        wave_amp_scale: *wave_amp_scale,
+                        lock_camera_to_rest_pose: true,
+                        ..SdfRenderOptions::default()
+                    };
+                    let slice_opts = SliceRenderOptions {
+                        field: slice_field.clone(),
+                        axis: *slice_axis,
+                        coord: *slice_coord,
+                        width: *video_width,
+                        ..SliceRenderOptions::default()
+                    };
+                    let mut writer = if want_video {
+                        Some(VideoSequenceWriter::new(vid_cfg)?)
+                    } else {
+                        None
+                    };
+                    let mut recorder = match snapshots_dir {
+                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
+                        None => None,
+                    };
+                    let (s, t, vf) =
+                        solver.run_sdf_towing_tank_with_frames(&body, &cfg, *frame_every, |snap| {
+                            if let Some(rec) = recorder.as_mut() {
+                                rec.record(
+                                    snap.step,
+                                    snap.t_s,
+                                    snap.z_ref,
+                                    cfg.pose.cg,
+                                    0.0,
+                                    &snap.field,
+                                    snap.wave.as_ref(),
+                                )?;
+                            }
+                            if let Some(wr) = writer.as_mut() {
+                                let (w, h, rgb) = render_frame_rgb(
+                                    eff_layout,
+                                    renderer_ref,
+                                    brick_for_render.as_ref(),
+                                    &sdf_opts,
+                                    &slice_opts,
+                                    Some(&snap.field),
+                                    snap.wave.as_ref(),
+                                    cfg.pose.cg,
+                                    0.0,
+                                )?;
+                                wr.push_frame(w, h, rgb)?;
+                            }
+                            Ok(())
+                        })?;
+                    let vid_sum = match writer {
+                        Some(wr) => Some(wr.finish()?),
+                        None => None,
+                    };
+                    let snap_sum = match recorder {
+                        Some(rec) => Some(rec.finish()?),
+                        None => None,
+                    };
+                    let wf_opt = if closed_submerged {
+                        None
+                    } else {
+                        vf.extract_wave_field(cfg.z_ref, false).ok()
+                    };
+                    let ex = if want_field {
+                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                        Some(crate::export_volume_field(
+                            &vf,
+                            wf_opt.as_ref(),
+                            cfg.z_ref,
+                            vtr_p.as_deref(),
+                            f_p.as_deref(),
+                            w_p.as_deref(),
+                            iso_p.as_deref(),
+                        )?)
+                    } else {
+                        None
+                    };
+                    slot.wave_field = wf_opt;
+                    slot.volume_field = Some(vf);
+                    (s, t, ex, vid_sum, snap_sum)
+                } else if want_field {
+                    let solver = session.interfoam()?;
                     let (s, t, vf) = solver.run_sdf_towing_tank_with_field(&body, &cfg)?;
                     let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
                     let w_p = wave_out.as_ref().map(|p| resolve_out(p));
                     let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let wf_opt = vf.extract_wave_field(cfg.z_ref, false).ok();
+                    let closed_submerged =
+                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                    let wf_opt = if closed_submerged {
+                        None
+                    } else {
+                        vf.extract_wave_field(cfg.z_ref, false).ok()
+                    };
                     let ex = crate::export_volume_field(
                         &vf,
                         wf_opt.as_ref(),
@@ -4216,10 +4618,11 @@ pub fn run_workflow(
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex))
+                    (s, t, Some(ex), None, None)
                 } else {
+                    let solver = session.interfoam()?;
                     let (s, t) = solver.run_sdf_towing_tank(&body, &cfg)?;
-                    (s, t, None)
+                    (s, t, None, None, None)
                 };
                 let json_out = if let Some(p) = out {
                     let dst = resolve_out(p);
@@ -4236,7 +4639,14 @@ pub fn run_workflow(
                     None
                 };
                 slot.table = Some(tbl);
-                json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                    "exports": exports,
+                    "video": video_summary,
+                    "snapshots": snap_summary,
+                })
             }
 
             WorkflowStep::InterfoamFoilPolar {
@@ -4415,6 +4825,110 @@ pub fn run_workflow(
                 })
             }
 
+            WorkflowStep::RenderSequence {
+                snapshots_dir,
+                brick,
+                layout,
+                mode,
+                slice_field,
+                axis,
+                coord,
+                cmap,
+                vmin,
+                vmax,
+                width,
+                height,
+                azimuth_deg,
+                elevation_deg,
+                distance_scale,
+                ssaa,
+                show_water,
+                show_lines,
+                wave_amp_scale,
+                z_ref,
+                fps,
+                apng,
+                mp4,
+                storyboard,
+                frames_dir,
+                ..
+            } => {
+                let resolved_dir = {
+                    let out_cand = resolve_out(snapshots_dir);
+                    if out_cand.is_dir() {
+                        out_cand
+                    } else {
+                        resolve_in(snapshots_dir)
+                    }
+                };
+                let brick_art = match brick {
+                    Some(b) => Some(get_brick(b, &slots)?),
+                    None => None,
+                };
+                let eff_layout = layout.unwrap_or_else(|| {
+                    if brick_art.is_some() {
+                        FrameLayout::Raymarch3d
+                    } else {
+                        FrameLayout::Slice2d
+                    }
+                });
+                let need_3d = matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split);
+                if need_3d && brick_art.is_none() {
+                    return Err(format!(
+                        "`render.sequence` with `layout = \"{eff_layout}\"` requires `brick` (or use `layout = \"slice\"`)"
+                    ));
+                }
+                let renderer_ref = if need_3d {
+                    Some(session.renderer()?)
+                } else {
+                    None
+                };
+                let sdf_opts = SdfRenderOptions {
+                    width: *width,
+                    height: *height,
+                    mode: *mode,
+                    azimuth_deg: *azimuth_deg,
+                    elevation_deg: *elevation_deg,
+                    distance_scale: *distance_scale,
+                    show_water: *show_water,
+                    show_lines: *show_lines,
+                    show_floor: !*show_water,
+                    wave_amp_scale: *wave_amp_scale,
+                    ssaa: *ssaa,
+                    lock_camera_to_rest_pose: true,
+                    ..SdfRenderOptions::default()
+                };
+                let slice_opts = SliceRenderOptions {
+                    field: slice_field.clone(),
+                    axis: *axis,
+                    coord: *coord,
+                    width: *width,
+                    cmap: *cmap,
+                    vmin: *vmin,
+                    vmax: *vmax,
+                    ..SliceRenderOptions::default()
+                };
+                let vid_cfg = VideoOutputConfig {
+                    fps: *fps,
+                    apng: apng.as_ref().map(|p| resolve_out(p)),
+                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
+                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
+                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
+                    ..VideoOutputConfig::default()
+                };
+                let summary = render_snapshot_sequence(
+                    &resolved_dir,
+                    brick_art.as_ref(),
+                    renderer_ref,
+                    eff_layout,
+                    &sdf_opts,
+                    &slice_opts,
+                    vid_cfg,
+                    *z_ref,
+                )?;
+                json!(summary)
+            }
+
             WorkflowStep::ViewMesh {
                 mesh,
                 window_id,
@@ -4508,6 +5022,7 @@ pub fn run_workflow(
                         azimuth_deg: *azimuth_deg,
                         elevation_deg: *elevation_deg,
                         wave_amp_scale: *wave_amp_scale,
+                        ..SdfViewOptions::default()
                     };
                     let abs = fs::canonicalize(&json_file)
                         .map_err(|e| format!("resolve {}: {e}", json_file.display()))?;
