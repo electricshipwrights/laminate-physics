@@ -1,9 +1,9 @@
 {
  "suite": "hummingbird",
- "started_utc": "2026-12-27T16:32:13Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T05:48:55Z",
+ "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
  "sources_dirty": false,
- "sources_digest": "4df364875ea2e64f6a45",
+ "sources_digest": "34bc581bc7188d6ed25f",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hummingbird.py --all --backend metal --json-out validation/results/scorecard/raw/hummingbird.json",
- "wall_s": 565.1,
+ "wall_s": 665.6,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -27,11 +27,27 @@
   },
   {
    "status": "pass",
-   "text": "SDF+Spalding SA ( 3.62 ms/st, 41.8 MCUPS): Fx_boat= 370.6 N (CT=3.361e-3) vs OF w6_m2 374.8 N (-1.1%) | dVol=0.409%"
+   "text": "w6_m2 fixed (7.2s, dry=1.00): Rp=91.4 N, Rt=434.5 N vs OF 374.8 N (+15.9%)"
   },
   {
    "status": "pass",
-   "text": "SDF+Spalding LES ( 2.39 ms/st, 63.2 MCUPS): Fx_boat= 368.6 N (CT=3.343e-3) vs OF w6_m2 374.8 N (-1.6%) | dVol=0.410%"
+   "text": "w6_free (11.2s, WLS=30728/30728): Rt=428.0 N vs OF 395.5 N (+8.2%) | pitch=+1.16 deg (OF +1.36, err=-0.20) | heave=+3.5 mm"
+  },
+  {
+   "status": "pass",
+   "text": "w6_lcg2589 (8.2s, WLS=31024/31024): Rt=435.6 N vs OF 412.1 N (+5.7%) | pitch=-0.05 deg (OF +0.17, err=-0.22) | heave=-3.8 mm"
+  },
+  {
+   "status": "pass",
+   "text": "w6_fwd_T400 (8.2s, WLS=31024/31024): Rt=437.1 N vs OF 410.2 N (+6.6%) | pitch=-0.06 deg (OF +0.19, err=-0.24) | heave=-4.0 mm"
+  },
+  {
+   "status": "pass",
+   "text": "SDF+Spalding SA ( 2.41 ms/st, 62.8 MCUPS): Fx_boat= 370.4 N (CT=3.359e-3) vs OF w6_m2 374.8 N (-1.2%) | dVol=0.406%"
+  },
+  {
+   "status": "pass",
+   "text": "SDF+Spalding LES ( 2.35 ms/st, 64.3 MCUPS): Fx_boat= 368.5 N (CT=3.342e-3) vs OF w6_m2 374.8 N (-1.7%) | dVol=0.407%"
   },
   {
    "status": "pass",
@@ -39,80 +55,80 @@
   },
   {
    "status": "pass",
-   "text": "HB-7b Bare hull head waves (19.45s, 17 MCUPS, clamp=0): heave=383.9 mm (RAO 1.066, -5.5% vs OF 1.128) | pitch=11.92 deg (RAO 0.827, +0.9% vs OF 0.820)"
+   "text": "HB-7b Bare hull head waves (19.65s, 16 MCUPS, clamp=0): heave=383.9 mm (RAO 1.066, -5.5% vs OF 1.128) | pitch=11.92 deg (RAO 0.827, +0.9% vs OF 0.820)"
   },
   {
    "status": "pass",
-   "text": "HB-7c Foil-stabilized head waves (19.44s, 17 MCUPS, clamp=0): heave=310.3 mm (OF 316.3) | pitch=3.95 deg (-67%, OF 3.28 deg) | mean=-0.17 deg (OF -0.26) | CoM az_rms=0.510 g (OF 0.48 g)"
+   "text": "HB-7c Foil-stabilized head waves (19.74s, 16 MCUPS, clamp=0): heave=310.3 mm (OF 316.3) | pitch=3.95 deg (-67%, OF 3.28 deg) | mean=-0.17 deg (OF -0.26) | CoM az_rms=0.510 g (OF 0.48 g)"
   },
   {
    "status": "pass",
-   "text": "calm_c_l295 (9.54s): pitch=+0.025 deg (OF +0.125, err=-0.099) | foil_L= 950 N (OF 1014 N)"
+   "text": "calm_c_l295 (9.53s): pitch=+0.025 deg (OF +0.125, err=-0.099) | foil_L= 950 N (OF 1014 N)"
   },
   {
    "status": "pass",
-   "text": "calm_c_l300 (9.50s): pitch=+0.236 deg (OF +0.259, err=-0.023) | foil_L= 1069 N (OF 1090 N)"
+   "text": "calm_c_l300 (9.59s): pitch=+0.236 deg (OF +0.259, err=-0.023) | foil_L= 1069 N (OF 1090 N)"
   },
   {
    "status": "pass",
-   "text": "calm_c_l305 (9.24s): pitch=+0.314 deg (OF +0.393, err=-0.079) | foil_L= 1116 N (OF 1166 N)"
+   "text": "calm_c_l305 (9.46s): pitch=+0.314 deg (OF +0.393, err=-0.079) | foil_L= 1116 N (OF 1166 N)"
   },
   {
    "status": "pass",
-   "text": "calm_f_l2977_T225 (9.31s): pitch=+0.101 deg (OF +0.181, err=-0.079) | foil_L= 995 N (OF 1043 N)"
+   "text": "calm_f_l2977_T225 (9.57s): pitch=+0.101 deg (OF +0.181, err=-0.079) | foil_L= 995 N (OF 1043 N)"
   },
   {
    "status": "pass",
-   "text": "calm_foil_x100_U10 (12.13s): pitch=-0.952 deg (OF -1.144, err=+0.192) | foil_L= 1012 N (OF 745 N)"
+   "text": "calm_foil_x100_U10 (12.32s): pitch=-0.952 deg (OF -1.144, err=+0.192) | foil_L= 1012 N (OF 745 N)"
   },
   {
    "status": "pass",
-   "text": "calm_foil_x100_U10_l05 (12.13s): pitch=+0.064 deg (OF -0.135, err=+0.199) | foil_L= 2152 N (OF 2005 N)"
+   "text": "calm_foil_x100_U10_l05 (12.28s): pitch=+0.064 deg (OF -0.135, err=+0.199) | foil_L= 2152 N (OF 2005 N)"
   },
   {
    "status": "pass",
-   "text": "x1.25 foil LCG trim slope: 2.89 deg/m vs OF 2.68 deg/m (+7.7%) | total 61.85 s"
+   "text": "x1.25 foil LCG trim slope: 2.89 deg/m vs OF 2.68 deg/m (+7.7%) | total 62.73 s"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x075_t13 (19.47s, 17 MCUPS): p2p=4.58 (OF 3.29) | az=0.53/0.48/0.45g (OF 0.51/0.46/0.42g) | foil_up=2356N (OF 2162N, +9.0%)"
+   "text": "wv_foil_x075_t13 (19.90s, 16 MCUPS): p2p=4.58 (OF 3.29) | az=0.53/0.48/0.45g (OF 0.51/0.46/0.42g) | foil_up=2356N (OF 2162N, +9.0%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_t13 (19.32s, 17 MCUPS): p2p=4.20 (OF 3.59) | az=0.50/0.44/0.40g (OF 0.48/0.41/0.36g) | foil_up=2533N (OF 2271N, +11.5%)"
+   "text": "wv_foil_x100_t13 (19.84s, 16 MCUPS): p2p=4.20 (OF 3.59) | az=0.50/0.44/0.40g (OF 0.48/0.41/0.36g) | foil_up=2533N (OF 2271N, +11.5%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x125_t13 (19.38s, 17 MCUPS): p2p=4.66 (OF 4.44) | az=0.49/0.42/0.36g (OF 0.47/0.40/0.33g) | foil_up=2900N (OF 2536N, +14.4%)"
+   "text": "wv_foil_x125_t13 (19.74s, 16 MCUPS): p2p=4.66 (OF 4.44) | az=0.49/0.42/0.36g (OF 0.47/0.40/0.33g) | foil_up=2900N (OF 2536N, +14.4%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_k086 (19.35s, 17 MCUPS): p2p=4.93 (OF 4.21) | az=0.54/0.48/0.46g (OF 0.54/0.46/0.41g) | foil_up=2853N (OF 2686N, +6.2%)"
+   "text": "wv_foil_x100_k086 (19.19s, 17 MCUPS): p2p=4.93 (OF 4.21) | az=0.54/0.48/0.46g (OF 0.54/0.46/0.41g) | foil_up=2853N (OF 2686N, +6.2%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_fa30 (19.35s, 17 MCUPS): p2p=3.94 (OF 3.62) | az=0.50/0.44/0.40g (OF 0.48/0.42/0.36g) | foil_up=2486N (OF 2258N, +10.1%)"
+   "text": "wv_foil_x100_fa30 (19.60s, 17 MCUPS): p2p=3.94 (OF 3.62) | az=0.50/0.44/0.40g (OF 0.48/0.42/0.36g) | foil_up=2486N (OF 2258N, +10.1%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_fa60 (19.55s, 17 MCUPS): p2p=3.75 (OF 3.62) | az=0.50/0.45/0.40g (OF 0.49/0.42/0.36g) | foil_up=2456N (OF 2239N, +9.7%)"
+   "text": "wv_foil_x100_fa60 (19.70s, 16 MCUPS): p2p=3.75 (OF 3.62) | az=0.50/0.45/0.40g (OF 0.49/0.42/0.36g) | foil_up=2456N (OF 2239N, +9.7%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_U10 (24.14s, 17 MCUPS): p2p=1.35 (OF 1.58) | az=0.31/0.33/0.36g (OF 0.28/0.30/0.34g) | foil_up=3089N (OF 2937N, +5.2%)"
+   "text": "wv_foil_x100_U10 (24.44s, 17 MCUPS): p2p=1.35 (OF 1.58) | az=0.31/0.33/0.36g (OF 0.28/0.30/0.34g) | foil_up=3089N (OF 2937N, +5.2%)"
   },
   {
    "status": "pass",
-   "text": "wv_foil_x100_U10_l065 (24.07s, 17 MCUPS): p2p=2.58 (OF 2.23) | az=0.41/0.40/0.40g (OF 0.37/0.37/0.37g) | foil_up=4634N (OF 4533N, +2.2%)"
+   "text": "wv_foil_x100_U10_l065 (24.53s, 16 MCUPS): p2p=2.58 (OF 2.23) | az=0.41/0.40/0.40g (OF 0.37/0.37/0.37g) | foil_up=4634N (OF 4533N, +2.2%)"
   },
   {
    "status": "pass",
-   "text": "Design trends: k_yy=0.86 worsens aft pax (0.40->0.46g) | 10 m/s heave -69% | total 8-case wave GPU time 164.62 s"
+   "text": "Design trends: k_yy=0.86 worsens aft pax (0.40->0.46g) | 10 m/s heave -69% | total 8-case wave GPU time 166.94 s"
   },
   {
    "status": "pass",
    "text": "HB-9 Summary (8mm, ±5 deg slope gate): LES slope=452.4 N/deg (93.4%; lo 423.6, hi 490.6) | SA slope=480.8 N/deg (99.3%) | diag +0.705 deg (ungated): LES=+698.4 N (+7.7%), SA=+702.7 N (+8.3%), D=154.4/155.1 N | LBM Vreman-LES 29.5s total (slope 140.1 N/deg, Navier-slip limited)"
   }
  ],
- "result_sha256": "f894b4b61fad11593fb2e2acecb908bbb959be3124323cfe2188b9195bac81da"
+ "result_sha256": "207760fdc0d06495c60262961236d7d30d316113f2a9221cabfa9d88c521c510"
 }
