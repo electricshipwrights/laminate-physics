@@ -1183,6 +1183,7 @@ struct SolverSession {
     strip_solver: Option<StripSeakeepingSolver>,
     roll_opt_solver: Option<HullRollOptSolver>,
     fsi_solver: Option<SeakeepingFsiSolver>,
+    fsi_f32_solver: Option<SeakeepingFsiSolver>,
     wave_tank_solver: Option<SeakeepingWaveTankSolver>,
 }
 
@@ -1202,6 +1203,7 @@ impl SolverSession {
             strip_solver: None,
             roll_opt_solver: None,
             fsi_solver: None,
+            fsi_f32_solver: None,
             wave_tank_solver: None,
         }
     }
@@ -1294,12 +1296,20 @@ impl SolverSession {
         Ok(self.roll_opt_solver.as_ref().unwrap())
     }
 
-    fn fsi(&mut self) -> Result<&SeakeepingFsiSolver, String> {
-        if self.fsi_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.fsi_solver = Some(SeakeepingFsiSolver::new(&rt)?);
+    fn fsi(&mut self, use_f32: bool) -> Result<&SeakeepingFsiSolver, String> {
+        if use_f32 {
+            if self.fsi_f32_solver.is_none() {
+                let rt = self.ensure_gpu_field_rt()?.clone();
+                self.fsi_f32_solver = Some(SeakeepingFsiSolver::new(&rt)?);
+            }
+            Ok(self.fsi_f32_solver.as_ref().unwrap())
+        } else {
+            if self.fsi_solver.is_none() {
+                let rt = self.ensure_fast_f64_rt()?.clone();
+                self.fsi_solver = Some(SeakeepingFsiSolver::new(&rt)?);
+            }
+            Ok(self.fsi_solver.as_ref().unwrap())
         }
-        Ok(self.fsi_solver.as_ref().unwrap())
     }
 
     fn wave_tank(&mut self) -> Result<&SeakeepingWaveTankSolver, String> {
@@ -1343,6 +1353,7 @@ struct ProducedKinds {
     mesh: bool,
     brick: bool,
     stations: bool,
+    vbs: bool,
     table: bool,
     foil: bool,
     prop: bool,
@@ -1355,7 +1366,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             mesh: true,
             ..Default::default()
         },
-        WorkflowStep::HydroPreset { .. } | WorkflowStep::HydroOpt { .. } => ProducedKinds {
+        WorkflowStep::HydroPreset { .. }
+        | WorkflowStep::HydroOpt { .. }
+        | WorkflowStep::SeakeepingStripOpt { .. } => ProducedKinds {
             stations: true,
             ..Default::default()
         },
@@ -1366,17 +1379,33 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         } => ProducedKinds {
             mesh: true,
             stations: true,
+            vbs: true,
             brick: *bake_direct_sdf || sdf.is_some(),
+            ..Default::default()
+        },
+        WorkflowStep::SeakeepingRollOpt { .. } => ProducedKinds {
+            vbs: true,
             ..Default::default()
         },
         WorkflowStep::SdfBake { .. } => ProducedKinds {
             brick: true,
             ..Default::default()
         },
+        WorkflowStep::SeakeepingFsi { out, dof_mask, with_grad, .. } => ProducedKinds {
+            brick: true,
+            table: out.is_some() || (*dof_mask != 0 && !*with_grad),
+            ..Default::default()
+        },
+        WorkflowStep::SeakeepingTank { brick, .. } => ProducedKinds {
+            brick: brick.is_some(),
+            table: true,
+            ..Default::default()
+        },
         WorkflowStep::HydroGz { .. }
         | WorkflowStep::HullwavePolar { .. }
         | WorkflowStep::FoilPolar { .. }
-        | WorkflowStep::SelfPropSolve { .. } => ProducedKinds {
+        | WorkflowStep::SelfPropSolve { .. }
+        | WorkflowStep::SeakeepingRao { .. } => ProducedKinds {
             table: true,
             ..Default::default()
         },
@@ -1401,6 +1430,7 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
         | WorkflowStep::HydroBml { .. }
         | WorkflowStep::HydroEq { .. }
         | WorkflowStep::HullwaveSteady { .. }
+        | WorkflowStep::SeakeepingIrregular { .. }
         | WorkflowStep::ViewMesh { .. }
         | WorkflowStep::ViewSdf { .. }
         | WorkflowStep::ViewPlot { .. }
@@ -1430,6 +1460,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     "mesh" => kinds.mesh,
                     "brick" => kinds.brick,
                     "stations" => kinds.stations,
+                    "vbs" => kinds.vbs,
                     "table" | "polar" => kinds.table,
                     "wing" => kinds.foil,
                     "prop" => kinds.prop,
@@ -2571,6 +2602,9 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
+                if stations.is_some() && preset.is_some() {
+                    return Err("specify either `stations` or `preset`, not both".to_string());
+                }
                 let vessel = if let Some(st_src) = stations {
                     let st = get_stations(st_src, &slots)?;
                     lam_seakeeping::StripVesselSpec::from_stations_spec(
@@ -2632,6 +2666,9 @@ pub fn run_workflow(
                 with_grad,
                 ..
             } => {
+                if stations.is_some() && preset.is_some() {
+                    return Err("specify either `stations` or `preset`, not both".to_string());
+                }
                 let vessel = if let Some(st_src) = stations {
                     let st = get_stations(st_src, &slots)?;
                     lam_seakeeping::StripVesselSpec::from_stations_spec(
@@ -2742,6 +2779,9 @@ pub fn run_workflow(
                 out,
                 ..
             } => {
+                if vbs.is_some() && preset.is_some() {
+                    return Err("specify either `vbs` or `preset`, not both".to_string());
+                }
                 let base_vbs = if let Some(v_src) = vbs {
                     get_vbs(v_src, &slots)?
                 } else {
@@ -2753,11 +2793,14 @@ pub fn run_workflow(
                         }
                         other => {
                             return Err(format!(
-                                "step #{idx} (`{op}`): unknown hull preset `{other}`"
+                                "unknown hull preset `{other}`"
                             ));
                         }
                     }
                 };
+                let hull_len = crate::vbs_hull_length(&base_vbs);
+                let l_bk_max = (0.60 * hull_len).max(0.5);
+                let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
                 let solver = session.roll_opt()?;
                 let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
                     &base_vbs,
@@ -2772,8 +2815,8 @@ pub fn run_workflow(
                         zeta_target: *zeta_target,
                         b_bk_min_m: 0.005,
                         b_bk_max_m: 0.080,
-                        l_bk_min_m: 0.30,
-                        l_bk_max_m: (0.60 * *length).max(1.0),
+                        l_bk_min_m: l_bk_min,
+                        l_bk_max_m: l_bk_max,
                         max_hull_beam_frac: 0.12,
                         ns_quad: 13,
                         ng_quad: 15,
@@ -2839,7 +2882,13 @@ pub fn run_workflow(
                     dof_mask: *dof_mask,
                     ..FsiRigidSpec::default()
                 };
-                let solver = session.fsi()?;
+                if out.is_some() && *with_grad {
+                    return Err("`out` timeseries export is incompatible with `with_grad = true`".to_string());
+                }
+                if out.is_some() && *use_f32 {
+                    return Err("`out` 6-DOF timeseries export requires f64 (`use_f32 = false`)".to_string());
+                }
+                let solver = session.fsi(*use_f32)?;
                 slot.brick = Some(art.clone());
                 if out.is_some() || (*dof_mask != 0 && !*with_grad) {
                     let (res, tbl) = solver.rollout_6dof_timeseries(
@@ -2861,6 +2910,22 @@ pub fn run_workflow(
                     };
                     slot.table = Some(tbl);
                     json!({ "result": res, "timeseries": saved })
+                } else if *dof_mask != 0 && *with_grad {
+                    let mut d_out = lam_seakeeping::seakeeping_fsi_grad_gen::SkCut6DofOut__Cot::default();
+                    d_out.meanMotSq.x = 1.0;
+                    d_out.meanMotSq.z = 1.0;
+                    let g = solver.eval_6dof_vjp(
+                        &tank,
+                        &art,
+                        &rigid,
+                        &phys,
+                        &wave,
+                        *dt,
+                        *steps as i32,
+                        None,
+                        d_out,
+                    )?;
+                    serde_json::to_value(&g).map_err(|e| e.to_string())?
                 } else if *with_grad {
                     let g = solver.eval_fsi_drag_vjp(
                         &tank,

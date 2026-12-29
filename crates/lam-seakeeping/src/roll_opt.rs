@@ -280,9 +280,26 @@ impl HullRollOptSolver {
         if spec.nu < 4 || spec.nv < 4 || nc == 0 {
             return Err("VbsHullSpec requires nu >= 4, nv >= 4, and >= 1 constraint".to_string());
         }
+        if spec.u_knots.len() != spec.nu + 4 {
+            return Err(format!(
+                "VbsHullSpec u_knots length {} != nu + 4 ({})",
+                spec.u_knots.len(),
+                spec.nu + 4
+            ));
+        }
+        if spec.v_knots.len() != spec.nv + 4 {
+            return Err(format!(
+                "VbsHullSpec v_knots length {} != nv + 4 ({})",
+                spec.v_knots.len(),
+                spec.nv + 4
+            ));
+        }
 
         let u_spans_act = non_empty_spans(&spec.u_knots);
         let v_spans_act = non_empty_spans(&spec.v_knots);
+        if u_spans_act.is_empty() || v_spans_act.is_empty() {
+            return Err("VbsHullSpec knot vectors have no non-empty parameter spans".to_string());
+        }
         let nq = u_spans_act.len() * 4 * v_spans_act.len() * 4;
         let dof_idx: Vec<i32> = (0..n as i32).collect();
         let q_idx: Vec<i32> = (0..nq as i32).collect();
@@ -802,10 +819,37 @@ impl HullRollOptSolver {
             }
         }
 
+        if !cfg.b_bk_min_m.is_finite()
+            || !cfg.b_bk_max_m.is_finite()
+            || cfg.b_bk_min_m < 0.0
+            || cfg.b_bk_min_m > cfg.b_bk_max_m
+        {
+            return Err(format!(
+                "invalid bilge-keel width bounds [{}, {}] (require finite 0 <= min <= max)",
+                cfg.b_bk_min_m, cfg.b_bk_max_m
+            ));
+        }
+        if !cfg.l_bk_min_m.is_finite()
+            || !cfg.l_bk_max_m.is_finite()
+            || cfg.l_bk_min_m < 0.0
+            || cfg.l_bk_min_m > cfg.l_bk_max_m
+        {
+            return Err(format!(
+                "invalid bilge-keel length bounds [{}, {}] (require finite 0 <= min <= max)",
+                cfg.l_bk_min_m, cfg.l_bk_max_m
+            ));
+        }
+
+        let b0 = cfg.phys.b_bk_m.clamp(cfg.b_bk_min_m, cfg.b_bk_max_m);
+        let l0 = cfg.phys.l_bk_m.clamp(cfg.l_bk_min_m, cfg.l_bk_max_m);
+        let mut init_phys = cfg.phys;
+        init_phys.b_bk_m = b0;
+        init_phys.l_bk_m = l0;
+
         let init_g = self.eval_prepared_vjp(
             &prep,
             &base_spec.constraints,
-            &cfg.phys,
+            &init_phys,
             0.0,
             0.0,
             0.0,
@@ -821,8 +865,6 @@ impl HullRollOptSolver {
         let mut lo = Vec::with_capacity(2 + n_hull);
         let mut hi = Vec::with_capacity(2 + n_hull);
 
-        let b0 = cfg.phys.b_bk_m.clamp(cfg.b_bk_min_m, cfg.b_bk_max_m);
-        let l0 = cfg.phys.l_bk_m.clamp(cfg.l_bk_min_m, cfg.l_bk_max_m);
         x0.push(b0);
         lo.push(cfg.b_bk_min_m);
         hi.push(cfg.b_bk_max_m);
@@ -835,7 +877,12 @@ impl HullRollOptSolver {
         for &c_idx in &free_y_indices {
             let y_base = base_spec.constraints[c_idx].target[1];
             x0.push(0.0);
-            lo.push((-dy_lim).max(-0.85 * y_base));
+            let lo_i = if y_base > 0.0 {
+                (-dy_lim).max(-0.85 * y_base)
+            } else {
+                -dy_lim
+            };
+            lo.push(lo_i.min(0.0));
             hi.push(dy_lim);
         }
 

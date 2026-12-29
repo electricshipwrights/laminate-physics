@@ -2513,6 +2513,22 @@ fn emit_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn vbs_hull_length(vbs: &VbsHullSpec) -> f64 {
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    for c in &vbs.constraints {
+        if c.target[0].is_finite() {
+            xmin = xmin.min(c.target[0]);
+            xmax = xmax.max(c.target[0]);
+        }
+    }
+    if xmax > xmin {
+        xmax - xmin
+    } else {
+        4.0
+    }
+}
+
 pub(crate) fn resolve_strip_vessel(
     preset: Option<&str>,
     stations_path: Option<&Path>,
@@ -2527,8 +2543,8 @@ pub(crate) fn resolve_strip_vessel(
             let st = StationsSpec::load_json(p)?;
             StripVesselSpec::from_stations_spec(&st, zwl, rho, kg, chine, false)
         }
-        (Some(name), None) => {
-            let mut v = match name {
+        (opt_name, None) => {
+            let mut v = match opt_name.unwrap_or("journee-iv") {
                 "wigley" => StripVesselSpec::wigley(3.0, 0.60, 0.1875, 32),
                 "journee-iv" | "journee_iv" | "journee" => StripVesselSpec::journee_iv(32),
                 "s175" | "s175-container" => StripVesselSpec::s175_container(24),
@@ -2538,12 +2554,15 @@ pub(crate) fn resolve_strip_vessel(
                     ));
                 }
             };
+            v.rho = rho;
+            if chine != 0.0 {
+                v.chine_factor = chine;
+            }
             if let Some(kg_override) = kg {
                 v.kg_m = kg_override;
             }
             Ok(v)
         }
-        (None, None) => Ok(StripVesselSpec::journee_iv(32)),
     }
 }
 
@@ -2802,6 +2821,9 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 }
                 (None, None) => VbsHullSpec::wigley(length, beam, draft, freeboard),
             };
+            let hull_len = vbs_hull_length(&vbs);
+            let l_bk_max = (0.60 * hull_len).max(0.5);
+            let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullRollOptSolver::new(&rt)?;
             let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
@@ -2817,8 +2839,8 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     zeta_target,
                     b_bk_min_m: 0.005,
                     b_bk_max_m: 0.080,
-                    l_bk_min_m: 0.30,
-                    l_bk_max_m: (0.60 * length).max(1.0),
+                    l_bk_min_m: l_bk_min,
+                    l_bk_max_m: l_bk_max,
                     max_hull_beam_frac: 0.12,
                     ns_quad: 13,
                     ng_quad: 15,
@@ -2873,8 +2895,21 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             let art = SdfBrickArtifact::read_laminate(&brick)?;
             let dom = match domain.as_str() {
                 "stream-channel" | "stream_channel" | "channel" => FsiDomainKind::StreamChannel,
-                _ => FsiDomainKind::ClosedWaveTank,
+                "closed-wave-tank" | "closed_wave_tank" | "wave-tank" | "tank" => {
+                    FsiDomainKind::ClosedWaveTank
+                }
+                other => {
+                    return Err(format!(
+                        "unknown FSI domain `{other}` (expected `closed-wave-tank` or `stream-channel`)"
+                    ));
+                }
             };
+            if out.is_some() && grad {
+                return Err("`--out` timeseries export is incompatible with `--grad`".to_string());
+            }
+            if out.is_some() && use_f32 {
+                return Err("`--out` 6-DOF timeseries export requires f64 (omit `--f32`)".to_string());
+            }
             let tank = FsiTankSpec::auto_for_brick(&art, cells_across_beam, dom);
             let phys = FsiPhysSpec {
                 u_inf: speed,
