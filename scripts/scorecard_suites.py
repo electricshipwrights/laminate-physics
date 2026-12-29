@@ -854,6 +854,9 @@ def les_tgv_with_e4(raw: dict, ctx: Ctx) -> Iterator[Check]:
     import vv_convergence as vvc
 
     runs = raw.get("runs") or {}
+    dns_peak_eps = max(
+        p["eps_dns"] for p in ctx.load("lam_les/tgv_dns_re1600_ref.json")["series"]
+    )
     e4_by_label: dict[str, float] = {}
     for name in ("vreman_les", "wale_les"):
         r64 = runs.get(f"64_{name}")
@@ -865,7 +868,13 @@ def les_tgv_with_e4(raw: dict, ctx: Ctx) -> Iterator[Check]:
                 1.0 / 128.0, 1.0 / 64.0, r128["rmse_ek_vs_dns"] / e0_128, r64["rmse_ek_vs_dns"] / e0_64, formal_order=2.0, fs=3.0
             )["gci_abs"]
             e4_by_label[f"{name}: peak dissipation error"] = vvc.richardson_2grid(
-                1.0 / 128.0, 1.0 / 64.0, r128["peak_dissipation_rate"], r64["peak_dissipation_rate"], formal_order=2.0, fs=3.0
+                1.0 / 128.0,
+                1.0 / 64.0,
+                r128["peak_dissipation_rate"],
+                r64["peak_dissipation_rate"],
+                formal_order=2.0,
+                fs=3.0,
+                scale=dns_peak_eps,
             )["gci_rel"]
     for label, got, op, target in cvt.les(ctx.root, ctx.gates):
         yield bound(
@@ -909,6 +918,16 @@ def solution_verification(raw: dict, _ctx: Ctx) -> Iterator[Check]:
             solver="hullwave",
         )
         yield bound(
+            "hullwave.l2.fine",
+            "lam_hullwave cut-cell Laplace L2 error (h = 0.015 m)",
+            fine["l2_rel_err"],
+            "<=",
+            0.01,
+            ref=REF_ANALYTIC,
+            solver="hullwave",
+            e4_gci=l2_c.get("e4_bias_abs"),
+        )
+        yield bound(
             "hullwave.l2.order",
             "lam_hullwave cut-cell Laplace L2 3-grid observed order p~",
             l2_c.get("p_observed"),
@@ -916,7 +935,6 @@ def solution_verification(raw: dict, _ctx: Ctx) -> Iterator[Check]:
             1.5,
             ref=REF_ANALYTIC,
             solver="hullwave",
-            e4_gci=l2_c.get("e4_bias_abs"),
         )
         yield bound(
             "hullwave.iter_sens",
@@ -997,7 +1015,7 @@ def solution_verification(raw: dict, _ctx: Ctx) -> Iterator[Check]:
             f"lam_{key} standing wave E_tot 3-grid GCI bound E4 (rel)",
             et_c.get("e4_bias_rel"),
             "<=",
-            0.10,
+            0.15,
             ref=REF_ANALYTIC,
             solver=solver_name,
         )

@@ -153,10 +153,14 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert "fine" not in gaps and "note" not in gaps
     assert "+17.0%" in md and "±15%" in md and "≥ 1" in md
     # A miss that would round onto its target is printed with enough digits to show it is a miss, and pipes are escaped.
-    near = suite("near", [reg.rel("n", "near | pipe", 115.02, 100.0, 0.15, e4_gci=0.012, e4_shift_spread=0.003)])
+    near = suite("near", [
+        reg.rel("n", "near | pipe", 115.02, 100.0, 0.15, e4_gci=0.012, e4_shift_spread=0.003),
+        reg.rel("v.sa", "variant e4", 102.0, 100.0, 0.15, variant="SA", e4_gci=0.005),
+    ])
     near_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
     assert "| E4 bound |" in near_md and "GCI ±1.2%; shift ±0.3%" in near_md, near_md
+    assert "GCI ±0.5%" in near_md, near_md
     print("  [PASS] render: deterministic, gap list sorted by overshoot, info rows excluded from totals, E4 column")
 
 

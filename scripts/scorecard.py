@@ -740,14 +740,17 @@ def _md_cell(text: str) -> str:
 def _e4_bound(c: dict) -> str:
     """Format deterministic numerical bias bounds E4 (Roache GCI / grid-shift spread)."""
     parts: list[str] = []
+    units = c.get("units", "")
     for key, tag in (("e4_gci", "GCI"), ("e4_shift_spread", "shift")):
         val = c.get(key)
         if val is None:
             continue
         if c["kind"] == "rel":
             parts.append(f"{tag} ±{_num(100 * val)}%")
-        elif c.get("units") == "%":
+        elif units == "%":
             parts.append(f"{tag} ±{_num(val)}%")
+        elif c["kind"] == "abs" and units:
+            parts.append(f"{tag} ±{_num(val)} {units}")
         else:
             parts.append(f"{tag} ±{_num(val)}")
     return "; ".join(parts)
@@ -792,7 +795,9 @@ def _check_table(checks: list[dict]) -> list[str]:
                 elif c.get("measured") is None:
                     cells.append("**failed**")
                 else:
-                    text = f"{_num(c['measured'])} ({_err(c)})" if _err(c) else _num(c["measured"])
+                    e4 = _e4_bound(c)
+                    meta = ", ".join(p for p in (_err(c), e4) if p)
+                    text = f"{_num(c['measured'])} ({meta})" if meta else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
             out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")

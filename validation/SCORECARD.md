@@ -14,14 +14,14 @@ Accuracy targets met, by what the solver is compared against:
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 3 / 3 |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |  | 1 / 1 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 | 8 / 8 | 6 / 6 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 | 9 / 9 | 6 / 6 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 2 / 2 |  |
 | `lam_seakeeping` strip theory | 7 / 27 | 3 / 3 |  |
 | `lam_vof` — interface advection |  | 4 / 4 |  |
 | `lam_les` — single-phase LBM |  | 8 / 10 |  |
 | `lam_interfoam` — two-phase viscous | 85 / 168 | 31 / 38 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 15 / 16 | 13 / 27 |
-| **All** | **203 / 376** | **71 / 81** | **29 / 43** |
+| **All** | **203 / 376** | **72 / 82** | **29 / 43** |
 
 Suites: 41 ran clean, 1 failed.
 
@@ -72,7 +72,7 @@ Suites: 41 ran clean, 1 failed.
 | [irregular_basin](#irregular_basin) | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_6dof](#seakeeping_6dof) | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
 | [seakeeping_fsi](#seakeeping_fsi) | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
-| [solution_verification](#solution_verification) | `scripts/validate_solution_verification.py` | ran | 210 s | 13 / 0 | 20 / 20 | 2026-12-29 at `53e9dbc`+ |
+| [solution_verification](#solution_verification) | `scripts/validate_solution_verification.py` | ran | 17 s | 13 / 0 | 21 / 21 | 2026-12-29 at `3d9e22b`+ |
 
 ## Pipelines compared
 
@@ -659,10 +659,10 @@ Taylor-Green vortex Re=1600 vs spectral DNS.
 | Check | Measured | Reference | Error | Target | E4 bound | |
 |---|---:|---:|---:|---:|---:|---|
 | vreman_les: energy RMSE / E0 | 0.01393 |  |  | ≤ 0.02 | GCI ±0.03794 | met |
-| vreman_les: peak dissipation error | 0.08753 |  |  | ≤ 0.1 | GCI ±0.02956 | met |
+| vreman_les: peak dissipation error | 0.08753 |  |  | ≤ 0.1 | GCI ±0.02697 | met |
 | vreman_les: energy RMSE / no-model RMSE | 1.563 |  |  | ≤ 1 |  | **miss** |
 | wale_les: energy RMSE / E0 | 0.0134 |  |  | ≤ 0.02 | GCI ±0.03413 | met |
-| wale_les: peak dissipation error | 0.08534 |  |  | ≤ 0.1 | GCI ±0.03393 | met |
+| wale_les: peak dissipation error | 0.08534 |  |  | ≤ 0.1 | GCI ±0.03104 | met |
 | wale_les: energy RMSE / no-model RMSE | 1.504 |  |  | ≤ 1 |  | **miss** |
 
 ### les_tandem
@@ -1090,23 +1090,24 @@ Formal 3-grid solution verification (p~, mixed extrapolation, Roache GCI E4, ite
 
 | Check | Measured | Reference | Error | Target | E4 bound | |
 |---|---:|---:|---:|---:|---:|---|
-| lam_hullwave sphere dipole integral I_z (h = 0.015 m) | 0.04174 | 0.04189 | -0.3% | ±2% | GCI ±0.2463% | met |
+| lam_hullwave sphere dipole integral I_z (h = 0.015 m) | 0.04174 | 0.04189 | -0.3% | ±2% | GCI ±0.8521% | met |
 | lam_hullwave sphere dipole I_z 3-grid observed order p~ | 2.413 |  |  | ≥ 1.5 |  | met |
-| lam_hullwave cut-cell Laplace L2 3-grid observed order p~ | 2.316 |  |  | ≥ 1.5 | GCI ±0.001663 | met |
+| lam_hullwave cut-cell Laplace L2 error (h = 0.015 m) | 0.001966 |  |  | ≤ 0.01 | GCI ±0.002206 | met |
+| lam_hullwave cut-cell Laplace L2 3-grid observed order p~ | 2.316 |  |  | ≥ 1.5 |  | met |
 | lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8) | 3.89e-08 |  |  | ≤ 0.0001 |  | met |
-| lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS | 0.1236 | 0.1239 | -0.2% | ±2% | GCI ±0.3594% | met |
+| lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS | 0.1236 | 0.1239 | -0.2% | ±2% | GCI ±0.4086% | met |
 | lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3) | 2.141 |  |  | ≥ 1.5 |  | met |
-| lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS | 0.5526 | 0.5687 | -2.8% | ±5% | GCI ±5.495% | met |
+| lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS | 0.5526 | 0.5687 | -2.8% | ±5% | GCI ±13.19% | met |
 | lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3) | 1.347 |  |  | ≥ 1 |  | met |
-| lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.009 | 1 | +0.9% | ±5% | GCI ±3.869% | met |
-| lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03869 |  |  | ≤ 0.1 |  | met |
-| lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.0339 |  |  | ≤ 0.15 |  | met |
-| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000141 |  |  | ≤ 0.02 |  | met |
-| lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001107 |  |  | ≤ 0.02 |  | met |
-| lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.11e-05 |  |  | ≤ 0.0001 |  | met |
-| lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9672 | 1 | -3.3% | ±5% | GCI ±3.093% | met |
-| lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03093 |  |  | ≤ 0.1 |  | met |
-| lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.0241 |  |  | ≤ 0.15 |  | met |
-| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 0.000127 |  |  | ≤ 0.02 |  | met |
-| lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000736 |  |  | ≤ 0.02 |  | met |
-| lam_seakeeping max VOF volume drift across grids & sensitivity runs | 5.69e-05 |  |  | ≤ 0.0001 |  | met |
+| lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.012 | 1 | +1.2% | ±5% | GCI ±10.86% | met |
+| lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.1086 |  |  | ≤ 0.15 |  | met |
+| lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.05085 |  |  | ≤ 0.15 |  | met |
+| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  | ≤ 0.02 |  | met |
+| lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001184 |  |  | ≤ 0.02 |  | met |
+| lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.23e-05 |  |  | ≤ 0.0001 |  | met |
+| lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9662 | 1 | -3.4% | ±5% | GCI ±3.667% | met |
+| lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03667 |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.05041 |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000928 |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping max VOF volume drift across grids & sensitivity runs | 4.63e-05 |  |  | ≤ 0.0001 |  | met |

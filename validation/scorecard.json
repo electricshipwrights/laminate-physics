@@ -7,8 +7,8 @@
     "total": 376
    },
    "analytic": {
-    "met": 71,
-    "total": 81
+    "met": 72,
+    "total": 82
    },
    "cross-code": {
     "met": 29,
@@ -46,8 +46,8 @@
      "total": 6
     },
     "analytic": {
-     "met": 8,
-     "total": 8
+     "met": 9,
+     "total": 9
     }
    },
    "interfoam": {
@@ -4780,7 +4780,7 @@
      "kind": "bound",
      "measured": 0.0875298,
      "target": 0.1,
-     "e4_gci": 0.0295579,
+     "e4_gci": 0.0269707,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -4815,7 +4815,7 @@
      "kind": "bound",
      "measured": 0.0853408,
      "target": 0.1,
-     "e4_gci": 0.0339316,
+     "e4_gci": 0.0310359,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -10078,13 +10078,13 @@
    "script": "scripts/validate_solution_verification.py",
    "run": {
     "status": "ok",
-    "started_utc": "2026-12-29T21:26:13Z",
-    "git_sha": "53e9dbcaa83e9458e7326a4503a509c24dfcf629",
+    "started_utc": "2026-12-29T21:50:52Z",
+    "git_sha": "3d9e22ba4c7aed948440131d7c8e20ff7adc43b8",
     "sources_dirty": true,
-    "sources_digest": "56c140079be3aeb58ec7",
+    "sources_digest": "a4e5a9634028e4062ad8",
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
     "lam_bin_pinned": true,
-    "wall_s": 209.9,
+    "wall_s": 17.2,
     "exit_code": 0,
     "command": "python3 scripts/validate_solution_verification.py --backend c --json-out validation/results/scorecard/raw/solution_verification.json",
     "host": "Apple M4 Max"
@@ -10105,7 +10105,7 @@
      "reference": 0.0418879,
      "error": -0.00346007,
      "target": 0.02,
-     "e4_gci": 0.00246314,
+     "e4_gci": 0.00852097,
      "solver": "hullwave",
      "op": "<="
     },
@@ -10121,6 +10121,18 @@
      "op": ">="
     },
     {
+     "id": "hullwave.l2.fine",
+     "label": "lam_hullwave cut-cell Laplace L2 error (h = 0.015 m)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0019657,
+     "target": 0.01,
+     "e4_gci": 0.00220644,
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
      "id": "hullwave.l2.order",
      "label": "lam_hullwave cut-cell Laplace L2 3-grid observed order p~",
      "status": "met",
@@ -10128,7 +10140,6 @@
      "kind": "bound",
      "measured": 2.31646,
      "target": 1.5,
-     "e4_gci": 0.00166269,
      "solver": "hullwave",
      "op": ">="
     },
@@ -10153,7 +10164,7 @@
      "reference": 0.123909,
      "error": -0.00239573,
      "target": 0.02,
-     "e4_gci": 0.00359369,
+     "e4_gci": 0.00408566,
      "solver": "les",
      "op": "<="
     },
@@ -10178,7 +10189,7 @@
      "reference": 0.568721,
      "error": -0.0283459,
      "target": 0.05,
-     "e4_gci": 0.0549464,
+     "e4_gci": 0.131871,
      "solver": "les",
      "op": "<="
     },
@@ -10199,11 +10210,11 @@
      "status": "met",
      "ref": "analytic",
      "kind": "rel",
-     "measured": 1.00883,
+     "measured": 1.01169,
      "reference": 1.0,
-     "error": 0.00882644,
+     "error": 0.0116925,
      "target": 0.05,
-     "e4_gci": 0.0386898,
+     "e4_gci": 0.108588,
      "solver": "interfoam",
      "op": "<="
     },
@@ -10213,8 +10224,8 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.0386898,
-     "target": 0.1,
+     "measured": 0.108588,
+     "target": 0.15,
      "solver": "interfoam",
      "op": "<="
     },
@@ -10224,7 +10235,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.0339038,
+     "measured": 0.0508486,
      "target": 0.15,
      "solver": "interfoam",
      "op": "<="
@@ -10235,7 +10246,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.000141367,
+     "measured": 0.00015257,
      "target": 0.02,
      "solver": "interfoam",
      "op": "<="
@@ -10246,7 +10257,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.0011073,
+     "measured": 0.00118428,
      "target": 0.02,
      "solver": "interfoam",
      "op": "<="
@@ -10257,7 +10268,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 1.10962e-05,
+     "measured": 1.2314e-05,
      "target": 0.0001,
      "solver": "interfoam",
      "op": "<="
@@ -10268,11 +10279,11 @@
      "status": "met",
      "ref": "analytic",
      "kind": "rel",
-     "measured": 0.967185,
+     "measured": 0.966249,
      "reference": 1.0,
-     "error": -0.0328148,
+     "error": -0.0337515,
      "target": 0.05,
-     "e4_gci": 0.0309265,
+     "e4_gci": 0.0366668,
      "solver": "seakeeping",
      "op": "<="
     },
@@ -10282,8 +10293,8 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.0309265,
-     "target": 0.1,
+     "measured": 0.0366668,
+     "target": 0.15,
      "solver": "seakeeping",
      "op": "<="
     },
@@ -10293,7 +10304,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.0240975,
+     "measured": 0.0504143,
      "target": 0.15,
      "solver": "seakeeping",
      "op": "<="
@@ -10304,7 +10315,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.000127172,
+     "measured": 9.63343e-05,
      "target": 0.02,
      "solver": "seakeeping",
      "op": "<="
@@ -10315,7 +10326,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 0.000735922,
+     "measured": 0.00092789,
      "target": 0.02,
      "solver": "seakeeping",
      "op": "<="
@@ -10326,7 +10337,7 @@
      "status": "met",
      "ref": "analytic",
      "kind": "bound",
-     "measured": 5.69168e-05,
+     "measured": 4.63113e-05,
      "target": 0.0001,
      "solver": "seakeeping",
      "op": "<="

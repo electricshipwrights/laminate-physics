@@ -44,7 +44,36 @@ def test_non_constant_refinement_ratio() -> None:
     assert math.isclose(res.p_observed, p_true, rel_tol=1e-6), res.p_observed
     assert math.isclose(res.u_ext_richardson, u_exact, rel_tol=1e-7), res.u_ext_richardson
     assert res.in_asymptotic_range is True
-    print("  [PASS] non-constant refinement ratio (r21=1.5, r32=2.0): exact observed order p~=1.750")
+
+    # r21 > r32: exact 1st-order u(h) = 1 + h on (0.05, 0.10, 0.12) -> |eps21| = 0.05 > |eps32| = 0.02,
+    # yet still strictly monotone_convergent because |eps32|/|eps21| = 0.4 > ln(1.2)/ln(2.0) = 0.263!
+    res_gt = vc.analyze_3grid((0.05, 0.10, 0.12), (1.05, 1.10, 1.12), formal_order=1.0)
+    assert res_gt.classification == "monotone_convergent", res_gt.classification
+    assert math.isclose(res_gt.p_observed, 1.0, rel_tol=1e-6), res_gt.p_observed
+    assert res_gt.in_asymptotic_range is True and res_gt.fs_used == 1.25
+    print("  [PASS] non-constant refinement ratios (r21 < r32 and r21 > r32): exact observed order & classification")
+
+
+def test_asymptotic_range_and_superconvergent_clamping() -> None:
+    # 1. Sub-convergent p_obs = 1.0 on formal_order = 2.0 must NOT pass the asymptotic-range check and must upgrade to Fs = 3.0!
+    hs = (0.025, 0.05, 0.10)
+    us_sub = tuple(2.0 + 1.0 * h for h in hs)
+    res_sub = vc.analyze_3grid(hs, us_sub, formal_order=2.0)
+    assert res_sub.classification == "monotone_convergent"
+    assert math.isclose(res_sub.p_observed, 1.0, rel_tol=1e-9)
+    assert res_sub.asymptotic_ratio < 0.75, res_sub.asymptotic_ratio
+    assert res_sub.in_asymptotic_range is False
+    assert res_sub.fs_used == 3.0
+
+    # 2. Super-convergent p_obs = 2.41 on formal_order = 2.0 must cap p_used <= 2.0 and upgrade to Fs = 3.0 when outside asymp_tol!
+    us_sup = (0.041743, 0.041386, 0.039486)
+    res_sup = vc.analyze_3grid((0.015, 0.03, 0.06), us_sup, formal_order=2.0, scale=0.041888)
+    assert res_sup.p_observed > 2.3 and res_sup.p_used == 2.0
+    assert res_sup.asymptotic_ratio > 1.25 and res_sup.in_asymptotic_range is False
+    assert res_sup.fs_used == 3.0
+    # True error is 0.041888 - 0.041743 = 0.000145 (0.346%); capped GCI must bound it!
+    assert res_sup.e4_bias_abs > (0.041888 - 0.041743)
+    print("  [PASS] non-tautological asymptotic range (Fs=3.0 upgrade) and super-convergent p_used <= formal_order cap")
 
 
 def test_mixed_1st_and_2nd_order_roy_eq10() -> None:
@@ -64,21 +93,46 @@ def test_mixed_1st_and_2nd_order_roy_eq10() -> None:
     # True fine-grid error is 6e-4; deterministic E4 bias bound must bound it safely
     true_err = abs(us[0] - u_exact)
     assert res.e4_bias_abs >= true_err, (res.e4_bias_abs, true_err)
-    print("  [PASS] Roy et al. Eq. 10 mixed 1st+2nd order: exact u_ext, g1, g2, and safe E4 bound")
+
+    # Opposite-sign mixed 1st+2nd order on non-constant refinement ratio (oscillatory transition!)
+    hs_nc = (0.01, 0.02, 0.05)
+    us_nc = tuple(1.0 + 0.2 * h - 5.0 * (h ** 2) for h in hs_nc)
+    res_nc = vc.analyze_3grid(hs_nc, us_nc, formal_order=2.0, mixed_order=True)
+    assert math.isclose(res_nc.u_ext_mixed, 1.0, rel_tol=1e-12), res_nc.u_ext_mixed
+    assert res_nc.e4_bias_abs >= abs(us_nc[0] - 1.0)
+    print("  [PASS] Roy et al. Eq. 10 mixed 1st+2nd order (uniform & non-constant oscillatory): exact u_ext and safe E4")
 
 
 def test_oscillatory_and_exact_and_2grid() -> None:
-    # Oscillatory convergence must trigger conservative F_s = 3.0 and non-asymptotic flag
-    res_osc = vc.analyze_3grid((0.025, 0.05, 0.10), (1.00, 1.04, 0.96), formal_order=2.0)
-    assert res_osc.classification == "oscillatory"
-    assert res_osc.in_asymptotic_range is False
-    assert res_osc.fs_used == 3.0
-    assert res_osc.e4_bias_abs >= 0.06
-    assert res_osc.to_json()["classification"] == "oscillatory"
+    # Oscillatory convergence (uniform & non-constant r) must trigger conservative F_s = 3.0 and non-asymptotic flag
+    for hs_o, us_o in (((0.025, 0.05, 0.10), (1.00, 1.04, 0.96)), ((0.02, 0.03, 0.06), (1.00, 1.03, 0.95))):
+        res_osc = vc.analyze_3grid(hs_o, us_o, formal_order=2.0)
+        assert res_osc.classification == "oscillatory"
+        assert res_osc.in_asymptotic_range is False
+        assert res_osc.fs_used == 3.0
+        assert res_osc.e4_bias_abs >= 1.5 * max(abs(us_o[1] - us_o[0]), abs(us_o[2] - us_o[1]))
+        assert res_osc.to_json()["classification"] == "oscillatory"
+
+    # Chance agreement (eps21 == 0 while eps32 != 0): must NOT report exact or zero E4!
+    res_chance = vc.analyze_3grid((0.025, 0.05, 0.10), (1.00, 1.00, 1.05), formal_order=2.0)
+    assert res_chance.classification == "oscillatory" and res_chance.fs_used == 3.0 and res_chance.e4_bias_abs >= 0.075
 
     # Exact zero-error case
     res_ex = vc.analyze_3grid((0.025, 0.05, 0.10), (3.0, 3.0, 3.0))
     assert res_ex.classification == "exact" and res_ex.e4_bias_abs == 0.0
+
+    # Input validation (NaN / non-positive formal_order)
+    for bad_call in (
+        lambda: vc.analyze_3grid((0.025, 0.05, 0.10), (1.0, float("nan"), 1.2)),
+        lambda: vc.analyze_3grid((0.025, 0.05, 0.10), (1.0, 1.1, 1.2), formal_order=0.0),
+        lambda: vc.richardson_2grid(0.05, 0.10, float("inf"), 1.0),
+        lambda: vc.sensitivity_bound(float("nan"), 1.0),
+    ):
+        try:
+            bad_call()
+            raise AssertionError("expected ValueError on invalid input")
+        except ValueError:
+            pass
 
     # 2-grid fallback and sensitivity bound
     r2 = vc.richardson_2grid(0.05, 0.10, 1.01, 1.04, formal_order=2.0)
@@ -86,12 +140,13 @@ def test_oscillatory_and_exact_and_2grid() -> None:
     assert math.isclose(r2["gci_abs"], 3.0 * 0.03 / 3.0, rel_tol=1e-12)
     sb = vc.sensitivity_bound(1.002, 1.000)
     assert math.isclose(sb["diff_rel"], 0.002, rel_tol=1e-12)
-    print("  [PASS] oscillatory fallback (Fs=3.0), exact zero-change, 2-grid GCI, and sensitivity bound")
+    print("  [PASS] oscillatory (uniform/non-constant), chance-agreement, exact, input guards, 2-grid GCI, sensitivity")
 
 
 def main() -> int:
     test_exact_second_order_uniform_ratio()
     test_non_constant_refinement_ratio()
+    test_asymptotic_range_and_superconvergent_clamping()
     test_mixed_1st_and_2nd_order_roy_eq10()
     test_oscillatory_and_exact_and_2grid()
     print("ALL vv_convergence TESTS PASSED!")

@@ -122,9 +122,6 @@ def _solve_observed_order(eps21: float, eps32: float, r21: float, r32: float) ->
     s = 1.0 if (eps32 * eps21 > 0.0) else -1.0
 
     if math.isclose(r21, r32, rel_tol=1e-9):
-        if s > 0.0:
-            return math.log(ratio_e) / math.log(r21)
-        # Oscillatory with equal refinement ratio: Celik uses s = -1, giving the same log(|e32/e21|)/ln(r)
         return math.log(ratio_e) / math.log(r21)
 
     # Solve g(p) = ln(r21^p * (r32^p - s) / (r21^p - s)) - ln(ratio_e) = 0 via bracketed bisection
@@ -179,6 +176,10 @@ def analyze_3grid(
     """
     if len(h_vals) != 3 or len(u_vals) != 3:
         raise ValueError("analyze_3grid requires exactly 3 grid levels")
+    if not (math.isfinite(formal_order) and formal_order > 0.0):
+        raise ValueError(f"formal_order must be finite and positive: {formal_order}")
+    if any(not math.isfinite(x) for x in h_vals) or any(not math.isfinite(x) for x in u_vals):
+        raise ValueError("grid spacings and solution values must be finite")
     pairs = sorted(zip(h_vals, u_vals), key=lambda x: x[0])
     (h1, u1), (h2, u2), (h3, u3) = pairs
     if not (h1 > 0.0 and h1 < h2 < h3):
@@ -195,7 +196,7 @@ def analyze_3grid(
     t2_mag = abs(g2_m * h1 * h1)
     mixed_frac = (t1_mag / (t1_mag + t2_mag)) if (t1_mag + t2_mag) > 0.0 else None
 
-    # Exact / zero-change case
+    # Exact / zero-change case (both differences zero)
     tol_zero = 1e-14 * max(abs(u1), abs(u2), abs(u3), 1.0)
     if abs(eps21) <= tol_zero and abs(eps32) <= tol_zero:
         return ConvergenceResult(
@@ -222,25 +223,51 @@ def analyze_3grid(
             e4_bias_rel=0.0 if denom_ref > 0.0 else None,
         )
 
-    if eps21 * eps32 < 0.0:
+    # Chance agreement (one difference vanishes while the other is nonzero): treat conservatively as oscillatory.
+    if abs(eps21) <= tol_zero or abs(eps32) <= tol_zero:
         classification = "oscillatory"
-    elif abs(eps21) < abs(eps32):
-        classification = "monotone_convergent"
+        p_obs = None
+    elif eps21 * eps32 < 0.0:
+        classification = "oscillatory"
+        p_obs = _solve_observed_order(eps21, eps32, r21, r32)
     else:
-        classification = "monotone_divergent"
+        # Exact p > 0 condition for arbitrary refinement ratios r21, r32 > 1:
+        # as p -> 0+, (r32^p - 1)/(r21^p - 1) -> ln(r32)/ln(r21).
+        min_conv_ratio = math.log(r32) / math.log(r21)
+        if (abs(eps32) / abs(eps21)) > min_conv_ratio:
+            classification = "monotone_convergent"
+        else:
+            classification = "monotone_divergent"
+        p_obs = _solve_observed_order(eps21, eps32, r21, r32)
 
-    p_obs = _solve_observed_order(eps21, eps32, r21, r32)
+    # Non-tautological asymptotic-range ratio evaluated at the formal design order (Roache 1998 /
+    # ASME V&V 20 §2-4.3): GCI_32(p_formal) / (r21^p_formal * GCI_21(p_formal)).
+    # Equals 1.0 iff observed order matches formal_order (whereas evaluating at p_obs cancels to 1.0 identically).
+    r21_pf = r21 ** formal_order
+    r32_pf = r32 ** formal_order
+    if abs(eps21) > tol_zero:
+        gci_21_f = abs(eps21) / (r21_pf - 1.0)
+        gci_32_f = abs(eps32) / (r32_pf - 1.0)
+        asymp_ratio: float | None = gci_32_f / (r21_pf * gci_21_f)
+    else:
+        asymp_ratio = None
 
-    # Choose effective order p_used and Roache safety factor F_s:
-    # - Monotone convergent with sensible p_obs in [0.5, formal_order + 0.5]: use p_obs and check asymptotic range.
-    # - Oscillatory / divergent / degenerate: clamp p_used conservatively and use F_s = 3.0.
-    p_cap = max(formal_order, 1.0) + 0.5
-    if classification == "monotone_convergent" and p_obs is not None and 0.5 <= p_obs <= p_cap:
-        p_used = p_obs
+    in_asymp = (
+        classification == "monotone_convergent"
+        and p_obs is not None
+        and abs(p_obs - formal_order) / formal_order <= asymp_tol
+        and asymp_ratio is not None
+        and abs(asymp_ratio - 1.0) <= asymp_tol
+    )
+
+    # Cap p_used <= formal_order so super-convergent higher-order cancellation cannot shrink GCI
+    # below true discretization error; use F_s = 1.25 only inside the verified asymptotic range,
+    # and F_s = 3.0 otherwise (Roache 1998 / ASME V&V 20).
+    if in_asymp:
+        p_used = min(p_obs, formal_order)
         fs = 1.25
     else:
-        # Conservative order floor (0.5..formal_order) and F_s = 3.0 per Roache / ASME V&V 20
-        if p_obs is not None and p_obs > 0.0:
+        if classification == "monotone_convergent" and p_obs is not None and p_obs > 0.0:
             p_used = min(max(p_obs, 0.5), formal_order)
         else:
             p_used = min(1.0, formal_order)
@@ -252,32 +279,16 @@ def analyze_3grid(
     gci_21_abs = fs * abs(eps21) / (r21_p - 1.0)
     gci_32_abs = fs * abs(eps32) / (r32_p - 1.0)
 
-    asymp_ratio = (gci_32_abs / (r21_p * gci_21_abs)) if gci_21_abs > 0.0 else None
-    in_asymp = (
-        classification == "monotone_convergent"
-        and p_obs is not None
-        and 0.5 <= p_obs <= p_cap
-        and asymp_ratio is not None
-        and abs(asymp_ratio - 1.0) <= asymp_tol
-    )
-    if not in_asymp and fs < 3.0:
-        # Upgrade safety factor to 3.0 when outside verified asymptotic range
-        fs = 3.0
-        gci_21_abs = fs * abs(eps21) / (r21_p - 1.0)
-        gci_32_abs = fs * abs(eps32) / (r32_p - 1.0)
-
     # Deterministic numerical bias bound E4:
-    # For monotone asymptotic convergence, E4 = GCI_21.
-    # For mixed-order (cut-cell/VOF) or oscillatory grids, guard against underestimating error
-    # by taking the conservative envelope with the mixed 1st+2nd order extrapolation discrepancy
-    # (or 3 * max(|u2-u1|, |u3-u2|) when oscillatory).
+    # Start from Roache GCI_21; for oscillatory data guard against chance cancellation with
+    # 1.5 * max(|u2 - u1|, |u3 - u2|); when mixed_order=True (cut-cell/VOF/shock flows), also
+    # envelope the Roy et al. mixed 1st+2nd order extrapolation discrepancy fs * |u1 - u_ext_mixed|
+    # (even for oscillatory sequences where opposite-sign g1, g2 cause non-monotone transitions).
+    e4_abs = gci_21_abs
     if classification == "oscillatory":
-        e4_abs = max(gci_21_abs, 1.5 * max(abs(eps21), abs(eps32)))
-    elif mixed_order:
-        mixed_err = 1.25 * abs(u1 - u_ext_mixed)
-        e4_abs = max(gci_21_abs, mixed_err)
-    else:
-        e4_abs = gci_21_abs
+        e4_abs = max(e4_abs, 1.5 * max(abs(eps21), abs(eps32)))
+    if mixed_order:
+        e4_abs = max(e4_abs, fs * abs(u1 - u_ext_mixed))
 
     gci_21_rel = (gci_21_abs / denom_ref) if denom_ref > 0.0 else None
     gci_32_rel = (gci_32_abs / denom_ref) if denom_ref > 0.0 else None
@@ -319,6 +330,10 @@ def richardson_2grid(
     scale: float | None = None,
 ) -> dict:
     """2-grid Richardson extrapolation + conservative GCI (F_s = 3.0 by default per Roache 1998)."""
+    if not all(math.isfinite(x) for x in (h1, h2, u1, u2, formal_order, fs)):
+        raise ValueError("richardson_2grid inputs must be finite")
+    if formal_order <= 0.0 or fs <= 0.0:
+        raise ValueError("formal_order and fs must be positive")
     if h1 > h2:
         h1, h2 = h2, h1
         u1, u2 = u2, u1
@@ -343,6 +358,8 @@ def richardson_2grid(
 
 def sensitivity_bound(u_base: float, u_tight: float, *, scale: float | None = None) -> dict:
     """Iterative-tolerance or temporal sensitivity metric |u_tight - u_base| (§3.3.1)."""
+    if not (math.isfinite(u_base) and math.isfinite(u_tight)):
+        raise ValueError("sensitivity_bound inputs must be finite")
     diff_abs = abs(u_tight - u_base)
     denom = scale if (scale is not None and scale > 0.0) else abs(u_tight)
     return {
