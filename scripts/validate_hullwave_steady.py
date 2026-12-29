@@ -493,6 +493,12 @@ void hw_ssim_get_timing(void* ptr, double* out8) {
     out8[3] = c->t_fs_ms;  out8[4] = c->t_frc_ms; out8[5] = c->t_kelv_ms;
     out8[6] = (double)c->n_evals; out8[7] = (double)c->n_noconverge;
 }
+
+void hw_ssim_get_fields(void* ptr, float* eta_out, float* phi_out) {
+    HwSteadyCtx* c = (HwSteadyCtx*)ptr;
+    if (eta_out) memcpy(eta_out, [c->beta contents], (size_t)c->NF * 4u);
+    if (phi_out) memcpy(phi_out, [c->bphi contents], (size_t)c->N * 4u);
+}
 """
 
 
@@ -581,6 +587,7 @@ def build_metal_steady_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     ]
     lib.hw_ssim_eval_and_precond.restype = ctypes.c_int
     lib.hw_ssim_get_timing.argtypes = [ctypes.c_void_p, c_f64p]
+    lib.hw_ssim_get_fields.argtypes = [ctypes.c_void_p, c_f32p, c_f32p]
 
     rc = lib.hw_steady_init()
     if rc != 0:
@@ -699,7 +706,7 @@ class MetalSteadySolver:
         xG0: tuple[float, float, float] = (0.0, 0.0, 0.0),
         pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
         upwind: float = 1.0, rtol: float = 1e-7, max_it: int = 40,
-        use_cross: int = 1, has_hull: bool = True,
+        use_cross: int = 1, has_hull: bool = True, yaw180: bool = False,
     ):
         self.lib = lib
         self.x, self.y, self.sig, self.h = x, y, sig, h
@@ -707,6 +714,7 @@ class MetalSteadySolver:
         self.NF = self.Nx * self.Ny
         self.U = U
         self.xG0 = np.array(xG0, dtype=np.float64)
+        self.yaw180 = bool(yaw180)
 
         t_k0 = time.perf_counter()
         A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_precond_data(x, y, sig, h, nu, U, upwind=upwind)
@@ -780,11 +788,27 @@ class MetalSteadySolver:
     def reset_warm(self):
         self.lib.hw_ssim_reset_warm(self.ptr)
 
-    def eval_and_precond(self, eta: np.ndarray, phiS: np.ndarray, z_off: float = 0.0, pitch_rad: float = 0.0, do_forces: bool = True, do_precond: bool = True):
+    def eval_and_precond(
+        self,
+        eta: np.ndarray,
+        phiS: np.ndarray,
+        z_off: float = 0.0,
+        pitch_rad: float = 0.0,
+        do_forces: bool = True,
+        do_precond: bool = True,
+        u_override: float | None = None,
+    ):
         ef = np.ascontiguousarray(eta.ravel(), dtype=np.float32)
         pf = np.ascontiguousarray(phiS.ravel(), dtype=np.float32)
         xG = np.array([self.xG0[0], self.xG0[1], self.xG0[2] + z_off], dtype=np.float64)
-        q = np.array([math.cos(0.5 * pitch_rad), 0.0, math.sin(0.5 * pitch_rad), 0.0], dtype=np.float64)
+        cp, sp = math.cos(0.5 * pitch_rad), math.sin(0.5 * pitch_rad)
+        if self.yaw180:
+            # Compose world-frame pitch about +y with body 180-deg yaw about +z:
+            # q_pitch * q_yaw180 = (0, sp, 0, cp) so canonical forward=-x bricks face +x.
+            q = np.array([0.0, sp, 0.0, cp], dtype=np.float64)
+        else:
+            q = np.array([cp, 0.0, sp, 0.0], dtype=np.float64)
+        u_eff = float(self.U if u_override is None else u_override)
         r_eta = np.zeros(self.NF, dtype=np.float32)
         r_phi = np.zeros(self.NF, dtype=np.float32)
         d_eta = np.zeros(self.NF, dtype=np.float32)
@@ -796,7 +820,7 @@ class MetalSteadySolver:
             pf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             xG.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            float(self.U),
+            u_eff,
             int(1 if do_forces else 0),
             int(1 if do_precond else 0),
             r_eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -818,6 +842,20 @@ class MetalSteadySolver:
         self.lib.hw_ssim_get_timing(self.ptr, tm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
         return tm
 
+    def get_fields(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return converged waterplane-filled `(eta[Nx, Ny], phi[Nx, Ny, Nz])` from GPU memory."""
+        eta = np.empty(self.NF, dtype=np.float32)
+        phi = np.empty(self.Nx * self.Ny * self.Nz, dtype=np.float32)
+        self.lib.hw_ssim_get_fields(
+            self.ptr,
+            eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            phi.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return (
+            eta.reshape((self.Nx, self.Ny)).astype(np.float64),
+            phi.reshape((self.Nx, self.Ny, self.Nz)).astype(np.float64),
+        )
+
     def close(self):
         if self.ptr:
             self.lib.hw_ssim_destroy(self.ptr)
@@ -836,6 +874,7 @@ def solve_steady_anderson(
     tol: float = 1e-5,
     rtol: float = 2e-3,
     verbose: bool = False,
+    tare_static: bool = False,
 ):
     """Exact port of HullWave `steady/solve.jl` `_anderson!` using GPU Kelvin preconditioner."""
     NF = solver.NF
@@ -844,10 +883,18 @@ def solve_steady_anderson(
     L_th = math.sqrt(I_L / A_wp) if free_heave_pitch else 1.0
     rho_g = RHO * GRAV
 
-    # Measure exact Cut-Cell hydrostatic stiffness C33, C55 at calm water if free heave+pitch
+    # Measure exact Cut-Cell hydrostatic stiffness C33, C55 (and optional static buoyancy/LCB tare)
     C_inv = None
+    fz_tare = mass * GRAV
+    my_tare = 0.0
     if free_heave_pitch:
         z_0 = np.zeros(NF, dtype=np.float64)
+        if tare_static:
+            _, _, _, _, f_stat = solver.eval_and_precond(
+                z_0, z_0, z_off=0.0, pitch_rad=0.0, do_forces=True, do_precond=False, u_override=0.0,
+            )
+            fz_tare = float(f_stat[2])
+            my_tare = float(f_stat[4])
         dz, dth = 0.002, 0.002
         _, _, _, _, f_zp = solver.eval_and_precond(z_0, z_0, z_off=+dz, pitch_rad=0.0, do_forces=True, do_precond=False)
         _, _, _, _, f_zm = solver.eval_and_precond(z_0, z_0, z_off=-dz, pitch_rad=0.0, do_forces=True, do_precond=False)
@@ -876,8 +923,8 @@ def solve_steady_anderson(
         re, rp, de, dp, frc = solver.eval_and_precond(eta, phiS, z_off=z_off, pitch_rad=pitch, do_forces=True, do_precond=True)
         if free_heave_pitch:
             rb = np.array([
-                (frc[2] - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
-                frc[4] / (rho_g * math.sqrt(I_L)),
+                (frc[2] - fz_tare) / (rho_g * math.sqrt(A_wp)),
+                (frc[4] - my_tare) / (rho_g * math.sqrt(I_L)),
             ], dtype=np.float64)
             db = C_inv @ rb
             r = np.concatenate([re, rp, rb])
