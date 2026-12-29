@@ -449,7 +449,8 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     if_n3[..., 13] = np.where((r_n3 > 0.0) & (np.roll(r_n3, -1, axis=1) > 0.0), 1.0, 0.0)
     if_n3[..., 14] = np.where((r_n3 > 0.0) & (np.roll(r_n3, -1, axis=2) > 0.0), 1.0, 0.0)
     if_n3[..., 15:18] = dxyz
-    tail_n3 = _pack_if_tail(dims, (dt, dx_ref, 2.5, 1.0, 0.78, 0.42))
+    dt_n3 = 0.05  # Larger probe dt avoids float32 `2.5f + O(1e-5f)` ULP cancellation noise while advTot == 0
+    tail_n3 = _pack_if_tail(dims, (dt_n3, dx_ref, 2.5, 1.0, 0.78, 0.42))
     k_f6 = os.path.join(work_dir, "par_if6_sdf_stretched_two_phase_forces")
     ip_f6, op_f6 = os.path.join(k_f6, "in_n3.bin"), os.path.join(k_f6, "out_n3.bin")
     with open(ip_f6, "wb") as f:
@@ -472,7 +473,7 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
         _run([os.path.join(k_s, "bench_c"), ip_n3, op_n3, "1"], f"{sst_k}_n3")
         out_n3 = np.fromfile(op_n3, dtype=np.float32)[: n_cells * 18].reshape((nx, ny, nz, 18))
         du_x = (out_n3[..., 6].astype(np.float64) - if_n3[..., 6].astype(np.float64)) * active_n3
-        fx_fluid_sink = float(-np.sum(1000.0 * dv_n3 * du_x) / dt)
+        fx_fluid_sink = float(-np.sum(1000.0 * dv_n3 * du_x) / dt_n3)
         n3_rel = abs(fx_fluid_sink - fx_body_n3) / abs(fx_body_n3)
         print(f"  [PASS] Newton-3rd oblique wall shear {sst_k:30s} | sink={fx_fluid_sink:.5f} N vs if6={fx_body_n3:.5f} N (rel={n3_rel:.3e})")
         assert n3_rel < 1e-5, f"Broken Newton-3rd wall shear in {sst_k}: {fx_fluid_sink} vs {fx_body_n3} (rel={n3_rel})"
