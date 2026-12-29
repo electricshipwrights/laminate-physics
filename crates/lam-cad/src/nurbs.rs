@@ -421,13 +421,35 @@ impl NurbsSurface {
 
     #[inline]
     pub fn evaluate(&self, u: f64, v: f64) -> V3 {
-        self.evaluate_d1(u, v, false).0
+        self.evaluate_d1_inner(u, v, false, true).0
     }
 
+    #[inline]
     pub fn evaluate_d1(&self, u_in: f64, v_in: f64, want_derivatives: bool) -> (V3, V3, V3) {
+        self.evaluate_d1_inner(u_in, v_in, want_derivatives, true)
+    }
+
+    #[inline]
+    pub fn evaluate_d1_unwrapped(&self, u_in: f64, v_in: f64, want_derivatives: bool) -> (V3, V3, V3) {
+        self.evaluate_d1_inner(u_in, v_in, want_derivatives, false)
+    }
+
+    fn evaluate_d1_inner(
+        &self,
+        u_in: f64,
+        v_in: f64,
+        want_derivatives: bool,
+        apply_wrap: bool,
+    ) -> (V3, V3, V3) {
         let p = self.deg_u;
         let q = self.deg_v;
-        let (u, v) = self.wrap(u_in, v_in);
+        let (u, v) = if apply_wrap {
+            self.wrap(u_in, v_in)
+        } else {
+            let (u0, u1) = self.domain_u();
+            let (v0, v1) = self.domain_v();
+            (u_in.clamp(u0, u1), v_in.clamp(v0, v1))
+        };
         let mut nu_b = [0.0f64; Bspline::MAX_DEGREE + 1];
         let mut dnu_b = [0.0f64; Bspline::MAX_DEGREE + 1];
         let mut low_u = [0.0f64; Bspline::MAX_DEGREE + 1];
@@ -546,11 +568,9 @@ impl NurbsSurface {
         b
     }
 
+    #[inline]
     fn evaluate_unwrapped(&self, u: f64, v: f64) -> V3 {
-        let mut tmp = self.clone();
-        tmp.closed_u = false;
-        tmp.closed_v = false;
-        tmp.evaluate(u, v)
+        self.evaluate_d1_inner(u, v, false, false).0
     }
 
     pub fn detect_closure(&mut self, rel_tol: f64) {

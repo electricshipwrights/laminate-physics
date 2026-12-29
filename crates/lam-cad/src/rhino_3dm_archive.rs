@@ -455,9 +455,23 @@ impl<'a> Rhino3dmArchive<'a> {
     /// Compressed buffer: declared size, then (when non-empty) a CRC, a method byte, and either the
     /// raw bytes or a chunk holding a zlib stream. `None` when the buffer is empty.
     pub fn compressed_buffer(&mut self, inflate_bytes: bool) -> Result<Option<Vec<u8>>, CadError> {
+        self.compressed_buffer_bounded(inflate_bytes, Inflate::MAX_OUTPUT)
+    }
+
+    /// Like [`Self::compressed_buffer`], but rejects declared sizes exceeding `max_size` before inflating.
+    pub fn compressed_buffer_bounded(
+        &mut self,
+        inflate_bytes: bool,
+        max_size: usize,
+    ) -> Result<Option<Vec<u8>>, CadError> {
         let size = self.u32()? as usize;
         if size == 0 {
             return Ok(None);
+        }
+        if inflate_bytes && size > max_size {
+            return Err(CadError::Malformed(format!(
+                "3DM: compressed buffer declares {size} bytes, exceeding expected bound {max_size}"
+            )));
         }
         self.skip(4)?;
         match self.u8()? {

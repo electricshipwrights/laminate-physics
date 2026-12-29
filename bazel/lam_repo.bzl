@@ -97,6 +97,18 @@ def _lam_compiler_repo_impl(rctx):
             has_rt = _link_lam_rt_if_present(rctx, sd)
         else:
             has_rt = _link_lam_rt_if_present(rctx, override_path.dirname)
+        if not has_rt:
+            tarball_url = "{repo}/archive/{commit}.tar.gz".format(
+                repo = rctx.attr.laminate_repo.rstrip("/"),
+                commit = commit,
+            )
+            rctx.download_and_extract(
+                url = tarball_url,
+                sha256 = tarball_sha256,
+                stripPrefix = "laminate-" + commit,
+                output = "src",
+            )
+            has_rt = _link_lam_rt_if_present(rctx, rctx.path("src"))
         _write_build_file(rctx, commit, "LAM_BIN=" + override, has_rt)
         return
 

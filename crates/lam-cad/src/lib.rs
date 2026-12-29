@@ -1,6 +1,8 @@
 //! Pure-Rust STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), and Rhino 3DM (`.3dm`) CAD importer,
 //! trimmed NURBS B-Rep tessellator, and topology/orientation healer (`lam-cad`).
 
+#![forbid(unsafe_code)]
+
 pub mod analytic;
 pub mod ear_clip;
 pub mod healing;
@@ -61,6 +63,8 @@ pub struct CadImportSummary {
     pub format: String,
     pub unit: String,
     pub unit_scale_m: f64,
+    pub output_unit: String,
+    pub scaled_to_metres: bool,
     pub faces: usize,
     pub meshes: usize,
     pub layers: Vec<String>,
@@ -108,7 +112,8 @@ impl CadImporter {
             }
         }
         let ext = file_name
-            .and_then(|f| f.rsplit('.').next())
+            .and_then(|f| Path::new(f).extension())
+            .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)?;
         match ext.as_str() {
             "step" | "stp" | "p21" => Some(CadFormat::Step),
@@ -154,7 +159,16 @@ impl CadImporter {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "cad".to_string());
-        let tris: Vec<[f32; 9]> = tess.triangles.iter().map(Triangle::to_f32_9).collect();
+        let mut tris: Vec<[f32; 9]> = Vec::with_capacity(tess.triangles.len());
+        for t in &tess.triangles {
+            let arr = t.to_f32_9();
+            if !arr.iter().all(|v| v.is_finite()) {
+                return Err(CadError::InvalidGeometry(
+                    "tessellated triangle coordinates overflow finite f32 range".to_string(),
+                ));
+            }
+            tris.push(arr);
+        }
         let (bbox_min, bbox_max) = if tess.bounds.is_empty() {
             (None, None)
         } else {
@@ -163,10 +177,17 @@ impl CadImporter {
                 Some([tess.bounds.hi.x, tess.bounds.hi.y, tess.bounds.hi.z]),
             )
         };
+        let output_unit = if options.to_metres {
+            "m".to_string()
+        } else {
+            model.unit_name.clone()
+        };
         let summary = CadImportSummary {
             format: model.format.as_str().to_string(),
             unit: model.unit_name.clone(),
             unit_scale_m: model.unit_scale,
+            output_unit,
+            scaled_to_metres: options.to_metres,
             faces: model.faces.len(),
             meshes: model.meshes.len(),
             layers: model.layers.clone(),

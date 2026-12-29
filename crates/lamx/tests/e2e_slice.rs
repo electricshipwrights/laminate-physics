@@ -510,7 +510,17 @@ if_connected = true
     // 8. Pure-Rust CAD import (`cad.import` -> `sdf.bake` -> `sdf.inspect`) on STEP + Rhino 3DM fixtures!
     let step_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/nsph.step");
     let rhino_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/cylinder.3dm");
-    if step_fixture.is_file() && rhino_fixture.is_file() {
+    assert!(
+        step_fixture.is_file(),
+        "missing STEP fixture {}",
+        step_fixture.display()
+    );
+    assert!(
+        rhino_fixture.is_file(),
+        "missing 3DM fixture {}",
+        rhino_fixture.display()
+    );
+    {
         let cad_stl = tmp.join("cylinder.stl");
         let cad_out = Command::new(&bin)
             .args([
@@ -596,4 +606,148 @@ probes = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]]
         x: 0.0,
         vertices: vec![],
     };
+}
+
+#[test]
+fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
+    // 1. lam-opt: NaN gradient never marks converged, and clipped uphill steps are rejected
+    let nan_res = lam_opt::lbfgs_b_minimize(
+        &[0.5, -0.5],
+        &[(-1.0, 1.0), (-1.0, 1.0)],
+        &lam_opt::LbfgsConfig::default(),
+        |_| Ok::<_, String>((1.0, vec![f64::NAN, f64::NAN])),
+    )
+    .unwrap();
+    assert!(!nan_res.converged);
+    assert!(nan_res.history[0].proj_grad_inf.is_nan());
+
+    let box_res = lam_opt::lbfgs_b_minimize(
+        &[0.01, 0.8],
+        &[(0.0, 1.0), (-1.0, 1.0)],
+        &lam_opt::LbfgsConfig {
+            max_iters: 30,
+            history_size: 4,
+            gtol: 1e-8,
+        },
+        |v| {
+            let f = 50.0 * (v[0] - 0.001).powi(2) + 0.5 * (v[1] - 0.2).powi(2);
+            let g = vec![100.0 * (v[0] - 0.001), v[1] - 0.2];
+            Ok::<_, String>((f, g))
+        },
+    )
+    .unwrap();
+    assert!(box_res.converged);
+    for w in box_res.history.windows(2) {
+        assert!(w[1].objective <= w[0].objective + 1e-12);
+    }
+
+    // 2. StationsSpec::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
+    let rt = Runtime::new(Backend::Cpu).unwrap();
+    let hydro = HydrostaticsSolver::new(&rt).unwrap();
+    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 11);
+    let bml = hydro.eval_bml(&wigley, 0.0, 0.0, false).unwrap();
+    assert!(
+        bml.cb[1].abs() < 1e-12,
+        "expected symmetric wigley CB_y=0, got {}",
+        bml.cb[1]
+    );
+    let eq0 = hydro
+        .solve_equilibrium_2dof(
+            &wigley,
+            &EquilibriumConfig {
+                heel_deg: 0.0,
+                lcg: 0.0,
+                kg: -0.05,
+                target_vol: bml.volume,
+                ext_pitch_moment_vol: 0.0,
+                zwl0: 0.0,
+                theta0: 0.0,
+            },
+        )
+        .unwrap();
+    assert!(eq0.gz.abs() < 1e-12, "expected upright GZ=0, got {}", eq0.gz);
+
+    // 3. Applied beam scales strictly obey [min_beam_scale, max_beam_scale] while conserving volume
+    let (_opt_spec, opt_rep) = hydro
+        .optimize_station_beams_bml(
+            &wigley,
+            &HydroOptConfig {
+                zwl: 0.0,
+                min_beam_scale: 0.80,
+                max_beam_scale: 1.20,
+                smoothness_weight: 0.05,
+                check_fd: true,
+                lbfgs: lam_opt::LbfgsConfig {
+                    max_iters: 20,
+                    ..lam_opt::LbfgsConfig::default()
+                },
+            },
+        )
+        .unwrap();
+    for (i, &s) in opt_rep.beam_scales.iter().enumerate() {
+        assert!(
+            (0.80 - 1e-9..=1.20 + 1e-9).contains(&s),
+            "applied beam_scale[{i}]={s} escaped [0.80, 1.20]"
+        );
+    }
+    assert!((opt_rep.final_volume - opt_rep.conserved_volume).abs() < 1e-11);
+    assert!(opt_rep.fd_check.unwrap().max_rel_err < 1e-5);
+
+    // 4. Degenerate-only MeshArtifact is never marked watertight
+    let degen = MeshArtifact {
+        name: "degen".to_string(),
+        tris: vec![[0.0; 9]],
+    };
+    assert!(!degen.audit().is_watertight);
+
+    // 5. Workflow guards: unknown field, path-traversal step.id, and typed ref mismatch fail `--dry-run`
+    let bin = PathBuf::from(
+        std::env::var("LAMX_BIN")
+            .or_else(|_| std::env::var("CARGO_BIN_EXE_lamx"))
+            .expect("LAMX_BIN must point to compiled lamx binary"),
+    );
+    let tmp = std::env::temp_dir().join(format!("lamx_rev219_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let bad_typo = tmp.join("bad_typo.toml");
+    fs::write(
+        &bad_typo,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nkind = \"wigley\"\ntypo_field = 1\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_typo.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected deny_unknown_fields failure");
+
+    let bad_id = tmp.join("bad_id.toml");
+    fs::write(
+        &bad_id,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"../escape\"\nkind = \"wigley\"\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_id.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected path traversal id failure");
+
+    let bad_type = tmp.join("bad_type.toml");
+    fs::write(
+        &bad_type,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.bake\"\nmesh = \"$st\"\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_type.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected typed ref mismatch failure in --dry-run"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

@@ -5,7 +5,6 @@
 //! exact, and collinear boundary vertices are kept, so the triangulation uses every boundary
 //! sample and neighbouring faces that share an edge stay conforming.
 
-use std::cmp::Ordering;
 
 use crate::math::V2;
 use crate::predicates::Predicates;
@@ -47,13 +46,7 @@ impl<'a> EarClip<'a> {
             queue.sort_by(|&a, &b| {
                 let pa = ec.p(a);
                 let pb = ec.p(b);
-                if pa.x != pb.x {
-                    pa.x.partial_cmp(&pb.x).unwrap_or(Ordering::Equal)
-                } else if pa.y != pb.y {
-                    pa.y.partial_cmp(&pb.y).unwrap_or(Ordering::Equal)
-                } else {
-                    Ordering::Equal
-                }
+                pa.x.total_cmp(&pb.x).then_with(|| pa.y.total_cmp(&pb.y))
             });
             for h in queue {
                 start = ec.eliminate_hole(h, start);

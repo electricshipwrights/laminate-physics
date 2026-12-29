@@ -311,13 +311,27 @@ impl Analytic {
         Ok(s)
     }
 
+    pub const MAX_SUM_CONTROL_POINTS: usize = 1 << 20;
+
     pub fn sum(
         curve_u: &NurbsCurve,
         curve_v: &NurbsCurve,
         base_point: V3,
     ) -> Result<NurbsSurface, CadError> {
-        let mut ctrl = Vec::with_capacity(curve_u.count() * curve_v.count());
-        let mut weights = Vec::with_capacity(curve_u.count() * curve_v.count());
+        let n_ctrl = curve_u
+            .count()
+            .checked_mul(curve_v.count())
+            .filter(|&n| n <= Self::MAX_SUM_CONTROL_POINTS)
+            .ok_or_else(|| {
+                CadError::InvalidGeometry(format!(
+                    "sum surface control net {}x{} exceeds limit {}",
+                    curve_u.count(),
+                    curve_v.count(),
+                    Self::MAX_SUM_CONTROL_POINTS
+                ))
+            })?;
+        let mut ctrl = Vec::with_capacity(n_ctrl);
+        let mut weights = Vec::with_capacity(n_ctrl);
         for i in 0..curve_u.count() {
             for j in 0..curve_v.count() {
                 ctrl.push(curve_u.ctrl[i] + curve_v.ctrl[j] - base_point);

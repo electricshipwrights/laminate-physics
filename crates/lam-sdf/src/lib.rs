@@ -123,6 +123,21 @@ impl MeshSdfBaker {
         if mesh.tris.is_empty() {
             return Err("cannot bake SDFBrick from an empty triangle mesh".to_string());
         }
+        if !cfg.padding_fraction.is_finite() || cfg.padding_fraction < 0.0 {
+            return Err(format!(
+                "invalid padding_fraction={} (must be finite and >= 0)",
+                cfg.padding_fraction
+            ));
+        }
+        if !cfg.band_cells.is_finite() || cfg.band_cells <= 0.0 {
+            return Err(format!(
+                "invalid band_cells={} (must be finite and > 0)",
+                cfg.band_cells
+            ));
+        }
+        if !cfg.sym_value.is_finite() {
+            return Err("invalid non-finite sym_value".to_string());
+        }
         let audit = mesh.audit();
         let bmin = audit.bbox_min;
         let bmax = audit.bbox_max;
@@ -135,7 +150,14 @@ impl MeshSdfBaker {
         let mut lo = [bmin[0] - pad, bmin[1] - pad, bmin[2] - pad];
         let hi = [bmax[0] + pad, bmax[1] + pad, bmax[2] + pad];
         if (0..=2).contains(&cfg.sym_axis) {
-            lo[cfg.sym_axis as usize] = cfg.sym_value;
+            let ax = cfg.sym_axis as usize;
+            lo[ax] = cfg.sym_value;
+            if !(hi[ax] > lo[ax]) {
+                return Err(format!(
+                    "mesh lies entirely below sym_value={} on axis {ax} (hi={})",
+                    cfg.sym_value, hi[ax]
+                ));
+            }
         }
 
         let grown_max = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-6);
@@ -150,10 +172,26 @@ impl MeshSdfBaker {
         let b = cfg.block_size.max(4);
         let mut fine_dims = [0usize; 3];
         for k in 0..3 {
-            let raw_n = (((hi[k] - lo[k]) / h).ceil() as usize + 1).max(4);
+            let raw = ((hi[k] - lo[k]) / h).ceil();
+            if !raw.is_finite() || raw > 2048.0 {
+                return Err(format!(
+                    "SDF fine grid axis {k} exceeds 2048 nodes (extent={}, h={h})",
+                    hi[k] - lo[k]
+                ));
+            }
+            let raw_n = (raw as usize + 1).max(4);
             fine_dims[k] = raw_n.div_ceil(b) * b;
         }
         let [nx, ny, nz] = fine_dims;
+        let total_fine = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| "SDF fine grid dims overflow".to_string())?;
+        if total_fine > 64_000_000 {
+            return Err(format!(
+                "SDF fine grid {nx}x{ny}x{nz} ({total_fine} nodes) exceeds 64M node safety cap"
+            ));
+        }
         let fine_spacing = [h, h, h];
         let bdx = nx.div_ceil(b);
         let bdy = ny.div_ceil(b);
