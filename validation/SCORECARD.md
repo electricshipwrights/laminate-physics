@@ -19,11 +19,11 @@ Accuracy targets met, by what the solver is compared against:
 | `lam_seakeeping` strip theory | 7 / 27 | 3 / 3 |  |
 | `lam_vof` — interface advection |  | 4 / 4 |  |
 | `lam_les` — single-phase LBM |  | 4 / 6 |  |
-| `lam_interfoam` — two-phase viscous | 28 / 120 | 22 / 29 | 6 / 6 |
+| `lam_interfoam` — two-phase viscous | 85 / 168 | 25 / 32 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 9 / 10 | 13 / 27 |
-| **All** | **100 / 292** | **44 / 54** | **23 / 37** |
+| **All** | **157 / 340** | **47 / 57** | **23 / 37** |
 
-Suites: 39 ran clean, 2 failed.
+Suites: 40 ran clean, 1 failed.
 
 ## Suites
 
@@ -55,17 +55,17 @@ Suites: 39 ran clean, 2 failed.
 | [les_tgv](#les_tgv) | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_les](#interfoam_les) | `scripts/run_interfoam_les_validation.py` | ran | 197 s |  | 2 / 12 | 2026-12-28 at `775cb90`+ |
+| [interfoam_les](#interfoam_les) | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 | 2026-12-28 at `e16d838` |
 | [interfoam_dambreak](#interfoam_dambreak) | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_sdf](#interfoam_sdf) | `scripts/validate_interfoam_sdf.py` | ran | 161 s |  |  | 2026-12-27 at `7c46fb1` |
-| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | **failed** | 699 s |  |  | 2026-12-28 at `7c46fb1` |
-| [u1_foil](#u1_foil) | `scripts/validate_viscous_hydrofoil.py` | **failed** | 1262 s |  | 6 / 52 | 2026-12-28 at `775cb90` |
-| [kw_sst](#kw_sst) | `scripts/validate_kw_sst.py` | ran | 498 s | 11 / 0 | 6 / 10 | 2026-12-28 at `7c46fb1` |
+| [interfoam_sdf](#interfoam_sdf) | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  | 2026-12-28 at `e16d838` |
+| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | **failed** | 790 s |  |  | 2026-12-28 at `e16d838` |
+| [u1_foil](#u1_foil) | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 2026-12-28 at `e16d838` |
+| [kw_sst](#kw_sst) | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 2026-12-28 at `e16d838` |
 | [cavitation](#cavitation) | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
-| [high_speed_cfl](#high_speed_cfl) | `scripts/validate_high_speed_cfl.py` | ran | 114 s | 18 / 0 |  | 2026-12-28 at `7c46fb1` |
-| [lit_viscous](#lit_viscous) | `scripts/validate_literature_viscous.py` | ran | 816 s |  | 25 / 79 | 2026-12-28 at `775cb90` |
-| [lit_pass2](#lit_pass2) | `scripts/validate_literature_pass2.py` | ran | 540 s |  | 30 / 51 | 2026-12-28 at `775cb90` |
-| [stretched_grid](#stretched_grid) | `scripts/validate_stretched_grid.py` | ran | 417 s | 31 / 0 | 12 / 15 | 2026-12-28 at `775cb90` |
+| [high_speed_cfl](#high_speed_cfl) | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  | 2026-12-28 at `e16d838` |
+| [lit_viscous](#lit_viscous) | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 2026-12-28 at `e16d838` |
+| [lit_pass2](#lit_pass2) | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 33 / 51 | 2026-12-28 at `e16d838` |
+| [stretched_grid](#stretched_grid) | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 2026-12-28 at `e16d838` |
 | [journee](#journee) | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_waves](#seakeeping_waves) | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 | 2026-12-28 at `7c46fb1` |
 | [irregular_head](#irregular_head) | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 2026-12-28 at `7c46fb1` |
@@ -84,78 +84,78 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [kw_sst](#kw_sst) | 5 | 3 / 5 · 5.3% |  | 3 / 5 · 5.0% |  |
 | [cavitation](#cavitation) | 1 |  | 1 / 1 · 0.1% | 1 / 1 · 0.0% |  |
 | [lit_viscous](#lit_viscous) | 3 | 0 / 3 · 32.3% | 0 / 3 · 32.9% | 0 / 3 · 29.5% |  |
-| [lit_viscous](#lit_viscous) | 8 | 1 / 8 · 41.6% | 1 / 8 · 52.5% | 1 / 8 · 54.7% | 1 / 8 · 39.9% |
-| [lit_pass2](#lit_pass2) | 4 | 3 / 4 · 7.7% | 3 / 4 · 6.6% | 3 / 4 · 8.2% | 4 / 4 · 11.7% |
+| [lit_viscous](#lit_viscous) | 20 | 14 / 20 · 6.6% | 12 / 20 · 11.7% | 14 / 20 · 6.9% | 15 / 20 · 6.7% |
+| [lit_pass2](#lit_pass2) | 4 | 4 / 4 · 10.3% | 4 / 4 · 10.3% | 4 / 4 · 9.2% | 4 / 4 · 9.3% |
 | [stretched_grid](#stretched_grid) | 3 | 3 / 3 · 9.6% | 3 / 3 · 9.4% | 3 / 3 · 8.0% |  |
 
 ## Missed targets
 
-216 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+207 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | Check | Measured | Reference | Error | Target | × target |
 |---|---|---:|---:|---:|---:|---:|
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C1 pitch RAO, λ/L = 0.6506 | 0.1856 | 0.0163 | +1038.3% | ±10% | 103.8 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (SA) | 0.06171 | 0.0085 | +626.0% | ±15% | 41.7 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (SST) | 0.05995 | 0.0085 | +605.3% | ±15% | 40.4 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (LES) | 0.05872 | 0.0085 | +590.8% | ±15% | 39.4 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (SA) | 0.06167 | 0.0085 | +625.5% | ±15% | 41.7 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (SST) | 0.06028 | 0.0085 | +609.2% | ±15% | 40.6 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 8°, 48 cells per chord (LES) | 0.05871 | 0.0085 | +590.7% | ±15% | 39.4 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C2 added resistance ΔC_T ×10³ | -2.475 | 0.786 | -414.9% | ±20% | 20.7 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 4°, 48 cells per chord (SA) | 0.02784 | 0.0068 | +309.4% | ±15% | 20.6 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 4°, 48 cells per chord (SA) | 0.02785 | 0.0068 | +309.6% | ±15% | 20.6 |
 | [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 4°, 48 cells per chord (SST) | 0.02721 | 0.0068 | +300.1% | ±15% | 20.0 |
 | [u1_foil](#u1_foil) | NACA 0012 section C_D at α = 4°, 48 cells per chord (LES) | 0.02705 | 0.0068 | +297.8% | ±15% | 19.9 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (SA) | 0.0256 | 0.0073 | +250.7% | ±15% | 16.7 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (SST) | 0.02514 | 0.0073 | +244.4% | ±15% | 16.3 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (LES) | 0.02489 | 0.0073 | +241.0% | ±15% | 16.1 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (SA) | 0.02559 | 0.0073 | +250.5% | ±15% | 16.7 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (SST) | 0.02513 | 0.0073 | +244.2% | ±15% | 16.3 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 5°, 48 cells per chord (LES) | 0.02488 | 0.0073 | +240.8% | ±15% | 16.1 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C1 added resistance ΔC_T ×10³ | -0.5504 | 0.293 | -287.9% | ±20% | 14.4 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 2°, 48 cells per chord (SA) | 0.02016 | 0.0065 | +210.2% | ±15% | 14.0 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 2°, 48 cells per chord (SA) | 0.02015 | 0.0065 | +210.0% | ±15% | 14.0 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 2°, 48 cells per chord (LES) | 0.01996 | 0.0065 | +207.1% | ±15% | 13.8 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 2°, 48 cells per chord (SST) | 0.01981 | 0.0065 | +204.8% | ±15% | 13.7 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = -2°, 48 cells per chord (SA) | 0.01722 | 0.006 | +187.0% | ±15% | 12.5 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = -2°, 48 cells per chord (LES) | 0.01701 | 0.006 | +183.5% | ±15% | 12.2 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = -2°, 48 cells per chord (SST) | 0.01687 | 0.006 | +181.2% | ±15% | 12.1 |
-| [lit_viscous](#lit_viscous) | Series60 Fn 0.28 total resistance (SST + PLIC) | -4.103 | 7.653 | -153.6% | ±15% | 10.2 |
 | [lit_pass2](#lit_pass2) | ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | 1.262 | 0.6309 | +100.0% | ±10% | 10.0 |
-| [lit_viscous](#lit_viscous) | Series60 Fn 0.28 total resistance (SST) | -3.183 | 7.653 | -141.6% | ±15% | 9.4 |
-| [lit_viscous](#lit_viscous) | Series60 Fn 0.28 total resistance (LES) | -3.164 | 7.653 | -141.3% | ±15% | 9.4 |
-| [lit_viscous](#lit_viscous) | Series60 Fn 0.28 total resistance (SA) | -3.012 | 7.653 | -139.4% | ±15% | 9.3 |
 | [lit_viscous](#lit_viscous) | KCS Case 2.10 C2 added resistance ΔC_T ×10³ | -0.6706 | 0.786 | -185.3% | ±20% | 9.3 |
 | [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (thin-ship C_W + ITTC-57 C_F) | 10.15 | 4.248 | +138.8% | ±15% | 9.3 |
-| [lit_viscous](#lit_viscous) | DTC Fn 0.218 total resistance (SST + PLIC) | 69.56 | 31.8 | +118.8% | ±15% | 7.9 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 28.5 cells per mean chord: C_D with the mounting disk | 0.03124 | 0.01432 | +118.2% | ±15% | 7.9 |
-| [lit_viscous](#lit_viscous) | DTC Fn 0.218 total resistance (SA) | 67.96 | 31.8 | +113.7% | ±15% | 7.6 |
-| [lit_viscous](#lit_viscous) | DTC Fn 0.218 total resistance (LES) | 66.77 | 31.8 | +110.0% | ±15% | 7.3 |
-| [lit_viscous](#lit_viscous) | DTC Fn 0.218 total resistance (SST) | 66.76 | 31.8 | +110.0% | ±15% | 7.3 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 28.5 cells per mean chord: C_D with the mounting disk | 0.02179 | 0.01041 | +109.3% | ±15% | 7.3 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (LES) | 0.6729 | 0.86 | -21.8% | ±3% | 7.3 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 28.5 cells per mean chord: C_D with the mounting disk | 0.0461 | 0.02216 | +108.0% | ±15% | 7.2 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (LES) | 0.673 | 0.86 | -21.7% | ±3% | 7.2 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | 1.495 | 0.8742 | +71.1% | ±10% | 7.1 |
 | [strip](#strip) | Wigley IV heave RAO, Fn = 0.20, λ/L = 0.75 | 0.0498 | 0.17 | -70.7% | ±10% | 7.1 |
 | [lit_pass2](#lit_pass2) | ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | 1.157 | 0.6961 | +66.3% | ±10% | 6.6 |
 | [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.3 (thin-ship C_W + ITTC-57 C_F) | 9.302 | 4.795 | +94.0% | ±15% | 6.3 |
-| [lit_viscous](#lit_viscous) | DSYHS01 Fn 0.30 total resistance (SST + PLIC) | 0.3459 | 3.292 | -89.5% | ±15% | 6.0 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (SST) | 0.7062 | 0.86 | -17.9% | ±3% | 6.0 |
-| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (SA) | 0.7069 | 0.86 | -17.8% | ±3% | 5.9 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (SST) | 0.7044 | 0.86 | -18.1% | ±3% | 6.0 |
+| [u1_foil](#u1_foil) | NACA 0012 section C_L at α = 8°, 48 cells per chord (SA) | 0.7068 | 0.86 | -17.8% | ±3% | 5.9 |
+| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | 0.0414 | 0.02216 | +86.8% | ±15% | 5.8 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 0°, 48 cells per chord (SA) | 0.01154 | 0.0062 | +86.1% | ±15% | 5.7 |
 | [lit_viscous](#lit_viscous) | KCS Case 2.10 C2 pitch RAO, λ/L = 0.8507 | 0.2273 | 0.1456 | +56.1% | ±10% | 5.6 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 0°, 48 cells per chord (LES) | 0.0114 | 0.0062 | +83.9% | ±15% | 5.6 |
+| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | 0.02621 | 0.01432 | +83.0% | ±15% | 5.5 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C3 heave RAO, λ/L = 1.1497 | 1.387 | 0.899 | +54.3% | ±10% | 5.4 |
 | [strip](#strip) | Wigley IV pitch RAO, Fn = 0.20, λ/L = 0.75 | 0.0587 | 0.1275 | -54.0% | ±10% | 5.4 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_D at α = 0°, 48 cells per chord (SST) | 0.01121 | 0.0062 | +80.8% | ±15% | 5.4 |
 | [u1_foil](#u1_foil) | NACA 2412 section C_L at α = 2°, 48 cells per chord (SA) | 0.3776 | 0.45 | -16.1% | ±3% | 5.4 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_L at α = 2°, 48 cells per chord (LES) | 0.3786 | 0.45 | -15.9% | ±3% | 5.3 |
 | [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F) | 6.094 | 3.4 | +79.2% | ±15% | 5.3 |
-| [u1_foil](#u1_foil) | NACA 2412 section C_L at α = 2°, 48 cells per chord (SST) | 0.3789 | 0.45 | -15.8% | ±3% | 5.3 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_L at α = 2°, 48 cells per chord (LES) | 0.3787 | 0.45 | -15.8% | ±3% | 5.3 |
+| [u1_foil](#u1_foil) | NACA 2412 section C_L at α = 2°, 48 cells per chord (SST) | 0.379 | 0.45 | -15.8% | ±3% | 5.3 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 0.04115 | 1.596 | -97.4% | ±20% | 4.9 |
 | [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (thin-ship C_W + ITTC-57 C_F) | 8.561 | 4.963 | +72.5% | ±15% | 4.8 |
 | [lit_viscous](#lit_viscous) | Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 0.59 (LES, dx = 20 mm) | 0.4509 | 0.8679 | -48.1% | ±10% | 4.8 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 28.5 cells per mean chord: C_M | 0.0374 | 0.04615 | -19.0% | ±4% | 4.7 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 28.5 cells per mean chord: C_M | 0.1066 | 0.1308 | -18.6% | ±4% | 4.6 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | +45.2% | ±10% | 4.5 |
+| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | 0.0173 | 0.01041 | +66.2% | ±15% | 4.4 |
 | [lit_viscous](#lit_viscous) | ITTC S-175 heave RAO, λ/L = 1.5 | 1.58 | 1.1 | +43.6% | ±10% | 4.4 |
 | [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.32 (thin-ship C_W + ITTC-57 C_F) | 8.008 | 4.862 | +64.7% | ±15% | 4.3 |
 | [kw_sst](#kw_sst) | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SA) | -107 | -290.9 | -63.2% | ±15% | 4.2 |
-| [u1_foil](#u1_foil) | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 28.5 cells per mean chord: C_M | 0.074 | 0.08899 | -16.8% | ±4% | 4.2 |
+| [lit_viscous](#lit_viscous) | KVLCC2 Fn 0.142 total resistance (LES) | 29.5 | 18.11 | +62.9% | ±15% | 4.2 |
+| [kw_sst](#kw_sst) | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SST) | -108.7 | -290.9 | -62.6% | ±15% | 4.2 |
+| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | 1.362 | 0.9645 | +41.2% | ±10% | 4.1 |
+| [lit_potential](#lit_potential) | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.22 (thin-ship C_W + ITTC-57 C_F) | 5.424 | 3.367 | +61.1% | ±15% | 4.1 |
+| [strip](#strip) | Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | 0.633 | 3 | -78.9% | ±20% | 3.9 |
+| [hummingbird](#hummingbird) | HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 | 3.29 | +39.3% | ±10% | 3.9 |
+| [lit_viscous](#lit_viscous) | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 2.844 | 1.596 | +78.2% | ±20% | 3.9 |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | 22.43 | 52.47 | -57.3% | ±15% | 3.8 |
+| [strip](#strip) | Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.35 | 0.9276 | 1.498 | -38.1% | ±10% | 3.8 |
+| [interfoam_les](#interfoam_les) | SA: Stokes amplitude loss | 0.1887 |  |  | ≤ 0.05 | 3.8 |
+| [lit_pass2](#lit_pass2) | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | -338.3 | -216.9 | +56.0% | ±15% | 3.7 |
+| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | -74.3% | ±20% | 3.7 |
 
-156 smaller misses are not listed here; each is marked in its suite's table below.
+147 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -632,14 +632,14 @@ SDF grid-convergence studies A-F.
 STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)
 ==============================================================================================
 Foil resolution: 48.0 cells per chord
-3.0x SA/12p | drag  185.74 N (halves 186.17 / 185.30) | lift  348.94 N | L/D 1.879 | dVol 1.19%
+3.0x SA/12p | drag  185.76 N (halves 186.22 / 185.30) | lift  349.75 N | L/D 1.883 | dVol 1.18%
 ==============================================================================================
 STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA
 ==============================================================================================
-1.0x SA/12p | drag   2.76 N (halves 2.78 / 2.74) | Ct 0.00387 (reference about 0.0049) | dVol 0.01%
+1.0x SA/12p | drag   2.71 N (halves 2.73 / 2.69) | Ct 0.00380 (reference about 0.0049) | dVol 0.01%
 SDF grid-convergence gate FAILED:
-  Study E 3.0x_sa_12p dVol=1.19% > 0.50%
-  Study F 1.0x_sa_12p settled Ct=0.00387 outside [0.0047, 0.0056]
+  Study E 3.0x_sa_12p dVol=1.18% > 0.50%
+  Study F 1.0x_sa_12p settled Ct=0.00380 outside [0.0047, 0.0056]
 ```
 
 No structured results yet; this suite is tracked by its exit code only.
@@ -650,41 +650,24 @@ U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil.
 
 `python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json`
 
-**The runner failed** (exit code 2), so the numbers below may be incomplete.
-
-```text
-  h/c=1.000 (6.9s) | CL=+0.3675 (ratio=0.930 vs PPW/Wadlin 0.954, -2.5%) | CD=0.0329 | L/D= 11.2 | dVol=0.559%
-  h/c=0.500 (7.0s) | CL=+0.3155 (ratio=0.798 vs PPW/Wadlin 0.842, -5.2%) | CD=0.0297 | L/D= 10.6 | dVol=0.392%
-  h/c=0.375 (7.0s) | CL=+0.2881 (ratio=0.729 vs PPW/Wadlin 0.772, -5.6%) | CD=0.0281 | L/D= 10.2 | dVol=0.305%
-=== U1_urans_foil Roadmap Gate Scorecard ===
-  U1-2 NACA2412 c48: a=0 CL_err=9.2%, a=5 CL_err=8.5% (roadmap <= 3%; CD=0.0114 vs EFD 0.0062; use --fine for c=96)
-  U1-3 Helmbold AR=4: CL_err=6.7% on the mean of 3 grid offsets (roadmap <= 3%, GAP); offset spread 10.7%; a=0 |CL| up to 0.100 on the shifted grids
-  U1-3 Helmbold AR=6: CL_err=8.3% on the mean of 3 grid offsets (roadmap <= 3%, GAP); offset spread 12.9%; a=0 |CL| up to 0.113 on the shifted grids
-  U1-5 AMC NACA 0009 (Re=1e6, a=2..6, mean of 3 grid offsets): CL max_rel=24.8% (roadmap <= 6%, GAP), CM max_rel=19.0% (roadmap <= 4%, GAP); offset spread up to CL 16.3%, CM 4.5%; CD+disk vs EFD +109%, +118%, +108% (reported, not gated)
-  U1-4 Free-surface PPW/Wadlin (h/c=2.50..0.50): max_rel=5.2% (roadmap <= 10%, MET); h/c=0.375 diag=5.6%
-Wrote JSON report: validation/results/scorecard/raw/u1_foil.json
-U1_urans_foil regression gate FAILED:
-  - NACA2412 c48 les a=5 CL_rel=0.085 > 0.08
-```
-
 | Check | Measured | Reference | Error | Target | |
 |---|---:|---:|---:|---:|---|
-| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | 0.3161 | 0.3389 | -6.7% | ±3% | **miss** |
-| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | 0.3624 | 0.3952 | -8.3% | ±3% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 28.5 cells per mean chord: C_L | 0.1473 | 0.1545 | -4.6% | ±6% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 28.5 cells per mean chord: C_M | 0.0374 | 0.04615 | -19.0% | ±4% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 28.5 cells per mean chord: C_D with the mounting disk | 0.02179 | 0.01041 | +109.3% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 28.5 cells per mean chord: C_L | 0.277 | 0.3263 | -15.1% | ±6% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 28.5 cells per mean chord: C_M | 0.074 | 0.08899 | -16.8% | ±4% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 28.5 cells per mean chord: C_D with the mounting disk | 0.03124 | 0.01432 | +118.2% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 28.5 cells per mean chord: C_L | 0.3774 | 0.5021 | -24.8% | ±6% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 28.5 cells per mean chord: C_M | 0.1066 | 0.1308 | -18.6% | ±4% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 28.5 cells per mean chord: C_D with the mounting disk | 0.0461 | 0.02216 | +108.0% | ±15% | **miss** |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | 0.9887 | 0.9946 | -0.6% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | 0.9706 | 0.9833 | -1.3% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | 0.9296 | 0.9538 | -2.5% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | 0.798 | 0.8416 | -5.2% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | 0.7288 | 0.7723 | -5.6% | ±10% | met |
+| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | 0.3486 | 0.3389 | +2.9% | ±3% | met |
+| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | 0.4064 | 0.3952 | +2.8% | ±3% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | 0.1579 | 0.1545 | +2.2% | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | 0.04303 | 0.04615 | -6.8% | ±4% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | 0.0173 | 0.01041 | +66.2% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | 0.3151 | 0.3263 | -3.4% | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | 0.0858 | 0.08899 | -3.6% | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | 0.02621 | 0.01432 | +83.0% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | 0.4685 | 0.5021 | -6.7% | ±6% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | 0.1278 | 0.1308 | -2.3% | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | 0.0414 | 0.02216 | +86.8% | ±15% | **miss** |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | 0.9804 | 0.9946 | -1.4% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | 0.9524 | 0.9833 | -3.1% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | 0.8991 | 0.9538 | -5.7% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | 0.7487 | 0.8416 | -11.0% | ±10% | **miss** |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | 0.6711 | 0.7723 | -13.1% | ±10% | **miss** |
 
 One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
 
@@ -692,18 +675,18 @@ One row per case, one column per pipeline: measured value and error against the 
 |---|---:|---:|---:|---:|---:|
 | NACA 0012 section C_L at α = 0°, 48 cells per chord | 0 |  | 0 (+0) | 0 (+0) | 0 (+0) |
 | NACA 0012 section C_D at α = 0°, 48 cells per chord | 0.0062 | ±15% | **0.00937 (+51.1%)** | **0.00956 (+54.2%)** | **0.00918 (+48.1%)** |
-| NACA 0012 section C_L at α = 4°, 48 cells per chord | 0.43 | ±3% | **0.3844 (-10.6%)** | **0.392 (-8.8%)** | **0.3935 (-8.5%)** |
-| NACA 0012 section C_D at α = 4°, 48 cells per chord | 0.0068 | ±15% | **0.02705 (+297.8%)** | **0.02784 (+309.4%)** | **0.02721 (+300.1%)** |
-| NACA 0012 section C_L at α = 8°, 48 cells per chord | 0.86 | ±3% | **0.6729 (-21.8%)** | **0.7069 (-17.8%)** | **0.7062 (-17.9%)** |
-| NACA 0012 section C_D at α = 8°, 48 cells per chord | 0.0085 | ±15% | **0.05872 (+590.8%)** | **0.06171 (+626.0%)** | **0.05995 (+605.3%)** |
-| NACA 2412 section C_L at α = -2°, 48 cells per chord | 0.05 |  | 0.05392 (+0.00392) | 0.05175 (+0.00175) | 0.05088 (+0.00088) |
+| NACA 0012 section C_L at α = 4°, 48 cells per chord | 0.43 | ±3% | **0.3845 (-10.6%)** | **0.3921 (-8.8%)** | **0.3935 (-8.5%)** |
+| NACA 0012 section C_D at α = 4°, 48 cells per chord | 0.0068 | ±15% | **0.02705 (+297.8%)** | **0.02785 (+309.6%)** | **0.02721 (+300.1%)** |
+| NACA 0012 section C_L at α = 8°, 48 cells per chord | 0.86 | ±3% | **0.673 (-21.7%)** | **0.7068 (-17.8%)** | **0.7044 (-18.1%)** |
+| NACA 0012 section C_D at α = 8°, 48 cells per chord | 0.0085 | ±15% | **0.05871 (+590.7%)** | **0.06167 (+625.5%)** | **0.06028 (+609.2%)** |
+| NACA 2412 section C_L at α = -2°, 48 cells per chord | 0.05 |  | 0.05391 (+0.00391) | 0.05177 (+0.00177) | 0.05086 (+0.00086) |
 | NACA 2412 section C_D at α = -2°, 48 cells per chord | 0.006 | ±15% | **0.01701 (+183.5%)** | **0.01722 (+187.0%)** | **0.01687 (+181.2%)** |
-| NACA 2412 section C_L at α = 0°, 48 cells per chord | 0.24 | ±3% | **0.218 (-9.2%)** | **0.2154 (-10.2%)** | **0.2176 (-9.3%)** |
+| NACA 2412 section C_L at α = 0°, 48 cells per chord | 0.24 | ±3% | **0.218 (-9.2%)** | **0.2154 (-10.2%)** | **0.2177 (-9.3%)** |
 | NACA 2412 section C_D at α = 0°, 48 cells per chord | 0.0062 | ±15% | **0.0114 (+83.9%)** | **0.01154 (+86.1%)** | **0.01121 (+80.8%)** |
-| NACA 2412 section C_L at α = 2°, 48 cells per chord | 0.45 | ±3% | **0.3786 (-15.9%)** | **0.3776 (-16.1%)** | **0.3789 (-15.8%)** |
-| NACA 2412 section C_D at α = 2°, 48 cells per chord | 0.0065 | ±15% | **0.01996 (+207.1%)** | **0.02016 (+210.2%)** | **0.01981 (+204.8%)** |
-| NACA 2412 section C_L at α = 5°, 48 cells per chord | 0.76 | ±3% | **0.6956 (-8.5%)** | **0.7028 (-7.5%)** | **0.7047 (-7.3%)** |
-| NACA 2412 section C_D at α = 5°, 48 cells per chord | 0.0073 | ±15% | **0.02489 (+241.0%)** | **0.0256 (+250.7%)** | **0.02514 (+244.4%)** |
+| NACA 2412 section C_L at α = 2°, 48 cells per chord | 0.45 | ±3% | **0.3787 (-15.8%)** | **0.3776 (-16.1%)** | **0.379 (-15.8%)** |
+| NACA 2412 section C_D at α = 2°, 48 cells per chord | 0.0065 | ±15% | **0.01996 (+207.1%)** | **0.02015 (+210.0%)** | **0.01981 (+204.8%)** |
+| NACA 2412 section C_L at α = 5°, 48 cells per chord | 0.76 | ±3% | **0.6957 (-8.5%)** | **0.7029 (-7.5%)** | **0.7049 (-7.3%)** |
+| NACA 2412 section C_D at α = 5°, 48 cells per chord | 0.0073 | ±15% | **0.02488 (+240.8%)** | **0.02559 (+250.5%)** | **0.02513 (+244.2%)** |
 
 ### kw_sst
 
@@ -716,7 +699,7 @@ One row per case, one column per pipeline: measured value and error against the 
 | Case | Reference | Target | SA | SST |
 |---|---:|---:|---:|---:|
 | Irregular head sea, 60 s: significant wave height kept at midship | 1 | ±5% | 1.002 (+0.2%) | 0.9963 (-0.4%) |
-| Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5) | 374.8 N | ±15% | 370.6 (-1.1%) | 368.1 (-1.8%) |
+| Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5) | 374.8 N | ±15% | 370.4 (-1.2%) | 367.9 (-1.8%) |
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): surge force | -72.9 N | ±15% | -76.78 (+5.3%) | -76.54 (+5.0%) |
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force | -290.9 N | ±15% | **-107 (-63.2%)** | **-108.7 (-62.6%)** |
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): yaw moment | -591.2 N·m | ±15% | **-344 (-41.8%)** | **-343.8 (-41.8%)** |
@@ -753,18 +736,21 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 ### lit_viscous
 
-Literature pass 1: SUBOFF, six ship hulls, Wadlin foil, KCS / S-175 / Fridsma in waves.
+Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves.
 
-`python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json`
+`python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json`
 
 | Check | Measured | Reference | Error | Target | |
 |---|---:|---:|---:|---:|---|
 | DARPA SUBOFF AFF-1 rest buoyancy | 6878 N | 6859 | +0.3% | ±1% | met |
-| Series 60 C_B = 0.60 rest buoyancy |  |  | +0.2% | ±1% | met |
-| DSYHS Sysser 01 rest buoyancy |  |  | +0.3% | ±1% | met |
+| Series 60 C_B = 0.60 rest buoyancy |  |  | +0.3% | ±1% | met |
+| DSYHS Sysser 01 rest buoyancy |  |  | +0.4% | ±1% | met |
 | KCS rest buoyancy |  |  | +0.3% | ±1% | met |
-| DTC rest buoyancy |  |  | +0.2% | ±1% | met |
+| DTC rest buoyancy |  |  | +0.4% | ±1% | met |
 | KVLCC2 rest buoyancy |  |  | +0.3% | ±1% | met |
+| R/V Athena 5365 rest buoyancy |  |  | +0.4% | ±1% | met |
+| Southampton NPL 4b rest buoyancy |  |  | +0.1% | ±1% | met |
+| DTMB 5415 rest buoyancy |  |  | +0.2% | ±1% | met |
 | Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 2 (LES, dx = 20 mm) | 1.22 | 0.9848 | +23.9% | ±10% | **miss** |
 | Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 1 (LES, dx = 20 mm) | 0.9978 | 0.9444 | +5.7% | ±10% | met |
 | Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 0.59 (LES, dx = 20 mm) | 0.4509 | 0.8679 | -48.1% | ±10% | **miss** |
@@ -806,14 +792,26 @@ One row per case, one column per pipeline: measured value and error against the 
 | DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase) | 87.4 N | ±15% | **115.7 (+32.3%)** | **116.2 (+32.9%)** | **113.1 (+29.5%)** |  |
 | DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase) | 332.9 N | ±15% | **427.1 (+28.3%)** | **429.3 (+29.0%)** | **417.4 (+25.4%)** |  |
 | DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase) | 697 N | ±15% | **942.4 (+35.2%)** | **947.5 (+35.9%)** | **920.5 (+32.1%)** |  |
-| Series60 Fn 0.28 total resistance | 7.653 N | ±15% | **-3.012 (-139.4%)** | **-3.164 (-141.3%)** | **-3.183 (-141.6%)** | **-4.103 (-153.6%)** |
-| Series60 Fn 0.316 total resistance | 11.16 N | ±15% | **9.012 (-19.2%)** | **8.81 (-21.0%)** | **8.74 (-21.7%)** | **7.213 (-35.4%)** |
-| DSYHS01 Fn 0.30 total resistance | 3.292 N | ±15% | **1.252 (-62.0%)** | **1.289 (-60.8%)** | **1.288 (-60.9%)** | **0.3459 (-89.5%)** |
-| DSYHS01 Fn 0.40 total resistance | 10.61 N | ±15% | **14.38 (+35.6%)** | **14.33 (+35.1%)** | **14.33 (+35.1%)** | **13.95 (+31.5%)** |
-| KCS Fn 0.260 total resistance | 80.91 N | ±15% | **42.45 (-47.5%)** | **43.26 (-46.5%)** | **41.69 (-48.5%)** | **47.18 (-41.7%)** |
-| DTC Fn 0.218 total resistance | 31.8 N | ±15% | **67.96 (+113.7%)** | **66.77 (+110.0%)** | **66.76 (+110.0%)** | **69.56 (+118.8%)** |
-| KVLCC2 Fn 0.142 total resistance | 18.11 N | ±15% | **23.67 (+30.7%)** | **28.69 (+58.4%)** | **29.44 (+62.6%)** | **25 (+38.1%)** |
-| Fridsma A V/√L = 4, fixed +4° trim total resistance | 11.24 N | ±15% | 12.28 (+9.3%) | 12.24 (+8.9%) | 12.57 (+11.8%) | 12.01 (+6.8%) |
+| Series60 Fn 0.28 total resistance | 7.653 N | ±15% | **8.966 (+17.2%)** | **8.891 (+16.2%)** | **8.966 (+17.2%)** | **9.531 (+24.5%)** |
+| Series60 Fn 0.316 total resistance | 11.16 N | ±15% | **13.23 (+18.6%)** | **13.21 (+18.4%)** | **13.25 (+18.7%)** | **13.77 (+23.4%)** |
+| DSYHS01 Fn 0.30 total resistance | 3.292 N | ±15% | **2.774 (-15.7%)** | **2.723 (-17.3%)** | **2.777 (-15.6%)** | 3.05 (-7.4%) |
+| DSYHS01 Fn 0.40 total resistance | 10.61 N | ±15% | 9.462 (-10.8%) | 9.362 (-11.7%) | 9.474 (-10.7%) | 10.35 (-2.5%) |
+| KCS Fn 0.260 total resistance | 84.41 N | ±15% | 80.81 (-4.3%) | 79.37 (-6.0%) | 81.24 (-3.8%) | 86.75 (+2.8%) |
+| DTC Fn 0.218 total resistance | 31.83 N | ±15% | **40.22 (+26.4%)** | **40.13 (+26.1%)** | **40.7 (+27.9%)** | **40.83 (+28.3%)** |
+| KVLCC2 Fn 0.142 total resistance | 18.11 N | ±15% | **24.59 (+35.8%)** | **29.5 (+62.9%)** | **28.19 (+55.7%)** | **27.55 (+52.1%)** |
+| Fridsma A V/√L = 4, fixed +4° trim total resistance | 11.24 N | ±15% | 12.78 (+13.6%) | 12.79 (+13.7%) | 12.77 (+13.6%) | 12.69 (+12.9%) |
+| R/V Athena 5365 Fn = 0.25 (wet transom) total resistance | 43.66 N | ±15% | 44.7 (+2.4%) | **33.91 (-22.3%)** | 44.22 (+1.3%) | 44.76 (+2.5%) |
+| R/V Athena 5365 Fn = 0.29 (wet transom) total resistance | 57.94 N | ±15% | 54.61 (-5.7%) | 51.19 (-11.7%) | 54.45 (-6.0%) | 54.98 (-5.1%) |
+| R/V Athena 5365 Fn = 0.36 (wet transom) total resistance | 85.63 N | ±15% | 79 (-7.7%) | 78.31 (-8.5%) | 79.01 (-7.7%) | 79.33 (-7.4%) |
+| R/V Athena 5365 Fn = 0.43 (transitional transom) total resistance | 136.2 N | ±15% | 129.1 (-5.2%) | 128.3 (-5.7%) | 128.6 (-5.5%) | 129.7 (-4.7%) |
+| R/V Athena 5365 Fn = 0.62 (dry transom) total resistance | 245.5 N | ±15% | 243.1 (-1.0%) | 242.6 (-1.2%) | 242.6 (-1.2%) | 242.7 (-1.2%) |
+| R/V Athena 5365 Fn = 0.72 (dry transom) total resistance | 296.5 N | ±15% | 293.2 (-1.1%) | 292.7 (-1.3%) | 292.6 (-1.3%) | 292.2 (-1.5%) |
+| Southampton NPL 4b Fn = 0.30 (wet transom) total resistance | 1.845 N | ±15% | 1.764 (-4.4%) | **1.43 (-22.5%)** | 1.612 (-12.6%) | 1.613 (-12.6%) |
+| Southampton NPL 4b Fn = 0.45 (transitional transom) total resistance | 4.978 N | ±15% | 5.016 (+0.8%) | 5.005 (+0.5%) | 4.988 (+0.2%) | 4.999 (+0.4%) |
+| Southampton NPL 4b Fn = 0.60 (dry transom) total resistance | 7.574 N | ±15% | 8.01 (+5.8%) | 8.005 (+5.7%) | 7.99 (+5.5%) | 8.025 (+5.9%) |
+| Southampton NPL 4b Fn = 0.80 (dry transom) total resistance | 10.71 N | ±15% | 11.25 (+5.0%) | 11.28 (+5.3%) | 11.24 (+4.9%) | 11.19 (+4.4%) |
+| DTMB 5415 Fn = 0.28 (wet transom) total resistance | 45.17 N | ±15% | **59.9 (+32.6%)** | **57.45 (+27.2%)** | **58.79 (+30.2%)** | **58.38 (+29.3%)** |
+| DTMB 5415 Fn = 0.41 (dry transom) total resistance | 148.4 N | ±15% | 159.4 (+7.4%) | 154.8 (+4.3%) | 157.1 (+5.9%) | 159.7 (+7.6%) |
 
 ### lit_pass2
 
@@ -873,10 +871,10 @@ One row per case, one column per pipeline: measured value and error against the 
 
 | Case | Reference | Target | SA | LES | SST | SST + PLIC |
 |---|---:|---:|---:|---:|---:|---:|
-| Glasgow SWATH 3 (C1) Fn = 0.312 total resistance | 5.56 N | ±15% | **6.627 (+19.2%)** | **6.985 (+25.6%)** | **6.906 (+24.2%)** | 6.298 (+13.3%) |
-| Glasgow SWATH 3 (C1) Fn = 0.519 total resistance | 18.06 N | ±15% | 16.28 (-9.9%) | 16.81 (-6.9%) | 16.46 (-8.9%) | 15.98 (-11.5%) |
-| Glasgow SWATH 1 (C5) Fn = 0.312 total resistance | 11.87 N | ±15% | 11.71 (-1.3%) | 11.7 (-1.4%) | 11.69 (-1.4%) | 11.56 (-2.6%) |
-| Glasgow SWATH 1 (C5) Fn = 0.519 total resistance | 16.81 N | ±15% | 15.88 (-5.5%) | 15.75 (-6.3%) | 15.55 (-7.5%) | 14.82 (-11.8%) |
+| Glasgow SWATH 3 (C1) Fn = 0.312 total resistance | 5.56 N | ±15% | 6.103 (+9.8%) | 6.11 (+9.9%) | 6.053 (+8.9%) | 6.058 (+9.0%) |
+| Glasgow SWATH 3 (C1) Fn = 0.519 total resistance | 18.06 N | ±15% | 16.66 (-7.8%) | 16.68 (-7.6%) | 16.53 (-8.5%) | 16.35 (-9.5%) |
+| Glasgow SWATH 1 (C5) Fn = 0.312 total resistance | 11.87 N | ±15% | 13.15 (+10.8%) | 13.13 (+10.7%) | 13.01 (+9.6%) | 12.95 (+9.1%) |
+| Glasgow SWATH 1 (C5) Fn = 0.519 total resistance | 16.81 N | ±15% | 14.69 (-12.6%) | 14.46 (-14.0%) | 14.33 (-14.7%) | 14.38 (-14.4%) |
 
 ### stretched_grid
 

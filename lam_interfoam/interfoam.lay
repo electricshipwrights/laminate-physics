@@ -2389,11 +2389,28 @@ def ifSdfEastOpPhiAlphaVf[N](
   }.toBufs
 }
 
+def ifSdfEastOpPhiAlphaVfMask[N](
+  gSt: View[Stencil6[IfSdfCell], N],
+  cfg: IfCfg,
+): (Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[F32, N], Buf[F32, N], Buf[F32, N]) = {
+  gSt.map { s =>
+    val cl = s.c
+    (
+      ifSdfEastOpenAndPhi(cl, s.xp, 0, cfg),
+      ifSdfEastOpenAndPhi(cl, s.yp, 1, cfg),
+      ifSdfEastOpenAndPhi(cl, s.zp, 2, cfg),
+      cl._1._1._1.re,
+      sdfCellVolFrac(cl._1._2.im),
+      sdfBodyCutMask(s),
+    )
+  }.toBufs
+}
+
 // Consistent coupled SDF cut-cell VOF CFL-adaptive subcycle advance (`nSub = 2..16`) + matched
 // velocity correction from post-Poisson state `(alpha^n, u*, p_rgh^n)`. Uses
-// `cicsamMulesAdvDivFrozenVolFracScaled` so both Pass-1 Zalesak-MULES limiters and Pass-2
-// divergence consistently subtract `a * divPhi` on sharp-GCIBM cut cells while dividing full-step
-// face Courant `phiFull` by `nSub` before bounding (`Co_face <= 2.64` without clipping).
+// `cicsamMulesMaskDivFrozenVolFracScaled` gated on static `sdfBodyCutMask` + live per-substep
+// `vofBulkPhaseRamp7` so body-cut and pure single-phase cells subtract `a * divPhi` while open
+// free-surface cells use pure flux-form conservation even under approximate Poisson solves.
 kernel def if5_sdf_vof_vel_step[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2401,41 +2418,43 @@ kernel def if5_sdf_vof_vel_step[N](
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
-  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs, bodyCut) = ifSdfEastOpPhiAlphaVfMask(gSt, cfg)
   val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
   val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
   val invN: F32 = 1.0 / (nSub * 1.0)
   val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
-    val div = cicsamMulesAdvDivFrozenVolFracScaled(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
-    View.map(aCur.stencil6(dims, Halo.Periodic), grid.stencil6(dims, Halo.Periodic), div) { (aSt, s, dtot) =>
+    val div = cicsamMulesMaskDivFrozenVolFracScaled(aCur, volFracs.view, bodyCut.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
+    View.map(aCur.stencil6(dims, Halo.Periodic), gSt, div) { (aSt, s, dtot) =>
       if1bSdfAlphaSubstep(aSt, s, dtot, dx)
     }.toBuf
   }
-  View.map(grid.stencil6(dims, Halo.Periodic), aNewBuf) { (s, aNew) =>
+  View.map(gSt, aNewBuf) { (s, aNew) =>
     if5SdfVofVelCombineCell(s, aNew, cfg)
   }.toBuf
 }
 
 // Consistent coupled SDF cut-cell Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue)
-// CFL-adaptive (`nPairs = 1..8`, `2..16` subcycles) advance + matched velocity correction.
+// CFL-adaptive (`nPairs = 1..8`, `2..16` subcycles) advance + matched velocity correction,
+// gating Weymouth-Yue dilatation on static `sdfBodyCutMask` + live per-substep `vofBulkPhaseRamp7`.
 kernel def if5_sdf_plic_vof_vel_step[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
-  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, volFracs, bodyCut) = ifSdfEastOpPhiAlphaVfMask(gSt, cfg)
   val maxPhi = vofMaxPhiFull3(opPhiFullX, opPhiFullY, opPhiFullZ)
   val nPairs: I32 = vofAdaptivePlicPairs(maxPhi)
   val invN: F32 = 0.5 / (nPairs * 1.0)
   val (opPhiX, opPhiY, opPhiZ) = vofScaleOpPhiSub3(opPhiFullX, opPhiFullY, opPhiFullZ, invN)
-  val gSt = grid.stencil6(dims, Halo.Periodic)
   val aEnd = Solver.loop(a0, nPairs) { (aIn, _) =>
-    val a1Raw = plicWeymouthYueStepVolFracXyz(aIn, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
+    val a1Raw = plicWeymouthYueStepVolFracMaskXyz(aIn, volFracs.view, bodyCut.view, opPhiX, opPhiY, opPhiZ, dims)
     val a1 = View.map(a1Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
       if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
     }.toBuf
-    val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
+    val a2Raw = plicWeymouthYueStepVolFracMaskZyx(a1, volFracs.view, bodyCut.view, opPhiX, opPhiY, opPhiZ, dims)
     View.map(a2Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
       if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
     }.toBuf
@@ -3686,7 +3705,7 @@ kernel def if1_sdf_stretched_plic_advect[N](
   val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
   val uCapScale = 2.5 / dt.max(1.0e-12)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val gPres = gSt.map { s => ifSdfStretchedPresCorrCell(s, cfg) }.toBuf
+  val (gPres, bodyCut) = gSt.map { s => (ifSdfStretchedPresCorrCell(s, cfg), sdfStretchedBodyCutMask(s)) }.toBufs
   val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
   val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
   val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
@@ -3738,7 +3757,7 @@ kernel def if1_sdf_stretched_plic_advect[N](
 
   val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (pair, _) =>
     val (aIn, vIn) = pair
-    val (a1Raw, v1Raw) = plicStretchedMomWeymouthYueStepVolFracXyz(aIn, vIn, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, uCapScale, true)
+    val (a1Raw, v1Raw) = plicStretchedMomWeymouthYueStepVolFracMaskXyz(aIn, vIn, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims, uCapScale)
     val (a1, v1) = View.map(gSt, a1Raw, v1Raw) { (s, a, v) =>
       val c = s.c._1
       val bc = c._1._1._2.im
@@ -3761,7 +3780,7 @@ kernel def if1_sdf_stretched_plic_advect[N](
       }
       (aOut, vOut)
     }.toBufs
-    val (a2Raw, v2Raw) = plicStretchedMomWeymouthYueStepVolFracZyx(a1, v1, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, uCapScale, true)
+    val (a2Raw, v2Raw) = plicStretchedMomWeymouthYueStepVolFracMaskZyx(a1, v1, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims, uCapScale)
     val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
     View.map(gSt, a2Raw, v2Raw, v2Zm) { (s, a, v, vzm) =>
       val c = s.c._1
@@ -3995,7 +4014,7 @@ kernel def if5_sdf_stretched_vof_vel_step[N](
   val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val (opQX, opQY, opQZ, a0, volCell, dxyzBuf) = gSt.map { s =>
+  val (opQX, opQY, opQZ, a0, volCell, dxyzBuf, bodyCut) = gSt.map { s =>
     val cL = s.c._1
     val dL = s.c._2
     val actL = sdfActVof(cL)
@@ -4029,14 +4048,15 @@ kernel def if5_sdf_stretched_vof_vel_step[N](
       0.0
     }
 
-    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL)
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, sdfStretchedBodyCutMask(s))
   }.toBufs
 
   val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
   val nSub: I32 = vofAdaptiveSubcycles(maxCo)
   val invN: F32 = 1.0 / (nSub * 1.0)
+  val divQRaw = vofStretchedDivQSub(volCell, opQX, opQY, opQZ, dims, invN)
   val aAdvBuf = Solver.loop(a0, nSub) { (aCur, _) =>
-    val divV = cicsamStretchedMulesDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volCell.view, opQX, opQY, opQZ, dims, wCic, invN)
+    val divV = cicsamStretchedMulesAdvDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volCell.view, bodyCut.view, divQRaw, opQX, opQY, opQZ, dims, wCic, invN)
     View.map(aCur.stencil6(dims, Halo.Periodic), gSt, divV, volCell) { (aSt, s, dv, vc) =>
       val c = s.c._1
       val bc = c._1._1._2.im
@@ -4086,7 +4106,7 @@ kernel def if5_sdf_stretched_plic_vof_vel_step[N](
   val dxRef = cfg._1.im
   val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val (opQXFull, opQYFull, opQZFull, a0, volCell, dxyzBuf) = gSt.map { s =>
+  val (opQXFull, opQYFull, opQZFull, a0, volCell, dxyzBuf, bodyCut) = gSt.map { s =>
     val cL = s.c._1
     val dL = s.c._2
     val actL = sdfActVof(cL)
@@ -4120,7 +4140,7 @@ kernel def if5_sdf_stretched_plic_vof_vel_step[N](
       0.0
     }
 
-    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL)
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, sdfStretchedBodyCutMask(s))
   }.toBufs
 
   val maxCo = vofMaxStretchedCoFull3(opQXFull, opQYFull, opQZFull, volCell, dims)
@@ -4131,7 +4151,7 @@ kernel def if5_sdf_stretched_plic_vof_vel_step[N](
   val onesVf = a0.view.map { _ => oneF }
 
   val aAdvBuf = Solver.loop(a0, nPairs) { (aIn, _) =>
-    val a1Raw = plicStretchedWeymouthYueStepVolFracXyz(aIn, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, true)
+    val a1Raw = plicStretchedWeymouthYueStepVolFracMaskXyz(aIn, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims)
     val a1 = View.map(gSt, a1Raw) { (s, a) =>
       val c = s.c._1
       val bc = c._1._1._2.im
@@ -4145,7 +4165,7 @@ kernel def if5_sdf_stretched_plic_vof_vel_step[N](
         a
       }
     }.toBuf
-    val a2Raw = plicStretchedWeymouthYueStepVolFracZyx(a1, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, true)
+    val a2Raw = plicStretchedWeymouthYueStepVolFracMaskZyx(a1, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims)
     View.map(gSt, a2Raw) { (s, a) =>
       val c = s.c._1
       val bc = c._1._1._2.im
