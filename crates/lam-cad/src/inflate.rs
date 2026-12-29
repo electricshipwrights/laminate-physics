@@ -191,6 +191,9 @@ struct Decoder<'a> {
 
 impl<'a> Decoder<'a> {
     fn new(input: &'a [u8], expected_size: usize) -> Self {
+        let init_cap = expected_size
+            .min(input.len().saturating_mul(4).max(256))
+            .min(1 << 20);
         Self {
             input,
             pos: 0,
@@ -198,7 +201,7 @@ impl<'a> Decoder<'a> {
             bit_buf: 0,
             bit_count: 0,
             padded: 0,
-            out: Vec::with_capacity(expected_size),
+            out: Vec::with_capacity(init_cap),
         }
     }
 

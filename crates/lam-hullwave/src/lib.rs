@@ -88,8 +88,8 @@ lamx prop polar --preset vp1304 --diam 0.25 --rps 15.0 -o prop_ow.table.json
 # @grad L-BFGS-B blade optimization maximizing eta_O at target KT = 0.295
 lamx prop opt --preset guide-3b --j-adv 1.0 --kt-target 0.295 --check-fd -o opt.prop.json
 
-# Generate closed outward-CCW 3D propeller blade STL mesh (1 or all Z blades)
-lamx prop mesh opt.prop.json -o prop_blades.stl --all-blades
+# Generate closed outward-CCW 3D propeller blade STL mesh (all Z blades by default; pass --single-blade for blade 0)
+lamx prop mesh opt.prop.json -o prop_blades.stl
 ```
 "#;
 

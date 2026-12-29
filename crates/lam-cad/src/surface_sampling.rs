@@ -86,13 +86,10 @@ impl SurfaceSampling {
         let mut nrm = vec![V3::ZERO; nu * nv];
 
         // Evaluate without periodic wrapping so both ends of a closed direction are sampled.
-        let mut open = s.clone();
-        open.closed_u = false;
-        open.closed_v = false;
         let mut bb = Bounds3::new();
         for i in 0..nu {
             for j in 0..nv {
-                let (p, du_vec, dv_vec) = open.evaluate_d1(lu[i], lv[j], true);
+                let (p, du_vec, dv_vec) = s.evaluate_d1_unwrapped(lu[i], lv[j], true);
                 pts[i * nv + j] = p;
                 let n = cross(du_vec, dv_vec);
                 let l = length(n);

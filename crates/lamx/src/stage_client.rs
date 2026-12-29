@@ -167,6 +167,178 @@ impl StageClient {
         }
         Ok((text_val.unwrap_or(resp), png_bytes))
     }
+
+    /// Loads a saved format-v2 `SDFBrick` via `load_sdf_brick` and binds it to an interactive
+    /// `sdf_raymarch::render_two_level_sdf` 3D window via `open_view_kernel` with explicit `render`
+    /// and `camera_paths` overrides (per `lam_sdf_brick/sdf_raymarch.guide.md`).
+    pub fn open_sdf_brick_view(
+        &self,
+        abs_json: &Path,
+        meta: &lam_artifacts::SdfBrickMeta,
+        id: Option<&str>,
+        title: Option<&str>,
+        focus: bool,
+    ) -> Result<Value, String> {
+        let (loaded, _) = self.call_tool(
+            "load_sdf_brick",
+            json!({ "path": abs_json }),
+        )?;
+        let pool_id = loaded
+            .get("pool")
+            .or_else(|| loaded.get("buffers").and_then(|b| b.get("pool")))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("load_sdf_brick response missing `pool` buffer id: {loaded}"))?
+            .to_string();
+        let slots_id = loaded
+            .get("slots")
+            .or_else(|| loaded.get("buffers").and_then(|b| b.get("slots")))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("load_sdf_brick response missing `slots` buffer id: {loaded}"))?
+            .to_string();
+        let coarse_id = loaded
+            .get("coarse")
+            .or_else(|| loaded.get("buffers").and_then(|b| b.get("coarse")))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("load_sdf_brick response missing `coarse` buffer id: {loaded}"))?
+            .to_string();
+
+        let (dummy_resp, _) = self.call_tool(
+            "write_buffer",
+            json!({ "dtype": "f32", "values": [0.0] }),
+        )?;
+        let dummy_id = dummy_resp
+            .get("id")
+            .or_else(|| dummy_resp.get("buffer"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("write_buffer response missing `id`: {dummy_resp}"))?
+            .to_string();
+
+        let mut bmin = meta.origin;
+        let mut bmax = [
+            meta.origin[0] + (meta.dims[0].saturating_sub(1) as f64) * meta.spacing[0],
+            meta.origin[1] + (meta.dims[1].saturating_sub(1) as f64) * meta.spacing[1],
+            meta.origin[2] + (meta.dims[2].saturating_sub(1) as f64) * meta.spacing[2],
+        ];
+        if (0..=2).contains(&meta.sym_axis) {
+            let ax = meta.sym_axis as usize;
+            let half = (bmax[ax] - meta.sym_value).abs();
+            bmin[ax] = meta.sym_value - half;
+            bmax[ax] = meta.sym_value + half;
+        }
+        let center = [
+            0.5 * (bmin[0] + bmax[0]),
+            0.5 * (bmin[1] + bmax[1]),
+            0.5 * (bmin[2] + bmax[2]),
+        ];
+        let scale = (bmax[0] - bmin[0])
+            .max(bmax[1] - bmin[1])
+            .max(bmax[2] - bmin[2])
+            .max(1e-3);
+        let h_ref = meta.spacing[0].min(meta.spacing[1]).min(meta.spacing[2]);
+        let fine_band = if meta.band > 0.0 {
+            meta.band
+        } else {
+            3.5 * h_ref
+        };
+        let dims_param = json!({
+            "nx": meta.dims[0],
+            "ny": meta.dims[1],
+            "nz": meta.dims[2],
+            "blockSize": meta.block_size,
+            "bdx": meta.block_dims[0],
+            "bdy": meta.block_dims[1],
+            "bdz": meta.block_dims[2],
+            "cnx": meta.coarse.dims[0],
+            "cny": meta.coarse.dims[1],
+            "cnz": meta.coarse.dims[2],
+            "symAxis": meta.sym_axis,
+        });
+        let geom_param = json!({
+            "fineOrigin": { "x": meta.origin[0], "y": meta.origin[1], "z": meta.origin[2] },
+            "fineSpacing": { "x": meta.spacing[0], "y": meta.spacing[1], "z": meta.spacing[2] },
+            "coarseOrigin": { "x": meta.coarse.origin[0], "y": meta.coarse.origin[1], "z": meta.coarse.origin[2] },
+            "coarseSpacing": { "x": meta.coarse.spacing[0], "y": meta.coarse.spacing[1], "z": meta.coarse.spacing[2] },
+            "symValue": meta.sym_value,
+        });
+        let mut args = json!({
+            "bundle": "sdf_raymarch",
+            "kernel": "render_two_level_sdf",
+            "focus": focus,
+            "buffers": {
+                "pool": pool_id,
+                "slots": slots_id,
+                "coarse": coarse_id,
+                "dPool": dummy_id,
+                "dCoarse": dummy_id,
+                "waveEta": dummy_id,
+            },
+            "params": {
+                "dims": dims_param,
+                "geom": geom_param,
+                "pose": {
+                    "cg": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "quat": { "wx": { "re": 1.0, "im": 0.0 }, "yz": { "re": 0.0, "im": 0.0 } },
+                    "demihullOffset": 0.0,
+                },
+                "wcfg": {
+                    "nx": 1, "ny": 1, "originX": 0.0, "originY": 0.0, "dx": 1.0, "dy": 1.0,
+                    "maxAmp": 0.0, "ampScale": 1.0, "symY": false, "active": false,
+                },
+                "rcfg": {
+                    "width": 640, "height": 480, "mode": 0,
+                    "eye": { "x": center[0] - 1.4 * scale, "y": center[1] - 1.4 * scale, "z": center[2] + 0.8 * scale },
+                    "lookAt": { "x": center[0], "y": center[1], "z": center[2] },
+                    "upHint": { "x": 0.0, "y": 0.0, "z": 1.0 },
+                    "tanHalfFov": 0.42,
+                    "boxMin": { "x": bmin[0], "y": bmin[1], "z": bmin[2] },
+                    "boxMax": { "x": bmax[0], "y": bmax[1], "z": bmax[2] },
+                    "dx": h_ref,
+                    "epsSdf": 1.7 * h_ref,
+                    "sliceNormal": { "x": 0.0, "y": 1.0, "z": 0.0 },
+                    "sliceOffset": center[1],
+                    "sceneScale": scale,
+                    "fineBand": fine_band,
+                    "jitterX": 0.5, "jitterY": 0.5,
+                    "showWater": true, "showLines": false, "lineSpacing": (0.2 * scale).max(0.05),
+                    "showFloor": false, "floorZ": bmin[2],
+                    "adjScale": 1.0, "outputLinear": true,
+                },
+            },
+            "render": {
+                "widthPath": "rcfg.width",
+                "heightPath": "rcfg.height",
+                "pixelDim": "N",
+                "jitterXPath": "rcfg.jitterX",
+                "jitterYPath": "rcfg.jitterY",
+                "outputLinearPath": "rcfg.outputLinear",
+            },
+            "camera": {
+                "target": center,
+                "azimuth": -2.2,
+                "elevation": 0.4,
+                "distance": 2.0 * scale,
+                "tanHalfFov": 0.42,
+            },
+            "camera_paths": {
+                "eyeX": "rcfg.eye.x",
+                "eyeY": "rcfg.eye.y",
+                "eyeZ": "rcfg.eye.z",
+                "targetX": "rcfg.lookAt.x",
+                "targetY": "rcfg.lookAt.y",
+                "targetZ": "rcfg.lookAt.z",
+                "tanHalfFov": "rcfg.tanHalfFov",
+            },
+        });
+        if let Some(v) = id {
+            args["id"] = json!(v);
+        }
+        if let Some(t) = title {
+            args["title"] = json!(t);
+        }
+        let (res, _) = self.call_tool("open_view_kernel", args)?;
+        Ok(res)
+    }
 }
 
 fn default_cache_dir() -> PathBuf {

@@ -217,6 +217,33 @@ fn hullwave_steady_and_2dof_guide_parity_and_grad_fd() {
         steady_0dof.wave_drag_n
     );
 
+    // 5b. Verify 0-DOF `eval_steady_vjp` shifted-field `*Grad` ABI mapping vs central FD on `cg.x`!
+    let cfg_0dof = SteadyWaveConfig {
+        speed: 1.7,
+        free_2dof: false,
+        pcg_tol: 1e-11,
+        pcg_max_it: 400,
+        conv_tol: 1e-10,
+        conv_max_it: 150,
+        ..SteadyWaveConfig::default()
+    };
+    let grad_0dof = solver
+        .eval_steady_vjp(&tank, &brick, &cfg_0dof)
+        .expect("steady 0dof vjp");
+    assert!(grad_0dof.d_mass.is_none());
+    assert!((grad_0dof.primal.wave_drag_n - steady_0dof.wave_drag_n).abs() < 1e-6);
+    let fd_0dof = verify_central_fd(&[0.0], &[grad_0dof.d_cg[0]], 1.0e-3, |delta| -> Result<f64, String> {
+        let mut c = cfg_0dof.clone();
+        c.pose.cg[0] = delta[0];
+        Ok(solver.eval_steady(&tank, &brick, &c)?.wave_drag_n)
+    })
+    .unwrap();
+    assert!(
+        fd_0dof.max_rel_err < 2.0e-3,
+        "0-DOF steady IFT @grad vs central FD mismatch: {:?}",
+        fd_0dof
+    );
+
     // 6. Coupled 2-DOF free sinkage + trim steady wave drag + full IFT `@grad` VJP FD check!
     // Guide values: Rx ~ 110.75 N, sinkage ~ -0.01243 m, trim ~ -0.00935 rad
     let cfg_2dof = SteadyWaveConfig {

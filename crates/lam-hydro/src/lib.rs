@@ -406,6 +406,22 @@ impl HydrostaticsSolver {
         base_spec: &StationsSpec,
         cfg: &HydroOptConfig,
     ) -> Result<(StationsSpec, HydroOptReport), String> {
+        if !cfg.min_beam_scale.is_finite()
+            || !cfg.max_beam_scale.is_finite()
+            || cfg.min_beam_scale <= 0.0
+            || cfg.min_beam_scale > cfg.max_beam_scale
+        {
+            return Err(format!(
+                "invalid beam scale bounds [{}, {}] (require finite 0 < min <= max)",
+                cfg.min_beam_scale, cfg.max_beam_scale
+            ));
+        }
+        if cfg.min_beam_scale > 1.0 || cfg.max_beam_scale < 1.0 {
+            return Err(format!(
+                "beam scale bounds [{}, {}] must contain 1.0 so volume-conserving scaling is feasible",
+                cfg.min_beam_scale, cfg.max_beam_scale
+            ));
+        }
         let base_packed = base_spec.pack_stations_8v()?;
         let ns = base_packed.len();
         if ns < 3 {
@@ -494,6 +510,30 @@ impl HydrostaticsSolver {
                 dj_ds[i] = acc;
             }
 
+            // Regularization & exact box bounds evaluated on **applied** scales `s_eff[i] = c * w_i`
+            // (folding gradients into `dj_ds` BEFORE quotient-rule pullback removes scale-invariance loopholes!).
+            let mut reg = 0.0;
+            let alpha = cfg.smoothness_weight.max(0.0);
+            for i in 1..(ns - 1) {
+                let d2 = s_eff[i + 1] - 2.0 * s_eff[i] + s_eff[i - 1];
+                reg += 0.5 * alpha * d2 * d2;
+                dj_ds[i - 1] += alpha * d2;
+                dj_ds[i] -= 2.0 * alpha * d2;
+                dj_ds[i + 1] += alpha * d2;
+            }
+            let box_pen_k = 1.0e4;
+            for i in 0..ns {
+                if s_eff[i] < cfg.min_beam_scale {
+                    let viol = s_eff[i] - cfg.min_beam_scale;
+                    reg += 0.5 * box_pen_k * viol * viol;
+                    dj_ds[i] += box_pen_k * viol;
+                } else if s_eff[i] > cfg.max_beam_scale {
+                    let viol = s_eff[i] - cfg.max_beam_scale;
+                    reg += 0.5 * box_pen_k * viol * viol;
+                    dj_ds[i] += box_pen_k * viol;
+                }
+            }
+
             // Quotient-rule pullback through `s_k(w) = (target_vol / v_raw(w)) * w_k`:
             // ds_k / dw_i = c_norm * delta_{ki} - (c_norm / v_raw) * w_k * dv_dw[i]
             let dot_ws: f64 = w.iter().zip(dj_ds.iter()).map(|(wk, gk)| wk * gk).sum();
@@ -501,22 +541,13 @@ impl HydrostaticsSolver {
                 .map(|i| c_norm * dj_ds[i] - (c_norm / v_raw) * dot_ws * dv_dw[i])
                 .collect();
 
-            // Fairing second-difference regularization `0.5 * alpha * sum_{i=1..ns-2} (w_{i+1} - 2 w_i + w_{i-1})^2`
-            // plus anchor `0.5 * 1e-3 * (mean(w) - 1)^2` to remove the neutral scale gauge of `w`!
-            let mut reg = 0.0;
-            let alpha = cfg.smoothness_weight.max(0.0);
-            for i in 1..(ns - 1) {
-                let d2 = w[i + 1] - 2.0 * w[i] + w[i - 1];
-                reg += 0.5 * alpha * d2 * d2;
-                grad_w[i - 1] += alpha * d2;
-                grad_w[i] -= 2.0 * alpha * d2;
-                grad_w[i + 1] += alpha * d2;
-            }
-            let mean_w: f64 = w.iter().sum::<f64>() / (ns as f64);
+            // Gauge anchor `0.5 * 1.0e-2 * (v_raw / target_vol - 1)^2` fixes the neutral scale gauge `w -> c * w`.
             let gauge_k = 1.0e-2;
-            reg += 0.5 * gauge_k * (mean_w - 1.0).powi(2);
-            for gw in &mut grad_w {
-                *gw += gauge_k * (mean_w - 1.0) / (ns as f64);
+            let vol_ratio_err = v_raw / target_vol - 1.0;
+            reg += 0.5 * gauge_k * vol_ratio_err * vol_ratio_err;
+            let dg_dv = gauge_k * vol_ratio_err / target_vol;
+            for i in 0..ns {
+                grad_w[i] += dg_dv * dv_dw[i];
             }
 
             Ok((-bml + reg, grad_w))
@@ -539,15 +570,62 @@ impl HydrostaticsSolver {
         let bounds = vec![(cfg.min_beam_scale, cfg.max_beam_scale); ns];
         let lbfgs = lbfgs_b_minimize(&w0, &bounds, &cfg.lbfgs, eval_obj_and_grad)?;
 
-        // Reconstruct final volume-normalized stations
-        let raw_final_buf = build_hull(&lbfgs.x)?;
-        let v_raw_final = self
-            .kernels
-            .m1_hull_hydro_bml(&raw_final_buf, 0.0, cfg.zwl)
-            .map_err(|e| e.to_string())?
-            ._1;
+        // Reconstruct final volume-normalized stations, projecting onto `[min_beam_scale, max_beam_scale]`
+        // via monotone bisection on `s_i(c) = clamp(c * w_i, min, max)` so both exact volume conservation
+        // AND applied beam-scale bounds hold strictly.
+        let eval_vol_for_scales = |scales: &[f64]| -> Result<f64, String> {
+            let buf = build_hull(scales)?;
+            Ok(self
+                .kernels
+                .m1_hull_hydro_bml(&buf, 0.0, cfg.zwl)
+                .map_err(|e| e.to_string())?
+                ._1)
+        };
+        let v_raw_final = eval_vol_for_scales(&lbfgs.x)?;
         let c_final = target_vol / v_raw_final;
-        let final_scales: Vec<f64> = lbfgs.x.iter().map(|&wi| c_final * wi).collect();
+        let mut final_scales: Vec<f64> = lbfgs.x.iter().map(|&wi| c_final * wi).collect();
+        let any_oob = final_scales
+            .iter()
+            .any(|&s| s < cfg.min_beam_scale - 1e-12 || s > cfg.max_beam_scale + 1e-12);
+        if any_oob {
+            let mut c_lo = cfg.min_beam_scale
+                / lbfgs
+                    .x
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min)
+                    .max(1e-12);
+            let mut c_hi = cfg.max_beam_scale
+                / lbfgs
+                    .x
+                    .iter()
+                    .copied()
+                    .fold(0.0f64, f64::max)
+                    .max(1e-12);
+            if c_lo > c_hi {
+                std::mem::swap(&mut c_lo, &mut c_hi);
+            }
+            c_lo *= 0.5;
+            c_hi *= 2.0;
+            for _ in 0..64 {
+                let c_mid = 0.5 * (c_lo + c_hi);
+                let cand: Vec<f64> = lbfgs
+                    .x
+                    .iter()
+                    .map(|&wi| (c_mid * wi).clamp(cfg.min_beam_scale, cfg.max_beam_scale))
+                    .collect();
+                let v_mid = eval_vol_for_scales(&cand)?;
+                if v_mid < target_vol {
+                    c_lo = c_mid;
+                } else {
+                    c_hi = c_mid;
+                }
+                final_scales = cand;
+                if (v_mid - target_vol).abs() <= 1e-13 * target_vol.max(1.0) {
+                    break;
+                }
+            }
+        }
 
         let mut opt_spec = base_spec.clone();
         opt_spec.name = format!("{}_bml_opt", base_spec.name);
@@ -727,19 +805,25 @@ impl VbsHullSolver {
         let u_max = hull.spec.u_knots[hull.spec.nu];
         let v_min = hull.spec.v_knots[3];
         let v_max = hull.spec.v_knots[hull.spec.nv];
-        let v_fracs = [0.0, 0.25, 0.60, 1.0];
+        let v_fracs = if let Some(ch) = &hull.spec.chine {
+            let vf_c = ((ch.v - v_min) / (v_max - v_min).max(1e-12)).clamp(0.05, 0.95);
+            if vf_c < 0.5 {
+                [0.0, vf_c, 0.5 * (vf_c + 1.0), 1.0]
+            } else {
+                [0.0, 0.5 * vf_c, vf_c, 1.0]
+            }
+        } else {
+            [0.0, 0.25, 0.60, 1.0]
+        };
 
+        let u_lo = if hull.spec.cap_bow { 0.0 } else { 0.01 };
+        let u_hi = if hull.spec.cap_transom { 1.0 } else { 0.99 };
         let mut q_u = Vec::with_capacity(ns * 4);
         let mut q_v = Vec::with_capacity(ns * 4);
         let mut u_sp = Vec::with_capacity(ns * 4);
         let mut v_sp = Vec::with_capacity(ns * 4);
         for s in 0..ns {
-            let t_u = if hull.spec.cap_bow {
-                (s as f64) / ((ns - 1) as f64)
-            } else {
-                // Step slightly inside pointed bow singularity so section has non-zero polygon area
-                0.01 + 0.98 * (s as f64) / ((ns - 1) as f64)
-            };
+            let t_u = u_lo + (u_hi - u_lo) * (s as f64) / ((ns - 1) as f64);
             let u = u_min + t_u * (u_max - u_min);
             let usp = find_knot_span(&hull.spec.u_knots, hull.spec.nu, u);
             for &vf in &v_fracs {
@@ -807,7 +891,7 @@ impl VbsHullSolver {
             ];
             stations.push(HullStation { x, vertices: verts });
         }
-        stations.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+        stations.sort_by(|a, b| a.x.total_cmp(&b.x));
         let mut spec_out = StationsSpec {
             name: hull.spec.id.clone(),
             units: "m".to_string(),
@@ -825,6 +909,12 @@ impl VbsHullSolver {
         h_fine: f64,
         padding: f64,
     ) -> Result<SdfBrickArtifact, String> {
+        if !h_fine.is_finite() || h_fine <= 0.0 {
+            return Err(format!("invalid h_fine={h_fine} (must be finite and > 0)"));
+        }
+        if !padding.is_finite() || padding < 0.0 {
+            return Err(format!("invalid padding={padding} (must be finite and >= 0)"));
+        }
         let sign_mesh = self.tessellate(hull, 17, 13)?;
         let audit = sign_mesh.audit();
         let sym_y = hull.spec.symmetry.as_ref().map_or(0.0, |s| s.value);
@@ -843,14 +933,38 @@ impl VbsHullSolver {
         if sym_axis == 1 {
             lo[1] = sym_y;
         }
+        for k in 0..3 {
+            if !(hi[k] > lo[k]) {
+                return Err(format!(
+                    "degenerate direct SDF domain on axis {k}: lo={} >= hi={}",
+                    lo[k], hi[k]
+                ));
+            }
+        }
 
         let b = 8usize;
         let mut fine_dims = [0usize; 3];
         for k in 0..3 {
-            let n = (((hi[k] - lo[k]) / h_fine).ceil() as usize + 1).max(4);
+            let raw = ((hi[k] - lo[k]) / h_fine).ceil();
+            if !raw.is_finite() || raw > 2048.0 {
+                return Err(format!(
+                    "direct SDF axis {k} exceeds 2048 fine nodes (extent={}, h_fine={h_fine})",
+                    hi[k] - lo[k]
+                ));
+            }
+            let n = (raw as usize + 1).max(4);
             fine_dims[k] = n.div_ceil(b) * b;
         }
         let [nx, ny, nz] = fine_dims;
+        let total_fine = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| "direct SDF grid dims overflow".to_string())?;
+        if total_fine > 64_000_000 {
+            return Err(format!(
+                "direct SDF fine grid {nx}x{ny}x{nz} ({total_fine} nodes) exceeds 64M node safety cap"
+            ));
+        }
         let fine_spacing = [h_fine, h_fine, h_fine];
         let bdx = nx.div_ceil(b);
         let bdy = ny.div_ceil(b);
@@ -1135,12 +1249,29 @@ impl VbsHullSolver {
         if spec.nu < 4 || spec.nv < 4 {
             return Err("VbsHullSpec requires nu >= 4 and nv >= 4".to_string());
         }
+        if spec.u_knots.len() != spec.nu + 4 {
+            return Err(format!(
+                "VbsHullSpec u_knots length {} != nu + 4 ({})",
+                spec.u_knots.len(),
+                spec.nu + 4
+            ));
+        }
+        if spec.v_knots.len() != spec.nv + 4 {
+            return Err(format!(
+                "VbsHullSpec v_knots length {} != nv + 4 ({})",
+                spec.v_knots.len(),
+                spec.nv + 4
+            ));
+        }
         if nc == 0 {
             return Err("VbsHullSpec requires at least 1 constraint".to_string());
         }
 
         let u_spans = non_empty_spans(&spec.u_knots);
         let v_spans = non_empty_spans(&spec.v_knots);
+        if u_spans.is_empty() || v_spans.is_empty() {
+            return Err("VbsHullSpec knot vectors have no non-empty parameter spans".to_string());
+        }
         let nq = u_spans.len() * 4 * v_spans.len() * 4;
         let dof_idx: Vec<i32> = (0..n as i32).collect();
         let q_idx: Vec<i32> = (0..nq as i32).collect();
@@ -1349,7 +1480,7 @@ impl VbsHullSolver {
             )
             .map_err(|e| e.to_string())?;
 
-        // Pass 2: Physical arc-length metric from rough net
+        // Pass 2: Physical arc-length metric from rough net (plus fading-chine `chine_lu` along `fadeV`)
         let phys_metric = self
             .kernels
             .hull_vbs_metric_f64(
@@ -1363,6 +1494,58 @@ impl VbsHullSolver {
             )
             .map_err(|e| e.to_string())?;
         let l_ref = phys_metric.as_slice()[0].lRef;
+        let chine_lu_p2 = if fade_tan_w > 0.0 || fade_curv_w > 0.0 {
+            const G4_X: [f64; 4] = [
+                -0.8611363115940526,
+                -0.3399810435848563,
+                0.3399810435848563,
+                0.8611363115940526,
+            ];
+            let v_sp_c = find_knot_span(&spec.v_knots, spec.nv, fade_v) as i32;
+            let mut c_qu = Vec::with_capacity(u_spans.len() * 4);
+            let mut c_qv = Vec::with_capacity(u_spans.len() * 4);
+            let mut c_usp = Vec::with_capacity(u_spans.len() * 4);
+            let mut c_vsp = Vec::with_capacity(u_spans.len() * 4);
+            for &sp in &u_spans {
+                let u0 = spec.u_knots[sp as usize];
+                let u1 = spec.u_knots[sp as usize + 1];
+                for &gx in &G4_X {
+                    c_qu.push(0.5 * (u0 + u1) + 0.5 * (u1 - u0) * gx);
+                    c_qv.push(fade_v);
+                    c_usp.push(sp);
+                    c_vsp.push(v_sp_c);
+                }
+            }
+            let cqu_buf = rt.buffer_from_slice(&c_qu).map_err(|e| e.to_string())?;
+            let cqv_buf = rt.buffer_from_slice(&c_qv).map_err(|e| e.to_string())?;
+            let cusp_buf = rt.buffer_from_slice(&c_usp).map_err(|e| e.to_string())?;
+            let cvsp_buf = rt.buffer_from_slice(&c_vsp).map_err(|e| e.to_string())?;
+            let eval_c = self
+                .kernels
+                .hull_vbs_eval_f64(
+                    &rough_ctrl,
+                    &uk_buf,
+                    &vk_buf,
+                    &cqu_buf,
+                    &cqv_buf,
+                    &cusp_buf,
+                    &cvsp_buf,
+                    spec.nu as i32,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut lu_vals = Vec::with_capacity(u_spans.len());
+            for chunk in eval_c.as_slice().chunks_exact(4) {
+                let mean_du: f64 = chunk
+                    .iter()
+                    .map(|e| (e.dU.x * e.dU.x + e.dU.y * e.dU.y + e.dU.z * e.dU.z).sqrt())
+                    .sum::<f64>()
+                    * 0.25;
+                lu_vals.push(if mean_du > 1e-9 { mean_du } else { 1.0 });
+            }
+            rt.buffer_from_slice(&lu_vals).map_err(|e| e.to_string())?
+        } else {
+            chine_lu
+        };
         let bend = self
             .kernels
             .hull_vbs_fairing_mat_f64(
@@ -1393,21 +1576,21 @@ impl VbsHullSolver {
             .kernels
             .hull_vbs_system_axis_f64(
                 sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, l_ref, params, 0,
+                &chine_lu_p2, l_ref, params, 0,
             )
             .map_err(|e| e.to_string())?;
         let sys_y = self
             .kernels
             .hull_vbs_system_axis_f64(
                 sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, l_ref, params, 1,
+                &chine_lu_p2, l_ref, params, 1,
             )
             .map_err(|e| e.to_string())?;
         let sys_z = self
             .kernels
             .hull_vbs_system_axis_f64(
                 sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, l_ref, params, 2,
+                &chine_lu_p2, l_ref, params, 2,
             )
             .map_err(|e| e.to_string())?;
 

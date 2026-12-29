@@ -251,7 +251,7 @@ impl TankGridSpec {
             (y_mid - y_core_half, y_mid + y_core_half),
             1.22,
         );
-        let nz_eff = nz.max(6);
+        let nz_eff = nz.max(5);
         let draft_est = (-hm.z_min).max(0.10);
         let h = h_depth.unwrap_or_else(|| (0.45 * l_hull).max(3.5 * draft_est).max(0.8));
         // Stretch vertical sigma layers toward z = 0 so the hull draft is resolved even on small nz
@@ -296,10 +296,13 @@ impl TankGridSpec {
             return Err(format!("invalid tank depth h_depth={}", self.h_depth));
         }
         for (name, arr) in [("x", &self.x), ("y", &self.y), ("sig", &self.sig)] {
+            if !arr[0].is_finite() {
+                return Err(format!("{name}[0] must be finite (got {})", arr[0]));
+            }
             for i in 1..arr.len() {
-                if arr[i] <= arr[i - 1] {
+                if !arr[i].is_finite() || !(arr[i] > arr[i - 1]) {
                     return Err(format!(
-                        "{name} coordinates must be strictly increasing ({name}[{}]={} <= {name}[{}]={})",
+                        "{name} coordinates must be finite and strictly increasing ({name}[{}]={} <= {name}[{}]={})",
                         i,
                         arr[i],
                         i - 1,
@@ -308,13 +311,36 @@ impl TankGridSpec {
                 }
             }
         }
+        if (self.sig[0] + 1.0).abs() > 1e-6 || self.sig[self.sig.len() - 1].abs() > 1e-6 {
+            return Err(format!(
+                "sig must span [-1.0, 0.0] (got [{}, {}])",
+                self.sig[0],
+                self.sig[self.sig.len() - 1]
+            ));
+        }
         Ok(())
     }
 }
 
 /// Stretched 1D grid generator matching HullWave's `stretched_nodes(a, b, delta, core, ratio)`.
 pub fn stretched_nodes(a: f64, b: f64, delta: f64, core: (f64, f64), ratio: f64) -> Vec<f64> {
-    let (ca, cb) = core;
+    let (mut ca, mut cb) = core;
+    if cb <= ca {
+        let mid = 0.5 * (a + b);
+        let half = (0.1 * (b - a).abs()).max(1e-6);
+        ca = mid - half;
+        cb = mid + half;
+    }
+    let delta = if delta.is_finite() && delta > 0.0 {
+        delta
+    } else {
+        (cb - ca) / 4.0
+    };
+    let ratio = if ratio.is_finite() && ratio > 1.0 {
+        ratio
+    } else {
+        1.05
+    };
     let nc = (((cb - ca) / delta).round() as usize).max(2);
     let dc = (cb - ca) / (nc as f64);
     let xc: Vec<f64> = (0..=nc).map(|i| ca + dc * (i as f64)).collect();

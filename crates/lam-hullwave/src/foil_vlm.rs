@@ -614,6 +614,18 @@ impl FoilVlmSolver {
         flow: &FoilFlowConfig,
     ) -> Result<FoilWingMetrics, String> {
         let ns = wing.validate()?;
+        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
+            return Err(format!("invalid flow.u_inf={} (must be finite and > 0)", flow.u_inf));
+        }
+        if !flow.rho.is_finite() || flow.rho <= 0.0 {
+            return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
+        }
+        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+            return Err(format!(
+                "eval_wing does not support non-zero inflow angles (alpha_deg={}, beta_deg={}); use eval_multifoil(&FoilSystemSpec::from_wing(..), flow)",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
         let nb = wing.nc * ns;
         let rt = self.runtime();
         let y_buf = rt.buffer_from_slice(&wing.y_stat).map_err(|e| e.to_string())?;
@@ -658,6 +670,18 @@ impl FoilVlmSolver {
         seed: vg::HwVlmGradMetrics,
     ) -> Result<(FoilWingMetrics, FoilWingGrads), String> {
         let ns = wing.validate()?;
+        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
+            return Err(format!("invalid flow.u_inf={} (must be finite and > 0)", flow.u_inf));
+        }
+        if !flow.rho.is_finite() || flow.rho <= 0.0 {
+            return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
+        }
+        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+            return Err(format!(
+                "eval_wing_vjp does not support non-zero inflow angles (alpha_deg={}, beta_deg={})",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
         let nb = wing.nc * ns;
         let rt = self.runtime();
         let y_buf = rt.buffer_from_slice(&wing.y_stat).map_err(|e| e.to_string())?;
@@ -798,6 +822,27 @@ impl FoilVlmSolver {
             Ok((obj, g_tw))
         };
 
+        if !cfg.min_twist_deg.is_finite()
+            || !cfg.max_twist_deg.is_finite()
+            || cfg.min_twist_deg > cfg.max_twist_deg
+        {
+            return Err(format!(
+                "invalid twist bounds [{}, {}] deg (require finite min <= max)",
+                cfg.min_twist_deg, cfg.max_twist_deg
+            ));
+        }
+        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 || !flow.rho.is_finite() || flow.rho <= 0.0 {
+            return Err(format!(
+                "invalid flow config (u_inf={}, rho={})",
+                flow.u_inf, flow.rho
+            ));
+        }
+        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+            return Err(format!(
+                "optimize_wing_twist requires alpha_deg=0, beta_deg=0 (got alpha_deg={}, beta_deg={})",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
         // Start from a sensible initial incidence if base twist is zero everywhere
         let mut tw0 = base_wing.twist.clone();
         if tw0.iter().all(|v| v.abs() < 1.0e-6) {
