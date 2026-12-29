@@ -35,6 +35,7 @@ main a{color:var(--link)}
       <a href="hummingbird.html">Hummingbird CFD</a>
       <a href="sdf-brick.html">SDF Bricks</a>
       <a href="hydro-architecture.html">Architecture</a>
+      <a href="lamx.html">Rust CLI &amp; Workflows</a>
       <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
@@ -43,6 +44,7 @@ main a{color:var(--link)}
   <h1>Laminate Physics</h1>
   <p>Marine hydrodynamics and CFD solvers written in <a href="https://github.com/electricshipwrights/laminate">Laminate</a>, a typed functional GPU array language: hydrostatics, potential flow, lattice Boltzmann, two-phase free-surface flow and seakeeping.</p>
   <ul>
+    <li><h2><a href="lamx.html">Rust CLI (<code>lamx</code>) and single-process TOML workflows</a></h2><p>Guide and reference for the cross-platform Rust CLI, typed solver crates, canonical artifacts, declarative <code>workflow.toml</code> pipelines, and native Rust validation runners (<code>lamx validate</code>).</p></li>
     <li><h2><a href="solvers.html">Solver feature matrix</a></h2><p>What each solver accepts, computes and has been validated against, with typical run times.</p></li>
     <li><h2><a href="sdf-brick.html">How an SDF brick stores a hull</a></h2><p>An interactive explainer of the signed-distance format the solvers use for hull geometry.</p></li>
     <li><h2><a href="hydro-architecture.html">Unified hydrodynamic solver architecture</a></h2><p>How <code>lam_hullwave</code>, <code>lam_interfoam</code>, and <code>lam_seakeeping</code> share one canonical <code>stdlib</code> layer, Stage-2 Hybrid stretched VOF kernels, and a zero-translation multi-fidelity warm-start bridge.</p></li>
