@@ -601,6 +601,150 @@ probes = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]]
         );
     }
 
+    // 9. Multi-physics co-design `workflow.toml` (`hull.solve` -> `hullwave.polar` -> `foil.opt`
+    //    -> `prop.opt` -> `prop.polar` -> `self_prop.solve` -> `prop.mesh` -> `sdf.bake`)!
+    let codesign_wf = tmp.join("codesign.workflow.toml");
+    let codesign_out = tmp.join("codesign_outputs");
+    fs::write(
+        &codesign_wf,
+        r#"
+name = "e2e_hullwave_propulsion_codesign"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 3.2
+beam = 0.64
+draft = 0.22
+freeboard = 0.18
+bake_direct_sdf = true
+h_fine = 0.12
+
+[[step]]
+op = "hullwave.polar"
+id = "drag"
+brick = "$hull"
+speeds = [1.2, 1.6]
+free_2dof = true
+cells_per_len = 8
+nz = 5
+wetted_area_m2 = 2.1
+waterline_length_m = 3.2
+out = "drag_polar.table.json"
+
+[[step]]
+op = "foil.opt"
+id = "opt_foil"
+span = 1.4
+chord = 0.18
+u_inf = 3.0
+target_lift_n = 280.0
+ns = 8
+nc = 2
+max_iters = 15
+check_fd = true
+out = "opt_wing.foil.json"
+
+[[step]]
+op = "prop.opt"
+id = "opt_prop"
+preset = "guide-3b"
+n_rps = 15.0
+j_adv = 1.0
+kt_target = 0.295
+max_iters = 12
+check_fd = true
+out = "opt.prop.json"
+
+[[step]]
+op = "prop.polar"
+id = "prop_ow"
+prop = "$opt_prop"
+n_rps = 15.0
+j_min = 0.5
+j_max = 1.2
+n_points = 5
+out = "prop_ow.table.json"
+
+[[step]]
+op = "self_prop.solve"
+id = "sp"
+polar = "$drag"
+prop_curve = "$prop_ow"
+wake_frac = 0.12
+thrust_ded = 0.08
+out = "self_prop.table.json"
+
+[[step]]
+op = "prop.mesh"
+id = "prop_stl"
+prop = "$opt_prop"
+nu = 13
+nv = 9
+out = "prop_blades.stl"
+
+[[step]]
+op = "sdf.bake"
+id = "prop_sdf"
+mesh = "$prop_stl"
+resolution = 24
+"#,
+    )
+    .unwrap();
+
+    let cs_run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            codesign_wf.to_str().unwrap(),
+            "--out-dir",
+            codesign_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cs_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cs_run.stderr)
+    );
+    let cs_json: serde_json::Value = serde_json::from_slice(&cs_run.stdout).unwrap();
+    let cs_steps = cs_json["steps"].as_array().unwrap();
+    assert_eq!(cs_steps.len(), 8);
+    assert!(
+        cs_steps[1]["result"]["summary"]["max_total_drag_n"]
+            .as_f64()
+            .unwrap()
+            > 5.0
+    );
+    assert!(
+        cs_steps[2]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 1.0e-4
+    );
+    assert!(
+        cs_steps[3]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 1.0e-4
+    );
+    assert!(
+        cs_steps[5]["result"]["summary"]["peak_eta_d"]
+            .as_f64()
+            .unwrap()
+            > 0.50
+    );
+    assert_eq!(cs_steps[6]["result"]["mesh_audit"]["is_watertight"], true);
+    assert!(
+        cs_steps[7]["result"]["summary"]["active_blocks"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(codesign_out.join("self_prop.table.json").is_file());
+    assert!(codesign_out.join("prop_blades.stl").is_file());
+
     let _ = fs::remove_dir_all(&tmp);
     let _ = HullStation {
         x: 0.0,

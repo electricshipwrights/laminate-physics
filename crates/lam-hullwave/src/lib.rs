@@ -1,0 +1,109 @@
+//! Differentiable 3D nonlinear potential-flow hull wave drag (`hullwave_grad`, `hullwave_grad_2dof`),
+//! lifting-surface hydrofoil VLM (`hullwave_vlm_grad`), propeller VLM & watertight blade CAD
+//! (`prop_vlm_grad`, `prop_cad`), and ITTC-78 self-propulsion & actuator-disk coupling (`self_propulsion`).
+
+pub mod foil_vlm;
+pub mod grid;
+pub mod propeller;
+pub mod self_propulsion;
+pub mod wave_drag;
+
+pub use lam_gen_hullwave_grad as hullwave_grad_gen;
+pub use lam_gen_hullwave_grad_2dof as hullwave_grad_2dof_gen;
+pub use lam_gen_hullwave_vlm_grad as hullwave_vlm_grad_gen;
+pub use lam_gen_prop_cad as prop_cad_gen;
+pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
+pub use lam_gen_self_propulsion as self_propulsion_gen;
+
+pub use foil_vlm::{
+    FoilFlowConfig, FoilMultiMetrics, FoilOptConfig, FoilOptReport, FoilSurfaceSpec,
+    FoilSystemSpec, FoilVlmSolver, FoilWingMetrics, FoilWingSpec,
+};
+pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec};
+pub use propeller::{
+    PropCurveFit, PropEvalConfig, PropMetrics, PropOptConfig, PropOptReport, PropPolarConfig,
+    PropPolarSummary, PropSpec, PropVlmSolver,
+};
+pub use self_propulsion::{
+    PropQuadraticCurve, SelfPropPointResult, SelfPropSpeedInput, SelfPropSummary,
+    SelfPropulsionSolver,
+};
+pub use wave_drag::{
+    HullPoseSpec, HullwaveGradSolver, LaplaceForceResult, SteadyWaveConfig, SteadyWaveGradResult,
+    SteadyWaveResult, WavePolarConfig, WavePolarSummary,
+};
+
+pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear Cut-Cell Hull Wave Drag & `@grad` Adjoint (`lamx hullwave`)
+
+Solves 3D nonlinear potential-flow free-surface wave resistance directly on a format-v2 two-level
+`SDFBrick` cut into a stretched sigma grid (`lam_hullwave/hullwave_grad{,_2dof}.lay`) — zero surface
+panel meshing required. Native Rust builds the Fornberg 5-point mirror-wall stencils and exact
+discrete FV Kelvin DtN preconditioner tables in-process, and automatically converts `f32` `SDFBrick`
+buffers to `f64`.
+
+## Commands
+
+```bash
+# Calm-water steady wave drag + free 2-DOF sinkage & trim at 1.7 m/s (auto-resolves mass from rest buoyancy)
+lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --json
+
+# Resistance polar across speeds (with optional ITTC-57 friction drag & effective power P_E)
+lamx hullwave polar hull.sdf --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 3.1 --length 4.0 -o drag_polar.table.json
+```
+"#;
+
+pub const FOIL_GUIDE_MD: &str = r#"# Differentiable 3D Hydrofoil Vortex Lattice (`lamx foil`)
+
+Evaluates steady 3D vortex-lattice lift, induced drag, profile viscous drag, cavitation margin,
+root bending moment, and pitch stability `dMy/dalpha` (`lam_hullwave/hullwave_vlm_grad.lay`), with
+exact `@grad` reverse-mode VJP optimization of spanwise twist/camber schedules.
+
+## Commands
+
+```bash
+# Evaluate a single hydrofoil wing or coupled main-foil + stabilizer + strut T-foil system
+lamx foil eval --preset rectangular --span 1.6 --chord 0.2 --twist-deg 2.86 --speed 3.0 --json
+
+# Optimize spanwise twist via @grad L-BFGS-B to minimize induced drag at target lift
+lamx foil opt --span 1.6 --chord 0.2 --target-lift 350.0 --speed 3.0 --check-fd -o opt_wing.foil.json
+
+# Multi-surface hydrofoil + stabilizer + strut incidence polar
+lamx foil polar --preset t-foil --speed 12.0 --alpha-min -2.0 --alpha-max 8.0 -o foil_polar.table.json
+```
+"#;
+
+pub const PROP_GUIDE_MD: &str = r#"# Differentiable Propeller VLM & Watertight Blade CAD (`lamx prop`)
+
+Computes open-water thrust `KT`, torque `10KQ`, and efficiency `eta_O` of a `Z`-bladed marine
+propeller (`lam_hullwave/prop_vlm_grad.lay`), optimizes radial blade pitch & camber via `@grad`
+L-BFGS-B at target thrust, fits quadratic `SpPropCurve` coefficients for self-propulsion, and wraps
+watertight 5-face `.stl` solid blades (`lam_hullwave/prop_cad.lay`).
+
+## Commands
+
+```bash
+# Open-water curve sweep + quadratic KT(J), 10KQ(J) fit
+lamx prop polar --preset vp1304 --diam 0.25 --rps 15.0 -o prop_ow.table.json
+
+# @grad L-BFGS-B blade optimization maximizing eta_O at target KT = 0.295
+lamx prop opt --preset guide-3b --j-adv 1.0 --kt-target 0.295 --check-fd -o opt.prop.json
+
+# Generate closed outward-CCW 3D propeller blade STL mesh (all Z blades by default; pass --single-blade for blade 0)
+lamx prop mesh opt.prop.json -o prop_blades.stl
+```
+"#;
+
+pub const SELF_PROP_GUIDE_MD: &str = r#"# ITTC-78 Hull Self-Propulsion & Actuator-Disk Coupling (`lamx self-prop`)
+
+Solves exact nonlinear fixed-pitch propeller self-propulsion equilibrium
+`T(n, J) * (1 - t) == R_T - SFC` across vessel speeds (`lam_hullwave/self_propulsion.lay`),
+reporting shaft rate `n [rps]`, advance ratio `J`, `KT`, `10KQ`, `P_E`, `P_D`, `P_B`,
+`eta_O`, `eta_H`, `eta_D`, and momentum-theory axial self-induction `u_ind`.
+
+## Commands
+
+```bash
+# Solve self-propulsion curve from a resistance polar table + quadratic propeller curve
+lamx self-prop solve --polar drag_polar.table.json --diam 0.25 --wake-frac 0.12 --thrust-ded 0.08 -o sp.table.json
+```
+"#;

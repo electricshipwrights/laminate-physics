@@ -12,6 +12,12 @@ use std::time::Instant;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, StationsSpec, TableArtifact, VbsHullSpec};
 use lam_cad::{CadImporter, TessellationOptions};
+use lam_hullwave::{
+    FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
+    HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve,
+    PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
+    WavePolarConfig,
+};
 use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
 use lam_opt::LbfgsConfig;
 use lam_rt::Runtime;
@@ -80,6 +86,13 @@ TOML
 # Emit the full JSON Schema for `workflow.toml`
 lamx schema workflow
 ```
+
+## Available Step Operations
+
+- **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
+- **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
+- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
+- **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -193,6 +206,93 @@ fn default_cad_rel_tol() -> f64 {
 }
 fn default_cad_max_tris() -> usize {
     4_000_000
+}
+fn default_hw_speed() -> f64 {
+    1.5
+}
+fn default_hw_cpl() -> usize {
+    10
+}
+fn default_hw_nz() -> usize {
+    6
+}
+fn default_foil_span() -> f64 {
+    1.6
+}
+fn default_foil_chord() -> f64 {
+    0.2
+}
+fn default_foil_twist_deg() -> f64 {
+    2.864788975654116
+}
+fn default_foil_depth() -> f64 {
+    0.4
+}
+fn default_foil_u() -> f64 {
+    3.0
+}
+fn default_foil_ns() -> usize {
+    12
+}
+fn default_foil_nc() -> usize {
+    4
+}
+fn default_foil_target_lift() -> f64 {
+    350.0
+}
+fn default_alpha_min() -> f64 {
+    -2.0
+}
+fn default_alpha_max() -> f64 {
+    8.0
+}
+fn default_n_alphas() -> usize {
+    11
+}
+fn default_prop_diam() -> f64 {
+    0.25
+}
+fn default_prop_blades() -> usize {
+    5
+}
+fn default_prop_rps() -> f64 {
+    15.0
+}
+fn default_prop_j() -> f64 {
+    0.90
+}
+fn default_prop_j_min() -> f64 {
+    0.40
+}
+fn default_prop_j_max() -> f64 {
+    1.20
+}
+fn default_prop_n_pts() -> usize {
+    9
+}
+fn default_prop_kt_target() -> f64 {
+    0.28
+}
+fn default_prop_nu() -> usize {
+    21
+}
+fn default_prop_nv() -> usize {
+    15
+}
+fn default_te_min_mm() -> f64 {
+    0.25
+}
+fn default_wake_frac() -> f64 {
+    0.12
+}
+fn default_thrust_ded() -> f64 {
+    0.08
+}
+fn default_eta_r() -> f64 {
+    1.01
+}
+fn default_rho_water() -> f64 {
+    1000.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -382,6 +482,253 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
+    /// Solve nonlinear 3D cut-cell steady wave resistance (and optional 2-DOF sinkage+trim & `@grad` adjoint) on `$brick`.
+    #[serde(rename = "hullwave.steady")]
+    HullwaveSteady {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        #[serde(default = "default_hw_speed")]
+        speed: f64,
+        #[serde(default)]
+        free_2dof: bool,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default = "default_hw_cpl")]
+        cells_per_len: usize,
+        #[serde(default = "default_hw_nz")]
+        nz: usize,
+        #[serde(default)]
+        h_depth: Option<f64>,
+        #[serde(default)]
+        wetted_area_m2: Option<f64>,
+        #[serde(default)]
+        waterline_length_m: Option<f64>,
+        #[serde(default)]
+        with_grad: bool,
+    },
+
+    /// Sweep steady nonlinear hull wave resistance (and optional ITTC-57 friction + 2-DOF squat/trim) across `speeds`; binds `TableArtifact`.
+    #[serde(rename = "hullwave.polar")]
+    HullwavePolar {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        speeds: Vec<f64>,
+        #[serde(default)]
+        free_2dof: bool,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default = "default_hw_cpl")]
+        cells_per_len: usize,
+        #[serde(default = "default_hw_nz")]
+        nz: usize,
+        #[serde(default)]
+        h_depth: Option<f64>,
+        #[serde(default)]
+        wetted_area_m2: Option<f64>,
+        #[serde(default)]
+        waterline_length_m: Option<f64>,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Evaluate single-wing or multi-surface T-foil 3D vortex-lattice forces.
+    #[serde(rename = "foil.eval")]
+    FoilEval {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        wing: Option<String>,
+        #[serde(default = "default_foil_span")]
+        span: f64,
+        #[serde(default = "default_foil_chord")]
+        chord: f64,
+        #[serde(default = "default_foil_twist_deg")]
+        twist_deg: f64,
+        #[serde(default)]
+        camber: f64,
+        #[serde(default = "default_foil_depth")]
+        depth_m: f64,
+        #[serde(default = "default_foil_u")]
+        u_inf: f64,
+        #[serde(default)]
+        alpha_deg: f64,
+        #[serde(default = "default_foil_ns")]
+        ns: usize,
+        #[serde(default = "default_foil_nc")]
+        nc: usize,
+        #[serde(default)]
+        image_mode: i32,
+        #[serde(default)]
+        x_ref: f64,
+    },
+
+    /// Optimize spanwise wing twist via `@grad` L-BFGS-B at `target_lift_n`; binds `FoilWingSpec` under `id`.
+    #[serde(rename = "foil.opt")]
+    FoilOpt {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        wing: Option<String>,
+        #[serde(default = "default_foil_span")]
+        span: f64,
+        #[serde(default = "default_foil_chord")]
+        chord: f64,
+        #[serde(default = "default_foil_depth")]
+        depth_m: f64,
+        #[serde(default = "default_foil_u")]
+        u_inf: f64,
+        #[serde(default = "default_foil_target_lift")]
+        target_lift_n: f64,
+        #[serde(default = "default_foil_ns")]
+        ns: usize,
+        #[serde(default = "default_foil_nc")]
+        nc: usize,
+        #[serde(default = "default_max_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Sweep multi-surface hydrofoil angle of attack polar; binds `TableArtifact` under `id`.
+    #[serde(rename = "foil.polar")]
+    FoilPolar {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        wing: Option<String>,
+        #[serde(default = "default_foil_u")]
+        u_inf: f64,
+        #[serde(default = "default_alpha_min")]
+        alpha_min: f64,
+        #[serde(default = "default_alpha_max")]
+        alpha_max: f64,
+        #[serde(default = "default_n_alphas")]
+        n_alphas: usize,
+        #[serde(default)]
+        x_ref: f64,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Optimize propeller blade `pitch_d` (and optional `camber_c`) via `@grad` L-BFGS-B at `kt_target`; binds `PropSpec`.
+    #[serde(rename = "prop.opt")]
+    PropOpt {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        prop: Option<String>,
+        #[serde(default = "default_prop_diam")]
+        diam_m: f64,
+        #[serde(default = "default_prop_blades")]
+        z_blades: usize,
+        #[serde(default = "default_prop_rps")]
+        n_rps: f64,
+        #[serde(default = "default_prop_j")]
+        j_adv: f64,
+        #[serde(default = "default_prop_kt_target")]
+        kt_target: f64,
+        #[serde(default)]
+        vary_camber: bool,
+        #[serde(default = "default_max_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Sweep open-water propeller curve across `J` and fit quadratic `SpPropCurve`; binds `TableArtifact`, `PropSpec` & `PropQuadraticCurve`.
+    #[serde(rename = "prop.polar")]
+    PropPolar {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        prop: Option<String>,
+        #[serde(default = "default_prop_diam")]
+        diam_m: f64,
+        #[serde(default = "default_prop_blades")]
+        z_blades: usize,
+        #[serde(default = "default_prop_rps")]
+        n_rps: f64,
+        #[serde(default = "default_prop_j_min")]
+        j_min: f64,
+        #[serde(default = "default_prop_j_max")]
+        j_max: f64,
+        #[serde(default = "default_prop_n_pts")]
+        n_points: usize,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Generate closed outward-CCW 3D propeller blade `MeshArtifact` (`prop_cad`); binds `MeshArtifact` under `id`.
+    #[serde(rename = "prop.mesh")]
+    PropMesh {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        prop: Option<String>,
+        #[serde(default = "default_prop_diam")]
+        diam_m: f64,
+        #[serde(default = "default_prop_blades")]
+        z_blades: usize,
+        #[serde(default = "default_prop_nu")]
+        nu: usize,
+        #[serde(default = "default_prop_nv")]
+        nv: usize,
+        #[serde(default = "default_te_min_mm")]
+        te_min_mm: f64,
+        #[serde(default = "default_true")]
+        all_blades: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Solve ITTC-78 FPP self-propulsion curve from `$polar` + optional `$prop_curve`; binds `TableArtifact` under `id`.
+    #[serde(rename = "self_prop.solve")]
+    SelfPropSolve {
+        #[serde(default)]
+        id: Option<String>,
+        polar: String,
+        #[serde(default)]
+        prop_curve: Option<String>,
+        #[serde(default = "default_prop_diam")]
+        diam_m: f64,
+        #[serde(default = "default_rho_water")]
+        rho: f64,
+        #[serde(default = "default_wake_frac")]
+        wake_frac: f64,
+        #[serde(default = "default_thrust_ded")]
+        thrust_ded: f64,
+        #[serde(default = "default_eta_r")]
+        eta_r: f64,
+        #[serde(default)]
+        sfc: f64,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
     /// Open or update a 3D mesh window in `Lam Studio` (`if_connected = true` skips cleanly when headless).
     #[serde(rename = "view.mesh")]
     ViewMesh {
@@ -463,6 +810,15 @@ impl WorkflowStep {
             Self::HydroEq { .. } => "hydro.eq",
             Self::HydroGz { .. } => "hydro.gz",
             Self::HydroOpt { .. } => "hydro.opt",
+            Self::HullwaveSteady { .. } => "hullwave.steady",
+            Self::HullwavePolar { .. } => "hullwave.polar",
+            Self::FoilEval { .. } => "foil.eval",
+            Self::FoilOpt { .. } => "foil.opt",
+            Self::FoilPolar { .. } => "foil.polar",
+            Self::PropOpt { .. } => "prop.opt",
+            Self::PropPolar { .. } => "prop.polar",
+            Self::PropMesh { .. } => "prop.mesh",
+            Self::SelfPropSolve { .. } => "self_prop.solve",
             Self::ViewMesh { .. } => "view.mesh",
             Self::ViewSdf { .. } => "view.sdf",
             Self::ViewPlot { .. } => "view.plot",
@@ -481,6 +837,15 @@ impl WorkflowStep {
             | Self::HydroEq { id, .. }
             | Self::HydroGz { id, .. }
             | Self::HydroOpt { id, .. }
+            | Self::HullwaveSteady { id, .. }
+            | Self::HullwavePolar { id, .. }
+            | Self::FoilEval { id, .. }
+            | Self::FoilOpt { id, .. }
+            | Self::FoilPolar { id, .. }
+            | Self::PropOpt { id, .. }
+            | Self::PropPolar { id, .. }
+            | Self::PropMesh { id, .. }
+            | Self::SelfPropSolve { id, .. }
             | Self::ViewMesh { id, .. }
             | Self::ViewSdf { id, .. }
             | Self::ViewPlot { id, .. }
@@ -497,6 +862,9 @@ struct ArtifactSlot {
     brick: Option<SdfBrickArtifact>,
     brick_json_path: Option<PathBuf>,
     table: Option<TableArtifact>,
+    foil: Option<FoilWingSpec>,
+    prop: Option<PropSpec>,
+    prop_curve: Option<PropQuadraticCurve>,
 }
 
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
@@ -507,6 +875,10 @@ struct SolverSession {
     hydro_solver: Option<HydrostaticsSolver>,
     vbs_solver: Option<VbsHullSolver>,
     sdf_baker: Option<MeshSdfBaker>,
+    hullwave_solver: Option<HullwaveGradSolver>,
+    foil_solver: Option<FoilVlmSolver>,
+    prop_solver: Option<PropVlmSolver>,
+    self_prop_solver: Option<SelfPropulsionSolver>,
 }
 
 impl SolverSession {
@@ -518,6 +890,10 @@ impl SolverSession {
             hydro_solver: None,
             vbs_solver: None,
             sdf_baker: None,
+            hullwave_solver: None,
+            foil_solver: None,
+            prop_solver: None,
+            self_prop_solver: None,
         }
     }
 
@@ -560,6 +936,38 @@ impl SolverSession {
         }
         Ok(self.sdf_baker.as_ref().unwrap())
     }
+
+    fn hullwave(&mut self) -> Result<&HullwaveGradSolver, String> {
+        if self.hullwave_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.hullwave_solver = Some(HullwaveGradSolver::new(&rt)?);
+        }
+        Ok(self.hullwave_solver.as_ref().unwrap())
+    }
+
+    fn foil(&mut self) -> Result<&FoilVlmSolver, String> {
+        if self.foil_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.foil_solver = Some(FoilVlmSolver::new(&rt)?);
+        }
+        Ok(self.foil_solver.as_ref().unwrap())
+    }
+
+    fn prop(&mut self) -> Result<&PropVlmSolver, String> {
+        if self.prop_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.prop_solver = Some(PropVlmSolver::new(&rt)?);
+        }
+        Ok(self.prop_solver.as_ref().unwrap())
+    }
+
+    fn self_prop(&mut self) -> Result<&SelfPropulsionSolver, String> {
+        if self.self_prop_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.self_prop_solver = Some(SelfPropulsionSolver::new(&rt)?);
+        }
+        Ok(self.self_prop_solver.as_ref().unwrap())
+    }
 }
 
 pub fn load_workflow_toml(path: &Path) -> Result<(WorkflowSpec, PathBuf), String> {
@@ -595,12 +1003,20 @@ struct ProducedKinds {
     brick: bool,
     stations: bool,
     table: bool,
+    foil: bool,
+    prop: bool,
+    prop_curve: bool,
 }
 
 fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
     match step {
         WorkflowStep::CadImport { .. } => ProducedKinds {
             mesh: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropMesh { .. } => ProducedKinds {
+            mesh: true,
+            prop: true,
             ..Default::default()
         },
         WorkflowStep::HydroPreset { .. } | WorkflowStep::HydroOpt { .. } => ProducedKinds {
@@ -621,8 +1037,37 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             brick: true,
             ..Default::default()
         },
-        WorkflowStep::HydroGz { .. } => ProducedKinds {
+        WorkflowStep::HullwaveSteady { .. } => ProducedKinds {
+            brick: true,
+            ..Default::default()
+        },
+        WorkflowStep::HullwavePolar { .. } => ProducedKinds {
+            brick: true,
             table: true,
+            ..Default::default()
+        },
+        WorkflowStep::HydroGz { .. }
+        | WorkflowStep::FoilPolar { .. }
+        | WorkflowStep::SelfPropSolve { .. } => ProducedKinds {
+            table: true,
+            ..Default::default()
+        },
+        WorkflowStep::FoilEval { preset, wing, .. } => ProducedKinds {
+            foil: wing.is_some() || preset.as_deref() != Some("t-foil"),
+            ..Default::default()
+        },
+        WorkflowStep::FoilOpt { .. } => ProducedKinds {
+            foil: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropOpt { .. } => ProducedKinds {
+            prop: true,
+            ..Default::default()
+        },
+        WorkflowStep::PropPolar { .. } => ProducedKinds {
+            table: true,
+            prop: true,
+            prop_curve: true,
             ..Default::default()
         },
         WorkflowStep::SdfInspect { .. }
@@ -657,7 +1102,10 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     "mesh" => kinds.mesh,
                     "brick" => kinds.brick,
                     "stations" => kinds.stations,
-                    "table" => kinds.table,
+                    "table" | "polar" => kinds.table,
+                    "wing" => kinds.foil,
+                    "prop" => kinds.prop,
+                    "prop_curve" => kinds.prop_curve || kinds.table,
                     _ => true,
                 };
                 if !ok {
@@ -674,8 +1122,33 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::SdfBake { mesh, .. } | WorkflowStep::ViewMesh { mesh, .. } => {
                 check_ref(mesh, "mesh")?;
             }
-            WorkflowStep::SdfInspect { brick, .. } | WorkflowStep::ViewSdf { brick, .. } => {
+            WorkflowStep::SdfInspect { brick, .. }
+            | WorkflowStep::HullwaveSteady { brick, .. }
+            | WorkflowStep::HullwavePolar { brick, .. }
+            | WorkflowStep::ViewSdf { brick, .. } => {
                 check_ref(brick, "brick")?;
+            }
+            WorkflowStep::FoilEval { wing, .. }
+            | WorkflowStep::FoilOpt { wing, .. }
+            | WorkflowStep::FoilPolar { wing, .. } => {
+                if let Some(w) = wing {
+                    check_ref(w, "wing")?;
+                }
+            }
+            WorkflowStep::PropOpt { prop, .. }
+            | WorkflowStep::PropPolar { prop, .. }
+            | WorkflowStep::PropMesh { prop, .. } => {
+                if let Some(p) = prop {
+                    check_ref(p, "prop")?;
+                }
+            }
+            WorkflowStep::SelfPropSolve {
+                polar, prop_curve, ..
+            } => {
+                check_ref(polar, "polar")?;
+                if let Some(pc) = prop_curve {
+                    check_ref(pc, "prop_curve")?;
+                }
             }
             WorkflowStep::HydroBml { stations, .. }
             | WorkflowStep::HydroEq { stations, .. }
@@ -838,6 +1311,30 @@ pub fn run_workflow(
                     .ok_or_else(|| format!("step `${id}` did not produce a TableArtifact"))
             } else {
                 TableArtifact::load_json(&resolve_in(Path::new(src)))
+            }
+        };
+
+    let get_foil =
+        |src: &str, slots: &HashMap<String, ArtifactSlot>| -> Result<FoilWingSpec, String> {
+            if let Some(id) = src.strip_prefix('$') {
+                slots
+                    .get(id)
+                    .and_then(|s| s.foil.clone())
+                    .ok_or_else(|| format!("step `${id}` did not produce a FoilWingSpec"))
+            } else {
+                FoilWingSpec::load_json(&resolve_in(Path::new(src)))
+            }
+        };
+
+    let get_prop =
+        |src: &str, slots: &HashMap<String, ArtifactSlot>| -> Result<PropSpec, String> {
+            if let Some(id) = src.strip_prefix('$') {
+                slots
+                    .get(id)
+                    .and_then(|s| s.prop.clone())
+                    .ok_or_else(|| format!("step `${id}` did not produce a PropSpec"))
+            } else {
+                PropSpec::load_json(&resolve_in(Path::new(src)))
             }
         };
 
@@ -1191,6 +1688,521 @@ pub fn run_workflow(
                 json!({
                     "report": report,
                     "optimized_stations": out_path,
+                })
+            }
+
+            WorkflowStep::HullwaveSteady {
+                brick,
+                speed,
+                free_2dof,
+                mass_kg,
+                cells_per_len,
+                nz,
+                h_depth,
+                wetted_area_m2,
+                waterline_length_m,
+                with_grad,
+                ..
+            } => {
+                let art = get_brick(brick, &slots)?;
+                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let cfg = SteadyWaveConfig {
+                    speed: *speed,
+                    free_2dof: *free_2dof,
+                    mass_kg: *mass_kg,
+                    wetted_area_m2: *wetted_area_m2,
+                    waterline_length_m: *waterline_length_m,
+                    pose: HullPoseSpec::default(),
+                    ..SteadyWaveConfig::default()
+                };
+                let solver = session.hullwave()?;
+                slot.brick = Some(art.clone());
+                if *with_grad {
+                    let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
+                    let coarse_l2: f64 = g.d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    let pool_l2: f64 = g.d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    json!({
+                        "result": g.primal,
+                        "d_cg": g.d_cg,
+                        "d_mass": g.d_mass,
+                        "d_coarse_l2": coarse_l2,
+                        "d_pool_l2": pool_l2,
+                    })
+                } else {
+                    let res = solver.eval_steady(&tank, &art, &cfg)?;
+                    serde_json::to_value(&res).map_err(|e| e.to_string())?
+                }
+            }
+
+            WorkflowStep::HullwavePolar {
+                brick,
+                speeds,
+                free_2dof,
+                mass_kg,
+                cells_per_len,
+                nz,
+                h_depth,
+                wetted_area_m2,
+                waterline_length_m,
+                out,
+                csv,
+                ..
+            } => {
+                let art = get_brick(brick, &slots)?;
+                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let solver = session.hullwave()?;
+                let (summary, table) = solver.sweep_speed_polar(
+                    &tank,
+                    &art,
+                    &WavePolarConfig {
+                        speeds: speeds.clone(),
+                        base: SteadyWaveConfig {
+                            free_2dof: *free_2dof,
+                            mass_kg: *mass_kg,
+                            wetted_area_m2: *wetted_area_m2,
+                            waterline_length_m: *waterline_length_m,
+                            ..SteadyWaveConfig::default()
+                        },
+                    },
+                )?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    table.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    table.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.brick = Some(art);
+                slot.table = Some(table);
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                })
+            }
+
+            WorkflowStep::FoilEval {
+                preset,
+                wing,
+                span,
+                chord,
+                twist_deg,
+                camber,
+                depth_m,
+                u_inf,
+                alpha_deg,
+                ns,
+                nc,
+                image_mode,
+                x_ref,
+                ..
+            } => {
+                let flow = FoilFlowConfig {
+                    u_inf: *u_inf,
+                    alpha_deg: *alpha_deg,
+                    image_mode: *image_mode,
+                    x_ref: *x_ref,
+                    ..FoilFlowConfig::default()
+                };
+                if wing.is_some() && preset.is_some() {
+                    return Err("specify either `wing` or `preset` in `foil.eval`, not both".to_string());
+                }
+                let solver = session.foil()?;
+                if preset.as_deref() == Some("t-foil") {
+                    let sys = FoilSystemSpec::t_foil(
+                        *span,
+                        *chord,
+                        0.45 * *span,
+                        0.6 * *chord,
+                        0.85 * *span,
+                        *depth_m,
+                    );
+                    let m = solver.eval_multifoil(&sys, &flow)?;
+                    serde_json::to_value(&m).map_err(|e| e.to_string())?
+                } else {
+                    let w = if let Some(w_src) = wing {
+                        get_foil(w_src, &slots)?
+                    } else {
+                        match preset.as_deref() {
+                            None | Some("rectangular") => FoilWingSpec::rectangular(
+                                *span,
+                                *chord,
+                                twist_deg.to_radians(),
+                                *camber,
+                                *depth_m,
+                                *ns,
+                                *nc,
+                            ),
+                            Some("tapered") => FoilWingSpec::tapered(
+                                *span,
+                                1.25 * *chord,
+                                0.75 * *chord,
+                                twist_deg.to_radians(),
+                                *camber,
+                                0.05 * *span,
+                                *depth_m,
+                                *ns,
+                                *nc,
+                            ),
+                            Some(other) => {
+                                return Err(format!(
+                                    "unknown foil preset `{other}` (expected `rectangular`, `tapered`, or `t-foil`)"
+                                ));
+                            }
+                        }
+                    };
+                    let val = if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+                        let sys = FoilSystemSpec::from_wing(&w, 0.12)?;
+                        let m = solver.eval_multifoil(&sys, &flow)?;
+                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    } else {
+                        let m = solver.eval_wing(&w, &flow)?;
+                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    };
+                    slot.foil = Some(w);
+                    val
+                }
+            }
+
+            WorkflowStep::FoilOpt {
+                wing,
+                span,
+                chord,
+                depth_m,
+                u_inf,
+                target_lift_n,
+                ns,
+                nc,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                let base_w = if let Some(w_src) = wing {
+                    get_foil(w_src, &slots)?
+                } else {
+                    FoilWingSpec::rectangular(*span, *chord, 0.05, 0.0, *depth_m, *ns, *nc)
+                };
+                let flow = FoilFlowConfig {
+                    u_inf: *u_inf,
+                    ..FoilFlowConfig::default()
+                };
+                let solver = session.foil()?;
+                let (opt_w, report) = solver.optimize_wing_twist(
+                    &base_w,
+                    &flow,
+                    &FoilOptConfig {
+                        target_lift_n: *target_lift_n,
+                        min_twist_deg: -4.0,
+                        max_twist_deg: 10.0,
+                        lift_penalty_weight: 2000.0,
+                        smoothness_weight: 0.5,
+                        check_fd: *check_fd,
+                        lbfgs: LbfgsConfig {
+                            max_iters: *max_iters,
+                            ..LbfgsConfig::default()
+                        },
+                    },
+                )?;
+                let saved = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    opt_w.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.foil = Some(opt_w);
+                json!({
+                    "report": report,
+                    "optimized_wing": saved,
+                })
+            }
+
+            WorkflowStep::FoilPolar {
+                preset,
+                wing,
+                u_inf,
+                alpha_min,
+                alpha_max,
+                n_alphas,
+                x_ref,
+                out,
+                csv,
+                ..
+            } => {
+                if wing.is_some() && preset.is_some() {
+                    return Err("specify either `wing` or `preset`, not both".to_string());
+                }
+                let sys = if let Some(w_src) = wing {
+                    let w = get_foil(w_src, &slots)?;
+                    FoilSystemSpec::from_wing(&w, 0.12)?
+                } else {
+                    match preset.as_deref().unwrap_or("t-foil") {
+                        "rectangular" => {
+                            let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                            FoilSystemSpec::from_wing(&w, 0.12)?
+                        }
+                        "t-foil" | "t_foil" => {
+                            FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
+                            ));
+                        }
+                    }
+                };
+                let flow = FoilFlowConfig {
+                    u_inf: *u_inf,
+                    x_ref: *x_ref,
+                    ..FoilFlowConfig::default()
+                };
+                let solver = session.foil()?;
+                let table =
+                    solver.sweep_multifoil_polar(&sys, &flow, *alpha_min, *alpha_max, *n_alphas)?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    table.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    table.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let summary = table.summary.clone();
+                slot.table = Some(table);
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                })
+            }
+
+            WorkflowStep::PropOpt {
+                preset,
+                prop,
+                diam_m,
+                z_blades,
+                n_rps,
+                j_adv,
+                kt_target,
+                vary_camber,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
+                let base_p = if let Some(p_src) = prop {
+                    get_prop(p_src, &slots)?
+                } else {
+                    crate::resolve_prop_spec(preset.as_deref(), None, *diam_m, *z_blades)?
+                };
+                let solver = session.prop()?;
+                let (opt_p, report) = solver.optimize_blade_schedules(
+                    &base_p,
+                    &PropOptConfig {
+                        kt_target: *kt_target,
+                        eval: PropEvalConfig {
+                            n_rps: *n_rps,
+                            j_adv: *j_adv,
+                            ..PropEvalConfig::default()
+                        },
+                        kt_penalty: 300.0,
+                        cl_weight: 35.0,
+                        smoothness_weight: 0.05,
+                        vary_camber: *vary_camber,
+                        check_fd: *check_fd,
+                        lbfgs: LbfgsConfig {
+                            max_iters: *max_iters,
+                            ..LbfgsConfig::default()
+                        },
+                    },
+                )?;
+                let saved = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    opt_p.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.prop = Some(opt_p);
+                json!({
+                    "report": report,
+                    "optimized_prop": saved,
+                })
+            }
+
+            WorkflowStep::PropPolar {
+                preset,
+                prop,
+                diam_m,
+                z_blades,
+                n_rps,
+                j_min,
+                j_max,
+                n_points,
+                out,
+                csv,
+                ..
+            } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
+                let p_spec = if let Some(p_src) = prop {
+                    get_prop(p_src, &slots)?
+                } else {
+                    crate::resolve_prop_spec(preset.as_deref(), None, *diam_m, *z_blades)?
+                };
+                let solver = session.prop()?;
+                let (summary, table) = solver.sweep_open_water_curve(
+                    &p_spec,
+                    &PropPolarConfig {
+                        j_min: *j_min,
+                        j_max: *j_max,
+                        n_points: *n_points,
+                        eta_shaft: 0.98,
+                        eval: PropEvalConfig {
+                            n_rps: *n_rps,
+                            ..PropEvalConfig::default()
+                        },
+                    },
+                )?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    table.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    table.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.prop = Some(p_spec);
+                slot.prop_curve = Some(PropQuadraticCurve::from(summary.curve_fit));
+                slot.table = Some(table);
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                })
+            }
+
+            WorkflowStep::PropMesh {
+                preset,
+                prop,
+                diam_m,
+                z_blades,
+                nu,
+                nv,
+                te_min_mm,
+                all_blades,
+                out,
+                ..
+            } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
+                let p_spec = if let Some(p_src) = prop {
+                    get_prop(p_src, &slots)?
+                } else {
+                    crate::resolve_prop_spec(preset.as_deref(), None, *diam_m, *z_blades)?
+                };
+                let solver = session.prop()?;
+                let mesh = solver.build_blade_mesh(&p_spec, *nu, *nv, *te_min_mm, *all_blades)?;
+                let audit = mesh.audit();
+                let stl_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    mesh.write_binary_stl(&dst)?;
+                    slot.mesh_path = Some(dst.clone());
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.prop = Some(p_spec);
+                slot.mesh = Some(mesh);
+                json!({
+                    "stl": stl_out,
+                    "mesh_audit": audit,
+                })
+            }
+
+            WorkflowStep::SelfPropSolve {
+                polar,
+                prop_curve,
+                diam_m,
+                rho,
+                wake_frac,
+                thrust_ded,
+                eta_r,
+                sfc,
+                out,
+                csv,
+                ..
+            } => {
+                let res_tbl = get_table(polar, &slots)?;
+                let speeds = SelfPropulsionSolver::speeds_from_resistance_table(
+                    &res_tbl,
+                    *wake_frac,
+                    *thrust_ded,
+                    *eta_r,
+                    *sfc,
+                )?;
+                let curve = if let Some(pc_src) = prop_curve {
+                    if let Some(id) = pc_src.strip_prefix('$') {
+                        if let Some(c) = slots.get(id).and_then(|s| s.prop_curve) {
+                            c
+                        } else {
+                            let tbl = get_table(pc_src, &slots)?;
+                            PropQuadraticCurve::from_prop_table(&tbl)?
+                        }
+                    } else {
+                        let tbl = TableArtifact::load_json(&resolve_in(Path::new(pc_src)))?;
+                        PropQuadraticCurve::from_prop_table(&tbl)?
+                    }
+                } else {
+                    PropQuadraticCurve::wageningen_b4_70(*diam_m, *rho)
+                };
+                let solver = session.self_prop()?;
+                let (summary, points, table) = solver.solve_operating_points(&speeds, curve)?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    table.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    table.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(table);
+                json!({
+                    "summary": summary,
+                    "operating_points": points,
+                    "table_json": json_out,
+                    "csv": csv_out,
                 })
             }
 
