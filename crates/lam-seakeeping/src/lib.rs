@@ -17,7 +17,8 @@ pub use lam_gen_seakeeping_strip as seakeeping_strip_gen;
 
 pub use fsi_grad::{
     Fsi6DofGradResult, Fsi6DofResult, FsiDomainKind, FsiDragGradResult, FsiDragResult,
-    FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, SeakeepingFsiSolver,
+    FsiOptConfig, FsiOptReport, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec,
+    SeakeepingFsiSolver,
 };
 pub use roll_opt::{
     HullRollOptSolver, RollHydroGrad, RollHydroMetrics, RollOptConfig, RollOptReport,
@@ -63,6 +64,9 @@ lamx seakeeping roll-opt --preset wigley --zeta-target 0.085 --speed 1.2 --check
 
 # Differentiable 3D cut-cell two-phase FSI / 6-DOF wave-tank rollout (`seakeeping_fsi_grad`)
 lamx seakeeping fsi hull.sdf --steps 20 --speed 1.0 --grad --json
+
+# @grad L-BFGS-B two-phase FSI trim & SDF hull shape optimization
+lamx seakeeping fsi-opt hull.sdf --steps 10 --speed 1.0 --check-fd -o opt_fsi.sdf
 
 # Forward two-phase k-omega SST + 5-level MG wave-basin simulation (`seakeeping`)
 lamx seakeeping tank --brick hull.sdf --steps 25 --speed 1.2 --wave-amp 0.03 --wave-len 3.0 -o tank_hist.table.json

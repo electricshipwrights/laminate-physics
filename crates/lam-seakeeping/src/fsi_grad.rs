@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_opt::{FdCheckReport, LbfgsConfig, LbfgsResult, lbfgs_b_minimize, verify_central_fd};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -346,9 +347,87 @@ pub struct FsiDragGradResult {
     pub d_u_inf: f64,
     pub d_cg: [f64; 3],
     pub d_pivot: [f64; 3],
+    pub d_quat: [f64; 4],
     pub d_pool: Vec<f64>,
     pub d_coarse: Vec<f64>,
     pub d_coarse_l2: f64,
+}
+
+/// Configuration for two-phase FSI `@grad` L-BFGS-B trim & hull SDF shape optimization (`lamx seakeeping fsi-opt`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FsiOptConfig {
+    /// Optimize hull static pitch trim angle (`rpy0_deg[1]`) via exact quaternion VJP.
+    #[serde(default = "default_true")]
+    pub optimize_trim: bool,
+    /// Optimize 2 smooth longitudinal SDF shape modes (`c_prism`, `c_lcb`) via `d_pool` + `d_coarse` VJP.
+    #[serde(default = "default_true")]
+    pub optimize_shape: bool,
+    /// Symmetric pitch trim bound `[-max_trim_deg, +max_trim_deg]` [deg].
+    #[serde(default = "default_fsi_max_trim_deg")]
+    pub max_trim_deg: f64,
+    /// Symmetric SDF morph bound `[-max_morph_m, +max_morph_m]` [m].
+    #[serde(default = "default_fsi_max_morph_m")]
+    pub max_morph_m: f64,
+    /// L2 regularization weight on raw trim `[rad]` and shape `[m]` variables.
+    #[serde(default = "default_fsi_reg_weight")]
+    pub reg_weight: f64,
+    /// Verify `@grad` mode & trim derivatives against central finite differences at iteration 0.
+    #[serde(default)]
+    pub check_fd: bool,
+    #[serde(default = "default_fsi_lbfgs")]
+    pub lbfgs: LbfgsConfig,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_fsi_max_trim_deg() -> f64 {
+    4.0
+}
+fn default_fsi_max_morph_m() -> f64 {
+    0.03
+}
+fn default_fsi_reg_weight() -> f64 {
+    5.0
+}
+fn default_fsi_lbfgs() -> LbfgsConfig {
+    LbfgsConfig {
+        max_iters: 10,
+        ..LbfgsConfig::default()
+    }
+}
+
+impl Default for FsiOptConfig {
+    fn default() -> Self {
+        Self {
+            optimize_trim: true,
+            optimize_shape: true,
+            max_trim_deg: default_fsi_max_trim_deg(),
+            max_morph_m: default_fsi_max_morph_m(),
+            reg_weight: default_fsi_reg_weight(),
+            check_fd: false,
+            lbfgs: default_fsi_lbfgs(),
+        }
+    }
+}
+
+/// Report returned by [`SeakeepingFsiSolver::optimize_fsi_drag`].
+///
+/// Note: the returned `SdfBrickArtifact` bakes only the SDF shape morph (`shape_coeffs_m`);
+/// `optimized_trim_deg` is applied via rigid-body pose (`rpy0_deg[1]`) rather than rotating the brick voxels.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FsiOptReport {
+    pub backend: String,
+    pub n_cells: usize,
+    pub steps: i32,
+    pub initial_drag_fx_n: f64,
+    pub optimized_drag_fx_n: f64,
+    pub drag_reduction_pct: f64,
+    pub initial_trim_deg: f64,
+    pub optimized_trim_deg: f64,
+    pub shape_coeffs_m: [f64; 2],
+    pub lbfgs: LbfgsResult,
+    pub fd_check: Option<FdCheckReport>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -990,10 +1069,353 @@ impl SeakeepingFsiSolver {
             d_u_inf: d_phys.uInf,
             d_cg: [d_pose.cg.x, d_pose.cg.y, d_pose.cg.z],
             d_pivot: [d_pose.pivot.x, d_pose.pivot.y, d_pose.pivot.z],
+            d_quat: [
+                d_pose.quat.wx.re,
+                d_pose.quat.wx.im,
+                d_pose.quat.yz.re,
+                d_pose.quat.yz.im,
+            ],
             d_pool,
             d_coarse,
             d_coarse_l2,
         })
+    }
+
+    /// Optimizes two-phase FSI drag `F_x` wrt hull static trim angle and/or 2 smooth longitudinal
+    /// SDF morph modes (`c_prism`, `c_lcb`) via reverse-mode `@grad` VJP + L-BFGS-B.
+    #[allow(clippy::too_many_arguments)]
+    pub fn optimize_fsi_drag(
+        &self,
+        tank: &FsiTankSpec,
+        brick: &SdfBrickArtifact,
+        rigid: &FsiRigidSpec,
+        phys: &FsiPhysSpec,
+        wave: &FsiWaveSpec,
+        dt: f64,
+        steps: i32,
+        eps_sdf: Option<f64>,
+        opt_cfg: &FsiOptConfig,
+    ) -> Result<(SdfBrickArtifact, FsiOptReport), String> {
+        Self::validate_domain_wave(tank, wave)?;
+        if !opt_cfg.optimize_trim && !opt_cfg.optimize_shape {
+            return Err("FsiOptConfig must enable `optimize_trim` and/or `optimize_shape`".to_string());
+        }
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(format!("FSI optimization `dt` must be finite and > 0 (got {dt})"));
+        }
+        if steps < 1 {
+            return Err(format!("FSI optimization `steps` must be >= 1 (got {steps})"));
+        }
+        if !opt_cfg.reg_weight.is_finite() || opt_cfg.reg_weight < 0.0 {
+            return Err(format!(
+                "FsiOptConfig.reg_weight must be finite and >= 0 (got {})",
+                opt_cfg.reg_weight
+            ));
+        }
+        if opt_cfg.optimize_trim && (!opt_cfg.max_trim_deg.is_finite() || opt_cfg.max_trim_deg <= 0.0) {
+            return Err(format!(
+                "FsiOptConfig.max_trim_deg must be finite and > 0 when optimize_trim=true (got {})",
+                opt_cfg.max_trim_deg
+            ));
+        }
+        if opt_cfg.optimize_shape && (!opt_cfg.max_morph_m.is_finite() || opt_cfg.max_morph_m <= 0.0) {
+            return Err(format!(
+                "FsiOptConfig.max_morph_m must be finite and > 0 when optimize_shape=true (got {})",
+                opt_cfg.max_morph_m
+            ));
+        }
+        if !rigid.rpy0_deg.iter().all(|v| v.is_finite()) {
+            return Err(format!(
+                "FsiRigidSpec.rpy0_deg must be finite (got {:?})",
+                rigid.rpy0_deg
+            ));
+        }
+        let rt = self.runtime();
+        let arrays = build_tank_arrays(tank, phys);
+        let [nx, ny, nz] = tank.dims;
+        let n_cells = arrays.pts.len();
+        let dims_tup = fg::Tuple2 {
+            _1: nx as i32,
+            _2: fg::Tuple2_2 {
+                _1: ny as i32,
+                _2: nz as i32,
+            },
+        };
+        let eps = eps_sdf.unwrap_or(0.95 * tank.dx);
+
+        let pts: Vec<fg::Vec3_F64> = arrays
+            .pts
+            .iter()
+            .map(|p| fg::Vec3_F64 { x: p[0], y: p[1], z: p[2] })
+            .collect();
+        let v0: Vec<fg::Vec3_F64> = arrays
+            .vel0
+            .iter()
+            .map(|v| fg::Vec3_F64 { x: v[0], y: v[1], z: v[2] })
+            .collect();
+        let pts_b = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
+        let bc_b = rt.buffer_from_slice(&arrays.bc_tag).map_err(|e| e.to_string())?;
+        let sw_b = rt.buffer_from_slice(&arrays.sponge_w).map_err(|e| e.to_string())?;
+        let a0_b = rt.buffer_from_slice(&arrays.alpha0).map_err(|e| e.to_string())?;
+        let v0_b = rt.buffer_from_slice(&v0).map_err(|e| e.to_string())?;
+        let p0_b = rt.alloc_zeroed::<f64>(n_cells).map_err(|e| e.to_string())?;
+        let sea_b = rt.alloc_zeroed::<fg::Tuple2_6>(1).map_err(|e| e.to_string())?;
+        let slots_b = rt.buffer_from_slice(&brick.slots).map_err(|e| e.to_string())?;
+        let (bdims, bgeom) = brick_meta_to_dims_f64(brick);
+        let foils = [fg::SdfFoil3D_lay_F64::default(); 4];
+        let phys_raw = phys.to_f64();
+        let wave_raw = wave.to_f64(phys.u_inf, phys.grav_z);
+
+        let base_pool: Vec<f64> = if brick.pool.is_empty() {
+            vec![0.0]
+        } else {
+            brick.pool.iter().map(|&v| v as f64).collect()
+        };
+        let base_coarse: Vec<f64> = brick.coarse.iter().map(|&v| v as f64).collect();
+        let (pool_basis, coarse_basis) = build_fsi_sdf_morph_basis(brick, base_pool.len());
+
+        let base_trim_rad = rigid.rpy0_deg[1].to_radians();
+        let n_vars = (if opt_cfg.optimize_trim { 1 } else { 0 })
+            + (if opt_cfg.optimize_shape { 2 } else { 0 });
+        let mut x0 = vec![0.0; n_vars];
+        let mut bounds = Vec::with_capacity(n_vars);
+        if opt_cfg.optimize_trim {
+            x0[0] = base_trim_rad;
+            let lim = opt_cfg.max_trim_deg.abs().to_radians();
+            bounds.push((base_trim_rad - lim, base_trim_rad + lim));
+        }
+        if opt_cfg.optimize_shape {
+            let mlim = opt_cfg.max_morph_m.abs();
+            bounds.push((-mlim, mlim));
+            bounds.push((-mlim, mlim));
+        }
+
+        let unpack_vars = |x: &[f64]| -> (f64, [f64; 2]) {
+            let mut off = 0usize;
+            let trim_rad = if opt_cfg.optimize_trim {
+                let v = x[off];
+                off += 1;
+                v
+            } else {
+                base_trim_rad
+            };
+            let coeffs = if opt_cfg.optimize_shape {
+                [x[off], x[off + 1]]
+            } else {
+                [0.0, 0.0]
+            };
+            (trim_rad, coeffs)
+        };
+
+        let build_morphed = |c: [f64; 2]| -> (Vec<f64>, Vec<f64>) {
+            let mut p = base_pool.clone();
+            if opt_cfg.optimize_shape {
+                for (dst, b) in p.iter_mut().zip(pool_basis.iter()) {
+                    *dst += c[0] * b[0] + c[1] * b[1];
+                }
+            }
+            let mut cr = base_coarse.clone();
+            if opt_cfg.optimize_shape {
+                for (dst, b) in cr.iter_mut().zip(coarse_basis.iter()) {
+                    *dst += c[0] * b[0] + c[1] * b[1];
+                }
+            }
+            (p, cr)
+        };
+
+        // Precompute fixed roll & yaw half-angle trig for exact Euler-ZYX chain rule wrt pitch
+        let (sr, cr_a) = (0.5 * rigid.rpy0_deg[0].to_radians()).sin_cos();
+        let (sy, cy) = (0.5 * rigid.rpy0_deg[2].to_radians()).sin_cos();
+
+        let eval_obj_grad = |x: &[f64]| -> Result<(f64, Vec<f64>, f64), String> {
+            let (trim_rad, coeffs) = unpack_vars(x);
+            let (sp, cp) = (0.5 * trim_rad).sin_cos();
+            let qw = cr_a * cp * cy + sr * sp * sy;
+            let qx = sr * cp * cy - cr_a * sp * sy;
+            let qy = cr_a * sp * cy + sr * cp * sy;
+            let qz = cr_a * cp * sy - sr * sp * cy;
+            // Exact partial derivatives d(qw, qx, qy, qz) / d(trim_rad)
+            let dqw_dt = 0.5 * (-cr_a * sp * cy + sr * cp * sy);
+            let dqx_dt = 0.5 * (-sr * sp * cy - cr_a * cp * sy);
+            let dqy_dt = 0.5 * (cr_a * cp * cy - sr * sp * sy);
+            let dqz_dt = 0.5 * (-cr_a * sp * sy - sr * cp * cy);
+
+            let (p_buf, c_buf) = build_morphed(coeffs);
+            let pool_b = rt.buffer_from_slice(&p_buf).map_err(|e| e.to_string())?;
+            let coarse_b = rt.buffer_from_slice(&c_buf).map_err(|e| e.to_string())?;
+            let pose = fg::SdfPose_lay_F64 {
+                cg: fg::Vec3_F64 { x: rigid.cg0[0], y: rigid.cg0[1], z: rigid.cg0[2] },
+                pivot: fg::Vec3_F64 { x: rigid.pivot[0], y: rigid.pivot[1], z: rigid.pivot[2] },
+                quat: fg::Quat2x2_F64 {
+                    wx: fg::Complex_F64 { re: qw, im: qx },
+                    yz: fg::Complex_F64 { re: qy, im: qz },
+                },
+                demihullOffset: rigid.demihull_offset,
+            };
+            let (fx, grad) = self
+                .kernels
+                .sk_evolve_two_level_fsi_f64_vjp(
+                    &pts_b,
+                    &bc_b,
+                    &sw_b,
+                    &a0_b,
+                    &v0_b,
+                    &p0_b,
+                    dims_tup,
+                    tank.dx,
+                    dt,
+                    steps,
+                    phys_raw,
+                    wave_raw,
+                    &sea_b,
+                    0,
+                    &pool_b,
+                    &slots_b,
+                    &coarse_b,
+                    bdims,
+                    bgeom,
+                    pose,
+                    foils,
+                    eps,
+                    1.0,
+                )
+                .map_err(|e| e.to_string())?;
+
+            let d_pose = grad.d_sea_enable;
+            let d_pool = grad.d_phys.to_vec();
+            let d_coarse = grad.d_wave.to_vec();
+
+            let mut g_vec = Vec::with_capacity(n_vars);
+            let mut pen = 0.0;
+            if opt_cfg.optimize_trim {
+                let d_trim = d_pose.quat.wx.re * dqw_dt
+                    + d_pose.quat.wx.im * dqx_dt
+                    + d_pose.quat.yz.re * dqy_dt
+                    + d_pose.quat.yz.im * dqz_dt;
+                let dt_rel = trim_rad - base_trim_rad;
+                pen += 0.5 * opt_cfg.reg_weight * dt_rel * dt_rel;
+                g_vec.push(d_trim + opt_cfg.reg_weight * dt_rel);
+            }
+            if opt_cfg.optimize_shape {
+                let mut g0 = 0.0;
+                let mut g1 = 0.0;
+                for (dp, b) in d_pool.iter().zip(pool_basis.iter()) {
+                    g0 += dp * b[0];
+                    g1 += dp * b[1];
+                }
+                for (dc, b) in d_coarse.iter().zip(coarse_basis.iter()) {
+                    g0 += dc * b[0];
+                    g1 += dc * b[1];
+                }
+                pen += 0.5 * opt_cfg.reg_weight * (coeffs[0] * coeffs[0] + coeffs[1] * coeffs[1]);
+                g_vec.push(g0 + opt_cfg.reg_weight * coeffs[0]);
+                g_vec.push(g1 + opt_cfg.reg_weight * coeffs[1]);
+            }
+            Ok((fx + pen, g_vec, fx))
+        };
+
+        let eval_primal_obj = |x: &[f64]| -> Result<f64, String> {
+            let (trim_rad, coeffs) = unpack_vars(x);
+            let (sp, cp) = (0.5 * trim_rad).sin_cos();
+            let qw = cr_a * cp * cy + sr * sp * sy;
+            let qx = sr * cp * cy - cr_a * sp * sy;
+            let qy = cr_a * sp * cy + sr * cp * sy;
+            let qz = cr_a * cp * sy - sr * sp * cy;
+            let (p_buf, c_buf) = build_morphed(coeffs);
+            let pool_b = rt.buffer_from_slice(&p_buf).map_err(|e| e.to_string())?;
+            let coarse_b = rt.buffer_from_slice(&c_buf).map_err(|e| e.to_string())?;
+            let pose = fg::SdfPose_lay_F64 {
+                cg: fg::Vec3_F64 { x: rigid.cg0[0], y: rigid.cg0[1], z: rigid.cg0[2] },
+                pivot: fg::Vec3_F64 { x: rigid.pivot[0], y: rigid.pivot[1], z: rigid.pivot[2] },
+                quat: fg::Quat2x2_F64 {
+                    wx: fg::Complex_F64 { re: qw, im: qx },
+                    yz: fg::Complex_F64 { re: qy, im: qz },
+                },
+                demihullOffset: rigid.demihull_offset,
+            };
+            let fx = self
+                .kernels
+                .sk_evolve_two_level_fsi_f64(
+                    &pts_b,
+                    &bc_b,
+                    &sw_b,
+                    &a0_b,
+                    &v0_b,
+                    &p0_b,
+                    dims_tup,
+                    tank.dx,
+                    dt,
+                    steps,
+                    phys_raw,
+                    wave_raw,
+                    &sea_b,
+                    0,
+                    &pool_b,
+                    &slots_b,
+                    &coarse_b,
+                    bdims,
+                    bgeom,
+                    pose,
+                    foils,
+                    eps,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut pen = 0.0;
+            if opt_cfg.optimize_trim {
+                let dt_rel = trim_rad - base_trim_rad;
+                pen += 0.5 * opt_cfg.reg_weight * dt_rel * dt_rel;
+            }
+            if opt_cfg.optimize_shape {
+                pen += 0.5 * opt_cfg.reg_weight * (coeffs[0] * coeffs[0] + coeffs[1] * coeffs[1]);
+            }
+            Ok(fx + pen)
+        };
+
+        let (_, g0_vec, init_fx) = eval_obj_grad(&x0)?;
+        let fd_check = if opt_cfg.check_fd {
+            let rpt = verify_central_fd(&x0, &g0_vec, 1.0e-5, |x| eval_primal_obj(x))?;
+            Some(rpt)
+        } else {
+            None
+        };
+
+        let lbfgs_res = lbfgs_b_minimize(&x0, &bounds, &opt_cfg.lbfgs, |x| {
+            match eval_obj_grad(x) {
+                Ok((f, g, _)) if f.is_finite() && g.iter().all(|v| v.is_finite()) => Ok((f, g)),
+                Ok(_) => Ok((f64::INFINITY, vec![0.0; n_vars])),
+                Err(msg) if msg.contains("NOCONVERGE") => Ok((f64::INFINITY, vec![0.0; n_vars])),
+                Err(e) => Err(e),
+            }
+        })?;
+        let (_, _, opt_fx) = eval_obj_grad(&lbfgs_res.x)?;
+        let (opt_trim_rad, opt_coeffs) = unpack_vars(&lbfgs_res.x);
+        let (opt_pool, opt_coarse) = build_morphed(opt_coeffs);
+
+        let mut opt_brick = brick.clone();
+        if !opt_brick.pool.is_empty() {
+            opt_brick.pool = opt_pool.into_iter().map(|v| v as f32).collect();
+        }
+        opt_brick.coarse = opt_coarse.into_iter().map(|v| v as f32).collect();
+
+        let red_pct = if init_fx.abs() > 1.0e-9 {
+            100.0 * (init_fx - opt_fx) / init_fx.abs()
+        } else {
+            0.0
+        };
+        let report = FsiOptReport {
+            backend: rt.backend().to_string(),
+            n_cells,
+            steps,
+            initial_drag_fx_n: init_fx,
+            optimized_drag_fx_n: opt_fx,
+            drag_reduction_pct: red_pct,
+            initial_trim_deg: rigid.rpy0_deg[1],
+            optimized_trim_deg: opt_trim_rad.to_degrees(),
+            shape_coeffs_m: opt_coeffs,
+            lbfgs: lbfgs_res,
+            fd_check,
+        };
+        Ok((opt_brick, report))
     }
 
     /// Evaluates coupled 6-DOF rigid-body + two-phase cut-cell FSI rollout (`sk_evolve_two_level_6dof_f64`).
@@ -1495,4 +1917,101 @@ fn quat_to_euler_zyx(q: fg::Quat2x2_F64) -> [f64; 3] {
         sinp.atan2((1.0 - sinp * sinp).sqrt()),
         siny_cosp.atan2(cosy_cosp),
     ]
+}
+
+fn eval_fsi_modes(x: f64, x_mid: f64, half_len: f64) -> [f64; 2] {
+    let xi = (x - x_mid) / half_len.max(1.0e-6);
+    if xi.abs() >= 1.0 {
+        return [0.0; 2];
+    }
+    let w = (1.0 - xi * xi).powi(2);
+    [w * (xi * xi - 1.0 / 7.0), w * xi]
+}
+
+fn build_fsi_sdf_morph_basis(
+    brick: &SdfBrickArtifact,
+    pool_len: usize,
+) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let m = &brick.meta;
+    // Scan solid (`phi <= 0`) longitudinal bounds in the coarse grid so the C1 zero-integral
+    // modes vanish strictly at bow & stern; fall back to brick box if no coarse voxel is <= 0.
+    let [cnx, cny, cnz] = m.coarse.dims;
+    let (px, py, pz) = (cnx + 2, cny + 2, cnz + 2);
+    let mut x_lo = f64::INFINITY;
+    let mut x_hi = f64::NEG_INFINITY;
+    for ix in 0..px {
+        let x = m.coarse.origin[0] + ((ix as f64) - 1.0) * m.coarse.spacing[0];
+        let mut has_solid = false;
+        for iy in 0..py {
+            for iz in 0..pz {
+                let off = (ix * py + iy) * pz + iz;
+                if brick.coarse.get(off).copied().unwrap_or(1.0) <= 0.0 {
+                    has_solid = true;
+                    break;
+                }
+            }
+            if has_solid {
+                break;
+            }
+        }
+        if has_solid {
+            x_lo = x_lo.min(x);
+            x_hi = x_hi.max(x);
+        }
+    }
+    if !x_lo.is_finite() || !x_hi.is_finite() || x_hi <= x_lo {
+        x_lo = m.origin[0];
+        x_hi = m.origin[0] + ((m.dims[0].saturating_sub(1)) as f64) * m.spacing[0];
+    }
+    let x_mid = 0.5 * (x_lo + x_hi);
+    let half_len = (0.5 * (x_hi - x_lo)).max(0.1);
+
+    let mut pool_basis = vec![[0.0; 2]; pool_len];
+    if m.block_size > 0 && !brick.pool.is_empty() {
+        let bs = m.block_size;
+        let eb = bs + 2;
+        let blk_len = eb * eb * eb;
+        let [nbx, nby, nbz] = m.block_dims;
+        for bx in 0..nbx {
+            for by in 0..nby {
+                for bz in 0..nbz {
+                    let s_idx = (bx * nby + by) * nbz + bz;
+                    let slot = brick.slots.get(s_idx).copied().unwrap_or(-1);
+                    if slot < 0 {
+                        continue;
+                    }
+                    let base = (slot as usize) * blk_len;
+                    for lx in 0..eb {
+                        let x = m.origin[0] + ((bx * bs + lx) as f64 - 1.0) * m.spacing[0];
+                        let modes = eval_fsi_modes(x, x_mid, half_len);
+                        for ly in 0..eb {
+                            for lz in 0..eb {
+                                let off = base + (lx * eb + ly) * eb + lz;
+                                if off < pool_len {
+                                    pool_basis[off] = modes;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let [cnx, cny, cnz] = m.coarse.dims;
+    let (px, py, pz) = (cnx + 2, cny + 2, cnz + 2);
+    let mut coarse_basis = vec![[0.0; 2]; brick.coarse.len()];
+    for ix in 0..px {
+        let x = m.coarse.origin[0] + ((ix as f64) - 1.0) * m.coarse.spacing[0];
+        let modes = eval_fsi_modes(x, x_mid, half_len);
+        for iy in 0..py {
+            for iz in 0..pz {
+                let off = (ix * py + iy) * pz + iz;
+                if off < coarse_basis.len() {
+                    coarse_basis[off] = modes;
+                }
+            }
+        }
+    }
+    (pool_basis, coarse_basis)
 }

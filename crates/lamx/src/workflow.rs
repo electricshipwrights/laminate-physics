@@ -23,9 +23,9 @@ use lam_cfd::{
 };
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
-    HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve,
-    PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig, SteadyWaveField, TankGridSpec,
-    WavePolarConfig,
+    HullWaveOptConfig, HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig,
+    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig,
+    SteadyWaveField, TankGridSpec, WavePolarConfig,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
@@ -39,8 +39,8 @@ use lam_render::{
 use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use lam_seakeeping::{
-    FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
-    IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
+    FsiDomainKind, FsiOptConfig, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec,
+    HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
     SeakeepingWaveTankSolver, StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig,
     StripPolarConfig, StripSeakeepingSolver, WaveTankConfig, WaveTankHullKind,
     WaveTankIrregularSeaSpec, WaveTankWaveSpec, project_hullwave_to_vof_ic,
@@ -116,8 +116,8 @@ lamx schema workflow
 
 - **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
 - **Hydrostatics:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
-- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
-- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
+- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `hullwave.opt`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
+- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.fsi_opt`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
 - **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
@@ -708,6 +708,40 @@ pub enum WorkflowStep {
         csv: Option<PathBuf>,
     },
 
+    /// Optimize 3 smooth longitudinal hull SDF morph modes via `@grad` L-BFGS-B; binds optimized `SdfBrickArtifact` under `id`.
+    #[serde(rename = "hullwave.opt")]
+    HullwaveOpt {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        #[serde(default = "default_hw_speed")]
+        speed: f64,
+        #[serde(default)]
+        free_2dof: bool,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default = "default_hw_cpl")]
+        cells_per_len: usize,
+        #[serde(default = "default_hw_nz")]
+        nz: usize,
+        #[serde(default)]
+        h_depth: Option<f64>,
+        #[serde(default)]
+        wetted_area_m2: Option<f64>,
+        #[serde(default)]
+        waterline_length_m: Option<f64>,
+        #[serde(default = "default_hw_max_morph")]
+        max_morph_m: f64,
+        #[serde(default = "default_hw_reg")]
+        reg_weight: f64,
+        #[serde(default = "default_hw_opt_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
     /// Evaluate single-wing or multi-surface T-foil 3D vortex-lattice forces.
     #[serde(rename = "foil.eval")]
     FoilEval {
@@ -1071,6 +1105,40 @@ pub enum WorkflowStep {
         use_f32: bool,
         #[serde(default)]
         with_grad: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Optimize two-phase FSI drag wrt static trim angle and/or smooth hull SDF morph modes via `@grad` L-BFGS-B; binds optimized `SdfBrickArtifact` under `id`.
+    #[serde(rename = "seakeeping.fsi_opt")]
+    SeakeepingFsiOpt {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        #[serde(default = "default_fsi_opt_domain")]
+        domain: FsiDomainKind,
+        #[serde(default = "default_cab")]
+        cells_across_beam: usize,
+        #[serde(default = "default_fsi_opt_steps")]
+        steps: usize,
+        #[serde(default = "default_fsi_dt")]
+        dt: f64,
+        #[serde(default = "default_fsi_opt_speed")]
+        u_inf: f64,
+        #[serde(default = "default_true")]
+        optimize_trim: bool,
+        #[serde(default = "default_true")]
+        optimize_shape: bool,
+        #[serde(default = "default_fsi_opt_max_trim")]
+        max_trim_deg: f64,
+        #[serde(default = "default_fsi_opt_max_morph")]
+        max_morph_m: f64,
+        #[serde(default = "default_fsi_opt_reg")]
+        reg_weight: f64,
+        #[serde(default = "default_fsi_opt_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
         #[serde(default)]
         out: Option<PathBuf>,
     },
@@ -1692,6 +1760,7 @@ impl WorkflowStep {
             Self::HydroOpt { .. } => "hydro.opt",
             Self::HullwaveSteady { .. } => "hullwave.steady",
             Self::HullwavePolar { .. } => "hullwave.polar",
+            Self::HullwaveOpt { .. } => "hullwave.opt",
             Self::FoilEval { .. } => "foil.eval",
             Self::FoilOpt { .. } => "foil.opt",
             Self::FoilPolar { .. } => "foil.polar",
@@ -1704,6 +1773,7 @@ impl WorkflowStep {
             Self::SeakeepingStripOpt { .. } => "seakeeping.strip_opt",
             Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
             Self::SeakeepingFsi { .. } => "seakeeping.fsi",
+            Self::SeakeepingFsiOpt { .. } => "seakeeping.fsi_opt",
             Self::SeakeepingTank { .. } => "seakeeping.tank",
             Self::SeakeepingMultifidelity { .. } => "seakeeping.multifidelity",
             Self::LesTgv { .. } => "les.tgv",
@@ -1736,6 +1806,7 @@ impl WorkflowStep {
             | Self::HydroOpt { id, .. }
             | Self::HullwaveSteady { id, .. }
             | Self::HullwavePolar { id, .. }
+            | Self::HullwaveOpt { id, .. }
             | Self::FoilEval { id, .. }
             | Self::FoilOpt { id, .. }
             | Self::FoilPolar { id, .. }
@@ -1748,6 +1819,7 @@ impl WorkflowStep {
             | Self::SeakeepingStripOpt { id, .. }
             | Self::SeakeepingRollOpt { id, .. }
             | Self::SeakeepingFsi { id, .. }
+            | Self::SeakeepingFsiOpt { id, .. }
             | Self::SeakeepingTank { id, .. }
             | Self::SeakeepingMultifidelity { id, .. }
             | Self::LesTgv { id, .. }
@@ -1836,6 +1908,36 @@ fn default_video_width() -> u32 {
 }
 fn default_video_height() -> u32 {
     380
+}
+fn default_hw_max_morph() -> f64 {
+    0.04
+}
+fn default_hw_reg() -> f64 {
+    10.0
+}
+fn default_hw_opt_iters() -> usize {
+    12
+}
+fn default_fsi_opt_domain() -> FsiDomainKind {
+    FsiDomainKind::StreamChannel
+}
+fn default_fsi_opt_steps() -> usize {
+    6
+}
+fn default_fsi_opt_speed() -> f64 {
+    0.8
+}
+fn default_fsi_opt_max_trim() -> f64 {
+    4.0
+}
+fn default_fsi_opt_max_morph() -> f64 {
+    0.03
+}
+fn default_fsi_opt_reg() -> f64 {
+    5.0
+}
+fn default_fsi_opt_iters() -> usize {
+    10
 }
 
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
@@ -2099,7 +2201,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             brick: true,
             ..Default::default()
         },
-        WorkflowStep::HullwaveSteady { .. } => ProducedKinds {
+        WorkflowStep::HullwaveSteady { .. }
+        | WorkflowStep::HullwaveOpt { .. }
+        | WorkflowStep::SeakeepingFsiOpt { .. } => ProducedKinds {
             brick: true,
             wave_field: true,
             steady_wave_field: true,
@@ -2251,7 +2355,9 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::SdfInspect { brick, .. }
             | WorkflowStep::HullwaveSteady { brick, .. }
             | WorkflowStep::HullwavePolar { brick, .. }
+            | WorkflowStep::HullwaveOpt { brick, .. }
             | WorkflowStep::SeakeepingFsi { brick, .. }
+            | WorkflowStep::SeakeepingFsiOpt { brick, .. }
             | WorkflowStep::SeakeepingMultifidelity { brick, .. } => {
                 check_ref(brick, "brick")?;
             }
@@ -3096,6 +3202,59 @@ pub fn run_workflow(
                 })
             }
 
+            WorkflowStep::HullwaveOpt {
+                brick,
+                speed,
+                free_2dof,
+                mass_kg,
+                cells_per_len,
+                nz,
+                h_depth,
+                wetted_area_m2,
+                waterline_length_m,
+                max_morph_m,
+                reg_weight,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                let art = get_brick(brick, &slots)?;
+                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let opt_cfg = HullWaveOptConfig {
+                    steady: SteadyWaveConfig {
+                        speed: *speed,
+                        free_2dof: *free_2dof,
+                        mass_kg: *mass_kg,
+                        wetted_area_m2: *wetted_area_m2,
+                        waterline_length_m: *waterline_length_m,
+                        ..SteadyWaveConfig::default()
+                    },
+                    max_morph_m: *max_morph_m,
+                    reg_weight: *reg_weight,
+                    check_fd: *check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters: *max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                };
+                let solver = session.hullwave()?;
+                let (opt_brick, report) = solver.optimize_hull_shape(&tank, &art, &opt_cfg)?;
+                let brick_json = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    let jp = opt_brick.write_laminate(&dst)?;
+                    slot.brick_json_path = Some(jp.clone());
+                    Some(jp)
+                } else {
+                    None
+                };
+                slot.brick = Some(opt_brick);
+                json!({
+                    "report": report,
+                    "optimized_brick": brick_json,
+                })
+            }
+
             WorkflowStep::FoilEval {
                 preset,
                 wing,
@@ -3905,6 +4064,81 @@ pub fn run_workflow(
                     )?;
                     serde_json::to_value(&res).map_err(|e| e.to_string())?
                 }
+            }
+
+            WorkflowStep::SeakeepingFsiOpt {
+                brick,
+                domain,
+                cells_across_beam,
+                steps,
+                dt,
+                u_inf,
+                optimize_trim,
+                optimize_shape,
+                max_trim_deg,
+                max_morph_m,
+                reg_weight,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                let art = get_brick(brick, &slots)?;
+                let tank = FsiTankSpec::auto_for_brick(&art, *cells_across_beam, *domain);
+                let phys = FsiPhysSpec {
+                    u_inf: *u_inf,
+                    grav_z: if *domain == FsiDomainKind::StreamChannel {
+                        0.0
+                    } else {
+                        9.81
+                    },
+                    ..FsiPhysSpec::default()
+                };
+                let wave = FsiWaveSpec::default();
+                let x_mid = art.meta.origin[0]
+                    + 0.5 * ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
+                let rigid = FsiRigidSpec {
+                    cg0: [x_mid, 0.0, 0.0],
+                    pivot: [x_mid, 0.0, 0.0],
+                    ..FsiRigidSpec::default()
+                };
+                let opt_cfg = FsiOptConfig {
+                    optimize_trim: *optimize_trim,
+                    optimize_shape: *optimize_shape,
+                    max_trim_deg: *max_trim_deg,
+                    max_morph_m: *max_morph_m,
+                    reg_weight: *reg_weight,
+                    check_fd: *check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters: *max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                };
+                let solver = session.fsi(false)?;
+                let (opt_brick, report) = solver.optimize_fsi_drag(
+                    &tank,
+                    &art,
+                    &rigid,
+                    &phys,
+                    &wave,
+                    *dt,
+                    *steps as i32,
+                    None,
+                    &opt_cfg,
+                )?;
+                let brick_json = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    let jp = opt_brick.write_laminate(&dst)?;
+                    slot.brick_json_path = Some(jp.clone());
+                    Some(jp)
+                } else {
+                    None
+                };
+                slot.brick = Some(opt_brick);
+                json!({
+                    "report": report,
+                    "optimized_brick": brick_json,
+                })
             }
 
             WorkflowStep::SeakeepingTank {
