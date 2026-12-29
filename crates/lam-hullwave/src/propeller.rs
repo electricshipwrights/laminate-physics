@@ -1,5 +1,5 @@
 //! Differentiable marine propeller VLM (`lam_hullwave/prop_vlm_grad.lay`) and closed outward-CCW
-//! 3D blade CAD surface & STL mesh generator (`lam_hullwave/prop_cad.lay`).
+//! 3D blade CAD surface & STL mesh generator (`lam_cad/prop_cad.lay`).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;

@@ -116,7 +116,7 @@ jobs:
           - name: lam_hydro
             target: //lam_hydro:hydrostatics_grad_test
           - name: lam_hydro-hull-cad
-            target: //lam_hydro:hull_cad_grad_test
+            target: //lam_cad:hull_cad_grad_test
           - name: lam_hydro-hull-roll-opt
             target: //lam_hydro:hull_roll_opt_grad_test
           - name: lam_froude

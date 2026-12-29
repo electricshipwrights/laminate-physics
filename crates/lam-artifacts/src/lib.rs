@@ -359,7 +359,7 @@ impl VbsHullSpec {
         k
     }
 
-    /// Analytic 4x4 flat-sided wedge hull matching `lam_hydro/hull_cad.guide.md`.
+    /// Analytic 4x4 flat-sided wedge hull matching `lam_cad/hull_cad.guide.md`.
     pub fn wedge(length: f64, half_beam: f64, draft: f64) -> Self {
         let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let mut constraints = Vec::with_capacity(16);
