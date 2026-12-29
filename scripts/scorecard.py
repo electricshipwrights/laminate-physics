@@ -642,6 +642,12 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     bad_split = sorted({c.val_split for c in checks if c.val_split and c.val_split not in reg.VAL_SPLITS})
     if bad_split:
         errors.append(f"unknown val_split: {', '.join(bad_split)}")
+    missing_split = sorted({c.id for c in checks if c.vv_category == reg.VV_VALIDATION and not (c.val_split or suite.val_split)})
+    if missing_split:
+        errors.append(f"missing val_split on empirical validation checks: {', '.join(missing_split[:5])}")
+    stray_split = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.val_split})
+    if stray_split:
+        errors.append(f"val_split set on non-empirical checks: {', '.join(stray_split[:5])}")
     if errors:
         prev = entry.get("extract_error")
         joined = "; ".join(errors)
