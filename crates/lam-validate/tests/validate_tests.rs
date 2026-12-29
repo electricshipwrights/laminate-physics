@@ -1,23 +1,27 @@
 use lam_rt::{Backend, Runtime};
-use lam_validate::{ValidateOptions, list_suites, resolve_repo_root, run_suite};
+use lam_validate::{ValidateOptions, list_suites, max_or_nan, resolve_repo_root, run_suite};
 
-fn metal_available() -> bool {
-    match Runtime::new(Backend::Metal) {
-        Ok(_) => true,
-        Err(e) => {
-            if std::env::var("LAMX_REQUIRE_METAL").as_deref() == Ok("1") {
-                panic!("LAMX_REQUIRE_METAL=1 but Backend::Metal failed to initialize: {e}");
-            }
-            false
-        }
+fn run_metal_benches() -> bool {
+    if std::env::var("LAMX_REQUIRE_METAL").as_deref() != Ok("1") {
+        return false;
     }
+    Runtime::new(Backend::Metal)
+        .expect("LAMX_REQUIRE_METAL=1 but Backend::Metal failed to initialize");
+    true
+}
+
+#[test]
+fn max_or_nan_propagates_nan() {
+    assert!(max_or_nan(0.0, f64::NAN).is_nan());
+    assert!(max_or_nan(f64::NAN, 0.0).is_nan());
+    assert_eq!(max_or_nan(1.5, 2.5), 2.5);
 }
 
 #[test]
 fn validate_hydro_m1_and_self_propulsion_and_strip() {
     let root = resolve_repo_root(None).expect("resolve repo root");
     assert!(list_suites().len() >= 4);
-    let has_metal = metal_available();
+    let has_metal = run_metal_benches();
 
     for suite_id in ["hydro_m1", "self_propulsion", "strip"] {
         let bench_gpu = has_metal && matches!(suite_id, "strip" | "self_propulsion");

@@ -6,7 +6,7 @@ use lam_hydro::{EquilibriumConfig, HydrostaticsSolver};
 use lam_rt::Runtime;
 use serde_json::{Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json};
+use crate::{CheckLine, ValidateOptions, load_json, max_or_nan};
 
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
     let rt = Runtime::new(opts.backend).map_err(|e| e.to_string())?;
@@ -109,10 +109,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let v_sc = b_sc["V_exact_m3"].as_f64().unwrap();
     let zcb_sc = b_sc["zCB_exact_m"].as_f64().unwrap();
     let bml_sc = b_sc["BML_exact_m"].as_f64().unwrap();
-    let h2a_err = ((res_b.volume - v_sc).abs() / v_sc)
-        .max((res_b.cb[2] - zcb_sc).abs() / zcb_sc.abs())
-        .max((res_b.bm_l - bml_sc).abs() / bml_sc);
-    let h2a_ok = h2a_err < 1.0e-10;
+    let h2a_err = max_or_nan(
+        max_or_nan(
+            (res_b.volume - v_sc).abs() / v_sc,
+            (res_b.cb[2] - zcb_sc).abs() / zcb_sc.abs(),
+        ),
+        (res_b.bm_l - bml_sc).abs() / bml_sc,
+    );
+    let h2a_ok = h2a_err.is_finite() && h2a_err < 1.0e-10;
     let h2a_msg = format!("H2a Scribanti Box Barge M1 hydrostatics: max_rel_err={h2a_err:.2e} (<1e-10)");
     checks.push(if h2a_ok { CheckLine::pass(h2a_msg) } else { CheckLine::fail(h2a_msg) });
 
@@ -136,7 +140,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             },
         )?;
         let rel = (eq.gz - gz_exact).abs() / gz_exact;
-        max_gz_rel = max_gz_rel.max(rel);
+        max_gz_rel = max_or_nan(max_gz_rel, rel);
         gz_rows.push(json!({
             "heel_deg": heel_deg,
             "gz_pred": eq.gz,
@@ -144,7 +148,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "rel_err": rel,
         }));
     }
-    let h2b_ok = max_gz_rel < scribanti_tol;
+    let h2b_ok = max_gz_rel.is_finite() && max_gz_rel < scribanti_tol;
     let h2b_msg = format!(
         "H2b Scribanti wall-sided GZ (5-25 deg): max_rel_err={max_gz_rel:.2e} (<{scribanti_tol:.1e})"
     );
@@ -157,7 +161,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "z_cb": res_w.cb[2],
             "bm_l": res_w.bm_l,
             "awp_grad": awp_w,
-            "max_poly_rel_err": ev_w.max(ez_w).max(eb_w).max(eawp_w),
+            "max_poly_rel_err": max_or_nan(max_or_nan(ev_w, ez_w), max_or_nan(eb_w, eawp_w)),
         },
         "scribanti_box_barge": {
             "m1_max_rel_err": h2a_err,

@@ -16,7 +16,7 @@ use lam_hullwave::{SelfPropulsionSolver, self_propulsion_gen as sp};
 use lam_rt::{Backend, Runtime};
 use serde_json::{Map, Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json, polyfit_quad, round_dp};
+use crate::{CheckLine, ValidateOptions, load_json, max_or_nan, polyfit_quad, round_dp};
 
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
     let rt = Runtime::new(opts.backend).map_err(|e| e.to_string())?;
@@ -309,8 +309,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let t_sw_err = (t_sw - t_target).abs() / t_target;
     let q_sw_err = (q_sw - q_target).abs() / q_target;
 
-    let disk_ok =
-        t_rel_err < 1.0e-12 && q_rel_err < 1.0e-12 && t_sw_err < 1.0e-12 && q_sw_err < 1.0e-12;
+    let disk_ok = t_rel_err.is_finite()
+        && q_rel_err.is_finite()
+        && t_sw_err.is_finite()
+        && q_sw_err.is_finite()
+        && t_rel_err < 1.0e-12
+        && q_rel_err < 1.0e-12
+        && t_sw_err < 1.0e-12
+        && q_sw_err < 1.0e-12;
     let disk_msg = format!(
         "202,752-cell actuator-disk conservation: T_err={t_rel_err:.2e} (sw={t_sw_err:.2e}), Q_err={q_rel_err:.2e} (sw={q_sw_err:.2e})"
     );
@@ -320,19 +326,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         CheckLine::fail(disk_msg)
     });
 
-    results.insert(
-        "actuator_disk_conservation".to_string(),
-        json!({
-            "n_cells": n_cells,
-            "active_cells": round_dp(smp.activeW, 1),
-            "thrust_rel_err": t_rel_err,
-            "torque_rel_err": q_rel_err,
-            "seawater_1025_thrust_rel_err": t_sw_err,
-            "seawater_1025_torque_rel_err": q_sw_err,
-            "c99_sample_ms": round_dp(smp_ms, 3),
-            "c99_inject_ms": round_dp(inj_ms, 3),
-        }),
-    );
+    let (smp_key, inj_key) = if backend_name == "cpu" {
+        ("c99_sample_ms", "c99_inject_ms")
+    } else {
+        ("metal_sample_ms", "metal_inject_ms")
+    };
+    let mut disk_obj = Map::new();
+    disk_obj.insert("n_cells".to_string(), json!(n_cells));
+    disk_obj.insert("active_cells".to_string(), json!(round_dp(smp.activeW, 1)));
+    disk_obj.insert("thrust_rel_err".to_string(), json!(t_rel_err));
+    disk_obj.insert("torque_rel_err".to_string(), json!(q_rel_err));
+    disk_obj.insert("seawater_1025_thrust_rel_err".to_string(), json!(t_sw_err));
+    disk_obj.insert("seawater_1025_torque_rel_err".to_string(), json!(q_sw_err));
+    disk_obj.insert(smp_key.to_string(), json!(round_dp(smp_ms, 3)));
+    disk_obj.insert(inj_key.to_string(), json!(round_dp(inj_ms, 3)));
+    results.insert("actuator_disk_conservation".to_string(), Value::Object(disk_obj));
 
     // --- 4. Closed-Loop Multi-Step Positional PI Governor Convergence & dt-Invariance ---
     let gov_p = sp::SpGovernorParams {
@@ -374,8 +382,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     gov_p,
                 )
                 .map_err(|e| e.to_string())?;
-            max_mom_res = max_mom_res.max((go.vaEst + go.uInd - u_disk_live).abs());
-            max_j_res = max_j_res.max((go.jAdv - go.vaEst / (n_cur * dp_jbc)).abs());
+            max_mom_res = max_or_nan(max_mom_res, (go.vaEst + go.uInd - u_disk_live).abs());
+            max_j_res = max_or_nan(max_j_res, (go.jAdv - go.vaEst / (n_cur * dp_jbc)).abs());
             n_cur = go.nNext;
             int_cur = go.intErrNext;
             if (((step + 1) as f64) * dt_step - 1.0).abs() < 0.5 * dt_step {
@@ -390,7 +398,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let (f_n1, f_nfin, f_err, f_mom, f_j) = run_closed_loop(0.005)?;
     let dt_inv_1s = (c_n1 - f_n1).abs();
     let dt_inv_fin = (c_nfin - f_nfin).abs();
-    let gov_ok = c_err < 1.0e-4
+    let gov_ok = c_err.is_finite()
+        && f_err.is_finite()
+        && c_mom.is_finite()
+        && f_mom.is_finite()
+        && c_j.is_finite()
+        && f_j.is_finite()
+        && dt_inv_1s.is_finite()
+        && dt_inv_fin.is_finite()
+        && c_err < 1.0e-4
         && f_err < 1.0e-4
         && c_mom < 1.0e-13
         && f_mom < 1.0e-13
@@ -478,12 +494,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
         let mut max_diff = 0.0_f64;
         for (a, b) in cpu_vel.as_slice().iter().zip(mtl_slice.as_slice().iter()) {
-            max_diff = max_diff
-                .max((a.x - b.x).abs())
-                .max((a.y - b.y).abs())
-                .max((a.z - b.z).abs());
+            max_diff = max_or_nan(max_diff, (a.x - b.x).abs());
+            max_diff = max_or_nan(max_diff, (a.y - b.y).abs());
+            max_diff = max_or_nan(max_diff, (a.z - b.z).abs());
         }
-        let gpu_ok = max_diff < 1.0e-12;
+        let gpu_ok = max_diff.is_finite() && max_diff < 1.0e-12;
         let gpu_msg = format!(
             "202,752-cell Metal GPU sp_disk_inject_f64: GPU={gpu_ms:.3} ms vs C99={c99_ms:.3} ms (max_diff={max_diff:.2e} < 1e-12)"
         );

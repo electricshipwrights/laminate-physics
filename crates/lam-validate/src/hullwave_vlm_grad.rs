@@ -9,6 +9,11 @@
 //!   - Test 5: Multi-foil primal parity vs single-wing, main-to-aft downwash, & `dMy/dAlpha` FD parity.
 //!   - Test 6: Exhaustive 80-coord 3-surface central-FD vs `.vjp` parity across all 3 image modes.
 //!   - Test 7: Constrained 35.0 kt 3-surface T-foil + stabilizer + strut `@grad` co-design.
+//!
+//! Note: Unlike `scripts/validate_hullwave_vlm_grad.py`, this native Rust runner omits the
+//! independent NumPy primal-oracle cross-checks from sub-tests 1b and 5b (`solve_steady_vlm_grad_ref`
+//! and `solve_multifoil_vlm_grad_ref`), while keeping all analytical lifting-line, physical ordering,
+//! single-vs-multi parity, finite-difference VJP, and `@grad` optimization checks.
 
 use std::f64::consts::PI;
 
@@ -19,7 +24,7 @@ use lam_hullwave::{
 use lam_rt::Runtime;
 use serde_json::{Value, json};
 
-use crate::{CheckLine, ValidateOptions};
+use crate::{CheckLine, ValidateOptions, max_or_nan};
 
 fn linspace(start: f64, end: f64, n: usize) -> Vec<f64> {
     if n <= 1 {
@@ -311,11 +316,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 let fd = (dot_wing_metrics(&cot2, &mp) - dot_wing_metrics(&cot2, &mm)) / (2.0 * eps);
                 let ad = gvec[idx];
                 let rel = (ad - fd).abs() / fd.abs().max(1.0);
-                t2_max_rel = t2_max_rel.max(rel);
+                t2_max_rel = max_or_nan(t2_max_rel, rel);
             }
         }
     }
-    let t2_ok = t2_max_rel < 1.0e-5;
+    let t2_ok = t2_max_rel.is_finite() && t2_max_rel < 1.0e-5;
     let t2_msg = format!("Test 2 54-coord single-wing FD vs .vjp (3 image modes): max_rel={t2_max_rel:.2e} (<1e-5)");
     checks.push(if t2_ok { CheckLine::pass(t2_msg) } else { CheckLine::fail(t2_msg) });
 
@@ -497,10 +502,16 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let m5_s = solver.eval_wing(&w5, &fl5_1)?;
     let sys5_1 = FoilSystemSpec::from_wing(&w5, 0.0)?;
     let m5_m = solver.eval_multifoil(&sys5_1, &fl5_1)?;
-    let rel5_1 = ((m5_m.lift_n - m5_s.lift_n).abs() / m5_s.lift_n.abs().max(1.0))
-        .max((m5_m.drag_i_n - m5_s.drag_i_n).abs() / m5_s.drag_i_n.abs().max(1.0))
-        .max((m5_m.m_root_nm - m5_s.m_root_nm).abs() / m5_s.m_root_nm.abs().max(1.0))
-        .max((m5_m.s_ref_m2 - m5_s.s_ref_m2).abs() / m5_s.s_ref_m2.abs().max(1.0));
+    let rel5_1 = max_or_nan(
+        max_or_nan(
+            (m5_m.lift_n - m5_s.lift_n).abs() / m5_s.lift_n.abs().max(1.0),
+            (m5_m.drag_i_n - m5_s.drag_i_n).abs() / m5_s.drag_i_n.abs().max(1.0),
+        ),
+        max_or_nan(
+            (m5_m.m_root_nm - m5_s.m_root_nm).abs() / m5_s.m_root_nm.abs().max(1.0),
+            (m5_m.s_ref_m2 - m5_s.s_ref_m2).abs() / m5_s.s_ref_m2.abs().max(1.0),
+        ),
+    );
 
     let surf_main5 = FoilSurfaceSpec {
         surface_id: 0,
@@ -593,9 +604,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let mm = solver.eval_multifoil(&sys5_3, &flm)?;
         let dmy_fd = (mp.pitch_m_nm - mm.pitch_m_nm) / (2.0 * eps_a_rad);
         let rel = (m0.d_my_d_alpha_nm_rad - dmy_fd).abs() / dmy_fd.abs().max(1.0);
-        max_stab_rel = max_stab_rel.max(rel);
+        max_stab_rel = max_or_nan(max_stab_rel, rel);
     }
-    let t5_ok = rel5_1 < 1.0e-12 && downwash_loss > 0.15 * l_aft5 && max_stab_rel < 1.0e-7;
+    let t5_ok = rel5_1.is_finite()
+        && downwash_loss.is_finite()
+        && max_stab_rel.is_finite()
+        && rel5_1 < 1.0e-12
+        && downwash_loss > 0.15 * l_aft5
+        && max_stab_rel < 1.0e-7;
     let t5_msg = format!(
         "Test 5 Multi-foil parity={rel5_1:.2e}, downwash_loss={downwash_loss:.1} N (>{:.1}), dMy/da_rel={max_stab_rel:.2e}",
         0.15 * l_aft5
@@ -711,13 +727,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     let fd = (dot_multi_metrics(&cot6, &mp) - dot_multi_metrics(&cot6, &mm)) / (2.0 * eps);
                     let ad = gvec[flat_idx];
                     let rel = (ad - fd).abs() / fd.abs().max(1.0);
-                    t6_max_rel = t6_max_rel.max(rel);
+                    t6_max_rel = max_or_nan(t6_max_rel, rel);
                 }
                 flat_idx += 1;
             }
         }
     }
-    let t6_ok = t6_max_rel < 1.0e-5;
+    let t6_ok = t6_max_rel.is_finite() && t6_max_rel < 1.0e-5;
     let t6_msg = format!("Test 6 80-coord 3-surface FD vs .vjp (3 image modes): max_rel={t6_max_rel:.2e} (<1e-5)");
     checks.push(if t6_ok { CheckLine::pass(t6_msg) } else { CheckLine::fail(t6_msg) });
 

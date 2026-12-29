@@ -18,7 +18,7 @@ use lam_rt::{Backend, Runtime};
 use lam_seakeeping::{StripSeakeepingSolver, seakeeping_strip_gen as sg};
 use serde_json::{Map, Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json, round_dp, trapz};
+use crate::{CheckLine, ValidateOptions, load_json, max_or_nan, round_dp, trapz};
 
 fn build_wigley_stations(
     length: f64,
@@ -661,11 +661,16 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let pslam_ref = (-(ves_s175.zBowDraft * ves_s175.zBowDraft) / (2.0 * m0_rel_ref)
         - (ves_s175.vSlamCrit * ves_s175.vSlamCrit) / (2.0 * m2_rel_ref))
         .exp();
-    let spec_parity_err = (resp_s175.rmsHeave - m0_h_ref.sqrt())
-        .abs()
-        .max((resp_s175.rmsBowAccelG - m4_bow_ref.sqrt() / 9.81).abs())
-        .max((resp_s175.rawMeanN - raw_x_ref).abs() / raw_x_ref.abs().max(1.0))
-        .max((resp_s175.pSlam - pslam_ref).abs());
+    let spec_parity_err = max_or_nan(
+        max_or_nan(
+            (resp_s175.rmsHeave - m0_h_ref.sqrt()).abs(),
+            (resp_s175.rmsBowAccelG - m4_bow_ref.sqrt() / 9.81).abs(),
+        ),
+        max_or_nan(
+            (resp_s175.rawMeanN - raw_x_ref).abs() / raw_x_ref.abs().max(1.0),
+            (resp_s175.pSlam - pslam_ref).abs(),
+        ),
+    );
 
     // Pure beam-sea irregular wave longitudinal R_aw_x vanishing check
     let q_beam_ir: Vec<sg::StripWaveQuery> = q_irreg[..12]
@@ -691,7 +696,9 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         .map_err(|e| e.to_string())?;
 
     let irreg_ok = (hs_rec - 5.0).abs() < 1.0e-12
+        && spec_parity_err.is_finite()
         && spec_parity_err < 1.0e-12
+        && resp_beam.rawMeanN.is_finite()
         && resp_beam.rawMeanN.abs() < 1.0e-9;
     let irreg_msg = format!(
         "S-175 short-crested SS-6 ({n_bins} bins, {ir_ms:.2} ms): Hs={hs_rec:.6} m, parity={spec_parity_err:.2e}, beam_Raw_x={:.2e} N",
@@ -703,22 +710,24 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         CheckLine::fail(irreg_msg)
     });
 
-    results.insert(
-        "s175_irregular_ss6".to_string(),
-        json!({
-            "n_bins": n_bins,
-            "c99_ms": round_dp(ir_ms, 3),
-            "spectral_python_parity_err": spec_parity_err,
-            "hs_check_m": round_dp(hs_rec, 6),
-            "rms_heave_m": round_dp(resp_s175.rmsHeave, 4),
-            "rms_pitch_deg": round_dp(resp_s175.rmsPitchDeg, 3),
-            "rms_roll_deg": round_dp(resp_s175.rmsRollDeg, 3),
-            "rms_bow_accel_g": round_dp(resp_s175.rmsBowAccelG, 4),
-            "raw_mean_x_kN": round_dp(resp_s175.rawMeanN / 1.0e3, 2),
-            "p_bow_emerge": round_dp(resp_s175.pBowEmerge, 5),
-            "p_slam": round_dp(resp_s175.pSlam, 6),
-        }),
-    );
+    let timing_key = if backend_name == "cpu" {
+        "c99_ms"
+    } else {
+        "metal_ms"
+    };
+    let mut irreg_obj = Map::new();
+    irreg_obj.insert("n_bins".to_string(), json!(n_bins));
+    irreg_obj.insert(timing_key.to_string(), json!(round_dp(ir_ms, 3)));
+    irreg_obj.insert("spectral_python_parity_err".to_string(), json!(spec_parity_err));
+    irreg_obj.insert("hs_check_m".to_string(), json!(round_dp(hs_rec, 6)));
+    irreg_obj.insert("rms_heave_m".to_string(), json!(round_dp(resp_s175.rmsHeave, 4)));
+    irreg_obj.insert("rms_pitch_deg".to_string(), json!(round_dp(resp_s175.rmsPitchDeg, 3)));
+    irreg_obj.insert("rms_roll_deg".to_string(), json!(round_dp(resp_s175.rmsRollDeg, 3)));
+    irreg_obj.insert("rms_bow_accel_g".to_string(), json!(round_dp(resp_s175.rmsBowAccelG, 4)));
+    irreg_obj.insert("raw_mean_x_kN".to_string(), json!(round_dp(resp_s175.rawMeanN / 1.0e3, 2)));
+    irreg_obj.insert("p_bow_emerge".to_string(), json!(round_dp(resp_s175.pBowEmerge, 5)));
+    irreg_obj.insert("p_slam".to_string(), json!(round_dp(resp_s175.pSlam, 6)));
+    results.insert("s175_irregular_ss6".to_string(), Value::Object(irreg_obj));
 
     // --- 5. Optional Live Apple Silicon Metal GPU 1,024-Query RAO Polar Benchmark ---
     if opts.bench_gpu {
@@ -787,10 +796,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let va = rao_hit_array(a);
             let vb = rao_hit_array(b);
             for (x, y) in va.iter().zip(vb.iter()) {
-                max_diff = max_diff.max((x - y).abs());
+                max_diff = max_or_nan(max_diff, (x - y).abs());
             }
         }
-        let gpu_ok = max_diff < 1.0e-9;
+        let gpu_ok = max_diff.is_finite() && max_diff < 1.0e-9;
         let gpu_msg = format!(
             "1,024-pt RAO polar Metal GPU={gpu_ms:.3} ms vs C99={c99_ms:.3} ms (max_diff={max_diff:.2e} < 1e-9)"
         );

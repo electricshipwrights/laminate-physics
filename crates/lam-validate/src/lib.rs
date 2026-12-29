@@ -146,8 +146,8 @@ pub fn find_suite(id: &str) -> Option<&'static SuiteInfo> {
 }
 
 /// Resolves the repository root containing `validation/baselines.json`.
-/// Checks an explicit override first, then walks up from the current directory,
-/// and also checks Bazel's `TEST_SRCDIR` runfiles layout when running under `bazel test`.
+/// Checks an explicit override first, then Bazel's `BUILD_WORKSPACE_DIRECTORY` (`bazel run`),
+/// then walks up from the current directory, and finally checks `TEST_SRCDIR` (`bazel test`).
 pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         if p.join("validation/baselines.json").is_file() {
@@ -157,6 +157,13 @@ pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
             "repo root `{}` does not contain validation/baselines.json",
             p.display()
         ));
+    }
+
+    if let Ok(ws) = std::env::var("BUILD_WORKSPACE_DIRECTORY") {
+        let p = PathBuf::from(ws);
+        if p.join("validation/baselines.json").is_file() {
+            return Ok(p);
+        }
     }
 
     if let Ok(cwd) = std::env::current_dir() {
@@ -229,6 +236,18 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         checks,
         json_result,
     })
+}
+
+/// Propagating max that preserves `NaN` instead of IEEE 754 `maxNum` swallowing it.
+#[inline]
+pub fn max_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
 }
 
 pub(crate) fn load_json(root: &Path, rel: &str) -> Result<Value, String> {

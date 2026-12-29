@@ -167,9 +167,42 @@ def script_closure(script: str) -> list[str]:
 
 
 _SOLVER_EXTS = (".lam", ".lay")
+_RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
+    "hydro": ("crates/lam-hydro/src",),
+    "hullwave": ("crates/lam-hullwave/src",),
+    "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src"),
+    "prop": ("crates/lam-hullwave/src",),
+    "strip": ("crates/lam-seakeeping/src",),
+    "les": ("crates/lam-cfd/src",),
+    "interfoam": ("crates/lam-cfd/src",),
+    "seakeeping": ("crates/lam-seakeeping/src",),
+    "sk_ad": ("crates/lam-seakeeping/src",),
+    "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
+}
 
 
-def source_files(suite: Suite) -> list[str]:
+def rust_source_files(suite: Suite) -> list[str]:
+    """Repo-relative Rust sources that affect a `rust_suite` run via `lamx validate`."""
+    if not suite.rust_suite:
+        return []
+    files: set[str] = set()
+    for candidate in (
+        "crates/lam-validate/src/lib.rs",
+        f"crates/lam-validate/src/{suite.rust_suite}.rs",
+        "crates/lamx/src/main.rs",
+    ):
+        if os.path.isfile(_abs(candidate)):
+            files.add(candidate)
+    for rel_dir in _RUST_SOLVER_DIRS.get(suite.solver, ()):
+        full_dir = _abs(rel_dir)
+        if os.path.isdir(full_dir):
+            for root, dirs, names in os.walk(full_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
+                files.update(os.path.relpath(os.path.join(root, n), REPO) for n in names if n.endswith(".rs"))
+    return sorted(f.replace(os.sep, "/") for f in files)
+
+
+def source_files(suite: Suite, runner: str = "python") -> list[str]:
     """Repo-relative files a suite's numbers depend on: solver sources, the runner and the modules it
     imports, the compiler pin, and the literature files the runner names."""
     files: set[str] = set()
@@ -182,6 +215,8 @@ def source_files(suite: Suite) -> list[str]:
             files.add(src)
     closure = script_closure(suite.script)
     files.update(closure)
+    if runner == "rust":
+        files.update(rust_source_files(suite))
     chunks = []
     for p in closure:
         with open(_abs(p), encoding="utf-8") as f:
@@ -193,6 +228,25 @@ def source_files(suite: Suite) -> list[str]:
             if f'"{bname}"' in text or f"'{bname}'" in text:
                 files.add(os.path.relpath(ref_file, REPO))
     return sorted(f.replace(os.sep, "/") for f in files)
+
+
+def lamx_stale_sources(lamx_bin: str, suite: Suite) -> list[str]:
+    """Return tracked solver/Rust sources newer than `lamx_bin` (following symlinks)."""
+    try:
+        bin_mtime = os.path.getmtime(os.path.realpath(lamx_bin))
+    except OSError:
+        return []
+    stale: list[str] = []
+    for rel in source_files(suite, runner="rust"):
+        # Only kernel sources, crate sources, and the compiler pin are compiled into `lamx`.
+        if not (rel.endswith((".lam", ".lay", ".rs")) or rel == "laminate.toml"):
+            continue
+        try:
+            if os.path.getmtime(_abs(rel)) > bin_mtime + 1e-6:
+                stale.append(rel)
+        except OSError:
+            continue
+    return stale
 
 
 def _sha256(rel_path: str) -> str:
@@ -214,11 +268,11 @@ def baseline_sections(suite: Suite) -> list[str]:
     return sorted(k for k, v in _load(BASELINES).items() if isinstance(v, dict) and k != "scorecard_targets" and (f'"{k}"' in text or f"'{k}'" in text))
 
 
-def sources_digest(suite: Suite) -> str:
+def sources_digest(suite: Suite, runner: str = "python") -> str:
     """One hash over the content of `source_files(suite)` and `baseline_sections(suite)`. It, not the
     commit, says what a run measured, so it holds for uncommitted edits and in shallow clones."""
     h = hashlib.sha256()
-    for path in source_files(suite):
+    for path in source_files(suite, runner=runner):
         h.update(f"{path}\0{_sha256(path)}\n".encode())
     sections = baseline_sections(suite)
     if sections:
@@ -228,12 +282,12 @@ def sources_digest(suite: Suite) -> str:
     return h.hexdigest()[:20]
 
 
-def sources_dirty(suite: Suite) -> bool:
+def sources_dirty(suite: Suite, runner: str = "python") -> bool:
     """Whether what the suite measures differs from the commit in `git_sha`: an uncommitted edit to one of
     its source files, or to one of the baselines.json sections it reads."""
     if _git("rev-parse", "--is-inside-work-tree") != "true":
         return False
-    if _git("status", "--porcelain", "--", *source_files(suite)):
+    if _git("status", "--porcelain", "--", *source_files(suite, runner=runner)):
         return True
     sections = baseline_sections(suite)
     if not sections:
@@ -348,17 +402,38 @@ def run_suite(
     runner: str = "python",
     lamx_bin: str | None = None,
 ) -> dict:
+    effective_runner = runner
+    if suite.rust_suite and lamx_bin and runner in ("rust", "auto"):
+        stale = lamx_stale_sources(lamx_bin, suite)
+        if stale:
+            shown = ", ".join(stale[:3]) + (f" (+{len(stale) - 3} more)" if len(stale) > 3 else "")
+            if runner == "rust":
+                raise RuntimeError(
+                    f"lamx binary `{lamx_bin}` is older than modified source(s) for `{suite.id}`: {shown}. "
+                    "Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` before running `--runner rust`."
+                )
+            print(
+                f"      note: lamx binary is older than {shown}; falling back to Python for {suite.id} "
+                "(rebuild `//crates/lamx:lamx` to use Rust)",
+                file=sys.stderr,
+            )
+            effective_runner = "python"
+
+    cmd = suite_command(suite, runner=effective_runner, lamx_bin=lamx_bin)
+    used_rust = bool(cmd and lamx_bin and cmd[0] == lamx_bin)
+    source_runner = "rust" if used_rust else "python"
     meta = {
         "suite": suite.id,
         "started_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git_sha": _git("rev-parse", "HEAD"),
-        "sources_dirty": sources_dirty(suite),
-        "sources_digest": sources_digest(suite),
+        "sources_dirty": sources_dirty(suite, runner=source_runner),
+        "sources_digest": sources_digest(suite, runner=source_runner),
         "lam_pin": lam_pin(),
-        "lam_bin_pinned": pinned,
+        "lam_bin_pinned": False if used_rust else pinned,
         "host": host,
     }
-    cmd = suite_command(suite, runner=runner, lamx_bin=lamx_bin)
+    if used_rust:
+        meta["runner"] = "rust"
     if cmd is None:
         reason = "missing lamx binary (build //crates/lamx:lamx or set LAMX_BIN)" if (runner == "rust" and suite.rust_suite) else "needs Apple Metal"
         return {**meta, "status": "skipped", "skip_reason": reason}
@@ -366,7 +441,6 @@ def run_suite(
     if lacking:
         return {**meta, "status": "skipped", "skip_reason": f"missing baked bricks: {', '.join(lacking)} (see validation/bricks/README.md)"}
 
-    used_rust = bool(lamx_bin) and cmd[0] == lamx_bin
     meta["command"] = " ".join(["lamx" if used_rust else "python3", *cmd[1:]])
     os.makedirs(_abs(LOGS_DIR), exist_ok=True)
     os.makedirs(_abs(RAW_DIR), exist_ok=True)
@@ -460,13 +534,26 @@ def cmd_run(args) -> int:
         return 0
     runner = getattr(args, "runner", "python")
     lamx_bin = resolve_lamx_bin() if runner in ("rust", "auto") else None
-    if runner == "rust" and any(s.rust_suite for s in suites) and not lamx_bin:
-        raise SystemExit("`--runner rust` requested, but `lamx` binary was not found (build //crates/lamx:lamx or set LAMX_BIN)")
-    need_python = any(not (s.rust_suite and (runner == "rust" or (runner == "auto" and lamx_bin))) for s in suites)
+    if runner == "rust" and any(s.rust_suite for s in suites):
+        if not lamx_bin:
+            raise SystemExit("`--runner rust` requested, but `lamx` binary was not found (build //crates/lamx:lamx or set LAMX_BIN)")
+        for s in suites:
+            if s.rust_suite:
+                stale = lamx_stale_sources(lamx_bin, s)
+                if stale:
+                    shown = ", ".join(stale[:3]) + (f" (+{len(stale) - 3} more)" if len(stale) > 3 else "")
+                    raise SystemExit(
+                        f"lamx binary `{lamx_bin}` is stale for suite `{s.id}` (newer sources: {shown}). "
+                        "Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` first."
+                    )
+    need_python = any(
+        not (s.rust_suite and lamx_bin and (runner == "rust" or (runner == "auto" and not lamx_stale_sources(lamx_bin, s))))
+        for s in suites
+    )
     if need_python:
         lam_bin, pinned = resolve_lam_bin()
     else:
-        lam_bin, pinned = lamx_bin or "", True
+        lam_bin, pinned = "", False
     host = host_info()
     if lamx_bin and runner in ("rust", "auto"):
         print(f"lamx: {lamx_bin} (runner={runner})")
@@ -937,6 +1024,12 @@ def cmd_check(_args) -> int:
     return 1 if problems else 0
 
 
+def _recorded_runner(meta: dict) -> str:
+    if meta.get("runner") == "rust" or meta.get("command", "").startswith("lamx "):
+        return "rust"
+    return "python"
+
+
 def stale_suites() -> list[tuple[str, str]]:
     """(suite id, reason) for every suite whose recorded run no longer describes the current sources."""
     out = []
@@ -949,11 +1042,12 @@ def stale_suites() -> list[tuple[str, str]]:
         if meta["status"] == "skipped":
             out.append((suite.id, f"skipped ({meta.get('skip_reason', '')})"))
             continue
-        if meta.get("sources_digest") == sources_digest(suite):
+        rec_runner = _recorded_runner(meta)
+        if meta.get("sources_digest") == sources_digest(suite, runner=rec_runner):
             continue
         # The digest decides; git, where the recorded commit is available, names the files.
         sha = meta.get("git_sha", "")
-        changed = _git("diff", "--name-only", sha, "--", *source_files(suite)).splitlines() if sha else []
+        changed = _git("diff", "--name-only", sha, "--", *source_files(suite, runner=rec_runner)).splitlines() if sha else []
         if changed:
             shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
             out.append((suite.id, f"sources changed since it was measured at {sha[:7]}: {shown}"))

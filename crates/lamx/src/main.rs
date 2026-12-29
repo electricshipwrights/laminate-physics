@@ -986,6 +986,12 @@ enum InterfoamCmd {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ValidateTierArg {
+    Fast,
+    Full,
+}
+
 #[derive(Subcommand)]
 enum ValidateCmd {
     /// List registered native Rust validation suites.
@@ -1007,8 +1013,8 @@ enum ValidateCmd {
     /// Run multiple validation suites sequentially in a single process.
     All {
         /// Filter by tier (`fast` or `full`).
-        #[arg(long, default_value = "full")]
-        tier: String,
+        #[arg(long, value_enum, default_value_t = ValidateTierArg::Full)]
+        tier: ValidateTierArg,
         /// Optional comma-separated list of suite ids to run.
         #[arg(long)]
         only: Option<String>,
@@ -3802,9 +3808,9 @@ fn print_validate_outcome(out: &SuiteOutcome) {
         println!("  [{tag}] {}", c.text);
     }
     let n_pass = out.checks.iter().filter(|c| c.status == "pass").count();
-    let status = if out.passed { "PASSED" } else { "FAILED" };
+    let status = if out.passed { "OK" } else { "FAILED" };
     println!(
-        "  -> {} {} ({}/{} checks, {:.2}s)",
+        "Summary: {} {} ({}/{} checks, {:.2}s)",
         out.suite,
         status,
         n_pass,
@@ -3878,7 +3884,7 @@ fn run_validate(backend_arg: BackendArg, json_mode: bool, cmd: ValidateCmd) -> R
             } else {
                 list_suites()
                     .iter()
-                    .filter(|s| tier != "fast" || s.tier == "fast")
+                    .filter(|s| tier != ValidateTierArg::Fast || s.tier == "fast")
                     .map(|s| s.id)
                     .collect()
             };

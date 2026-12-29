@@ -7,6 +7,9 @@ rust_binary(
         "src/stage_client.rs",
         "src/workflow.rs",
     ],
+    data = [
+        "//validation:validate_data",
+    ],
     edition = "2024",
     visibility = ["//visibility:public"],
     deps = [

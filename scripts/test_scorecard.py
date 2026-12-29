@@ -281,15 +281,25 @@ def test_end_to_end_in_a_temporary_tree() -> None:
 
 
 def test_rust_runner_integration() -> None:
-    """`--runner rust` / `auto` invokes `lamx validate run <rust_suite>` and scores its JSON output."""
+    """`--runner rust` / `auto` invokes `lamx validate run`, avoids footer double-counting,
+    tracks Rust sources in `sources_digest`, and rejects/falls back on stale `lamx` binaries."""
     saved = (sc.REPO, reg.SUITES, reg.EXCLUDED)
     with tempfile.TemporaryDirectory(prefix="test_scorecard_rust_") as tmp:
-        for d in ("scripts", "validation", "lam_hydro", "stdlib"):
+        for d in ("scripts", "validation", "lam_hydro", "stdlib", "crates/lam-validate/src"):
             os.makedirs(os.path.join(tmp, d))
         with open(os.path.join(tmp, "scripts", "validate_fake.py"), "w") as f:
-            f.write("pass\n")
+            f.write(
+                "import json, os, sys\n"
+                "os.makedirs('validation/results', exist_ok=True)\n"
+                "print('  [PASS] python fallback gate')\n"
+                "json.dump({'drag_N': 108.0, 'efd_N': 100.0}, open('validation/results/fake_rust.json', 'w'))\n"
+            )
         with open(os.path.join(tmp, "laminate.toml"), "w") as f:
             f.write('laminate @ "' + "0" * 40 + '"\n')
+        with open(os.path.join(tmp, "lam_hydro", "hydro.lay"), "w") as f:
+            f.write("// solver v1\n")
+        with open(os.path.join(tmp, "crates/lam-validate/src/fake_rust.rs"), "w") as f:
+            f.write("// rust runner v1\n")
         with open(os.path.join(tmp, "validation", "baselines.json"), "w") as f:
             json.dump({"future_phase_gates": {}, "scorecard_targets": {"resistance_rel": 0.15}}, f)
         fake_lamx = os.path.join(tmp, "fake_lamx")
@@ -300,10 +310,15 @@ def test_rust_runner_integration() -> None:
                 "assert sys.argv[1:4] == ['validate', 'run', 'fake_rust'], sys.argv\n"
                 "out = sys.argv[sys.argv.index('--json-out') + 1]\n"
                 "os.makedirs(os.path.dirname(out), exist_ok=True)\n"
+                "print('=== fake_rust — Stand-in rust suite (cpu, 0.01s) ===')\n"
                 "print('  [PASS] rust fake gate')\n"
+                "print('Summary: fake_rust OK (1/1 checks, 0.01s)')\n"
                 "json.dump({'drag_N': 105.0, 'efd_N': 100.0}, open(out, 'w'))\n"
             )
         os.chmod(fake_lamx, 0o755)
+        # Ensure `fake_lamx` mtime is strictly newer than sources.
+        newer = os.path.getmtime(os.path.join(tmp, "crates/lam-validate/src/fake_rust.rs")) + 5.0
+        os.utime(fake_lamx, (newer, newer))
         suite = reg.Suite(
             "fake",
             "Stand-in rust suite",
@@ -316,17 +331,42 @@ def test_rust_runner_integration() -> None:
         )
         try:
             sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [suite], {}
+            # Verify `Summary: ... OK / FAILED` footer is never double-counted by parse_status_lines.
+            assert len(sc.parse_status_lines("  [FAIL] one failure\nSummary: fake FAILED (0/1 checks, 0.01s)\n")) == 1
+
             meta = sc.run_suite(suite, lam_bin="unused", pinned=True, host={}, runner="rust", lamx_bin=fake_lamx)
             assert meta["status"] == "ok" and meta["command"].startswith("lamx validate run fake_rust"), meta
+            assert meta["runner"] == "rust" and meta["lam_bin_pinned"] is False, meta
             assert meta["status_lines"] == [{"status": "pass", "text": "rust fake gate"}], meta
             sc._dump(f"{sc.RUNS_DIR}/fake.json", meta)
             with contextlib.redirect_stdout(io.StringIO()):
                 assert sc.cmd_score(None) == 0 and sc.cmd_render(None) == 0 and sc.cmd_check(None) == 0
             card = sc._load(sc.SCORECARD_JSON)
             assert card["suites"][0]["checks"][0]["status"] == "met", card
+            assert sc.stale_suites() == []
+
+            # Editing the Rust suite source makes the recorded Rust run stale and blocks stale `lamx`.
+            rs_path = os.path.join(tmp, "crates/lam-validate/src/fake_rust.rs")
+            with open(rs_path, "w") as f:
+                f.write("// rust runner v2\n")
+            os.utime(rs_path, (newer + 10.0, newer + 10.0))
+            assert [sid for sid, _ in sc.stale_suites()] == ["fake"]
+            assert sc.lamx_stale_sources(fake_lamx, suite) == ["crates/lam-validate/src/fake_rust.rs"]
+            try:
+                sc.run_suite(suite, lam_bin="unused", pinned=True, host={}, runner="rust", lamx_bin=fake_lamx)
+                raise AssertionError("expected RuntimeError for stale lamx under --runner rust")
+            except RuntimeError as e:
+                assert "bazel build" in str(e), e
+
+            # Under `--runner auto`, stale `lamx` warns and falls back cleanly to Python.
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                fb_meta = sc.run_suite(suite, lam_bin="unused", pinned=True, host={}, runner="auto", lamx_bin=fake_lamx)
+            assert fb_meta["status"] == "ok" and fb_meta["command"].startswith("python3 "), fb_meta
+            assert "falling back to Python" in err_buf.getvalue()
         finally:
             sc.REPO, reg.SUITES, reg.EXCLUDED = saved
-    print("  [PASS] rust runner integration: `lamx validate run` invoked, JSON scored, check clean")
+    print("  [PASS] rust runner integration: `lamx validate run`, no footer double-count, Rust staleness & fallback")
 
 
 def main() -> int:

@@ -586,6 +586,31 @@ fn pack_multifoil_surfaces(sys: &FoilSystemSpec) -> Result<PackedMultiFoil, Stri
     Ok(p)
 }
 
+struct UploadedMultiFoil {
+    x_c4: lam_rt::Buffer<f64>,
+    y_c4: lam_rt::Buffer<f64>,
+    z_c4: lam_rt::Buffer<f64>,
+    chord: lam_rt::Buffer<f64>,
+    twist: lam_rt::Buffer<f64>,
+    camber: lam_rt::Buffer<f64>,
+    roll: lam_rt::Buffer<f64>,
+    thick: lam_rt::Buffer<f64>,
+    panel_st0: lam_rt::Buffer<i32>,
+    panel_strip: lam_rt::Buffer<i32>,
+    panel_surf: lam_rt::Buffer<i32>,
+    panel_up: lam_rt::Buffer<i32>,
+    panel_is_te: lam_rt::Buffer<i32>,
+    panel_e0: lam_rt::Buffer<i32>,
+    panel_e1: lam_rt::Buffer<i32>,
+    panel_e3: lam_rt::Buffer<i32>,
+    panel_s0: lam_rt::Buffer<f64>,
+    panel_s1: lam_rt::Buffer<f64>,
+    edge_panel: lam_rt::Buffer<i32>,
+    edge_kind: lam_rt::Buffer<i32>,
+    te_panel_idx: lam_rt::Buffer<i32>,
+    strip_st0: lam_rt::Buffer<i32>,
+}
+
 pub struct FoilVlmSolver {
     kernels: vg::HullwaveVlmGradKernels,
 }
@@ -930,12 +955,7 @@ impl FoilVlmSolver {
         ))
     }
 
-    /// Evaluates coupled multi-surface hydrofoil forces, viscous drag, cavitation penalty, and `dMy/dalpha`.
-    pub fn eval_multifoil(
-        &self,
-        sys: &FoilSystemSpec,
-        flow: &FoilFlowConfig,
-    ) -> Result<FoilMultiMetrics, String> {
+    fn validate_multifoil_flow(flow: &FoilFlowConfig) -> Result<(), String> {
         if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
             return Err(format!(
                 "invalid flow.u_inf={} (must be finite and > 0)",
@@ -954,90 +974,63 @@ impl FoilVlmSolver {
                 flow.alpha_deg, flow.beta_deg
             ));
         }
+        Ok(())
+    }
+
+    fn upload_multifoil_buffers(
+        &self,
+        sys: &FoilSystemSpec,
+    ) -> Result<UploadedMultiFoil, String> {
         let p = pack_multifoil_surfaces(sys)?;
         let rt = self.runtime();
-        let x_c4 = rt.buffer_from_slice(&p.x_c4).map_err(|e| e.to_string())?;
-        let y_c4 = rt.buffer_from_slice(&p.y_c4).map_err(|e| e.to_string())?;
-        let z_c4 = rt.buffer_from_slice(&p.z_c4).map_err(|e| e.to_string())?;
-        let chord = rt.buffer_from_slice(&p.chord).map_err(|e| e.to_string())?;
-        let twist = rt.buffer_from_slice(&p.twist).map_err(|e| e.to_string())?;
-        let camber = rt.buffer_from_slice(&p.camber).map_err(|e| e.to_string())?;
-        let roll = rt.buffer_from_slice(&p.roll).map_err(|e| e.to_string())?;
-        let thick = rt.buffer_from_slice(&p.thick).map_err(|e| e.to_string())?;
+        Ok(UploadedMultiFoil {
+            x_c4: rt.buffer_from_slice(&p.x_c4).map_err(|e| e.to_string())?,
+            y_c4: rt.buffer_from_slice(&p.y_c4).map_err(|e| e.to_string())?,
+            z_c4: rt.buffer_from_slice(&p.z_c4).map_err(|e| e.to_string())?,
+            chord: rt.buffer_from_slice(&p.chord).map_err(|e| e.to_string())?,
+            twist: rt.buffer_from_slice(&p.twist).map_err(|e| e.to_string())?,
+            camber: rt.buffer_from_slice(&p.camber).map_err(|e| e.to_string())?,
+            roll: rt.buffer_from_slice(&p.roll).map_err(|e| e.to_string())?,
+            thick: rt.buffer_from_slice(&p.thick).map_err(|e| e.to_string())?,
+            panel_st0: rt.buffer_from_slice(&p.panel_st0).map_err(|e| e.to_string())?,
+            panel_strip: rt
+                .buffer_from_slice(&p.panel_strip)
+                .map_err(|e| e.to_string())?,
+            panel_surf: rt
+                .buffer_from_slice(&p.panel_surf)
+                .map_err(|e| e.to_string())?,
+            panel_up: rt.buffer_from_slice(&p.panel_up).map_err(|e| e.to_string())?,
+            panel_is_te: rt
+                .buffer_from_slice(&p.panel_is_te)
+                .map_err(|e| e.to_string())?,
+            panel_e0: rt.buffer_from_slice(&p.panel_e0).map_err(|e| e.to_string())?,
+            panel_e1: rt.buffer_from_slice(&p.panel_e1).map_err(|e| e.to_string())?,
+            panel_e3: rt.buffer_from_slice(&p.panel_e3).map_err(|e| e.to_string())?,
+            panel_s0: rt.buffer_from_slice(&p.panel_s0).map_err(|e| e.to_string())?,
+            panel_s1: rt.buffer_from_slice(&p.panel_s1).map_err(|e| e.to_string())?,
+            edge_panel: rt
+                .buffer_from_slice(&p.edge_panel)
+                .map_err(|e| e.to_string())?,
+            edge_kind: rt
+                .buffer_from_slice(&p.edge_kind)
+                .map_err(|e| e.to_string())?,
+            te_panel_idx: rt
+                .buffer_from_slice(&p.te_panel_idx)
+                .map_err(|e| e.to_string())?,
+            strip_st0: rt
+                .buffer_from_slice(&p.strip_st0)
+                .map_err(|e| e.to_string())?,
+        })
+    }
 
-        let panel_st0 = rt.buffer_from_slice(&p.panel_st0).map_err(|e| e.to_string())?;
-        let panel_strip = rt
-            .buffer_from_slice(&p.panel_strip)
-            .map_err(|e| e.to_string())?;
-        let panel_surf = rt
-            .buffer_from_slice(&p.panel_surf)
-            .map_err(|e| e.to_string())?;
-        let panel_up = rt.buffer_from_slice(&p.panel_up).map_err(|e| e.to_string())?;
-        let panel_is_te = rt
-            .buffer_from_slice(&p.panel_is_te)
-            .map_err(|e| e.to_string())?;
-        let panel_e0 = rt.buffer_from_slice(&p.panel_e0).map_err(|e| e.to_string())?;
-        let panel_e1 = rt.buffer_from_slice(&p.panel_e1).map_err(|e| e.to_string())?;
-        let panel_e3 = rt.buffer_from_slice(&p.panel_e3).map_err(|e| e.to_string())?;
-        let panel_s0 = rt.buffer_from_slice(&p.panel_s0).map_err(|e| e.to_string())?;
-        let panel_s1 = rt.buffer_from_slice(&p.panel_s1).map_err(|e| e.to_string())?;
-        let edge_panel = rt
-            .buffer_from_slice(&p.edge_panel)
-            .map_err(|e| e.to_string())?;
-        let edge_kind = rt
-            .buffer_from_slice(&p.edge_kind)
-            .map_err(|e| e.to_string())?;
-        let te_panel_idx = rt
-            .buffer_from_slice(&p.te_panel_idx)
-            .map_err(|e| e.to_string())?;
-        let strip_st0 = rt
-            .buffer_from_slice(&p.strip_st0)
-            .map_err(|e| e.to_string())?;
-
-        let out = self
-            .kernels
-            .hw_vlm_grad_multifoil_f64(
-                &x_c4,
-                &y_c4,
-                &z_c4,
-                &chord,
-                &twist,
-                &camber,
-                &roll,
-                &thick,
-                &panel_st0,
-                &panel_strip,
-                &panel_surf,
-                &panel_up,
-                &panel_is_te,
-                &panel_e0,
-                &panel_e1,
-                &panel_e3,
-                &panel_s0,
-                &panel_s1,
-                &edge_panel,
-                &edge_kind,
-                &te_panel_idx,
-                &strip_st0,
-                flow.u_inf,
-                flow.alpha_deg.to_radians(),
-                flow.beta_deg.to_radians(),
-                flow.rho,
-                flow.nu_cst,
-                flow.g_acc,
-                flow.sigma_surf,
-                flow.core_eps,
-                flow.wake_len,
-                flow.image_mode,
-                flow.z_img,
-                flow.x_ref,
-                flow.z_ref,
-            )
-            .map_err(|e| e.to_string())?;
-
+    fn build_multi_metrics(
+        &self,
+        out: vg::HwVlmMultiMetrics,
+        flow: &FoilFlowConfig,
+    ) -> FoilMultiMetrics {
         let drag_tot = out.dragI + out.dragV;
-        Ok(FoilMultiMetrics {
-            backend: rt.backend().to_string(),
+        FoilMultiMetrics {
+            backend: self.runtime().backend().to_string(),
             alpha_deg: flow.alpha_deg,
             lift_n: out.lift,
             drag_i_n: out.dragI,
@@ -1054,7 +1047,58 @@ impl FoilVlmSolver {
             m_root_nm: out.mRoot,
             cav_pen_m2: out.cavPen,
             s_ref_m2: out.sRef,
-        })
+        }
+    }
+
+    /// Evaluates coupled multi-surface hydrofoil forces, viscous drag, cavitation penalty, and `dMy/dalpha`.
+    pub fn eval_multifoil(
+        &self,
+        sys: &FoilSystemSpec,
+        flow: &FoilFlowConfig,
+    ) -> Result<FoilMultiMetrics, String> {
+        Self::validate_multifoil_flow(flow)?;
+        let b = self.upload_multifoil_buffers(sys)?;
+        let out = self
+            .kernels
+            .hw_vlm_grad_multifoil_f64(
+                &b.x_c4,
+                &b.y_c4,
+                &b.z_c4,
+                &b.chord,
+                &b.twist,
+                &b.camber,
+                &b.roll,
+                &b.thick,
+                &b.panel_st0,
+                &b.panel_strip,
+                &b.panel_surf,
+                &b.panel_up,
+                &b.panel_is_te,
+                &b.panel_e0,
+                &b.panel_e1,
+                &b.panel_e3,
+                &b.panel_s0,
+                &b.panel_s1,
+                &b.edge_panel,
+                &b.edge_kind,
+                &b.te_panel_idx,
+                &b.strip_st0,
+                flow.u_inf,
+                flow.alpha_deg.to_radians(),
+                flow.beta_deg.to_radians(),
+                flow.rho,
+                flow.nu_cst,
+                flow.g_acc,
+                flow.sigma_surf,
+                flow.core_eps,
+                flow.wake_len,
+                flow.image_mode,
+                flow.z_img,
+                flow.x_ref,
+                flow.z_ref,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self.build_multi_metrics(out, flow))
     }
 
     /// Evaluates coupled multi-surface hydrofoil forces together with exact `@grad` VJP gradients
@@ -1065,89 +1109,33 @@ impl FoilVlmSolver {
         flow: &FoilFlowConfig,
         seed: vg::HwVlmMultiMetrics,
     ) -> Result<(FoilMultiMetrics, FoilMultiGrads), String> {
-        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
-            return Err(format!(
-                "invalid flow.u_inf={} (must be finite and > 0)",
-                flow.u_inf
-            ));
-        }
-        if !flow.rho.is_finite() || flow.rho <= 0.0 {
-            return Err(format!(
-                "invalid flow.rho={} (must be finite and > 0)",
-                flow.rho
-            ));
-        }
-        if !flow.alpha_deg.is_finite() || !flow.beta_deg.is_finite() {
-            return Err(format!(
-                "invalid inflow angles (alpha_deg={}, beta_deg={})",
-                flow.alpha_deg, flow.beta_deg
-            ));
-        }
-        let p = pack_multifoil_surfaces(sys)?;
-        let rt = self.runtime();
-        let x_c4 = rt.buffer_from_slice(&p.x_c4).map_err(|e| e.to_string())?;
-        let y_c4 = rt.buffer_from_slice(&p.y_c4).map_err(|e| e.to_string())?;
-        let z_c4 = rt.buffer_from_slice(&p.z_c4).map_err(|e| e.to_string())?;
-        let chord = rt.buffer_from_slice(&p.chord).map_err(|e| e.to_string())?;
-        let twist = rt.buffer_from_slice(&p.twist).map_err(|e| e.to_string())?;
-        let camber = rt.buffer_from_slice(&p.camber).map_err(|e| e.to_string())?;
-        let roll = rt.buffer_from_slice(&p.roll).map_err(|e| e.to_string())?;
-        let thick = rt.buffer_from_slice(&p.thick).map_err(|e| e.to_string())?;
-
-        let panel_st0 = rt.buffer_from_slice(&p.panel_st0).map_err(|e| e.to_string())?;
-        let panel_strip = rt
-            .buffer_from_slice(&p.panel_strip)
-            .map_err(|e| e.to_string())?;
-        let panel_surf = rt
-            .buffer_from_slice(&p.panel_surf)
-            .map_err(|e| e.to_string())?;
-        let panel_up = rt.buffer_from_slice(&p.panel_up).map_err(|e| e.to_string())?;
-        let panel_is_te = rt
-            .buffer_from_slice(&p.panel_is_te)
-            .map_err(|e| e.to_string())?;
-        let panel_e0 = rt.buffer_from_slice(&p.panel_e0).map_err(|e| e.to_string())?;
-        let panel_e1 = rt.buffer_from_slice(&p.panel_e1).map_err(|e| e.to_string())?;
-        let panel_e3 = rt.buffer_from_slice(&p.panel_e3).map_err(|e| e.to_string())?;
-        let panel_s0 = rt.buffer_from_slice(&p.panel_s0).map_err(|e| e.to_string())?;
-        let panel_s1 = rt.buffer_from_slice(&p.panel_s1).map_err(|e| e.to_string())?;
-        let edge_panel = rt
-            .buffer_from_slice(&p.edge_panel)
-            .map_err(|e| e.to_string())?;
-        let edge_kind = rt
-            .buffer_from_slice(&p.edge_kind)
-            .map_err(|e| e.to_string())?;
-        let te_panel_idx = rt
-            .buffer_from_slice(&p.te_panel_idx)
-            .map_err(|e| e.to_string())?;
-        let strip_st0 = rt
-            .buffer_from_slice(&p.strip_st0)
-            .map_err(|e| e.to_string())?;
-
+        Self::validate_multifoil_flow(flow)?;
+        let b = self.upload_multifoil_buffers(sys)?;
         let (out, g) = self
             .kernels
             .hw_vlm_grad_multifoil_f64_vjp(
-                &x_c4,
-                &y_c4,
-                &z_c4,
-                &chord,
-                &twist,
-                &camber,
-                &roll,
-                &thick,
-                &panel_st0,
-                &panel_strip,
-                &panel_surf,
-                &panel_up,
-                &panel_is_te,
-                &panel_e0,
-                &panel_e1,
-                &panel_e3,
-                &panel_s0,
-                &panel_s1,
-                &edge_panel,
-                &edge_kind,
-                &te_panel_idx,
-                &strip_st0,
+                &b.x_c4,
+                &b.y_c4,
+                &b.z_c4,
+                &b.chord,
+                &b.twist,
+                &b.camber,
+                &b.roll,
+                &b.thick,
+                &b.panel_st0,
+                &b.panel_strip,
+                &b.panel_surf,
+                &b.panel_up,
+                &b.panel_is_te,
+                &b.panel_e0,
+                &b.panel_e1,
+                &b.panel_e3,
+                &b.panel_s0,
+                &b.panel_s1,
+                &b.edge_panel,
+                &b.edge_kind,
+                &b.te_panel_idx,
+                &b.strip_st0,
                 flow.u_inf,
                 flow.alpha_deg.to_radians(),
                 flow.beta_deg.to_radians(),
@@ -1164,27 +1152,7 @@ impl FoilVlmSolver {
                 seed,
             )
             .map_err(|e| e.to_string())?;
-
-        let drag_tot = out.dragI + out.dragV;
-        let metrics = FoilMultiMetrics {
-            backend: rt.backend().to_string(),
-            alpha_deg: flow.alpha_deg,
-            lift_n: out.lift,
-            drag_i_n: out.dragI,
-            drag_v_n: out.dragV,
-            drag_total_n: drag_tot,
-            l_over_d: if drag_tot.abs() > 1.0e-12 {
-                out.lift / drag_tot
-            } else {
-                0.0
-            },
-            side_f_n: out.sideF,
-            pitch_m_nm: out.pitchM,
-            d_my_d_alpha_nm_rad: out.dMyDAlpha,
-            m_root_nm: out.mRoot,
-            cav_pen_m2: out.cavPen,
-            s_ref_m2: out.sRef,
-        };
+        let metrics = self.build_multi_metrics(out, flow);
         let grads = FoilMultiGrads {
             d_x_c4: g.d_x_c4.to_vec(),
             d_y_c4: g.d_y_c4.to_vec(),
