@@ -4,6 +4,7 @@ A collection of 3D marine hydrodynamics and CFD solvers written in [Laminate](ht
 
 Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Swift 6 bindings.
 
+- **[Rust CLI (`lamx`) &amp; TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — unified cross-platform Rust CLI, 33 single-process `workflow.toml` ops, canonical artifacts, and native Rust validation runners (`lamx validate`)
 - **[Solver feature matrix](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry inputs, degrees of freedom, differentiability, validation status, and run times
 - **[Validation suite](validation/README.md)** ([web](https://electricshipwrights.github.io/laminate-physics/validation.html)) — analytic, DNS, and towing-tank reference benchmarks
 - **[Hummingbird OpenFOAM benchmark](https://electricshipwrights.github.io/laminate-physics/hummingbird.html)** ([data](validation/literature/hummingbird_openfoam.json), [runner](scripts/validate_hummingbird.py)) — open NACRA F18 catamaran calm-water, 2-DOF trim, head-wave seakeeping, and T-foil RANS cross-code dataset
@@ -114,7 +115,23 @@ python3 scripts/check_all.py --backend all
 python3 scripts/check_all.py --backend c --grad --target-swift
 ```
 
-### 3. Run physical validation
+### 3. Run the unified Rust CLI (`lamx`) &amp; workflows
+
+All preferred solvers, CAD import (STEP/IGES/3DM), SDF baking, `@grad` optimization loops, and fast validation suites are packaged in one Bazel-built Rust binary (`//crates/lamx:lamx`; see the [Rust CLI &amp; Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html)):
+
+```bash
+# Build the unified CLI (opt Rust + -O3 C99 + Apple Metal on macOS)
+bazel build --compilation_mode=opt //crates/lamx:lamx
+
+# Inspect domains, embedded guides, and JSON schemas
+bazel run --compilation_mode=opt //crates/lamx:lamx -- list
+bazel run --compilation_mode=opt //crates/lamx:lamx -- guide workflow
+
+# Run native Rust validation suites (~1.5 s total with live Metal GPU parity)
+bazel run --compilation_mode=opt //crates/lamx:lamx -- validate all --tier fast --bench-gpu
+```
+
+### 4. Run physical validation
 
 ```bash
 # Analytic, hydrostatics, Kochin, and AD validation suite (M1)
@@ -124,7 +141,7 @@ python3 scripts/run_validation.py
 python3 scripts/validate_literature_suite.py
 ```
 
-### 4. Profile or compile individual solvers
+### 5. Profile or compile individual solvers
 
 ```bash
 # Static/dynamic op counts, GPU dispatches, and memory usage
