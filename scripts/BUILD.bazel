@@ -246,6 +246,18 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_verification_coverage",
+    script = "test_verification_coverage.py",
+    data = [
+        ":all_scripts",
+        "//bazel:verification_coverage_data",
+    ],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
     name = "test_multifidelity_phase4",
     script = "test_multifidelity_phase4.py",
     data = [":all_scripts"],

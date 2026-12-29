@@ -1,5 +1,11 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
+filegroup(
+    name = "render_srcs",
+    srcs = glob(["src/*.rs", "tests/*.rs"]),
+    visibility = ["//bazel:__pkg__", "//scripts:__pkg__"],
+)
+
 rust_library(
     name = "lam_render",
     srcs = glob(["src/*.rs"]),

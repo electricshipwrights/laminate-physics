@@ -26,9 +26,9 @@ jobs:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: primal
 
-      - name: Verify Bazel build-graph sync & @grad CI matrix
+      - name: Verify Bazel build-graph sync, lamp guides, verification coverage & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test
+          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test //bazel:verification_coverage_test
           python3 - <<'PY'
           import re, subprocess, sys
           detected = sorted(

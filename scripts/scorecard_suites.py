@@ -64,6 +64,18 @@ VV_SHORT = {
     VV_VALIDATION: "Empirical val.",
 }
 
+# Test-purpose roles separating fast regression-stability checks from algorithm-verification
+# accuracy/order checks and empirical validation (Oberkampf & Trucano 2002 §3.4.1-3.4.3).
+ROLE_REGRESSION = "regression_stability"
+ROLE_ALGORITHM = "algorithm_verification"
+ROLE_VALIDATION = "empirical_validation"
+ROLE_KINDS = (ROLE_REGRESSION, ROLE_ALGORITHM, ROLE_VALIDATION)
+ROLE_SHORT = {
+    ROLE_REGRESSION: "Regression",
+    ROLE_ALGORITHM: "Algorithm",
+    ROLE_VALIDATION: "Empirical",
+}
+
 
 def vv_for_ref(ref: str) -> str:
     """Default V&V category implied by a check's reference type."""
@@ -223,9 +235,16 @@ class Suite:
     timeout_s: int = 3 * 3600
     extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
     vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
+    role: str = ""  # test purpose: regression_stability | algorithm_verification | empirical_validation (default from vv)
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
     rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
+
+    @property
+    def test_role(self) -> str:
+        if self.role:
+            return self.role
+        return ROLE_VALIDATION if self.vv == VV_VALIDATION else ROLE_ALGORITHM
 
     @property
     def raw_path(self) -> str:
@@ -1356,6 +1375,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_high_speed_cfl.py",
         bricks=("hummingbird", "usna_n15"),
         vv=VV_CODE,
+        role=ROLE_REGRESSION,
         extra_sources=("lam_seakeeping",),
     ),
     Suite(
