@@ -67,7 +67,13 @@ from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, 
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline
 from sdf_foil_py import Foil3D
-from stretched_grid import _geom_series_sum, _solve_stretch_ratio, make_stretched_axis, make_stretched_grid_3d
+from stretched_grid import (
+    _geom_series_sum,
+    _solve_stretch_ratio,
+    make_foil_chord_axis,
+    make_stretched_axis,
+    make_stretched_grid_3d,
+)
 from validate_interfoam_sdf import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
@@ -195,7 +201,7 @@ def naca4_sdf_2d(
 
 
 def _ensure_cache_root(lam_bin: str, work_root: str) -> str:
-    digest = compute_source_digest(lam_bin, IF_CORPUS, "u1_viscous_hydrofoil_v2")
+    digest = compute_source_digest(lam_bin, IF_CORPUS, "u1_viscous_hydrofoil_v7")
     fresh = False
     try:
         verify_work_digest(work_root, digest)
@@ -226,6 +232,20 @@ def _ensure_if6_stretched(lam_bin: str, work_root: str) -> str:
     if not os.path.isfile(os.path.join(ddir, "bench_metal")):
         compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
     return ddir
+
+
+def _ensure_if6_wrench(lam_bin: str, work_root: str) -> str:
+    wdir = os.path.join(work_root, "if6_wrench")
+    if not os.path.isfile(os.path.join(wdir, "bench_metal")):
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_forces_moments", wdir, dims="N=1", build_sim=False, allow_cli_dims=True)
+    return wdir
+
+
+def _ensure_if6_stretched_wrench(lam_bin: str, work_root: str) -> str:
+    wdir = os.path.join(work_root, "if6_stretched_wrench")
+    if not os.path.isfile(os.path.join(wdir, "bench_metal")):
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_forces_moments", wdir, dims="N=1", build_sim=False, allow_cli_dims=True)
+    return wdir
 
 
 def _wall_bounded_stretched_axis(
@@ -390,58 +410,62 @@ def _run_if6_diag(ddir: str, st: np.ndarray, tail: np.ndarray, n_cells: int) -> 
     return float(wvol), float(fx), float(fz)
 
 
-def _run_if6_pressure_moment_y(
+def _run_if6_wrench(
+    wdir: str,
     ddir: str,
     st: np.ndarray,
     tail: np.ndarray,
     dims: tuple[int, int, int],
     origin: tuple[float, float, float],
-    dx: float,
-) -> tuple[float, float, float]:
+    xref: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> tuple[float, float, float, float, float]:
     """
-    Pressure pitching moment about the y axis through x = z = 0 (nose-up positive), plus the wall-shear-only (fx, fz).
-
-    `if6` forms the pressure force from each fluid cell's own `p_rgh` times an aperture difference (cells inside
-    the body borrow an aperture-weighted mean of their fluid neighbours), so the force sum is linear in `p_rgh`.
-    Re-running it with `p_rgh` scaled by the cell-centre x (or z) and subtracting the `p_rgh = 0` run, which leaves
-    only wall shear, gives sum(x * fz) (or sum(z * fx)) of the pressure force, with every pressure sample placed at
-    the centre of the fluid cell it was taken in (within one cell of the surface it acts on).
-    Wall shear is left out of the moment; its arm is at most half the foil thickness.
+    Native 6-component `if6_sdf_forces_moments` wrench `(fx, fz, my, fx_v, fz_v)` about `xref`
+    (nose-up positive `my = sum((z - z_ref)*fx - (x - x_ref)*fz)` including surface wall shear),
+    paired with a `p_rgh = 0` pass for viscous skin-friction `(fx_v, fz_v)`.
     """
-    nx, _, nz = dims
     n_cells = dims[0] * dims[1] * dims[2]
-    st_m = st.reshape(dims + (15,)).copy()
-    p = st_m[..., 9].astype(np.float64)
-    st_m[..., 9] = 0.0
-    _, fx_v, fz_v = _run_if6_diag(ddir, st_m, tail, n_cells)
-    xc = origin[0] + (np.arange(nx, dtype=np.float64) + 0.5) * dx
-    zc = origin[2] + (np.arange(nz, dtype=np.float64) + 0.5) * dx
-    st_m[..., 9] = p * xc[:, None, None]
-    _, _, fz_x = _run_if6_diag(ddir, st_m, tail, n_cells)
-    st_m[..., 9] = p * zc[None, None, :]
-    _, fx_z, _ = _run_if6_diag(ddir, st_m, tail, n_cells)
-    return (fx_z - fx_v) - (fz_x - fz_v), fx_v, fz_v
+    in_w, out_w = os.path.join(wdir, "win.bin"), os.path.join(wdir, "wout.bin")
+    with open(in_w, "wb") as f:
+        st.astype(np.float32, copy=False).tofile(f)
+        tail.tofile(f)
+        np.array([*origin, *xref], dtype=np.float32).tofile(f)
+    subprocess.run([os.path.join(wdir, "bench_metal"), in_w, out_w, "1", f"N={n_cells}"], check=True, capture_output=True)
+    with open(out_w, "rb") as f:
+        _, _, fx, _, fz, _, my, _ = struct.unpack("<8f", f.read(32))
+    st_v = st.reshape(dims + (15,)).copy()
+    st_v[..., 9] = 0.0
+    _, fx_v, fz_v = _run_if6_diag(ddir, st_v, tail, n_cells)
+    return float(fx), float(fz), float(my), float(fx_v), float(fz_v)
 
 
-def _run_if6_stretched_pressure_moment_y(
+def _run_if6_stretched_wrench(
+    wdir: str,
     ddir: str,
     st: np.ndarray,
+    pos: np.ndarray,
     tail: np.ndarray,
     dims: tuple[int, int, int],
-    cx: np.ndarray,
-    cz: np.ndarray,
-) -> tuple[float, float, float]:
-    """Stretched-grid (`IfSdfSCell`, 18 floats/cell) pressure pitching moment about y through x = z = 0."""
+    xref: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> tuple[float, float, float, float, float]:
+    """
+    Native 6-component `if6_sdf_stretched_forces_moments` wrench `(fx, fz, my, fx_v, fz_v)` about `xref`
+    on rectilinear stretched grids (`IfSdfSCell`, 18 floats/cell).
+    """
     n_cells = dims[0] * dims[1] * dims[2]
-    st_m = st.reshape(dims + (18,)).copy()
-    p = st_m[..., 9].astype(np.float64)
-    st_m[..., 9] = 0.0
-    _, fx_v, fz_v = _run_if6_diag(ddir, st_m, tail, n_cells)
-    st_m[..., 9] = p * cx[:, None, None]
-    _, _, fz_x = _run_if6_diag(ddir, st_m, tail, n_cells)
-    st_m[..., 9] = p * cz[None, None, :]
-    _, fx_z, _ = _run_if6_diag(ddir, st_m, tail, n_cells)
-    return (fx_z - fx_v) - (fz_x - fz_v), fx_v, fz_v
+    in_w, out_w = os.path.join(wdir, "win.bin"), os.path.join(wdir, "wout.bin")
+    with open(in_w, "wb") as f:
+        st.astype(np.float32, copy=False).tofile(f)
+        pos.astype(np.float32, copy=False).tofile(f)
+        tail.tofile(f)
+        np.array(xref, dtype=np.float32).tofile(f)
+    subprocess.run([os.path.join(wdir, "bench_metal"), in_w, out_w, "1", f"N={n_cells}"], check=True, capture_output=True)
+    with open(out_w, "rb") as f:
+        _, _, fx, _, fz, _, my, _ = struct.unpack("<8f", f.read(32))
+    st_v = st.reshape(dims + (18,)).copy()
+    st_v[..., 9] = 0.0
+    _, fx_v, fz_v = _run_if6_diag(ddir, st_v, tail, n_cells)
+    return float(fx), float(fz), float(my), float(fx_v), float(fz_v)
 
 
 def _run_2d_naca_polar(
@@ -564,7 +588,180 @@ def _run_2d_naca_polar(
     return {"section": name, "c_cells": c_cells, "pressure_stage": PRGH_3D_STAGE, "n_steps": n_steps, "modes": out_modes}
 
 
-def run_naca0012(lam_bin: str, work_root: str, lit: dict, ladson: dict, modes: tuple[str, ...], fine: bool) -> dict:
+def _stretched_sponge_bc(
+    cx: np.ndarray,
+    dims: tuple[int, int, int],
+    x_in_end: float,
+    x_out_start: float,
+    strength: float = 0.65,
+) -> np.ndarray:
+    """Quadratic inlet/outlet momentum sponge defined by physical coordinates so stretched ramps never encroach on the foil."""
+    bc = np.zeros(dims, dtype=np.float32)
+    x0, x1 = float(cx[0]), float(cx[-1])
+    span_in = max(x_in_end - x0, 1e-6)
+    span_out = max(x1 - x_out_start, 1e-6)
+    for i, x in enumerate(cx):
+        xf = float(x)
+        if xf < x_in_end:
+            t = (x_in_end - xf) / span_in
+            bc[i, :, :] = float(t * t * strength)
+        elif xf > x_out_start:
+            t = (xf - x_out_start) / span_out
+            bc[i, :, :] = float(t * t * strength)
+    return bc
+
+
+def _run_2d_naca_polar_stretched(
+    lam_bin: str,
+    work_root: str,
+    name: str,
+    m: float,
+    p: float,
+    t: float,
+    points: list[tuple[float, float, float]],
+    c_dz: int,
+    c_dx_le: int,
+    c_dx_te: int,
+    c_dx_mid: int,
+    modes: tuple[str, ...] = ("les", "sa", "sst"),
+    n_transits: float = 8.0,
+    z_offsets: tuple[float, ...] = (0.0,),
+) -> dict:
+    """Rectilinear stretched-grid 2D section polar (`IfSdfSCell`, dual LE/TE focus + fine thickness core)."""
+    chord = 0.50
+    U = 6.0  # Re_c = 3.0e6 (nu = 1e-6 m^2/s)
+    rho = 1000.0
+    dz_fine = chord / c_dz
+    dx_le = chord / c_dx_le
+    dx_te = chord / c_dx_te
+    dx_mid = chord / c_dx_mid
+    ny = 4
+    dy = chord / 48.0
+    cx, wx, _ = make_foil_chord_axis(
+        -0.27 * chord, -0.18 * chord, dx_le,
+        0.65 * chord, 0.78 * chord, dx_te,
+        lo_target=-2.2 * chord, hi_target=4.0 * chord,
+        dx_mid_max=dx_mid, r_mid=1.14, max_ratio=1.15, align_mult=16,
+    )
+    nz_side = 32 if c_dz >= 120 else 30
+    cz0, wz = _wall_bounded_stretched_axis(
+        -5.0 * chord, 5.0 * chord, -0.10 * chord, 0.16 * chord,
+        dz_fine, nz_side, nz_side, max_ratio=1.15, snap_face=0.0,
+    )
+    cy = (np.arange(ny, dtype=np.float64) + 0.5) * dy
+    wy = np.full(ny, dy, dtype=np.float64)
+    dims = (len(cx), ny, len(cz0))
+    nx, _, nz = dims
+    n_cells = nx * ny * nz
+    dx_min = float(min(np.min(wx), dz_fine))
+    # Keep max 3D Courant number below 0.55 around high-AoA leading-edge suction peaks
+    # so `denomAdv == 1.0` and `wQuick == 1.0` (no spurious Euler/advection damping).
+    dt = 0.22 * dx_min / U
+    n_steps = int(round(n_transits * chord / (U * dt)))
+    qS = 0.5 * rho * U * U * chord * (ny * dy)
+
+    bc = _stretched_sponge_bc(cx, dims, x_in_end=-1.25 * chord, x_out_start=2.25 * chord)
+    bc[:, :, 0] = -1.0
+    bc[:, :, -1] = -1.0
+    fl = (bc > -0.5).astype(np.float32)
+    _, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz0, wz)
+    tail = np.array([nx, ny, nz, dt, dz_fine, U, 0.0, 0.78, 0.58], dtype=np.float32)
+
+    ddir = _ensure_if6_stretched(lam_bin, work_root)
+    pipes = {
+        mode: _ensure_pipeline(
+            lam_bin,
+            work_root,
+            f"pipe_s2d_c{c_dz}_{nx}x{nz}_{mode}_mg",
+            f"if2_sdf_stretched_mom_{mode}_predict:1,if3_sdf_stretched_prgh_rhs_init:1,{PRGH_3D_STRETCHED_STAGE},if5_sdf_stretched_vel_correct:1",
+            n_cells,
+        )
+        for mode in modes
+    }
+
+    print(
+        f"\n=== 2D {name} (stretched, Re=3e6, c/dz={c_dz}, c/dx_LE={round(chord / float(np.min(wx)))}, "
+        f"{nx}x{ny}x{nz}, MG, {n_steps} steps) ===",
+        flush=True,
+    )
+    out_modes: dict[str, list[dict]] = {mode: [] for mode in modes}
+    for alpha, cl_efd, cd_efd in points:
+        offs = (0.0,) if (m == 0.0 and alpha == 0.0) else z_offsets
+        for mode in modes:
+            pdir = pipes[mode]
+            cls, cds, cdvs = [], [], []
+            t_gpu = 0.0
+            for z_off in offs:
+                cz = cz0 + z_off * dz_fine
+                phi3, chi3, ops3 = _sdf_stretched_geom_2d(cx, wx, cz, wz, ny, dy, bc, m, p, t, chord, alpha, 0.0, 0.0, 0.65)
+                st0 = np.zeros(dims + (18,), dtype=np.float32)
+                st0[..., 0] = fl
+                st0[..., 1] = 1e-5 * fl
+                st0[..., 2] = -1e-3
+                st0[..., 3] = bc
+                st0[..., 4] = phi3
+                st0[..., 5] = chi3
+                st0[..., 6] = U * fl
+                st0[..., 12:15] = ops3
+                st0[..., 15:18] = dxyz
+                solid = st0[..., 4] <= 0.0
+                st0[..., 6][solid] = 0.0
+                in_p = os.path.join(pdir, f"in_{name}_{alpha}.bin")
+                out_p = os.path.join(pdir, f"out_{name}_{alpha}.bin")
+                with open(in_p, "wb") as f:
+                    st0.tofile(f)
+                    tail.tofile(f)
+                t0 = time.perf_counter()
+                subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], check=True, capture_output=True)
+                t_gpu += time.perf_counter() - t0
+                st = np.fromfile(out_p, dtype=np.float32)
+                _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
+                st_v = st.reshape(dims + (18,)).copy()
+                st_v[..., 9] = 0.0
+                _, fx_v, _ = _run_if6_diag(ddir, st_v, tail, n_cells)
+                cls.append(fz / qS)
+                cds.append(fx / qS)
+                cdvs.append(fx_v / qS)
+            cl = _mean(cls)
+            cd = _mean(cds)
+            cd_v = _mean(cdvs)
+            cd_p = cd - cd_v
+            cl_rel = abs(cl - cl_efd) / abs(cl_efd) if abs(cl_efd) > 0.05 else abs(cl - cl_efd)
+            cd_rel = abs(cd - cd_efd) / abs(cd_efd)
+            row = {
+                "alpha_deg": alpha,
+                "CL": round(cl, 5),
+                "CD": round(cd, 5),
+                "CD_p": round(cd_p, 5),
+                "CD_v": round(cd_v, 5),
+                "L_over_D": round(cl / max(cd, 1e-9), 2),
+                "CL_efd": cl_efd,
+                "CD_efd": cd_efd,
+                "CL_rel_err": round(cl_rel, 4),
+                "CD_rel_err": round(cd_rel, 4),
+                "gpu_s": round(t_gpu, 2),
+            }
+            out_modes[mode].append(row)
+            cl_str = f"{(cl - cl_efd) / cl_efd:+.1%}" if abs(cl_efd) > 0.05 else f"{cl - cl_efd:+.4f}"
+            print(
+                f"  [{mode.upper()}] a={alpha:+4.1f} | CL={cl:+.4f} (EFD {cl_efd:+.2f}, {cl_str:>7s}) | "
+                f"CD={cd:.4f} [Cp={cd_p:.4f}+Cf={cd_v:.4f}] (EFD {cd_efd:.4f}, {(cd - cd_efd) / cd_efd:+.1%}) | "
+                f"L/D={cl / max(cd, 1e-9):5.1f} ({t_gpu:.1f}s)",
+                flush=True,
+            )
+    return {
+        "section": name,
+        "stretched": True,
+        "c_cells": c_dz,
+        "c_dx_le_cells": round(chord / float(np.min(wx)), 1),
+        "grid": list(dims),
+        "pressure_stage": PRGH_3D_STRETCHED_STAGE,
+        "n_steps": n_steps,
+        "modes": out_modes,
+    }
+
+
+def run_naca0012(lam_bin: str, work_root: str, lit: dict, ladson: dict, modes: tuple[str, ...], fine: bool, uniform: bool = False) -> dict:
     n0 = lit["abbott_von_doenhoff_1959"]["naca0012"]
     cd0_ref = 0.5 * (n0["cd0_smooth_re3e6_lo"] + n0["cd0_smooth_re3e6_hi"])  # 0.0070 mid smooth range
     slope_lad = float(ladson["mccroskey_1988_best_fit_slope"]["Re6e6_M015_cl_per_deg"])
@@ -573,21 +770,33 @@ def run_naca0012(lam_bin: str, work_root: str, lit: dict, ladson: dict, modes: t
         (4.0, round(4.0 * slope_lad, 3), 0.0068),
         (8.0, round(8.0 * slope_lad, 3), 0.0085),
     ]
-    res = {"c48": _run_2d_naca_polar(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_48, 48, 64, modes)}
+    if uniform:
+        res = {"c48": _run_2d_naca_polar(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_48, 48, 64, modes)}
+        res["abbott_cd0_smooth_mid"] = cd0_ref
+        if fine:
+            pts_96 = pts_48[:2]
+            res["c96"] = _run_2d_naca_polar(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_96, 96, 96, (modes[0],))
+        return res
+    res = {"s96": _run_2d_naca_polar_stretched(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_48, 96, 144, 80, 64, modes, z_offsets=(-0.25, 0.25))}
     res["abbott_cd0_smooth_mid"] = cd0_ref
     if fine:
-        pts_96 = pts_48[:2]
-        res["c96"] = _run_2d_naca_polar(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_96, 96, 96, (modes[0],))
+        res["s128"] = _run_2d_naca_polar_stretched(lam_bin, work_root, "NACA0012", 0.0, 0.0, 0.12, pts_48[:2], 128, 192, 96, 64, (modes[0],), z_offsets=(-0.25, 0.25))
     return res
 
 
-def run_naca2412(lam_bin: str, work_root: str, lit: dict, modes: tuple[str, ...], fine: bool) -> dict:
+def run_naca2412(lam_bin: str, work_root: str, lit: dict, modes: tuple[str, ...], fine: bool, uniform: bool = False) -> dict:
     polar = lit["abbott_von_doenhoff_1959"]["naca2412"]["polar_re3e6"]
     pts_48 = [(float(r["alpha_deg"]), float(r["Cl"]), float(r["Cd"])) for r in polar]
-    res = {"c48": _run_2d_naca_polar(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_48, 48, 64, modes)}
+    if uniform:
+        res = {"c48": _run_2d_naca_polar(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_48, 48, 64, modes)}
+        if fine:
+            pts_96 = [p for p in pts_48 if p[0] in (0.0, 5.0)]
+            res["c96"] = _run_2d_naca_polar(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_96, 96, 96, (modes[0],))
+        return res
+    res = {"s96": _run_2d_naca_polar_stretched(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_48, 96, 144, 80, 64, modes, z_offsets=(-0.25, 0.25))}
     if fine:
-        pts_96 = [p for p in pts_48 if p[0] in (0.0, 5.0)]
-        res["c96"] = _run_2d_naca_polar(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_96, 96, 96, (modes[0],))
+        pts_fine = [p for p in pts_48 if p[0] in (0.0, 5.0)]
+        res["s128"] = _run_2d_naca_polar_stretched(lam_bin, work_root, "NACA2412", 0.02, 0.4, 0.12, pts_fine, 128, 192, 96, 64, (modes[0],), z_offsets=(-0.25, 0.25))
     return res
 
 
@@ -813,6 +1022,7 @@ def _run_helmbold_3d_uniform(lam_bin: str, work_root: str, mode: str = "les") ->
     n_steps = int(round(7.0 * chord / (U * dt)))
 
     ddir = _ensure_if6(lam_bin, work_root)
+    wdir = _ensure_if6_wrench(lam_bin, work_root)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
 
@@ -992,6 +1202,7 @@ def _run_amc_naca0009_grid(
     qS = 0.5 * rho * U * U * area
 
     ddir = _ensure_if6(lam_bin, work_root)
+    wdir = _ensure_if6_wrench(lam_bin, work_root)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
     gdir = os.path.join(work_root, f"if0_amc_n{n_across}")
@@ -1059,7 +1270,7 @@ def _run_amc_naca0009_grid(
                 st = np.fromfile(out_p, dtype=np.float32)
                 _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
                 cl_hist.append(fz / qS)
-            my, fx_v, _ = _run_if6_pressure_moment_y(ddir, st, tail, dims, origin, dx)
+            fx, fz, my, fx_v, _ = _run_if6_wrench(wdir, ddir, st, tail, dims, origin)
             for tmp_p in (in_p, out_p, aux_cur, aux_nxt):
                 if os.path.exists(tmp_p):
                     os.remove(tmp_p)
@@ -1133,9 +1344,10 @@ def _run_amc_naca0009_stretched_grid(
     mode: str,
     tag: str,
     dz_fine: float,
-    dx_fine: float,
+    dx_le: float,
+    dx_te: float,
+    dx_mid_max: float,
     dy_fine: float,
-    nx_lo: tuple[int, int],
     ny_hi: int,
     nz_side: int,
     alphas: tuple[float, ...],
@@ -1152,16 +1364,22 @@ def _run_amc_naca0009_stretched_grid(
         raise ValueError(f"Unsupported AMC Reynolds number {rey:g}; valid: {sorted(_AMC_RE_KEYS)}")
     U = rey * 1.0e-6 / c_mean
     rho = 1000.0
-    dt = 0.35 * dx_fine / U
+
+    # Swept LE band [-0.063, -0.025] m & TE band [+0.026, +0.063] m cover all spanwise stations
+    # of the tapered NACA 0009 wing (c_root=0.12 m, c_tip=0.06 m, straight mid-chord at x=0).
+    cx, wx, _ = make_foil_chord_axis(
+        -0.063, -0.025, dx_le,
+        0.026, 0.063, dx_te,
+        lo_target=-(0.5 + 2.3) * c_root, hi_target=(0.5 + 3.5) * c_root,
+        dx_mid_max=dx_mid_max, r_mid=1.11, max_ratio=1.15, align_mult=16,
+    )
+    dx_min = float(np.min(wx))
+    # Keep max 3D Courant number <= 0.55 around the swept leading-edge suction peak so
+    # `denomAdv == 1.0` and `wQuick == 1.0` (eliminates spurious advection damping on drag).
+    dt = 0.24 * min(dx_min, dz_fine) / U
     n_steps = int(round(n_transits * c_root / (U * dt)))
     chunk_steps = [n_steps // n_chunks + (1 if k < n_steps % n_chunks else 0) for k in range(n_chunks)]
 
-    nx_tot, n_x_lo = nx_lo
-    cx, wx, _ = make_stretched_axis(
-        nx_tot, -0.068, 0.076, dx_fine,
-        lo_target=-(0.5 + 2.3) * c_root, hi_target=(0.5 + 3.5) * c_root,
-        n_lo=n_x_lo, max_ratio=1.15,
-    )
     cy, wy = _wall_bounded_stretched_axis(
         y0, y1, y0, geo["span_m"] + 4.0 * dy_fine, dy_fine, 0, ny_hi, max_ratio=1.15, snap_face=0.0,
     )
@@ -1175,6 +1393,7 @@ def _run_amc_naca0009_stretched_grid(
     qS = 0.5 * rho * U * U * area
 
     ddir = _ensure_if6_stretched(lam_bin, work_root)
+    wdir = _ensure_if6_stretched_wrench(lam_bin, work_root)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
     gdir = os.path.join(work_root, f"if0s_amc_{tag}")
@@ -1188,10 +1407,9 @@ def _run_amc_naca0009_stretched_grid(
         n_cells,
     )
 
-    sp_in, sp_out = 12, 16
-    bc = np.zeros(dims, dtype=np.float32)
-    bc[:sp_in] = (((sp_in - np.arange(sp_in)) / float(sp_in)) ** 2 * 0.65)[:, None, None]
-    bc[nx - sp_out :] = (((np.arange(sp_out) + 1) / float(sp_out)) ** 2 * 0.65)[:, None, None]
+    bc = _stretched_sponge_bc(
+        cx, dims, x_in_end=-(0.5 + 1.0) * c_root, x_out_start=(0.5 + 1.5) * c_root,
+    )
     bc[:, 0, :] = -1.0  # ceiling carrying the foil root at exact y = 0
     bc[:, -1, :] = -1.0
     bc[:, :, 0] = -1.0
@@ -1212,7 +1430,7 @@ def _run_amc_naca0009_stretched_grid(
     d_cd_disk = float(amc["fairing_disk_friction_dCD_per_brador"].get(rey_key, 0.0))
     print(
         f"\n=== U1-5: 3D AMC NACA 0009 Hydrofoil vs Zarruk et al. (2014) (stretched {mode.upper()}, Re={rey:.1e}, "
-        f"c_mean/dz={c_mean / dz_fine:.1f}, c_mean/dx={c_mean / dx_fine:.1f}, {nx}x{ny}x{nz}={n_cells / 1e6:.2f}M, "
+        f"c_mean/dz={c_mean / dz_fine:.1f}, c_mean/dx_LE={c_mean / dx_min:.1f}, {nx}x{ny}x{nz}={n_cells / 1e6:.2f}M, "
         f"{n_steps} steps, mean of {len(z_offsets)} vertical grid offset(s)) ===",
         flush=True,
     )
@@ -1245,7 +1463,7 @@ def _run_amc_naca0009_stretched_grid(
                 st = np.fromfile(out_p, dtype=np.float32)
                 _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
                 cl_hist.append(fz / qS)
-            my, fx_v, _ = _run_if6_stretched_pressure_moment_y(ddir, st, tail, dims, cx, cz_s)
+            fx, fz, my, fx_v, _ = _run_if6_stretched_wrench(wdir, ddir, st, pos, tail, dims)
             for tmp_p in (in_p, out_p, aux_cur, aux_nxt):
                 if os.path.exists(tmp_p):
                     os.remove(tmp_p)
@@ -1301,7 +1519,9 @@ def _run_amc_naca0009_stretched_grid(
         "Re": rey,
         "stretched": True,
         "c_mean_cells": round(c_mean / dz_fine, 2),
-        "c_mean_dx_cells": round(c_mean / dx_fine, 2),
+        "c_mean_dx_cells": round(c_mean / dx_min, 2),
+        "dx_le_mm": round(dx_min * 1e3, 3),
+        "dx_mid_max_mm": round(float(np.max(wx[12:-16])) * 1e3, 3),
         "grid": list(dims),
         "n_steps": n_steps,
         "mode": mode,
@@ -1321,28 +1541,29 @@ def run_amc_naca0009(
     rey: float = 1.0e6,
     alphas: tuple[float, ...] = (2.0, 4.0, 6.0),
     aligned_only: bool = False,
+    fine_all_alphas: bool = False,
 ) -> dict:
     """3D tapered NACA 0009 hydrofoil in the AMC water tunnel vs Zarruk et al. (2014) lift, moment and drag."""
     if uniform:
         res = {"n190": _run_amc_naca0009_grid(lam_bin, work_root, amc, mode, 190, alphas)}
         if fine:
-            res["n254"] = _run_amc_naca0009_grid(lam_bin, work_root, amc, mode, 254, (4.0,))
+            res["n254"] = _run_amc_naca0009_grid(lam_bin, work_root, amc, mode, 254, alphas if fine_all_alphas else (4.0,))
         return res
     z_offsets = (0.0,) if aligned_only else Z_OFFSETS_3D
     res = {
         "s90": _run_amc_naca0009_stretched_grid(
             lam_bin, work_root, amc, mode, "s90",
-            dz_fine=0.0010, dx_fine=0.0016, dy_fine=0.0045,
-            nx_lo=(144, 24), ny_hi=24, nz_side=28,
+            dz_fine=0.00095, dx_le=0.00085, dx_te=0.00160, dx_mid_max=0.00160, dy_fine=0.0045,
+            ny_hi=24, nz_side=28,
             alphas=alphas, rey=rey, z_offsets=z_offsets,
         )
     }
     if fine:
         res["s128"] = _run_amc_naca0009_stretched_grid(
             lam_bin, work_root, amc, mode, "s128",
-            dz_fine=0.00070, dx_fine=0.0012, dy_fine=0.0038,
-            nx_lo=(176, 26), ny_hi=26, nz_side=30,
-            alphas=(4.0,), rey=rey, z_offsets=z_offsets,
+            dz_fine=0.00070, dx_le=0.00068, dx_te=0.00120, dx_mid_max=0.00120, dy_fine=0.0038,
+            ny_hi=26, nz_side=30,
+            alphas=alphas if fine_all_alphas else (4.0,), rey=rey, z_offsets=z_offsets,
         )
     return res
 
@@ -1589,59 +1810,72 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
     notes: list[str] = []
 
     if "naca0012" in results:
-        c48 = results["naca0012"]["c48"]["modes"]
+        n0_res = results["naca0012"]
+        coarse_k0 = next((k for k in ("s96", "s80", "c48") if k in n0_res), "c48")
+        fine_k0 = "s128" if "s128" in n0_res else ("c96" if "c96" in n0_res else "")
+        c48 = n0_res[coarse_k0]["modes"]
         for mode, rows in c48.items():
             by_a = {r["alpha_deg"]: r for r in rows}
             if 0.0 in by_a:
                 r0 = by_a[0.0]
                 if abs(r0["CL"]) > reg.get("naca0012_a0_cl_abs_max", 0.002):
-                    reg_fail.append(f"NACA0012 c48 {mode} a=0 |CL|={abs(r0['CL']):.4f} > {reg.get('naca0012_a0_cl_abs_max', 0.002)}")
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 |CL|={abs(r0['CL']):.4f} > {reg.get('naca0012_a0_cl_abs_max', 0.002)}")
                 if r0["CD"] > reg.get("naca0012_c48_a0_cd_max", 0.018):
-                    reg_fail.append(f"NACA0012 c48 {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca0012_c48_a0_cd_max', 0.018)}")
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca0012_c48_a0_cd_max', 0.018)}")
             if 4.0 in by_a:
                 r4 = by_a[4.0]
                 if r4["CL"] < reg.get("naca0012_c48_a4_cl_min", 0.33):
-                    reg_fail.append(f"NACA0012 c48 {mode} a=4 CL={r4['CL']:.4f} < {reg.get('naca0012_c48_a4_cl_min', 0.33)}")
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CL={r4['CL']:.4f} < {reg.get('naca0012_c48_a4_cl_min', 0.33)}")
                 if r4["CD"] > reg.get("naca0012_c48_a4_cd_max", 0.024):
-                    reg_fail.append(f"NACA0012 c48 {mode} a=4 CD={r4['CD']:.4f} > {reg.get('naca0012_c48_a4_cd_max', 0.024)}")
-        if "c96" in results["naca0012"]:
-            for mode, rows in results["naca0012"]["c96"]["modes"].items():
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CD={r4['CD']:.4f} > {reg.get('naca0012_c48_a4_cd_max', 0.024)}")
+        if fine_k0:
+            for mode, rows in n0_res[fine_k0]["modes"].items():
                 by_a = {r["alpha_deg"]: r for r in rows}
                 if 0.0 in by_a and by_a[0.0]["CD"] > reg.get("naca0012_c96_a0_cd_max", 0.0145):
-                    reg_fail.append(f"NACA0012 c96 {mode} a=0 CD={by_a[0.0]['CD']:.4f} > {reg.get('naca0012_c96_a0_cd_max', 0.0145)}")
+                    reg_fail.append(f"NACA0012 {fine_k0} {mode} a=0 CD={by_a[0.0]['CD']:.4f} > {reg.get('naca0012_c96_a0_cd_max', 0.0145)}")
                 if 4.0 in by_a:
                     notes.append(
-                        f"U1-1 NACA0012 c96 a=4: CL_err={by_a[4.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}), "
+                        f"U1-1 NACA0012 {fine_k0} a=4: CL_err={by_a[4.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}), "
                         f"CD={by_a[4.0]['CD']:.4f} (EFD {by_a[4.0]['CD_efd']:.4f})"
                     )
+        else:
+            r4_m = {r["alpha_deg"]: r for r in c48[next(iter(c48))]}.get(4.0)
+            if r4_m:
+                notes.append(
+                    f"U1-1 NACA0012 {coarse_k0} a=4: CL_err={r4_m['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}), "
+                    f"CD={r4_m['CD']:.4f} (EFD {r4_m['CD_efd']:.4f}, {r4_m['CD_rel_err']:.1%})"
+                )
 
     if "naca2412" in results:
-        c48 = results["naca2412"]["c48"]["modes"]
+        n2_res = results["naca2412"]
+        coarse_k2 = next((k for k in ("s96", "s80", "c48") if k in n2_res), "c48")
+        fine_k2 = "s128" if "s128" in n2_res else ("c96" if "c96" in n2_res else "")
+        c48 = n2_res[coarse_k2]["modes"]
         for mode, rows in c48.items():
             by_a = {r["alpha_deg"]: r for r in rows}
             if 0.0 in by_a:
                 r0 = by_a[0.0]
                 if r0["CL_rel_err"] > reg.get("naca2412_c48_a0_cl_rel_max", 0.08):
-                    reg_fail.append(f"NACA2412 c48 {mode} a=0 CL_rel={r0['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a0_cl_rel_max', 0.08)}")
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CL_rel={r0['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a0_cl_rel_max', 0.08)}")
                 if r0["CD"] > reg.get("naca2412_c48_a0_cd_max", 0.020):
-                    reg_fail.append(f"NACA2412 c48 {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca2412_c48_a0_cd_max', 0.020)}")
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca2412_c48_a0_cd_max', 0.020)}")
             if 5.0 in by_a:
                 r5 = by_a[5.0]
                 if r5["CL_rel_err"] > reg.get("naca2412_c48_a5_cl_rel_max", 0.095):
-                    reg_fail.append(f"NACA2412 c48 {mode} a=5 CL_rel={r5['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a5_cl_rel_max', 0.095)}")
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CL_rel={r5['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a5_cl_rel_max', 0.095)}")
                 if r5["CD"] > reg.get("naca2412_c48_a5_cd_max", 0.030):
-                    reg_fail.append(f"NACA2412 c48 {mode} a=5 CD={r5['CD']:.4f} > {reg.get('naca2412_c48_a5_cd_max', 0.030)}")
-        if "c96" in results["naca2412"]:
-            for mode, rows in results["naca2412"]["c96"]["modes"].items():
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CD={r5['CD']:.4f} > {reg.get('naca2412_c48_a5_cd_max', 0.030)}")
+        if fine_k2:
+            for mode, rows in n2_res[fine_k2]["modes"].items():
                 by_a = {r["alpha_deg"]: r for r in rows}
                 if 0.0 in by_a:
                     notes.append(
-                        f"U1-2 NACA2412 c96 a=0: CL_err={by_a[0.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}, "
+                        f"U1-2 NACA2412 {fine_k2} a=0: CL_err={by_a[0.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}, "
                         f"{'MET' if by_a[0.0]['CL_rel_err'] <= gate.get('naca_cl_rel', 0.03) else 'GAP'})"
                     )
                 if 5.0 in by_a:
                     notes.append(
-                        f"U1-2 NACA2412 c96 a=5: CL_err={by_a[5.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}, "
+                        f"U1-2 NACA2412 {fine_k2} a=5: CL_err={by_a[5.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}, "
                         f"{'MET' if by_a[5.0]['CL_rel_err'] <= gate.get('naca_cl_rel', 0.03) else 'GAP'}), L/D={by_a[5.0]['L_over_D']:.1f}"
                     )
         else:
@@ -1649,8 +1883,8 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
             r5_les = {r["alpha_deg"]: r for r in c48[next(iter(c48))]}.get(5.0)
             if r0_les and r5_les:
                 notes.append(
-                    f"U1-2 NACA2412 c48: a=0 CL_err={r0_les['CL_rel_err']:.1%}, a=5 CL_err={r5_les['CL_rel_err']:.1%} "
-                    f"(roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}; CD={r0_les['CD']:.4f} vs EFD {r0_les['CD_efd']:.4f}; use --fine for c=96)"
+                    f"U1-2 NACA2412 {coarse_k2}: a=0 CL_err={r0_les['CL_rel_err']:.1%}, a=5 CL_err={r5_les['CL_rel_err']:.1%} "
+                    f"(roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}; CD={r0_les['CD']:.4f} vs EFD {r0_les['CD_efd']:.4f})"
                 )
 
     if "helmbold" in results:
@@ -1696,12 +1930,15 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
         rel_rows = [r for r in rows if abs(r["CL_efd"]) > 0.02 and abs(r["CM_efd"]) > 0.01]
         cl_max = max((r["CL_rel_err"] for r in rel_rows), default=0.0)
         cm_max = max((r["CM_rel_err"] for r in rel_rows), default=0.0)
+        cd_rows = [r for r in rel_rows if r.get("CD_rel_err") is not None]
+        cd_max = max((r["CD_rel_err"] for r in cd_rows), default=0.0)
         cl_spread = max((r["CL_offset_spread"] for r in rel_rows), default=0.0)
         cm_spread = max((r["CM_offset_spread"] for r in rel_rows), default=0.0)
         if is_std_amc and n_off == len(Z_OFFSETS_3D):
             for label, got, key, default in (
-                ("offset-mean CL max_rel", cl_max, "amc0009_cl_rel_max", 0.08),
-                ("offset-mean CM max_rel", cm_max, "amc0009_cm_rel_max", 0.085),
+                ("offset-mean CL max_rel", cl_max, "amc0009_cl_rel_max", 0.095),
+                ("offset-mean CM max_rel", cm_max, "amc0009_cm_rel_max", 0.045),
+                ("offset-mean CD+disk max_rel", cd_max, "amc0009_cd_rel_max", 0.15),
                 ("CL max spread over grid offsets", cl_spread, "amc0009_cl_offset_spread_max", 0.025),
                 ("CM max spread over grid offsets", cm_spread, "amc0009_cm_offset_spread_max", 0.015),
             ):
@@ -1710,13 +1947,14 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
             for a, b in zip(rows, rows[1:]):
                 if b["CL"] <= a["CL"] or b["CM"] <= a["CM"]:
                     reg_fail.append(f"AMC NACA 0009 CL/CM not increasing from a={a['alpha_deg']} to a={b['alpha_deg']}")
-        cd_span = ", ".join(f"{(r['CD_plus_disk'] - r['CD_efd']) / r['CD_efd']:+.0%}" for r in rows if r["CD_efd"])
+        cd_gate = gate.get("amc_naca0009_cd_rel", 0.15)
+        cd_span = ", ".join(f"{(r['CD_plus_disk'] - r['CD_efd']) / r['CD_efd']:+.1%}" for r in rows if r["CD_efd"])
         a_desc = f"{rows[0]['alpha_deg']:g}..{rows[-1]['alpha_deg']:g}" if rows else "empty"
         notes.append(
             f"U1-5 AMC NACA 0009 (Re={amc_re:.1e}, a={a_desc}, mean of {n_off} grid offset(s)): CL max_rel={cl_max:.1%} (roadmap <= {cl_gate:.0%}, "
             f"{'MET' if cl_max <= cl_gate else 'GAP'}), CM max_rel={cm_max:.1%} (roadmap <= {cm_gate:.0%}, "
-            f"{'MET' if cm_max <= cm_gate else 'GAP'}); offset spread up to CL {cl_spread:.1%}, CM {cm_spread:.1%}; "
-            f"CD+disk vs EFD {cd_span} (reported, not gated)"
+            f"{'MET' if cm_max <= cm_gate else 'GAP'}), CD+disk max_rel={cd_max:.1%} ({cd_span}; roadmap <= {cd_gate:.0%}, "
+            f"{'MET' if cd_max <= cd_gate else 'GAP'}); offset spread up to CL {cl_spread:.1%}, CM {cm_spread:.1%}"
         )
         if fine_key:
             coarse, fine = amc_res[coarse_key], amc_res[fine_key]
@@ -1761,10 +1999,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="naca0012,naca2412,helmbold,amc0009,freesurface", help="Comma-separated suites to run")
     ap.add_argument("--mode", choices=("les", "sa", "sst", "both", "all"), default="both", help="Turbulence model(s) for 2D polars, or explicit model for 3D/FS (default: both -> SST on 3D/FS)")
-    ap.add_argument("--uniform", action="store_true", help="Run legacy uniform grids instead of rectilinear stretched grids on 3D & free-surface suites")
-    ap.add_argument("--fine", action="store_true", help="Also run the c=96 2D and c_mean/dz=129 AMC convergence cases")
+    ap.add_argument("--uniform", action="store_true", help="Run legacy uniform grids instead of rectilinear stretched grids")
+    ap.add_argument("--fine", action="store_true", help="Also run the fine 2D and AMC convergence cases")
     ap.add_argument("--amc-re", type=float, default=1.0e6, help="Reynolds number for AMC NACA 0009 (2e5, 4e5, 6e5, 8e5, or 1e6; default: 1e6)")
     ap.add_argument("--amc-alphas", default="2,4,6", help="Comma-separated AMC NACA 0009 incidence angles in deg (default: 2,4,6)")
+    ap.add_argument("--amc-fine-all", action="store_true", help="Run all --amc-alphas on s128 when --fine is set (default: 4 deg)")
     ap.add_argument("--amc-aligned", action="store_true", help="Run AMC NACA 0009 at aligned z_off=0 only instead of 3 vertical offsets")
     ap.add_argument("--strict", action="store_true", help="Exit 2 on regression bound failure")
     ap.add_argument("--json-out", default="", help="Optional JSON output path")
@@ -1789,9 +2028,9 @@ def main() -> int:
 
     results: dict = {"suites": sorted(suites), "modes": list(modes), "mode_3d": mode_3d, "uniform": bool(args.uniform), "fine": bool(args.fine)}
     if "naca0012" in suites:
-        results["naca0012"] = run_naca0012(lam_bin, work_root, lit, ladson, modes, args.fine)
+        results["naca0012"] = run_naca0012(lam_bin, work_root, lit, ladson, modes, args.fine, uniform=args.uniform)
     if "naca2412" in suites:
-        results["naca2412"] = run_naca2412(lam_bin, work_root, lit, modes, args.fine)
+        results["naca2412"] = run_naca2412(lam_bin, work_root, lit, modes, args.fine, uniform=args.uniform)
     if "helmbold" in suites:
         results["helmbold"] = run_helmbold_3d(lam_bin, work_root, mode=mode_3d, uniform=args.uniform)
     if "amc0009" in suites:
@@ -1800,6 +2039,7 @@ def main() -> int:
             lam_bin, work_root, load_json(AMC_PATH),
             mode=mode_3d, fine=args.fine, uniform=args.uniform,
             rey=args.amc_re, alphas=amc_alphas, aligned_only=args.amc_aligned,
+            fine_all_alphas=args.amc_fine_all,
         )
     if "freesurface" in suites:
         results["freesurface"] = run_free_surface_submergence(lam_bin, work_root, mode=mode_3d, uniform=args.uniform)

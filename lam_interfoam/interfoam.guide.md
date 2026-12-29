@@ -41,11 +41,9 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   values, then the cell's own widths `dx, dy, dz` in metres. Allocate `alloc_buffer(dtype='f32',
   length=18*N)`. The grid is rectilinear: `dx` depends only on `ix`, `dy` only on `iy` and `dz`
   only on `iz`. You write the widths and the kernels never change them. Compute `gz` at each
-  cell's own centre and put the still-water level on a cell face. For these kernels `dx` in `cfg`
-  is a reference width, not the cell size: the validation runs pass the width of the finest
-  cells, and the still tank of the worked example gives the same result with 0.05 and 0.1. The
-  limits below use each cell's own widths: a velocity component is cut to `2.5/dt` times the
-  width along its axis, and eddy viscosity to `0.08/dt` times the square of the smallest width.
+  cell's own centre and put the still-water level on a cell face. Here `dx` in `cfg` is a reference
+  width (pass the finest cell width). Velocity is cut to `2.5/dt` times the cell width along each
+  axis, and eddy viscosity to `0.08/dt` times the smallest width squared.
 - **Cell fields.**
   - `alpha`: water volume fraction, 1 = water, 0 = air. Use 0 in wall cells.
   - `nuT`: eddy viscosity in m^2/s. The LES and SST predictors overwrite it, so start it at 0.
@@ -102,21 +100,25 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   and specific dissipation `omega` (1/s). Allocate `f32` of length `2*N` and leave it zero: zero
   entries are replaced by a free-stream value on first use. These kernels return two buffers,
   `out_0` (the grid) and `out_1` (`kw`); pass both back in on the next step.
-- **Diagnostics** come back as `{"_1": {re, im}, "_2": {"_1": {re, im}, "_2": {re, im}}}`.
+- **Diagnostics** come back as `{"_1": {re, im}, "_2": {"_1": {re, im}, "_2": {re, im}}}` (6-value
+  `IfDiag6`) or `{"_1": {re, im}, "_2": {"_1": {x, y, z}, "_2": {x, y, z}}}` (8-value `IfWrench8`).
   - `if6_two_phase_forces`, `if6_sdf_two_phase_forces`, `if6_sdf_stretched_two_phase_forces`:
     `_1.re` water volume (m^3), `_1.im` kinetic energy of air and water (J), `_2._1.re` and `_2._1.im` total `x` and `z` momentum
     (kg m/s), `_2._2.re` and `_2._2.im` the force of the fluid on the body along `x` and `z` (N).
     The force includes buoyancy.
+  - `if6_sdf_forces_moments`, `if6_sdf_stretched_forces_moments`:
+    `_1.re` water volume (m^3), `_1.im` kinetic energy (J), `_2._1` (`{x, y, z}`) 3D pressure +
+    wall-shear force on the body (N, including buoyancy), and `_2._2` (`{x, y, z}`) 3D moment
+    `(r - xRef) x dF` about `xRef` (N m). `if6_sdf_forces_moments` adds `gridOrigin`, `xRef`;
+    `if6_sdf_stretched_forces_moments` adds `pos` (`3*N` `f32` cell centres, before `dims`), `xRef`.
   - `if6_cfl_diag`, `if6_sdf_cfl_diag`: `_1.re` largest Courant number (largest velocity component
     times `dt/dx`), `_1.im` largest velocity component in water (m/s), `_2._1.re` the same in air,
     `_2._1.im` number of velocity components within 1 % of the velocity guard, `_2._2.re` number
     of faces beyond the VOF limit, `_2._2.im` largest face Courant number.
-- **Limits built into the step.** Every velocity component is cut to `2.5*dx/dt`. The VOF kernels
-  split a step into 2 to 16 sub-steps on their own and carry the interface without clipping up to
-  a face Courant number of 2.64. Eddy viscosity is capped at `0.08*dx^2/dt`. None of these raise
-  an error; the counters in the CFL diagnostic are the only sign. The validation runs keep the
-  Courant number at or below 0.65, for example `dt = 0.0015` s at `dx = 0.02` m for a dam break
-  and `dt = 0.003` s at `dx = 0.04` m for a foil.
+- **Limits built into the step.** Velocity components are cut to `2.5*dx/dt`, VOF sub-steps 2..16x
+  on its own up to face Courant 2.64, and eddy viscosity is capped at `0.08*dx^2/dt` (tracked only
+  by the CFL diagnostic counters). Keep Courant <= 0.65 (`dt = 0.0015` s at `dx = 0.02` m for a dam
+  break, `0.003` s at `dx = 0.04` m for a foil).
 - **`cav`** (cavitation kernels only) is
   `[{"re": dpCav, "im": pReg}, [{"re": cV, "im": cC}, {"re": n0, "im": aNuc}]]`: `dpCav` is ambient
   pressure minus vapour pressure in Pa (`0.5 * 1000 * U^2 * sigma` for cavitation number `sigma`),
@@ -187,6 +189,7 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if5_sdf_vof_vel_step` | SDF, step stage 4 | The same with CICSAM and MULES limiting instead of PLIC. |
 | `if5_sdf_vel_correct` | SDF, step stage 4 | Velocity correction only; `alpha` does not change. Use it when the free surface should stay frozen or the whole grid is one fluid. |
 | `if6_sdf_two_phase_forces` | SDF, diagnostics | Returns water volume, kinetic energy, `x` and `z` momentum, and the pressure and friction force on the SDF body. |
+| `if6_sdf_forces_moments` | SDF, diagnostics | Returns water volume, kinetic energy, full 3D force `(fx, fy, fz)` and 3D moment `(mx, my, mz)` about `xRef` on the SDF body. Extra inputs `gridOrigin`, `xRef`. |
 | `if6_sdf_cfl_diag` | SDF, diagnostics | Returns the Courant number, peak velocities and the two clip counters. |
 | `if0_sdf_stretched_two_level_geom` | stretched, setup | `if0_sdf_two_level_geom` for a stretched grid: samples the brick at the cell centres in `pos` and fills `phi`, `chi` and `open` from each cell's own widths. Inputs: `grid`, `pos`, brick, `pose`, `dims`, `epsScale`. Run once before stepping. |
 | `if0_sdf_stretched_two_level_craft_geom` | stretched, setup | `if0_sdf_two_level_craft_geom` for a stretched grid: samples the brick hull and up to 4 analytic H105 foils or struts (`foils`) at `pos`, with anisotropic 5x5 face quadrature and 5-point segment thin-foil sealing. Inputs: `grid`, `pos`, brick, `pose`, `foils`, `dims`, `epsScale`. |
@@ -202,6 +205,7 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if5_sdf_stretched_vof_vel_step` | stretched, step stage 4 | `if5_sdf_vof_vel_step` (CICSAM and MULES) for the 18-float grid. |
 | `if5_sdf_stretched_vel_correct` | stretched, step stage 4 | `if5_sdf_vel_correct` for the 18-float grid (last stage when starting with `if1_sdf_stretched_plic_advect`). |
 | `if6_sdf_stretched_two_phase_forces` | stretched, diagnostics | `if6_sdf_two_phase_forces` for the 18-float grid. |
+| `if6_sdf_stretched_forces_moments` | stretched, diagnostics | `if6_sdf_forces_moments` for the 18-float grid. Inputs: `grid`, `pos`, `dims`, `cfg`, `xRef`. |
 | `if4_sdf_prgh_poisson` | SDF, legacy | One Jacobi pressure sweep. Use `if4_sdf_prgh_mg` or `if4_sdf_prgh_poisson_pcg`. |
 | `if1a_sdf_cicsam_limiters` | SDF, legacy | First pass of split-step CICSAM-MULES advection. Use `if5_sdf_plic_vof_vel_step` or `if5_sdf_vof_vel_step`. |
 | `if1b_sdf_cicsam_advance` | SDF, legacy | Second pass of split-step CICSAM-MULES advection. Use `if5_sdf_plic_vof_vel_step` or `if5_sdf_vof_vel_step`. |
@@ -239,7 +243,8 @@ Hull or foil from an SDF brick:
 4. Allocate `s1`..`s4`, and `kw` for SST.
 5. Each time step: `if2_sdf_mom_sst_predict`, `if3_sdf_prgh_rhs_init`, `if4_sdf_prgh_mg`,
    `if5_sdf_plic_vof_vel_step`.
-6. Read forces with `if6_sdf_two_phase_forces` and watch `if6_sdf_cfl_diag`.
+6. Read forces with `if6_sdf_two_phase_forces` (or 3D forces and moments with
+   `if6_sdf_forces_moments`) and watch `if6_sdf_cfl_diag`.
 
 Hull on a stretched grid: the same with the 18-float grid. Choose the widths along each axis,
 small near the body and the free surface and growing by at most about 15 to 25 % per cell toward
@@ -258,7 +263,8 @@ around the hull without throwing a startup wave. Allocate `kw` for SST. Each tim
 `if5_sdf_stretched_vof_vel_step`), or start with consistent PLIC: `if1_sdf_stretched_plic_advect`,
 `if2_sdf_stretched_mom_sst_visc`,
 `if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_vel_correct`.
-Read forces with `if6_sdf_stretched_two_phase_forces` and average over a full wave period once
+Read forces with `if6_sdf_stretched_two_phase_forces` (or 3D forces and moments with
+`if6_sdf_stretched_forces_moments`) and average over a full wave period once
 the wake settles (about `3 * L / uInf`). There is no stretched form of the cavitation kernels or
 the CFL diagnostic.
 
