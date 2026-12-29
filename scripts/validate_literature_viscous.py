@@ -6,20 +6,23 @@ Validates `lam_interfoam` (3D Two-Phase VOF + Single-Phase SDF Cut-Cell + Spaldi
 SA URANS & Vreman LES) and `lam_seakeeping` (3D Two-Phase 2-DOF Regular Head-Wave VOF) against
 our newly harvested primary towing-tank datasets:
 
-  [suboff]     DARPA SUBOFF AFF-1 bare hull (Liu & Huang 1998 Table 14, DTMB Model 5470):
-               Single-phase 100%-water `lam_interfoam` SDF SA & LES at 5.92, 11.85, 17.99 kt.
-  [interfoam]  3D Two-Phase VOF SDF + Spalding SA & LES on 6 baked hull SDF bricks:
-               Series 60 Cb=0.60 (Fn=0.28, 0.316), DSYHS Sysser 01 (Fn=0.30, 0.40),
-               KCS (Fn=0.260), DTC (Fn=0.218), KVLCC2 (Fn=0.142), Fridsma Model A (V/sqrt(L)=4).
-  [wadlin]     Wadlin et al. (1955, NACA Report 1232) NACA 641A412 finite-submergence hydrofoil:
-               Two-phase free-surface `lam_interfoam` SDF lift-loss curve vs submergence h/c.
-  [seakeeping] 3D Two-Phase 2-DOF Regular Head-Wave `lam_seakeeping` on Metal GPU:
-               - KCS Case 2.10 (T2015 FORCE EFD: C0 calm + C2, C3, C4, C5 head waves)
-               - ITTC S-175 Container Ship (1:50 model, Fn=0.275, lambda/L = 1.0, 1.2, 1.5)
-               - Fridsma (1969) Model A Planing Hull (Table 2 Config A: lambda/L = 2.0, 3.0, 4.0)
+  [suboff]      DARPA SUBOFF AFF-1 bare hull (Liu & Huang 1998 Table 14, DTMB Model 5470):
+                Single-phase 100%-water `lam_interfoam` SDF SA, LES & SST at 5.92, 11.85, 17.99 kt.
+  [interfoam]   3D Two-Phase VOF SDF + Spalding on 6 baked hull SDF bricks (open-water stretched grid):
+                Series 60 Cb=0.60 (Fn=0.28, 0.316), DSYHS Sysser 01 (Fn=0.30, 0.40),
+                KCS (Fn=0.260), DTC (Fn=0.218), KVLCC2 (Fn=0.142), Fridsma Model A (V/sqrt(L)=4).
+  [wet_transom] Wet-to-dry transom resistance across R/V Athena Model 5365 (Fn=0.25, 0.29, 0.36 wet,
+                0.43 transitional, 0.62, 0.72 dry), Southampton NPL Model 4b (Fn=0.30 wet,
+                0.45 transitional, 0.60, 0.80 dry), and DTMB 5415 (Fn=0.28 wet, 0.41 dry).
+  [wadlin]      Wadlin et al. (1955, NACA Report 1232) NACA 641A412 finite-submergence hydrofoil:
+                Two-phase free-surface `lam_interfoam` SDF lift-loss curve vs submergence h/c.
+  [seakeeping]  3D Two-Phase 2-DOF Regular Head-Wave `lam_seakeeping` on Metal GPU:
+                - KCS Case 2.10 (T2015 FORCE EFD: C0 calm + C2, C3, C4, C5 head waves)
+                - ITTC S-175 Container Ship (1:50 model, Fn=0.275, lambda/L = 1.0, 1.2, 1.5)
+                - Fridsma (1969) Model A Planing Hull (Table 2 Config A: lambda/L = 2.0, 3.0, 4.0)
 
 Usage:
-  python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wadlin
+  python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin
   python3 scripts/validate_literature_viscous.py --only seakeeping
 """
 from __future__ import annotations
@@ -306,59 +309,132 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
 
 
 # =============================================================================
-# 6b. 3D Two-Phase VOF SDF + Spalding (`lam_interfoam`) on 6 Baked Hull Bricks
+# 6b & 6b-transom. Open-Water Stretched 3D Two-Phase VOF SDF + Spalding (`lam_interfoam`)
 # =============================================================================
 
-def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
-    print("\n" + "=" * 78)
-    print("SUITE 6b: 3D TWO-PHASE VOF SDF + SPALDING (`lam_interfoam` Metal GPU, 6 Hulls)")
-    print("=" * 78)
-    # Unified rectilinear stretched grid: 128 x 38 x 34 = 165,376 cells (within 9.4% of legacy
-    # uniform 140 x 36 x 30 = 151,200, while packing 74 longitudinal cells across L, 16.0 lateral
-    # cells across beam B, 7.5 vertical cells across draft T, exact waterline face z = 0.0, and
-    # bounded outer stretching to deep, wide open water with Fnh < 0.5 on all displacement hulls
-    # and <2.8% blockage).
-    dims = (128, 38, 34)
+def _build_open_water_hull_grid(
+    nx: int,
+    ny: int,
+    nz: int,
+    L: float,
+    B: float,
+    T: float,
+    U: float,
+    x_lo_hull: float = -0.05,
+    x_hi_hull: float = 1.06,
+):
+    """Open-water stretched grid: uniform dx on hull, Kelvin-reflection-free width, and Fnh <= 0.48 depth."""
+    n_lo, n_hi = 20, 24
+    n_fine = nx - (n_lo + n_hi)
+    hx = (x_hi_hull - x_lo_hull) * L / float(n_fine)
+    cx, wx, fx = make_stretched_axis(
+        nx, x_lo_hull * L, x_hi_hull * L, hx,
+        n_lo=n_lo, n_hi=n_hi, max_ratio=1.20,
+    )
+    hy = B / 16.0
+    y_tgt = max(5.0 * B, 0.75 * L)
+    cy, wy, fy = make_stretched_axis(
+        ny, -0.5625 * B, 0.5625 * B, hy,
+        lo_target=-y_tgt, hi_target=y_tgt, max_ratio=1.23, snap_face=0.0,
+    )
+    hz = T / 8.0
+    h_tgt = max(8.5 * T, 0.65 * L, (U ** 2) / (0.38 ** 2 * G))
+    cz, wz, fz = make_stretched_axis(
+        nz, -1.125 * T, 0.375 * T, hz, n_hi=6,
+        lo_target=-h_tgt, hi_target=max(2.0 * T, 0.10 * L), max_ratio=1.26, snap_face=0.0,
+    )
+    pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
+    return (cx, wx, fx), (cy, wy, fy), (cz, wz, fz), pos, dxyz
+
+
+def _build_open_water_if_base_s(pos: np.ndarray, dxyz: np.ndarray, L: float, u_inf: float) -> np.ndarray:
+    """Physical-coordinate cubic wave-absorbing far-field sponge (0.65 * s^3 outside [-1.3 L, +2.5 L])."""
+    nx, ny, nz, _ = pos.shape
+    cells = np.zeros((nx, ny, nz, 18), dtype=np.float32)
+    z = pos[..., 2].astype(np.float64)
+    dz = dxyz[..., 2].astype(np.float64)
+    alpha = np.clip(0.5 - z / np.maximum(dz, 1e-6), 0.0, 1.0)
+
+    x_sp_in = -1.30 * L
+    x_sp_out = 2.50 * L
+    bc_x = np.zeros(nx, dtype=np.float64)
+    cx_1d = pos[:, 0, 0, 0].astype(np.float64)
+    for i in range(nx):
+        if cx_1d[i] < x_sp_in:
+            s = (x_sp_in - cx_1d[i]) / max(x_sp_in - cx_1d[0], 1e-6)
+            bc_x[i] = 0.65 * (s ** 3)
+        elif cx_1d[i] > x_sp_out:
+            s = (cx_1d[i] - x_sp_out) / max(cx_1d[-1] - x_sp_out, 1e-6)
+            bc_x[i] = 0.65 * (s ** 3)
+    bc = np.broadcast_to(bc_x[:, None, None], (nx, ny, nz)).copy()
+    bc[:, 0, :] = -1.0
+    bc[:, -1, :] = -1.0
+    bc[:, :, 0] = -1.0
+    bc[:, 1:-1, -1] = -2.0
+    fl = bc > -0.5
+    cells[..., 0] = np.where(fl, alpha, 0.0)
+    cells[..., 1] = np.where(fl, 1.0e-5, 0.0)
+    cells[..., 2] = 9.81 * z
+    cells[..., 3] = bc
+    cells[..., 4] = 10.0
+    cells[..., 6] = np.where(fl | (bc < -1.75), u_inf, 0.0)
+    cells[..., 12:15] = 1.0
+    cells[..., 15:18] = dxyz
+    return cells
+
+
+def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) -> dict:
+    """Shared open-water 128x48x40 stretched VOF hull runner across SA, LES, SST, and SST_PLIC."""
+    dims = (128, 48, 40)
     nx, ny, nz = dims
     n_cells = nx * ny * nz
-    sp_in = 10
-    sp_out = 14
     if_scell_floats = 18
+
+    idir = os.path.join(work_dir, f"if_hulls_stretched_{nx}x{ny}x{nz}")
+    ddir = os.path.join(idir, "if6_s")
+    pdir_init = os.path.join(idir, "pipe_init_s")
+    pdir_sa = os.path.join(idir, "pipe_sa_s")
+    pdir_les = os.path.join(idir, "pipe_les_s")
+    pdir_sst = os.path.join(idir, "pipe_sst_s")
+    pdir_sst_plic = os.path.join(idir, "pipe_sst_plic_s")
+    sched_init = "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
+    sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_sst_plic = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
+    os.makedirs(idir, exist_ok=True)
+    if_digest = compute_source_digest(
+        lam_bin, IF_CORPUS,
+        f"if_hulls_s:{nx}x{ny}x{nz}:{sched_init}:{sched_sa}:{sched_les}:{sched_sst}:{sched_sst_plic}",
+    )
+    need_pipes = True
+    if all(os.path.isfile(p) for p in (
+        os.path.join(ddir, "bench_metal"),
+        os.path.join(pdir_init, "pipe_metal"),
+        os.path.join(pdir_sa, "pipe_metal"),
+        os.path.join(pdir_les, "pipe_metal"),
+        os.path.join(pdir_sst, "pipe_metal"),
+        os.path.join(pdir_sst_plic, "pipe_metal"),
+    )):
+        try:
+            verify_work_digest(idir, if_digest, context="if_hulls_s")
+            need_pipes = False
+        except Exception:
+            need_pipes = True
+    if need_pipes:
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False)
+        compile_pipeline(lam_bin, IF_CORPUS, sched_init, n_cells, pdir_init)
+        compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa)
+        compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les)
+        compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst)
+        compile_pipeline(lam_bin, IF_CORPUS, sched_sst_plic, n_cells, pdir_sst_plic)
+        write_work_digest(idir, if_digest, context="if_hulls_s")
+    diag_bin = os.path.join(ddir, "bench_metal")
 
     def _pack_if_tail_s(cfg6: tuple[float, ...]) -> np.ndarray:
         return np.array([float(nx), float(ny), float(nz), *[float(v) for v in cfg6]], dtype=np.float32)
 
-    def _build_stretched_if_base_s(pos: np.ndarray, dxyz: np.ndarray, u_inf: float) -> np.ndarray:
-        cells = np.zeros((nx, ny, nz, if_scell_floats), dtype=np.float32)
-        z = pos[..., 2].astype(np.float64)
-        dz = dxyz[..., 2].astype(np.float64)
-        alpha = np.clip(0.5 - z / np.maximum(dz, 1e-6), 0.0, 1.0)
-        bc = np.zeros(dims, dtype=np.float64)
-        for i in range(nx):
-            if i == 0:
-                bc[i, :, :] = 1.0
-            elif i < sp_in:
-                bc[i, :, :] = ((sp_in - i) / float(sp_in)) ** 2
-            elif i == nx - 1:
-                bc[i, :, :] = 1.0
-            elif i >= nx - sp_out:
-                bc[i, :, :] = ((i - (nx - 1 - sp_out)) / float(sp_out)) ** 2
-        bc[:, 0, :] = -1.0
-        bc[:, -1, :] = -1.0
-        bc[:, :, 0] = -1.0
-        bc[:, 1:-1, -1] = -2.0
-        fl = bc > -0.5
-        cells[..., 0] = np.where(fl, alpha, 0.0)
-        cells[..., 1] = np.where(fl, 1.0e-4, 0.0)
-        cells[..., 2] = 9.81 * z
-        cells[..., 3] = bc
-        cells[..., 4] = 10.0
-        cells[..., 6] = np.where(fl | (bc < -1.75), u_inf, 0.0)
-        cells[..., 12:15] = 1.0
-        cells[..., 15:18] = dxyz
-        return cells
-
-    def _run_if6_s(diag_bin: str, st: np.ndarray, cfg6: tuple[float, ...], tag_s: str) -> dict:
+    def _run_if6_s(st: np.ndarray, cfg6: tuple[float, ...], tag_s: str) -> dict:
         ip_d = os.path.join(idir, f"diag_{tag_s}_in.bin")
         op_d = os.path.join(idir, f"diag_{tag_s}_out.bin")
         with open(ip_d, "wb") as f:
@@ -368,108 +444,10 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
         vals = np.fromfile(op_d, dtype=np.float32)
         return {"water_vol": float(vals[0]), "fx": float(vals[4]), "fz": float(vals[5])}
 
-    idir = os.path.join(work_dir, f"if_hulls_stretched_{nx}x{ny}x{nz}")
-    ddir = os.path.join(idir, "if6_s")
-    pdir_sa = os.path.join(idir, "pipe_sa_s")
-    pdir_les = os.path.join(idir, "pipe_les_s")
-    pdir_sst = os.path.join(idir, "pipe_sst_s")
-    pdir_sst_plic = os.path.join(idir, "pipe_sst_plic_s")
-    sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_sst_plic = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sst_plic, n_cells, pdir_sst_plic)
-    diag_bin = os.path.join(ddir, "bench_metal")
-
-    # Test matrix of 6 distinct hull families (8 cases) with verified EFD targets:
-    # (label, brick_name, L_m, B_m, T_m, S_wet_m2, V_ref_m3, U_m_s, R_efd_N, pitch_deg, z_shift_m)
-    s60 = load_lit("series60_cb060.json")
-    s60_L = s60["particulars_cb060_iihr_scale"]["Lpp_m"]
-    s60_V = s60["particulars_cb060_iihr_scale"]["volume_table_m3"]
-    s60_S = 1.539  # Todd Cb=0.60 wetted surface S = 2.55*sqrt(V*L)
-
-    dsyhs = load_lit("dsyhs_yachts.json")
-    hs1 = [r for r in dsyhs["hydrostatics_model_scale"] if r["Sysser"] == 1][0]
-    uci1 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 1][0]
-    def uci_rt(fn_val):
-        U = fn_val * math.sqrt(G * hs1["lwl0"])
-        rr = float(np.interp(fn_val, [p["Fn"] for p in uci1["points"]], [p["Rr_over_W_e3"] for p in uci1["points"]])) * 1e-3 * (999.0 * G * hs1["volc0"])
-        rf = ittc57_cf(U * hs1["lwl0"] / 1.139e-6) * 0.5 * 999.0 * U * U * hs1["sc0"]
-        return U, rr + rf
-
-    u_y30, rt_y30 = uci_rt(0.30)
-    u_y40, rt_y40 = uci_rt(0.40)
-
-    # KCS, DTC, KVLCC2 calm EFD total resistance
-    u_kcs = 0.260 * math.sqrt(G * 7.2786)
-    rt_kcs = 3.557e-3 * 0.5 * 999.0 * u_kcs**2 * 9.4379
-    u_dtc = 0.218 * math.sqrt(G * 5.976)
-    rt_dtc = 3.661e-3 * 0.5 * 999.0 * u_dtc**2 * 6.243
-    u_kvl = 0.142 * math.sqrt(G * 5.5172)
-    rt_kvl = 4.11e-3 * 0.5 * 999.0 * u_kvl**2 * 8.084
-
-    # Fridsma (1969) Table 1 Config A: C_Delta = 0.608, b = 0.2286 m -> V = 0.608*b^3 = 0.007263 m^3 (16.01 lb = 7.26 kg, W = 71.23 N)
-    # V/sqrt(L_ft) = 4.0 (kt/sqrt(ft)), L = 3.75 ft -> V = 7.746 kt = 3.985 m/s; R/Delta = 0.158 -> R_efd = 11.25 N; smooth-water trim = +4.0 deg bow-up
-    fr_V = 0.608 * (0.2286 ** 3)
-    fr_R_efd = 0.158 * (999.0 * G * fr_V)
-    cases = [
-        ("Series60_Fn028", "series60_cb060", s60_L, 0.4064, 0.1626, s60_S, s60_V, 0.280 * math.sqrt(G * s60_L), 4.248e-3 * 0.5 * 999.0 * (0.280 * math.sqrt(G * s60_L))**2 * s60_S, 0.0, 0.0),
-        ("Series60_Fn0316", "series60_cb060", s60_L, 0.4064, 0.1626, s60_S, s60_V, 0.316 * math.sqrt(G * s60_L), 4.863e-3 * 0.5 * 999.0 * (0.316 * math.sqrt(G * s60_L))**2 * s60_S, 0.0, 0.0),
-        ("DSYHS01_Fn030", "dsyhs_sysser01", hs1["lwl0"], 0.4000, 0.1480, hs1["sc0"], hs1["volc0"], u_y30, rt_y30, 0.0, 0.0),
-        ("DSYHS01_Fn040", "dsyhs_sysser01", hs1["lwl0"], 0.4000, 0.1480, hs1["sc0"], hs1["volc0"], u_y40, rt_y40, 0.0, 0.0),
-        ("KCS_Fn0260", "kcs", 7.2786, 1.0190, 0.3418, 9.4379, 1.6490, u_kcs, rt_kcs, 0.0, 0.0),
-        ("DTC_Fn0218", "dtc", 5.976, 0.8590, 0.2470, 6.243, 0.827, u_dtc, rt_dtc, 0.0, 0.0),
-        ("KVLCC2_Fn0142", "kvlcc2", 5.5172, 1.0000, 0.3571, 8.084, 1.6023, u_kvl, rt_kvl, 0.0, 0.0),
-        ("FridsmaA_V4", "fridsma_a", 1.143, 0.2286, 0.0720, 0.240, fr_V, 3.985, fr_R_efd, 4.0, 0.015),
-    ]
-
-    results = {}
-    if0_cache = {}
-    for label, bname, L, B, T, S_wet, V_ref, U, r_efd, pitch_deg, z_shift in cases:
-        bk = read_two_level_brick_laminate(os.path.join(BRICKS_DIR, bname))
-        bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
-        key = (bp, bs, bc_len)
-        if key not in if0_cache:
-            gdir = os.path.join(idir, f"if0_s_{bname}")
-            compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
-            if0_cache[key] = gdir
-        gdir = if0_cache[key]
-
-        cx, wx, fx = make_stretched_axis(
-            nx, -0.20 * L, 1.20 * L, L / 62.0, n_lo=17,
-            lo_target=-2.30 * L, hi_target=4.50 * L, max_ratio=1.24,
-        )
-        hy = B / 16.0
-        cy, wy, fy = make_stretched_axis(
-            ny, -0.60 * B, 0.60 * B, hy,
-            lo_target=-4.5 * B, hi_target=4.5 * B, max_ratio=1.20, snap_face=0.0,
-        )
-        hz = T / 7.5
-        rz = 1.25 if label == "FridsmaA_V4" else 1.18
-        z_lo = -8.5 * T if label == "FridsmaA_V4" else -max(7.5 * T, 0.48 * L)
-        cz, wz, fz = make_stretched_axis(
-            nz, -1.20 * T, 0.45 * T, hz, n_hi=6,
-            lo_target=z_lo, hi_target=max(1.8 * T, 0.08 * L), max_ratio=rz, snap_face=0.0,
-        )
-        pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
-
-        dx_ref = float(np.cbrt(wx.min() * wy.min() * wz.min()))
-        dt = min(0.28 * float(wx.min()) / U, 0.55 * float(min(wy.min(), wz.min())) / U)
-        n_steps = max(360, min(600, int(round(1.50 * L / (U * dt)))))
-        cfg = (dt, dx_ref, U, 1.0, 0.78, 0.58)
-
-        # Pitch around midships (0.5*L, 0, 0): +pitch_deg raises the bow (+Z) and lowers the stern (-Z).
-        q_rot = euler_to_quat(0.0, math.radians(+pitch_deg), 0.0)
-        pose = ((0.5 * L, 0.0, z_shift), (0.5 * L, 0.0, 0.0), q_rot, 0.0)
-
-        base_st = _build_stretched_if_base_s(pos, dxyz, u_inf=U)
+    def _rasterize(gdir: str, base_cells: np.ndarray, pos: np.ndarray, bk: dict, pose: tuple) -> np.ndarray:
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         with open(in_b, "wb") as f:
-            base_st.ravel().tofile(f)
+            base_cells.ravel().tofile(f)
             pos.ravel().tofile(f)
             bk["pool_f32"].tofile(f)
             bk["slots"].astype(np.float32).tofile(f)
@@ -479,23 +457,79 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
             np.array(pack_pose_f32(*pose), dtype=np.float32).tofile(f)
             np.array([nx, ny, nz, 0.65], dtype=np.float32).tofile(f)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0 = np.fromfile(out_b, dtype=np.float32).reshape((nx, ny, nz, if_scell_floats))
-        solid = st0[..., 4] <= 0.0
-        st0[..., 6][solid] = 0.0
-        st0[..., 7][solid] = 0.0
-        st0[..., 8][solid] = 0.0
+        return np.fromfile(out_b, dtype=np.float32).reshape((nx, ny, nz, if_scell_floats))
 
-        # Rest buoyancy check
-        st_rest = st0.copy()
-        st_rest[..., 6:9] = 0.0
-        d_rest = _run_if6_s(diag_bin, st_rest, cfg, f"{label}_rest")
+    results = {}
+    if0_cache: dict[tuple[int, int, int], str] = {}
+    for spec in cases:
+        label = spec["label"]
+        bname = spec["brick"]
+        L, B, T = spec["L"], spec["B"], spec["T"]
+        S_wet, V_ref, U, r_efd = spec["S_wet"], spec["V_ref"], spec["U"], spec["R_efd_N"]
+        pitch_deg = spec.get("pitch_deg", 0.0)
+        z_shift = spec.get("z_shift", 0.0)
+        z_static = spec.get("z_static", 0.0)
+        bx0 = spec.get("bx0", 0.5 * L)
+        cg_x = spec.get("cg_x", 0.5 * L)
+        x_lo_h = spec.get("x_lo_h", -0.05)
+        x_hi_h = spec.get("x_hi_h", 1.06)
+
+        bk = read_two_level_brick_laminate(os.path.join(BRICKS_DIR, bname))
+        bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
+        key = (bp, bs, bc_len)
+        if key not in if0_cache:
+            gdir = os.path.join(idir, f"if0_s_{bp}_{bs}_{bc_len}")
+            g_dig = compute_source_digest(lam_bin, IF_CORPUS, f"if0_s:{n_cells}:{bp}:{bs}:{bc_len}")
+            need_g = True
+            if os.path.isfile(os.path.join(gdir, "bench_metal")):
+                try:
+                    verify_work_digest(gdir, g_dig, context="if0_s")
+                    need_g = False
+                except Exception:
+                    need_g = True
+            if need_g:
+                compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
+                write_work_digest(gdir, g_dig, context="if0_s")
+            if0_cache[key] = gdir
+        gdir = if0_cache[key]
+
+        (cx, wx, fx), (cy, wy, fy), (cz, wz, fz), pos, dxyz = _build_open_water_hull_grid(nx, ny, nz, L, B, T, U, x_lo_h, x_hi_h)
+        dx_ref = float(np.cbrt(wx.min() * wy.min() * wz.min()))
+        dt = min(0.30 * float(wx.min()) / U, 0.50 * float(min(wy.min(), wz.min())) / U)
+        cfg = (dt, dx_ref, U, 1.0, 0.78, 0.58)
+        tail_arr = _pack_if_tail_s(cfg)
+
+        # Upright zero-speed rest buoyancy check
+        pose_0 = ((cg_x, 0.0, z_static), (bx0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
+        st_rest = _rasterize(gdir, _build_open_water_if_base_s(pos, dxyz, L, 0.0), pos, bk, pose_0)
+        d_rest = _run_if6_s(st_rest, cfg, f"{label}_rest")
         buoy_err = (d_rest["fz"] - 1000.0 * 9.81 * V_ref) / (1000.0 * 9.81 * V_ref)
 
-        d0 = _run_if6_s(diag_bin, st0, cfg, f"{label}_0")
+        # Dynamic running attitude + 12-sweep frozen-VOF initial potential-flow projection
+        q_rot = euler_to_quat(0.0, math.radians(+pitch_deg), 0.0)
+        pose = ((cg_x, 0.0, z_static + z_shift), (bx0, 0.0, 0.0), q_rot, 0.0)
+        st0 = _rasterize(gdir, _build_open_water_if_base_s(pos, dxyz, L, U), pos, bk, pose)
+        st0[..., 6:9][st0[..., 4] <= 0.0] = 0.0
+        d0 = _run_if6_s(st0, cfg, f"{label}_0")
+
+        ip_init = os.path.join(pdir_init, "in.bin")
+        op_init = os.path.join(pdir_init, "out.bin")
+        with open(ip_init, "wb") as f:
+            st0.ravel().tofile(f)
+            tail_arr.tofile(f)
+        subprocess.run([os.path.join(pdir_init, "pipe_metal"), ip_init, op_init, "12"], capture_output=True, text=True, check=True)
+        st_proj = np.fromfile(op_init, dtype=np.float32).reshape((nx, ny, nz, if_scell_floats))
+        st_proj[..., 9:12] = 0.0
+
+        # Spin up 3.2 L, then sample 16 points over [3.2 L .. 5.6 L] (full 2.4 L Brard wave period)
+        n_spin = max(320, min(900, int(round(3.2 * L / (U * dt)))))
+        chunk = max(14, int(round(0.15 * L / (U * dt))))
+
         water_depth = float(-fz[0])
         tank_width = float(fy[-1] - fy[0])
         row_out = {
             "brick": bname, "grid": f"{nx}x{ny}x{nz}", "cells": n_cells,
+            "Fn": float(spec.get("Fn", U / math.sqrt(G * L))),
             "L_m": L, "B_m": B, "T_m": T, "U_m_s": U,
             "dx_fine_mm": float(wx.min() * 1e3), "dy_fine_mm": float(wy.min() * 1e3), "dz_fine_mm": float(wz.min() * 1e3),
             "T_over_dz": float(T / wz.min()), "B_over_dy": float(B / wy.min()),
@@ -504,7 +538,10 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
             "R_efd_N": r_efd, "CT_efd_e3": r_efd / (0.5 * 999.0 * U * U * S_wet) * 1e3,
             "rest_buoy_err": buoy_err, "rest_fx_N": d_rest["fx"],
         }
-        tail_arr = _pack_if_tail_s(cfg)
+        if "regime" in spec:
+            row_out["regime"] = spec["regime"]
+
+        parts = []
         for tag, pdir, has_aux in [
             ("SA", pdir_sa, False),
             ("LES", pdir_les, False),
@@ -512,42 +549,231 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
             ("SST_PLIC", pdir_sst_plic, True),
         ]:
             ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-            aux_p = os.path.join(pdir, "aux.bin")
-            with open(ip, "wb") as f:
-                st0.ravel().tofile(f)
-                tail_arr.tofile(f)
-            cmd0 = [os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)] + (["--aux-out", aux_p] if has_aux else [])
-            r_run = subprocess.run(cmd0, capture_output=True, text=True, check=True)
-            met = parse_pipe_metrics(r_run.stdout)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
-            st_cur = np.fromfile(op, dtype=np.float32)
-            fxs = []
-            for s_i in range(4):
-                with open(cur_in, "wb") as f:
-                    st_cur.tofile(f)
-                    tail_arr.tofile(f)
-                cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
-                subprocess.run(cmd_s, capture_output=True, text=True, check=True)
-                st_cur = np.fromfile(cur_out, dtype=np.float32)
-                d = _run_if6_s(diag_bin, st_cur, cfg, f"{label}_{tag}_{s_i}")
-                fxs.append(d["fx"])
-            d_last = _run_if6_s(diag_bin, st_cur, cfg, f"{label}_{tag}_last")
-            fx_mean = float(np.mean(fxs))
-            dvol_pct = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
-            row_out[f"R_{tag}_N"] = fx_mean
-            row_out[f"CT_{tag}_e3"] = fx_mean / (0.5 * 1000.0 * U * U * S_wet) * 1e3
-            row_out[f"rel_{tag}"] = (fx_mean - r_efd) / r_efd
-            row_out[f"dvol_{tag}_pct"] = dvol_pct
-            row_out[f"mcups_{tag}"] = met["mcups"]
+            aux_cur, aux_nxt = os.path.join(pdir, "aux_cur.bin"), os.path.join(pdir, "aux_nxt.bin")
+            for p_rm in (aux_cur, aux_nxt):
+                if os.path.exists(p_rm):
+                    os.remove(p_rm)
+            with open(ip, "wb") as f:
+                st_proj.ravel().tofile(f)
+                tail_arr.tofile(f)
+            try:
+                cmd0 = [os.path.join(pdir, "pipe_metal"), ip, op, str(n_spin)] + (["--aux-out", aux_cur] if has_aux else [])
+                r_run = subprocess.run(cmd0, capture_output=True, text=True, check=True)
+                parse_fault_bits(r_run.stdout, f"{label} {tag} spin-up")
+                met = parse_pipe_metrics(r_run.stdout)
+                st_cur = np.fromfile(op, dtype=np.float32)
+                fxs = []
+                for s_i in range(16):
+                    with open(cur_in, "wb") as f:
+                        st_cur.tofile(f)
+                        tail_arr.tofile(f)
+                    cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, str(chunk)] + (
+                        ["--aux-in", aux_cur, "--aux-out", aux_nxt] if has_aux else []
+                    )
+                    r_chunk = subprocess.run(cmd_s, capture_output=True, text=True, check=True)
+                    parse_fault_bits(r_chunk.stdout, f"{label} {tag} sample")
+                    if has_aux:
+                        os.replace(aux_nxt, aux_cur)
+                    st_cur = np.fromfile(cur_out, dtype=np.float32)
+                    if not np.all(np.isfinite(st_cur)):
+                        raise RuntimeError("non-finite state")
+                    d = _run_if6_s(st_cur, cfg, f"{label}_{tag}_{s_i}")
+                    if not math.isfinite(d["fx"]):
+                        raise RuntimeError(f"non-finite fx: {d['fx']}")
+                    fxs.append(d["fx"])
+                d_last = _run_if6_s(st_cur, cfg, f"{label}_{tag}_last")
+                fx_mean = float(np.mean(fxs))
+                dvol_pct = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
+                row_out[f"R_{tag}_N"] = fx_mean
+                row_out[f"CT_{tag}_e3"] = fx_mean / (0.5 * 1000.0 * U * U * S_wet) * 1e3
+                row_out[f"rel_{tag}"] = (fx_mean - r_efd) / r_efd
+                row_out[f"dvol_{tag}_pct"] = dvol_pct
+                row_out[f"mcups_{tag}"] = met["mcups"]
+                parts.append(f"{tag}={fx_mean:6.1f} ({row_out[f'rel_{tag}']:+.1%})")
+            except subprocess.CalledProcessError as e:
+                tail = (e.stderr or e.stdout or "").strip().splitlines()[-1:] or [""]
+                row_out[f"error_{tag}"] = f"pipeline exited {e.returncode}: {tail[0][:160]}"
+                parts.append(f"{tag}=FAILED")
+            except RuntimeError as e:
+                row_out[f"error_{tag}"] = str(e).splitlines()[0][:160]
+                parts.append(f"{tag}=FAILED")
         print(
-            f"  [{label:15s}] dz={wz.min()*1e3:4.1f}mm (T/dz={T/wz.min():.1f}, Fnh={row_out['Fnh']:.2f}) buoy={buoy_err:+.1%} | EFD={r_efd:6.1f} N | "
-            f"SA={row_out['R_SA_N']:6.1f} ({row_out['rel_SA']:+.1%}) | "
-            f"LES={row_out['R_LES_N']:6.1f} ({row_out['rel_LES']:+.1%}) | "
-            f"SST={row_out['R_SST_N']:6.1f} ({row_out['rel_SST']:+.1%}) | "
-            f"SST+PLIC={row_out['R_SST_PLIC_N']:6.1f} ({row_out['rel_SST_PLIC']:+.1%})"
+            f"  [{label:19s}] dz={wz.min()*1e3:4.1f}mm (T/dz={T/wz.min():.1f}, Fnh={row_out['Fnh']:.2f}) buoy={buoy_err:+.1%} | EFD={r_efd:6.1f} N | "
+            + " | ".join(parts),
+            flush=True,
         )
         results[label] = row_out
     return results
+
+
+def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
+    print("\n" + "=" * 78)
+    print("SUITE 6b: 3D TWO-PHASE VOF SDF + SPALDING (`lam_interfoam` Metal GPU, 6 Hulls)")
+    print("=" * 78)
+    s60 = load_lit("series60_cb060.json")
+    s60_L = s60["particulars_cb060_iihr_scale"]["Lpp_m"]
+    s60_V = s60["particulars_cb060_iihr_scale"]["volume_table_m3"]
+    s60_S = 1.539  # Todd (1963) DTMB Report 1712 Cb=0.60 wetted surface S = 2.55*sqrt(V*L)
+    sri = s60["efd_cb060_sri"]
+
+    def s60_sri_case(label: str, fn_val: float) -> dict:
+        # Interpolate EFD Ct, sinkage (h/L * 1e3, downward negative), and trim (bow-down positive in SRI Fig 13b -> bow-up pitch_deg < 0)
+        u_val = fn_val * math.sqrt(G * s60_L)
+        ct_e3 = float(np.interp(fn_val, [p["Fn"] for p in sri["Ct_e3_vs_Fn"]], [p["Ct_e3"] for p in sri["Ct_e3_vs_Fn"]]))
+        sink_hL_e3 = float(np.interp(fn_val, [p["Fn"] for p in sri["sinkage_h_over_L_vs_Fn"]], [p["h_over_L"] for p in sri["sinkage_h_over_L_vs_Fn"]]))
+        trim_bow_down_deg = float(np.interp(fn_val, [p["Fn"] for p in sri["trim_mrad_vs_Fn"]], [p["trim_deg"] for p in sri["trim_mrad_vs_Fn"]]))
+        return dict(
+            label=label, brick="series60_cb060", Fn=fn_val, L=s60_L, B=0.4064, T=0.1626, S_wet=s60_S, V_ref=s60_V,
+            U=u_val, R_efd_N=ct_e3 * 1e-3 * 0.5 * 999.0 * u_val ** 2 * s60_S,
+            pitch_deg=-trim_bow_down_deg, z_shift=sink_hL_e3 * 1e-3 * s60_L, x_lo_h=-0.05, x_hi_h=1.06,
+        )
+
+    dsyhs = load_lit("dsyhs_yachts.json")
+    hs1 = [r for r in dsyhs["hydrostatics_model_scale"] if r["Sysser"] == 1][0]
+    uci1 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 1][0]
+
+    def uci_rt(fn_val: float) -> tuple[float, float]:
+        U = fn_val * math.sqrt(G * hs1["lwl0"])
+        rr = float(np.interp(fn_val, [p["Fn"] for p in uci1["points"]], [p["Rr_over_W_e3"] for p in uci1["points"]])) * 1e-3 * (999.0 * G * hs1["volc0"])
+        rf = ittc57_cf(U * hs1["lwl0"] / 1.139e-6) * 0.5 * 999.0 * U * U * hs1["sc0"]
+        return U, rr + rf
+
+    u_y30, rt_y30 = uci_rt(0.30)
+    u_y40, rt_y40 = uci_rt(0.40)
+
+    lit_cad = load_lit("literature_validation.json")["cad_hull_benchmarks"]
+    kcs_meta = lit_cad["kcs_tokyo_2015"]
+    kcs_pt = [p for p in kcs_meta["points"] if abs(p["Fn"] - 0.260) < 1e-4][0]
+    u_kcs = 0.260 * math.sqrt(G * kcs_meta["Lpp_m"])
+    rt_kcs = kcs_pt["Ct_efd_e3"] * 1e-3 * 0.5 * 999.0 * u_kcs ** 2 * kcs_meta["wetted_surface_m2"]
+
+    dtc_meta = lit_cad["dtc_el_moctar_2012"]
+    dtc_pt = [p for p in dtc_meta["points"] if abs(p["Fn"] - 0.218) < 1e-4][0]
+
+    u_kvl = 0.142 * math.sqrt(G * 5.5172)
+    rt_kvl = 4.11e-3 * 0.5 * 999.0 * u_kvl ** 2 * 8.084
+
+    fr_V = 0.608 * (0.2286 ** 3)
+    fr_R_efd = 0.158 * (999.0 * G * fr_V)
+
+    cases = [
+        s60_sri_case("Series60_Fn028", 0.280),
+        s60_sri_case("Series60_Fn0316", 0.316),
+        dict(label="DSYHS01_Fn030", brick="dsyhs_sysser01", Fn=0.300, L=hs1["lwl0"], B=0.5072, T=0.12704, S_wet=hs1["sc0"], V_ref=hs1["volc0"],
+             U=u_y30, R_efd_N=rt_y30, pitch_deg=0.0, z_shift=0.0, x_lo_h=-0.18, x_hi_h=1.20),
+        dict(label="DSYHS01_Fn040", brick="dsyhs_sysser01", Fn=0.400, L=hs1["lwl0"], B=0.5072, T=0.12704, S_wet=hs1["sc0"], V_ref=hs1["volc0"],
+             U=u_y40, R_efd_N=rt_y40, pitch_deg=0.0, z_shift=0.0, x_lo_h=-0.18, x_hi_h=1.20),
+        dict(label="KCS_Fn0260", brick="kcs", Fn=0.260, L=kcs_meta["Lpp_m"], B=kcs_meta["Bwl_m"], T=kcs_meta["T_m"],
+             S_wet=kcs_meta["wetted_surface_m2"], V_ref=kcs_meta["volume_m3"], U=u_kcs, R_efd_N=rt_kcs,
+             pitch_deg=kcs_pt["trim_deg"], z_shift=0.01 * kcs_pt["sinkage_cm"], x_lo_h=-0.06, x_hi_h=1.06),
+        # el Moctar et al. (2012) Table 6 / OpenFOAM DTCHull SVA Potsdam 1:59.407 running attitude at V_s = 25 kn (Fn = 0.218):
+        # dynamic sinkage z/Lpp = -1.5e-3 (-9.0 mm) and bow-down trim -0.10 deg.
+        dict(label="DTC_Fn0218", brick="dtc", Fn=0.218, L=dtc_meta["Lpp_m"], B=dtc_meta["Bwl_m"], T=dtc_meta["T_m"],
+             S_wet=dtc_meta["wetted_surface_m2"], V_ref=dtc_meta["volume_m3"], U=dtc_pt["U_m_s"], R_efd_N=dtc_pt["Rt_efd_N"],
+             pitch_deg=-0.10, z_shift=-0.009, x_lo_h=-0.05, x_hi_h=1.06),
+        # Larsson et al. (2014) Gothenburg 2010 Case 1.1a MOERI 1:58 model (Lpp = 5.5172 m, Fn = 0.142, Ct = 4.11e-3):
+        # EFD free sinkage sigma/Lpp = -0.099% (-5.5 mm) and bow-down trim tau = -0.132 deg.
+        dict(label="KVLCC2_Fn0142", brick="kvlcc2", Fn=0.142, L=5.5172, B=1.0000, T=0.3586, S_wet=8.084, V_ref=1.6023,
+             U=u_kvl, R_efd_N=rt_kvl, pitch_deg=-0.132, z_shift=-0.0055, x_lo_h=-0.05, x_hi_h=1.06),
+        # Fridsma (1969) Report SIT-DL-69-9-1255 Table I Model A (C_Delta = 0.608, L/B = 5, LCG = 0.59 L from bow):
+        # running trim tau = +4.0 deg, CG rise +0.066 B (+15.1 mm) at V/sqrt(L) = 4.0 (U = 3.985 m/s, R/Delta = 0.158).
+        dict(label="FridsmaA_V4", brick="fridsma_a", Fn=3.985 / math.sqrt(G * 1.143), L=1.143, B=0.2286, T=0.0720,
+             S_wet=0.240, V_ref=fr_V, U=3.985, R_efd_N=fr_R_efd, pitch_deg=4.0, z_shift=0.015,
+             bx0=0.59 * 1.143, cg_x=0.59 * 1.143, x_lo_h=-0.05, x_hi_h=1.08),
+    ]
+    return _run_stretched_hull_cases(lam_bin, work_dir, cases)
+
+
+def run_wet_transom_suite(lam_bin: str, work_dir: str) -> dict:
+    print("\n" + "=" * 78)
+    print("SUITE 6b-transom: WET -> TRANSITIONAL -> DRY TRANSOM RESISTANCE (`lam_interfoam`)")
+    print("=" * 78)
+    ath = load_lit("athena_5365_compendium_2007.json")
+    ath_p = ath["model_particulars"]
+    ath_L, ath_B, ath_T = ath_p["Lpp_m"], 0.836, ath_p["T_hull_m"]
+    ath_V = ath_p["displacement_kg"] / 1000.0  # 0.397 m^3 (Ratcliffe et al. 2007 bare-hull condition)
+    ath_S = 4.12
+    ath_by_fn = {round(r["Fn"], 2): r for r in ath["tables_4_5_6_8_measurements"]}
+
+    npl = load_lit("southampton_npl_r71.json")
+    npl_L = float(npl["L_m"])
+    npl_4b = npl["models"]["4b"]
+    npl_B = npl_L / float(npl_4b["LB"])
+    npl_T = npl_B / float(npl_4b["BT"])
+    npl_S = float(npl_4b["area_m2"])
+    npl_V = float(npl["Cb"]) * npl_L * npl_B * npl_T
+    npl_by_fn = {
+        round(r["Fn"], 2): r
+        for r in npl["records"]
+        if r["model"] == "4b" and r["config"] == "mono"
+    }
+
+    dt5415 = load_lit("literature_validation.json")["cad_hull_benchmarks"]["dtmb_5415"]
+    dt_by_fn = {round(p["Fn"], 2): p for p in dt5415["points"]}
+
+    cases = []
+    # 1. R/V Athena Model 5365 (NSWCCD-50-TR-2007/002): wet (0.25, 0.29, 0.36) -> transitional (0.43) -> dry (0.62, 0.72)
+    # Brick was baked at Jenkins (1984) 374 kg waterline; z_static = -0.0073 m matches Ratcliffe (2007) 397 kg displacement.
+    for fn_val, regime in [
+        (0.25, "wet"),
+        (0.29, "wet"),
+        (0.36, "wet"),
+        (0.43, "transitional"),
+        (0.62, "dry"),
+        (0.72, "dry"),
+    ]:
+        r = ath_by_fn[fn_val]
+        cases.append(dict(
+            label=f"Athena_Fn{fn_val:.2f}".replace(".", ""),
+            brick="athena_5365", Fn=fn_val, regime=regime,
+            L=ath_L, B=ath_B, T=ath_T, S_wet=ath_S, V_ref=ath_V,
+            U=float(r["V_model_m_s"]), R_efd_N=float(r["mean_kistler_total_N"]),
+            pitch_deg=float(r["trim_bow_up_deg"]), z_shift=0.01 * float(r["midship_sinkage_cm"]),
+            z_static=-0.0073, bx0=0.5 * ath_L, x_lo_h=-0.04, x_hi_h=1.06,
+        ))
+
+    # 2. Southampton NPL Model 4b (Molland et al. 1994 Report 71): wet (0.30) -> transitional (0.45) -> dry (0.60, 0.80)
+    # Brick is centered at midships (bx0 = 0.0).
+    for fn_val, regime in [
+        (0.30, "wet"),
+        (0.45, "transitional"),
+        (0.60, "dry"),
+        (0.80, "dry"),
+    ]:
+        r = npl_by_fn[fn_val]
+        u_npl = fn_val * math.sqrt(G * npl_L)
+        rt_npl = float(r["CT_e3"]) * 1e-3 * 0.5 * 999.0 * u_npl ** 2 * npl_S
+        cases.append(dict(
+            label=f"NPL4b_Fn{fn_val:.2f}".replace(".", ""),
+            brick="npl4b", Fn=fn_val, regime=regime,
+            L=npl_L, B=npl_B, T=npl_T, S_wet=npl_S, V_ref=npl_V,
+            U=u_npl, R_efd_N=rt_npl,
+            pitch_deg=float(r["trim_deg"]), z_shift=-0.01 * float(r["sinkage_pct_T"]) * npl_T,
+            z_static=0.0, bx0=0.0, x_lo_h=-0.05, x_hi_h=1.06,
+        ))
+
+    # 3. DTMB 5415 (Olivieri et al. 2001 IIHR Report 421, INSEAN Model 2340, Lpp = 5.720 m; Table 4 / Gothenburg 2010 Case 3.1a):
+    # Fn = 0.28: dynamic sinkage sigma/Lpp = -1.82e-3 (-10.4 mm), bow-down trim tau = -0.108 deg;
+    # Fn = 0.41: dynamic sinkage sigma/Lpp = -0.70e-3 (-4.0 mm), bow-up trim tau = +0.420 deg.
+    for fn_val, regime, pitch_deg, z_shift in [
+        (0.28, "wet", -0.108, -0.0104),
+        (0.41, "dry", +0.420, -0.0040),
+    ]:
+        r = dt_by_fn[fn_val]
+        u_dt = fn_val * math.sqrt(G * dt5415["Lpp_m"])
+        rt_dt = float(r["Ct_efd_e3"]) * 1e-3 * 0.5 * 999.0 * u_dt ** 2 * dt5415["wetted_surface_m2"]
+        cases.append(dict(
+            label=f"DTMB5415_Fn{fn_val:.2f}".replace(".", ""),
+            brick="dtmb5415", Fn=fn_val, regime=regime,
+            L=dt5415["Lpp_m"], B=dt5415["Bwl_m"], T=dt5415["T_m"],
+            S_wet=dt5415["wetted_surface_m2"], V_ref=dt5415["volume_m3"],
+            U=u_dt, R_efd_N=rt_dt,
+            pitch_deg=pitch_deg, z_shift=z_shift,
+            z_static=0.0, bx0=0.5 * dt5415["Lpp_m"], x_lo_h=-0.08, x_hi_h=1.06,
+        ))
+
+    return _run_stretched_hull_cases(lam_bin, work_dir, cases)
 
 
 # =============================================================================
@@ -1087,11 +1313,11 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="suboff,interfoam,wadlin", help="comma-separated suites")
+    ap.add_argument("--only", default="suboff,interfoam,wet_transom,wadlin", help="comma-separated suites")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
-    VALID_SUITES = {"suboff", "interfoam", "wadlin", "seakeeping"}
+    VALID_SUITES = {"suboff", "interfoam", "wet_transom", "wadlin", "seakeeping"}
     suites = [s.strip() for s in args.only.split(",") if s.strip()]
     unknown = [s for s in suites if s not in VALID_SUITES]
     if unknown:
@@ -1106,6 +1332,8 @@ def main() -> int:
         out["suites"]["suboff"] = run_suboff_suite(lam_bin, work_dir)
     if "interfoam" in suites:
         out["suites"]["interfoam"] = run_interfoam_hulls_suite(lam_bin, work_dir)
+    if "wet_transom" in suites:
+        out["suites"]["wet_transom"] = run_wet_transom_suite(lam_bin, work_dir)
     if "wadlin" in suites:
         out["suites"]["wadlin"] = run_wadlin_hydrofoil_suite(lam_bin, work_dir)
     if "seakeeping" in suites:

@@ -554,6 +554,72 @@ def main():
                 ],
                 "out": jflt(j3, False),
             }
+            # Case 3: 2-DOF transom + ITTC-78 viscous drag on surface-piercing hull (7x6x6)
+            transom_cfg = np.array([-0.15, 0.22, 0.14], dtype=np.float64)
+            visc_cfg = np.array([1.15, 0.84, 1.004], dtype=np.float64)
+            j4_out, _, _, flt4 = runner_2dof.run(
+                "hw_grad_steady_2dof_transom_drag_f64",
+                [
+                    grid_sp, fs_sp, np.zeros((NF, 2), dtype=np.float64), np.array([0.0, 0.0]), x_sp,
+                    np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
+                    np.array([0.80]), np.array([RHO]), np.array([GRAV]), np.array([0.65]),
+                    np.array([1.0]), np.array([0.50]),
+                    np.array([mass_sp]), np.array([awp_sp]), np.array([il_sp]),
+                    np.array([Nx, Ny, Nz]), np.array([1e-11]), np.array([300]),
+                    np.array([1e-10]), np.array([150]),
+                    np.array([2.5]), np.array([1.5]),
+                    transom_cfg, visc_cfg,
+                    b_pool, b_slots, b_coarse, b_meta,
+                ],
+                dict(
+                    N=N, NX=Nx, NY=Ny, NF=NF,
+                    NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
+                    P=len(b_pool), S=len(b_slots), C=len(b_coarse),
+                ),
+            )
+            j4 = float(j4_out[0])
+            assert flt4 == 0 and math.isfinite(j4), f"2DOF transom steady failed flt=0x{flt4:x} j4={j4}"
+            print(f"  [surface-piercing-hull] hw_grad_steady_2dof_transom_drag_f64 J = {j4:.12e}")
+            t4_tr = {
+                "in": [
+                    [encode_hwg_grid_cell(grid_sp[i]) for i in range(N)],
+                    [encode_hwg_fs_cell(fs_sp[i]) for i in range(NF)],
+                    [jcplx(0.0, 0.0, False) for _ in range(NF)],
+                    jcplx(0.0, 0.0, False),
+                    encode_float_buf(x_sp, False),
+                    rtuple(*[jflt(v, False) for v in wsig]),
+                    encode_float_buf(A.ravel(), False),
+                    encode_float_buf(k_inv.ravel(), False),
+                    encode_float_buf(Vy.ravel(), False),
+                    encode_float_buf(Vyinv.ravel(), False),
+                    encode_float_buf(nu_m, False),
+                    jflt(0.80, False),
+                    jflt(RHO, False),
+                    jflt(GRAV, False),
+                    jflt(0.65, False),
+                    jflt(1.0, False),
+                    jflt(0.50, False),
+                    jflt(mass_sp, False),
+                    jflt(awp_sp, False),
+                    jflt(il_sp, False),
+                    rtuple(jint(Nx), jint(Ny), jint(Nz)),
+                    jflt(1e-11, False),
+                    jint(300),
+                    jflt(1e-10, False),
+                    jint(150),
+                    jflt(2.5, False),
+                    jflt(1.5, False),
+                    jvec3(transom_cfg, False),
+                    jvec3(visc_cfg, False),
+                    encode_float_buf(b_pool, False),
+                    encode_int_buf(b_slots),
+                    encode_float_buf(b_coarse, False),
+                    encode_two_level_dims(brick_sp),
+                    encode_two_level_geom(brick_sp, False),
+                    encode_pose((0.017, 0.013, -0.013), False),
+                ],
+                "out": jflt(j4, False),
+            }
             problems_2dof = [
                 {
                     "id": "hw_grad_steady_2dof_wave_drag_f64",
@@ -572,11 +638,28 @@ def main():
                     ],
                     "tests": [t3_sp],
                 },
+                {
+                    "id": "hw_grad_steady_2dof_transom_drag_f64",
+                    "tol": 1.0e-8,
+                    "max_dispatches": 2800,
+                    "max_w_dyn": 195000.0,
+                    # Differentiate wrt ALL physical, transomCfg, viscCfg & SDF brick inputs!
+                    "grad_active": [
+                        False, False, False, False, False, False, False, False, False, False, False,
+                        True, True, True, True, True, False,
+                        True, False, False,
+                        False, False, False, False, False,
+                        True, True,
+                        True, True,
+                        True, False, True, False, True, True,
+                    ],
+                    "tests": [t4_tr],
+                },
             ]
             out_2dof = os.path.join(ROOT, "lam_hullwave", "problems_grad_2dof.json")
             with open(out_2dof, "w", encoding="utf-8") as f:
                 json.dump(problems_2dof, f, separators=(",", ":"))
-            print(f"Wrote {len(problems_2dof)} fixture to {out_2dof} ({os.path.getsize(out_2dof) / 1024:.1f} KiB)")
+            print(f"Wrote {len(problems_2dof)} fixtures to {out_2dof} ({os.path.getsize(out_2dof) / 1024:.1f} KiB)")
 
 
 if __name__ == "__main__":
