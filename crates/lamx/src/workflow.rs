@@ -911,9 +911,7 @@ pub fn run_workflow(
                         StationsSpec::wigley(*length, *beam, *draft, *freeboard, *n_stations)
                     }
                     other => {
-                        return Err(format!(
-                            "step #{idx} (`{op}`): unknown station preset `{other}`"
-                        ));
+                        return Err(format!("unknown station preset `{other}`"));
                     }
                 };
                 let saved = if let Some(p) = out {
@@ -956,14 +954,12 @@ pub fn run_workflow(
                             VbsHullSpec::warped_planing(*length, *beam, *draft, *freeboard, 18.0)
                         }
                         other => {
-                            return Err(format!("step #{idx} (`{op}`): unknown preset `{other}`"));
+                            return Err(format!("unknown preset `{other}`"));
                         }
                     },
                     (None, Some(path)) => VbsHullSpec::load_json(&resolve_in(path))?,
                     (Some(_), Some(_)) => {
-                        return Err(format!(
-                            "step #{idx} (`{op}`): specify `preset` or `spec`, not both"
-                        ));
+                        return Err("specify `preset` or `spec`, not both".to_string());
                     }
                     (None, None) => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
                 };

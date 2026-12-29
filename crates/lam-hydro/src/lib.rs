@@ -588,25 +588,20 @@ impl HydrostaticsSolver {
             .iter()
             .any(|&s| s < cfg.min_beam_scale - 1e-12 || s > cfg.max_beam_scale + 1e-12);
         if any_oob {
-            let mut c_lo = cfg.min_beam_scale
-                / lbfgs
-                    .x
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min)
-                    .max(1e-12);
-            let mut c_hi = cfg.max_beam_scale
-                / lbfgs
-                    .x
-                    .iter()
-                    .copied()
-                    .fold(0.0f64, f64::max)
-                    .max(1e-12);
-            if c_lo > c_hi {
-                std::mem::swap(&mut c_lo, &mut c_hi);
-            }
-            c_lo *= 0.5;
-            c_hi *= 2.0;
+            let w_min = lbfgs
+                .x
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                .max(1e-12);
+            let w_max = lbfgs
+                .x
+                .iter()
+                .copied()
+                .fold(0.0f64, f64::max)
+                .max(1e-12);
+            let mut c_lo = (cfg.min_beam_scale / w_max) * 0.5;
+            let mut c_hi = (cfg.max_beam_scale / w_min) * 2.0;
             for _ in 0..64 {
                 let c_mid = 0.5 * (c_lo + c_hi);
                 let cand: Vec<f64> = lbfgs
@@ -1501,6 +1496,12 @@ impl VbsHullSolver {
                 0.3399810435848563,
                 0.8611363115940526,
             ];
+            const G4_W: [f64; 4] = [
+                0.34785484513745385,
+                0.6521451548625461,
+                0.6521451548625461,
+                0.34785484513745385,
+            ];
             let v_sp_c = find_knot_span(&spec.v_knots, spec.nv, fade_v) as i32;
             let mut c_qu = Vec::with_capacity(u_spans.len() * 4);
             let mut c_qv = Vec::with_capacity(u_spans.len() * 4);
@@ -1537,9 +1538,11 @@ impl VbsHullSolver {
             for chunk in eval_c.as_slice().chunks_exact(4) {
                 let mean_du: f64 = chunk
                     .iter()
-                    .map(|e| (e.dU.x * e.dU.x + e.dU.y * e.dU.y + e.dU.z * e.dU.z).sqrt())
-                    .sum::<f64>()
-                    * 0.25;
+                    .zip(G4_W.iter())
+                    .map(|(e, &w)| {
+                        0.5 * w * (e.dU.x * e.dU.x + e.dU.y * e.dU.y + e.dU.z * e.dU.z).sqrt()
+                    })
+                    .sum();
                 lu_vals.push(if mean_du > 1e-9 { mean_du } else { 1.0 });
             }
             rt.buffer_from_slice(&lu_vals).map_err(|e| e.to_string())?
