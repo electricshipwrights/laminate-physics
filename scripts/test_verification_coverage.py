@@ -29,9 +29,9 @@ class VerificationCoverageTests(unittest.TestCase):
         self.assertFalse(by_k["render_sdf_craft"]["parity"])
         self.assertFalse(by_k["render_two_level_sdf"]["parity"])
         self.assertTrue(by_k["render_two_level_sdf"]["regression_tests"])
-        # Ensure seakeeping_fsi_grad 6dof kernels are not falsely credited as CI @grad covered.
-        self.assertTrue(by_k["sk_evolve_two_level_fsi_f64"]["grad_ci"])
-        self.assertFalse(by_k["sk_evolve_two_level_6dof_f64"]["grad_ci"])
+        # Ensure local-only hullwave_grad_td @grad kernels are not falsely credited as CI @grad covered.
+        self.assertFalse(by_k["hw_grad_td_evolve_f64"]["grad_ci"])
+        self.assertFalse(by_k["hw_grad_td_evolve_f32"]["grad_ci"])
 
     def test_template_matching(self):
         idx = cvc._index_text(

@@ -2161,13 +2161,13 @@ apng = "tow_3d_rerender.apng"
 }
 
 #[test]
-fn hullwave_opt_fsi_opt_and_expanded_validate_e2e() {
+fn hullwave_opt_seakeeping_grad_and_expanded_validate_e2e() {
     let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
     let tmp = std::env::temp_dir().join(format!("lamx_opt_val_e2e_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    // 1. Single-process workflow: hull.solve -> hullwave.opt (2-DOF + FD check) -> seakeeping.fsi_opt (FD check)
+    // 1. Single-process workflow: hull.solve -> hullwave.opt (2-DOF + FD check) -> hullwave.seakeeping (@grad)
     let wf_path = tmp.join("opt_chain.workflow.toml");
     let wf_out = tmp.join("opt_out");
     fs::write(
@@ -2202,17 +2202,18 @@ check_fd = true
 out = "hw_opt_hull"
 
 [[step]]
-op = "seakeeping.fsi_opt"
-id = "fsi_opt"
+op = "hullwave.seakeeping"
+id = "hw_sk"
 brick = "$hw_opt"
-domain = "stream_channel"
-cells_across_beam = 4
+speed = 1.0
+wave_amp_m = 0.02
+wavelength_m = 2.5
+cells_per_len = 6
+nz = 5
 steps = 3
-dt = 0.01
-u_inf = 0.8
-max_iters = 3
-check_fd = true
-out = "fsi_opt_hull"
+avg_start_step = 1
+dt = 0.02
+with_grad = true
 "#,
     )
     .unwrap();
@@ -2245,15 +2246,11 @@ out = "fsi_opt_hull"
         steps[1]["result"]
     );
     assert!(
-        steps[2]["result"]["report"]["fd_check"]["max_rel_err"]
-            .as_f64()
-            .unwrap()
-            < 5.0e-3,
-        "seakeeping.fsi_opt FD check failed: {}",
+        steps[2]["result"]["d_coarse_l2"].as_f64().unwrap() > 0.0,
+        "hullwave.seakeeping @grad failed: {}",
         steps[2]["result"]
     );
     assert!(wf_out.join("hw_opt_hull.json").is_file());
-    assert!(wf_out.join("fsi_opt_hull.json").is_file());
 
     // 2. Verify `lamx validate list` includes the 3 newly ported fast suites
     let vlist = Command::new(&bin)

@@ -1001,12 +1001,12 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>hull_roll_opt.lay</code></td>
             <td>Co-designs variational B-spline hull parameters and bilge-keel dimensions via Kato frictional + Ikeda eddy + wave roll-damping <code>@grad</code> while preserving positive <code>GM_T</code>.</td>
           </tr>
-          <tr data-dom="sea">
-            <td><code>seakeeping.fsi</code></td>
-            <td><code>lamx seakeeping fsi</code></td>
+          <tr data-dom="hull">
+            <td><code>hullwave.seakeeping</code></td>
+            <td><code>lamx hullwave seakeeping</code></td>
             <td><span class="badge b-gpu">Metal / C99</span> <span class="badge b-grad">@grad Revolve</span></td>
-            <td><code>seakeeping_fsi_grad.lay</code></td>
-            <td>Runs differentiable 3D two-phase VOF + cut-cell rigid-body FSI rollouts (fixed or free 6-DOF) with Revolve-checkpointed reverse-mode <code>@grad</code> wrt initial velocity, CG, and SDF.</td>
+            <td><code>hullwave_grad_td.lay</code></td>
+            <td>Runs differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping rollouts (implicit added mass, irregular Airy waves, F64/F32) with Revolve-checkpointed reverse-mode <code>@grad</code> wrt the <code>SDFBrick</code>.</td>
           </tr>
           <tr data-dom="sea">
             <td><code>seakeeping.fsi_opt</code></td>

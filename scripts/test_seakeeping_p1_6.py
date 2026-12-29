@@ -44,10 +44,8 @@ from lam_sim import check_tank_size, check_volume_drift, check_wall_clearance, c
 from sdf_brick_py import build_two_level_brick_py
 from stretched_grid import make_stretched_axis, make_stretched_grid_3d
 from validate_interfoam_sdf import pack_two_level_dims_f32, pack_two_level_geom_f32
-import validate_seakeeping_6dof as v6
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
-SK_FSI_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay")
 GRAV = 9.81
 RHO_W = 1000.0
 RHO_A = 1.2
@@ -651,50 +649,6 @@ def test_tank_wall_contact(lam_bin, work_dir):
     print("  -> PASS\n")
 
 
-def test_6dof_wall_hits(lam_bin, work_dir):
-    print("=== [Test 6] In-kernel 6-DOF contact counter ===")
-    dirs = {}
-    for entry in ("sk_evolve_two_level_6dof_f64", "sk_step_two_level_6dof_f64"):
-        dirs[entry] = os.path.join(work_dir, entry)
-        compile_kernel(lam_bin, SK_FSI_CORPUS, entry, dirs[entry], dims="", io_dtype="f64", allow_cli_dims=True, build_metal=False)
-    step_lib = v6.build_step_shared_lib(dirs["sk_step_two_level_6dof_f64"])
-    hull = v6.build_wigley_brick()  # half beam 0.3 m, draft 0.1875 m
-
-    dims, dx, dt, steps = (20, 10, 10), 0.24, 0.005, 3
-    grid = v6.make_basin_grid(dims, dx, z_bot=-1.0, u_inf=0.0, open_x=True)
-    phys = dict(
-        rhoWater=1000.0, rhoAir=1.0, nu=1.0e-3, nuAlpha=1.0e-4,
-        gammaBrink=60.0, uInf=0.0, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
-    )
-    zero = (0.0, 0.0, 0.0)
-    # The floor is at z = -0.76 m and the side walls at y = -0.96 m and +0.96 m.
-    cases = {
-        "clear": (zero, 0),
-        "half a cell above the floor": ((0.0, 0.0, -0.76 + 0.1875 + 0.6 * dx), 0),
-        "resting on the floor": ((0.0, 0.0, -0.76 + 0.1875), steps),
-        "through the high side wall": ((0.0, 0.70, 0.0), steps),
-        "through the low side wall": ((0.0, -0.70, 0.0), steps),
-    }
-    for name, (cg, expected) in cases.items():
-        rigid = dict(cg=cg, quat=(1.0, 0.0, 0.0, 0.0), vel=zero, omega=zero, accEff=zero, alphaBEff=zero)
-        cfg = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.0,
-            fTare=zero, mTare=zero, posLim=(0.35, 0.45, 0.14), cgRef=cg, dofMask=0,
-        )
-        args = (*grid, rigid, dims, dx, dt, steps, phys, cfg, hull)
-        vals, dim_map = v6.pack_6dof_evolve_input(*args, eps_sdf=0.02)
-        out, _ = v6.run_compiled(dirs["sk_evolve_two_level_6dof_f64"], "c", vals, dim_map, 23, work_dir)
-        evolve_hits = v6.unpack_6dof_out(out)["wallHits"]
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            trace, _, _ = v6.run_step_trace(step_lib, *args, eps_sdf=0.02)
-        step_hits = int(np.count_nonzero(trace[:, 27]))
-        print(f"  [{name}] wallHits: evolve={evolve_hits}, step={step_hits} (expected {expected})")
-        assert evolve_hits == step_hits == expected, f"{name}: evolve={evolve_hits}, step={step_hits}, expected {expected}"
-        assert ("touched a tank wall" in err.getvalue()) == (expected > 0), f"{name}: stderr {err.getvalue()!r}"
-    print("  -> PASS\n")
-
-
 def test_check_wall_clearance():
     print("=== [Test 7] Host check of the gap between a body and the tank ===")
     dx = 0.1
@@ -980,7 +934,6 @@ def main():
         test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir)
         test_sk5_cfl_velocity_cap(lam_bin, work_dir)
         test_tank_wall_contact(lam_bin, work_dir)
-        test_6dof_wall_hits(lam_bin, work_dir)
         test_stretched_curved_bilge_keel_sealing(lam_bin, work_dir)
     test_check_wall_clearance()
     test_check_tank_size()

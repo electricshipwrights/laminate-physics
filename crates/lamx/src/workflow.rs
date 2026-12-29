@@ -23,9 +23,10 @@ use lam_cfd::{
 };
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
-    HullWaveOptConfig, HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig,
-    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig,
-    SteadyWaveField, TankGridSpec, WavePolarConfig,
+    HullWaveOptConfig, HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig,
+    PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver,
+    SteadyWaveConfig, SteadyWaveField, TankGridSpec, TdObjectiveWeights, TdRigidSpec,
+    TdSeakeepingConfig, TdWaveSpec, WavePolarConfig,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
@@ -39,12 +40,10 @@ use lam_render::{
 use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use lam_seakeeping::{
-    FsiDomainKind, FsiOptConfig, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec,
-    HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
-    SeakeepingWaveTankSolver, StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig,
-    StripPolarConfig, StripSeakeepingSolver, WaveTankConfig, WaveTankHullKind,
-    WaveTankIrregularSeaSpec, WaveTankWaveSpec, project_hullwave_to_vof_ic,
-    seakeeping_strip_gen as strip_gen,
+    HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingWaveTankSolver,
+    StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig, StripPolarConfig,
+    StripSeakeepingSolver, WaveTankConfig, WaveTankHullKind, WaveTankIrregularSeaSpec,
+    WaveTankWaveSpec, project_hullwave_to_vof_ic, seakeeping_strip_gen as strip_gen,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -116,8 +115,8 @@ lamx schema workflow
 
 - **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
 - **Hydrostatics:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
-- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `hullwave.opt`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
-- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.fsi_opt`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
+- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `hullwave.opt`, `hullwave.seakeeping`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
+- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
 - **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
@@ -426,20 +425,20 @@ fn default_b_bk_m() -> f64 {
 fn default_l_bk_m() -> f64 {
     0.80
 }
-fn default_fsi_domain() -> FsiDomainKind {
-    FsiDomainKind::ClosedWaveTank
+fn default_td_steps() -> usize {
+    20
 }
-fn default_cab() -> usize {
-    6
+fn default_td_dt() -> f64 {
+    0.02
 }
-fn default_fsi_steps() -> usize {
-    10
+fn default_td_dof_mask() -> i32 {
+    20
 }
-fn default_fsi_dt() -> f64 {
-    0.01
+fn default_td_wave_len() -> f64 {
+    3.75
 }
-fn default_fsi_mass() -> f64 {
-    32.0
+fn default_td_heading_deg() -> f64 {
+    180.0
 }
 fn default_wave_len() -> f64 {
     2.0
@@ -1077,70 +1076,48 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Run differentiable 3D cut-cell two-phase FSI drag or 6-DOF wave-tank rollout (`seakeeping_fsi_grad`).
-    #[serde(rename = "seakeeping.fsi")]
-    SeakeepingFsi {
+    /// Run differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping (`hullwave_grad_td`).
+    #[serde(rename = "hullwave.seakeeping")]
+    HullwaveSeakeeping {
         #[serde(default)]
         id: Option<String>,
         brick: String,
-        #[serde(default = "default_fsi_domain")]
-        domain: FsiDomainKind,
-        #[serde(default = "default_cab")]
-        cells_across_beam: usize,
-        #[serde(default = "default_fsi_steps")]
-        steps: usize,
-        #[serde(default = "default_fsi_dt")]
-        dt: f64,
         #[serde(default)]
-        u_inf: f64,
+        speed: f64,
         #[serde(default)]
         wave_amp_m: f64,
-        #[serde(default = "default_wave_len")]
+        #[serde(default = "default_td_wave_len")]
         wavelength_m: f64,
-        #[serde(default)]
+        #[serde(default = "default_td_heading_deg")]
+        heading_deg: f64,
+        #[serde(default = "default_td_dof_mask")]
         dof_mask: i32,
-        #[serde(default = "default_fsi_mass")]
-        mass_kg: f64,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default = "default_hw_cpl")]
+        cells_per_len: usize,
+        #[serde(default = "default_hw_nz")]
+        nz: usize,
+        #[serde(default)]
+        h_depth: Option<f64>,
+        #[serde(default = "default_td_steps")]
+        steps: usize,
+        #[serde(default)]
+        avg_start_step: usize,
+        #[serde(default = "default_td_dt")]
+        dt: f64,
+        #[serde(default)]
+        t_fade: f64,
+        #[serde(default)]
+        omega_moor: f64,
         #[serde(default)]
         use_f32: bool,
         #[serde(default)]
         with_grad: bool,
         #[serde(default)]
         out: Option<PathBuf>,
-    },
-
-    /// Optimize two-phase FSI drag wrt static trim angle and/or smooth hull SDF morph modes via `@grad` L-BFGS-B; binds optimized `SdfBrickArtifact` under `id`.
-    #[serde(rename = "seakeeping.fsi_opt")]
-    SeakeepingFsiOpt {
         #[serde(default)]
-        id: Option<String>,
-        brick: String,
-        #[serde(default = "default_fsi_opt_domain")]
-        domain: FsiDomainKind,
-        #[serde(default = "default_cab")]
-        cells_across_beam: usize,
-        #[serde(default = "default_fsi_opt_steps")]
-        steps: usize,
-        #[serde(default = "default_fsi_dt")]
-        dt: f64,
-        #[serde(default = "default_fsi_opt_speed")]
-        u_inf: f64,
-        #[serde(default = "default_true")]
-        optimize_trim: bool,
-        #[serde(default = "default_true")]
-        optimize_shape: bool,
-        #[serde(default = "default_fsi_opt_max_trim")]
-        max_trim_deg: f64,
-        #[serde(default = "default_fsi_opt_max_morph")]
-        max_morph_m: f64,
-        #[serde(default = "default_fsi_opt_reg")]
-        reg_weight: f64,
-        #[serde(default = "default_fsi_opt_iters")]
-        max_iters: usize,
-        #[serde(default)]
-        check_fd: bool,
-        #[serde(default)]
-        out: Option<PathBuf>,
+        csv: Option<PathBuf>,
     },
 
     /// Run forward two-phase `k-omega SST` + 5-level MG wave-basin simulation (`seakeeping`); binds `TableArtifact`.
@@ -1761,6 +1738,7 @@ impl WorkflowStep {
             Self::HullwaveSteady { .. } => "hullwave.steady",
             Self::HullwavePolar { .. } => "hullwave.polar",
             Self::HullwaveOpt { .. } => "hullwave.opt",
+            Self::HullwaveSeakeeping { .. } => "hullwave.seakeeping",
             Self::FoilEval { .. } => "foil.eval",
             Self::FoilOpt { .. } => "foil.opt",
             Self::FoilPolar { .. } => "foil.polar",
@@ -1772,8 +1750,6 @@ impl WorkflowStep {
             Self::SeakeepingIrregular { .. } => "seakeeping.irregular",
             Self::SeakeepingStripOpt { .. } => "seakeeping.strip_opt",
             Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
-            Self::SeakeepingFsi { .. } => "seakeeping.fsi",
-            Self::SeakeepingFsiOpt { .. } => "seakeeping.fsi_opt",
             Self::SeakeepingTank { .. } => "seakeeping.tank",
             Self::SeakeepingMultifidelity { .. } => "seakeeping.multifidelity",
             Self::LesTgv { .. } => "les.tgv",
@@ -1807,6 +1783,7 @@ impl WorkflowStep {
             | Self::HullwaveSteady { id, .. }
             | Self::HullwavePolar { id, .. }
             | Self::HullwaveOpt { id, .. }
+            | Self::HullwaveSeakeeping { id, .. }
             | Self::FoilEval { id, .. }
             | Self::FoilOpt { id, .. }
             | Self::FoilPolar { id, .. }
@@ -1818,8 +1795,6 @@ impl WorkflowStep {
             | Self::SeakeepingIrregular { id, .. }
             | Self::SeakeepingStripOpt { id, .. }
             | Self::SeakeepingRollOpt { id, .. }
-            | Self::SeakeepingFsi { id, .. }
-            | Self::SeakeepingFsiOpt { id, .. }
             | Self::SeakeepingTank { id, .. }
             | Self::SeakeepingMultifidelity { id, .. }
             | Self::LesTgv { id, .. }
@@ -1918,27 +1893,6 @@ fn default_hw_reg() -> f64 {
 fn default_hw_opt_iters() -> usize {
     12
 }
-fn default_fsi_opt_domain() -> FsiDomainKind {
-    FsiDomainKind::StreamChannel
-}
-fn default_fsi_opt_steps() -> usize {
-    6
-}
-fn default_fsi_opt_speed() -> f64 {
-    0.8
-}
-fn default_fsi_opt_max_trim() -> f64 {
-    4.0
-}
-fn default_fsi_opt_max_morph() -> f64 {
-    0.03
-}
-fn default_fsi_opt_reg() -> f64 {
-    5.0
-}
-fn default_fsi_opt_iters() -> usize {
-    10
-}
 
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
 struct SolverSession {
@@ -1949,13 +1903,13 @@ struct SolverSession {
     vbs_solver: Option<VbsHullSolver>,
     sdf_baker: Option<MeshSdfBaker>,
     hullwave_solver: Option<HullwaveGradSolver>,
+    hullwave_td_solver: Option<HullwaveTdSolver>,
+    hullwave_td_f32_solver: Option<HullwaveTdSolver>,
     foil_solver: Option<FoilVlmSolver>,
     prop_solver: Option<PropVlmSolver>,
     self_prop_solver: Option<SelfPropulsionSolver>,
     strip_solver: Option<StripSeakeepingSolver>,
     roll_opt_solver: Option<HullRollOptSolver>,
-    fsi_solver: Option<SeakeepingFsiSolver>,
-    fsi_f32_solver: Option<SeakeepingFsiSolver>,
     wave_tank_solver: Option<SeakeepingWaveTankSolver>,
     les_solver: Option<LesSolver>,
     interfoam_solver: Option<InterfoamSolver>,
@@ -1972,13 +1926,13 @@ impl SolverSession {
             vbs_solver: None,
             sdf_baker: None,
             hullwave_solver: None,
+            hullwave_td_solver: None,
+            hullwave_td_f32_solver: None,
             foil_solver: None,
             prop_solver: None,
             self_prop_solver: None,
             strip_solver: None,
             roll_opt_solver: None,
-            fsi_solver: None,
-            fsi_f32_solver: None,
             wave_tank_solver: None,
             les_solver: None,
             interfoam_solver: None,
@@ -2034,6 +1988,22 @@ impl SolverSession {
         Ok(self.hullwave_solver.as_ref().unwrap())
     }
 
+    fn hullwave_td(&mut self, use_f32: bool) -> Result<&HullwaveTdSolver, String> {
+        if use_f32 {
+            if self.hullwave_td_f32_solver.is_none() {
+                let rt = self.ensure_gpu_field_rt()?.clone();
+                self.hullwave_td_f32_solver = Some(HullwaveTdSolver::new(&rt)?);
+            }
+            Ok(self.hullwave_td_f32_solver.as_ref().unwrap())
+        } else {
+            if self.hullwave_td_solver.is_none() {
+                let rt = self.ensure_fast_f64_rt()?.clone();
+                self.hullwave_td_solver = Some(HullwaveTdSolver::new(&rt)?);
+            }
+            Ok(self.hullwave_td_solver.as_ref().unwrap())
+        }
+    }
+
     fn foil(&mut self) -> Result<&FoilVlmSolver, String> {
         if self.foil_solver.is_none() {
             let rt = self.ensure_fast_f64_rt()?.clone();
@@ -2072,22 +2042,6 @@ impl SolverSession {
             self.roll_opt_solver = Some(HullRollOptSolver::new(&rt)?);
         }
         Ok(self.roll_opt_solver.as_ref().unwrap())
-    }
-
-    fn fsi(&mut self, use_f32: bool) -> Result<&SeakeepingFsiSolver, String> {
-        if use_f32 {
-            if self.fsi_f32_solver.is_none() {
-                let rt = self.ensure_gpu_field_rt()?.clone();
-                self.fsi_f32_solver = Some(SeakeepingFsiSolver::new(&rt)?);
-            }
-            Ok(self.fsi_f32_solver.as_ref().unwrap())
-        } else {
-            if self.fsi_solver.is_none() {
-                let rt = self.ensure_fast_f64_rt()?.clone();
-                self.fsi_solver = Some(SeakeepingFsiSolver::new(&rt)?);
-            }
-            Ok(self.fsi_solver.as_ref().unwrap())
-        }
     }
 
     fn wave_tank(&mut self) -> Result<&SeakeepingWaveTankSolver, String> {
@@ -2201,9 +2155,7 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             brick: true,
             ..Default::default()
         },
-        WorkflowStep::HullwaveSteady { .. }
-        | WorkflowStep::HullwaveOpt { .. }
-        | WorkflowStep::SeakeepingFsiOpt { .. } => ProducedKinds {
+        WorkflowStep::HullwaveSteady { .. } | WorkflowStep::HullwaveOpt { .. } => ProducedKinds {
             brick: true,
             wave_field: true,
             steady_wave_field: true,
@@ -2214,9 +2166,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             table: true,
             ..Default::default()
         },
-        WorkflowStep::SeakeepingFsi { out, dof_mask, with_grad, .. } => ProducedKinds {
+        WorkflowStep::HullwaveSeakeeping { out, csv, .. } => ProducedKinds {
             brick: true,
-            table: out.is_some() || (*dof_mask != 0 && !*with_grad),
+            table: out.is_some() || csv.is_some(),
             ..Default::default()
         },
         WorkflowStep::SeakeepingTank { brick, .. }
@@ -2356,8 +2308,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             | WorkflowStep::HullwaveSteady { brick, .. }
             | WorkflowStep::HullwavePolar { brick, .. }
             | WorkflowStep::HullwaveOpt { brick, .. }
-            | WorkflowStep::SeakeepingFsi { brick, .. }
-            | WorkflowStep::SeakeepingFsiOpt { brick, .. }
+            | WorkflowStep::HullwaveSeakeeping { brick, .. }
             | WorkflowStep::SeakeepingMultifidelity { brick, .. } => {
                 check_ref(brick, "brick")?;
             }
@@ -3947,198 +3898,99 @@ pub fn run_workflow(
                 })
             }
 
-            WorkflowStep::SeakeepingFsi {
+            WorkflowStep::HullwaveSeakeeping {
                 brick,
-                domain,
-                cells_across_beam,
-                steps,
-                dt,
-                u_inf,
+                speed,
                 wave_amp_m,
                 wavelength_m,
+                heading_deg,
                 dof_mask,
                 mass_kg,
+                cells_per_len,
+                nz,
+                h_depth,
+                steps,
+                avg_start_step,
+                dt,
+                t_fade,
+                omega_moor,
                 use_f32,
                 with_grad,
                 out,
+                csv,
                 ..
             } => {
-                let art = get_brick(brick, &slots)?;
-                let tank = FsiTankSpec::auto_for_brick(&art, *cells_across_beam, *domain);
-                let phys = FsiPhysSpec {
-                    u_inf: *u_inf,
-                    grav_z: if *domain == FsiDomainKind::StreamChannel && *wave_amp_m == 0.0 {
-                        0.0
-                    } else {
-                        9.81
-                    },
-                    ..FsiPhysSpec::default()
-                };
-                let wave = FsiWaveSpec {
-                    amp_m: *wave_amp_m,
-                    wavelength_m: *wavelength_m,
-                    ..FsiWaveSpec::default()
-                };
-                let rigid = FsiRigidSpec {
-                    mass_kg: *mass_kg,
-                    dof_mask: *dof_mask,
-                    ..FsiRigidSpec::default()
-                };
-                if out.is_some() && *with_grad {
-                    return Err("`out` timeseries export is incompatible with `with_grad = true`".to_string());
-                }
-                if *use_f32 && (out.is_some() || *with_grad || *dof_mask != 0) {
+                if (out.is_some() || csv.is_some()) && (*with_grad || *use_f32) {
                     return Err(
-                        "`use_f32 = true` is only supported for fixed-pose forward drag (`dof_mask == 0`, `with_grad = false`, no `out`)"
+                        "`out`/`csv` timeseries export uses `hw_grad_td_step_f64` and is incompatible with `with_grad = true` or `use_f32 = true`"
                             .to_string(),
                     );
                 }
-                let solver = session.fsi(*use_f32)?;
+                let art = get_brick(brick, &slots)?;
+                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let rigid = TdRigidSpec {
+                    mass_kg: mass_kg.unwrap_or(0.0),
+                    omega_moor: *omega_moor,
+                    dof_mask: *dof_mask,
+                    ..TdRigidSpec::default()
+                };
+                let waves = if wave_amp_m.abs() > 0.0 {
+                    vec![TdWaveSpec {
+                        amp_m: *wave_amp_m,
+                        wavelength_m: *wavelength_m,
+                        heading_deg: *heading_deg,
+                        phase_rad: 0.0,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let cfg = TdSeakeepingConfig {
+                    speed: *speed,
+                    t_fade: *t_fade,
+                    dt: *dt,
+                    steps: *steps,
+                    avg_start_step: *avg_start_step,
+                    use_f32: *use_f32,
+                    ..TdSeakeepingConfig::default()
+                };
+                let solver = session.hullwave_td(*use_f32)?;
                 slot.brick = Some(art.clone());
-                if out.is_some() || (*dof_mask != 0 && !*with_grad) {
-                    let (res, tbl) = solver.rollout_6dof_timeseries(
-                        &tank,
-                        &art,
-                        &rigid,
-                        &phys,
-                        &wave,
-                        *dt,
-                        *steps,
-                        None,
-                    )?;
-                    let saved = if let Some(p) = out {
+                if out.is_some() || csv.is_some() {
+                    let (res, table) = solver.rollout_timeseries(&tank, &art, &rigid, &waves, &cfg)?;
+                    let json_out = if let Some(p) = out {
                         let dst = resolve_out(p);
-                        tbl.save_json(&dst)?;
+                        table.save_json(&dst)?;
                         Some(dst)
                     } else {
                         None
                     };
-                    slot.table = Some(tbl);
-                    json!({ "result": res, "timeseries": saved })
-                } else if *dof_mask != 0 && *with_grad {
-                    let mut d_out = lam_seakeeping::seakeeping_fsi_grad_gen::SkCut6DofOut__Cot::default();
-                    d_out.meanMotSq.x = 1.0;
-                    d_out.meanMotSq.z = 1.0;
-                    let g = solver.eval_6dof_vjp(
+                    let csv_out = if let Some(p) = csv {
+                        let dst = resolve_out(p);
+                        table.save_csv(&dst)?;
+                        Some(dst)
+                    } else {
+                        None
+                    };
+                    slot.table = Some(table);
+                    json!({
+                        "result": res,
+                        "timeseries_json": json_out,
+                        "csv": csv_out,
+                    })
+                } else if *with_grad {
+                    let g = solver.eval_evolve_grad(
                         &tank,
                         &art,
                         &rigid,
-                        &phys,
-                        &wave,
-                        *dt,
-                        *steps as i32,
-                        None,
-                        d_out,
+                        &waves,
+                        &cfg,
+                        &TdObjectiveWeights::default(),
                     )?;
                     serde_json::to_value(&g).map_err(|e| e.to_string())?
-                } else if *with_grad {
-                    let g = solver.eval_fsi_drag_vjp(
-                        &tank,
-                        &art,
-                        &rigid,
-                        &phys,
-                        &wave,
-                        *dt,
-                        *steps as i32,
-                        None,
-                    )?;
-                    json!({
-                        "result": g.primal,
-                        "d_rho_water": g.d_rho_water,
-                        "d_u_inf": g.d_u_inf,
-                        "d_cg": g.d_cg,
-                        "d_pivot": g.d_pivot,
-                        "d_coarse_l2": g.d_coarse_l2,
-                    })
                 } else {
-                    let res = solver.eval_fsi_drag(
-                        &tank,
-                        &art,
-                        &rigid,
-                        &phys,
-                        &wave,
-                        *dt,
-                        *steps as i32,
-                        None,
-                        *use_f32,
-                    )?;
+                    let res = solver.eval_evolve(&tank, &art, &rigid, &waves, &cfg)?;
                     serde_json::to_value(&res).map_err(|e| e.to_string())?
                 }
-            }
-
-            WorkflowStep::SeakeepingFsiOpt {
-                brick,
-                domain,
-                cells_across_beam,
-                steps,
-                dt,
-                u_inf,
-                optimize_trim,
-                optimize_shape,
-                max_trim_deg,
-                max_morph_m,
-                reg_weight,
-                max_iters,
-                check_fd,
-                out,
-                ..
-            } => {
-                let art = get_brick(brick, &slots)?;
-                let tank = FsiTankSpec::auto_for_brick(&art, *cells_across_beam, *domain);
-                let phys = FsiPhysSpec {
-                    u_inf: *u_inf,
-                    grav_z: if *domain == FsiDomainKind::StreamChannel {
-                        0.0
-                    } else {
-                        9.81
-                    },
-                    ..FsiPhysSpec::default()
-                };
-                let wave = FsiWaveSpec::default();
-                let x_mid = art.meta.origin[0]
-                    + 0.5 * ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
-                let rigid = FsiRigidSpec {
-                    cg0: [x_mid, 0.0, 0.0],
-                    pivot: [x_mid, 0.0, 0.0],
-                    ..FsiRigidSpec::default()
-                };
-                let opt_cfg = FsiOptConfig {
-                    optimize_trim: *optimize_trim,
-                    optimize_shape: *optimize_shape,
-                    max_trim_deg: *max_trim_deg,
-                    max_morph_m: *max_morph_m,
-                    reg_weight: *reg_weight,
-                    check_fd: *check_fd,
-                    lbfgs: LbfgsConfig {
-                        max_iters: *max_iters,
-                        ..LbfgsConfig::default()
-                    },
-                };
-                let solver = session.fsi(false)?;
-                let (opt_brick, report) = solver.optimize_fsi_drag(
-                    &tank,
-                    &art,
-                    &rigid,
-                    &phys,
-                    &wave,
-                    *dt,
-                    *steps as i32,
-                    None,
-                    &opt_cfg,
-                )?;
-                let brick_json = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    let jp = opt_brick.write_laminate(&dst)?;
-                    slot.brick_json_path = Some(jp.clone());
-                    Some(jp)
-                } else {
-                    None
-                };
-                slot.brick = Some(opt_brick);
-                json!({
-                    "report": report,
-                    "optimized_brick": brick_json,
-                })
             }
 
             WorkflowStep::SeakeepingTank {

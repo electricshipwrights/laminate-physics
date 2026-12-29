@@ -13,6 +13,7 @@ rust_library(
         "//crates/lam-opt:lam_opt",
         "//lam_hullwave:hullwave_grad_2dof_rust",
         "//lam_hullwave:hullwave_grad_rust",
+        "//lam_hullwave:hullwave_grad_td_rust",
         "//lam_hullwave:hullwave_vlm_grad_rust",
         "//lam_cad:prop_cad_rust",
         "//lam_hullwave:prop_vlm_grad_rust",

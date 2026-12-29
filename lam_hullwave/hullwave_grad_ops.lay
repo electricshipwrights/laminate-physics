@@ -308,32 +308,33 @@ def hwgBwdOneTwoLevelBrickAccum[T: Float, P, S, C, N](
 //   (cuts generated C code 5x, skips `dPhi == 0` cells, and accumulates directly into 1 `(dPool, dCoarse)` pair).
 // Direct 5-set two-level brick pullback (no redundant forward pass; called by both `hwgSampleTwoLevelBrickPhi5.bwd`
 // and the factored steady/2-DOF IFT adjoints once after BiCGSTAB converges).
-def hwgBwdFiveTwoLevelBrick[P, S, C, N](
-  pool:   Buf[F64, P],
+def hwgBwdFiveTwoLevelBrick[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
   slots:  Buf[I32, S],
-  coarse: Buf[F64, C],
-  ptsC:   Buf[Vec3[F64], N],
-  ptsV:   Buf[Vec3[F64], N],
-  ptsXf:  Buf[Vec3[F64], N],
-  ptsYf:  Buf[Vec3[F64], N],
-  ptsZf:  Buf[Vec3[F64], N],
+  coarse: Buf[T, C],
+  ptsC:   Buf[Vec3[T], N],
+  ptsV:   Buf[Vec3[T], N],
+  ptsXf:  Buf[Vec3[T], N],
+  ptsYf:  Buf[Vec3[T], N],
+  ptsZf:  Buf[Vec3[T], N],
   dims:   SdfTwoLevelDims,
-  geom:   SdfTwoLevelGeom[F64],
-  pose:   SdfPose[F64],
-  dC:     Buf[F64, N],
-  dV:     Buf[F64, N],
-  dXf:    Buf[F64, N],
-  dYf:    Buf[F64, N],
-  dZf:    Buf[F64, N],
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+  dC:     Buf[T, N],
+  dV:     Buf[T, N],
+  dXf:    Buf[T, N],
+  dYf:    Buf[T, N],
+  dZf:    Buf[T, N],
 ): (
-  (Buf[F64, P], Buf[F64, C], SdfTwoLevelGeom[F64], SdfPose[F64]),
-  (Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N]),
+  (Buf[T, P], Buf[T, C], SdfTwoLevelGeom[T], SdfPose[T]),
+  (Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N]),
 ) = {
-  val zeroV = Vec3(0.0, 0.0, 0.0)
-  val zeroG = SdfTwoLevelGeom(zeroV, zeroV, zeroV, zeroV, 0.0)
-  val zeroP = SdfPose(zeroV, zeroV, Quat2x2(Complex(0.0, 0.0), Complex(0.0, 0.0)), 0.0)
-  val zeroPool = pool.map { _ => 0.0 }
-  val zeroCoarse = coarse.map { _ => 0.0 }
+  val zeroT: T = 0.0
+  val zeroV = Vec3(zeroT, zeroT, zeroT)
+  val zeroG = SdfTwoLevelGeom(zeroV, zeroV, zeroV, zeroV, zeroT)
+  val zeroP = SdfPose(zeroV, zeroV, Quat2x2(Complex(zeroT, zeroT), Complex(zeroT, zeroT)), zeroT)
+  val zeroPool = pool.map { _ => zeroT }
+  val zeroCoarse = coarse.map { _ => zeroT }
   val zPts = ptsC.view.map { _ => zeroV }.toBuf
   val initSt = ((zeroPool, zeroCoarse, zeroG, zeroP), (zPts, zPts, zPts, zPts, zPts))
   Solver.loop(initSt, 5) { (st, k) =>
@@ -750,63 +751,63 @@ grad hwgSampleTwoLevelBrickPhi1[T: Float, P, S, C, N] {
 }
 
 @grad
-def hwgSampleTwoLevelBrickPhi5[P, S, C, N](
-  pool:   Buf[F64, P],
+def hwgSampleTwoLevelBrickPhi5[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
   slots:  Buf[I32, S],
-  coarse: Buf[F64, C],
-  ptsC:   Buf[Vec3[F64], N],
-  ptsV:   Buf[Vec3[F64], N],
-  ptsXf:  Buf[Vec3[F64], N],
-  ptsYf:  Buf[Vec3[F64], N],
-  ptsZf:  Buf[Vec3[F64], N],
+  coarse: Buf[T, C],
+  ptsC:   Buf[Vec3[T], N],
+  ptsV:   Buf[Vec3[T], N],
+  ptsXf:  Buf[Vec3[T], N],
+  ptsYf:  Buf[Vec3[T], N],
+  ptsZf:  Buf[Vec3[T], N],
   dims:   SdfTwoLevelDims,
-  geom:   SdfTwoLevelGeom[F64],
-  pose:   SdfPose[F64],
-): (Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N]) = {
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+): (Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N]) = {
   val pts5View = View.map(ptsC, ptsV, ptsXf, ptsYf, ptsZf) { (pC, pV, pXf, pYf, pZf) =>
     Arr(pC, pV, pXf, pYf, pZf)
   }
   hwgSampleTwoLevelPhiArr5View(pool, slots, coarse, pts5View, dims, geom, pose).toBufs
 }
 
-grad hwgSampleTwoLevelBrickPhi5[P, S, C, N] {
+grad hwgSampleTwoLevelBrickPhi5[T: Float, P, S, C, N] {
   opaque type Tape = (
-    (Buf[F64, P], Buf[I32, S], Buf[F64, C]),
-    (Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N]),
-    (SdfTwoLevelDims, SdfTwoLevelGeom[F64], SdfPose[F64]),
+    (Buf[T, P], Buf[I32, S], Buf[T, C]),
+    (Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N]),
+    (SdfTwoLevelDims, SdfTwoLevelGeom[T], SdfPose[T]),
   )
   case class Grad(
-    pool:   Buf[F64, P],
-    coarse: Buf[F64, C],
-    ptsC:   Buf[Vec3[F64], N],
-    ptsV:   Buf[Vec3[F64], N],
-    ptsXf:  Buf[Vec3[F64], N],
-    ptsYf:  Buf[Vec3[F64], N],
-    ptsZf:  Buf[Vec3[F64], N],
-    geom:   SdfTwoLevelGeom[F64],
-    pose:   SdfPose[F64],
+    pool:   Buf[T, P],
+    coarse: Buf[T, C],
+    ptsC:   Buf[Vec3[T], N],
+    ptsV:   Buf[Vec3[T], N],
+    ptsXf:  Buf[Vec3[T], N],
+    ptsYf:  Buf[Vec3[T], N],
+    ptsZf:  Buf[Vec3[T], N],
+    geom:   SdfTwoLevelGeom[T],
+    pose:   SdfPose[T],
   )
 
   def fwd(
-    pool:   Buf[F64, P],
+    pool:   Buf[T, P],
     slots:  Buf[I32, S],
-    coarse: Buf[F64, C],
-    ptsC:   Buf[Vec3[F64], N],
-    ptsV:   Buf[Vec3[F64], N],
-    ptsXf:  Buf[Vec3[F64], N],
-    ptsYf:  Buf[Vec3[F64], N],
-    ptsZf:  Buf[Vec3[F64], N],
+    coarse: Buf[T, C],
+    ptsC:   Buf[Vec3[T], N],
+    ptsV:   Buf[Vec3[T], N],
+    ptsXf:  Buf[Vec3[T], N],
+    ptsYf:  Buf[Vec3[T], N],
+    ptsZf:  Buf[Vec3[T], N],
     dims:   SdfTwoLevelDims,
-    geom:   SdfTwoLevelGeom[F64],
-    pose:   SdfPose[F64],
-  ): ((Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N]), Tape) = {
+    geom:   SdfTwoLevelGeom[T],
+    pose:   SdfPose[T],
+  ): ((Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N]), Tape) = {
     val out = hwgSampleTwoLevelBrickPhi5(pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, dims, geom, pose)
     (out, ((pool, slots, coarse), (ptsC, ptsV, ptsXf, ptsYf, ptsZf), (dims, geom, pose)))
   }
 
   def bwd(
     tape: Tape,
-    dOut: (Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N], Buf[F64, N]),
+    dOut: (Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N], Buf[T, N]),
   ): Grad = {
     val ((pool, slots, coarse), (ptsC, ptsV, ptsXf, ptsYf, ptsZf), (dims, geom, pose)) = tape
     val (dC, dV, dXf, dYf, dZf) = dOut
@@ -1015,14 +1016,14 @@ grad hwgComputeFan4Faces[T: Float, N] {
 
 // 1a. Build 5 physical sample point clouds `(ptsC, ptsV, ptsXf, ptsYf, ptsZf)` on `[N]`.
 @grad
-def hwgBuildSamplePts[N](
-  grid:  Buf[HwgGridCell[F64], N],
-  eta3D: Buf[F64, N],
-  h:     F64,
+def hwgBuildSamplePts[T: Float, N](
+  grid:  Buf[HwgGridCell[T], N],
+  eta3D: Buf[T, N],
+  h:     T,
   dims:  (I32, I32, I32),
-): (Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N], Buf[Vec3[F64], N]) = {
-  val halfT: F64 = 0.5
-  val oneT: F64 = 1.0
+): (Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Vec3[T], N]) = {
+  val halfT: T = 0.5
+  val oneT: T = 1.0
   val eXm = eta3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val eYm = eta3D.view.shift3d(dims, (0, -1, 0), Halo.Zero)
   val eXmYm = eta3D.view.shift3d(dims, (-1, -1, 0), Halo.Zero)
@@ -1064,29 +1065,31 @@ def hwgBuildSamplePts[N](
 // Input-checkpointed `@grad(remat)` per-cell helpers for `hwgAssembleFromPhi5`
 // (eliminates dozens of intermediate `F64[N]` scalar residual buffers from `coreTape`).
 @grad(remat)
-def hwgCellNormalAndPt(
-  g:      HwgGridCell[F64],
-  ec:     F64,
-  pc:     F64,
-  pxf:    F64,
-  pyf:    F64,
-  pzf:    F64,
-  pxfXp0: F64,
-  pyfYp0: F64,
-  pzfZp0: F64,
-  h:      F64,
-): (Vec3[F64], Vec3[F64]) = {
-  val halfT: F64 = 0.5
-  val oneT: F64 = 1.0
+def hwgCellNormalAndPt[T: Float](
+  g:      HwgGridCell[T],
+  ec:     T,
+  pc:     T,
+  pxf:    T,
+  pyf:    T,
+  pzf:    T,
+  pxfXp0: T,
+  pyfYp0: T,
+  pzfZp0: T,
+  h:      T,
+): (Vec3[T], Vec3[T]) = {
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val eps12: T = selectPrec(1.0e-6, 1.0e-12)
+  val eps24: T = selectPrec(1.0e-12, 1.0e-24)
   val isTop = g.bMask.x > halfT
   val dC = ec + h
   val phiCell = if (isTop) { halfT * (pzf + pc) } else { pc }
   val pxpF = g.eMask.y * pxfXp0 + (oneT - g.eMask.y) * phiCell
   val pypF = g.fMask.x * pyfYp0 + (oneT - g.fMask.x) * phiCell
   val pzpF = g.fMask.z * pzfZp0 + (oneT - g.fMask.z) * pc
-  val invHx = 2.0 / g.wCell.x.max(1.0e-12)
-  val invHy = 2.0 / g.wCell.y.max(1.0e-12)
-  val invHz = 2.0 / (g.wCell.z * dC).max(1.0e-12)
+  val invHx = 2.0 / g.wCell.x.max(eps12)
+  val invHy = 2.0 / g.wCell.y.max(eps12)
+  val invHz = 2.0 / (g.wCell.z * dC).max(eps12)
   val gxm = (phiCell - pxf) * invHx
   val gxp = (pxpF - phiCell) * invHx
   val gym = (phiCell - pyf) * invHy
@@ -1096,7 +1099,7 @@ def hwgCellNormalAndPt(
   val gx = halfT * (gxm + gxp)
   val gy = halfT * (gym + gyp)
   val gz = halfT * (gzm + gzp)
-  val invGRms = (halfT * (gxm * gxm + gxp * gxp + gym * gym + gyp * gyp + gzm * gzm + gzp * gzp) + 1.0e-24).rsqrt
+  val invGRms = (halfT * (gxm * gxm + gxp * gxp + gym * gym + gyp * gyp + gzm * gzm + gzp * gzp) + eps24).rsqrt
   val nB = Vec3(gx * invGRms, gy * invGRms, gz * invGRms)
   val sCell = if (isTop) { halfT * (g.sMid.re + g.sMid.im) } else { g.pos.z }
   val zCell = -h + (sCell + oneT) * dC
@@ -1105,34 +1108,37 @@ def hwgCellNormalAndPt(
 }
 
 @grad(remat)
-def hwgCutCellRawMetrics(
-  g:      HwgGridCell[F64],
-  pc:     F64,
-  xB:     Vec3[F64],
-  nB:     Vec3[F64],
-  ec:     F64,
-  axPair: Complex[F64],
-  ayPair: Complex[F64],
-  azPair: Complex[F64],
-  exm0:   F64,
-  exp0:   F64,
-  eym0:   F64,
-  eyp0:   F64,
-  axpZ:   F64,
-  aypZ:   F64,
-  azpX:   F64,
-  azpY:   F64,
-  h:      F64,
+def hwgCutCellRawMetrics[T: Float](
+  g:      HwgGridCell[T],
+  pc:     T,
+  xB:     Vec3[T],
+  nB:     Vec3[T],
+  ec:     T,
+  axPair: Complex[T],
+  ayPair: Complex[T],
+  azPair: Complex[T],
+  exm0:   T,
+  exp0:   T,
+  eym0:   T,
+  eyp0:   T,
+  axpZ:   T,
+  aypZ:   T,
+  azpX:   T,
+  azpY:   T,
+  h:      T,
 ): (
-  (Complex[F64], Complex[F64]),
-  Complex[F64],
-  (Complex[F64], Complex[F64]),
-  F64,
-  (Vec3[F64], (Vec3[F64], Vec3[F64])),
+  (Complex[T], Complex[T]),
+  Complex[T],
+  (Complex[T], Complex[T]),
+  T,
+  (Vec3[T], (Vec3[T], Vec3[T])),
 ) = {
-  val zeroT: F64 = 0.0
-  val halfT: F64 = 0.5
-  val oneT: F64 = 1.0
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val eps12: T = selectPrec(1.0e-6, 1.0e-12)
+  val eps14: T = selectPrec(1.0e-8, 1.0e-14)
+  val epsCut: T = selectPrec(1.0e-6, 1.0e-12)
 
   val hasXm = g.eMask.x
   val hasXp = g.eMask.y
@@ -1164,16 +1170,16 @@ def hwgCutCellRawMetrics(
 
   val isTop = g.bMask.x > halfT
 
-  val etaXv = hasXm * hasXp * (exp - exm) / g.dSpan.x.max(1.0e-12)
-  val etaYv = hasYm * hasYp * (eyp - eym) / g.dSpan.y.max(1.0e-12)
+  val etaXv = hasXm * hasXp * (exp - exm) / g.dSpan.x.max(eps12)
+  val etaYv = hasYm * hasYp * (eyp - eym) / g.dSpan.y.max(eps12)
 
   val wyWs = wy * ws
   val wxWs = wx * ws
   val wxWy = wx * wy
-  val txM = hasXm * axm * (wyWs * dFxM) / g.dFace.x.max(1.0e-12)
-  val txP = hasXp * axp * (wyWs * dFxP) / g.dPlus.x.max(1.0e-12)
-  val tyM = hasYm * aym * (wxWs * dFyM) / g.dFace.y.max(1.0e-12)
-  val tyP = hasYp * ayp * (wxWs * dFyP) / g.dPlus.y.max(1.0e-12)
+  val txM = hasXm * axm * (wyWs * dFxM) / g.dFace.x.max(eps12)
+  val txP = hasXp * axp * (wyWs * dFxP) / g.dPlus.x.max(eps12)
+  val tyM = hasYm * aym * (wxWs * dFyM) / g.dFace.y.max(eps12)
+  val tyP = hasYp * ayp * (wxWs * dFyP) / g.dPlus.y.max(eps12)
 
   val invD = oneT / dC
   val invD2 = invD * invD
@@ -1182,25 +1188,25 @@ def hwgCutCellRawMetrics(
   val sxm = -spM1 * etaXv * invD
   val sym = -spM1 * etaYv * invD
   val gssM = dC * (sxm * sxm + sym * sym + invD2)
-  val tzM = hasZm * azm * (wxWy * gssM) / g.dFace.z.max(1.0e-12)
+  val tzM = hasZm * azm * (wxWy * gssM) / g.dFace.z.max(eps12)
 
   val sxp = -spP1 * etaXv * invD
   val syp = -spP1 * etaYv * invD
   val gssP = dC * (sxp * sxp + syp * syp + invD2)
-  val tzP = hasZp * azp * (wxWy * gssP) / g.dPlus.z.max(1.0e-12)
+  val tzP = hasZp * azp * (wxWy * gssP) / g.dPlus.z.max(eps12)
 
   val axpQuad = axp * (g.bMask.y + (oneT - g.bMask.y) * axpZ)
   val aypQuad = ayp * (g.bMask.y + (oneT - g.bMask.y) * aypZ)
-  val etaXfx = hasXp * (exp - ec) / g.dPlus.x.max(1.0e-12)
+  val etaXfx = hasXp * (exp - ec) / g.dPlus.x.max(eps12)
   val cXsRaw = hasXp * hasZp * 0.25 * wy * (-spP1 * etaXfx) * (axpQuad * azp * azpX)
-  val etaYfy = hasYp * (eyp - ec) / g.dPlus.y.max(1.0e-12)
+  val etaYfy = hasYp * (eyp - ec) / g.dPlus.y.max(eps12)
   val cYsRaw = hasYp * hasZp * 0.25 * wx * (-spP1 * etaYfy) * (aypQuad * azp * azpY)
 
   val isDir = isTop && (pc > zeroT || tzM > zeroT)
   val faceSum = txM + txP + tyM + tyP + tzM + tzP
-  val isAct = (!isDir) && (!isTop) && (faceSum > 1.0e-14)
+  val isAct = (!isDir) && (!isTop) && (faceSum > eps14)
   val minA = axm.min(axp).min(aym).min(ayp).min(azm).min(azp)
-  val isCut = select(minA < oneT - 1.0e-12, oneT, zeroT)
+  val isCut = select(minA < oneT - epsCut, oneT, zeroT)
 
   val axAreaM = axm * wyWs * dFxM
   val axAreaP = axp * wyWs * dFxP
@@ -1208,8 +1214,8 @@ def hwgCutCellRawMetrics(
   val ayAreaP = ayp * wxWs * dFyP
   val azAreaM = azm * wxWy
   val azAreaP = azp * wxWy
-  val etaXgcl = (dFxP - dFxM) / wx.max(1.0e-12)
-  val etaYgcl = (dFyP - dFyM) / wy.max(1.0e-12)
+  val etaXgcl = (dFxP - dFxM) / wx.max(eps12)
+  val etaYgcl = (dFyP - dFyM) / wy.max(eps12)
   val dsxM = -spM1 * etaXgcl
   val dsxP = -spP1 * etaXgcl
   val dsyM = -spM1 * etaYgcl
@@ -1227,36 +1233,37 @@ def hwgCutCellRawMetrics(
 }
 
 @grad(remat)
-def hwgCutCellSpdCap(
-  cx:     Complex[F64],
-  cy:     Complex[F64],
-  cz:     Complex[F64],
-  cross:  Complex[F64],
-  dexAct: Complex[F64],
-  sVec:   Vec3[F64],
-  xB:     Vec3[F64],
-  nB:     Vec3[F64],
-  dC:     F64,
-  czC:    F64,
-  cxT:    F64,
-  cyT:    F64,
-  czR:    F64,
-  czRy:   F64,
-  dxp:    F64,
-  dyp:    F64,
-  dzp:    F64,
-  dxpp:   F64,
-  dypp:   F64,
-  azp:    F64,
-): HwgCutCell[F64] = {
-  val zeroT: F64 = 0.0
-  val oneT: F64 = 1.0
+def hwgCutCellSpdCap[T: Float](
+  cx:     Complex[T],
+  cy:     Complex[T],
+  cz:     Complex[T],
+  cross:  Complex[T],
+  dexAct: Complex[T],
+  sVec:   Vec3[T],
+  xB:     Vec3[T],
+  nB:     Vec3[T],
+  dC:     T,
+  czC:    T,
+  cxT:    T,
+  cyT:    T,
+  czR:    T,
+  czRy:   T,
+  dxp:    T,
+  dyp:    T,
+  dzp:    T,
+  dxpp:   T,
+  dypp:   T,
+  azp:    T,
+): HwgCutCell[T] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val eps24: T = selectPrec(1.0e-12, 1.0e-24)
   val pX = cx.im.min(cxT) * czC.min(czR)
-  val capXInt = if (pX > 1.0e-24) { 0.18 * pX.sqrt } else { zeroT }
+  val capXInt = if (pX > eps24) { 0.18 * pX.sqrt } else { zeroT }
   val capXTop = 0.15 * dC.min(dxp).min(czC).min(czR).max(zeroT)
   val capX = azp * capXInt.min(0.15 * dC.min(dxp).min(dzp).min(dxpp)) + (oneT - azp) * capXTop
   val pY = cy.im.min(cyT) * czC.min(czRy)
-  val capYInt = if (pY > 1.0e-24) { 0.18 * pY.sqrt } else { zeroT }
+  val capYInt = if (pY > eps24) { 0.18 * pY.sqrt } else { zeroT }
   val capYTop = 0.15 * dC.min(dyp).min(czC).min(czRy).max(zeroT)
   val capY = azp * capYInt.min(0.15 * dC.min(dyp).min(dzp).min(dypp)) + (oneT - azp) * capYTop
   HwgCutCell(
@@ -1268,19 +1275,19 @@ def hwgCutCellSpdCap(
 
 // 1b. Pure `.shift3d` / `.stencil6` cut-cell assembly from pre-sampled 5-point SDF values (zero brick queries inside!).
 @grad
-def hwgAssembleFromPhi5[N](
-  grid:  Buf[HwgGridCell[F64], N],
-  eta3D: Buf[F64, N],
-  phiC:  Buf[F64, N],
-  phiV:  Buf[F64, N],
-  phiXf: Buf[F64, N],
-  phiYf: Buf[F64, N],
-  phiZf: Buf[F64, N],
-  h:     F64,
+def hwgAssembleFromPhi5[T: Float, N](
+  grid:  Buf[HwgGridCell[T], N],
+  eta3D: Buf[T, N],
+  phiC:  Buf[T, N],
+  phiV:  Buf[T, N],
+  phiXf: Buf[T, N],
+  phiYf: Buf[T, N],
+  phiZf: Buf[T, N],
+  h:     T,
   dims:  (I32, I32, I32),
-): Buf[HwgCutCell[F64], N] = {
-  val halfT: F64 = 0.5
-  val oneT: F64 = 1.0
+): Buf[HwgCutCell[T], N] = {
+  val halfT: T = 0.5
+  val oneT: T = 1.0
 
   // Fuse `dzPhi = phiC - phiZf` and medial-axis-safe RMS normal/surface point `xBnB` into 1 dispatch via `.toBufs`!
   val phiXfXp = phiXf.shift3d(dims, (1, 0, 0), Halo.Zero)
@@ -1391,6 +1398,25 @@ def hwgAssembleFromPhi5[N](
   }.toBuf
 }
 
+def hwgAssembleShift3DT[T: Float, N, P, S, C](
+  grid:      Buf[HwgGridCell[T], N],
+  eta3D:     Buf[T, N],
+  h:         T,
+  dims:      (I32, I32, I32),
+  pool:      Buf[T, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[T, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[T],
+  pose:      SdfPose[T],
+): Buf[HwgCutCell[T], N] = {
+  val (ptsC, ptsV, ptsXf, ptsYf, ptsZf) = hwgBuildSamplePts(grid, eta3D, h, dims)
+  val (phiC, phiV, phiXf, phiYf, phiZf) = hwgSampleTwoLevelBrickPhi5(
+    pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, pose,
+  )
+  hwgAssembleFromPhi5(grid, eta3D, phiC, phiV, phiXf, phiYf, phiZf, h, dims)
+}
+
 def hwgAssembleShift3D[N, P, S, C](
   grid:      Buf[HwgGridCell[F64], N],
   eta3D:     Buf[F64, N],
@@ -1403,11 +1429,9 @@ def hwgAssembleShift3D[N, P, S, C](
   brickGeom: SdfTwoLevelGeom[F64],
   pose:      SdfPose[F64],
 ): Buf[HwgCutCell[F64], N] = {
-  val (ptsC, ptsV, ptsXf, ptsYf, ptsZf) = hwgBuildSamplePts(grid, eta3D, h, dims)
-  val (phiC, phiV, phiXf, phiYf, phiZf) = hwgSampleTwoLevelBrickPhi5(
-    pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, pose,
+  hwgAssembleShift3DT[F64, N, P, S, C](
+    grid, eta3D, h, dims, pool, slots, coarse, brickDims, brickGeom, pose,
   )
-  hwgAssembleFromPhi5(grid, eta3D, phiC, phiV, phiXf, phiYf, phiZf, h, dims)
 }
 
 // ============================================================================

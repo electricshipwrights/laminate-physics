@@ -26,7 +26,7 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
 | **All verification** | **97 / 107** | **28 / 42** | **23 / 23** |
 
-Verification suites — Code verification: 24 ran clean; Solution verification: 2 ran clean.
+Verification suites — Code verification: 22 ran clean, 1 not yet run; Solution verification: 2 ran clean.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -65,7 +65,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 18 ran clean.
 
-All suites combined: 44 ran clean.
+All suites combined: 42 ran clean, 1 not yet run.
 
 ## Suites
 
@@ -87,6 +87,7 @@ All suites combined: 44 ran clean.
 | [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | not run |  |  |  |  |  |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
 | [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
@@ -112,8 +113,6 @@ All suites combined: 44 ran clean.
 | [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 |  | 2026-12-28 at `7c46fb1` |
 | [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 0.966 | 2026-12-28 at `7c46fb1` |
 | [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 0.962 | 2026-12-28 at `7c46fb1` |
-| [seakeeping_6dof](#seakeeping_6dof) | Code verif. | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  |  | 2026-12-28 at `7c46fb1` |
-| [seakeeping_fsi](#seakeeping_fsi) | Code verif. | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  |  | 2026-12-28 at `7c46fb1` |
 | [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 |  | 2026-12-29 at `a86d6e9`+ |
 | [solution_verification](#solution_verification) | Solution verif. | `scripts/validate_solution_verification.py` | ran | 17 s | 13 / 0 | 21 / 21 | 0.984 | 2026-12-29 at `3d9e22b`+ |
 | [uq_ensemble](#uq_ensemble) | Empirical val. | `scripts/vv_uq_ensemble.py` | ran | 14 s | 9 / 0 | 8 / 11 | 0.815 | 2026-12-30 at `72c4787`+ |
@@ -579,6 +578,12 @@ No structured results yet; this suite is tracked by its exit code only.
 `python3 scripts/validate_hullwave_grad.py`
 
 No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
+
+### hullwave_grad_td
+
+`@grad` time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and finite differences. *(Primary category: **Code verification**)*
+
+Not yet run.
 
 ### hullwave_vlm_grad
 
@@ -1138,22 +1143,6 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.962** (min 0.957, n = 3).
 | long_180: midship H_s / target H_s | 0.9656 | 1 | -3.4% | 0.966 | ±5% | met |
 | long_135: midship H_s / target H_s | 0.957 | 1 | -4.3% | 0.957 | ±5% | met |
 | short_135: midship H_s / target H_s | 0.9628 | 1 | -3.7% | 0.963 | ±5% | met |
-
-### seakeeping_6dof
-
-6-DOF rigid body: roll decay, oblique waves, buoy spectra. *(Primary category: **Code verification**)*
-
-`python3 scripts/validate_seakeeping_6dof.py --backend metal`
-
-No structured results yet; this suite is tracked by its exit code and its log: 5 checks passed, 0 failed.
-
-### seakeeping_fsi
-
-Differentiable FSI rollout vs finite differences. *(Primary category: **Code verification**)*
-
-`python3 scripts/validate_seakeeping_fsi.py`
-
-No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
 
 ### mms_consistency
 

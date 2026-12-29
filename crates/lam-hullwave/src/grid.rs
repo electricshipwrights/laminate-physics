@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hullwave_grad_2dof_gen as g2;
 use crate::hullwave_grad_gen as g0;
+use crate::hullwave_grad_td_gen as gtd;
 
 /// Measured hull solid bounds and calm-waterplane (`z = 0`) geometric properties of an [`SdfBrickArtifact`].
 #[derive(Clone, Copy, Debug)]
@@ -1337,4 +1338,160 @@ impl BrickBuffersF64 {
             geom2,
         })
     }
+}
+
+/// Packs 3D `HwgGridCell` array for time-domain `hullwave_grad_td` (F64).
+pub fn pack_grid_cells_td_f64(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F64> {
+    let v3 = |p: g0::Vec3_F64| gtd::Vec3_F64 {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+    };
+    pack_grid_cells_0dof(spec)
+        .into_iter()
+        .map(|c| gtd::HwgGridCell_lay_F64 {
+            pos: v3(c.pos),
+            wCell: v3(c.wCell),
+            dFace: v3(c.dFace),
+            dPlus: v3(c.dPlus),
+            dSpan: v3(c.dSpan),
+            sMid: gtd::Complex_F64 {
+                re: c.sMid.re,
+                im: c.sMid.im,
+            },
+            bMask: v3(c.bMask),
+            eMask: v3(c.eMask),
+            fMask: v3(c.fMask),
+            epsF: v3(c.epsF),
+        })
+        .collect()
+}
+
+/// Packs 3D `HwgGridCell` array for time-domain `hullwave_grad_td` (native F32).
+pub fn pack_grid_cells_td_f32(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F32> {
+    let v3 = |p: g0::Vec3_F64| gtd::Vec3 {
+        x: p.x as f32,
+        y: p.y as f32,
+        z: p.z as f32,
+    };
+    pack_grid_cells_0dof(spec)
+        .into_iter()
+        .map(|c| gtd::HwgGridCell_lay_F32 {
+            pos: v3(c.pos),
+            wCell: v3(c.wCell),
+            dFace: v3(c.dFace),
+            dPlus: v3(c.dPlus),
+            dSpan: v3(c.dSpan),
+            sMid: gtd::Complex {
+                re: c.sMid.re as f32,
+                im: c.sMid.im as f32,
+            },
+            bMask: v3(c.bMask),
+            eMask: v3(c.eMask),
+            fMask: v3(c.fMask),
+            epsF: v3(c.epsF),
+        })
+        .collect()
+}
+
+/// Packs 2D free-surface Fornberg stencil & sponge `HwgFsCell` table for time-domain `hullwave_grad_td`
+/// (skips steady Kelvin DtN matrix inversion). Returns `(fs_cells_f64, wsig)`.
+pub fn pack_fs_cells_td_f64(
+    spec: &TankGridSpec,
+) -> Result<(Vec<gtd::HwgFsCell_lay_F64>, [f64; 5]), String> {
+    spec.validate()?;
+    let (nx, ny, _) = spec.dims();
+    let (wx1, wx4, _, _) = build_shift3d_stencil_1d(&spec.x)?;
+    let (wy1, wy4, _, _) = build_shift3d_stencil_1d(&spec.y)?;
+    let wsig = build_wsig(&spec.sig)?;
+    let nu = relaxation_coeff(
+        &spec.x,
+        &spec.y,
+        spec.nu_max,
+        spec.sponge_xmin,
+        spec.sponge_xmax,
+        spec.sponge_ymin,
+        spec.sponge_ymax,
+    );
+    let mut out = Vec::with_capacity(nx * ny);
+    for ix in 0..nx {
+        for iy in 0..ny {
+            let idx = ix * ny + iy;
+            out.push(gtd::HwgFsCell_lay_F64 {
+                pos: gtd::Complex_F64 {
+                    re: spec.x[ix],
+                    im: spec.y[iy],
+                },
+                sW: 1.0,
+                nu: nu[idx],
+                d1Xm2: wx1[ix][0],
+                d1Xm1: wx1[ix][1],
+                d1X0: wx1[ix][2],
+                d1Xp1: wx1[ix][3],
+                d1Xp2: wx1[ix][4],
+                d4Xm2: wx4[ix][0],
+                d4Xm1: wx4[ix][1],
+                d4X0: wx4[ix][2],
+                d4Xp1: wx4[ix][3],
+                d4Xp2: wx4[ix][4],
+                d1Ym2: wy1[iy][0],
+                d1Ym1: wy1[iy][1],
+                d1Y0: wy1[iy][2],
+                d1Yp1: wy1[iy][3],
+                d1Yp2: wy1[iy][4],
+                d4Ym2: wy4[iy][0],
+                d4Ym1: wy4[iy][1],
+                d4Y0: wy4[iy][2],
+                d4Yp1: wy4[iy][3],
+                d4Yp2: wy4[iy][4],
+            });
+        }
+    }
+    Ok((out, wsig))
+}
+
+/// Native-F32 counterpart of [`pack_fs_cells_td_f64`].
+pub fn pack_fs_cells_td_f32(
+    spec: &TankGridSpec,
+) -> Result<(Vec<gtd::HwgFsCell_lay_F32>, [f32; 5]), String> {
+    let (cells64, wsig64) = pack_fs_cells_td_f64(spec)?;
+    let cells32 = cells64
+        .into_iter()
+        .map(|c| gtd::HwgFsCell_lay_F32 {
+            pos: gtd::Complex {
+                re: c.pos.re as f32,
+                im: c.pos.im as f32,
+            },
+            sW: c.sW as f32,
+            nu: c.nu as f32,
+            d1Xm2: c.d1Xm2 as f32,
+            d1Xm1: c.d1Xm1 as f32,
+            d1X0: c.d1X0 as f32,
+            d1Xp1: c.d1Xp1 as f32,
+            d1Xp2: c.d1Xp2 as f32,
+            d4Xm2: c.d4Xm2 as f32,
+            d4Xm1: c.d4Xm1 as f32,
+            d4X0: c.d4X0 as f32,
+            d4Xp1: c.d4Xp1 as f32,
+            d4Xp2: c.d4Xp2 as f32,
+            d1Ym2: c.d1Ym2 as f32,
+            d1Ym1: c.d1Ym1 as f32,
+            d1Y0: c.d1Y0 as f32,
+            d1Yp1: c.d1Yp1 as f32,
+            d1Yp2: c.d1Yp2 as f32,
+            d4Ym2: c.d4Ym2 as f32,
+            d4Ym1: c.d4Ym1 as f32,
+            d4Y0: c.d4Y0 as f32,
+            d4Yp1: c.d4Yp1 as f32,
+            d4Yp2: c.d4Yp2 as f32,
+        })
+        .collect();
+    let wsig32 = [
+        wsig64[0] as f32,
+        wsig64[1] as f32,
+        wsig64[2] as f32,
+        wsig64[3] as f32,
+        wsig64[4] as f32,
+    ];
+    Ok((cells32, wsig32))
 }

@@ -117,7 +117,7 @@ The brick that consumers take:
 7. Pass `pool`, `slots`, `coarse`, `brickDims` and `brickGeom` to the consumer. Each consumer's
    guide says what else it needs, such as a pose or a smoothing width `epsSdf`.
 8. If the consumer kernel takes `f64` `pool` and `coarse` (for example the `_f64` kernels of
-   `hullwave`, `hullwave_grad`, `seakeeping_fsi_grad` and `vof3d`), copy them with `read_buffer`
+   `hullwave`, `hullwave_grad`, `hullwave_grad_td` and `vof3d`), copy them with `read_buffer`
    and `write_buffer` into `f64` buffers of the same length. `slots` stays `i32`.
 
 ## Worked example

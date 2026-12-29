@@ -1756,20 +1756,6 @@ def main() -> int:
         json.dump(sk_kept + sk_fwd_new, f)
     print(f"Wrote {len(sk_kept) + len(sk_fwd_new)} problems to {sk_path}")
 
-    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
-    _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
-    sk_fsi_path = os.path.join(ROOT, "lam_seakeeping", "problems_fsi_grad.json")
-    sk_fsi_new = [
-        build_sk_evolve_two_level_fsi_test(as_f32=False),
-        build_sk_evolve_two_level_fsi_test(as_f32=True),
-        step_6dof_prob,
-        evolve_6dof_prob,
-        evolve_6dof_f32_prob,
-    ]
-    with open(sk_fsi_path, "w", encoding="utf-8") as f:
-        json.dump(sk_fsi_new, f)
-    print(f"Wrote {len(sk_fsi_new)} problems to {sk_fsi_path}")
-
     vof_path = os.path.join(ROOT, "lam_vof", "problems.json")
     with open(vof_path, "r", encoding="utf-8") as f:
         vof_probs = json.load(f)
