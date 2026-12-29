@@ -1130,5 +1130,39 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
         "expected typed ref mismatch failure in --dry-run"
     );
 
+    // 6. Native Rust validation runner CLI (`lamx validate list` & `lamx --json validate run hydro_m1`)
+    let vlist = Command::new(&bin)
+        .args(["--json", "validate", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        vlist.status.success(),
+        "lamx validate list failed: {}",
+        String::from_utf8_lossy(&vlist.stderr)
+    );
+    let vlist_json: serde_json::Value = serde_json::from_slice(&vlist.stdout).unwrap();
+    assert!(vlist_json["suites"].as_array().unwrap().len() >= 4);
+
+    let hydro_out = tmp.join("hydro_m1.json");
+    let vrun = Command::new(&bin)
+        .args([
+            "--json",
+            "validate",
+            "run",
+            "hydro_m1",
+            "--json-out",
+            hydro_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        vrun.status.success(),
+        "lamx validate run hydro_m1 failed: {}",
+        String::from_utf8_lossy(&vrun.stderr)
+    );
+    let vrun_json: serde_json::Value = serde_json::from_slice(&vrun.stdout).unwrap();
+    assert_eq!(vrun_json["passed"], serde_json::Value::Bool(true));
+    assert!(hydro_out.is_file());
+
     let _ = fs::remove_dir_all(&tmp);
 }

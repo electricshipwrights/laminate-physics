@@ -179,6 +179,7 @@ class Suite:
     extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
+    rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
 
     @property
     def raw_path(self) -> str:
@@ -871,7 +872,7 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py"),
     Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=()),
-    Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=()),
+    Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
     Suite(
         "self_propulsion",
@@ -883,6 +884,7 @@ SUITES: tuple[Suite, ...] = (
         result_path="validation/results/self_propulsion_lamp.json",
         tier="fast",
         extract=self_propulsion,
+        rust_suite="self_propulsion",
     ),
     Suite(
         "strip",
@@ -894,6 +896,7 @@ SUITES: tuple[Suite, ...] = (
         result_path="validation/results/seakeeping_strip_validation.json",
         tier="fast",
         extract=strip,
+        rust_suite="strip",
     ),
     Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),
     Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),

@@ -16,8 +16,8 @@ pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
 pub use lam_gen_self_propulsion as self_propulsion_gen;
 
 pub use foil_vlm::{
-    FoilFlowConfig, FoilMultiMetrics, FoilOptConfig, FoilOptReport, FoilSurfaceSpec,
-    FoilSystemSpec, FoilVlmSolver, FoilWingMetrics, FoilWingSpec,
+    FoilFlowConfig, FoilMultiGrads, FoilMultiMetrics, FoilOptConfig, FoilOptReport,
+    FoilSurfaceSpec, FoilSystemSpec, FoilVlmSolver, FoilWingGrads, FoilWingMetrics, FoilWingSpec,
 };
 pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec};
 pub use propeller::{
