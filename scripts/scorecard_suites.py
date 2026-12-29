@@ -1457,7 +1457,7 @@ SUITES: tuple[Suite, ...] = (
         extract=u1_foil,
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_UNIT,
-        applications=(APP_FOILING, APP_PROPULSION),
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
         "kw_sst",

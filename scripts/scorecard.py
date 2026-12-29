@@ -643,6 +643,12 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     bad_tier = sorted({c.val_tier for c in checks if c.val_tier and c.val_tier not in reg.VAL_TIERS})
     if bad_tier:
         errors.append(f"unknown val_tier: {', '.join(bad_tier)}")
+    missing_tier = sorted({c.id for c in checks if c.vv_category == reg.VV_VALIDATION and not (c.val_tier or suite.val_tier)})
+    if missing_tier:
+        errors.append(f"missing val_tier on empirical validation checks: {', '.join(missing_tier[:5])}")
+    stray_tier = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.val_tier})
+    if stray_tier:
+        errors.append(f"val_tier set on non-empirical checks: {', '.join(stray_tier[:5])}")
     if errors:
         prev = entry.get("extract_error")
         joined = "; ".join(errors)

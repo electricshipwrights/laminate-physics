@@ -220,11 +220,15 @@ def test_render_orders_gaps_and_is_stable() -> None:
     bad_sum = sc.summarize([bad_suite])
     assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}
     try:
-        sc.render({"schema": 1, "summary": bad_sum, "suites": []})
-        raise AssertionError("expected ValueError for schema 1")
+        sc.render({"schema": 2, "summary": bad_sum, "suites": []})
+        raise AssertionError("expected ValueError for schema 2")
     except ValueError as e:
         assert "scorecard.py score" in str(e), e
-    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows, invalid vv & E4 column")
+    # Non-ok suites in suites_by_val_tier render cleanly (e.g. failed / skipped).
+    failed_suite = {**suite("fail_sys", [], vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_SYSTEM), "run": {"status": "failed"}}
+    fail_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([failed_suite]), "suites": [failed_suite]})
+    assert "| 4. Complete system | 1 failed | 0 / 0 |" in fail_md, fail_md
+    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows, invalid vv, tier summary & E4 column")
 
 
 def test_diff_keeps_suites_apart() -> None:
@@ -284,7 +288,7 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             f.write('laminate @ "' + "0" * 40 + '"\n')
         with open(os.path.join(tmp, "validation", "baselines.json"), "w") as f:
             json.dump({"future_phase_gates": {}, "scorecard_targets": {"resistance_rel": 0.15}}, f)
-        fake = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("0",), no_metal_args=("0",), json_flag="--json-out", tier="fast", extract=_fake_extract)
+        fake = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("0",), no_metal_args=("0",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, applications=(reg.APP_MONOHULL,))
         try:
             sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [fake], {}
             assert not sc.registry_problems(), sc.registry_problems()
@@ -326,7 +330,7 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             assert "has changed since this suite was recorded" in err.getvalue(), err.getvalue()
 
             # Re-running records the new sources; a failing exit code is kept alongside the numbers.
-            failing = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("3",), no_metal_args=("3",), json_flag="--json-out", tier="fast", extract=_fake_extract)
+            failing = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("3",), no_metal_args=("3",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, applications=(reg.APP_MONOHULL,))
             reg.SUITES = [failing]
             meta = sc.run_suite(failing, lam_bin="unused", pinned=False, host={})
             assert meta["status"] == "failed" and meta["exit_code"] == 3 and meta["log_tail"], meta
@@ -345,6 +349,22 @@ def test_end_to_end_in_a_temporary_tree() -> None:
                 assert sc.cmd_score(None) == 0 and sc.cmd_render(None) == 0 and sc.cmd_check(None) == 0
             crashed_entry = sc._load(sc.SCORECARD_JSON)["suites"][0]
             assert crashed_entry["run"]["status"] == "failed" and "extract_error" not in crashed_entry and crashed_entry["checks"] == []
+
+            # Empirical validation check emitted by a non-VV_VALIDATION suite without val_tier (or with unknown/stray val_tier) must produce extract_error.
+            sc._dump(f"{sc.RUNS_DIR}/fake.json", {"status": "ok", "exit_code": 0, "status_lines": []})
+            sc._dump(fake.raw_path, {"drag_N": 100.0, "efd_N": 100.0})
+            miss_suite = reg.Suite(
+                "fake", "Stand-in", "hydro", "validate_fake.py", json_flag="--json-out", tier="fast", no_metal_args=(),
+                vv=reg.VV_CODE,
+                extract=lambda _r, _c: [
+                    reg.rel("emp.notier", "Missing tier", 100.0, 100.0, 0.1),
+                    reg.rel("emp.bad", "Bad tier", 100.0, 100.0, 0.1, val_tier="bogus"),
+                    reg.rel("code.stray", "Stray tier", 100.0, 100.0, 0.1, ref=reg.REF_ANALYTIC, val_tier=reg.VAL_TIER_UNIT),
+                ],
+            )
+            err_entry = sc.score_suite(miss_suite, sc.make_ctx())
+            ex_err = err_entry.get("extract_error", "")
+            assert "missing val_tier" in ex_err and "unknown val_tier" in ex_err and "val_tier set on non-empirical" in ex_err, ex_err
         finally:
             sc.REPO, reg.SUITES, reg.EXCLUDED = saved
     print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
@@ -398,6 +418,9 @@ def test_rust_runner_integration() -> None:
             result_path="validation/results/fake_rust.json",
             tier="fast",
             extract=_fake_extract,
+            vv=reg.VV_VALIDATION,
+            val_tier=reg.VAL_TIER_BENCHMARK,
+            applications=(reg.APP_MONOHULL,),
             rust_suite="fake_rust",
         )
         try:
