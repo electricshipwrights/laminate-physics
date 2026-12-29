@@ -1,0 +1,396 @@
+//! Snapshot sequence recorder, offline frame discovery, and shared frame compositor for
+//! unsteady CFD (`seakeeping tank`, `interfoam dambreak`, `interfoam tank`), `lamx render sequence`,
+//! and `lamx view play`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use lam_artifacts::{SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact};
+use lam_render::{
+    FrameLayout, SdfRaymarchRenderer, SdfRenderOptions, SliceRenderOptions, VideoOutputConfig,
+    VideoSequenceSummary, VideoSequenceWriter, render_volume_slice_rgb, stack_frames_vertical,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SequenceFrameEntry {
+    pub step: usize,
+    pub t_s: f64,
+    #[serde(default)]
+    pub z_ref: f64,
+    #[serde(default)]
+    pub cg: [f64; 3],
+    #[serde(default)]
+    pub pitch_rad: f64,
+    #[serde(default)]
+    pub field_json: Option<String>,
+    #[serde(default)]
+    pub wave_json: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SequenceManifest {
+    pub version: u32,
+    pub frames: Vec<SequenceFrameEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotDirSummary {
+    pub dir: String,
+    pub manifest: String,
+    pub frame_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredFrame {
+    pub step: usize,
+    pub t_s: f64,
+    pub z_ref: f64,
+    pub cg: [f64; 3],
+    pub pitch_rad: f64,
+    pub field_json: Option<PathBuf>,
+    pub wave_json: Option<PathBuf>,
+}
+
+/// Writes numbered `step_XXXXX.field.json` (+ `.field.bin`) and `step_XXXXX.wave.json`
+/// (+ `.wave.bin`) snapshots plus a `sequence.json` manifest during an unsteady CFD rollout.
+pub struct SnapshotRecorder {
+    dir: PathBuf,
+    entries: Vec<SequenceFrameEntry>,
+}
+
+impl SnapshotRecorder {
+    pub fn new(dir: PathBuf) -> Result<Self, String> {
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed creating snapshots dir {}: {e}", dir.display()))?;
+        Ok(Self {
+            dir,
+            entries: Vec::new(),
+        })
+    }
+
+    pub fn record(
+        &mut self,
+        step: usize,
+        t_s: f64,
+        z_ref: f64,
+        cg: [f64; 3],
+        pitch_rad: f64,
+        field: &VolumeFieldArtifact,
+        wave: Option<&WaveFieldArtifact>,
+    ) -> Result<(), String> {
+        let stem = format!("step_{step:05}");
+        let base = self.dir.join(&stem);
+        let field_path = field.write_laminate(&base)?;
+        let field_rel = field_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{stem}.field.json"));
+
+        let wave_rel = if let Some(wf) = wave {
+            let wp = wf.write_laminate(&base)?;
+            Some(
+                wp.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("{stem}.wave.json")),
+            )
+        } else {
+            None
+        };
+
+        self.entries.push(SequenceFrameEntry {
+            step,
+            t_s,
+            z_ref,
+            cg,
+            pitch_rad,
+            field_json: Some(field_rel),
+            wave_json: wave_rel,
+        });
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<SnapshotDirSummary, String> {
+        let manifest_path = self.dir.join("sequence.json");
+        let manifest = SequenceManifest {
+            version: 1,
+            frames: self.entries,
+        };
+        let body = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        fs::write(&manifest_path, body)
+            .map_err(|e| format!("failed writing {}: {e}", manifest_path.display()))?;
+        Ok(SnapshotDirSummary {
+            dir: self.dir.to_string_lossy().into_owned(),
+            manifest: manifest_path.to_string_lossy().into_owned(),
+            frame_count: manifest.frames.len(),
+        })
+    }
+}
+
+fn trailing_number(s: &str) -> Option<u64> {
+    let digits: String = s
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+fn resolve_manifest_child(dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "sequence manifest entry `{rel}` must be a relative path inside {}",
+            dir.display()
+        ));
+    }
+    Ok(dir.join(p))
+}
+
+/// Discovers an ordered list of CFD frames from a snapshot directory:
+/// 1. Reads `sequence.json` manifest if present (preserving step numbers, times, `z_ref`, and 2-DOF pose).
+/// 2. Otherwise scans for `*.field.json` and `*.wave.json` files and pairs matching stems in natural order.
+pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "snapshots directory does not exist or is not a directory: {}",
+            dir.display()
+        ));
+    }
+    let manifest_path = dir.join("sequence.json");
+    if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("failed reading {}: {e}", manifest_path.display()))?;
+        let manifest: SequenceManifest = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid sequence manifest {}: {e}", manifest_path.display()))?;
+        if manifest.frames.is_empty() {
+            return Err(format!(
+                "sequence manifest {} contains zero frames",
+                manifest_path.display()
+            ));
+        }
+        let mut out = Vec::with_capacity(manifest.frames.len());
+        for f in manifest.frames {
+            let field_json = match f.field_json {
+                Some(ref r) => Some(resolve_manifest_child(dir, r)?),
+                None => None,
+            };
+            let wave_json = match f.wave_json {
+                Some(ref r) => Some(resolve_manifest_child(dir, r)?),
+                None => None,
+            };
+            out.push(DiscoveredFrame {
+                step: f.step,
+                t_s: f.t_s,
+                z_ref: f.z_ref,
+                cg: f.cg,
+                pitch_rad: f.pitch_rad,
+                field_json,
+                wave_json,
+            });
+        }
+        return Ok(out);
+    }
+
+    let mut by_stem: BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> = BTreeMap::new();
+    let rd = fs::read_dir(dir)
+        .map_err(|e| format!("failed reading directory {}: {e}", dir.display()))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(ToString::to_string) else {
+            continue;
+        };
+        if let Some(stem) = fname.strip_suffix(".field.json") {
+            by_stem.entry(stem.to_string()).or_default().0 = Some(path);
+        } else if let Some(stem) = fname.strip_suffix(".wave.json") {
+            by_stem.entry(stem.to_string()).or_default().1 = Some(path);
+        }
+    }
+    if by_stem.is_empty() {
+        return Err(format!(
+            "no `sequence.json`, `*.field.json`, or `*.wave.json` files found in {}",
+            dir.display()
+        ));
+    }
+
+    let mut keyed: Vec<(Option<u64>, String, Option<PathBuf>, Option<PathBuf>)> = by_stem
+        .into_iter()
+        .map(|(stem, (f, w))| (trailing_number(&stem), stem, f, w))
+        .collect();
+    keyed.sort_by(|a, b| match (a.0, b.0) {
+        (Some(na), Some(nb)) => na.cmp(&nb).then_with(|| a.1.cmp(&b.1)),
+        _ => a.1.cmp(&b.1),
+    });
+
+    Ok(keyed
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (num, _stem, field_json, wave_json))| DiscoveredFrame {
+            step: num.map(|v| v as usize).unwrap_or(idx),
+            t_s: idx as f64,
+            z_ref: 0.0,
+            cg: [0.0; 3],
+            pitch_rad: 0.0,
+            field_json,
+            wave_json,
+        })
+        .collect())
+}
+
+/// Composites one frame in `3d`, `slice`, or `split` layout from an optional `VolumeFieldArtifact`,
+/// optional `WaveFieldArtifact`, and optional 2-DOF hull pose (`cg`, `pitch_rad`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_frame_rgb(
+    layout: FrameLayout,
+    renderer: Option<&SdfRaymarchRenderer>,
+    brick: Option<&SdfBrickArtifact>,
+    base_sdf_opts: &SdfRenderOptions,
+    slice_opts: &SliceRenderOptions,
+    field: Option<&VolumeFieldArtifact>,
+    wave: Option<&WaveFieldArtifact>,
+    cg: [f64; 3],
+    pitch_rad: f64,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (sp, cp) = (0.5 * pitch_rad).sin_cos();
+    let mut sdf_opts = base_sdf_opts.clone();
+    sdf_opts.cg = cg;
+    sdf_opts.quat = [cp, 0.0, sp, 0.0];
+
+    match (layout, renderer, brick) {
+        (FrameLayout::Raymarch3d, Some(r), Some(b)) => {
+            let rgb = r.render_rgb(b, wave, None, &sdf_opts)?;
+            Ok((sdf_opts.width, sdf_opts.height, rgb))
+        }
+        (FrameLayout::Split, Some(r), Some(b)) => {
+            let vf = field.ok_or_else(|| {
+                "`split` layout requires volume field snapshots (`.field.json`) for the 2D slice panel"
+                    .to_string()
+            })?;
+            // Match `render_volume_slice_rgb`'s 128 px minimum width so top and bottom panels align.
+            let eff_w = sdf_opts.width.max(128);
+            sdf_opts.width = eff_w;
+            let top_rgb = r.render_rgb(b, wave, None, &sdf_opts)?;
+            let mut s_opts = slice_opts.clone();
+            s_opts.width = eff_w;
+            let (sw, sh, bot_rgb, _) = render_volume_slice_rgb(vf, &s_opts)?;
+            stack_frames_vertical(sw, sdf_opts.height, &top_rgb, sh, &bot_rgb)
+        }
+        (FrameLayout::Slice2d, _, _) => {
+            let vf = field.ok_or_else(|| {
+                "`slice` layout requires volume field snapshots (`.field.json`)".to_string()
+            })?;
+            let (sw, sh, rgb, _) = render_volume_slice_rgb(vf, slice_opts)?;
+            Ok((sw, sh, rgb))
+        }
+        (FrameLayout::Raymarch3d | FrameLayout::Split, _, _) => Err(format!(
+            "`{layout}` layout requires `--brick <hull.sdf>` for 3D raymarching (or use `--layout slice`)"
+        )),
+    }
+}
+
+/// Renders an entire directory of saved `.field.json` / `.wave.json` snapshots into any combination
+/// of APNG, MP4, storyboard PNG, and numbered PNG frames without re-running CFD.
+#[allow(clippy::too_many_arguments)]
+pub fn render_snapshot_sequence(
+    snapshots_dir: &Path,
+    brick: Option<&SdfBrickArtifact>,
+    renderer: Option<&SdfRaymarchRenderer>,
+    layout: FrameLayout,
+    base_sdf_opts: &SdfRenderOptions,
+    slice_opts: &SliceRenderOptions,
+    vid_cfg: VideoOutputConfig,
+    z_ref_override: Option<f64>,
+) -> Result<VideoSequenceSummary, String> {
+    if !vid_cfg.any_enabled() {
+        return Err(
+            "render sequence requires at least one output (`--apng`, `--mp4`, `--storyboard`, or `--frames-dir`)"
+                .to_string(),
+        );
+    }
+    let frames = discover_sequence_frames(snapshots_dir)?;
+    let need_3d = matches!(layout, FrameLayout::Raymarch3d | FrameLayout::Split);
+    let need_slice = matches!(layout, FrameLayout::Slice2d | FrameLayout::Split);
+    if need_3d && (brick.is_none() || renderer.is_none()) {
+        return Err(format!(
+            "`{layout}` layout requires `--brick <hull.sdf>` for 3D raymarching (or use `--layout slice`)"
+        ));
+    }
+    if need_slice && frames.iter().any(|f| f.field_json.is_none()) {
+        return Err(format!(
+            "`{layout}` layout requires `.field.json` snapshots in {}, but some frames only have `.wave.json` (use `--layout 3d --brick <hull.sdf>`)",
+            snapshots_dir.display()
+        ));
+    }
+
+    // Pre-scan wave fields when 3D raymarching so `wave_max_amp_ref` stays globally consistent
+    // across frames (no per-frame shading flicker).
+    let mut eff_sdf_opts = base_sdf_opts.clone();
+    if need_3d && eff_sdf_opts.wave_max_amp_ref.is_none() {
+        let mut global_max = 0.0f64;
+        for f in &frames {
+            if let Some(wp) = &f.wave_json
+                && let Ok(wf) = WaveFieldArtifact::read_laminate(wp)
+            {
+                global_max = global_max.max(wf.max_abs_eta() as f64);
+            }
+        }
+        if global_max > 1.0e-6 {
+            eff_sdf_opts.wave_max_amp_ref = Some(global_max);
+        }
+    }
+
+    let mut writer = VideoSequenceWriter::new(vid_cfg)?;
+    for f in &frames {
+        let vf = if need_slice || (need_3d && f.wave_json.is_none() && f.field_json.is_some()) {
+            match &f.field_json {
+                Some(fp) => Some(VolumeFieldArtifact::read_laminate(fp)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let wf = if need_3d {
+            if let Some(wp) = &f.wave_json {
+                Some(WaveFieldArtifact::read_laminate(wp)?)
+            } else if let Some(field) = &vf {
+                let zr = z_ref_override.unwrap_or(f.z_ref);
+                field.extract_wave_field(zr, false).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (w, h, rgb) = render_frame_rgb(
+            layout,
+            renderer,
+            brick,
+            &eff_sdf_opts,
+            slice_opts,
+            vf.as_ref(),
+            wf.as_ref(),
+            f.cg,
+            f.pitch_rad,
+        )?;
+        writer.push_frame(w, h, rgb)?;
+    }
+    writer.finish()
+}

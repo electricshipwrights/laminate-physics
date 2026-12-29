@@ -26,7 +26,10 @@ lamx view status
 lamx view mesh wigley.stl --id hull_mesh --title "Wigley Hull"
 lamx view sdf wigley.sdf --wave wake.wave.json --mode shaded --show-lines --id hull_sdf --title "Wigley + Waves"
 
-# For headless macOS/Linux PNG rendering, CFD slices, .vtr & free-surface STL export, see `lamx guide render`.
+# Stream a directory of `.wave.json` (or `sequence.json`) CFD snapshots live into a Lam Studio 3D window
+lamx view play wigley.sdf --waves-dir tank_snaps --fps 15 --loops 2 --show-lines --id hull_play
+
+# For headless macOS/Linux PNG/APNG/MP4 rendering, CFD slices, .vtr & free-surface STL export, see `lamx guide render`.
 
 # Plot a TableArtifact (e.g. GZ righting-arm curve) in a Retina 2D plot window
 lamx view plot wigley_gz.table.json --x heel_deg --y gz_m --id gz_plot
@@ -49,6 +52,9 @@ pub struct SdfViewOptions {
     pub azimuth_deg: f64,
     pub elevation_deg: f64,
     pub wave_amp_scale: f64,
+    pub wave_max_amp_ref: Option<f64>,
+    pub cg: [f64; 3],
+    pub pitch_rad: f64,
 }
 
 impl Default for SdfViewOptions {
@@ -60,8 +66,21 @@ impl Default for SdfViewOptions {
             azimuth_deg: -126.0,
             elevation_deg: 23.0,
             wave_amp_scale: 1.0,
+            wave_max_amp_ref: None,
+            cg: [0.0; 3],
+            pitch_rad: 0.0,
         }
     }
+}
+
+/// Live handle returned by [`StageClient::open_sdf_brick_view_handle`] enabling in-place
+/// `waveEta` GPU buffer streaming and 2-DOF pose updates (`lamx view play`).
+pub struct SdfViewHandle {
+    pub response: Value,
+    pub window_id: String,
+    pub wave_eta_id: String,
+    pub wave_len: usize,
+    open_args: Value,
 }
 
 impl SdfViewOptions {
@@ -214,6 +233,23 @@ impl StageClient {
         title: Option<&str>,
         focus: bool,
     ) -> Result<Value, String> {
+        let handle = self.open_sdf_brick_view_handle(abs_json, meta, wave, opts, id, title, focus)?;
+        Ok(handle.response)
+    }
+
+    /// Same as [`Self::open_sdf_brick_view`], returning an [`SdfViewHandle`] so subsequent frames
+    /// can update `waveEta` and `pose` in place without recreating the window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_sdf_brick_view_handle(
+        &self,
+        abs_json: &Path,
+        meta: &lam_artifacts::SdfBrickMeta,
+        wave: Option<&lam_artifacts::WaveFieldArtifact>,
+        opts: &SdfViewOptions,
+        id: Option<&str>,
+        title: Option<&str>,
+        focus: bool,
+    ) -> Result<SdfViewHandle, String> {
         let (loaded, _) = self.call_tool(
             "load_sdf_brick",
             json!({ "path": abs_json }),
@@ -260,7 +296,7 @@ impl StageClient {
             Some(id) => id,
             None => alloc_placeholder()?,
         };
-        let (wave_eta_id, wcfg_param) = if let Some(wf) = wave {
+        let (wave_eta_id, wave_len, wcfg_param) = if let Some(wf) = wave {
             wf.validate()?;
             let (resp, _) = self.call_tool(
                 "alloc_buffer",
@@ -273,8 +309,13 @@ impl StageClient {
                 .map(ToString::to_string)
                 .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))?;
             self.call_tool("write_buffer", json!({ "id": wid, "values": wf.eta }))?;
+            let max_amp = opts
+                .wave_max_amp_ref
+                .unwrap_or_else(|| wf.max_abs_eta() as f64)
+                .max(1.0e-5);
             (
                 wid,
+                wf.eta.len(),
                 json!({
                     "nx": wf.nx,
                     "ny": wf.ny,
@@ -282,7 +323,7 @@ impl StageClient {
                     "originY": wf.origin[1],
                     "dx": wf.spacing[0],
                     "dy": wf.spacing[1],
-                    "maxAmp": wf.max_abs_eta().max(1.0e-5),
+                    "maxAmp": max_amp,
                     "ampScale": opts.wave_amp_scale,
                     "symY": wf.sym_y,
                     "active": true,
@@ -295,6 +336,7 @@ impl StageClient {
             };
             (
                 wid,
+                1usize,
                 json!({
                     "nx": 1, "ny": 1, "originX": 0.0, "originY": 0.0, "dx": 1.0, "dy": 1.0,
                     "maxAmp": 0.0, "ampScale": 1.0, "symY": false, "active": false,
@@ -349,6 +391,7 @@ impl StageClient {
             "coarseSpacing": { "x": meta.coarse.spacing[0], "y": meta.coarse.spacing[1], "z": meta.coarse.spacing[2] },
             "symValue": meta.sym_value,
         });
+        let (sp, cp) = (0.5 * opts.pitch_rad).sin_cos();
         let mut args = json!({
             "bundle": "sdf_raymarch",
             "kernel": "render_two_level_sdf",
@@ -365,9 +408,9 @@ impl StageClient {
                 "dims": dims_param,
                 "geom": geom_param,
                 "pose": {
-                    "cg": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "cg": { "x": opts.cg[0], "y": opts.cg[1], "z": opts.cg[2] },
                     "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
-                    "quat": { "wx": { "re": 1.0, "im": 0.0 }, "yz": { "re": 0.0, "im": 0.0 } },
+                    "quat": { "wx": { "re": cp, "im": 0.0 }, "yz": { "re": sp, "im": 0.0 } },
                     "demihullOffset": 0.0,
                 },
                 "wcfg": wcfg_param,
@@ -426,8 +469,83 @@ impl StageClient {
         if let Some(t) = title {
             args["title"] = json!(t);
         }
-        let (res, _) = self.call_tool("open_view_kernel", args)?;
-        Ok(res)
+        let (res, _) = self.call_tool("open_view_kernel", args.clone())?;
+        let window_id = id
+            .map(ToString::to_string)
+            .or_else(|| res.get("id").and_then(Value::as_str).map(ToString::to_string))
+            .unwrap_or_else(|| "lamx_sdf".to_string());
+        args["id"] = json!(&window_id);
+        // Drop initial `camera` so subsequent in-place frame updates preserve user orbit state.
+        if let Some(obj) = args.as_object_mut() {
+            obj.remove("camera");
+        }
+        Ok(SdfViewHandle {
+            response: res,
+            window_id,
+            wave_eta_id,
+            wave_len,
+            open_args: args,
+        })
+    }
+
+    /// Updates an open [`SdfViewHandle`] in place with a new wave elevation heightfield and/or
+    /// 2-DOF hull pose (`cg`, `pitch_rad`), reusing the GPU `waveEta` buffer whenever sizes match.
+    pub fn update_sdf_view_frame(
+        &self,
+        handle: &mut SdfViewHandle,
+        wave: Option<&lam_artifacts::WaveFieldArtifact>,
+        cg: [f64; 3],
+        pitch_rad: f64,
+        wave_max_amp_ref: Option<f64>,
+        wave_amp_scale: f64,
+    ) -> Result<(), String> {
+        if let Some(wf) = wave {
+            wf.validate()?;
+            if wf.eta.len() != handle.wave_len {
+                let (resp, _) = self.call_tool(
+                    "alloc_buffer",
+                    json!({ "dtype": "f32", "length": wf.eta.len() }),
+                )?;
+                let wid = resp
+                    .get("id")
+                    .or_else(|| resp.get("buffer"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))?;
+                handle.wave_eta_id = wid;
+                handle.wave_len = wf.eta.len();
+                handle.open_args["buffers"]["waveEta"] = json!(&handle.wave_eta_id);
+            }
+            self.call_tool(
+                "write_buffer",
+                json!({ "id": &handle.wave_eta_id, "values": wf.eta }),
+            )?;
+            let max_amp = wave_max_amp_ref
+                .unwrap_or_else(|| wf.max_abs_eta() as f64)
+                .max(1.0e-5);
+            handle.open_args["params"]["wcfg"] = json!({
+                "nx": wf.nx,
+                "ny": wf.ny,
+                "originX": wf.origin[0],
+                "originY": wf.origin[1],
+                "dx": wf.spacing[0],
+                "dy": wf.spacing[1],
+                "maxAmp": max_amp,
+                "ampScale": wave_amp_scale,
+                "symY": wf.sym_y,
+                "active": true,
+            });
+        }
+        let (sp, cp) = (0.5 * pitch_rad).sin_cos();
+        handle.open_args["params"]["pose"] = json!({
+            "cg": { "x": cg[0], "y": cg[1], "z": cg[2] },
+            "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
+            "quat": { "wx": { "re": cp, "im": 0.0 }, "yz": { "re": sp, "im": 0.0 } },
+            "demihullOffset": 0.0,
+        });
+        handle.open_args["focus"] = json!(false);
+        let _ = self.call_tool("open_view_kernel", handle.open_args.clone())?;
+        Ok(())
     }
 }
 

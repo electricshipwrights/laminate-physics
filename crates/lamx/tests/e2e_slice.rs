@@ -1606,3 +1606,276 @@ tp_s = 1.5
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn interfoam_animation_render_sequence_and_view_play_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_if_anim_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. InterFoam dambreak in-loop APNG + storyboard + snapshots-dir export
+    let db_apng = tmp.join("db.apng");
+    let db_sb = tmp.join("db_sb.png");
+    let db_snaps = tmp.join("db_snaps");
+    let db_run = Command::new(&bin)
+        .args([
+            "--json",
+            "interfoam",
+            "dambreak",
+            "--preset",
+            "falling-block",
+            "--dx",
+            "0.1",
+            "--steps",
+            "4",
+            "--frame-every",
+            "2",
+            "--video-width",
+            "160",
+            "--apng",
+            db_apng.to_str().unwrap(),
+            "--storyboard",
+            db_sb.to_str().unwrap(),
+            "--snapshots-dir",
+            db_snaps.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        db_run.status.success(),
+        "interfoam dambreak anim failed:\n{}",
+        String::from_utf8_lossy(&db_run.stderr)
+    );
+    let db_json: serde_json::Value = serde_json::from_slice(&db_run.stdout).unwrap();
+    assert_eq!(db_json["video"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(db_json["snapshots"]["frame_count"].as_u64(), Some(2));
+    let db_apng_bytes = fs::read(&db_apng).unwrap();
+    assert!(db_apng_bytes.windows(4).any(|w| w == b"acTL"));
+    assert_eq!(&fs::read(&db_sb).unwrap()[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert!(db_snaps.join("sequence.json").is_file());
+    assert!(db_snaps.join("step_00002.field.json").is_file());
+    assert!(db_snaps.join("step_00004.field.json").is_file());
+
+    // 2. Single-process workflow: hull.solve -> interfoam.tank (stretched + split APNG + snapshots_dir)
+    //    -> render.sequence (offline re-render of u_mag slice from saved snapshots)
+    let wf_path = tmp.join("if_anim.workflow.toml");
+    let wf_out = tmp.join("wf_out");
+    fs::write(
+        &wf_path,
+        r#"
+name = "interfoam_anim_and_sequence_e2e"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "hull.sdf"
+
+[[step]]
+op = "interfoam.tank"
+id = "tow"
+brick = "$hull"
+dx = 0.25
+steps = 4
+u_inf = 0.8
+stretched = true
+frame_every = 2
+layout = "split"
+video_width = 144
+video_height = 96
+apng = "tow_split.apng"
+storyboard = "tow_sb.png"
+snapshots_dir = "tow_snaps"
+
+[[step]]
+op = "render.sequence"
+id = "re_slice"
+snapshots_dir = "tow_snaps"
+layout = "slice"
+slice_field = "u_mag"
+width = 144
+apng = "tow_umag.apng"
+storyboard = "tow_umag_sb.png"
+
+[[step]]
+op = "render.sequence"
+id = "re_3d"
+snapshots_dir = "tow_snaps"
+brick = "$hull"
+layout = "3d"
+width = 144
+height = 96
+show_lines = true
+apng = "tow_3d_rerender.apng"
+"#,
+    )
+    .unwrap();
+    let wf_run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            wf_path.to_str().unwrap(),
+            "--out-dir",
+            wf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wf_run.status.success(),
+        "interfoam anim workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&wf_run.stdout),
+        String::from_utf8_lossy(&wf_run.stderr)
+    );
+    let wf_json: serde_json::Value = serde_json::from_slice(&wf_run.stdout).unwrap();
+    let steps = wf_json["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[1]["result"]["video"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[1]["result"]["snapshots"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[2]["result"]["frame_count"].as_u64(), Some(2));
+    assert_eq!(steps[3]["result"]["frame_count"].as_u64(), Some(2));
+    for f in ["tow_split.apng", "tow_umag.apng", "tow_3d_rerender.apng"] {
+        let bytes = fs::read(wf_out.join(f)).expect(f);
+        assert!(bytes.windows(4).any(|w| w == b"acTL"), "{f} missing acTL");
+    }
+
+    // 3. Offline CLI `lamx render sequence` with `sequence.json` removed (filename-based discovery)
+    let tow_snaps = wf_out.join("tow_snaps");
+    fs::remove_file(tow_snaps.join("sequence.json")).unwrap();
+    let cli_seq_apng = tmp.join("cli_seq.apng");
+    let seq_cli = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            tow_snaps.to_str().unwrap(),
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--layout",
+            "3d",
+            "--width",
+            "128",
+            "--height",
+            "80",
+            "--apng",
+            cli_seq_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        seq_cli.status.success(),
+        "lamx render sequence CLI failed:\n{}",
+        String::from_utf8_lossy(&seq_cli.stderr)
+    );
+    let seq_json: serde_json::Value = serde_json::from_slice(&seq_cli.stdout).unwrap();
+    assert_eq!(seq_json["frame_count"].as_u64(), Some(2));
+    assert!(fs::read(&cli_seq_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 4. Live Lam Studio `lamx view play` tested end-to-end against a local mock Unix socket server
+    #[cfg(unix)]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+
+        let sock_path = tmp.join("mock_stage.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock stage.sock");
+        let seen_tools: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen_tools);
+        let server = std::thread::spawn(move || {
+            let mut next_buf = 1usize;
+            for stream_res in listener.incoming() {
+                let Ok(mut stream) = stream_res else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let tool = req["tool"].as_str().unwrap_or("").to_string();
+                let has_camera = req["arguments"].get("camera").is_some();
+                seen_bg.lock().unwrap().push((tool.clone(), has_camera));
+                let payload = match tool.as_str() {
+                    "load_sdf_brick" => serde_json::json!({
+                        "pool": "b_pool",
+                        "slots": "b_slots",
+                        "coarse": "b_coarse",
+                    }),
+                    "alloc_buffer" => {
+                        let id = format!("b_alloc_{next_buf}");
+                        next_buf += 1;
+                        serde_json::json!({ "id": id })
+                    }
+                    "write_buffer" => serde_json::json!({ "ok": true }),
+                    "open_view_kernel" => serde_json::json!({
+                        "id": req["arguments"]["id"].as_str().unwrap_or("lamx_play"),
+                    }),
+                    "__stop__" => break,
+                    _ => serde_json::json!({ "ok": true }),
+                };
+                let resp = serde_json::json!({
+                    "isError": false,
+                    "content": [{ "type": "text", "text": payload.to_string() }]
+                });
+                let mut out = serde_json::to_vec(&resp).unwrap();
+                out.push(b'\n');
+                let _ = stream.write_all(&out);
+                let _ = stream.flush();
+            }
+        });
+
+        let play_run = Command::new(&bin)
+            .env("LAM_STAGE_SOCKET", &sock_path)
+            .args([
+                "--json",
+                "view",
+                "play",
+                wf_out.join("hull.sdf.json").to_str().unwrap(),
+                "--waves-dir",
+                tow_snaps.to_str().unwrap(),
+                "--fps",
+                "120",
+                "--loops",
+                "2",
+                "--id",
+                "test_play",
+            ])
+            .output()
+            .unwrap();
+        // Shut down mock server cleanly
+        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(&sock_path) {
+            let _ = s.write_all(b"{\"tool\":\"__stop__\",\"arguments\":{}}\n");
+        }
+        let _ = server.join();
+
+        assert!(
+            play_run.status.success(),
+            "lamx view play failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&play_run.stdout),
+            String::from_utf8_lossy(&play_run.stderr)
+        );
+        let play_json: serde_json::Value = serde_json::from_slice(&play_run.stdout).unwrap();
+        assert_eq!(play_json["frames_in_sequence"].as_u64(), Some(2));
+        assert_eq!(play_json["loops_completed"].as_u64(), Some(2));
+        assert_eq!(play_json["total_frames_streamed"].as_u64(), Some(4));
+
+        let tools = seen_tools.lock().unwrap();
+        let open_calls: Vec<bool> = tools
+            .iter()
+            .filter(|(t, _)| t == "open_view_kernel")
+            .map(|(_, cam)| *cam)
+            .collect();
+        // Frame 0 sets initial camera; subsequent 3 updates omit `camera` so orbit state is preserved!
+        assert_eq!(open_calls, vec![true, false, false, false]);
+        let write_calls = tools.iter().filter(|(t, _)| t == "write_buffer").count();
+        assert_eq!(write_calls, 4);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
