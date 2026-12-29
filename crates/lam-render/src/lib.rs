@@ -7,13 +7,18 @@
 
 pub mod raymarch;
 pub mod slice;
+pub mod video;
 
 pub use lam_gen_sdf_raymarch as sdf_raymarch_gen;
 
 pub use raymarch::{SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SdfRenderSummary};
 pub use slice::{
     ColorMap, SliceAxis, SliceRenderOptions, SliceRenderSummary, WaveRenderOptions,
-    WaveRenderSummary, render_volume_slice_png, render_wave_field_png,
+    WaveRenderSummary, render_volume_slice_png, render_volume_slice_rgb, render_wave_field_png,
+};
+pub use video::{
+    FrameLayout, VideoOutputConfig, VideoSequenceSummary, VideoSequenceWriter,
+    stack_frames_vertical, write_storyboard_png,
 };
 
 pub const RENDER_GUIDE_MD: &str = r#"# Headless CFD, Free-Surface & 3D SDF Rendering (`lamx render`)

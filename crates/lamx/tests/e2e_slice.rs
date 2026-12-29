@@ -1350,5 +1350,56 @@ stl = "free_surface_step.stl"
     let cli_bytes = fs::read(&cli_slice).unwrap();
     assert_eq!(&cli_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
+    // Check JONSWAP 32-component irregular sea + free 2-DOF heave/pitch + split 3D/2D APNG & storyboard!
+    let irreg_apng = viz_out.join("irreg_sea.apng");
+    let irreg_sb = viz_out.join("irreg_storyboard.png");
+    let r_irreg = Command::new(&bin)
+        .args([
+            "--json",
+            "seakeeping",
+            "tank",
+            "--brick",
+            viz_out.join("hull.sdf.json").to_str().unwrap(),
+            "--dx",
+            "0.22",
+            "--steps",
+            "4",
+            "--speed",
+            "0.6",
+            "--hs",
+            "0.04",
+            "--tp",
+            "1.4",
+            "--spread-deg",
+            "15",
+            "--free-heave-pitch",
+            "--frame-every",
+            "2",
+            "--layout",
+            "split",
+            "--video-width",
+            "160",
+            "--video-height",
+            "100",
+            "--apng",
+            irreg_apng.to_str().unwrap(),
+            "--storyboard",
+            irreg_sb.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_irreg.status.success(),
+        "irregular sea video CLI failed:\n{}",
+        String::from_utf8_lossy(&r_irreg.stderr)
+    );
+    let irreg_json: serde_json::Value = serde_json::from_slice(&r_irreg.stdout).unwrap();
+    assert_eq!(irreg_json["video"]["frame_count"].as_u64(), Some(2));
+    let apng_bytes = fs::read(&irreg_apng).unwrap();
+    assert_eq!(&apng_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert!(apng_bytes.windows(4).any(|w| w == b"acTL"));
+    let sb_bytes = fs::read(&irreg_sb).unwrap();
+    assert_eq!(&sb_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
     let _ = fs::remove_dir_all(&tmp);
 }

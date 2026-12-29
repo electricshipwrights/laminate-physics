@@ -30,8 +30,9 @@ use lam_hydro::{
 };
 use lam_opt::LbfgsConfig;
 use lam_render::{
-    ColorMap, RENDER_GUIDE_MD, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis,
-    SliceRenderOptions, WaveRenderOptions, render_volume_slice_png, render_wave_field_png,
+    ColorMap, FrameLayout, RENDER_GUIDE_MD, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions,
+    SliceAxis, SliceRenderOptions, VideoOutputConfig, VideoSequenceWriter, WaveRenderOptions,
+    render_volume_slice_png, render_volume_slice_rgb, render_wave_field_png, stack_frames_vertical,
 };
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SDF_GUIDE_MD, SdfBakeConfig};
@@ -39,8 +40,9 @@ use lam_seakeeping::{
     FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
     IrregularSeaConfig, RollOptConfig, RollPhysConfig, SEAKEEPING_GUIDE_MD, SeakeepingFsiSolver,
     SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
-    StripVesselSpec, WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec,
-    seakeeping_fsi_grad_gen as fsi_gen, seakeeping_strip_gen as strip_gen,
+    StripVesselSpec, WaveTankConfig, WaveTankFrameSnapshot, WaveTankHullKind,
+    WaveTankIrregularSeaSpec, WaveTankWaveSpec, seakeeping_fsi_grad_gen as fsi_gen,
+    seakeeping_strip_gen as strip_gen,
 };
 use lam_validate::{
     SuiteOutcome, VALIDATE_GUIDE_MD, ValidateOptions, find_suite, list_suites, resolve_repo_root,
@@ -842,10 +844,36 @@ enum SeakeepingCmd {
         steps: usize,
         #[arg(long, default_value_t = 0.8)]
         speed: f64,
-        #[arg(long, default_value_t = 0.02)]
-        wave_amp: f64,
+        /// Regular monochromatic Stokes wave amplitude [m] (defaults to `0.02`, or `0.0` when `--hs` is set).
+        #[arg(long)]
+        wave_amp: Option<f64>,
         #[arg(long, default_value_t = 2.0)]
         wave_len: f64,
+        /// Optional JONSWAP irregular sea significant wave height `H_s` [m] (activates 32-component `SkSea`).
+        #[arg(long)]
+        hs: Option<f64>,
+        /// JONSWAP peak period `T_p` [s] (used when `--hs` is set).
+        #[arg(long, default_value_t = 1.6)]
+        tp: f64,
+        /// JONSWAP peak enhancement factor `gamma`.
+        #[arg(long, default_value_t = 3.3)]
+        gamma: f64,
+        /// JONSWAP directional spreading half-angle [deg] (`0` = long-crested, `15..30` = short-crested 3D sea).
+        #[arg(long, default_value_t = 0.0)]
+        spread_deg: f64,
+        /// Number of JONSWAP discrete components (`1..=32`).
+        #[arg(long, default_value_t = 24)]
+        sea_components: usize,
+        /// Deterministic PRNG seed for JONSWAP phases & directions.
+        #[arg(long, default_value_t = 42)]
+        sea_seed: u64,
+        /// Enable free 2-DOF heave + pitch host motion coupling (auto-estimates mass/I_yy if omitted).
+        #[arg(long)]
+        free_heave_pitch: bool,
+        #[arg(long)]
+        mass_kg: Option<f64>,
+        #[arg(long)]
+        iyy_kg_m2: Option<f64>,
         #[arg(long)]
         pcg: bool,
         #[arg(short, long)]
@@ -864,6 +892,37 @@ enum SeakeepingCmd {
         /// Extract `alpha = 0.5` 3D free-surface isosurface mesh to binary `.stl`.
         #[arg(long)]
         iso_stl: Option<PathBuf>,
+        /// Capture & render a video/animation frame every `N` CFD steps.
+        #[arg(long, default_value_t = 2)]
+        frame_every: usize,
+        /// Playback frame rate for `--apng` / `--mp4`.
+        #[arg(long, default_value_t = 15)]
+        fps: u32,
+        /// Video frame layout (`3d`, `slice`, `split`).
+        #[arg(long, default_value = "3d")]
+        layout: String,
+        #[arg(long, default_value_t = 640)]
+        video_width: u32,
+        #[arg(long, default_value_t = 380)]
+        video_height: u32,
+        #[arg(long, default_value_t = 1)]
+        ssaa: u32,
+        #[arg(long, default_value_t = 1.0)]
+        wave_amp_scale: f64,
+        #[arg(long, default_value = "alpha")]
+        slice_field: String,
+        /// Write pure-Rust Animated PNG (zero external dependencies; plays in browsers & QuickLook).
+        #[arg(long)]
+        apng: Option<PathBuf>,
+        /// Write H.264 `.mp4` video (pipes RGB24 frames to `ffmpeg` on `PATH`).
+        #[arg(long)]
+        mp4: Option<PathBuf>,
+        /// Write multi-frame keyframe contact-sheet PNG (ideal for side-by-side Rex pane preview).
+        #[arg(long)]
+        storyboard: Option<PathBuf>,
+        /// Write numbered `frame_0000.png` sequence into this directory.
+        #[arg(long)]
+        frames_dir: Option<PathBuf>,
     },
 }
 
@@ -3541,6 +3600,15 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             speed,
             wave_amp,
             wave_len,
+            hs,
+            tp,
+            gamma,
+            spread_deg,
+            sea_components,
+            sea_seed,
+            free_heave_pitch,
+            mass_kg,
+            iyy_kg_m2,
             pcg,
             out,
             csv,
@@ -3548,12 +3616,24 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             field_out,
             wave_out,
             iso_stl,
+            frame_every,
+            fps,
+            layout,
+            video_width,
+            video_height,
+            ssaa,
+            wave_amp_scale,
+            slice_field,
+            apng,
+            mp4,
+            storyboard,
+            frames_dir,
         } => {
-            let (hull_kind, l_ref) = if let Some(bp) = &brick {
+            let (hull_kind, brick_for_render, l_ref) = if let Some(bp) = &brick {
                 let art = SdfBrickArtifact::read_laminate(bp)?;
                 let lx =
                     ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
-                (WaveTankHullKind::Brick(art), lx.max(1.0))
+                (WaveTankHullKind::Brick(art.clone()), Some(art), lx.max(1.0))
             } else {
                 (
                     WaveTankHullKind::Analytic {
@@ -3563,26 +3643,113 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                         freeboard_m: 0.85 * draft,
                         chine: 0.0,
                     },
+                    None,
                     length,
                 )
             };
+            let eff_wave_amp = wave_amp.unwrap_or(if hs.is_some() { 0.0 } else { 0.02 });
             let mut cfg = WaveTankConfig::auto_head_sea_channel(
                 l_ref,
                 dx,
                 speed,
                 WaveTankWaveSpec {
-                    amp_m: wave_amp,
+                    amp_m: eff_wave_amp,
                     wavelength_m: wave_len,
                     direction_deg: 0.0,
                     ramp_s: 0.25,
                 },
             );
+            cfg.irregular_sea = hs.map(|hs_m| WaveTankIrregularSeaSpec {
+                hs_m,
+                tp_s: tp,
+                gamma,
+                direction_deg: 0.0,
+                spread_deg,
+                n_components: sea_components,
+                seed: sea_seed,
+                ramp_s: 0.35,
+            });
+            if let (Some(m), Some(iyy)) = (mass_kg, iyy_kg_m2) {
+                cfg.free_heave_pitch = Some((m, iyy));
+            } else if free_heave_pitch {
+                cfg.free_heave_pitch_auto = true;
+            }
             cfg.use_pcg = pcg;
+
+            let vid_cfg = VideoOutputConfig {
+                fps,
+                apng,
+                mp4,
+                storyboard,
+                frames_dir,
+                ..VideoOutputConfig::default()
+            };
+            let want_video = vid_cfg.any_enabled();
+            let parsed_layout: FrameLayout = layout.parse()?;
             let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
             let solver = SeakeepingWaveTankSolver::new(&rt)?;
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
-            let (res, tbl, exports) = if want_field {
+
+            let (res, tbl, exports, video_summary) = if want_video {
+                let renderer = if matches!(parsed_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                    && brick_for_render.is_some()
+                {
+                    Some(SdfRaymarchRenderer::new(&rt)?)
+                } else {
+                    None
+                };
+                let sdf_opts = SdfRenderOptions {
+                    width: video_width,
+                    height: video_height,
+                    ssaa,
+                    show_water: true,
+                    show_lines: true,
+                    wave_amp_scale,
+                    lock_camera_to_rest_pose: true,
+                    ..SdfRenderOptions::default()
+                };
+                let slice_opts = SliceRenderOptions {
+                    field: slice_field,
+                    axis: SliceAxis::Y,
+                    coord: Some(0.0),
+                    width: video_width,
+                    ..SliceRenderOptions::default()
+                };
+                let mut writer = VideoSequenceWriter::new(vid_cfg)?;
+                let (res, tbl, vf, wf) = solver.run_simulation_with_frames(
+                    &hull_kind,
+                    &cfg,
+                    steps,
+                    frame_every,
+                    |snap| {
+                        let (w, h, rgb) = render_tank_frame(
+                            parsed_layout,
+                            renderer.as_ref(),
+                            brick_for_render.as_ref(),
+                            &sdf_opts,
+                            &slice_opts,
+                            &snap,
+                        )?;
+                        writer.push_frame(w, h, rgb)
+                    },
+                )?;
+                let vid_sum = writer.finish()?;
+                let ex = if want_field {
+                    Some(export_volume_field(
+                        &vf,
+                        Some(&wf),
+                        0.0,
+                        vtr.as_deref(),
+                        field_out.as_deref(),
+                        wave_out.as_deref(),
+                        iso_stl.as_deref(),
+                    )?)
+                } else {
+                    None
+                };
+                (res, tbl, ex, Some(vid_sum))
+            } else if want_field {
                 let (res, tbl, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, steps)?;
                 let ex = export_volume_field(
                     &vf,
@@ -3593,10 +3760,10 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     wave_out.as_deref(),
                     iso_stl.as_deref(),
                 )?;
-                (res, tbl, Some(ex))
+                (res, tbl, Some(ex), None)
             } else {
                 let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
-                (res, tbl, None)
+                (res, tbl, None, None)
             };
             if let Some(p) = &out {
                 tbl.save_json(p)?;
@@ -3610,6 +3777,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     "table_json": out,
                     "csv": csv,
                     "exports": exports,
+                    "video": video_summary,
                 }))
             } else {
                 println!(
@@ -3622,6 +3790,12 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     res.max_co,
                     res.mass_conservation_rel_err
                 );
+                if let Some(vs) = &video_summary {
+                    println!(
+                        "  Video: {} frames ({}x{} @ {} fps) apng={:?} mp4={:?} storyboard={:?}",
+                        vs.frame_count, vs.width, vs.height, vs.fps, vs.apng, vs.mp4, vs.storyboard
+                    );
+                }
                 Ok(())
             }
         }
@@ -4118,6 +4292,38 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+pub(crate) fn render_tank_frame(
+    layout: FrameLayout,
+    renderer: Option<&SdfRaymarchRenderer>,
+    brick: Option<&SdfBrickArtifact>,
+    base_sdf_opts: &SdfRenderOptions,
+    slice_opts: &SliceRenderOptions,
+    snap: &WaveTankFrameSnapshot,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (sp, cp) = (0.5 * snap.pitch_rad).sin_cos();
+    let mut sdf_opts = base_sdf_opts.clone();
+    sdf_opts.cg = snap.cg;
+    sdf_opts.quat = [cp, 0.0, sp, 0.0];
+
+    match (layout, renderer, brick) {
+        (FrameLayout::Raymarch3d, Some(r), Some(b)) => {
+            let rgb = r.render_rgb(b, Some(&snap.wave), None, &sdf_opts)?;
+            Ok((sdf_opts.width, sdf_opts.height, rgb))
+        }
+        (FrameLayout::Split, Some(r), Some(b)) => {
+            let top_rgb = r.render_rgb(b, Some(&snap.wave), None, &sdf_opts)?;
+            let mut s_opts = slice_opts.clone();
+            s_opts.width = sdf_opts.width;
+            let (sw, sh, bot_rgb, _) = render_volume_slice_rgb(&snap.field, &s_opts)?;
+            stack_frames_vertical(sw, sdf_opts.height, &top_rgb, sh, &bot_rgb)
+        }
+        _ => {
+            let (sw, sh, rgb, _) = render_volume_slice_rgb(&snap.field, slice_opts)?;
+            Ok((sw, sh, rgb))
         }
     }
 }

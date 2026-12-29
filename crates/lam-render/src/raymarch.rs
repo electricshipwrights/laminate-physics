@@ -120,6 +120,10 @@ pub struct SdfRenderOptions {
     /// Supersampling factor (`1` = fast single-pass, `2` = 2x2 anti-aliased).
     #[serde(default = "default_ssaa")]
     pub ssaa: u32,
+    /// When true, anchor camera `eye`/`lookAt`/`sceneScale` to the rest pose (`cg=0, quat=I`)
+    /// so animated heave/pitch/roll motion is visibly apparent against the waves.
+    #[serde(default)]
+    pub lock_camera_to_rest_pose: bool,
 }
 
 fn default_width() -> u32 {
@@ -180,6 +184,7 @@ impl Default for SdfRenderOptions {
             wave_amp_scale: 1.0,
             adj_scale: 1.0,
             ssaa: 1,
+            lock_camera_to_rest_pose: false,
         }
     }
 }
@@ -344,14 +349,19 @@ impl SdfRaymarchRenderer {
             }
         }
 
+        let (cam_min, cam_max) = if opts.lock_camera_to_rest_pose {
+            (local_min, local_max)
+        } else {
+            (bmin, bmax)
+        };
         let center = [
-            0.5 * (bmin[0] + bmax[0]),
-            0.5 * (bmin[1] + bmax[1]),
-            0.5 * (bmin[2] + bmax[2]),
+            0.5 * (cam_min[0] + cam_max[0]),
+            0.5 * (cam_min[1] + cam_max[1]),
+            0.5 * (cam_min[2] + cam_max[2]),
         ];
-        let hull_scale = (bmax[0] - bmin[0])
-            .max(bmax[1] - bmin[1])
-            .max(bmax[2] - bmin[2])
+        let hull_scale = (cam_max[0] - cam_min[0])
+            .max(cam_max[1] - cam_min[1])
+            .max(cam_max[2] - cam_min[2])
             .max(1.0e-3);
         let h_ref = m.spacing[0].min(m.spacing[1]).min(m.spacing[2]).max(1.0e-5);
         let fine_band = if m.band > 0.0 { m.band } else { 3.5 * h_ref };

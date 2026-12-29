@@ -63,6 +63,75 @@ impl Default for WaveTankWaveSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WaveTankIrregularSeaSpec {
+    /// Significant wave height `H_s` [m] (must be finite and > 0).
+    pub hs_m: f64,
+    /// Peak spectral period `T_p` [s] (must be finite and > 0).
+    pub tp_s: f64,
+    /// JONSWAP peak enhancement factor `gamma` (typically `3.3`).
+    #[serde(default = "default_jonswap_gamma")]
+    pub gamma: f64,
+    /// Mean propagation direction [deg] (`0` = `+x` head sea in tank coordinates).
+    #[serde(default)]
+    pub direction_deg: f64,
+    /// Directional spreading half-angle [deg] (`0` = long-crested, `15..30` = short-crested 3D sea).
+    #[serde(default)]
+    pub spread_deg: f64,
+    /// Number of discrete JONSWAP wave components (clamped to `1..=32`, default `24`).
+    #[serde(default = "default_n_sea_comp")]
+    pub n_components: usize,
+    /// Deterministic PRNG seed for component phases and directional offsets.
+    #[serde(default = "default_sea_seed")]
+    pub seed: u64,
+    /// Smooth startup ramp duration [s] from calm water (`0` = full energy immediately).
+    #[serde(default = "default_irreg_ramp_s")]
+    pub ramp_s: f64,
+}
+
+fn default_jonswap_gamma() -> f64 {
+    3.3
+}
+fn default_n_sea_comp() -> usize {
+    24
+}
+fn default_sea_seed() -> u64 {
+    42
+}
+fn default_irreg_ramp_s() -> f64 {
+    0.35
+}
+
+impl WaveTankIrregularSeaSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.hs_m.is_finite() || self.hs_m <= 0.0 {
+            return Err(format!("irregular sea `hs_m` must be finite and > 0 (got {})", self.hs_m));
+        }
+        if !self.tp_s.is_finite() || self.tp_s <= 0.0 {
+            return Err(format!("irregular sea `tp_s` must be finite and > 0 (got {})", self.tp_s));
+        }
+        if !self.gamma.is_finite() || self.gamma < 1.0 {
+            return Err(format!("irregular sea `gamma` must be finite and >= 1.0 (got {})", self.gamma));
+        }
+        if !self.direction_deg.is_finite() || !self.spread_deg.is_finite() || !self.ramp_s.is_finite() || self.ramp_s < 0.0 {
+            return Err("irregular sea direction, spread, and ramp_s must be finite (ramp_s >= 0)".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Live snapshot passed to the per-frame callback during [`SeakeepingWaveTankSolver::run_simulation_with_frames`].
+#[derive(Clone, Debug)]
+pub struct WaveTankFrameSnapshot {
+    pub step: usize,
+    pub t_s: f64,
+    pub cg: [f64; 3],
+    pub pitch_rad: f64,
+    pub heave_m: f64,
+    pub field: VolumeFieldArtifact,
+    pub wave: WaveFieldArtifact,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaveTankConfig {
     pub dims: [usize; 3],
@@ -74,6 +143,9 @@ pub struct WaveTankConfig {
     pub u_inf: f64,
     #[serde(default)]
     pub wave: WaveTankWaveSpec,
+    /// Optional 32-component directional JONSWAP irregular sea state (`SkSea`).
+    #[serde(default)]
+    pub irregular_sea: Option<WaveTankIrregularSeaSpec>,
     #[serde(default)]
     pub cg0: [f64; 3],
     #[serde(default)]
@@ -87,6 +159,9 @@ pub struct WaveTankConfig {
     /// Optional 2-DOF heave+pitch host coupling (`Some((mass_kg, i_yy_kg_m2))` integrates heave & pitch).
     #[serde(default)]
     pub free_heave_pitch: Option<(f64, f64)>,
+    /// When true and `free_heave_pitch` is `None`, auto-estimates `(mass_kg, i_yy)` from rest buoyancy & length.
+    #[serde(default)]
+    pub free_heave_pitch_auto: bool,
 }
 
 fn default_true() -> bool {
@@ -110,11 +185,13 @@ impl WaveTankConfig {
             water_layers,
             u_inf,
             wave,
+            irregular_sea: None,
             cg0: [0.0, 0.0, 0.0],
             demihull_offset: 0.0,
             use_pcg: false,
             wave_sponges: true,
             free_heave_pitch: None,
+            free_heave_pitch_auto: false,
         }
     }
 }
@@ -178,7 +255,8 @@ impl SeakeepingWaveTankSolver {
         cfg: &WaveTankConfig,
         steps: usize,
     ) -> Result<(SeakeepingTankResult, TableArtifact), String> {
-        let (res, tbl, _) = self.run_simulation_impl(hull, cfg, steps, false)?;
+        let mut noop = |_frame: WaveTankFrameSnapshot| -> Result<(), String> { Ok(()) };
+        let (res, tbl, _) = self.run_simulation_impl(hull, cfg, steps, false, 0, &mut noop)?;
         Ok((res, tbl))
     }
 
@@ -198,17 +276,49 @@ impl SeakeepingWaveTankSolver {
         ),
         String,
     > {
-        let (res, tbl, fields) = self.run_simulation_impl(hull, cfg, steps, true)?;
+        let mut noop = |_frame: WaveTankFrameSnapshot| -> Result<(), String> { Ok(()) };
+        let (res, tbl, fields) = self.run_simulation_impl(hull, cfg, steps, true, 0, &mut noop)?;
         let (vf, wf) = fields.expect("fields requested");
         Ok((res, tbl, vf, wf))
     }
 
-    fn run_simulation_impl(
+    /// Runs `run_simulation` and invokes `on_frame` every `frame_every` steps (plus step `steps`)
+    /// with the live 3D volume field, free-surface wave field, and 2-DOF hull `(cg, pitch_rad)`
+    /// pose for in-loop raymarched animation / video / storyboard generation.
+    pub fn run_simulation_with_frames<F>(
+        &self,
+        hull: &WaveTankHullKind,
+        cfg: &WaveTankConfig,
+        steps: usize,
+        frame_every: usize,
+        mut on_frame: F,
+    ) -> Result<
+        (
+            SeakeepingTankResult,
+            TableArtifact,
+            VolumeFieldArtifact,
+            WaveFieldArtifact,
+        ),
+        String,
+    >
+    where
+        F: FnMut(WaveTankFrameSnapshot) -> Result<(), String>,
+    {
+        let stride = frame_every.max(1);
+        let (res, tbl, fields) =
+            self.run_simulation_impl(hull, cfg, steps, true, stride, &mut on_frame)?;
+        let (vf, wf) = fields.expect("fields requested");
+        Ok((res, tbl, vf, wf))
+    }
+
+    fn run_simulation_impl<F>(
         &self,
         hull: &WaveTankHullKind,
         cfg: &WaveTankConfig,
         steps: usize,
         capture_field: bool,
+        frame_every: usize,
+        on_frame: &mut F,
     ) -> Result<
         (
             SeakeepingTankResult,
@@ -216,7 +326,10 @@ impl SeakeepingWaveTankSolver {
             Option<(VolumeFieldArtifact, WaveFieldArtifact)>,
         ),
         String,
-    > {
+    >
+    where
+        F: FnMut(WaveTankFrameSnapshot) -> Result<(), String>,
+    {
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
         if nx < 4 || ny < 3 || cfg.water_layers < 1 {
@@ -243,6 +356,9 @@ impl SeakeepingWaveTankSolver {
             return Err(format!(
                 "invalid free_heave_pitch=(mass_kg={mass_kg}, i_yy={i_yy}) (must be finite and > 0)"
             ));
+        }
+        if let Some(irreg) = &cfg.irregular_sea {
+            irreg.validate()?;
         }
         let n = nx * ny * nz;
         let dx = cfg.dx as f32;
@@ -550,7 +666,41 @@ impl SeakeepingWaveTankSolver {
                 }
             };
 
-        let sea_zero = sk::Tuple2_20::default();
+        let irreg_comps = match &cfg.irregular_sea {
+            Some(spec) => Some(synthesize_jonswap_components(spec, water_depth as f64)),
+            None => None,
+        };
+        let make_sk_sea = |t_s: f64| -> sk::Tuple2_20 {
+            let Some(comps) = &irreg_comps else {
+                return sk::Tuple2_20::default();
+            };
+            let spec = cfg.irregular_sea.as_ref().unwrap();
+            let ramp = if spec.ramp_s > 1.0e-6 {
+                (t_s / spec.ramp_s).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let mut arr = [sk::Tuple2_14::default(); 32];
+            for (slot, c) in arr.iter_mut().zip(comps.iter()) {
+                let ome = c.omega0 + c.kx * cfg.u_inf;
+                let phase = ome * t_s + c.eps;
+                *slot = sk::Tuple2_14 {
+                    _1: sk::Tuple2_15 {
+                        _1: (c.amp * ramp) as f32,
+                        _2: sk::Complex {
+                            re: c.kx as f32,
+                            im: c.ky as f32,
+                        },
+                    },
+                    _2: sk::Complex {
+                        re: c.omega0 as f32,
+                        im: phase as f32,
+                    },
+                };
+            }
+            sk::Tuple2_20 { _1: 1.0, _2: arr }
+        };
+
         let cfg0 = make_sk_cfg(0.0, cg, pitch_rad, vz, wy);
         grid = match &brick_bufs {
             None => self
@@ -579,6 +729,73 @@ impl SeakeepingWaveTankSolver {
         let fz_tare_init = fm0._2._1.z as f64;
         let initial_vol = fm0._1.re as f64;
 
+        let l_est = match hull {
+            WaveTankHullKind::Analytic { length_m, .. } => *length_m,
+            WaveTankHullKind::Brick(art) => {
+                (((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0]).max(0.5)
+            }
+        };
+        let eff_free_heave_pitch = cfg.free_heave_pitch.or_else(|| {
+            if cfg.free_heave_pitch_auto {
+                let m_kg = (fz_tare_init / 9.81).max(1.0);
+                let i_yy = m_kg * (0.25 * l_est).powi(2);
+                Some((m_kg, i_yy))
+            } else {
+                None
+            }
+        });
+
+        let xs_axis: Vec<f64> = (0..nx)
+            .map(|i| (x0 as f64) + (i as f64) * cfg.dx)
+            .collect();
+        let ys_axis: Vec<f64> = (0..ny)
+            .map(|j| (y0 as f64) + (j as f64) * cfg.dx)
+            .collect();
+        let zs_axis: Vec<f64> = (0..nz)
+            .map(|k| (z0 as f64) + (k as f64) * cfg.dx)
+            .collect();
+
+        let extract_snapshot =
+            |grid_buf: &lam_rt::Buffer<sk::Tuple2>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
+                let cells = grid_buf.to_vec();
+                let mut alpha = Vec::with_capacity(n);
+                let mut nu_t = Vec::with_capacity(n);
+                let mut bc = Vec::with_capacity(n);
+                let mut phi = Vec::with_capacity(n);
+                let mut chi = Vec::with_capacity(n);
+                let mut p_rgh = Vec::with_capacity(n);
+                let mut velocity = Vec::with_capacity(n);
+                for c in &cells {
+                    alpha.push(c._1._1._1.re);
+                    nu_t.push(c._1._1._1.im);
+                    bc.push(c._1._1._2);
+                    phi.push(c._1._2.re);
+                    chi.push(c._1._2.im);
+                    p_rgh.push(c._2._2._2._1.x);
+                    velocity.push([c._2._2._1.x, c._2._2._1.y, c._2._2._1.z]);
+                }
+                let mut scalars = BTreeMap::new();
+                scalars.insert("alpha".to_string(), alpha);
+                scalars.insert("p_rgh".to_string(), p_rgh);
+                scalars.insert("nu_t".to_string(), nu_t);
+                scalars.insert("phi".to_string(), phi);
+                scalars.insert("chi".to_string(), chi);
+                scalars.insert("bc".to_string(), bc);
+                let mut vectors = BTreeMap::new();
+                vectors.insert("velocity".to_string(), velocity);
+                let mut vf = VolumeFieldArtifact {
+                    name: "seakeeping_wave_tank".to_string(),
+                    xs: xs_axis.clone(),
+                    ys: ys_axis.clone(),
+                    zs: zs_axis.clone(),
+                    scalars,
+                    vectors,
+                };
+                vf.compute_derived_velocity_fields();
+                let wf = vf.extract_wave_field(0.0, false)?;
+                Ok((vf, wf))
+            };
+
         let n_steps = steps.max(1);
         let mut az_eff = 0.0f64;
         let mut ay_eff = 0.0f64;
@@ -602,32 +819,34 @@ impl SeakeepingWaveTankSolver {
             heave_m: 0.0,
             pitch_deg: 0.0,
         };
+        let mut final_fields: Option<(VolumeFieldArtifact, WaveFieldArtifact)> = None;
 
         for step_idx in 1..=n_steps {
             let t_s = (step_idx as f64) * cfg.dt;
             let sk_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
+            let sk_sea = make_sk_sea(t_s);
 
             let (g2, kw_next) = self
                 .kernels
-                .sk2_mom_sst_predict(&grid, &kw, dims_tup, sk_cfg, sea_zero)
+                .sk2_mom_sst_predict(&grid, &kw, dims_tup, sk_cfg, sk_sea)
                 .map_err(|e| e.to_string())?;
             kw = kw_next;
             let g3 = self
                 .kernels
-                .sk3_prgh_rhs_init(&g2, dims_tup, sk_cfg, sea_zero)
+                .sk3_prgh_rhs_init(&g2, dims_tup, sk_cfg, sk_sea)
                 .map_err(|e| e.to_string())?;
             let g4 = if cfg.use_pcg {
                 self.kernels
-                    .sk4_prgh_poisson_pcg(&g3, dims_tup, sk_cfg, sea_zero)
+                    .sk4_prgh_poisson_pcg(&g3, dims_tup, sk_cfg, sk_sea)
                     .map_err(|e| e.to_string())?
             } else {
                 self.kernels
-                    .sk4_prgh_mg(&g3, dims_tup, sk_cfg, sea_zero, &s1, &s2, &s3, &s4)
+                    .sk4_prgh_mg(&g3, dims_tup, sk_cfg, sk_sea, &s1, &s2, &s3, &s4)
                     .map_err(|e| e.to_string())?
             };
             grid = self
                 .kernels
-                .sk5_vof_vel_step(&g4, dims_tup, sk_cfg, sea_zero)
+                .sk5_vof_vel_step(&g4, dims_tup, sk_cfg, sk_sea)
                 .map_err(|e| e.to_string())?;
 
             let fm = self
@@ -650,7 +869,7 @@ impl SeakeepingWaveTankSolver {
                 fm._2._2.z as f64,
             ];
 
-            if let Some((mass_kg, i_yy)) = cfg.free_heave_pitch {
+            if let Some((mass_kg, i_yy)) = eff_free_heave_pitch {
                 let fz_tare = if fz_tare_init.is_finite() && fz_tare_init > 1.0e-6 {
                     fz_tare_init
                 } else {
@@ -666,7 +885,7 @@ impl SeakeepingWaveTankSolver {
                 let z_lim = (0.45 * (water_depth as f64)).max(0.1);
                 cg[2] = (cg[2] + vz * cfg.dt).clamp(cfg.cg0[2] - z_lim, cfg.cg0[2] + z_lim);
                 pitch_rad = (pitch_rad + wy * cfg.dt).clamp(-0.35, 0.35);
-                if step_idx < steps {
+                if step_idx < n_steps {
                     let next_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
                     grid = match &brick_bufs {
                         None => self
@@ -726,6 +945,22 @@ impl SeakeepingWaveTankSolver {
                 heave_m,
                 pitch_deg,
             ]);
+
+            if frame_every > 0 && (step_idx % frame_every == 0 || step_idx == n_steps) {
+                let (vf, wf) = extract_snapshot(&grid)?;
+                if step_idx == n_steps && capture_field {
+                    final_fields = Some((vf.clone(), wf.clone()));
+                }
+                on_frame(WaveTankFrameSnapshot {
+                    step: step_idx,
+                    t_s,
+                    cg,
+                    pitch_rad,
+                    heave_m,
+                    field: vf,
+                    wave: wf,
+                })?;
+            }
         }
 
         let inv = 1.0 / (n_steps as f64);
@@ -784,55 +1019,123 @@ impl SeakeepingWaveTankSolver {
             summary,
         };
         let fields = if capture_field {
-            let cells = grid.to_vec();
-            let xs: Vec<f64> = (0..nx)
-                .map(|i| (x0 as f64) + (i as f64) * cfg.dx)
-                .collect();
-            let ys: Vec<f64> = (0..ny)
-                .map(|j| (y0 as f64) + (j as f64) * cfg.dx)
-                .collect();
-            let zs: Vec<f64> = (0..nz)
-                .map(|k| (z0 as f64) + (k as f64) * cfg.dx)
-                .collect();
-            let mut alpha = Vec::with_capacity(n);
-            let mut nu_t = Vec::with_capacity(n);
-            let mut bc = Vec::with_capacity(n);
-            let mut phi = Vec::with_capacity(n);
-            let mut chi = Vec::with_capacity(n);
-            let mut p_rgh = Vec::with_capacity(n);
-            let mut velocity = Vec::with_capacity(n);
-            for c in &cells {
-                alpha.push(c._1._1._1.re);
-                nu_t.push(c._1._1._1.im);
-                bc.push(c._1._1._2);
-                phi.push(c._1._2.re);
-                chi.push(c._1._2.im);
-                p_rgh.push(c._2._2._2._1.x);
-                velocity.push([c._2._2._1.x, c._2._2._1.y, c._2._2._1.z]);
+            if let Some(cached) = final_fields {
+                Some(cached)
+            } else {
+                Some(extract_snapshot(&grid)?)
             }
-            let mut scalars = BTreeMap::new();
-            scalars.insert("alpha".to_string(), alpha);
-            scalars.insert("p_rgh".to_string(), p_rgh);
-            scalars.insert("nu_t".to_string(), nu_t);
-            scalars.insert("phi".to_string(), phi);
-            scalars.insert("chi".to_string(), chi);
-            scalars.insert("bc".to_string(), bc);
-            let mut vectors = BTreeMap::new();
-            vectors.insert("velocity".to_string(), velocity);
-            let mut vf = VolumeFieldArtifact {
-                name: "seakeeping_wave_tank".to_string(),
-                xs,
-                ys,
-                zs,
-                scalars,
-                vectors,
-            };
-            vf.compute_derived_velocity_fields();
-            let wf = vf.extract_wave_field(0.0, false)?;
-            Some((vf, wf))
         } else {
             None
         };
         Ok((result, table, fields))
     }
+}
+
+struct JonswapComp {
+    amp: f64,
+    kx: f64,
+    ky: f64,
+    omega0: f64,
+    eps: f64,
+}
+
+fn splitmix64(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    // Map top 53 bits uniformly into [0, 1)
+    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
+
+fn solve_dispersion_k(omega: f64, depth: f64) -> f64 {
+    const G: f64 = 9.81;
+    let om2 = omega * omega;
+    let mut k = (om2 / G).max(1.0e-5);
+    let h = depth.max(0.05);
+    for _ in 0..12 {
+        let kh = (k * h).clamp(1.0e-6, 50.0);
+        let th = kh.tanh();
+        let sech2 = 1.0 - th * th;
+        let f = G * k * th - om2;
+        let df = G * (th + kh * sech2);
+        if df.abs() < 1.0e-12 {
+            break;
+        }
+        k = (k - f / df).max(1.0e-5);
+    }
+    k
+}
+
+fn synthesize_jonswap_components(
+    spec: &WaveTankIrregularSeaSpec,
+    water_depth: f64,
+) -> Vec<JonswapComp> {
+    let n = spec.n_components.clamp(1, 32);
+    let omega_p = 2.0 * PI / spec.tp_s.max(0.05);
+    let om_min = 0.55 * omega_p;
+    let om_max = 2.25 * omega_p;
+    let mut rng = spec.seed ^ 0xA5A5_5A5A_1234_5678;
+
+    let mut freqs = Vec::with_capacity(n);
+    if n == 1 {
+        freqs.push(omega_p);
+    } else {
+        let r = (om_max / om_min).ln();
+        for i in 0..n {
+            let frac = (i as f64 + 0.5) / (n as f64);
+            freqs.push(om_min * (r * frac).exp());
+        }
+    }
+
+    let mut energies = Vec::with_capacity(n);
+    let mut m0 = 0.0_f64;
+    for i in 0..n {
+        let om = freqs[i];
+        let d_om = if n == 1 {
+            0.2 * omega_p
+        } else if i == 0 {
+            freqs[1] - freqs[0]
+        } else if i + 1 == n {
+            freqs[n - 1] - freqs[n - 2]
+        } else {
+            0.5 * (freqs[i + 1] - freqs[i - 1])
+        };
+        let sigma = if om <= omega_p { 0.07 } else { 0.09 };
+        let diff = (om - omega_p) / (sigma * omega_p);
+        let peak_exp = (-0.5 * diff * diff).exp();
+        let s_raw = om.powi(-5) * (-1.25 * (omega_p / om).powi(4)).exp() * spec.gamma.powf(peak_exp);
+        let e_i = (s_raw * d_om).max(0.0);
+        energies.push(e_i);
+        m0 += e_i;
+    }
+
+    let target_m0 = (spec.hs_m / 4.0).powi(2);
+    let scale = if m0 > 1.0e-30 { target_m0 / m0 } else { 0.0 };
+    let mean_dir = spec.direction_deg.to_radians();
+    let spread_rad = spec.spread_deg.abs().to_radians();
+
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let om = freqs[i];
+        let amp = (2.0 * energies[i] * scale).sqrt();
+        let k = solve_dispersion_k(om, water_depth);
+        let eps = 2.0 * PI * splitmix64(&mut rng);
+        let dtheta = if spread_rad > 1.0e-6 {
+            let u = 2.0 * splitmix64(&mut rng) - 1.0;
+            spread_rad * u
+        } else {
+            0.0
+        };
+        let th = mean_dir + dtheta;
+        out.push(JonswapComp {
+            amp,
+            kx: k * th.cos(),
+            ky: k * th.sin(),
+            omega0: om,
+            eps,
+        });
+    }
+    out
 }

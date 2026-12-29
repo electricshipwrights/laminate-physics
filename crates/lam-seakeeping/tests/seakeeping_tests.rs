@@ -415,11 +415,13 @@ fn seakeeping_wave_tank_still_water_and_mass_conservation() {
         water_layers: 3,
         u_inf: 0.0,
         wave: WaveTankWaveSpec::default(),
+        irregular_sea: None,
         cg0: [0.0, 0.0, 100.0],
         demihull_offset: 0.0,
         use_pcg: false,
         wave_sponges: false,
         free_heave_pitch: None,
+        free_heave_pitch_auto: false,
     };
     let (res_still, _) = solver
         .run_simulation(&hull_parked, &cfg_still, 3)
@@ -446,11 +448,13 @@ fn seakeeping_wave_tank_still_water_and_mass_conservation() {
             direction_deg: 0.0,
             ramp_s: 0.02,
         },
+        irregular_sea: None,
         cg0: [0.0, 0.0, 0.0],
         demihull_offset: 0.0,
         use_pcg: false,
         wave_sponges: true,
         free_heave_pitch: None,
+        free_heave_pitch_auto: false,
     };
     let (res_wave, tbl_wave) = solver
         .run_simulation(&WaveTankHullKind::Brick(cube), &cfg_wave, 5)
