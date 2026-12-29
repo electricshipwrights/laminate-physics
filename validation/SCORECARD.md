@@ -18,16 +18,16 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics |  | 3 / 3 |  |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels |  | 1 / 1 |  |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 8 / 8 | 6 / 6 |  |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 20 | 6 / 6 | 1 / 1 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  |  |
 | `lam_seakeeping` strip theory | 3 / 3 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
 | `lam_les` — single-phase LBM | 4 / 6 |  |  |
-| `lam_interfoam` — two-phase viscous | 25 / 32 | 6 / 6 |  |
+| `lam_interfoam` — two-phase viscous | 52 / 59 | 6 / 6 |  |
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 |  |
-| **All verification** | **54 / 64** | **29 / 43** | **1 / 1** |
+| **All verification** | **93 / 103** | **29 / 43** | **2 / 2** |
 
-Verification suites — Code verification: 24 ran clean; Solution verification: 1 failed.
+Verification suites — Code verification: 25 ran clean; Solution verification: 1 failed.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -46,7 +46,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 16 ran clean.
 
-All suites combined: 40 ran clean, 1 failed.
+All suites combined: 41 ran clean, 1 failed.
 
 ## Suites
 
@@ -95,6 +95,7 @@ All suites combined: 40 ran clean, 1 failed.
 | [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_6dof](#seakeeping_6dof) | Code verif. | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
 | [seakeeping_fsi](#seakeeping_fsi) | Code verif. | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
+| [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 | 2026-12-29 at `a86d6e9`+ |
 
 ## Pipelines compared
 
@@ -1104,3 +1105,53 @@ Differentiable FSI rollout vs finite differences. *(Primary category: **Code ver
 `python3 scripts/validate_seakeeping_fsi.py`
 
 No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
+
+### mms_consistency
+
+Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave. *(Primary category: **Code verification**)*
+
+`python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json`
+
+| Check | V&V | Measured | Reference | Error | Target | |
+|---|---|---:|---:|---:|---:|---|
+| interfoam uniform periodic projection MMS: pressure observed order p~ | Code verif. | 2 |  |  | ≥ 1.8 | met |
+| interfoam uniform periodic projection MMS: velocity observed order p~ | Code verif. | 1.996 |  |  | ≥ 1.8 | met |
+| interfoam stretched periodic projection MMS: pressure observed order p~ | Code verif. | 1.998 |  |  | ≥ 1.8 | met |
+| interfoam stretched periodic projection MMS: velocity observed order p~ | Code verif. | 1.994 |  |  | ≥ 1.8 | met |
+| interfoam closed-wall Neumann BC projection MMS: pressure observed order p~ | Code verif. | 1.993 |  |  | ≥ 1.8 | met |
+| interfoam closed-wall Neumann BC projection MMS: velocity observed order p~ | Code verif. | 1.997 |  |  | ≥ 1.8 | met |
+| interfoam uniform momentum LES MMS observed order p~ | Code verif. | 1.547 |  |  | ≥ 1.4 | met |
+| interfoam uniform isolated rank-1 molecular viscous diffusion MMS order p~ | Code verif. | 1.993 |  |  | ≥ 1.85 | met |
+| interfoam uniform k-omega SST diffusion/F1 MMS order p~ | Code verif. | 1.956 |  |  | ≥ 1.75 | met |
+| interfoam uniform k-omega SST production/LF/F2 MMS order p~ | Code verif. | 2.004 |  |  | ≥ 1.75 | met |
+| interfoam uniform k-omega SST upwind advection MMS order p~ | Code verif. | 0.9906 |  |  | ≥ 0.85 | met |
+| interfoam stretched momentum LES MMS observed order p~ | Code verif. | 1.588 |  |  | ≥ 1.4 | met |
+| interfoam stretched isolated rank-1 molecular viscous diffusion MMS order p~ | Code verif. | 2.001 |  |  | ≥ 1.85 | met |
+| interfoam stretched k-omega SST diffusion/F1 MMS order p~ | Code verif. | 1.967 |  |  | ≥ 1.75 | met |
+| interfoam stretched k-omega SST production/LF/F2 MMS order p~ | Code verif. | 1.999 |  |  | ≥ 1.75 | met |
+| interfoam stretched k-omega SST upwind advection MMS order p~ | Code verif. | 0.9898 |  |  | ≥ 0.85 | met |
+| interfoam 2D Taylor-Green vortex 3-grid self-convergence temporal order q~ | Code verif. | 0.9589 |  |  | ≥ 0.8 | met |
+| interfoam 2D Taylor-Green vortex bounded L2 accuracy vs exact | Code verif. | 0.001485 |  |  | ≤ 0.02 | met |
+| hullwave 3D wavy uniform sigma-grid Laplace MMS: L2 observed order p~ | Code verif. | 2.002 |  |  | ≥ 1.85 | met |
+| hullwave 3D wavy uniform sigma-grid Laplace MMS: L_inf observed order p~ | Code verif. | 2.001 |  |  | ≥ 1.8 | met |
+| hullwave 3D wavy stretched sigma-grid Laplace MMS: L2 observed order p~ | Code verif. | 2.002 |  |  | ≥ 1.85 | met |
+| hullwave 3D wavy stretched sigma-grid Laplace MMS: L_inf observed order p~ | Code verif. | 1.992 |  |  | ≥ 1.8 | met |
+| hullwave Zakharov kinematic BC (dEta/dt) MMS order p~ | Code verif. | 3.725 |  |  | ≥ 3.5 | met |
+| hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~ | Code verif. | 3.732 |  |  | ≥ 3.5 | met |
+| hullwave 5-pt vertical velocity w MMS order p~ | Code verif. | 3.735 |  |  | ≥ 3.5 | met |
+| hullwave degree-3 harmonic WLS surface phi MMS order p~ | Code verif. | 3.678 |  |  | ≥ 3 | met |
+| hullwave degree-3 harmonic WLS grad phi MMS order p~ | Code verif. | 2.405 |  |  | ≥ 2 | met |
+| hullwave wavy sigma-grid half-vs-full y=0 symmetry | Code verif. | 1.25e-14 |  |  | ≤ 1e-11 | met |
+| hullwave immersed sphere full-domain y=0 mirror symmetry | Code verif. | 7.43e-15 |  |  | ≤ 1e-11 | met |
+| hullwave immersed sphere half-vs-full y=0 consistency | Code verif. | 0.000467 |  |  | ≤ 0.001 | met |
+| hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m) | Solution verif. | 0.007811 |  |  | ≤ 0.01 | met |
+| interfoam immersed sphere y=0 mirror symmetry (u_x) | Code verif. | 3.37e-07 |  |  | ≤ 0.0001 | met |
+| interfoam immersed sphere y=0 antisymmetry (u_y) | Code verif. | 2.53e-07 |  |  | ≤ 0.0001 | met |
+| interfoam immersed sphere y=0 mirror symmetry (u_z) | Code verif. | 2.53e-07 |  |  | ≤ 0.0001 | met |
+| interfoam immersed sphere y=0 mirror symmetry (p_rgh) | Code verif. | 1.46e-06 |  |  | ≤ 0.0001 | met |
+| interfoam uniform 3-offset GCIBM sphere buoyancy mean rel error | Code verif. | 0.015 |  |  | ≤ 0.03 | met |
+| interfoam uniform 3-offset GCIBM sphere buoyancy shift spread | Code verif. | 0.002421 |  |  | ≤ 0.03 | met |
+| interfoam uniform 3-offset GCIBM sphere max rest drag \|Fx\| | Code verif. | 7.11e-15 N |  |  | ≤ 0.01 | met |
+| interfoam stretched 3-offset GCIBM sphere buoyancy mean rel error | Code verif. | 0.01802 |  |  | ≤ 0.03 | met |
+| interfoam stretched 3-offset GCIBM sphere buoyancy shift spread | Code verif. | 0.00148 |  |  | ≤ 0.03 | met |
+| interfoam 3-offset GCIBM sphere running drag shift spread | Code verif. | 0.07974 |  |  |  | — |
