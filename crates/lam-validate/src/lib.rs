@@ -163,9 +163,40 @@ fn has_validation_data(dir: &Path) -> bool {
     dir.join("validation/baselines.json").is_file()
 }
 
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    let val = std::env::var_os(key)?;
+    if val.is_empty() || val.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(val))
+}
+
 pub fn resolve_repo_root_with_exe(
     explicit: Option<&Path>,
     exe: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let data_dir = non_empty_env_path("LAMX_DATA_DIR");
+    let workspace_dir = non_empty_env_path("BUILD_WORKSPACE_DIRECTORY");
+    let cwd = std::env::current_dir().ok();
+    let test_srcdir = non_empty_env_path("TEST_SRCDIR");
+    resolve_repo_root_from(
+        explicit,
+        data_dir.as_deref(),
+        workspace_dir.as_deref(),
+        cwd.as_deref(),
+        exe,
+        test_srcdir.as_deref(),
+    )
+}
+
+/// Pure, side-effect-free resolution helper used by [`resolve_repo_root`] and unit tests.
+pub fn resolve_repo_root_from(
+    explicit: Option<&Path>,
+    data_dir: Option<&Path>,
+    workspace_dir: Option<&Path>,
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    test_srcdir: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         if has_validation_data(p) {
@@ -177,26 +208,24 @@ pub fn resolve_repo_root_with_exe(
         ));
     }
 
-    if let Ok(data_dir) = std::env::var("LAMX_DATA_DIR")
-        && !data_dir.trim().is_empty()
-    {
-        let p = PathBuf::from(data_dir);
-        if has_validation_data(&p) {
-            return Ok(p);
+    if let Some(p) = data_dir {
+        if has_validation_data(p) {
+            return Ok(p.to_path_buf());
         }
+        return Err(format!(
+            "LAMX_DATA_DIR `{}` does not contain validation/baselines.json (point it at the parent directory containing `validation/`)",
+            p.display()
+        ));
     }
 
-    if let Ok(ws) = std::env::var("BUILD_WORKSPACE_DIRECTORY")
-        && !ws.trim().is_empty()
+    if let Some(p) = workspace_dir
+        && has_validation_data(p)
     {
-        let p = PathBuf::from(ws);
-        if has_validation_data(&p) {
-            return Ok(p);
-        }
+        return Ok(p.to_path_buf());
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        let mut cur = Some(cwd.as_path());
+    if let Some(cwd_path) = cwd {
+        let mut cur = Some(cwd_path);
         while let Some(dir) = cur {
             if has_validation_data(dir) {
                 return Ok(dir.to_path_buf());
@@ -231,14 +260,11 @@ pub fn resolve_repo_root_with_exe(
         }
     }
 
-    if let Ok(srcdir) = std::env::var("TEST_SRCDIR")
-        && !srcdir.trim().is_empty()
-    {
-        let base = PathBuf::from(&srcdir);
+    if let Some(base) = test_srcdir {
         for candidate in [
             base.join("_main"),
             base.join("laminate_physics"),
-            base.clone(),
+            base.to_path_buf(),
         ] {
             if has_validation_data(&candidate) {
                 return Ok(candidate);

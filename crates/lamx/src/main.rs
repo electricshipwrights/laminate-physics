@@ -118,16 +118,20 @@ enum TopCmd {
     /// List available solver domains, commands, and active hardware backend.
     List,
     /// Diagnose active GPU/CPU backend, `$PATH` install, validation data, `ffmpeg`, and `Lam Studio` connectivity.
-    Doctor,
+    Doctor {
+        /// Exit non-zero if validation data discovery fails.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Print or install the embedded `laminate-physics-cli` agent skill (`SKILL.md`).
     Skill {
         /// Write `SKILL.md` into an agent skills directory instead of printing it to stdout.
         #[arg(long)]
         install: bool,
-        /// Target skill directory when `--install` is set (`agents`, `claude`, `gemini`, or `all`).
-        #[arg(long, value_enum, default_value_t = SkillTarget::Agents)]
-        target: SkillTarget,
-        /// Explicit directory to install `SKILL.md` into (implies `--install`).
+        /// Target skill directory (`agents`, `claude`, `gemini`, or `all`; implies `--install`).
+        #[arg(long, value_enum, conflicts_with = "dir")]
+        target: Option<SkillTarget>,
+        /// Explicit directory to write `<dir>/SKILL.md` directly into (supports `~/...`; implies `--install`).
         #[arg(long)]
         dir: Option<PathBuf>,
     },
@@ -1405,7 +1409,7 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
 
-        TopCmd::Doctor => run_doctor(cli.backend, json_mode),
+        TopCmd::Doctor { strict } => run_doctor(cli.backend, strict, json_mode),
         TopCmd::Skill {
             install,
             target,
@@ -4809,25 +4813,71 @@ fn find_on_path(bin_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn expand_tilde(path: &Path) -> Result<PathBuf, String> {
+    let Some(s) = path.to_str() else {
+        return Ok(path.to_path_buf());
+    };
+    if s == "~" {
+        return user_home_dir();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return Ok(user_home_dir()?.join(rest));
+    }
+    Ok(path.to_path_buf())
+}
+
 fn atomic_write_text(dest: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)
             .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     }
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("SKILL.md"),
-        std::process::id()
-    );
-    let tmp_path = dest
-        .parent()
-        .map(|p| p.join(&tmp_name))
-        .unwrap_or_else(|| PathBuf::from(&tmp_name));
-    fs::write(&tmp_path, content).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    let stem = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("SKILL.md");
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut created: Option<(PathBuf, fs::File)> = None;
+    for attempt in 0u32..32 {
+        let tmp_name = format!(".{stem}.tmp.{pid}.{nanos}.{attempt}");
+        let cand = dest
+            .parent()
+            .map(|p| p.join(&tmp_name))
+            .unwrap_or_else(|| PathBuf::from(&tmp_name));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&cand)
+        {
+            Ok(f) => {
+                created = Some((cand, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create temp file {}: {e}", cand.display())),
+        }
+    }
+    let (tmp_path, mut file) = created.ok_or_else(|| {
+        format!(
+            "failed to allocate unique temporary file for {}",
+            dest.display()
+        )
+    })?;
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
     if let Err(e) = fs::rename(&tmp_path, dest) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("install {}: {e}", dest.display()));
@@ -4837,11 +4887,11 @@ fn atomic_write_text(dest: &Path, content: &str) -> Result<(), String> {
 
 fn run_skill(
     install: bool,
-    target: SkillTarget,
+    target: Option<SkillTarget>,
     explicit_dir: Option<&Path>,
     json_mode: bool,
 ) -> Result<(), String> {
-    if !install && explicit_dir.is_none() {
+    if !install && target.is_none() && explicit_dir.is_none() {
         if json_mode {
             return emit_json(&json!({
                 "name": "laminate-physics-cli",
@@ -4854,10 +4904,10 @@ fn run_skill(
     }
 
     let destinations: Vec<PathBuf> = if let Some(dir) = explicit_dir {
-        vec![dir.join("SKILL.md")]
+        vec![expand_tilde(dir)?.join("SKILL.md")]
     } else {
         let home = user_home_dir()?;
-        match target {
+        match target.unwrap_or(SkillTarget::Agents) {
             SkillTarget::Agents => {
                 vec![home.join(".agents/skills/laminate-physics-cli/SKILL.md")]
             }
@@ -4893,12 +4943,14 @@ fn run_skill(
     }
 }
 
-fn run_doctor(backend_arg: BackendArg, json_mode: bool) -> Result<(), String> {
+fn run_doctor(backend_arg: BackendArg, strict: bool, json_mode: bool) -> Result<(), String> {
     let version = option_env!("CARGO_PKG_VERSION").unwrap_or("0.1.0");
     let exe_path = std::env::current_exe().ok();
     let path_lamx = find_on_path("lamx");
     let path_matches_exe = match (&exe_path, &path_lamx) {
-        (Some(a), Some(b)) => fs::canonicalize(a).ok() == fs::canonicalize(b).ok(),
+        (Some(a), Some(b)) => {
+            matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+        }
         _ => false,
     };
 
@@ -4932,7 +4984,7 @@ fn run_doctor(backend_arg: BackendArg, json_mode: bool) -> Result<(), String> {
             "lam_stage_socket": stage_info.as_ref().map(|(p, _)| p),
             "lam_stage_reachable": stage_info.as_ref().map(|(_, r)| *r).unwrap_or(false),
             "skill_embedded_bytes": SKILL_MD.len(),
-        }))
+        }))?;
     } else {
         println!(
             "lamx {version} ({}/{})",
@@ -4978,6 +5030,12 @@ fn run_doctor(backend_arg: BackendArg, json_mode: bool) -> Result<(), String> {
             "  [ok]   skill:      embedded ({} bytes; run `lamx skill --install`)",
             SKILL_MD.len()
         );
-        Ok(())
     }
+
+    if strict {
+        if let Err(err) = validation_root {
+            return Err(format!("doctor --strict failed: {err}"));
+        }
+    }
+    Ok(())
 }

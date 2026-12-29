@@ -51,7 +51,10 @@ genrule(
         "//validation:validate_data",
     ],
     outs = ["lamx-dist.tar.gz"],
-    cmd = "python3 $(location pack_dist.py) --lamx-bin $(location :lamx) --skill-md $(location SKILL.md) --out $@ $(locations //validation:validate_data)",
+    cmd = "$(location @lam_host_toolchain//:python3.sh) $(location pack_dist.py) --lamx-bin $(location :lamx) --skill-md $(location SKILL.md) --out $@ $(locations //validation:validate_data)",
+    tools = [
+        "@lam_host_toolchain//:python3.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 

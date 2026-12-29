@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -73,32 +74,52 @@ def _atomic_write_file(dest: Path, data: bytes, mode: int) -> None:
 
 def _install_from_tar(tar_path: Path, prefix: Path) -> tuple[Path, int]:
     prefix = prefix.expanduser().resolve()
-    validation_dir = prefix / "share" / "lamx" / "validation"
-    if validation_dir.exists():
-        shutil.rmtree(validation_dir)
 
-    installed_files = 0
-    lamx_bin = prefix / "bin" / "lamx"
-
+    # Validate the entire archive and read all entries BEFORE mutating `prefix`
+    # so a corrupt or malformed tarball never destroys an existing working install.
+    staged: list[tuple[Path, bytes, int]] = []
+    seen_rel: set[str] = set()
     with tarfile.open(tar_path, "r:gz") as tf:
         for member in tf.getmembers():
+            if member.issym() or member.islnk():
+                raise ValueError(f"Unsupported link entry in archive: {member.name!r}")
             if not member.isfile():
                 continue
             rel = Path(member.name)
             if rel.is_absolute() or ".." in rel.parts:
                 raise ValueError(f"Unsafe archive entry path: {member.name!r}")
-            dest = prefix / rel
+            dest = (prefix / rel).resolve()
+            try:
+                dest.relative_to(prefix)
+            except ValueError as exc:
+                raise ValueError(f"Archive entry escapes prefix: {member.name!r}") from exc
             extracted = tf.extractfile(member)
             if extracted is None:
                 continue
             data = extracted.read()
-            mode = 0o755 if rel.as_posix() == "bin/lamx" else 0o644
-            _atomic_write_file(dest, data, mode)
-            installed_files += 1
+            rel_posix = rel.as_posix()
+            mode = 0o755 if rel_posix == "bin/lamx" else 0o644
+            staged.append((dest, data, mode))
+            seen_rel.add(rel_posix)
 
-    if not lamx_bin.is_file():
+    if "bin/lamx" not in seen_rel:
         raise RuntimeError(f"Archive {tar_path} did not contain bin/lamx")
-    return lamx_bin, installed_files
+    if "share/lamx/validation/baselines.json" not in seen_rel:
+        raise RuntimeError(
+            f"Archive {tar_path} did not contain share/lamx/validation/baselines.json"
+        )
+
+    validation_dir = prefix / "share" / "lamx" / "validation"
+    if validation_dir.is_symlink() or validation_dir.is_file():
+        validation_dir.unlink()
+    elif validation_dir.is_dir():
+        shutil.rmtree(validation_dir)
+
+    for dest, data, mode in staged:
+        _atomic_write_file(dest, data, mode)
+
+    lamx_bin = prefix / "bin" / "lamx"
+    return lamx_bin, len(staged)
 
 
 def _is_on_path(bin_dir: Path) -> bool:
@@ -121,8 +142,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Install standalone lamx CLI and validation data")
     parser.add_argument(
         "--prefix",
-        default=os.environ.get("LAMX_PREFIX", str(Path.home() / ".local")),
-        help="Install prefix (default: ~/.local; installs <prefix>/bin/lamx and <prefix>/share/lamx)",
+        default=None,
+        help="Install prefix (default: $LAMX_PREFIX or ~/.local; installs <prefix>/bin/lamx and <prefix>/share/lamx)",
     )
     parser.add_argument(
         "--dist-tar",
@@ -150,7 +171,9 @@ def main() -> int:
     else:
         tar_path = _find_runfiles_tar() or _build_dist_tar()
 
-    prefix = _resolve_user_path(args.prefix)
+    env_prefix = os.environ.get("LAMX_PREFIX", "").strip()
+    raw_prefix = (args.prefix or "").strip() or env_prefix or str(Path.home() / ".local")
+    prefix = _resolve_user_path(raw_prefix)
     lamx_bin, count = _install_from_tar(tar_path, prefix)
     print(f"Installed lamx ({count} files) into {prefix}")
     print(f"  binary:     {lamx_bin}")
@@ -168,18 +191,39 @@ def main() -> int:
         print(f'  export PATH="{bin_dir}:$PATH"')
 
     if not args.skip_doctor:
-        print("\nRunning `lamx doctor` from /tmp to verify standalone installation:")
+        print("\nRunning `lamx doctor --strict` from /tmp to verify standalone installation:")
         doctor_env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("BUILD_WORKSPACE_DIRECTORY", "BUILD_WORKING_DIRECTORY", "TEST_SRCDIR", "RUNFILES_DIR")
+            if k not in (
+                "BUILD_WORKSPACE_DIRECTORY",
+                "BUILD_WORKING_DIRECTORY",
+                "TEST_SRCDIR",
+                "RUNFILES_DIR",
+                "LAMX_DATA_DIR",
+            )
         }
         subprocess.run(
-            [str(lamx_bin), "doctor"],
+            [str(lamx_bin), "doctor", "--strict"],
             cwd=tempfile.gettempdir(),
             env=doctor_env,
             check=True,
         )
+        chk = subprocess.run(
+            [str(lamx_bin), "--json", "doctor", "--strict"],
+            cwd=tempfile.gettempdir(),
+            env=doctor_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        doc = json.loads(chk.stdout)
+        expected_share = os.path.realpath(str(prefix / "share" / "lamx"))
+        actual_share = os.path.realpath(str(doc.get("validation_data_root") or ""))
+        if actual_share != expected_share:
+            raise RuntimeError(
+                f"Installed lamx resolved validation data to {actual_share!r}, expected {expected_share!r}"
+            )
 
     return 0
 

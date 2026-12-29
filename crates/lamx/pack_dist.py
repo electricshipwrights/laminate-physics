@@ -89,12 +89,17 @@ def main() -> int:
     for vf in sorted(args.validation_files):
         p = Path(vf)
         if not p.is_file():
-            continue
+            raise FileNotFoundError(f"Missing validation input file: {vf}")
         arc = _validation_arcname(vf)
         if arc in seen:
             continue
         seen.add(arc)
         entries.append((arc, p, 0o644))
+
+    if "share/lamx/validation/baselines.json" not in seen:
+        raise RuntimeError(
+            "Validation inputs must include validation/baselines.json for standalone `lamx validate`"
+        )
 
     entries.sort(key=lambda item: item[0])
 
