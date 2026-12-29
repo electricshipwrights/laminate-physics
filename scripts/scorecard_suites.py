@@ -89,6 +89,8 @@ class Check:
     variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
     target_source: str = ""
     solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
+    e4_gci: float | None = None  # deterministic Roache GCI bias bound (Oberkampf & Trucano §3.3.3 E4)
+    e4_shift_spread: float | None = None  # deterministic grid-shift / phase-offset spread (E4)
 
     @property
     def status(self) -> str:
@@ -104,7 +106,7 @@ class Check:
 
     def to_json(self) -> dict:
         d = {"id": self.id, "label": self.label, "status": self.status, "ref": self.ref, "kind": self.kind}
-        for key in ("measured", "reference", "error", "target"):
+        for key in ("measured", "reference", "error", "target", "e4_gci", "e4_shift_spread"):
             val = getattr(self, key)
             if val is not None:
                 d[key] = _round(val)
@@ -820,6 +822,223 @@ def irregular_basin(raw: dict, ctx: Ctx) -> Iterator[Check]:
                   solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
 
 
+def vof_swirl_with_e4(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """LeVeque 3D swirl checks plus 3-grid non-constant-ratio Roache GCI (E4) on 64-96-128."""
+    import check_validation_targets as cvt
+    import vv_convergence as vvc
+
+    runs = raw.get("runs") or {}
+    scheme = "plic_myc_wy" if "plic_myc_wy" in runs.get("128", {}) else "cicsam_3d_sub3"
+    e4_shape: float | None = None
+    if all(g in runs and scheme in runs[g] for g in ("64", "96", "128")):
+        hs = [1.0 / 64.0, 1.0 / 96.0, 1.0 / 128.0]
+        errs = [runs[g][scheme]["rel_l1_pct"] / 100.0 for g in ("64", "96", "128")]
+        e4_shape = vvc.analyze_3grid(hs, errs, formal_order=2.0, scale=1.0, mixed_order=False).e4_bias_abs
+    for label, got, op, target in cvt.vof(ctx.root, ctx.gates):
+        e4 = e4_shape if "shape error" in label else None
+        yield bound(
+            f"vof.{_slug(label)}",
+            label,
+            got,
+            op,
+            target,
+            ref=REF_ANALYTIC,
+            target_source="future_phase_gates",
+            e4_gci=e4,
+        )
+
+
+def les_tgv_with_e4(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """Taylor-Green vortex checks plus conservative 2-grid Roache GCI (E4, F_s=3.0) from 64^3 -> 128^3."""
+    import check_validation_targets as cvt
+    import vv_convergence as vvc
+
+    runs = raw.get("runs") or {}
+    e4_by_label: dict[str, float] = {}
+    for name in ("vreman_les", "wale_les"):
+        r64 = runs.get(f"64_{name}")
+        r128 = runs.get(f"128_{name}")
+        if r64 and r128:
+            e0_64 = r64["series"][0]["ek"]
+            e0_128 = r128["series"][0]["ek"]
+            e4_by_label[f"{name}: energy RMSE / E0"] = vvc.richardson_2grid(
+                1.0 / 128.0, 1.0 / 64.0, r128["rmse_ek_vs_dns"] / e0_128, r64["rmse_ek_vs_dns"] / e0_64, formal_order=2.0, fs=3.0
+            )["gci_abs"]
+            e4_by_label[f"{name}: peak dissipation error"] = vvc.richardson_2grid(
+                1.0 / 128.0, 1.0 / 64.0, r128["peak_dissipation_rate"], r64["peak_dissipation_rate"], formal_order=2.0, fs=3.0
+            )["gci_rel"]
+    for label, got, op, target in cvt.les(ctx.root, ctx.gates):
+        yield bound(
+            f"les.{_slug(label)}",
+            label,
+            got,
+            op,
+            target,
+            ref=REF_ANALYTIC,
+            target_source="future_phase_gates",
+            e4_gci=e4_by_label.get(label),
+        )
+
+
+def solution_verification(raw: dict, _ctx: Ctx) -> Iterator[Check]:
+    """Formal 3-grid solution verification (observed order p~, Roache GCI E4, iterative & temporal sensitivity)."""
+    solvers = raw.get("solvers") or {}
+
+    hw = solvers.get("hullwave")
+    if hw:
+        fine = hw["grids"][-1]
+        iz_c = hw["iz_convergence"]
+        l2_c = hw["l2_convergence"]
+        yield rel(
+            "hullwave.iz.fine",
+            "lam_hullwave sphere dipole integral I_z (h = 0.015 m)",
+            fine["iz_surface_integral"],
+            hw["iz_exact"],
+            0.02,
+            ref=REF_ANALYTIC,
+            solver="hullwave",
+            e4_gci=iz_c.get("e4_bias_rel"),
+        )
+        yield bound(
+            "hullwave.iz.order",
+            "lam_hullwave sphere dipole I_z 3-grid observed order p~",
+            iz_c.get("p_observed"),
+            ">=",
+            1.5,
+            ref=REF_ANALYTIC,
+            solver="hullwave",
+        )
+        yield bound(
+            "hullwave.l2.order",
+            "lam_hullwave cut-cell Laplace L2 3-grid observed order p~",
+            l2_c.get("p_observed"),
+            ">=",
+            1.5,
+            ref=REF_ANALYTIC,
+            solver="hullwave",
+            e4_gci=l2_c.get("e4_bias_abs"),
+        )
+        yield bound(
+            "hullwave.iter_sens",
+            "lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8)",
+            hw["iterative_sensitivity"].get("diff_rel"),
+            "<=",
+            1e-4,
+            ref=REF_ANALYTIC,
+            solver="hullwave",
+        )
+
+    les = solvers.get("les")
+    if les:
+        fine = les["grids"][-1]
+        ek_c = les["ek_convergence"]
+        enst_c = les["enst_convergence"]
+        yield rel(
+            "les.tgv.ek.fine",
+            "lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS",
+            fine["ek"],
+            les["ek_dns"],
+            0.02,
+            ref=REF_ANALYTIC,
+            solver="les",
+            e4_gci=ek_c.get("e4_bias_rel"),
+        )
+        yield bound(
+            "les.tgv.ek.order",
+            "lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3)",
+            ek_c.get("p_observed"),
+            ">=",
+            1.5,
+            ref=REF_ANALYTIC,
+            solver="les",
+        )
+        yield rel(
+            "les.tgv.enst.fine",
+            "lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS",
+            fine["enst"],
+            les["enst_dns"],
+            0.05,
+            ref=REF_ANALYTIC,
+            solver="les",
+            e4_gci=enst_c.get("e4_bias_rel"),
+        )
+        yield bound(
+            "les.tgv.enst.order",
+            "lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3)",
+            enst_c.get("p_observed"),
+            ">=",
+            1.0,
+            ref=REF_ANALYTIC,
+            solver="les",
+        )
+
+    for key, solver_name, mg_label in (
+        ("interfoam", "interfoam", "if4_sdf_prgh_mg vs MG-PCG tol=5e-7"),
+        ("seakeeping", "seakeeping", "sk4_prgh_mg vs MG-PCG tol=5e-7"),
+    ):
+        blk = solvers.get(key)
+        if not blk:
+            continue
+        fine = blk["grids"][-1]
+        et_c = blk["etot_convergence"]
+        ke_c = blk["ke_convergence"]
+        yield rel(
+            f"{key}.wave.etot.retention",
+            f"lam_{key} standing wave energy retention E_tot/E_0 (dx=0.025 m)",
+            fine["energy_retention"],
+            1.0,
+            0.05,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+            e4_gci=et_c.get("e4_bias_rel"),
+        )
+        yield bound(
+            f"{key}.wave.etot.e4",
+            f"lam_{key} standing wave E_tot 3-grid GCI bound E4 (rel)",
+            et_c.get("e4_bias_rel"),
+            "<=",
+            0.10,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+        )
+        yield bound(
+            f"{key}.wave.ke.e4",
+            f"lam_{key} standing wave KE 3-grid GCI bound E4 (rel)",
+            ke_c.get("e4_bias_rel"),
+            "<=",
+            0.15,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+        )
+        yield bound(
+            f"{key}.wave.iter_sens",
+            f"lam_{key} iterative sensitivity ({mg_label})",
+            blk["iterative_sensitivity_etot"].get("diff_rel"),
+            "<=",
+            0.02,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+        )
+        yield bound(
+            f"{key}.wave.temp_sens",
+            f"lam_{key} temporal sensitivity (dt vs dt/2, E_tot)",
+            blk["temporal_sensitivity_etot"].get("diff_rel"),
+            "<=",
+            0.02,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+        )
+        yield bound(
+            f"{key}.wave.vol_drift",
+            f"lam_{key} max VOF volume drift across grids & sensitivity runs",
+            blk.get("max_vol_drift_rel"),
+            "<=",
+            1e-4,
+            ref=REF_ANALYTIC,
+            solver=solver_name,
+        )
+
+
 # ---------------------------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------------------------
@@ -934,7 +1153,7 @@ SUITES: tuple[Suite, ...] = (
         "vof",
         "run_vof_convergence.py",
         result_path="lam_vof/convergence_results.json",
-        extract=_legacy("vof", lambda _l: REF_ANALYTIC, "vof"),
+        extract=vof_swirl_with_e4,
     ),
     Suite(
         "les_tgv",
@@ -942,7 +1161,7 @@ SUITES: tuple[Suite, ...] = (
         "les",
         "run_les_taylor_green.py",
         result_path="lam_les/tgv_validation_results.json",
-        extract=_legacy("les", lambda _l: REF_ANALYTIC, "les"),
+        extract=les_tgv_with_e4,
     ),
     Suite("les_tandem", "Tandem foil tip-vortex wake", "les", "run_les_tandem_wake.py", result_path="lam_les/tandem_wake_results.json"),
     Suite("lbm_sdf", "LBM on SDF cut cells: sphere drag, H105 foil", "les", "validate_lbm_sdf.py"),
@@ -1054,6 +1273,18 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c")),
     Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", extra_sources=("lam_vof",)),
+    # --- Formal Solution Verification (Oberkampf & Trucano 2002 §3.3.3) --------------------
+    Suite(
+        "solution_verification",
+        "Formal 3-grid solution verification (p~, mixed extrapolation, Roache GCI E4, iterative & temporal sensitivity)",
+        "multi",
+        "validate_solution_verification.py",
+        args=("--backend", "c"),
+        no_metal_args=("--backend", "c"),
+        json_flag="--json-out",
+        tier="fast",
+        extract=solution_verification,
+    ),
 )
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.

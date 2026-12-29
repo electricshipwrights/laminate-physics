@@ -7,8 +7,8 @@
     "total": 376
    },
    "analytic": {
-    "met": 51,
-    "total": 61
+    "met": 71,
+    "total": 81
    },
    "cross-code": {
     "met": 29,
@@ -46,14 +46,14 @@
      "total": 6
     },
     "analytic": {
-     "met": 4,
-     "total": 4
+     "met": 8,
+     "total": 8
     }
    },
    "interfoam": {
     "analytic": {
-     "met": 25,
-     "total": 32
+     "met": 31,
+     "total": 38
     },
     "cross-code": {
      "met": 6,
@@ -70,8 +70,8 @@
      "total": 27
     },
     "analytic": {
-     "met": 9,
-     "total": 10
+     "met": 15,
+     "total": 16
     },
     "efd": {
      "met": 35,
@@ -106,13 +106,13 @@
    },
    "les": {
     "analytic": {
-     "met": 4,
-     "total": 6
+     "met": 8,
+     "total": 10
     }
    }
   },
   "suites": {
-   "ok": 40,
+   "ok": 41,
    "failed": 1,
    "timeout": 0,
    "skipped": 0,
@@ -4697,6 +4697,7 @@
      "kind": "bound",
      "measured": 0.00412,
      "target": 0.05,
+     "e4_gci": 0.0108386,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -4767,6 +4768,7 @@
      "kind": "bound",
      "measured": 0.013928,
      "target": 0.02,
+     "e4_gci": 0.037944,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -4778,6 +4780,7 @@
      "kind": "bound",
      "measured": 0.0875298,
      "target": 0.1,
+     "e4_gci": 0.0295579,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -4800,6 +4803,7 @@
      "kind": "bound",
      "measured": 0.0134,
      "target": 0.02,
+     "e4_gci": 0.034128,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -4811,6 +4815,7 @@
      "kind": "bound",
      "measured": 0.0853408,
      "target": 0.1,
+     "e4_gci": 0.0339316,
      "target_source": "future_phase_gates",
      "op": "<="
     },
@@ -10065,6 +10070,268 @@
     "failing": []
    },
    "checks": []
+  },
+  {
+   "id": "solution_verification",
+   "title": "Formal 3-grid solution verification (p~, mixed extrapolation, Roache GCI E4, iterative & temporal sensitivity)",
+   "solver": "multi",
+   "script": "scripts/validate_solution_verification.py",
+   "run": {
+    "status": "ok",
+    "started_utc": "2026-12-29T21:26:13Z",
+    "git_sha": "53e9dbcaa83e9458e7326a4503a509c24dfcf629",
+    "sources_dirty": true,
+    "sources_digest": "56c140079be3aeb58ec7",
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+    "lam_bin_pinned": true,
+    "wall_s": 209.9,
+    "exit_code": 0,
+    "command": "python3 scripts/validate_solution_verification.py --backend c --json-out validation/results/scorecard/raw/solution_verification.json",
+    "host": "Apple M4 Max"
+   },
+   "status_lines": {
+    "pass": 13,
+    "fail": 0,
+    "failing": []
+   },
+   "checks": [
+    {
+     "id": "hullwave.iz.fine",
+     "label": "lam_hullwave sphere dipole integral I_z (h = 0.015 m)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 0.041743,
+     "reference": 0.0418879,
+     "error": -0.00346007,
+     "target": 0.02,
+     "e4_gci": 0.00246314,
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
+     "id": "hullwave.iz.order",
+     "label": "lam_hullwave sphere dipole I_z 3-grid observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.41257,
+     "target": 1.5,
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hullwave.l2.order",
+     "label": "lam_hullwave cut-cell Laplace L2 3-grid observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.31646,
+     "target": 1.5,
+     "e4_gci": 0.00166269,
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hullwave.iter_sens",
+     "label": "lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 3.88988e-08,
+     "target": 0.0001,
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
+     "id": "les.tgv.ek.fine",
+     "label": "lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 0.123612,
+     "reference": 0.123909,
+     "error": -0.00239573,
+     "target": 0.02,
+     "e4_gci": 0.00359369,
+     "solver": "les",
+     "op": "<="
+    },
+    {
+     "id": "les.tgv.ek.order",
+     "label": "lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.14101,
+     "target": 1.5,
+     "solver": "les",
+     "op": ">="
+    },
+    {
+     "id": "les.tgv.enst.fine",
+     "label": "lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 0.5526,
+     "reference": 0.568721,
+     "error": -0.0283459,
+     "target": 0.05,
+     "e4_gci": 0.0549464,
+     "solver": "les",
+     "op": "<="
+    },
+    {
+     "id": "les.tgv.enst.order",
+     "label": "lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.34712,
+     "target": 1.0,
+     "solver": "les",
+     "op": ">="
+    },
+    {
+     "id": "interfoam.wave.etot.retention",
+     "label": "lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 1.00883,
+     "reference": 1.0,
+     "error": 0.00882644,
+     "target": 0.05,
+     "e4_gci": 0.0386898,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "interfoam.wave.etot.e4",
+     "label": "lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0386898,
+     "target": 0.1,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "interfoam.wave.ke.e4",
+     "label": "lam_interfoam standing wave KE 3-grid GCI bound E4 (rel)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0339038,
+     "target": 0.15,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "interfoam.wave.iter_sens",
+     "label": "lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.000141367,
+     "target": 0.02,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "interfoam.wave.temp_sens",
+     "label": "lam_interfoam temporal sensitivity (dt vs dt/2, E_tot)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0011073,
+     "target": 0.02,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "interfoam.wave.vol_drift",
+     "label": "lam_interfoam max VOF volume drift across grids & sensitivity runs",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.10962e-05,
+     "target": 0.0001,
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.etot.retention",
+     "label": "lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 0.967185,
+     "reference": 1.0,
+     "error": -0.0328148,
+     "target": 0.05,
+     "e4_gci": 0.0309265,
+     "solver": "seakeeping",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.etot.e4",
+     "label": "lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0309265,
+     "target": 0.1,
+     "solver": "seakeeping",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.ke.e4",
+     "label": "lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0240975,
+     "target": 0.15,
+     "solver": "seakeeping",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.iter_sens",
+     "label": "lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.000127172,
+     "target": 0.02,
+     "solver": "seakeeping",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.temp_sens",
+     "label": "lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.000735922,
+     "target": 0.02,
+     "solver": "seakeeping",
+     "op": "<="
+    },
+    {
+     "id": "seakeeping.wave.vol_drift",
+     "label": "lam_seakeeping max VOF volume drift across grids & sensitivity runs",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 5.69168e-05,
+     "target": 0.0001,
+     "solver": "seakeeping",
+     "op": "<="
+    }
+   ]
   }
  ]
 }

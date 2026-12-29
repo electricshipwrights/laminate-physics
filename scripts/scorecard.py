@@ -737,14 +737,40 @@ def _md_cell(text: str) -> str:
     return " ".join(text.splitlines()).replace("|", r"\|")
 
 
+def _e4_bound(c: dict) -> str:
+    """Format deterministic numerical bias bounds E4 (Roache GCI / grid-shift spread)."""
+    parts: list[str] = []
+    for key, tag in (("e4_gci", "GCI"), ("e4_shift_spread", "shift")):
+        val = c.get(key)
+        if val is None:
+            continue
+        if c["kind"] == "rel":
+            parts.append(f"{tag} ±{_num(100 * val)}%")
+        elif c.get("units") == "%":
+            parts.append(f"{tag} ±{_num(val)}%")
+        else:
+            parts.append(f"{tag} ±{_num(val)}")
+    return "; ".join(parts)
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
     plain = [c for c in checks if not c.get("variant")]
     if plain:
-        out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
-        for c in plain:
-            units = f" {c['units']}" if c.get("units") else ""
-            out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
+        has_e4 = any(c.get("e4_gci") is not None or c.get("e4_shift_spread") is not None for c in plain)
+        if has_e4:
+            out += ["| Check | Measured | Reference | Error | Target | E4 bound | |", "|---|---:|---:|---:|---:|---:|---|"]
+            for c in plain:
+                units = f" {c['units']}" if c.get("units") else ""
+                out.append(
+                    f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | "
+                    f"{_err(c)} | {_target(c)} | {_e4_bound(c)} | {_MARK[c['status']]} |"
+                )
+        else:
+            out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
+            for c in plain:
+                units = f" {c['units']}" if c.get("units") else ""
+                out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
     groups = _variant_groups(checks)
     if groups:
         variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))

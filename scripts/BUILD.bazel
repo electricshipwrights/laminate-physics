@@ -238,6 +238,15 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_vv_convergence",
+    script = "test_vv_convergence.py",
+    data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
     name = "test_multifidelity_phase4",
     script = "test_multifidelity_phase4.py",
     data = [":all_scripts"],
