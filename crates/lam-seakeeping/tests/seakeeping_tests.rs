@@ -415,11 +415,13 @@ fn seakeeping_wave_tank_still_water_and_mass_conservation() {
         water_layers: 3,
         u_inf: 0.0,
         wave: WaveTankWaveSpec::default(),
+        irregular_sea: None,
         cg0: [0.0, 0.0, 100.0],
         demihull_offset: 0.0,
         use_pcg: false,
         wave_sponges: false,
         free_heave_pitch: None,
+        free_heave_pitch_auto: false,
     };
     let (res_still, _) = solver
         .run_simulation(&hull_parked, &cfg_still, 3)
@@ -446,11 +448,13 @@ fn seakeeping_wave_tank_still_water_and_mass_conservation() {
             direction_deg: 0.0,
             ramp_s: 0.02,
         },
+        irregular_sea: None,
         cg0: [0.0, 0.0, 0.0],
         demihull_offset: 0.0,
         use_pcg: false,
         wave_sponges: true,
         free_heave_pitch: None,
+        free_heave_pitch_auto: false,
     };
     let (res_wave, tbl_wave) = solver
         .run_simulation(&WaveTankHullKind::Brick(cube), &cfg_wave, 5)
@@ -462,4 +466,90 @@ fn seakeeping_wave_tank_still_water_and_mass_conservation() {
         res_wave.mean_fz_n
     );
     assert_eq!(res_wave.total_clip_hits, 0.0);
+}
+
+#[test]
+fn seakeeping_stretched_stage2_hybrid_and_projection() {
+    use lam_seakeeping::{
+        StretchedTankGrid, StretchedWaveTankConfig, compute_sigma_grad_phi, measure_settling_step,
+        project_hullwave_to_vof_ic,
+    };
+
+    // 1. Exact sigma-grid grad(phi) on linear analytic field
+    let xw: Vec<f64> = (0..7).map(|i| -1.5 + 0.5 * (i as f64)).collect();
+    let yw: Vec<f64> = (0..5).map(|j| -1.0 + 0.5 * (j as f64)).collect();
+    let sigw: Vec<f64> = (0..6).map(|k| -1.0 + 0.2 * (k as f64)).collect();
+    let h_hw = 2.0;
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+    let mut eta = vec![0.0; nx * ny];
+    let mut phi = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        for (iy, &y) in yw.iter().enumerate() {
+            let e = 0.04 * x - 0.02 * y;
+            eta[ix * ny + iy] = e;
+            let h_tot = h_hw + e;
+            for (iz, &s) in sigw.iter().enumerate() {
+                let z = e + s * h_tot;
+                phi[(ix * ny + iy) * nz + iz] = 2.0 * x - 3.0 * y + 5.0 * z;
+            }
+        }
+    }
+    let (ux, uy, uz) = compute_sigma_grad_phi(&xw, &yw, &sigw, h_hw, &eta, &phi).unwrap();
+    for k in 0..(nx * ny * nz) {
+        assert!((ux[k] - 2.0).abs() < 1.0e-10);
+        assert!((uy[k] + 3.0).abs() < 1.0e-10);
+        assert!((uz[k] - 5.0).abs() < 1.0e-10);
+    }
+
+    // 2. Build stretched VOF grid + warm-start projection + run Stage-2 Hybrid stretched kernels
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let solver = SeakeepingWaveTankSolver::new(&rt).expect("wave tank solver");
+    let cube = build_guide_coarse_cube_brick();
+    let tank = StretchedTankGrid::build(
+        20, 10, 12, -0.5, 0.7, 0.12, 0.35, 0.12, -0.35, 0.20, 0.10, 3, 2,
+    )
+    .expect("stretched grid");
+    let ws = project_hullwave_to_vof_ic(
+        &xw,
+        &yw,
+        &sigw,
+        tank.water_depth,
+        &vec![0.015; nx * ny],
+        &vec![0.0; nx * ny * nz],
+        0.5,
+        &tank,
+        -0.005,
+        0.01,
+        true,
+        1.25,
+        0.08,
+    )
+    .expect("warm start projection");
+    assert_eq!(ws.alpha0.len(), tank.nx * tank.ny * tank.nz);
+
+    let mut cfg = StretchedWaveTankConfig::auto_for_brick(&cube, [20, 10, 12], 0.5, Some(0.12));
+    cfg.dt = Some(0.004);
+    cfg.free_heave_pitch_auto = true;
+    cfg.tare_static = true;
+    cfg.use_hybrid = true;
+
+    let (res, tbl, vf, wf) = solver
+        .run_stretched_simulation_with_field(&cube, &tank, &cfg, Some(&ws), 4)
+        .expect("stretched hybrid run");
+    assert_eq!(tbl.rows.len(), 4);
+    assert_eq!(vf.xs.len(), 20);
+    assert!(wf.nx > 0 && wf.ny > 0);
+    assert!(
+        res.mean_fz_n > 100.0,
+        "expected positive upward buoyancy in Stage-2 stretched hybrid tank, got {}",
+        res.mean_fz_n
+    );
+    assert!(res.mass_conservation_rel_err < 0.05);
+
+    // 3. Settling-step metric sanity
+    let mut series = vec![10.0; 80];
+    for v in &mut series[..15] {
+        *v = 14.0;
+    }
+    assert!(measure_settling_step(&series, 0.03, 0.25, 10) <= 30);
 }

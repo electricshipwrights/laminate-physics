@@ -385,7 +385,7 @@ def main():
             ],
             "out": jflt(j2, False),
         }
-        return t1, t2
+        return t1, t2, (grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m, b_pool, b_slots, b_coarse, b_meta)
 
     brick_sp = bake_surface_piercing_hull_brick(a=0.42, b=0.31, c=0.34)
     print(f"Surface-piercing hull brick: pool={brick_sp['pool_f64'].size}, slots={brick_sp['slots'].size}, coarse={brick_sp['coarse_f64'].size}")
@@ -402,7 +402,7 @@ def main():
             print(f"Submerged sphere brick: pool={brick_sub['pool_f64'].size}, slots={brick_sub['slots'].size}, coarse={brick_sub['coarse_f64'].size}")
 
             # Case 0: Submerged sphere (7x6x6, N=252, NF=42; offset cg.y=0.011 away from y=0 coarse-brick clamp)
-            t1_sub, t2_sub = build_case(
+            t1_sub, t2_sub, _ = build_case(
                 "submerged-sphere", brick_sub, (0.017, 0.011, -0.393),
                 np.linspace(-1.2, 1.0, 7), np.linspace(-0.65, 0.65, 6), np.linspace(-1.0, 0.0, 6),
                 h_depth=0.80, u_frame=1.05, upwind=1.0, beta_mix=0.65,
@@ -414,7 +414,7 @@ def main():
             # Case 1: Surface-piercing hull on stretched 7x6x6 tank (N=252, NF=42):
             # exercises 6 dry waterplane nodes (sMask == 0), 2 interior solid nodes (act == 0),
             # off-S harmonic fill + Kelvin recombination, active-neighbor one-sided FD, and GCL stretched grid!
-            t1_sp, t2_sp = build_case(
+            t1_sp, t2_sp, sp_arrs = build_case(
                 "surface-piercing-hull", brick_sp, (0.017, 0.013, -0.013),
                 x_sp, y_sp, sig_sp,
                 h_depth=0.80, u_frame=0.65, upwind=1.0, beta_mix=0.50,
@@ -422,6 +422,42 @@ def main():
                 pcg_tol=1e-11, pcg_max_it=300, conv_tol=1e-10, conv_max_it=150,
                 w_fz=0.15, w_my=0.25, runner=runner,
             )
+
+            # Forward field-export fixture for `hw_steady_wave_fields_f64`
+            (g_c, fs_c, x_c, wsig_c, A_c, k_inv_c, Vy_c, Vyinv_c, nu_m_c, bp_c, bs_c, bc_c, bm_c) = sp_arrs
+            Nx0, Ny0, Nz0 = len(x_sp), len(y_sp), len(sig_sp)
+            N0, NF0 = Nx0 * Ny0 * Nz0, Nx0 * Ny0
+            f0_out, _, _, flt0f = runner.run(
+                "hw_steady_wave_fields_f64",
+                [
+                    g_c, fs_c, np.zeros((NF0, 2), dtype=np.float64), x_c,
+                    np.array(wsig_c), A_c.ravel(), k_inv_c.ravel(), Vy_c.ravel(), Vyinv_c.ravel(), nu_m_c,
+                    np.array([0.80]), np.array([RHO]), np.array([GRAV]), np.array([0.65]),
+                    np.array([1.0]), np.array([0.50]),
+                    np.array([Nx0, Ny0, Nz0]), np.array([1e-11]), np.array([300]),
+                    np.array([1e-10]), np.array([150]),
+                    bp_c, bs_c, bc_c, bm_c,
+                ],
+                dict(
+                    N=N0, NX=Nx0, NY=Ny0, NF=NF0,
+                    NX2=Nx0 * Nx0, NY2=Ny0 * Ny0, NXXY=Ny0 * Nx0 * Nx0,
+                    P=len(bp_c), S=len(bs_c), C=len(bc_c),
+                ),
+            )
+            assert flt0f == 0 and len(f0_out) == 2 * NF0 + N0 + 3, f"hw_steady_wave_fields_f64 failed flt=0x{flt0f:x} len={len(f0_out)}"
+            u0_f = f0_out[: 2 * NF0].reshape((NF0, 2))
+            phi0_f = f0_out[2 * NF0 : 2 * NF0 + N0]
+            frc0_f = f0_out[2 * NF0 + N0 : 2 * NF0 + N0 + 3]
+            t2_fields = {
+                "in": t2_sp["in"][:21] + t2_sp["in"][23:],
+                "out": rtuple(
+                    rtuple(
+                        [jcplx(float(u0_f[i, 0]), float(u0_f[i, 1]), False) for i in range(NF0)],
+                        encode_float_buf(phi0_f, False),
+                    ),
+                    jvec3(frc0_f, False),
+                ),
+            }
 
             problems_0dof = [
                 {
@@ -455,6 +491,11 @@ def main():
                         True, False, True, False, True, True,
                     ],
                     "tests": [t2_sp],
+                },
+                {
+                    "id": "hw_steady_wave_fields_f64",
+                    "tol": 1.0e-8,
+                    "tests": [t2_fields],
                 },
             ]
             out_path = os.path.join(ROOT, "lam_hullwave", "problems_grad.json")
@@ -620,6 +661,40 @@ def main():
                 ],
                 "out": jflt(j4, False),
             }
+            # Forward field-export fixture for `hw_steady_2dof_fields_f64`
+            f2_out, _, _, flt2f = runner_2dof.run(
+                "hw_steady_2dof_fields_f64",
+                [
+                    grid_sp, fs_sp, np.zeros((NF, 2), dtype=np.float64), np.array([0.0, 0.0]), x_sp,
+                    np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
+                    np.array([0.80]), np.array([RHO]), np.array([GRAV]), np.array([0.65]),
+                    np.array([1.0]), np.array([0.50]),
+                    np.array([mass_sp]), np.array([awp_sp]), np.array([il_sp]),
+                    np.array([Nx, Ny, Nz]), np.array([1e-11]), np.array([300]),
+                    np.array([1e-10]), np.array([150]),
+                    b_pool, b_slots, b_coarse, b_meta,
+                ],
+                dict(
+                    N=N, NX=Nx, NY=Ny, NF=NF,
+                    NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
+                    P=len(b_pool), S=len(b_slots), C=len(b_coarse),
+                ),
+            )
+            assert flt2f == 0 and len(f2_out) == 2 * NF + N + 3, f"hw_steady_2dof_fields_f64 failed flt=0x{flt2f:x} len={len(f2_out)}"
+            u2_f = f2_out[: 2 * NF].reshape((NF, 2))
+            phi2_f = f2_out[2 * NF : 2 * NF + N]
+            out2_f = f2_out[2 * NF + N : 2 * NF + N + 3]
+            t3_fields = {
+                "in": t3_sp["in"][:25] + t3_sp["in"][27:],
+                "out": rtuple(
+                    rtuple(
+                        [jcplx(float(u2_f[i, 0]), float(u2_f[i, 1]), False) for i in range(NF)],
+                        encode_float_buf(phi2_f, False),
+                    ),
+                    jvec3(out2_f, False),
+                ),
+            }
+
             problems_2dof = [
                 {
                     "id": "hw_grad_steady_2dof_wave_drag_f64",
@@ -654,6 +729,11 @@ def main():
                         True, False, True, False, True, True,
                     ],
                     "tests": [t4_tr],
+                },
+                {
+                    "id": "hw_steady_2dof_fields_f64",
+                    "tol": 1.0e-8,
+                    "tests": [t3_fields],
                 },
             ]
             out_2dof = os.path.join(ROOT, "lam_hullwave", "problems_grad_2dof.json")

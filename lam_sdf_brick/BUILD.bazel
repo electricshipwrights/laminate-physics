@@ -39,6 +39,7 @@ lam_corpus(
     problems = "problems_mesh_bake.json",
     deps = [
         "//stdlib:core",
+        "//stdlib:mesh",
         "//stdlib:vec",
     ],
     has_grad = False,

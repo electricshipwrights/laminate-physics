@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, WaveFieldArtifact};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -401,6 +401,18 @@ pub struct HydrofoilPolarSummary {
     pub points: Vec<HydrofoilPolarPoint>,
 }
 
+/// Per-frame snapshot emitted by [`InterfoamSolver::run_dambreak_with_frames`] and
+/// [`InterfoamSolver::run_sdf_towing_tank_with_frames`] for live APNG/MP4/storyboard
+/// rendering or `.field.json` / `.wave.json` snapshot export.
+#[derive(Clone, Debug)]
+pub struct InterfoamFrameSnapshot {
+    pub step: usize,
+    pub t_s: f64,
+    pub z_ref: f64,
+    pub field: VolumeFieldArtifact,
+    pub wave: Option<WaveFieldArtifact>,
+}
+
 // -----------------------------------------------------------------------------
 // Rectilinear Stretched-Grid Utilities (`scripts/stretched_grid.py`)
 // -----------------------------------------------------------------------------
@@ -761,6 +773,48 @@ impl InterfoamSolver {
         &self,
         cfg: &DambreakConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        let mut noop = |_snap: InterfoamFrameSnapshot| Ok(());
+        let (summary, table, _) = self.run_dambreak_impl(cfg, false, 0, &mut noop)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_dambreak` and also captures the final 3D [`VolumeFieldArtifact`] (`alpha`, `p_rgh`,
+    /// `nu_t`, `bc`, `velocity`, `u_mag`, `vorticity_mag`).
+    pub fn run_dambreak_with_field(
+        &self,
+        cfg: &DambreakConfig,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let mut noop = |_snap: InterfoamFrameSnapshot| Ok(());
+        let (summary, table, field) = self.run_dambreak_impl(cfg, true, 0, &mut noop)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    /// Runs `run_dambreak`, invoking `on_frame` every `frame_every` steps (and on the final step)
+    /// with the full 3D [`VolumeFieldArtifact`] and extracted free-surface [`WaveFieldArtifact`].
+    pub fn run_dambreak_with_frames<F>(
+        &self,
+        cfg: &DambreakConfig,
+        frame_every: usize,
+        mut on_frame: F,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String>
+    where
+        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
+    {
+        let stride = frame_every.max(1);
+        let (summary, table, field) = self.run_dambreak_impl(cfg, true, stride, &mut on_frame)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_dambreak_impl<F>(
+        &self,
+        cfg: &DambreakConfig,
+        capture_field: bool,
+        frame_every: usize,
+        on_frame: &mut F,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String>
+    where
+        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
+    {
         if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
             return Err(format!("dambreak `dx` must be finite and positive (got {})", cfg.dx));
         }
@@ -876,6 +930,42 @@ impl InterfoamSolver {
         let mut vel_clips = c0.vel_clip_hits;
         let mut vof_clips = c0.vof_clip_hits;
 
+        let [nx, ny, nz] = dims;
+        let x_off = match cfg.preset {
+            DambreakPreset::Marin => -0.5 * dx,
+            DambreakPreset::FallingBlock => 0.5 * dx,
+        };
+        let xs_axis: Vec<f64> = (0..nx).map(|i| x_off + (i as f64) * dx).collect();
+        let ys_axis: Vec<f64> = (0..ny).map(|j| x_off + (j as f64) * dx).collect();
+        let zs_axis: Vec<f64> = (0..nz).map(|k| x_off + (k as f64) * dx).collect();
+        let extract_field = |g: &Buffer<ifg::Tuple2>| -> VolumeFieldArtifact {
+            let mut vf = unpack_block_volume_field(
+                "interfoam_dambreak",
+                xs_axis.clone(),
+                ys_axis.clone(),
+                zs_axis.clone(),
+                &g.to_vec(),
+            );
+            vf.compute_derived_velocity_fields();
+            vf
+        };
+
+        let mut last_captured_field: Option<VolumeFieldArtifact> = None;
+        if frame_every > 0 && cfg.steps == 0 {
+            let vf = extract_field(&grid);
+            let wf = vf.extract_wave_field(0.0, false).ok();
+            if capture_field {
+                last_captured_field = Some(vf.clone());
+            }
+            on_frame(InterfoamFrameSnapshot {
+                step: 0,
+                t_s: 0.0,
+                z_ref: 0.0,
+                field: vf,
+                wave: wf,
+            })?;
+        }
+
         for step in 1..=cfg.steps {
             grid = self
                 .kernels
@@ -905,6 +995,20 @@ impl InterfoamSolver {
                 vel_clips += cd.vel_clip_hits;
                 vof_clips += cd.vof_clip_hits;
                 push_row(step, f_last, cd);
+            }
+            if frame_every > 0 && (step % frame_every == 0 || step == cfg.steps) {
+                let vf = extract_field(&grid);
+                let wf = vf.extract_wave_field(0.0, false).ok();
+                if capture_field && step == cfg.steps {
+                    last_captured_field = Some(vf.clone());
+                }
+                on_frame(InterfoamFrameSnapshot {
+                    step,
+                    t_s: (step as f64) * dt,
+                    z_ref: 0.0,
+                    field: vf,
+                    wave: wf,
+                })?;
             }
         }
 
@@ -962,7 +1066,15 @@ impl InterfoamSolver {
             rows,
             summary: tbl_sum,
         };
-        Ok((summary, table))
+        let field = if capture_field {
+            Some(match last_captured_field {
+                Some(vf) => vf,
+                None => extract_field(&grid),
+            })
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     /// Runs a sharp-GCIBM SDF two-phase towing-tank simulation (`if0_sdf_{stretched_,}two_level_*` +
@@ -972,6 +1084,53 @@ impl InterfoamSolver {
         body: &InterfoamBodyKind,
         cfg: &SdfTowingTankConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        let mut noop = |_snap: InterfoamFrameSnapshot| Ok(());
+        let (summary, table, _) = self.run_sdf_towing_tank_impl(body, cfg, false, 0, &mut noop)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_sdf_towing_tank` and also captures the final 3D [`VolumeFieldArtifact`] on the
+    /// exact uniform or stretched rectilinear grid.
+    pub fn run_sdf_towing_tank_with_field(
+        &self,
+        body: &InterfoamBodyKind,
+        cfg: &SdfTowingTankConfig,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let mut noop = |_snap: InterfoamFrameSnapshot| Ok(());
+        let (summary, table, field) = self.run_sdf_towing_tank_impl(body, cfg, true, 0, &mut noop)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    /// Runs `run_sdf_towing_tank` (uniform or stretched), invoking `on_frame` every `frame_every`
+    /// steps (and on the final step) with the 3D [`VolumeFieldArtifact`] and free-surface
+    /// [`WaveFieldArtifact`] (when free-surface VOF is active).
+    pub fn run_sdf_towing_tank_with_frames<F>(
+        &self,
+        body: &InterfoamBodyKind,
+        cfg: &SdfTowingTankConfig,
+        frame_every: usize,
+        mut on_frame: F,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String>
+    where
+        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
+    {
+        let stride = frame_every.max(1);
+        let (summary, table, field) =
+            self.run_sdf_towing_tank_impl(body, cfg, true, stride, &mut on_frame)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_sdf_towing_tank_impl<F>(
+        &self,
+        body: &InterfoamBodyKind,
+        cfg: &SdfTowingTankConfig,
+        capture_field: bool,
+        frame_every: usize,
+        on_frame: &mut F,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String>
+    where
+        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
+    {
         if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
             return Err(format!("towing-tank `dx` must be finite and positive (got {})", cfg.dx));
         }
@@ -991,7 +1150,13 @@ impl InterfoamSolver {
             );
         }
         if cfg.stretched {
-            return self.run_sdf_towing_tank_stretched(body, cfg);
+            return self.run_sdf_towing_tank_stretched_impl(
+                body,
+                cfg,
+                capture_field,
+                frame_every,
+                on_frame,
+            );
         }
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
@@ -1079,6 +1244,48 @@ impl InterfoamSolver {
         let mut vel_clips = c0.vel_clip_hits;
         let mut vof_clips = c0.vof_clip_hits;
 
+        let xs_axis: Vec<f64> = (0..nx)
+            .map(|i| cfg.grid_origin[0] + ((i as f64) + 0.5) * cfg.dx)
+            .collect();
+        let ys_axis: Vec<f64> = (0..ny)
+            .map(|j| cfg.grid_origin[1] + ((j as f64) + 0.5) * cfg.dx)
+            .collect();
+        let zs_axis: Vec<f64> = (0..nz)
+            .map(|k| cfg.grid_origin[2] + ((k as f64) + 0.5) * cfg.dx)
+            .collect();
+        let extract_field = |g: &Buffer<ifg::Tuple2_7>| -> VolumeFieldArtifact {
+            let mut vf = unpack_sdf_volume_field(
+                "interfoam_sdf_towing_tank",
+                xs_axis.clone(),
+                ys_axis.clone(),
+                zs_axis.clone(),
+                &g.to_vec(),
+                cfg.cavitation.is_some(),
+            );
+            vf.compute_derived_velocity_fields();
+            vf
+        };
+
+        let mut last_captured_field: Option<VolumeFieldArtifact> = None;
+        if frame_every > 0 && cfg.steps == 0 {
+            let vf = extract_field(&grid);
+            let wf = if closed_submerged {
+                None
+            } else {
+                vf.extract_wave_field(cfg.z_ref, false).ok()
+            };
+            if capture_field {
+                last_captured_field = Some(vf.clone());
+            }
+            on_frame(InterfoamFrameSnapshot {
+                step: 0,
+                t_s: 0.0,
+                z_ref: cfg.z_ref,
+                field: vf,
+                wave: wf,
+            })?;
+        }
+
         for step in 1..=cfg.steps {
             self.step_uniform_sdf(
                 &mut grid,
@@ -1098,6 +1305,24 @@ impl InterfoamSolver {
                 vel_clips += cd.vel_clip_hits;
                 vof_clips += cd.vof_clip_hits;
                 push_towing_row(&mut cols, step, cfg.dt, f_last, cd, f_rest.fz_n);
+            }
+            if frame_every > 0 && (step % frame_every == 0 || step == cfg.steps) {
+                let vf = extract_field(&grid);
+                let wf = if closed_submerged {
+                    None
+                } else {
+                    vf.extract_wave_field(cfg.z_ref, false).ok()
+                };
+                if capture_field && step == cfg.steps {
+                    last_captured_field = Some(vf.clone());
+                }
+                on_frame(InterfoamFrameSnapshot {
+                    step,
+                    t_s: (step as f64) * cfg.dt,
+                    z_ref: cfg.z_ref,
+                    field: vf,
+                    wave: wf,
+                })?;
             }
         }
 
@@ -1125,14 +1350,28 @@ impl InterfoamSolver {
             vof_clip_hits: vof_clips,
         };
         let table = make_towing_table("interfoam_sdf_towing_tank", cols, &summary);
-        Ok((summary, table))
+        let field = if capture_field {
+            Some(match last_captured_field {
+                Some(vf) => vf,
+                None => extract_field(&grid),
+            })
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
-    fn run_sdf_towing_tank_stretched(
+    fn run_sdf_towing_tank_stretched_impl<F>(
         &self,
         body: &InterfoamBodyKind,
         cfg: &SdfTowingTankConfig,
-    ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        capture_field: bool,
+        frame_every: usize,
+        on_frame: &mut F,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String>
+    where
+        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
+    {
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
         let lx = (nx as f64) * cfg.dx;
@@ -1249,7 +1488,7 @@ impl InterfoamSolver {
                     };
                     let u0 = if is_fl || is_atm { cfg.u_inf } else { 0.0 };
                     let nu_t = if is_fl { 1.0e-5 } else { 0.0 };
-                    init_cells.push(ifg::Tuple2_10 {
+                    init_cells.push(ifg::Tuple2_11 {
                         _1: make_sdf_cell(
                             alpha,
                             nu_t,
@@ -1287,6 +1526,41 @@ impl InterfoamSolver {
         let mut max_co = c0.max_courant;
         let mut vel_clips = c0.vel_clip_hits;
         let mut vof_clips = c0.vof_clip_hits;
+        let closed_submerged = matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
+        let extract_field = |g: &Buffer<ifg::Tuple2_11>| -> VolumeFieldArtifact {
+            let cells: Vec<ifg::Tuple2_7> = g.to_vec().into_iter().map(|sc| sc._1).collect();
+            let mut vf = unpack_sdf_volume_field(
+                "interfoam_sdf_stretched_towing_tank",
+                sgrid_geom.cx.clone(),
+                sgrid_geom.cy.clone(),
+                sgrid_geom.cz.clone(),
+                &cells,
+                false,
+            );
+            vf.compute_derived_velocity_fields();
+            vf
+        };
+
+        let mut last_captured_field: Option<VolumeFieldArtifact> = None;
+        if frame_every > 0 && cfg.steps == 0 {
+            let vf = extract_field(&grid);
+            let wf = if closed_submerged {
+                None
+            } else {
+                vf.extract_wave_field(cfg.z_ref, false).ok()
+            };
+            if capture_field {
+                last_captured_field = Some(vf.clone());
+            }
+            on_frame(InterfoamFrameSnapshot {
+                step: 0,
+                t_s: 0.0,
+                z_ref: cfg.z_ref,
+                field: vf,
+                wave: wf,
+            })?;
+        }
+
         for step in 1..=cfg.steps {
             self.step_stretched_sdf(
                 &mut grid,
@@ -1305,6 +1579,24 @@ impl InterfoamSolver {
                 vel_clips += cd.vel_clip_hits;
                 vof_clips += cd.vof_clip_hits;
                 push_towing_row(&mut cols, step, cfg.dt, f_last, cd, f_rest.fz_n);
+            }
+            if frame_every > 0 && (step % frame_every == 0 || step == cfg.steps) {
+                let vf = extract_field(&grid);
+                let wf = if closed_submerged {
+                    None
+                } else {
+                    vf.extract_wave_field(cfg.z_ref, false).ok()
+                };
+                if capture_field && step == cfg.steps {
+                    last_captured_field = Some(vf.clone());
+                }
+                on_frame(InterfoamFrameSnapshot {
+                    step,
+                    t_s: (step as f64) * cfg.dt,
+                    z_ref: cfg.z_ref,
+                    field: vf,
+                    wave: wf,
+                })?;
             }
         }
 
@@ -1332,7 +1624,15 @@ impl InterfoamSolver {
             vof_clip_hits: vof_clips,
         };
         let table = make_towing_table("interfoam_sdf_stretched_towing_tank", cols, &summary);
-        Ok((summary, table))
+        let field = if capture_field {
+            Some(match last_captured_field {
+                Some(vf) => vf,
+                None => extract_field(&grid),
+            })
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     /// Sweeps a 3D submerged water-tunnel viscous hydrofoil angle-of-attack polar
@@ -1494,7 +1794,7 @@ impl InterfoamSolver {
                             sp
                         };
                         let fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                        base_cells.push(ifg::Tuple2_10 {
+                        base_cells.push(ifg::Tuple2_11 {
                             _1: make_sdf_cell(
                                 fl,
                                 1.0e-5 * fl,
@@ -1843,12 +2143,12 @@ impl InterfoamSolver {
 
     fn bake_stretched_sdf_geom(
         &self,
-        base_cells: &[ifg::Tuple2_10],
+        base_cells: &[ifg::Tuple2_11],
         sgrid: &StretchedGrid3D,
         z_shift: f64,
         body: &InterfoamBodyKind,
         pose: &SdfPoseSpec,
-    ) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    ) -> Result<Buffer<ifg::Tuple2_11>, String> {
         let rt = self.runtime();
         let dims = sgrid.dims();
         match body {
@@ -2020,7 +2320,7 @@ impl InterfoamSolver {
     #[allow(clippy::too_many_arguments)]
     fn step_stretched_sdf(
         &self,
-        grid: &mut Buffer<ifg::Tuple2_10>,
+        grid: &mut Buffer<ifg::Tuple2_11>,
         kw: &mut Buffer<ifg::Complex>,
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
@@ -2083,63 +2383,52 @@ impl InterfoamSolver {
     }
 
     /// Computes nose-up pressure pitching moment `M_y` [N*m] about `x = z = 0` plus wall-shear-only
-    /// `(fx_visc, fz_visc)` [N] on a uniform `IfSdfCell` grid via linear `p_rgh` rescaling.
+    /// `(fx_visc, fz_visc)` [N] on a uniform `IfSdfCell` grid using native `if6_sdf_forces_moments`.
     pub fn eval_uniform_pressure_moment_y(
         &self,
         grid: &Buffer<ifg::Tuple2_7>,
-        dims: [usize; 3],
+        _dims: [usize; 3],
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
         origin: [f64; 3],
-        dx: f64,
+        _dx: f64,
     ) -> Result<(f64, f64, f64), String> {
         let rt = self.runtime();
-        let [nx, ny, nz] = dims;
-        let orig = grid.to_vec();
-        let mut work = orig.clone();
+        let grid_origin = ifg::Vec3 {
+            x: origin[0] as f32,
+            y: origin[1] as f32,
+            z: origin[2] as f32,
+        };
+        let x_ref = ifg::Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let w_tot = self
+            .kernels
+            .if6_sdf_forces_moments(grid, dims_raw, if_cfg, grid_origin, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        // 1. p_rgh = 0 -> pure Spalding wall-shear force `(fx_v, fz_v)`.
+        // p_rgh = 0 -> pure Spalding wall-shear wrench `(fx_v, fz_v, my_v)`.
+        let mut work = grid.to_vec();
         for c in &mut work {
             c._2._2._1.x = 0.0;
         }
         let g0 = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let f_visc = self.read_sdf_forces(&g0, dims_raw, if_cfg)?;
+        let w_visc = self
+            .kernels
+            .if6_sdf_forces_moments(&g0, dims_raw, if_cfg, grid_origin, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        // 2. p_rgh = p * x_c -> `sum(x_c * fz_p) + fz_v`.
-        for ix in 0..nx {
-            let xc = (origin[0] + ((ix as f64) + 0.5) * dx) as f32;
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._2._2._1.x = orig[idx]._2._2._1.x * xc;
-                }
-            }
-        }
-        let gx = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fx_res = self.read_sdf_forces(&gx, dims_raw, if_cfg)?;
-
-        // 3. p_rgh = p * z_c -> `sum(z_c * fx_p) + fx_v`.
-        for ix in 0..nx {
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let zc = (origin[2] + ((iz as f64) + 0.5) * dx) as f32;
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._2._2._1.x = orig[idx]._2._2._1.x * zc;
-                }
-            }
-        }
-        let gz_buf = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fz_res = self.read_sdf_forces(&gz_buf, dims_raw, if_cfg)?;
-
-        let my = (fz_res.fx_n - f_visc.fx_n) - (fx_res.fz_n - f_visc.fz_n);
-        Ok((my, f_visc.fx_n, f_visc.fz_n))
+        let my_p = (w_tot._2._2.y - w_visc._2._2.y) as f64;
+        Ok((my_p, w_visc._2._1.x as f64, w_visc._2._1.z as f64))
     }
 
     /// Computes nose-up pressure pitching moment `M_y` [N*m] about `x = z = 0` plus wall-shear-only
-    /// `(fx_visc, fz_visc)` [N] on a stretched `IfSdfSCell` grid.
+    /// `(fx_visc, fz_visc)` [N] on a stretched `IfSdfSCell` grid using native `if6_sdf_stretched_forces_moments`.
     pub fn eval_stretched_pressure_moment_y(
         &self,
-        grid: &Buffer<ifg::Tuple2_10>,
+        grid: &Buffer<ifg::Tuple2_11>,
         dims: [usize; 3],
         dims_raw: ifg::Tuple2_4,
         if_cfg: ifg::Tuple2_6,
@@ -2148,41 +2437,42 @@ impl InterfoamSolver {
     ) -> Result<(f64, f64, f64), String> {
         let rt = self.runtime();
         let [nx, ny, nz] = dims;
-        let orig = grid.to_vec();
-        let mut work = orig.clone();
+        let mut pos_vec = Vec::with_capacity(nx * ny * nz);
+        for &x in cx.iter().take(nx) {
+            let xf = x as f32;
+            for _ in 0..ny {
+                for &z in cz.iter().take(nz) {
+                    pos_vec.push(ifg::Vec3 {
+                        x: xf,
+                        y: 0.0,
+                        z: z as f32,
+                    });
+                }
+            }
+        }
+        let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
+        let x_ref = ifg::Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let w_tot = self
+            .kernels
+            .if6_sdf_stretched_forces_moments(grid, &pos_buf, dims_raw, if_cfg, x_ref)
+            .map_err(|e| e.to_string())?;
 
+        let mut work = grid.to_vec();
         for c in &mut work {
             c._1._2._2._1.x = 0.0;
         }
         let g0 = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let f_visc = self.read_stretched_forces(&g0, dims_raw, if_cfg)?;
+        let w_visc = self
+            .kernels
+            .if6_sdf_stretched_forces_moments(&g0, &pos_buf, dims_raw, if_cfg, x_ref)
+            .map_err(|e| e.to_string())?;
 
-        for ix in 0..nx {
-            let x = cx[ix] as f32;
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._1._2._2._1.x = orig[idx]._1._2._2._1.x * x;
-                }
-            }
-        }
-        let gx = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fx_res = self.read_stretched_forces(&gx, dims_raw, if_cfg)?;
-
-        for ix in 0..nx {
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let z = cz[iz] as f32;
-                    let idx = (ix * ny + iy) * nz + iz;
-                    work[idx]._1._2._2._1.x = orig[idx]._1._2._2._1.x * z;
-                }
-            }
-        }
-        let gz_buf = rt.buffer_from_slice(&work).map_err(|e| e.to_string())?;
-        let fz_res = self.read_stretched_forces(&gz_buf, dims_raw, if_cfg)?;
-
-        let my = (fz_res.fx_n - f_visc.fx_n) - (fx_res.fz_n - f_visc.fz_n);
-        Ok((my, f_visc.fx_n, f_visc.fz_n))
+        let my_p = (w_tot._2._2.y - w_visc._2._2.y) as f64;
+        Ok((my_p, w_visc._2._1.x as f64, w_visc._2._1.z as f64))
     }
 
     pub fn read_block_forces(
@@ -2239,7 +2529,7 @@ impl InterfoamSolver {
 
     pub fn read_stretched_forces(
         &self,
-        grid: &Buffer<ifg::Tuple2_10>,
+        grid: &Buffer<ifg::Tuple2_11>,
         dims: ifg::Tuple2_4,
         cfg: ifg::Tuple2_6,
     ) -> Result<InterfoamForceDiag, String> {
@@ -2254,6 +2544,106 @@ impl InterfoamSolver {
 // -----------------------------------------------------------------------------
 // Internal Packing & Stretched Foil Rasterization Helpers
 // -----------------------------------------------------------------------------
+
+fn unpack_block_volume_field(
+    name: &str,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    zs: Vec<f64>,
+    cells: &[ifg::Tuple2],
+) -> VolumeFieldArtifact {
+    let n = cells.len();
+    let mut alpha = Vec::with_capacity(n);
+    let mut nu_t = Vec::with_capacity(n);
+    let mut bc = Vec::with_capacity(n);
+    let mut p_rgh = Vec::with_capacity(n);
+    let mut velocity = Vec::with_capacity(n);
+    for c in cells {
+        alpha.push(c._1._1.re);
+        nu_t.push(c._1._1.im);
+        bc.push(c._1._2.im);
+        p_rgh.push(c._2._2.x);
+        velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
+    }
+    let mut scalars = BTreeMap::new();
+    scalars.insert("alpha".to_string(), alpha);
+    scalars.insert("p_rgh".to_string(), p_rgh);
+    scalars.insert("nu_t".to_string(), nu_t);
+    scalars.insert("bc".to_string(), bc);
+    let mut vectors = BTreeMap::new();
+    vectors.insert("velocity".to_string(), velocity);
+    VolumeFieldArtifact {
+        name: name.to_string(),
+        xs,
+        ys,
+        zs,
+        scalars,
+        vectors,
+    }
+}
+
+fn unpack_sdf_volume_field(
+    name: &str,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    zs: Vec<f64>,
+    cells: &[ifg::Tuple2_7],
+    with_cavitation: bool,
+) -> VolumeFieldArtifact {
+    let n = cells.len();
+    let mut alpha = Vec::with_capacity(n);
+    let mut nu_t = Vec::with_capacity(n);
+    let mut bc = Vec::with_capacity(n);
+    let mut phi = Vec::with_capacity(n);
+    let mut chi = Vec::with_capacity(n);
+    let mut p_rgh = Vec::with_capacity(n);
+    let mut velocity = Vec::with_capacity(n);
+    let mut alpha_v = if with_cavitation {
+        Vec::with_capacity(n)
+    } else {
+        Vec::new()
+    };
+    for c in cells {
+        let a = c._1._1._1.re;
+        let bc_v = c._1._1._2.im;
+        let phi_v = c._1._2.re;
+        alpha.push(a);
+        nu_t.push(c._1._1._1.im);
+        bc.push(bc_v);
+        phi.push(phi_v);
+        chi.push(c._1._2.im);
+        p_rgh.push(c._2._2._1.x);
+        velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
+        if with_cavitation {
+            let av = if bc_v > -0.5 && phi_v > 0.0 {
+                (1.0 - a).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            alpha_v.push(av);
+        }
+    }
+    let mut scalars = BTreeMap::new();
+    scalars.insert("alpha".to_string(), alpha);
+    scalars.insert("p_rgh".to_string(), p_rgh);
+    scalars.insert("nu_t".to_string(), nu_t);
+    scalars.insert("phi".to_string(), phi);
+    scalars.insert("chi".to_string(), chi);
+    scalars.insert("bc".to_string(), bc);
+    if with_cavitation {
+        scalars.insert("alpha_v".to_string(), alpha_v);
+    }
+    let mut vectors = BTreeMap::new();
+    vectors.insert("velocity".to_string(), velocity);
+    VolumeFieldArtifact {
+        name: name.to_string(),
+        xs,
+        ys,
+        zs,
+        scalars,
+        vectors,
+    }
+}
 
 pub fn make_block_cell(
     alpha: f64,
@@ -2385,8 +2775,8 @@ fn zero_all_vel_uniform(
 
 fn zero_solid_vel_stretched(
     rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_10>,
-) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    grid: &Buffer<ifg::Tuple2_11>,
+) -> Result<Buffer<ifg::Tuple2_11>, String> {
     let mut cells = grid.to_vec();
     for sc in &mut cells {
         if sc._1._1._2.re <= 0.0 {
@@ -2399,8 +2789,8 @@ fn zero_solid_vel_stretched(
 
 fn zero_all_vel_stretched(
     rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_10>,
-) -> Result<Buffer<ifg::Tuple2_10>, String> {
+    grid: &Buffer<ifg::Tuple2_11>,
+) -> Result<Buffer<ifg::Tuple2_11>, String> {
     let mut cells = grid.to_vec();
     for sc in &mut cells {
         sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -2408,7 +2798,7 @@ fn zero_all_vel_stretched(
     rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
 }
 
-fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_10>, dt: f64) -> InterfoamCflDiag {
+fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_11>, dt: f64) -> InterfoamCflDiag {
     let cells = grid.to_vec();
     let mut max_co = 0.0f64;
     let mut max_face_co = 0.0f64;
@@ -2513,7 +2903,7 @@ fn can_skip_csg_phi(op: i32, acc: f64, aabb_dist: f64, k: f64) -> bool {
 /// rectilinear stretched grid (`IfSdfSCell`), transforming world coordinates through `pose`
 /// and composing with any optional hull `brick` via full CSG ops `0..=5`.
 fn rasterize_foils_onto_stretched_cells(
-    cells: &mut [ifg::Tuple2_10],
+    cells: &mut [ifg::Tuple2_11],
     sgrid: &StretchedGrid3D,
     z_shift: f64,
     brick: Option<&SdfBrickArtifact>,

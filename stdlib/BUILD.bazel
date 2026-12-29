@@ -25,6 +25,12 @@ lam_library(
 )
 
 lam_library(
+    name = "mesh",
+    srcs = ["mesh.lay"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
     name = "rootfind",
     srcs = ["rootfind.lam"],
     deps = [":core"],

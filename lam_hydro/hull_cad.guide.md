@@ -82,7 +82,8 @@ propellers use `prop_cad`.
 | `hull_vbs_system_axis_f64` | fit 4 | Combines bending, stretch, constraints, the centreplane pin, round bilge and fading chine into the `N x N` system matrix for one coordinate. Call it for `axis = 0, 1, 2`. |
 | `hull_vbs_solve_f64` | fit 5, `@grad` | Solves the three systems for the control net that best matches `targets`. Returns `N` control points. Its gradient gives the sensitivity of the net to every target. |
 | `hull_vbs_eval_f64` | evaluate, `@grad` | Surface point and both tangents at each `(qU, qV)`. Use it for section curves and for station polygons for `hydrostatics`. |
-| `hull_vbs_watertight_tris_f32` | tessellate | Samples the surface on `uGrid x vGrid` and returns a closed triangle mesh of the whole hull: starboard skin, port mirror, deck, and optional flat end caps. This is the buffer to view, export and bake. |
+| `hull_vbs_watertight_tris_f32` | tessellate (`f32`) | Samples the surface on `uGrid x vGrid` and returns a closed `MeshTri[F32]` triangle mesh of the whole hull: starboard skin, port mirror, deck, and optional flat end caps. This is the buffer to view, export and bake. |
+| `hull_vbs_watertight_tris_f64` | tessellate (`f64`) | Same closed outward-CCW tessellation in `f64` (`Buf[MeshTri[F64], NT]`, taking precomputed `uSpansG`, `vSpansG` like `hull_vbs_eval_f64`), ready to pass directly into `hydrostatics` (`hydro_mesh_*`) with zero `f32` rounding. |
 | `hull_vbs_sdf_bake_f64` | signed distance | Signed distance from each point in `pts` to the spline hull itself (no faceting error), with the normal and the closest `(u, v)`. Needs a coarse mesh from `hull_vbs_watertight_tris_f32` as `signTris` to decide inside from outside. |
 | `hull_vbs_sdf_pullback_f64` | signed distance gradient | Turns `gradPhi` (the derivative of an objective with respect to `phi` at each query point) into its derivative with respect to every control point, using the hits from `hull_vbs_sdf_bake_f64`. |
 
@@ -111,10 +112,10 @@ propellers use `prop_cad`.
    section open and covers it with a flat cap.
 7. **Use the mesh.** View it with `open_view_mesh`, write it with `export_stl`, or pass it as `tris`
    to `sdf_mesh_bake` (`sdf_mesh_eval_f32` takes it unchanged) to build an SDF brick.
-8. **Hydrostatics.** `hydrostatics` wants station polygons, not a mesh. Evaluate `S` stations times
-   4 girth points (`v = 0, 1/3, 2/3, 1`) with `hull_vbs_eval_f64`, read the points, and write each
-   station as `x`, then 8 `(y, z)` vertices: keel, the three starboard points going up, their port
-   mirrors (`y` negated) coming down, and the last one repeated.
+8. **Hydrostatics.** Pass the `f64` mesh from `hull_vbs_watertight_tris_f64` straight into
+   `hydrostatics` (`hydro_mesh_eval`, `hydro_mesh_eq_2dof`, `hydro_mesh_gz_curve`,
+   `hydro_mesh_stability`), or widen the `f32` mesh from `hull_vbs_watertight_tris_f32` on GPU via
+   `hydro_mesh_widen_f32`.
 9. **Shape optimisation.** Get `phi` and hits at the nodes your flow solver needs from
    `hull_vbs_sdf_bake_f64`. After the flow solver returns the derivative of the objective with
    respect to `phi` at each node, `hull_vbs_sdf_pullback_f64` converts it to a derivative with

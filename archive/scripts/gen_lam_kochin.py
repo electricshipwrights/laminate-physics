@@ -16,7 +16,7 @@ import os
 import random
 import struct
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PI = 3.141592653589793
 DEPTH_CUTOFF = -45.0
 
@@ -397,7 +397,7 @@ def make_hydrofoil_craft_fixture(n_u_hull=16, n_v_hull=10, n_foil_span=12, n_foi
 
 
 def main():
-    out_dir = os.path.join(ROOT, "lam_kochin")
+    out_dir = os.path.join(ROOT, "archive", "lam_kochin")
     os.makedirs(out_dir, exist_ok=True)
 
     quads_full, coeffs_full, body_full, wakes_full = make_hydrofoil_craft_fixture()

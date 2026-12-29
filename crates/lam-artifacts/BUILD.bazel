@@ -1,8 +1,8 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "lam_artifacts",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/*.rs"]),
     crate_name = "lam_artifacts",
     edition = "2024",
     visibility = ["//visibility:public"],
@@ -10,5 +10,16 @@ rust_library(
         "@crates//:schemars",
         "@crates//:serde",
         "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_artifacts_test",
+    size = "small",
+    crate = ":lam_artifacts",
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
     ],
 )

@@ -1,160 +1,189 @@
 ---
-title: Hull Hydrostatics, Equilibrium and Stability
+title: Watertight Mesh Hydrostatics, SE(3) Equilibrium and Stability
 category: Hydrodynamics & Potential Flow
-summary: Displaced volume, centre of buoyancy, BM_L, sinkage and trim equilibrium, and GZ stability curves for a hull given as station polygons, with gradients for shape optimization.
+summary: Exact closed-mesh displaced volume, CB, wetted area, waterplane area, BM_T, BM_L, 1-DOF/2-DOF SE(3) equilibrium, and free-trim GZ stability curves with @grad differentiation.
 ---
 
-# Hull Hydrostatics, Equilibrium and Stability (`hydrostatics`)
+# Watertight Mesh Hydrostatics, SE(3) Equilibrium and Stability (`hydrostatics`)
 
-Integrates a hull described by transverse station polygons to get displaced volume, centre of
-buoyancy and longitudinal metacentric radius at a fixed waterline, solves for the floating position
-(sinkage, or sinkage and trim) that carries a target displacement, and sweeps heel angles for a GZ
-righting-arm curve. Everything is `f64` and each call takes a few milliseconds at most, so use it to
-check displacement and stability before and after every change to a hull, and before any wave-drag
-run.
+Integrates any closed, outward-oriented triangle mesh (`MeshTri[F64]`) under a canonical `SE(3)`
+rigid-body pose (`RigidPose[F64]`) against the calm still-water plane `z = 0`. Computes exact
+submerged volume, centre of buoyancy, wetted surface area, waterplane area, centre of flotation,
+transverse and longitudinal metacentric radii (`BM_T`, `BM_L`), coupled 1-DOF/2-DOF equilibrium,
+and batched free-trim `GZ` righting-arm curves with zero station-polygon truncation. Handles
+arbitrary hull topologies — monohulls, catamarans, trimarans, SWATHs, bulbs, stepped hulls, and
+moonpools — identically.
 
-It takes station polygons, not meshes or SDF bricks. For a triangle mesh clipped at a wavy free
-surface use `hullwave_surface` (`hw_surf_hydrostatics_*`).
+Everything runs in `f64` (`df64` on Apple Metal GPU) with exact 3D Divergence Theorem volume
+moments and 2D Green's Theorem waterplane cut-edge integrals. For wavy free-surface pressure
+integration use `hullwave_surface` (`hw_surf_hydrostatics_*`).
 
 ## Conventions
 
-- **Axes and units.** `x` runs along the hull, `y` is transverse, `z` is up. Any consistent length
-  unit works; volumes come back in that unit cubed. Angles are radians.
-- **Station polygon.** Each station is `x` plus 8 vertices `(y, z)`, listed **counter-clockwise**
-  when looking along `+x` with `y` to the right and `z` up. A clockwise polygon silently
-  integrates to zero. Use the full section (both sides of the centreline), closed implicitly from the
-  last vertex back to the first. A section with fewer than 8 vertices repeats its last vertex.
-- **Hull buffer (`hull` in `g2`, `g4`, `m1`, `m2`).** `S` stations of 17 `f64` each:
-  `x, y0, z0, y1, z1, ..., y7, z7`. Allocate `alloc_buffer(dtype='f64', length=17*S)`. Stations must
-  be in increasing `x`; `S` can be any count from 2 up, and is inferred from the buffer length.
-- **Hull value (`hull` in `g3`, `g5`, `g6`).** These kernels take the hull inline, as exactly 9
-  stations: a JSON array of 9 items `[x, [{"re": y, "im": z}, ... 8 vertices]]`. With fewer than 9
-  stations, repeat the last one.
-- **Waterline and attitude.** `zwl` is the waterline height in hull coordinates, so draft is
-  `zwl - z_keel`. `phi` is heel and `theta` is trim, both about the hull origin. Positive `theta`
-  raises the `+x` end of the hull, so weight moved toward `+x` gives a negative `theta`.
-- **Weight.** `targetVol` is displacement as a volume (mass / water density). `lcg` is the `x` of the
-  centre of gravity and `kg` is its `z`, both in hull coordinates. `kg` is measured from `z = 0`,
-  **not** from the keel.
-- **Results.** Volume is in length cubed. The centre of buoyancy is in world axes. `GZ` is the
-  righting arm: positive pushes the hull back upright for positive `phi`.
-- **Tuple results are nested pairs.** A 4-tuple `(a, b, c, d)` comes back as
-  `{"_1": a, "_2": {"_1": b, "_2": {"_1": c, "_2": d}}}`.
+- **Axes and units.** `+x` forward (bow), `+y` port, `+z` up, still water at `z = 0`. Any
+  consistent length unit works; areas come back in `L^2`, volumes in `L^3`. Angles are radians.
+- **Mesh buffer (`tris`).** `NT` closed, outward-CCW triangles (`(b - a) x (c - a)` points outward),
+  packed as `9` floats per triangle (`a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z`). Allocate
+  `alloc_buffer(dtype='f64', length=9*NT)` for `MeshTri[F64]` (or widen an `f32` mesh from
+  `cad_import` / `hull_cad` on GPU via `hydro_mesh_widen_f32`). `NT` is inferred from buffer length.
+- **SE(3) pose (`RigidPose[F64]`).** JSON object:
+  `{"cg": {"x": ..., "y": ..., "z": ...}, "pivot": {"x": ..., "y": ..., "z": ...}, "quat": {"wx": {"re": qw, "im": qx}, "yz": {"re": qy, "im": qz}}}`.
+  Transforms body points by `p_world = cg + R(quat) * (p_body - pivot)`. Placing `pivot = (lcg, tcg, kg)`
+  in body coordinates places the world centre of gravity directly at `pose.cg`.
+- **Rotation signs (right-hand rule).** Positive roll `phi` about `+x` dips `-y` down; restoring
+  righting arm is `GZ = cg.y - cb.y` (positive pushes the hull back upright for `phi > 0`).
+  Positive pitch `theta` about world `+y` pitches `+x` (bow) down; `mYExtVol = M_y,ext / (rho * g)`
+  matches `vol * (cb.x - cg.x) - mYExtVol = 0` (`0` for static float).
+- **Heel sweep (`heels`).** Plain `f64` buffer of `H` heel angles in radians. `hydro_mesh_gz_curve`
+  returns `H` `MeshGzPoint` structs (`14` `f64` each: `phi, dz, trim, gz, cg.x, cg.y, cg.z,
+  pivot.x, pivot.y, pivot.z, qw, qx, qy, qz`).
+- **Enclosed-volume safety.** Every equilibrium and stability kernel checks `volTotal > 0` and
+  `0 < targetVol < volTotal`; out-of-range targets or inverted meshes set a non-zero `faultBits`.
 
 ## Kernels
 
 | Kernel | Use | What it does |
 |---|---|---|
-| `g1_section_hydro` | fixed waterline, `@grad` | One section polygon (`poly`, `V` vertices, 2 `f64` each) at heel `phi` and waterline `zwl`. Returns `{x: submerged area, y: first moment in y, z: first moment in z}`. |
-| `g2_hull_volume_cb` | fixed waterline | Whole hull at heel `phi`, waterline `zwl`, zero trim. Returns `(volume, cb_x, cb_y, cb_z)`. Fastest volume check. |
-| `g4_pitched_hull_cb` | fixed waterline, `@grad` | Same as `g2` with trim `theta`. Returns `(volume, cb_x, cb_y, cb_z)`. |
-| `m1_hull_hydro_bml` | fixed waterline, `@grad` | Whole hull at heel `phi`, waterline `zwl`. Returns `(volume, ({x, y, z} centre of buoyancy, BM_L))`. Use this one when you also need longitudinal stability. |
-| `g3_equilibrium_zwl` | equilibrium, `@grad` | Sinkage only: the `zwl` at which a 9-station hull at heel `phi` displaces `targetVol`. Returns `zwl`. |
-| `m2_hull_equilibrium` | equilibrium, `@grad` | Sinkage and trim for any station count: solves `zwl` and `theta` so buoyancy equals `targetVol` and its centre sits over `lcg`. `mYExtVol` adds an external pitching moment divided by `rho * g` (0 for a static float). `zwl0`, `theta0` are the starting guess. Returns `{x: zwl, y: theta, z: GZ}`. |
-| `g5_batch_2dof_eq` | stability sweep | For each heel in the `heels` buffer (`H` angles), the free-trim equilibrium of a 9-station hull. Returns a buffer of `H` triples `(zwl, theta, GZ)`: the GZ curve. |
-| `g6_free_trim_stability` | stability sweep | Same sweep as `g5`, reduced to `(trim at first heel, max GZ, angle of vanishing stability, area under GZ up to that angle)`. |
+| `hydro_mesh_widen_f32` | GPU adapter | Widens a `Buf[MeshTri[F32], NT]` mesh (from `cad_import` or `hull_cad`) to `Buf[MeshTri[F64], NT]` without host round-trips. |
+| `hydro_mesh_eval` | fixed pose, `@grad` | Evaluates `MeshHydroResult` (`vol`, `cb`, `swet`, `awp`, `cf`, `bmT`, `bmL`, `volTotal`) at a fixed `RigidPose[F64]`. Differentiable wrt all triangle vertices and pose (`-d(vol)/d(cg.z) == awp`). |
+| `hydro_mesh_eq_1dof` | 1-DOF heave, `@grad` | Solves vertical heave `cg.z` for `vol == targetVol` at fixed orientation via `Solver.converge` (IFT `@grad`). Returns the equilibrium `RigidPose[F64]`. |
+| `hydro_mesh_eq_2dof` | 2-DOF heave+trim, `@grad` | Solves coupled heave `dz` and pitch `dth` for `vol == targetVol` and `vol*(cb.x - cg.x) == mYExtVol`. Returns `MeshEqResult` (`pose`, `gz`, `swet`, `bmT`, `bmL`). |
+| `hydro_mesh_gz_curve` | stability sweep | Solves coupled free-trim 2-DOF equilibrium across all `H` heel angles in `heels` in parallel. Returns `Buf[MeshGzPoint, H]` (`14` `f64` per heel). |
+| `hydro_mesh_stability` | stability summary | Runs the same free-trim `GZ(phi)` sweep and reduces to `MeshStabilitySummary` (`trim0`, `maxGz`, `phiMaxGz`, `avs`, `dynArea`, `gmT0`). |
 
 ## Pipeline
 
-1. Build the station data once: the `hull` buffer for `g2`/`g4`/`m1`/`m2`, and the 9-station inline
-   array for `g3`/`g5`/`g6` if you need a stability sweep.
-2. Check the as-drawn hull at its design waterline with `m1_hull_hydro_bml`.
-3. Float it: `m2_hull_equilibrium` with the real `targetVol`, `lcg` and `kg` gives sinkage, trim and
-   GZ at one heel angle.
-4. For a GZ curve, write the heel angles into an `f64` buffer and run `g5_batch_2dof_eq`
-   (every point) or `g6_free_trim_stability` (summary numbers).
-5. For optimization, call the `@grad` kernels through `run_grad`. The gradient with respect to
-   `hull` has the same 17-per-station layout as the input.
+1. Obtain a closed outward triangle mesh: directly in `f64` from `hull_cad` (`hull_vbs_watertight_tris_f64`),
+   or widen an `f32` mesh from `cad_import` / `hull_vbs_watertight_tris_f32` with `hydro_mesh_widen_f32`.
+2. Check the as-drawn hull at its design waterline (`pose` with `cg = pivot = (0, 0, 0)` and identity
+   quaternion) using `hydro_mesh_eval`; confirm `volTotal > targetVol > 0`.
+3. Float the hull at its real displacement `targetVol = mass / rho` and CG `pivot = (lcg, tcg, kg)`
+   with `hydro_mesh_eq_2dof` (or `hydro_mesh_eq_1dof` at fixed trim).
+4. Write heel angles (rad) to an `f64` buffer and run `hydro_mesh_gz_curve` (full curve) or
+   `hydro_mesh_stability` (IMO intact-stability summary).
+5. For shape or pose optimization, call `run_grad` on `hydro_mesh_eval`, `hydro_mesh_eq_1dof`, or
+   `hydro_mesh_eq_2dof`; vertex gradients come back in the same `9 * NT` layout as `tris`.
 
 ## Worked example
 
-A box barge 4 long, 1 wide, 1 deep, centred on `z = 0` (keel at `z = -0.5`), described by 5
-stations. At `zwl = 0` it displaces `4 * 1 * 0.5 = 2`, with the centre of buoyancy at half draft
-(`z = -0.25`) and `BM_L = (1 * 4^3 / 12) / 2 = 2.667`. Carrying `targetVol = 1` it floats at draft
-0.25, so `zwl = -0.25`. The gradient of volume with respect to `zwl` is the waterplane area, 4.
+A watertight 12-triangle box barge (`L = 4`, `B = 1`, `D = 1`, `x in [0, 4]`, `y in [-0.5, 0.5]`,
+`z in [-0.5, 0.5]`, total enclosed volume `4.0`). At the identity pose (`z = 0` mid-depth),
+`vol = 2.0`, `cb = (2.0, 0.0, -0.25)`, `swet = 9.0`, `awp = 4.0`, `bmT = 1/6`, and `bmL = 8/3`.
+Carrying `targetVol = 1.0` with `pivot = (2, 0, -0.2)` it floats at draft `0.25` (`dz = +0.25`,
+`cg.z = +0.05`) with Scribanti righting arms `GZ(0.1) = 0.015973` and `GZ(0.2) = 0.032816`.
+The `@grad` derivative `d(vol)/d(cg.z)` equals `-awp = -4.0`.
 
 ```json lamp-example
 [
-  {"tool": "alloc_buffer", "arguments": {"dtype": "f64", "length": 85}, "save": {"hull": "id"}},
-  {"tool": "write_buffer", "arguments": {"id": "$hull", "values": [
-    0, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5,
-    1, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5,
-    2, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5,
-    3, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5,
-    4, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5]}},
+  {"note": "12 outward-CCW triangles of the 4 x 1 x 1 box barge (108 f64 values).",
+   "tool": "alloc_buffer", "arguments": {"dtype": "f64", "length": 108}, "save": {"tris": "id"}},
+  {"tool": "write_buffer", "arguments": {"id": "$tris", "values": [
+    0, -0.5, -0.5,  0, 0.5, -0.5,  4, 0.5, -0.5,
+    0, -0.5, -0.5,  4, 0.5, -0.5,  4, -0.5, -0.5,
+    0, -0.5,  0.5,  4, -0.5, 0.5,  4, 0.5,  0.5,
+    0, -0.5,  0.5,  4, 0.5,  0.5,  0, 0.5,  0.5,
+    0, -0.5, -0.5,  0, -0.5, 0.5,  0, 0.5,  0.5,
+    0, -0.5, -0.5,  0, 0.5,  0.5,  0, 0.5, -0.5,
+    4, -0.5, -0.5,  4, 0.5, -0.5,  4, 0.5,  0.5,
+    4, -0.5, -0.5,  4, 0.5,  0.5,  4, -0.5, 0.5,
+    0, -0.5, -0.5,  4, -0.5, -0.5, 4, -0.5, 0.5,
+    0, -0.5, -0.5,  4, -0.5, 0.5,  0, -0.5, 0.5,
+    0,  0.5, -0.5,  0, 0.5,  0.5,  4, 0.5,  0.5,
+    0,  0.5, -0.5,  4, 0.5,  0.5,  4, 0.5, -0.5]}},
 
-  {"note": "Volume, centre of buoyancy and BM_L at the design waterline.",
+  {"note": "Fixed-pose hydrostatics at identity pose: V, CB, S_wet, A_wp, BM_T, BM_L, V_total.",
    "tool": "run_kernel",
-   "arguments": {"bundle": "hydrostatics", "kernel": "m1_hull_hydro_bml",
-                 "inputs": {"hull": "$hull", "phi": 0.0, "zwl": 0.0}},
-   "expect": {"outputs.out._1": {"approx": 2.0, "rel": 1e-9},
-              "outputs.out._2._1.x": {"approx": 2.0, "rel": 1e-9},
-              "outputs.out._2._1.z": {"approx": -0.25, "rel": 1e-9},
-              "outputs.out._2._2": {"approx": 2.6666667, "rel": 1e-6}}},
+   "arguments": {"bundle": "hydrostatics", "kernel": "hydro_mesh_eval",
+                 "inputs": {"tris": "$tris",
+                            "pose": {"cg": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                     "pivot": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                     "quat": {"wx": {"re": 1.0, "im": 0.0}, "yz": {"re": 0.0, "im": 0.0}}}}},
+   "expect": {"outputs.out.vol": {"approx": 2.0, "rel": 1e-9},
+              "outputs.out.cb.x": {"approx": 2.0, "rel": 1e-9},
+              "outputs.out.cb.z": {"approx": -0.25, "rel": 1e-9},
+              "outputs.out.swet": {"approx": 9.0, "rel": 1e-9},
+              "outputs.out.awp": {"approx": 4.0, "rel": 1e-9},
+              "outputs.out.bmT": {"approx": 0.1666667, "rel": 1e-6},
+              "outputs.out.bmL": {"approx": 2.6666667, "rel": 1e-6},
+              "outputs.out.volTotal": {"approx": 4.0, "rel": 1e-9}}},
 
-  {"note": "Float it at half the displacement: sinkage, trim and GZ.",
+  {"note": "Coupled 2-DOF equilibrium at half displacement (targetVol = 1.0 -> rises +0.25 m so cg.z = +0.05).",
    "tool": "run_kernel",
-   "arguments": {"bundle": "hydrostatics", "kernel": "m2_hull_equilibrium",
-                 "inputs": {"hull": "$hull", "phi": 0.0, "lcg": 2.0, "kg": -0.2, "targetVol": 1.0,
-                            "mYExtVol": 0.0, "zwl0": 0.0, "theta0": 0.0}},
-   "expect": {"outputs.out.x": {"approx": -0.25, "rel": 1e-9},
-              "outputs.out.y": {"approx": 0.0, "abs": 1e-9},
-              "outputs.out.z": {"approx": 0.0, "abs": 1e-9}}},
+   "arguments": {"bundle": "hydrostatics", "kernel": "hydro_mesh_eq_2dof",
+                 "inputs": {"tris": "$tris",
+                            "pose0": {"cg": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                      "pivot": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                      "quat": {"wx": {"re": 1.0, "im": 0.0}, "yz": {"re": 0.0, "im": 0.0}}},
+                            "targetVol": 1.0, "mYExtVol": 0.0}},
+   "expect": {"faultBits": 0,
+              "outputs.out.pose.cg.z": {"approx": 0.05, "rel": 1e-9},
+              "outputs.out.gz": {"approx": 0.0, "abs": 1e-9}}},
 
-  {"note": "GZ curve at 0, 0.1 and 0.2 rad. Pre-allocate the output as f64 so read_buffer can read it.",
+  {"note": "Free-trim GZ curve at 0, 0.1 and 0.2 rad (14 f64 per MeshGzPoint).",
    "tool": "alloc_buffer", "arguments": {"dtype": "f64", "length": 3}, "save": {"heels": "id"}},
   {"tool": "write_buffer", "arguments": {"id": "$heels", "values": [0.0, 0.1, 0.2]}},
-  {"tool": "alloc_buffer", "arguments": {"dtype": "f64", "length": 9}, "save": {"curve": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "f64", "length": 42}, "save": {"curve": "id"}},
   {"tool": "run_kernel",
-   "arguments": {"bundle": "hydrostatics", "kernel": "g5_batch_2dof_eq",
-                 "inputs": {"lcg": 2.0, "kg": -0.2, "targetVol": 1.0, "heels": "$heels", "hull": [
-    [0, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [1, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [2, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [3, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [4, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [4, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [4, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [4, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]],
-    [4, [{"re": -0.5, "im": -0.5}, {"re": 0.5, "im": -0.5}, {"re": 0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}, {"re": -0.5, "im": 0.5}]]]},
-                 "out": {"out": "$curve"}}},
-  {"note": "Values are (zwl, theta, GZ) per heel. GZ at 0.1 rad is positive: the barge rights itself.",
+   "arguments": {"bundle": "hydrostatics", "kernel": "hydro_mesh_gz_curve",
+                 "inputs": {"tris": "$tris",
+                            "basePose": {"cg": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                         "pivot": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                         "quat": {"wx": {"re": 1.0, "im": 0.0}, "yz": {"re": 0.0, "im": 0.0}}},
+                            "heels": "$heels", "targetVol": 1.0},
+                 "out": {"out": "$curve"}},
+   "expect": {"faultBits": 0}},
+  {"note": "Stride is 14: [phi, dz, trim, gz, pose(10)]. Check dz at 0 rad and Scribanti GZ at 0.1 and 0.2 rad.",
    "tool": "read_buffer", "arguments": {"id": "$curve"},
-   "expect": {"values.0": {"approx": -0.25, "rel": 1e-9},
-              "values.5": {"approx": 0.015973, "rel": 1e-3},
-              "values.8": {"approx": 0.032816, "rel": 1e-3}}},
+   "expect": {"values.1": {"approx": 0.25, "rel": 1e-9},
+              "values.17": {"approx": 0.015973, "rel": 1e-3},
+              "values.31": {"approx": 0.032816, "rel": 1e-3}}},
 
-  {"note": "Gradient of volume: seed the volume output with 1. d(volume)/d(zwl) is the waterplane area.",
+  {"note": "Single-call stability summary over the same heel grid.",
+   "tool": "run_kernel",
+   "arguments": {"bundle": "hydrostatics", "kernel": "hydro_mesh_stability",
+                 "inputs": {"tris": "$tris",
+                            "basePose": {"cg": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                         "pivot": {"x": 2.0, "y": 0.0, "z": -0.2},
+                                         "quat": {"wx": {"re": 1.0, "im": 0.0}, "yz": {"re": 0.0, "im": 0.0}}},
+                            "heels": "$heels", "targetVol": 1.0}},
+   "expect": {"faultBits": 0,
+              "outputs.out.gmT0": {"approx": 0.1583333, "rel": 1e-4},
+              "outputs.out.maxGz": {"approx": 0.032816, "rel": 1e-3}}},
+
+  {"note": "Gradient of submerged volume wrt pose: d(vol)/d(cg.z) == -A_wp == -4.0.",
    "tool": "run_grad",
-   "arguments": {"bundle": "hydrostatics", "kernel": "m1_hull_hydro_bml",
-                 "inputs": {"hull": "$hull", "phi": 0.0, "zwl": 0.0},
-                 "cotangents": {"dOut": {"_1": 1.0, "_2": {"_1": {"x": 0.0, "y": 0.0, "z": 0.0}, "_2": 0.0}}}},
-   "expect": {"gradOutputs.out_zwl": {"approx": 4.0, "rel": 1e-9}}}
+   "arguments": {"bundle": "hydrostatics", "kernel": "hydro_mesh_eval",
+                 "inputs": {"tris": "$tris",
+                            "pose": {"cg": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                     "pivot": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                     "quat": {"wx": {"re": 1.0, "im": 0.0}, "yz": {"re": 0.0, "im": 0.0}}}},
+                 "cotangents": {"dOut": {"vol": 1.0, "cb": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                         "swet": 0.0, "awp": 0.0, "cf": {"re": 0.0, "im": 0.0},
+                                         "bmT": 0.0, "bmL": 0.0, "volTotal": 0.0}}},
+   "expect": {"gradOutputs.out_pose.cg.z": {"approx": -4.0, "rel": 1e-9}}}
 ]
 ```
 
 ## Viewing results
 
-- GZ curve: `open_view_plot(series=[{name: 'GZ', x: <heels>, y: <every third value, offset 2>}], x_label='heel (rad)', y_label='GZ')`.
-- Hydrostatic table across drafts: run `m1_hull_hydro_bml` for several `zwl` in one `run_batch` and
-  plot volume and `BM_L` against draft.
-- There is no geometry here to view. To see the hull itself, tessellate it with `hull_cad` and call
-  `open_view_mesh`.
+- GZ curve: `open_view_plot(series=[{name: 'GZ', x: <heels>, y: <stride-14 offset 3 from curve>}], x_label='heel (rad)', y_label='GZ (m)')`.
+- Hydrostatic table across drafts: sweep `pose.cg.z` with `hydro_mesh_eval` in `run_batch` and plot
+  `vol`, `swet`, `awp`, `bmT`, and `bmL` against draft.
+- 3D geometry: display the exact same triangle mesh (`f32` copy) with `open_view_mesh`.
 
 ## Pitfalls
 
-- **Zero volume with no error** means the station polygons are clockwise, or `zwl` is below the keel.
-- **`kg` from the keel.** `kg` is the `z` of the centre of gravity in hull coordinates. If your keel
-  is not at `z = 0`, convert before calling, or GZ will be badly wrong.
-- **Unreadable output buffer.** `g5_batch_2dof_eq` returns a buffer of structs; `read_buffer` and
-  `buffer_stats` only read plain `f64`/`f32`/integer buffers. Pass your own `f64` buffer of length
-  `3 * H` through `out` (as in the example) and read that.
-- **9 stations exactly** for `g3`, `g5` and `g6`. For any other count use `m2_hull_equilibrium`, or
-  resample to 9. Repeated final stations are free: they add zero volume.
-- **Unreachable displacement.** If `targetVol` exceeds the hull's total enclosed volume the
-  equilibrium kernels still return numbers, but they are meaningless (a box of volume 4 asked to
-  carry 10 reports `zwl = 450`). The call does not fail: the only sign is a non-zero `faultBits`
-  in the result. Check `faultBits` after every equilibrium call, and compare `targetVol` against
-  `g2_hull_volume_cb` at deck height when it is set.
+- **Negative `volTotal` or non-zero `faultBits`** means the mesh has inward/inverted triangle winding,
+  is open/un-capped (missing deck or transom cap), or `targetVol` is outside `(0, volTotal)`.
+  Always check `volTotal > targetVol > 0` and `faultBits == 0`.
+- **Pivot vs. origin.** `pose.pivot` is the body-frame CG `(lcg, tcg, kg)` in the same coordinate
+  system as the mesh vertices (not measured from the keel unless the keel sits at `z = 0`). To start
+  an equilibrium solve at the as-drawn waterline, set `pose0.cg = pose0.pivot`.
+- **Unreadable struct output buffer.** `hydro_mesh_gz_curve` returns `Buf[MeshGzPoint, H]`; pass a
+  pre-allocated `f64` buffer of length `14 * H` via `out` so `read_buffer` can read all 14 fields
+  per heel point directly.
+- **`f32` meshes from `cad_import` / `hull_cad`.** Do not pass an `f32` triangle buffer directly
+  into `hydro_mesh_eval`: widen it on GPU with `hydro_mesh_widen_f32` (or generate `f64` directly
+  with `hull_vbs_watertight_tris_f64`).
 - **Compare like with like.** Before comparing wave drag between two candidate hulls, confirm with
-  `m2_hull_equilibrium` that they float at the same displacement.
+  `hydro_mesh_eq_2dof` that they float at the same displacement and `LCG`.

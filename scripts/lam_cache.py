@@ -153,7 +153,7 @@ def compute_source_digest(
       - the compiler binary (`lam_bin`, resolved through symlinks),
       - the corpus `.lay`/`.lam` files and sibling files in its directory,
       - all `stdlib/*.lam` and `stdlib/*.lay` files,
-      - any transitively imported local `.lam`/`.lay` modules (e.g. `lam_kochin.kochin_core`),
+      - any transitively imported local `.lam`/`.lay` modules (e.g. `lam_hullwave.hullwave_grad_ops`),
       - `scripts/lam_sim.py` (host driver codegen) and any caller-supplied `extra_files`.
     """
     lam_real = os.path.realpath(lam_bin)

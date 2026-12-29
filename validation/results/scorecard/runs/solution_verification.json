@@ -1,0 +1,74 @@
+{
+ "suite": "solution_verification",
+ "started_utc": "2026-12-29T21:50:52Z",
+ "git_sha": "3d9e22ba4c7aed948440131d7c8e20ff7adc43b8",
+ "sources_dirty": true,
+ "sources_digest": "a4e5a9634028e4062ad8",
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_solution_verification.py --backend c --json-out validation/results/scorecard/raw/solution_verification.json",
+ "wall_s": 17.2,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "lam_hullwave L2 order p~ = 2.316 (class=monotone_convergent, GCI_21=0.221%)"
+  },
+  {
+   "status": "pass",
+   "text": "lam_hullwave I_z 3-grid: p~ = 2.413, u_ext_mixed = 4.170439e-02 (exact=4.188790e-02), E4 = 0.852%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_hullwave PCG iterative sensitivity (1e-6 vs 1e-8): rel_diff = 3.89e-08"
+  },
+  {
+   "status": "pass",
+   "text": "lam_les Ek 3-grid: p~ = 2.141, Ek_ext = 0.124017 (DNS=0.123909), E4 = 0.409%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_les Enstrophy 3-grid: p~ = 1.347, Enst_ext = 0.5776 (DNS=0.5687), E4 = 13.187%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_interfoam KE 3-grid: p~ = 6.558 (monotone_convergent), u_ext_mixed=13.8272, E4=5.085%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_interfoam Etot 3-grid: p~ = 2.571 (oscillatory), u_ext_mixed=13.7743, E4=10.859%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_interfoam iterative sensitivity (MG vs MG-PCG tol=5e-7): Etot_diff=0.015%, KE_diff=0.017%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_interfoam temporal sensitivity (dt=0.003 vs 0.0015 s): Etot_diff=0.118%, KE_diff=0.091%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_seakeeping KE 3-grid: p~ = 0.954 (oscillatory), u_ext_mixed=13.6291, E4=5.041%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_seakeeping Etot 3-grid: p~ = 2.784 (oscillatory), u_ext_mixed=13.8164, E4=3.667%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_seakeeping iterative sensitivity (MG vs MG-PCG tol=5e-7): Etot_diff=0.010%, KE_diff=0.013%"
+  },
+  {
+   "status": "pass",
+   "text": "lam_seakeeping temporal sensitivity (dt=0.003 vs 0.0015 s): Etot_diff=0.093%, KE_diff=0.196%"
+  }
+ ],
+ "result_sha256": "07f6ccdc04348d8c5a5151ce365107111a2cbf373a16253a2162dd897b386e97"
+}

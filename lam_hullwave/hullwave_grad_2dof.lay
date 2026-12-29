@@ -262,6 +262,74 @@ def hwgAnderson2DofAdvance[N, NF](
   )
 }
 
+def hwgSolveSteady2DofAndersonPrimalFull[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  u0:        Buf[Complex[F64], NF],
+  att0:      Complex[F64],
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  mass:      F64,
+  aWp:       F64,
+  iL:        F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  wZ:        F64,
+  wTh:       F64,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): (Buf[Complex[F64], NF], Complex[F64], F64, Buf[F64, N]) = {
+  val zC = Complex(0.0, 0.0)
+  val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
+  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
+  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
+  val (_, _, nz) = dims
+  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
+  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
+  val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + aWp).max(1.0e-12)
+  val initState = (
+    (u0, u0, zPhi, zPhi),
+    (att0, att0, zC, att0),
+    (zBuf, zHist, zHist, u0),
+    (zArr, zArr),
+    (1.0e30, 0.0, betaMix, 0, 0),
+  )
+
+  val ((_, bestU, _, bestPhi), (_, bestAtt, _, _), _, _, (_, bestDrag, _, _, _)) =
+    Solver.converge(initState, convTol, convMaxIt) { st =>
+      val ((u, bestUCur, phiPrev, bestPhiCur), (att, bestAttCur, dAttPrev, attPrev), (dPrev, dxHist, ddHist, xPrev), (dxAttH0, ddAttH0), (bestRmsCur, bestDragCur, betaCur, depth, hasPrev)) = st
+      val (dStep, dAtt, phiCur, rms, dragCur) = hwgSteadyStep2DofWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+        u, att, phiPrev, ptsSwl, hwWpBuf, lTh, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
+        mass, aWp, iL, wZ, wTh, invArea, dims, pcgTol, pcgMaxIt, pool, slots, coarse, brickDims, brickGeom, pose,
+      )
+      val stNext = hwgAnderson2DofAdvance[N, NF](
+        u, bestUCur, bestPhiCur, att, bestAttCur, dAttPrev, attPrev,
+        dPrev, dxHist, ddHist, xPrev, dxAttH0, ddAttH0,
+        bestRmsCur, bestDragCur, betaCur, depth, hasPrev,
+        dStep, dAtt, phiCur, rms, dragCur, fsGrid, aWp, zHist, zArr,
+      )
+      (stNext, rms)
+    }
+  (bestU, bestAtt, bestDrag, bestPhi)
+}
+
 def hwgSolveSteady2DofAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   u0:        Buf[Complex[F64], NF],
   att0:      Complex[F64],
@@ -296,37 +364,12 @@ def hwgSolveSteady2DofAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   brickGeom: SdfTwoLevelGeom[F64],
   pose:      SdfPose[F64],
 ): (Buf[Complex[F64], NF], Complex[F64], F64) = {
-  val zC = Complex(0.0, 0.0)
-  val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
-  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
-  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
-  val (_, _, nz) = dims
-  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
-  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
-  val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + aWp).max(1.0e-12)
-  val initState = (
-    (u0, u0, zPhi, zPhi),
-    (att0, att0, zC, att0),
-    (zBuf, zHist, zHist, u0),
-    (zArr, zArr),
-    (1.0e30, 0.0, betaMix, 0, 0),
+  val (bestU, bestAtt, bestDrag, _) = hwgSolveSteady2DofAndersonPrimalFull[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, att0, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, rho, grav, uFrame, upwind, betaMix, mass, aWp, iL,
+    dims, pcgTol, pcgMaxIt, convTol, convMaxIt, wZ, wTh,
+    pool, slots, coarse, brickDims, brickGeom, pose,
   )
-
-  val ((_, bestU, _, _), (_, bestAtt, _, _), _, _, (_, bestDrag, _, _, _)) =
-    Solver.converge(initState, convTol, convMaxIt) { st =>
-      val ((u, bestUCur, phiPrev, bestPhiCur), (att, bestAttCur, dAttPrev, attPrev), (dPrev, dxHist, ddHist, xPrev), (dxAttH0, ddAttH0), (bestRmsCur, bestDragCur, betaCur, depth, hasPrev)) = st
-      val (dStep, dAtt, phiCur, rms, dragCur) = hwgSteadyStep2DofWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-        u, att, phiPrev, ptsSwl, hwWpBuf, lTh, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
-        mass, aWp, iL, wZ, wTh, invArea, dims, pcgTol, pcgMaxIt, pool, slots, coarse, brickDims, brickGeom, pose,
-      )
-      val stNext = hwgAnderson2DofAdvance[N, NF](
-        u, bestUCur, bestPhiCur, att, bestAttCur, dAttPrev, attPrev,
-        dPrev, dxHist, ddHist, xPrev, dxAttH0, ddAttH0,
-        bestRmsCur, bestDragCur, betaCur, depth, hasPrev,
-        dStep, dAtt, phiCur, rms, dragCur, fsGrid, aWp, zHist, zArr,
-      )
-      (stNext, rms)
-    }
   (bestU, bestAtt, bestDrag)
 }
 
@@ -1564,4 +1607,63 @@ grad hw_grad_steady_2dof_transom_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C
       pose = gPoseTot.pose0,
     )
   }
+}
+
+// ============================================================================
+// 5. Forward Entry Kernel: 2-DOF Converged Steady Wave Fields + Attitude
+// ============================================================================
+
+kernel def hw_steady_2dof_fields_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  u0:        Buf[Complex[F64], NF],
+  att0:      Complex[F64],
+  xShape:    Buf[F64, NX],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  mass:      F64,
+  aWp:       F64,
+  iL:        F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): ((Buf[Complex[F64], NF], Buf[F64, N]), Vec3[F64]) = {
+  val _ = xShape
+  val (nx, ny, nz) = dims
+  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
+  val (bestU, bestAtt, bestDrag, bestPhi) = hwgSolveSteady2DofAndersonPrimalFull[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, att0, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, rho, grav, uFrame, upwind, betaMix, mass, aWp, iL,
+    dims, pcgTol, pcgMaxIt, convTol, convMaxIt, 0.0, 0.0,
+    pool, slots, coarse, brickDims, brickGeom, pose,
+  )
+  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
+  val poseAtt = hwgPoseFromAtt(pose, bestAtt, lTh)
+  val sMask = hwgEvalSwlMaskFromGeom[NF, P, S, C](
+    ptsSwl, hwWpBuf, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+  )
+  val uFilled = hwgFillFromMaskShift3D(bestU, sMask, (nx, ny, 1))
+  val phiS3D = (0 until N).map { idx => uFilled(idx / nz).im * uFrame }.toBuf
+  val phiFull = View.map(grid, bestPhi, phiS3D) { (g, p, pS) =>
+    g.bMask.x * pS + (1.0 - g.bMask.x) * p
+  }.toBuf
+  ((uFilled, phiFull), Vec3(bestDrag, bestAtt.re, bestAtt.im / lTh))
 }
