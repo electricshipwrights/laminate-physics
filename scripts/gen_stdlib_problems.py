@@ -2601,6 +2601,21 @@ def main():
             "out": jpair(a_cur, [j_v3(v) for v in v_cur]),
         }
 
+    # Verify submerged pure-liquid invariance (zero spurious cavitation) on cut-cells with D_open != 0
+    _a_sub = pvo.plic_stretched_wy_step_volfrac_xyz(
+        [1.0] * 8,
+        [(1.0, 1.0, 1.0)] * 8,
+        [1.0] * 8,
+        [1.0] * 8,
+        [(0.0, 0.0), (1.0, 0.12), (1.0, 0.05), (1.0, -0.08)] * 2,
+        [(1.0, 0.04)] * 8,
+        [(1.0, -0.03)] * 8,
+        (2, 2, 2),
+        cancel_dil3=True,
+        f32=False,
+    )
+    assert all(abs(a - 1.0) < 1.0e-15 for a in _a_sub), f"Submerged cut-cell PLIC cavitated: {_a_sub}"
+
     std32_tests = [
         _build_plic32_case([0.05] * 4, [0.05] * 4, [0.05] * 4, 0.05, uniform_vel=False, add_div=False),
         _build_plic32_case([0.04, 0.05, 0.06, 0.07], [0.045, 0.055, 0.065, 0.075], [0.035, 0.045, 0.055, 0.065], 0.05, uniform_vel=True, add_div=False),

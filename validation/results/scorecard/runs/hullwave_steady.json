@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_steady",
- "started_utc": "2026-12-27T16:43:17Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T03:13:44Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "f59c43c87c4737f09cb3",
+ "sources_digest": "3d75f0450e9b2d2642d3",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_steady.py",
- "wall_s": 0.3,
+ "wall_s": 0.4,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [

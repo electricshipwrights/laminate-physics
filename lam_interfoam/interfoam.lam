@@ -868,6 +868,28 @@ def sdfFaceOpenVof(nb, opGeom) = select(sdfIsFluid(nb) && opGeom > 0.0, 1.0, 0.0
 // crossing `opGeom <= 0`), excluding outer domain tank walls (`bc <= -0.5`).
 def sdfFaceIsBodyCut(nb, opGeom) = nb._1._1._2.im > -0.5 && (nb._1._2.re <= 0.0 || opGeom <= 0.0)
 
+// Static `1.0` indicator on active fluid cells touching at least one immersed-body cut face
+// (where sharp-GCIBM `if3` injects tangential cut-face slip so open-face `div(phi) != 0`).
+// Hoisted once before `Solver.loop`; dynamic per-substep bulk single-phase gating
+// (`vofBulkPhaseRamp7`) is fused live inside each MULES / PLIC subcycle in `stdlib/vof.lay`.
+def sdfHasBodyCut6(c, xm, xp, ym, yp, zm, zp) = {
+  val openC = c._2._2._2
+  sdfIsFluid(c) && (
+    sdfFaceIsBodyCut(xm, xm._2._2._2.x) ||
+    sdfFaceIsBodyCut(xp, openC.x) ||
+    sdfFaceIsBodyCut(ym, ym._2._2._2.y) ||
+    sdfFaceIsBodyCut(yp, openC.y) ||
+    sdfFaceIsBodyCut(zm, zm._2._2._2.z) ||
+    sdfFaceIsBodyCut(zp, openC.z)
+  )
+}
+
+def sdfBodyCutMask(s) =
+  select(sdfHasBodyCut6(s.c, s.xm, s.xp, s.ym, s.yp, s.zm, s.zp), 1.0, 0.0)
+
+def sdfStretchedBodyCutMask(s) =
+  select(sdfHasBodyCut6(s.c._1, s.xm._1, s.xp._1, s.ym._1, s.yp._1, s.zm._1, s.zp._1), 1.0, 0.0)
+
 def ifSdfGsqAxis(aC, cm, cp, opM, opP) = {
   val am = lerp(aC, cm._1._1._1.re, opM)
   val ap = lerp(aC, cp._1._1._1.re, opP)

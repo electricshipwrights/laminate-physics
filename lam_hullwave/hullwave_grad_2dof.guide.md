@@ -134,6 +134,24 @@ meaning and layout here.
   `quat = (w, x, y, z) = (cos(theta/2), 0, sin(theta/2), 0)`.
 - **Objective.** `J = Rx + wZ*s + wTh*theta`, with drag `Rx` in newtons, `wZ` in N/m and `wTh` in
   N/rad. With both weights zero, `J` is the drag at equilibrium.
+- **`transomCfg` and `viscCfg`** (`hw_grad_steady_2dof_transom_drag_f64` only). Two `Vec3[F64]`
+  inputs `{x, y, z}` adding $C^1$-differentiable wet-to-dry transom ventilation, wet-transom
+  recirculating base suction, and ITTC-1957 $(1+k)$ friction to `Rx`:
+  - `transomCfg = {x: x_tr, y: eps_x, z: c_base}`: body-frame longitudinal transom threshold
+    `x_tr` (m, cells aft of `x_tr` with body-frame cut-cell area normal `n_x < -0.60`, smoothed
+    over `eps_x` m in `x` and `0.15` in `n_x`, are classified as stern transom) and separated
+    wet-transom base-suction coefficient `c_base` (dimensionless, typically `0.14`; Hoerner 1965 /
+    Doctors 2003). Effective transom immersion `T_eff = 2 * M_tr / A_tr` and transom Froude number
+    `Fr_T = |uFrame| / sqrt(g * T_eff)` drive a $C^1$ Doctors ventilation fraction `f_dry(Fr_T)`
+    across `Fr_T in [1.5, 2.5]` that blends longitudinal transom-face pressure between wet
+    separated base suction `0.5 * rho * uFrame^2 * c_base * (1 - f_dry)` and dry ventilated
+    atmospheric release (`p = 0`), while subtracting `w_tr * f_dry * A_x` from wetted area. Pass
+    `c_base = 0` and `x_tr` far aft of the stern (e.g. `-100`) to disable transom modifications.
+  - `viscCfg = {x: k_form, y: L_ref, z: nu_e6}`: ITTC-1978 form factor `1 + k` (`k_form`, pass `0`
+    for inviscid-only drag), reference hull waterline length `L_ref` (m), and kinematic viscosity
+    in `10^-6 m^2/s` (`nu_e6`, e.g. `1.004` for fresh water at 20 °C or `1.19` for seawater at
+    15 °C). Adds `k_form * C_F(Re) * 0.5 * rho * uFrame^2 * S_wet` to `Rx` (where `S_wet` is the
+    cut-cell submerged hull area).
 - **`aWp`, `iL`.** Waterplane area (m^2) and its longitudinal second moment (m^4). They only scale
   the attitude updates: the converged result is the same for values from half to four times the
   true ones, so estimates are enough. Both must be positive.
@@ -151,7 +169,8 @@ meaning and layout here.
 
 | Kernel | Use | What it does |
 |---|---|---|
-| `hw_grad_steady_2dof_wave_drag_f64` | free sinkage and trim, `@grad` | Solves the steady free surface, sinkage and trim together at speed `uFrame` for a boat of mass `mass`, and returns `J = Rx + wZ*sinkage + wTh*trim`. Takes every input of `hw_grad_steady_wave_drag_f64` except `wFz` and `wMy`, plus `att0`, `mass`, `aWp`, `iL`, `wZ`, `wTh`. |
+| `hw_grad_steady_2dof_wave_drag_f64` | free sinkage and trim, inviscid `@grad` | Solves the steady free surface, sinkage and trim together at speed `uFrame` for a boat of mass `mass`, and returns `J = Rx + wZ*sinkage + wTh*trim`. Takes every input of `hw_grad_steady_wave_drag_f64` except `wFz` and `wMy`, plus `att0`, `mass`, `aWp`, `iL`, `wZ`, `wTh`. |
+| `hw_grad_steady_2dof_transom_drag_f64` | free sinkage and trim, wet-to-dry transom + ITTC-78 friction, `@grad` | Same coupled 2-DOF steady solve and IFT adjoint as `hw_grad_steady_2dof_wave_drag_f64`, plus `transomCfg` ($C^1$ Doctors `Fr_T` ventilation & wet-transom base suction `c_base`) and `viscCfg` (`(1+k) C_F(Re)` skin friction on dynamic wetted area). |
 
 ## Pipeline
 
@@ -404,4 +423,4 @@ The checks are relations that hold regardless of resolution:
 - **Resolution.** Sinkage, trim and drag all depend on the grid. Compare designs on the same grid
   with the same `upwind` and `epsF`. The reference runs use 32 cells per hull length and 10 sigma
   layers, and agree with the forward solver within 0.15 mm of sinkage and 0.035 degrees of trim.
-- **Inviscid only.** `Rx` is wave drag; add friction separately.
+- **Inviscid vs total drag.** `hw_grad_steady_2dof_wave_drag_f64` returns inviscid wave drag only; use `hw_grad_steady_2dof_transom_drag_f64` with `transomCfg` and `viscCfg` when optimizing transom-stern hulls or total resistance `(1+k) R_F + R_W + R_tr`.

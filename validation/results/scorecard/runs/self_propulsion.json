@@ -1,9 +1,9 @@
 {
  "suite": "self_propulsion",
- "started_utc": "2026-12-27T23:51:12Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T02:27:31Z",
+ "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
  "sources_dirty": false,
- "sources_digest": "16d304ccd4a17f4c3f27",
+ "sources_digest": "7760680fe5c78c07a8df",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_self_propulsion.py --bench-gpu",
- "wall_s": 5.1,
+ "wall_s": 5.4,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "70d1de0598a69b997f0ba04989f21c6e7517748a7cae7ae8430cacf4921a8f7e"
+ "result_sha256": "e11ed8d19721ded47e9bc74f7013d8f5d8a3dcb9622040a587fc5a7a56d695a1"
 }

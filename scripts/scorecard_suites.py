@@ -321,10 +321,56 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             fn = row["Fn"]
             tag = _fn_tag(fn)
             if row.get("Rt_rel_err") is not None:
-                yield rel(f"hullwave.athena.rt.{tag}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (dry transom, free sink and trim)", row["Rt_pred_N"], row["Rt_efd_N"],
+                yield rel(f"hullwave.athena.rt.{tag}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (wet-to-dry transom + ITTC-78 1+k, free sink and trim)", row["Rt_pred_N"], row["Rt_efd_N"],
                           units="N", solver="hullwave", **res_t)
             if row.get("trim_efd_deg") is not None:
                 yield absolute(f"hullwave.athena.trim.{tag}", f"R/V Athena 5365 trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+        for row in hw.get("dtmb5415", []):
+            fn = row["Fn"]
+            tag = _fn_tag(fn)
+            yield rel(f"hullwave.dtmb5415.ct.{tag}", f"DTMB 5415 C_T ×10³ at Fn = {fn:g} (raked transom + ITTC-78 1+k, free sink and trim)",
+                      row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
+
+
+def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    res_t = dict(target=t["resistance_rel"], solver="hullwave", target_source="scorecard_targets.resistance_rel")
+    hyd = raw.get("test_6_1_hydrostatics")
+    if hyd:
+        vol_t = dict(target=t["hydrostatics_rel"], units="m³", ref=REF_ANALYTIC, solver="hullwave", target_source="scorecard_targets.hydrostatics_rel")
+        yield rel("hyd.sphere.vol", "Clipped-surface submerged sphere volume", hyd["sphere_vol_m3"], hyd["sphere_vol_exact_m3"], **vol_t)
+        yield rel("hyd.half_sphere.vol", "Clipped-surface half-submerged sphere volume", hyd["half_sphere_vol_m3"], hyd["half_sphere_vol_exact_m3"], **vol_t)
+        yield rel("hyd.wigley.vol", "Clipped-surface Wigley hull displaced volume", hyd["wigley_vol_m3"], hyd["wigley_vol_exact_m3"], **vol_t)
+    sph = raw.get("test_6_3_sphere_added_mass")
+    if sph:
+        yield rel("sphere.a33", "Submerged sphere heave added mass A_33 vs infinite-fluid exact", sph["A33_surface_kg"], sph["A33_exact_kg"], 0.05,
+                  units="kg", ref=REF_ANALYTIC, solver="hullwave", target_source="validate_hullwave_surface.py test_6_3")
+    wig = raw.get("test_6_4_wigley_kajitani")
+    if wig:
+        for row in wig.get("captive", []):
+            fn = row["Fn"]
+            yield rel(f"wigley.captive.cw.{_fn_tag(fn)}", f"Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = {fn:g}",
+                      row["Cw_surf_e3"], row["Cw_efd_e3"], **res_t)
+    raos = raw.get("test_6_5_wigley_iv_raos")
+    if raos:
+        rao_t = dict(target=t["motion_rao_rel"], ref=REF_CROSS, solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
+        for row in raos.get("cases", []):
+            lam = row["lam_over_L"]
+            tag = f"l{_p(lam, '.2f')}"
+            yield rel(f"wigley_iv.{tag}.heave", f"Wigley IV heave RAO vs reference HullWave, Fn = 0.20, λ/L = {lam:g}",
+                      row["heave_rao_surface"], row["heave_rao_hw_ref"], **rao_t)
+            yield rel(f"wigley_iv.{tag}.pitch", f"Wigley IV pitch RAO vs reference HullWave, Fn = 0.20, λ/L = {lam:g}",
+                      row["pitch_rao_surface"], row["pitch_rao_hw_ref"], **rao_t)
+    npl = raw.get("test_6_7_npl4b")
+    if npl:
+        for row in npl.get("free_2dof", []):
+            fn = row["Fn"]
+            tag = _fn_tag(fn)
+            regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
+            yield rel(f"npl4b.ct.{tag}", f"Southampton NPL 4b C_T ×10³ at Fn = {fn:g} ({regime} transom + ITTC-78 1+k, free sink and trim)",
+                      row["Ct_pred_e3"], row["Ct_efd_e3"], **res_t)
+            if row.get("trim_efd_deg") is not None:
+                yield absolute(f"npl4b.trim.{tag}", f"Southampton NPL 4b trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
 
 
 def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -579,6 +625,25 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
                           ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
         yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
 
+    transom_names = {
+        "athena_5365": "R/V Athena 5365",
+        "npl4b": "Southampton NPL 4b",
+        "dtmb5415": "DTMB 5415",
+    }
+    seen_transom_bricks: set[str] = set()
+    for label, row in (suites.get("wet_transom") or {}).items():
+        brick = row["brick"]
+        hname = transom_names.get(brick, brick)
+        if brick not in seen_transom_bricks:
+            seen_transom_bricks.add(brick)
+            yield rel_err(f"transom.{_slug(brick)}.rest_buoyancy", f"{hname} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
+                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        slug = _slug(label)
+        regime = row.get("regime", "")
+        reg_str = f" ({regime} transom)" if regime else ""
+        yield from _per_closure(f"transom.{slug}.rt", f"{hname} Fn = {row['Fn']:.2f}{reg_str} total resistance", row, "R_{tag}_N",
+                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+
     wad = suites.get("wadlin")
     if wad:
         for row in wad["depths"][1:]:  # the first depth is the deep reference the ratio is formed against
@@ -759,7 +824,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_literature_suite.py",
         args=("--only", "hydro,kochin,hullwave", "--backend", "metal"),
         json_flag="--json-out",
-        bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "wigley_kajitani"),
+        bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani"),
         extract=lit_potential,
     ),
     Suite(
@@ -777,7 +842,14 @@ SUITES: tuple[Suite, ...] = (
     Suite("hullwave_rk4", "M2-M3 RK4 free surface and forces", "hullwave", "validate_hullwave_rk4.py"),
     Suite("hullwave_coupled", "M3 coupled 6-DOF acceleration potential", "hullwave", "validate_hullwave_coupled.py"),
     Suite("hullwave_steady", "M4 direct steady solve", "hullwave", "validate_hullwave_steady.py"),
-    Suite("hullwave_surface", "M6 clipped-surface quadrature, WLS and dry transom", "hullwave", "validate_hullwave_surface.py"),
+    Suite(
+        "hullwave_surface",
+        "M6 clipped-surface quadrature, WLS and wet-to-dry transom",
+        "hullwave",
+        "validate_hullwave_surface.py",
+        json_flag="--json-out",
+        extract=hullwave_surface,
+    ),
     Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=()),
     Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600),
     Suite(
@@ -887,12 +959,12 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite(
         "lit_viscous",
-        "Literature pass 1: SUBOFF, six ship hulls, Wadlin foil, KCS / S-175 / Fridsma in waves",
+        "Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves",
         "multi",
         "validate_literature_viscous.py",
-        args=("--only", "suboff,interfoam,wadlin,seakeeping"),
+        args=("--only", "suboff,interfoam,wet_transom,wadlin,seakeeping"),
         json_flag="--json-out",
-        bricks=(*_HULL_BRICKS, "s175"),
+        bricks=(*_HULL_BRICKS, "athena_5365", "npl4b", "dtmb5415", "s175"),
         extract=lit_viscous,
     ),
     Suite(

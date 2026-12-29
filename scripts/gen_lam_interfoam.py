@@ -1533,7 +1533,7 @@ def oracle_if1_plic_advect(grid, dims, cfg):
     ones = [1.0] * len(grid)
     a_cur, v_cur = a0, v0
     for _ in range(n_pairs):
-        a1_raw, v1_raw = pvo.plic_mom_wy_step_volfrac_xyz(a_cur, v_cur, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True)
+        a1_raw, v1_raw = pvo.plic_mom_wy_step_volfrac_xyz(a_cur, v_cur, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=False)
         a1, v1 = [], []
         for c, a, v in zip(grid, a1_raw, v1_raw):
             gz, bc = c[2], c[3]
@@ -1546,7 +1546,7 @@ def oracle_if1_plic_advect(grid, dims, cfg):
                 a1.append(clamp_py(lerp_py(a_adv, a_inf, sponge_of(bc)), 0.0, 1.0))
                 v1.append(v)
 
-        a2_raw, v2_raw = pvo.plic_mom_wy_step_volfrac_zyx(a1, v1, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True)
+        a2_raw, v2_raw = pvo.plic_mom_wy_step_volfrac_zyx(a1, v1, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=False)
         v2_zm = shift3d_grid(v2_raw, dims, (0, 0, -1))
         a_next, v_next = [], []
         for c, a, v, vzm in zip(grid, a2_raw, v2_raw, v2_zm):
@@ -2974,13 +2974,20 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
     phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    div_phi = [
+    import plic_vof_oracle as pvo
+    body_cut = pvo.sdf_body_cut_mask_grid(grid, nbr_m, nbr_p, sdf_is_fluid_py, sdf_face_is_body_cut_py)
+    op_x_pairs = list(zip(op_axes[0], phi_axes[0]))
+    op_y_pairs = list(zip(op_axes[1], phi_axes[1]))
+    op_z_pairs = list(zip(op_axes[2], phi_axes[2]))
+    div_phi_raw = [
         sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
         for idx in range(len(grid))
     ]
 
     a_cur = [c[0] for c in grid]
     for _ in range(n_sub):
+        dm_dyn = pvo.plic_dynamic_dil_mask(a_cur, body_cut, op_x_pairs, op_y_pairs, op_z_pairs, dims)
+        div_phi = [dm_dyn[idx] * div_phi_raw[idx] for idx in range(len(grid))]
         am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
         ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
         ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
@@ -3151,11 +3158,12 @@ def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
                 res.append(clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0))
         return res
 
+    body_cut = pvo.sdf_body_cut_mask_grid(grid, nbr_m, nbr_p, sdf_is_fluid_py, sdf_face_is_body_cut_py)
     a2 = a0
     for _ in range(n_pairs):
-        a1_raw = pvo.plic_wy_step_volfrac_xyz(a2, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True)
+        a1_raw = pvo.plic_wy_step_volfrac_xyz(a2, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a1 = sdf_substep(a1_raw)
-        a2_raw = pvo.plic_wy_step_volfrac_zyx(a1, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True)
+        a2_raw = pvo.plic_wy_step_volfrac_zyx(a1, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a2 = sdf_substep(a2_raw)
 
     vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
@@ -3560,10 +3568,7 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
     phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    div_phi = [
-        sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
-        for idx in range(len(grid))
-    ]
+    div_phi = [sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3)) for idx in range(len(grid))]
 
     a_cur = [c[0] for c in grid]
     for _ in range(n_sub):
@@ -4412,6 +4417,7 @@ def generate_problems():
     if_s_helpers = {
         "quat_to_rot_transpose": quat_to_rot_transpose,
         "sample_two_level_brick_py": sample_two_level_brick_py,
+        "eval_two_level_craft_py": eval_two_level_craft_py,
         "sdf_smoothstep_chi_py": sdf_smoothstep_chi_py,
         "is_fluid_of": is_fluid_of,
         "not_solid_of": not_solid_of,
@@ -4462,6 +4468,12 @@ def generate_problems():
     sg0_in, sg0_pos = wrap_stretched_sdf(g0_in, g0_dims, wx_s, wy_s, wz_s, g0_origin)
     sg0_eps_scale = 0.65
     sg0_out = so.oracle_if0_sdf_stretched_two_level_geom(sg0_in, sg0_pos, bk, pose, g0_dims, sg0_eps_scale, if_s_helpers)
+    sg0_craft_out = so.oracle_if0_sdf_stretched_two_level_craft_geom(sg0_in, sg0_pos, bk, pose, foils4, g0_dims, sg0_eps_scale, if_s_helpers)
+
+    # Uniform-limit parity check: stretched craft sampler at constant dxyz == g0_dx matches uniform craft sampler
+    _ug0_in, _ug0_pos = wrap_stretched_sdf(g0_in, g0_dims, [g0_dx] * g0_dims[0], [g0_dx] * g0_dims[1], [g0_dx] * g0_dims[2], g0_origin)
+    _ug0_craft = so.oracle_if0_sdf_stretched_two_level_craft_geom(_ug0_in, _ug0_pos, bk, pose, foils4, g0_dims, sg0_eps_scale, if_s_helpers)
+    assert max(abs(a[0][j] - b[j]) for a, b in zip(_ug0_craft, g0_craft_out) for j in (4, 5, 12, 13, 14)) < 1e-13
 
     ss1_raw, _ = wrap_stretched_sdf(s1_raw, s1_dims, wx_s, wy_s, wz_s)
     ss1_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss1_raw, s1_dims, s1_cfg, if_s_helpers)
@@ -4511,6 +4523,28 @@ def generate_problems():
                     float(sg0_eps_scale),
                 ],
                 "out": [j_sdf_scell(sc) for sc in sg0_out],
+            }],
+        },
+        {
+            "id": "if0_sdf_stretched_two_level_craft_geom",
+            "title": "Rectilinear Stretched-Grid Hybrid Two-Level SDFBrick + 4 Analytic H105 Foils Cut-Cell Sampler",
+            "effect": "( SdfSGrid Pos Pool Slots Coarse BrickDims BrickGeom Pose Foils4 Dims EpsScale -- SdfSGrid )",
+            "description": "Samples a hybrid format-v2 two-level SDFBrick hull + up to 4 analytic 3D H105 foils/struts onto rectilinear stretched cells (pos, dxyz) with anisotropic 5x5 east-face open areas and 5-point segment thin-foil sealing.",
+            "tests": [{
+                "in": [
+                    [j_sdf_scell(sc) for sc in sg0_in],
+                    [j_vec3_s(p) for p in sg0_pos],
+                    [float(x) for x in bk["pool_f32"]],
+                    [jint(int(x)) for x in bk["slots"]],
+                    [float(x) for x in bk["coarse_f32"]],
+                    pack_two_level_dims(bk),
+                    pack_two_level_geom(bk),
+                    pack_pose(*pose),
+                    [pack_foil3d(f) for f in foils4],
+                    j_dims(g0_dims),
+                    float(sg0_eps_scale),
+                ],
+                "out": [j_sdf_scell(sc) for sc in sg0_craft_out],
             }],
         },
         {
@@ -4689,6 +4723,7 @@ def generate_problems():
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (48, 1900.0),
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
+        "if0_sdf_stretched_two_level_craft_geom": (4, 37500.0),
         "if1_sdf_stretched_plic_advect": (120, 9500.0),
         "if2_sdf_stretched_mom_sa_predict": (2, 1060.0),
         "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
