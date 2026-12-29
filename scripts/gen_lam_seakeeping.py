@@ -1436,6 +1436,23 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
         sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
         for idx in range(len(grid))
     ]
+    import plic_vof_oracle as pvo
+    neg_cut = -0.45 * dx
+    body_cut = []
+    for idx, c in enumerate(grid):
+        bc_c, phi_c, chi_c = c[2], c[3], c[4]
+        if bc_c > -1.125 and phi_c > neg_cut:
+            is_cut = chi_c > 0.0
+            for ax in range(3):
+                cm = nbr_m1[ax][idx]
+                cp = nbr_p1[ax][idx]
+                if (cm[2] > -1.125 and (cm[3] <= neg_cut or cm[14 + ax] < 1.0)) or (
+                    cp[2] > -1.125 and (cp[3] <= neg_cut or c[14 + ax] < 1.0)
+                ):
+                    is_cut = True
+            body_cut.append(1.0 if is_cut else 0.0)
+        else:
+            body_cut.append(0.0)
     vol_fracs = [sk_cell_vol_frac(c[4]) for c in grid]
 
     a_cur = [c[0] for c in grid]
@@ -1445,6 +1462,7 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
         ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
 
         gsq = []
+        div_phi_masked = []
         for idx, ac in enumerate(a_cur):
             s = 0.0
             for ax in range(3):
@@ -1453,6 +1471,19 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
                 da = 0.5 * (ap_ref - am_ref)
                 s += da * da
             gsq.append(s)
+            dm = max(
+                body_cut[idx],
+                pvo.vof_bulk_phase_ramp7(
+                    ac,
+                    am1[0][idx], ap1[0][idx],
+                    am1[1][idx], ap1[1][idx],
+                    am1[2][idx], ap1[2][idx],
+                    op_w_axes[0][idx], op_axes[0][idx],
+                    op_w_axes[1][idx], op_axes[1][idx],
+                    op_w_axes[2][idx], op_axes[2][idx],
+                ),
+            )
+            div_phi_masked.append(dm * div_phi_grid[idx])
         gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
 
         ex_axes = []
@@ -1499,7 +1530,7 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
                 p_in += max(-ae, 0.0) + max(aw, 0.0)
                 p_out += max(ae, 0.0) + max(-aw, 0.0)
             vf = vol_fracs[idx]
-            a_low = ac - div_upw / vf
+            a_low = ac - (div_upw - ac * div_phi_masked[idx]) / vf
             r_p = min(1.0, max(0.0, 1.0 - a_low) * vf / (p_in + 1e-12))
             r_m = min(1.0, max(0.0, a_low) * vf / (p_out + 1e-12))
             r_lims.append((r_p, r_m))
@@ -1518,12 +1549,12 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
 
         a_next = []
         for idx, (ac, c) in enumerate(zip(a_cur, grid)):
-            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3)) - ac * div_phi_masked[idx]
             cm = [nbr_m1[ax][idx] for ax in range(3)]
             cp = [nbr_p1[ax][idx] for ax in range(3)]
             a_next.append(sk_alpha_substep_py(
                 ac, [am1[ax][idx] for ax in range(3)], [ap1[ax][idx] for ax in range(3)],
-                c, cm, cp, div_tot, div_phi_grid[idx], cfg, sea,
+                c, cm, cp, div_tot, 0.0, cfg, sea,
             ))
         a_cur = a_next
 

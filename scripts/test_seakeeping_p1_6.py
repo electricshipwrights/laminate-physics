@@ -41,6 +41,9 @@ from gen_lam_interfoam import sdf_face_openings
 from gen_lam_seakeeping import euler_zyx_to_quat, hull_sdf_phi_py
 from lam_cli import find_lam_bin
 from lam_sim import check_tank_size, check_volume_drift, check_wall_clearance, compile_kernel, compile_pipeline, parse_fault_bits
+from sdf_brick_py import build_two_level_brick_py
+from stretched_grid import make_stretched_axis, make_stretched_grid_3d
+from validate_interfoam_sdf import pack_two_level_dims_f32, pack_two_level_geom_f32
 import validate_seakeeping_6dof as v6
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
@@ -835,6 +838,138 @@ def test_check_tank_size():
     print("  -> PASS\n")
 
 
+def test_stretched_curved_bilge_keel_sealing(lam_bin, work_dir):
+    print("=== [Test 9] Curved hull + thin (<0.5 dy) curved bilge-keel 5-pt segment sealing ===")
+    nx, ny, nz = 24, 16, 14
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+    cx, wx, _ = make_stretched_axis(nx, -0.48, 0.48, 0.06, max_ratio=1.14)
+    cy, wy, _ = make_stretched_axis(ny, -0.20, 0.20, 0.05, max_ratio=1.14, snap_face=0.0)
+    cz, wz, _ = make_stretched_axis(nz, -0.20, 0.06, 0.035, max_ratio=1.14, snap_face=0.0)
+    pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
+    dx_ref = float(np.cbrt(wx.min() * wy.min() * wz.min()))
+
+    # Curved Wigley hull (L=1.2m, B=0.16m, T=0.10m) with symmetric curved thin bilge keels
+    # (thickness = 1.2 cm = 0.24 * dy_min < 0.5 dy) whose lateral offset sweeps continuously
+    # across cell faces and off-face interiors between y = 0.062 m and y = 0.088 m.
+    L_h, B_h, T_h, F_h = 1.20, 0.16, 0.10, 0.08
+    hull_cfg = make_cfg31(dt=0.003, dx=dx_ref, hull_z=0.0)
+    hull_cfg[12], hull_cfg[13], hull_cfg[14], hull_cfg[15] = L_h, B_h, T_h, F_h
+    bk_x0, bk_x1 = -0.42, 0.42
+    bk_z0, bk_z1 = -0.17, -0.06
+    bk_half_t = 0.006  # 1.2 cm total thickness (~0.24 * dy)
+
+    def y_bk_fn(x_val):
+        s = max(-1.0, min(1.0, x_val / 0.42))
+        return 0.062 + 0.026 * math.cos(0.5 * math.pi * s)
+
+    def hull_with_curved_bilge_keels_sdf(x_val, y_val, z_val):
+        phi_hull = hull_sdf_phi_py(x_val, y_val, z_val, hull_cfg)
+        ay = abs(y_val)
+        yb = y_bk_fn(x_val)
+        dx_o = max(bk_x0 - x_val, x_val - bk_x1, 0.0)
+        dz_o = max(bk_z0 - z_val, z_val - bk_z1, 0.0)
+        dy_o = max(abs(ay - yb) - bk_half_t, 0.0)
+        if dx_o == 0.0 and dz_o == 0.0 and dy_o == 0.0:
+            phi_bk = max(bk_x0 - x_val, x_val - bk_x1, bk_z0 - z_val, z_val - bk_z1, abs(ay - yb) - bk_half_t)
+        else:
+            phi_bk = math.sqrt(dx_o * dx_o + dy_o * dy_o + dz_o * dz_o)
+        return min(phi_hull, phi_bk)
+
+    bk = build_two_level_brick_py(
+        hull_with_curved_bilge_keels_sdf,
+        fine_dims=(65, 33, 33),
+        fine_origin=(-0.64, 0.0, -0.22),
+        fine_spacing=(0.02, 0.004, 0.01),
+        coarse_dims=(17, 9, 9),
+        coarse_origin=(-0.72, 0.0, -0.26),
+        coarse_spacing=(0.09, 0.03, 0.05),
+        block_size=8,
+        band=0.06,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+    bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
+
+    k0_dir = os.path.join(work_dir, "t9_sk0_seal")
+    compile_kernel(
+        lam_bin,
+        SK_CORPUS,
+        "sk0_sdf_stretched_two_level_hull",
+        k0_dir,
+        dims=f"N={n_cells},P={bp},S={bs},C={bc_len}",
+        build_sim=False,
+        build_metal=False,
+    )
+
+    st = np.zeros((nx, ny, nz, 20), dtype=np.float32)
+    st[..., 0] = (pos[..., 2] < 0.0).astype(np.float32)
+    st[..., 2] = 0.0
+    st[0, :, :, 2] = -2.0
+    st[-1, :, :, 2] = -2.0
+    st[:, 0, :, 2] = -2.0
+    st[:, -1, :, 2] = -2.0
+    st[:, :, 0, 2] = -2.0
+    st[:, :, -1, 2] = -1.25
+    st[..., 3] = 1.0
+    st[..., 5:8] = pos
+    st[..., 14:17] = 1.0
+    st[..., 17:20] = dxyz
+
+    cfg31 = make_cfg31(dt=0.003, dx=dx_ref, hull_z=0.0)
+    cfg31[17] = 0.85 * dx_ref
+    ip0, op0 = os.path.join(k0_dir, "in.bin"), os.path.join(k0_dir, "out.bin")
+    with open(ip0, "wb") as f:
+        st.ravel().tofile(f)
+        bk["pool_f32"].astype(np.float32).tofile(f)
+        bk["slots"].astype(np.float32).tofile(f)
+        bk["coarse_f32"].astype(np.float32).tofile(f)
+        np.array(pack_two_level_dims_f32(bk), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(bk), dtype=np.float32).tofile(f)
+        np.array([0.0], dtype=np.float32).tofile(f)
+        np.array(cfg31, dtype=np.float32).tofile(f)
+    res0 = subprocess.run([os.path.join(k0_dir, "bench_c"), ip0, op0, "1"], check=True, capture_output=True, text=True)
+    assert parse_fault_bits(res0.stdout) == 0, res0.stdout
+
+    out0 = np.fromfile(op0, dtype=np.float32).reshape((nx, ny, nz, 20))
+    phi = out0[..., 3]
+    open_y = out0[..., 15]
+
+    # Check every interior (ix, iz) station where the thin curved bilge keel crosses between
+    # two fluid cell centers (phi[iy] > 0 and phi[iy+1] > 0): open_y[iy] MUST be 0.0,
+    # including off-face crossings where phi at the geometric face midpoint is strictly positive!
+    crossings = 0
+    off_face_crossings = 0
+    leaks = 0
+    for ix in range(1, nx - 1):
+        xv = float(cx[ix])
+        if not (bk_x0 + 0.04 <= xv <= bk_x1 - 0.04):
+            continue
+        yb = y_bk_fn(xv)
+        for iz in range(1, nz - 1):
+            zv = float(cz[iz])
+            if not (bk_z0 + 0.02 <= zv <= bk_z1 - 0.02):
+                continue
+            for sign in (-1.0, 1.0):
+                yt = sign * yb
+                for iy in range(1, ny - 2):
+                    if cy[iy] < yt < cy[iy + 1] and phi[ix, iy, iz] > 0.0 and phi[ix, iy + 1, iz] > 0.0:
+                        crossings += 1
+                        y_face = float(cy[iy] + 0.5 * wy[iy])
+                        if hull_with_curved_bilge_keels_sdf(xv, y_face, zv) > 0.0:
+                            off_face_crossings += 1
+                        if open_y[ix, iy, iz] != 0.0:
+                            leaks += 1
+    print(
+        f"  [curved bilge-keel t={2*bk_half_t*1e3:.1f}mm (~0.24*dy)] "
+        f"straddling crossings={crossings} (off-face={off_face_crossings}), leaks={leaks}"
+    )
+    assert crossings >= 12, f"Expected >=12 thin bilge-keel straddling crossings, got {crossings}"
+    assert off_face_crossings >= 4, f"Expected >=4 off-face crossings, got {off_face_crossings}"
+    assert leaks == 0, f"Detected {leaks} unsealed thin-sheet crossings across curved bilge keel!"
+    print("  -> PASS\n")
+
+
 def main():
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
@@ -846,6 +981,7 @@ def main():
         test_sk5_cfl_velocity_cap(lam_bin, work_dir)
         test_tank_wall_contact(lam_bin, work_dir)
         test_6dof_wall_hits(lam_bin, work_dir)
+        test_stretched_curved_bilge_keel_sealing(lam_bin, work_dir)
     test_check_wall_clearance()
     test_check_tank_size()
     print("\nALL SEAKEEPING P1-6 / P1-3 / P1-4 / P1-2 / P3 / WALL-CONTACT & CLEARANCE TESTS PASSED!")

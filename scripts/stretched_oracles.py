@@ -1314,7 +1314,20 @@ def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
                             )
                             ph = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_raw)[0]
                             s_acc += clamp_py(0.5 + ph * inv_d5, 0.0, 1.0)
-                    op_v[ax] = s_acc * 0.04
+                    fc_min = p_fc
+                    if phi > 0.0 and fc_min > 0.0:
+                        for seg_off in (-0.33333334, -0.16666667, 0.16666667, 0.33333334):
+                            if fc_min <= 0.0 or fc_min > 1.45 * abs(seg_off) * d_c[ax]:
+                                continue
+                            b_seg = (
+                                b_fc[0] + seg_off * steps[ax][0],
+                                b_fc[1] + seg_off * steps[ax][1],
+                                b_fc[2] + seg_off * steps[ax][2],
+                            )
+                            ps = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_seg)[0]
+                            if ps < fc_min:
+                                fc_min = ps
+                    op_v[ax] = 0.0 if (phi > 0.0 and fc_min <= 0.0) else (s_acc * 0.04)
             op = tuple(op_v)
         c_new = (c[0], c[1], c[2], phi, chi_new, *c[5:14], *op)
         out.append((c_new, d_c))
@@ -1696,12 +1709,26 @@ def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers):
             max_co = max(max_co, abs(opq_axes[ax][i][1]) / max(min(vol_cell[i], v_p1[ax][i]), 1.0e-12))
     n_sub = vof_adaptive_subcycles_py(max_co)
     inv_n = 1.0 / float(n_sub)
-    q_w = [shift3d_grid([x[1] for x in opq_axes[ax]], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    div_q = [sum(opq_axes[ax][i][1] - q_w[ax][i] for ax in range(3)) * inv_n for i in range(n)]
+
+    body_cut = []
+    for i, (c, d_c) in enumerate(sgrid):
+        neg_cut = -0.45 * min(d_c)
+        if c[2] > -1.125 and c[3] > neg_cut:
+            is_cut = c[4] > 0.0
+            for ax in range(3):
+                cm, dm = nm1[ax][i]
+                cp, dp = np1[ax][i]
+                if (cm[2] > -1.125 and (cm[3] <= -0.45 * min(dm) or cm[14 + ax] < 1.0)) or (
+                    cp[2] > -1.125 and (cp[3] <= -0.45 * min(dp) or c[14 + ax] < 1.0)
+                ):
+                    is_cut = True
+            body_cut.append(1.0 if is_cut else 0.0)
+        else:
+            body_cut.append(0.0)
 
     a_cur = [sc[0][0] for sc in sgrid]
     for _ in range(n_sub):
-        div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_eff, opq_axes, dims, w_cic, inv_n)
+        div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_eff, opq_axes, dims, w_cic, inv_n, body_cut=body_cut)
         a_xm = shift3d_grid(a_cur, dims, (-1, 0, 0))
         a_xp = shift3d_grid(a_cur, dims, (1, 0, 0))
         a_ym = shift3d_grid(a_cur, dims, (0, -1, 0))
@@ -1722,7 +1749,7 @@ def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers):
                     num_xy += w * a_n
                 a_ext = num_xy / w_xy if w_xy > 1.0e-5 else clamp_py(0.5 - c[7] / dz_c, 0.0, 1.0)
             else:
-                a_ext = clamp_py(a_cur[i] - (div_v[i] - a_cur[i] * div_q[i]) / max(vol_eff[i], 1.0e-12), 0.0, 1.0)
+                a_ext = clamp_py(a_cur[i] - div_v[i] / max(vol_eff[i], 1.0e-12), 0.0, 1.0)
             if bc > 0.0:
                 sp_in = min(bc, 1.0)
                 eta = stokes_eta(c[5], c[6], cfg, sea)
