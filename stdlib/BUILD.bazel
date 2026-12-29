@@ -103,6 +103,7 @@ lam_corpus(
         ":rigid6dof",
         ":roll_damping",
         ":rootfind",
+        ":sdf_brick",
         ":stencil3d",
         ":turbulence",
         ":vec",

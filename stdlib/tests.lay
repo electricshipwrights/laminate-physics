@@ -9,6 +9,8 @@ import stdlib.vof.*
 import stdlib.lbm.*
 import stdlib.cutcell.*
 import stdlib.rigid6dof.*
+import stdlib.waves.*
+import stdlib.sdf_brick.*
 
 @grad
 kernel def std1_math_transcend(
@@ -517,4 +519,63 @@ kernel def std32_stretched_plic_vof[N](
     val (a1, v1) = plicStretchedMomWeymouthYueStepVolFracXyz(a0, v0, dxyz, volCell, volFracs.view, qxS, qyS, qzS, dims, uCapScale, true)
     plicStretchedMomWeymouthYueStepVolFracZyx(a1, v1, dxyz, volCell, volFracs.view, qxS, qyS, qzS, dims, uCapScale, true)
   }
+}
+
+// `@grad` shared hydrodynamic primitives across `lam_hullwave`, `lam_seakeeping`, and `lam_interfoam`:
+// `rigidPointVel` + `quatToRot` (`stdlib/rigid6dof`), finite-depth linear Airy kinematics
+// `waveAiryPhiAmp`/`waveAiryOrbScale`/`waveAiryFreeSurf`/`waveAiryOrbitalVel` (`stdlib/waves`),
+// and curved-hull surface projection & C1 5-pt fan aperture `sdfNewtonStep`/`sdfThinHullSidewaysStep`/
+// `sdfUnitNormal`/`sdfFan4SmoothOpen` (`stdlib/sdf_brick`).
+@grad
+kernel def std33_hydro_shared(
+  pt:     Vec3[F64],
+  xG:     Vec3[F64],
+  uBody:  Vec3[F64],
+  omega:  Vec3[F64],
+  quat:   Quat2x2[Complex[F64]],
+  waveP:  ((F64, F64), ((F64, F64), (F64, F64))),
+  waveAng: Vec3[F64],
+  sdfP:   (F64, (Vec3[F64], Vec3[F64])),
+  fan5:   ((F64, F64), ((F64, F64), (F64, F64))),
+): ((Vec3[F64], Vec3[F64]), ((Complex[F64], Vec3[F64]), ((Vec3[F64], Vec3[F64]), F64))) = {
+  val ((amp, k), ((wOm, depth), (grav, zPt))) = waveP
+  val (phi, (gVec, fineSp)) = sdfP
+  val ((pC, c00), ((c10, c11), (c01, eps))) = fan5
+
+  val vPt = rigidPointVel(pt, xG, uBody, omega)
+  val rPt = quatToRot(quat).mulVec(pt - xG)
+
+  val ampPhi = waveAiryPhiAmp(amp, wOm, grav)
+  val cInvDen = waveAiryOrbScale(amp, k, wOm, depth, grav)
+  val fs = waveAiryFreeSurf(amp, ampPhi, waveAng.x)
+  val vOrb = waveAiryOrbitalVel(cInvDen, k, depth, zPt, waveAng.y, waveAng.z, waveAng.x)
+
+  val ptSide = sdfThinHullSidewaysStep(pt, phi, gVec, xG, 1, 0.0, fineSp)
+  val ptProj = sdfNewtonStep(ptSide, phi, gVec)
+  val nHat = sdfUnitNormal(gVec)
+  val opFan = sdfFan4SmoothOpen(pC, c00, c10, c11, c01, eps)
+  ((vPt, rPt), ((fs, vOrb), ((ptProj, nHat), opFan)))
+}
+
+// Primal coverage for integer-hinted quadratic B-spline lookup (`sdfNodeIdxHinted`,
+// `quadBasis1DPhiHint`), AABB containment (`sdfInBox`), and 5-pt thin-sheet segment sealing
+// (`sdfThinSheetSegOff`, `sdfThinSheetSegDist`, `sdfThinSheetCanSkip`, `sdfThinSheetSealOpen`).
+kernel def std34_sdf_thin_helpers(
+  uCoord: F64,
+  nAxis:  I32,
+  hint:   I32,
+  minPt:  Vec3[F64],
+  maxPt:  Vec3[F64],
+  bPt:    Vec3[F64],
+  segJ:   I32,
+  sealP:  ((F64, F64), (F64, F64)),
+): ((I32, Vec3[F64]), ((Bool, Bool), (F64, (F64, F64)))) = {
+  val (idx1, w) = quadBasis1DPhiHint(uCoord, nAxis, hint)
+  val inside = sdfInBox(minPt, maxPt, bPt)
+  val ((phi, fcM), (dN, rawOpen)) = sealP
+  val sOff = sdfThinSheetSegOff(segJ)
+  val sDist = sdfThinSheetSegDist(segJ)
+  val skip = sdfThinSheetCanSkip(phi, fcM, false, sDist, dN)
+  val op = sdfThinSheetSealOpen(phi, fcM, rawOpen)
+  ((idx1, w), ((inside, skip), (sOff, (sDist, op))))
 }

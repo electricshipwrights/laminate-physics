@@ -18,6 +18,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.sdf_brick.*
+import stdlib.rigid6dof.*
 
 // ============================================================================
 // ABI-Matched Data Structures (zero-copy with `hydro.hullwave.HwCutCellData`)
@@ -396,13 +397,8 @@ def hwCutCellRhsCore[T: Float, N, NF](
 
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
-        val rx = cd.hullXB.x - xG.x
-        val ry = cd.hullXB.y - xG.y
-        val rz = cd.hullXB.z - xG.z
-        val vx = uBody.x + (omega.y * rz - omega.z * ry)
-        val vy = uBody.y + (omega.z * rx - omega.x * rz)
-        val vz = uBody.z + (omega.x * ry - omega.y * rx)
-        -(vx * cd.hullS.x + vy * cd.hullS.y + vz * cd.hullS.z)
+        val vPt = rigidPointVel(cd.hullXB, xG, uBody, omega)
+        -(vPt.x * cd.hullS.x + vPt.y * cd.hullS.y + vPt.z * cd.hullS.z)
       } else {
         zeroT
       }
@@ -716,14 +712,9 @@ def hwCutCellForcesCore[T: Float, N, NX, NY, NZ, NF](
           val gy0 = dPhiDyC - sp1Gz0 * etaY
 
           // Project normal component onto exact Neumann body boundary condition gB = V(xB) . nB
-          val rx = cd.hullXB.x - xG.x
-          val ry = cd.hullXB.y - xG.y
-          val rz = cd.hullXB.z - xG.z
-          val vx = uBody.x + (omega.y * rz - omega.z * ry)
-          val vy = uBody.y + (omega.z * rx - omega.x * rz)
-          val vz = uBody.z + (omega.x * ry - omega.y * rx)
+          val vPt = rigidPointVel(cd.hullXB, xG, uBody, omega)
           val nB = cd.hullNB
-          val gB = vx * nB.x + vy * nB.y + vz * nB.z
+          val gB = vPt.x * nB.x + vPt.y * nB.y + vPt.z * nB.z
           val gDot = gx0 * nB.x + gy0 * nB.y + gz0 * nB.z
           val dNorm = gB - gDot
           val gx = gx0 + dNorm * nB.x
@@ -738,16 +729,12 @@ def hwCutCellForcesCore[T: Float, N, NX, NY, NZ, NF](
           val pTot = pHydro + pSteady + pUnstdy
 
           // Force on hull = -p * S (since S points out of hull into fluid)
-          val fx = -pTot * cd.hullS.x
-          val fy = -pTot * cd.hullS.y
-          val fz = -pTot * cd.hullS.z
-          val mx = ry * fz - rz * fy
-          val my = rz * fx - rx * fz
-          val mz = rx * fy - ry * fx
+          val fVec = Vec3(-pTot * cd.hullS.x, -pTot * cd.hullS.y, -pTot * cd.hullS.z)
+          val mVec = (cd.hullXB - xG).cross(fVec)
 
           HwForceBreakdown(
-            Vec3(fx, fy, fz),
-            Vec3(mx, my, mz),
+            fVec,
+            mVec,
             -pHydro * cd.hullS.x,
             -pSteady * cd.hullS.x,
             -pUnstdy * cd.hullS.x,

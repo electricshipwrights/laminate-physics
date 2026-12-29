@@ -476,44 +476,17 @@ def ifGet4F(v: IfF4, j: I32): F32 =
 def ifGet4B(v: IfB4, j: I32): Bool =
   select(j == 0, v._1._1, select(j == 1, v._1._2, select(j == 2, v._2._1, v._2._2)))
 
-def ifQuadWeightsFromS(s: F32): Vec3[F32] = {
-  val a = 0.5 - s
-  val b = 0.5 + s
-  Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
-}
+def ifQuadWeightsFromS(s: F32): Vec3[F32] = quadWeightsFromS(s)
 
-// Bit-exact hinted 1D node lookup `(iNode in [0, nAxis - 1], uClamped)`: tests `hint`, `hint+1`, `hint-1`
-// in 2-4 float compares before falling back to hardware `.floorI32`.
-def ifNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) = {
-  val maxIdx = nAxis - 1
-  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
-  val uHalf = uClamped + 0.5
-  val hF = hint * 1.0
-  val hp1F = (hint + 1) * 1.0
-  if (uHalf >= hF && uHalf < hp1F) {
-    (hint, uClamped)
-  } else if (uHalf >= hp1F && uHalf < (hint + 2) * 1.0) {
-    (select(hint + 1 > maxIdx, maxIdx, hint + 1), uClamped)
-  } else if (hint > 0 && uHalf >= (hint - 1) * 1.0 && uHalf < hF) {
-    (hint - 1, uClamped)
-  } else {
-    val iRaw = uHalf.clamp(0.0, 65535.0).floorI32
-    (select(iRaw > maxIdx, maxIdx, iRaw), uClamped)
-  }
-}
+// Bit-exact hinted 1D node lookup (delegated to `stdlib.sdf_brick.sdfNodeIdxHinted`).
+def ifNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) =
+  sdfNodeIdxHinted(uCoord, nAxis, hint)
 
-def ifQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) = {
-  val (iNode, uClamped) = ifNodeIdxHinted(uCoord, nAxis, hint)
-  (iNode + 1, ifQuadWeightsFromS(uClamped - iNode * 1.0))
-}
+def ifQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) =
+  quadBasis1DPhiHint(uCoord, nAxis, hint)
 
-def ifAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 = {
-  val ex = sdfAxisOvershoot(bPt.x, minPt.x, maxPt.x)
-  val ey = sdfAxisOvershoot(bPt.y, minPt.y, maxPt.y)
-  val ez = sdfAxisOvershoot(bPt.z, minPt.z, maxPt.z)
-  val ext2 = ex.sq + ey.sq + ez.sq
-  if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
-}
+def ifAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 =
+  sdfAabbDistBox(minPt, maxPt, bPt)
 
 // Exact narrow-band CSG skip predicate for cut-cell quadrature samples saturated for `|phi| >= eps`
 // (reduces identically to `sdfCsgCanSkipPhi` when `epsPlusRemK = 1e30`).
@@ -1309,7 +1282,7 @@ kernel def if0_sdf_two_level_geom[N, P, S, C](
             val (fAcc, (fcM, (qValid, phiQ))) = st
             val isSeg = idx >= 24
             val ((u, v), ((dFc, dPar), isAnchor)) = ifFacePinwheelStep(select(isSeg, 0, idx))
-            val segDist = select(idx == 24 || idx == 27, 0.33333334, 0.16666667)
+            val segDist = sdfThinSheetSegDist(idx - 24)
             val segSkip = isSeg && !(phiC > 0.0 && phiFc > 0.0 && fcM > 0.0 && phiFc <= lipOutDx * segDist + epsSample)
             val fcSat = !isSeg && (phiFc.abs - epsSample > lipOutDx * dFc)
             val parSat = !isSeg && !isAnchor && qValid && (phiQ.abs - epsSample > lipOutDx * dPar)
@@ -1319,7 +1292,7 @@ kernel def if0_sdf_two_level_geom[N, P, S, C](
               val isPos = select(fcSat, phiFc > 0.0, phiQ > 0.0)
               (fAcc + select(isPos, 1.0, 0.0), (fcM, (select(isAnchor, false, qValid), phiQ)))
             } else {
-              val segOff = select(idx == 24, -0.33333334, select(idx == 25, -0.16666667, select(idx == 26, 0.16666667, 0.33333334)))
+              val segOff = sdfThinSheetSegOff(idx - 24)
               val bSamp = if (isSeg) bFc + stepN * segOff else bFc + stepU * u + stepV * v
               val bPt = sdfFoldBodyPointPhi(bSamp, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
               val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
@@ -1865,7 +1838,7 @@ kernel def if0_sdf_two_level_craft_geom[N, P, S, C](
             val (fAcc, (fcM, ((qValid, phiQ), qFoilLb))) = st
             val isSeg = idx >= 24
             val ((u, v), ((dFcPin, dPar), isAnchorPin)) = ifFacePinwheelStep(select(isSeg, 0, idx))
-            val segDist = select(idx == 24 || idx == 27, 0.33333334, 0.16666667)
+            val segDist = sdfThinSheetSegDist(idx - 24)
             val dFcRaw = select(isSeg, segDist, dFcPin)
             val isAnchor = isSeg || isAnchorPin
             val segSkip = isSeg && !(phiC > 0.0 && phiFcBound > 0.0 && fcM > 0.0 && phiFcBound <= lipFcDx * segDist + epsSample)
@@ -1877,7 +1850,7 @@ kernel def if0_sdf_two_level_craft_geom[N, P, S, C](
               val isPos = select(fcSat, phiFcBound > 0.0, phiQ > 0.0)
               (fAcc + select(isPos, 1.0, 0.0), (fcM, ((select(isAnchor, false, qValid), phiQ), qFoilLb)))
             } else {
-              val segOff = select(idx == 24, -0.33333334, select(idx == 25, -0.16666667, select(idx == 26, 0.16666667, 0.33333334)))
+              val segOff = sdfThinSheetSegOff(idx - 24)
               val bSamp = if (isSeg) bFc + stepN * segOff else bFc + stepU * u + stepV * v
               val (pH, pHPosLb) = if (hullFarStage) {
                 val lbH = select(hullFarCell, phiHullC - hullCellSpanDx, pHFcPre - lipOutDx * dFcRaw)
@@ -3375,7 +3348,7 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
             val (fAcc, (fcM, ((qValid, phiQ), qFoilLb))) = st
             val isSeg = idx >= 24
             val ((u, v), ((dFcPin, dPar), isAnchorPin)) = ifFacePinwheelStep(select(isSeg, 0, idx))
-            val segDist = select(idx == 24 || idx == 27, 0.33333334, 0.16666667)
+            val segDist = sdfThinSheetSegDist(idx - 24)
             val dSegScale = select(idx < 26, dN, dNP)
             val distFcPhys = select(isSeg, segDist * dSegScale, dFcPin * dTangMax)
             val distParPhys = dPar * dTangMax
@@ -3389,7 +3362,7 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
               val isPos = select(fcSat, phiFcBound > 0.0, phiQ > 0.0)
               (fAcc + select(isPos, 1.0, 0.0), (fcM, ((select(isAnchor, false, qValid), phiQ), qFoilLb)))
             } else {
-              val segOff = select(idx == 24, -0.33333334, select(idx == 25, -0.16666667, select(idx == 26, 0.16666667, 0.33333334)))
+              val segOff = sdfThinSheetSegOff(idx - 24)
               val segStep = v3Select(idx < 26, stepN, stepNP)
               val bSamp = if (isSeg) bFc + segStep * segOff else bFc + stepU * u + stepV * v
               val (pH, pHPosLb) = if (hullFarStage) {

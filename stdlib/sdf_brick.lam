@@ -1042,3 +1042,143 @@ def sdfCsgCanSkipChi(op, acc, aabbDist, k, epsPlusRemUnionK) = {
     ),
   )
 }
+
+// ============================================================================
+// Shared Curved-Hull Cut-Cell Geometry & Thin-Appendage Primitives
+// (Shared across `lam_interfoam`, `lam_seakeeping`, and `lam_hullwave`)
+// ============================================================================
+
+// 1D C1 quadratic B-spline weights from local offset `s = uClamped - iNode in [-0.5, 0.5]`.
+def quadWeightsFromS(s) = {
+  val a = 0.5 - s
+  val b = 0.5 + s
+  Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
+}
+
+// Bit-exact hinted 1D node lookup `(iNode in [0, nAxis - 1], uClamped)`: tests `hint`, `hint+1`,
+// `hint-1` in 2-4 float comparisons before falling back to hardware `.floorI32`.
+def sdfNodeIdxHinted(uCoord, nAxis, hint) = {
+  val maxIdx = nAxis - 1
+  val hiF = (maxIdx * 1.0).clamp(0.0, 65535.0)
+  val uClamped = uCoord.clamp(0.0, hiF)
+  val uHalf = uClamped + 0.5
+  val hF = hint * 1.0
+  val hp1F = (hint + 1) * 1.0
+  if (uHalf >= hF && uHalf < hp1F) {
+    (hint, uClamped)
+  } else if (uHalf >= hp1F && uHalf < (hint + 2) * 1.0) {
+    (select(hint + 1 > maxIdx, maxIdx, hint + 1), uClamped)
+  } else if (hint > 0 && uHalf >= (hint - 1) * 1.0 && uHalf < hF) {
+    (hint - 1, uClamped)
+  } else {
+    val iRaw = uHalf.clamp(0.0, 65535.0).floorI32
+    (select(iRaw > maxIdx, maxIdx, iRaw), uClamped)
+  }
+}
+
+// Hinted 1-based value-only 1D C1 quadratic B-spline stencil `(paddedCenterIdx in [1, nAxis], weights)`.
+def quadBasis1DPhiHint(uCoord, nAxis, hint) = {
+  val (iNode, uClamped) = sdfNodeIdxHinted(uCoord, nAxis, hint)
+  (iNode + 1, quadWeightsFromS(uClamped - iNode * 1.0))
+}
+
+// Inclusive physical AABB containment test `bPt in [minPt, maxPt]`.
+def sdfInBox(minPt, maxPt, bPt) =
+  bPt.x >= minPt.x && bPt.x <= maxPt.x
+    && bPt.y >= minPt.y && bPt.y <= maxPt.y
+    && bPt.z >= minPt.z && bPt.z <= maxPt.z
+
+// Guarded Newton projection step onto the zero level set `phi = 0`:
+//   `x_next = x - (phi / max(|grad|^2, 0.25)) * grad`
+def sdfNewtonStep(pt, phi, grad) = {
+  val g2 = (grad.x.sq + grad.y.sq + grad.z.sq).max(0.25)
+  val step = phi / g2
+  Vec3(pt.x - step * grad.x, pt.y - step * grad.y, pt.z - step * grad.z)
+}
+
+// Thin-hull centreplane guard: if an interior point (`phi <= 0`) lies near the medial axis where
+// `|grad phi| < 0.5`, step `1.5` fine brick cells away from the symmetry plane before Newton projection.
+def sdfThinHullSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing) = {
+  val g2 = grad.x.sq + grad.y.sq + grad.z.sq
+  val weak = phi <= 0.0 && g2 < 0.25
+  if (weak && symAxis == 1) {
+    val side = select(pt.y >= cg.y + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y + side * 1.5 * fineSpacing.y, pt.z)
+  } else if (weak && symAxis == 0) {
+    val side = select(pt.x >= cg.x + symValue, 1.0, -1.0)
+    Vec3(pt.x + side * 1.5 * fineSpacing.x, pt.y, pt.z)
+  } else if (weak && symAxis == 2) {
+    val side = select(pt.z >= cg.z + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y, pt.z + side * 1.5 * fineSpacing.z)
+  } else {
+    pt
+  }
+}
+
+// Degenerate-safe unit outward normal from an SDF gradient (falls back to `(0, 0, 1)`).
+def sdfUnitNormal(grad) = {
+  val g2 = grad.x.sq + grad.y.sq + grad.z.sq
+  if (g2 > 1.0e-24) {
+    val invMag = 1.0 / g2.sqrt
+    Vec3(grad.x * invMag, grad.y * invMag, grad.z * invMag)
+  } else {
+    Vec3(0.0, 0.0, 1.0)
+  }
+}
+
+// 5-point center-to-center thin-sheet segment sealing offsets (sub-index `j in 0..3` around face midpoint):
+//   `segOff in {-1/3, -1/6, +1/6, +1/3}`, `segDist = |segOff| in {1/3, 1/6}`.
+def sdfThinSheetSegOff(j) =
+  select(j == 0, -0.33333334, select(j == 1, -0.16666667, select(j == 2, 0.16666667, 0.33333334)))
+
+def sdfThinSheetSegDist(j) =
+  select(j == 0 || j == 3, 0.33333334, 0.16666667)
+
+// 1-Lipschitz pruning predicate for thin-sheet segment samples: skip when cell is already inside,
+// face/segment minimum already sealed (`fcM <= 0`), face saturated (`done`), or `fcM > 1.45 * segDist * dN`.
+def sdfThinSheetCanSkip(phi, fcM, done, segDist, dN) =
+  !(phi > 0.0 && fcM > 0.0 && !done && fcM <= 1.45 * segDist * dN)
+
+// Seals a fluid-cell east face (`open = 0.0`) whenever any 5-point segment sample hits solid (`fcMinAx <= 0`).
+def sdfThinSheetSealOpen(phi, fcMinAx, rawOpen) =
+  select(phi > 0.0 && fcMinAx <= 0.0, 0.0, rawOpen)
+
+// C1 cubic smooth open-fraction aperture with precomputed `inv2Eps = 0.5 / eps`.
+def sdfSmoothOpenInv(phi, inv2Eps) = {
+  val t = (phi * inv2Eps + 0.5).clamp(0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+// Symmetric 4-point positive-weight C1 smooth quadrature on a linear triangle `(a, b, c)`
+// (centroids of the 4 congruent sub-triangles: exact for degree-1 contours, C1-smooth, zero division).
+def sdfTriOpen4(a, b, c, inv2Eps) = {
+  val third = 0.3333333333333333
+  val twoThird = 0.6666666666666666
+  val sixth = 0.16666666666666666
+  val s0 = sdfSmoothOpenInv(third * (a + b + c), inv2Eps)
+  val s1 = sdfSmoothOpenInv(twoThird * a + sixth * (b + c), inv2Eps)
+  val s2 = sdfSmoothOpenInv(twoThird * b + sixth * (a + c), inv2Eps)
+  val s3 = sdfSmoothOpenInv(twoThird * c + sixth * (a + b), inv2Eps)
+  0.25 * (s0 + s1 + s2 + s3)
+}
+
+// Direct 5-point (exact face center `pC` + 4 exact face corners `c00..c01`) 4-triangle fan
+// C1-smooth cut-face open-area fraction: resolves thin bows, sterns, and `y = 0` medial-axis cusps
+// without cell-center SDF averaging error, with exact saturation fast-paths at `+-eps`.
+def sdfFan4SmoothOpen(pC, c00, c10, c11, c01, epsSafe) = {
+  val pMin = pC.min(c00).min(c10).min(c11).min(c01)
+  val pMax = pC.max(c00).max(c10).max(c11).max(c01)
+  if (pMin >= epsSafe) {
+    1.0
+  } else if (pMax <= -epsSafe) {
+    0.0
+  } else {
+    val inv2Eps = 0.5 / epsSafe
+    0.25 * (
+      sdfTriOpen4(pC, c00, c10, inv2Eps) +
+      sdfTriOpen4(pC, c10, c11, inv2Eps) +
+      sdfTriOpen4(pC, c11, c01, inv2Eps) +
+      sdfTriOpen4(pC, c01, c00, inv2Eps)
+    )
+  }
+}

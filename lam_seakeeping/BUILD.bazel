@@ -16,6 +16,7 @@ lam_corpus(
     deps = [
         "//stdlib:core",
         "//stdlib:cutcell",
+        "//stdlib:rigid6dof",
         "//stdlib:sdf_brick",
         "//stdlib:sdf_foil",
         "//stdlib:stencil3d",

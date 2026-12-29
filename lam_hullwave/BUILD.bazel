@@ -31,6 +31,7 @@ lam_corpus(
     problems = "problems_rk4.json",
     deps = [
         "//stdlib:core",
+        "//stdlib:rigid6dof",
         "//stdlib:sdf_brick",
         "//stdlib:stencil3d",
         "//stdlib:vec",
@@ -47,7 +48,9 @@ lam_corpus(
     problems = "problems_coupled.json",
     deps = [
         "//stdlib:core",
+        "//stdlib:rigid6dof",
         "//stdlib:vec",
+        "//stdlib:waves",
     ],
     has_grad = False,
     vm_size = "medium",
@@ -167,6 +170,7 @@ lam_corpus(
     problems = "problems_surface.json",
     deps = [
         "//stdlib:core",
+        "//stdlib:rigid6dof",
         "//stdlib:vec",
     ],
     has_grad = False,
