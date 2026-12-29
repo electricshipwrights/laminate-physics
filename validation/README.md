@@ -45,6 +45,14 @@ Every suite and check in `scripts/scorecard_suites.py` is classified into one of
 
 Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines measure **code stability** against recorded baselines; accuracy targets in [`baselines.json`](baselines.json) (`future_phase_gates`, `scorecard_targets`) are **qualification goals** for engineering accuracy and are tracked separately in [`SCORECARD.md`](SCORECARD.md).
 
+### Calibration vs. Blind Validation Independence
+
+Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calibration is not validation**: tuning closure constants, wall-function caps, GCIBM smoothing width ($\epsilon_{\text{sdf}}$), or transom ventilation thresholds against an experiment and reporting agreement on that same dataset overstates predictive confidence for unseen designs.
+
+- Every dataset in `validation/literature/` and every empirical suite/check in `scripts/scorecard_suites.py` is classified in [`CALIBRATION_MANIFEST.json`](CALIBRATION_MANIFEST.json) and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) as **`calibration_dev`** (used during solver/closure development) or **`blind_validation`** (frozen-parameter held-out benchmark).
+- **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR (audited by `python3 scripts/scorecard.py check`).
+- [`SCORECARD.md`](SCORECARD.md) reports `Blind validation (held-out)` separately from `Calibration / dev` per solver and overall, and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) maintains the provenance ledger of all empirically calibrated model constants across active `.lam`/`.lay` solvers.
+
 ---
 
 ## Scorecard

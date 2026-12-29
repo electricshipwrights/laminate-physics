@@ -48,7 +48,8 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 2
+SCHEMA = 3
+CALIBRATION_MANIFEST = "validation/CALIBRATION_MANIFEST.json"
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
 _ARROW_RE = re.compile(r"\s*(?:->|>>)\s*(\S.*?)\s+(PASSED|FAILED)\b(.*)")
@@ -603,6 +604,8 @@ def result_problem(suite: Suite, meta: dict) -> str:
 
 def score_suite(suite: Suite, ctx: Ctx) -> dict:
     entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "vv": suite.vv, "script": f"scripts/{suite.script}"}
+    if suite.val_split:
+        entry["val_split"] = suite.val_split
     run_path = f"{RUNS_DIR}/{suite.id}.json"
     if not os.path.isfile(_abs(run_path)):
         return {**entry, "run": {"status": "not_run"}, "status_lines": {}, "checks": []}
@@ -636,11 +639,20 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     bad_vv = sorted({c.vv_category for c in checks if c.vv_category not in reg.VV_KINDS})
     if bad_vv:
         errors.append(f"unknown vv category: {', '.join(bad_vv)}")
+    bad_split = sorted({c.val_split for c in checks if c.val_split and c.val_split not in reg.VAL_SPLITS})
+    if bad_split:
+        errors.append(f"unknown val_split: {', '.join(bad_split)}")
     if errors:
         prev = entry.get("extract_error")
         joined = "; ".join(errors)
         entry["extract_error"] = f"{prev}; {joined}" if prev else joined
-    entry["checks"] = [c.to_json() for c in checks]
+    serialized: list[dict] = []
+    for c in checks:
+        d = c.to_json()
+        if d["vv"] == reg.VV_VALIDATION and not d.get("val_split") and suite.val_split:
+            d["val_split"] = suite.val_split
+        serialized.append(d)
+    entry["checks"] = serialized
     return entry
 
 
@@ -665,6 +677,8 @@ def summarize(suites: list[dict]) -> dict:
     vv_by_solver: dict[str, dict] = {}
     verif_by_solver: dict[str, dict] = {}
     val_by_solver: dict[str, dict] = {}
+    val_by_split: dict[str, dict] = {sp: {"met": 0, "total": 0} for sp in reg.VAL_SPLITS}
+    val_by_solver_split: dict[str, dict] = {}
     for s in suites:
         for c in s["checks"]:
             if c["status"] == "info":
@@ -691,6 +705,13 @@ def summarize(suites: list[dict]) -> dict:
                 ecell = val_by_solver.setdefault(solver, {"met": 0, "total": 0})
                 ecell["total"] += 1
                 ecell["met"] += met
+                split = c.get("val_split") or s.get("val_split", "")
+                if split in val_by_split:
+                    val_by_split[split]["total"] += 1
+                    val_by_split[split]["met"] += met
+                    scell = val_by_solver_split.setdefault(solver, {}).setdefault(split, {"met": 0, "total": 0})
+                    scell["total"] += 1
+                    scell["met"] += met
 
     totals = {ref: {"met": 0, "total": 0} for ref in reg.REF_KINDS}
     for cells in by_solver.values():
@@ -725,7 +746,12 @@ def summarize(suites: list[dict]) -> dict:
         "targets_by_vv": totals_by_vv,
         "targets_by_vv_and_solver": vv_by_solver,
         "verification": {"totals": verif_totals, "by_solver": verif_by_solver},
-        "validation": {"total": totals_by_vv[reg.VV_VALIDATION], "by_solver": val_by_solver},
+        "validation": {
+            "total": totals_by_vv[reg.VV_VALIDATION],
+            "by_solver": val_by_solver,
+            "by_split": val_by_split,
+            "by_solver_split": val_by_solver_split,
+        },
         "suites": {st: runs.count(st) for st in statuses},
         "suites_by_vv": suites_by_vv,
     }
@@ -1006,17 +1032,31 @@ def render(card: dict) -> str:
 
     add("### Empirical Validation (Physical Experiments — $E_1, E_2$)")
     add("")
-    add("Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only.")
+    add(
+        "Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, "
+        "separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** "
+        "(used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md))."
+    )
     add("")
     val = summary["validation"]
-    add("| Solver | Lab / EFD targets met |")
-    add("|---|---:|")
+    by_ss = val.get("by_solver_split", {})
+    by_sp = val.get("by_split", {})
+    add("| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |")
+    add("|---|---:|---:|---:|")
     for solver in reg.SOLVER_TITLE:
         cell = val["by_solver"].get(solver)
         if not cell or solver == "multi":
             continue
-        add(f"| {reg.SOLVER_TITLE[solver]} | {cell['met']} / {cell['total']} |")
-    add(f"| **All empirical validation** | **{val['total']['met']} / {val['total']['total']}** |")
+        scells = by_ss.get(solver, {})
+        b_str = f"{scells[reg.SPLIT_BLIND]['met']} / {scells[reg.SPLIT_BLIND]['total']}" if reg.SPLIT_BLIND in scells else ""
+        c_str = f"{scells[reg.SPLIT_CALIBRATION]['met']} / {scells[reg.SPLIT_CALIBRATION]['total']}" if reg.SPLIT_CALIBRATION in scells else ""
+        add(f"| {reg.SOLVER_TITLE[solver]} | {b_str} | {c_str} | {cell['met']} / {cell['total']} |")
+    bt = by_sp.get(reg.SPLIT_BLIND, {"met": 0, "total": 0})
+    ct = by_sp.get(reg.SPLIT_CALIBRATION, {"met": 0, "total": 0})
+    add(
+        f"| **All empirical validation** | **{bt['met']} / {bt['total']}** | **{ct['met']} / {ct['total']}** | "
+        f"**{val['total']['met']} / {val['total']['total']}** |"
+    )
     add("")
     add(f"Empirical validation suites: {_format_run_counts(sbv[reg.VV_VALIDATION])}.")
     add("")
@@ -1172,8 +1212,27 @@ def registry_problems() -> list[str]:
             problems.append(f"suite {s.id} has unknown solver group {s.solver}")
         if s.vv not in reg.VV_KINDS:
             problems.append(f"suite {s.id} has unknown vv category {s.vv}")
+        if s.vv == reg.VV_VALIDATION:
+            if s.val_split not in reg.VAL_SPLITS:
+                problems.append(f"empirical validation suite {s.id} must declare val_split in {reg.VAL_SPLITS}")
+        elif s.val_split and s.val_split not in reg.VAL_SPLITS:
+            problems.append(f"suite {s.id} has unknown val_split {s.val_split}")
         if s.extract and not s.raw_path:
             problems.append(f"suite {s.id} has an extractor but no result file")
+    manifest_path = _abs(CALIBRATION_MANIFEST)
+    lit_files = sorted(os.path.basename(p) for p in glob.glob(_abs("validation/literature/*.json")))
+    if lit_files and os.path.isfile(manifest_path):
+        manifest = _load(CALIBRATION_MANIFEST)
+        valid_splits = {*reg.VAL_SPLITS, "verification_or_forcing"}
+        entries = manifest.get("datasets", [])
+        listed = {e.get("file"): e.get("split") for e in entries if isinstance(e, dict)}
+        for f in sorted(set(lit_files) - set(listed)):
+            problems.append(f"validation/literature/{f} is missing from {CALIBRATION_MANIFEST}")
+        for f in sorted(set(listed) - set(lit_files)):
+            problems.append(f"{CALIBRATION_MANIFEST} lists nonexistent dataset validation/literature/{f}")
+        for f, sp in sorted(listed.items()):
+            if sp not in valid_splits:
+                problems.append(f"{CALIBRATION_MANIFEST} dataset {f} has invalid split {sp!r}")
     return problems
 
 
@@ -1294,7 +1353,8 @@ def cmd_list(_args) -> int:
         if s.rust_suite:
             needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
-        print(f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
+        vsplit = reg.VAL_SPLIT_SHORT.get(s.val_split, "-")
+        print(f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {vsplit:10s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
     print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
     for script, why in reg.EXCLUDED.items():
         print(f"  scripts/{script}: {why}")

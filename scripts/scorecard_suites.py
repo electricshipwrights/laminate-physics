@@ -64,6 +64,22 @@ VV_SHORT = {
     VV_VALIDATION: "Empirical val.",
 }
 
+# Calibration vs. Validation independence split (Oberkampf & Trucano 2002 §4.1.2, §4.3 Guideline 4):
+#   - blind_validation: Frozen-parameter held-out EFD benchmark (never tuned against).
+#   - calibration_dev:  Used during model development, closure selection, or parameter tuning.
+# See validation/CALIBRATION_MANIFEST.md & .json for the full 36-dataset split and parameter ledger.
+SPLIT_BLIND = "blind_validation"
+SPLIT_CALIBRATION = "calibration_dev"
+VAL_SPLITS = (SPLIT_BLIND, SPLIT_CALIBRATION)
+VAL_SPLIT_LABEL = {
+    SPLIT_BLIND: "Blind validation (held-out)",
+    SPLIT_CALIBRATION: "Calibration / dev",
+}
+VAL_SPLIT_SHORT = {
+    SPLIT_BLIND: "Blind val.",
+    SPLIT_CALIBRATION: "Calib/dev",
+}
+
 
 def vv_for_ref(ref: str) -> str:
     """Default V&V category implied by a check's reference type."""
@@ -118,6 +134,7 @@ class Check:
     target: float | None = None
     ref: str = REF_EFD
     vv: str = ""  # optional explicit override: code_verification | solution_verification | empirical_validation
+    val_split: str = ""  # calibration_dev | blind_validation (for VV_VALIDATION checks)
     variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
     target_source: str = ""
     solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
@@ -153,7 +170,7 @@ class Check:
             val = getattr(self, key)
             if val is not None:
                 d[key] = _round(val)
-        for key in ("units", "variant", "target_source", "solver"):
+        for key in ("units", "variant", "target_source", "solver", "val_split"):
             if getattr(self, key):
                 d[key] = getattr(self, key)
         if self.target is not None:
@@ -223,6 +240,7 @@ class Suite:
     timeout_s: int = 3 * 3600
     extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
     vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
+    val_split: str = ""  # calibration_dev | blind_validation (required for VV_VALIDATION suites)
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
     rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
@@ -321,60 +339,60 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
 
     hy = suites.get("hydro")
     if hy:
-        vol_t = dict(target=t["hydrostatics_rel"], units="m³", solver="hydro", target_source="scorecard_targets.hydrostatics_rel")
+        vol_t = dict(target=t["hydrostatics_rel"], units="m³", solver="hydro", val_split=SPLIT_BLIND, target_source="scorecard_targets.hydrostatics_rel")
         yield rel("hydro.series60.vol", "Series 60 C_B = 0.60 displaced volume", hy["series60_cb060"]["vol_m3"], hy["series60_cb060"]["ref_vol_m3"], **vol_t)
-        yield rel("hydro.s175.vol", "ITTC S-175 displaced volume (reference: Capytaine mesh)", hy["s175"]["vol_m3"], hy["s175"]["ref_vol_m3"], ref=REF_CROSS, **vol_t)
+        yield rel("hydro.s175.vol", "ITTC S-175 displaced volume (reference: Capytaine mesh)", hy["s175"]["vol_m3"], hy["s175"]["ref_vol_m3"], ref=REF_CROSS, target=t["hydrostatics_rel"], units="m³", solver="hydro", target_source="scorecard_targets.hydrostatics_rel")
         yield rel("hydro.fridsma_a.vol", "Fridsma model A displaced volume at C_Δ = 0.608", hy["fridsma_a"]["vol_m3"], hy["fridsma_a"]["ref_vol_m3"], **vol_t)
         for bname, row in hy["dsyhs"].items():
             sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
             yield rel(f"hydro.dsyhs{sid}.vol", f"DSYHS Sysser {sid} canoe-body volume", row["vol0_m3"], row["ref_vol0_m3"], **vol_t)
-            yield absolute(f"hydro.dsyhs{sid}.lcb", f"DSYHS Sysser {sid} upright LCB", row["lcb0_dsyhs_m"], row["ref_lcb0_m"], units="m", solver="hydro")
+            yield absolute(f"hydro.dsyhs{sid}.lcb", f"DSYHS Sysser {sid} upright LCB", row["lcb0_dsyhs_m"], row["ref_lcb0_m"], units="m", solver="hydro", val_split=SPLIT_BLIND)
             for h in row["heeled"]:
                 if not h["heel_deg"]:
                     continue  # same as the upright row above
                 yield absolute(f"hydro.dsyhs{sid}.lcb_heel{h['heel_deg']:g}", f"DSYHS Sysser {sid} LCB at {h['heel_deg']:g}° heel, free to trim and sink",
-                               h["lcb_dsyhs_m"], h["lcb_ref_m"], units="m", solver="hydro")
+                               h["lcb_dsyhs_m"], h["lcb_ref_m"], units="m", solver="hydro", val_split=SPLIT_BLIND)
 
     ko = suites.get("kochin")
     if ko:
         for row in ko["series60_cb060"]:
             fn = row["Fn"]
             yield rel(f"kochin.series60.ct.{_fn_tag(fn)}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Ct_est_e3"], row["Ct_efd_e3"],
-                      solver="kochin", **res_t)
+                      solver="kochin", val_split=SPLIT_BLIND, **res_t)
         for row in ko["athena_5365_2007"]:
             if row.get("Rt_rel_err") is None:
                 continue
             fn = row["Fn"]
             yield rel(f"kochin.athena.rt.{_fn_tag(fn)}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Rt_est_N"], row["Rt_efd_N"],
-                      units="N", solver="kochin", **res_t)
+                      units="N", solver="kochin", val_split=SPLIT_CALIBRATION, **res_t)
         for bname, rows in ko["dsyhs"].items():
             sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
             for row in rows:
                 fn = row["Fn"]
                 yield info(f"kochin.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
-                           row["Rw_over_W_kochin_e3"], row["Rr_over_W_efd_e3"], solver="kochin")
+                           row["Rw_over_W_kochin_e3"], row["Rr_over_W_efd_e3"], solver="kochin", val_split=SPLIT_BLIND)
 
     hw = suites.get("hullwave")
     if hw:
         for row in hw["wigley_kajitani_profiles"]:
             fn = row["Fn"]
             yield info(f"hullwave.wigley.profile_r.{_fn_tag(fn)}", f"Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = {fn:g}", row["wave_profile_r"],
-                       solver="hullwave")
+                       solver="hullwave", val_split=SPLIT_CALIBRATION)
         for row in hw["series60_cb060"]:
             fn = row["Fn"]
             tag = _fn_tag(fn)
             yield rel(f"hullwave.series60.ct.{tag}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (surface-pressure C_W + ITTC-57 C_F, free sink and trim)",
-                      row["Ct_surf_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
-            yield absolute(f"hullwave.series60.sink.{tag}", f"Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = {fn:g}", row["sink_hL_e3"], row["sink_efd_e3"], solver="hullwave")
-            yield absolute(f"hullwave.series60.trim.{tag}", f"Series 60 C_B = 0.60 trim at Fn = {fn:g}", row["trim_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+                      row["Ct_surf_e3"], row["Ct_efd_e3"], solver="hullwave", val_split=SPLIT_BLIND, **res_t)
+            yield absolute(f"hullwave.series60.sink.{tag}", f"Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = {fn:g}", row["sink_hL_e3"], row["sink_efd_e3"], solver="hullwave", val_split=SPLIT_BLIND)
+            yield absolute(f"hullwave.series60.trim.{tag}", f"Series 60 C_B = 0.60 trim at Fn = {fn:g}", row["trim_deg"], row["trim_efd_deg"], units="deg", solver="hullwave", val_split=SPLIT_BLIND)
         for bname, rows in hw["dsyhs"].items():
             sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
             for row in rows:
                 fn = row["Fn"]
                 yield info(f"hullwave.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
-                           row["Rw_sw_W_e3"], row["Rr_W_efd_e3"], solver="hullwave")
+                           row["Rw_sw_W_e3"], row["Rr_W_efd_e3"], solver="hullwave", val_split=SPLIT_BLIND)
         jbc = hw["jbc_case_1_3a_wave_profile"]
-        yield info("hullwave.jbc.profile_r", "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142", jbc["r"], solver="hullwave")
+        yield info("hullwave.jbc.profile_r", "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142", jbc["r"], solver="hullwave", val_split=SPLIT_BLIND)
         for row in hw["athena_5365_2007"]:
             fn = row["Fn"]
             tag = _fn_tag(fn)
@@ -484,7 +502,7 @@ def hullwave_cad_seakeeping(raw: dict, ctx: Ctx) -> Iterator[Check]:
     roll = raw.get("test_c2_dtmb5415_roll_decay")
     if roll:
         yield rel("dtmb5415.roll_period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_sim_s"], roll["T_phi_efd_s"], t["period_rel"], units="s", solver="hullwave",
-                  target_source="scorecard_targets.period_rel")
+                  val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.period_rel")
     kcs = raw.get("test_c1_kcs_case_2_10")
     if kcs:
         rao_t = dict(target=t["motion_rao_rel"], solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
@@ -691,7 +709,7 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
         for row in sub["speeds"]:
             kn = row["speed_kn"]
             yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase)", row, "R_{tag}_N",
-                                    row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+                                    row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, **res_t)
 
     hull_names = {
         "series60_cb060": "Series 60 C_B = 0.60",
@@ -728,7 +746,7 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
         regime = row.get("regime", "")
         reg_str = f" ({regime} transom)" if regime else ""
         yield from _per_closure(f"transom.{slug}.rt", f"{hname} Fn = {row['Fn']:.2f}{reg_str} total resistance", row, "R_{tag}_N",
-                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, **res_t)
 
     wad = suites.get("wadlin")
     if wad:
@@ -807,7 +825,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
 
     dr = suites.get("drift_roll")
     if dr:
-        force_t = dict(target=t["force_rel"], solver="seakeeping", target_source="scorecard_targets.force_rel")
+        force_t = dict(target=t["force_rel"], solver="seakeeping", val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.force_rel")
         for row in dr["dtmb5415_static_drift"]:
             fn = row["Fn"]
             tag = f"fn{fn:.3f}".replace(".", "")
@@ -817,8 +835,8 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"simman.{tag}.mz", f"{head} yaw moment", row["MZ_body_Nm"], row["MZ_efd_Nm"], units="N·m", **force_t)
         roll = dr["dtmb5415_roll_decay"]
         yield rel("dtmb5415.roll.period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_pred_s"], roll["T_phi_efd_wet_scaled_s"], t["period_rel"], units="s",
-                  solver="seakeeping", target_source="scorecard_targets.period_rel")
-        yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping")
+                  solver="seakeeping", val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.period_rel")
+        yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping", val_split=SPLIT_CALIBRATION)
         onrt = dr["onrt_5613"]
         rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
         yield rel("onrt.heave", "ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_heave"], onrt["efd_heave_rao_rms"], **rao_t)
@@ -850,7 +868,7 @@ def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
         for row in sub["speeds"]:
             kn = row["speed_kn"]
             yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase, stretched grid)", row, "R_{tag}_N",
-                                    row["R_efd_N"], solver="interfoam", units="N", **res_t)
+                                    row["R_efd_N"], solver="interfoam", units="N", val_split=SPLIT_CALIBRATION, **res_t)
 
     s62 = raw.get("series62")
     if s62:
@@ -1246,6 +1264,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani", "npl4b"),
         extract=lit_potential,
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
     ),
     Suite(
         "hummingbird",
@@ -1271,9 +1290,10 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=hullwave_surface,
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
     ),
     Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE),
-    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600, vv=VV_VALIDATION),
+    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600, vv=VV_VALIDATION, val_split=SPLIT_CALIBRATION),
     Suite(
         "hullwave_cad_seakeeping",
         "M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique",
@@ -1283,6 +1303,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=("kcs", "dtmb5415"),
         extract=hullwave_cad_seakeeping,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
     ),
     Suite(
         "hullwave_foiling_efd",
@@ -1292,8 +1313,9 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=hullwave_foiling_efd,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
     ),
-    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py", vv=VV_VALIDATION),
+    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py", vv=VV_VALIDATION, val_split=SPLIT_CALIBRATION),
     Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE),
     Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
@@ -1308,6 +1330,7 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         extract=self_propulsion,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
         rust_suite="self_propulsion",
     ),
     Suite(
@@ -1321,6 +1344,7 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         extract=strip,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
         rust_suite="strip",
     ),
     Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
@@ -1356,8 +1380,9 @@ SUITES: tuple[Suite, ...] = (
         result_path="lam_interfoam/les_validation_results.json",
         extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
     ),
-    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json", vv=VV_VALIDATION),
+    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json", vv=VV_VALIDATION, val_split=SPLIT_BLIND),
     Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",), vv=VV_CODE),
     Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), vv=VV_SOLUTION, extra_sources=("lam_les",)),
     Suite(
@@ -1369,6 +1394,7 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=u1_foil,
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
     ),
     Suite(
         "kw_sst",
@@ -1379,6 +1405,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=("hummingbird", "dtmb5415"),
         extract=kw_sst,
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
         extra_sources=("lam_seakeeping",),
     ),
     Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation, vv=VV_CODE),
@@ -1401,6 +1428,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=(*_HULL_BRICKS, "athena_5365", "npl4b", "dtmb5415", "s175"),
         extract=lit_viscous,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
     ),
     Suite(
         "lit_pass2",
@@ -1411,6 +1439,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=("glasgow_swath1", "glasgow_swath3", "dtmb5415", "onrt_5613", "dtmb_series62_4667", "usna_n15"),
         extract=lit_pass2,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
     ),
     Suite(
         "stretched_grid",
@@ -1421,6 +1450,7 @@ SUITES: tuple[Suite, ...] = (
         bricks=("dtmb_series62_4667",),
         extract=stretched_grid,
         vv=VV_VALIDATION,
+        val_split=SPLIT_BLIND,
     ),
     # --- Rung 5: two-phase 6-DOF ------------------------------------------------------------
     Suite(
@@ -1432,6 +1462,7 @@ SUITES: tuple[Suite, ...] = (
         result_path="lam_seakeeping/journee_efd_results.json",
         extract=_legacy("journee_efd", lambda _l: REF_EFD, "journee"),
         vv=VV_VALIDATION,
+        val_split=SPLIT_CALIBRATION,
     ),
     Suite(
         "seakeeping_waves",

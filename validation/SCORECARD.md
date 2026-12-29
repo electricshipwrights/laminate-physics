@@ -31,18 +31,18 @@ Verification suites — Code verification: 25 ran clean; Solution verification: 
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
-Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only.
+Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** (used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)).
 
-| Solver | Lab / EFD targets met |
-|---|---:|
-| `lam_hydro` — hydrostatics | 6 / 6 |
-| `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 64 / 85 |
-| `lam_hullwave` propeller and self-propulsion | 2 / 2 |
-| `lam_seakeeping` strip theory | 7 / 27 |
-| `lam_interfoam` — two-phase viscous | 85 / 168 |
-| `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |
-| **All empirical validation** | **199 / 372** |
+| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |
+|---|---:|---:|---:|
+| `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 |
+| `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 6 | 0 / 10 | 0 / 16 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 40 | 44 / 45 | 64 / 85 |
+| `lam_hullwave` propeller and self-propulsion | 2 / 2 |  | 2 / 2 |
+| `lam_seakeeping` strip theory | 7 / 27 |  | 7 / 27 |
+| `lam_interfoam` — two-phase viscous | 29 / 48 | 56 / 120 | 85 / 168 |
+| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 |
+| **All empirical validation** | **82 / 170** | **117 / 202** | **199 / 372** |
 
 Empirical validation suites: 16 ran clean.
 
