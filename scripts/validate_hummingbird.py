@@ -9,7 +9,11 @@ benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
   [kochin]    HB-2. `lam_kochin` (`k1_quad_gauss9`, `k4_wave_resistance`): catamaran wave
                     resistance R_W, interference tau, & ITTC-57 total drag estimate at
                     U = 6.0 m/s (Fn = 0.818) vs OpenFOAM `w6_m2` (2.83M fine VOF RANS).
-  [rankine]   HB-3. `lam_rankine` (`r4_rankine_fs_loads`): free-surface Rankine BEM
+  [hullwave]  HB-3b. (Metal GPU) `lam_hullwave` (`hullwave_surface.lay`): 3D nonlinear
+                     sigma-grid catamaran tunnel steady drag & 2-DOF free heave/pitch
+                     equilibrium (`w6_m2`, `w6_free`, `w6_lcg2589`, `w6_fwd_T400`) using
+                     zero-bake `demihullOffset = S/2` & per-demihull WLS centerplane guard.
+  [rankine]   HB-3. (Archived opt-in) `lam_rankine` (`r4_rankine_fs_loads`): free-surface Rankine BEM
                     catamaran R_W, interference tau, & dynamic squat F_z at U = 6.0 m/s
                     vs OpenFOAM `w6_m2` (Fx_p = 145.5 N, Fz_dyn = -563 N).
   [wave_ib]   HB-4. `lam_wave_ib` (`wave_ib_forces_f64`): 3D stretched-grid cut-cell SDF
@@ -381,6 +385,157 @@ def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str)
         "rel_rt_vs_of_w6_m2": rel_rt,
         "rel_rw_vs_of_pressure": rel_rw,
         "of_w6_m2_Fz_dyn_N": of_fz_dyn,
+    }, failures
+
+
+# =============================================================================
+# HB-3b: 3D Nonlinear Catamaran Tunnel Steady & 2-DOF Trim (`lam_hullwave`, Metal GPU)
+# =============================================================================
+
+def run_hullwave(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[dict, list[str]]:
+    print("\n=== HB-3b: Hummingbird 3D Nonlinear Catamaran Tunnel Steady & 2-DOF (`lam_hullwave`, U = 6.0 m/s) ===")
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+    from validate_hullwave_rk4 import GRAV as HW_GRAV, RHO as HW_RHO
+    from validate_hullwave_surface import (
+        MetalSurfaceSteadySolver,
+        build_catamaran_grid,
+        build_metal_surface_lib,
+        compute_waterplane_props,
+        ittc78_form_factor_1pk,
+        make_catamaran_tris,
+        make_offset_hull_tris,
+        solve_steady_active_set_anderson,
+    )
+
+    lib = build_metal_surface_lib(lam_bin, os.path.join(work_dir, "hb_hw_surface"))
+    L = float(hb["L_m"])
+    L_wl = float(hb["Lwl_m"])
+    B_d = float(hb["B_demihull_wl_m"])
+    T_d = float(hb["T_m"])
+    y_demi = 0.5 * float(hb["spacing_m"])
+    s_over_L = float(hb["S_over_L"])
+    s_boat = float(hb["S_boat_m2"])
+    rho_sw = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
+    nu_sw = float(hb["provenance"]["fluid"]["water_nu_m2_s"])
+    vcg_m = float(hb["particulars"]["VCG_m"])
+
+    xs = np.asarray(hb["stations_m"], dtype=np.float64)
+    zs = np.asarray(hb["levels_m"], dtype=np.float64)
+    hb_tbl = np.asarray(hb["half_breadths_m"], dtype=np.float64)
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb_tbl[::-1, :].copy()
+
+    hull = OffsetHull(xs_hw, zs, hb_hw)
+    brick_demi = bake_two_level_brick(hull, h=0.014, coarse_factor=2)
+    tris_demi = make_offset_hull_tris(xs_hw, zs, hb_hw, stride_x=1, stride_z=1)
+    tris_cat = make_catamaran_tris(tris_demi, y_demi)
+    awp_1, _, il_1 = compute_waterplane_props(xs_hw, zs, hb_hw)
+    awp_cat, il_cat = 2.0 * awp_1, 2.0 * il_1
+
+    U = 6.0
+    fn = U / math.sqrt(HW_GRAV * L)
+    x_s, y_s, sig_s, h_s, nu_s = build_catamaran_grid(L, y_demi, B_d, delta_over_L=0.02, fn=fn)
+    sol0 = MetalSurfaceSteadySolver(
+        lib, x_s, y_s, sig_s, h_s, nu_s, brick_demi, tris_cat,
+        U=1.0, use_surface_forces=True, demihull_offset=y_demi,
+    )
+    sol0.eval_and_precond(np.zeros(sol0.NF), np.zeros(sol0.NF), do_forces=True, do_precond=False)
+    v_cat = float(sol0.last_hyd[6])
+    sol0.close()
+
+    k1_cat = ittc78_form_factor_1pk(L_wl, B_d, T_d, v_cat, n_hulls=2, s_over_L=s_over_L)
+    cf_sw = ittc57_cf(U * L_wl / nu_sw)
+    rf_cat = k1_cat * cf_sw * (0.5 * rho_sw * U * U * s_boat)
+    upw = max(1.0, (fn / 0.45) ** 2)
+    failures: list[str] = []
+
+    # 1. Fixed attitude w6_m2
+    of_fixed = hb["calm_water_openfoam"]["bare_hull_fixed"][0]
+    sol_fx = MetalSurfaceSteadySolver(
+        lib, x_s, y_s, sig_s, h_s, nu_s, brick_demi, tris_cat, U=U,
+        upwind=upw, max_it=200, use_cross=0, use_surface_forces=True, demihull_offset=y_demi,
+    )
+    res_fx = solve_steady_active_set_anderson(
+        sol_fx, free_heave_pitch=False, transom_mode="auto", max_outer=3, maxiter_inner=35, mixing=0.45,
+    )
+    rp_fx = -float(sol_fx.last_surf_forces[0]) * (rho_sw / HW_RHO)
+    rt_fx = rp_fx + rf_cat
+    rel_fx = (rt_fx - float(of_fixed["Fx_total_N"])) / float(of_fixed["Fx_total_N"])
+    sol_fx.close()
+    ok_fx = bool(res_fx["converged"]) and abs(rel_fx) <= 0.25
+    if not ok_fx:
+        failures.append(f"HB-3b w6_m2 fixed: conv={res_fx['converged']}, Rt={rt_fx:.1f} N ({rel_fx:+.1%})")
+    print(
+        f"  [{'PASS' if ok_fx else 'FAIL'}] w6_m2 fixed ({res_fx['wall_s']:.1f}s, dry={res_fx['dry_frac']:.2f}): "
+        f"Rp={rp_fx:.1f} N, Rt={rt_fx:.1f} N vs OF {of_fixed['Fx_total_N']:.1f} N ({rel_fx:+.1%})"
+    )
+
+    # 2. Free 2-DOF heave + pitch cases: w6_free, w6_lcg2589, w6_fwd_T400
+    mass_fw_equiv = float(hb["particulars"]["mass_openfoam_kg"]) * (HW_RHO / rho_sw)
+    free_cases = {}
+    for c_of in hb["calm_water_openfoam"]["bare_hull_free_2dof"]:
+        cname = c_of["case"]
+        x_lcg_hw = x_mid - float(c_of["lcg_m"])
+        thrust_n = float(c_of.get("thrust_full_N", 0.0))
+        rudder_n = float(c_of.get("rudder_drag_full_N", 0.0))
+        # Pod thrust (+X at z = -0.40 m) gives bow-up moment -T*(vcg - (-0.40)); rudder drag (-X at z = -0.15 m) gives bow-down +D*(vcg - (-0.15))
+        ext_my_fw = (-thrust_n * (vcg_m - (-0.40)) + rudder_n * (vcg_m - (-0.15))) * (HW_RHO / rho_sw)
+        sol_2d = MetalSurfaceSteadySolver(
+            lib, x_s, y_s, sig_s, h_s, nu_s, brick_demi, tris_cat, U=U,
+            xG0=(x_lcg_hw, 0.0, vcg_m), pivot=(x_lcg_hw, 0.0, vcg_m),
+            upwind=upw, max_it=200, use_cross=0, use_surface_forces=True, demihull_offset=y_demi,
+        )
+        res_2d = solve_steady_active_set_anderson(
+            sol_2d, free_heave_pitch=True, mass=mass_fw_equiv, A_wp=awp_cat, I_L=il_cat,
+            ext_my_nm=ext_my_fw, transom_mode="auto", max_outer=3, maxiter_inner=35, mixing=0.45,
+        )
+        rp_2d = -float(sol_2d.last_surf_forces[0]) * (rho_sw / HW_RHO)
+        rt_hull = rp_2d + rf_cat
+        of_fx_hull = float(c_of["Fx_total_N"])
+        rel_rt = (rt_hull - of_fx_hull) / of_fx_hull
+        pitch_deg = -math.degrees(res_2d["pitch"])
+        heave_mm = res_2d["z"] * 1e3
+        p_err = pitch_deg - float(c_of["pitch_deg"])
+        n_wet, n_ok = int(sol_2d.last_wls_stats[0]), int(sol_2d.last_wls_stats[1])
+        sol_2d.close()
+        ok_c = bool(res_2d["converged"]) and abs(rel_rt) <= 0.15 and abs(p_err) <= 0.60 and n_ok >= int(0.98 * n_wet)
+        if not ok_c:
+            failures.append(f"HB-3b {cname}: conv={res_2d['converged']}, Rt={rt_hull:.1f} N ({rel_rt:+.1%}), pitch_err={p_err:+.2f} deg")
+        print(
+            f"  [{'PASS' if ok_c else 'FAIL'}] {cname:11s} ({res_2d['wall_s']:.1f}s, WLS={n_ok}/{n_wet}): "
+            f"Rt={rt_hull:.1f} N vs OF {of_fx_hull:.1f} N ({rel_rt:+.1%}) | "
+            f"pitch={pitch_deg:+.2f} deg (OF {c_of['pitch_deg']:+.2f}, err={p_err:+.2f}) | heave={heave_mm:+.1f} mm"
+        )
+        free_cases[cname] = {
+            "Rp_N": rp_2d,
+            "Rf_N": rf_cat,
+            "Rt_hull_N": rt_hull,
+            "of_Fx_total_N": of_fx_hull,
+            "rel_rt_err": rel_rt,
+            "pitch_deg": pitch_deg,
+            "of_pitch_deg": float(c_of["pitch_deg"]),
+            "pitch_err_deg": p_err,
+            "heave_mm": heave_mm,
+            "of_heave_mm": float(c_of["heave_mm"]),
+            "wls_ok": n_ok,
+            "wls_wet": n_wet,
+            "wall_s": res_2d["wall_s"],
+        }
+
+    return {
+        "V_cat_m3": v_cat,
+        "of_V_cat_m3": float(hb["particulars"]["volume_boat_m3"]),
+        "k1_cat": k1_cat,
+        "w6_m2_fixed": {
+            "Rp_N": rp_fx,
+            "Rf_N": rf_cat,
+            "Rt_N": rt_fx,
+            "of_Fx_total_N": float(of_fixed["Fx_total_N"]),
+            "rel_rt_err": rel_fx,
+            "wall_s": res_fx["wall_s"],
+        },
+        "free_2dof": free_cases,
     }, failures
 
 
@@ -2209,17 +2364,17 @@ def main() -> int:
     ap.add_argument(
         "--only",
         default="hydro,kochin",
-        help="Comma-separated suites to run: hydro,kochin,interfoam,seakeeping,parametric,foil_polar (archived opt-in: rankine,wave_ib,trim2dof)",
+        help="Comma-separated suites to run: hydro,kochin,hullwave,interfoam,seakeeping,parametric,foil_polar (archived opt-in: rankine,wave_ib,trim2dof)",
     )
     ap.add_argument("--foil-res", choices=["8mm", "5mm", "3.5mm"], default="8mm", help="HB-9a single-phase SDF grid preset (default: 8mm)")
     ap.add_argument("--foil-z-shift", type=float, default=0.0, help="HB-9a vertical grid origin shift in cells (default: 0.0; e.g. 0.25, 0.50, 0.75)")
-    ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,kochin,interfoam,seakeeping,parametric,foil_polar)")
+    ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,kochin,hullwave,interfoam,seakeeping,parametric,foil_polar)")
     ap.add_argument("--include-archived", action="store_true", help="Also run archived solver suites (rankine,wave_ib,trim2dof) when using --all or default --only")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
     only = (
-        {"hydro", "kochin", "interfoam", "seakeeping", "parametric", "foil_polar"}
+        {"hydro", "kochin", "hullwave", "interfoam", "seakeeping", "parametric", "foil_polar"}
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
@@ -2245,6 +2400,10 @@ def main() -> int:
         if "kochin" in only:
             res, fl = run_kochin(cache, hb, bounds, args.backend)
             summary["suites"]["kochin"] = res
+            all_failures.extend(fl)
+        if "hullwave" in only:
+            res, fl = run_hullwave(lam_bin, work_dir, hb, bounds)
+            summary["suites"]["hullwave"] = res
             all_failures.extend(fl)
         if "rankine" in only:
             res, fl = run_rankine(rcache, hb, bounds, args.backend)

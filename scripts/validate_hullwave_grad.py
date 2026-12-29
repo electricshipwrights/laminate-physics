@@ -154,12 +154,13 @@ def make_steady_2dof_args(
 def make_steady_2dof_transom_args(
     grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
     h, u_frame, upwind, beta_mix, mass, awp, il, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
-    w_z, w_th, transom_cfg, visc_cfg, brick, cg, att0=(0.0, 0.0),
+    w_z, w_th, transom_cfg, visc_cfg, brick, cg, att0=(0.0, 0.0), demihull_offset: float = 0.0,
 ):
     Nx, Ny, Nz = dims
     N, NF = Nx * Ny * Nz, Nx * Ny
     b_pool, b_slots, b_coarse = brick["pool_f64"], brick["slots"], brick["coarse_f64"]
     b_meta = pack_brick_meta(brick, cg)
+    b_meta[34] = float(demihull_offset)
     arrs = [
         grid_cells, fs_cells, np.zeros((NF, 2), dtype=np.float64),
         np.array([float(att0[0]), float(att0[1])], dtype=np.float64), x,
@@ -1006,6 +1007,50 @@ def test_steady_2dof_transom_grad(runner: KernelRunner, runner_2dof: KernelRunne
     jp, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", ap, dims)
     jm, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", am, dims)
     checks.append(("pose.cg.x", float(d_pose[0]), (float(jp[0]) - float(jm[0])) / (2 * eps_fd)))
+
+    # 4. Catamaran tunnel-spacing sensitivity dJ/d(pose.demihullOffset) through 2-DOF equilibrium + tunnel interference
+    y_cat = np.array([-1.05, -0.64, -0.32, -0.11, 0.11, 0.32, 0.64, 1.05], dtype=np.float64)
+    Ny_c = len(y_cat)
+    N_c = Nx * Ny_c * Nz
+    nu_cat = relaxation_coeff(x_sp, y_cat, nu_max=4.0, xmin=0.55, xmax=0.45, ymin=0.0, ymax=0.0)
+    grid_cat = pack_hwg_grid_cells(x_sp, y_cat, sig_sp, h_sp, eps_scale=0.35)
+    cg_cat = (0.017, 0.0, -0.013)
+    demi_cat = 0.42
+    lap_c, lap_cdims = make_laplace_args(
+        grid_cat, np.zeros(N_c), np.zeros(N_c), h_sp, 0.0, (Nx, Ny_c, Nz), 1e-11, 300, 1.0, 0.0, br_tr, cg_cat,
+    )
+    lap_c[-1][34] = demi_cat
+    fz_cat0, _, _, _ = runner.run("hw_grad_laplace_drag_f64", lap_c, lap_cdims)
+    mass_cat = 1.02 * float(fz_cat0[0]) / GRAV
+    wx1c, wx4c, wy1c, wy4c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc, sWc = build_kelvin_for_shift3d(
+        x_sp, y_cat, sig_sp, h_sp, nu_cat, u_tr, upwind=1.0, grav=GRAV,
+    )
+    fs_cat = pack_hwg_fs_cells(x_sp, y_cat, sWc, nu_cat, wx1c, wx4c, wy1c, wy4c)
+    vs_cat = np.array([1.35, 2.0 * 0.84, 1.004], dtype=np.float64)
+    arrs_cat, dims_cat = make_steady_2dof_transom_args(
+        grid_cat, fs_cat, x_sp, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
+        h_sp, u_tr, 1.0, 0.50, mass_cat, 2.0 * awp_tr, 2.0 * il_tr, (Nx, Ny_c, Nz),
+        1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cat, br_tr, cg_cat,
+        demihull_offset=demi_cat,
+    )
+    j_cat, _, _, flt_c = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", arrs_cat, dims_cat)
+    vjp_cat, _, _, fv_c = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64.vjp", arrs_cat + [np.array([1.0])], dims_cat)
+    assert flt_c == 0 and fv_c == 0, f"Catamaran transom 2DOF faulted: primal=0x{flt_c:x}, vjp=0x{fv_c:x}"
+    ap_c, _ = make_steady_2dof_transom_args(
+        grid_cat, fs_cat, x_sp, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
+        h_sp, u_tr, 1.0, 0.50, mass_cat, 2.0 * awp_tr, 2.0 * il_tr, (Nx, Ny_c, Nz),
+        1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cat, br_tr, cg_cat,
+        demihull_offset=demi_cat + eps_fd,
+    )
+    am_c, _ = make_steady_2dof_transom_args(
+        grid_cat, fs_cat, x_sp, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
+        h_sp, u_tr, 1.0, 0.50, mass_cat, 2.0 * awp_tr, 2.0 * il_tr, (Nx, Ny_c, Nz),
+        1e-13, 300, 1e-12, 150, 0.0, 0.0, tr_cfg, vs_cat, br_tr, cg_cat,
+        demihull_offset=demi_cat - eps_fd,
+    )
+    jp_c, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", ap_c, dims_cat)
+    jm_c, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_transom_drag_f64", am_c, dims_cat)
+    checks.append(("pose.demiOffset", float(vjp_cat[-1]), (float(jp_c[0]) - float(jm_c[0])) / (2 * eps_fd)))
 
     for name, g_ad, g_fd in checks:
         rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)

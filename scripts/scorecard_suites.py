@@ -330,6 +330,21 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             tag = _fn_tag(fn)
             yield rel(f"hullwave.dtmb5415.ct.{tag}", f"DTMB 5415 C_T ×10³ at Fn = {fn:g} (raked transom + ITTC-78 1+k, free sink and trim)",
                       row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
+        for row in hw.get("npl4b_catamaran", []):
+            cfg = row["config"].replace(".", "p")
+            s_lbl = f"s/L = {row['s_over_L']:g}"
+            fn = row["Fn"]
+            tag = _fn_tag(fn)
+            regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
+            yield rel(f"hullwave.npl4b_cat.{cfg}.ct.{tag}",
+                      f"Southampton NPL 4b catamaran ({s_lbl}) C_T ×10³ at Fn = {fn:g} ({regime} transom + Insel–Molland 1+βk, free sink and trim)",
+                      row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
+            yield absolute(f"hullwave.npl4b_cat.{cfg}.sink.{tag}",
+                           f"Southampton NPL 4b catamaran ({s_lbl}) sinkage / T (%) at Fn = {fn:g}",
+                           row["sink_pct_T_pred"], row["sink_pct_T_efd"], units="% T", solver="hullwave")
+            yield absolute(f"hullwave.npl4b_cat.{cfg}.trim.{tag}",
+                           f"Southampton NPL 4b catamaran ({s_lbl}) trim at Fn = {fn:g}",
+                           row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
 
 
 def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -510,6 +525,18 @@ def hummingbird(raw: dict, ctx: Ctx) -> Iterator[Check]:
         yield rel("hb2.rt", "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)", ko["Rt_est_N"], ko["of_w6_m2_Fx_total_N"], t["resistance_rel"],
                   units="N", solver="kochin", target_source="scorecard_targets.resistance_rel", **cross)
         yield info("hb2.rw", "HB-2 catamaran wave resistance vs OpenFOAM pressure drag", ko["Rw_cat_N"], ko["of_w6_m2_Fx_pressure_N"], units="N", solver="kochin", **cross)
+    hw = suites.get("hullwave")
+    if hw:
+        yield rel("hb3b.vol", "HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh", hw["V_cat_m3"], hw["of_V_cat_m3"], t["hydrostatics_rel"],
+                  units="m³", solver="hullwave", target_source="scorecard_targets.hydrostatics_rel", **cross)
+        fx = hw["w6_m2_fixed"]
+        yield info("hb3b.w6_m2.rt", "HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat)", fx["Rt_N"], fx["of_Fx_total_N"], units="N", solver="hullwave", **cross)
+        for cname, c in hw.get("free_2dof", {}).items():
+            slug = cname.lower()
+            yield rel(f"hb3b.{slug}.rt", f"HB-3b catamaran drag at 6 m/s, free 2-DOF `{cname}`", c["Rt_hull_N"], c["of_Fx_total_N"], t["resistance_rel"],
+                      units="N", solver="hullwave", target_source="scorecard_targets.resistance_rel", **cross)
+            yield absolute(f"hb3b.{slug}.pitch", f"HB-3b catamaran free-running trim at 6 m/s, `{cname}`", c["pitch_deg"], c["of_pitch_deg"],
+                           units="deg", solver="hullwave", **cross)
     vi = suites.get("interfoam")
     if vi:
         yield rel("hb5.rest_buoyancy", "HB-5 demihull rest buoyancy on the 8 cm grid", vi["rest_buoy_demi_N"], vi["rest_buoy_exact_1000_N"], t["rest_buoyancy_rel"], units="N",
@@ -824,7 +851,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_literature_suite.py",
         args=("--only", "hydro,kochin,hullwave", "--backend", "metal"),
         json_flag="--json-out",
-        bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani"),
+        bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani", "npl4b"),
         extract=lit_potential,
     ),
     Suite(

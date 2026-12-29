@@ -121,7 +121,10 @@ Steady force on a hull at speed `U` (steps 1-7), then the extra steps of a 6-DOF
 5. `hw_surf_wls_queries_*` with `uFrame = U` and the hull's motion relative to the grid.
 6. `hw_wls_eval_*` on `phi` and the surface potential `phiS`. `rowShape` and `augShape` are `i32`
    placeholders whose contents and lengths are not used; one element each is enough.
-   `radiusFactor = 2.5` is the reference value.
+   `radiusFactor = 2.5` is the reference value. `demihullOffset` is `0.0` for a monohull, or half
+   the centreplane spacing `s / 2` of a symmetric catamaran (matching `pose.demihullOffset` in
+   `hw1_cutcell_assemble_*`) so fits on inboard tunnel and outboard lateral faces do not read fluid
+   nodes across either demihull's centreplane.
 7. `hw_surf_forces_*` with `usePsi0 = 0` and zero `psi0`, `psi0Top` buffers. Wave resistance is
    `-force.x`.
 8. Added mass (one column per free mode `j`): solve the modal potential `psi_j` as in the
@@ -293,7 +296,7 @@ Expected values:
    "arguments": {"bundle": "hullwave_surface", "kernel": "hw_wls_eval_f64",
                  "inputs": {"queries": "$queries", "phi": "$phi", "cutData": "$cut", "eta": "$eta", "phiS": "$phiS",
                             "x": "$x", "y": "$y", "sig": "$sig", "rowShape": "$rowShape", "augShape": "$augShape",
-                            "h": 2.0, "radiusFactor": 2.5, "dims": [9, [9, 5]]},
+                            "h": 2.0, "radiusFactor": 2.5, "demihullOffset": 0.0, "dims": [9, [9, 5]]},
                  "out": {"out": "$wls"}},
    "expect": {"faultBits": 0}},
   {"note": "Slot 0 (bottom triangle): phi = 2 * (-1/3), gradient (2, 0, 0), zero curvature, ok = 1 (reads as 5e-324).",
@@ -384,7 +387,9 @@ kernels of steps 8 and 9.
   pressure comes from the velocity and `psi0` terms of `hw_surf_forces_*`.
 - **The mesh and the brick must describe the same hull in the same pose.** The triangles are
   placed by `xG`, `pivot`, `quat` here and the SDF brick by `pose` in `hw1_cutcell_assemble_*`.
-  Nothing checks that they agree.
+  For a symmetric catamaran built from a single-demihull SDF brick with `pose.demihullOffset = s / 2`,
+  mirror and shift the demihull mesh to `y = ±s / 2` in `tris` and pass the same `demihullOffset = s / 2`
+  to `hw_wls_eval_*`. Nothing checks that they agree.
 - **Stale inputs.** `wetTris` depends on `eta` and the pose; queries depend on `wetTris` and the
   velocities; WLS results depend on `phi`. Rerun steps 2, 5 and 6 whenever those change.
 - **Top-plane values.** The solver returns 0 on the top plane of `phi`. The kernels here do not

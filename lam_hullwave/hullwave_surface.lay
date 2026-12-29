@@ -1143,25 +1143,27 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
 //   - Accumulates rank-83 degree-6 monomial moments + 19 degree-3 RHS moments once per valid node
 //   - Reconstructs exact 15x15 SPD harmonic Gram matrix and solves via Crout LDL^T in F64 (`df64`)
 def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-  queries:      Buf[HwWlsQuery[T], NQ],
-  phi:          Buf[T, N],
-  cutData:      Buf[HwCutCellData[T], N],
-  eta:          Buf[T, NF],
-  phiS:         Buf[T, NF],
-  x:            Buf[T, NX],
-  y:            Buf[T, NY],
-  sig:          Buf[T, NZ],
-  rowShape:     Buf[I32, NQ15],
-  augShape:     Buf[I32, NQ240],
-  h:            T,
-  radiusFactor: T,
-  dims:         (I32, I32, I32),
+  queries:        Buf[HwWlsQuery[T], NQ],
+  phi:            Buf[T, N],
+  cutData:        Buf[HwCutCellData[T], N],
+  eta:            Buf[T, NF],
+  phiS:           Buf[T, NF],
+  x:              Buf[T, NX],
+  y:              Buf[T, NY],
+  sig:            Buf[T, NZ],
+  rowShape:       Buf[I32, NQ15],
+  augShape:       Buf[I32, NQ240],
+  h:              T,
+  radiusFactor:   T,
+  demihullOffset: T,
+  dims:           (I32, I32, I32),
 ): View[HwWlsResult[F64], NQ] = {
   val (nx, ny, nz) = dims
   val nyz = ny * nz
   val nzM1 = nz - 1
   val h64 = h.toF64
   val rf64 = radiusFactor.toF64
+  val demi64 = demihullOffset.toF64.max(0.0)
   val hiX = select(nx > 1, nx - 1, 0)
   val hiY = select(ny > 1, ny - 1, 0)
   val hiZ = select(nz > 1, nz - 1, 0)
@@ -1254,6 +1256,8 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val e2R = e2 * invR
       val gR = gB * rScale
       val zOff = -h64 - xb.z
+      val yCenter = if (demi64 > 1.0e-9) { select(xb.y >= 0.0, demi64, -demi64) } else { 0.0 }
+      val ybRel = xb.y - yCenter
       val ixC = if (tx > 0.5) { ix + 1 } else { ix }
       val iyC = if (ty > 0.5) { iy + 1 } else { iy }
       val izC = if (tz > 0.5) { iz + 1 } else { iz }
@@ -1276,11 +1280,15 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
             val jj = iyC + oy - 3
             val (okY, dy, dxy2) = if (jj >= 0 && jj < ny) {
               val yVal = y(jj).toF64
-              // Stern/skeg same-side guard: on lateral hull faces (|nb.y| > 0.25), reject opposite-y
-              // fluid nodes behind the hull centerplane (`xb.y * yVal < 0 && nb.y * yVal < 0`) so thin
-              // cruiser/canoe sterns and skegs never fit smooth polynomials across a port/starboard jump.
-              val crossSide = (nb.y.abs > 0.25) && (xb.y * yVal < -1.0e-9) && (nb.y * yVal < -1.0e-9)
-              if (crossSide) {
+              val yRel = yVal - yCenter
+              // Per-demihull stern/skeg & tunnel centerplane guard: on lateral hull faces (|nb.y| > 0.25),
+              // reject fluid nodes across this demihull's centerplane `y = yCenter` (`ybRel * yRel < 0 &&
+              // nb.y * yRel < 0`) so thin bows/sterns/skegs never fit smooth polynomials across an
+              // inboard-tunnel vs outboard jump, and for catamarans (`demihullOffset > 0`) also reject
+              // nodes outboard of the opposite demihull's centerplane `y = -yCenter`.
+              val crossOwn = (nb.y.abs > 0.25) && (ybRel * yRel < -1.0e-9) && (nb.y * yRel < -1.0e-9)
+              val crossOpp = (demi64 > 1.0e-9) && (yCenter * (yVal + yCenter) < -1.0e-9)
+              if (crossOwn || crossOpp) {
                 (false, 0.0, 0.0)
               } else {
                 val d = yVal - xb.y
@@ -1880,44 +1888,46 @@ kernel def hw_cutcell_wls_queries_f64[NH, N](
 }
 
 kernel def hw_wls_eval_f32[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-  queries:      Buf[HwWlsQuery[F32], NQ],
-  phi:          Buf[F32, N],
-  cutData:      Buf[HwCutCellData[F32], N],
-  eta:          Buf[F32, NF],
-  phiS:         Buf[F32, NF],
-  x:            Buf[F32, NX],
-  y:            Buf[F32, NY],
-  sig:          Buf[F32, NZ],
-  rowShape:     Buf[I32, NQ15],
-  augShape:     Buf[I32, NQ240],
-  h:            F32,
-  radiusFactor: F32,
-  dims:         (I32, I32, I32),
+  queries:        Buf[HwWlsQuery[F32], NQ],
+  phi:            Buf[F32, N],
+  cutData:        Buf[HwCutCellData[F32], N],
+  eta:            Buf[F32, NF],
+  phiS:           Buf[F32, NF],
+  x:              Buf[F32, NX],
+  y:              Buf[F32, NY],
+  sig:            Buf[F32, NZ],
+  rowShape:       Buf[I32, NQ15],
+  augShape:       Buf[I32, NQ240],
+  h:              F32,
+  radiusFactor:   F32,
+  demihullOffset: F32,
+  dims:           (I32, I32, I32),
 ): Buf[HwWlsResult[F32], NQ] = {
   hwWlsEvalView[F32, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, dims,
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, demihullOffset, dims,
   ).map { r =>
     HwWlsResult(r.phiVal.toF32, r.gradPhi.toF32, r.hessN.toF32, r.hessDiag.toF32, r.hessOff.toF32, r.ok)
   }.toBuf
 }
 
 kernel def hw_wls_eval_f64[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-  queries:      Buf[HwWlsQuery[F64], NQ],
-  phi:          Buf[F64, N],
-  cutData:      Buf[HwCutCellData[F64], N],
-  eta:          Buf[F64, NF],
-  phiS:         Buf[F64, NF],
-  x:            Buf[F64, NX],
-  y:            Buf[F64, NY],
-  sig:          Buf[F64, NZ],
-  rowShape:     Buf[I32, NQ15],
-  augShape:     Buf[I32, NQ240],
-  h:            F64,
-  radiusFactor: F64,
-  dims:         (I32, I32, I32),
+  queries:        Buf[HwWlsQuery[F64], NQ],
+  phi:            Buf[F64, N],
+  cutData:        Buf[HwCutCellData[F64], N],
+  eta:            Buf[F64, NF],
+  phiS:           Buf[F64, NF],
+  x:              Buf[F64, NX],
+  y:              Buf[F64, NY],
+  sig:            Buf[F64, NZ],
+  rowShape:       Buf[I32, NQ15],
+  augShape:       Buf[I32, NQ240],
+  h:              F64,
+  radiusFactor:   F64,
+  demihullOffset: F64,
+  dims:           (I32, I32, I32),
 ): Buf[HwWlsResult[F64], NQ] = {
   hwWlsEvalView[F64, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, dims,
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, demihullOffset, dims,
   ).toBuf
 }
 

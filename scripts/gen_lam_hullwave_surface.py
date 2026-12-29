@@ -343,14 +343,14 @@ def main():
                 f"{dtype.upper()} GPU compact hull cut-cell WLS query builder",
             )
 
-            # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification!)
+            # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification + catamaran tunnel guard!)
             NQ = len(wls_queries)
             row_shape = np.zeros(NQ * 15, dtype=np.int32)
             aug_shape = np.zeros(NQ * 240, dtype=np.int32)
             wls_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [wls_queries.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
-                 row_shape, aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
+                 row_shape, aug_shape, h_depth, radius_factor, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls = wls_out.reshape(NQ, 14)
@@ -368,17 +368,93 @@ def main():
                     f"WLS {dtype} q={qi} mismatch: phi={e_p:.2e} grad={e_g:.2e} Hn={e_h:.2e} Hdiag={e_hd:.2e} Hoff={e_ho:.2e}"
                 )
             assert round(wls[3, 13]) == 0, "Inactive WLS query must return ok=0"
-            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery verified (3/3 active ok, 1 inactive ok=0)")
+
+            # Verify catamaran per-demihull centerplane guard (`demihullOffset = 0.25`):
+            # Construct an open-tunnel fluid grid with a +10.0 potential jump outboard of |y| = 0.25
+            # (simulating thin bow/stern/skeg centerplanes at y = ±0.25). Inboard tunnel wall queries
+            # at y = ±0.23 with normals pointing into the tunnel must reject all |y| > 0.25 nodes and
+            # still recover the exact analytic degree-3 harmonic tunnel potential!
+            demi_off_cat = 0.25
+            cut_cat = cut_data.copy()
+            phi_cat = phi.copy()
+            phiS_cat = phiS.copy()
+            for i_c in range(Nx):
+                for j_c in range(Ny):
+                    eij_c = float(eta[i_c, j_c])
+                    jump_c = 10.0 if abs(float(y[j_c])) > demi_off_cat else 0.0
+                    phiS_cat[i_c, j_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), eij_c)[0] + jump_c
+                    for k_c in range(Nz):
+                        cut_cat[i_c, j_c, k_c, 10] = 1.0  # exterior fluid
+                        if k_c < Nz - 1:
+                            cut_cat[i_c, j_c, k_c, 9] = 1.0
+                            pz_c = -h_depth + (float(sig[k_c]) + 1.0) * (eij_c + h_depth)
+                            phi_cat[i_c, j_c, k_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), pz_c)[0] + jump_c
+            cat_queries = np.zeros((4, 8), dtype=np.float64)
+            cat_exact = []
+            for qi_c, (xb_c, nb_raw) in enumerate([
+                (np.array([-0.02, +0.23, -0.28]), np.array([-0.75, -0.45, -0.48])),  # starboard aft-tunnel stern run
+                (np.array([-0.03, -0.23, -0.28]), np.array([-0.75, +0.45, -0.48])),  # port aft-tunnel stern run
+                (np.array([-0.02, +0.27, -0.28]), np.array([-0.75, +0.45, -0.48])),  # starboard outboard stern run (+10 shifted!)
+            ]):
+                nb_c = nb_raw / np.linalg.norm(nb_raw)
+                pv_c, gv_c, Hv_c = harm_phi_grad_hess(float(xb_c[0]), float(xb_c[1]), float(xb_c[2]))
+                if abs(float(xb_c[1])) > demi_off_cat:
+                    pv_c += 10.0
+                cat_queries[qi_c, 0:3] = xb_c
+                cat_queries[qi_c, 3:6] = nb_c
+                cat_queries[qi_c, 6] = float(np.dot(gv_c, nb_c))
+                cat_queries[qi_c, 7] = 1.0
+                cat_exact.append((pv_c, gv_c, Hv_c @ nb_c))
+            # Un-guarded (`demihullOffset = 0.0`) must be strongly corrupted by the +10 jump on tunnel walls:
+            wls_unguarded, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, 0.0, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls_ug = wls_unguarded.reshape(NQ, 14)
+            assert abs(wls_ug[0, 0] - cat_exact[0][0]) > 0.5, "Expected unguarded WLS to bleed across demihull!"
+            # Guarded (`demihullOffset = 0.25`) must recover exact harmonic values on tunnel & outboard walls:
+            wls_cat_out, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, demi_off_cat, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls_cat = wls_cat_out.reshape(NQ, 14)
+            for qi_c in range(3):
+                assert round(wls_cat[qi_c, 13]) == 1, f"Catamaran WLS {dtype} query {qi_c} failed!"
+                pv_c, gv_c, hnv_c = cat_exact[qi_c]
+                tol_c = 2e-3 if as_f32 else 1e-10
+                assert abs(wls_cat[qi_c, 0] - pv_c) < tol_c and float(np.linalg.norm(wls_cat[qi_c, 1:4] - gv_c)) < tol_c, (
+                    f"Catamaran WLS {dtype} q={qi_c} mismatch: got phi={wls_cat[qi_c, 0]} vs {pv_c}, grad={wls_cat[qi_c, 1:4]} vs {gv_c}"
+                )
+            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery + catamaran demihullOffset={demi_off_cat} guard verified")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
             j_wr = [encode_wls_result(row, as_f32) for row in wls]
-            add_prob(
-                f"hw_wls_eval_{dtype}", 2e-4 if as_f32 else 1e-10,
-                [j_wq, j_phi, j_cut, j_eta, j_phiS, j_x, j_y, j_sig,
-                 encode_int_buf(row_shape), encode_int_buf(aug_shape),
-                 jflt(h_depth, as_f32), jflt(radius_factor, as_f32), j_dims3],
-                j_wr,
-                f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (exact deg-3 recovery)",
-            )
+            j_wq_cat = [encode_wls_query(row, as_f32) for row in cat_queries]
+            j_wr_cat = [encode_wls_result(row, as_f32) for row in wls_cat]
+            j_cut_cat = [encode_cutcell_data(row, as_f32) for row in cut_cat.reshape(N, 20)]
+            problems.append({
+                "id": f"hw_wls_eval_{dtype}",
+                "tol": 2e-4 if as_f32 else 1e-10,
+                "tests": [
+                    {
+                        "in": [j_wq, j_phi, j_cut, j_eta, j_phiS, j_x, j_y, j_sig,
+                               encode_int_buf(row_shape), encode_int_buf(aug_shape),
+                               jflt(h_depth, as_f32), jflt(radius_factor, as_f32), jflt(0.0, as_f32), j_dims3],
+                        "out": j_wr,
+                    },
+                    {
+                        "in": [j_wq_cat, encode_float_buf(phi_cat, as_f32), j_cut_cat, j_eta,
+                               encode_float_buf(phiS_cat, as_f32), j_x, j_y, j_sig,
+                               encode_int_buf(row_shape), encode_int_buf(aug_shape),
+                               jflt(h_depth, as_f32), jflt(3.2, as_f32), jflt(demi_off_cat, as_f32), j_dims3],
+                        "out": j_wr_cat,
+                    },
+                ],
+                "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + catamaran tunnel guard)",
+            })
 
             # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
             wls_surf = np.zeros((NT2, 14), dtype=np.float64)
@@ -484,7 +560,7 @@ def main():
             wls_hull_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cq.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
-                 h_row_shape, h_aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
+                 h_row_shape, h_aug_shape, h_depth, radius_factor, 0.0, np.array([Nx, Ny, Nz])],
                 dict(NQ=NH, NQ15=NH * 15, NQ240=NH * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
             wls_hull = wls_hull_out.reshape(NH, 14)
