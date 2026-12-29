@@ -7,6 +7,21 @@ description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ
 
 Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) for multi-step jobs: it keeps `Runtime`, compiled Metal PSOs, and typed `$step_id` artifacts in memory across steps with zero startup or disk-serialization overhead. Use standalone `lamx <domain> <verb>` commands for quick one-off inspections.
 
+## 0. Install & Diagnostics
+
+```bash
+# Install standalone `lamx` + validation data onto `$PATH` (~/.local/bin/lamx)
+bazel run -c opt //:install_lamx -- --install-skill agents
+
+# Check active GPU/CPU backend, validation data discovery, ffmpeg & Lam Studio
+lamx doctor
+lamx --json doctor
+
+# Print or install this embedded SKILL.md from any directory (no repo checkout needed)
+lamx skill
+lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir <path>`
+```
+
 ## 1. Discover Capabilities, Guides & Schemas
 
 ```bash
