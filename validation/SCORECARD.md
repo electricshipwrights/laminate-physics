@@ -14,16 +14,16 @@ Accuracy targets met, by what the solver is compared against:
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 3 / 3 |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 16 |  | 1 / 1 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 | 4 / 4 | 6 / 6 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 68 / 89 | 16 / 16 | 6 / 6 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 2 / 2 |  |
 | `lam_seakeeping` strip theory | 7 / 27 | 3 / 3 |  |
 | `lam_vof` — interface advection |  | 4 / 4 |  |
 | `lam_les` — single-phase LBM |  | 4 / 6 |  |
-| `lam_interfoam` — two-phase viscous | 85 / 168 | 25 / 32 | 6 / 6 |
+| `lam_interfoam` — two-phase viscous | 85 / 168 | 43 / 50 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 9 / 10 | 13 / 27 |
-| **All** | **203 / 376** | **51 / 61** | **29 / 43** |
+| **All** | **203 / 376** | **81 / 91** | **29 / 43** |
 
-Suites: 40 ran clean, 1 failed.
+Suites: 41 ran clean, 1 failed.
 
 ## Suites
 
@@ -72,6 +72,7 @@ Suites: 40 ran clean, 1 failed.
 | [irregular_basin](#irregular_basin) | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_6dof](#seakeeping_6dof) | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
 | [seakeeping_fsi](#seakeeping_fsi) | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
+| [mms_consistency](#mms_consistency) | `scripts/validate_mms_and_consistency.py` | ran | 81 s | 18 / 0 | 30 / 30 | 2026-12-29 at `2e85659`+ |
 
 ## Pipelines compared
 
@@ -1080,3 +1081,43 @@ Differentiable FSI rollout vs finite differences.
 `python3 scripts/validate_seakeeping_fsi.py`
 
 No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
+
+### mms_consistency
+
+Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave.
+
+`python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json`
+
+| Check | Measured | Reference | Error | Target | |
+|---|---:|---:|---:|---:|---|
+| interfoam uniform periodic projection MMS: pressure observed order p~ | 2 |  |  | ≥ 1.8 | met |
+| interfoam uniform periodic projection MMS: velocity observed order p~ | 1.996 |  |  | ≥ 1.8 | met |
+| interfoam stretched periodic projection MMS: pressure observed order p~ | 1.998 |  |  | ≥ 1.8 | met |
+| interfoam stretched periodic projection MMS: velocity observed order p~ | 1.994 |  |  | ≥ 1.8 | met |
+| interfoam closed-wall Neumann BC projection MMS: pressure observed order p~ | 1.994 |  |  | ≥ 1.8 | met |
+| interfoam closed-wall Neumann BC projection MMS: velocity observed order p~ | 1.996 |  |  | ≥ 1.8 | met |
+| interfoam uniform momentum LES MMS observed order p~ | 1.547 |  |  | ≥ 1.5 | met |
+| interfoam uniform k-omega SST diffusion/source MMS order p~ | 1.983 |  |  | ≥ 1.75 | met |
+| interfoam uniform k-omega SST upwind advection MMS order p~ | 0.9905 |  |  | ≥ 0.85 | met |
+| interfoam stretched momentum LES MMS observed order p~ | 1.588 |  |  | ≥ 1.5 | met |
+| interfoam stretched k-omega SST diffusion/source MMS order p~ | 1.986 |  |  | ≥ 1.75 | met |
+| interfoam stretched k-omega SST upwind advection MMS order p~ | 0.9897 |  |  | ≥ 0.85 | met |
+| interfoam 2D Taylor-Green vortex temporal order q~ | 1.045 |  |  | ≥ 0.8 | met |
+| interfoam 2D Taylor-Green vortex L2 error vs exact | 0.001111 |  |  | ≤ 0.02 | met |
+| hullwave 3D wavy uniform sigma-grid Laplace MMS: L2 observed order p~ | 2.002 |  |  | ≥ 1.85 | met |
+| hullwave 3D wavy uniform sigma-grid Laplace MMS: L_inf observed order p~ | 2.001 |  |  | ≥ 1.8 | met |
+| hullwave 3D wavy stretched sigma-grid Laplace MMS: L2 observed order p~ | 2.002 |  |  | ≥ 1.85 | met |
+| hullwave 3D wavy stretched sigma-grid Laplace MMS: L_inf observed order p~ | 1.992 |  |  | ≥ 1.8 | met |
+| hullwave Zakharov kinematic BC (dEta/dt) MMS order p~ | 3.725 |  |  | ≥ 3.7 | met |
+| hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~ | 3.732 |  |  | ≥ 3.7 | met |
+| hullwave 5-pt vertical velocity w MMS order p~ | 3.735 |  |  | ≥ 3.7 | met |
+| hullwave degree-3 harmonic WLS surface phi MMS order p~ | 3.678 |  |  | ≥ 3 | met |
+| hullwave degree-3 harmonic WLS grad phi MMS order p~ | 2.405 |  |  | ≥ 2 | met |
+| hullwave wavy sigma-grid half-vs-full y=0 symmetry | 1.25e-14 |  |  | ≤ 1e-11 | met |
+| hullwave immersed sphere full-domain y=0 mirror symmetry | 7.43e-15 |  |  | ≤ 1e-11 | met |
+| hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m) | 0.007811 |  |  | ≤ 0.01 | met |
+| interfoam immersed sphere y=0 mirror symmetry (u_x) | 2.53e-07 |  |  | ≤ 0.0001 | met |
+| interfoam immersed sphere y=0 antisymmetry (u_y) | 5.79e-08 |  |  | ≤ 0.0001 | met |
+| interfoam 3-offset GCIBM sphere buoyancy mean rel error | 0.02064 |  |  | ≤ 0.03 | met |
+| interfoam 3-offset GCIBM sphere buoyancy shift spread | 0.003369 |  |  | ≤ 0.03 | met |
+| interfoam 3-offset GCIBM sphere running drag shift spread | 0.02696 |  |  |  | — |

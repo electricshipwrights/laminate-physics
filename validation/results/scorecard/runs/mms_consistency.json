@@ -1,0 +1,94 @@
+{
+ "suite": "mms_consistency",
+ "started_utc": "2026-12-29T21:00:32Z",
+ "git_sha": "2e85659d98860620ae999bf203e0722f209ba3d7",
+ "sources_dirty": true,
+ "sources_digest": "14d58acf086a1e4b61ea",
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json",
+ "wall_s": 80.6,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "uniform_periodic : p L2=1.288e-02->3.215e-03->8.036e-04 (p~=2.00, 2.00) | u L2=2.391e-02->6.037e-03->1.513e-03 (p~=1.99, 2.00)"
+  },
+  {
+   "status": "pass",
+   "text": "stretched_periodic : p L2=1.519e-02->3.811e-03->9.538e-04 (p~=1.99, 2.00) | u L2=2.619e-02->6.652e-03->1.670e-03 (p~=1.98, 1.99)"
+  },
+  {
+   "status": "pass",
+   "text": "closed_wall_neumann : p L2=3.215e-03->8.031e-04->2.016e-04 (p~=2.00, 1.99) | u L2=3.019e-05->7.564e-06->1.896e-06 (p~=2.00, 2.00)"
+  },
+  {
+   "status": "pass",
+   "text": "uniform mom_les_predict : L2=4.155e-02->1.359e-02->4.650e-03 (p~=1.61, 1.55)"
+  },
+  {
+   "status": "pass",
+   "text": "uniform sst diff/src : L2=4.398e-03->1.122e-03->2.838e-04 (p~=1.97, 1.98)"
+  },
+  {
+   "status": "pass",
+   "text": "uniform sst upwind adv : L2=4.911e-01->2.518e-01->1.267e-01 (p~=0.96, 0.99)"
+  },
+  {
+   "status": "pass",
+   "text": "stretched mom_les_predict : L2=3.164e-02->9.764e-03->3.249e-03 (p~=1.70, 1.59)"
+  },
+  {
+   "status": "pass",
+   "text": "stretched sst diff/src : L2=4.676e-03->1.202e-03->3.033e-04 (p~=1.96, 1.99)"
+  },
+  {
+   "status": "pass",
+   "text": "stretched sst upwind adv : L2=4.977e-01->2.557e-01->1.288e-01 (p~=0.96, 0.99)"
+  },
+  {
+   "status": "pass",
+   "text": "tgv temporal order : err(4,8,16 vs 64)=2.807e-03->1.360e-03->6.214e-04 (q~=1.05, 1.13) | analytic L2=1.111e-03"
+  },
+  {
+   "status": "pass",
+   "text": "uniform_wavy_sigma : L2=5.021e-03->1.254e-03->3.132e-04 (p~=2.00, 2.00) | Linf=2.963e-04 (p~=2.00)"
+  },
+  {
+   "status": "pass",
+   "text": "stretched_wavy_sigma : L2=3.529e-03->8.783e-04->2.193e-04 (p~=2.01, 2.00) | Linf=2.607e-04 (p~=1.99)"
+  },
+  {
+   "status": "pass",
+   "text": "hw_fs_rhs_f64 : dEta L2=4.05e-03->2.78e-05 (p~=3.72) | dPhi L2=7.54e-03->5.05e-05 (p~=3.73) | w L2=4.24e-03->2.84e-05 (p~=3.74)"
+  },
+  {
+   "status": "pass",
+   "text": "hw_wls_eval_f64 : phi L2=3.14e-02->2.85e-03->2.23e-04 (p~=3.68) | grad L2=9.79e-02->2.07e-02->3.90e-03 (p~=2.41)"
+  },
+  {
+   "status": "pass",
+   "text": "hullwave y=0 symmetry : wavy half-vs-full=1.25e-14, sphere mirror=7.43e-15, sphere half-vs-full=4.67e-04"
+  },
+  {
+   "status": "pass",
+   "text": "hullwave domain size : W=[0.5, 0.8, 1.1] vs 1.5 m -> trunc L2=2.848e-01->4.082e-02->7.811e-03"
+  },
+  {
+   "status": "pass",
+   "text": "interfoam y=0 mirror : ux=2.53e-07, uy_anti=5.79e-08, p=7.75e-07"
+  },
+  {
+   "status": "pass",
+   "text": "interfoam 3-offset : buoy err=2.06% (spread 0.34%), |Fx_rest|max=8.88e-16 N, Fx_run spread=2.7%"
+  }
+ ],
+ "result_sha256": "cb92e3e19ea387dc04e323e174567401ef5d54a4349651097840810a1f4c7257"
+}

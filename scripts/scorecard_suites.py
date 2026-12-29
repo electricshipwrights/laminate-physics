@@ -820,6 +820,77 @@ def irregular_basin(raw: dict, ctx: Ctx) -> Iterator[Check]:
                   solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
 
 
+def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """V&V [A2] (Issue #238): MMS observed convergence orders and BC/symmetry/domain/shift checks."""
+    suites = raw.get("suites") or {}
+    src = "validate_mms_and_consistency.py"
+
+    proj = suites.get("interfoam_proj") or {}
+    for mode, label in (
+        ("uniform_periodic", "interfoam uniform periodic projection MMS"),
+        ("stretched_periodic", "interfoam stretched periodic projection MMS"),
+        ("closed_wall_neumann", "interfoam closed-wall Neumann BC projection MMS"),
+    ):
+        row = proj.get(mode)
+        if not row:
+            continue
+        yield bound(f"if_proj.{mode}.p_order", f"{label}: pressure observed order p~", row["p_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_proj.{mode}.u_order", f"{label}: velocity observed order p~", row["u_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+
+    mom = suites.get("interfoam_mom") or {}
+    for mode in ("uniform", "stretched"):
+        row = mom.get(mode)
+        if not row:
+            continue
+        yield bound(f"if_mom.{mode}.les_order", f"interfoam {mode} momentum LES MMS observed order p~", row["mom_order_23"], ">=", 1.50, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.sst_diff_order", f"interfoam {mode} k-omega SST diffusion/source MMS order p~", row["sst_diff_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound(f"if_mom.{mode}.sst_adv_order", f"interfoam {mode} k-omega SST upwind advection MMS order p~", row["sst_adv_order_23"], ">=", 0.85, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+    tgv = mom.get("tgv_temporal")
+    if tgv:
+        yield bound("if_mom.tgv.q_order", "interfoam 2D Taylor-Green vortex temporal order q~", tgv["q_order_12"], ">=", 0.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("if_mom.tgv.analytic_l2", "interfoam 2D Taylor-Green vortex L2 error vs exact", tgv["analytic_l2_rel"], "<=", 0.02, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+
+    hwl = suites.get("hullwave_laplace") or {}
+    for mode, label in (
+        ("uniform_wavy_sigma", "hullwave 3D wavy uniform sigma-grid Laplace MMS"),
+        ("stretched_wavy_sigma", "hullwave 3D wavy stretched sigma-grid Laplace MMS"),
+    ):
+        row = hwl.get(mode)
+        if not row:
+            continue
+        yield bound(f"hw_lap.{mode}.l2_order", f"{label}: L2 observed order p~", row["l2_order_23"], ">=", 1.85, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound(f"hw_lap.{mode}.linf_order", f"{label}: L_inf observed order p~", row["linf_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+
+    hwf = suites.get("hullwave_fs_wls") or {}
+    zak = hwf.get("zakharov_fs_rhs")
+    if zak:
+        yield bound("hw_fs.deta_order", "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~", zak["deta_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_fs.dphi_order", "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~", zak["dphi_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_fs.w_order", "hullwave 5-pt vertical velocity w MMS order p~", zak["w_order_23"], ">=", 3.70, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+    wls = hwf.get("harmonic_wls")
+    if wls:
+        yield bound("hw_wls.phi_order", "hullwave degree-3 harmonic WLS surface phi MMS order p~", wls["phi_order_23"], ">=", 3.00, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("hw_wls.grad_order", "hullwave degree-3 harmonic WLS grad phi MMS order p~", wls["grad_order_23"], ">=", 2.00, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+
+    con = suites.get("consistency") or {}
+    hws = con.get("hullwave_symmetry_plane")
+    if hws:
+        yield bound("cons.hw_sym.wavy_half_vs_full", "hullwave wavy sigma-grid half-vs-full y=0 symmetry", hws["wavy_half_vs_full_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield bound("cons.hw_sym.sphere_mirror", "hullwave immersed sphere full-domain y=0 mirror symmetry", hws["sphere_mirror_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+    hwd = con.get("hullwave_domain_size")
+    if hwd:
+        yield bound("cons.hw_dom.trunc_l2", "hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m)", hwd["truncation_l2_rel"][-1], "<=", 1e-2, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+    ifs = con.get("interfoam_reflection_symmetry")
+    if ifs:
+        yield bound("cons.if_sym.ux_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_x)", ifs["ux_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_sym.uy_antisym", "interfoam immersed sphere y=0 antisymmetry (u_y)", ifs["uy_antisym_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+    if3 = con.get("interfoam_gcibm_3offset")
+    if if3:
+        yield bound("cons.if_shift.buoy_err", "interfoam 3-offset GCIBM sphere buoyancy mean rel error", if3["buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield bound("cons.if_shift.buoy_spread", "interfoam 3-offset GCIBM sphere buoyancy shift spread", if3["buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield info("cons.if_shift.run_fx_spread", "interfoam 3-offset GCIBM sphere running drag shift spread", if3["run_fx_spread_rel"], ref=REF_ANALYTIC, solver="interfoam")
+
+
 # ---------------------------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------------------------
@@ -1054,6 +1125,17 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c")),
     Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", extra_sources=("lam_vof",)),
+    Suite(
+        "mms_consistency",
+        "Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave",
+        "multi",
+        "validate_mms_and_consistency.py",
+        args=("--backend", "c"),
+        no_metal_args=("--backend", "c"),
+        json_flag="--json-out",
+        tier="fast",
+        extract=mms_consistency,
+    ),
 )
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.

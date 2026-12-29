@@ -7,8 +7,8 @@
     "total": 376
    },
    "analytic": {
-    "met": 51,
-    "total": 61
+    "met": 81,
+    "total": 91
    },
    "cross-code": {
     "met": 29,
@@ -46,14 +46,14 @@
      "total": 6
     },
     "analytic": {
-     "met": 4,
-     "total": 4
+     "met": 16,
+     "total": 16
     }
    },
    "interfoam": {
     "analytic": {
-     "met": 25,
-     "total": 32
+     "met": 43,
+     "total": 50
     },
     "cross-code": {
      "met": 6,
@@ -112,7 +112,7 @@
    }
   },
   "suites": {
-   "ok": 40,
+   "ok": 41,
    "failed": 1,
    "timeout": 0,
    "skipped": 0,
@@ -10065,6 +10065,401 @@
     "failing": []
    },
    "checks": []
+  },
+  {
+   "id": "mms_consistency",
+   "title": "Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave",
+   "solver": "multi",
+   "script": "scripts/validate_mms_and_consistency.py",
+   "run": {
+    "status": "ok",
+    "started_utc": "2026-12-29T21:00:32Z",
+    "git_sha": "2e85659d98860620ae999bf203e0722f209ba3d7",
+    "sources_dirty": true,
+    "sources_digest": "14d58acf086a1e4b61ea",
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+    "lam_bin_pinned": true,
+    "wall_s": 80.6,
+    "exit_code": 0,
+    "command": "python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json",
+    "host": "Apple M4 Max"
+   },
+   "status_lines": {
+    "pass": 18,
+    "fail": 0,
+    "failing": []
+   },
+   "checks": [
+    {
+     "id": "if_proj.uniform_periodic.p_order",
+     "label": "interfoam uniform periodic projection MMS: pressure observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.0003,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_proj.uniform_periodic.u_order",
+     "label": "interfoam uniform periodic projection MMS: velocity observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.99638,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_proj.stretched_periodic.p_order",
+     "label": "interfoam stretched periodic projection MMS: pressure observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.9983,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_proj.stretched_periodic.u_order",
+     "label": "interfoam stretched periodic projection MMS: velocity observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.99399,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_proj.closed_wall_neumann.p_order",
+     "label": "interfoam closed-wall Neumann BC projection MMS: pressure observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.99396,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_proj.closed_wall_neumann.u_order",
+     "label": "interfoam closed-wall Neumann BC projection MMS: velocity observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.99627,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.uniform.les_order",
+     "label": "interfoam uniform momentum LES MMS observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.54697,
+     "target": 1.5,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.uniform.sst_diff_order",
+     "label": "interfoam uniform k-omega SST diffusion/source MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.98266,
+     "target": 1.75,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.uniform.sst_adv_order",
+     "label": "interfoam uniform k-omega SST upwind advection MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.990505,
+     "target": 0.85,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.stretched.les_order",
+     "label": "interfoam stretched momentum LES MMS observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.58761,
+     "target": 1.5,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.stretched.sst_diff_order",
+     "label": "interfoam stretched k-omega SST diffusion/source MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.98588,
+     "target": 1.75,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.stretched.sst_adv_order",
+     "label": "interfoam stretched k-omega SST upwind advection MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.989687,
+     "target": 0.85,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.tgv.q_order",
+     "label": "interfoam 2D Taylor-Green vortex temporal order q~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.04548,
+     "target": 0.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": ">="
+    },
+    {
+     "id": "if_mom.tgv.analytic_l2",
+     "label": "interfoam 2D Taylor-Green vortex L2 error vs exact",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.00111107,
+     "target": 0.02,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "hw_lap.uniform_wavy_sigma.l2_order",
+     "label": "hullwave 3D wavy uniform sigma-grid Laplace MMS: L2 observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.0015,
+     "target": 1.85,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_lap.uniform_wavy_sigma.linf_order",
+     "label": "hullwave 3D wavy uniform sigma-grid Laplace MMS: L_inf observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.0013,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_lap.stretched_wavy_sigma.l2_order",
+     "label": "hullwave 3D wavy stretched sigma-grid Laplace MMS: L2 observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.00212,
+     "target": 1.85,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_lap.stretched_wavy_sigma.linf_order",
+     "label": "hullwave 3D wavy stretched sigma-grid Laplace MMS: L_inf observed order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.99237,
+     "target": 1.8,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_fs.deta_order",
+     "label": "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 3.72473,
+     "target": 3.7,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_fs.dphi_order",
+     "label": "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 3.73247,
+     "target": 3.7,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_fs.w_order",
+     "label": "hullwave 5-pt vertical velocity w MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 3.73541,
+     "target": 3.7,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_wls.phi_order",
+     "label": "hullwave degree-3 harmonic WLS surface phi MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 3.67785,
+     "target": 3.0,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "hw_wls.grad_order",
+     "label": "hullwave degree-3 harmonic WLS grad phi MMS order p~",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.40517,
+     "target": 2.0,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": ">="
+    },
+    {
+     "id": "cons.hw_sym.wavy_half_vs_full",
+     "label": "hullwave wavy sigma-grid half-vs-full y=0 symmetry",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 1.24571e-14,
+     "target": 1e-11,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
+     "id": "cons.hw_sym.sphere_mirror",
+     "label": "hullwave immersed sphere full-domain y=0 mirror symmetry",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 7.43079e-15,
+     "target": 1e-11,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
+     "id": "cons.hw_dom.trunc_l2",
+     "label": "hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0078115,
+     "target": 0.01,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "hullwave",
+     "op": "<="
+    },
+    {
+     "id": "cons.if_sym.ux_mirror",
+     "label": "interfoam immersed sphere y=0 mirror symmetry (u_x)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 2.5252e-07,
+     "target": 0.0001,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "cons.if_sym.uy_antisym",
+     "label": "interfoam immersed sphere y=0 antisymmetry (u_y)",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 5.78691e-08,
+     "target": 0.0001,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "cons.if_shift.buoy_err",
+     "label": "interfoam 3-offset GCIBM sphere buoyancy mean rel error",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.0206373,
+     "target": 0.03,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "cons.if_shift.buoy_spread",
+     "label": "interfoam 3-offset GCIBM sphere buoyancy shift spread",
+     "status": "met",
+     "ref": "analytic",
+     "kind": "bound",
+     "measured": 0.00336896,
+     "target": 0.03,
+     "target_source": "validate_mms_and_consistency.py",
+     "solver": "interfoam",
+     "op": "<="
+    },
+    {
+     "id": "cons.if_shift.run_fx_spread",
+     "label": "interfoam 3-offset GCIBM sphere running drag shift spread",
+     "status": "info",
+     "ref": "analytic",
+     "kind": "rel",
+     "measured": 0.0269646,
+     "solver": "interfoam"
+    }
+   ]
   }
  ]
 }
