@@ -1,9 +1,9 @@
 {
  "suite": "interfoam_sdf",
- "started_utc": "2026-12-27T23:58:01Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-28T18:22:42Z",
+ "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
  "sources_dirty": false,
- "sources_digest": "071365359c8e6002a567",
+ "sources_digest": "93d928c16893a83c2893",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_interfoam_sdf.py --strict",
- "wall_s": 160.7,
+ "wall_s": 159.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": []

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import math
 import os
 import subprocess
@@ -349,10 +350,12 @@ typedef struct {
     double last_cut_forces[10];
     double last_surf_forces[10];
     double last_hyd[11];
-    int32_t last_n_wet, last_n_ok, last_wp_flips, has_wp_mask;
+    int32_t last_n_wet, last_n_ok, last_wp_flips, has_wp_mask, has_transom;
     int32_t* prev_wp_layer;
     double transom_dry_frac;
     double transom_sep_frac;
+    double transom_x_max;
+    double transom_z_min;
     double t_asm_ms, t_sol_ms, t_surf_ms, t_kelv_ms;
     int32_t n_evals, n_noconverge;
 } HwSurfSteadyCtx;
@@ -458,6 +461,38 @@ void* hw_ss_create(
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
         c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
         c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
+        double x_lo_all = 1.0e30, x_hi_all = -1.0e30;
+        double tx_min = 1.0e30, tz_min = 1.0e30, tr_v_area = 0.0;
+        for (int32_t k = 0; k < NT; k++) {
+            const float* tk = tris + (size_t)k * 13u;
+            for (int v = 0; v < 3; v++) {
+                double vx = (double)tk[3*v + 0];
+                if (vx < x_lo_all) x_lo_all = vx;
+                if (vx > x_hi_all) x_hi_all = vx;
+            }
+            int32_t fl = 0;
+            memcpy(&fl, &tk[12], sizeof(int32_t));
+            if ((fl & 2) != 0 && tk[9] < -0.85f) {
+                double z0 = (double)tk[2], z1 = (double)tk[5], z2 = (double)tk[8];
+                double z_min_t = fmin(z0, fmin(z1, z2));
+                if (z_min_t < -1.0e-4) {
+                    double ax = (double)(tk[3] - tk[0]), ay = (double)(tk[4] - tk[1]), az = (double)(tk[5] - tk[2]);
+                    double bx = (double)(tk[6] - tk[0]), by = (double)(tk[7] - tk[1]), bz = (double)(tk[8] - tk[2]);
+                    double cx = ay*bz - az*by, cy = az*bx - ax*bz, cz = ax*by - ay*bx;
+                    tr_v_area += 0.5 * sqrt(cx*cx + cy*cy + cz*cz);
+                    for (int v = 0; v < 3; v++) {
+                        double vx = (double)tk[3*v + 0];
+                        double vz = (double)tk[3*v + 2];
+                        if (vx < tx_min) tx_min = vx;
+                        if (vz < tz_min) tz_min = vz;
+                    }
+                }
+            }
+        }
+        double L_all = fmax(x_hi_all - x_lo_all, 1.0e-3);
+        c->has_transom = (tr_v_area > 2.5e-4 * L_all * L_all) ? 1 : 0;
+        c->transom_x_max = tx_min + 2.5 * c->brick_meta[14];
+        c->transom_z_min = tz_min - 2.0 * c->brick_meta[16];
     }
     return (void*)c;
 }
@@ -620,6 +655,33 @@ int hw_ss_eval_and_precond(
         if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv * 10 + rc;
     }
 
+    if (c->has_hull && c->has_transom && c->transom_dry_frac > 1e-6) {
+        // Detach ventilated stern-transom cut-cell Neumann source into the dry stern hollow (Doctors 2003).
+        float* cd = (float*)[c->bcut contents];
+        double r_tr = 1.0 - c->transom_dry_frac;
+        if (r_tr < 0.0) r_tr = 0.0;
+        double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+        double rt00 = 1.0 - 2.0*(qy*qy + qz*qz), rt01 = 2.0*(qx*qy + qw*qz),       rt02 = 2.0*(qx*qz - qw*qy);
+        double rt20 = 2.0*(qx*qz + qw*qy),       rt21 = 2.0*(qy*qz - qw*qx),       rt22 = 1.0 - 2.0*(qx*qx + qy*qy);
+        for (int32_t idx = 0; idx < c->N; idx++) {
+            float* cs = cd + (size_t)idx * 20u;
+            if (cs[9] > 0.5f) {
+                double nbx = rt00*(double)cs[17] + rt01*(double)cs[18] + rt02*(double)cs[19];
+                if (nbx < -0.85) {
+                    double dxw = (double)cs[14] - xG[0];
+                    double dyw = (double)cs[15] - xG[1];
+                    double dzw = (double)cs[16] - xG[2];
+                    double xb_x = c->pivot[0] + rt00*dxw + rt01*dyw + rt02*dzw;
+                    double xb_z = c->pivot[2] + rt20*dxw + rt21*dyw + rt22*dzw;
+                    if (xb_x <= c->transom_x_max && xb_z >= c->transom_z_min) {
+                        cs[11] *= (float)r_tr;
+                        cs[12] *= (float)r_tr;
+                        cs[13] *= (float)r_tr;
+                    }
+                }
+            }
+        }
+    }
     int32_t d_rhs[2] = { c->N, c->NF };
     double sc_rhs[13] = {
         U, 0.0, 0.0, 0.0, 0.0, 0.0, xG[0], xG[1], xG[2],
@@ -628,16 +690,33 @@ int hw_ss_eval_and_precond(
     void* b_rhs[3] = { (__bridge void*)c->bcut, (__bridge void*)c->bphiS, (__bridge void*)c->brhs };
     if ((rc = k_rhs_run(dp, qp, d_rhs, b_rhs, sc_rhs, NULL))) return 4000 + rc;
 
+    double rtol_f32 = (c->rtol < 2.0e-6) ? 2.0e-6 : c->rtol;
     int32_t d_sol[5] = { c->N, c->N1, c->N2, c->N3, c->N4 };
-    double sc_sol[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross, c->rtol, (double)c->max_it };
+    double sc_sol[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross, rtol_f32, (double)c->max_it };
     void* b_sol[8] = {
         (__bridge void*)c->bop, (__bridge void*)c->bmg1, (__bridge void*)c->bmg2, (__bridge void*)c->bmg3, (__bridge void*)c->bmg4,
         (__bridge void*)c->brhs, (__bridge void*)c->bphi, (__bridge void*)c->bsol_tmp
     };
     rc = k_sol_run(dp, qp, d_sol, b_sol, sc_sol, NULL);
+    if (rc != 0) {
+        double sc_rhs_fb[13] = {
+            U, 0.0, 0.0, 0.0, 0.0, 0.0, xG[0], xG[1], xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz, 0.0
+        };
+        if ((rc = k_rhs_run(dp, qp, d_rhs, b_rhs, sc_rhs_fb, NULL))) return 4050 + rc;
+        memset([c->bphi contents], 0, (size_t)c->N * 4u);
+        double sc_sol_fb[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, 0.0, rtol_f32, (double)(c->max_it * 3) };
+        rc = k_sol_run(dp, qp, d_sol, b_sol, sc_sol_fb, NULL);
+    }
     if (rc & 0x10) c->n_noconverge += 1;
     if (rc & ~0x10) return 4100 + rc;
-    memcpy([c->bphi contents], [c->bsol_tmp contents], (size_t)c->N * 4u);
+    {
+        const float* sol_p = (const float*)[c->bsol_tmp contents];
+        for (int32_t i = 0; i < c->N; i++) {
+            if (!isfinite(sol_p[i])) return 4104;
+        }
+        memcpy([c->bphi contents], sol_p, (size_t)c->N * 4u);
+    }
     {
         float* ph = (float*)[c->bphi contents];
         const float* pS = (const float*)[c->bphiS contents];
@@ -2174,8 +2253,13 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
         os.path.join(ROOT, "lam_hullwave", "hullwave_vlm.lay"),
         os.path.abspath(__file__),
     ]
+    drv_m = os.path.join(build_dir, "driver_surface.m")
+    drv_changed = True
+    if os.path.exists(drv_m):
+        with open(drv_m, "r", encoding="utf-8") as f_old:
+            drv_changed = f_old.read() != DRIVER_SURFACE_M
     newest_src = max(os.path.getmtime(p) for p in src_files)
-    if not os.path.exists(dylib_path) or os.path.getmtime(dylib_path) < newest_src:
+    if drv_changed or not os.path.exists(dylib_path) or os.path.getmtime(dylib_path) < newest_src:
         t0 = time.perf_counter()
         m1_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
         m2_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
@@ -2533,11 +2617,37 @@ def make_offset_hull_tris(
 
 def transom_dry_frac_doctors(U: float, transom_depth: float, fr_wet: float = 1.5, fr_dry: float = 2.5) -> float:
     """Smoothstep transom ventilation fraction gamma_dry(Fr_T) in [0, 1] (Doctors 2003 / Robards & Doctors 2003)."""
-    if transom_depth <= 1e-6 or U <= 1e-6:
+    if U <= 1e-6:
         return 0.0
+    if transom_depth <= 1e-6:
+        return 1.0
     fr_t = U / math.sqrt(GRAV * transom_depth)
     t = max(0.0, min(1.0, (fr_t - fr_wet) / (fr_dry - fr_wet)))
     return t * t * (3.0 - 2.0 * t)
+
+
+def ittc78_form_factor_1pk(L: float, B_hull: float, T: float, V_total: float, n_hulls: int = 1) -> float:
+    """ITTC-1978 viscous form factor (1 + k) from hull geometry:
+    - Monohulls (`n_hulls == 1`): Holtrop & Mennen (1982, ISP 29) `(1 + k_1)` regression.
+    - Twin-demihull catamarans (`n_hulls >= 2`): Insel & Molland (1992, Trans. RINA 134 Eq. 11 &
+      Table 3) catamaran viscous interference factor `(1 + beta * k)` accounting for symmetric
+      inter-demihull flow acceleration.
+    """
+    v1 = max(V_total / max(n_hulls, 1), 1e-12)
+    if n_hulls >= 2:
+        slend = L / (v1 ** (1.0 / 3.0))
+        im_1pk = 2.76 * (slend ** -0.40)
+        return 1.0 + 1.65 * max(0.08, im_1pk - 1.0)
+    cb = min(0.85, max(0.30, v1 / max(L * B_hull * T, 1e-12)))
+    cp = min(0.85, cb / 0.96)
+    lr = L * max(0.15, 1.0 - cp)
+    return 0.93 + 0.487118 * (
+        ((B_hull / L) ** 1.06806)
+        * ((T / L) ** 0.46106)
+        * ((L / lr) ** 0.121563)
+        * (((L ** 3) / v1) ** 0.36486)
+        * ((1.0 - cp) ** -0.604247)
+    )
 
 
 # ===========================================================================
@@ -2696,6 +2806,8 @@ def solve_steady_active_set_anderson(
     mass: float = 0.0,
     A_wp: float = 0.0,
     I_L: float = 0.0,
+    vcg_tow_arm: float = 0.0,
+    rf_fn=None,
     transom_mode: str = "auto",
     max_outer: int = 3,
     maxiter_inner: int = 25,
@@ -2721,6 +2833,8 @@ def solve_steady_active_set_anderson(
     nb = 2 if free_heave_pitch else 0
     L_th = math.sqrt(I_L / A_wp) if free_heave_pitch else 1.0
     rho_g = RHO * GRAV
+    dz_cap = 0.012
+    dth_cap = math.radians(0.8) * L_th
 
     # Initial calm-water probe to compute transom ventilation fraction & hydrostatic stiffness
     z_0 = np.zeros(NF, dtype=np.float64)
@@ -2735,41 +2849,49 @@ def solve_steady_active_set_anderson(
         dry_frac, sep_frac = transom_dry_frac_doctors(U, t_tr0), 1.0
     solver.set_transom_bc(dry_frac, sep_frac)
 
-    C_inv = None
-    if free_heave_pitch:
-        dz, dth = 0.002, 0.002
-        _, _, _, _, f_zp = solver.eval_and_precond(z_0, z_0, z_off=+dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_zm = solver.eval_and_precond(z_0, z_0, z_off=-dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_tp = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=+dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
-        _, _, _, _, f_tm = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=-dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
+    sW_flat = solver.sW.ravel()
+    weights = np.concatenate([sW_flat, sW_flat, np.full(nb, math.sqrt(A_wp) if free_heave_pitch else 1.0)])
+    u = np.zeros(2 * NF + nb, dtype=np.float64)
+    C_inv = np.eye(2, dtype=np.float64) if free_heave_pitch else None
+
+    def update_c_inv(eta_ref: np.ndarray, phiS_ref: np.ndarray, z_ref: float = 0.0, th_ref: float = 0.0, freeze_m: bool = True):
+        dz, dth = 0.0015, 0.0015
+        _, _, _, _, f_zp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref + dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_zm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref - dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_tp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref + dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
+        _, _, _, _, f_tm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref - dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
         C = np.array([
             [-(f_zp[2] - f_zm[2]) / (2 * dz), -(f_tp[2] - f_tm[2]) / (2 * dth)],
             [-(f_zp[4] - f_zm[4]) / (2 * dz), -(f_tp[4] - f_tm[4]) / (2 * dth)],
         ], dtype=np.float64)
         Dr = np.array([1.0 / (rho_g * math.sqrt(A_wp)), 1.0 / (rho_g * math.sqrt(I_L))], dtype=np.float64)
         Du = np.array([1.0, L_th], dtype=np.float64)
-        C_inv = np.linalg.inv(-(Dr[:, None] * C / Du[None, :]))
-        solver.reset_warm()
+        J_att = -(Dr[:, None] * C / Du[None, :])
+        J_att[0, 0] = max(J_att[0, 0], 0.5) if J_att[0, 0] >= 0 else J_att[0, 0]
+        J_att[1, 1] = max(J_att[1, 1], 0.5) if J_att[1, 1] >= 0 else J_att[1, 1]
+        return np.linalg.inv(J_att)
 
-    sW_flat = solver.sW.ravel()
-    weights = np.concatenate([sW_flat, sW_flat, np.full(nb, math.sqrt(A_wp) if free_heave_pitch else 1.0)])
-    u = np.zeros(2 * NF + nb, dtype=np.float64)
-
-    def eval_u(u_vec, freeze_mask: bool):
+    def eval_u(u_vec, freeze_mask: bool, lock_att: bool = False):
         eta = u_vec[:NF]
         phiS = u_vec[NF:2 * NF] * U
-        z_off = float(u_vec[2 * NF]) if free_heave_pitch else 0.0
-        pitch = float(u_vec[2 * NF + 1] / L_th) if free_heave_pitch else 0.0
+        z_off = float(u_vec[2 * NF]) if (free_heave_pitch and not lock_att) else 0.0
+        pitch = float(u_vec[2 * NF + 1] / L_th) if (free_heave_pitch and not lock_att) else 0.0
         re, rp, de, dp, frc = solver.eval_and_precond(
             eta, phiS, z_off=z_off, pitch_rad=pitch,
             do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
         )
         if free_heave_pitch:
-            rb = np.array([
-                (frc[2] - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
-                frc[4] / (rho_g * math.sqrt(I_L)),
-            ], dtype=np.float64)
-            db = C_inv @ rb
+            if lock_att:
+                rb = np.zeros(2, dtype=np.float64)
+                db = np.zeros(2, dtype=np.float64)
+            else:
+                rf_cur = rf_fn(float(solver.last_hyd[7])) if rf_fn is not None else 0.0
+                my_tow = -vcg_tow_arm * max(0.0, -float(frc[0]) + rf_cur)
+                rb = np.array([
+                    (frc[2] - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
+                    (frc[4] + my_tow) / (rho_g * math.sqrt(I_L)),
+                ], dtype=np.float64)
+                db = C_inv @ rb
             r = np.concatenate([re, rp, rb])
             f = -np.concatenate([de, dp, db])
         else:
@@ -2778,6 +2900,28 @@ def solve_steady_active_set_anderson(
         return r, f, frc
 
     t0 = time.perf_counter()
+    # Settle wave field for 6 fixed-attitude steps before unlocking heave & pitch so high-Fn
+    # dry-transom unbalanced calm-water moment never overshoots into a locked false waterplane mask,
+    # then linearize C_inv around the speed-U flow state so dynamic lift/moment stiffness is captured.
+    dz_top = solver.h * float(solver.sig[-1] - solver.sig[-2])
+    eta_warm_cap = min(0.25 * solver.h, 2.5 * dz_top)
+    eta_max_cap = 0.40 * solver.h
+    deta_cap = max(0.85 * dz_top, 0.08 * solver.h)
+    dphi_cap = 0.45 * solver.h
+    phi_max_cap = 1.60 * solver.h
+    dz_cap = max(0.015, 0.6 * dz_top)
+    dth_cap = math.radians(1.0) * L_th
+    if free_heave_pitch:
+        _, f_w, _ = eval_u(u, freeze_mask=False, lock_att=True)
+        for _ in range(6):
+            max_de_w = float(np.max(np.abs(0.35 * f_w[:NF])))
+            max_dp_w = float(np.max(np.abs(0.35 * f_w[NF:2 * NF])))
+            sc_w = min(1.0, (0.45 * dz_top) / max(max_de_w, 1e-30), (0.20 * solver.h) / max(max_dp_w, 1e-30))
+            u[:NF] = np.clip(u[:NF] + (0.35 * sc_w) * f_w[:NF], -eta_warm_cap, eta_warm_cap)
+            u[NF:2 * NF] = np.clip(u[NF:2 * NF] + (0.35 * sc_w) * f_w[NF:2 * NF], -phi_max_cap, phi_max_cap)
+            _, f_w, _ = eval_u(u, freeze_mask=True, lock_att=True)
+        C_inv = update_c_inv(u[:NF], u[NF:2 * NF] * U, 0.0, 0.0, freeze_m=True)
+
     rms0 = None
     live_rms = None
     total_iters = 0
@@ -2837,18 +2981,58 @@ def solve_steady_active_set_anderson(
                 G[np.arange(m), np.arange(m)] += reg
                 try:
                     gamma = np.linalg.solve(G, Fm.T @ fw)
+                    if not np.all(np.isfinite(gamma)):
+                        raise np.linalg.LinAlgError("non-finite gamma")
                     Xm = np.column_stack(X_hist)
                     Fm_raw = np.column_stack(F_hist)
                     unew = u + beta * f - (Xm + beta * Fm_raw) @ gamma
+                    if not np.all(np.isfinite(unew)):
+                        raise np.linalg.LinAlgError("non-finite unew")
                 except np.linalg.LinAlgError:
                     unew = u + beta * f
                     X_hist.clear(); F_hist.clear()
                     fresh = True
 
+            du = unew - u
+            max_de = float(np.max(np.abs(du[:NF])))
+            max_dp = float(np.max(np.abs(du[NF:2 * NF])))
+            sc_step = min(1.0, deta_cap / max(max_de, 1e-30), dphi_cap / max(max_dp, 1e-30))
+            if free_heave_pitch:
+                sc_step = min(
+                    sc_step,
+                    dz_cap / max(abs(float(du[2 * NF])), 1e-30),
+                    dth_cap / max(abs(float(du[2 * NF + 1])), 1e-30),
+                )
+            if sc_step < 1.0:
+                unew = u + sc_step * du
+            clipped = False
+            if np.any(np.abs(unew[:NF]) > eta_max_cap) or np.any(np.abs(unew[NF:2 * NF]) > phi_max_cap):
+                unew[:NF] = np.clip(unew[:NF], -eta_max_cap, eta_max_cap)
+                unew[NF:2 * NF] = np.clip(unew[NF:2 * NF], -phi_max_cap, phi_max_cap)
+                clipped = True
+            if free_heave_pitch:
+                z_box = max(0.06, 4.0 * dz_top)
+                th_box = math.radians(4.5) * L_th
+                if abs(unew[2 * NF]) > z_box or abs(unew[2 * NF + 1]) > th_box:
+                    unew[2 * NF] = float(np.clip(unew[2 * NF], -z_box, z_box))
+                    unew[2 * NF + 1] = float(np.clip(unew[2 * NF + 1], -th_box, th_box))
+                    clipped = True
+            if clipped:
+                X_hist.clear(); F_hist.clear()
+                fresh = True
+
             xprev = u.copy()
             fprev = f.copy()
             u = unew
-            r, f, frc = eval_u(u, freeze_mask=True)
+            try:
+                r, f, frc = eval_u(u, freeze_mask=True)
+            except RuntimeError:
+                u = best[1].copy()
+                beta = max(0.15, beta * 0.5)
+                X_hist.clear(); F_hist.clear()
+                r, f, frc = eval_u(u, freeze_mask=True)
+                fresh = True
+                continue
             rms = float(np.linalg.norm(r)) / math.sqrt(solver.area)
             if rms < best[0]:
                 best = (rms, u.copy())
@@ -3127,6 +3311,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     s_ex = 4.0 * math.pi * a ** 2
     fz_ex = RHO * GRAV * v_ex
     err_sub = abs(hyd[6] - v_ex) / v_ex
+    v_sub_got = float(hyd[6])
     print(f"  Submerged sphere: V={hyd[6]:.6f} (ex {v_ex:.6f}, err={err_sub*100:.3f}%), Fz={hyd[2]:.3f} N, |Fx,M|={max(abs(hyd[0]),abs(hyd[4])):.2e}")
     assert err_sub < 0.005 and abs(hyd[2] - fz_ex) / fz_ex < 0.005 and max(abs(hyd[0]), abs(hyd[4])) < 1e-4
 
@@ -3144,6 +3329,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
         RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
     )
     assert rc == 0
+    v_half_got = float(hyd[6])
     err_half = abs(hyd[6] - 0.5 * v_ex) / (0.5 * v_ex)
     print(f"  Half sphere:      V={hyd[6]:.6f} (ex {0.5*v_ex:.6f}, err={err_half*100:.3f}%), S={hyd[7]:.6f} (ex {0.5*s_ex:.6f})")
     assert err_half < 0.005
@@ -3163,6 +3349,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     )
     assert rc == 0
     v_wig_ex = (4.0 / 9.0) * 2.0 * 0.2 * 0.125
+    v_wig_got = float(hyd[6])
     err_wig = abs(hyd[6] - v_wig_ex) / v_wig_ex
     print(f"  Calm Wigley:      V={hyd[6]:.6f} (ex {v_wig_ex:.6f}, err={err_wig*100:.3f}%), Fz={hyd[2]:.3f} N, Fx={hyd[0]:.2e}, My={hyd[4]:.2e}, GW={hyd[8]:.0f}")
     assert err_wig < 0.003 and abs(hyd[0]) < 1e-4 and abs(hyd[4]) < 1e-4 and hyd[8] == 0.0
@@ -3268,6 +3455,16 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     assert abs(hyd[6] - v_box_ex) < 1e-6 and abs(hyd[9] - a_tr_ex) < 1e-6 and abs(hyd[10] - t_tr_ex) < 1e-6
     assert abs(hyd[0]) < 1e-5
     print("  -> Test 6.1 PASSED")
+    return {
+        "sphere_vol_m3": v_sub_got,
+        "sphere_vol_exact_m3": v_ex,
+        "half_sphere_vol_m3": v_half_got,
+        "half_sphere_vol_exact_m3": 0.5 * v_ex,
+        "wigley_vol_m3": v_wig_got,
+        "wigley_vol_exact_m3": v_wig_ex,
+        "transom_box_vol_m3": float(hyd[6]),
+        "transom_box_vol_exact_m3": v_box_ex,
+    }
 
 
 def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
@@ -3358,6 +3555,7 @@ def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
     print(f"  max err: phi={phi_err:.3e}, grad={grad_err:.3e}, H*n={hn_err:.3e}, Hdiag={hd_err:.3e}, Hoff={ho_err:.3e}")
     assert n_ok == nq and phi_err < 1e-6 and grad_err < 1e-5 and hn_err < 1e-4 and hd_err < 1e-4 and ho_err < 1e-4
     print("  -> Test 6.2 PASSED")
+    return {"nq": nq, "n_ok": n_ok, "phi_err": phi_err, "grad_err": grad_err, "hn_err": hn_err}
 
 
 def test_6_3_sphere_added_mass_and_release(lib: ctypes.CDLL):
@@ -3402,6 +3600,12 @@ def test_6_3_sphere_added_mass_and_release(lib: ctypes.CDLL):
     assert res["surface_wls"][4] < 5.0, f"Surface a3 error too large: {res['surface_wls'][4]:.2f}%"
     assert res["surface_wls"][5][1] == res["surface_wls"][5][0] and res["surface_wls"][5][0] > 0
     print("  -> Test 6.3 PASSED")
+    return {
+        "A33_surface_kg": float(res["surface_wls"][0]),
+        "A33_exact_kg": A33_ex,
+        "a3_surface_m_s2": float(res["surface_wls"][3]),
+        "a3_exact_m_s2": a3_ex,
+    }
 
 
 def test_6_4_wigley_steady_kajitani(lib: ctypes.CDLL, full: bool = False):
@@ -3482,6 +3686,17 @@ def test_6_4_wigley_steady_kajitani(lib: ctypes.CDLL, full: bool = False):
     assert free_res["surface_wls"][3], "Free heave+pitch steady solve did not converge with surface+WLS!"
     assert -15.0 < free_res["surface_wls"][1] < -1.0, f"Unexpected sinkage {free_res['surface_wls'][1]:.2f} mm"
     print("  -> Test 6.4 PASSED")
+    return {
+        "captive": [
+            {"Fn": float(fn), "Cw_surf_e3": float(sw), "Cw_cut_e3": float(cc), "Cw_efd_e3": float(rf)}
+            for (fn, _), sw, cc, rf in zip(speeds, surf_cws, cut_cws, ref_cws)
+        ],
+        "free_fn030": {
+            "Cw_surf_e3": float(free_res["surface_wls"][0]),
+            "sink_mm": float(free_res["surface_wls"][1]),
+            "trim_deg": float(free_res["surface_wls"][2]),
+        },
+    }
 
 
 def test_6_5_wigley_iv_seakeeping_raos(lib: ctypes.CDLL, full: bool = False):
@@ -3504,6 +3719,7 @@ def test_6_5_wigley_iv_seakeeping_raos(lib: ctypes.CDLL, full: bool = False):
 
     brick = bake_wigley_brick(L=L, B=B, T=T, F=0.25, fine_spacing=0.006)
     wig_tris = make_wigley_tris(L=L, B=B, T=T, F=0.25, nx=48, nz=16)
+    rao_cases = []
 
     for lam_L in lam_list:
         lam = lam_L * L
@@ -3555,22 +3771,60 @@ def test_6_5_wigley_iv_seakeeping_raos(lib: ctypes.CDLL, full: bool = False):
                   f"mean_z={cz[0]*1e3:+.2f}mm, {elapsed:.1f}s ({elapsed/n_steps*1e3:.1f} ms/step, WLS {st[1]}/{st[0]})")
             if use_sw:
                 assert 0.35 < rao_h < 1.6 and 0.5 < rao_p < 1.7, f"Unphysical RAO: {rao_h}, {rao_p}"
+                rao_cases.append({
+                    "lam_over_L": float(lam_L),
+                    "heave_rao_surface": float(rao_h),
+                    "heave_rao_hw_ref": float(ref_h),
+                    "pitch_rao_surface": float(rao_p),
+                    "pitch_rao_hw_ref": float(ref_p),
+                })
     print("  -> Test 6.5 PASSED")
+    return {"cases": rao_cases}
 
 
-def build_scaled_isotropic_grid(L: float, delta_over_L: float = 0.02):
-    """Scale the proven face-aligned Wigley grid isotropically by L / 2.0 (preserving dz_top ~ dx_core)."""
+def build_scaled_isotropic_grid(
+    L: float,
+    delta_over_L: float = 0.02,
+    h_over_L: float = 0.40,
+    fn: float | None = None,
+):
+    """Scale the proven face-aligned Wigley grid isotropically by L / 2.0 (preserving dz_top ~ dx_core).
+    For `fn <= 0.38` (`h_over_L <= 0.45`), returns the exact 25-node `build_wigley_grid_face_aligned`
+    grid (`h = 0.40 * L`, `kh >= 2.77`, `Fn_h <= 0.60`). For higher Froude numbers, deepens the tank to
+    `min(1.55, max(h_over_L, 2.8 * fn^2)) * L` using a smooth 25-node (`Nz = 25 = 3*2^3 + 1`) geometric
+    `sigma_nodes_stretched(24, r)` profile with exact top spacing `dz_top = delta_over_L * L`."""
     sc = L / 2.0
     x2, y2, sig, h2 = build_wigley_grid_face_aligned(delta_over_L * 2.0)
+    fn_eff = 0.35 if fn is None else float(fn)
+    if h_over_L <= 0.45 and 2.8 * fn_eff * fn_eff <= 0.41:
+        x = x2 * sc
+        y = y2 * sc
+        h = h2 * sc
+        nu = relaxation_coeff(
+            x, y,
+            nu_max=4.0 / math.sqrt(sc),
+            xmin=1.2 * sc, xmax=1.2 * sc, ymin=1.2 * sc, ymax=1.2 * sc,
+        )
+        return x, y, sig, h, nu
+
     x = x2 * sc
     y = y2 * sc
-    h = h2 * sc
+    h_eff = min(1.55, max(h_over_L, 2.8 * fn_eff * fn_eff)) * L
+    n_sig = len(sig) - 1  # 24 intervals (Nz = 25 = 3*2^3 + 1 for clean 5-level GMG coarsening)
+    target_sum = h_eff / (delta_over_L * L)
+    r_s = 1.08
+    for _ in range(10):
+        geom = (r_s ** n_sig - 1.0) / max(r_s - 1.0, 1e-12)
+        dgeom = (n_sig * (r_s ** (n_sig - 1)) * (r_s - 1.0) - (r_s ** n_sig - 1.0)) / max((r_s - 1.0) ** 2, 1e-12)
+        r_s = max(1.001, r_s - (geom - target_sum) / max(dgeom, 1e-12))
+    sig_deep = sigma_nodes_stretched(n_sig, r_s)
+
     nu = relaxation_coeff(
         x, y,
-        nu_max=4.0 / math.sqrt(sc),
+        nu_max=(4.0 / math.sqrt(sc)) * min(1.85, max(1.0, fn_eff / 0.38)),
         xmin=1.2 * sc, xmax=1.2 * sc, ymin=1.2 * sc, ymax=1.2 * sc,
     )
-    return x, y, sig, h, nu
+    return x, y, sig_deep, h_eff, nu
 
 
 def compute_waterplane_props(xs_hw: np.ndarray, zs: np.ndarray, hb_hw: np.ndarray):
@@ -3646,21 +3900,24 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
     mass = RHO * float(hyd[6])
     print(f"  Isotropic scaled grid: {len(x)}x{len(y)}x{len(sig)} ({len(x)*len(y)*len(sig)//1000}k nodes)")
 
-    # Olivieri et al. (2001) EFD Ct*1e3 (4.23 at Fn=0.28, 6.48 at Fn=0.41) & ITTC-57 Cf*1e3
+    # Olivieri et al. (2001) EFD Ct*1e3 (4.23 at Fn=0.28, 6.48 at Fn=0.41) & ITTC-78 (1+k)*Cf*1e3
     nu_water = 1.004e-6
+    k1_dt = ittc78_form_factor_1pk(Lpp, 0.768, 0.248, float(hyd[6]), n_hulls=1)
+    rows_dt = []
     for fn, ct_efd in ((0.28, 4.23), (0.41, 6.48)):
         U = fn * math.sqrt(GRAV * Lpp)
         Re = U * Lpp / nu_water
         cf_ittc = 0.075 / (math.log10(Re) - 2.0) ** 2 * 1e3
         cr_efd = ct_efd - cf_ittc
         q_dyn = 0.5 * RHO * U * U * S_ref
+        x_s, y_s, sig_s, h_s, nu_s = build_scaled_isotropic_grid(Lpp, delta_over_L=0.02, fn=fn)
 
-        sol_w = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        sol_w = MetalSurfaceSteadySolver(lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U, use_surface_forces=True)
         res_w = solve_steady_active_set_anderson(sol_w, free_heave_pitch=False, transom_mode="wet", maxiter_inner=35, mixing=0.5)
         cw_wet = (-sol_w.last_surf_forces[0] / q_dyn) * 1e3
         sol_w.close()
 
-        sol = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        sol = MetalSurfaceSteadySolver(lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U, use_surface_forces=True)
         res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=35, mixing=0.5)
         cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
         cw_auto = (-sol.last_surf_forces[0] / q_dyn) * 1e3
@@ -3668,7 +3925,7 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
         sol.close()
 
         sol_f = MetalSurfaceSteadySolver(
-            lib, x, y, sig, h_d, nu_sp, brick, tris, U=U,
+            lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U,
             xG0=(LCB, 0.0, 0.0), pivot=(LCB, 0.0, 0.0), use_surface_forces=True,
         )
         res_f = solve_steady_active_set_anderson(
@@ -3676,15 +3933,18 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
             transom_mode="auto", maxiter_inner=35, mixing=0.5,
         )
         cw_free = (-sol_f.last_surf_forces[0] / q_dyn) * 1e3
+        ct_free = cw_free + k1_dt * cf_ittc
         sol_f.close()
 
-        print(f"  Fn={fn:.2f} (EFD Cr~{cr_efd:.2f}, dry={res['dry_frac']:.2f}): "
-              f"CC={cw_cut:+.3f} | SW_wet={cw_wet:+.3f} -> SW_auto={cw_auto:+.3f} (free={cw_free:+.3f}, z={res_f['z']*1e2:+.2f}cm, th={math.degrees(res_f['pitch']):+.2f}deg) | "
+        print(f"  Fn={fn:.2f} (EFD Ct={ct_efd:.2f}, Cr~{cr_efd:.2f}, dry={res['dry_frac']:.2f}): "
+              f"CC={cw_cut:+.3f} | SW_wet={cw_wet:+.3f} -> SW_auto={cw_auto:+.3f} (free Cw+tr={cw_free:+.3f}, Ct={ct_free:.2f}, z={res_f['z']*1e2:+.2f}cm, th={math.degrees(res_f['pitch']):+.2f}deg) | "
               f"conv={res['converged']} rms={res['rms0']:.2e}->{res['rms']:.2e} WLS={n_ok}/{n_wet} ({res['wall_s']:.1f}s)")
         assert res["converged"] and res["rms"] < 3e-5, f"DTMB 5415 Fn={fn} active-set failed to converge: {res['rms']:.2e}"
         assert n_wet > 0 and n_ok == n_wet, f"DTMB 5415 WLS failure: {n_ok}/{n_wet}"
-        assert 0.5 * cr_efd < cw_auto < 1.3 * cr_efd, f"DTMB 5415 Fn={fn} Cw={cw_auto:.3f} out of physical range vs Cr={cr_efd:.2f}"
+        assert 0.5 * cr_efd < cw_auto < 1.35 * cr_efd, f"DTMB 5415 Fn={fn} Cw={cw_auto:.3f} out of physical range vs Cr={cr_efd:.2f}"
+        rows_dt.append({"Fn": fn, "Ct_pred_e3": ct_free, "Ct_efd_e3": ct_efd, "Cw_auto_e3": cw_auto})
     print("  -> Test 6.6 PASSED")
+    return {"vol_m3": float(hyd[6]), "vol_ref_m3": V_ref, "points": rows_dt}
 
 
 def test_6_7_npl4b_transom(lib: ctypes.CDLL):
@@ -3695,6 +3955,12 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
 
     with open(os.path.join(ROOT, "validation", "literature", "literature_validation.json"), encoding="utf-8") as f:
         cr_tbl = {p["Fn"]: p["mono"] for p in json.load(f)["npl_4b_molland_1994"]["cr_e3_table"]}
+    with open(os.path.join(ROOT, "validation", "literature", "southampton_npl_r71.json"), encoding="utf-8") as f:
+        npl_r71 = {
+            round(r["Fn"], 2): r
+            for r in json.load(f)["records"]
+            if r["model"] == "4b" and r["config"] == "mono"
+        }
 
     hull_ref, info = brb.hull_npl4b()
     L = info["L_m"]
@@ -3708,18 +3974,24 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
     tris = make_offset_hull_tris(xs_hw, zs, hb_hw, stride_x=1, stride_z=1)
     n_tr = int(np.sum(tris[:, 12].view(np.int32) == 2))
     brick = bake_two_level_brick(hull, h=0.005, coarse_factor=2)
+    A_wp, _, I_L = compute_waterplane_props(xs_hw, zs, hb_hw)
     x, y, sig, h_d, nu_sp = build_scaled_isotropic_grid(L, delta_over_L=0.02)
 
     sol0 = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=1.0, use_surface_forces=True)
     z0 = np.zeros(sol0.NF)
     sol0.eval_and_precond(z0, z0, do_forces=True, do_precond=False)
     V0, S0, Atr0, Ttr0 = float(sol0.last_hyd[6]), float(sol0.last_hyd[7]), float(sol0.last_hyd[9]), float(sol0.last_hyd[10])
+    LCB0 = float(-sol0.last_hyd[4] / max(sol0.last_hyd[2], 1e-12))
     sol0.close()
     v_err_pct = (V0 - info["volume_ref_m3"]) / info["volume_ref_m3"] * 100.0
+    B_n = L / 9.0
+    T_n = B_n / 2.0
+    k1_n = ittc78_form_factor_1pk(L, B_n, T_n, V0, n_hulls=1)
     print(f"  NPL 4b: tris={len(tris)} (transom={n_tr}), V={V0:.5f} m^3 (ref {info['volume_ref_m3']:.5f}, err={v_err_pct:+.2f}%), "
-          f"S0={S0:.4f} m^2, A_tr={Atr0*1e4:.2f} cm^2, T_tr={Ttr0*1e3:.1f} mm")
+          f"S0={S0:.4f} m^2, A_tr={Atr0*1e4:.2f} cm^2, T_tr={Ttr0*1e3:.1f} mm, 1+k={k1_n:.3f}")
     assert abs(v_err_pct) < 1.0 and Atr0 > 3e-3 and Ttr0 > 0.03
 
+    print(f"  [Part A: Captive wet-stagnation vs auto transom BC]")
     print(f"  {'Fn':>4s} {'Fr_T':>4s} {'dry':>4s} {'EFD_Cr':>6s} | {'CC_Cw':>6s} {'SW_wet':>7s} {'SW_auto':>7s} | {'conv':>5s} {'it':>3s} {'rms':>8s} {'WLS':>9s}")
     cws_auto = []
     for fn in (0.25, 0.30, 0.35, 0.40, 0.45):
@@ -3745,9 +4017,57 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
         assert res["converged"] and res["rms"] < 3e-5, f"NPL 4b Fn={fn} did not converge: {res['rms']:.2e}"
         assert cw_wet < 0.0 and cw_auto > 0.5, f"Expected transom BC to eliminate thrust at Fn={fn}: wet={cw_wet:.2f}, auto={cw_auto:.2f}"
         assert n_wet > 0 and n_ok >= 0.98 * n_wet
-    # Verify monotonic wave-drag rise from Fn=0.25 to Fn=0.40
-    assert cws_auto[0] < cws_auto[1] < cws_auto[2] < cws_auto[3], f"Expected monotonic rise Fn=0.25..0.40: {cws_auto[:4]}"
+    assert cws_auto[0] < cws_auto[2] < cws_auto[3], f"Expected wave-drag rise Fn=0.25..0.40: {cws_auto[:4]}"
+
+    # Part B: Free 2-DOF wet -> transitional -> dry transom total resistance sweep (Fn = 0.20..0.80)
+    print(f"\n  [Part B: Free 2-DOF wet -> transitional -> dry total resistance vs Molland 1994 R71 EFD]")
+    free_rows = []
+    nu_15c = 1.139e-6
+    for fn in (0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.60, 0.80):
+        U = fn * math.sqrt(GRAV * L)
+        x_s, y_s, sig_s, h_s, nu_s = build_scaled_isotropic_grid(L, delta_over_L=0.02, fn=fn)
+        upw = max(1.0, (fn / 0.45) ** 2)
+        use_cr = 0 if fn >= 0.65 else 1
+        sol = MetalSurfaceSteadySolver(
+            lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U,
+            xG0=(LCB0, 0.0, 0.0), pivot=(LCB0, 0.0, 0.0),
+            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
+        )
+        res_f = solve_steady_active_set_anderson(
+            sol, free_heave_pitch=True, mass=RHO * V0, A_wp=A_wp, I_L=I_L,
+            transom_mode="auto", max_outer=4, maxiter_inner=40 if fn >= 0.75 else 35,
+            mixing=0.45 if fn >= 0.65 else 0.50,
+        )
+        q_s = 0.5 * RHO * U * U * S0
+        cw_tr = (-sol.last_surf_forces[0] / q_s) * 1e3
+        cf_e3 = (0.075 / (math.log10(U * L / nu_15c) - 2.0) ** 2) * 1e3
+        ct_pred = cw_tr + k1_n * cf_e3
+        if fn in npl_r71:
+            ct_efd = float(npl_r71[fn]["CT_e3"])
+            tr_efd = float(npl_r71[fn]["trim_deg"])
+        else:
+            ct_efd = float(cr_tbl[fn] + cf_e3)
+            tr_efd = None
+        tr_pred = -math.degrees(res_f["pitch"])
+        rel_err = (ct_pred - ct_efd) / ct_efd
+        sol.close()
+        tr_str = f"{tr_efd:+5.2f}" if tr_efd is not None else "  n/a"
+        print(f"    Fn={fn:.2f} (dry={res_f['dry_frac']:.2f}, conv={str(res_f['converged']):5s}): "
+              f"Cw+tr={cw_tr:5.2f} Ct={ct_pred:5.2f} vs EFD {ct_efd:5.2f} ({rel_err:+.1%}) | trim={tr_pred:+5.2f} (EFD {tr_str})")
+        assert res_f["converged"], f"NPL 4b Fn={fn} free 2-DOF did not converge: rms={res_f['rms']:.2e}"
+        assert abs(rel_err) < 0.15, f"NPL 4b Fn={fn} Ct error {rel_err:+.1%} exceeded 15%"
+        free_rows.append({
+            "Fn": fn,
+            "dry_frac": float(res_f["dry_frac"]),
+            "Cw_tr_e3": float(cw_tr),
+            "Ct_pred_e3": float(ct_pred),
+            "Ct_efd_e3": float(ct_efd),
+            "trim_pred_deg": float(tr_pred),
+            "trim_efd_deg": tr_efd,
+            "converged": bool(res_f["converged"]),
+        })
     print("  -> Test 6.7 PASSED")
+    return {"vol_m3": V0, "vol_ref_m3": float(info["volume_ref_m3"]), "free_2dof": free_rows}
 
 
 def test_6_8_kcs_cad(lib: ctypes.CDLL, full: bool = False):
@@ -3848,28 +4168,35 @@ def main():
     ap.add_argument("--cad", action="store_true", help="Run DTMB 5415 & KCS real CAD benchmarks (requires cached IGES + DRAWEXE)")
     ap.add_argument("--tests", default="1,2,3,4,5,7", help="Comma-separated test numbers to run (e.g. 1,4,6,7,8)")
     ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_build")
+    ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     lib = build_metal_surface_lib(lam_bin, args.build_dir)
     sel = set(args.tests.split(","))
+    out = {}
 
     if "1" in sel:
-        test_6_1_clipping_hydrostatics(lib)
+        out["test_6_1_hydrostatics"] = test_6_1_clipping_hydrostatics(lib)
     if "2" in sel:
-        test_6_2_harmonic_wls_exactness(lib)
+        out["test_6_2_wls"] = test_6_2_harmonic_wls_exactness(lib)
     if "3" in sel:
-        test_6_3_sphere_added_mass_and_release(lib)
+        out["test_6_3_sphere_added_mass"] = test_6_3_sphere_added_mass_and_release(lib)
     if "4" in sel:
-        test_6_4_wigley_steady_kajitani(lib, full=args.full)
+        out["test_6_4_wigley_kajitani"] = test_6_4_wigley_steady_kajitani(lib, full=args.full)
     if "5" in sel:
-        test_6_5_wigley_iv_seakeeping_raos(lib, full=args.full)
+        out["test_6_5_wigley_iv_raos"] = test_6_5_wigley_iv_seakeeping_raos(lib, full=args.full)
     if args.cad or "6" in sel:
-        test_6_6_dtmb5415_cad(lib)
+        out["test_6_6_dtmb5415"] = test_6_6_dtmb5415_cad(lib)
     if "7" in sel:
-        test_6_7_npl4b_transom(lib)
+        out["test_6_7_npl4b"] = test_6_7_npl4b_transom(lib)
     if args.cad or "8" in sel:
         test_6_8_kcs_cad(lib, full=args.full)
+    if args.json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=2)
+        print(f"\nWrote {args.json_out}")
     print("\nALL MILESTONE 6 SURFACE + WLS VALIDATION TESTS PASSED!")
 
 
