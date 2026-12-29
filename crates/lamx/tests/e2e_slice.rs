@@ -1166,3 +1166,189 @@ fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cfd_free_surface_viz_and_render_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_viz_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Full in-memory CFD -> 2D slice PNG + wave heatmap PNG + 3D raymarched hull+wave PNG
+    // + Surface Nets free-surface STL + ParaView .vtr export workflow!
+    let viz_wf = tmp.join("viz.workflow.toml");
+    let viz_out = tmp.join("viz_outputs");
+    fs::write(
+        &viz_wf,
+        r#"
+name = "e2e_cfd_free_surface_viz"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 2.0
+beam = 0.40
+draft = 0.125
+freeboard = 0.10
+bake_direct_sdf = true
+h_fine = 0.10
+sdf = "hull.sdf"
+
+[[step]]
+op = "seakeeping.tank"
+id = "tank"
+brick = "$hull"
+dx = 0.20
+steps = 3
+u_inf = 0.6
+wave_amp_m = 0.02
+wavelength_m = 1.6
+vtr = "tank.vtr"
+field_out = "tank"
+wave_out = "wake"
+iso_stl = "free_surface_direct.stl"
+
+[[step]]
+op = "render.slice"
+id = "slice_alpha"
+field = "$tank"
+scalar = "alpha"
+axis = "y"
+coord = 0.0
+width = 240
+out = "slice_alpha.png"
+
+[[step]]
+op = "render.slice"
+id = "slice_umag"
+field = "$tank"
+scalar = "u_mag"
+axis = "y"
+coord = 0.0
+width = 240
+out = "slice_umag.png"
+
+[[step]]
+op = "render.wave"
+id = "wave_map"
+wave = "$tank"
+width = 240
+out = "wave_eta.png"
+
+[[step]]
+op = "render.sdf"
+id = "hull_3d"
+brick = "$hull"
+wave = "$tank"
+mode = "shaded"
+width = 160
+height = 100
+ssaa = 2
+show_lines = true
+out = "hull_wave_3d.png"
+
+[[step]]
+op = "render.isosurface"
+id = "iso"
+field = "$tank"
+scalar = "alpha"
+iso = 0.5
+stl = "free_surface_step.stl"
+"#,
+    )
+    .unwrap();
+
+    let run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            viz_wf.to_str().unwrap(),
+            "--out-dir",
+            viz_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "viz workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let steps = parsed["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 7);
+    assert!(steps[6]["result"]["triangles"].as_u64().unwrap() > 10);
+
+    // Check PNG magic headers for all 4 rendered images
+    for png_name in [
+        "slice_alpha.png",
+        "slice_umag.png",
+        "wave_eta.png",
+        "hull_wave_3d.png",
+    ] {
+        let bytes = fs::read(viz_out.join(png_name)).expect(png_name);
+        assert!(bytes.len() > 200, "{png_name} too small");
+        assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "{png_name}");
+    }
+
+    // Check ParaView .vtr XML and free-surface STLs
+    let vtr_txt = fs::read_to_string(viz_out.join("tank.vtr")).unwrap();
+    assert!(vtr_txt.contains("<RectilinearGrid"));
+    assert!(vtr_txt.contains("Name=\"alpha\""));
+    assert!(vtr_txt.contains("Name=\"vorticity_mag\""));
+    assert!(viz_out.join("free_surface_direct.stl").is_file());
+    assert!(viz_out.join("free_surface_step.stl").is_file());
+
+    // Check `lamx artifact inspect` on `.field.json` and `.wave.json`
+    let insp_f = Command::new(&bin)
+        .args([
+            "--json",
+            "artifact",
+            "inspect",
+            viz_out.join("tank.field.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(insp_f.status.success(), "{}", String::from_utf8_lossy(&insp_f.stderr));
+    let f_json: serde_json::Value = serde_json::from_slice(&insp_f.stdout).unwrap();
+    assert_eq!(f_json["kind"], "volume_field");
+
+    let insp_w = Command::new(&bin)
+        .args([
+            "--json",
+            "artifact",
+            "inspect",
+            viz_out.join("wake.wave.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(insp_w.status.success(), "{}", String::from_utf8_lossy(&insp_w.stderr));
+    let w_json: serde_json::Value = serde_json::from_slice(&insp_w.stdout).unwrap();
+    assert_eq!(w_json["kind"], "wave_field");
+
+    // Check standalone CLI `lamx render slice` from saved `.field.json`
+    let cli_slice = viz_out.join("cli_slice.png");
+    let r_cli = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "slice",
+            viz_out.join("tank.field.json").to_str().unwrap(),
+            "--field",
+            "vorticity_mag",
+            "--axis",
+            "y",
+            "--width",
+            "200",
+            "-o",
+            cli_slice.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(r_cli.status.success(), "{}", String::from_utf8_lossy(&r_cli.stderr));
+    let cli_bytes = fs::read(&cli_slice).unwrap();
+    assert_eq!(&cli_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

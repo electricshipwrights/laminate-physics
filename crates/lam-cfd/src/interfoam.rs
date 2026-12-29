@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -761,6 +761,25 @@ impl InterfoamSolver {
         &self,
         cfg: &DambreakConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        let (summary, table, _) = self.run_dambreak_impl(cfg, false)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_dambreak` and also captures the final 3D [`VolumeFieldArtifact`] (`alpha`, `p_rgh`,
+    /// `nu_t`, `bc`, `velocity`, `u_mag`, `vorticity_mag`).
+    pub fn run_dambreak_with_field(
+        &self,
+        cfg: &DambreakConfig,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let (summary, table, field) = self.run_dambreak_impl(cfg, true)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_dambreak_impl(
+        &self,
+        cfg: &DambreakConfig,
+        capture_field: bool,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String> {
         if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
             return Err(format!("dambreak `dx` must be finite and positive (got {})", cfg.dx));
         }
@@ -962,7 +981,28 @@ impl InterfoamSolver {
             rows,
             summary: tbl_sum,
         };
-        Ok((summary, table))
+        let field = if capture_field {
+            let [nx, ny, nz] = dims;
+            let x_off = match cfg.preset {
+                DambreakPreset::Marin => -0.5 * dx,
+                DambreakPreset::FallingBlock => 0.5 * dx,
+            };
+            let xs: Vec<f64> = (0..nx).map(|i| x_off + (i as f64) * dx).collect();
+            let ys: Vec<f64> = (0..ny).map(|j| x_off + (j as f64) * dx).collect();
+            let zs: Vec<f64> = (0..nz).map(|k| x_off + (k as f64) * dx).collect();
+            let mut vf = unpack_block_volume_field(
+                "interfoam_dambreak",
+                xs,
+                ys,
+                zs,
+                &grid.to_vec(),
+            );
+            vf.compute_derived_velocity_fields();
+            Some(vf)
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     /// Runs a sharp-GCIBM SDF two-phase towing-tank simulation (`if0_sdf_{stretched_,}two_level_*` +
@@ -972,6 +1012,27 @@ impl InterfoamSolver {
         body: &InterfoamBodyKind,
         cfg: &SdfTowingTankConfig,
     ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        let (summary, table, _) = self.run_sdf_towing_tank_impl(body, cfg, false)?;
+        Ok((summary, table))
+    }
+
+    /// Runs `run_sdf_towing_tank` and also captures the final 3D [`VolumeFieldArtifact`] on the
+    /// exact uniform or stretched rectilinear grid.
+    pub fn run_sdf_towing_tank_with_field(
+        &self,
+        body: &InterfoamBodyKind,
+        cfg: &SdfTowingTankConfig,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, VolumeFieldArtifact), String> {
+        let (summary, table, field) = self.run_sdf_towing_tank_impl(body, cfg, true)?;
+        Ok((summary, table, field.expect("field requested")))
+    }
+
+    fn run_sdf_towing_tank_impl(
+        &self,
+        body: &InterfoamBodyKind,
+        cfg: &SdfTowingTankConfig,
+        capture_field: bool,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String> {
         if !cfg.dx.is_finite() || cfg.dx <= 0.0 {
             return Err(format!("towing-tank `dx` must be finite and positive (got {})", cfg.dx));
         }
@@ -991,7 +1052,7 @@ impl InterfoamSolver {
             );
         }
         if cfg.stretched {
-            return self.run_sdf_towing_tank_stretched(body, cfg);
+            return self.run_sdf_towing_tank_stretched_impl(body, cfg, capture_field);
         }
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
@@ -1125,14 +1186,38 @@ impl InterfoamSolver {
             vof_clip_hits: vof_clips,
         };
         let table = make_towing_table("interfoam_sdf_towing_tank", cols, &summary);
-        Ok((summary, table))
+        let field = if capture_field {
+            let xs: Vec<f64> = (0..nx)
+                .map(|i| cfg.grid_origin[0] + ((i as f64) + 0.5) * cfg.dx)
+                .collect();
+            let ys: Vec<f64> = (0..ny)
+                .map(|j| cfg.grid_origin[1] + ((j as f64) + 0.5) * cfg.dx)
+                .collect();
+            let zs: Vec<f64> = (0..nz)
+                .map(|k| cfg.grid_origin[2] + ((k as f64) + 0.5) * cfg.dx)
+                .collect();
+            let mut vf = unpack_sdf_volume_field(
+                "interfoam_sdf_towing_tank",
+                xs,
+                ys,
+                zs,
+                &grid.to_vec(),
+                cfg.cavitation.is_some(),
+            );
+            vf.compute_derived_velocity_fields();
+            Some(vf)
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
-    fn run_sdf_towing_tank_stretched(
+    fn run_sdf_towing_tank_stretched_impl(
         &self,
         body: &InterfoamBodyKind,
         cfg: &SdfTowingTankConfig,
-    ) -> Result<(InterfoamRolloutSummary, TableArtifact), String> {
+        capture_field: bool,
+    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String> {
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
         let lx = (nx as f64) * cfg.dx;
@@ -1332,7 +1417,22 @@ impl InterfoamSolver {
             vof_clip_hits: vof_clips,
         };
         let table = make_towing_table("interfoam_sdf_stretched_towing_tank", cols, &summary);
-        Ok((summary, table))
+        let field = if capture_field {
+            let cells: Vec<ifg::Tuple2_7> = grid.to_vec().into_iter().map(|sc| sc._1).collect();
+            let mut vf = unpack_sdf_volume_field(
+                "interfoam_sdf_stretched_towing_tank",
+                sgrid_geom.cx.clone(),
+                sgrid_geom.cy.clone(),
+                sgrid_geom.cz.clone(),
+                &cells,
+                false,
+            );
+            vf.compute_derived_velocity_fields();
+            Some(vf)
+        } else {
+            None
+        };
+        Ok((summary, table, field))
     }
 
     /// Sweeps a 3D submerged water-tunnel viscous hydrofoil angle-of-attack polar
@@ -2254,6 +2354,106 @@ impl InterfoamSolver {
 // -----------------------------------------------------------------------------
 // Internal Packing & Stretched Foil Rasterization Helpers
 // -----------------------------------------------------------------------------
+
+fn unpack_block_volume_field(
+    name: &str,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    zs: Vec<f64>,
+    cells: &[ifg::Tuple2],
+) -> VolumeFieldArtifact {
+    let n = cells.len();
+    let mut alpha = Vec::with_capacity(n);
+    let mut nu_t = Vec::with_capacity(n);
+    let mut bc = Vec::with_capacity(n);
+    let mut p_rgh = Vec::with_capacity(n);
+    let mut velocity = Vec::with_capacity(n);
+    for c in cells {
+        alpha.push(c._1._1.re);
+        nu_t.push(c._1._1.im);
+        bc.push(c._1._2.im);
+        p_rgh.push(c._2._2.x);
+        velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
+    }
+    let mut scalars = BTreeMap::new();
+    scalars.insert("alpha".to_string(), alpha);
+    scalars.insert("p_rgh".to_string(), p_rgh);
+    scalars.insert("nu_t".to_string(), nu_t);
+    scalars.insert("bc".to_string(), bc);
+    let mut vectors = BTreeMap::new();
+    vectors.insert("velocity".to_string(), velocity);
+    VolumeFieldArtifact {
+        name: name.to_string(),
+        xs,
+        ys,
+        zs,
+        scalars,
+        vectors,
+    }
+}
+
+fn unpack_sdf_volume_field(
+    name: &str,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    zs: Vec<f64>,
+    cells: &[ifg::Tuple2_7],
+    with_cavitation: bool,
+) -> VolumeFieldArtifact {
+    let n = cells.len();
+    let mut alpha = Vec::with_capacity(n);
+    let mut nu_t = Vec::with_capacity(n);
+    let mut bc = Vec::with_capacity(n);
+    let mut phi = Vec::with_capacity(n);
+    let mut chi = Vec::with_capacity(n);
+    let mut p_rgh = Vec::with_capacity(n);
+    let mut velocity = Vec::with_capacity(n);
+    let mut alpha_v = if with_cavitation {
+        Vec::with_capacity(n)
+    } else {
+        Vec::new()
+    };
+    for c in cells {
+        let a = c._1._1._1.re;
+        let bc_v = c._1._1._2.im;
+        let phi_v = c._1._2.re;
+        alpha.push(a);
+        nu_t.push(c._1._1._1.im);
+        bc.push(bc_v);
+        phi.push(phi_v);
+        chi.push(c._1._2.im);
+        p_rgh.push(c._2._2._1.x);
+        velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
+        if with_cavitation {
+            let av = if bc_v > -0.5 && phi_v > 0.0 {
+                (1.0 - a).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            alpha_v.push(av);
+        }
+    }
+    let mut scalars = BTreeMap::new();
+    scalars.insert("alpha".to_string(), alpha);
+    scalars.insert("p_rgh".to_string(), p_rgh);
+    scalars.insert("nu_t".to_string(), nu_t);
+    scalars.insert("phi".to_string(), phi);
+    scalars.insert("chi".to_string(), chi);
+    scalars.insert("bc".to_string(), bc);
+    if with_cavitation {
+        scalars.insert("alpha_v".to_string(), alpha_v);
+    }
+    let mut vectors = BTreeMap::new();
+    vectors.insert("velocity".to_string(), velocity);
+    VolumeFieldArtifact {
+        name: name.to_string(),
+        xs,
+        ys,
+        zs,
+        scalars,
+        vectors,
+    }
+}
 
 pub fn make_block_cell(
     alpha: f64,

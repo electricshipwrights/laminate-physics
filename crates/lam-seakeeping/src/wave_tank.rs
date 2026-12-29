@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, WaveFieldArtifact};
 use lam_rt::Runtime;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,45 @@ impl SeakeepingWaveTankSolver {
         cfg: &WaveTankConfig,
         steps: usize,
     ) -> Result<(SeakeepingTankResult, TableArtifact), String> {
+        let (res, tbl, _) = self.run_simulation_impl(hull, cfg, steps, false)?;
+        Ok((res, tbl))
+    }
+
+    /// Runs `run_simulation` and also captures the final 3D [`VolumeFieldArtifact`] and
+    /// column-integrated free-surface [`WaveFieldArtifact`] (`eta(x, y)` relative to `z = 0`).
+    pub fn run_simulation_with_field(
+        &self,
+        hull: &WaveTankHullKind,
+        cfg: &WaveTankConfig,
+        steps: usize,
+    ) -> Result<
+        (
+            SeakeepingTankResult,
+            TableArtifact,
+            VolumeFieldArtifact,
+            WaveFieldArtifact,
+        ),
+        String,
+    > {
+        let (res, tbl, fields) = self.run_simulation_impl(hull, cfg, steps, true)?;
+        let (vf, wf) = fields.expect("fields requested");
+        Ok((res, tbl, vf, wf))
+    }
+
+    fn run_simulation_impl(
+        &self,
+        hull: &WaveTankHullKind,
+        cfg: &WaveTankConfig,
+        steps: usize,
+        capture_field: bool,
+    ) -> Result<
+        (
+            SeakeepingTankResult,
+            TableArtifact,
+            Option<(VolumeFieldArtifact, WaveFieldArtifact)>,
+        ),
+        String,
+    > {
         let rt = self.runtime();
         let [nx, ny, nz] = cfg.dims;
         if nx < 4 || ny < 3 || cfg.water_layers < 1 {
@@ -744,6 +783,56 @@ impl SeakeepingWaveTankSolver {
             rows,
             summary,
         };
-        Ok((result, table))
+        let fields = if capture_field {
+            let cells = grid.to_vec();
+            let xs: Vec<f64> = (0..nx)
+                .map(|i| (x0 as f64) + (i as f64) * cfg.dx)
+                .collect();
+            let ys: Vec<f64> = (0..ny)
+                .map(|j| (y0 as f64) + (j as f64) * cfg.dx)
+                .collect();
+            let zs: Vec<f64> = (0..nz)
+                .map(|k| (z0 as f64) + (k as f64) * cfg.dx)
+                .collect();
+            let mut alpha = Vec::with_capacity(n);
+            let mut nu_t = Vec::with_capacity(n);
+            let mut bc = Vec::with_capacity(n);
+            let mut phi = Vec::with_capacity(n);
+            let mut chi = Vec::with_capacity(n);
+            let mut p_rgh = Vec::with_capacity(n);
+            let mut velocity = Vec::with_capacity(n);
+            for c in &cells {
+                alpha.push(c._1._1._1.re);
+                nu_t.push(c._1._1._1.im);
+                bc.push(c._1._1._2);
+                phi.push(c._1._2.re);
+                chi.push(c._1._2.im);
+                p_rgh.push(c._2._2._2._1.x);
+                velocity.push([c._2._2._1.x, c._2._2._1.y, c._2._2._1.z]);
+            }
+            let mut scalars = BTreeMap::new();
+            scalars.insert("alpha".to_string(), alpha);
+            scalars.insert("p_rgh".to_string(), p_rgh);
+            scalars.insert("nu_t".to_string(), nu_t);
+            scalars.insert("phi".to_string(), phi);
+            scalars.insert("chi".to_string(), chi);
+            scalars.insert("bc".to_string(), bc);
+            let mut vectors = BTreeMap::new();
+            vectors.insert("velocity".to_string(), velocity);
+            let mut vf = VolumeFieldArtifact {
+                name: "seakeeping_wave_tank".to_string(),
+                xs,
+                ys,
+                zs,
+                scalars,
+                vectors,
+            };
+            vf.compute_derived_velocity_fields();
+            let wf = vf.extract_wave_field(0.0, false)?;
+            Some((vf, wf))
+        } else {
+            None
+        };
+        Ok((result, table, fields))
     }
 }
