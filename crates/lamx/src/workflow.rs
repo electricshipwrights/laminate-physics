@@ -30,8 +30,9 @@ use lam_hullwave::{
 use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
 use lam_opt::LbfgsConfig;
 use lam_render::{
-    ColorMap, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis, SliceRenderOptions,
-    WaveRenderOptions, render_volume_slice_png, render_wave_field_png,
+    ColorMap, FrameLayout, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis,
+    SliceRenderOptions, VideoOutputConfig, VideoSequenceWriter, WaveRenderOptions,
+    render_volume_slice_png, render_wave_field_png,
 };
 use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
@@ -39,7 +40,8 @@ use lam_seakeeping::{
     FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
     IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
     SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
-    WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec, seakeeping_strip_gen as strip_gen,
+    WaveTankConfig, WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec,
+    seakeeping_strip_gen as strip_gen,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1070,6 +1072,14 @@ pub enum WorkflowStep {
         #[serde(default = "default_wave_len")]
         wavelength_m: f64,
         #[serde(default)]
+        irregular_sea: Option<WaveTankIrregularSeaSpec>,
+        #[serde(default)]
+        free_heave_pitch: bool,
+        #[serde(default)]
+        mass_kg: Option<f64>,
+        #[serde(default)]
+        iyy_kg_m2: Option<f64>,
+        #[serde(default)]
         use_pcg: bool,
         #[serde(default)]
         out: Option<PathBuf>,
@@ -1085,6 +1095,30 @@ pub enum WorkflowStep {
         iso_stl: Option<PathBuf>,
         #[serde(default)]
         capture_field: bool,
+        #[serde(default = "default_frame_every")]
+        frame_every: usize,
+        #[serde(default = "default_video_fps")]
+        fps: u32,
+        #[serde(default)]
+        layout: FrameLayout,
+        #[serde(default = "default_video_width")]
+        video_width: u32,
+        #[serde(default = "default_video_height")]
+        video_height: u32,
+        #[serde(default = "default_one_u32")]
+        ssaa: u32,
+        #[serde(default = "default_one_f64")]
+        wave_amp_scale: f64,
+        #[serde(default = "default_slice_field")]
+        slice_field: String,
+        #[serde(default)]
+        apng: Option<PathBuf>,
+        #[serde(default)]
+        mp4: Option<PathBuf>,
+        #[serde(default)]
+        storyboard: Option<PathBuf>,
+        #[serde(default)]
+        frames_dir: Option<PathBuf>,
     },
 
     /// Run 3D periodic Taylor-Green vortex decay (`lam_les`); binds `TableArtifact` & `VolumeFieldArtifact` under `id`.
@@ -1573,6 +1607,18 @@ fn default_iso_val() -> f32 {
 }
 fn default_iso_name() -> String {
     "isosurface".to_string()
+}
+fn default_frame_every() -> usize {
+    2
+}
+fn default_video_fps() -> u32 {
+    15
+}
+fn default_video_width() -> u32 {
+    640
+}
+fn default_video_height() -> u32 {
+    380
 }
 
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
@@ -3561,6 +3607,10 @@ pub fn run_workflow(
                 u_inf,
                 wave_amp_m,
                 wavelength_m,
+                irregular_sea,
+                free_heave_pitch,
+                mass_kg,
+                iyy_kg_m2,
                 use_pcg,
                 out,
                 csv,
@@ -3569,13 +3619,25 @@ pub fn run_workflow(
                 wave_out,
                 iso_stl,
                 capture_field,
+                frame_every,
+                fps,
+                layout,
+                video_width,
+                video_height,
+                ssaa,
+                wave_amp_scale,
+                slice_field,
+                apng,
+                mp4,
+                storyboard,
+                frames_dir,
             } => {
-                let (hull_kind, l_ref) = if let Some(b_src) = brick {
+                let (hull_kind, brick_for_render, l_ref) = if let Some(b_src) = brick {
                     let art = get_brick(b_src, &slots)?;
                     let lx =
                         ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
                     slot.brick = Some(art.clone());
-                    (WaveTankHullKind::Brick(art), lx.max(1.0))
+                    (WaveTankHullKind::Brick(art.clone()), Some(art), lx.max(1.0))
                 } else {
                     (
                         WaveTankHullKind::Analytic {
@@ -3585,6 +3647,7 @@ pub fn run_workflow(
                             freeboard_m: 0.85 * *draft,
                             chine: 0.0,
                         },
+                        None,
                         *length,
                     )
                 };
@@ -3599,15 +3662,118 @@ pub fn run_workflow(
                         ramp_s: 0.25,
                     },
                 );
+                cfg.irregular_sea = *irregular_sea;
+                let (free_hp, free_hp_auto) = crate::resolve_free_heave_pitch(
+                    *free_heave_pitch,
+                    *mass_kg,
+                    *iyy_kg_m2,
+                    l_ref,
+                )?;
+                cfg.free_heave_pitch = free_hp;
+                cfg.free_heave_pitch_auto = free_hp_auto;
                 cfg.use_pcg = *use_pcg;
+                let vid_cfg = VideoOutputConfig {
+                    fps: *fps,
+                    apng: apng.as_ref().map(|p| resolve_out(p)),
+                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
+                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
+                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
+                    ..VideoOutputConfig::default()
+                };
+                let want_video = vid_cfg.any_enabled();
+                if want_video && brick_for_render.is_none() && *layout == FrameLayout::Split {
+                    return Err(
+                        "`seakeeping.tank` with `layout = \"split\"` requires `brick` for the 3D raymarch panel (use `layout = \"slice\"` for analytic hulls)"
+                            .to_string(),
+                    );
+                }
+                let eff_layout = if brick_for_render.is_none() {
+                    FrameLayout::Slice2d
+                } else {
+                    *layout
+                };
                 let want_field = *capture_field
                     || vtr.is_some()
                     || field_out.is_some()
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let solver = session.wave_tank()?;
-                let (res, tbl, exports) = if want_field {
+                let (res, tbl, exports, video_summary) = if want_video {
+                    // Ensure renderer & wave tank share the same GPU runtime before borrowing
+                    let need_3d = matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                        && brick_for_render.is_some();
+                    if need_3d {
+                        let _ = session.renderer()?;
+                    }
+                    let _ = session.wave_tank()?;
+                    let renderer_ref = if need_3d {
+                        session.renderer.as_ref()
+                    } else {
+                        None
+                    };
+                    let solver = session.wave_tank_solver.as_ref().unwrap();
+                    let wave_ref = irregular_sea
+                        .map(|s| 0.5 * s.hs_m)
+                        .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
+                    let sdf_opts = SdfRenderOptions {
+                        width: *video_width,
+                        height: *video_height,
+                        ssaa: *ssaa,
+                        show_water: true,
+                        show_lines: true,
+                        wave_amp_scale: *wave_amp_scale,
+                        wave_max_amp_ref: wave_ref,
+                        lock_camera_to_rest_pose: true,
+                        ..SdfRenderOptions::default()
+                    };
+                    let slice_opts = SliceRenderOptions {
+                        field: slice_field.clone(),
+                        axis: SliceAxis::Y,
+                        coord: Some(0.0),
+                        width: *video_width,
+                        ..SliceRenderOptions::default()
+                    };
+                    let mut writer = VideoSequenceWriter::new(vid_cfg)?;
+                    let (r, t, vf, wf) = solver.run_simulation_with_frames(
+                        &hull_kind,
+                        &cfg,
+                        *steps,
+                        *frame_every,
+                        |snap| {
+                            let (w, h, rgb) = crate::render_tank_frame(
+                                eff_layout,
+                                renderer_ref,
+                                brick_for_render.as_ref(),
+                                &sdf_opts,
+                                &slice_opts,
+                                &snap,
+                            )?;
+                            writer.push_frame(w, h, rgb)
+                        },
+                    )?;
+                    let vid_sum = writer.finish()?;
+                    let ex = if want_field {
+                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                        Some(crate::export_volume_field(
+                            &vf,
+                            Some(&wf),
+                            0.0,
+                            vtr_p.as_deref(),
+                            f_p.as_deref(),
+                            w_p.as_deref(),
+                            iso_p.as_deref(),
+                        )?)
+                    } else {
+                        None
+                    };
+                    slot.volume_field = Some(vf);
+                    slot.wave_field = Some(wf);
+                    (r, t, ex, Some(vid_sum))
+                } else if want_field {
+                    let solver = session.wave_tank()?;
                     let (r, t, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, *steps)?;
                     let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
@@ -3624,10 +3790,11 @@ pub fn run_workflow(
                     )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
-                    (r, t, Some(ex))
+                    (r, t, Some(ex), None)
                 } else {
+                    let solver = session.wave_tank()?;
                     let (r, t) = solver.run_simulation(&hull_kind, &cfg, *steps)?;
-                    (r, t, None)
+                    (r, t, None, None)
                 };
                 let json_out = if let Some(p) = out {
                     let dst = resolve_out(p);
@@ -3649,6 +3816,7 @@ pub fn run_workflow(
                     "table_json": json_out,
                     "csv": csv_out,
                     "exports": exports,
+                    "video": video_summary,
                 })
             }
 

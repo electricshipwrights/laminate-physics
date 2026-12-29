@@ -225,3 +225,43 @@ fn render_cfd_slice_and_wave_heatmap_and_isosurface() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn video_sequence_apng_storyboard_and_split_stacking() {
+    use lam_render::{VideoOutputConfig, VideoSequenceWriter, stack_frames_vertical};
+
+    let dir = temp_dir("video_seq");
+    let apng = dir.join("anim.apng");
+    let sb = dir.join("storyboard.png");
+    let frames_dir = dir.join("frames");
+
+    let mut writer = VideoSequenceWriter::new(VideoOutputConfig {
+        fps: 12,
+        apng: Some(apng.clone()),
+        mp4: None,
+        storyboard: Some(sb.clone()),
+        frames_dir: Some(frames_dir.clone()),
+        storyboard_cols: 2,
+        storyboard_max_frames: 4,
+    })
+    .expect("init video writer");
+
+    for k in 0..4u8 {
+        let top = vec![40 + k * 40; 32 * 20 * 3];
+        let bot = vec![20 + k * 30; 32 * 12 * 3];
+        let (w, h, stacked) = stack_frames_vertical(32, 20, &top, 12, &bot).expect("stack");
+        assert_eq!((w, h), (32, 36));
+        writer.push_frame(w, h, stacked).expect("push frame");
+    }
+    let summary = writer.finish().expect("finish sequence");
+    assert_eq!(summary.frame_count, 4);
+    assert_eq!((summary.width, summary.height), (32, 36));
+    assert_valid_png(&apng);
+    assert_valid_png(&sb);
+    assert!(frames_dir.join("frame_0003.png").is_file());
+    let apng_bytes = fs::read(&apng).unwrap();
+    assert!(apng_bytes.windows(4).any(|w| w == b"acTL"));
+    assert!(apng_bytes.windows(4).any(|w| w == b"fdAT"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

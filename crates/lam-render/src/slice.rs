@@ -206,12 +206,12 @@ pub struct WaveRenderSummary {
     pub output_path: String,
 }
 
-/// Renders an orthogonal 2D slice of a 3D [`VolumeFieldArtifact`] directly to an RGB PNG file.
-pub fn render_volume_slice_png(
+/// Renders an orthogonal 2D slice of a 3D [`VolumeFieldArtifact`] into an in-memory 8-bit sRGB
+/// buffer `(width, height, rgb, summary)` without touching disk.
+pub fn render_volume_slice_rgb(
     vf: &VolumeFieldArtifact,
     opts: &SliceRenderOptions,
-    out_png: &Path,
-) -> Result<SliceRenderSummary, String> {
+) -> Result<(u32, u32, Vec<u8>, SliceRenderSummary), String> {
     vf.validate()?;
     if opts.height == Some(0) {
         return Err("slice render `height` must be > 0".to_string());
@@ -440,8 +440,7 @@ pub fn render_volume_slice_png(
         draw_colorbar(&mut rgb, total_w, total_h, pad + plot_w + 10, pad, 16, plot_h, cmap);
     }
 
-    write_rgb_png(out_png, total_w, total_h, &rgb)?;
-    Ok(SliceRenderSummary {
+    let summary = SliceRenderSummary {
         field: opts.field.clone(),
         axis: opts.axis,
         coord,
@@ -450,8 +449,21 @@ pub fn render_volume_slice_png(
         min_val,
         max_val,
         cmap,
-        output_path: out_png.display().to_string(),
-    })
+        output_path: String::new(),
+    };
+    Ok((total_w, total_h, rgb, summary))
+}
+
+/// Renders an orthogonal 2D slice of a 3D [`VolumeFieldArtifact`] directly to an RGB PNG file.
+pub fn render_volume_slice_png(
+    vf: &VolumeFieldArtifact,
+    opts: &SliceRenderOptions,
+    out_png: &Path,
+) -> Result<SliceRenderSummary, String> {
+    let (w, h, rgb, mut summary) = render_volume_slice_rgb(vf, opts)?;
+    write_rgb_png(out_png, w, h, &rgb)?;
+    summary.output_path = out_png.display().to_string();
+    Ok(summary)
 }
 
 /// Renders a top-down 2D heatmap PNG of a [`WaveFieldArtifact`] (`eta(x, y)` in meters).

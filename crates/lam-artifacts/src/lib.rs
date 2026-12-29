@@ -12,7 +12,7 @@ pub mod field;
 pub mod png;
 
 pub use field::{VolumeFieldArtifact, VolumeFieldMeta, WaveFieldArtifact, WaveFieldMeta};
-pub use png::{encode_rgb_png, write_rgb_png};
+pub use png::{encode_rgb_apng, encode_rgb_png, write_rgb_apng, write_rgb_png};
 
 // ============================================================================
 // 1. Hull Station Polygons (`.stations.json`)
