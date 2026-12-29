@@ -1,0 +1,542 @@
+//! Headless 3D two-level `SDFBrick` + `WaveFieldArtifact` raymarcher wrapping
+//! `lam_sdf_brick/sdf_raymarch.lay` (`render_two_level_sdf`) on Metal GPU and C99 CPU.
+
+use std::fmt;
+use std::path::Path;
+use std::str::FromStr;
+
+use lam_artifacts::{SdfBrickArtifact, WaveFieldArtifact, write_rgb_png};
+use lam_gen_sdf_raymarch as rm;
+use lam_rt::{LamBool, Runtime};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SdfRenderMode {
+    /// Ivory/navy hull with red waterline, studio or ocean-sun lighting (`mode = 0`).
+    #[default]
+    Shaded,
+    /// Discretized cut-cell voxel view at `dx_cutcell` (`mode = 1`).
+    CutCell,
+    /// Half-space cutaway plane revealing signed-distance contour rings (`mode = 2`).
+    Cutaway,
+    /// Glossy zebra fairness reflection stripes (`mode = 3`).
+    Zebra,
+    /// Two-level sparse-fine vs coarse brick coverage diagnostics (`mode = 4`).
+    Diag,
+    /// `@grad` shape-sensitivity adjoint heatmap (`mode = 5`).
+    Adjoint,
+}
+
+impl SdfRenderMode {
+    pub fn as_i32(self) -> i32 {
+        match self {
+            Self::Shaded => 0,
+            Self::CutCell => 1,
+            Self::Cutaway => 2,
+            Self::Zebra => 3,
+            Self::Diag => 4,
+            Self::Adjoint => 5,
+        }
+    }
+}
+
+impl fmt::Display for SdfRenderMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::Shaded => "shaded",
+            Self::CutCell => "cutcell",
+            Self::Cutaway => "cutaway",
+            Self::Zebra => "zebra",
+            Self::Diag => "diag",
+            Self::Adjoint => "adjoint",
+        };
+        f.write_str(s)
+    }
+}
+
+impl FromStr for SdfRenderMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "shaded" => Ok(Self::Shaded),
+            "1" | "cutcell" | "cut-cell" => Ok(Self::CutCell),
+            "2" | "cutaway" => Ok(Self::Cutaway),
+            "3" | "zebra" => Ok(Self::Zebra),
+            "4" | "diag" | "brick-diag" => Ok(Self::Diag),
+            "5" | "adjoint" | "grad" => Ok(Self::Adjoint),
+            other => Err(format!(
+                "unknown render mode `{other}` (expected shaded|cutcell|cutaway|zebra|diag|adjoint)"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SdfRenderOptions {
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default)]
+    pub mode: SdfRenderMode,
+    /// Camera orbit azimuth in degrees (`0 = +x bow`, `-130 = 3/4 bow-port`, `180 = stern`).
+    #[serde(default = "default_azimuth")]
+    pub azimuth_deg: f64,
+    /// Camera elevation above the horizon in degrees.
+    #[serde(default = "default_elevation")]
+    pub elevation_deg: f64,
+    /// Camera distance as a multiple of the hull bounding-box scale.
+    #[serde(default = "default_distance_scale")]
+    pub distance_scale: f64,
+    #[serde(default = "default_tan_half_fov")]
+    pub tan_half_fov: f64,
+    #[serde(default)]
+    pub cg: [f64; 3],
+    #[serde(default)]
+    pub pivot: [f64; 3],
+    #[serde(default = "default_quat")]
+    pub quat: [f64; 4],
+    #[serde(default)]
+    pub demihull_offset: f64,
+    #[serde(default = "default_true")]
+    pub show_water: bool,
+    #[serde(default)]
+    pub show_lines: bool,
+    pub line_spacing: Option<f64>,
+    #[serde(default)]
+    pub show_floor: bool,
+    pub dx_cutcell: Option<f64>,
+    #[serde(default = "default_slice_normal")]
+    pub slice_normal: [f64; 3],
+    pub slice_offset: Option<f64>,
+    /// Visual amplification multiplier for dynamic wave elevation `eta(x, y)` (default `1.0`).
+    #[serde(default = "default_one")]
+    pub wave_amp_scale: f64,
+    #[serde(default = "default_one")]
+    pub adj_scale: f64,
+    /// Supersampling factor (`1` = fast single-pass, `2` = 2x2 anti-aliased).
+    #[serde(default = "default_ssaa")]
+    pub ssaa: u32,
+}
+
+fn default_width() -> u32 {
+    800
+}
+fn default_height() -> u32 {
+    480
+}
+fn default_azimuth() -> f64 {
+    -130.0
+}
+fn default_elevation() -> f64 {
+    22.0
+}
+fn default_distance_scale() -> f64 {
+    1.85
+}
+fn default_tan_half_fov() -> f64 {
+    0.42
+}
+fn default_quat() -> [f64; 4] {
+    [1.0, 0.0, 0.0, 0.0]
+}
+fn default_true() -> bool {
+    true
+}
+fn default_slice_normal() -> [f64; 3] {
+    [0.0, 1.0, 0.0]
+}
+fn default_one() -> f64 {
+    1.0
+}
+fn default_ssaa() -> u32 {
+    1
+}
+
+impl Default for SdfRenderOptions {
+    fn default() -> Self {
+        Self {
+            width: default_width(),
+            height: default_height(),
+            mode: SdfRenderMode::Shaded,
+            azimuth_deg: default_azimuth(),
+            elevation_deg: default_elevation(),
+            distance_scale: default_distance_scale(),
+            tan_half_fov: default_tan_half_fov(),
+            cg: [0.0; 3],
+            pivot: [0.0; 3],
+            quat: default_quat(),
+            demihull_offset: 0.0,
+            show_water: true,
+            show_lines: false,
+            line_spacing: None,
+            show_floor: false,
+            dx_cutcell: None,
+            slice_normal: default_slice_normal(),
+            slice_offset: None,
+            wave_amp_scale: 1.0,
+            adj_scale: 1.0,
+            ssaa: 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SdfRenderSummary {
+    pub backend: String,
+    pub device_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub mode: SdfRenderMode,
+    pub has_wave: bool,
+    pub ssaa: u32,
+    pub output_path: String,
+}
+
+/// GPU/CPU raymarcher backed by `lam_sdf_brick/sdf_raymarch.lay`.
+pub struct SdfRaymarchRenderer {
+    kernels: rm::SdfRaymarchKernels,
+}
+
+impl SdfRaymarchRenderer {
+    pub fn new(rt: &Runtime) -> Result<Self, String> {
+        let kernels = rm::SdfRaymarchKernels::new(rt).map_err(|e| e.to_string())?;
+        Ok(Self { kernels })
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        self.kernels.runtime()
+    }
+
+    /// Renders a two-level `SDFBrick` (with optional dynamic `WaveFieldArtifact` and optional
+    /// `@grad` adjoint sensitivity buffers) into tightly packed row-major 8-bit sRGB bytes.
+    pub fn render_rgb(
+        &self,
+        brick: &SdfBrickArtifact,
+        wave: Option<&WaveFieldArtifact>,
+        adjoint: Option<(&[f32], &[f32])>,
+        opts: &SdfRenderOptions,
+    ) -> Result<Vec<u8>, String> {
+        if opts.width == 0 || opts.height == 0 {
+            return Err(format!(
+                "render dimensions must be > 0 (got {}x{})",
+                opts.width, opts.height
+            ));
+        }
+        if let Some(w) = wave {
+            w.validate()?;
+        }
+
+        let rt = self.runtime();
+        let m = &brick.meta;
+        let pool_slice = if brick.pool.is_empty() {
+            &[0.0f32; 1][..]
+        } else {
+            brick.pool.as_slice()
+        };
+        let slots_slice = if brick.slots.is_empty() {
+            &[-1i32; 1][..]
+        } else {
+            brick.slots.as_slice()
+        };
+        let pool_buf = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
+        let slots_buf = rt.buffer_from_slice(slots_slice).map_err(|e| e.to_string())?;
+        let coarse_buf = rt.buffer_from_slice(&brick.coarse).map_err(|e| e.to_string())?;
+
+        let (d_pool_slice, d_coarse_slice) = match adjoint {
+            Some((dp, dc)) if !dp.is_empty() && !dc.is_empty() => (dp, dc),
+            _ => (&[0.0f32; 1][..], &[0.0f32; 1][..]),
+        };
+        let d_pool_buf = rt.buffer_from_slice(d_pool_slice).map_err(|e| e.to_string())?;
+        let d_coarse_buf = rt.buffer_from_slice(d_coarse_slice).map_err(|e| e.to_string())?;
+
+        let (wave_buf, wcfg) = match wave {
+            Some(w) => {
+                let buf = rt.buffer_from_slice(&w.eta).map_err(|e| e.to_string())?;
+                let cfg = rm::WaveFieldCfg {
+                    nx: w.nx as i32,
+                    ny: w.ny as i32,
+                    originX: w.origin[0] as f32,
+                    originY: w.origin[1] as f32,
+                    dx: w.spacing[0] as f32,
+                    dy: w.spacing[1] as f32,
+                    maxAmp: w.max_abs_eta().max(1.0e-5),
+                    ampScale: opts.wave_amp_scale as f32,
+                    symY: LamBool::from(w.sym_y),
+                    active: LamBool::from(true),
+                };
+                (buf, cfg)
+            }
+            None => {
+                let buf = rt.alloc_zeroed::<f32>(1).map_err(|e| e.to_string())?;
+                let cfg = rm::WaveFieldCfg {
+                    nx: 1,
+                    ny: 1,
+                    originX: 0.0,
+                    originY: 0.0,
+                    dx: 1.0,
+                    dy: 1.0,
+                    maxAmp: 0.0,
+                    ampScale: 1.0,
+                    symY: LamBool::from(false),
+                    active: LamBool::from(false),
+                };
+                (buf, cfg)
+            }
+        };
+
+        let mut bmin = m.origin;
+        let mut bmax = [
+            m.origin[0] + (m.dims[0].saturating_sub(1) as f64) * m.spacing[0],
+            m.origin[1] + (m.dims[1].saturating_sub(1) as f64) * m.spacing[1],
+            m.origin[2] + (m.dims[2].saturating_sub(1) as f64) * m.spacing[2],
+        ];
+        if (0..=2).contains(&m.sym_axis) {
+            let ax = m.sym_axis as usize;
+            let half = (bmax[ax] - m.sym_value).abs();
+            bmin[ax] = m.sym_value - half;
+            bmax[ax] = m.sym_value + half;
+        }
+        if opts.demihull_offset.abs() > 1.0e-9 {
+            let off = opts.demihull_offset.abs();
+            bmin[1] -= off;
+            bmax[1] += off;
+        }
+        for ax in 0..3 {
+            bmin[ax] += opts.cg[ax] - opts.pivot[ax];
+            bmax[ax] += opts.cg[ax] - opts.pivot[ax];
+        }
+
+        let center = [
+            0.5 * (bmin[0] + bmax[0]),
+            0.5 * (bmin[1] + bmax[1]),
+            0.5 * (bmin[2] + bmax[2]),
+        ];
+        let hull_scale = (bmax[0] - bmin[0])
+            .max(bmax[1] - bmin[1])
+            .max(bmax[2] - bmin[2])
+            .max(1.0e-3);
+        let h_ref = m.spacing[0].min(m.spacing[1]).min(m.spacing[2]).max(1.0e-5);
+        let fine_band = if m.band > 0.0 { m.band } else { 3.5 * h_ref };
+
+        let az = opts.azimuth_deg.to_radians();
+        let el = opts.elevation_deg.to_radians();
+        let dist = opts.distance_scale.max(0.35) * hull_scale;
+        let eye = [
+            center[0] + dist * el.cos() * az.cos(),
+            center[1] + dist * el.cos() * az.sin(),
+            center[2] + dist * el.sin(),
+        ];
+
+        let qn = (opts.quat[0] * opts.quat[0]
+            + opts.quat[1] * opts.quat[1]
+            + opts.quat[2] * opts.quat[2]
+            + opts.quat[3] * opts.quat[3])
+            .sqrt();
+        let q = if qn > 1.0e-12 {
+            [
+                opts.quat[0] / qn,
+                opts.quat[1] / qn,
+                opts.quat[2] / qn,
+                opts.quat[3] / qn,
+            ]
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+
+        let bdims = rm::SdfTwoLevelDims {
+            nx: m.dims[0] as i32,
+            ny: m.dims[1] as i32,
+            nz: m.dims[2] as i32,
+            blockSize: m.block_size as i32,
+            bdx: m.block_dims[0] as i32,
+            bdy: m.block_dims[1] as i32,
+            bdz: m.block_dims[2] as i32,
+            cnx: m.coarse.dims[0] as i32,
+            cny: m.coarse.dims[1] as i32,
+            cnz: m.coarse.dims[2] as i32,
+            symAxis: m.sym_axis,
+        };
+        let bgeom = rm::SdfTwoLevelGeom_lay_F32 {
+            fineOrigin: rm::Vec3 {
+                x: m.origin[0] as f32,
+                y: m.origin[1] as f32,
+                z: m.origin[2] as f32,
+            },
+            fineSpacing: rm::Vec3 {
+                x: m.spacing[0] as f32,
+                y: m.spacing[1] as f32,
+                z: m.spacing[2] as f32,
+            },
+            coarseOrigin: rm::Vec3 {
+                x: m.coarse.origin[0] as f32,
+                y: m.coarse.origin[1] as f32,
+                z: m.coarse.origin[2] as f32,
+            },
+            coarseSpacing: rm::Vec3 {
+                x: m.coarse.spacing[0] as f32,
+                y: m.coarse.spacing[1] as f32,
+                z: m.coarse.spacing[2] as f32,
+            },
+            symValue: m.sym_value as f32,
+        };
+        let pose = rm::SdfPose_lay_F32 {
+            cg: rm::Vec3 {
+                x: opts.cg[0] as f32,
+                y: opts.cg[1] as f32,
+                z: opts.cg[2] as f32,
+            },
+            pivot: rm::Vec3 {
+                x: opts.pivot[0] as f32,
+                y: opts.pivot[1] as f32,
+                z: opts.pivot[2] as f32,
+            },
+            quat: rm::Quat2x2 {
+                wx: rm::Complex {
+                    re: q[0] as f32,
+                    im: q[1] as f32,
+                },
+                yz: rm::Complex {
+                    re: q[2] as f32,
+                    im: q[3] as f32,
+                },
+            },
+            demihullOffset: opts.demihull_offset as f32,
+        };
+
+        let n_pix = (opts.width as usize) * (opts.height as usize);
+        let kdims = rm::RenderTwoLevelSdfDims {
+            P: pool_buf.len(),
+            S: slots_buf.len(),
+            C: coarse_buf.len(),
+            DP: d_pool_buf.len(),
+            DC: d_coarse_buf.len(),
+            W: wave_buf.len(),
+            N: n_pix,
+        };
+
+        let ssaa = opts.ssaa.clamp(1, 2);
+        let jitters: &[(f32, f32)] = if ssaa == 2 {
+            &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+        } else {
+            &[(0.5, 0.5)]
+        };
+
+        let mut accum = vec![[0.0_f32; 3]; n_pix];
+        for &(jx, jy) in jitters {
+            let rcfg = rm::SdfRenderCfg {
+                width: opts.width as i32,
+                height: opts.height as i32,
+                mode: opts.mode.as_i32(),
+                eye: rm::Vec3 {
+                    x: eye[0] as f32,
+                    y: eye[1] as f32,
+                    z: eye[2] as f32,
+                },
+                lookAt: rm::Vec3 {
+                    x: center[0] as f32,
+                    y: center[1] as f32,
+                    z: center[2] as f32,
+                },
+                upHint: rm::Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                tanHalfFov: opts.tan_half_fov as f32,
+                boxMin: rm::Vec3 {
+                    x: bmin[0] as f32,
+                    y: bmin[1] as f32,
+                    z: bmin[2] as f32,
+                },
+                boxMax: rm::Vec3 {
+                    x: bmax[0] as f32,
+                    y: bmax[1] as f32,
+                    z: bmax[2] as f32,
+                },
+                dx: opts.dx_cutcell.unwrap_or(h_ref) as f32,
+                epsSdf: (1.7 * h_ref) as f32,
+                sliceNormal: rm::Vec3 {
+                    x: opts.slice_normal[0] as f32,
+                    y: opts.slice_normal[1] as f32,
+                    z: opts.slice_normal[2] as f32,
+                },
+                sliceOffset: opts.slice_offset.unwrap_or(center[1]) as f32,
+                sceneScale: hull_scale as f32,
+                fineBand: fine_band as f32,
+                jitterX: jx,
+                jitterY: jy,
+                showWater: LamBool::from(opts.show_water),
+                showLines: LamBool::from(opts.show_lines),
+                lineSpacing: opts
+                    .line_spacing
+                    .unwrap_or_else(|| (0.2 * hull_scale).max(0.05)) as f32,
+                showFloor: LamBool::from(opts.show_floor),
+                floorZ: bmin[2] as f32,
+                adjScale: opts.adj_scale as f32,
+                outputLinear: LamBool::from(false),
+            };
+
+            let out = self
+                .kernels
+                .render_two_level_sdf(
+                    kdims,
+                    &pool_buf,
+                    &slots_buf,
+                    &coarse_buf,
+                    &d_pool_buf,
+                    &d_coarse_buf,
+                    &wave_buf,
+                    bdims,
+                    bgeom,
+                    pose,
+                    wcfg,
+                    rcfg,
+                )
+                .map_err(|e| e.to_string())?;
+            let pixels = out.to_vec();
+            for (dst, src) in accum.iter_mut().zip(pixels.iter()) {
+                dst[0] += src.x;
+                dst[1] += src.y;
+                dst[2] += src.z;
+            }
+        }
+
+        let inv_n = 1.0 / (jitters.len() as f32);
+        let mut rgb = Vec::with_capacity(n_pix * 3);
+        for c in accum {
+            for ch in 0..3 {
+                let srgb = (c[ch] * inv_n).clamp(0.0, 1.0);
+                rgb.push((srgb * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
+            }
+        }
+        Ok(rgb)
+    }
+
+    /// Renders a two-level `SDFBrick` (and optional wave field) directly to an RGB PNG file.
+    pub fn render_to_png(
+        &self,
+        brick: &SdfBrickArtifact,
+        wave: Option<&WaveFieldArtifact>,
+        adjoint: Option<(&[f32], &[f32])>,
+        opts: &SdfRenderOptions,
+        out_png: &Path,
+    ) -> Result<SdfRenderSummary, String> {
+        let rgb = self.render_rgb(brick, wave, adjoint, opts)?;
+        write_rgb_png(out_png, opts.width, opts.height, &rgb)?;
+        let rt = self.runtime();
+        Ok(SdfRenderSummary {
+            backend: rt.backend().to_string(),
+            device_name: rt.device_name().to_string(),
+            width: opts.width,
+            height: opts.height,
+            mode: opts.mode,
+            has_wave: wave.is_some(),
+            ssaa: opts.ssaa.clamp(1, 2),
+            output_path: out_png.display().to_string(),
+        })
+    }
+}

@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod field;
+pub mod png;
+
+pub use field::{VolumeFieldArtifact, VolumeFieldMeta, WaveFieldArtifact, WaveFieldMeta};
+pub use png::{encode_rgb_png, write_rgb_png};
+
 // ============================================================================
 // 1. Hull Station Polygons (`.stations.json`)
 // ============================================================================

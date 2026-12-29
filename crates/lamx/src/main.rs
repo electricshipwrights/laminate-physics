@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use lam_artifacts::{
     MeshArtifact, SdfBrickArtifact, SdfBrickMeta, StationsSpec, TableArtifact, VbsHullSpec,
+    VolumeFieldArtifact, VolumeFieldMeta, WaveFieldArtifact, WaveFieldMeta,
 };
 use lam_cad::{CAD_GUIDE_MD, CadImportSummary, CadImporter, TessellationOptions};
 use lam_cfd::{
@@ -28,6 +29,10 @@ use lam_hydro::{
     HydrostaticsSolver, VbsHullSolver,
 };
 use lam_opt::LbfgsConfig;
+use lam_render::{
+    ColorMap, RENDER_GUIDE_MD, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis,
+    SliceRenderOptions, WaveRenderOptions, render_volume_slice_png, render_wave_field_png,
+};
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SDF_GUIDE_MD, SdfBakeConfig};
 use lam_seakeeping::{
@@ -44,7 +49,7 @@ use lam_validate::{
 use schemars::schema_for;
 use serde_json::{Value, json};
 
-use stage_client::{StageClient, VIEW_GUIDE_MD};
+use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -177,6 +182,11 @@ enum TopCmd {
     Validate {
         #[command(subcommand)]
         cmd: ValidateCmd,
+    },
+    /// Headless GPU/CPU 3D SDF + wave-field raymarching, 2D CFD slice/wave PNGs & Surface Nets isosurfaces.
+    Render {
+        #[command(subcommand)]
+        cmd: RenderCmd,
     },
     /// Inspect and audit canonical on-disk artifacts (`.stl`, `.sdf`, `.stations.json`, `.vbs.json`, `.foil.json`, `.prop.json`, `.table.json`).
     Artifact {
@@ -842,6 +852,18 @@ enum SeakeepingCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Export final 3D volume field to a ParaView VTK RectilinearGrid (`.vtr`) file.
+        #[arg(long)]
+        vtr: Option<PathBuf>,
+        /// Save final 3D volume field (`<stem>.field.json` + `.field.bin`) for `lamx render slice/isosurface`.
+        #[arg(long)]
+        field_out: Option<PathBuf>,
+        /// Save extracted free-surface wave elevation (`<stem>.wave.json` + `.wave.bin`).
+        #[arg(long)]
+        wave_out: Option<PathBuf>,
+        /// Extract `alpha = 0.5` 3D free-surface isosurface mesh to binary `.stl`.
+        #[arg(long)]
+        iso_stl: Option<PathBuf>,
     },
 }
 
@@ -866,6 +888,10 @@ enum LesCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         csv: Option<PathBuf>,
+        #[arg(long)]
+        vtr: Option<PathBuf>,
+        #[arg(long)]
+        field_out: Option<PathBuf>,
     },
     /// Run 3D curved-wall SDF submerged wake (`les0_sdf_two_level_{geom,craft_geom}` + `les4_sdf_d3q19_les_step`).
     Wake {
@@ -893,6 +919,10 @@ enum LesCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         csv: Option<PathBuf>,
+        #[arg(long)]
+        vtr: Option<PathBuf>,
+        #[arg(long)]
+        field_out: Option<PathBuf>,
     },
 }
 
@@ -913,6 +943,14 @@ enum InterfoamCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         csv: Option<PathBuf>,
+        #[arg(long)]
+        vtr: Option<PathBuf>,
+        #[arg(long)]
+        field_out: Option<PathBuf>,
+        #[arg(long)]
+        wave_out: Option<PathBuf>,
+        #[arg(long)]
+        iso_stl: Option<PathBuf>,
     },
     /// Run sharp-GCIBM SDF two-phase viscous towing tank (`if0_sdf_*` + `k-omega SST` + 5-level MG + MYC-PLIC).
     Tank {
@@ -950,6 +988,14 @@ enum InterfoamCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         csv: Option<PathBuf>,
+        #[arg(long)]
+        vtr: Option<PathBuf>,
+        #[arg(long)]
+        field_out: Option<PathBuf>,
+        #[arg(long)]
+        wave_out: Option<PathBuf>,
+        #[arg(long)]
+        iso_stl: Option<PathBuf>,
     },
     /// Sweep 3D water-tunnel viscous hydrofoil angle-of-attack polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014).
     #[command(name = "foil-polar")]
@@ -1031,8 +1077,107 @@ enum ValidateCmd {
 }
 
 #[derive(Subcommand)]
+enum RenderCmd {
+    /// Headless 3D raymarched PNG of a format-v2 `SDFBrick` (and optional dynamic `WaveFieldArtifact`) on GPU or CPU.
+    Sdf {
+        brick: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Optional wave elevation heightfield (`<stem>.wave.json`).
+        #[arg(long)]
+        wave: Option<PathBuf>,
+        /// Render mode (`shaded`, `cutcell`, `cutaway`, `zebra`, `diag`, `adjoint`).
+        #[arg(long, default_value = "shaded")]
+        mode: String,
+        #[arg(long, default_value_t = 800)]
+        width: u32,
+        #[arg(long, default_value_t = 480)]
+        height: u32,
+        #[arg(long, default_value_t = -130.0, allow_hyphen_values = true)]
+        azimuth: f64,
+        #[arg(long, default_value_t = 22.0, allow_hyphen_values = true)]
+        elevation: f64,
+        #[arg(long, default_value_t = 1.85)]
+        distance: f64,
+        /// Supersampling factor (`1` or `2`).
+        #[arg(long, default_value_t = 1)]
+        ssaa: u32,
+        /// Disable water surface and draw studio floor instead.
+        #[arg(long)]
+        no_water: bool,
+        /// Draw station, buttock, and waterline drafting lines on the hull.
+        #[arg(long)]
+        show_lines: bool,
+        #[arg(long, default_value_t = 1.0)]
+        wave_amp_scale: f64,
+    },
+    /// Render a 2D orthogonal CFD slice PNG from a `.field.json` volume artifact.
+    Slice {
+        field: PathBuf,
+        /// Scalar field name (`alpha`, `u_mag`, `vorticity_mag`, `p_rgh`, `nu_t`, `phi`, `alpha_v`).
+        #[arg(long = "field", default_value = "alpha")]
+        field_name: String,
+        /// Slice normal axis (`x`, `y`, `z`).
+        #[arg(long, default_value = "y")]
+        axis: String,
+        /// Physical slice coordinate [m] along `--axis` (defaults to domain midpoint).
+        #[arg(long, allow_hyphen_values = true)]
+        coord: Option<f64>,
+        #[arg(long, default_value_t = 960)]
+        width: u32,
+        #[arg(long)]
+        height: Option<u32>,
+        /// Colormap (`auto`, `viridis`, `rdbu`, `water`, `turbo`).
+        #[arg(long, default_value = "auto")]
+        cmap: String,
+        #[arg(long, allow_hyphen_values = true)]
+        vmin: Option<f32>,
+        #[arg(long, allow_hyphen_values = true)]
+        vmax: Option<f32>,
+        #[arg(long)]
+        no_free_surface: bool,
+        #[arg(long)]
+        no_solid: bool,
+        #[arg(long)]
+        no_colorbar: bool,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Render a top-down 2D wave elevation `eta(x, y)` heatmap PNG from a `.wave.json` artifact.
+    Wave {
+        wave: PathBuf,
+        #[arg(long, default_value_t = 960)]
+        width: u32,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value = "rdbu")]
+        cmap: String,
+        #[arg(long)]
+        vmax: Option<f32>,
+        #[arg(long)]
+        no_colorbar: bool,
+        #[arg(long)]
+        no_mirror_y: bool,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Extract a 3D Surface Nets isosurface mesh (`.stl`) from any scalar field (e.g. `alpha = 0.5`).
+    Isosurface {
+        field: PathBuf,
+        #[arg(long = "field", default_value = "alpha")]
+        field_name: String,
+        #[arg(long, default_value_t = 0.5, allow_hyphen_values = true)]
+        iso: f32,
+        #[arg(long, default_value = "isosurface")]
+        name: String,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum ArtifactCmd {
-    /// Inspect any canonical artifact file (`.stl`, `.sdf`/`.json`, `.stations.json`, `.vbs.json`, `.table.json`).
+    /// Inspect any canonical artifact file (`.stl`, `.sdf`/`.json`, `.field.json`, `.wave.json`, `.stations.json`, `.vbs.json`, `.table.json`).
     Inspect { path: PathBuf },
 }
 
@@ -1050,9 +1195,25 @@ enum ViewCmd {
         #[arg(long)]
         focus: bool,
     },
-    /// Open or update an interactive 3D raymarched `SDFBrick` window.
+    /// Open or update an interactive 3D raymarched `SDFBrick` window (with optional dynamic wave field).
     Sdf {
         brick: PathBuf,
+        /// Optional wave elevation heightfield (`<stem>.wave.json`).
+        #[arg(long)]
+        wave: Option<PathBuf>,
+        /// Render mode (`shaded`, `cutcell`, `cutaway`, `zebra`, `diag`, `adjoint`).
+        #[arg(long, default_value = "shaded")]
+        mode: String,
+        #[arg(long)]
+        show_lines: bool,
+        #[arg(long)]
+        no_water: bool,
+        #[arg(long, default_value_t = -126.0, allow_hyphen_values = true)]
+        azimuth: f64,
+        #[arg(long, default_value_t = 23.0, allow_hyphen_values = true)]
+        elevation: f64,
+        #[arg(long, default_value_t = 1.0)]
+        wave_amp_scale: f64,
         #[arg(long)]
         id: Option<String>,
         #[arg(long)]
@@ -1124,6 +1285,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "les", "commands": ["tgv", "wake"], "summary": "Single-phase 3D D3Q19 Lattice-Boltzmann LES for wakes & Taylor-Green vortex decay"}),
                 json!({"domain": "interfoam", "commands": ["dambreak", "tank", "foil-polar"], "summary": "Two-phase VOF free-surface & viscous GCIBM Navier-Stokes (k-omega SST / LES / MYC-PLIC / AMC foil polars)"}),
                 json!({"domain": "validate", "commands": ["list", "run", "all"], "summary": "Native Rust empirical & analytical validation runners (scorecard JSON + Metal parity)"}),
+                json!({"domain": "render", "commands": ["sdf", "slice", "wave", "isosurface"], "summary": "Headless cross-platform GPU/CPU 3D SDF+wave raymarching, 2D CFD slices, wave heatmaps & Surface Nets STL"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows"}),
             ];
@@ -1171,13 +1333,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 "les" | "lbm" => LES_GUIDE_MD.to_string(),
                 "interfoam" | "vof" | "cfd" => INTERFOAM_GUIDE_MD.to_string(),
                 "validate" | "scorecard" => VALIDATE_GUIDE_MD.to_string(),
+                "render" | "viz" | "slice" | "wave" => RENDER_GUIDE_MD.to_string(),
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VALIDATE_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VALIDATE_GUIDE_MD}\n---\n\n{RENDER_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `view`, or `all`)"
                     ));
                 }
             };
@@ -1190,7 +1353,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
 
         TopCmd::Schema { target } => {
-            let names = [
+            let names: &[&str] = &[
                 "workflow",
                 "cad-summary",
                 "stations",
@@ -1220,6 +1383,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydrofoil-polar",
                 "sdf-foil3d",
                 "validate-outcome",
+                "sdf-render",
+                "slice-render",
+                "wave-render",
+                "volume-field-meta",
+                "wave-field-meta",
             ];
             let Some(t) = target else {
                 if json_mode {
@@ -1258,6 +1426,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydrofoil-polar" => serde_json::to_value(schema_for!(HydrofoilPolarConfig)),
                 "sdf-foil3d" => serde_json::to_value(schema_for!(SdfFoil3DSpec)),
                 "validate-outcome" => serde_json::to_value(schema_for!(SuiteOutcome)),
+                "sdf-render" => serde_json::to_value(schema_for!(SdfRenderOptions)),
+                "slice-render" => serde_json::to_value(schema_for!(SliceRenderOptions)),
+                "wave-render" => serde_json::to_value(schema_for!(WaveRenderOptions)),
+                "volume-field-meta" => serde_json::to_value(schema_for!(VolumeFieldMeta)),
+                "wave-field-meta" => serde_json::to_value(schema_for!(WaveFieldMeta)),
                 other => {
                     return Err(format!(
                         "unknown schema `{other}` (available: {})",
@@ -1286,6 +1459,7 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Les { cmd } => run_les(cli.backend, json_mode, cmd),
         TopCmd::Interfoam { cmd } => run_interfoam(cli.backend, json_mode, cmd),
         TopCmd::Validate { cmd } => run_validate(cli.backend, json_mode, cmd),
+        TopCmd::Render { cmd } => run_render(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
     }
@@ -1872,6 +2046,34 @@ fn run_artifact(json_mode: bool, cmd: ArtifactCmd) -> Result<(), String> {
                     "n_rows": tbl.rows.len(),
                     "summary": tbl.summary,
                 })
+            } else if s.ends_with(".field.json") {
+                let vf = VolumeFieldArtifact::read_laminate(&path)?;
+                let dims = vf.dims();
+                json!({
+                    "kind": "volume_field",
+                    "name": vf.name,
+                    "dims": dims,
+                    "x_range": [vf.xs.first(), vf.xs.last()],
+                    "y_range": [vf.ys.first(), vf.ys.last()],
+                    "z_range": [vf.zs.first(), vf.zs.last()],
+                    "scalars": vf.scalars.keys().collect::<Vec<_>>(),
+                    "vectors": vf.vectors.keys().collect::<Vec<_>>(),
+                })
+            } else if s.ends_with(".wave.json") {
+                let wf = WaveFieldArtifact::read_laminate(&path)?;
+                let (min_eta, max_eta, max_abs_eta) = wf.min_max();
+                json!({
+                    "kind": "wave_field",
+                    "name": wf.name,
+                    "nx": wf.nx,
+                    "ny": wf.ny,
+                    "origin": wf.origin,
+                    "spacing": wf.spacing,
+                    "sym_y": wf.sym_y,
+                    "min_eta_m": min_eta,
+                    "max_eta_m": max_eta,
+                    "max_abs_eta_m": max_abs_eta,
+                })
             } else {
                 // Try format-v2 SDFBrick (`foo.sdf` or `foo.sdf.json` or `foo.json`)
                 let brick = SdfBrickArtifact::read_laminate(&path)?;
@@ -1963,17 +2165,39 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
 
         ViewCmd::Sdf {
             brick,
+            wave,
+            mode,
+            show_lines,
+            no_water,
+            azimuth,
+            elevation,
+            wave_amp_scale,
             id,
             title,
             focus,
         } => {
             let loaded = SdfBrickArtifact::read_laminate(&brick)?;
+            let wf = match &wave {
+                Some(wp) => Some(WaveFieldArtifact::read_laminate(wp)?),
+                None => None,
+            };
+            let parsed_mode: SdfRenderMode = mode.parse()?;
+            let opts = SdfViewOptions {
+                mode: parsed_mode.as_i32(),
+                show_water: !no_water,
+                show_lines,
+                azimuth_deg: azimuth,
+                elevation_deg: elevation,
+                wave_amp_scale,
+            };
             let base = SdfBrickArtifact::resolve_base_path(&brick);
             let json_file = PathBuf::from(format!("{}.json", base.to_string_lossy()));
             let abs_json = abs_path(&json_file)?;
             let res = client.open_sdf_brick_view(
                 Path::new(&abs_json),
                 &loaded.meta,
+                wf.as_ref(),
+                &opts,
                 id.as_deref(),
                 title.as_deref(),
                 focus,
@@ -3320,6 +3544,10 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             pcg,
             out,
             csv,
+            vtr,
+            field_out,
+            wave_out,
+            iso_stl,
         } => {
             let (hull_kind, l_ref) = if let Some(bp) = &brick {
                 let art = SdfBrickArtifact::read_laminate(bp)?;
@@ -3352,7 +3580,24 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             cfg.use_pcg = pcg;
             let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
             let solver = SeakeepingWaveTankSolver::new(&rt)?;
-            let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
+            let want_field =
+                vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
+            let (res, tbl, exports) = if want_field {
+                let (res, tbl, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, steps)?;
+                let ex = export_volume_field(
+                    &vf,
+                    Some(&wf),
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
+                (res, tbl, Some(ex))
+            } else {
+                let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
+                (res, tbl, None)
+            };
             if let Some(p) = &out {
                 tbl.save_json(p)?;
             }
@@ -3364,6 +3609,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     "result": res,
                     "table_json": out,
                     "csv": csv,
+                    "exports": exports,
                 }))
             } else {
                 println!(
@@ -3417,9 +3663,11 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
             diag_every,
             out,
             csv,
+            vtr,
+            field_out,
         } => {
             let sgs_model = parse_les_sgs(&sgs)?;
-            let (summary, tbl) = solver.run_taylor_green_vortex(&TaylorGreenConfig {
+            let cfg = TaylorGreenConfig {
                 nx,
                 u0,
                 reynolds: re,
@@ -3427,7 +3675,23 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
                 sigma_hrr: 0.98,
                 steps,
                 diag_every,
-            })?;
+            };
+            let (summary, tbl, exports) = if vtr.is_some() || field_out.is_some() {
+                let (s, t, vf) = solver.run_taylor_green_vortex_with_field(&cfg)?;
+                let ex = export_volume_field(
+                    &vf,
+                    None,
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    None,
+                    None,
+                )?;
+                (s, t, Some(ex))
+            } else {
+                let (s, t) = solver.run_taylor_green_vortex(&cfg)?;
+                (s, t, None)
+            };
             if let Some(p) = &out {
                 tbl.save_json(p)?;
             }
@@ -3435,7 +3699,7 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
                 tbl.save_csv(p)?;
             }
             if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
+                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
                 println!(
                     "D3Q19 LES Taylor-Green Vortex ({}, {}^3, {} steps): KE {:.5} -> {:.5}, dM/M={:.2e}",
@@ -3461,6 +3725,8 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
             steps,
             out,
             csv,
+            vtr,
+            field_out,
         } => {
             let sgs_model = parse_les_sgs(&sgs)?;
             if !dx.is_finite() || dx <= 0.0 {
@@ -3494,7 +3760,22 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
             };
             cfg.u_lat = u_lat;
             cfg.sgs = sgs_model;
-            let (summary, tbl) = solver.run_sdf_wake(&body, &cfg)?;
+            let (summary, tbl, exports) = if vtr.is_some() || field_out.is_some() {
+                let (s, t, vf) = solver.run_sdf_wake_with_field(&body, &cfg)?;
+                let ex = export_volume_field(
+                    &vf,
+                    None,
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    None,
+                    None,
+                )?;
+                (s, t, Some(ex))
+            } else {
+                let (s, t) = solver.run_sdf_wake(&body, &cfg)?;
+                (s, t, None)
+            };
             if let Some(p) = &out {
                 tbl.save_json(p)?;
             }
@@ -3502,7 +3783,7 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
                 tbl.save_csv(p)?;
             }
             if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
+                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
                 println!(
                     "D3Q19 SDF Wake ({}, {:?}, {} steps): CD={:.4}, CL={:.4}, dM/M={:.2e}",
@@ -3530,6 +3811,10 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             steps,
             out,
             csv,
+            vtr,
+            field_out,
+            wave_out,
+            iso_stl,
         } => {
             let p = match preset.to_ascii_lowercase().as_str() {
                 "marin" => DambreakPreset::Marin,
@@ -3540,13 +3825,31 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     ));
                 }
             };
-            let (summary, tbl) = solver.run_dambreak(&DambreakConfig {
+            let cfg = DambreakConfig {
                 preset: p,
                 dx,
                 dt,
                 steps,
                 diag_every: (steps / 4).max(1),
-            })?;
+            };
+            let want_field =
+                vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
+            let (summary, tbl, exports) = if want_field {
+                let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
+                let ex = export_volume_field(
+                    &vf,
+                    None,
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
+                (s, t, Some(ex))
+            } else {
+                let (s, t) = solver.run_dambreak(&cfg)?;
+                (s, t, None)
+            };
             if let Some(path) = &out {
                 tbl.save_json(path)?;
             }
@@ -3554,7 +3857,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 tbl.save_csv(path)?;
             }
             if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
+                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
                 println!(
                     "InterFoam MYC-PLIC Dam-Break ({}, {:?}, {} steps): Vol={:.5} m^3 (drift {:.3}%), Fx={:.2} N, pz={:.4} kg*m/s",
@@ -3585,6 +3888,10 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             steps,
             out,
             csv,
+            vtr,
+            field_out,
+            wave_out,
+            iso_stl,
         } => {
             let turb = parse_if_turb(&turbulence)?;
             if !dx.is_finite() || dx <= 0.0 {
@@ -3708,7 +4015,24 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     alpha_nuc: 5.0e-4,
                 });
             }
-            let (summary, tbl) = solver.run_sdf_towing_tank(&body, &cfg)?;
+            let want_field =
+                vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
+            let (summary, tbl, exports) = if want_field {
+                let (s, t, vf) = solver.run_sdf_towing_tank_with_field(&body, &cfg)?;
+                let ex = export_volume_field(
+                    &vf,
+                    None,
+                    cfg.z_ref,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
+                (s, t, Some(ex))
+            } else {
+                let (s, t) = solver.run_sdf_towing_tank(&body, &cfg)?;
+                (s, t, None)
+            };
             if let Some(path) = &out {
                 tbl.save_json(path)?;
             }
@@ -3716,7 +4040,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 tbl.save_csv(path)?;
             }
             if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
+                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
                 println!(
                     "InterFoam SDF Towing Tank ({}, {:?}, stretched={}, {} steps): Fx={:.2} N, Fz_dyn={:.2} N, Vol drift={:.3}%",
@@ -3792,6 +4116,218 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                         p.alpha_deg, p.cl, p.cd_plus_disk, p.cd_pressure, p.cd_viscous, p.cm
                     );
                 }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn export_volume_field(
+    vf: &VolumeFieldArtifact,
+    precomputed_wave: Option<&WaveFieldArtifact>,
+    z_ref: f64,
+    vtr: Option<&Path>,
+    field_out: Option<&Path>,
+    wave_out: Option<&Path>,
+    iso_stl: Option<&Path>,
+) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    if let Some(p) = vtr {
+        vf.write_vtr(p)?;
+        out.insert("vtr".into(), json!(p));
+    }
+    if let Some(p) = field_out {
+        let json_path = vf.write_laminate(p)?;
+        out.insert("field_json".into(), json!(json_path));
+    }
+    if let Some(p) = wave_out {
+        let owned;
+        let wf = match precomputed_wave {
+            Some(w) => w,
+            None => {
+                owned = vf.extract_wave_field(z_ref, false)?;
+                &owned
+            }
+        };
+        let json_path = wf.write_laminate(p)?;
+        out.insert("wave_json".into(), json!(json_path));
+    }
+    if let Some(p) = iso_stl {
+        let mesh = vf.extract_isosurface_mesh("alpha", 0.5, "free_surface")?;
+        mesh.write_binary_stl(p)?;
+        out.insert("iso_stl".into(), json!(p));
+        out.insert("iso_triangles".into(), json!(mesh.tris.len()));
+    }
+    Ok(Value::Object(out))
+}
+
+fn run_render(backend: BackendArg, json_mode: bool, cmd: RenderCmd) -> Result<(), String> {
+    match cmd {
+        RenderCmd::Sdf {
+            brick,
+            out,
+            wave,
+            mode,
+            width,
+            height,
+            azimuth,
+            elevation,
+            distance,
+            ssaa,
+            no_water,
+            show_lines,
+            wave_amp_scale,
+        } => {
+            let brick_art = SdfBrickArtifact::read_laminate(&brick)?;
+            let wf = match &wave {
+                Some(wp) => Some(WaveFieldArtifact::read_laminate(wp)?),
+                None => None,
+            };
+            let parsed_mode: SdfRenderMode = mode.parse()?;
+            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let renderer = SdfRaymarchRenderer::new(&rt)?;
+            let opts = SdfRenderOptions {
+                width,
+                height,
+                mode: parsed_mode,
+                azimuth_deg: azimuth,
+                elevation_deg: elevation,
+                distance_scale: distance,
+                show_water: !no_water,
+                show_lines,
+                show_floor: no_water,
+                wave_amp_scale,
+                ssaa,
+                ..SdfRenderOptions::default()
+            };
+            let summary = renderer.render_to_png(&brick_art, wf.as_ref(), None, &opts, &out)?;
+            if json_mode {
+                emit_json(&summary)
+            } else {
+                println!(
+                    "Rendered SDF ({}, mode={}, {}x{}, ssaa={}, wave={}) -> {}",
+                    summary.backend,
+                    summary.mode,
+                    summary.width,
+                    summary.height,
+                    summary.ssaa,
+                    summary.has_wave,
+                    summary.output_path
+                );
+                Ok(())
+            }
+        }
+        RenderCmd::Slice {
+            field,
+            field_name,
+            axis,
+            coord,
+            width,
+            height,
+            cmap,
+            vmin,
+            vmax,
+            no_free_surface,
+            no_solid,
+            no_colorbar,
+            out,
+        } => {
+            let vf = VolumeFieldArtifact::read_laminate(&field)?;
+            let opts = SliceRenderOptions {
+                field: field_name,
+                axis: axis.parse::<SliceAxis>()?,
+                coord,
+                width,
+                height,
+                cmap: cmap.parse::<ColorMap>()?,
+                vmin,
+                vmax,
+                show_free_surface: !no_free_surface,
+                show_solid: !no_solid,
+                colorbar: !no_colorbar,
+            };
+            let summary = render_volume_slice_png(&vf, &opts, &out)?;
+            if json_mode {
+                emit_json(&summary)
+            } else {
+                println!(
+                    "Rendered slice `{}` ({}={:.3} m, {}x{}, cmap={}, range=[{:.4}, {:.4}]) -> {}",
+                    summary.field,
+                    summary.axis,
+                    summary.coord,
+                    summary.width,
+                    summary.height,
+                    summary.cmap,
+                    summary.min_val,
+                    summary.max_val,
+                    summary.output_path
+                );
+                Ok(())
+            }
+        }
+        RenderCmd::Wave {
+            wave,
+            width,
+            height,
+            cmap,
+            vmax,
+            no_colorbar,
+            no_mirror_y,
+            out,
+        } => {
+            let wf = WaveFieldArtifact::read_laminate(&wave)?;
+            let opts = WaveRenderOptions {
+                width,
+                height,
+                cmap: cmap.parse::<ColorMap>()?,
+                vmax,
+                colorbar: !no_colorbar,
+                mirror_y: !no_mirror_y,
+            };
+            let summary = render_wave_field_png(&wf, &opts, &out)?;
+            if json_mode {
+                emit_json(&summary)
+            } else {
+                println!(
+                    "Rendered wave field ({}x{} grid -> {}x{} px, eta=[{:+.4}, {:+.4}] m) -> {}",
+                    summary.nx,
+                    summary.ny,
+                    summary.width,
+                    summary.height,
+                    summary.min_eta_m,
+                    summary.max_eta_m,
+                    summary.output_path
+                );
+                Ok(())
+            }
+        }
+        RenderCmd::Isosurface {
+            field,
+            field_name,
+            iso,
+            name,
+            out,
+        } => {
+            let vf = VolumeFieldArtifact::read_laminate(&field)?;
+            let mesh = vf.extract_isosurface_mesh(&field_name, iso, name)?;
+            mesh.write_binary_stl(&out)?;
+            let audit = mesh.audit();
+            if json_mode {
+                emit_json(&json!({
+                    "field": field_name,
+                    "iso": iso,
+                    "triangles": mesh.tris.len(),
+                    "audit": audit,
+                    "stl": out,
+                }))
+            } else {
+                println!(
+                    "Extracted isosurface `{}`={} ({} triangles) -> {}",
+                    field_name,
+                    iso,
+                    mesh.tris.len(),
+                    out.display()
+                );
                 Ok(())
             }
         }

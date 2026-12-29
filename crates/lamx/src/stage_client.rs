@@ -22,9 +22,11 @@ socket (`~/Library/Caches/lam-stage/stage.sock` or `--code <XXX-XXX>`) without n
 # Check if Lam Studio is running and list open windows
 lamx view status
 
-# Open a watertight STL mesh or format-v2 SDFBrick in an interactive Metal 3D window
+# Open a watertight STL mesh or format-v2 SDFBrick (with optional dynamic wave field) in an interactive Metal 3D window
 lamx view mesh wigley.stl --id hull_mesh --title "Wigley Hull"
-lamx view sdf wigley.sdf --id hull_sdf --title "Wigley SDF Brick"
+lamx view sdf wigley.sdf --wave wake.wave.json --mode shaded --show-lines --id hull_sdf --title "Wigley + Waves"
+
+# For headless macOS/Linux PNG rendering, CFD slices, .vtr & free-surface STL export, see `lamx guide render`.
 
 # Plot a TableArtifact (e.g. GZ righting-arm curve) in a Retina 2D plot window
 lamx view plot wigley_gz.table.json --x heel_deg --y gz_m --id gz_plot
@@ -38,6 +40,37 @@ lamx view snapshot --id hull_mesh -o /tmp/hull_check.png --ssaa 4
 #[serde(rename_all = "camelCase")]
 struct SessionInfo {
     socket_path: String,
+}
+
+pub struct SdfViewOptions {
+    pub mode: i32,
+    pub show_water: bool,
+    pub show_lines: bool,
+    pub azimuth_deg: f64,
+    pub elevation_deg: f64,
+    pub wave_amp_scale: f64,
+}
+
+impl Default for SdfViewOptions {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            show_water: true,
+            show_lines: false,
+            azimuth_deg: -126.0,
+            elevation_deg: 23.0,
+            wave_amp_scale: 1.0,
+        }
+    }
+}
+
+impl SdfViewOptions {
+    fn azimuth_rad(&self) -> f64 {
+        self.azimuth_deg.to_radians()
+    }
+    fn elevation_rad(&self) -> f64 {
+        self.elevation_deg.to_radians()
+    }
 }
 
 pub struct StageClient {
@@ -175,6 +208,8 @@ impl StageClient {
         &self,
         abs_json: &Path,
         meta: &lam_artifacts::SdfBrickMeta,
+        wave: Option<&lam_artifacts::WaveFieldArtifact>,
+        opts: &SdfViewOptions,
         id: Option<&str>,
         title: Option<&str>,
         focus: bool,
@@ -225,9 +260,46 @@ impl StageClient {
             Some(id) => id,
             None => alloc_placeholder()?,
         };
-        let wave_eta_id = match lookup_buf("waveEta") {
-            Some(id) => id,
-            None => alloc_placeholder()?,
+        let (wave_eta_id, wcfg_param) = if let Some(wf) = wave {
+            wf.validate()?;
+            let (resp, _) = self.call_tool(
+                "alloc_buffer",
+                json!({ "dtype": "f32", "length": wf.eta.len() }),
+            )?;
+            let wid = resp
+                .get("id")
+                .or_else(|| resp.get("buffer"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))?;
+            self.call_tool("write_buffer", json!({ "id": wid, "values": wf.eta }))?;
+            (
+                wid,
+                json!({
+                    "nx": wf.nx,
+                    "ny": wf.ny,
+                    "originX": wf.origin[0],
+                    "originY": wf.origin[1],
+                    "dx": wf.spacing[0],
+                    "dy": wf.spacing[1],
+                    "maxAmp": wf.max_abs_eta().max(1.0e-5),
+                    "ampScale": opts.wave_amp_scale,
+                    "symY": wf.sym_y,
+                    "active": true,
+                }),
+            )
+        } else {
+            let wid = match lookup_buf("waveEta") {
+                Some(id) => id,
+                None => alloc_placeholder()?,
+            };
+            (
+                wid,
+                json!({
+                    "nx": 1, "ny": 1, "originX": 0.0, "originY": 0.0, "dx": 1.0, "dy": 1.0,
+                    "maxAmp": 0.0, "ampScale": 1.0, "symY": false, "active": false,
+                }),
+            )
         };
 
         let mut bmin = meta.origin;
@@ -298,13 +370,14 @@ impl StageClient {
                     "quat": { "wx": { "re": 1.0, "im": 0.0 }, "yz": { "re": 0.0, "im": 0.0 } },
                     "demihullOffset": 0.0,
                 },
-                "wcfg": {
-                    "nx": 1, "ny": 1, "originX": 0.0, "originY": 0.0, "dx": 1.0, "dy": 1.0,
-                    "maxAmp": 0.0, "ampScale": 1.0, "symY": false, "active": false,
-                },
+                "wcfg": wcfg_param,
                 "rcfg": {
-                    "width": 640, "height": 480, "mode": 0,
-                    "eye": { "x": center[0] - 1.4 * scale, "y": center[1] - 1.4 * scale, "z": center[2] + 0.8 * scale },
+                    "width": 640, "height": 480, "mode": opts.mode,
+                    "eye": {
+                        "x": center[0] + 2.0 * scale * opts.elevation_rad().cos() * opts.azimuth_rad().cos(),
+                        "y": center[1] + 2.0 * scale * opts.elevation_rad().cos() * opts.azimuth_rad().sin(),
+                        "z": center[2] + 2.0 * scale * opts.elevation_rad().sin(),
+                    },
                     "lookAt": { "x": center[0], "y": center[1], "z": center[2] },
                     "upHint": { "x": 0.0, "y": 0.0, "z": 1.0 },
                     "tanHalfFov": 0.42,
@@ -317,8 +390,8 @@ impl StageClient {
                     "sceneScale": scale,
                     "fineBand": fine_band,
                     "jitterX": 0.5, "jitterY": 0.5,
-                    "showWater": true, "showLines": false, "lineSpacing": (0.2 * scale).max(0.05),
-                    "showFloor": false, "floorZ": bmin[2],
+                    "showWater": opts.show_water, "showLines": opts.show_lines, "lineSpacing": (0.2 * scale).max(0.05),
+                    "showFloor": !opts.show_water, "floorZ": bmin[2],
                     "adjScale": 1.0, "outputLinear": true,
                 },
             },
@@ -332,8 +405,8 @@ impl StageClient {
             },
             "camera": {
                 "target": center,
-                "azimuth": -2.2,
-                "elevation": 0.4,
+                "azimuth": opts.azimuth_rad(),
+                "elevation": opts.elevation_rad(),
                 "distance": 2.0 * scale,
                 "tanHalfFov": 0.42,
             },
