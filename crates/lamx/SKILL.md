@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -11,7 +11,7 @@ Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) f
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | view | all)
+lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 ```
 
@@ -19,18 +19,41 @@ lamx schema workflow          # Exact JSON Schema for workflow.toml steps & conf
 
 ```bash
 lamx --json run - --out-dir /tmp/study <<'TOML'
-name = "wigley_propulsion_study"
+name = "wigley_seakeeping_propulsion_study"
+
+[[step]]
+op = "seakeeping.roll_opt"
+id = "roll_hull"
+preset = "wigley"
+zeta_target = 0.085
+u_fwd_mps = 1.2
+out = "roll_opt.vbs.json"
 
 [[step]]
 op = "hull.solve"
 id = "hull"
-preset = "wigley"
-length = 4.0
-beam = 0.8
-draft = 0.25
-freeboard = 0.20
+vbs = "$roll_hull"
 bake_direct_sdf = true
 h_fine = 0.08
+
+[[step]]
+op = "seakeeping.strip_opt"
+id = "seakeep_hull"
+stations = "$hull"
+hs_m = 0.12
+tp_s = 1.5
+heading_deg = 135.0
+speed_mps = 1.2
+out = "seakeep_opt.stations.json"
+
+[[step]]
+op = "seakeeping.irregular"
+id = "sea_eval"
+stations = "$seakeep_hull"
+hs_m = 0.12
+tp_s = 1.5
+heading_deg = 135.0
+speed_mps = 1.2
 
 [[step]]
 op = "hullwave.polar"
@@ -43,38 +66,11 @@ waterline_length_m = 4.0
 out = "drag_polar.table.json"
 
 [[step]]
-op = "prop.opt"
-id = "opt_prop"
-preset = "vp1304"
-diam_m = 0.22
-n_rps = 18.0
-j_adv = 0.90
-kt_target = 0.26
-out = "opt.prop.json"
-
-[[step]]
-op = "prop.polar"
-id = "prop_ow"
-prop = "$opt_prop"
-n_rps = 18.0
-j_min = 0.4
-j_max = 1.2
-out = "prop_ow.table.json"
-
-[[step]]
 op = "self_prop.solve"
 id = "sp"
 polar = "$drag"
-prop_curve = "$prop_ow"
-wake_frac = 0.12
-thrust_ded = 0.08
+diam_m = 0.22
 out = "self_prop.table.json"
-
-[[step]]
-op = "prop.mesh"
-id = "prop_stl"
-prop = "$opt_prop"
-out = "prop_blades.stl"
 TOML
 ```
 
@@ -83,8 +79,9 @@ TOML
 ```bash
 lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
 lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof
-lamx --json foil opt --span 1.6 --chord 0.2 --target-lift 350.0 --speed 3.0 --check-fd
-lamx --json prop opt --preset guide-3b --j-adv 1.0 --kt-target 0.295 --check-fd
-lamx --json self-prop solve --polar /tmp/study/drag_polar.table.json --diam 0.22
+lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
+lamx --json seakeeping irregular --preset s175 --hs 4.0 --tp 10.0 --heading-deg 135 --speed 8.0
+lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
+lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 15 --speed 1.0 --wave-amp 0.02
 lamx view status
 ```

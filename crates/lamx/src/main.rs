@@ -24,6 +24,13 @@ use lam_hydro::{
 use lam_opt::LbfgsConfig;
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SDF_GUIDE_MD, SdfBakeConfig};
+use lam_seakeeping::{
+    FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
+    IrregularSeaConfig, RollOptConfig, RollPhysConfig, SEAKEEPING_GUIDE_MD, SeakeepingFsiSolver,
+    SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
+    StripVesselSpec, WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec,
+    seakeeping_fsi_grad_gen as fsi_gen, seakeeping_strip_gen as strip_gen,
+};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
@@ -79,14 +86,14 @@ struct Cli {
 enum TopCmd {
     /// List available solver domains, commands, and active hardware backend.
     List,
-    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `view`, or `all`).
+    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `view`, or `all`).
     Guide {
         #[arg(default_value = "all")]
         domain: String,
     },
     /// Emit JSON Schema for canonical artifact, workflow, and solver configuration types.
     Schema {
-        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`), or omit to list.
+        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`, `strip-vessel`, `irregular-sea`, `roll-opt`, `fsi-tank`), or omit to list.
         target: Option<String>,
     },
     /// Execute a multi-step declarative `.toml` workflow (or `-` for stdin) in a single process with in-memory `$step_id` chaining.
@@ -140,6 +147,11 @@ enum TopCmd {
     SelfProp {
         #[command(subcommand)]
         cmd: SelfPropCmd,
+    },
+    /// 6-DOF STF strip-theory RAOs, JONSWAP irregular seas, `@grad` roll co-design & two-phase FSI/wave-basin (`lam_seakeeping`).
+    Seakeeping {
+        #[command(subcommand)]
+        cmd: SeakeepingCmd,
     },
     /// Inspect and audit canonical on-disk artifacts (`.stl`, `.sdf`, `.stations.json`, `.vbs.json`, `.foil.json`, `.prop.json`, `.table.json`).
     Artifact {
@@ -618,6 +630,197 @@ enum SelfPropCmd {
 }
 
 #[derive(Subcommand)]
+enum SeakeepingCmd {
+    /// Evaluate 6-DOF STF strip-theory RAO polar & Gerritsma-Beukelman added resistance (`seakeeping_strip`).
+    Rao {
+        /// Built-in vessel preset (`wigley`, `journee-iv`, `s175`).
+        #[arg(long)]
+        preset: Option<String>,
+        /// Optional input `.stations.json` polygon hull.
+        #[arg(long)]
+        stations: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        zwl: f64,
+        /// Optional water density override [kg/m^3] (presets keep their intrinsic density when omitted; stations default to 1025.0).
+        #[arg(long)]
+        rho: Option<f64>,
+        #[arg(long)]
+        kg: Option<f64>,
+        #[arg(long, default_value_t = 0.0)]
+        chine: f64,
+        #[arg(long, default_value_t = 1.085)]
+        speed: f64,
+        #[arg(long, default_value = "90,135,180")]
+        headings: String,
+        #[arg(long, default_value_t = 0.50)]
+        lam_min: f64,
+        #[arg(long, default_value_t = 2.50)]
+        lam_max: f64,
+        #[arg(long, default_value_t = 25)]
+        n_freqs: usize,
+        #[arg(long, default_value_t = 100.0)]
+        depth: f64,
+        #[arg(long, default_value_t = 0.0)]
+        omega_moor: f64,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+    /// Evaluate directional JONSWAP irregular-sea 6-DOF RMS motions, bow accel (g), MSI (%) & Ochi slamming.
+    Irregular {
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        stations: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        zwl: f64,
+        /// Optional water density override [kg/m^3] (presets keep their intrinsic density when omitted; stations default to 1025.0).
+        #[arg(long)]
+        rho: Option<f64>,
+        #[arg(long)]
+        kg: Option<f64>,
+        #[arg(long, default_value_t = 0.0)]
+        chine: f64,
+        #[arg(long, default_value_t = 2.5)]
+        hs: f64,
+        #[arg(long, default_value_t = 8.0)]
+        tp: f64,
+        #[arg(long, default_value_t = 3.3)]
+        gamma: f64,
+        #[arg(long, default_value_t = 135.0, allow_hyphen_values = true)]
+        heading_deg: f64,
+        #[arg(long, default_value_t = 8.0)]
+        spread_s: f64,
+        #[arg(long, default_value_t = 5.0)]
+        speed: f64,
+        #[arg(long, default_value_t = 100.0)]
+        depth: f64,
+        #[arg(long, default_value_t = 2.0)]
+        exposure_hr: f64,
+        /// Also evaluate chained 3-kernel `@grad` sensitivities wrt `kg`, `chine`, and section beams.
+        #[arg(long)]
+        grad: bool,
+    },
+    /// Optimize longitudinal station beams via `@grad` L-BFGS-B to reduce irregular-sea bow accel & added resistance at conserved volume.
+    #[command(name = "strip-opt")]
+    StripOpt {
+        stations: PathBuf,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        zwl: f64,
+        #[arg(long, default_value_t = 1025.0)]
+        rho: f64,
+        #[arg(long, default_value_t = 0.12)]
+        hs: f64,
+        #[arg(long, default_value_t = 1.5)]
+        tp: f64,
+        #[arg(long, default_value_t = 3.3)]
+        gamma: f64,
+        #[arg(long, default_value_t = 135.0, allow_hyphen_values = true)]
+        heading_deg: f64,
+        #[arg(long, default_value_t = 8.0)]
+        spread_s: f64,
+        #[arg(long, default_value_t = 1.2)]
+        speed: f64,
+        #[arg(long, default_value_t = 2.0)]
+        depth: f64,
+        #[arg(long, default_value_t = 20)]
+        max_iters: usize,
+        #[arg(long)]
+        check_fd: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Jointly optimize B-spline hull targets & bilge keels via `@grad` L-BFGS-B for roll damping (`hull_roll_opt`).
+    #[command(name = "roll-opt")]
+    RollOpt {
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 4.0)]
+        length: f64,
+        #[arg(long, default_value_t = 0.8)]
+        beam: f64,
+        #[arg(long, default_value_t = 0.25)]
+        draft: f64,
+        #[arg(long, default_value_t = 0.20)]
+        freeboard: f64,
+        #[arg(long, default_value_t = 0.085)]
+        zeta_target: f64,
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
+        #[arg(long, default_value_t = 0.04, allow_hyphen_values = true)]
+        og: f64,
+        #[arg(long, default_value_t = 0.02)]
+        b_bk: f64,
+        #[arg(long, default_value_t = 0.80)]
+        l_bk: f64,
+        #[arg(long, default_value_t = 20)]
+        max_iters: usize,
+        #[arg(long)]
+        check_fd: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Run differentiable 3D cut-cell two-phase FSI drag or 6-DOF wave-tank rollout (`seakeeping_fsi_grad`).
+    Fsi {
+        brick: PathBuf,
+        #[arg(long, default_value = "closed-wave-tank")]
+        domain: String,
+        #[arg(long, default_value_t = 6)]
+        cells_across_beam: usize,
+        #[arg(long, default_value_t = 10)]
+        steps: usize,
+        #[arg(long, default_value_t = 0.01)]
+        dt: f64,
+        #[arg(long, default_value_t = 0.5)]
+        speed: f64,
+        #[arg(long, default_value_t = 0.0)]
+        wave_amp: f64,
+        #[arg(long, default_value_t = 2.0)]
+        wave_len: f64,
+        #[arg(long, default_value_t = 0)]
+        dof_mask: i32,
+        #[arg(long, default_value_t = 32.0)]
+        mass: f64,
+        #[arg(long)]
+        f32: bool,
+        #[arg(long)]
+        grad: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Run forward two-phase `k-omega SST` + 5-level MG wave-basin simulation (`seakeeping`).
+    Tank {
+        #[arg(long)]
+        brick: Option<PathBuf>,
+        #[arg(long, default_value_t = 3.0)]
+        length: f64,
+        #[arg(long, default_value_t = 0.6)]
+        beam: f64,
+        #[arg(long, default_value_t = 0.1875)]
+        draft: f64,
+        #[arg(long, default_value_t = 0.15)]
+        dx: f64,
+        #[arg(long, default_value_t = 8)]
+        steps: usize,
+        #[arg(long, default_value_t = 0.8)]
+        speed: f64,
+        #[arg(long, default_value_t = 0.02)]
+        wave_amp: f64,
+        #[arg(long, default_value_t = 2.0)]
+        wave_len: f64,
+        #[arg(long)]
+        pcg: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ArtifactCmd {
     /// Inspect any canonical artifact file (`.stl`, `.sdf`/`.json`, `.stations.json`, `.vbs.json`, `.table.json`).
     Inspect { path: PathBuf },
@@ -707,6 +910,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
                 json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
                 json!({"domain": "self-prop", "commands": ["solve"], "summary": "ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
+                json!({"domain": "seakeeping", "commands": ["rao", "irregular", "strip-opt", "roll-opt", "fsi", "tank"], "summary": "6-DOF STF strip RAOs, JONSWAP irregular seas, @grad roll co-design & two-phase FSI/wave tank"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows"}),
             ];
@@ -748,13 +952,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 "foil" | "vlm" | "hullwave_vlm_grad" => FOIL_GUIDE_MD.to_string(),
                 "prop" | "prop_vlm_grad" | "prop_cad" => PROP_GUIDE_MD.to_string(),
                 "self-prop" | "self_prop" | "self_propulsion" => SELF_PROP_GUIDE_MD.to_string(),
+                "seakeeping" | "strip" | "roll_opt" | "roll-opt" | "fsi" => {
+                    SEAKEEPING_GUIDE_MD.to_string()
+                }
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `view`, or `all`)"
                     ));
                 }
             };
@@ -786,6 +993,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 "prop-opt",
                 "prop-curve",
                 "self-prop-speed",
+                "strip-vessel",
+                "irregular-sea",
+                "roll-opt",
+                "fsi-tank",
             ];
             let Some(t) = target else {
                 if json_mode {
@@ -813,6 +1024,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 "prop-opt" => serde_json::to_value(schema_for!(PropOptConfig)),
                 "prop-curve" => serde_json::to_value(schema_for!(PropQuadraticCurve)),
                 "self-prop-speed" => serde_json::to_value(schema_for!(SelfPropSpeedInput)),
+                "strip-vessel" => serde_json::to_value(schema_for!(StripVesselSpec)),
+                "irregular-sea" => serde_json::to_value(schema_for!(IrregularSeaConfig)),
+                "roll-opt" => serde_json::to_value(schema_for!(RollOptConfig)),
+                "fsi-tank" => serde_json::to_value(schema_for!(FsiTankSpec)),
                 other => {
                     return Err(format!(
                         "unknown schema `{other}` (available: {})",
@@ -837,6 +1052,7 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Foil { cmd } => run_foil(cli.backend, json_mode, cmd),
         TopCmd::Prop { cmd } => run_prop(cli.backend, json_mode, cmd),
         TopCmd::SelfProp { cmd } => run_self_prop(cli.backend, json_mode, cmd),
+        TopCmd::Seakeeping { cmd } => run_seakeeping(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
     }
@@ -2307,4 +2523,628 @@ fn emit_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
     let txt = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
     println!("{txt}");
     Ok(())
+}
+
+pub(crate) fn vbs_hull_length(vbs: &VbsHullSpec) -> f64 {
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    for c in &vbs.constraints {
+        if c.target[0].is_finite() {
+            xmin = xmin.min(c.target[0]);
+            xmax = xmax.max(c.target[0]);
+        }
+    }
+    if xmax > xmin {
+        xmax - xmin
+    } else {
+        4.0
+    }
+}
+
+pub(crate) fn vbs_hull_beam(vbs: &VbsHullSpec) -> f64 {
+    let mut y_max = 0.0f64;
+    for c in &vbs.constraints {
+        if c.target[1].is_finite() {
+            y_max = y_max.max(c.target[1].abs());
+        }
+    }
+    if y_max > 1.0e-3 {
+        2.0 * y_max
+    } else {
+        0.8
+    }
+}
+
+pub(crate) fn resolve_strip_vessel(
+    preset: Option<&str>,
+    stations_path: Option<&Path>,
+    zwl: f64,
+    rho: Option<f64>,
+    kg: Option<f64>,
+    chine: f64,
+) -> Result<StripVesselSpec, String> {
+    match (preset, stations_path) {
+        (Some(_), Some(_)) => Err("specify either `preset` or `stations`, not both".to_string()),
+        (None, Some(p)) => {
+            let st = StationsSpec::load_json(p)?;
+            StripVesselSpec::from_stations_spec(&st, zwl, rho.unwrap_or(1025.0), kg, chine, false)
+        }
+        (opt_name, None) => {
+            let mut v = match opt_name.unwrap_or("journee-iv") {
+                "wigley" => StripVesselSpec::wigley(3.0, 0.60, 0.1875, 32),
+                "journee-iv" | "journee_iv" | "journee" => StripVesselSpec::journee_iv(32),
+                "s175" | "s175-container" => StripVesselSpec::s175_container(24),
+                other => {
+                    return Err(format!(
+                        "unknown strip vessel preset `{other}` (expected `wigley`, `journee-iv`, or `s175`)"
+                    ));
+                }
+            };
+            if let Some(rho_override) = rho {
+                v.rho = rho_override;
+            }
+            if chine != 0.0 {
+                v.chine_factor = chine;
+            }
+            if let Some(kg_override) = kg {
+                v.kg_m = kg_override;
+            }
+            Ok(v)
+        }
+    }
+}
+
+fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> Result<(), String> {
+    match cmd {
+        SeakeepingCmd::Rao {
+            preset,
+            stations,
+            zwl,
+            rho,
+            kg,
+            chine,
+            speed,
+            headings,
+            lam_min,
+            lam_max,
+            n_freqs,
+            depth,
+            omega_moor,
+            out,
+            csv,
+        } => {
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+            let solver = StripSeakeepingSolver::new(&rt)?;
+            let vessel = resolve_strip_vessel(
+                preset.as_deref(),
+                stations.as_deref(),
+                zwl,
+                rho,
+                kg,
+                chine,
+            )?;
+            let hd_vec = parse_csv_f64(&headings)?;
+            let (summary, table) = solver.eval_rao_polar(
+                &vessel,
+                &StripPolarConfig {
+                    speed_mps: speed,
+                    headings_deg: hd_vec,
+                    lambda_over_l_min: lam_min,
+                    lambda_over_l_max: lam_max,
+                    n_freqs,
+                    depth_m: depth,
+                    omega_moor,
+                },
+            )?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "summary": summary,
+                    "table_json": out,
+                    "csv": csv,
+                    "rows": table.rows,
+                }))
+            } else {
+                println!(
+                    "6-DOF Strip RAO Polar `{}` ({}) — {} queries @ U={:.2} m/s (Fn={:.3}): peak heave={:.3}, roll={:.3}, pitch={:.3}, sigma_aw={:.3}",
+                    vessel.name,
+                    summary.backend,
+                    summary.n_queries,
+                    summary.speed_mps,
+                    summary.froude_number,
+                    summary.peak_heave_rao,
+                    summary.peak_roll_rao,
+                    summary.peak_pitch_rao,
+                    summary.peak_sigma_aw_x
+                );
+                Ok(())
+            }
+        }
+
+        SeakeepingCmd::Irregular {
+            preset,
+            stations,
+            zwl,
+            rho,
+            kg,
+            chine,
+            hs,
+            tp,
+            gamma,
+            heading_deg,
+            spread_s,
+            speed,
+            depth,
+            exposure_hr,
+            grad,
+        } => {
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+            let solver = StripSeakeepingSolver::new(&rt)?;
+            let vessel = resolve_strip_vessel(
+                preset.as_deref(),
+                stations.as_deref(),
+                zwl,
+                rho,
+                kg,
+                chine,
+            )?;
+            let sea = IrregularSeaConfig {
+                hs_m: hs,
+                tp_s: tp,
+                gamma,
+                heading_deg,
+                spread_s,
+                speed_mps: speed,
+                depth_m: depth,
+                omega_moor: 0.0,
+                n_omega: 32,
+                n_beta: 7,
+                exposure_hours: exposure_hr,
+            };
+            if grad {
+                let mut seed = strip_gen::StripSpectralResp::default();
+                seed.rmsBowAccelG = 1.0;
+                let g = solver.eval_irregular_sea_vjp(&vessel, &sea, seed)?;
+                if json_mode {
+                    emit_json(&g)
+                } else {
+                    println!(
+                        "JONSWAP Irregular Sea + @grad `{}` ({}) — Hs={:.2} m, Tp={:.2} s: heave_rms={:.3} m, roll_rms={:.2} deg, pitch_rms={:.2} deg, bow_accel={:.3} g, MSI={:.1}%, Raw={:.1} N, d(a_bow)/dKG={:+.4}",
+                        vessel.name,
+                        g.primal.backend,
+                        hs,
+                        tp,
+                        g.primal.rms_heave_m,
+                        g.primal.rms_roll_deg,
+                        g.primal.rms_pitch_deg,
+                        g.primal.rms_bow_accel_g,
+                        g.primal.msi_pct,
+                        g.primal.mean_added_resistance_n,
+                        g.d_kg
+                    );
+                    Ok(())
+                }
+            } else {
+                let res = solver.eval_irregular_sea(&vessel, &sea)?;
+                if json_mode {
+                    emit_json(&res)
+                } else {
+                    println!(
+                        "JONSWAP Irregular Sea `{}` ({}) — Hs={:.2} m, Tp={:.2} s: heave_rms={:.3} m, roll_rms={:.2} deg, pitch_rms={:.2} deg, bow_accel={:.3} g, MSI={:.1}%, Raw={:.1} N, p_slam={:.4}",
+                        vessel.name,
+                        res.backend,
+                        hs,
+                        tp,
+                        res.rms_heave_m,
+                        res.rms_roll_deg,
+                        res.rms_pitch_deg,
+                        res.rms_bow_accel_g,
+                        res.msi_pct,
+                        res.mean_added_resistance_n,
+                        res.p_slam
+                    );
+                    Ok(())
+                }
+            }
+        }
+
+        SeakeepingCmd::StripOpt {
+            stations,
+            zwl,
+            rho,
+            hs,
+            tp,
+            gamma,
+            heading_deg,
+            spread_s,
+            speed,
+            depth,
+            max_iters,
+            check_fd,
+            out,
+        } => {
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+            let solver = StripSeakeepingSolver::new(&rt)?;
+            let base = StationsSpec::load_json(&stations)?;
+            let (opt_spec, report) = solver.optimize_stations_irregular_sea(
+                &base,
+                zwl,
+                rho,
+                &StripOptConfig {
+                    sea: IrregularSeaConfig {
+                        hs_m: hs,
+                        tp_s: tp,
+                        gamma,
+                        heading_deg,
+                        spread_s,
+                        speed_mps: speed,
+                        depth_m: depth,
+                        ..IrregularSeaConfig::default()
+                    },
+                    accel_weight: 10.0,
+                    added_drag_weight: 1.0,
+                    pitch_weight: 0.25,
+                    min_beam_scale: 0.75,
+                    max_beam_scale: 1.25,
+                    smoothness_weight: 0.05,
+                    check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                opt_spec.save_json(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({ "report": report, "optimized_stations": out }))
+            } else {
+                println!(
+                    "@grad Strip Seakeeping Optimization ({}) — Vol={:.5} m^3 conserved, bow_accel: {:.4} -> {:.4} g, Raw: {:.2} -> {:.2} N",
+                    report.backend,
+                    report.final_volume_m3,
+                    report.initial_bow_accel_g,
+                    report.final_bow_accel_g,
+                    report.initial_added_resistance_n,
+                    report.final_added_resistance_n
+                );
+                Ok(())
+            }
+        }
+
+        SeakeepingCmd::RollOpt {
+            preset,
+            spec,
+            length,
+            beam,
+            draft,
+            freeboard,
+            zeta_target,
+            speed,
+            og,
+            b_bk,
+            l_bk,
+            max_iters,
+            check_fd,
+            out,
+        } => {
+            let vbs = match (preset.as_deref(), spec.as_deref()) {
+                (Some(p), None) => match p {
+                    "wedge" => VbsHullSpec::wedge(length, 0.5 * beam, draft),
+                    "wigley" => VbsHullSpec::wigley(length, beam, draft, freeboard),
+                    "warped-planing" | "planing" => {
+                        VbsHullSpec::warped_planing(length, beam, draft, freeboard, 18.0)
+                    }
+                    other => return Err(format!("unknown hull preset `{other}`")),
+                },
+                (None, Some(p)) => VbsHullSpec::load_json(p)?,
+                (Some(_), Some(_)) => {
+                    return Err("specify either `--preset` or `--spec`, not both".to_string());
+                }
+                (None, None) => VbsHullSpec::wigley(length, beam, draft, freeboard),
+            };
+            let hull_len = vbs_hull_length(&vbs);
+            let hull_beam = vbs_hull_beam(&vbs);
+            let l_bk_max = (0.60 * hull_len).max(0.5);
+            let l_bk_min = (0.075 * hull_len).min(0.5 * l_bk_max);
+            let b_bk_max = (0.12 * hull_beam).max(0.02);
+            let b_bk_min = (0.008 * hull_beam).min(0.5 * b_bk_max);
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+            let solver = HullRollOptSolver::new(&rt)?;
+            let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
+                &vbs,
+                &RollOptConfig {
+                    phys: RollPhysConfig {
+                        u_fwd_mps: speed,
+                        og_m: og,
+                        b_bk_m: b_bk,
+                        l_bk_m: l_bk,
+                        ..RollPhysConfig::default()
+                    },
+                    zeta_target,
+                    b_bk_min_m: b_bk_min,
+                    b_bk_max_m: b_bk_max,
+                    l_bk_min_m: l_bk_min,
+                    l_bk_max_m: l_bk_max,
+                    max_hull_beam_frac: 0.12,
+                    ns_quad: 13,
+                    ng_quad: 15,
+                    check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                opt_vbs.save_json(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "report": report,
+                    "optimized_bilge_keel": {
+                        "b_bk_m": opt_phys.b_bk_m,
+                        "l_bk_m": opt_phys.l_bk_m,
+                    },
+                    "optimized_vbs": out,
+                }))
+            } else {
+                println!(
+                    "@grad Roll-Damping Co-Design ({}) — zeta_roll: {:.4} -> {:.4} (target {:.4}), b_bk={:.1} mm, l_bk={:.2} m",
+                    report.backend,
+                    report.initial.zeta_roll,
+                    report.optimized.zeta_roll,
+                    report.zeta_target,
+                    report.final_b_bk_m * 1000.0,
+                    report.final_l_bk_m
+                );
+                Ok(())
+            }
+        }
+
+        SeakeepingCmd::Fsi {
+            brick,
+            domain,
+            cells_across_beam,
+            steps,
+            dt,
+            speed,
+            wave_amp,
+            wave_len,
+            dof_mask,
+            mass,
+            f32: use_f32,
+            grad,
+            out,
+        } => {
+            let art = SdfBrickArtifact::read_laminate(&brick)?;
+            let dom = match domain.as_str() {
+                "stream-channel" | "stream_channel" | "channel" => FsiDomainKind::StreamChannel,
+                "closed-wave-tank" | "closed_wave_tank" | "wave-tank" | "tank" => {
+                    FsiDomainKind::ClosedWaveTank
+                }
+                other => {
+                    return Err(format!(
+                        "unknown FSI domain `{other}` (expected `closed-wave-tank` or `stream-channel`)"
+                    ));
+                }
+            };
+            if out.is_some() && grad {
+                return Err("`--out` timeseries export is incompatible with `--grad`".to_string());
+            }
+            if use_f32 && (out.is_some() || grad || dof_mask != 0) {
+                return Err(
+                    "`--f32` is only supported for fixed-pose forward drag (`dof_mask == 0`, no `--grad`, no `--out`)"
+                        .to_string(),
+                );
+            }
+            let tank = FsiTankSpec::auto_for_brick(&art, cells_across_beam, dom);
+            let phys = FsiPhysSpec {
+                u_inf: speed,
+                grav_z: if dom == FsiDomainKind::StreamChannel && wave_amp == 0.0 {
+                    0.0
+                } else {
+                    9.81
+                },
+                ..FsiPhysSpec::default()
+            };
+            let wave = FsiWaveSpec {
+                amp_m: wave_amp,
+                wavelength_m: wave_len,
+                ..FsiWaveSpec::default()
+            };
+            let rigid = FsiRigidSpec {
+                mass_kg: mass,
+                dof_mask,
+                ..FsiRigidSpec::default()
+            };
+            let rt = Runtime::new(backend.resolve(use_f32)).map_err(|e| e.to_string())?;
+            let solver = SeakeepingFsiSolver::new(&rt)?;
+
+            if out.is_some() || (dof_mask != 0 && !grad) {
+                let (res, tbl) = solver.rollout_6dof_timeseries(
+                    &tank,
+                    &art,
+                    &rigid,
+                    &phys,
+                    &wave,
+                    dt,
+                    steps,
+                    None,
+                )?;
+                if let Some(p) = &out {
+                    tbl.save_json(p)?;
+                }
+                if json_mode {
+                    return emit_json(&json!({ "result": res, "timeseries": out }));
+                }
+                println!(
+                    "6-DOF Cut-Cell FSI ({}, {} cells, {} steps): mean_F=[{:.2}, {:.2}, {:.2}] N, final_cg_z={:+.4} m",
+                    res.backend,
+                    res.n_cells,
+                    res.steps,
+                    res.mean_force_n[0],
+                    res.mean_force_n[1],
+                    res.mean_force_n[2],
+                    res.final_cg[2]
+                );
+                return Ok(());
+            }
+
+            if dof_mask != 0 && grad {
+                let mut d_out = fsi_gen::SkCut6DofOut__Cot::default();
+                d_out.meanMotSq.x = 1.0;
+                d_out.meanMotSq.z = 1.0;
+                let g = solver.eval_6dof_vjp(
+                    &tank,
+                    &art,
+                    &rigid,
+                    &phys,
+                    &wave,
+                    dt,
+                    steps as i32,
+                    None,
+                    d_out,
+                )?;
+                if json_mode {
+                    return emit_json(&g);
+                }
+                println!(
+                    "6-DOF Cut-Cell FSI + @grad ({}, {} steps): mean_Fz={:.2} N, |dJ/dCoarse|={:.3e}",
+                    g.primal.backend, g.primal.steps, g.primal.mean_force_n[2], g.d_coarse_l2
+                );
+                return Ok(());
+            }
+
+            if grad {
+                let g = solver.eval_fsi_drag_vjp(
+                    &tank,
+                    &art,
+                    &rigid,
+                    &phys,
+                    &wave,
+                    dt,
+                    steps as i32,
+                    None,
+                )?;
+                let payload = json!({
+                    "result": g.primal,
+                    "d_rho_water": g.d_rho_water,
+                    "d_u_inf": g.d_u_inf,
+                    "d_cg": g.d_cg,
+                    "d_pivot": g.d_pivot,
+                    "d_coarse_l2": g.d_coarse_l2,
+                });
+                if json_mode {
+                    emit_json(&payload)
+                } else {
+                    println!(
+                        "Cut-Cell FSI Drag + @grad ({}, {} steps): Fx={:.3} N, |dFx/dCoarse|={:.3e}",
+                        g.primal.backend, g.primal.steps, g.primal.drag_fx_n, g.d_coarse_l2
+                    );
+                    Ok(())
+                }
+            } else {
+                let res = solver.eval_fsi_drag(
+                    &tank,
+                    &art,
+                    &rigid,
+                    &phys,
+                    &wave,
+                    dt,
+                    steps as i32,
+                    None,
+                    use_f32,
+                )?;
+                if json_mode {
+                    emit_json(&res)
+                } else {
+                    println!(
+                        "Cut-Cell FSI Drag ({}, {}, {} steps): Fx={:.3} N",
+                        res.backend, res.precision, res.steps, res.drag_fx_n
+                    );
+                    Ok(())
+                }
+            }
+        }
+
+        SeakeepingCmd::Tank {
+            brick,
+            length,
+            beam,
+            draft,
+            dx,
+            steps,
+            speed,
+            wave_amp,
+            wave_len,
+            pcg,
+            out,
+            csv,
+        } => {
+            let (hull_kind, l_ref) = if let Some(bp) = &brick {
+                let art = SdfBrickArtifact::read_laminate(bp)?;
+                let lx =
+                    ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
+                (WaveTankHullKind::Brick(art), lx.max(1.0))
+            } else {
+                (
+                    WaveTankHullKind::Analytic {
+                        length_m: length,
+                        beam_m: beam,
+                        draft_m: draft,
+                        freeboard_m: 0.85 * draft,
+                        chine: 0.0,
+                    },
+                    length,
+                )
+            };
+            let mut cfg = WaveTankConfig::auto_head_sea_channel(
+                l_ref,
+                dx,
+                speed,
+                WaveTankWaveSpec {
+                    amp_m: wave_amp,
+                    wavelength_m: wave_len,
+                    direction_deg: 0.0,
+                    ramp_s: 0.25,
+                },
+            );
+            cfg.use_pcg = pcg;
+            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let solver = SeakeepingWaveTankSolver::new(&rt)?;
+            let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
+            if let Some(p) = &out {
+                tbl.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                tbl.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "result": res,
+                    "table_json": out,
+                    "csv": csv,
+                }))
+            } else {
+                println!(
+                    "Two-Phase k-omega SST Wave Tank ({}, {} cells, {} steps): mean_Fx={:.2} N, mean_Fz={:.2} N, max_Co={:.4}, dVol/Vol={:.3e}",
+                    res.backend,
+                    res.n_cells,
+                    res.steps,
+                    res.mean_fx_n,
+                    res.mean_fz_n,
+                    res.max_co,
+                    res.mass_conservation_rel_err
+                );
+                Ok(())
+            }
+        }
+    }
 }
