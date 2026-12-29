@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use lam_artifacts::{
     MeshArtifact, SdfBrickArtifact, SdfBrickMeta, StationsSpec, TableArtifact, VbsHullSpec,
 };
+use lam_cad::{CAD_GUIDE_MD, CadImportSummary, CadImporter, TessellationOptions};
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HULL_GUIDE_MD, HYDRO_GUIDE_MD, HydroOptConfig,
     HydrostaticsSolver, VbsHullSolver,
@@ -71,14 +72,14 @@ struct Cli {
 enum TopCmd {
     /// List available solver domains, commands, and active hardware backend.
     List,
-    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `hydro`, `hull`, `sdf`, `view`, or `all`).
+    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `view`, or `all`).
     Guide {
         #[arg(default_value = "all")]
         domain: String,
     },
     /// Emit JSON Schema for canonical artifact, workflow, and solver configuration types.
     Schema {
-        /// Schema name (`workflow`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`), or omit to list.
+        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`), or omit to list.
         target: Option<String>,
     },
     /// Execute a multi-step declarative `.toml` workflow (or `-` for stdin) in a single process with in-memory `$step_id` chaining.
@@ -91,6 +92,11 @@ enum TopCmd {
         /// Validate TOML syntax and `$step_id` references without running kernels.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Pure-Rust STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), and Rhino 3DM (`.3dm`) CAD importer & tessellator.
+    Cad {
+        #[command(subcommand)]
+        cmd: CadCmd,
     },
     /// Variational bicubic B-spline hull CAD (`lam_hydro/hull_cad.lay`).
     Hull {
@@ -119,6 +125,42 @@ enum TopCmd {
         code: Option<String>,
         #[command(subcommand)]
         cmd: ViewCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CadCmd {
+    /// Import a STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), or Rhino 3DM (`.3dm`) CAD file to watertight STL and/or JSON summary.
+    Import {
+        /// Input `.step`, `.stp`, `.iges`, `.igs`, or `.3dm` file path.
+        input: PathBuf,
+        /// Optional output binary `.stl` path.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Absolute chord tolerance in output units (`0` uses `--rel-tol * bbox_diag`).
+        #[arg(long, default_value_t = 0.0)]
+        tol: f64,
+        /// Relative chord tolerance as fraction of bounding-box diagonal.
+        #[arg(long, default_value_t = 5e-4)]
+        rel_tol: f64,
+        /// Maximum triangle edge length in output units (`0` = unlimited).
+        #[arg(long, default_value_t = 0.0)]
+        max_edge: f64,
+        /// Soft cap on triangle count before loosening tolerance.
+        #[arg(long, default_value_t = 4_000_000)]
+        max_triangles: usize,
+        /// Scale output coordinates from the CAD file's length unit (`mm`, `in`, `ft`, ...) to metres.
+        #[arg(long)]
+        metres: bool,
+        /// Mirror across `y = 0` to close a half-hull CAD model.
+        #[arg(long)]
+        mirror_y: bool,
+        /// Reverse all triangle windings after orientation healing.
+        #[arg(long)]
+        flip: bool,
+        /// Disable automatic shell sewing and outward volume-sign orientation healing.
+        #[arg(long)]
+        no_heal: bool,
     },
 }
 
@@ -371,6 +413,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let rt = Runtime::new(cli.backend.resolve(true)).map_err(|e| e.to_string())?;
             let domains = vec![
                 json!({"domain": "run", "commands": ["<workflow.toml>", "--dry-run"], "summary": "Single-process TOML workflow runner with in-memory $step_id chaining"}),
+                json!({"domain": "cad", "commands": ["import"], "summary": "Pure-Rust STEP, IGES & Rhino 3DM B-Rep/NURBS importer, tessellator & shell healer"}),
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
                 json!({"domain": "hydro", "commands": ["preset", "bml", "eq", "gz", "opt"], "summary": "Station hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
@@ -407,16 +450,17 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Guide { domain } => {
             let text = match domain.to_ascii_lowercase().as_str() {
                 "workflow" | "run" | "toml" => WORKFLOW_GUIDE_MD.to_string(),
+                "cad" | "cad_import" | "step" | "iges" | "3dm" => CAD_GUIDE_MD.to_string(),
                 "hydro" | "hydrostatics" => HYDRO_GUIDE_MD.to_string(),
                 "hull" | "hull_cad" => HULL_GUIDE_MD.to_string(),
                 "sdf" | "sdf_mesh_bake" => SDF_GUIDE_MD.to_string(),
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `hydro`, `hull`, `sdf`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `view`, or `all`)"
                     ));
                 }
             };
@@ -431,6 +475,7 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Schema { target } => {
             let names = [
                 "workflow",
+                "cad-summary",
                 "stations",
                 "vbs-hull",
                 "sdf-meta",
@@ -449,6 +494,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let schema_val = match t.as_str() {
                 "workflow" => serde_json::to_value(schema_for!(WorkflowSpec)),
+                "cad-summary" => serde_json::to_value(schema_for!(CadImportSummary)),
                 "stations" => serde_json::to_value(schema_for!(StationsSpec)),
                 "vbs-hull" => serde_json::to_value(schema_for!(VbsHullSpec)),
                 "sdf-meta" => serde_json::to_value(schema_for!(SdfBrickMeta)),
@@ -473,11 +519,79 @@ fn run(cli: Cli) -> Result<(), String> {
             out_dir,
             dry_run,
         } => run_workflow(&workflow, cli.backend, out_dir.as_deref(), dry_run, json_mode),
+        TopCmd::Cad { cmd } => run_cad(json_mode, cmd),
         TopCmd::Hull { cmd } => run_hull(cli.backend, json_mode, cmd),
         TopCmd::Sdf { cmd } => run_sdf(cli.backend, json_mode, cmd),
         TopCmd::Hydro { cmd } => run_hydro(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
+    }
+}
+
+fn run_cad(json_mode: bool, cmd: CadCmd) -> Result<(), String> {
+    match cmd {
+        CadCmd::Import {
+            input,
+            out,
+            tol,
+            rel_tol,
+            max_edge,
+            max_triangles,
+            metres,
+            mirror_y,
+            flip,
+            no_heal,
+        } => {
+            let mut opts = TessellationOptions::default();
+            opts.tolerance = tol;
+            opts.relative_tolerance = rel_tol;
+            opts.max_edge = max_edge;
+            opts.max_triangles = max_triangles;
+            opts.to_metres = metres;
+            opts.mirror_y = mirror_y;
+            opts.flip_all = flip;
+            opts.heal = !no_heal;
+
+            let (mesh, summary) =
+                CadImporter::import_mesh_artifact(&input, &opts).map_err(|e| e.to_string())?;
+            let audit = mesh.audit();
+            if let Some(stl_path) = &out {
+                mesh.write_binary_stl(stl_path)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "input": input,
+                    "stl": out,
+                    "summary": summary,
+                    "mesh_audit": audit,
+                }))
+            } else {
+                println!(
+                    "Imported {} ({}, file unit={} [{} m]): {} faces, {} tris, area={:.5}, vol={:.5}, sewn={:.4}",
+                    input.display(),
+                    summary.format,
+                    summary.unit,
+                    summary.unit_scale_m,
+                    summary.faces,
+                    summary.triangles,
+                    summary.area,
+                    summary.signed_volume,
+                    summary.sewn_fraction
+                );
+                for w in &summary.warnings {
+                    println!("  warning: {w}");
+                }
+                if let Some(p) = &out {
+                    println!(
+                        "  STL mesh: {} (watertight={}, open_edges={})",
+                        p.display(),
+                        audit.is_watertight,
+                        audit.open_edges
+                    );
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -632,7 +746,14 @@ fn run_sdf(backend: BackendArg, json_mode: bool, cmd: SdfCmd) -> Result<(), Stri
             sym_y,
             band_cells,
         } => {
-            let mesh_art = MeshArtifact::read_stl(&mesh)?;
+            let mesh_art = if is_cad_extension(&mesh) {
+                let opts = TessellationOptions::default();
+                CadImporter::import_mesh_artifact(&mesh, &opts)
+                    .map_err(|e| e.to_string())?
+                    .0
+            } else {
+                MeshArtifact::read_stl(&mesh)?
+            };
             let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
             let baker = MeshSdfBaker::new(&rt)?;
             let cfg = SdfBakeConfig {
@@ -930,6 +1051,16 @@ fn run_artifact(json_mode: bool, cmd: ArtifactCmd) -> Result<(), String> {
             let info = if s.ends_with(".stl") || s.ends_with(".STL") {
                 let mesh = MeshArtifact::read_stl(&path)?;
                 json!({"kind": "mesh_stl", "name": mesh.name, "audit": mesh.audit()})
+            } else if is_cad_extension(&path) {
+                let opts = TessellationOptions::default();
+                let (mesh, summary) =
+                    CadImporter::import_mesh_artifact(&path, &opts).map_err(|e| e.to_string())?;
+                json!({
+                    "kind": "cad_model",
+                    "name": mesh.name,
+                    "summary": summary,
+                    "mesh_audit": mesh.audit(),
+                })
             } else if s.ends_with(".stations.json") {
                 let spec = StationsSpec::load_json(&path)?;
                 let (z_min, z_max) = spec.z_bounds();
@@ -1200,6 +1331,17 @@ fn abs_path(p: &Path) -> Result<String, String> {
     fs::canonicalize(&full)
         .map(|c| c.to_string_lossy().into_owned())
         .map_err(|e| format!("cannot resolve {}: {e}", full.display()))
+}
+
+fn is_cad_extension(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "step" | "stp" | "p21" | "iges" | "igs" | "3dm"
+            )
+        })
 }
 
 fn emit_json<T: serde::Serialize>(val: &T) -> Result<(), String> {

@@ -11,7 +11,7 @@ Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) f
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated workflow.toml guide (workflow | hydro | hull | sdf | view | all)
+lamx guide workflow           # Annotated workflow.toml guide (workflow | cad | hydro | hull | sdf | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 ```
 
@@ -69,6 +69,7 @@ TOML
 ## 3. Standalone One-Off Commands
 
 ```bash
+lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
 lamx --json artifact inspect /tmp/study/wigley.stl
 lamx --json sdf inspect /tmp/study/wigley.sdf --probe 0,0,-0.05
 lamx --json hydro eq /tmp/study/wigley_opt.stations.json --disp 0.22 --lcg 0.0 --kg -0.05
