@@ -1423,8 +1423,7 @@ def if2SdfMomSaCell(s1, nbr6_2, gcibm, cfg) = {
   }
 }
 
-def ifSdfSstResolveKw(kwCell, kwInf) =
-  if (kwCell.re > 0.0 && kwCell.im > 0.0) kwCell else kwInf
+def ifSdfSstResolveKw(kwCell, kwInf) = sstResolveKw(kwCell, kwInf)
 
 def ifSdfSstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, uMEff, uPEff, opM, opP, cutM, cutP, va, invDx, inv2Dx, invDx2) = {
   val aM = lerp(alpha, cm._1._1._1.re, opM)
@@ -2852,31 +2851,13 @@ def ifSdfStretchedSstAxisStat(
   cm, cp, kwm, kwp, uMEff, uPEff,
   opM, opP, cutM, cutP, va, dC, distM, distP,
 ) = {
-  val invSpan = 1.0 / (distM + distP).max(1.0e-12)
-  val invDc = 1.0 / dC.max(1.0e-12)
-  val dM = distM.max(1.0e-12)
-  val dP = distP.max(1.0e-12)
-  val aM = lerp(alpha, cm._1._1._1.re, opM)
-  val aP = lerp(alpha, cp._1._1._1.re, opP)
-  val daSq = ((aP - aM) * invSpan).sq
-
-  val kwM = ifSdfSstResolveKw(kwm, kwInf)
-  val kwP = ifSdfSstResolveKw(kwp, kwInf)
-  val kM = lerp(kC, kwM.re, opM)
-  val kP = lerp(kC, kwP.re, opP)
-  val wMl = lerp(wC, kwM.im, opM)
-  val wPl = lerp(wC, kwP.im, opP)
-
-  val lapK = ((kP - kC) / dP - (kC - kM) / dM) * invDc
-  val lapW = ((wPl - wC) / dP - (wC - wMl) / dM) * invDc
-  val advK = select(va >= 0.0, (kC - kM) / dM, (kP - kC) / dP) * va
-  val advW = select(va >= 0.0, (wC - wMl) / dM, (wPl - wC) / dP) * va
-  val gkw = ((kP - kM) * invSpan) * ((wPl - wMl) * invSpan)
-
   val vM = v3Select(opM > 0.0 || cutM, uMEff, velC)
   val vP = v3Select(opP > 0.0 || cutP, uPEff, velC)
-  val gVec = (vP - vM) * invSpan
-  ((Complex(daSq, gkw), (Complex(lapK, lapW), Complex(advK, advW))), gVec)
+  sstStretchedAxisStatCore(
+    alpha, kC, wC, kwInf,
+    cm._1._1._1.re, cp._1._1._1.re, kwm, kwp, vM, vP,
+    opM, opP, va, dC, distM, distP,
+  )
 }
 
 def ifSdfStretchedViscAxis(
@@ -2997,17 +2978,13 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
+      val dFs2 = dFs.sq
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = egorovFsDamp(gradASq, 4.0 * dFs2) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)
@@ -3111,14 +3088,9 @@ def if2SdfStretchedMomSstViscCell(s1, kw1, gcibm, cfg) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)

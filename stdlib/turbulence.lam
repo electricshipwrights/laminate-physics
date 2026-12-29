@@ -474,3 +474,77 @@ def sstStepCell(
   val nuTNew = nuTRaw.clamp(0.0, nuCap)
   (Complex(kNew, wNew), nuTNew)
 }
+
+// ============================================================================
+// Shared Stretched-Grid k-omega SST & Wall-Shear Cell Helpers
+// (Shared across `lam_interfoam` and `lam_seakeeping` stretched URANS predictors)
+// ============================================================================
+
+// Resolves persisted `(k, omega)` cell state, initializing zero/unset entries to `kwInf`.
+def sstResolveKw(kwCell, kwInf) =
+  if (kwCell.re > 0.0 && kwCell.im > 0.0) kwCell else kwInf
+
+// Directional Egorov (2004) free-surface interface cell thickness `dFs` on stretched grids:
+//   `dFs = sqrt(max((da_x^2 * dx^2 + da_y^2 * dy^2 + da_z^2 * dz^2) / |grad alpha|^2, dMin^2))`
+def sstStretchedFsWidth(daXSq, daYSq, daZSq, gradASq, dC, dMin2) = {
+  val dFs2 = if (gradASq > 1.0e-12) {
+    ((daXSq * dC.x.sq + daYSq * dC.y.sq + daZSq * dC.z.sq) / gradASq).max(dMin2)
+  } else {
+    dMin2
+  }
+  dFs2.sqrt
+}
+
+// Stretched-grid normal cell width `sqrt((n_x dx)^2 + (n_y dy)^2 + (n_z dz)^2)` clamped at `dMin`.
+def sstStretchedWallCellWidth(nHat, dC, dMin) =
+  ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+
+// One-axis stretched-grid `k-omega` SST scalar/velocity gradient, Laplacian, and upwind advection:
+//   returns `((Complex(daSq, gradK*gradW), (Complex(lapK, lapW), Complex(advK, advW))), gVelAxis)`.
+// Callers supply effective neighbor values `(aM, aP, kwM, kwP, vM, vP)` so both smooth cut-cell
+// (`lam_seakeeping`) and sharp fluid-side virtual GCIBM (`lam_interfoam`) share the exact FV stencils.
+def sstStretchedAxisStatCore(
+  alpha, kC, wC, kwInf,
+  aM, aP, kwm, kwp, vM, vP,
+  opM, opP, va, dC, distM, distP,
+) = {
+  val invSpan = 1.0 / (distM + distP).max(1.0e-12)
+  val invDc = 1.0 / dC.max(1.0e-12)
+  val dM = distM.max(1.0e-12)
+  val dP = distP.max(1.0e-12)
+  val daM = (aM - alpha) * opM
+  val daP = (aP - alpha) * opP
+  val daSq = ((daP - daM) * invSpan).sq
+
+  val kwM = sstResolveKw(kwm, kwInf)
+  val kwP = sstResolveKw(kwp, kwInf)
+  val dkM = (kwM.re - kC) * opM
+  val dkP = (kwP.re - kC) * opP
+  val dwM = (kwM.im - wC) * opM
+  val dwP = (kwP.im - wC) * opP
+
+  val lapK = (dkP / dP + dkM / dM) * invDc
+  val lapW = (dwP / dP + dwM / dM) * invDc
+  val advK = va * select(va >= 0.0, -dkM / dM, dkP / dP)
+  val advW = va * select(va >= 0.0, -dwM / dM, dwP / dP)
+  val gkw = ((dkP - dkM) * invSpan) * ((dwP - dwM) * invSpan)
+  val gVec = (vP - vM) * invSpan
+  ((Complex(daSq, gkw), (Complex(lapK, lapW), Complex(advK, advW))), gVec)
+}
+
+// Shared tangential Spalding wall-law evaluation from an already-computed relative velocity
+// `uRel = uRef - uBody` and wall-normal distance `yRef`: returns `(Complex(uTau, nuTWall), tHat)`.
+def spaldingWallFromRelVel(uRel, nHat, yRef, nuMol) = {
+  val uTanVec = uRel - nHat * uRel.dot(nHat)
+  val uTanSq = uTanVec.normSq
+  if (uTanSq > 1.0e-24) {
+    val uTan2Safe = uTanSq + 1.0e-24
+    val invUTan = uTan2Safe.rsqrt
+    val uTanMag = uTan2Safe * invUTan
+    val tHat = uTanVec * invUTan
+    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
+    (utNut, tHat)
+  } else {
+    (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  }
+}

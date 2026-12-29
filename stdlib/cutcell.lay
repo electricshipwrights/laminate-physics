@@ -2174,6 +2174,52 @@ def cutMgSolvePeriodic5S[T: Float, N, N1, N2, N3, N4](
   }
 }
 
+// 8-level FV-scaled Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection on periodic
+// domains with automatic closed-domain mean-RHS projection & single-cell gauge pin (`lam_interfoam`
+// and `lam_seakeeping`). Returns `(pSolvedMasked, activeEff)` where `pSolvedMasked = pSolved * activeEff`.
+def cutMgSolvePeriodicPcg8[T: Float, N](
+  active:    Buf[T, N],
+  beta:      CutFace3[T, N],
+  diagExtra: Buf[T, N],
+  rhsRaw:    Buf[T, N],
+  pInit:     Buf[T, N],
+  dims:      (I32, I32, I32),
+  epsReg:    T,
+  dPin:      T,
+): (Buf[T, N], Buf[T, N]) = {
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsenFV(mgL0)
+  val mgL2 = cutMgCoarsenFV(mgL1)
+  val mgL3 = cutMgCoarsenFV(mgL2)
+  val mgL4 = cutMgCoarsenFV(mgL3)
+  val mgL5 = cutMgCoarsenFV(mgL4)
+  val mgL6 = cutMgCoarsenFV(mgL5)
+  val mgL7 = cutMgCoarsenFV(mgL6)
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroT: T = 0.0
+    val zeroV = Vec3(zeroT, zeroT, zeroT)
+    val stats = View.map(0 until N, active, rhsRaw, pInit) { (i, ac, r, p) =>
+      Vec3(ac, r * ac, select(i == pinIdx, p, zeroT))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    View.map(rhsRaw, pInit, activeEff) { (r, p, ae) =>
+      ((r - rhsMean) * ae, (p - pPin) * ae)
+    }.toBufs
+  } else {
+    View.map(rhsRaw, pInit, activeEff) { (r, p, ae) =>
+      (r * ae, p * ae)
+    }.toBufs
+  }
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
+    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
+  )
+  val pMasked = View.map(pSolved, activeEff) { (pSol, ae) => pSol * ae }.toBuf
+  (pMasked, activeEff)
+}
+
 // Matched face-mobility `p_rgh` velocity correction view:
 // `u_corr = fm * (u* - dt * gScale * grad_beta(p_rgh - buoy))`.
 // Returns a zero-DRAM `View` so callers can fuse inlet/sponge/body velocity BCs in the same dispatch.

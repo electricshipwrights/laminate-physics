@@ -2015,39 +2015,12 @@ kernel def sk4_prgh_poisson_pcg[N](
     (ac, bx, by, bz, gamma, rRaw)
   }.toBufs
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
-  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsenFV(mgL0)
-  val mgL2 = cutMgCoarsenFV(mgL1)
-  val mgL3 = cutMgCoarsenFV(mgL2)
-  val mgL4 = cutMgCoarsenFV(mgL3)
-  val mgL5 = cutMgCoarsenFV(mgL4)
-  val mgL6 = cutMgCoarsenFV(mgL5)
-  val mgL7 = cutMgCoarsenFV(mgL6)
-  val (rhsVec, p0) = if (isClosed > 0.5) {
-    val zeroF: F32 = 0.0
-    val zeroV = Vec3(zeroF, zeroF, zeroF)
-    val stats = View.map(0 until N, active, rhsRaw, grid) { (i, ac, r, c) =>
-      Vec3(ac, r, select(i == pinIdx, c._2._2._2._1.x, zeroF))
-    }.fold(zeroV) { (a, b) => a + b }
-    val rhsMean = stats.y / stats.x.max(1.0)
-    val pPin = stats.z
-    View.map(rhsRaw, grid, activeEff) { (r, c, ae) =>
-      ((r - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
-    }.toBufs
-  } else {
-    val p0Open = View.map(grid, activeEff) { (c, ae) => c._2._2._2._1.x * ae }.toBuf
-    (rhsRaw, p0Open)
-  }
-  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
-  )
-  View.map(grid, pSolved, activeEff) { (c, pSol, ae) =>
+  val pInit = grid.view.map { c => c._2._2._2._1.x }.toBuf
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  View.map(grid, pSolved) { (c, pNext) =>
     val pos = c._2._1
     val pOld = c._2._2._2._1.x
     val rhs = c._2._2._2._1.z
-    val pNext = pSol * ae
     (c._1, (pos, (c._2._2._1, (Vec3(pNext, pOld, rhs), c._2._2._2._2))))
   }.toBuf
 }
@@ -2812,41 +2785,13 @@ kernel def sk4_stretched_prgh_poisson_pcg[N](
     (ac, bx, by, bz, dEx, rWav)
   }.toBufs
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
-  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsenFV(mgL0)
-  val mgL2 = cutMgCoarsenFV(mgL1)
-  val mgL3 = cutMgCoarsenFV(mgL2)
-  val mgL4 = cutMgCoarsenFV(mgL3)
-  val mgL5 = cutMgCoarsenFV(mgL4)
-  val mgL6 = cutMgCoarsenFV(mgL5)
-  val mgL7 = cutMgCoarsenFV(mgL6)
-  val (rhsVec, p0) = if (isClosed > 0.5) {
-    val zeroF: F32 = 0.0
-    val zeroV = Vec3(zeroF, zeroF, zeroF)
-    val stats = View.map(0 until N, active, grid, rhsWave) { (i, ac, sc, rw) =>
-      val c = sc._1
-      Vec3(ac, (-c._2._2._2._1.z + rw) * ac, select(i == pinIdx, c._2._2._2._1.x, zeroF))
-    }.fold(zeroV) { (a, b) => a + b }
-    val rhsMean = stats.y / stats.x.max(1.0)
-    val pPin = stats.z
-    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
-      val c = sc._1
-      (((-c._2._2._2._1.z + rw) - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
-    }.toBufs
-  } else {
-    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
-      val c = sc._1
-      ((-c._2._2._2._1.z + rw) * ae, c._2._2._2._1.x * ae)
-    }.toBufs
-  }
-  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
-  )
-  View.map(grid, pSolved, activeEff) { (sc, pSol, ae) =>
+  val (rhsRaw, pInit) = View.map(grid, rhsWave) { (sc, rw) =>
     val c = sc._1
-    val pNext = pSol * ae
+    (-c._2._2._2._1.z + rw, c._2._2._2._1.x)
+  }.toBufs
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  View.map(grid, pSolved) { (sc, pNext) =>
+    val c = sc._1
     ((c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, c._2._2._2._1.x, c._2._2._2._1.z), c._2._2._2._2)))), sc._2)
   }.toBuf
 }

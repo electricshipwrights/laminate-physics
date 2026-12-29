@@ -413,19 +413,8 @@ def skSpaldingWallEval(st, cfg, nHat, dArea, nuMol) = {
   val dx = cfg._1._1._1.im
   val (uRef, yRef) = skOutwardProbe(st, nHat, dx)
   val uRel = uRef - hullBodyVel(st.c._2._1, cfg)
-  // `nHat` is already normalized in `skWallNormalArea`.
-  val uTanVec = uRel - nHat * uRel.dot(nHat)
-  val uTanSq = uTanVec.normSq
-  if (uTanSq > 1e-24) {
-    val uTan2Safe = uTanSq + 1e-24
-    val invUTan = uTan2Safe.rsqrt
-    val uTanMag = uTan2Safe * invUTan
-    val tHat = uTanVec * invUTan
-    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
-    (utNut, (dArea, (nHat, tHat)))
-  } else {
-    (Complex(0.0, 0.0), (dArea, (nHat, Vec3(0.0, 0.0, 0.0))))
-  }
+  val (utNut, tHat) = spaldingWallFromRelVel(uRel, nHat, yRef, nuMol)
+  (utNut, (dArea, (nHat, tHat)))
 }
 
 // Shared Spalding (1961) wall law on wall-adjacent fluid cells (`phi > 0` adjacent to `phi <= 0` or
@@ -895,8 +884,7 @@ def sk2MomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
   }
 }
 
-def skSstResolveKw(kwCell, kwInf) =
-  if (kwCell.re > 0.0 && kwCell.im > 0.0) kwCell else kwInf
+def skSstResolveKw(kwCell, kwInf) = sstResolveKw(kwCell, kwInf)
 
 def sk2SstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, va, opM, opP, invDx, inv2Dx, invDx2) = {
   val daM = (cm._1._1._1.re - alpha) * opM
@@ -1683,18 +1671,8 @@ def skStretchedOutwardProbe(st, nHat) = {
 def skStretchedSpaldingWallEval(st, cfg, nHat, dArea, nuMol) = {
   val (uRef, yRef) = skStretchedOutwardProbe(st, nHat)
   val uRel = uRef - hullBodyVel(st.c._1._2._1, cfg)
-  val uTanVec = uRel - nHat * uRel.dot(nHat)
-  val uTanSq = uTanVec.normSq
-  if (uTanSq > 1e-24) {
-    val uTan2Safe = uTanSq + 1e-24
-    val invUTan = uTan2Safe.rsqrt
-    val uTanMag = uTan2Safe * invUTan
-    val tHat = uTanVec * invUTan
-    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
-    (utNut, (dArea, (nHat, tHat)))
-  } else {
-    (Complex(0.0, 0.0), (dArea, (nHat, Vec3(0.0, 0.0, 0.0))))
-  }
+  val (utNut, tHat) = spaldingWallFromRelVel(uRel, nHat, yRef, nuMol)
+  (utNut, (dArea, (nHat, tHat)))
 }
 
 def skStretchedSpaldingWall(st, cfg, nuMol) = {
@@ -2222,29 +2200,13 @@ def sk6StretchedForceCell(st, aEffC, aEffZp, cfg) = {
 }
 
 def sk2StretchedSstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, va, opM, opP, dC, distM, distP) = {
-  val invSpan = 1.0 / (distM + distP).max(1.0e-12)
-  val invDc = 1.0 / dC.max(1.0e-12)
-  val dM = distM.max(1.0e-12)
-  val dP = distP.max(1.0e-12)
-  val daM = (cm._1._1._1.re - alpha) * opM
-  val daP = (cp._1._1._1.re - alpha) * opP
-  val daSq = ((daP - daM) * invSpan).sq
-
-  val kwM = skSstResolveKw(kwm, kwInf)
-  val kwP = skSstResolveKw(kwp, kwInf)
-  val dkM = (kwM.re - kC) * opM
-  val dkP = (kwP.re - kC) * opP
-  val dwM = (kwM.im - wC) * opM
-  val dwP = (kwP.im - wC) * opP
-
-  val lapK = (dkP / dP + dkM / dM) * invDc
-  val lapW = (dwP / dP + dwM / dM) * invDc
-  val advK = va * select(va >= 0.0, -dkM / dM, dkP / dP)
-  val advW = va * select(va >= 0.0, -dwM / dM, dwP / dP)
-  val gkw = ((dkP - dkM) * invSpan) * ((dwP - dwM) * invSpan)
-
-  val gVec = ((cp._2._2._1 - velC) * opP - (cm._2._2._1 - velC) * opM) * invSpan
-  ((Complex(daSq, gkw), (Complex(lapK, lapW), Complex(advK, advW))), gVec)
+  val vM = velC + (cm._2._2._1 - velC) * opM
+  val vP = velC + (cp._2._2._1 - velC) * opP
+  sstStretchedAxisStatCore(
+    alpha, kC, wC, kwInf,
+    cm._1._1._1.re, cp._1._1._1.re, kwm, kwp, vM, vP,
+    opM, opP, va, dC, distM, distP,
+  )
 }
 
 def sk2StretchedViscFace(velC, nbr1, opFace, muC, dC, dN) = {
@@ -2342,15 +2304,10 @@ def sk2StretchedMomSstCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val (utNut, (dArea, (nHat, tHat))) = skStretchedSpaldingWall(st1, cfg, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val yWall = phi.max(0.5 * dWall)
       val (kwStepped, nuSstRaw) = sstStepCell(
         kC, wC, yWall, gradU, gradASq,
@@ -2453,15 +2410,10 @@ def sk2StretchedMomSstViscCell(st1, kw1, cfg, sea) = {
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
 
-      val dFs2 = if (gradASq > 1.0e-12) {
-        ((dg0.re * dC.x.sq + dg1.re * dC.y.sq + dg2.re * dC.z.sq) / gradASq).max(dMin2)
-      } else {
-        dMin2
-      }
-      val dFs = dFs2.sqrt
+      val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val (utNut, (dArea, (nHat, tHat))) = skStretchedSpaldingWall(st1, cfg, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
-      val dWall = ((nHat.x * dC.x).sq + (nHat.y * dC.y).sq + (nHat.z * dC.z).sq).sqrt.max(dMin)
+      val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val yWall = phi.max(0.5 * dWall)
       val (kwStepped, nuSstRaw) = sstStepCell(
         kC, wC, yWall, gradU, gradASq,
