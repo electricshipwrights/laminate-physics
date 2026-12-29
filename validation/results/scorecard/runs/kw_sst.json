@@ -1,9 +1,9 @@
 {
  "suite": "kw_sst",
- "started_utc": "2026-12-28T00:23:51Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-28T18:41:18Z",
+ "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
  "sources_dirty": false,
- "sources_digest": "f28b3b1d205aa85b1a1b",
+ "sources_digest": "20f0194d570236901f8d",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json",
- "wall_s": 497.8,
+ "wall_s": 568.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -47,20 +47,20 @@
   },
   {
    "status": "pass",
-   "text": "foils.naca0012_12deg_sst_high_aoa: SST CL=0.9321 >= 0.75, SST L/D=9.6 >= SA L/D=9.4"
+   "text": "foils.naca0012_12deg_sst_high_aoa: SST CL=0.9322 >= 0.75, SST L/D=9.6 >= SA L/D=9.4"
   },
   {
    "status": "pass",
-   "text": "foils.naca2412_5deg_cl: SST CL=0.7047 vs EFD 0.76"
+   "text": "foils.naca2412_5deg_cl: SST CL=0.7049 vs EFD 0.76"
   },
   {
    "status": "pass",
-   "text": "hb5.sst_drag_and_dvol: rel=-1.8%, dVol=0.411%"
+   "text": "hb5.sst_drag_and_dvol: rel=-1.8%, dVol=0.409%"
   },
   {
    "status": "pass",
    "text": "dtmb5415.sst_signed_sname_wrench: FX=-76.5 (EFD -72.9), FY=-108.7, MZ=-343.8"
   }
  ],
- "result_sha256": "b45fa05c860d722e3ec62f9e6927adb6faf50d9519b9ba5ec1704877a72a7514"
+ "result_sha256": "ae0b7ebb8db0bbae981183f33d759f8069e15bc808939efa03bef64655bd572b"
 }

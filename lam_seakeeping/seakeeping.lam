@@ -54,6 +54,31 @@ def skFaceOpenP(cL, cR, dx, ax) = {
   skActP(cL, negCut) * skActP(cR, negCut) * skOpen(cL, ax)
 }
 
+def skFaceIsBodyCut(nb, opGeom, negCut) =
+  nb._1._1._2 > -1.125 && (nb._1._2.re <= negCut || opGeom < 1.0)
+
+// Static per-step body-cut cell mask for dynamic VOF dilatation cancellation: `1.0` on any active
+// fluid cell cut by or adjacent to the craft (`chi > 0` or any fluid-domain neighbor face cut/blocked),
+// `0.0` on open interior free-surface / wave cells away from the craft.
+def skBodyCutMask(st, dx) = {
+  val c = st.c
+  val negCut = -0.45 * dx
+  val openC = c._2._2._2._2
+  select(
+    c._1._1._2 > -1.125 && c._1._2.re > negCut && (
+      c._1._2.im > 0.0 ||
+      skFaceIsBodyCut(st.xm, st.xm._2._2._2._2.x, negCut) ||
+      skFaceIsBodyCut(st.xp, openC.x, negCut) ||
+      skFaceIsBodyCut(st.ym, st.ym._2._2._2._2.y, negCut) ||
+      skFaceIsBodyCut(st.yp, openC.y, negCut) ||
+      skFaceIsBodyCut(st.zm, st.zm._2._2._2._2.z, negCut) ||
+      skFaceIsBodyCut(st.zp, openC.z, negCut)
+    ),
+    1.0,
+    0.0,
+  )
+}
+
 def skSampleWeight(ph, dx) = (0.5 + ph * (5.0 / dx)).clamp(0.0, 1.0)
 
 def skSmoothstepChi(phi, epsSdf) = {
@@ -1567,6 +1592,31 @@ def skSActP(sc) = {
   val bc = c._1._1._2
   val negCut = -0.45 * cutCellMinWidth(sc._2)
   select((bc > -1.125 && c._1._2.re > negCut) || bc < -1.75, 1.0, 0.0)
+}
+
+def skSFaceIsBodyCut(scNb, opGeom) = {
+  val nb = scNb._1
+  val negCut = -0.45 * cutCellMinWidth(scNb._2)
+  nb._1._1._2 > -1.125 && (nb._1._2.re <= negCut || opGeom < 1.0)
+}
+
+def skStretchedBodyCutMask(st) = {
+  val c = st.c._1
+  val negCut = -0.45 * cutCellMinWidth(st.c._2)
+  val openC = c._2._2._2._2
+  select(
+    c._1._1._2 > -1.125 && c._1._2.re > negCut && (
+      c._1._2.im > 0.0 ||
+      skSFaceIsBodyCut(st.xm, st.xm._1._2._2._2._2.x) ||
+      skSFaceIsBodyCut(st.xp, openC.x) ||
+      skSFaceIsBodyCut(st.ym, st.ym._1._2._2._2._2.y) ||
+      skSFaceIsBodyCut(st.yp, openC.y) ||
+      skSFaceIsBodyCut(st.zm, st.zm._1._2._2._2._2.z) ||
+      skSFaceIsBodyCut(st.zp, openC.z)
+    ),
+    1.0,
+    0.0,
+  )
 }
 
 def skStretchedWallNormalArea(st) = {
