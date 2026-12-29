@@ -390,6 +390,11 @@ kernels of steps 8 and 9.
   For a symmetric catamaran built from a single-demihull SDF brick with `pose.demihullOffset = s / 2`,
   mirror and shift the demihull mesh to `y = ±s / 2` in `tris` and pass the same `demihullOffset = s / 2`
   to `hw_wls_eval_*`. Nothing checks that they agree.
+- **World-frame `demihullOffset` guard in 6-DOF motion.** `hw_wls_eval_*` tests the per-demihull
+  centreplane guard against world-frame `y = ±demihullOffset` (it does not take `xG`, `pivot` or
+  `quat`). That is exact for straight-ahead 2-DOF heave and pitch (`xG.y = 0`, zero roll and yaw),
+  but if a catamaran undergoes large sway, yaw or roll, the demihull centreplanes move away from
+  world `y = ±demihullOffset` and the guard can drop valid same-side nodes near thin bow or stern ends.
 - **Stale inputs.** `wetTris` depends on `eta` and the pose; queries depend on `wetTris` and the
   velocities; WLS results depend on `phi`. Rerun steps 2, 5 and 6 whenever those change.
 - **Top-plane values.** The solver returns 0 on the top plane of `phi`. The kernels here do not

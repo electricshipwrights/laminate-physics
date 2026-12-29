@@ -3119,7 +3119,14 @@ def solve_steady_active_set_anderson(
 
 
 class MetalSurfaceCoupledSolver:
-    """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes."""
+    """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes.
+
+    Note: when `demihull_offset > 0` for a symmetric catamaran, `hw_wls_eval_*` evaluates the
+    per-demihull centerplane guard against world-frame `y = +-demihull_offset` (without rotating
+    by `(xG, pivot, quat)`). That is exact for straight-ahead 2-DOF heave+pitch (`xG.y = 0`, zero
+    roll/yaw); for wide catamarans undergoing large sway, yaw, or roll, the demihull centerplanes
+    shift in world `y` and `crossOwn` may drop valid same-side nodes near thin bow/stern ends.
+    """
     def __init__(
         self, lib: ctypes.CDLL,
         x: np.ndarray, y: np.ndarray, sig: np.ndarray, h: float,
@@ -3885,11 +3892,10 @@ def build_catamaran_grid(
     m_tunnel = max(6, int(round(y_demi / dy_target)))
     dy_core = y_demi / m_tunnel
 
-    y_core_half = y_demi + max(2.5 * float(B_demi), 0.35 * L)
+    y_wall = y_demi + 1.20 * L
+    y_core_half = min(y_demi + max(2.5 * float(B_demi), 0.35 * L), y_wall - 0.20 * L)
     n_core_half = max(m_tunnel + 4, int(round(y_core_half / dy_core)))
     yc = (np.arange(-n_core_half, n_core_half, dtype=np.float64) + 0.5) * dy_core
-
-    y_wall = y_demi + 1.20 * L
     ratio = 1.07
     left, cur, step = [], float(yc[0]), dy_core * ratio
     while cur - step > -y_wall + 0.5 * step:

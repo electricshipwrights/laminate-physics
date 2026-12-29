@@ -787,21 +787,26 @@ def solve_coupled_catamaran_2dof(
             _, f_w, _, _, _ = eval_u(u, freeze_mask=True, lock_att=True)
 
     rms0 = None
-    best_any = (float("inf"), u.copy())
+    last_outer = 0
+    best_conv = None   # (outer_idx, rms, u) — prefers latest converged active-set mask
+    best_any = (float("inf"), u.copy(), 0)
     for outer in range(max_outer):
+        last_outer = outer
         r, f, rw_h, rf_h, d_f = eval_u(u, freeze_mask=False)
-        C_inv = update_c_inv(u[:NF], u[NF:2 * NF] * U, z_ref=float(u[2 * NF]), th_ref=float(u[2 * NF + 1] / L_th), freeze_m=True)
+        last_flips = int(solver.last_wls_stats[2])
         new_dry = transom_dry_frac_doctors(U, float(solver.last_hyd[10]))
         if abs(new_dry - dry_frac) > 1e-3:
             dry_frac = new_dry
             solver.set_transom_bc(dry_frac, 1.0)
+        C_inv = update_c_inv(u[:NF], u[NF:2 * NF] * U, z_ref=float(u[2 * NF]), th_ref=float(u[2 * NF + 1] / L_th), freeze_m=True)
         r, f, rw_h, rf_h, d_f = eval_u(u, freeze_mask=True)
         rms_outer = float(np.linalg.norm(r)) / math.sqrt(solver.area)
         if rms0 is None:
             rms0 = rms_outer
         if rms_outer < best_any[0]:
-            best_any = (rms_outer, u.copy())
-        if outer > 0 and (rms_outer <= tol or rms_outer <= rtol * rms0):
+            best_any = (rms_outer, u.copy(), outer)
+        if outer > 0 and last_flips == 0 and (rms_outer <= tol or rms_outer <= rtol * rms0):
+            best_conv = (outer, rms_outer, u.copy())
             break
 
         best = (rms_outer, u.copy())
@@ -841,6 +846,8 @@ def solve_coupled_catamaran_2dof(
             )
             if sc_tr < 1.0:
                 unew[:2 * NF] = u[:2 * NF] + sc_tr * (unew[:2 * NF] - u[:2 * NF])
+                if sc_tr < 0.5:
+                    X_hist.clear(); F_hist.clear(); fresh = True
             unew[:NF] = np.clip(unew[:NF], -eta_max_cap, eta_max_cap)
             unew[NF:2 * NF] = np.clip(unew[NF:2 * NF], -phi_max_cap, phi_max_cap)
             sc_att = min(1.0, dz_cap / max(abs(unew[2 * NF] - u[2 * NF]), 1e-30), dth_cap / max(abs(unew[2 * NF + 1] - u[2 * NF + 1]), 1e-30))
@@ -864,12 +871,23 @@ def solve_coupled_catamaran_2dof(
                 continue
             if rms <= tol or rms <= rtol * rms0:
                 break
-        u = best[1].copy()
+        if best[0] <= tol or best[0] <= rtol * rms0:
+            best_conv = (outer, best[0], best[1].copy())
         if best[0] < best_any[0]:
-            best_any = (best[0], u.copy())
+            best_any = (best[0], best[1].copy(), outer)
+        u = best[1].copy()
 
-    u_b = best_any[1]
-    _, _, rw_h, rf_h, d_f = eval_u(u_b, freeze_mask=True)
+    if best_conv is not None:
+        u_b_outer, rms_b, u_b = best_conv
+    else:
+        rms_b, u_b, u_b_outer = best_any
+    use_frozen_final = (u_b_outer == last_outer)
+    _, _, rw_h, rf_h, d_f = eval_u(u_b, freeze_mask=use_frozen_final)
+    new_dry = transom_dry_frac_doctors(U, float(solver.last_hyd[10]))
+    if abs(new_dry - dry_frac) > 1e-3:
+        dry_frac = new_dry
+        solver.set_transom_bc(dry_frac, 1.0)
+        _, _, rw_h, rf_h, d_f = eval_u(u_b, freeze_mask=True)
     z_out = float(u_b[2 * NF])
     pitch_out = float(u_b[2 * NF + 1] / L_th)
     # Paper trim convention: negative = bow-up, positive = bow-down (matches HullWave +pitch = bow-down!)
@@ -884,6 +902,9 @@ def solve_coupled_catamaran_2dof(
         "sink_mm": z_out * 1e3,
         "trim_deg": trim_deg,
         "dry_frac": dry_frac,
+        "rms": float(rms_b),
+        "rms0": float(rms0),
+        "converged": bool(rms_b <= tol or rms_b <= rtol * rms0),
         "hv_info": last_hv_info,
         "wall_s": time.perf_counter() - t0,
     }
@@ -956,10 +977,14 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         x_s, y_s, sig_s, h_s, nu_s = build_catamaran_grid(L_wl, y_demi, B_demi, delta_over_L=0.022, fn=fn)
         upw = max(1.0, (fn / 0.45) ** 2)
         use_cr = 0 if fn >= 0.65 else 1
+        # Use `radius_factor=3.0` (well within the 7x7x7 WLS stencil) so one-sided per-demihull
+        # guarded fits remain well-conditioned even when the Hull Vane lifts the slender transom
+        # nearly clear of the water (`trD < dy`).
         sol_b = MetalSurfaceSteadySolver(
             metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
             U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
-            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True, demihull_offset=y_demi,
+            upwind=upw, radius_factor=3.0, max_it=200, use_cross=use_cr,
+            use_surface_forces=True, demihull_offset=y_demi,
         )
         r_hv0 = solve_coupled_catamaran_2dof(
             sol_b, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
@@ -971,7 +996,8 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         sol_3 = MetalSurfaceSteadySolver(
             metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
             U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
-            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True, demihull_offset=y_demi,
+            upwind=upw, radius_factor=3.0, max_it=200, use_cross=use_cr,
+            use_surface_forces=True, demihull_offset=y_demi,
         )
         r_hv3 = solve_coupled_catamaran_2dof(
             sol_3, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
@@ -984,7 +1010,8 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         sol_7 = MetalSurfaceSteadySolver(
             metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
             U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
-            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True, demihull_offset=y_demi,
+            upwind=upw, radius_factor=3.0, max_it=200, use_cross=use_cr,
+            use_surface_forces=True, demihull_offset=y_demi,
         )
         r_hv7 = solve_coupled_catamaran_2dof(
             sol_7, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
@@ -1006,16 +1033,20 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
             f"  {U:5.3f} {fn:5.3f} | "
             f"{r_hv0['R_total_N']:6.1f}({rt0_e:5.1f}N) {r_hv0['trim_deg']:+6.2f}({tr0_e:+5.2f}d) | "
             f"{drt3_pred:+6.2f}%({drt3_efd:+6.2f}%) {r_hv3['trim_deg']:+6.2f}({tr3_e:+5.2f}d) | "
-            f"{drt7_pred:+6.2f}%({drt7_efd:+6.2f}%) {r_hv7['trim_deg']:+6.2f}({tr7_e:+5.2f}d)"
+            f"{drt7_pred:+6.2f}%({drt7_efd:+6.2f}%) {r_hv7['trim_deg']:+6.2f}({tr7_e:+5.2f}d) | "
+            f"rms={r_hv0['rms']:.1e}/{r_hv3['rms']:.1e}/{r_hv7['rms']:.1e}"
         )
         sweep_rows.append({
             "V_m_s": U, "Fn": fn,
             "HV0_Rt_pred_N": r_hv0["R_total_N"], "HV0_Rt_efd_N": rt0_e,
             "HV0_trim_pred_deg": r_hv0["trim_deg"], "HV0_trim_efd_deg": tr0_e,
+            "HV0_rms": r_hv0["rms"], "HV0_converged": r_hv0["converged"], "HV0_dry_frac": r_hv0["dry_frac"],
             "HV3_dRt_pred_pct": drt3_pred, "HV3_dRt_efd_pct": drt3_efd,
             "HV3_trim_pred_deg": r_hv3["trim_deg"], "HV3_trim_efd_deg": tr3_e,
+            "HV3_rms": r_hv3["rms"], "HV3_converged": r_hv3["converged"], "HV3_dry_frac": r_hv3["dry_frac"],
             "HV7_dRt_pred_pct": drt7_pred, "HV7_dRt_efd_pct": drt7_efd,
             "HV7_trim_pred_deg": r_hv7["trim_deg"], "HV7_trim_efd_deg": tr7_e,
+            "HV7_rms": r_hv7["rms"], "HV7_converged": r_hv7["converged"], "HV7_dry_frac": r_hv7["dry_frac"],
         })
 
     # Part B2: Full 8-Configuration Matrix (HV1..HV8) at Primary Wave Hump Fn = 0.457 (V = 2.401 m/s)
@@ -1034,7 +1065,8 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         sol_c = MetalSurfaceSteadySolver(
             metal_lib, xh_g, yh_g, sigh_g, hh_g, nuh_g, brick_cat, tris_cat,
             U=U_hump, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
-            upwind=upw_hump, max_it=200, use_surface_forces=True, demihull_offset=y_demi,
+            upwind=upw_hump, radius_factor=3.0, max_it=200,
+            use_surface_forces=True, demihull_offset=y_demi,
         )
         x_key = round(float(hvp["x_aft"]), 6)
         u_start = u_seed_0 if hvp["alpha_deg"] < 1.0 else u_seed_by_xaft.get(x_key, u_seed_0)
@@ -1080,9 +1112,21 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     drt_hv14 = [r["dRt_pred_pct"] for r in matrix_rows if r["config"] in ("HV1", "HV2", "HV3", "HV4")]
     drt_hv58 = [r["dRt_pred_pct"] for r in matrix_rows if r["config"] in ("HV5", "HV6", "HV7", "HV8")]
     assert all(d < 0.0 for d in drt_hv14), f"Expected wave-hump drag reduction (< 0%) for HV1-HV4, got {drt_hv14}"
-    # 3. Group ranking parity: HV1-HV4 outperform over-trimmed high-AoA HV5-HV8 at BOTH wave hump (Fn=0.457) and high speed (Fn=0.784)!
+    # 3. Speed-regime sign transitions & group ranking parity:
+    #    - HV1-HV4 outperform over-trimmed high-AoA HV5-HV8 at the wave hump (Fn = 0.457)
+    #    - HV3 retains drag reduction (< 0%) and outperforms HV7 at the secondary hump (Fn = 0.588)
+    #    - Both HV3 and HV7 incur foil drag penalty (> 0%) with HV7 > HV3 at high speed (Fn = 0.718, 0.784)
     assert float(np.mean(drt_hv14)) < float(np.mean(drt_hv58)), (
         f"Expected HV1-HV4 mean dRt% ({np.mean(drt_hv14):.2f}%) < HV5-HV8 ({np.mean(drt_hv58):.2f}%) at Fn=0.457"
+    )
+    assert sweep_rows[0]["HV3_dRt_pred_pct"] > 0.0 and sweep_rows[0]["HV7_dRt_pred_pct"] > sweep_rows[0]["HV3_dRt_pred_pct"], (
+        f"Expected low-speed foil drag penalty with HV7 > HV3 at Fn=0.327: {sweep_rows[0]}"
+    )
+    assert sweep_rows[2]["HV3_dRt_pred_pct"] < 0.0 and sweep_rows[2]["HV3_dRt_pred_pct"] < sweep_rows[2]["HV7_dRt_pred_pct"], (
+        f"Expected HV3 drag reduction (< 0%) and HV3 < HV7 at Fn=0.588: {sweep_rows[2]}"
+    )
+    assert sweep_rows[-2]["HV3_dRt_pred_pct"] > 0.0 and sweep_rows[-2]["HV7_dRt_pred_pct"] > sweep_rows[-2]["HV3_dRt_pred_pct"], (
+        f"Expected high-speed foil drag penalty with HV7 > HV3 at Fn=0.718: {sweep_rows[-2]}"
     )
     assert sweep_rows[-1]["HV3_dRt_pred_pct"] > 0.0 and sweep_rows[-1]["HV7_dRt_pred_pct"] > sweep_rows[-1]["HV3_dRt_pred_pct"], (
         f"Expected high-speed foil drag penalty with HV7 > HV3 at Fn=0.784: {sweep_rows[-1]}"

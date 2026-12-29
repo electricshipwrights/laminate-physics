@@ -917,7 +917,8 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
             )
             res = solve_steady_active_set_anderson(
                 sol, free_heave_pitch=True, mass=RHO_FW * V_npl_cat, A_wp=Awp_npl_cat, I_L=IL_npl_cat,
-                transom_mode="auto", max_outer=3, maxiter_inner=32, mixing=0.45 if fn >= 0.65 else 0.50,
+                transom_mode="auto", max_outer=4, maxiter_inner=40 if fn >= 0.75 else 35,
+                mixing=0.45 if fn >= 0.65 else 0.50,
             )
             q_s = 0.5 * RHO_FW * U * U * S_npl_cat_ref
             cw_tr = (-float(sol.last_surf_forces[0]) / q_s) * 1e3
@@ -937,10 +938,13 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
                 "Cw_tr_e3": cw_tr, "Ct_pred_e3": ct_pred, "Ct_efd_e3": ct_efd, "Ct_rel_err": rel_e,
                 "sink_pct_T_pred": sink_pred, "sink_pct_T_efd": sink_efd,
                 "trim_pred_deg": tr_pred, "trim_efd_deg": tr_efd,
-                "wls_ok": n_ok, "wls_wet": n_wet, "converged": bool(res["converged"]), "wall_s": res["wall_s"],
+                "wls_ok": n_ok, "wls_wet": n_wet,
+                "rms": float(res["rms"]), "rms0": float(res["rms0"]),
+                "converged": bool(res["converged"]), "wall_s": res["wall_s"],
             })
             print(
-                f"    {cfg_npl} Fn={fn:.2f} (dry={res['dry_frac']:.2f}, WLS={n_ok}/{n_wet}): "
+                f"    {cfg_npl} Fn={fn:.2f} (dry={res['dry_frac']:.2f}, WLS={n_ok}/{n_wet}, "
+                f"rms={res['rms']:.1e}, conv={res['converged']}): "
                 f"Ct={ct_pred:5.2f} vs EFD {ct_efd:5.2f} ({rel_e:+.1%}) | "
                 f"sink/T={sink_pred:+5.2f}% (EFD {sink_efd:+5.2f}%) | trim={tr_pred:+5.2f}d (EFD {tr_efd:+5.2f}d) ({res['wall_s']:.1f}s)"
             )

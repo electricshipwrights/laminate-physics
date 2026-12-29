@@ -369,43 +369,51 @@ def main():
                 )
             assert round(wls[3, 13]) == 0, "Inactive WLS query must return ok=0"
 
-            # Verify catamaran per-demihull centerplane guard (`demihullOffset = 0.25`):
-            # Construct an open-tunnel fluid grid with a +10.0 potential jump outboard of |y| = 0.25
-            # (simulating thin bow/stern/skeg centerplanes at y = ±0.25). Inboard tunnel wall queries
-            # at y = ±0.23 with normals pointing into the tunnel must reject all |y| > 0.25 nodes and
-            # still recover the exact analytic degree-3 harmonic tunnel potential!
-            demi_off_cat = 0.25
+            # Verify catamaran per-demihull centerplane guard (`demihullOffset = 0.16`):
+            # `y = [-0.50, -0.34, -0.21, -0.10, 0.0, 0.10, 0.22, 0.36, 0.52]` has three interior
+            # tunnel planes `{-0.10, 0.0, +0.10}` inside `|y| < 0.16`, while `|y| > 0.16` sits
+            # outboard of the port/starboard demihull centerplanes with distinct potential jumps
+            # (`+10.0` for `y > +0.16` and `-15.0` for `y < -0.16`). With `radiusFactor = 3.2`,
+            # inboard tunnel stern queries at `y = ±0.14` have search radius `rMax ~ 0.43 > 0.35`,
+            # so BOTH jumps lie inside the 7x7x7 search ball:
+            #   - `crossOwn` rejects nodes outboard of the query's own centerplane (`y > +0.16` for q0),
+            #   - `crossOpp` rejects nodes outboard of the opposite demihull's centerplane (`y < -0.16` for q0),
+            # while keeping all three tunnel planes `{-0.10, 0.0, +0.10}` active to recover the exact degree-3 harmonic fit.
+            demi_off_cat = 0.16
             cut_cat = cut_data.copy()
             phi_cat = phi.copy()
             phiS_cat = phiS.copy()
             for i_c in range(Nx):
                 for j_c in range(Ny):
                     eij_c = float(eta[i_c, j_c])
-                    jump_c = 10.0 if abs(float(y[j_c])) > demi_off_cat else 0.0
-                    phiS_cat[i_c, j_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), eij_c)[0] + jump_c
+                    yj_c = float(y[j_c])
+                    jump_c = 10.0 if yj_c > demi_off_cat else (-15.0 if yj_c < -demi_off_cat else 0.0)
+                    phiS_cat[i_c, j_c] = harm_phi_grad_hess(float(x[i_c]), yj_c, eij_c)[0] + jump_c
                     for k_c in range(Nz):
                         cut_cat[i_c, j_c, k_c, 10] = 1.0  # exterior fluid
                         if k_c < Nz - 1:
                             cut_cat[i_c, j_c, k_c, 9] = 1.0
                             pz_c = -h_depth + (float(sig[k_c]) + 1.0) * (eij_c + h_depth)
-                            phi_cat[i_c, j_c, k_c] = harm_phi_grad_hess(float(x[i_c]), float(y[j_c]), pz_c)[0] + jump_c
+                            phi_cat[i_c, j_c, k_c] = harm_phi_grad_hess(float(x[i_c]), yj_c, pz_c)[0] + jump_c
             cat_queries = np.zeros((4, 8), dtype=np.float64)
             cat_exact = []
             for qi_c, (xb_c, nb_raw) in enumerate([
-                (np.array([-0.02, +0.23, -0.28]), np.array([-0.75, -0.45, -0.48])),  # starboard aft-tunnel stern run
-                (np.array([-0.03, -0.23, -0.28]), np.array([-0.75, +0.45, -0.48])),  # port aft-tunnel stern run
-                (np.array([-0.02, +0.27, -0.28]), np.array([-0.75, +0.45, -0.48])),  # starboard outboard stern run (+10 shifted!)
+                (np.array([-0.02, +0.14, -0.28]), np.array([-0.75, -0.45, -0.48])),  # starboard aft-tunnel stern run (tests crossOwn AND crossOpp!)
+                (np.array([-0.03, -0.14, -0.28]), np.array([-0.75, +0.45, -0.48])),  # port aft-tunnel stern run (tests crossOwn AND crossOpp!)
+                (np.array([-0.02, +0.18, -0.28]), np.array([-0.75, +0.45, -0.48])),  # starboard outboard stern run (+10 shifted!)
             ]):
                 nb_c = nb_raw / np.linalg.norm(nb_raw)
                 pv_c, gv_c, Hv_c = harm_phi_grad_hess(float(xb_c[0]), float(xb_c[1]), float(xb_c[2]))
-                if abs(float(xb_c[1])) > demi_off_cat:
+                if float(xb_c[1]) > demi_off_cat:
                     pv_c += 10.0
+                elif float(xb_c[1]) < -demi_off_cat:
+                    pv_c -= 15.0
                 cat_queries[qi_c, 0:3] = xb_c
                 cat_queries[qi_c, 3:6] = nb_c
                 cat_queries[qi_c, 6] = float(np.dot(gv_c, nb_c))
                 cat_queries[qi_c, 7] = 1.0
                 cat_exact.append((pv_c, gv_c, Hv_c @ nb_c))
-            # Un-guarded (`demihullOffset = 0.0`) must be strongly corrupted by the +10 jump on tunnel walls:
+            # Un-guarded (`demihullOffset = 0.0`) must be strongly corrupted by the outboard jumps on tunnel walls:
             wls_unguarded, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
@@ -414,7 +422,7 @@ def main():
             )
             wls_ug = wls_unguarded.reshape(NQ, 14)
             assert abs(wls_ug[0, 0] - cat_exact[0][0]) > 0.5, "Expected unguarded WLS to bleed across demihull!"
-            # Guarded (`demihullOffset = 0.25`) must recover exact harmonic values on tunnel & outboard walls:
+            # Guarded (`demihullOffset = 0.16`) must recover exact harmonic values on tunnel & outboard walls:
             wls_cat_out, _, _, _ = runner.run(
                 f"hw_wls_eval_{dtype}",
                 [cat_queries.ravel(), phi_cat.ravel(), cut_cat.ravel(), eta.ravel(), phiS_cat.ravel(), x, y, sig,
@@ -429,6 +437,47 @@ def main():
                 assert abs(wls_cat[qi_c, 0] - pv_c) < tol_c and float(np.linalg.norm(wls_cat[qi_c, 1:4] - gv_c)) < tol_c, (
                     f"Catamaran WLS {dtype} q={qi_c} mismatch: got phi={wls_cat[qi_c, 0]} vs {pv_c}, grad={wls_cat[qi_c, 1:4]} vs {gv_c}"
                 )
+            # Also confirm `crossOpp` alone is exercised (jump ONLY on opposite demihull `y < -0.16`):
+            phi_opp = phi.copy()
+            phiS_opp = phiS.copy()
+            for i_c in range(Nx):
+                for j_c in range(Ny):
+                    eij_c = float(eta[i_c, j_c])
+                    yj_c = float(y[j_c])
+                    jump_o = -15.0 if yj_c < -demi_off_cat else 0.0
+                    phiS_opp[i_c, j_c] = harm_phi_grad_hess(float(x[i_c]), yj_c, eij_c)[0] + jump_o
+                    for k_c in range(Nz - 1):
+                        pz_c = -h_depth + (float(sig[k_c]) + 1.0) * (eij_c + h_depth)
+                        phi_opp[i_c, j_c, k_c] = harm_phi_grad_hess(float(x[i_c]), yj_c, pz_c)[0] + jump_o
+            # For q0 at y = +0.14 with `demihullOffset = 0.0`, the monohull guard rejects `y < 0`, so use
+            # an unguarded query slightly across `y = +0.05` (with `nb.y = -0.45`, still `crossOwn`-free on `y < -0.16`
+            # only when `demihullOffset = 0.16` is tested vs an inboard query with `|nb.y| <= 0.25` where `crossOwn` is off!).
+            q_opp = cat_queries.copy()
+            nb_keel = np.array([-0.85, -0.20, -0.49])
+            nb_keel /= np.linalg.norm(nb_keel)
+            pv_k, gv_k, _ = harm_phi_grad_hess(-0.02, +0.10, -0.28)
+            q_opp[0, 0:3] = np.array([-0.02, +0.10, -0.28])
+            q_opp[0, 3:6] = nb_keel
+            q_opp[0, 6] = float(np.dot(gv_k, nb_keel))
+            q_opp[0, 7] = 1.0
+            wls_opp_ug, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [q_opp.ravel(), phi_opp.ravel(), cut_cat.ravel(), eta.ravel(), phiS_opp.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, 0.0, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            assert abs(wls_opp_ug.reshape(NQ, 14)[0, 0] - pv_k) > 0.2, (
+                "Expected opposite-demihull outboard jump to corrupt q0 when demihullOffset=0!"
+            )
+            wls_opp_g, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [q_opp.ravel(), phi_opp.ravel(), cut_cat.ravel(), eta.ravel(), phiS_opp.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 3.2, demi_off_cat, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            assert abs(wls_opp_g.reshape(NQ, 14)[0, 0] - pv_k) < (2e-3 if as_f32 else 1e-10), (
+                "Expected crossOpp guard to block opposite-demihull outboard jump!"
+            )
             print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery + catamaran demihullOffset={demi_off_cat} guard verified")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
             j_wr = [encode_wls_result(row, as_f32) for row in wls]
