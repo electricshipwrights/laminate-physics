@@ -13,6 +13,8 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 | `archive/lam_urans` | Slower and lower accuracy than `lam_les` / `lam_interfoam`; uncalibrated coarse-grid drag | `lam_les` (single-phase 3D wakes/TGV) or `lam_interfoam` SDF + `if2_sdf_mom_sst_predict` (EFD-validated viscous hulls & foils) |
 | `archive/lam_wave_ib` | Linearized Dawson free surface, `nx ≤ 512` cap, 20–38% upwind damping | `lam_hullwave` (3D nonlinear σ-grid, 6-DOF, WLS, dry-transom BC, VLM foils) + `lam_hullwave/hullwave_grad{,_2dof}.lay` (`@grad`) |
 | `archive/lam_rankine` | Linearized Dawson panel BEM; requires surface-panel meshing; breaks down at `Fn ≥ 0.45` | `lam_hullwave` + `lam_hullwave/hullwave_grad{,_2dof}.lay` (operates directly on two-level SDF bricks) |
+| `archive/lam_kochin` | Linearized thin-ship (Michell/Havelock) wave resistance at fixed attitude; breaks down 2–5× on non-slender hulls | `lam_hullwave` (3D nonlinear σ-grid, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnels) |
+| `archive/lam_ad` | Thin-ship `@grad` mesh-vertex wave drag (`kochin_ad.lay`); same linearized fixed-attitude limits | `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_hydro/hull_cad.lay` (`@grad` nonlinear 2-DOF hull & foiling co-design) |
 
 ### Superseded Internal Kernels (Active `.lay` Files)
 

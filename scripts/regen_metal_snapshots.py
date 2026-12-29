@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic generator and staleness checker for all 8 checked-in Apple Metal
+Deterministic generator and staleness checker for all 5 checked-in Apple Metal
 shader snapshots (`*/generated_*.metal`) from current Laminate v2 `.lay` sources.
 
 Modes:
@@ -15,7 +15,7 @@ Modes:
     shader-body diff against `lam compile` output.
 
 Usage:
-  # Regenerate all 8 checked-in Metal snapshots and verify Source-Closure hashes:
+  # Regenerate all 5 checked-in Metal snapshots and verify Source-Closure hashes:
   LAM_BIN=/path/to/lam python3 scripts/regen_metal_snapshots.py
 
   # Verify all checked-in generated_*.metal files match current .lam/.lay sources:
@@ -52,17 +52,12 @@ class SnapshotSpec:
         return len(self.entries) > 1
 
 
-# Authoritative manifest of all 8 checked-in Metal shader snapshots.
+# Authoritative manifest of all 5 checked-in Metal shader snapshots.
 SNAPSHOT_SPECS: tuple[SnapshotSpec, ...] = (
-    SnapshotSpec(
-        output_rel="lam_ad/generated_ad2_vertex_grad.metal",
-        corpus_rel="lam_ad/kochin_ad.lay",
-        entries=("ad2_mesh_vertex_grad",),
-    ),
     SnapshotSpec(
         output_rel="lam_hydro/generated_2dof.metal",
         corpus_rel="lam_hydro/hydrostatics.lay",
-        entries=("g5_batch_2dof_eq",),
+        entries=("hydro_mesh_gz_curve",),
     ),
     SnapshotSpec(
         output_rel="lam_interfoam/generated_interfoam_pipeline.metal",
@@ -76,16 +71,6 @@ SNAPSHOT_SPECS: tuple[SnapshotSpec, ...] = (
             "if4_prgh_poisson",
             "if5_vel_correct",
         ),
-    ),
-    SnapshotSpec(
-        output_rel="lam_kochin/generated_k3_kochin.metal",
-        corpus_rel="lam_kochin/kochin.lay",
-        entries=("k3_kochin_spectrum",),
-    ),
-    SnapshotSpec(
-        output_rel="lam_kochin/generated_k5_kelvin.metal",
-        corpus_rel="lam_kochin/kochin.lay",
-        entries=("k5_kelvin_wake",),
     ),
     SnapshotSpec(
         output_rel="lam_les/generated_les4_step.metal",

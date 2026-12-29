@@ -4,15 +4,15 @@
   "targets": {
    "efd": {
     "met": 199,
-    "total": 372
+    "total": 356
    },
    "analytic": {
     "met": 116,
     "total": 126
    },
    "cross-code": {
-    "met": 29,
-    "total": 43
+    "met": 28,
+    "total": 42
    }
   },
   "targets_by_solver": {
@@ -24,16 +24,6 @@
     "cross-code": {
      "met": 3,
      "total": 3
-    }
-   },
-   "kochin": {
-    "efd": {
-     "met": 0,
-     "total": 16
-    },
-    "cross-code": {
-     "met": 1,
-     "total": 1
     }
    },
    "hullwave": {
@@ -113,8 +103,8 @@
   },
   "targets_by_vv": {
    "code_verification": {
-    "met": 122,
-    "total": 146
+    "met": 121,
+    "total": 145
    },
    "solution_verification": {
     "met": 23,
@@ -122,7 +112,7 @@
    },
    "empirical_validation": {
     "met": 199,
-    "total": 372
+    "total": 356
    }
   },
   "targets_by_vv_and_solver": {
@@ -134,16 +124,6 @@
     "code_verification": {
      "met": 3,
      "total": 3
-    }
-   },
-   "kochin": {
-    "empirical_validation": {
-     "met": 0,
-     "total": 16
-    },
-    "code_verification": {
-     "met": 1,
-     "total": 1
     }
    },
    "hullwave": {
@@ -236,8 +216,8 @@
      "total": 103
     },
     "code_cross": {
-     "met": 29,
-     "total": 43
+     "met": 28,
+     "total": 42
     },
     "solution": {
      "met": 23,
@@ -249,12 +229,6 @@
      "code_cross": {
       "met": 3,
       "total": 3
-     }
-    },
-    "kochin": {
-     "code_cross": {
-      "met": 1,
-      "total": 1
      }
     },
     "hullwave": {
@@ -336,16 +310,12 @@
   "validation": {
    "total": {
     "met": 199,
-    "total": 372
+    "total": 356
    },
    "by_solver": {
     "hydro": {
      "met": 6,
      "total": 6
-    },
-    "kochin": {
-     "met": 0,
-     "total": 16
     },
     "hullwave": {
      "met": 64,
@@ -370,7 +340,7 @@
    }
   },
   "suites": {
-   "ok": 42,
+   "ok": 41,
    "failed": 1,
    "timeout": 0,
    "skipped": 0,
@@ -378,7 +348,7 @@
   },
   "suites_by_vv": {
    "code_verification": {
-    "ok": 25,
+    "ok": 24,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -403,8 +373,8 @@
  "suites": [
   {
    "id": "m1",
-   "title": "M1 analytic, hydrostatics, Kochin and AD gates",
-   "solver": "kochin",
+   "title": "M1 analytic panel and hydrostatics gates",
+   "solver": "froude",
    "vv": "code_verification",
    "script": "scripts/run_validation.py",
    "run": {
@@ -428,34 +398,8 @@
    "checks": []
   },
   {
-   "id": "kelvin_wake",
-   "title": "Kelvin wake elevation vs stationary phase and Green's function",
-   "solver": "kochin",
-   "vv": "code_verification",
-   "script": "scripts/validate_kelvin_wake.py",
-   "run": {
-    "status": "ok",
-    "started_utc": "2026-12-27T16:26:08Z",
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
-    "sources_dirty": false,
-    "sources_digest": "22527d00d754417e0013",
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "lam_bin_pinned": true,
-    "wall_s": 9.1,
-    "exit_code": 0,
-    "command": "python3 scripts/validate_kelvin_wake.py",
-    "host": "Apple M4 Max"
-   },
-   "status_lines": {
-    "pass": 6,
-    "fail": 0,
-    "failing": []
-   },
-   "checks": []
-  },
-  {
    "id": "lit_potential",
-   "title": "Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks",
+   "title": "Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks",
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_suite.py",
@@ -797,376 +741,6 @@
      "error": 0.000308025,
      "units": "m",
      "solver": "hydro"
-    },
-    {
-     "id": "kochin.series60.ct.fn0220",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.22 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.42409,
-     "reference": 3.367,
-     "error": 0.610956,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0250",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 6.09442,
-     "reference": 3.4,
-     "error": 0.792475,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0280",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 10.146,
-     "reference": 4.2481,
-     "error": 1.38835,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0300",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.3 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 9.30186,
-     "reference": 4.7948,
-     "error": 0.93999,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0320",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.32 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.00822,
-     "reference": 4.86227,
-     "error": 0.647011,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0340",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.56111,
-     "reference": 4.963,
-     "error": 0.724987,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0140",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.14 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.21125,
-     "reference": 12.722,
-     "error": -0.354563,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0210",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.21 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 17.2834,
-     "reference": 30.915,
-     "error": -0.440937,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0250",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 23.7776,
-     "reference": 43.659,
-     "error": -0.455378,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0290",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.29 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 31.4183,
-     "reference": 57.938,
-     "error": -0.457726,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0360",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.36 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 49.2553,
-     "reference": 85.628,
-     "error": -0.424775,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0430",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.43 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 91.278,
-     "reference": 136.16,
-     "error": -0.329627,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0530",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.53 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 149.85,
-     "reference": 200.037,
-     "error": -0.250889,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0620",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.62 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 192.143,
-     "reference": 245.542,
-     "error": -0.217475,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0720",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.72 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 233.984,
-     "reference": 296.518,
-     "error": -0.210896,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0830",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.83 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 284.099,
-     "reference": 366.2,
-     "error": -0.224197,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0250",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.25805,
-     "reference": 1.82,
-     "error": 1.88904,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0300",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 13.7043,
-     "reference": 3.76,
-     "error": 2.64477,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0350",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 25.2491,
-     "reference": 7.16,
-     "error": 2.52641,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0400",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 66.0129,
-     "reference": 20.11,
-     "error": 2.28259,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0450",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 97.2033,
-     "reference": 49.49,
-     "error": 0.964101,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0250",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.06214,
-     "reference": 1.43,
-     "error": 2.53996,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0300",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 12.4323,
-     "reference": 2.73,
-     "error": 3.55396,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0350",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 36.473,
-     "reference": 7.19,
-     "error": 4.07274,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0400",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 91.2694,
-     "reference": 25.18,
-     "error": 2.62468,
-     "solver": "kochin"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0450",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 128.769,
-     "reference": 62.42,
-     "error": 1.06295,
-     "solver": "kochin"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0250",
@@ -2638,35 +2212,6 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "op": "<="
-    },
-    {
-     "id": "hb2.rt",
-     "label": "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)",
-     "status": "met",
-     "ref": "cross-code",
-     "vv": "code_verification",
-     "kind": "rel",
-     "measured": 390.265,
-     "reference": 374.792,
-     "error": 0.0412838,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "hb2.rw",
-     "label": "HB-2 catamaran wave resistance vs OpenFOAM pressure drag",
-     "status": "info",
-     "ref": "cross-code",
-     "vv": "code_verification",
-     "kind": "rel",
-     "measured": 116.469,
-     "reference": 145.509,
-     "error": -0.199577,
-     "units": "N",
-     "solver": "kochin"
     },
     {
      "id": "hb3b.vol",

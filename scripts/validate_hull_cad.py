@@ -15,7 +15,7 @@ Verifies:
   3. Live Apple Silicon Metal GPU direct 2x2 B-spline Newton SDF baking (`hull_vbs_sdf_bake_f64`)
      throughput and exact parity vs `network-surface`'s `createSolidSDF`.
   4. Watertight STL audit of `hull_vbs_watertight_tris_f32` (`0` open/non-manifold edges).
-  5. Deterministic compact CI fixtures `lam_hydro/problems_hull_cad.json` for all 9 kernels
+  5. Deterministic compact CI fixtures `lam_hydro/problems_hull_cad.json` for all 10 kernels
      (including exhaustive G4 central-FD `@grad` tests on `hull_vbs_solve_f64` & `hull_vbs_eval_f64`).
 
 Usage:
@@ -77,6 +77,10 @@ class Vec3F32C(ctypes.Structure):
 
 class HullTriF32C(ctypes.Structure):
     _fields_ = [("a", Vec3F32C), ("b", Vec3F32C), ("c", Vec3F32C)]
+
+
+class HullTriF64C(ctypes.Structure):
+    _fields_ = [("a", Vec3F64), ("b", Vec3F64), ("c", Vec3F64)]
 
 
 class VbsQuadMetricC(ctypes.Structure):
@@ -653,7 +657,7 @@ int main(int argc, char** argv) {{
 
 
 def generate_compact_fixtures(libs: dict, out_path: str):
-    """Generate compact deterministic CI fixtures `lam_hydro/problems_hull_cad.json` for all 9 kernels."""
+    """Generate compact deterministic CI fixtures `lam_hydro/problems_hull_cad.json` for all 10 kernels."""
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_i32p = ctypes.POINTER(ctypes.c_int32)
     c_u32p = ctypes.POINTER(ctypes.c_uint32)
@@ -783,6 +787,15 @@ def generate_compact_fixtures(libs: dict, out_path: str):
                  nu, nv, 0.0, 1, 1, out_tris, ctypes.byref(flt))
     assert flt.value == 0
 
+    # 7b. hull_vbs_watertight_tris_f64 (exact F64 MeshTri[F64] watertight hull mesh with precomputed grid spans)
+    uSpG = np.array([find_span_py(uK, nu, float(u), 1) for u in uG], dtype=np.int32)
+    vSpG = np.array([find_span_py(vK, nv, float(v), 1) for v in vG], dtype=np.int32)
+    out_tris_f64 = (HullTriF64C * NT)()
+    libs["tris_f64"](N, len(uK), len(vK), 4, 3, NT, ctrl_buf, uK.ctypes.data_as(c_dp), vK.ctypes.data_as(c_dp),
+                     uG.ctypes.data_as(c_dp), vG.ctypes.data_as(c_dp), uSpG.ctypes.data_as(c_i32p), vSpG.ctypes.data_as(c_i32p),
+                     tIdx.ctypes.data_as(c_i32p), nu, 0.0, 1, 1, out_tris_f64, ctypes.byref(flt))
+    assert flt.value == 0
+
     # 8. hull_vbs_sdf_bake_f64 (4 query points: interior, exterior, deck-above, aft-transom)
     pts_s = [(2.0, 0.2, -0.1), (2.0, 1.3, -0.1), (2.0, 0.2, 0.6), (4.5, 0.2, -0.1)]
     NP_s = len(pts_s)
@@ -905,6 +918,19 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             }],
         },
         {
+            "id": "hull_vbs_watertight_tris_f64",
+            "title": "Watertight outward-CCW capped hull triangle mesh generator (F64)",
+            "tol": 1e-6,
+            "max_dispatches": 2,
+            "max_w_dyn": 700.0,
+            "tests": [{
+                "in": [[enc_v3(p) for p in ctrl_list], uK.tolist(), vK.tolist(), uG.tolist(), vG.tolist(),
+                       [enc_i32(int(s)) for s in uSpG], [enc_i32(int(s)) for s in vSpG],
+                       [enc_i32(k) for k in range(NT)], enc_i32(nu), 0.0, enc_i32(1), enc_i32(1)],
+                "out": [enc_tri(t) for t in out_tris_f64],
+            }],
+        },
+        {
             "id": "hull_vbs_sdf_bake_f64",
             "title": "Direct GPU 2x2 safeguarded Newton B-spline SDF baker + ruled caps",
             "tol": 1e-5,
@@ -948,7 +974,7 @@ def main():
     c_u32p = ctypes.POINTER(ctypes.c_uint32)
 
     with tempfile.TemporaryDirectory(prefix="hull_cad_val_") as td:
-        # Compile all 9 C99 shared libraries
+        # Compile all 10 C99 shared libraries
         libs = {}
         l_metric = compile_c_so(lam_bin, corpus, "hull_vbs_metric_f64", td)
         libs["metric"] = l_metric.lam_hydro__hull_cad__hull_vbs_metric_f64
@@ -991,6 +1017,10 @@ def main():
         l_tris = compile_c_so(lam_bin, corpus, "hull_vbs_watertight_tris_f32", td)
         libs["tris"] = l_tris.lam_hydro__hull_cad__hull_vbs_watertight_tris_f32
         libs["tris"].argtypes = [ctypes.c_int32] * 6 + [ctypes.POINTER(Vec3F64), c_dp, c_dp, c_dp, c_dp, c_i32p, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(HullTriF32C), c_u32p]
+
+        l_tris64 = compile_c_so(lam_bin, corpus, "hull_vbs_watertight_tris_f64", td)
+        libs["tris_f64"] = l_tris64.lam_hydro__hull_cad__hull_vbs_watertight_tris_f64
+        libs["tris_f64"].argtypes = [ctypes.c_int32] * 6 + [ctypes.POINTER(Vec3F64), c_dp, c_dp, c_dp, c_dp, c_i32p, c_i32p, c_i32p, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(HullTriF64C), c_u32p]
 
         l_bake = compile_c_so(lam_bin, corpus, "hull_vbs_sdf_bake_f64", td)
         libs["bake"] = l_bake.lam_hydro__hull_cad__hull_vbs_sdf_bake_f64

@@ -28,7 +28,7 @@ use lam_hullwave::{
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HULL_GUIDE_MD, HYDRO_GUIDE_MD, HydroOptConfig,
-    HydrostaticsSolver, VbsHullSolver,
+    HydrostaticsSolver, RigidPose, VbsHullSolver,
 };
 use lam_opt::LbfgsConfig;
 use lam_render::{
@@ -362,7 +362,7 @@ enum SdfCmd {
 
 #[derive(Subcommand)]
 enum HydroCmd {
-    /// Generate a reference `.stations.json` hull (`barge` or `wigley`).
+    /// Generate a reference watertight hull `.stl` mesh (`barge` or `wigley`).
     Preset {
         /// Preset name (`barge` or `wigley`).
         kind: String,
@@ -376,25 +376,34 @@ enum HydroCmd {
         draft: f64,
         #[arg(long, default_value_t = 0.5)]
         freeboard: f64,
-        #[arg(long, default_value_t = 9)]
-        n_stations: usize,
+        #[arg(long, default_value_t = 24)]
+        n_x: usize,
+        #[arg(long, default_value_t = 12)]
+        n_z: usize,
     },
-    /// Compute displaced volume, centre of buoyancy, `BM_L`, and `@grad` waterplane area `dVol/dzwl`.
-    Bml {
-        stations: PathBuf,
+    /// Compute displaced volume, CB, `S_wet`, `A_wp`, `BM_T`, `BM_L`, and `@grad` `-dVol/d(cg.z)` on a mesh.
+    #[command(visible_alias = "bml")]
+    Eval {
+        /// Closed outward mesh (`.stl`, `.step`, `.iges`, or `.3dm`).
+        mesh: PathBuf,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
-        zwl: f64,
+        cg_z: f64,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
         heel_deg: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        pitch_deg: f64,
     },
-    /// Solve coupled 2-DOF `(zwl, trim)` hydrostatic equilibrium and righting arm `GZ`.
+    /// Solve coupled 2-DOF `(dz, trim)` SE(3) hydrostatic equilibrium and righting arm `GZ`.
     Eq {
-        stations: PathBuf,
+        /// Closed outward mesh (`.stl`, `.step`, `.iges`, or `.3dm`).
+        mesh: PathBuf,
         /// Target displaced volume `m^3` (`mass / rho`).
         #[arg(long)]
         disp: f64,
         #[arg(long, allow_hyphen_values = true)]
         lcg: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        tcg: f64,
         #[arg(long, allow_hyphen_values = true)]
         kg: f64,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
@@ -404,11 +413,14 @@ enum HydroCmd {
     },
     /// Sweep free-trim `GZ` righting-arm curve across heel angles and compute stability summary.
     Gz {
-        stations: PathBuf,
+        /// Closed outward mesh (`.stl`, `.step`, `.iges`, or `.3dm`).
+        mesh: PathBuf,
         #[arg(long)]
         disp: f64,
         #[arg(long, allow_hyphen_values = true)]
         lcg: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        tcg: f64,
         #[arg(long, allow_hyphen_values = true)]
         kg: f64,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
@@ -424,14 +436,17 @@ enum HydroCmd {
         #[arg(long)]
         csv: Option<PathBuf>,
     },
-    /// Optimize station beam distribution via `@grad` L-BFGS-B to maximize `BM_L` at exact conserved volume.
+    /// Optimize longitudinal beam-scale distribution via `@grad` L-BFGS-B to maximize `BM_L` at conserved volume.
     Opt {
-        stations: PathBuf,
+        /// Closed outward mesh (`.stl`, `.step`, `.iges`, or `.3dm`).
+        mesh: PathBuf,
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
-        zwl: f64,
-        #[arg(long, default_value_t = 0.75)]
+        cg_z: f64,
+        #[arg(long, default_value_t = 9)]
+        n_bands: usize,
+        #[arg(long, default_value_t = 0.70)]
         min_scale: f64,
-        #[arg(long, default_value_t = 1.25)]
+        #[arg(long, default_value_t = 1.30)]
         max_scale: f64,
         #[arg(long, default_value_t = 0.05)]
         smoothness: f64,
@@ -440,7 +455,7 @@ enum HydroCmd {
         /// Verify analytical `@grad` VJP against central finite differences before optimizing.
         #[arg(long)]
         check_fd: bool,
-        /// Optional path to write the optimized `.stations.json`.
+        /// Optional path to write the optimized `.stl` mesh.
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -1533,7 +1548,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "cad", "commands": ["import"], "summary": "Pure-Rust STEP, IGES & Rhino 3DM B-Rep/NURBS importer, tessellator & shell healer"}),
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
-                json!({"domain": "hydro", "commands": ["preset", "bml", "eq", "gz", "opt"], "summary": "Station hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
+                json!({"domain": "hydro", "commands": ["preset", "eval", "eq", "gz", "opt"], "summary": "Watertight mesh SE(3) hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
                 json!({"domain": "hullwave", "commands": ["steady", "polar"], "summary": "Nonlinear 3D cut-cell potential-flow hull wave resistance, 2-DOF squat/trim & @grad adjoint"}),
                 json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
                 json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
@@ -1626,6 +1641,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "sdf-meta",
                 "sdf-bake",
                 "table",
+                "rigid-pose",
                 "hydro-eq",
                 "hydro-gz",
                 "hydro-opt",
@@ -1670,6 +1686,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "sdf-meta" => serde_json::to_value(schema_for!(SdfBrickMeta)),
                 "sdf-bake" => serde_json::to_value(schema_for!(SdfBakeConfig)),
                 "table" => serde_json::to_value(schema_for!(TableArtifact)),
+                "rigid-pose" => serde_json::to_value(schema_for!(RigidPose)),
                 "hydro-eq" => serde_json::to_value(schema_for!(EquilibriumConfig)),
                 "hydro-gz" => serde_json::to_value(schema_for!(GzSweepConfig)),
                 "hydro-opt" => serde_json::to_value(schema_for!(HydroOptConfig)),
@@ -2033,6 +2050,17 @@ fn run_sdf(backend: BackendArg, json_mode: bool, cmd: SdfCmd) -> Result<(), Stri
     }
 }
 
+fn load_mesh_or_cad(path: &Path) -> Result<MeshArtifact, String> {
+    if is_cad_extension(path) {
+        let opts = TessellationOptions::default();
+        Ok(CadImporter::import_mesh_artifact(path, &opts)
+            .map_err(|e| e.to_string())?
+            .0)
+    } else {
+        MeshArtifact::read_stl(path)
+    }
+}
+
 fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), String> {
     match cmd {
         HydroCmd::Preset {
@@ -2042,98 +2070,126 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
             beam,
             draft,
             freeboard,
-            n_stations,
+            n_x,
+            n_z,
         } => {
-            let spec = match kind.as_str() {
-                "barge" | "box" => StationsSpec::box_barge(length, beam, draft + freeboard, n_stations),
-                "wigley" => StationsSpec::wigley(length, beam, draft, freeboard, n_stations),
+            let mesh = match kind.as_str() {
+                "barge" | "box" => MeshArtifact::box_barge(length, beam, draft + freeboard),
+                "wigley" => MeshArtifact::wigley(length, beam, draft, freeboard, n_x, n_z),
                 other => {
                     return Err(format!(
-                        "unknown station preset `{other}` (expected `barge` or `wigley`)"
+                        "unknown mesh preset `{other}` (expected `barge` or `wigley`)"
                     ));
                 }
             };
-            spec.save_json(&out)?;
+            let audit = mesh.audit();
+            mesh.write_binary_stl(&out)?;
             if json_mode {
-                emit_json(&json!({ "stations_path": out, "name": spec.name, "n_stations": spec.stations.len() }))
+                emit_json(&json!({
+                    "mesh_path": out,
+                    "name": mesh.name,
+                    "n_triangles": mesh.tris.len(),
+                    "mesh_audit": audit,
+                }))
             } else {
                 println!(
-                    "Wrote {} ({} stations) to {}",
-                    spec.name,
-                    spec.stations.len(),
+                    "Wrote {} ({} tris, V={:.6} m^3, watertight={}) to {}",
+                    mesh.name,
+                    mesh.tris.len(),
+                    audit.enclosed_volume,
+                    audit.is_watertight,
                     out.display()
                 );
                 Ok(())
             }
         }
 
-        HydroCmd::Bml {
-            stations,
-            zwl,
+        HydroCmd::Eval {
+            mesh,
+            cg_z,
             heel_deg,
+            pitch_deg,
         } => {
-            let spec = StationsSpec::load_json(&stations)?;
+            let mesh_art = load_mesh_or_cad(&mesh)?;
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HydrostaticsSolver::new(&rt)?;
-            let res = solver.eval_bml(&spec, heel_deg.to_radians(), zwl, true)?;
+            let pose = RigidPose::from_heel_pitch([0.0, 0.0, cg_z], [0.0, 0.0, 0.0], heel_deg, pitch_deg);
+            let res = solver.eval(&mesh_art, &pose, true)?;
             if json_mode {
                 emit_json(&res)
             } else {
                 println!(
-                    "Hydrostatics ({}) @ zwl={:.4} m, heel={:.2} deg:\n  Volume = {:.6} m^3\n  CB     = [{:.5}, {:.5}, {:.5}] m\n  BM_L   = {:.6} m\n  A_wp   = {:.6} m^2 (@grad dVol/dzwl)",
+                    "Mesh Hydrostatics ({}) @ cg_z={:.4} m, heel={:.2} deg, pitch={:.2} deg:\n  Volume = {:.6} m^3 (enclosed={:.6} m^3)\n  CB     = [{:.5}, {:.5}, {:.5}] m\n  S_wet  = {:.6} m^2 | A_wp = {:.6} m^2 (@grad -dVol/dz = {:.6})\n  BM_T   = {:.6} m | BM_L = {:.6} m",
                     res.backend,
-                    zwl,
+                    cg_z,
                     heel_deg,
+                    pitch_deg,
                     res.volume,
+                    res.enclosed_volume,
                     res.cb[0],
                     res.cb[1],
                     res.cb[2],
+                    res.wetted_area,
+                    res.waterplane_area,
+                    res.waterplane_area_grad_z.unwrap_or(0.0),
+                    res.bm_t,
                     res.bm_l,
-                    res.waterplane_area_grad_zwl.unwrap_or(0.0)
                 );
                 Ok(())
             }
         }
 
         HydroCmd::Eq {
-            stations,
+            mesh,
             disp,
             lcg,
+            tcg,
             kg,
             heel_deg,
             moment_vol,
         } => {
-            let spec = StationsSpec::load_json(&stations)?;
+            let mesh_art = load_mesh_or_cad(&mesh)?;
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HydrostaticsSolver::new(&rt)?;
-            let (z_min, z_max) = spec.z_bounds();
             let res = solver.solve_equilibrium_2dof(
-                &spec,
+                &mesh_art,
                 &EquilibriumConfig {
                     heel_deg,
                     lcg,
+                    tcg,
                     kg,
                     target_vol: disp,
                     ext_pitch_moment_vol: moment_vol,
-                    zwl0: 0.5 * (z_min + z_max),
-                    theta0: 0.0,
+                    cg_z0: None,
+                    pitch_deg0: 0.0,
                 },
             )?;
             if json_mode {
                 emit_json(&res)
             } else {
                 println!(
-                    "2-DOF Equilibrium ({}) @ disp={:.6} m^3 (cap={:.4} m^3):\n  zwl  = {:.6} m\n  trim = {:.4} deg ({:.6} rad)\n  GZ   = {:.6} m",
-                    res.backend, disp, res.enclosed_volume_capacity, res.zwl, res.trim_deg, res.trim_rad, res.gz
+                    "2-DOF SE(3) Equilibrium ({}) @ disp={:.6} m^3 (cap={:.4} m^3):\n  cg_z = {:.6} m (dz={:+.6} m)\n  trim = {:.4} deg ({:.6} rad)\n  GZ   = {:.6} m | S_wet = {:.5} m^2 | BM_T = {:.5} m | BM_L = {:.5} m",
+                    res.backend,
+                    disp,
+                    res.enclosed_volume_capacity,
+                    res.pose.cg[2],
+                    res.dz,
+                    res.trim_deg,
+                    res.trim_rad,
+                    res.gz,
+                    res.wetted_area,
+                    res.bm_t,
+                    res.bm_l,
                 );
                 Ok(())
             }
         }
 
         HydroCmd::Gz {
-            stations,
+            mesh,
             disp,
             lcg,
+            tcg,
             kg,
             heel_min,
             heel_max,
@@ -2141,13 +2197,14 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
             out,
             csv,
         } => {
-            let spec = StationsSpec::load_json(&stations)?;
+            let mesh_art = load_mesh_or_cad(&mesh)?;
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HydrostaticsSolver::new(&rt)?;
             let (summary, table) = solver.sweep_gz_curve(
-                &spec,
+                &mesh_art,
                 &GzSweepConfig {
                     lcg,
+                    tcg,
                     kg,
                     target_vol: disp,
                     heel_min_deg: heel_min,
@@ -2170,13 +2227,15 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
                 }))
             } else {
                 println!(
-                    "Free-Trim GZ Stability ({}) — {} heels [{:.1}..{:.1} deg]:\n  trim0 = {:.3} deg | max GZ = {:.5} m | AVS = {:.2} deg | area = {:.5} m*rad",
+                    "Free-Trim GZ Stability ({}) — {} heels [{:.1}..{:.1} deg]:\n  trim0 = {:.3} deg | GM_T0 = {:.5} m | max GZ = {:.5} m @ {:.1} deg | AVS = {:.2} deg | area = {:.5} m*rad",
                     summary.backend,
                     summary.n_heels,
                     heel_min,
                     heel_max,
                     summary.trim0_deg,
+                    summary.gm_t0_m,
                     summary.max_gz_m,
+                    summary.phi_max_gz_deg,
                     summary.avs_deg,
                     summary.dynamic_area_m_rad
                 );
@@ -2188,8 +2247,9 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
         }
 
         HydroCmd::Opt {
-            stations,
-            zwl,
+            mesh,
+            cg_z,
+            n_bands,
             min_scale,
             max_scale,
             smoothness,
@@ -2197,11 +2257,12 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
             check_fd,
             out,
         } => {
-            let spec = StationsSpec::load_json(&stations)?;
+            let mesh_art = load_mesh_or_cad(&mesh)?;
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HydrostaticsSolver::new(&rt)?;
             let cfg = HydroOptConfig {
-                zwl,
+                cg_z,
+                n_bands,
                 min_beam_scale: min_scale,
                 max_beam_scale: max_scale,
                 smoothness_weight: smoothness,
@@ -2211,18 +2272,18 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
                     ..LbfgsConfig::default()
                 },
             };
-            let (opt_spec, report) = solver.optimize_station_beams_bml(&spec, &cfg)?;
+            let (opt_mesh, report) = solver.optimize_mesh_beam_bml(&mesh_art, &cfg)?;
             if let Some(p) = &out {
-                opt_spec.save_json(p)?;
+                opt_mesh.write_binary_stl(p)?;
             }
             if json_mode {
                 emit_json(&json!({
                     "report": report,
-                    "optimized_stations": out,
+                    "optimized_mesh": out,
                 }))
             } else {
                 println!(
-                    "@grad L-BFGS-B Hull Station Optimization ({}, {} iters):",
+                    "@grad L-BFGS-B Mesh Beam Optimization ({}, {} iters):",
                     report.backend, report.lbfgs.iterations
                 );
                 println!(

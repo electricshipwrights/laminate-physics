@@ -8,9 +8,9 @@ the 9 newly wired SDF bricks (`series60_cb060`, `s175`, `fridsma_a`, `kvlcc2`,
 `dtc`, `dsyhs_sysser01/16/19/20`) plus `kcs`, `jbc`, `dtmb5415`, `athena_5365`,
 `wigley_kajitani`:
 
-  [hydro]      `lam_hydro` (`m1_hull_hydro_bml`, `m2_hull_equilibrium`):
+  [hydro]      `lam_hydro` (`hydro_mesh_eval`, `hydro_mesh_eq_2dof`):
                Series 60 Cb=0.60, ITTC S-175, Fridsma Model A (C_Delta=0.608), and DSYHS
-               Sysser 1/16/19/20 upright (0 deg) + heeled (10, 20, 30 deg) hydrostatics.
+               Sysser 1/16/19/20 upright (0 deg) + heeled (10, 20, 30 deg) mesh hydrostatics.
   [kochin]     `lam_kochin` (`k1_quad_gauss9`, `k4_wave_resistance`):
                Series 60 Cb=0.60 (SRI EFD), R/V Athena 5365 (Ratcliffe 2007 wave-cut Cw & drag),
                DSYHS Sysser 1 (UCI #1) & 16 (UCI #16).
@@ -206,22 +206,25 @@ def build_kochin_mesh_from_offsets(xs, zs, grid, nu: int = 36, nv: int = 12, add
 
 
 # =============================================================================
-# 1. HYDROSTATICS (`lam_hydro`: m1_hull_hydro_bml + m2_hull_equilibrium)
+# 1. HYDROSTATICS (`lam_hydro`: hydro_mesh_eval + hydro_mesh_eq_2dof)
 # =============================================================================
 
 def run_hydro_suite(cache: KernelCache, backend: str) -> dict:
+    import gen_lam_hydro as h_ref
+
     print("\n" + "=" * 78)
-    print("SUITE 1: HYDROSTATICS (`lam_hydro`: m1_hull_hydro_bml & m2_hull_equilibrium)")
+    print("SUITE 1: MESH SE(3) HYDROSTATICS (`lam_hydro`: hydro_mesh_eval & hydro_mesh_eq_2dof)")
     print("=" * 78)
     results = {}
+    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
 
     # 1a. Series 60 Cb=0.60 (IIHR 3.048 m geosim)
     s60 = load_lit("series60_cb060.json")
     p60 = s60["particulars_cb060_iihr_scale"]
-    hf, S = pack_hydro_hull(s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], z_max_wl=0.0)
-    out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hf + [0.0, 0.0], dims={"S": S}, backend=backend)
-    require(flt == 0, f"Series 60 m1 fault=0x{flt:x}")
-    vol, lcb, cby, vcb, bml = out
+    tris60 = h_ref.offset_table_to_closed_tris(s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], z_cap=0.05)
+    out, flt = cache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", h_ref.flatten_tris(tris60) + id_pose, dims={"NT": len(tris60)}, backend=backend)
+    require(flt == 0, f"Series 60 hydro_mesh_eval fault=0x{flt:x}")
+    vol, lcb, cby, vcb, swet, awp, cfx, cfy, bmt, bml, _ = out
     ref_vol = p60["Cb_published"] * p60["Lpp_m"] * p60["B_m"] * p60["T_m"]
     cb_meas = vol / (p60["Lpp_m"] * p60["B_m"] * p60["T_m"])
     ev = rel_err(vol, ref_vol)
@@ -232,10 +235,10 @@ def run_hydro_suite(cache: KernelCache, backend: str) -> dict:
     s175 = load_lit("s175_container_ship.json")
     p175 = s175["particulars"]
     ch = s175["capytaine_hydrostatics"]
-    hf, S = pack_hydro_hull(s175["stations_m"], s175["levels_m"], s175["half_breadths_m"], z_max_wl=0.0)
-    out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hf + [0.0, 0.0], dims={"S": S}, backend=backend)
-    require(flt == 0, f"S-175 m1 fault=0x{flt:x}")
-    vol, lcb, cby, vcb, bml = out
+    tris175 = h_ref.offset_table_to_closed_tris(s175["stations_m"], s175["levels_m"], s175["half_breadths_m"], z_cap=1.0)
+    out, flt = cache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", h_ref.flatten_tris(tris175) + id_pose, dims={"NT": len(tris175)}, backend=backend)
+    require(flt == 0, f"S-175 hydro_mesh_eval fault=0x{flt:x}")
+    vol, lcb, cby, vcb, swet, awp, cfx, cfy, bmt, bml, _ = out
     ref_vol = ch["volume_m3"]
     ev = rel_err(vol, ref_vol)
     lcb_aft_mid = lcb - 0.5 * p175["Lpp_m"]
@@ -247,61 +250,63 @@ def run_hydro_suite(cache: KernelCache, backend: str) -> dict:
     pa = fr["parent_model_A_offsets_Lb5_beta20"]
     z_wl_fr = 0.052109
     vol_fr_ref = 0.608 * (pa["B_m"] ** 3)
-    hf, S = pack_hydro_hull(pa["stations_m"], [z - z_wl_fr for z in pa["levels_m"]], pa["half_breadths_m"], z_max_wl=0.0)
-    out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hf + [0.0, 0.0], dims={"S": S}, backend=backend)
-    require(flt == 0, f"Fridsma A m1 fault=0x{flt:x}")
-    vol, lcb, cby, vcb, bml = out
+    tris_fr = h_ref.offset_table_to_closed_tris(pa["stations_m"], [z - z_wl_fr for z in pa["levels_m"]], pa["half_breadths_m"], z_cap=None)
+    out, flt = cache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", h_ref.flatten_tris(tris_fr) + id_pose, dims={"NT": len(tris_fr)}, backend=backend)
+    require(flt == 0, f"Fridsma A hydro_mesh_eval fault=0x{flt:x}")
+    vol, lcb, cby, vcb, swet, awp, cfx, cfy, bmt, bml, _ = out
     ev = rel_err(vol, vol_fr_ref)
     print(f"  [Fridsma Model A]   V={vol:.6f} m^3 (ref {vol_fr_ref:.6f}, {ev:.2%}) | LCB={lcb:.4f} m ({lcb/pa['L_m']*100:.1f}% L from bow) | BM_L={bml:.3f} m")
     results["fridsma_a"] = {"vol_m3": vol, "ref_vol_m3": vol_fr_ref, "err_vol_rel": ev, "lcb_m": lcb, "bml_m": bml}
 
-    # 1d. DSYHS Sysser 01, 16, 19, 20 — Upright (0 deg) + Heeled (10, 20, 30 deg) via m2_hull_equilibrium!
+    # 1d. DSYHS Sysser 01, 16, 19, 20 — Upright (0 deg) + Heeled (10, 20, 30 deg) via hydro_mesh_eq_2dof!
     dsyhs = load_lit("dsyhs_yachts.json")
     hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
     results["dsyhs"] = {}
     for sid, snum in [("01", 1), ("16", 16), ("19", 19), ("20", 20)]:
         bname = f"dsyhs_sysser{sid}"
-        xs, zs, hb = offset_table_from_brick(bname, n_x=65, n_z=45)
+        xs, zs, hb = offset_table_from_brick(bname, n_x=41, n_z=25)
         r = hs_map[snum]
-        # Upright check (wetted hull)
-        hf_w, S = pack_hydro_hull(xs, zs, hb, z_max_wl=0.0)
-        out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hf_w + [0.0, 0.0], dims={"S": S}, backend=backend)
-        require(flt == 0, f"{bname} m1 fault=0x{flt:x}")
-        vol0, lcb0, _, vcb0, bml0 = out
+        tris_full = h_ref.offset_table_to_closed_tris(xs, zs, hb, z_cap=None)
+        tris_flat = h_ref.flatten_tris(tris_full)
+        out, flt = cache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", tris_flat + id_pose, dims={"NT": len(tris_full)}, backend=backend)
+        require(flt == 0, f"{bname} hydro_mesh_eval fault=0x{flt:x}")
+        vol0, lcb0, _, vcb0, _, _, _, _, _, bml0, _ = out
         ev0 = rel_err(vol0, r["volc0"])
-        # DSYHS lcb0 is measured from midship (+fwd, -aft); in Laminate x=0 at FP, x=Lwl/2=0.8 at midship -> lcb_dsyhs = 0.8 - lcb0
         lcb0_dsyhs = 0.8 - lcb0
-        # Heeled 2-DOF equilibrium at 10, 20, 30 deg using full freeboard polygons!
-        hf_full, S_full = pack_hydro_hull(xs, zs, hb, z_max_wl=None)
         heel_rows = []
         for hdeg in [0, 10, 20, 30]:
             phi_rad = math.radians(hdeg)
-            # Use KG = 0 (waterline reference) and targetVol = vol0, lcg = lcb0 to measure righting arm GZ(phi) and equilibrium zwl/trim
+            pose0 = h_ref.flatten_pose((lcb0, 0.0, 0.0), (lcb0, 0.0, 0.0), h_ref.quat_roll_x(phi_rad))
             out_eq, flt_eq = cache.run(
                 "lam_hydro/hydrostatics.lay",
-                "m2_hull_equilibrium",
-                hf_full + [phi_rad, lcb0, 0.0, vol0, 0.0, 0.0, 0.0],
-                dims={"S": S_full},
+                "hydro_mesh_eq_2dof",
+                tris_flat + pose0 + [vol0, 0.0],
+                dims={"NT": len(tris_full)},
                 backend=backend,
             )
-            require(flt_eq == 0, f"{bname} m2 heel={hdeg} fault=0x{flt_eq:x}")
-            zwl_eq, th_eq, gz_eq = out_eq
-            # Verify heeled volume conservation via g4_pitched_hull_cb
+            require(flt_eq == 0, f"{bname} hydro_mesh_eq_2dof heel={hdeg} fault=0x{flt_eq:x}")
+            pose_eq = out_eq[0:10]
+            gz_eq = out_eq[10]
+            # Verify heeled volume conservation via hydro_mesh_eval
             out_v, flt_v = cache.run(
                 "lam_hydro/hydrostatics.lay",
-                "g4_pitched_hull_cb",
-                hf_full + [phi_rad, th_eq, zwl_eq],
-                dims={"S": S_full},
+                "hydro_mesh_eval",
+                tris_flat + pose_eq,
+                dims={"NT": len(tris_full)},
                 backend=backend,
             )
-            require(flt_v == 0, f"{bname} g4 heel={hdeg} fault=0x{flt_v:x}")
-            v_h, lcb_h, cby_h, vcb_h = out_v
+            require(flt_v == 0, f"{bname} eval heel={hdeg} fault=0x{flt_v:x}")
+            v_h, lcb_h = out_v[0], out_v[1]
+            # Extract pitch angle from quaternion
+            qw, qx, qy, qz = pose_eq[6:10]
+            sin_p = max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx)))
+            th_eq = math.asin(sin_p)
             lcb_h_dsyhs = 0.8 - lcb_h
             lcb_ref = r[f"lcb{hdeg}"]
             heel_rows.append({
                 "heel_deg": hdeg,
                 "vol_rel_err": rel_err(v_h, vol0),
-                "zwl_m": zwl_eq,
+                "cg_z_m": pose_eq[2],
                 "trim_deg": math.degrees(th_eq),
                 "gz_at_kg0_m": gz_eq,
                 "lcb_dsyhs_m": lcb_h_dsyhs,
@@ -955,7 +960,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="hydro,kochin", help="comma-separated suites to run (active: hydro,kochin,hullwave; archived opt-in: rankine,wave_ib)")
+    ap.add_argument("--only", default="hydro", help="comma-separated suites to run (active: hydro,hullwave; archived opt-in: kochin,rankine,wave_ib)")
     ap.add_argument("--backend", choices=["c", "metal"], default="c")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
