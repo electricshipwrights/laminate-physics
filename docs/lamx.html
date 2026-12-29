@@ -358,22 +358,23 @@ footer.band {
 <header class="band">
   <div class="wrap">
     <h1><code>lamx</code> &amp; Single-Process Rust Workflows</h1>
-    <p class="lead">A cross-platform Rust CLI and declarative <code>workflow.toml</code> runner for Laminate Physics — driving CAD import, hydrostatics, nonlinear wave drag, hydrofoil &amp; propeller VLM, 6-DOF seakeeping, and viscous CFD from one Bazel-built binary backed by Apple Metal GPU and ISO C99 CPU kernels.</p>
+    <p class="lead">A cross-platform Rust CLI and declarative <code>workflow.toml</code> runner for Laminate Physics — driving CAD import, hydrostatics, nonlinear wave drag, hydrofoil &amp; propeller VLM, 6-DOF seakeeping, viscous CFD, and headless 3D/2D visualization &amp; irregular-sea animation from one standalone binary backed by Apple Metal GPU and ISO C99 CPU kernels.</p>
     <div class="stat-row">
-      <div class="stat"><b>1 binary</b><span><code>lamx</code> across CAD, hydro, potential, seakeeping &amp; viscous CFD</span></div>
-      <div class="stat"><b>33 ops</b><span>In-memory <code>$step_id</code> DAG steps in <code>workflow.toml</code></span></div>
+      <div class="stat"><b>1 binary</b><span><code>lamx</code> across CAD, hydro, potential, seakeeping, CFD &amp; rendering</span></div>
+      <div class="stat"><b>37 ops</b><span>In-memory <code>$step_id</code> DAG steps in <code>workflow.toml</code></span></div>
       <div class="stat"><b>Metal + C99</b><span>Unified GPU/CPU buffers via <code>lam compile -target rust</code></span></div>
-      <div class="stat"><b>100% Bazel</b><span>Hermetic <code>rules_rust</code> workspace with pinned <code>lam</code> compiler</span></div>
+      <div class="stat"><b>Standalone</b><span>One-command <code>$PATH</code> install, embedded <code>SKILL.md</code> &amp; <code>lamx doctor</code></span></div>
     </div>
     <nav class="links" aria-label="Sections">
       <a href="#overview">Overview</a>
       <a href="#architecture">Architecture</a>
       <a href="#workflows">How workflows run</a>
+      <a href="#viz">Visualization &amp; video</a>
       <a href="#recipes">End-to-end recipes</a>
-      <a href="#ops">All 33 workflow ops</a>
+      <a href="#ops">All 37 workflow ops</a>
       <a href="#validate">Validation runners</a>
       <a href="#artifacts">Artifact contracts</a>
-      <a href="#crates">Bazel &amp; crates</a>
+      <a href="#crates">Install, Bazel &amp; crates</a>
     </nav>
   </div>
 </header>
@@ -392,8 +393,8 @@ footer.band {
       </div>
       <div class="card">
         <div class="eyebrow">2 &middot; Self-Describing CLI</div>
-        <h3>Structured JSON, Guides &amp; Schemas</h3>
-        <p>Every command supports <code>--json</code> stdout and deterministic exit codes. <code>lamx list</code>, <code>lamx guide &lt;domain&gt;</code>, and <code>lamx schema &lt;type&gt;</code> provide on-demand physics conventions and exact JSON Schemas for scripts and agents.</p>
+        <h3>Structured JSON, Guides, Skill &amp; Doctor</h3>
+        <p>Every command supports <code>--json</code> stdout and deterministic exit codes. <code>lamx list</code>, <code>lamx guide &lt;domain&gt;</code>, <code>lamx schema &lt;type&gt;</code>, <code>lamx skill</code>, and <code>lamx doctor</code> give humans and agents instant self-contained discovery from any directory.</p>
       </div>
       <div class="card">
         <div class="eyebrow">3 &middot; Zero Cold-Start Tax</div>
@@ -420,7 +421,7 @@ footer.band {
         <text x="28" y="50" fill="#7dd3fc" font-family="monospace" font-size="12" font-weight="700">1. .lam / .lay CORPORA</text>
         <text x="28" y="78" fill="#e2e8f0" font-family="monospace" font-size="12.5">hydrostatics.lay</text>
         <text x="28" y="100" fill="#e2e8f0" font-family="monospace" font-size="12.5">hull_cad.lay (@grad)</text>
-        <text x="28" y="122" fill="#e2e8f0" font-family="monospace" font-size="12.5">sdf_mesh_bake.lay</text>
+        <text x="28" y="122" fill="#e2e8f0" font-family="monospace" font-size="12.5">sdf_{mesh_bake,raymarch}</text>
         <text x="28" y="144" fill="#e2e8f0" font-family="monospace" font-size="12.5">hullwave_grad_2dof.lay</text>
         <text x="28" y="166" fill="#e2e8f0" font-family="monospace" font-size="12.5">hullwave_vlm_grad.lay</text>
         <text x="28" y="188" fill="#e2e8f0" font-family="monospace" font-size="12.5">prop_vlm_grad / self_prop</text>
@@ -448,28 +449,31 @@ footer.band {
 
         <rect x="562" y="22" width="246" height="256" rx="12" fill="#0b1320" stroke="#1e3a5f" stroke-width="1.5"/>
         <text x="578" y="50" fill="#7dd3fc" font-family="monospace" font-size="12" font-weight="700">3. TYPED DOMAIN CRATES</text>
-        <text x="578" y="78" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-artifacts &amp; lam-opt</text>
-        <text x="578" y="96" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Canonical JSON/SDF/STL + L-BFGS-B</text>
-        <text x="578" y="120" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-cad &amp; lam-sdf</text>
-        <text x="578" y="138" fill="#94a3b8" font-family="sans-serif" font-size="11.5">STEP / IGES / 3DM &rarr; v2 SDFBrick</text>
-        <text x="578" y="162" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-hydro &amp; lam-hullwave</text>
-        <text x="578" y="180" fill="#94a3b8" font-family="sans-serif" font-size="11.5">VBS CAD, GZ, 2-DOF wave, VLM, prop</text>
-        <text x="578" y="204" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-seakeeping &amp; lam-cfd</text>
-        <text x="578" y="222" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Strip RAO, roll, LES, InterFoam SST</text>
-        <text x="578" y="256" fill="#cbd5e1" font-family="sans-serif" font-size="11.5">Embeds *.guide.md for CLI &amp; agents</text>
+        <text x="578" y="76" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-artifacts &amp; lam-opt</text>
+        <text x="578" y="93" fill="#94a3b8" font-family="sans-serif" font-size="11.5">JSON/SDF/STL/VTR/PNG + L-BFGS-B</text>
+        <text x="578" y="114" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-cad &amp; lam-sdf</text>
+        <text x="578" y="131" fill="#94a3b8" font-family="sans-serif" font-size="11.5">STEP / IGES / 3DM &rarr; v2 SDFBrick</text>
+        <text x="578" y="152" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-hydro &amp; lam-hullwave</text>
+        <text x="578" y="169" fill="#94a3b8" font-family="sans-serif" font-size="11.5">VBS CAD, GZ, 2-DOF wave, VLM, prop</text>
+        <text x="578" y="190" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-seakeeping &amp; lam-cfd</text>
+        <text x="578" y="207" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Strip RAO, JONSWAP, LES, InterFoam</text>
+        <text x="578" y="228" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-render &amp; lam-validate</text>
+        <text x="578" y="245" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Raymarch/APNG/slices &amp; scorecards</text>
 
         <line x1="810" y1="150" x2="854" y2="150" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
 
         <rect x="858" y="22" width="210" height="256" rx="12" fill="#0b1320" stroke="#0284c7" stroke-width="2"/>
         <text x="874" y="50" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="700">4. lamx CLI &amp; STUDIO</text>
-        <text x="874" y="80" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx run workflow.toml</text>
-        <text x="874" y="98" fill="#94a3b8" font-family="sans-serif" font-size="11.5">In-memory $step_id runner</text>
-        <text x="874" y="126" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx &lt;domain&gt; &lt;verb&gt;</text>
-        <text x="874" y="144" fill="#94a3b8" font-family="sans-serif" font-size="11.5">One-off human/shell commands</text>
-        <text x="874" y="172" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx guide | schema</text>
-        <text x="874" y="190" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Self-describing JSON Schemas</text>
-        <text x="874" y="218" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx view &lt;mesh|sdf|plot&gt;</text>
-        <text x="874" y="236" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Optional Unix socket to Studio</text>
+        <text x="874" y="78" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx run workflow.toml</text>
+        <text x="874" y="95" fill="#94a3b8" font-family="sans-serif" font-size="11.5">In-memory $step_id runner</text>
+        <text x="874" y="120" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx render | &lt;domain&gt;</text>
+        <text x="874" y="137" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Headless PNG/APNG/VTR + CLI</text>
+        <text x="874" y="162" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx guide | schema</text>
+        <text x="874" y="179" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Self-describing JSON Schemas</text>
+        <text x="874" y="204" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx skill | doctor</text>
+        <text x="874" y="221" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Embedded SKILL.md &amp; diagnostics</text>
+        <text x="874" y="246" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx view &lt;mesh|sdf|plot&gt;</text>
+        <text x="874" y="263" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Optional Unix socket to Studio</text>
       </svg>
     </div>
   </div>
@@ -482,13 +486,14 @@ footer.band {
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Any step can assign <code>id = "hull"</code>, and downstream steps reference its typed in-memory output with <code>"$hull"</code> — no temporary files required unless you ask for <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all relevant views under the same <code>$id</code>: for example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code> (for <code>sdf.bake</code> or <code>view.mesh</code>), a <code>StationsSpec</code> (for <code>hydro.*</code> and <code>seakeeping.*</code>), a <code>VbsHullSpec</code>, and a direct analytical <code>SdfBrickArtifact</code> (for <code>hullwave.*</code>, <code>seakeeping.tank</code>, <code>les.wake</code>, and <code>interfoam.tank</code>).</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>3D field and voxel solvers (<code>sdf.bake</code>, <code>seakeeping.tank</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>f64</code> station hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
+      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.sdf</code>, <code>seakeeping.tank</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>f64</code> station hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
-      <pre><code># 1. Discover domains, guides &amp; exact JSON Schemas
+      <pre><code># 1. Diagnose backend, $PATH install &amp; discover capabilities
+lamx doctor
 lamx list
-lamx guide workflow        # or: cad | hull | sdf | hydro | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | view
+lamx guide workflow        # or: cad | hull | sdf | hydro | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | view
 lamx schema workflow       # emits JSON Schema for workflow.toml
 
 # 2. Validate syntax + $step_id types in &lt;5 ms (no kernel runs)
@@ -515,7 +520,31 @@ TOML</code></pre>
   </div>
 </section>
 
-<section class="band alt" id="recipes">
+<section class="band alt" id="viz">
+  <div class="wrap">
+    <h2>Cross-Platform CFD Visualization &amp; Irregular-Sea Animation</h2>
+    <p>Every 3D flow solver (<code>hullwave.steady</code>, <code>seakeeping.tank</code>, <code>les.*</code>, and <code>interfoam.*</code>) emits canonical <code>VolumeFieldArtifact</code> (<code>.field.json</code> + ParaView XML <code>.vtr</code>), <code>WaveFieldArtifact</code> (<code>.wave.json</code>), and oriented Surface Nets free-surface <code>.stl</code> meshes. The <code>lam-render</code> crate renders publication-grade PNGs, pure-Rust animated PNGs (APNG), split 3D/2D storyboards, and optional <code>ffmpeg</code> MP4 videos directly from <code>lamx</code> on both macOS Metal GPU and headless Linux CPU.</p>
+    <div class="three" style="margin-top: 20px;">
+      <div class="card">
+        <div class="eyebrow">Headless 3D &amp; 2D Renders</div>
+        <h3><code>lamx render</code> (Zero External Deps)</h3>
+        <p><code>render sdf</code> raymarches format-v2 <code>SDFBrick</code> hulls with dynamic <code>WaveFieldArtifact</code> water surfaces (2&times;2 linear HDR SSAA, ACES tone mapping, Fresnel water, waterlines, cutaway/cutcell/zebra modes). <code>render slice</code>, <code>render wave</code>, and <code>render isosurface</code> emit 2D CFD slices (<code>alpha</code>, <code>speed</code>, <code>vorticity</code>, <code>p_rgh</code>, <code>alpha_v</code>), wake heatmaps, and free-surface <code>.stl</code> meshes.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow">In-Loop Irregular-Sea Video</div>
+        <h3>32-Component JONSWAP &amp; 2-DOF</h3>
+        <p><code>seakeeping.tank</code> synthesizes finite-depth directional JONSWAP spectra (<code>--hs</code>, <code>--tp</code>, <code>--spread-deg</code>) with auto-mass free heave &amp; pitch (<code>--free-heave-pitch</code>), tripod-locked camera framing, and zero-dependency streaming to <code>--apng</code>, <code>--storyboard</code> (multi-frame PNG), <code>--frames-dir</code>, or <code>--mp4</code> (via <code>ffmpeg</code>) in <code>3d</code>, <code>slice</code>, or <code>split</code> (3D + 2D VOF) layout.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow">Interactive Windows &amp; ParaView</div>
+        <h3><code>lamx view</code> &amp; <code>.vtr</code> Export</h3>
+        <p>On macOS, <code>lamx view sdf hull.sdf --wave wake.wave.json</code> streams hulls and live wave heightfields directly to <code>Lam Studio</code> over Unix sockets. On any platform, ParaView XML RectilinearGrid <code>.vtr</code> and Surface Nets <code>.stl</code> exports open natively in ParaView or Blender.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="recipes">
   <div class="wrap">
     <h2>Copy-Pasteable End-to-End Recipes</h2>
     <p>Select a workflow below to inspect real multi-solver pipelines tested in <code>//crates/lamx:e2e_slice_test</code> and <code>//crates/lamx:e2e_slice_metal_test</code>.</p>
@@ -524,7 +553,8 @@ TOML</code></pre>
       <button class="tab-btn" role="tab" aria-selected="true" aria-controls="p-codesign" id="t-codesign" onclick="pickTab('codesign')">1. Full Vessel Co-Design (@grad)</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="p-cadcfd" id="t-cadcfd" onclick="pickTab('cadcfd')">2. STEP CAD &rarr; LES &amp; Stretched InterFoam</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="p-amcfoil" id="t-amcfoil" onclick="pickTab('amcfoil')">3. AMC NACA 0009 3D Viscous Hydrofoil Polar</button>
-      <button class="tab-btn" role="tab" aria-selected="false" aria-controls="p-oneoff" id="t-oneoff" onclick="pickTab('oneoff')">4. Standalone CLI One-Liners</button>
+      <button class="tab-btn" role="tab" aria-selected="false" aria-controls="p-irregviz" id="t-irregviz" onclick="pickTab('irregviz')">4. Irregular-Sea CFD Video &amp; Headless Render</button>
+      <button class="tab-btn" role="tab" aria-selected="false" aria-controls="p-oneoff" id="t-oneoff" onclick="pickTab('oneoff')">5. Standalone CLI One-Liners</button>
     </div>
 
     <div class="recipe-panel" id="p-codesign" role="tabpanel" aria-labelledby="t-codesign">
@@ -684,12 +714,86 @@ csv = "amc_naca0009_re1e6.csv"
 # title = "AMC NACA 0009 (Re = 1e6) — CD incl. fairing disk"</code></pre>
     </div>
 
+    <div class="recipe-panel" id="p-irregviz" role="tabpanel" aria-labelledby="t-irregviz" hidden>
+      <div class="recipe-head">
+        <p class="recipe-meta">Bake analytical Wigley SDF &rarr; 32-component directional JONSWAP wave tank with free heave/pitch &rarr; in-loop split 3D+2D APNG animation, storyboard PNG, ParaView <code>.vtr</code>, and standalone <code>render.*</code> frames.</p>
+        <button class="copy-btn" onclick="copyCode('c-irregviz', this)">Copy TOML</button>
+      </div>
+      <pre><code id="c-irregviz">name = "irregular_sea_cfd_animation"
+
+# 1. Bake analytical Wigley hull directly into a format-v2 SDFBrick
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 3.0
+beam = 0.6
+draft = 0.1875
+freeboard = 0.16
+bake_direct_sdf = true
+h_fine = 0.06
+sdf = "wigley_sdf"
+
+# 2. Run 24-component directional JONSWAP sea with auto-mass free heave &amp; pitch,
+#    streaming split 3D raymarch + 2D VOF slice frames into APNG and a 6-panel storyboard PNG
+[[step]]
+op = "seakeeping.tank"
+id = "tank"
+brick = "$hull"
+dx = 0.12
+steps = 120
+u_inf = 1.0
+free_heave_pitch = true
+frame_every = 4
+layout = "split"
+video_width = 512
+video_height = 288
+ssaa = 2
+fps = 12
+apng = "wigley_irregular_sea.apng"
+storyboard = "wigley_storyboard.png"
+vtr = "wigley_final.vtr"
+iso_stl = "free_surface.stl"
+out = "tank_history.table.json"
+[step.irregular_sea]
+hs_m = 0.09
+tp_s = 1.6
+gamma = 3.3
+spread_deg = 20.0
+n_comps = 24
+
+# 3. Render a high-res final-frame 3D hull + wave PNG and 2D centerline VOF slice from in-memory $tank
+[[step]]
+op = "render.sdf"
+id = "hero_3d"
+brick = "$hull"
+wave = "$tank"
+width = 1280
+height = 720
+ssaa = 2
+show_lines = true
+out = "hero_hull_waves.png"
+
+[[step]]
+op = "render.slice"
+id = "centerline_slice"
+field = "$tank"
+scalar = "alpha"
+axis = "y"
+coord = 0.0
+out = "centerline_alpha.png"</code></pre>
+    </div>
+
     <div class="recipe-panel" id="p-oneoff" role="tabpanel" aria-labelledby="t-oneoff" hidden>
       <div class="recipe-head">
         <p class="recipe-meta">Every workflow operation also has a matching standalone subcommand with <code>--json</code> support for interactive shell use.</p>
         <button class="copy-btn" onclick="copyCode('c-oneoff', this)">Copy Commands</button>
       </div>
-      <pre><code id="c-oneoff"># CAD import &amp; SDF baking
+      <pre><code id="c-oneoff"># Install, environment diagnostics &amp; embedded agent skill
+lamx doctor
+lamx skill --install --target agents
+
+# CAD import &amp; SDF baking
 lamx --json cad import hull.3dm -o hull.stl --metres --mirror-y
 lamx --json sdf bake hull.stl -o hull_sdf --h-fine 0.03 --sym-y
 lamx --json sdf inspect hull_sdf --probe 0.0,0.0,-0.15
@@ -699,20 +803,24 @@ lamx --json hydro gz hull.stations.json --disp 0.22 --lcg 0.0 --kg -0.05 --csv g
 lamx --json hydro opt hull.stations.json --zwl 0.0 --check-fd -o opt.stations.json
 
 # Nonlinear hullwave, VLM hydrofoils, VLM propellers &amp; ITTC-78 self-propulsion
-lamx --json hullwave steady hull_sdf --speed 1.8 --free-2dof --grad
+lamx --json hullwave steady hull_sdf --speed 1.8 --free-2dof --grad --wave-out wake
 lamx --json foil opt --span 1.4 --chord 0.18 --depth 0.35 --speed 8.0 --target-lift 2400 --check-fd -o foil.json
 lamx --json prop opt --preset vp1304 --j-adv 1.0 --kt-target 0.28 --vary-camber -o prop_opt.json
 lamx --json prop mesh prop_opt.json -o prop_5blade.stl
 
-# 6-DOF strip-theory RAO, JONSWAP seas, roll co-design &amp; two-phase wave basin
+# 6-DOF strip-theory RAO, JONSWAP seas, roll co-design &amp; irregular-sea animated wave basin
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
 lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
-lamx --json seakeeping tank --brick hull_sdf --steps 100 --speed 1.2 --wave-amp 0.03
+lamx --json seakeeping tank --brick hull_sdf --steps 120 --speed 1.0 --hs 0.09 --tp 1.6 --spread-deg 20 --free-heave-pitch --frame-every 4 --layout split --apng irreg.apng --storyboard storyboard.png --vtr tank.vtr
 
-# 3D Lattice-Boltzmann LES &amp; Two-Phase InterFoam VOF/GCIBM
-lamx --json les tgv --nx 64 --re 1600 --sgs vreman --steps 200
-lamx --json interfoam dambreak --preset marin --dx 0.025 --steps 400
+# 3D Lattice-Boltzmann LES, InterFoam VOF/GCIBM &amp; headless rendering
+lamx --json les tgv --nx 64 --re 1600 --sgs vreman --steps 200 --vtr tgv.vtr
+lamx --json interfoam dambreak --preset marin --dx 0.025 --steps 400 --vtr marin.vtr --field-out marin
 lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6,8 --stretched --csv amc.csv
+lamx --json render sdf hull_sdf --wave wake.wave.json --ssaa 2 --show-lines -o hull_wake.png
+lamx --json render slice marin.field.json --field alpha --axis y --coord 0.0 -o marin_slice.png
+lamx --json render isosurface marin.field.json --field alpha --iso 0.5 -o free_surface.stl
+lamx view sdf hull_sdf --wave wake.wave.json --mode shaded --show-lines
 
 # Native Rust validation &amp; scorecard suites (sub-second CPU + live Metal GPU parity)
 lamx validate list
@@ -722,19 +830,20 @@ lamx validate all --tier fast --bench-gpu</code></pre>
   </div>
 </section>
 
-<section class="band" id="ops">
+<section class="band alt" id="ops">
   <div class="wrap">
-    <h2>All 33 <code>workflow.toml</code> Operations &amp; CLI Equivalents</h2>
+    <h2>All 37 <code>workflow.toml</code> Operations &amp; CLI Equivalents</h2>
     <p>Filter by domain or search by operation name, CLI command, or underlying <code>.lay</code> kernel corpus.</p>
 
     <div class="toolbar">
       <div class="filter-group" role="group" aria-label="Domain filter">
-        <button class="filter-btn" aria-pressed="true" onclick="filterOps('all', this)">All (33)</button>
+        <button class="filter-btn" aria-pressed="true" onclick="filterOps('all', this)">All (37)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('cad', this)">CAD &amp; SDF (4)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('hydro', this)">Hydro &amp; Hull (6)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('wave', this)">Waves, Foils &amp; Prop (9)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('sea', this)">Seakeeping (6)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('cfd', this)">LES &amp; InterFoam (5)</button>
+        <button class="filter-btn" aria-pressed="false" onclick="filterOps('viz', this)">Render &amp; Viz (4)</button>
         <button class="filter-btn" aria-pressed="false" onclick="filterOps('view', this)">Studio Views (4)</button>
       </div>
       <input class="search-input" type="search" id="op-search" placeholder="Search op, CLI, or .lay..." oninput="applyOpFilter()" aria-label="Search workflow operations">
@@ -918,7 +1027,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>lamx seakeeping tank</code></td>
             <td><span class="badge b-gpu">Metal / C99</span></td>
             <td><code>seakeeping.lay</code></td>
-            <td>Runs forward GPU 3D numerical wave-basin simulations with MYC-PLIC VOF, sharp GCIBM format-v2 <code>SDFBrick</code>, Menter <code>k-&omega; SST</code>, 5-level MG / 8-level MG-PCG, and sub-stepped 6-DOF rigid body.</td>
+            <td>Runs forward GPU 3D numerical wave-basin simulations with MYC-PLIC VOF, sharp GCIBM <code>SDFBrick</code>, Menter <code>k-&omega; SST</code>, 5-level MG / 8-level MG-PCG, regular or 32-component directional JONSWAP irregular seas, auto-mass 2-DOF heave/pitch, ParaView <code>.vtr</code>/field/wave export, and in-loop APNG/MP4/split storyboard capture.</td>
           </tr>
           <tr data-dom="cfd">
             <td><code>les.tgv</code></td>
@@ -955,6 +1064,34 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>interfoam.lay</code></td>
             <td>Sweeps 3D water-tunnel viscous hydrofoil polars (<code>amc-naca0009</code>, <code>helmbold-ar4</code>, <code>helmbold-ar6</code>) on stretched grids, reporting <code>C_L</code>, <code>C_{D,p}</code>, <code>C_{D,v}</code>, <code>C_D + disk</code>, and <code>C_M</code> vs Zarruk et al. (2014).</td>
           </tr>
+          <tr data-dom="viz">
+            <td><code>render.sdf</code></td>
+            <td><code>lamx render sdf</code></td>
+            <td><span class="badge b-gpu">Metal / C99</span></td>
+            <td><code>sdf_raymarch.lay</code> / <code>lam-render</code></td>
+            <td>Headless GPU/CPU 3D raymarch of format-v2 <code>SDFBrick</code> hulls with optional dynamic <code>WaveFieldArtifact</code> free surface, 2&times;2 linear HDR SSAA, ACES tone mapping, waterlines, and cutaway/cutcell/zebra/diag shading modes.</td>
+          </tr>
+          <tr data-dom="viz">
+            <td><code>render.slice</code></td>
+            <td><code>lamx render slice</code></td>
+            <td><span class="badge b-cpu">Pure Rust</span></td>
+            <td><code>lam-render</code></td>
+            <td>Renders orthogonal 2D CFD slice PNGs (<code>alpha</code>, <code>speed</code>, <code>u</code>, <code>v</code>, <code>w</code>, <code>p_rgh</code>, <code>phi</code>, <code>vorticity</code>, <code>alpha_v</code>) with <code>viridis</code>/<code>rdbu</code>/<code>water</code>/<code>turbo</code> colormaps and sharp SDF body overlays.</td>
+          </tr>
+          <tr data-dom="viz">
+            <td><code>render.wave</code></td>
+            <td><code>lamx render wave</code></td>
+            <td><span class="badge b-cpu">Pure Rust</span></td>
+            <td><code>lam-render</code></td>
+            <td>Renders top-down free-surface wave elevation <code>&eta;(x,y)</code> heatmaps with centered colorbar and water-surface contour shading from <code>WaveFieldArtifact</code>.</td>
+          </tr>
+          <tr data-dom="viz">
+            <td><code>render.isosurface</code></td>
+            <td><code>lamx render isosurface</code></td>
+            <td><span class="badge b-cpu">Pure Rust</span></td>
+            <td><code>lam-render</code></td>
+            <td>Extracts oriented 3D Surface Nets isosurface <code>.stl</code> meshes (e.g., <code>&alpha; = 0.5</code> VOF free surface) from any <code>VolumeFieldArtifact</code>.</td>
+          </tr>
           <tr data-dom="view">
             <td><code>view.mesh</code></td>
             <td><code>lamx view mesh</code></td>
@@ -967,7 +1104,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>lamx view sdf</code></td>
             <td><span class="badge b-cpu">macOS IPC</span></td>
             <td><code>lamx::stage_client</code></td>
-            <td>Opens or updates an interactive 3D raymarched zero-isosurface <code>SDFBrick</code> window in <code>Lam Studio</code>.</td>
+            <td>Opens or updates an interactive 3D raymarched zero-isosurface <code>SDFBrick</code> window (with optional dynamic <code>--wave</code> free-surface overlay) in <code>Lam Studio</code>.</td>
           </tr>
           <tr data-dom="view">
             <td><code>view.plot</code></td>
@@ -989,7 +1126,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
   </div>
 </section>
 
-<section class="band alt" id="validate">
+<section class="band" id="validate">
   <div class="wrap two">
     <div>
       <h2>Native Rust Validation &amp; Scorecard Runners (<code>lamx validate</code>)</h2>
@@ -1014,7 +1151,7 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
   </div>
 </section>
 
-<section class="band" id="artifacts">
+<section class="band alt" id="artifacts">
   <div class="wrap">
     <h2>Canonical Artifact Contracts (<code>lam-artifacts</code>)</h2>
     <p>Every solver crate reads and writes strongly-typed serde + JSON-Schema artifacts (<code>lamx schema &lt;name&gt;</code> and <code>lamx artifact inspect &lt;path&gt;</code>) with SI units (<code>m</code>, <code>kg</code>, <code>s</code>, <code>N</code>, <code>rad</code>/<code>deg</code> explicit in field names) and body-frame convention <code>+x</code> forward/bow, <code>+y</code> port, <code>+z</code> up, <code>&phi; &lt; 0</code> inside solid.</p>
@@ -1065,33 +1202,54 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><code>lamx schema table</code></td>
             <td>All polar &amp; time-series solvers &rarr; <code>self_prop.solve</code>, <code>view.plot</code>, notebooks &amp; validation scripts</td>
           </tr>
+          <tr>
+            <td><strong>VolumeFieldArtifact</strong></td>
+            <td><code>&lt;stem&gt;.field.json</code> + <code>.bin</code> + optional ParaView <code>.vtr</code></td>
+            <td><code>lamx schema volume-field-meta</code></td>
+            <td><code>seakeeping.tank</code>, <code>les.{tgv,wake}</code>, <code>interfoam.{dambreak,tank}</code> &rarr; <code>render.slice</code>, <code>render.isosurface</code>, ParaView</td>
+          </tr>
+          <tr>
+            <td><strong>WaveFieldArtifact</strong></td>
+            <td><code>&lt;stem&gt;.wave.json</code> + <code>.bin</code></td>
+            <td><code>lamx schema wave-field-meta</code></td>
+            <td><code>hullwave.steady</code>, <code>seakeeping.tank</code>, <code>interfoam.tank</code> &rarr; <code>render.sdf</code>, <code>render.wave</code>, <code>view.sdf</code></td>
+          </tr>
         </tbody>
       </table>
     </div>
   </div>
 </section>
 
-<section class="band alt" id="crates">
+<section class="band" id="crates">
   <div class="wrap">
-    <h2>Bazel Build &amp; Crate Architecture</h2>
-    <p>All Rust crates and generated <code>:&lt;name&gt;_rust</code> kernel libraries build hermetically through Bazel (<code>rules_rust 0.68.1</code>, <code>rustc 1.91.0</code>, edition 2024) using the compiler version pinned in <code>laminate.toml</code>.</p>
+    <h2>Standalone Install, Bazel Build &amp; Crate Architecture</h2>
+    <p>All Rust crates and generated <code>:&lt;name&gt;_rust</code> kernel libraries build hermetically through Bazel (<code>rules_rust 0.68.1</code>, <code>rustc 1.91.0</code>, edition 2024) using the compiler version pinned in <code>laminate.toml</code>. The resulting <code>lamx</code> binary is self-contained (linking only OS system libraries/frameworks) and ships with embedded <code>SKILL.md</code> and relocatable validation baselines.</p>
 
     <div class="two" style="margin-top: 18px;">
       <div>
-        <h3>Build, Run &amp; Test Commands</h3>
-        <pre><code># Build the unified CLI binary (release / -O3 C99 + opt Rust)
-bazel build --compilation_mode=opt //crates/lamx:lamx
+        <h3>Install onto <code>$PATH</code>, Build &amp; Test</h3>
+        <pre><code># Build &amp; install standalone lamx + validation data to ~/.local/bin/lamx
+bazel run -c opt //:install_lamx -- --install-skill agents
 
-# Run a workflow directly via Bazel
-bazel run --compilation_mode=opt //crates/lamx:lamx -- \
-  --json run path/to/study.workflow.toml
+# Or build a deterministic relocatable tarball (bin/lamx + share/lamx/)
+bazel build -c opt //:lamx_dist
+
+# Verify standalone installation, GPU/CPU backend &amp; optional tools from any directory
+lamx doctor
+lamx skill --install --target claude   # agents | claude | gemini | all
+
+# Run a workflow directly via Bazel without installing
+bazel run -c opt //:lamx -- --json run path/to/study.workflow.toml
 
 # Run all crate unit tests + end-to-end CPU &amp; Apple Metal GPU workflows
 bazel test --compilation_mode=opt \
+  //crates/lam-artifacts:lam_artifacts_test \
   //crates/lam-cad:lam_cad_test \
   //crates/lam-hullwave:lam_hullwave_test \
   //crates/lam-seakeeping:lam_seakeeping_test \
   //crates/lam-cfd:lam_cfd_test \
+  //crates/lam-render:lam_render_test \
+  //crates/lam-render:lam_render_metal_test \
   //crates/lam-validate:lam_validate_test \
   //crates/lam-validate:lam_validate_metal_test \
   //crates/lamx:e2e_slice_test \
@@ -1114,7 +1272,7 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-artifacts</code> &amp; <code>lam-opt</code></td>
-                <td>Canonical serde + JSON-Schema artifacts (<code>.stl</code>, format-v2 <code>SDFBrick</code>, stations, VBS hulls, tables) and projected L-BFGS-B + central-FD <code>@grad</code> verifier</td>
+                <td>Canonical serde + JSON-Schema artifacts (<code>.stl</code>, format-v2 <code>SDFBrick</code>, <code>VolumeFieldArtifact</code>, <code>WaveFieldArtifact</code>, ParaView <code>.vtr</code>, pure-Rust PNG/APNG, tables) and projected L-BFGS-B + central-FD <code>@grad</code> verifier</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-cad</code> &amp; <code>lam-sdf</code></td>
@@ -1130,19 +1288,23 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-seakeeping</code></td>
-                <td>6-DOF STF strip-theory RAOs &amp; JONSWAP irregular seas <code>@grad</code>, hull + bilge-keel roll co-design, Revolve <code>@grad</code> FSI, and forward GPU wave basin</td>
+                <td>6-DOF STF strip-theory RAOs &amp; JONSWAP irregular seas <code>@grad</code>, hull + bilge-keel roll co-design, Revolve <code>@grad</code> FSI, and forward GPU wave basin (with 32-component JONSWAP &amp; in-loop frame capture)</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-cfd</code></td>
                 <td>Single-phase HRR D3Q19 LES wakes/TGV, two-phase stretched sharp-GCIBM <code>k-&omega; SST</code> InterFoam, cavitation, and 3D viscous hydrofoil polars</td>
               </tr>
               <tr>
+                <td><code>//crates/lam-render</code></td>
+                <td>Cross-platform GPU/CPU 3D SDF + wave-field raymarching, 2D CFD slices, wave heatmaps, oriented Surface Nets <code>.stl</code>, pure-Rust APNG/storyboard &amp; <code>ffmpeg</code> MP4 video writer</td>
+              </tr>
+              <tr>
                 <td><code>//crates/lam-validate</code></td>
-                <td>Native Rust empirical &amp; analytical validation suites (<code>strip</code>, <code>self_propulsion</code>, <code>hullwave_vlm_grad</code>, <code>hydro_m1</code>) with 1-to-1 <code>scorecard.py</code> JSON parity</td>
+                <td>Native Rust empirical &amp; analytical validation suites (<code>strip</code>, <code>self_propulsion</code>, <code>hullwave_vlm_grad</code>, <code>hydro_m1</code>) with 1-to-1 <code>scorecard.py</code> JSON parity and relocatable <code>share/lamx</code> discovery</td>
               </tr>
               <tr>
                 <td><code>//crates/lamx</code></td>
-                <td>Unified CLI binary, single-process <code>workflow.toml</code> runner with in-memory <code>$step_id</code> DAGs, embedded guides/schemas, and Lam Studio socket client</td>
+                <td>Unified CLI binary, single-process <code>workflow.toml</code> runner with in-memory <code>$step_id</code> DAGs, embedded <code>SKILL.md</code> / guides / schemas, <code>lamx doctor</code>, distribution tarball, and Lam Studio socket client</td>
               </tr>
             </tbody>
           </table>
