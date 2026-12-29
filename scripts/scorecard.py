@@ -810,22 +810,44 @@ def _md_cell(text: str) -> str:
     return " ".join(text.splitlines()).replace("|", r"\|")
 
 
+def _e4_bound(c: dict) -> str:
+    """Format deterministic numerical bias bounds E4 (Roache GCI / grid-shift spread)."""
+    parts: list[str] = []
+    units = c.get("units", "")
+    for key, tag in (("e4_gci", "GCI"), ("e4_shift_spread", "shift")):
+        val = c.get(key)
+        if val is None:
+            continue
+        if c["kind"] == "rel":
+            parts.append(f"{tag} ±{_num(100 * val)}%")
+        elif units == "%":
+            parts.append(f"{tag} ±{_num(val)}%")
+        elif c["kind"] == "abs" and units:
+            parts.append(f"{tag} ±{_num(val)} {units}")
+        else:
+            parts.append(f"{tag} ±{_num(val)}")
+    return "; ".join(parts)
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
     mixed_vv = len({_check_vv(c) for c in checks}) > 1
     plain = [c for c in checks if not c.get("variant")]
     if plain:
-        if mixed_vv:
-            out += ["| Check | V&V | Measured | Reference | Error | Target | |", "|---|---|---:|---:|---:|---:|---|"]
-        else:
-            out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
+        has_e4 = any(c.get("e4_gci") is not None or c.get("e4_shift_spread") is not None for c in plain)
+        cols = ["Check"] + (["V&V"] if mixed_vv else []) + ["Measured", "Reference", "Error", "Target"] + (["E4 bound"] if has_e4 else []) + [""]
+        align = ["---"] + (["---"] if mixed_vv else []) + ["---:", "---:", "---:", "---:"] + (["---:"] if has_e4 else []) + ["---"]
+        out += ["| " + " | ".join(cols) + " |", "|" + "|".join(align) + "|"]
         for c in plain:
             units = f" {c['units']}" if c.get("units") else ""
+            row = [_md_cell(c["label"])]
             if mixed_vv:
-                vv_cell = reg.VV_SHORT[_check_vv(c)]
-                out.append(f"| {_md_cell(c['label'])} | {vv_cell} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
-            else:
-                out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
+                row.append(reg.VV_SHORT[_check_vv(c)])
+            row += [f"{_num(c.get('measured'))}{units}", _num(c.get("reference")), _err(c), _target(c)]
+            if has_e4:
+                row.append(_e4_bound(c))
+            row.append(_MARK[c["status"]])
+            out.append("| " + " | ".join(row) + " |")
     groups = _variant_groups(checks)
     if groups:
         variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))
@@ -851,7 +873,9 @@ def _check_table(checks: list[dict]) -> list[str]:
                 elif c.get("measured") is None:
                     cells.append("**failed**")
                 else:
-                    text = f"{_num(c['measured'])} ({_err(c)})" if _err(c) else _num(c["measured"])
+                    e4 = _e4_bound(c)
+                    meta = ", ".join(p for p in (_err(c), e4) if p)
+                    text = f"{_num(c['measured'])} ({meta})" if meta else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
             if mixed_vv:

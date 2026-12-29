@@ -48,13 +48,15 @@ def test_check_scoring() -> None:
     assert reg.bound("a", "a", 0.9, ">=", 1.0).status == "miss"
     assert reg.bound("a", "a", 1.2, ">=", 1.0).status == "met"
     assert reg.bound("a", "a", 0.04, "<=", 0.05).status == "met"
-    j = reg.rel("x.y", "label", 1.23456789, 1.0, 0.1, variant="SST", units="N").to_json()
+    j = reg.rel("x.y", "label", 1.23456789, 1.0, 0.1, variant="SST", units="N", e4_gci=0.0123456, e4_shift_spread=0.0025).to_json()
     assert j["measured"] == 1.23457 and j["status"] == "miss" and j["variant"] == "SST" and j["op"] == "<="
+    assert j["e4_gci"] == 0.0123456 and j["e4_shift_spread"] == 0.0025
     assert j["vv"] == reg.VV_VALIDATION
     assert reg.rel("c", "c", 1.0, 1.0, 0.1, ref=reg.REF_CROSS).to_json()["vv"] == reg.VV_CODE
     assert reg.bound("s", "s", 2.0, ">=", 1.0, ref=reg.REF_ANALYTIC, vv=reg.VV_SOLUTION).to_json()["vv"] == reg.VV_SOLUTION
     assert "target" not in reg.info("i", "i", 1.0).to_json()
-    print("  [PASS] check scoring: rel / abs / bound, sign convention, ties, missing values, V&V tags")
+    assert "e4_gci" not in reg.info("i", "i", 1.0).to_json()
+    print("  [PASS] check scoring: rel / abs / bound, sign convention, ties, missing values, V&V tags, E4 bounds")
 
 
 def test_registry_is_complete() -> None:
@@ -186,9 +188,14 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert "fine" not in gaps and "note" not in gaps and "cross ok" not in gaps
     assert "+17.0%" in md and "±15%" in md and "≥ 1" in md
     # A miss that would round onto its target is printed with enough digits to show it is a miss, and pipes are escaped.
-    near = suite("near", [reg.rel("n", "near | pipe", 115.02, 100.0, 0.15)])
+    near = suite("near", [
+        reg.rel("n", "near | pipe", 115.02, 100.0, 0.15, e4_gci=0.012, e4_shift_spread=0.003),
+        reg.rel("v.sa", "variant e4", 102.0, 100.0, 0.15, variant="SA", e4_gci=0.005),
+    ])
     near_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
+    assert "| E4 bound |" in near_md and "GCI ±1.2%; shift ±0.3%" in near_md, near_md
+    assert "GCI ±0.5%" in near_md, near_md
     # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema v1 fails clearly in render().
     bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
     bad_sum = sc.summarize([bad_suite])
@@ -198,7 +205,7 @@ def test_render_orders_gaps_and_is_stable() -> None:
         raise AssertionError("expected ValueError for schema 1")
     except ValueError as e:
         assert "scorecard.py score" in str(e), e
-    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows & invalid vv guarded")
+    print("  [PASS] render: deterministic, V&V split summary, gap list sorted by overshoot, info rows, invalid vv & E4 column")
 
 
 def test_diff_keeps_suites_apart() -> None:

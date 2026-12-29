@@ -18,16 +18,16 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics |  | 3 / 3 |  |
 | `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels |  | 1 / 1 |  |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 20 | 6 / 6 | 1 / 1 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 20 | 6 / 6 | 6 / 6 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  |  |
 | `lam_seakeeping` strip theory | 3 / 3 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
-| `lam_les` — single-phase LBM | 4 / 6 |  |  |
-| `lam_interfoam` — two-phase viscous | 52 / 59 | 6 / 6 |  |
-| `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 |  |
-| **All verification** | **93 / 103** | **29 / 43** | **2 / 2** |
+| `lam_les` — single-phase LBM | 4 / 6 |  | 4 / 4 |
+| `lam_interfoam` — two-phase viscous | 52 / 59 | 6 / 6 | 6 / 6 |
+| `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
+| **All verification** | **93 / 103** | **29 / 43** | **23 / 23** |
 
-Verification suites — Code verification: 25 ran clean; Solution verification: 1 failed.
+Verification suites — Code verification: 25 ran clean; Solution verification: 1 ran clean, 1 failed.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -46,7 +46,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 16 ran clean.
 
-All suites combined: 41 ran clean, 1 failed.
+All suites combined: 42 ran clean, 1 failed.
 
 ## Suites
 
@@ -96,6 +96,7 @@ All suites combined: 41 ran clean, 1 failed.
 | [seakeeping_6dof](#seakeeping_6dof) | Code verif. | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
 | [seakeeping_fsi](#seakeeping_fsi) | Code verif. | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
 | [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 | 2026-12-29 at `a86d6e9`+ |
+| [solution_verification](#solution_verification) | Solution verif. | `scripts/validate_solution_verification.py` | ran | 17 s | 13 / 0 | 21 / 21 | 2026-12-29 at `3d9e22b`+ |
 
 ## Pipelines compared
 
@@ -206,7 +207,7 @@ Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towin
 
 `python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | Series 60 C_B = 0.60 displaced volume | Empirical val. | 0.1178 m³ | 0.1208 | -2.5% | ±5% | met |
 | ITTC S-175 displaced volume (reference: Capytaine mesh) | Code verif. | 2.341e+04 m³ | 2.397e+04 | -2.3% | ±5% | met |
@@ -369,7 +370,7 @@ Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification). *(Primary c
 
 `python3 scripts/validate_hummingbird.py --all --backend metal --json-out validation/results/scorecard/raw/hummingbird.json`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | HB-1 demihull displaced volume, relative error vs OpenFOAM mesh | 0.03651 |  |  | ≤ 0.05 | met |
 | HB-1 LCB, relative error vs OpenFOAM mesh | 0.000165 |  |  | ≤ 0.05 | met |
@@ -451,7 +452,7 @@ M6 clipped-surface quadrature, WLS and wet-to-dry transom. *(Primary category: *
 
 `python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | Clipped-surface submerged sphere volume | Code verif. | 0.06519 m³ | 0.06545 | -0.4% | ±5% | met |
 | Clipped-surface half-submerged sphere volume | Code verif. | 0.03259 m³ | 0.03272 | -0.4% | ±5% | met |
@@ -499,7 +500,7 @@ M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique. *(Primary 
 
 `python3 scripts/validate_hullwave_cad_seakeeping.py`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | DTMB 5415 free roll period, Fn = 0.138 | 1.663 s | 1.678 | -0.9% | ±5% | met |
 | KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | +45.2% | ±10% | **miss** |
@@ -524,7 +525,7 @@ Wadlin 1955 submerged foil and 2026 catamaran Hull Vane. *(Primary category: **E
 
 `python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method) | Code verif. | 0.9916 | 0.9949 | -0.3% | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | Code verif. | 0.9685 | 0.9848 | -1.7% | ±10% | met |
@@ -599,7 +600,7 @@ JBC Case 1.5a self-propulsion point and actuator disk. *(Primary category: **Emp
 
 `python3 scripts/validate_self_propulsion.py --bench-gpu`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | JBC Case 1.5a self-propulsion point: shaft speed | Empirical val. | 7.837 rps | 7.8 | +0.5% | ±15% | met |
 | JBC Case 1.5a self-propulsion point: K_T | Empirical val. | 0.2178 | 0.217 | +0.4% | ±15% | met |
@@ -612,7 +613,7 @@ JBC Case 1.5a self-propulsion point and actuator disk. *(Primary category: **Emp
 
 `python3 scripts/validate_seakeeping_strip.py --bench-gpu`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | Wigley IV heave RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0498 | 0.17 | -70.7% | ±10% | **miss** |
 | Wigley IV pitch RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0587 | 0.1275 | -54.0% | ±10% | **miss** |
@@ -667,12 +668,12 @@ LeVeque 3D swirl advection, 64-128 cubed. *(Primary category: **Code verificatio
 
 `python3 scripts/run_vof_convergence.py`
 
-| Check | V&V | Measured | Reference | Error | Target | |
-|---|---|---:|---:|---:|---:|---|
-| swirl (plic_myc_wy): shape error | Code verif. | 0.00412 |  |  | ≤ 0.05 | met |
-| swirl (plic_myc_wy): interface thickness (cells) | Code verif. | 0.765 |  |  | ≤ 1 | met |
-| swirl (plic_myc_wy): volume drift | Code verif. | 6.32e-06 |  |  | ≤ 0.001 | met |
-| swirl (plic_myc_wy): convergence order | Solution verif. | 2.032 |  |  | ≥ 1 | met |
+| Check | V&V | Measured | Reference | Error | Target | E4 bound |  |
+|---|---|---:|---:|---:|---:|---:|---|
+| swirl (plic_myc_wy): shape error | Code verif. | 0.00412 |  |  | ≤ 0.05 | GCI ±0.01084 | met |
+| swirl (plic_myc_wy): interface thickness (cells) | Code verif. | 0.765 |  |  | ≤ 1 |  | met |
+| swirl (plic_myc_wy): volume drift | Code verif. | 6.32e-06 |  |  | ≤ 0.001 |  | met |
+| swirl (plic_myc_wy): convergence order | Solution verif. | 2.032 |  |  | ≥ 1 |  | met |
 
 ### les_tgv
 
@@ -680,14 +681,14 @@ Taylor-Green vortex Re=1600 vs spectral DNS. *(Primary category: **Code verifica
 
 `python3 scripts/run_les_taylor_green.py`
 
-| Check | Measured | Reference | Error | Target | |
-|---|---:|---:|---:|---:|---|
-| vreman_les: energy RMSE / E0 | 0.01393 |  |  | ≤ 0.02 | met |
-| vreman_les: peak dissipation error | 0.08753 |  |  | ≤ 0.1 | met |
-| vreman_les: energy RMSE / no-model RMSE | 1.563 |  |  | ≤ 1 | **miss** |
-| wale_les: energy RMSE / E0 | 0.0134 |  |  | ≤ 0.02 | met |
-| wale_les: peak dissipation error | 0.08534 |  |  | ≤ 0.1 | met |
-| wale_les: energy RMSE / no-model RMSE | 1.504 |  |  | ≤ 1 | **miss** |
+| Check | Measured | Reference | Error | Target | E4 bound |  |
+|---|---:|---:|---:|---:|---:|---|
+| vreman_les: energy RMSE / E0 | 0.01393 |  |  | ≤ 0.02 | GCI ±0.03794 | met |
+| vreman_les: peak dissipation error | 0.08753 |  |  | ≤ 0.1 | GCI ±0.02697 | met |
+| vreman_les: energy RMSE / no-model RMSE | 1.563 |  |  | ≤ 1 |  | **miss** |
+| wale_les: energy RMSE / E0 | 0.0134 |  |  | ≤ 0.02 | GCI ±0.03413 | met |
+| wale_les: peak dissipation error | 0.08534 |  |  | ≤ 0.1 | GCI ±0.03104 | met |
+| wale_les: energy RMSE / no-model RMSE | 1.504 |  |  | ≤ 1 |  | **miss** |
 
 ### les_tandem
 
@@ -711,7 +712,7 @@ Stokes wave retention and SPHERIC Test 2 / MARIN dam break. *(Primary category: 
 
 `python3 scripts/run_interfoam_les_validation.py --suite all --include-plic`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | SA: Stokes amplitude loss | Code verif. | 0.1887 |  |  | ≤ 0.05 | **miss** |
 | SA: MARIN P1 peak error (25 ms average) | Empirical val. | 0.1357 |  |  | ≤ 0.1 | **miss** |
@@ -773,7 +774,7 @@ U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil. *(Primary
 
 `python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | Code verif. | 0.3486 | 0.3389 | +2.9% | ±3% | met |
 | Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | Code verif. | 0.4064 | 0.3952 | +2.8% | ±3% | met |
@@ -863,7 +864,7 @@ Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS
 
 `python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | DARPA SUBOFF AFF-1 rest buoyancy | Code verif. | 6878 N | 6859 | +0.3% | ±1% | met |
 | Series 60 C_B = 0.60 rest buoyancy | Code verif. |  |  | +0.3% | ±1% | met |
@@ -942,7 +943,7 @@ Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Pr
 
 `python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 2° | Empirical val. | 0.155 | 0.17 | -8.8% | ±10% | met |
 | NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 4° | Empirical val. | 0.3099 | 0.34 | -8.9% | ±10% | met |
@@ -1005,7 +1006,7 @@ Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep 
 
 `python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | DARPA SUBOFF AFF-1 rest buoyancy, stretched grid | Code verif. | 6862 N | 6859 | +0.0% | ±1% | met |
 | DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09818 | 0.074 | +32.7% | ±15% | **miss** |
@@ -1033,7 +1034,7 @@ Journée 1992 Wigley IV head waves, deep water, dx = 3.75 cm. *(Primary category
 
 `python3 scripts/validate_seakeeping_journee.py --strict`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | heave RAO vs Journée IV EFD, lambda/L=1.00 | 0.0459 |  |  | ≤ 0.1 | met |
 | pitch RAO vs Journée IV EFD, lambda/L=1.00 | 0.07493 |  |  | ≤ 0.1 | met |
@@ -1053,7 +1054,7 @@ Hydrostatics, roll decay and coarse Wigley IV sweep vs strip theory. *(Primary c
 
 `python3 scripts/run_seakeeping_waves.py --run-gpu`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | buoyancy | 0.01982 |  |  | ≤ 0.01 | **miss** |
 | roll stiffness C44 | 0.01867 |  |  | ≤ 0.05 | met |
@@ -1074,7 +1075,7 @@ JONSWAP head sea, 60 s. *(Primary category: **Code verification**)*
 
 `python3 scripts/run_seakeeping_irregular.py --tank head`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | Head-sea tank: midship H_s / target H_s | 0.9656 | 1 | -3.4% | ±5% | met |
 
@@ -1084,7 +1085,7 @@ JONSWAP oblique and short-crested seas, 4-wall basin. *(Primary category: **Code
 
 `python3 scripts/run_seakeeping_irregular.py --tank basin`
 
-| Check | Measured | Reference | Error | Target | |
+| Check | Measured | Reference | Error | Target |  |
 |---|---:|---:|---:|---:|---|
 | long_180: midship H_s / target H_s | 0.9656 | 1 | -3.4% | ±5% | met |
 | long_135: midship H_s / target H_s | 0.957 | 1 | -4.3% | ±5% | met |
@@ -1112,7 +1113,7 @@ Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency 
 
 `python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json`
 
-| Check | V&V | Measured | Reference | Error | Target | |
+| Check | V&V | Measured | Reference | Error | Target |  |
 |---|---|---:|---:|---:|---:|---|
 | interfoam uniform periodic projection MMS: pressure observed order p~ | Code verif. | 2 |  |  | ≥ 1.8 | met |
 | interfoam uniform periodic projection MMS: velocity observed order p~ | Code verif. | 1.996 |  |  | ≥ 1.8 | met |
@@ -1155,3 +1156,33 @@ Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency 
 | interfoam stretched 3-offset GCIBM sphere buoyancy mean rel error | Code verif. | 0.01802 |  |  | ≤ 0.03 | met |
 | interfoam stretched 3-offset GCIBM sphere buoyancy shift spread | Code verif. | 0.00148 |  |  | ≤ 0.03 | met |
 | interfoam 3-offset GCIBM sphere running drag shift spread | Code verif. | 0.07974 |  |  |  | — |
+
+### solution_verification
+
+Formal 3-grid solution verification (p~, mixed extrapolation, Roache GCI E4, iterative & temporal sensitivity). *(Primary category: **Solution verification**)*
+
+`python3 scripts/validate_solution_verification.py --backend c --json-out validation/results/scorecard/raw/solution_verification.json`
+
+| Check | Measured | Reference | Error | Target | E4 bound |  |
+|---|---:|---:|---:|---:|---:|---|
+| lam_hullwave sphere dipole integral I_z (h = 0.015 m) | 0.04174 | 0.04189 | -0.3% | ±2% | GCI ±0.8521% | met |
+| lam_hullwave sphere dipole I_z 3-grid observed order p~ | 2.413 |  |  | ≥ 1.5 |  | met |
+| lam_hullwave cut-cell Laplace L2 error (h = 0.015 m) | 0.001966 |  |  | ≤ 0.01 | GCI ±0.002206 | met |
+| lam_hullwave cut-cell Laplace L2 3-grid observed order p~ | 2.316 |  |  | ≥ 1.5 |  | met |
+| lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8) | 3.89e-08 |  |  | ≤ 0.0001 |  | met |
+| lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS | 0.1236 | 0.1239 | -0.2% | ±2% | GCI ±0.4086% | met |
+| lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3) | 2.141 |  |  | ≥ 1.5 |  | met |
+| lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS | 0.5526 | 0.5687 | -2.8% | ±5% | GCI ±13.19% | met |
+| lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3) | 1.347 |  |  | ≥ 1 |  | met |
+| lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.012 | 1 | +1.2% | ±5% | GCI ±10.86% | met |
+| lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.1086 |  |  | ≤ 0.15 |  | met |
+| lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.05085 |  |  | ≤ 0.15 |  | met |
+| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  | ≤ 0.02 |  | met |
+| lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001184 |  |  | ≤ 0.02 |  | met |
+| lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.23e-05 |  |  | ≤ 0.0001 |  | met |
+| lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9662 | 1 | -3.4% | ±5% | GCI ±3.667% | met |
+| lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03667 |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.05041 |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000928 |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping max VOF volume drift across grids & sensitivity runs | 4.63e-05 |  |  | ≤ 0.0001 |  | met |
