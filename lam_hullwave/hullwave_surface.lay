@@ -1149,6 +1149,9 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   augShape:       Buf[I32, NQ240],
   h:              T,
   radiusFactor:   T,
+  xG:             Vec3[T],
+  pivot:          Vec3[T],
+  quat:           Quat2x2[Complex[T]],
   demihullOffset: T,
   dims:           (I32, I32, I32),
 ): View[HwWlsResult[F64], NQ] = {
@@ -1158,6 +1161,14 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   val h64 = h.toF64
   val rf64 = radiusFactor.toF64
   val demi64 = demihullOffset.toF64.max(0.0)
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val rot = hwBodyToWorldRot(quat)
+  val eY = rot.mulVec(Vec3(zeroT, oneT, zeroT)).toF64
+  val cg64 = xG.toF64
+  val yBodyOff = pivot.y.toF64 - (cg64.x * eY.x + cg64.y * eY.y + cg64.z * eY.z)
+  val hasDemi = demi64 > 1.0e-9
+  val checkRollZ = eY.z.abs > 1.0e-9
   val hiX = select(nx > 1, nx - 1, 0)
   val hiY = select(ny > 1, ny - 1, 0)
   val hiZ = select(nz > 1, nz - 1, 0)
@@ -1250,8 +1261,11 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val e2R = e2 * invR
       val gR = gB * rScale
       val zOff = -h64 - xb.z
-      val yCenter = if (demi64 > 1.0e-9) { select(xb.y >= 0.0, demi64, -demi64) } else { 0.0 }
-      val ybRel = xb.y - yCenter
+      val ybBody = xb.x * eY.x + xb.y * eY.y + xb.z * eY.z + yBodyOff
+      val nbBodyY = e3.x * eY.x + e3.y * eY.y + e3.z * eY.z
+      val checkOwn = nbBodyY.abs > 0.25
+      val yCenter = if (hasDemi) { select(ybBody >= 0.0, demi64, -demi64) } else { 0.0 }
+      val ybRel = ybBody - yCenter
       val ixC = if (tx > 0.5) { ix + 1 } else { ix }
       val iyC = if (ty > 0.5) { iy + 1 } else { iy }
       val izC = if (tz > 0.5) { iz + 1 } else { iz }
@@ -1259,39 +1273,47 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       // Nested 7x7x7 monomial-moment accumulation with collapsed scalar guards (3 phi-merges total)
       val mom = (0 until 7).foldLeft(hwZeroWlsMom15()) { (accX, ox) =>
         val ii = ixC + ox - 3
-        val (okX, dx, dx2) = if (ii >= 0 && ii < nx) {
-          val d = x(ii).toF64 - xb.x
+        val (okX, xVal, dx, dx2) = if (ii >= 0 && ii < nx) {
+          val xv = x(ii).toF64
+          val d = xv - xb.x
           val dn = d * invRx
           val d2 = dn * dn
-          (d2 < rMax2, d, d2)
+          (d2 < rMax2, xv, d, d2)
         } else {
-          (false, 0.0, 0.0)
+          (false, 0.0, 0.0, 0.0)
         }
         if (okX) {
           val colX = ii * nyz
           val ijX = ii * ny
+          val yOffX = xVal * eY.x + yBodyOff
           (0 until 7).foldLeft(accX) { (accY, oy) =>
             val jj = iyC + oy - 3
-            val (okY, dy, dxy2) = if (jj >= 0 && jj < ny) {
+            val (okY, yOffXY, dy, dxy2) = if (jj >= 0 && jj < ny) {
               val yVal = y(jj).toF64
-              val yRel = yVal - yCenter
-              // Per-demihull stern/skeg & tunnel centerplane guard: on lateral hull faces (|nb.y| > 0.25),
-              // reject fluid nodes across this demihull's centerplane `y = yCenter` (`ybRel * yRel < 0 &&
-              // nb.y * yRel < 0`) so thin bows/sterns/skegs never fit smooth polynomials across an
-              // inboard-tunnel vs outboard jump, and for catamarans (`demihullOffset > 0`) also reject
-              // nodes outboard of the opposite demihull's centerplane `y = -yCenter`.
-              val crossOwn = (nb.y.abs > 0.25) && (ybRel * yRel < -1.0e-9) && (nb.y * yRel < -1.0e-9)
-              val crossOpp = (demi64 > 1.0e-9) && (yCenter * (yVal + yCenter) < -1.0e-9)
-              if (crossOwn || crossOpp) {
-                (false, 0.0, 0.0)
+              val yXY = yOffX + yVal * eY.y
+              // Exact 6-DOF body-frame per-demihull centerplane guard:
+              // `yBody(p) = eY . (p - xG) + pivot.y` (`eY = R * (0, 1, 0)`).
+              // When zero roll (`|eY.z| <= 1e-9`), `yBody` is constant along each `(ii, jj)` column,
+              // so `crossOwn` and `crossOpp` prune the entire column here; under nonzero roll
+              // (`checkRollZ`), the exact 3D plane test runs per node inside the `oz` loop below.
+              val rejectCol = if (!checkRollZ) {
+                val yRel = yXY - yCenter
+                val crossOwn = checkOwn && (ybRel * yRel < -1.0e-9) && (nbBodyY * yRel < -1.0e-9)
+                val crossOpp = hasDemi && (yCenter * (yXY + yCenter) < -1.0e-9)
+                crossOwn || crossOpp
+              } else {
+                false
+              }
+              if (rejectCol) {
+                (false, 0.0, 0.0, 0.0)
               } else {
                 val d = yVal - xb.y
                 val dn = d * invRy
                 val d2 = dx2 + dn * dn
-                (d2 < rMax2, d, d2)
+                (d2 < rMax2, yXY + xb.z * eY.z, d, d2)
               }
             } else {
-              (false, 0.0, 0.0)
+              (false, 0.0, 0.0, 0.0)
             }
             if (okY) {
               val ij = ijX + jj
@@ -1306,7 +1328,16 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
                 val (okZ, w, dz, zp, phiNode) = if (kk >= 0 && kk < nz) {
                   val dzv = baseZ + sig(kk).toF64 * dCol
                   val dnv = dnXY + dzv * e3.z
-                  if (dnv > 0.0) {
+                  val rejectNode = if (checkRollZ) {
+                    val yNode = yOffXY + dzv * eY.z
+                    val yRelN = yNode - yCenter
+                    val crossOwnN = checkOwn && (ybRel * yRelN < -1.0e-9) && (nbBodyY * yRelN < -1.0e-9)
+                    val crossOppN = hasDemi && (yCenter * (yNode + yCenter) < -1.0e-9)
+                    crossOwnN || crossOppN
+                  } else {
+                    false
+                  }
+                  if (dnv > 0.0 && !rejectNode) {
                     val dzn = dzv * invRz
                     val r2 = dxy2 + dzn * dzn
                     if (r2 < rMax2) {
@@ -1894,11 +1925,15 @@ kernel def hw_wls_eval_f32[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   augShape:       Buf[I32, NQ240],
   h:              F32,
   radiusFactor:   F32,
+  xG:             Vec3[F32],
+  pivot:          Vec3[F32],
+  quat:           Quat2x2[Complex[F32]],
   demihullOffset: F32,
   dims:           (I32, I32, I32),
 ): Buf[HwWlsResult[F32], NQ] = {
   hwWlsEvalView[F32, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, demihullOffset, dims,
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor,
+    xG, pivot, quat, demihullOffset, dims,
   ).map { r =>
     HwWlsResult(r.phiVal.toF32, r.gradPhi.toF32, r.hessN.toF32, r.hessDiag.toF32, r.hessOff.toF32, r.ok)
   }.toBuf
@@ -1917,11 +1952,15 @@ kernel def hw_wls_eval_f64[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   augShape:       Buf[I32, NQ240],
   h:              F64,
   radiusFactor:   F64,
+  xG:             Vec3[F64],
+  pivot:          Vec3[F64],
+  quat:           Quat2x2[Complex[F64]],
   demihullOffset: F64,
   dims:           (I32, I32, I32),
 ): Buf[HwWlsResult[F64], NQ] = {
   hwWlsEvalView[F64, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
-    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, demihullOffset, dims,
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor,
+    xG, pivot, quat, demihullOffset, dims,
   ).toBuf
 }
 

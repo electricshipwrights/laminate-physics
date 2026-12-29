@@ -41,7 +41,7 @@ from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel_modules
 from sdf_brick_py import read_two_level_brick_laminate
-from stretched_grid import make_stretched_axis, make_stretched_grid_3d
+from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
 
 GRAV = 9.81
 RHO_W = 1000.0
@@ -71,6 +71,9 @@ class HullCaseSpec:
     water_depth: float
     z_cg0: float = 0.0
     brick_forward: str = "-x"  # canonical validation/bricks/* convention
+    demihull_offset: float = 0.0  # s / 2 for symmetric catamarans (0 for monohulls)
+    tris_demi: np.ndarray | None = None  # optional HullWave (+x advance) demihull mesh for surface steady solver
+    brick_hw: dict[str, Any] | None = None  # optional +x-forward brick for MetalSurfaceSteadySolver when brick_forward == "-x"
     efd: dict[str, float] = dataclasses.field(default_factory=dict)
 
 
@@ -632,8 +635,14 @@ def build_stretched_vof_tank_grid(
     ny_sp: int = 8,
     n_lo_x: int | None = None,
     n_hi_z: int | None = None,
+    demihull_offset: float = 0.0,
 ) -> dict[str, Any]:
-    """Construct a rectilinear stretched VOF tank grid + 4-wall sponge `bc` mask."""
+    """Construct a rectilinear stretched VOF tank grid + 4-wall sponge `bc` mask.
+
+    When `demihull_offset > 0` (symmetric catamaran), clusters fine transverse cells around
+    both demihulls `y = +-demihull_offset` via `make_dual_focus_axis` with an even tunnel cell
+    count so the symmetry centerplane `y = 0` sits on an exact cell face.
+    """
     n_fine_x = max(1, int(round((fine_x_hi - fine_x_lo) / dx_core)))
     rem_x = max(0, nx - n_fine_x)
     n_lo_x_eff = min(n_lo_x if n_lo_x is not None else max(2, (rem_x * 2) // 5), max(0, rem_x - 2)) if rem_x >= 4 else rem_x // 2
@@ -643,7 +652,54 @@ def build_stretched_vof_tank_grid(
     n_hi_z_eff = min(n_hi_z if n_hi_z is not None else max(2, rem_z // 4), max(0, rem_z - 2)) if rem_z >= 4 else rem_z // 2
 
     cx, wx, fx = make_stretched_axis(nx, fine_x_lo, fine_x_hi, dx_core, n_lo=n_lo_x_eff, max_ratio=1.14)
-    cy, wy, fy = make_stretched_axis(ny, -fine_y_half, fine_y_half, dy_core, max_ratio=1.16, snap_face=0.0)
+    y_demi = abs(float(demihull_offset))
+    if y_demi > 1.0e-6:
+        # Dual-focus transverse axis: symmetric fine windows around y = +-y_demi with even
+        # tunnel cells so the symmetry centerplane y = 0 sits on an exact cell face.
+        if ny % 2 != 0:
+            raise ValueError(f"Dual-focus catamaran grid requires even ny for exact y=0 face-snap, got ny={ny}")
+        if ny < 12:
+            raise ValueError(f"Dual-focus catamaran grid requires ny >= 12, got ny={ny}")
+        max_ratio_y = 1.20
+        half_pad = min(max(float(fine_y_half), 1.5 * dy_core), 0.72 * y_demi)
+        # Ensure enough clear tunnel gap for at least 2 cells without violating max_ratio_y.
+        if 2.0 * (y_demi - half_pad) < 1.85 * dy_core:
+            half_pad = max(0.5 * dy_core, y_demi - 0.925 * dy_core)
+        n_focus = max(4, int(round((2.0 * half_pad) / dy_core)))
+        dx_f = (2.0 * half_pad) / float(n_focus)
+        gap = max(2.0 * (y_demi - half_pad), 1.0e-6)
+        # Choose even n_mid so mid-tunnel cell width stays close to dx_f (never trips max_ratio_y
+        # even at tight s/L <= 0.20).
+        n_mid_max_ratio = max(2, int(math.floor(gap / (dx_f / 1.15))))
+        if n_mid_max_ratio % 2 != 0:
+            n_mid_max_ratio = max(2, n_mid_max_ratio - 1)
+        n_mid = max(2, min(n_mid_max_ratio, int(round(gap / (1.05 * dx_f)))))
+        if n_mid % 2 != 0:
+            n_mid = max(2, n_mid - 1)
+        # First prefer outer sponge margin; then guarantee exact cell count `2*n_focus + n_mid + 2*n_out == ny`
+        # with `n_out >= 2` (never silently overrunning `ny`).
+        min_out_pref = max(ny_sp + 2, 4)
+        while 2 * n_focus + n_mid + 2 * min_out_pref > ny and n_focus > 4:
+            n_focus -= 1
+        while 2 * n_focus + n_mid + 2 * min_out_pref > ny and n_mid > 4:
+            n_mid -= 2
+        while 2 * n_focus + n_mid + 4 > ny and n_focus > 2:
+            n_focus -= 1
+        while 2 * n_focus + n_mid + 4 > ny and n_mid > 2:
+            n_mid -= 2
+        rem_y = ny - (2 * n_focus + n_mid)
+        n_out = rem_y // 2
+        assert n_out >= 2 and 2 * n_focus + n_mid + 2 * n_out == ny, (
+            f"Dual-focus cell allocation mismatch: ny={ny}, n_focus={n_focus}, n_mid={n_mid}, n_out={n_out}"
+        )
+        cy, wy, fy = make_dual_focus_axis(
+            -y_demi - half_pad, -y_demi + half_pad, n_focus,
+            +y_demi - half_pad, +y_demi + half_pad, n_focus,
+            n_mid=n_mid, n_up=n_out, n_dn=n_out, max_ratio=max_ratio_y,
+        )
+        assert len(cy) == ny, f"Dual-focus axis produced {len(cy)} cells, expected {ny}"
+    else:
+        cy, wy, fy = make_stretched_axis(ny, -fine_y_half, fine_y_half, dy_core, max_ratio=1.16, snap_face=0.0)
     cz, wz, fz = make_stretched_axis(nz, fine_z_lo, fine_z_hi, dz_core, n_hi=n_hi_z_eff, max_ratio=1.16, snap_face=0.0)
     pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
     # iz=0 is the solid bed wall cell (`bc = -1.25`), so the wet fluid column starts at face `fz[1]`.
@@ -812,63 +868,221 @@ def make_npl4b_spec(Fn: float = 0.45) -> HullCaseSpec:
     )
 
 
+def make_npl4b_catamaran_spec(s_over_L: float = 0.30, Fn: float = 0.45) -> HullCaseSpec:
+    """Southampton NPL 4b symmetric catamaran (`s/L`, zero-bake `demihull_offset = s/2`)."""
+    import bake_reference_bricks as brb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+    from validate_hullwave_surface import make_offset_hull_tris
+    from validate_literature_viscous import load_lit
+
+    mono = make_npl4b_spec(Fn=Fn)
+    y_demi = 0.5 * float(s_over_L) * mono.L
+    hull_ref, _ = brb.hull_npl4b()
+    xs = np.asarray(hull_ref.xs, dtype=np.float64)
+    zs_h = np.asarray(hull_ref.zs, dtype=np.float64)
+    hb = np.asarray(hull_ref.hb, dtype=np.float64)
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb[::-1, :].copy()
+    tris_demi = make_offset_hull_tris(xs_hw, zs_h, hb_hw, stride_x=2, stride_z=2)
+    brick_hw = bake_two_level_brick(OffsetHull(xs_hw, zs_h, hb_hw), h=0.005, coarse_factor=2)
+
+    npl = load_lit("southampton_npl_r71.json")
+    S_cat = 2.0 * mono.S_wet
+    mass_cat = 2.0 * mono.mass
+    efd = {}
+    for row in npl.get("records", []):
+        if (
+            row.get("model") == "4b"
+            and row.get("config") == "cat"
+            and abs(float(row.get("S_over_L", -1.0)) - s_over_L) < 0.02
+            and abs(float(row.get("Fn", -1.0)) - Fn) < 0.02
+        ):
+            ct = float(row.get("CT_e3", 0.0)) * 1e-3
+            if ct > 0.0:
+                efd["R_calm_N"] = 0.5 * RHO_W * mono.U * mono.U * S_cat * ct
+            efd["sinkage_mm"] = -0.01 * float(row.get("sinkage_pct_T", 0.0)) * mono.T * 1e3
+            efd["trim_deg"] = float(row.get("trim_deg", 0.0))
+            break
+
+    return HullCaseSpec(
+        name=f"npl4b_cat_s{int(round(s_over_L * 100)):02d}_fn{Fn:.2f}",
+        brick=mono.brick,
+        L=mono.L, B=mono.B, T=mono.T, F=mono.F,
+        mass=mass_cat,
+        I44=mass_cat * (1.10 * y_demi) ** 2,
+        I55=mass_cat * (0.25 * mono.L) ** 2,
+        A_wp=2.0 * mono.A_wp,
+        I_L=2.0 * mono.I_L,
+        S_wet=S_cat,
+        U=mono.U, water_depth=0.90, z_cg0=0.0,
+        brick_forward="-x",
+        demihull_offset=y_demi,
+        tris_demi=tris_demi,
+        brick_hw=brick_hw,
+        efd=efd,
+    )
+
+
 def run_hullwave_steady_fidelity(
     spec: HullCaseSpec,
     lam_bin: str,
     hw_build_dir: str,
     free_heave_pitch: bool = True,
 ) -> dict[str, Any]:
-    """Run Fidelity 1 (`lam_hullwave` direct steady nonlinear Anderson on Metal GPU)."""
-    from validate_hullwave_m1 import sigma_nodes_stretched, stretched_nodes
-    from validate_hullwave_rk4 import relaxation_coeff
-    from validate_hullwave_steady import MetalSteadySolver, build_metal_steady_lib, solve_steady_anderson
+    """Run Fidelity 1 (`lam_hullwave` direct steady nonlinear Anderson on Metal GPU).
 
-    lib = build_metal_steady_lib(lam_bin, hw_build_dir)
-    L = spec.L
-    delta = L / 50.0  # ~60 mm on Wigley IV, 32 mm on NPL 4b (~140k nodes, ~2s GPU!)
-    xw = stretched_nodes(-2.2 * L, 1.5 * L, delta, core=(-0.65 * L, 0.65 * L), ratio=1.08)
-    yw = stretched_nodes(-1.1 * L, 1.1 * L, delta, core=(-0.22 * L, 0.22 * L), ratio=1.08)
-    Nz = 18
-    h_hw = min(spec.water_depth, 0.85 * L)
-    sigw = sigma_nodes_stretched(Nz, ratio=1.08)
-    nu = relaxation_coeff(xw, yw, nu_max=8.0, xmin=0.55 * L, xmax=0.45 * L, ymin=0.35 * L, ymax=0.35 * L)
-
+    For catamarans (`spec.demihull_offset > 0`), uses the zero-bake twin-hull tunnel solver
+    (`build_catamaran_grid` + `make_catamaran_tris` + `MetalSurfaceSteadySolver` with exact
+    6-DOF body-frame per-demihull WLS centerplane guard).
+    """
     yaw180 = spec.brick_forward == "-x"
-    t0 = time.perf_counter()
-    solver = MetalSteadySolver(
-        lib, xw, yw, sigw, h_hw, spec.brick, nu, spec.U,
-        xG0=(0.0, 0.0, spec.z_cg0), pivot=(0.0, 0.0, spec.z_cg0),
-        upwind=1.0, rtol=1e-6, max_it=40, use_cross=1, has_hull=True,
-        yaw180=yaw180,
-    )
-    res = solve_steady_anderson(
-        solver,
-        free_heave_pitch=free_heave_pitch,
-        mass=spec.mass,
-        A_wp=spec.A_wp,
-        I_L=spec.I_L,
-        maxiter=28,
-        depth=8,
-        mixing=0.80,
-        tol=2e-5,
-        rtol=3e-3,
-        verbose=False,
-        tare_static=True,
-    )
-    eta_hw, phi_hw = solver.get_fields()
-    wall_s = time.perf_counter() - t0
-    solver.close()
+    if spec.demihull_offset > 1.0e-6:
+        from validate_hullwave_surface import (
+            MetalSurfaceSteadySolver,
+            build_catamaran_grid,
+            build_metal_surface_lib,
+            ittc78_form_factor_1pk,
+            make_catamaran_tris,
+            solve_steady_active_set_anderson,
+        )
+        import ctypes
+
+        lib = build_metal_surface_lib(lam_bin, hw_build_dir)
+        L = spec.L
+        fn = spec.U / math.sqrt(GRAV * L)
+        xw, yw, sigw, h_hw_cat, nu = build_catamaran_grid(
+            L, spec.demihull_offset, spec.B, delta_over_L=0.025, fn=fn,
+        )
+        # Match or cap against the VOF basin water depth so sigma-to-z projection never exceeds tank depth.
+        h_hw = float(min(h_hw_cat, spec.water_depth)) if spec.water_depth > 0.0 else float(h_hw_cat)
+        tris_cat = (
+            make_catamaran_tris(spec.tris_demi, spec.demihull_offset)
+            if spec.tris_demi is not None
+            else np.zeros((0, 13), dtype=np.float32)
+        )
+        if spec.brick_hw is not None:
+            bk_hw = spec.brick_hw
+        elif yaw180:
+            raise ValueError(
+                f"Catamaran HullCaseSpec '{spec.name}' has brick_forward='-x' without a '+x'-forward `brick_hw` "
+                "for MetalSurfaceSteadySolver."
+            )
+        else:
+            bk_hw = spec.brick
+
+        # Compute exact calm-water LCB (`xB_hw`) and displacement mass from clipped surface hydrostatics
+        # so free 2-DOF trim starts at exact hydrostatic equilibrium (zero spurious calm pitch offset).
+        xB_hw = 0.0
+        mass_eff = spec.mass
+        V_cat = spec.mass / RHO_W
+        if len(tris_cat) > 0:
+            xh_a = np.linspace(-1.2 * L, 1.2 * L, 41, dtype=np.float32)
+            yh_a = np.linspace(-(spec.demihull_offset + 0.5 * L), spec.demihull_offset + 0.5 * L, 41, dtype=np.float32)
+            eh_a = np.zeros((41, 41), dtype=np.float32)
+            z3_a = np.zeros(3, dtype=np.float64)
+            qid_a = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            hyd0 = np.zeros(11, dtype=np.float64)
+            rc_h = lib.hw_surf_unit_clip_hyd(
+                len(tris_cat), 41, 41,
+                tris_cat.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                eh_a.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                xh_a.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                yh_a.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                z3_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                z3_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                qid_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                RHO_W, GRAV, None, hyd0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+            if rc_h == 0 and hyd0[2] > 0.0:
+                xB_hw = float(-hyd0[4] / hyd0[2])
+                mass_eff = float(hyd0[2] / GRAV)
+                V_cat = float(hyd0[6])
+
+        t0 = time.perf_counter()
+        solver = MetalSurfaceSteadySolver(
+            lib, xw, yw, sigw, h_hw, nu, bk_hw, tris_cat, spec.U,
+            xG0=(xB_hw, 0.0, spec.z_cg0), pivot=(xB_hw, 0.0, spec.z_cg0),
+            upwind=1.0, rtol=1e-6, max_it=80, use_cross=0,
+            use_surface_forces=(len(tris_cat) > 0), demihull_offset=spec.demihull_offset,
+        )
+        res = solve_steady_active_set_anderson(
+            solver,
+            free_heave_pitch=free_heave_pitch,
+            mass=mass_eff,
+            A_wp=spec.A_wp,
+            I_L=spec.I_L,
+            transom_mode="auto",
+            max_outer=3,
+            maxiter_inner=25,
+            depth=8,
+            mixing=0.75,
+            tol=2e-5,
+            rtol=3e-3,
+            verbose=False,
+        )
+        eta_hw, phi_hw = solver.get_fields()
+        wall_s = time.perf_counter() - t0
+        solver.close()
+        form_factor = ittc78_form_factor_1pk(
+            spec.L, spec.B, spec.T, V_cat, n_hulls=2, s_over_L=(2.0 * spec.demihull_offset / spec.L),
+        )
+    else:
+        from validate_hullwave_m1 import sigma_nodes_stretched, stretched_nodes
+        from validate_hullwave_rk4 import relaxation_coeff
+        from validate_hullwave_steady import MetalSteadySolver, build_metal_steady_lib, solve_steady_anderson
+
+        lib = build_metal_steady_lib(lam_bin, hw_build_dir)
+        L = spec.L
+        delta = L / 50.0  # ~60 mm on Wigley IV, 32 mm on NPL 4b (~140k nodes, ~2s GPU!)
+        xw = stretched_nodes(-2.2 * L, 1.5 * L, delta, core=(-0.65 * L, 0.65 * L), ratio=1.08)
+        yw = stretched_nodes(-1.1 * L, 1.1 * L, delta, core=(-0.22 * L, 0.22 * L), ratio=1.08)
+        Nz = 18
+        h_hw = min(spec.water_depth, 0.85 * L)
+        sigw = sigma_nodes_stretched(Nz, ratio=1.08)
+        nu = relaxation_coeff(xw, yw, nu_max=8.0, xmin=0.55 * L, xmax=0.45 * L, ymin=0.35 * L, ymax=0.35 * L)
+
+        t0 = time.perf_counter()
+        solver = MetalSteadySolver(
+            lib, xw, yw, sigw, h_hw, spec.brick, nu, spec.U,
+            xG0=(0.0, 0.0, spec.z_cg0), pivot=(0.0, 0.0, spec.z_cg0),
+            upwind=1.0, rtol=1e-6, max_it=40, use_cross=1, has_hull=True,
+            yaw180=yaw180,
+        )
+        res = solve_steady_anderson(
+            solver,
+            free_heave_pitch=free_heave_pitch,
+            mass=spec.mass,
+            A_wp=spec.A_wp,
+            I_L=spec.I_L,
+            maxiter=28,
+            depth=8,
+            mixing=0.80,
+            tol=2e-5,
+            rtol=3e-3,
+            verbose=False,
+            tare_static=True,
+        )
+        eta_hw, phi_hw = solver.get_fields()
+        wall_s = time.perf_counter() - t0
+        solver.close()
+        form_factor = 1.0
+        xB_hw = 0.0
 
     Rw = float(res["R"])
-    Rf, cf = ittc57_friction_drag(spec.U, spec.L, spec.S_wet)
+    Rf_base, cf = ittc57_friction_drag(spec.U, spec.L, spec.S_wet)
+    Rf = form_factor * Rf_base
     z_eq_hw = float(res["z"])
     theta_eq_hw = float(res["pitch"])
-    z_eq_sk, pitch_eq_sk = hw_to_sk_pose(z_eq_hw, theta_eq_hw, yaw180=yaw180)
+    # Translate heave from HullWave's LCB pivot (`xB_hw`) to amidships (`x = 0`) for the VOF runner:
+    # under right-handed +y pitch `theta`, `z(0) = z(xB) - (0 - xB) * sin(theta) = z(xB) + xB * sin(theta)`.
+    z_eq_hw_mid = z_eq_hw + xB_hw * math.sin(theta_eq_hw)
+    z_eq_sk, pitch_eq_sk = hw_to_sk_pose(z_eq_hw_mid, theta_eq_hw, yaw180=yaw180)
     return {
         "xw": xw, "yw": yw, "sigw": sigw, "h_hw": h_hw,
         "eta_hw": eta_hw, "phi_hw": phi_hw,
         "Rw_N": Rw, "Rf_ITTC57_N": Rf, "R_tot_N": Rw + Rf, "CF": cf,
-        "z_eq_hw_m": z_eq_hw, "theta_eq_hw_rad": theta_eq_hw,
+        "z_eq_hw_m": z_eq_hw_mid, "z_eq_hw_lcb_m": z_eq_hw, "theta_eq_hw_rad": theta_eq_hw,
         "z_eq_sk_m": z_eq_sk, "pitch_eq_sk_deg": math.degrees(pitch_eq_sk),
         "iters": int(res["iters"]), "converged": bool(res["converged"]),
         "wall_s": wall_s,
@@ -893,20 +1107,23 @@ def run_multifidelity_case(
 
     # 1. Build stretched VOF basin first so HullWave and VOF share the EXACT same water depth h!
     L = spec.L
-    nx, ny, nz = 128, 64, 40
+    is_cat = spec.demihull_offset > 1.0e-6
+    nx, ny, nz = (128, 72 if is_cat else 64, 40)
     dx_c = L / 50.0
-    dy_c = max(spec.B / 10.0, 0.70 * dx_c)
+    dy_c = max(spec.B / 10.0, 0.55 * dx_c) if is_cat else max(spec.B / 10.0, 0.70 * dx_c)
     dz_c = max(spec.T / 5.0, 0.45 * dx_c)
     tank = build_stretched_vof_tank_grid(
         nx, ny, nz,
         fine_x_lo=-0.65 * L, fine_x_hi=0.95 * L, dx_core=dx_c,
-        fine_y_half=max(0.75 * spec.B, 0.20 * L), dy_core=dy_c,
+        fine_y_half=(max(0.80 * spec.B, 0.08 * L) if is_cat else max(0.75 * spec.B, 0.20 * L)),
+        dy_core=dy_c,
         fine_z_lo=-1.6 * spec.T, fine_z_hi=max(0.8 * spec.F, 0.06 * L), dz_core=dz_c,
         nx_sp=12, ny_sp=8,
+        demihull_offset=spec.demihull_offset,
     )
     spec_matched = dataclasses.replace(spec, water_depth=tank["water_depth"])
 
-    hw_dir = os.path.join(work_dir, "hw_steady_lib")
+    hw_dir = os.path.join(work_dir, "hw_surface_lib" if is_cat else "hw_steady_lib")
     hw = run_hullwave_steady_fidelity(spec_matched, lam_bin, hw_dir, free_heave_pitch=True)
     print(
         f"  [Fidelity 1: lam_hullwave] converged={hw['converged']} ({hw['iters']} iters, {hw['wall_s']:.2f}s) | "
@@ -918,7 +1135,7 @@ def run_multifidelity_case(
     cdir = os.path.join(work_dir, f"vof_{spec.name}_{nx}x{ny}x{nz}")
     os.makedirs(cdir, exist_ok=True)
     brick_bin = os.path.join(cdir, "hull_brick.bin")
-    write_hull_brick_bin(brick_bin, spec.brick, 0.0)
+    write_hull_brick_bin(brick_bin, spec.brick, spec.demihull_offset)
     hbin = compile_stretched_hybrid_2dof_runner(lam_bin, nx, ny, nz, os.path.join(work_dir, f"runner_{nx}x{ny}x{nz}"), use_hybrid=True)
 
     # Calm hydrostatic tare (U = 0, upright)
@@ -1028,7 +1245,7 @@ def run_multifidelity_case(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Phase 4 Multi-Fidelity HullWave -> Stage-2 Hybrid VOF workflow")
-    ap.add_argument("--cases", default="wigley4,npl4b", help="Comma-separated cases: wigley4, npl4b")
+    ap.add_argument("--cases", default="wigley4,npl4b", help="Comma-separated cases: wigley4, npl4b, npl4b_cat")
     ap.add_argument("--vof-steps", type=int, default=800, help="Number of VOF timesteps per mode")
     ap.add_argument("--json-out", default="", help="Optional path to write JSON results")
     args = ap.parse_args()
@@ -1040,6 +1257,7 @@ def main() -> int:
     builders = {
         "wigley4": lambda: make_wigley4_spec(Fn=0.20),
         "npl4b": lambda: make_npl4b_spec(Fn=0.45),
+        "npl4b_cat": lambda: make_npl4b_catamaran_spec(s_over_L=0.30, Fn=0.45),
     }
     results = []
     for cname in [c.strip() for c in args.cases.split(",") if c.strip()]:
