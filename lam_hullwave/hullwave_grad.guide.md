@@ -153,6 +153,7 @@ use `interfoam`.
 |---|---|---|
 | `hw_grad_laplace_drag_f64` | fixed free surface, `@grad` | One Laplace solve for the flow under a free surface that you prescribe (`eta3D`, `phiS3D`), then `J`. With zero fields the surface is flat: there are no waves, so drag is near zero and `Fz` is buoyancy plus the dynamic pressure of that flow. Use it to check the brick and pose (`uFrame = 0`, `wFz = 1` gives buoyancy) and as the fast gradient test. |
 | `hw_grad_steady_wave_drag_f64` | steady waves, `@grad` | Iterates the free surface to its steady state at speed `uFrame` inside the kernel (accelerated fixed point, one Laplace solve per iteration), then returns `J` at that state. This is the wave-drag kernel. Its gradient uses the implicit-function adjoint, so no iteration history is stored. |
+| `hw_steady_wave_fields_f64` | steady wave fields & forces (forward) | Runs the same fixed-attitude Anderson steady solve in one call and returns `((uFilled, phi3D), Vec3(Rx, Fz, My))` — waterplane-filled `(eta, phiS/uFrame)`, 3D velocity potential `phi`, and forces for visualization and multi-fidelity VOF warm-starting. |
 
 ## Pipeline
 

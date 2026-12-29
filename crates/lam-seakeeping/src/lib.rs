@@ -6,6 +6,7 @@
 
 pub mod fsi_grad;
 pub mod roll_opt;
+pub mod stretched_tank;
 pub mod strip;
 pub mod wave_tank;
 
@@ -26,6 +27,11 @@ pub use strip::{
     IrregularSeaConfig, IrregularSeaGrad, IrregularSeaResult, StripHydroSummary, StripOptConfig,
     StripOptReport, StripPolarConfig, StripPolarSummary, StripSection, StripSeakeepingSolver,
     StripVesselSpec,
+};
+pub use stretched_tank::{
+    StretchedTankGrid, StretchedWaveTankConfig, VofWarmStart, WarmStartStats,
+    compute_sigma_grad_phi, estimate_brick_dimensions, hw_to_sk_pose, make_stretched_axis,
+    measure_settling_step, project_hullwave_to_vof_ic,
 };
 pub use wave_tank::{
     SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver, WaveTankConfig,
@@ -60,5 +66,8 @@ lamx seakeeping fsi hull.sdf --steps 20 --speed 1.0 --grad --json
 
 # Forward two-phase k-omega SST + 5-level MG wave-basin simulation (`seakeeping`)
 lamx seakeeping tank --brick hull.sdf --steps 25 --speed 1.2 --wave-amp 0.03 --wave-len 3.0 -o tank_hist.table.json
+
+# Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start pipeline
+lamx seakeeping multifidelity hull.sdf --speed 1.2 --steps 40 --free-2dof --compare-cold -o mf.table.json
 ```
 "#;
