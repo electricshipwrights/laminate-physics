@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_steady",
- "started_utc": "2026-12-27T16:43:17Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-29T00:29:52Z",
+ "git_sha": "7dc44bca64521492b8cad585481baf304df51522",
  "sources_dirty": false,
- "sources_digest": "f59c43c87c4737f09cb3",
+ "sources_digest": "ba88ff0ce74809757d73",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
