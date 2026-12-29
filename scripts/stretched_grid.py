@@ -207,6 +207,8 @@ def make_foil_chord_axis(
       - geometric upstream/downstream ramps reaching `<= lo_target` and `>= hi_target`,
       - total cell count rounded up to a multiple of `align_mult` via fine near-wake cells.
     """
+    if r_mid < 1.0 or r_mid > max_ratio:
+        raise ValueError(f"Expected 1.0 <= r_mid ({r_mid}) <= max_ratio ({max_ratio})")
     n_le = max(2, int(round((x_le_hi - x_le_lo) / dx_le)))
     n_te = max(2, int(round((x_te_hi - x_te_lo) / dx_te)))
     h_le = (x_le_hi - x_le_lo) / n_le
@@ -234,10 +236,22 @@ def make_foil_chord_axis(
         w_mid = np.full(n_m, L_mid / n_m, dtype=np.float64)
     else:
         raw_mid = left_w + right_w[::-1]
-        while L_mid / float(sum(raw_mid)) > max_ratio / r_mid:
+        # Only insert an interior peak cell if scaling up would violate `max_ratio` at an endpoint
+        # AND inserting does not compress the endpoints below `1 / max_ratio`.
+        while True:
+            scale = L_mid / float(sum(raw_mid))
+            r_end_l = max(raw_mid[0] * scale / h_le, h_le / (raw_mid[0] * scale))
+            r_end_r = max(raw_mid[-1] * scale / h_te, h_te / (raw_mid[-1] * scale))
+            if max(r_end_l, r_end_r) <= max_ratio + 1e-6:
+                break
             peak = min(max(cur_l, cur_r), cap)
-            idx_ins = len(left_w)
-            raw_mid.insert(idx_ins, peak)
+            next_scale = L_mid / (float(sum(raw_mid)) + peak)
+            if max(h_le / (raw_mid[0] * next_scale), h_te / (raw_mid[-1] * next_scale)) > max_ratio + 1e-6:
+                # Rescale only interior cells (or add a smaller peak) so endpoints stay within max_ratio
+                peak = max(min(h_le, h_te), L_mid - float(sum(raw_mid)))
+                raw_mid.insert(len(left_w), peak)
+                break
+            raw_mid.insert(len(left_w), peak)
         w_mid = np.array(raw_mid, dtype=np.float64)
         w_mid *= L_mid / float(np.sum(w_mid))
 
@@ -267,7 +281,11 @@ def make_foil_chord_axis(
     centers = 0.5 * (faces[:-1] + faces[1:])
 
     ratios = np.maximum(widths[1:] / widths[:-1], widths[:-1] / widths[1:])
-    assert float(np.max(ratios)) <= max_ratio + 1e-3, f"Max foil-chord stretch ratio {np.max(ratios):.4f} > {max_ratio}"
+    if float(np.max(ratios)) > max_ratio + 1e-3:
+        raise ValueError(
+            f"make_foil_chord_axis infeasible: max stretch ratio {float(np.max(ratios)):.4f} > {max_ratio} "
+            f"(L_mid={L_mid:.4g}, h_le={h_le:.4g}, h_te={h_te:.4g})"
+        )
     return centers, widths, faces
 
 

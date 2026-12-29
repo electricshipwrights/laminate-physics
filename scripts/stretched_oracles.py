@@ -1111,7 +1111,7 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
         has_cut = (
             c[12] < 1.0 or c[13] < 1.0 or c[14] < 1.0 or
             cm[0][12] < 1.0 or cm[1][13] < 1.0 or cm[2][14] < 1.0 or
-            any(sdf_act_p(nb) <= 0.0 for nb in (*cm, *cp))
+            any(nb[3] > -0.5 and sdf_act_p(nb) <= 0.0 for nb in (*cm, *cp))
         )
         near_body = 1.0 if (phi_c <= 0.0 or (sdf_is_fluid(c) and has_cut)) else 0.0
         n_buf.append(((gx * invm, gy * invm, gz_n * invm), near_body))
@@ -1123,15 +1123,15 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
         p_c, phi_c = c[9], c[4]
         n_c, near_c = n_buf[i]
         if not sdf_is_fluid(c) or near_c < 0.5:
-            pw_buf.append(p_c)
+            pw_buf.append((p_c, 0.0))
             continue
         scm1 = [nm1[ax][i] for ax in range(3)]
         scp1 = [np1[ax][i] for ax in range(3)]
         cm = [scm1[ax][0] for ax in range(3)]
         cp = [scp1[ax][0] for ax in range(3)]
-        dp_loc = max(abs(nb[9] - p_c) for nb in (*cm, *cp))
+        dp_loc = max((abs(nb[9] - p_c) if sdf_act_p(nb) > 0.0 else 0.0) for nb in (*cm, *cp))
         if dp_loc <= 1.0e-6:
-            pw_buf.append(p_c)
+            pw_buf.append((p_c, 0.0))
             continue
         da_sq = sum((cp[ax][0] - cm[ax][0]) ** 2 for ax in range(3))
         fs_clean = clamp_py(1.0 - 4.0 * da_sq, 0.0, 1.0)
@@ -1160,12 +1160,15 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
         kap_c = (cent / ut2) if ut2 > 1.0e-8 else 0.0
         kap_iso = max(dn[0][0] + dn[1][1] + dn[2][2], 0.0)
         d_wall = cut_wall_d_wall(n_c, d_c)
-        w_stag = 0.75 * clamp_py((kap_iso * d_wall - 0.05) * 16.0, 0.0, 1.0)
-        k_phi = min(kap_c * min(phi_c, 0.80 * d_wall), 0.36)
-        ratio = 1.0 / (1.0 - k_phi)
+        kap_trans = max(kap_iso - kap_c, 0.0)
+        w_res = clamp_py((0.45 - kap_trans * d_wall) * 5.0, 0.0, 1.0)
+        phi_eff = min(max(phi_c, 0.0), 0.80 * d_wall)
+        w_stag = clamp_py(kap_iso * phi_eff * 6.0, 0.0, 1.0)
+        k_phi = min(kap_c * phi_eff, 0.36)
+        suct_fac = k_phi / (1.0 - k_phi)
         rho_c = rho_of(c[0])
-        dp_bern = fs_clean * 0.5 * rho_c * (w_stag * (u_imp * u_imp) - ut2 * (ratio * ratio - 1.0))
-        pw_buf.append(p_c + dp_bern)
+        dp_bern = fs_clean * w_res * rho_c * (0.5 * w_stag * (u_imp * u_imp) - ut2 * suct_fac)
+        pw_buf.append((p_c + dp_bern, w_res))
 
     pw_m = [shift3d_grid(pw_buf, dims, (-d[0], -d[1], -d[2])) for d in axes]
     pw_p = [shift3d_grid(pw_buf, dims, d) for d in axes]
@@ -1173,13 +1176,14 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
     ap_buf = []
     for i, (c, _) in enumerate(sgrid):
         if c[4] > 0.0:
-            ap_buf.append((c[0], c[9], pw_buf[i]))
+            ap_buf.append((c[0], c[9], pw_buf[i][0]))
         else:
             n_c = n_buf[i][0]
             nbrs_m = [nm1[ax][i][0] for ax in range(3)]
             nbrs_p = [np1[ax][i][0] for ax in range(3)]
             wm = [sdf_act_vof(nbrs_m[ax]) for ax in range(3)]
             wp = [sdf_act_vof(nbrs_p[ax]) for ax in range(3)]
+            is_sheet = any(wm[ax] > 0.0 and wp[ax] > 0.0 for ax in range(3))
             gm0 = [wm[ax] * nbrs_m[ax][12 + ax] for ax in range(3)]
             gp0 = [wp[ax] * c[12 + ax] for ax in range(3)]
             g_xy = gm0[0] + gp0[0] + gm0[1] + gp0[1]
@@ -1203,12 +1207,16 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
                 p_ext_base = sum(sm[ax] * nbrs_m[ax][9] + sp[ax] * nbrs_p[ax][9] for ax in range(3)) / s_sum
             else:
                 p_ext_base = 0.0
-            if g_sum > 1.0e-6:
-                p_ext_curv = sum(gm[ax] * pw_m[ax][i] + gp[ax] * pw_p[ax][i] for ax in range(3)) / g_sum
-            elif g_sum0 > 1.0e-6:
-                p_ext_curv = sum(gm0[ax] * pw_m[ax][i] + gp0[ax] * pw_p[ax][i] for ax in range(3)) / g_sum0
+            if g_sum0 > 1.0e-6:
+                p_iso = sum(gm0[ax] * pw_m[ax][i][0] + gp0[ax] * pw_p[ax][i][0] for ax in range(3)) / g_sum0
+                if g_sum > 1.0e-6 and not is_sheet:
+                    w_res_nb = sum(gm0[ax] * pw_m[ax][i][1] + gp0[ax] * pw_p[ax][i][1] for ax in range(3)) / g_sum0
+                    p_norm = sum(gm[ax] * pw_m[ax][i][0] + gp[ax] * pw_p[ax][i][0] for ax in range(3)) / g_sum
+                    p_ext_curv = p_iso + w_res_nb * (p_norm - p_iso)
+                else:
+                    p_ext_curv = p_iso
             elif s_sum > 1.0e-6:
-                p_ext_curv = sum(sm[ax] * pw_m[ax][i] + sp[ax] * pw_p[ax][i] for ax in range(3)) / s_sum
+                p_ext_curv = sum(sm[ax] * pw_m[ax][i][0] + sp[ax] * pw_p[ax][i][0] for ax in range(3)) / s_sum
             else:
                 p_ext_curv = 0.0
             ap_buf.append((a_eff, p_ext_base, p_ext_curv))
@@ -1269,6 +1277,7 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
         dop_z = (op_zm + w_zm * wall_wet * zm[14]) - (op_zp + w_zp * wall_wet * c[14])
         rho_eff_c = rho_of(a_eff_c)
         fx_pres = area_x * dop_x * (p_curv_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
+        fx_pres_base = area_x * dop_x * (p_base_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
         fy_pres = area_y * dop_y * (p_base_c - rho_eff_c * gz) if dop_y != 0.0 else 0.0
         fz_dyn = area_z * dop_z * p_base_c if dop_z != 0.0 else 0.0
         fz_iface = area_z * op_block_zp * gzf_zp * (rho_of(a_eff_zp) - rho_eff_c) if op_block_zp != 0.0 else 0.0
@@ -1280,8 +1289,8 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers):
         fx_tot += fx_pres
         fy_tot += fy_pres
         fz_tot += fz_pres
-        if fx_pres != 0.0 or fy_pres != 0.0 or fz_pres != 0.0:
-            dm_p = _cross3_py(r_arm, (fx_pres, fy_pres, fz_pres))
+        if fx_pres_base != 0.0 or fy_pres != 0.0 or fz_pres != 0.0:
+            dm_p = _cross3_py(r_arm, (fx_pres_base, fy_pres, fz_pres))
             mx_tot += dm_p[0]
             my_tot += dm_p[1]
             mz_tot += dm_p[2]

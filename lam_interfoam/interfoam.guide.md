@@ -100,21 +100,21 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   and specific dissipation `omega` (1/s). Allocate `f32` of length `2*N` and leave it zero: zero
   entries are replaced by a free-stream value on first use. These kernels return two buffers,
   `out_0` (the grid) and `out_1` (`kw`); pass both back in on the next step.
-- **Diagnostics** come back as `{"_1": {re, im}, "_2": {"_1": {re, im}, "_2": {re, im}}}` (6-value
-  `IfDiag6`) or `{"_1": {re, im}, "_2": {"_1": {x, y, z}, "_2": {x, y, z}}}` (8-value `IfWrench8`).
+- **Diagnostics** return `IfDiag6` (`{"_1": {re, im}, "_2": {"_1": {re, im}, "_2": {re, im}}}`) or
+  `IfWrench8` (`{"_1": {re, im}, "_2": {"_1": {x, y, z}, "_2": {x, y, z}}}`).
   - `if6_two_phase_forces`, `if6_sdf_two_phase_forces`, `if6_sdf_stretched_two_phase_forces`:
-    `_1.re` water volume (m^3), `_1.im` kinetic energy of air and water (J), `_2._1.re` and `_2._1.im` total `x` and `z` momentum
-    (kg m/s), `_2._2.re` and `_2._2.im` the force of the fluid on the body along `x` and `z` (N).
-    The force includes buoyancy.
+    `_1` `(waterVol, KE)`, `_2._1` `(Px, Pz)` momentum, `_2._2` `(Fx, Fz)` fluid force on the body
+    (N, incl. buoyancy). In SDF kernels, `Fx` applies sub-cell streamline-curvature wall-pressure
+    reconstruction (assuming `+x`-aligned inflow matching `uInf`); `Fz` uses isotropic cell-centre
+    pressure `pExtBase` to conserve Kutta-Joukowski lift.
   - `if6_sdf_forces_moments`, `if6_sdf_stretched_forces_moments`:
-    `_1.re` water volume (m^3), `_1.im` kinetic energy (J), `_2._1` (`{x, y, z}`) 3D pressure +
-    wall-shear force on the body (N, including buoyancy), and `_2._2` (`{x, y, z}`) 3D moment
+    `_1` `(waterVol, KE)`, `_2._1` 3D force `(Fx, Fy, Fz)` (N, incl. buoyancy), `_2._2` 3D moment
     `(r - xRef) x dF` about `xRef` (N m). `if6_sdf_forces_moments` adds `gridOrigin`, `xRef`;
     `if6_sdf_stretched_forces_moments` adds `pos` (`3*N` `f32` cell centres, before `dims`), `xRef`.
-  - `if6_cfl_diag`, `if6_sdf_cfl_diag`: `_1.re` largest Courant number (largest velocity component
-    times `dt/dx`), `_1.im` largest velocity component in water (m/s), `_2._1.re` the same in air,
-    `_2._1.im` number of velocity components within 1 % of the velocity guard, `_2._2.re` number
-    of faces beyond the VOF limit, `_2._2.im` largest face Courant number.
+    `Fx` uses the `+x`-aligned curvature wall-pressure correction; `Fy`, `Fz`, and pressure moments
+    `(Mx, My, Mz)` use isotropic `pExtBase` (exact zero pressure torque on centred spheres/cylinders).
+  - `if6_cfl_diag`, `if6_sdf_cfl_diag`: `_1` `(maxCo, maxUWater)`, `_2._1` `(maxUAir, velClipHits)`,
+    `_2._2` `(vofLimitHits, maxFaceCo)`.
 - **Limits built into the step.** Velocity components are cut to `2.5*dx/dt`, VOF sub-steps 2..16x
   on its own up to face Courant 2.64, and eddy viscosity is capped at `0.08*dx^2/dt` (tracked only
   by the CFL diagnostic counters). Keep Courant <= 0.65 (`dt = 0.0015` s at `dx = 0.02` m for a dam

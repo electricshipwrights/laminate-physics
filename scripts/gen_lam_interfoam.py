@@ -3226,7 +3226,7 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
         has_cut = (
             c[12] < 1.0 or c[13] < 1.0 or c[14] < 1.0 or
             cm[0][12] < 1.0 or cm[1][13] < 1.0 or cm[2][14] < 1.0 or
-            any(not sdf_is_p_active_py(nb) for nb in (*cm, *cp))
+            any(nb[3] > -0.5 and not sdf_is_p_active_py(nb) for nb in (*cm, *cp))
         )
         near_body = 1.0 if (phi_c <= 0.0 or (sdf_is_fluid_py(c) and has_cut)) else 0.0
         n_buf.append(((gx * invm, gy * invm, gz_n * invm), near_body))
@@ -3238,13 +3238,13 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
         p_c, phi_c = c[9], c[4]
         n_c, near_c = n_buf[idx]
         if not sdf_is_fluid_py(c) or near_c < 0.5:
-            pw_buf.append(p_c)
+            pw_buf.append((p_c, 0.0))
             continue
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        dp_loc = max(abs(nb[9] - p_c) for nb in (*cm, *cp))
+        dp_loc = max((abs(nb[9] - p_c) if sdf_is_p_active_py(nb) else 0.0) for nb in (*cm, *cp))
         if dp_loc <= 1.0e-6:
-            pw_buf.append(p_c)
+            pw_buf.append((p_c, 0.0))
             continue
         da_sq = sum((cp[ax][0] - cm[ax][0]) ** 2 for ax in range(3))
         fs_clean = clamp_py(1.0 - 4.0 * da_sq, 0.0, 1.0)
@@ -3271,12 +3271,15 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
         kap_c = (cent / ut2) if ut2 > 1.0e-8 else 0.0
         kap_iso = max(dn[0][0] + dn[1][1] + dn[2][2], 0.0)
         d_wall = max(math.sqrt(sum((n_c[j] * dx) ** 2 for j in range(3))), dx)
-        w_stag = 0.75 * clamp_py((kap_iso * d_wall - 0.05) * 16.0, 0.0, 1.0)
-        k_phi = min(kap_c * min(phi_c, 0.80 * d_wall), 0.36)
-        ratio = 1.0 / (1.0 - k_phi)
+        kap_trans = max(kap_iso - kap_c, 0.0)
+        w_res = clamp_py((0.45 - kap_trans * d_wall) * 5.0, 0.0, 1.0)
+        phi_eff = min(max(phi_c, 0.0), 0.80 * d_wall)
+        w_stag = clamp_py(kap_iso * phi_eff * 6.0, 0.0, 1.0)
+        k_phi = min(kap_c * phi_eff, 0.36)
+        suct_fac = k_phi / (1.0 - k_phi)
         rho_c = rho_of(c[0])
-        dp_bern = fs_clean * 0.5 * rho_c * (w_stag * (u_imp * u_imp) - ut2 * (ratio * ratio - 1.0))
-        pw_buf.append(p_c + dp_bern)
+        dp_bern = fs_clean * w_res * rho_c * (0.5 * w_stag * (u_imp * u_imp) - ut2 * suct_fac)
+        pw_buf.append((p_c + dp_bern, w_res))
 
     pw_m = [shift3d_grid(pw_buf, dims, (-d[0], -d[1], -d[2])) for d in axes]
     pw_p = [shift3d_grid(pw_buf, dims, d) for d in axes]
@@ -3285,16 +3288,19 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
     for idx, c in enumerate(grid):
         alpha, phi = c[0], c[4]
         if phi > 0.0:
-            ap.append((alpha, c[9], pw_buf[idx]))
+            ap.append((alpha, c[9], pw_buf[idx][0]))
         else:
             n_c = n_buf[idx][0]
             cm = [nbr_m[ax][idx] for ax in range(3)]
             cp = [nbr_p[ax][idx] for ax in range(3)]
             g_xy = a_g_xy = w_xy = a_w_xy = 0.0
-            g_sum = p_g = g_sum0 = p_g0 = p_g0_b = s_sum = p_s = p_s_b = 0.0
+            g_sum = p_g = g_sum0 = p_g0 = p_g0_b = w_res_g0 = s_sum = p_s = p_s_b = 0.0
+            is_sheet = False
             for ax in range(3):
                 wm = 1.0 if sdf_is_fluid_py(cm[ax]) else 0.0
                 wp = 1.0 if sdf_is_fluid_py(cp[ax]) else 0.0
+                if wm > 0.0 and wp > 0.0:
+                    is_sheet = True
                 gm0 = wm * cm[ax][12 + ax]
                 gp0 = wp * c[12 + ax]
                 if ax < 2:
@@ -3305,14 +3311,15 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
                 gm = gm0 * (max(-n_c[ax], 0.0) ** 4)
                 gp = gp0 * (max(n_c[ax], 0.0) ** 4)
                 g_sum += gm + gp
-                p_g += gm * pw_m[ax][idx] + gp * pw_p[ax][idx]
+                p_g += gm * pw_m[ax][idx][0] + gp * pw_p[ax][idx][0]
                 g_sum0 += gm0 + gp0
-                p_g0 += gm0 * pw_m[ax][idx] + gp0 * pw_p[ax][idx]
+                p_g0 += gm0 * pw_m[ax][idx][0] + gp0 * pw_p[ax][idx][0]
+                w_res_g0 += gm0 * pw_m[ax][idx][1] + gp0 * pw_p[ax][idx][1]
                 p_g0_b += gm0 * cm[ax][9] + gp0 * cp[ax][9]
                 sm = 0.0 if (wp > 0.0 and cm[ax][4] < cp[ax][4]) else wm
                 sp = 0.0 if (wm > 0.0 and cp[ax][4] <= cm[ax][4]) else wp
                 s_sum += sm + sp
-                p_s += sm * pw_m[ax][idx] + sp * pw_p[ax][idx]
+                p_s += sm * pw_m[ax][idx][0] + sp * pw_p[ax][idx][0]
                 p_s_b += sm * cm[ax][9] + sp * cp[ax][9]
             if g_xy > 1e-6:
                 a_eff = a_g_xy / g_xy
@@ -3326,10 +3333,14 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
                 p_ext_base = p_s_b / s_sum
             else:
                 p_ext_base = 0.0
-            if g_sum > 1e-6:
-                p_ext_curv = p_g / g_sum
-            elif g_sum0 > 1e-6:
-                p_ext_curv = p_g0 / g_sum0
+            if g_sum0 > 1e-6:
+                p_iso = p_g0 / g_sum0
+                if g_sum > 1e-6 and not is_sheet:
+                    w_res_nb = w_res_g0 / g_sum0
+                    p_norm = p_g / g_sum
+                    p_ext_curv = p_iso + w_res_nb * (p_norm - p_iso)
+                else:
+                    p_ext_curv = p_iso
             elif s_sum > 1e-6:
                 p_ext_curv = p_s / s_sum
             else:
@@ -3384,6 +3395,7 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
 
         rho_eff_c = rho_of(a_eff_c)
         fx_pres = area * dop_x * (p_curv_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
+        fx_pres_base = area * dop_x * (p_base_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
         fy_pres = area * dop_y * (p_base_c - rho_eff_c * gz) if dop_y != 0.0 else 0.0
         fz_dyn = area * dop_z * p_base_c if dop_z != 0.0 else 0.0
         fz_iface = area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_eff_c) if op_block_zp != 0.0 else 0.0
@@ -3400,8 +3412,8 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
         fx_craft += fx_pres
         fy_craft += fy_pres
         fz_craft += fz_pres
-        if fx_pres != 0.0 or fy_pres != 0.0 or fz_pres != 0.0:
-            dm_p = _cross3_py(r_arm, (fx_pres, fy_pres, fz_pres))
+        if fx_pres_base != 0.0 or fy_pres != 0.0 or fz_pres != 0.0:
+            dm_p = _cross3_py(r_arm, (fx_pres_base, fy_pres, fz_pres))
             mx_craft += dm_p[0]
             my_craft += dm_p[1]
             mz_craft += dm_p[2]

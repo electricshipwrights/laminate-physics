@@ -1022,7 +1022,6 @@ def _run_helmbold_3d_uniform(lam_bin: str, work_root: str, mode: str = "les") ->
     n_steps = int(round(7.0 * chord / (U * dt)))
 
     ddir = _ensure_if6(lam_bin, work_root)
-    wdir = _ensure_if6_wrench(lam_bin, work_root)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
 
@@ -1202,7 +1201,6 @@ def _run_amc_naca0009_grid(
     qS = 0.5 * rho * U * U * area
 
     ddir = _ensure_if6(lam_bin, work_root)
-    wdir = _ensure_if6_wrench(lam_bin, work_root)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
     gdir = os.path.join(work_root, f"if0_amc_n{n_across}")
@@ -1514,6 +1512,7 @@ def _run_amc_naca0009_stretched_grid(
             f"({cd_s}) | CL drift {drift:.1%}",
             flush=True,
         )
+    chord_mask = (cx >= -0.065) & (cx <= 0.065)
     return {
         "tag": tag,
         "Re": rey,
@@ -1521,7 +1520,7 @@ def _run_amc_naca0009_stretched_grid(
         "c_mean_cells": round(c_mean / dz_fine, 2),
         "c_mean_dx_cells": round(c_mean / dx_min, 2),
         "dx_le_mm": round(dx_min * 1e3, 3),
-        "dx_mid_max_mm": round(float(np.max(wx[12:-16])) * 1e3, 3),
+        "dx_mid_max_mm": round(float(np.max(wx[chord_mask])) * 1e3, 3),
         "grid": list(dims),
         "n_steps": n_steps,
         "mode": mode,
@@ -1813,6 +1812,10 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
         n0_res = results["naca0012"]
         coarse_k0 = next((k for k in ("s96", "s80", "c48") if k in n0_res), "c48")
         fine_k0 = "s128" if "s128" in n0_res else ("c96" if "c96" in n0_res else "")
+        a0_cd_max = reg.get(f"naca0012_{coarse_k0}_a0_cd_max", reg.get("naca0012_c48_a0_cd_max", 0.018))
+        a0_cd_min = reg.get(f"naca0012_{coarse_k0}_a0_cd_min", 0.0)
+        a4_cd_max = reg.get(f"naca0012_{coarse_k0}_a4_cd_max", reg.get("naca0012_c48_a4_cd_max", 0.024))
+        a4_cd_min = reg.get(f"naca0012_{coarse_k0}_a4_cd_min", 0.0)
         c48 = n0_res[coarse_k0]["modes"]
         for mode, rows in c48.items():
             by_a = {r["alpha_deg"]: r for r in rows}
@@ -1820,19 +1823,27 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
                 r0 = by_a[0.0]
                 if abs(r0["CL"]) > reg.get("naca0012_a0_cl_abs_max", 0.002):
                     reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 |CL|={abs(r0['CL']):.4f} > {reg.get('naca0012_a0_cl_abs_max', 0.002)}")
-                if r0["CD"] > reg.get("naca0012_c48_a0_cd_max", 0.018):
-                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca0012_c48_a0_cd_max', 0.018)}")
+                if r0["CD"] > a0_cd_max:
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 CD={r0['CD']:.4f} > {a0_cd_max}")
+                if a0_cd_min > 0.0 and r0["CD"] < a0_cd_min:
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=0 CD={r0['CD']:.4f} < {a0_cd_min}")
             if 4.0 in by_a:
                 r4 = by_a[4.0]
                 if r4["CL"] < reg.get("naca0012_c48_a4_cl_min", 0.33):
                     reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CL={r4['CL']:.4f} < {reg.get('naca0012_c48_a4_cl_min', 0.33)}")
-                if r4["CD"] > reg.get("naca0012_c48_a4_cd_max", 0.024):
-                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CD={r4['CD']:.4f} > {reg.get('naca0012_c48_a4_cd_max', 0.024)}")
+                if r4["CD"] > a4_cd_max:
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CD={r4['CD']:.4f} > {a4_cd_max}")
+                if a4_cd_min > 0.0 and r4["CD"] < a4_cd_min:
+                    reg_fail.append(f"NACA0012 {coarse_k0} {mode} a=4 CD={r4['CD']:.4f} < {a4_cd_min}")
         if fine_k0:
+            fine_a0_cd_max = reg.get(f"naca0012_{fine_k0}_a0_cd_max", reg.get("naca0012_c96_a0_cd_max", 0.0145))
+            fine_a0_cd_min = reg.get(f"naca0012_{fine_k0}_a0_cd_min", 0.0)
             for mode, rows in n0_res[fine_k0]["modes"].items():
                 by_a = {r["alpha_deg"]: r for r in rows}
-                if 0.0 in by_a and by_a[0.0]["CD"] > reg.get("naca0012_c96_a0_cd_max", 0.0145):
-                    reg_fail.append(f"NACA0012 {fine_k0} {mode} a=0 CD={by_a[0.0]['CD']:.4f} > {reg.get('naca0012_c96_a0_cd_max', 0.0145)}")
+                if 0.0 in by_a and by_a[0.0]["CD"] > fine_a0_cd_max:
+                    reg_fail.append(f"NACA0012 {fine_k0} {mode} a=0 CD={by_a[0.0]['CD']:.4f} > {fine_a0_cd_max}")
+                if 0.0 in by_a and fine_a0_cd_min > 0.0 and by_a[0.0]["CD"] < fine_a0_cd_min:
+                    reg_fail.append(f"NACA0012 {fine_k0} {mode} a=0 CD={by_a[0.0]['CD']:.4f} < {fine_a0_cd_min}")
                 if 4.0 in by_a:
                     notes.append(
                         f"U1-1 NACA0012 {fine_k0} a=4: CL_err={by_a[4.0]['CL_rel_err']:.1%} (roadmap <= {gate.get('naca_cl_rel', 0.03):.0%}), "
@@ -1850,6 +1861,10 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
         n2_res = results["naca2412"]
         coarse_k2 = next((k for k in ("s96", "s80", "c48") if k in n2_res), "c48")
         fine_k2 = "s128" if "s128" in n2_res else ("c96" if "c96" in n2_res else "")
+        n2_a0_cd_max = reg.get(f"naca2412_{coarse_k2}_a0_cd_max", reg.get("naca2412_c48_a0_cd_max", 0.020))
+        n2_a0_cd_min = reg.get(f"naca2412_{coarse_k2}_a0_cd_min", 0.0)
+        n2_a5_cd_max = reg.get(f"naca2412_{coarse_k2}_a5_cd_max", reg.get("naca2412_c48_a5_cd_max", 0.030))
+        n2_a5_cd_min = reg.get(f"naca2412_{coarse_k2}_a5_cd_min", 0.0)
         c48 = n2_res[coarse_k2]["modes"]
         for mode, rows in c48.items():
             by_a = {r["alpha_deg"]: r for r in rows}
@@ -1857,14 +1872,18 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
                 r0 = by_a[0.0]
                 if r0["CL_rel_err"] > reg.get("naca2412_c48_a0_cl_rel_max", 0.08):
                     reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CL_rel={r0['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a0_cl_rel_max', 0.08)}")
-                if r0["CD"] > reg.get("naca2412_c48_a0_cd_max", 0.020):
-                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CD={r0['CD']:.4f} > {reg.get('naca2412_c48_a0_cd_max', 0.020)}")
+                if r0["CD"] > n2_a0_cd_max:
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CD={r0['CD']:.4f} > {n2_a0_cd_max}")
+                if n2_a0_cd_min > 0.0 and r0["CD"] < n2_a0_cd_min:
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=0 CD={r0['CD']:.4f} < {n2_a0_cd_min}")
             if 5.0 in by_a:
                 r5 = by_a[5.0]
                 if r5["CL_rel_err"] > reg.get("naca2412_c48_a5_cl_rel_max", 0.095):
                     reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CL_rel={r5['CL_rel_err']:.3f} > {reg.get('naca2412_c48_a5_cl_rel_max', 0.095)}")
-                if r5["CD"] > reg.get("naca2412_c48_a5_cd_max", 0.030):
-                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CD={r5['CD']:.4f} > {reg.get('naca2412_c48_a5_cd_max', 0.030)}")
+                if r5["CD"] > n2_a5_cd_max:
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CD={r5['CD']:.4f} > {n2_a5_cd_max}")
+                if n2_a5_cd_min > 0.0 and r5["CD"] < n2_a5_cd_min:
+                    reg_fail.append(f"NACA2412 {coarse_k2} {mode} a=5 CD={r5['CD']:.4f} < {n2_a5_cd_min}")
         if fine_k2:
             for mode, rows in n2_res[fine_k2]["modes"].items():
                 by_a = {r["alpha_deg"]: r for r in rows}
