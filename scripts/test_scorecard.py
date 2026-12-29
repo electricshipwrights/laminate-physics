@@ -65,6 +65,7 @@ def test_registry_is_complete() -> None:
     for suite in reg.SUITES:
         assert suite.tier in ("fast", "full"), suite.id
         assert suite.vv in reg.VV_KINDS, f"{suite.id}: unknown vv category {suite.vv}"
+        assert suite.test_role in reg.ROLE_KINDS, f"{suite.id}: unknown test_role {suite.test_role}"
         assert not (suite.json_flag and suite.result_path), f"{suite.id}: give json_flag or result_path, not both"
         if suite.tier == "fast":
             assert suite.no_metal_args is not None, f"{suite.id}: a fast suite must run without Metal"
@@ -72,6 +73,14 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["hummingbird"].vv == reg.VV_CODE
     assert reg.by_id()["sdf_grid"].vv == reg.VV_SOLUTION
     assert reg.by_id()["journee"].vv == reg.VV_VALIDATION
+    # Test-role hygiene separates regression-stability suites from algorithm-verification and empirical-validation suites.
+    assert reg.by_id()["high_speed_cfl"].test_role == reg.ROLE_REGRESSION
+    assert reg.by_id()["mms_consistency"].test_role == reg.ROLE_ALGORITHM
+    assert reg.by_id()["journee"].test_role == reg.ROLE_VALIDATION
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        sc.cmd_list(argparse.Namespace(vv="", role=reg.ROLE_REGRESSION))
+    assert "high_speed_cfl" in out.getvalue() and "journee" not in out.getvalue(), out.getvalue()
     for script, why in reg.EXCLUDED.items():
         assert why.strip(), f"{script} is excluded without a reason"
     print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")

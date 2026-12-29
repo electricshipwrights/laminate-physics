@@ -2,6 +2,7 @@ exports_files([
     "BUILD.bazel",
     "laminate.toml",
     "requirements.txt",
+    ".github/workflows/ci.yml",
 ])
 
 # Convenience aliases for the unified cross-platform Rust CLI (`lamx`).

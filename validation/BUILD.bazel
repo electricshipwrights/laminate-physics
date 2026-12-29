@@ -44,6 +44,11 @@ filegroup(
 )
 
 filegroup(
+    name = "verification",
+    srcs = glob(["verification/**"]),
+)
+
+filegroup(
     name = "all_data",
     srcs = glob(
         [

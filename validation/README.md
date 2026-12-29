@@ -45,6 +45,23 @@ Every suite and check in `scripts/scorecard_suites.py` is classified into one of
 
 Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines measure **code stability** against recorded baselines; accuracy targets in [`baselines.json`](baselines.json) (`future_phase_gates`, `scorecard_targets`) are **qualification goals** for engineering accuracy and are tracked separately in [`SCORECARD.md`](SCORECARD.md).
 
+### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
+
+Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:
+
+| Test Role | Purpose | Primary Mechanisms | Command |
+|---|---|---|---|
+| **Regression Stability** (`regression_stability`) | Detect unintended numerical drift, NaN/fault regressions, build/guide desync, or C99/VM/Metal parity breaks quickly on every PR | Golden `problems*.json` fixtures, `bazel/check_*` SQE audits, `scripts/test_*.py` unit tests, `@grad` FD/VJP parity, stability suites (`high_speed_cfl`) | `bazel test --config=regression //...` and `bazel test //bazel:verification_coverage_test` |
+| **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `python3 scripts/scorecard.py list --role algorithm_verification` |
+| **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `python3 scripts/scorecard.py list --role empirical_validation` |
+
+Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`bazel/check_verification_coverage.py`](../bazel/check_verification_coverage.py):
+
+```bash
+python3 bazel/check_verification_coverage.py --report   # full active-kernel, @grad, pipeline & spec coverage matrix
+bazel test //bazel:verification_coverage_test           # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
+```
+
 ---
 
 ## Scorecard

@@ -1,0 +1,426 @@
+{
+  "schema": 1,
+  "spec_version": "1.0.0",
+  "standard": "Oberkampf & Trucano (2002), SAND2002-0529 / Prog. Aerosp. Sci. 38(3):209-272, Section 3.4.3 (Strong-Sense Verification Benchmarks)",
+  "policy": {
+    "freeze_rule": "Acceptance criteria and frozen inputs are versioned. Do not silently relax a threshold; bump spec_version and document physical or numerical rationale in git history.",
+    "separation_rule": "Every benchmark below is a verification benchmark (code_verification or solution_verification). Empirical towing-tank/wind-tunnel comparisons belong exclusively in empirical_validation."
+  },
+  "benchmarks": [
+    {
+      "id": "A1",
+      "title": "Single-Panel Exact Kochin Fourier-Laplace Integral",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "k1_quad_gauss9",
+        "k3_kochin_spectrum"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "analytic"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Exact closed-form 2D Fourier-Laplace integral of unit constant-source rectangular panel (Michell/Kochin formulation, Wehausen & Laitone 1960).",
+      "frozen_inputs": {
+        "geometry": "Axis-aligned rectangular panel x in [-0.5, 0.5] m, z in [-0.8, -0.2] m, y = 0, sigma = 1.0",
+        "parameters": "k0 = 2.0 rad/m, theta sweep over [0, pi/2)",
+        "quadrature": "3x3 Gauss-Legendre rule via k1_quad_gauss9"
+      },
+      "norm_and_comparison_rule": "Max relative complex magnitude error |H_num(theta) - H_exact(theta)| / |H_exact(theta)| across the angle sweep; C99 f64 vs Metal df64 max relative difference.",
+      "acceptance_criteria": [
+        {"metric": "c99_max_rel_err", "op": "<=", "target": 1e-7, "units": "1", "basis": "3x3 Gauss-Legendre truncation order"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-11}
+      ]
+    },
+    {
+      "id": "A2",
+      "title": "Single-Panel Exact Hess-Smith / Katz-Plotkin Square Source & Doublet Potential",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "f7_quad_1img"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "analytic"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Hess & Smith (1964) / Katz & Plotkin (2001) exact closed-form constant-source (B) and constant-doublet (C) influence of a square panel on its normal axis.",
+      "frozen_inputs": {
+        "geometry": "Square panel side a = 1.0 m centered at origin in z = 0 plane",
+        "evaluation_points": "Near-field h/a <= 3 (exact solid-angle & log formulas) and far-field h/a >= 10 (monopole/dipole blend)",
+        "image_mode": "Single free-space panel evaluation (image weight = 0)"
+      },
+      "norm_and_comparison_rule": "Max relative error |B_num - B_exact|/|B_exact| and |C_num - C_exact|/|C_exact| separately in near-field and far-field regimes; C99 vs Metal f32 max relative difference.",
+      "acceptance_criteria": [
+        {"metric": "near_field_rel_err", "op": "<=", "target": 1e-11, "units": "1", "basis": "Exact Hess-Smith formula in f64"},
+        {"metric": "far_field_rel_err", "op": "<=", "target": 2e-3, "units": "1", "basis": "O(a^2/h^2) multipole blend truncation"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 5e-6}
+      ]
+    },
+    {
+      "id": "A3",
+      "title": "Method-of-Images Analytic Boundary Conditions (Rigid Lid, Free Surface, y-Symmetry)",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "f2_katz_plotkin_4img"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "analytic"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Wieselsberger method of images for rigid-lid (dphi/dz = 0 at z = 0), zero-potential free surface (phi = 0 at z = 0), and port/starboard y = 0 symmetry.",
+      "frozen_inputs": {
+        "geometry": "Submerged rectangular source/doublet panel at z < 0 with 4-image reflection kernel",
+        "boundary_checks": "On-axis and off-axis probes on z = 0 (phi_fs = 0, finite-difference dphi_lid/dz = 0) and symmetric +-y probes"
+      },
+      "norm_and_comparison_rule": "Absolute BC residual |phi_fs(z=0)|, |dphi_lid/dz(z=0)|, and |phi(+y) - phi(-y)| normalized by single-panel reference magnitude.",
+      "acceptance_criteria": [
+        {"metric": "rigid_lid_bc_residual", "op": "<=", "target": 1e-12, "units": "1", "basis": "Machine-precision image cancellation in f64"},
+        {"metric": "free_surface_bc_residual", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact sign-inverted image cancellation"},
+        {"metric": "y_symmetry_residual", "op": "<=", "target": 1e-14, "units": "1", "basis": "Exact port/starboard mirror symmetry"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 5e-6}
+      ]
+    },
+    {
+      "id": "A4",
+      "title": "Extreme Panel Geometries Numerical Robustness (Near-Waterline, AR=50 Foil, Transom Corner)",
+      "vv_category": "code_verification",
+      "test_role": "regression_stability",
+      "kernels": [
+        "f7_quad_1img"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "analytic"],
+      "scorecard_suite": "m1",
+      "reference_type": "self_consistency",
+      "reference_citation": "G2 numerical robustness gate for degenerate and high-aspect-ratio quadrilateral panels in C99 f64 and Metal f32 (MTLMathModeSafe).",
+      "frozen_inputs": {
+        "cases": [
+          "Near-waterline panel (z -> -1e-5 m)",
+          "High-aspect-ratio foil panel (AR = 50)",
+          "Sharp transom corner evaluation near panel vertex/edge"
+        ]
+      },
+      "norm_and_comparison_rule": "Zero runtime fault bits (fault == 0x0), all outputs finite (no NaN/Inf), and bounded C99-vs-Metal f32 relative discrepancy.",
+      "acceptance_criteria": [
+        {"metric": "fault_bits", "op": "==", "target": 0, "units": "bitmask", "basis": "Strict finite IEEE arithmetic"},
+        {"metric": "finite_outputs", "op": "==", "target": 1, "units": "bool", "basis": "No NaN or Inf under extreme aspect ratios"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_f32", "op": "<=", "target": 1e-5}
+      ]
+    },
+    {
+      "id": "H1",
+      "title": "Analytical Wigley Hull Hydrostatics (Volume, z_CB, BM_L)",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "m1_hull_hydro_bml"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "hydro"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull y(x, z) = (B/2)(1 - (2x/L)^2)(1 - (z/T)^2) and exact 7-vertex polygonal section integral.",
+      "frozen_inputs": {
+        "geometry": "Wigley hull L = 10.0 m, B = 1.0 m, T = 0.625 m",
+        "discretization": "S = 101 longitudinal stations, 7-vertex polygonal half-sections",
+        "waterline": "Even keel z_wl = 0.0 m, trim = 0 deg, heel = 0 deg"
+      },
+      "norm_and_comparison_rule": "Relative error |q_num - q_exact_poly| / |q_exact_poly| for displaced volume V, vertical center of buoyancy z_CB, and longitudinal metacentric radius BM_L.",
+      "acceptance_criteria": [
+        {"metric": "volume_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "Trapezoidal longitudinal quadrature error at S=101"},
+        {"metric": "z_cb_rel_err_vs_poly_exact", "op": "<=", "target": 1e-4, "units": "1", "basis": "Vertical centroid quadrature"},
+        {"metric": "bm_l_rel_err_vs_poly_exact", "op": "<=", "target": 5e-4, "units": "1", "basis": "Waterplane longitudinal moment of inertia"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-5}
+      ]
+    },
+    {
+      "id": "H2",
+      "title": "Scribanti (1904) Wall-Sided Box Barge Hydrostatics & Righting Arm GZ(5..25 deg)",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "m1_hull_hydro_bml",
+        "g5_batch_2dof_eq"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "hydro"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_0 * tan^2(phi)) for a rectangular box barge prior to deck-edge immersion.",
+      "frozen_inputs": {
+        "geometry": "Rectangular box barge L = 20.0 m, B = 4.0 m, T = 1.0 m, D = 3.0 m (wall-sided through 25 deg)",
+        "heel_angles_deg": [5, 10, 15, 20, 25],
+        "equilibrium": "Free-heave 2-DOF equilibrium via g5_batch_2dof_eq at fixed target displacement"
+      },
+      "norm_and_comparison_rule": "Max absolute/relative error in V, z_CB, BM_L (m1) and max |GZ_num(phi) - GZ_scribanti(phi)| / max(|GZ_scribanti|) over 5..25 deg (g5).",
+      "acceptance_criteria": [
+        {"metric": "m1_hydrostatics_rel_err", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact polygonal integration on rectangular sections"},
+        {"metric": "g5_gz_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "Equilibrium root-finder and wall-sided GZ accuracy"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-7}
+      ]
+    },
+    {
+      "id": "K1",
+      "title": "Thin Wigley (B/L = 0.02) Wave Resistance vs Exact Michell (1898) Integral",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "k1_quad_gauss9",
+        "k4_wave_resistance"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "kochin"],
+      "scorecard_suite": "m1",
+      "reference_type": "exact_analytic",
+      "reference_citation": "Michell (1898) thin-ship wave resistance integral evaluated to 12-digit accuracy for the parabolic Wigley hull (B/L = 0.02).",
+      "frozen_inputs": {
+        "mesh": "validation/meshes/wigley_thin_michell.json (L = 10.0 m, B/L = 0.02, T = 0.625 m, 48x14 cosine grid = 672 panels)",
+        "froude_numbers": [0.25, 0.30, 0.35, 0.40, 0.45, 0.50],
+        "fluid": "rho = 1025.0 kg/m^3, g = 9.80665 m/s^2"
+      },
+      "norm_and_comparison_rule": "Max relative error max_{Fn} |R_w,num(Fn) - R_w,Michell(Fn)| / R_w,Michell(Fn) across all 6 Froude numbers.",
+      "acceptance_criteria": [
+        {"metric": "max_rel_err_vs_michell", "op": "<=", "target": 0.006, "units": "1", "basis": "M1 exact thin-ship verification gate (<= 0.60%)"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-11}
+      ]
+    },
+    {
+      "id": "AD1",
+      "title": "Thin Wigley End-to-End Mesh Wave-Drag Reverse @grad vs Central Finite Differences",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "kochinMeshRw",
+        "ad0_prep_panels",
+        "ad1_mode_adjoints",
+        "ad2_mesh_vertex_grad"
+      ],
+      "runner": "scripts/run_validation.py",
+      "runner_args": ["--only", "ad"],
+      "scorecard_suite": "m1",
+      "reference_type": "self_consistency",
+      "reference_citation": "Primal consistency of fused kochinMeshRw against k4_wave_resistance and reverse-mode @grad vertex gradient verification against 2nd-order central finite differences.",
+      "frozen_inputs": {
+        "mesh": "validation/meshes/wigley_thin_michell.json (672 panels, 8,064 vertex coordinates)",
+        "fd_step": "Central difference step h = 1e-6 m on sampled vertex coordinates across bow, midship, stern, and keel"
+      },
+      "norm_and_comparison_rule": "Primal parity |R_w(kochinMeshRw) - R_w(k4)| / R_w(k4); gradient error max_i |g_ad,i - g_fd,i| / max(|g_fd,i|, 1e-12).",
+      "acceptance_criteria": [
+        {"metric": "primal_parity_vs_k4", "op": "<=", "target": 1e-12, "units": "1", "basis": "Exact algorithmic equivalence of fused and staged pipelines"},
+        {"metric": "grad_max_rel_err_vs_central_fd", "op": "<=", "target": 1e-5, "units": "1", "basis": "Reverse-mode AD exactness within O(h^2) central FD truncation"}
+      ],
+      "parity_gates": [
+        {"kind": "metal_vs_c99_df64_primal", "op": "<=", "target": 1e-11},
+        {"kind": "metal_vs_c99_df64_grad", "op": "<=", "target": 1e-8}
+      ]
+    },
+    {
+      "id": "vof_swirl",
+      "title": "LeVeque (1996) 3D Time-Reversing Swirling Sphere VOF Advection & Convergence",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "vof4_plic_xyz",
+        "vof4_plic_zyx"
+      ],
+      "runner": "scripts/run_vof_convergence.py",
+      "runner_args": [],
+      "scorecard_suite": "vof_swirl",
+      "reference_type": "exact_analytic",
+      "reference_citation": "LeVeque (1996), SIAM J. Numer. Anal. 33(2):627-665, 3D divergence-free swirling deformation of a sphere of radius R=0.15 at (0.35, 0.35, 0.35) over reversal period T=1.5.",
+      "frozen_inputs": {
+        "domain": "[0, 1]^3 periodic unit cube",
+        "initial_condition": "Sphere R = 0.15 centered at (0.35, 0.35, 0.35), initialized with 4x4x4 = 64-point subcell quadrature",
+        "velocity_field": "Exact discrete solenoidal Stokes edge-streamfunction curl of LeVeque (1996) velocity field modulated by cos(pi*t/T), T = 1.5",
+        "grids": ["64^3", "96^3", "128^3"],
+        "scheme": "3D Geometric MYC-PLIC + Strang-symmetric Weymouth-Yue split (vof4_plic_xyz + vof4_plic_zyx)"
+      },
+      "norm_and_comparison_rule": "At t = T: relative L1 shape error ||alpha(T) - alpha(0)||_1 / ||alpha(0)||_1, interface thickness (cells with 0.05 < alpha < 0.95 divided by sphere area/dx^2), relative volume drift |V(T) - V(0)| / V(0), log-log convergence order fit across 64^3, 96^3, 128^3, and 3-grid Roache GCI E4 bound.",
+      "acceptance_criteria": [
+        {"metric": "shape_error_l1_128", "op": "<=", "target": 0.015, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_shape_error_rel"},
+        {"metric": "interface_thickness_cells_128", "op": "<=", "target": 2.0, "units": "cells", "basis": "future_phase_gates.A1_vof_advection.swirl_interface_thickness_cells"},
+        {"metric": "volume_drift_rel_128", "op": "<=", "target": 1e-4, "units": "1", "basis": "future_phase_gates.A1_vof_advection.volume_drift_rel"},
+        {"metric": "convergence_order_p", "op": ">=", "target": 1.8, "units": "1", "basis": "future_phase_gates.A1_vof_advection.swirl_convergence_order_min"}
+      ],
+      "parity_gates": [
+        {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
+      ]
+    },
+    {
+      "id": "les_tgv",
+      "title": "3D Taylor-Green Vortex Breakdown at Re = 1600 vs Spectral DNS",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "les4_d3q19_les_step",
+        "les5_flow_diagnostics"
+      ],
+      "runner": "scripts/run_les_taylor_green.py",
+      "runner_args": [],
+      "scorecard_suite": "les_tgv",
+      "reference_type": "spectral_dns",
+      "reference_citation": "Brachet et al. (1983), JFM 130:411-452; van Rees et al. (2011), JCP 230:2794-2805; NASA HiOCFD Case C3.3; 256^3-equivalent float64 spectral DNS table in lam_les/tgv_dns_re1600_ref.json.",
+      "frozen_inputs": {
+        "domain": "[0, 2*pi)^3 periodic lattice",
+        "initial_condition": "Chapman-Enskog consistent D3Q19 populations for u0 = 0.08 (Ma = 0.1386), Re = 1600",
+        "grids": ["64^3", "128^3"],
+        "closures": "HRR D3Q19 (sigma_hrr = 0.98) with Vreman SGS (c_vreman = 0.036) and WALE SGS (c_wale = 0.105625), compared against no-SGS baseline",
+        "time_horizon": "t* = t * u0 / L_ref in [0, 20]"
+      },
+      "norm_and_comparison_rule": "RMSE of normalized kinetic energy E_k(t*)/E_0 against spectral DNS over t* in [0, 20], relative error of peak dissipation rate max(-dE_k/dt*), and ratio of SGS RMSE to no-SGS RMSE.",
+      "acceptance_criteria": [
+        {"metric": "ek_rmse_over_e0_128", "op": "<=", "target": 0.015, "units": "1", "basis": "future_phase_gates.L1_les_tgv.ek_rmse_over_e0"},
+        {"metric": "peak_dissipation_rel_err_128", "op": "<=", "target": 0.06, "units": "1", "basis": "future_phase_gates.L1_les_tgv.peak_dissipation_rel"},
+        {"metric": "sgs_over_no_model_rmse_ratio", "op": "<=", "target": 0.90, "units": "1", "basis": "future_phase_gates.L1_les_tgv.sgs_over_no_model_ek_rmse_max"}
+      ],
+      "parity_gates": [
+        {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
+      ]
+    },
+    {
+      "id": "hulme_1982",
+      "title": "Hulme (1982) Floating Hemisphere Finite-Frequency Wave Radiation (A33, B33, A11, B11)",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "hw1_cutcell_assemble_f32",
+        "hw1_cutcell_solve_f32",
+        "hw_fs_rhs_f32",
+        "hw_surf_forces_f32",
+        "hw_wls_eval_f32"
+      ],
+      "runner": "scripts/validate_roll_damping_and_hulme.py",
+      "runner_args": ["--only", "hulme"],
+      "scorecard_suite": "roll_hulme",
+      "reference_type": "semi_analytic_table",
+      "reference_citation": "Hulme (1982), JFM 121:443-463, exact 4-decimal multipole expansion tables for a floating hemisphere in deep water (validation/literature/hulme_1982_hemisphere.json).",
+      "frozen_inputs": {
+        "geometry": "Floating hemisphere radius R = 0.25 m centered at z = 0, mass M = (2/3)*pi*R^3*rho",
+        "frequencies": "k0*R in {inf, 0.5, 1.0, 2.0} for both forced heave (DOF 3) and forced surge (DOF 1)",
+        "forcing": "Small-amplitude linear forced harmonic oscillation A/R = 0.015 with C2 quintic smoothstep ramp and radial sponge layer",
+        "grid": "Stretched sigma-grid with surface WLS reconstruction"
+      },
+      "norm_and_comparison_rule": "40-sample least-squares harmonic extraction of non-dimensional added mass A_ii/M and radiation damping B_ii/(M*omega), compared by relative error against Hulme (1982) Tables 1 & 2 and k0*R -> inf asymptotes (A33/M = 0.5000, A11/M = 0.2732).",
+      "acceptance_criteria": [
+        {"metric": "heave_a33_inf_rel_err", "op": "<=", "target": 0.02, "units": "1", "basis": "Infinite-frequency heave added mass asymptote"},
+        {"metric": "surge_a11_inf_rel_err", "op": "<=", "target": 0.05, "units": "1", "basis": "Infinite-frequency surge added mass asymptote"},
+        {"metric": "finite_freq_heave_a33_b33_rel_err", "op": "<=", "target": 0.06, "units": "1", "basis": "Finite-frequency heave added mass and wave radiation damping"},
+        {"metric": "finite_freq_surge_a11_b11_rel_err", "op": "<=", "target": 0.10, "units": "1", "basis": "Finite-frequency surge added mass and wave radiation damping"}
+      ],
+      "parity_gates": [
+        {"kind": "c99_vm_golden_problems", "op": "==", "target": 0}
+      ]
+    },
+    {
+      "id": "mms_a2",
+      "title": "A2 Method of Manufactured Solutions & BC / Symmetry / Domain / GCIBM Shift Consistency",
+      "vv_category": "code_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "if3_prgh_rhs_init",
+        "if4_prgh_poisson_pcg",
+        "if5_vel_correct",
+        "if3_sdf_stretched_prgh_rhs_init",
+        "if4_sdf_stretched_prgh_poisson_pcg",
+        "if5_sdf_stretched_vel_correct",
+        "if2_sdf_mom_les_predict",
+        "if2_sdf_mom_sst_predict",
+        "if2_sdf_stretched_mom_les_predict",
+        "if2_sdf_stretched_mom_sst_predict",
+        "if0_sdf_two_level_geom",
+        "if0_sdf_stretched_two_level_geom",
+        "hw1_cutcell_assemble_f64",
+        "hw1_cutcell_solve_f64",
+        "hw_fs_rhs_f64",
+        "hw_wls_eval_f64"
+      ],
+      "runner": "scripts/validate_mms_and_consistency.py",
+      "runner_args": ["--backend", "c"],
+      "scorecard_suite": "mms_consistency",
+      "reference_type": "manufactured_solution",
+      "reference_citation": "Oberkampf & Trucano (2002, SAND2002-0529 Section 3.4.3) MMS spatial/temporal order verification and BC/symmetry/domain-size/sub-cell shift consistency tests.",
+      "frozen_inputs": {
+        "interfoam_proj": "3-grid (16, 32, 64) periodic uniform, stretched diffeomorphism, and closed-wall Neumann (bc = -1) Helmholtz-Hodge projection MMS",
+        "interfoam_mom": "3-grid (16, 32, 64) uniform & stretched LES, isolated rank-1 molecular diffusion, Menter k-omega SST diffusion/F1, production/LF/F2, upwind advection MMS + 2D Taylor-Green 3-grid temporal self-convergence (N_steps = 4, 8, 16)",
+        "hullwave_laplace": "3-grid (9^3, 17^3, 33^3) wavy uniform & stretched sigma-grid elliptic Laplace MMS (useCross = 1)",
+        "hullwave_fs_wls": "3-grid (9^3, 17^3, 33^3) nonlinear Zakharov free-surface BC MMS + degree-3 harmonic WLS sphere reconstruction MMS",
+        "consistency": "hullwave full-vs-half y=0 symmetry, far-field width sweep W in {0.5, 0.8, 1.1, 1.5} m, interfoam immersed sphere y=0 reflection symmetry, and standardized 3-offset GCIBM sub-cell shift sweep (0, 1/4, 1/2 dx)"
+      },
+      "norm_and_comparison_rule": "Discrete L2 and L_inf errors against exact manufactured fields and discrete observed order p~ = log(e2/e3) / log(r) on consecutive refined grids; relative mirror/antisymmetry L2 norms and peak-to-peak shift spread.",
+      "acceptance_criteria": [
+        {"metric": "interfoam_proj_p_and_u_order_p", "op": ">=", "target": 1.85, "units": "1", "basis": "2nd-order finite-volume projection & Neumann wall BC"},
+        {"metric": "interfoam_visc_and_sst_diff_order_p", "op": ">=", "target": 1.75, "units": "1", "basis": "2nd-order centered diffusion & F1/F2/LF operators"},
+        {"metric": "interfoam_sst_adv_and_tgv_q", "op": ">=", "target": 0.80, "units": "1", "basis": "1st-order upwind scalar advection & forward-Euler temporal self-convergence"},
+        {"metric": "hullwave_laplace_order_p", "op": ">=", "target": 1.80, "units": "1", "basis": "2nd-order wavy sigma-grid elliptic operator"},
+        {"metric": "hullwave_zakharov_fs_order_p", "op": ">=", "target": 3.50, "units": "1", "basis": "4th-order 5-point free-surface finite differences"},
+        {"metric": "hullwave_wls_phi_and_grad_order_p", "op": ">=", "target": 2.00, "units": "1", "basis": "Degree-3 harmonic WLS (>=3.0 on phi, >=2.0 on grad phi)"},
+        {"metric": "symmetry_and_3offset_shift_consistency", "op": "<=", "target": 0.03, "units": "1", "basis": "Mirror residuals <= 1e-4 (interfoam) / 1e-11 (hullwave); 3-offset GCIBM buoyancy error & spread <= 3%"}
+      ],
+      "parity_gates": [
+        {"kind": "c99_deterministic_ci", "op": "==", "target": 0}
+      ]
+    },
+    {
+      "id": "soln_verif_a3",
+      "title": "A3 Formal 3-Grid Solution Verification (p~, Mixed Extrapolation, Roache GCI E4, Iterative & Temporal Sensitivity)",
+      "vv_category": "solution_verification",
+      "test_role": "algorithm_verification",
+      "kernels": [
+        "hw1_cutcell_assemble_f64",
+        "hw1_cutcell_solve_f64",
+        "les4_d3q19_les_step",
+        "les5_flow_diagnostics",
+        "if1_plic_advect",
+        "if2_sdf_mom_sst_predict",
+        "if3_sdf_prgh_rhs_init",
+        "if4_sdf_prgh_mg",
+        "if4_sdf_prgh_poisson_pcg",
+        "if5_sdf_vel_correct",
+        "sk1_plic_advect",
+        "sk2_mom_sst_predict",
+        "sk3_prgh_rhs_init",
+        "sk4_prgh_mg",
+        "sk4_prgh_poisson_pcg",
+        "sk5_vel_correct"
+      ],
+      "runner": "scripts/validate_solution_verification.py",
+      "runner_args": ["--backend", "c"],
+      "scorecard_suite": "solution_verification",
+      "reference_type": "grid_convergence",
+      "reference_citation": "Oberkampf & Trucano (2002, SAND2002-0529 Section 3.3.1 & 3.3.3), Roache (1998) Grid Convergence Index (GCI), and Roy et al. (2003) Eq. 10 mixed 1st/2nd-order extrapolation.",
+      "frozen_inputs": {
+        "hullwave": "3-grid (h = 0.06, 0.03, 0.015 m; r = 2) cut-cell f64 Laplace solve on submerged sphere dipole + PCG tolerance sensitivity",
+        "les": "3-grid (N = 16^3, 32^3, 64^3; r = 2) 3D Taylor-Green vortex Re = 1600 HRR-Vreman LES at t* = 2.0",
+        "interfoam": "3-grid (h = 0.10, 0.05, 0.025 m; r = 2) unsteady standing gravity wave with SDF + k-omega SST + MYC-PLIC + MG-PCG, plus MG vs MG-PCG iterative and dt vs dt/2 temporal sensitivity",
+        "seakeeping": "3-grid (h = 0.10, 0.05, 0.025 m; r = 2) unsteady standing gravity wave with sk1_plic_advect + k-omega SST + MG-PCG, plus MG vs MG-PCG iterative and dt vs dt/2 temporal sensitivity"
+      },
+      "norm_and_comparison_rule": "Three-grid Richardson extrapolation observed order p~ = ln((f1-f2)/(f2-f3))/ln(r), deterministic Roache GCI_fine = F_s * |f3 - f2| / (|f3| * (r^p_used - 1)) with safety factor F_s = 1.25 (asymptotic) or 3.0 (non-asymptotic/mixed), and relative iterative/temporal sensitivity |f_tight - f_base| / |f_tight|.",
+      "acceptance_criteria": [
+        {"metric": "hullwave_gci_fine_e4", "op": "<=", "target": 0.02, "units": "1", "basis": "Deterministic fine-grid GCI bound E4 <= 2%"},
+        {"metric": "les_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Deterministic fine-grid GCI bound E4 <= 5%"},
+        {"metric": "interfoam_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Standing-wave energy fine-grid GCI E4 <= 5%"},
+        {"metric": "seakeeping_gci_fine_e4", "op": "<=", "target": 0.05, "units": "1", "basis": "Standing-wave energy fine-grid GCI E4 <= 5%"},
+        {"metric": "iterative_and_temporal_sensitivity", "op": "<=", "target": 0.03, "units": "1", "basis": "Iterative and dt -> dt/2 discretization sensitivities bounded"}
+      ],
+      "parity_gates": [
+        {"kind": "c99_deterministic_ci", "op": "==", "target": 0}
+      ]
+    }
+  ]
+}
