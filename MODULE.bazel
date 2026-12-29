@@ -3,7 +3,43 @@ module(
     version = "0.1.0",
 )
 
-bazel_dep(name = "platforms", version = "0.0.11")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.8")
+bazel_dep(name = "rules_rust", version = "0.68.1")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["1.91.0"],
+)
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.spec(
+    package = "clap",
+    version = "4.5",
+    features = ["derive"],
+)
+crate.spec(
+    package = "schemars",
+    version = "0.8",
+)
+crate.spec(
+    package = "serde",
+    version = "1.0",
+    features = ["derive"],
+)
+crate.spec(
+    package = "serde_json",
+    version = "1.0",
+)
+crate.spec(
+    package = "toml",
+    version = "0.8",
+)
+crate.from_specs()
+use_repo(crate, "crates")
 
 lam_ext = use_extension("//bazel:lam_repo.bzl", "lam_toolchain")
 lam_ext.configure(

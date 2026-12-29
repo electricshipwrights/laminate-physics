@@ -1,0 +1,659 @@
+//! End-to-end verification of the Rust vertical slice across `Backend::Cpu` and `Backend::Metal`:
+//!   1. Analytic box-barge hydrostatics, 2-DOF equilibrium, GZ curve, and `@grad` waterplane area
+//!      matching `lam_hydro/hydrostatics.guide.md` on both CPU and Metal (`df64`), plus clockwise
+//!      station healing and unreachable-displacement safety.
+//!   2. Analytic 4x4 flat-sided wedge variational B-spline solve, surface eval, watertight STL audit,
+//!      direct Newton SDF, and full Envelope-Theorem + `@grad` `hull_vbs_solve_f64_bwd` target pullback
+//!      matching `lam_hydro/hull_cad.guide.md` and central finite differences.
+//!   3. Closed-mesh -> format-v2 two-level `SDFBrick` baking (`lam-sdf`) on CPU vs Metal, plus disk
+//!      round-trip and quadratic B-spline probe accuracy.
+//!   4. `@grad` L-BFGS-B station-beam optimization (`lam-hydro` + `lam-opt`) conserving displacement
+//!      to `< 1e-12` while increasing `BM_L`, verified against central finite differences.
+//!   5. Full `lamx` CLI pipeline invocation (`list`, `schema`, `hull solve`, `sdf bake`, `hydro eq/gz/opt`,
+//!      `artifact inspect`, `view status`).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use lam_artifacts::{HullStation, MeshArtifact, SdfBrickArtifact, StationsSpec, VbsHullSpec};
+use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
+use lam_opt::{LbfgsConfig, verify_central_fd};
+use lam_rt::{Backend, Runtime};
+use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
+
+fn available_backends() -> Vec<Backend> {
+    let mut out = vec![Backend::Cpu];
+    match Runtime::new(Backend::Metal) {
+        Ok(rt) => {
+            println!("Metal backend active on GPU: {}", rt.device_name());
+            out.push(Backend::Metal);
+        }
+        Err(e) => {
+            if std::env::var("LAMX_REQUIRE_METAL").as_deref() == Ok("1") {
+                panic!("LAMX_REQUIRE_METAL=1 but Backend::Metal failed to initialize: {e}");
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn hydrostatics_analytic_cpu_metal_parity_and_safeguards() {
+    let backends = available_backends();
+    let barge = StationsSpec::box_barge(4.0, 1.0, 1.0, 5);
+
+    let mut cpu_gz_rows = Vec::new();
+    for &be in &backends {
+        let rt = Runtime::new(be).expect("init runtime");
+        let solver = HydrostaticsSolver::new(&rt).expect("init hydro solver");
+
+        // 1. At zwl = 0, draft = 0.5 -> Volume = 4 * 1 * 0.5 = 2.0, CB = (2.0, 0.0, -0.25),
+        //    BM_L = (1 * 4^3 / 12) / 2 = 8/3 = 2.6666667, @grad dVol/dzwl = A_wp = 4.0!
+        let bml = solver
+            .eval_bml(&barge, 0.0, 0.0, true)
+            .expect("eval_bml");
+        assert!((bml.volume - 2.0).abs() < 1e-6, "{be:?}: vol={}", bml.volume);
+        assert!((bml.cb[0] - 2.0).abs() < 1e-6, "{be:?}: cb_x={}", bml.cb[0]);
+        assert!((bml.cb[2] + 0.25).abs() < 1e-6, "{be:?}: cb_z={}", bml.cb[2]);
+        assert!(
+            (bml.bm_l - 8.0 / 3.0).abs() < 1e-5,
+            "{be:?}: bm_l={}",
+            bml.bm_l
+        );
+        let awp = bml.waterplane_area_grad_zwl.unwrap();
+        assert!((awp - 4.0).abs() < 1e-6, "{be:?}: grad dVol/dzwl={awp}");
+
+        // 2. Float at half displacement (target_vol = 1.0) -> zwl = -0.25, trim = 0, GZ = 0
+        let eq = solver
+            .solve_equilibrium_2dof(
+                &barge,
+                &EquilibriumConfig {
+                    heel_deg: 0.0,
+                    lcg: 2.0,
+                    kg: -0.2,
+                    target_vol: 1.0,
+                    ext_pitch_moment_vol: 0.0,
+                    zwl0: 0.0,
+                    theta0: 0.0,
+                },
+            )
+            .expect("equilibrium");
+        assert!((eq.zwl + 0.25).abs() < 1e-6, "{be:?}: zwl={}", eq.zwl);
+        assert!(eq.trim_rad.abs() < 1e-7);
+        assert!(eq.gz.abs() < 1e-7);
+
+        // 3. Unreachable displacement (> enclosed volume 4.0) is cleanly rejected instead of zwl = 450!
+        let bad = solver.solve_equilibrium_2dof(
+            &barge,
+            &EquilibriumConfig {
+                heel_deg: 0.0,
+                lcg: 2.0,
+                kg: -0.2,
+                target_vol: 10.0,
+                ext_pitch_moment_vol: 0.0,
+                zwl0: 0.0,
+                theta0: 0.0,
+            },
+        );
+        assert!(bad.is_err(), "{be:?}: expected unreachable displacement error");
+
+        // 4. Clockwise polygons are normalized to CCW automatically instead of integrating to zero
+        let mut cw_barge = barge.clone();
+        for st in &mut cw_barge.stations {
+            st.vertices.reverse();
+        }
+        let cw_bml = solver.eval_bml(&cw_barge, 0.0, 0.0, false).unwrap();
+        assert!((cw_bml.volume - 2.0).abs() < 1e-6);
+
+        // 5. GZ sweep parity between CPU and Metal
+        let (summary, table) = solver
+            .sweep_gz_curve(
+                &barge,
+                &GzSweepConfig {
+                    lcg: 2.0,
+                    kg: -0.2,
+                    target_vol: 1.0,
+                    heel_min_deg: 0.0,
+                    heel_max_deg: 20.0,
+                    n_heels: 5,
+                },
+            )
+            .expect("gz sweep");
+        assert!(summary.max_gz_m > 0.04, "{be:?}: max_gz={}", summary.max_gz_m);
+        if be == Backend::Cpu {
+            cpu_gz_rows = table.rows;
+        } else {
+            for (r_cpu, r_mtl) in cpu_gz_rows.iter().zip(table.rows.iter()) {
+                for (a, b) in r_cpu.iter().zip(r_mtl.iter()) {
+                    assert!(
+                        (a - b).abs() < 1e-5,
+                        "CPU vs Metal GZ mismatch: {a} vs {b}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn vbs_hull_cad_analytic_wedge_watertight_and_grad_pullback() {
+    for be in available_backends() {
+        let rt = Runtime::new(be).expect("runtime");
+        let solver = VbsHullSolver::new(&rt).expect("vbs solver");
+
+        // 1. Analytic 4x4 flat-sided wedge from `hull_cad.guide.md`: length=4, half_beam=0.6, draft=0.4
+        let wedge = VbsHullSpec::wedge(4.0, 0.6, 0.4);
+        let solved = solver.solve(&wedge).expect("solve wedge");
+        // l_ref = sqrt(4 * sqrt(0.6^2 + 0.4^2)) = 1.6983643
+        assert!(
+            (solved.l_ref - 1.6983643).abs() < 1e-5,
+            "{be:?}: l_ref={}",
+            solved.l_ref
+        );
+        // Control point (m=1, j=1) = index 5 -> (4/3, 0.2, -0.2666667)
+        let c5 = solved.controls[5];
+        assert!((c5[0] - 4.0 / 3.0).abs() < 1e-4);
+        assert!((c5[1] - 0.2).abs() < 1e-4);
+        assert!((c5[2] + 0.4 * 2.0 / 3.0).abs() < 1e-4);
+
+        // Watertight STL audit on both wedge and 9x6 round-bilge Wigley + 8x7 hard-chine planing hull
+        for spec in [
+            wedge.clone(),
+            VbsHullSpec::wigley(4.0, 0.8, 0.25, 0.20),
+            VbsHullSpec::warped_planing(4.0, 1.0, 0.22, 0.25, 18.0),
+        ] {
+            let sh = solver.solve(&spec).expect("solve hull");
+            let mesh = solver.tessellate(&sh, 21, 15).expect("tessellate");
+            let audit = mesh.audit();
+            assert!(
+                audit.is_watertight,
+                "{be:?} {}: open_edges={}, non_manifold={}",
+                spec.id, audit.open_edges, audit.non_manifold_edges
+            );
+            assert!(audit.enclosed_volume > 0.05);
+        }
+
+        // 2. End-to-end Envelope-Theorem + `@grad hull_vbs_solve_f64_bwd` VJP check vs central FD!
+        let probe_pts = vec![[2.0, 0.0, -0.1], [2.0, 0.5, -0.5]];
+        let grad_phi = vec![0.0, 1.0]; // Objective L = phi at second point (2, 0.5, -0.5)
+        let (phis, d_targets) = solver
+            .eval_sdf_target_pullback(&wedge, &probe_pts, &grad_phi)
+            .expect("pullback");
+        // Analytic distances from `hull_cad.guide.md`: phi[0] = -0.1, phi[1] = 0.26 / sqrt(0.52) = 0.360555
+        assert!((phis[0] + 0.1).abs() < 1e-4, "{be:?}: phi[0]={}", phis[0]);
+        assert!(
+            (phis[1] - 0.3605551).abs() < 1e-4,
+            "{be:?}: phi[1]={}",
+            phis[1]
+        );
+        // Target (m=1, j=1) = constraint 5: analytic gradient from guide is (0, -0.1755, +0.2633)
+        let g5 = d_targets[5];
+        assert!(g5[0].abs() < 1e-3);
+        assert!((g5[1] + 0.1755).abs() < 2e-3, "{be:?}: g5.y={}", g5[1]);
+        assert!((g5[2] - 0.2633).abs() < 2e-3, "{be:?}: g5.z={}", g5[2]);
+
+        // Also verify against central finite differences perturbing target 5's (y, z) coordinates
+        let ana = vec![g5[1], g5[2]];
+        let fd = verify_central_fd(&[0.0, 0.0], &ana, 1.0e-5, |delta| -> Result<f64, String> {
+            let mut sp = wedge.clone();
+            sp.constraints[5].target[1] += delta[0];
+            sp.constraints[5].target[2] += delta[1];
+            let (p, _) = solver.eval_sdf_target_pullback(&sp, &probe_pts, &grad_phi)?;
+            Ok(p[1])
+        })
+        .expect("fd check");
+        assert!(
+            fd.max_rel_err < 1.0e-4,
+            "{be:?}: VBS->SDF @grad FD max_rel_err={}",
+            fd.max_rel_err
+        );
+    }
+}
+
+#[test]
+fn sdf_mesh_bake_cpu_metal_and_disk_roundtrip() {
+    let box_mesh = MeshArtifact::unit_box(1.0, 0.5, 0.5);
+    let cfg = SdfBakeConfig {
+        resolution: 24,
+        sym_axis: -1,
+        ..SdfBakeConfig::default()
+    };
+
+    let tmp = std::env::temp_dir().join(format!("lamx_sdf_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let mut ref_sample: Option<f64> = None;
+    for be in available_backends() {
+        let rt = Runtime::new(be).unwrap();
+        let baker = MeshSdfBaker::new(&rt).unwrap();
+        let (brick, summary) = baker.bake_mesh(&box_mesh, &cfg).unwrap();
+        assert!(summary.active_blocks > 0);
+        assert!(summary.min_phi < -0.15);
+
+        let base = tmp.join("box.sdf");
+        brick.write_laminate(&base).unwrap();
+        let loaded = SdfBrickArtifact::read_laminate(&base).unwrap();
+
+        // Point (0.75, 0.0, 0.0) is 0.25 outside the +x face (x = 0.5)
+        let phi_out = loaded.sample_phi([0.75, 0.0, 0.0]);
+        assert!(
+            (phi_out - 0.25).abs() < 1.5e-2,
+            "{be:?}: phi_out={phi_out}"
+        );
+        // Origin (0, 0, 0) is strictly inside
+        let phi_in = loaded.sample_phi([0.0, 0.0, 0.0]);
+        assert!(phi_in < -0.15, "{be:?}: phi_in={phi_in}");
+
+        if let Some(prev) = ref_sample {
+            assert!((phi_out - prev).abs() < 1e-5);
+        } else {
+            ref_sample = Some(phi_out);
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn hydro_grad_lbfgs_optimization_conserves_volume() {
+    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 9);
+    for be in available_backends() {
+        let rt = Runtime::new(be).unwrap();
+        let solver = HydrostaticsSolver::new(&rt).unwrap();
+        let (_opt_spec, report) = solver
+            .optimize_station_beams_bml(
+                &wigley,
+                &HydroOptConfig {
+                    zwl: 0.0,
+                    min_beam_scale: 0.75,
+                    max_beam_scale: 1.25,
+                    smoothness_weight: 0.05,
+                    check_fd: true,
+                    lbfgs: LbfgsConfig {
+                        max_iters: 15,
+                        ..LbfgsConfig::default()
+                    },
+                },
+            )
+            .expect("optimize_station_beams_bml");
+
+        let fd = report.fd_check.expect("fd_check");
+        assert!(
+            fd.max_rel_err < 1.0e-5,
+            "{be:?}: @grad VJP vs FD max_rel_err={}",
+            fd.max_rel_err
+        );
+        assert!(
+            (report.final_volume - report.conserved_volume).abs() < 1.0e-10,
+            "{be:?}: volume drifted {} -> {}",
+            report.conserved_volume,
+            report.final_volume
+        );
+        assert!(
+            report.optimized_bm_l > report.initial_bm_l * 1.08,
+            "{be:?}: expected >= 8% BM_L improvement, got {} -> {}",
+            report.initial_bm_l,
+            report.optimized_bm_l
+        );
+    }
+}
+
+#[test]
+fn lamx_cli_end_to_end_pipeline() {
+    let bin = PathBuf::from(
+        std::env::var("LAMX_BIN")
+            .or_else(|_| std::env::var("CARGO_BIN_EXE_lamx"))
+            .expect("LAMX_BIN must point to compiled lamx binary"),
+    );
+    let tmp = std::env::temp_dir().join(format!("lamx_cli_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let stl = tmp.join("wigley.stl");
+    let stations = tmp.join("wigley.stations.json");
+    let sdf = tmp.join("wigley_mesh.sdf");
+    let gz_table = tmp.join("wigley_gz.table.json");
+    let opt_stations = tmp.join("wigley_opt.stations.json");
+
+    // 1. `lamx --json list`
+    let out = Command::new(&bin).args(["--json", "list"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["domains"].as_array().unwrap().len() >= 5);
+
+    // 2. `lamx --json hull solve --preset wigley --stl ... --stations ...`
+    let out = Command::new(&bin)
+        .args([
+            "--json",
+            "hull",
+            "solve",
+            "--preset",
+            "wigley",
+            "--stl",
+            stl.to_str().unwrap(),
+            "--stations",
+            stations.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let solve_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(solve_json["mesh_audit"]["is_watertight"], true);
+
+    // 3. `lamx --json sdf bake`
+    let out = Command::new(&bin)
+        .args([
+            "--json",
+            "sdf",
+            "bake",
+            stl.to_str().unwrap(),
+            "-o",
+            sdf.to_str().unwrap(),
+            "--resolution",
+            "32",
+            "--sym-y",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // 4. `lamx --json hydro gz`
+    let out = Command::new(&bin)
+        .args([
+            "--json",
+            "hydro",
+            "gz",
+            stations.to_str().unwrap(),
+            "--disp",
+            "0.22",
+            "--lcg",
+            "0.0",
+            "--kg",
+            "-0.05",
+            "-o",
+            gz_table.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let gz_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(gz_json["summary"]["max_gz_m"].as_f64().unwrap() > 0.05);
+
+    // 5. `lamx --json hydro opt --check-fd`
+    let out = Command::new(&bin)
+        .args([
+            "--json",
+            "hydro",
+            "opt",
+            stations.to_str().unwrap(),
+            "--zwl",
+            "0.0",
+            "--check-fd",
+            "-o",
+            opt_stations.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let opt_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(opt_json["report"]["bm_l_gain_pct"].as_f64().unwrap() > 5.0);
+
+    // 6. `lamx --json artifact inspect` + `lamx --json view status`
+    for target in [&stl, &sdf, &gz_table] {
+        let out = Command::new(&bin)
+            .args(["--json", "artifact", "inspect", target.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let out = Command::new(&bin)
+        .args(["--json", "view", "status"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // 7. Single-process `lamx --json run workflow.toml` chaining `$hull -> $sdf + $opt -> $gz_opt` in memory!
+    let wf_toml = tmp.join("study.workflow.toml");
+    let wf_out = tmp.join("wf_outputs");
+    fs::write(
+        &wf_toml,
+        r#"
+name = "e2e_in_memory_study"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 4.0
+beam = 0.8
+draft = 0.25
+freeboard = 0.20
+
+[[step]]
+op = "sdf.bake"
+id = "brick"
+mesh = "$hull"
+resolution = 32
+sym_y = true
+
+[[step]]
+op = "sdf.inspect"
+id = "probe_check"
+brick = "$brick"
+probes = [[0.0, 0.0, -0.05], [0.0, 0.8, 0.0]]
+
+[[step]]
+op = "hydro.opt"
+id = "opt"
+stations = "$hull"
+zwl = 0.0
+check_fd = true
+
+[[step]]
+op = "hydro.gz"
+id = "gz_opt"
+stations = "$opt"
+disp = 0.22
+lcg = 0.0
+kg = -0.05
+n_heels = 13
+out = "gz_opt.table.json"
+
+[[step]]
+op = "view.plot"
+table = "$gz_opt"
+x = "heel_deg"
+y = "gz_m"
+if_connected = true
+"#,
+    )
+    .unwrap();
+
+    // Validate `--dry-run` first, plus `lamx schema workflow`
+    let schema_out = Command::new(&bin)
+        .args(["schema", "workflow"])
+        .output()
+        .unwrap();
+    assert!(schema_out.status.success());
+    let dry_out = Command::new(&bin)
+        .args(["--json", "run", wf_toml.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(dry_out.status.success(), "{}", String::from_utf8_lossy(&dry_out.stderr));
+
+    let run_out = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            wf_toml.to_str().unwrap(),
+            "--out-dir",
+            wf_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let wf_json: serde_json::Value = serde_json::from_slice(&run_out.stdout).unwrap();
+    let steps = wf_json["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 6);
+    // Inside hull (0, 0, -0.05) -> phi < 0; outside hull (0, 0.8, 0) -> phi > 0
+    assert!(steps[2]["result"]["probes"][0]["phi"].as_f64().unwrap() < 0.0);
+    assert!(steps[2]["result"]["probes"][1]["phi"].as_f64().unwrap() > 0.2);
+    assert!(steps[3]["result"]["report"]["bm_l_gain_pct"].as_f64().unwrap() > 5.0);
+    assert!(steps[4]["result"]["summary"]["max_gz_m"].as_f64().unwrap() > 0.05);
+    assert!(wf_out.join("gz_opt.table.json").is_file());
+
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = HullStation {
+        x: 0.0,
+        vertices: vec![],
+    };
+}
+
+#[test]
+fn review_regressions_opt_symmetry_validation_and_workflow_guards() {
+    // 1. lam-opt: NaN gradient never marks converged, and clipped uphill steps are rejected
+    let nan_res = lam_opt::lbfgs_b_minimize(
+        &[0.5, -0.5],
+        &[(-1.0, 1.0), (-1.0, 1.0)],
+        &lam_opt::LbfgsConfig::default(),
+        |_| Ok::<_, String>((1.0, vec![f64::NAN, f64::NAN])),
+    )
+    .unwrap();
+    assert!(!nan_res.converged);
+    assert!(nan_res.history[0].proj_grad_inf.is_nan());
+
+    let box_res = lam_opt::lbfgs_b_minimize(
+        &[0.01, 0.8],
+        &[(0.0, 1.0), (-1.0, 1.0)],
+        &lam_opt::LbfgsConfig {
+            max_iters: 30,
+            history_size: 4,
+            gtol: 1e-8,
+        },
+        |v| {
+            let f = 50.0 * (v[0] - 0.001).powi(2) + 0.5 * (v[1] - 0.2).powi(2);
+            let g = vec![100.0 * (v[0] - 0.001), v[1] - 0.2];
+            Ok::<_, String>((f, g))
+        },
+    )
+    .unwrap();
+    assert!(box_res.converged);
+    for w in box_res.history.windows(2) {
+        assert!(w[1].objective <= w[0].objective + 1e-12);
+    }
+
+    // 2. StationsSpec::wigley exact transverse symmetry -> CB_y == 0 and upright GZ == 0
+    let rt = Runtime::new(Backend::Cpu).unwrap();
+    let hydro = HydrostaticsSolver::new(&rt).unwrap();
+    let wigley = StationsSpec::wigley(4.0, 0.8, 0.25, 0.20, 11);
+    let bml = hydro.eval_bml(&wigley, 0.0, 0.0, false).unwrap();
+    assert!(
+        bml.cb[1].abs() < 1e-12,
+        "expected symmetric wigley CB_y=0, got {}",
+        bml.cb[1]
+    );
+    let eq0 = hydro
+        .solve_equilibrium_2dof(
+            &wigley,
+            &EquilibriumConfig {
+                heel_deg: 0.0,
+                lcg: 0.0,
+                kg: -0.05,
+                target_vol: bml.volume,
+                ext_pitch_moment_vol: 0.0,
+                zwl0: 0.0,
+                theta0: 0.0,
+            },
+        )
+        .unwrap();
+    assert!(eq0.gz.abs() < 1e-12, "expected upright GZ=0, got {}", eq0.gz);
+
+    // 3. Applied beam scales strictly obey [min_beam_scale, max_beam_scale] while conserving volume
+    let (_opt_spec, opt_rep) = hydro
+        .optimize_station_beams_bml(
+            &wigley,
+            &HydroOptConfig {
+                zwl: 0.0,
+                min_beam_scale: 0.80,
+                max_beam_scale: 1.20,
+                smoothness_weight: 0.05,
+                check_fd: true,
+                lbfgs: lam_opt::LbfgsConfig {
+                    max_iters: 20,
+                    ..lam_opt::LbfgsConfig::default()
+                },
+            },
+        )
+        .unwrap();
+    for (i, &s) in opt_rep.beam_scales.iter().enumerate() {
+        assert!(
+            (0.80 - 1e-9..=1.20 + 1e-9).contains(&s),
+            "applied beam_scale[{i}]={s} escaped [0.80, 1.20]"
+        );
+    }
+    assert!((opt_rep.final_volume - opt_rep.conserved_volume).abs() < 1e-11);
+    assert!(opt_rep.fd_check.unwrap().max_rel_err < 1e-5);
+
+    // 4. Degenerate-only MeshArtifact is never marked watertight
+    let degen = MeshArtifact {
+        name: "degen".to_string(),
+        tris: vec![[0.0; 9]],
+    };
+    assert!(!degen.audit().is_watertight);
+
+    // 5. Workflow guards: unknown field, path-traversal step.id, and typed ref mismatch fail `--dry-run`
+    let bin = PathBuf::from(
+        std::env::var("LAMX_BIN")
+            .or_else(|_| std::env::var("CARGO_BIN_EXE_lamx"))
+            .expect("LAMX_BIN must point to compiled lamx binary"),
+    );
+    let tmp = std::env::temp_dir().join(format!("lamx_rev219_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let bad_typo = tmp.join("bad_typo.toml");
+    fs::write(
+        &bad_typo,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nkind = \"wigley\"\ntypo_field = 1\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_typo.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected deny_unknown_fields failure");
+
+    let bad_id = tmp.join("bad_id.toml");
+    fs::write(
+        &bad_id,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"../escape\"\nkind = \"wigley\"\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_id.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected path traversal id failure");
+
+    let bad_type = tmp.join("bad_type.toml");
+    fs::write(
+        &bad_type,
+        "name = \"t\"\n[[step]]\nop = \"hydro.preset\"\nid = \"st\"\nkind = \"wigley\"\n[[step]]\nop = \"sdf.bake\"\nmesh = \"$st\"\n",
+    )
+    .unwrap();
+    let out = Command::new(&bin)
+        .args(["run", bad_type.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected typed ref mismatch failure in --dry-run"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

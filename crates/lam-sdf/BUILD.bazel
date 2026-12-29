@@ -1,0 +1,16 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "lam_sdf",
+    srcs = ["src/lib.rs"],
+    crate_name = "lam_sdf",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//lam_sdf_brick:sdf_mesh_bake_rust",
+        "@crates//:schemars",
+        "@crates//:serde",
+    ],
+)
