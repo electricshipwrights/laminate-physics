@@ -1401,5 +1401,56 @@ stl = "free_surface_step.stl"
     let sb_bytes = fs::read(&irreg_sb).unwrap();
     assert_eq!(&sb_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
+    // Verify `workflow.toml` deserializes `layout = "3d"`, `"slice"`, and `"split"` cleanly
+    let wf_layouts = tmp.join("layouts.workflow.toml");
+    fs::write(
+        &wf_layouts,
+        r#"
+name = "layout_serde_check"
+
+[[step]]
+op = "hull.solve"
+id = "h"
+preset = "wigley"
+bake_direct_sdf = true
+h_fine = 0.12
+
+[[step]]
+op = "seakeeping.tank"
+id = "t1"
+brick = "$h"
+layout = "3d"
+apng = "t1.apng"
+
+[[step]]
+op = "seakeeping.tank"
+id = "t2"
+layout = "slice"
+storyboard = "t2.png"
+
+[[step]]
+op = "seakeeping.tank"
+id = "t3"
+brick = "$h"
+layout = "split"
+free_heave_pitch = true
+video_width = 96
+apng = "t3.apng"
+[step.irregular_sea]
+hs_m = 0.05
+tp_s = 1.5
+"#,
+    )
+    .unwrap();
+    let dry = Command::new(&bin)
+        .args(["run", wf_layouts.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "workflow layout serde dry-run failed:\n{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+
     let _ = fs::remove_dir_all(&tmp);
 }

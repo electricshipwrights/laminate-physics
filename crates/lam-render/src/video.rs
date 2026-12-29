@@ -6,24 +6,27 @@
 
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
+use std::thread::{self, JoinHandle};
 
 use lam_artifacts::{write_rgb_apng, write_rgb_png};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
 pub enum FrameLayout {
     /// 3D raymarched hull + dynamic wave surface (`render_two_level_sdf`).
     #[default]
+    #[serde(rename = "3d", alias = "raymarch", alias = "raymarch3d")]
     Raymarch3d,
     /// 2D orthogonal CFD slice (e.g. centerline VOF `alpha` or `u_mag`).
+    #[serde(rename = "slice", alias = "2d", alias = "slice2d")]
     Slice2d,
     /// Stacked composite: 3D raymarched hull + waves on top, 2D centerline CFD slice below.
+    #[serde(rename = "split", alias = "composite", alias = "both")]
     Split,
 }
 
@@ -155,6 +158,23 @@ pub fn write_storyboard_png(
     if frames.is_empty() {
         return Err("storyboard requires at least one frame".to_string());
     }
+    if frame_w == 0 || frame_h == 0 {
+        return Err(format!(
+            "storyboard frame dimensions must be > 0 (got {frame_w}x{frame_h})"
+        ));
+    }
+    let expected_frame = (frame_w as usize)
+        .checked_mul(frame_h as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "storyboard frame dimensions overflow".to_string())?;
+    for (i, f) in frames.iter().enumerate() {
+        if f.len() != expected_frame {
+            return Err(format!(
+                "storyboard frame #{i} RGB len {} != {frame_w}x{frame_h}x3 ({expected_frame})",
+                f.len()
+            ));
+        }
+    }
     let n_pick = frames.len().min(max_frames.max(1));
     let mut indices = Vec::with_capacity(n_pick);
     if n_pick == 1 {
@@ -201,11 +221,26 @@ pub fn write_storyboard_png(
 /// numbered PNG frames.
 pub struct VideoSequenceWriter {
     cfg: VideoOutputConfig,
+    eff_fps: u32,
     width: u32,
     height: u32,
     frame_count: usize,
     buffered: Vec<Vec<u8>>,
     ffmpeg_child: Option<Child>,
+    ffmpeg_stderr: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl Drop for VideoSequenceWriter {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.ffmpeg_child.take() {
+            drop(child.stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.ffmpeg_stderr.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl VideoSequenceWriter {
@@ -213,18 +248,29 @@ impl VideoSequenceWriter {
         if let Some(dir) = &cfg.frames_dir {
             fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         }
+        let eff_fps = cfg.fps.clamp(1, 120);
         Ok(Self {
             cfg,
+            eff_fps,
             width: 0,
             height: 0,
             frame_count: 0,
             buffered: Vec::new(),
             ffmpeg_child: None,
+            ffmpeg_stderr: None,
         })
     }
 
     pub fn push_frame(&mut self, width: u32, height: u32, rgb: Vec<u8>) -> Result<(), String> {
-        let expected = (width as usize) * (height as usize) * 3;
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "video frame dimensions must be > 0 (got {width}x{height})"
+            ));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| "video frame dimensions overflow".to_string())?;
         if rgb.len() != expected {
             return Err(format!(
                 "video frame RGB len {} != {}x{}x3",
@@ -244,7 +290,7 @@ impl VideoSequenceWriter {
                         .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
                 }
                 // H.264 yuv420p requires even width & height; pad automatically if needed via vf pad.
-                let child = Command::new("ffmpeg")
+                let mut child = Command::new("ffmpeg")
                     .args([
                         "-y",
                         "-loglevel",
@@ -256,7 +302,7 @@ impl VideoSequenceWriter {
                         "-s",
                         &format!("{width}x{height}"),
                         "-r",
-                        &self.cfg.fps.clamp(1, 120).to_string(),
+                        &self.eff_fps.to_string(),
                         "-i",
                         "-",
                         "-vf",
@@ -278,6 +324,14 @@ impl VideoSequenceWriter {
                             "failed to launch `ffmpeg` for MP4 encoding ({e}). Install `ffmpeg` (e.g. `brew install ffmpeg`) or use `--apng` / `--storyboard` / `--frames-dir` (zero external dependencies)."
                         )
                     })?;
+                // Drain stderr concurrently on a background thread so the OS pipe can never deadlock.
+                if let Some(mut err_pipe) = child.stderr.take() {
+                    self.ffmpeg_stderr = Some(thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        let _ = err_pipe.read_to_end(&mut buf);
+                        buf
+                    }));
+                }
                 self.ffmpeg_child = Some(child);
             }
         } else if width != self.width || height != self.height {
@@ -293,10 +347,23 @@ impl VideoSequenceWriter {
         }
         if let Some(child) = &mut self.ffmpeg_child
             && let Some(stdin) = child.stdin.as_mut()
+            && let Err(write_err) = stdin.write_all(&rgb)
         {
-            stdin
-                .write_all(&rgb)
-                .map_err(|e| format!("ffmpeg stdin write failed: {e}"))?;
+            // Close stdin and collect ffmpeg's actual stderr diagnostic.
+            let mut c = self.ffmpeg_child.take().unwrap();
+            drop(c.stdin.take());
+            let _ = c.wait();
+            let err_txt = self
+                .ffmpeg_stderr
+                .take()
+                .and_then(|h| h.join().ok())
+                .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+                .unwrap_or_default();
+            return if err_txt.is_empty() {
+                Err(format!("ffmpeg stdin write failed: {write_err}"))
+            } else {
+                Err(format!("ffmpeg stdin write failed ({write_err}): {err_txt}"))
+            };
         }
         if self.cfg.apng.is_some() || self.cfg.storyboard.is_some() {
             self.buffered.push(rgb);
@@ -311,20 +378,24 @@ impl VideoSequenceWriter {
         }
         if let Some(mut child) = self.ffmpeg_child.take() {
             drop(child.stdin.take());
-            let out = child
-                .wait_with_output()
+            let status = child
+                .wait()
                 .map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
-            if !out.status.success() {
+            let err_bytes = self
+                .ffmpeg_stderr
+                .take()
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            if !status.success() {
                 return Err(format!(
-                    "ffmpeg exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
+                    "ffmpeg exited with {status}: {}",
+                    String::from_utf8_lossy(&err_bytes).trim()
                 ));
             }
         }
         if let Some(apng_path) = &self.cfg.apng {
             let refs: Vec<&[u8]> = self.buffered.iter().map(Vec::as_slice).collect();
-            write_rgb_apng(apng_path, self.width, self.height, &refs, self.cfg.fps)?;
+            write_rgb_apng(apng_path, self.width, self.height, &refs, self.eff_fps)?;
         }
         if let Some(sb_path) = &self.cfg.storyboard {
             write_storyboard_png(
@@ -339,12 +410,12 @@ impl VideoSequenceWriter {
         Ok(VideoSequenceSummary {
             width: self.width,
             height: self.height,
-            fps: self.cfg.fps,
+            fps: self.eff_fps,
             frame_count: self.frame_count,
-            apng: self.cfg.apng.map(|p| p.display().to_string()),
-            mp4: self.cfg.mp4.map(|p| p.display().to_string()),
-            storyboard: self.cfg.storyboard.map(|p| p.display().to_string()),
-            frames_dir: self.cfg.frames_dir.map(|p| p.display().to_string()),
+            apng: self.cfg.apng.clone().map(|p| p.display().to_string()),
+            mp4: self.cfg.mp4.clone().map(|p| p.display().to_string()),
+            storyboard: self.cfg.storyboard.clone().map(|p| p.display().to_string()),
+            frames_dir: self.cfg.frames_dir.clone().map(|p| p.display().to_string()),
         })
     }
 }

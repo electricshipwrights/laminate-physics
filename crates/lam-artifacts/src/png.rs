@@ -208,10 +208,29 @@ mod tests {
 
         let f0 = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
         let f1 = vec![0, 0, 255, 255, 255, 0, 255, 0, 0, 0, 255, 255];
-        let apng = encode_rgb_apng(2, 2, &[&f0, &f1], 15).unwrap();
+        let f2 = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let apng = encode_rgb_apng(2, 2, &[&f0, &f1, &f2], 15).unwrap();
         assert_eq!(&apng[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
-        assert!(apng.windows(4).any(|w| w == b"acTL"));
-        assert!(apng.windows(4).any(|w| w == b"fcTL"));
-        assert!(apng.windows(4).any(|w| w == b"fdAT"));
+
+        // Walk every PNG/APNG chunk, verifying CRC-32 and sequential fcTL/fdAT sequence numbers.
+        let mut pos = 8usize;
+        let mut seqs = Vec::new();
+        let mut tags = Vec::new();
+        while pos < apng.len() {
+            let len = u32::from_be_bytes(apng[pos..pos + 4].try_into().unwrap()) as usize;
+            let tag = &apng[pos + 4..pos + 8];
+            let data = &apng[pos + 8..pos + 8 + len];
+            let crc_stored = u32::from_be_bytes(apng[pos + 8 + len..pos + 12 + len].try_into().unwrap());
+            let crc_calc = crc32(&apng[pos + 4..pos + 8 + len]);
+            assert_eq!(crc_stored, crc_calc, "CRC mismatch on chunk {:?}", std::str::from_utf8(tag));
+            tags.push(std::str::from_utf8(tag).unwrap().to_string());
+            if tag == b"fcTL" || tag == b"fdAT" {
+                seqs.push(u32::from_be_bytes(data[0..4].try_into().unwrap()));
+            }
+            pos += 12 + len;
+        }
+        assert_eq!(pos, apng.len());
+        assert_eq!(tags, vec!["IHDR", "acTL", "fcTL", "IDAT", "fcTL", "fdAT", "fcTL", "fdAT", "IEND"]);
+        assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
     }
 }

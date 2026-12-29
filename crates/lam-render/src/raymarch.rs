@@ -115,6 +115,9 @@ pub struct SdfRenderOptions {
     /// Visual amplification multiplier for dynamic wave elevation `eta(x, y)` (default `1.0`).
     #[serde(default = "default_one")]
     pub wave_amp_scale: f64,
+    /// Optional fixed reference `maxAmp` floor [m] to prevent wave foam/SSS shading pumping across video frames.
+    #[serde(default)]
+    pub wave_max_amp_ref: Option<f64>,
     #[serde(default = "default_one")]
     pub adj_scale: f64,
     /// Supersampling factor (`1` = fast single-pass, `2` = 2x2 anti-aliased).
@@ -182,6 +185,7 @@ impl Default for SdfRenderOptions {
             slice_normal: default_slice_normal(),
             slice_offset: None,
             wave_amp_scale: 1.0,
+            wave_max_amp_ref: None,
             adj_scale: 1.0,
             ssaa: 1,
             lock_camera_to_rest_pose: false,
@@ -262,6 +266,10 @@ impl SdfRaymarchRenderer {
         let (wave_buf, wcfg) = match wave {
             Some(w) => {
                 let buf = rt.buffer_from_slice(&w.eta).map_err(|e| e.to_string())?;
+                let ref_amp = opts
+                    .wave_max_amp_ref
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(0.0) as f32;
                 let cfg = rm::WaveFieldCfg {
                     nx: w.nx as i32,
                     ny: w.ny as i32,
@@ -269,7 +277,7 @@ impl SdfRaymarchRenderer {
                     originY: w.origin[1] as f32,
                     dx: w.spacing[0] as f32,
                     dy: w.spacing[1] as f32,
-                    maxAmp: w.max_abs_eta().max(1.0e-5),
+                    maxAmp: w.max_abs_eta().max(ref_amp).max(1.0e-5),
                     ampScale: opts.wave_amp_scale as f32,
                     symY: LamBool::from(w.sym_y),
                     active: LamBool::from(true),
@@ -504,7 +512,7 @@ impl SdfRaymarchRenderer {
                     .line_spacing
                     .unwrap_or_else(|| (0.2 * hull_scale).max(0.05)) as f32,
                 showFloor: LamBool::from(opts.show_floor),
-                floorZ: bmin[2] as f32,
+                floorZ: cam_min[2] as f32,
                 adjScale: opts.adj_scale as f32,
                 outputLinear: LamBool::from(use_linear),
             };

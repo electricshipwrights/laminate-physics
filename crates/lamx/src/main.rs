@@ -3669,11 +3669,10 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 seed: sea_seed,
                 ramp_s: 0.35,
             });
-            if let (Some(m), Some(iyy)) = (mass_kg, iyy_kg_m2) {
-                cfg.free_heave_pitch = Some((m, iyy));
-            } else if free_heave_pitch {
-                cfg.free_heave_pitch_auto = true;
-            }
+            let (free_hp, free_hp_auto) =
+                resolve_free_heave_pitch(free_heave_pitch, mass_kg, iyy_kg_m2, l_ref)?;
+            cfg.free_heave_pitch = free_hp;
+            cfg.free_heave_pitch_auto = free_hp_auto;
             cfg.use_pcg = pcg;
 
             let vid_cfg = VideoOutputConfig {
@@ -3686,19 +3685,36 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             };
             let want_video = vid_cfg.any_enabled();
             let parsed_layout: FrameLayout = layout.parse()?;
+            if want_video
+                && brick_for_render.is_none()
+                && parsed_layout == FrameLayout::Split
+            {
+                return Err(
+                    "`--layout split` requires `--brick <hull.sdf>` for the 3D raymarch panel (use `--layout slice` for analytic hulls)"
+                        .to_string(),
+                );
+            }
+            let eff_layout = if brick_for_render.is_none() {
+                FrameLayout::Slice2d
+            } else {
+                parsed_layout
+            };
             let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
             let solver = SeakeepingWaveTankSolver::new(&rt)?;
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
 
             let (res, tbl, exports, video_summary) = if want_video {
-                let renderer = if matches!(parsed_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                let renderer = if matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
                     && brick_for_render.is_some()
                 {
                     Some(SdfRaymarchRenderer::new(&rt)?)
                 } else {
                     None
                 };
+                let wave_ref = hs
+                    .map(|h| 0.5 * h)
+                    .or_else(|| (eff_wave_amp > 1.0e-6).then_some(eff_wave_amp));
                 let sdf_opts = SdfRenderOptions {
                     width: video_width,
                     height: video_height,
@@ -3706,6 +3722,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     show_water: true,
                     show_lines: true,
                     wave_amp_scale,
+                    wave_max_amp_ref: wave_ref,
                     lock_camera_to_rest_pose: true,
                     ..SdfRenderOptions::default()
                 };
@@ -3724,7 +3741,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     frame_every,
                     |snap| {
                         let (w, h, rgb) = render_tank_frame(
-                            parsed_layout,
+                            eff_layout,
                             renderer.as_ref(),
                             brick_for_render.as_ref(),
                             &sdf_opts,
@@ -4296,6 +4313,36 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
     }
 }
 
+pub(crate) fn resolve_free_heave_pitch(
+    free_heave_pitch: bool,
+    mass_kg: Option<f64>,
+    iyy_kg_m2: Option<f64>,
+    l_ref: f64,
+) -> Result<(Option<(f64, f64)>, bool), String> {
+    match (mass_kg, iyy_kg_m2) {
+        (Some(m), Some(iyy)) => {
+            if !m.is_finite() || m <= 0.0 || !iyy.is_finite() || iyy <= 0.0 {
+                return Err(format!(
+                    "`mass_kg` ({m}) and `iyy_kg_m2` ({iyy}) must be finite and > 0"
+                ));
+            }
+            Ok((Some((m, iyy)), false))
+        }
+        (Some(m), None) => {
+            if !m.is_finite() || m <= 0.0 {
+                return Err(format!("`mass_kg` ({m}) must be finite and > 0"));
+            }
+            let iyy = m * (0.25 * l_ref.max(0.5)).powi(2);
+            Ok((Some((m, iyy)), false))
+        }
+        (None, Some(_)) => Err(
+            "`iyy_kg_m2` requires `mass_kg` (or omit both and pass `free_heave_pitch` for automatic rest-buoyancy mass and pitch inertia)"
+                .to_string(),
+        ),
+        (None, None) => Ok((None, free_heave_pitch)),
+    }
+}
+
 pub(crate) fn render_tank_frame(
     layout: FrameLayout,
     renderer: Option<&SdfRaymarchRenderer>,
@@ -4315,9 +4362,12 @@ pub(crate) fn render_tank_frame(
             Ok((sdf_opts.width, sdf_opts.height, rgb))
         }
         (FrameLayout::Split, Some(r), Some(b)) => {
+            // Match `render_volume_slice_rgb`'s 128 px minimum width so top and bottom panels always align.
+            let eff_w = sdf_opts.width.max(128);
+            sdf_opts.width = eff_w;
             let top_rgb = r.render_rgb(b, Some(&snap.wave), None, &sdf_opts)?;
             let mut s_opts = slice_opts.clone();
-            s_opts.width = sdf_opts.width;
+            s_opts.width = eff_w;
             let (sw, sh, bot_rgb, _) = render_volume_slice_rgb(&snap.field, &s_opts)?;
             stack_frames_vertical(sw, sdf_opts.height, &top_rgb, sh, &bot_rgb)
         }

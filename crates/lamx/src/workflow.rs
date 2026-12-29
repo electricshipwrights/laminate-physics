@@ -3663,11 +3663,14 @@ pub fn run_workflow(
                     },
                 );
                 cfg.irregular_sea = *irregular_sea;
-                if let (Some(m), Some(iyy)) = (mass_kg, iyy_kg_m2) {
-                    cfg.free_heave_pitch = Some((*m, *iyy));
-                } else if *free_heave_pitch {
-                    cfg.free_heave_pitch_auto = true;
-                }
+                let (free_hp, free_hp_auto) = crate::resolve_free_heave_pitch(
+                    *free_heave_pitch,
+                    *mass_kg,
+                    *iyy_kg_m2,
+                    l_ref,
+                )?;
+                cfg.free_heave_pitch = free_hp;
+                cfg.free_heave_pitch_auto = free_hp_auto;
                 cfg.use_pcg = *use_pcg;
                 let vid_cfg = VideoOutputConfig {
                     fps: *fps,
@@ -3678,6 +3681,17 @@ pub fn run_workflow(
                     ..VideoOutputConfig::default()
                 };
                 let want_video = vid_cfg.any_enabled();
+                if want_video && brick_for_render.is_none() && *layout == FrameLayout::Split {
+                    return Err(
+                        "`seakeeping.tank` with `layout = \"split\"` requires `brick` for the 3D raymarch panel (use `layout = \"slice\"` for analytic hulls)"
+                            .to_string(),
+                    );
+                }
+                let eff_layout = if brick_for_render.is_none() {
+                    FrameLayout::Slice2d
+                } else {
+                    *layout
+                };
                 let want_field = *capture_field
                     || vtr.is_some()
                     || field_out.is_some()
@@ -3686,7 +3700,7 @@ pub fn run_workflow(
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
                 let (res, tbl, exports, video_summary) = if want_video {
                     // Ensure renderer & wave tank share the same GPU runtime before borrowing
-                    let need_3d = matches!(layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                    let need_3d = matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
                         && brick_for_render.is_some();
                     if need_3d {
                         let _ = session.renderer()?;
@@ -3698,6 +3712,9 @@ pub fn run_workflow(
                         None
                     };
                     let solver = session.wave_tank_solver.as_ref().unwrap();
+                    let wave_ref = irregular_sea
+                        .map(|s| 0.5 * s.hs_m)
+                        .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
                     let sdf_opts = SdfRenderOptions {
                         width: *video_width,
                         height: *video_height,
@@ -3705,6 +3722,7 @@ pub fn run_workflow(
                         show_water: true,
                         show_lines: true,
                         wave_amp_scale: *wave_amp_scale,
+                        wave_max_amp_ref: wave_ref,
                         lock_camera_to_rest_pose: true,
                         ..SdfRenderOptions::default()
                     };
@@ -3723,7 +3741,7 @@ pub fn run_workflow(
                         *frame_every,
                         |snap| {
                             let (w, h, rgb) = crate::render_tank_frame(
-                                *layout,
+                                eff_layout,
                                 renderer_ref,
                                 brick_for_render.as_ref(),
                                 &sdf_opts,

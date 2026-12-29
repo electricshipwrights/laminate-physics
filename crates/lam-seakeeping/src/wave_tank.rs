@@ -885,7 +885,7 @@ impl SeakeepingWaveTankSolver {
                 let z_lim = (0.45 * (water_depth as f64)).max(0.1);
                 cg[2] = (cg[2] + vz * cfg.dt).clamp(cfg.cg0[2] - z_lim, cfg.cg0[2] + z_lim);
                 pitch_rad = (pitch_rad + wy * cfg.dt).clamp(-0.35, 0.35);
-                if step_idx < n_steps {
+                if step_idx < n_steps || capture_field || frame_every > 0 {
                     let next_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
                     grid = match &brick_bufs {
                         None => self
@@ -1138,4 +1138,38 @@ fn synthesize_jonswap_components(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jonswap_energy_normalization_and_dispersion_accuracy() {
+        let spec = WaveTankIrregularSeaSpec {
+            hs_m: 0.12,
+            tp_s: 1.8,
+            gamma: 3.3,
+            direction_deg: 15.0,
+            spread_deg: 20.0,
+            n_components: 28,
+            seed: 99,
+            ramp_s: 0.25,
+        };
+        let depth = 1.25;
+        let comps = synthesize_jonswap_components(&spec, depth);
+        assert_eq!(comps.len(), 28);
+        let m0: f64 = comps.iter().map(|c| 0.5 * c.amp * c.amp).sum();
+        let hs_rec = 4.0 * m0.sqrt();
+        assert!(
+            (hs_rec - spec.hs_m).abs() < 1.0e-12,
+            "Hs normalization mismatch: got {hs_rec}, expected {}",
+            spec.hs_m
+        );
+        for c in &comps {
+            let k = (c.kx * c.kx + c.ky * c.ky).sqrt();
+            let resid = (9.81 * k * (k * depth).tanh() - c.omega0 * c.omega0).abs();
+            assert!(resid < 1.0e-9, "dispersion residual too large: {resid}");
+        }
+    }
 }
