@@ -1452,5 +1452,120 @@ tp_s = 1.5
         String::from_utf8_lossy(&dry.stderr)
     );
 
+    // 14. Embedded `lamx skill`, `lamx doctor`, relocatable `lamx-dist.tar.gz`, and standalone prefix install
+    let r_skill = Command::new(&bin)
+        .args(["--json", "skill"])
+        .output()
+        .unwrap();
+    assert!(
+        r_skill.status.success(),
+        "lamx skill failed:\n{}",
+        String::from_utf8_lossy(&r_skill.stderr)
+    );
+    let skill_json: serde_json::Value = serde_json::from_slice(&r_skill.stdout).unwrap();
+    assert_eq!(skill_json["name"].as_str(), Some("laminate-physics-cli"));
+    let skill_md = skill_json["skill_markdown"].as_str().unwrap();
+    assert!(skill_md.contains("name: laminate-physics-cli"));
+    assert!(skill_md.contains("lamx --json run"));
+
+    let skill_dir = tmp.join("custom_skill");
+    let r_skill_install = Command::new(&bin)
+        .args([
+            "--json",
+            "skill",
+            "--dir",
+            skill_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_skill_install.status.success(),
+        "lamx skill --dir failed:\n{}",
+        String::from_utf8_lossy(&r_skill_install.stderr)
+    );
+    let installed_skill = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+    assert_eq!(installed_skill, skill_md);
+
+    let r_doc = Command::new(&bin)
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        r_doc.status.success(),
+        "lamx doctor failed:\n{}",
+        String::from_utf8_lossy(&r_doc.stderr)
+    );
+    let doc_json: serde_json::Value = serde_json::from_slice(&r_doc.stdout).unwrap();
+    assert_eq!(doc_json["version"].as_str(), Some("0.1.0"));
+    assert!(doc_json["active_backend"].as_str().is_some());
+    assert!(doc_json["validation_data_root"].as_str().is_some());
+    assert!(doc_json["skill_embedded_bytes"].as_u64().unwrap() > 500);
+
+    // Unpack `lamx-dist.tar.gz` via `scripts/install_lamx.py` into an isolated temp prefix
+    // and execute the installed binary from an unrelated directory with Bazel env vars stripped.
+    let dist_tar = std::env::var("LAMX_DIST_TAR").expect("LAMX_DIST_TAR env");
+    let install_script = std::env::var("LAMX_INSTALL_SCRIPT").expect("LAMX_INSTALL_SCRIPT env");
+    let prefix = tmp.join("standalone_prefix");
+    let r_inst = Command::new("python3")
+        .args([
+            &install_script,
+            "--dist-tar",
+            &dist_tar,
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--skip-doctor",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_inst.status.success(),
+        "install_lamx.py failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&r_inst.stdout),
+        String::from_utf8_lossy(&r_inst.stderr)
+    );
+
+    let installed_bin = prefix.join("bin").join("lamx");
+    assert!(installed_bin.is_file());
+    assert!(prefix.join("share/lamx/SKILL.md").is_file());
+    assert!(prefix.join("share/lamx/README.txt").is_file());
+    assert!(prefix.join("share/lamx/validation/baselines.json").is_file());
+
+    let unrelated_cwd = tmp.join("empty_cwd");
+    fs::create_dir_all(&unrelated_cwd).unwrap();
+    let r_reloc_doc = Command::new(&installed_bin)
+        .current_dir(&unrelated_cwd)
+        .env_remove("BUILD_WORKSPACE_DIRECTORY")
+        .env_remove("TEST_SRCDIR")
+        .env_remove("LAMX_DATA_DIR")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        r_reloc_doc.status.success(),
+        "relocated lamx doctor failed:\n{}",
+        String::from_utf8_lossy(&r_reloc_doc.stderr)
+    );
+    let reloc_doc: serde_json::Value = serde_json::from_slice(&r_reloc_doc.stdout).unwrap();
+    let expected_share = fs::canonicalize(prefix.join("share/lamx")).unwrap();
+    let actual_share =
+        fs::canonicalize(reloc_doc["validation_data_root"].as_str().unwrap()).unwrap();
+    assert_eq!(actual_share, expected_share);
+
+    let r_reloc_val = Command::new(&installed_bin)
+        .current_dir(&unrelated_cwd)
+        .env_remove("BUILD_WORKSPACE_DIRECTORY")
+        .env_remove("TEST_SRCDIR")
+        .env_remove("LAMX_DATA_DIR")
+        .args(["--json", "validate", "run", "hydro_m1"])
+        .output()
+        .unwrap();
+    assert!(
+        r_reloc_val.status.success(),
+        "relocated lamx validate failed:\n{}",
+        String::from_utf8_lossy(&r_reloc_val.stderr)
+    );
+    let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
+    assert_eq!(reloc_val["passed"].as_bool(), Some(true));
+
     let _ = fs::remove_dir_all(&tmp);
 }

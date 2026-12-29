@@ -54,6 +54,20 @@ use serde_json::{Value, json};
 use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
 
+const SKILL_MD: &str = include_str!("../SKILL.md");
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum SkillTarget {
+    /// Open Agent Skills directory (`~/.agents/skills/laminate-physics-cli/SKILL.md`).
+    Agents,
+    /// Claude Code skills directory (`~/.claude/skills/laminate-physics-cli/SKILL.md`).
+    Claude,
+    /// Gemini / Antigravity skills directory (`~/.gemini/config/skills/laminate-physics-cli/SKILL.md`).
+    Gemini,
+    /// Install into all three skill directories (`agents`, `claude`, `gemini`).
+    All,
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum BackendArg {
     Auto,
@@ -103,7 +117,21 @@ struct Cli {
 enum TopCmd {
     /// List available solver domains, commands, and active hardware backend.
     List,
-    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `view`, or `all`).
+    /// Diagnose active GPU/CPU backend, `$PATH` install, validation data, `ffmpeg`, and `Lam Studio` connectivity.
+    Doctor,
+    /// Print or install the embedded `laminate-physics-cli` agent skill (`SKILL.md`).
+    Skill {
+        /// Write `SKILL.md` into an agent skills directory instead of printing it to stdout.
+        #[arg(long)]
+        install: bool,
+        /// Target skill directory when `--install` is set (`agents`, `claude`, `gemini`, or `all`).
+        #[arg(long, value_enum, default_value_t = SkillTarget::Agents)]
+        target: SkillTarget,
+        /// Explicit directory to install `SKILL.md` into (implies `--install`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `view`, or `all`).
     Guide {
         #[arg(default_value = "all")]
         domain: String,
@@ -1347,6 +1375,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "render", "commands": ["sdf", "slice", "wave", "isosurface"], "summary": "Headless cross-platform GPU/CPU 3D SDF+wave raymarching, 2D CFD slices, wave heatmaps & Surface Nets STL"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows"}),
+                json!({"domain": "skill", "commands": ["--install", "--target", "--dir"], "summary": "Print or install the embedded laminate-physics-cli agent SKILL.md"}),
+                json!({"domain": "doctor", "commands": [], "summary": "Diagnose GPU/CPU backend, $PATH installation, validation data, ffmpeg & Lam Studio"}),
             ];
             if json_mode {
                 emit_json(&json!({
@@ -1375,6 +1405,12 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
 
+        TopCmd::Doctor => run_doctor(cli.backend, json_mode),
+        TopCmd::Skill {
+            install,
+            target,
+            dir,
+        } => run_skill(install, target, dir.as_deref(), json_mode),
         TopCmd::Guide { domain } => {
             let text = match domain.to_ascii_lowercase().as_str() {
                 "workflow" | "run" | "toml" => WORKFLOW_GUIDE_MD.to_string(),
@@ -4724,5 +4760,224 @@ fn run_validate(backend_arg: BackendArg, json_mode: bool, cmd: ValidateCmd) -> R
                 ))
             }
         }
+    }
+}
+
+fn user_home_dir() -> Result<PathBuf, String> {
+    if let Some(h) = std::env::var_os("HOME")
+        && !h.is_empty()
+    {
+        return Ok(PathBuf::from(h));
+    }
+    if let Some(h) = std::env::var_os("USERPROFILE")
+        && !h.is_empty()
+    {
+        return Ok(PathBuf::from(h));
+    }
+    Err("could not determine home directory ($HOME is unset); pass --dir <path>".to_string())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_on_path(bin_name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let cand = dir.join(bin_name);
+        if is_executable_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn atomic_write_text(dest: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("SKILL.md"),
+        std::process::id()
+    );
+    let tmp_path = dest
+        .parent()
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
+    fs::write(&tmp_path, content).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("install {}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
+fn run_skill(
+    install: bool,
+    target: SkillTarget,
+    explicit_dir: Option<&Path>,
+    json_mode: bool,
+) -> Result<(), String> {
+    if !install && explicit_dir.is_none() {
+        if json_mode {
+            return emit_json(&json!({
+                "name": "laminate-physics-cli",
+                "bytes": SKILL_MD.len(),
+                "skill_markdown": SKILL_MD,
+            }));
+        }
+        print!("{SKILL_MD}");
+        return Ok(());
+    }
+
+    let destinations: Vec<PathBuf> = if let Some(dir) = explicit_dir {
+        vec![dir.join("SKILL.md")]
+    } else {
+        let home = user_home_dir()?;
+        match target {
+            SkillTarget::Agents => {
+                vec![home.join(".agents/skills/laminate-physics-cli/SKILL.md")]
+            }
+            SkillTarget::Claude => {
+                vec![home.join(".claude/skills/laminate-physics-cli/SKILL.md")]
+            }
+            SkillTarget::Gemini => {
+                vec![home.join(".gemini/config/skills/laminate-physics-cli/SKILL.md")]
+            }
+            SkillTarget::All => vec![
+                home.join(".agents/skills/laminate-physics-cli/SKILL.md"),
+                home.join(".claude/skills/laminate-physics-cli/SKILL.md"),
+                home.join(".gemini/config/skills/laminate-physics-cli/SKILL.md"),
+            ],
+        }
+    };
+
+    for dest in &destinations {
+        atomic_write_text(dest, SKILL_MD)?;
+    }
+
+    if json_mode {
+        emit_json(&json!({
+            "name": "laminate-physics-cli",
+            "bytes": SKILL_MD.len(),
+            "installed": destinations,
+        }))
+    } else {
+        for dest in &destinations {
+            println!("Installed laminate-physics-cli skill to {}", dest.display());
+        }
+        Ok(())
+    }
+}
+
+fn run_doctor(backend_arg: BackendArg, json_mode: bool) -> Result<(), String> {
+    let version = option_env!("CARGO_PKG_VERSION").unwrap_or("0.1.0");
+    let exe_path = std::env::current_exe().ok();
+    let path_lamx = find_on_path("lamx");
+    let path_matches_exe = match (&exe_path, &path_lamx) {
+        (Some(a), Some(b)) => fs::canonicalize(a).ok() == fs::canonicalize(b).ok(),
+        _ => false,
+    };
+
+    let rt = Runtime::new(backend_arg.resolve(true)).map_err(|e| e.to_string())?;
+    let active_backend = rt.backend().to_string();
+    let device_name = rt.device_name().to_string();
+    let gpu_available = rt.backend() == lam_rt::ActiveBackend::Metal;
+
+    let validation_root = resolve_repo_root(None);
+    let ffmpeg_path = find_on_path("ffmpeg");
+    let stage_info = StageClient::resolve(None).ok().map(|c| {
+        let reachable = c.is_reachable();
+        (c.socket_path, reachable)
+    });
+
+    if json_mode {
+        emit_json(&json!({
+            "version": version,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "exe_path": exe_path,
+            "path_lamx": path_lamx,
+            "path_matches_exe": path_matches_exe,
+            "active_backend": active_backend,
+            "device_name": device_name,
+            "gpu_available": gpu_available,
+            "validation_data_root": validation_root.as_ref().ok(),
+            "validation_data_error": validation_root.as_ref().err(),
+            "ffmpeg_available": ffmpeg_path.is_some(),
+            "ffmpeg_path": ffmpeg_path,
+            "lam_stage_socket": stage_info.as_ref().map(|(p, _)| p),
+            "lam_stage_reachable": stage_info.as_ref().map(|(_, r)| *r).unwrap_or(false),
+            "skill_embedded_bytes": SKILL_MD.len(),
+        }))
+    } else {
+        println!(
+            "lamx {version} ({}/{})",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        if let Some(exe) = &exe_path {
+            println!("  [ok]   executable: {}", exe.display());
+        }
+        match (&path_lamx, path_matches_exe) {
+            (Some(p), true) => println!("  [ok]   $PATH:      {} (matches current exe)", p.display()),
+            (Some(p), false) => println!(
+                "  [info] $PATH:      {} (differs from current exe)",
+                p.display()
+            ),
+            (None, _) => println!(
+                "  [info] $PATH:      `lamx` not found on $PATH (install via `bazel run -c opt //:install_lamx`)"
+            ),
+        }
+        println!(
+            "  [ok]   backend:    {} ({})",
+            active_backend, device_name
+        );
+        match &validation_root {
+            Ok(root) => println!("  [ok]   validation: {}", root.display()),
+            Err(err) => println!("  [warn] validation: {err}"),
+        }
+        match &ffmpeg_path {
+            Some(p) => println!("  [ok]   ffmpeg:     {} (--mp4 & --apng enabled)", p.display()),
+            None => println!(
+                "  [info] ffmpeg:     not found on $PATH (built-in pure-Rust --apng & --storyboard work without ffmpeg)"
+            ),
+        }
+        match &stage_info {
+            Some((sock, true)) => println!("  [ok]   Lam Studio: reachable at {}", sock.display()),
+            Some((sock, false)) => println!(
+                "  [info] Lam Studio: not running ({}); headless `lamx render` still works everywhere",
+                sock.display()
+            ),
+            None => println!("  [info] Lam Studio: unavailable"),
+        }
+        println!(
+            "  [ok]   skill:      embedded ({} bytes; run `lamx skill --install`)",
+            SKILL_MD.len()
+        );
+        Ok(())
     }
 }

@@ -145,12 +145,30 @@ pub fn find_suite(id: &str) -> Option<&'static SuiteInfo> {
     SUITES.iter().find(|s| s.id == id)
 }
 
-/// Resolves the repository root containing `validation/baselines.json`.
-/// Checks an explicit override first, then Bazel's `BUILD_WORKSPACE_DIRECTORY` (`bazel run`),
-/// then walks up from the current directory, and finally checks `TEST_SRCDIR` (`bazel test`).
+/// Resolves the root directory containing `validation/baselines.json`.
+/// Checks, in priority order:
+/// 1. Explicit `--repo-root <path>` override
+/// 2. `LAMX_DATA_DIR` environment variable
+/// 3. Bazel's `BUILD_WORKSPACE_DIRECTORY` (`bazel run`)
+/// 4. Walking up from the current working directory (inside a repo checkout)
+/// 5. Installed prefix layouts relative to the running `lamx` executable
+///    (`<exe_dir>/../share/lamx`, `<exe_dir>/share/lamx`, `<exe_dir>`)
+/// 6. Bazel's `TEST_SRCDIR` (`bazel test`)
 pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().ok();
+    resolve_repo_root_with_exe(explicit, exe.as_deref())
+}
+
+fn has_validation_data(dir: &Path) -> bool {
+    dir.join("validation/baselines.json").is_file()
+}
+
+pub fn resolve_repo_root_with_exe(
+    explicit: Option<&Path>,
+    exe: Option<&Path>,
+) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        if p.join("validation/baselines.json").is_file() {
+        if has_validation_data(p) {
             return Ok(p.to_path_buf());
         }
         return Err(format!(
@@ -159,9 +177,20 @@ pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
         ));
     }
 
-    if let Ok(ws) = std::env::var("BUILD_WORKSPACE_DIRECTORY") {
+    if let Ok(data_dir) = std::env::var("LAMX_DATA_DIR")
+        && !data_dir.trim().is_empty()
+    {
+        let p = PathBuf::from(data_dir);
+        if has_validation_data(&p) {
+            return Ok(p);
+        }
+    }
+
+    if let Ok(ws) = std::env::var("BUILD_WORKSPACE_DIRECTORY")
+        && !ws.trim().is_empty()
+    {
         let p = PathBuf::from(ws);
-        if p.join("validation/baselines.json").is_file() {
+        if has_validation_data(&p) {
             return Ok(p);
         }
     }
@@ -169,28 +198,56 @@ pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Ok(cwd) = std::env::current_dir() {
         let mut cur = Some(cwd.as_path());
         while let Some(dir) = cur {
-            if dir.join("validation/baselines.json").is_file() {
+            if has_validation_data(dir) {
                 return Ok(dir.to_path_buf());
             }
             cur = dir.parent();
         }
     }
 
-    if let Ok(srcdir) = std::env::var("TEST_SRCDIR") {
+    if let Some(exe_path) = exe {
+        let mut exe_candidates = vec![exe_path.to_path_buf()];
+        if let Ok(canon) = fs::canonicalize(exe_path)
+            && canon != exe_path
+        {
+            exe_candidates.push(canon);
+        }
+        for path in exe_candidates {
+            if let Some(exe_dir) = path.parent() {
+                if let Some(prefix) = exe_dir.parent() {
+                    let share = prefix.join("share").join("lamx");
+                    if has_validation_data(&share) {
+                        return Ok(share);
+                    }
+                }
+                let local_share = exe_dir.join("share").join("lamx");
+                if has_validation_data(&local_share) {
+                    return Ok(local_share);
+                }
+                if has_validation_data(exe_dir) {
+                    return Ok(exe_dir.to_path_buf());
+                }
+            }
+        }
+    }
+
+    if let Ok(srcdir) = std::env::var("TEST_SRCDIR")
+        && !srcdir.trim().is_empty()
+    {
         let base = PathBuf::from(&srcdir);
         for candidate in [
             base.join("_main"),
             base.join("laminate_physics"),
             base.clone(),
         ] {
-            if candidate.join("validation/baselines.json").is_file() {
+            if has_validation_data(&candidate) {
                 return Ok(candidate);
             }
         }
     }
 
     Err(
-        "could not locate repository root containing validation/baselines.json; pass --repo-root <path>"
+        "could not locate validation data containing validation/baselines.json; pass --repo-root <path>, set LAMX_DATA_DIR, or install via `bazel run -c opt //:install_lamx`"
             .to_string(),
     )
 }

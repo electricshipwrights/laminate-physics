@@ -1,4 +1,10 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:lam.bzl", "lam_py_binary")
+
+exports_files([
+    "SKILL.md",
+    "pack_dist.py",
+])
 
 rust_binary(
     name = "lamx",
@@ -7,10 +13,14 @@ rust_binary(
         "src/stage_client.rs",
         "src/workflow.rs",
     ],
+    compile_data = [
+        "SKILL.md",
+    ],
     data = [
         "//validation:validate_data",
     ],
     edition = "2024",
+    version = "0.1.0",
     visibility = ["//visibility:public"],
     deps = [
         "//bazel:lam_rt",
@@ -32,18 +42,48 @@ rust_binary(
     ],
 )
 
+genrule(
+    name = "lamx_dist",
+    srcs = [
+        ":lamx",
+        "SKILL.md",
+        "pack_dist.py",
+        "//validation:validate_data",
+    ],
+    outs = ["lamx-dist.tar.gz"],
+    cmd = "python3 $(location pack_dist.py) --lamx-bin $(location :lamx) --skill-md $(location SKILL.md) --out $@ $(locations //validation:validate_data)",
+    visibility = ["//visibility:public"],
+)
+
+lam_py_binary(
+    name = "install_lamx",
+    script = "//scripts:install_lamx.py",
+    needs_lam = False,
+    data = [
+        ":lamx_dist",
+    ],
+    env = {
+        "LAMX_DIST_TAR": "crates/lamx/lamx-dist.tar.gz",
+    },
+    visibility = ["//visibility:public"],
+)
+
 rust_test(
     name = "e2e_slice_test",
     size = "medium",
     srcs = ["tests/e2e_slice.rs"],
     data = [
         ":lamx",
+        ":lamx_dist",
         "//lam_cad:fixtures",
+        "//scripts:install_lamx.py",
         "//validation:validate_data",
     ],
     edition = "2024",
     env = {
         "LAMX_BIN": "$(rootpath :lamx)",
+        "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
+        "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
     },
     tags = [
         "fast",
@@ -70,12 +110,16 @@ rust_test(
     srcs = ["tests/e2e_slice.rs"],
     data = [
         ":lamx",
+        ":lamx_dist",
         "//lam_cad:fixtures",
+        "//scripts:install_lamx.py",
         "//validation:validate_data",
     ],
     edition = "2024",
     env = {
         "LAMX_BIN": "$(rootpath :lamx)",
+        "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
+        "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
         "LAMX_REQUIRE_METAL": "1",
     },
     tags = [
