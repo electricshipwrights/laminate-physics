@@ -1,7 +1,10 @@
-//! Differentiable 3D nonlinear potential-flow hull wave drag (`hullwave_grad`, `hullwave_grad_2dof`),
+//! Forward Metal/CPU 5-level GMG + M6 WLS & dry-transom steady wave drag and 6-DOF coupled RK4
+//! seakeeping with M7 2-way VLM hydrofoils (`hullwave{,_rk4,_steady,_coupled,_surface,_vlm}`),
+//! differentiable `@grad` hull wave drag & 6-DOF seakeeping (`hullwave_grad{,_2dof,_td}`),
 //! lifting-surface hydrofoil VLM (`hullwave_vlm_grad`), propeller VLM & watertight blade CAD
 //! (`prop_vlm_grad`, `prop_cad`), and ITTC-78 self-propulsion & actuator-disk coupling (`self_propulsion`).
 
+pub mod coupled_forward;
 pub mod foil_vlm;
 pub mod grid;
 pub mod propeller;
@@ -11,17 +14,23 @@ pub mod steady_forward;
 pub mod wave_drag;
 
 pub use lam_gen_hullwave as hullwave_gen;
+pub use lam_gen_hullwave_coupled as hullwave_coupled_gen;
 pub use lam_gen_hullwave_grad as hullwave_grad_gen;
 pub use lam_gen_hullwave_grad_2dof as hullwave_grad_2dof_gen;
 pub use lam_gen_hullwave_grad_td as hullwave_grad_td_gen;
 pub use lam_gen_hullwave_rk4 as hullwave_rk4_gen;
 pub use lam_gen_hullwave_steady as hullwave_steady_gen;
 pub use lam_gen_hullwave_surface as hullwave_surface_gen;
+pub use lam_gen_hullwave_vlm as hullwave_vlm_gen;
 pub use lam_gen_hullwave_vlm_grad as hullwave_vlm_grad_gen;
 pub use lam_gen_prop_cad as prop_cad_gen;
 pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
 pub use lam_gen_self_propulsion as self_propulsion_gen;
 
+pub use coupled_forward::{
+    CoupledSeakeepingConfig, CoupledSeakeepingDiagnostics, CoupledSeakeepingReport,
+    CoupledVlmFoilSpec, HullwaveCoupledSolver,
+};
 pub use foil_vlm::{
     FoilFlowConfig, FoilMultiGrads, FoilMultiMetrics, FoilOptConfig, FoilOptReport,
     FoilSurfaceSpec, FoilSystemSpec, FoilVlmSolver, FoilWingGrads, FoilWingMetrics, FoilWingSpec,
@@ -61,8 +70,12 @@ Solves 3D nonlinear potential-flow free-surface wave resistance directly on a fo
   enables M6 waterline-clipped degree-3 harmonic WLS surface quadrature (`hullwave_surface.lay`) and
   Doctors (2003) wet-to-dry stern-transom ventilation (`--transom-mode auto|wet|dry`), plus optional
   ITTC-78 form factor (`--form-factor`, multiplier `1 + k`, default `1.0`) and catamaran spacing (`--demihull-offset`).
-- **Differentiable `@grad` (`--grad`, `lamx hullwave opt`, `lamx hullwave seakeeping`):** Routes to
-  `hullwave_grad{,_2dof,_td}.lay` for reverse-mode sensitivities and L-BFGS-B SDF shape optimization.
+- **Forward 6-DOF RK4 seakeeping (`lamx hullwave seakeeping`):** Defaults to the fast Metal GPU / C99
+  4-stage RK4 + 5-level GMG coupled solver (`hullwave_coupled.lay`) with exact implicit 6x6 added mass,
+  optional M6 surface WLS & live dry-transom BC (`--mesh`, `--transom-mode`), viscous bare-hull roll damping
+  (`--roll-damp-lin`, `--roll-damp-quad`), and M7 2-way potential-split VLM hydrofoils (`hullwave_vlm.lay`, via Rust API).
+- **Differentiable `@grad` (`--grad`, `lamx hullwave opt`):** Routes to `hullwave_grad{,_2dof,_td}.lay`
+  for reverse-mode sensitivities and L-BFGS-B SDF shape optimization.
 
 ## Commands
 
@@ -79,7 +92,10 @@ lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --grad --json
 # @grad L-BFGS-B hull SDF shape optimization (3 smooth C1 modes at fixed length & optional free 2-DOF)
 lamx hullwave opt hull.sdf --speed 1.7 --free-2dof --check-fd -o opt_hull.sdf
 
-# Time-domain 6-DOF cut-cell seakeeping rollout & @grad adjoint (`hullwave_grad_td`)
+# Forward Metal GPU 6-DOF coupled RK4 seakeeping with M6 WLS surface quadrature
+lamx hullwave seakeeping hull.sdf --mesh hull.stl --speed 1.08 --wave-amp 0.02 --wave-len 3.75 --dof-mask 20 --steps 40 --dt 0.02 -o td_hist.table.json --json
+
+# Revolve @grad 6-DOF time-domain seakeeping sensitivities wrt SDFBrick (`hullwave_grad_td`)
 lamx hullwave seakeeping hull.sdf --speed 1.08 --wave-amp 0.02 --wave-len 3.75 --dof-mask 20 --steps 40 --dt 0.02 --grad --json
 ```
 "#;
