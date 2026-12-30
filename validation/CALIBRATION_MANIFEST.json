@@ -114,6 +114,21 @@
       "informed_by_datasets": ["naca0012_ladson_tmr.json"]
     },
     {
+      "id": "van_driest_apg_wall_law",
+      "model": "Non-equilibrium analytical pressure-gradient wall law (van Driest mixing-length quadratic + Townsend/Mellor/Stratford asymptotes)",
+      "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_interfoam/interfoam.lay"],
+      "constants": {
+        "kappa": 0.41,
+        "van_driest_A_plus": 26.0,
+        "fpg_tau_pos_floor_frac": 0.05,
+        "gl_quadrature_nodes": 6
+      },
+      "origin": "published_literature",
+      "citation": "van Driest (1956) J. Aeronaut. Sci. 23:1007-1011; Stratford (1959) JFM 5:1-16; Townsend (1961) JFM 11:97-120; Mellor (1966) JFM 24:255-274; Cebeci & Smith (1974).",
+      "laminate_tuning": "None (exact published van Driest A+ = 26.0, kappa = 0.41; opt-in via apgScale > 0 with 0-ULP stock Spalding parity at apgScale = 0).",
+      "informed_by_datasets": []
+    },
+    {
       "id": "vreman_wale_sgs",
       "model": "Vreman (2004) & WALE (Nicoud & Ducros 1999) LES subgrid-scale closures",
       "files": ["stdlib/turbulence.lam", "lam_les/les.lam", "lam_interfoam/interfoam.lam"],
