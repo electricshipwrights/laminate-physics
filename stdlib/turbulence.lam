@@ -92,16 +92,39 @@ def saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsD
 
 def egorovFsDamp(gradAlphaSq, coeff) = 1.0 / (1.0 + gradAlphaSq * coeff)
 
-def pairDet2(a, b) = a.normSq * b.normSq - a.dot(b).sq
+// Lagrange-identity 2x2 Gram determinant `|a x b|^2 == |a|^2 |b|^2 - (a.b)^2`:
+// strictly non-negative and immune to F32 catastrophic cancellation for near-parallel rows.
+def pairDet2(a, b) = a.cross(b).normSq
 
 def vremanBInv(m) = {
   (pairDet2(m.r0, m.r1) + pairDet2(m.r0, m.r2) + pairDet2(m.r1, m.r2)).posPart
 }
 
+// Vreman (2004) isotropic subgrid coefficient `c_v = 0.036` (`C_S = 0.12`, matching
+// Laminate's TGV DNS-verified `c_vreman_tgv` and shear-flow literature `0.025..0.036`),
+// scale-normalized by `a0 = sqrt(|gradU|_F^2 + 1e-24)` to prevent O(|gradU|^4) F32 overflow/underflow.
+val VremanCoeff = 0.036
+
 def vremanRatio(gradU) = {
-  val aa = gradU.normSq + 1e-12
-  val bb = vremanBInv(gradU.transpose)
-  (bb / aa + 1e-24).sqrt * 0.07225
+  val a0 = (gradU.normSq + 1e-24).sqrt
+  val ht = gradU.scale(1.0 / a0).transpose
+  VremanCoeff * vremanUnitFromNorm(a0, ht)
+}
+
+// Vreman (2004) Eq. (6) exact anisotropic subgrid eddy viscosity on rectilinear cells `dC = (dx, dy, dz)`:
+//   beta_ij = sum_m (Delta_m^2 * alpha_mi * alpha_mj),  nu_sgs = cVreman * sqrt(B_beta / (alpha:alpha))
+// With `gradU` row `m` = d(u)/d(x_m), `M_mi = Delta_m * alpha_mi / a0` satisfies `beta / a0^2 = M^T M`,
+// whose 2nd principal invariant equals `vremanBInv(M)` by Cauchy-Binet. Reduces identically to
+// `cVreman * dx^2 * sqrt(B_alpha / (alpha:alpha))` on uniform cells `dC = (dx, dx, dx)`.
+def vremanAnisoNuSgs(gradU, dC, cVreman) = {
+  val a0 = (gradU.normSq + 1e-24).sqrt
+  val invA0 = 1.0 / a0
+  val m = Mat3(
+    gradU.r0 * (dC.x * invA0),
+    gradU.r1 * (dC.y * invA0),
+    gradU.r2 * (dC.z * invA0),
+  )
+  cVreman * a0 * (vremanBInv(m) + 1e-24).sqrt
 }
 
 def vremanUnitFromNorm(a0, ht) = a0 * (vremanBInv(ht) + 1e-24).sqrt

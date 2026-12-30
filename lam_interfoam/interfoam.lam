@@ -24,7 +24,7 @@ def axisTan(v, ax) = Vec3(
 // wall distance y_w = 0.5 * dx. Reduces identically to laminar no-slip 2 * mu_mol * u_tan / dx
 // in the viscous sublayer (y+ <= 5) and follows the smooth-wall log-law at high Re without
 // depending on undamped cell-centered eddy viscosity mu_t.
-def spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, nWallFaces) = {
+def spaldingAxisWallStressNuT(velC, ax, rhoC, nuMol, dx, nWallFaces) = {
   if (nWallFaces > 0.5) {
     val uTan = axisTan(velC, ax)
     val uTanSq = uTan.normSq
@@ -32,13 +32,26 @@ def spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, nWallFaces) = {
       val uTanMag = (uTanSq + 1e-24).sqrt
       val (utNut, _) = spaldingWallLaw(uTanMag, 0.5 * dx, nuMol)
       val tauMag = rhoC * utNut.re.sq * nWallFaces
-      uTan * (tauMag / uTanMag)
+      (uTan * (tauMag / uTanMag), utNut.im)
     } else {
-      Vec3(0.0, 0.0, 0.0)
+      (Vec3(0.0, 0.0, 0.0), 0.0)
     }
   } else {
-    Vec3(0.0, 0.0, 0.0)
+    (Vec3(0.0, 0.0, 0.0), 0.0)
   }
+}
+
+def spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, nWallFaces) = {
+  spaldingAxisWallStressNuT(velC, ax, rhoC, nuMol, dx, nWallFaces)._1
+}
+
+def ifSaAxisViscNoWall(velC, cm, cp, opM, opP, muC, dx, invDx) = {
+  val muM = muOf(cm._1._1.re) + rhoOf(cm._1._1.re) * (cm._1._1.im + vofAirStabNu(cm._1._1.re, cm._2._1, dx))
+  val muP = muOf(cp._1._1.re) + rhoOf(cp._1._1.re) * (cp._1._1.im + vofAirStabNu(cp._1._1.re, cp._2._1, dx))
+  val mufM = harmMean(muC, muM) * opM
+  val mufP = harmMean(muC, muP) * opP
+  val vd = ((cp._2._1 - velC) * mufP - (velC - cm._2._1) * mufM) * invDx
+  (vd, mufP + mufM)
 }
 
 def ifGsqAxis(aC, cm, cp) = {
@@ -369,12 +382,16 @@ def if2MomSaCell(s, cfg) = {
     val dAlphaDz = (aZpB - aZmB) * inv2Dx
     val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
     val nuCap = (0.08 * dx2 / dt - nuMol).posPart
-    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, 0.0, nuCap)
+    val (wf0, wn0) = spaldingAxisWallStressNuT(velC, 0, rhoC, nuMol, dx, 2.0 - opXp - opXm)
+    val (wf1, wn1) = spaldingAxisWallStressNuT(velC, 1, rhoC, nuMol, dx, 2.0 - opYp - opYm)
+    val (wf2, wn2) = spaldingAxisWallStressNuT(velC, 2, rhoC, nuMol, dx, 2.0 - opZp - opZm)
+    val wallNuT = wn0.max(wn1.max(wn2))
+    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, wallNuT, nuCap)
 
     val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
-    val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
-    val ((vd1, wf1), dv1) = ifSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
-    val ((vd2, wf2), dv2) = ifSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
+    val (vd0, dv0) = ifSaAxisViscNoWall(velC, xm, xp, opXm, opXp, muC, dx, invDx)
+    val (vd1, dv1) = ifSaAxisViscNoWall(velC, ym, yp, opYm, opYp, muC, dx, invDx)
+    val (vd2, dv2) = ifSaAxisViscNoWall(velC, zm, zp, opZm, opZp, muC, dx, invDx)
     val advTot = adv0 + adv1 + adv2
     val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val denomAdv = vofMomAdvDenom(velC, dt * invDx)
@@ -522,7 +539,9 @@ def if2MomLesCell(s1, nbr6_2, cfg) = {
     val (da1, g1) = ifLesGradAxis(alpha, velC, ym1, yp1, opYm1, opYp1, inv2Dx)
     val (da2, g2) = ifLesGradAxis(alpha, velC, zm1, zp1, opZm1, opZp1, inv2Dx)
     val gradASq = da0 + da1 + da2
-    val nuVreman = dx2 * vremanRatio(Mat3(g0, g1, g2))
+    val gradU = Mat3(g0, g1, g2)
+    val fRot = (vortOmega2(gradU) / (strainS2(gradU) + 1e-12)).min(1.0)
+    val nuVreman = dx2 * vremanRatio(gradU) * fRot
     val fFs = egorovFsDamp(gradASq, 4.0 * dx2)
     val nuSgs = (nuVreman * fFs).min(nuCap)
 
@@ -585,7 +604,9 @@ def if2MomLesViscCell(s1, cfg) = {
     val (da1, g1) = ifLesGradAxis(alpha, velC, ym1, yp1, opYm1, opYp1, inv2Dx)
     val (da2, g2) = ifLesGradAxis(alpha, velC, zm1, zp1, opZm1, opZp1, inv2Dx)
     val gradASq = da0 + da1 + da2
-    val nuVreman = dx2 * vremanRatio(Mat3(g0, g1, g2))
+    val gradU = Mat3(g0, g1, g2)
+    val fRot = (vortOmega2(gradU) / (strainS2(gradU) + 1e-12)).min(1.0)
+    val nuVreman = dx2 * vremanRatio(gradU) * fRot
     val fFs = egorovFsDamp(gradASq, 4.0 * dx2)
     val nuSgs = (nuVreman * fFs).min(nuCap)
 
@@ -651,12 +672,16 @@ def if2MomSaViscCell(s, cfg) = {
     val dAlphaDz = (aZpB - aZmB) * inv2Dx
     val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
     val nuCap = (0.08 * dx2 / dt - nuMol).posPart
-    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, 0.0, nuCap)
+    val (wf0, wn0) = spaldingAxisWallStressNuT(velC, 0, rhoC, nuMol, dx, 2.0 - opXp - opXm)
+    val (wf1, wn1) = spaldingAxisWallStressNuT(velC, 1, rhoC, nuMol, dx, 2.0 - opYp - opYm)
+    val (wf2, wn2) = spaldingAxisWallStressNuT(velC, 2, rhoC, nuMol, dx, 2.0 - opZp - opZm)
+    val wallNuT = wn0.max(wn1.max(wn2))
+    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, wallNuT, nuCap)
 
     val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
-    val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
-    val ((vd1, wf1), dv1) = ifSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
-    val ((vd2, wf2), dv2) = ifSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
+    val (vd0, dv0) = ifSaAxisViscNoWall(velC, xm, xp, opXm, opXp, muC, dx, invDx)
+    val (vd1, dv1) = ifSaAxisViscNoWall(velC, ym, yp, opYm, opYp, muC, dx, invDx)
+    val (vd2, dv2) = ifSaAxisViscNoWall(velC, zm, zp, opZm, opZp, muC, dx, invDx)
     val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
     val qPred = velC + viscAcc * dt
@@ -1781,7 +1806,9 @@ def if2SdfMomLesCellCore(s1, nbr6_2, gcibm, cfg, useCav) = {
       val (da1, g1) = ifSdfLesGradAxis(alpha, velC, ym1, yp1, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, inv2Dx)
       val (da2, g2) = ifSdfLesGradAxis(alpha, velC, zm1, zp1, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, inv2Dx)
       val gradASq = da0 + da1 + da2
-      val nuVreman = dx2 * vremanRatio(Mat3(g0, g1, g2))
+      val gradU = Mat3(g0, g1, g2)
+      val fRot = (vortOmega2(gradU) / (strainS2(gradU) + 1e-12)).min(1.0)
+      val nuVreman = dx2 * vremanRatio(gradU) * fRot
       val fFs = egorovFsDamp(gradASq, 4.0 * dx2)
       val fReb = if (useCav) cavReboudFactor(alpha, 1000.0, 1.2) else 1.0
       val co3d = (velC.x.abs + velC.y.abs + velC.z.abs) * dtOverDx
@@ -2889,7 +2916,9 @@ def if2SdfStretchedMomLesCell(s1, nbr6_2, gcibm, cfg) = {
       val (da1, g1) = ifSdfStretchedLesGradAxis(alpha, velC, ym1, yp1, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, distYm, distYp)
       val (da2, g2) = ifSdfStretchedLesGradAxis(alpha, velC, zm1, zp1, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, distZm, distZp)
       val gradASq = da0 + da1 + da2
-      val nuVreman = dVol2 * vremanRatio(Mat3(g0, g1, g2))
+      val gradU = Mat3(g0, g1, g2)
+      val fRot = (vortOmega2(gradU) / (strainS2(gradU) + 1e-12)).min(1.0)
+      val nuVreman = vremanAnisoNuSgs(gradU, dC, VremanCoeff) * fRot
       val fFs = egorovFsDamp(gradASq, 4.0 * dVol2)
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = fFs * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)

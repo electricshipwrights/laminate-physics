@@ -355,16 +355,51 @@ def harm_mean_py(a, b):
 
 
 def vreman_ratio_if_py(du_d):
-    aa = sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1e-12
-    r = [[du_d[0][ci], du_d[1][ci], du_d[2][ci]] for ci in range(3)]
-    b00 = sum(x * x for x in r[0])
-    b11 = sum(x * x for x in r[1])
-    b22 = sum(x * x for x in r[2])
-    b01 = sum(r[0][k] * r[1][k] for k in range(3))
-    b02 = sum(r[0][k] * r[2][k] for k in range(3))
-    b12 = sum(r[1][k] * r[2][k] for k in range(3))
-    bb = max(0.0, b00 * b11 - b01 * b01 + b00 * b22 - b02 * b02 + b11 * b22 - b12 * b12)
-    return math.sqrt(bb / aa + 1e-24) * 0.07225
+    a0 = math.sqrt(sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1e-24)
+    inv_a0 = 1.0 / a0
+    r = [[du_d[0][ci] * inv_a0, du_d[1][ci] * inv_a0, du_d[2][ci] * inv_a0] for ci in range(3)]
+
+    def pdet(a, b):
+        cx = a[1] * b[2] - a[2] * b[1]
+        cy = a[2] * b[0] - a[0] * b[2]
+        cz = a[0] * b[1] - a[1] * b[0]
+        return cx * cx + cy * cy + cz * cz
+
+    bb = max(0.0, pdet(r[0], r[1]) + pdet(r[0], r[2]) + pdet(r[1], r[2]))
+    return 0.036 * a0 * math.sqrt(bb + 1e-24)
+
+
+def les_f_rot_py(du_d):
+    om2 = (
+        (du_d[1][0] - du_d[0][1]) ** 2
+        + (du_d[2][0] - du_d[0][2]) ** 2
+        + (du_d[2][1] - du_d[1][2]) ** 2
+    )
+    s2 = (
+        2.0 * (du_d[0][0] ** 2 + du_d[1][1] ** 2 + du_d[2][2] ** 2)
+        + (du_d[1][0] + du_d[0][1]) ** 2
+        + (du_d[2][0] + du_d[0][2]) ** 2
+        + (du_d[2][1] + du_d[1][2]) ** 2
+    )
+    return min(1.0, om2 / (s2 + 1e-12))
+
+
+def spalding_axis_wall_nut_py(vel_c, ax, nu_mol, dx, n_wall_faces):
+    if n_wall_faces <= 0.5:
+        return 0.0
+    u_tan = [0.0 if c == ax else vel_c[c] for c in range(3)]
+    u_tan_sq = sum(v * v for v in u_tan)
+    if u_tan_sq <= 1e-24:
+        return 0.0
+    _, nu_t = spalding_wall_law_py(math.sqrt(u_tan_sq + 1e-24), 0.5 * dx, nu_mol)
+    return nu_t
+
+
+def spalding_voxel_wall_nut_py(vel_c, op_m, op_p, nu_mol, dx):
+    return max(
+        spalding_axis_wall_nut_py(vel_c, ax, nu_mol, dx, 2.0 - op_p[ax] - op_m[ax])
+        for ax in range(3)
+    )
 
 
 def sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, inv_rho_c, trans_pos, trans_diag, fs_damp, d_des2, d_vol2, dt, wall_nu_t, nu_cap):
@@ -476,7 +511,8 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
-        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, 0.0, nu_cap) * fl
+        wall_nu_t = spalding_voxel_wall_nut_py(vel_c, op_m, op_p, nu_mol, dx)
+        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, wall_nu_t, nu_cap) * fl
 
         # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + Spalding wall shear + upwind advection
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
@@ -571,7 +607,8 @@ def oracle_if2_mom_sa_visc(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
-        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, 0.0, nu_cap) * fl
+        wall_nu_t = spalding_voxel_wall_nut_py(vel_c, op_m, op_p, nu_mol, dx)
+        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, wall_nu_t, nu_cap) * fl
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * (cm[ax][1] + vof_air_stab_nu_py(cm[ax][0], (cm[ax][4], cm[ax][5], cm[ax][6]), dx))) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * (cp[ax][1] + vof_air_stab_nu_py(cp[ax][0], (cp[ax][4], cp[ax][5], cp[ax][6]), dx))) for ax in range(3)]
@@ -697,7 +734,7 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             0.0,
             (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23),
         )
-        nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
+        nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
 
@@ -828,7 +865,7 @@ def oracle_if2_mom_les_visc(grid, dims, cfg):
         b23 = c1[0] * c2[0] + c1[1] * c2[1] + c1[2] * c2[2]
         a_frob = b11 + b22 + b33
         b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
-        nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
+        nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
         mu_c = mu_of(alpha) + rho_c * (nu_sgs + vof_air_stab_nu_py(alpha, vel_c, dx))
@@ -2724,7 +2761,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
         b23 = sum(x * y for x, y in zip(c1, c2))
         a_frob = b11 + b22 + b33
         b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
-        nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
+        nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
         co3d = (abs(vel_c[0]) + abs(vel_c[1]) + abs(vel_c[2])) * dt_over_dx
@@ -5527,10 +5564,10 @@ def generate_problems():
         "if1_plic_advect_csf": (235, 10000.0),
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
-        "if2_mom_sa_predict": (2, 415.0),
+        "if2_mom_sa_predict": (2, 460.0),
         "if2_mom_les_predict": (2, 560.0),
         "if2_mom_les_visc": (2, 305.0),
-        "if2_mom_sa_visc": (2, 390.0),
+        "if2_mom_sa_visc": (2, 440.0),
         "if3_prgh_rhs_init": (2, 51.0),
         "if4_prgh_poisson": (2, 39.0),
         "if4_prgh_poisson_pcg": (350, 3100.0),
