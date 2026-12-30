@@ -100,7 +100,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
-## 3. Dataset-by-Dataset License & Provenance Audit (All 34 Datasets)
+## 3. Dataset-by-Dataset License & Provenance Audit (All 38 Datasets)
 
 ### A. Benchmark Ship Hulls (ITTC / Tokyo 2015 / Gothenburg 2010 / SIMMAN 2008)
 
@@ -331,6 +331,30 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
+### G. Seakeeping Radiation, Added Resistance in Waves & Full-Scale Sea States
+
+#### 35. DSYHS Added Resistance in Waves — RAW (`dsyhs_raw_added_resistance.json`)
+- **Upstream URL:** 4TU.ResearchData DOI `10.4121/21501423.v1` (Keuning, Vermeulen & ten Have 2006, MDY06 Madrid; corrected RAW regression coefficients).
+- **Verified License / Terms:** **verified `CC0-1.0`** via 4TU v2 API.
+- **Archived in `validation/sources/dsyhs/`:** `DSYHS_RAW_Coefficients_corrected.xls` (795.6 KB).
+
+#### 36. Floating Hemisphere Forced Radiation — Hulme (1982) (`hulme_1982_hemisphere.json`)
+- **Upstream Source:** Hulme (1982), *Journal of Fluid Mechanics* 121:443–463 (`10.1017/S0022112082001980`), cross-checked against Liang, Wu & Noblesse (2018), *Applied Ocean Research* (`10.1016/j.apor.2018.02.025`).
+- **Verified License / Terms:** Published factual 4-decimal semi-analytic Tables 1 & 2 embedded directly in `hulme_1982_hemisphere.json`; paywalled journal PDFs not archived.
+- **Archived in `validation/sources/`:** None required.
+
+#### 37. ACE Full-Scale Southern Ocean Sea State (`ace_full_scale_sea_state.json`)
+- **Upstream URL:** Zenodo Record `4541564` (`https://doi.org/10.5281/zenodo.4541564`), Derkani, Nelli, Alberello & Toffoli (2021), *R/V Akademik Tryoshnikov* (Dec 2016 – Mar 2017).
+- **Verified License / Terms:** **verified `CC-BY-4.0`** via Zenodo REST API.
+- **Archived in `validation/sources/ace_sea_state/`:** `README.txt`, `Reconstructed-Sea-State.csv` (17,747 5-min records), `data_file_header.txt`, `frictionless_data_schema.zip` (1.66 MB total).
+
+#### 38. Modern S-175 Extreme Wave Impacts — Boon & Wellens (2023/2024) (`s175_modern_extreme_waves.json`)
+- **Upstream URL:** 4TU.ResearchData DOI `10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3`, Boon & Wellens (2023/2024), *Journal of Ship Research* & OMAE 2024.
+- **Verified License / Terms:** **verified `CC-BY-NC-4.0`** via 4TU v2 API (eligible under Electric Shipwrights non-commercial archival policy).
+- **Archived in `validation/sources/s175_modern/`:** `Logbook_exp.xlsx`, `README.txt` (68.1 KB total; oversized raw time-series archives excluded).
+
+---
+
 ## 4. Explicit Exclusions Register
 
 | Item / Dataset | Reason Excluded |
@@ -358,7 +382,7 @@ Every CAD archive archived in `validation/sources/` has the **exact byte-for-byt
 - `validation/sources/onrt_5613/onrt_wo_gap.zip`
 - `validation/sources/usna_n15/N15_model.stl`
 
-To verify all 54 archived source files locally:
+To verify all 61 archived source files locally:
 
 ```bash
 python3 -c '

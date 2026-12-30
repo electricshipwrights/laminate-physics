@@ -33,49 +33,85 @@ Keep it set for every command in that shell; changing it reruns the affected act
 
 ### Fine-Grained Dependency Graph
 
-Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_froude`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Superseded solvers `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, and `lam_ad` are archived under `archive/` and excluded via `.bazelignore`.)
+Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_cad`, `lam_hydro`, `lam_froude`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Superseded solvers `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, and `lam_ad` are archived under `archive/` and excluded via `.bazelignore`.)
 
-`//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
+Three fast repo-audit targets run under `--config=fast` / `--config=regression`:
+- `//bazel:build_graph_sync_test` — verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
+- `//bazel:lamp_guides_test` — verifies that every bundle in `//:studio_lamps` ships a matching `<name>.guide.md` aligned with its `.lay` corpus.
+- `//bazel:verification_coverage_test` — audits the code-verification SQE coverage matrix and verification benchmark specs across corpora and crates.
 
 ## Common Commands
 
 ```bash
-# Fast sanity gate (VM checks + fast focused tests + build-graph sync)
+# Fast regression-stability gate (VM checks + fast focused tests + build-graph/guide/coverage audits; no GPU)
 bazel test --config=fast //...
+bazel test --config=regression //...    # equivalent regression-stability CI tier (`fast,-slow,-metal`)
 
-# All 16 corpora: VM checks
+# All 29 active lam_corpus targets (28 runnable + 1 compile-only sdf_raymarch): VM checks
 bazel test --config=vm //...
 
-# All 16 corpora: VM + C99 parity + C99 focused/validation suites
+# All 29 active lam_corpus targets: primal VM + C99 tests (excludes Metal)
+bazel test --config=primal //...
+
+# C99 parity + C99 suites: *_c_test (`backend="both"` VM/C99 parity on the 28 runnable corpora,
+# compile-only C99 on sdf_raymarch) + *_c_emu_test + C99-tagged focused & validation suites
 bazel test --config=c99 //...
 
-# All 16 corpora: Swift 6 Metal bindings codegen
+# All 29 active lam_corpus targets: Swift 6 Metal bindings codegen
 bazel test --config=swift //...
 
 # Exhaustive @grad central-FD + VJP parity (excludes slow seakeeping grad & revolve)
 bazel test --config=grad //...
 
-# Live Apple Silicon Metal GPU checks (macOS only)
+# Rust workspace crate tests & CPU e2e workflows (`rules_rust`, excludes Metal GPU tests)
+bazel test -c opt --config=rust //...
+
+# Live Apple Silicon Metal GPU checks (macOS only; includes Metal corpus, crate & `test_cad_import_lamp` tests)
 bazel test --config=metal //...
 
-# Focused Python tests (`scripts/test_*.py`, M2 regression, URANS verify; excludes slow revolve)
+# Focused Python tests (`scripts/test_*.py`; excludes slow `test_seakeeping_revolve_f32` and macOS-only `test_cad_import_lamp`)
 bazel test --config=focused //...
 
-# Validation suites (M1, Stage-1 G7, H105 SDF oracle, reference bricks, M2)
+# Validation suites in `scripts/BUILD.bazel` (M1 hydro/Froude, Stage-1 G7, H105 SDF oracle, reference bricks,
+# HullWave @grad / VLM / VLM @grad / Wadlin EFD, and CAD foiling co-design STEP)
 bazel test --config=validation //...
 
 # Fixture generator reproducibility (`scripts/check_fixtures.py`)
 bazel test --config=fixtures //...
 
-# Everything GitHub Actions CI runs (excludes macOS-only Metal & local-only seakeeping_fsi_grad_grad_test; includes test_seakeeping_revolve_f32)
+# Everything GitHub Actions CI runs (excludes macOS-only Metal, `//scripts:test_cad_import_lamp`,
+# and local-only `seakeeping_fsi_grad_grad_test`; includes `test_seakeeping_revolve_f32`)
 bazel test --config=ci //...
 
-# Fast CI subset (also excludes slow test_seakeeping_revolve_f32)
+# Fast CI subset (also excludes slow `test_seakeeping_revolve_f32`)
 bazel test --config=ci-fast //...
 
 # Single package (only tests affected targets in that solver)
 bazel test //lam_hydro/...
 bazel test //lam_hydro:hydrostatics_c_test //scripts:test_hydro_p1_9
+```
+
+## Rust Workspace (`lamx`) & Lam Studio `.lamp` Plugins
+
+Every `lam_corpus(...)` rule automatically declares a `:<name>_rust` (`rust_library`) target compiled hermetically via `rules_rust` (`rustc 1.91.0`, edition 2024) against `//bazel:lam_rt`. All Rust crates under `crates/` (including the standalone `lamx` CLI and native validation runners) build and test through Bazel with full cross-worktree disk caching:
+
+```bash
+# Build or run the unified Rust CLI (`//crates/lamx:lamx`)
+bazel build -c opt //:lamx
+bazel run -c opt //:lamx -- doctor --strict
+
+# Install standalone `lamx` + relocatable validation data to ~/.local/bin/lamx
+bazel run -c opt //:install_lamx -- --install-skill agents
+
+# Build a deterministic relocatable distribution tarball (bin/lamx + share/lamx/)
+bazel build -c opt //:lamx_dist
+
+# Run all Rust unit & CPU e2e tests (use `--config=metal` on macOS for Metal GPU crate tests)
+bazel test -c opt --config=rust //...
+
+# Build all 26 Lam Studio `.lamp` plugins (macOS only, `manual`)
+bazel build //:studio_lamps
+bazel test //bazel:lamp_guides_test
 ```
 
 ## Prebuilt Kernels, Pipelines, and Interactive Runs

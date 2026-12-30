@@ -16,8 +16,9 @@ Every coefficient also comes with its derivatives with respect to the point and 
 
 This bundle does not solve for a flow. It has no linear solver and returns no forces, waves or
 meshes. Use it to build or check influence coefficients, to evaluate the potential of strengths you
-already have, or to differentiate coefficients with respect to geometry. For the wave resistance of
-a hull use `kochin`, and for a computed flow with waves or foil lift use the `hullwave` bundles.
+already have, or to differentiate coefficients with respect to geometry. For wave resistance, free
+surface waves, or lifting foils use the `hullwave` bundles (`hullwave`, `hullwave_steady`,
+`hullwave_grad`, `hullwave_grad_2dof`, `hullwave_grad_foiling`).
 Everything here is `f32`, so expect about seven significant digits.
 
 ## Conventions

@@ -412,11 +412,11 @@
     </p>
     <div class="kpi-row">
       <div class="kpi">
-        <b>PR #225 &ndash; #231</b>
-        <span>4 phases merged cleanly into <code>main</code> (26/26 CI green)</span>
+        <b>PR #225 &ndash; #262</b>
+        <span>6 architecture phases + Rust <code>lamx</code> &amp; V&amp;V gates merged into <code>main</code></span>
       </div>
       <div class="kpi">
-        <b>7 Shared Modules</b>
+        <b>6 Shared Modules</b>
         <span><code>sdf_brick</code>, <code>waves</code>, <code>rigid6dof</code>, <code>turbulence</code>, <code>vof</code>, <code>cutcell</code></span>
       </div>
       <div class="kpi">
@@ -425,7 +425,7 @@
       </div>
       <div class="kpi">
         <b>2.45&times; Spin-Up</b>
-        <span>HullWave &rarr; VOF warm-start speedup with 4.6&ndash;5.7&times; lower heave overshoot</span>
+        <span>HullWave &rarr; VOF warm-start speedup (monohull &amp; catamaran) with 4.6&ndash;5.7&times; lower heave overshoot</span>
       </div>
     </div>
     <nav class="toc" aria-label="Architecture sections">
@@ -563,6 +563,32 @@
       modal <code>&psi;&#8320;..&psi;&#8326;</code>, and harmonic WLS do not share linear algebra with 2-phase 833:1 air-water
       VOF RANS. Sharing geometry, waves, and SE(3) kinematics while keeping the two PDE cores clean gives 100&times; faster
       screening + exact <code>@grad</code> optimization on one side and full viscous free-surface fidelity on the other.
+    </div>
+
+    <div class="grid-2" style="margin-top: 16px;">
+      <div class="card vof">
+        <h3><code>lam_interfoam</code> Curvature Reconstruction &amp; 6-Component Wrench (PR #230)</h3>
+        <p class="muted" style="margin-bottom:0;">
+          On fixed hulls and hydrofoils, <code>lam_interfoam</code> pairs sharp fluid-side GCIBM (<code>&phi; &gt; 0</code>)
+          and LE-clustered chord stretching with flow-parallel streamline-curvature wall-pressure reconstruction
+          (<code>pExtCurv</code> for <code>F<sub>x</sub></code> paired with Kutta&ndash;Joukowski-conserving
+          <code>pExtBase</code> for <code>F<sub>y</sub>, F<sub>z</sub></code>) and native 6-component force/moment
+          integration (<code>if6_sdf{,_stretched}_forces_moments</code>), closing the AMC NACA 0009 3D water-tunnel drag gap
+          (<code>8/9</code> targets on <code>s128</code>, <code>+0.7%/+8.9%/+12.7%/+9.6%</code> <code>C<sub>D</sub>+disk</code>)
+          and holding DARPA SUBOFF within <code>+0.9%..+7.6%</code>.
+        </p>
+      </div>
+      <div class="card std">
+        <h3>Unified Field Visualization: <code>lam-render</code> &amp; Snapshot Sequences (PRs #233 / #235 / #254)</h3>
+        <p class="muted" style="margin-bottom:0;">
+          All three hydrodynamic solvers emit canonical typed field artifacts (<code>VolumeFieldArtifact</code>,
+          <code>WaveFieldArtifact</code>, and frame snapshot directories) consumed headlessly by the cross-platform
+          <code>crates/lam-render</code> crate — generating raymarched SDF + free-surface PNGs, planar CFD slices,
+          Surface Nets <code>&alpha; = 0.5</code> STL isosurfaces, ParaView <code>.vtr</code> volumes, APNG animations,
+          split 3D/2D storyboards (<code>lamx render sequence</code>), and interactive Lam Studio playback
+          (<code>lamx view play</code>).
+        </p>
+      </div>
     </div>
   </div>
 </section>
@@ -1026,8 +1052,8 @@
       </div>
     </div>
 
-    <h3 style="margin-top: 24px;">Curved-Hull Warm-Start Performance (Metal GPU, 128&times;64&times;40 Stretched Stage-2 Hybrid VOF)</h3>
-    <div class="grid-2" style="margin-top: 12px;">
+    <h3 style="margin-top: 24px;">Curved-Hull &amp; Catamaran Warm-Start Performance (Metal GPU, Stretched Stage-2 Hybrid VOF)</h3>
+    <div class="grid-3" style="margin-top: 12px;">
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
           <h3 style="margin:0;">Journ&eacute;e Wigley IV (<code>Fn = 0.20</code>, 2-DOF)</h3>
@@ -1035,7 +1061,7 @@
         </div>
         <p class="muted">
           <code>lam_hullwave</code> solved in <strong>3.62 s</strong> (<code>heave = &minus;4.05 mm</code>, matching VOF
-          <code>&minus;4.10 mm</code> within <strong>0.05 mm</strong>) and projected onto VOF in <strong>45.5 ms</strong>
+          <code>&minus;4.10 mm</code> within <strong>0.05 mm</strong>) and projected onto <code>128&times;64&times;40</code> VOF in <strong>45.5 ms</strong>
           with <code>dVol = &minus;0.000%</code>.
         </p>
         <div class="bar-group">
@@ -1074,12 +1100,12 @@
 
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <h3 style="margin:0;">Southampton NPL 4b (<code>Fn = 0.45</code>, Asymmetric Transom)</h3>
-          <span class="badge badge-ok">4.60&times; less heave overshoot</span>
+          <h3 style="margin:0;">Southampton NPL 4b (<code>Fn = 0.45</code>, Transom)</h3>
+          <span class="badge badge-ok">4.60&times; less overshoot</span>
         </div>
         <p class="muted">
           <code>lam_hullwave</code> solved in <strong>4.32 s</strong> (<code>trim = +0.88&deg;</code> vs EFD
-          <code>+0.99&deg;</code>, <code>heave = &minus;3.55 mm</code>), while Stage-2 Hybrid VOF captured full
+          <code>+0.99&deg;</code>, <code>heave = &minus;3.55 mm</code>), while Stage-2 Hybrid VOF (<code>128&times;64&times;40</code>) captured full
           transom separation (<code>trim = +1.042&deg;</code>, <code>R<sub>tot</sub> = 6.09 N</code> vs EFD <code>4.99 N</code>,
           <code>dVol = +0.002%</code>).
         </p>
@@ -1113,6 +1139,51 @@
             <span><strong>Warm heave overshoot</strong></span>
             <div class="bar-track"><div class="bar-fill" style="width:21.7%; background:#0f766e;"></div></div>
             <span class="bar-val"><strong>1.31 mm (4.60&times;)</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mf">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">NPL 4b Catamaran (<code>npl4b_cat</code>, <code>s/L = 0.30</code>)</h3>
+          <span class="badge badge-ok">1.23&times; settling &middot; &minus;73% overshoot</span>
+        </div>
+        <p class="muted">
+          Phase 6 (<a href="https://github.com/electricshipwrights/laminate-physics/pull/262">PR #262</a>): zero-bake twin-demihull
+          <code>demihullOffset = s/2</code> with exact 6-DOF body-frame per-demihull WLS tunnel guard (<code>Test 8.10</code>)
+          projected onto a dual-focus stretched VOF grid (<code>128&times;72&times;40</code>, <code>Fn = 0.45</code>), matching cold
+          trim to <strong>0.017&deg;</strong> with <code>dVol = +0.004%</code>.
+        </p>
+        <div class="bar-group">
+          <div class="bar-row">
+            <span>Cold settle steps</span>
+            <div class="bar-track"><div class="bar-fill" style="width:73.6%; background:#94a3b8;"></div></div>
+            <span class="bar-val">589 / 800</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm settle steps</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:59.9%; background:#059669;"></div></div>
+            <span class="bar-val"><strong>479 / 800 (1.23&times;)</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Cold heave overshoot</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%; background:#94a3b8;"></div></div>
+            <span class="bar-val">5.49 mm</span>
+          </div>
+          <div class="bar-row">
+            <span><strong>Warm heave overshoot</strong></span>
+            <div class="bar-track"><div class="bar-fill" style="width:26.6%; background:#0f766e;"></div></div>
+            <span class="bar-val"><strong>1.46 mm (&minus;73%)</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Warm vs cold trim</span>
+            <div class="bar-track"><div class="bar-fill" style="width:6.0%; background:#0284c7;"></div></div>
+            <span class="bar-val"><strong>0.017&deg; diff</strong></span>
+          </div>
+          <div class="bar-row">
+            <span>Volume drift</span>
+            <div class="bar-track"><div class="bar-fill" style="width:4.0%; background:#d97706;"></div></div>
+            <span class="bar-val"><strong>+0.004% dVol</strong></span>
           </div>
         </div>
       </div>
@@ -1159,14 +1230,56 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/229">#229</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Unified stretched SST / Spalding / 8-lvl MG-PCG / QUICK-LUST / GCIBM helpers + Stage-2 Hybrid stretched seakeeping kernels (<code>sk2_..._sst_hybrid_predict</code>, <code>sk6_..._hybrid</code>) + <code>seakeeping.guide.md</code> + <code>stdlib</code> <code>c_timeout="long"</code></td>
-            <td>26/26 CI green; 0 <code>PERF_*</code> warnings across <code>seakeeping</code> (32/32), <code>interfoam</code> (50/50), <code>stdlib</code> (34/34), <code>fsi_grad</code> (5/5), <code>vof3d</code> (5/5); uniform-limit parity <code>0.000e+00</code>; 8/8 Metal snapshots</td>
+            <td>26/26 CI green; 0 <code>PERF_*</code> warnings across <code>seakeeping</code> (32/32), <code>interfoam</code> (50/50), <code>stdlib</code> (34/34), <code>fsi_grad</code> (5/5), <code>vof3d</code> (5/5); uniform-limit parity <code>0.000e+00</code>; 5/5 active Metal snapshots</td>
+          </tr>
+          <tr>
+            <td><strong>InterFoam Curvature</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/230">#230</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Flow-parallel streamline-curvature wall-pressure reconstruction (<code>pExtCurv</code>/<code>pExtBase</code>), native 6-component wrench (<code>if6_sdf{,_stretched}_forces_moments</code>), and LE-clustered chord stretching in <code>lam_interfoam</code></td>
+            <td>AMC NACA 0009 <code>8/9</code> MET on <code>s128</code> (<code>C<sub>D</sub>+disk +0.7%/+8.9%/+12.7%/+9.6%</code>); SUBOFF <code>+0.9%..+7.6%</code> (<code>9/9</code>)</td>
           </tr>
           <tr>
             <td><strong>Phase 4</strong></td>
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Zero-translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> field projector, <code>yaw180</code> &amp; <code>tare_static</code> steady solver extensions, Stage-2 Hybrid warm-start runner, and Bazel unit test suite</td>
-            <td>26/26 CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync (67 files, 31 corpora, 14 test suites) &amp; 25 <code>.lamp</code> guides PASS</td>
+            <td>26/26 CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync (62 Laminate source files, 29 kernel corpora, 16 <code>scripts/test_*.py</code> suites) &amp; 26 <code>.lamp</code> guides (243 kernels) PASS</td>
+          </tr>
+          <tr>
+            <td><strong>Headless Render</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/233">#233</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/235">#235</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/254">#254</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Cross-platform <code>crates/lam-render</code> headless visualization consumer of unified fields (<code>.vtr</code>, PNG, Surface Nets STL, JONSWAP &amp; InterFoam APNGs, split storyboards, <code>lamx render sequence</code>, <code>lamx view play</code>)</td>
+            <td>End-to-end Rust CLI &amp; workflow render tests passing across Linux &amp; macOS</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 5 (Rust <code>lamx</code>)</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/252">#252</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Native Rust <code>lamx</code> port of Stage-2 Hybrid stretched seakeeping (<code>crates/lam-seakeeping/src/stretched_tank.rs</code>) &amp; HullWave&rarr;VOF projector (<code>crates/lam-hullwave/src/wave_drag.rs</code>), <code>lamx seakeeping multifidelity</code>, <code>lamx seakeeping tank --stretched</code>, and <code>workflow.toml</code> <code>warm_start</code></td>
+            <td>Native Rust unit &amp; E2E slice tests (<code>crates/lam-seakeeping</code>, <code>crates/lam-hullwave</code>, <code>crates/lamx/tests/e2e_slice.rs</code>) PASS</td>
+          </tr>
+          <tr>
+            <td><strong>Rust <code>@grad</code> &amp; Validate</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/257">#257</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Native Rust <code>hullwave.opt</code> &amp; <code>seakeeping.fsi_opt</code> <code>@grad</code> optimization commands/workflow ops and expanded <code>crates/lam-validate</code> suites (41 ops, 7 validate suites)</td>
+            <td><code>lamx validate all --tier fast</code> &amp; FD checks passing across all 7 native Rust validation suites</td>
+          </tr>
+          <tr>
+            <td><strong>V&amp;V Hierarchy &amp; Gates</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/249">#249</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/251">#251</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/253">#253</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/259">#259</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/260">#260</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Formal separation of Code/Solution Verification from Empirical Validation: MMS &amp; consistency suite, 3-grid Roache GCI (<code>E<sub>4</sub></code>), active kernel SQE coverage matrix, and Oberkampf &amp; Trucano 4-tier Validation Hierarchies &amp; PIRT tables (<code>validation/VV_HIERARCHY.md</code>)</td>
+            <td><code>bazel/check_verification_coverage.py</code> (283/285 active kernels, 59/61 <code>@grad</code> CI, 16 pipelines, 10 strong-sense specs); <code>validate_mms_and_consistency.py</code>; <code>validate_solution_verification.py</code></td>
+          </tr>
+          <tr>
+            <td><strong>Phase 6 (Catamaran)</strong></td>
+            <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/262">#262</a></td>
+            <td><span class="badge badge-ok">Merged</span></td>
+            <td>Catamaran 6-DOF body-frame per-demihull WLS tunnel guard (<code>Test 8.10</code>) &amp; dual-focus stretched catamaran VOF warm-start (<code>npl4b_cat</code>)</td>
+            <td><code>1.23&times;</code> settling speedup (479 vs 589 steps), <code>&minus;73%</code> early heave overshoot (5.49 &rarr; 1.46 mm), <code>0.017&deg;</code> trim agreement, <code>dVol = +0.004%</code>; <code>Test 8.10</code> 100% WLS</td>
           </tr>
         </tbody>
       </table>
@@ -1174,21 +1287,54 @@
 
     <div class="grid-2" style="margin-top: 18px;">
       <div>
-        <h3>Run Multi-Fidelity Curved-Hull Workflow (Metal GPU)</h3>
-        <pre><code># Run Wigley IV (Fn=0.20) &amp; asymmetric NPL 4b (Fn=0.45):
+        <h3>Run Multi-Fidelity Workflow (Python / Metal GPU)</h3>
+        <pre><code># Run Wigley IV (Fn=0.20), asymmetric NPL 4b (Fn=0.45) &amp; NPL 4b catamaran:
 # Fidelity 1 (lam_hullwave) -&gt; 45 ms projection -&gt; Cold vs Warm VOF
-python3 scripts/multifidelity_hull.py --cases wigley4,npl4b --vof-steps 800
+python3 scripts/multifidelity_hull.py --cases wigley4,npl4b,npl4b_cat --vof-steps 800
 
 # Run fast deterministic CPU bridge &amp; chain-rule unit tests
 python3 scripts/test_multifidelity_phase4.py</code></pre>
       </div>
       <div>
-        <h3>Verify Full Build, Guide, Snapshot &amp; Strict-Perf Gates</h3>
+        <h3>Run Native Rust <code>lamx</code> Multi-Fidelity &amp; <code>workflow.toml</code></h3>
+        <pre><code># Standalone multi-fidelity warm-start vs cold-start comparison
+lamx --json seakeeping multifidelity wigley.sdf --speed 1.2 --steps 40 \
+     --free-2dof --compare-cold --vtr mf.vtr -o mf.table.json
+
+# Or declarative workflow.toml with in-memory HullWave -&gt; VOF warm_start:
+# [[step]]
+# op = "hullwave.steady"
+# id = "hw"
+# brick = "$hull"
+# speed_mps = 1.2
+# free_2dof = true
+# [[step]]
+# op = "seakeeping.tank"
+# id = "vof"
+# brick = "$hull"
+# stretched = true
+# warm_start = "$hw"</code></pre>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-top: 18px;">
+      <div>
+        <h3>Verify Build, Guide, Snapshot &amp; Strict-Perf Gates</h3>
         <pre><code>python3 bazel/check_build_sync.py
 python3 bazel/check_lamp_guides.py
 python3 scripts/regen_metal_snapshots.py --check
 lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
           -problems lam_seakeeping/problems.json</code></pre>
+      </div>
+      <div>
+        <h3>Continuous V&amp;V Verification &amp; Hierarchy Gates</h3>
+        <pre><code># Active kernel SQE matrix (283/285 kernels, 59/61 @grad CI, 16 pipelines, 10 specs)
+python3 bazel/check_verification_coverage.py
+
+# Code &amp; solution verification (MMS, BC/symmetry consistency, 3-grid Roache GCI)
+python3 scripts/validate_mms_and_consistency.py
+python3 scripts/validate_solution_verification.py
+# Application pyramids &amp; PIRTs: validation/VV_HIERARCHY.md (PR #260)</code></pre>
       </div>
     </div>
   </div>
@@ -1196,8 +1342,8 @@ lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
 
 <footer>
   <div class="wrap">
-    <span>Laminate Physics &middot; Unified Hydrodynamic Solver Architecture (<code>lam_hullwave</code> + <code>lam_interfoam</code> + <code>lam_seakeeping</code>)</span>
-    <span>PRs <a href="https://github.com/electricshipwrights/laminate-physics/pull/225">#225</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/227">#227</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/229">#229</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></span>
+    <span>Laminate Physics &middot; Unified Hydrodynamic Solver Architecture (<code>lam_hullwave</code> + <code>lam_interfoam</code> + <code>lam_seakeeping</code> + <code>lamx</code>)</span>
+    <span>PRs <a href="https://github.com/electricshipwrights/laminate-physics/pull/225">#225</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/227">#227</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/229">#229</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/230">#230</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/252">#252</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/257">#257</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/260">#260</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/pull/262">#262</a></span>
   </div>
 </footer>
 

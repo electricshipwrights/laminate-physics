@@ -2,14 +2,17 @@
 
 Two-level signed-distance bricks (format v2, [`Chine/docs/sdf-brick-format.md`](https://github.com/electricshipwrights/Chine/blob/main/docs/sdf-brick-format.md))
 of the reference vessels that have validation data in [`../literature`](../literature) and
-[`../meshes`](../meshes), for the SDF-based solvers (`stdlib/sdf_brick`, `lam_seakeeping`, `lam_vof`).
+[`../meshes`](../meshes), for the SDF-based solvers (`stdlib/sdf_brick`, `lam_hullwave`,
+`lam_interfoam`, `lam_seakeeping`, `lam_les`).
 
 The format is explained interactively at
 [laminate-physics/sdf-brick.html](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html).
 
 Baked by [`scripts/bake_reference_bricks.py`](../../scripts/bake_reference_bricks.py) (exact
-triangle distance in [`scripts/hull_sdf_baker.py`](../../scripts/hull_sdf_baker.py)) and fully
-reproducible from the files in `../literature`. The brick files themselves (~37 MB) are not
+triangle distance in [`scripts/hull_sdf_baker.py`](../../scripts/hull_sdf_baker.py)) — or for
+closed triangle meshes via the native Rust GPU/CPU baker in [`crates/lam-sdf`](../../crates/lam-sdf)
+(`lamx sdf bake`, backed by `lam_sdf_brick/sdf_mesh_bake.lay`) — and fully reproducible from the
+files in `../literature`. The brick files themselves (~37 MB) are not
 committed (see `.gitignore` here); generate them locally (under a minute on a 10-core machine,
 numpy only; distance queries use every core, or `$LAMINATE_BAKE_WORKERS` processes):
 
@@ -17,6 +20,7 @@ numpy only; distance queries use every core, or `$LAMINATE_BAKE_WORKERS` process
 python3 scripts/bake_reference_bricks.py                  # bake + check all
 python3 scripts/bake_reference_bricks.py --only npl4b     # one hull
 python3 scripts/bake_reference_bricks.py --check-only     # re-check existing files
+lamx sdf bake --help                                      # native Rust mesh-to-SDFBrick baker (crates/lam-sdf)
 ```
 
 | Brick | Source | Origin (x = 0) |

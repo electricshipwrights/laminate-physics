@@ -2,6 +2,8 @@
 
 This directory holds the **frozen, versioned, strong-sense verification benchmark specifications** for `laminate-physics`, following **Oberkampf & Trucano (2002)** (*Verification and Validation in Computational Fluid Dynamics*, SAND2002-0529 / *Prog. Aerosp. Sci.* 38(3):209–272, §3.4.3 pp. 52–53).
 
+> **Related Documentation:** See [`validation/README.md`](../README.md) for the V&V taxonomy, SQE test-role separation, and runner commands; [`validation/VV_HIERARCHY.md`](../VV_HIERARCHY.md) for the application-driven 4-tier Validation Hierarchies and PIRT tables; [`validation/SCORECARD.md`](../SCORECARD.md) for the latest measured scorecard; and [`docs/validation.html`](../../docs/validation.html) for the interactive web validation hub.
+
 ## What Makes a Verification Benchmark "Strong-Sense"
 
 Oberkampf & Trucano distinguish informal sanity checks from **strong-sense verification benchmarks** by requiring five frozen, unambiguous elements in machine-readable form ([`specs.json`](specs.json)):
