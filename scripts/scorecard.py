@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import scorecard_suites as reg  # noqa: E402
 from scorecard_suites import REPO, Check, Ctx, Suite  # noqa: E402
+import vv_metrics as vvm  # noqa: E402
 
 SC_DIR = "validation/results/scorecard"
 RUNS_DIR = f"{SC_DIR}/runs"
@@ -48,7 +49,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 6
+SCHEMA = 7
 CALIBRATION_MANIFEST = "validation/CALIBRATION_MANIFEST.json"
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
@@ -699,8 +700,14 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
             d["val_split"] = suite.val_split
         if d["vv"] == reg.VV_VALIDATION and not d.get("measurement_level") and suite.measurement_level:
             d["measurement_level"] = suite.measurement_level
+        vm = vvm.check_validation_metric(d)
+        if vm is not None:
+            d["v_metric"] = reg._round(vm)
         serialized.append(d)
     entry["checks"] = serialized
+    vm_sum = vvm.suite_validation_summary(serialized)
+    if vm_sum.get("n_v", 0) > 0:
+        entry["validation_metrics"] = vm_sum
     return entry
 
 
@@ -730,17 +737,32 @@ def summarize(suites: list[dict]) -> dict:
     val_by_solver_split: dict[str, dict] = {}
     val_by_meas: dict[str, dict] = {m: {"met": 0, "total": 0} for m in reg.MEAS_LEVELS}
     val_by_solver_meas: dict[str, dict] = {}
+    val_v_all: list[float] = []
+    val_v_by_split: dict[str, list[float]] = {sp: [] for sp in reg.VAL_SPLITS}
+    val_v_by_solver: dict[str, list[float]] = {}
+    val_v_by_solver_split: dict[str, dict[str, list[float]]] = {}
     for s in suites:
         for c in s["checks"]:
+            solver = c.get("solver", s["solver"])
+            vv = _check_vv(c)
+            if vv == reg.VV_VALIDATION:
+                vm = c.get("v_metric")
+                if vm is None:
+                    vm = vvm.check_validation_metric(c)
+                if isinstance(vm, (int, float)):
+                    val_v_all.append(float(vm))
+                    val_v_by_solver.setdefault(solver, []).append(float(vm))
+                    split_v = c.get("val_split") or s.get("val_split", "")
+                    if split_v in val_v_by_split:
+                        val_v_by_split[split_v].append(float(vm))
+                        val_v_by_solver_split.setdefault(solver, {}).setdefault(split_v, []).append(float(vm))
             if c["status"] == "info":
                 continue
-            solver = c.get("solver", s["solver"])
             met = c["status"] == "met"
             cell = by_solver.setdefault(solver, {}).setdefault(c["ref"], {"met": 0, "total": 0})
             cell["total"] += 1
             cell["met"] += met
 
-            vv = _check_vv(c)
             if vv not in reg.VV_KINDS:
                 continue
             vcell = vv_by_solver.setdefault(solver, {}).setdefault(vv, {"met": 0, "total": 0})
@@ -806,6 +828,20 @@ def summarize(suites: list[dict]) -> dict:
         if svv == reg.VV_VALIDATION and stier in suites_by_val_tier and st in suites_by_val_tier[stier]:
             suites_by_val_tier[stier][st] += 1
 
+    def _v_agg(vals: list[float]) -> dict:
+        if not vals:
+            return {"mean": None, "n": 0}
+        return {"mean": reg._round(sum(vals) / len(vals)), "n": len(vals)}
+
+    v_by_solver_summary: dict[str, dict] = {}
+    for solver, vals in val_v_by_solver.items():
+        sp_map = val_v_by_solver_split.get(solver, {})
+        v_by_solver_summary[solver] = {
+            **_v_agg(vals),
+            "blind": _v_agg(sp_map.get(reg.SPLIT_BLIND, [])),
+            "calibration": _v_agg(sp_map.get(reg.SPLIT_CALIBRATION, [])),
+        }
+
     return {
         "targets": totals,
         "targets_by_solver": by_solver,
@@ -820,6 +856,11 @@ def summarize(suites: list[dict]) -> dict:
             "by_solver_split": val_by_solver_split,
             "by_measurement_level": val_by_meas,
             "by_solver_measurement_level": val_by_solver_meas,
+            "v_metric": {
+                **_v_agg(val_v_all),
+                "by_split": {sp: _v_agg(val_v_by_split[sp]) for sp in reg.VAL_SPLITS},
+                "by_solver": v_by_solver_summary,
+            },
         },
         "suites": {st: runs.count(st) for st in statuses},
         "suites_by_vv": suites_by_vv,
@@ -940,6 +981,13 @@ def _uncert_cell(c: dict, key: str) -> str:
     return f"±{_num(val)}"
 
 
+def _v_cell(c: dict) -> str:
+    vm = c.get("v_metric")
+    if vm is None:
+        return ""
+    return f"{vm:.3f}"
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
     mixed_vv = len({_check_vv(c) for c in checks}) > 1
@@ -947,6 +995,7 @@ def _check_table(checks: list[dict]) -> list[str]:
     if plain:
         has_e1 = any(c.get("e1_uncert") is not None for c in plain)
         has_uq = any(c.get("uq_input_ci") is not None for c in plain)
+        has_v = any(c.get("v_metric") is not None for c in plain)
         has_e4 = any(c.get("e4_gci") is not None or c.get("e4_shift_spread") is not None for c in plain)
         cols = (
             ["Check"]
@@ -954,7 +1003,9 @@ def _check_table(checks: list[dict]) -> list[str]:
             + ["Measured", "Reference"]
             + (["E1 (±)"] if has_e1 else [])
             + (["UQ (±)"] if has_uq else [])
-            + ["Error", "Target"]
+            + ["Error"]
+            + (["V"] if has_v else [])
+            + ["Target"]
             + (["E4 bound"] if has_e4 else [])
             + [""]
         )
@@ -964,7 +1015,9 @@ def _check_table(checks: list[dict]) -> list[str]:
             + ["---:", "---:"]
             + (["---:"] if has_e1 else [])
             + (["---:"] if has_uq else [])
-            + ["---:", "---:"]
+            + ["---:"]
+            + (["---:"] if has_v else [])
+            + ["---:"]
             + (["---:"] if has_e4 else [])
             + ["---"]
         )
@@ -979,7 +1032,10 @@ def _check_table(checks: list[dict]) -> list[str]:
                 row.append(_uncert_cell(c, "e1_uncert"))
             if has_uq:
                 row.append(_uncert_cell(c, "uq_input_ci"))
-            row += [_err(c), _target(c)]
+            row.append(_err(c))
+            if has_v:
+                row.append(_v_cell(c))
+            row.append(_target(c))
             if has_e4:
                 row.append(_e4_bound(c))
             row.append(_MARK[c["status"]])
@@ -990,7 +1046,7 @@ def _check_table(checks: list[dict]) -> list[str]:
         has_e1_v = any(c.get("e1_uncert") is not None for g in groups for c in g)
         if out:
             out.append("")
-        out.append("One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.")
+        out.append("One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.")
         out.append("")
         v_cols = ["Case"] + (["V&V"] if mixed_vv else []) + ["Reference"] + (["E1 (±)"] if has_e1_v else []) + ["Target"] + [_md_cell(v) for v in variants]
         v_align = ["---"] + (["---"] if mixed_vv else []) + ["---:"] + (["---:"] if has_e1_v else []) + ["---:"] + ["---:"] * len(variants)
@@ -1009,7 +1065,8 @@ def _check_table(checks: list[dict]) -> list[str]:
                     cells.append("**failed**")
                 else:
                     e4 = _e4_bound(c)
-                    meta = ", ".join(p for p in (_err(c), e4) if p)
+                    v_str = f"V={c['v_metric']:.3f}" if c.get("v_metric") is not None else ""
+                    meta = ", ".join(p for p in (_err(c), v_str, e4) if p)
                     text = f"{_num(c['measured'])} ({meta})" if meta else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
@@ -1107,9 +1164,13 @@ def render(card: dict) -> str:
     )
     add("")
     add(
-        "A **target** (`validation/baselines.json`) is an accuracy/qualification goal, not a regression bound: a miss means the solver "
-        "is not yet within the goal for that benchmark. Runner exit codes and `Regression log pass / fail` lines enforce stability "
-        "against recorded regression bounds. Rows marked — are reported without a target."
+        "**Validation metrics vs. qualification gates (Oberkampf & Trucano §§4.6–4.7):** "
+        "The **continuous validation metric $V \\in [0, 1]$** (`scripts/vv_metrics.py`, Eq. 16/18/22: $V = 1 - \\tanh(|e|)$ averaged without "
+        "sign cancellation; $V = 1$ perfect match, $V \\to 0$ large discrepancy) measures quantitative model-vs-reference agreement alongside "
+        "deterministic numerical bounds ($E_4$) and experimental uncertainty ($E_1$) as the 3-part `(E4, E1, V)` tuple. "
+        "A **target / qualification gate** (`validation/baselines.json`) is a separate binary engineering-adequacy goal (`met` / `miss`), "
+        "not a regression bound. Runner exit codes and `Regression log pass / fail` lines enforce stability against recorded regression bounds. "
+        "Rows marked — are reported without a qualification gate."
     )
     add("")
 
@@ -1155,8 +1216,10 @@ def render(card: dict) -> str:
     val = summary["validation"]
     by_ss = val.get("by_solver_split", {})
     by_sp = val.get("by_split", {})
-    add("| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |")
-    add("|---|---:|---:|---:|")
+    v_meta = val.get("v_metric", {})
+    v_by_solver = v_meta.get("by_solver", {})
+    add("| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V |")
+    add("|---|---:|---:|---:|---:|")
     for solver in reg.SOLVER_TITLE:
         cell = val["by_solver"].get(solver)
         if not cell or solver == "multi":
@@ -1164,12 +1227,16 @@ def render(card: dict) -> str:
         scells = by_ss.get(solver, {})
         b_str = f"{scells[reg.SPLIT_BLIND]['met']} / {scells[reg.SPLIT_BLIND]['total']}" if reg.SPLIT_BLIND in scells else ""
         c_str = f"{scells[reg.SPLIT_CALIBRATION]['met']} / {scells[reg.SPLIT_CALIBRATION]['total']}" if reg.SPLIT_CALIBRATION in scells else ""
-        add(f"| {reg.SOLVER_TITLE[solver]} | {b_str} | {c_str} | {cell['met']} / {cell['total']} |")
+        vs_mean = (v_by_solver.get(solver) or {}).get("mean")
+        v_str = f"{vs_mean:.3f}" if vs_mean is not None else ""
+        add(f"| {reg.SOLVER_TITLE[solver]} | {b_str} | {c_str} | {cell['met']} / {cell['total']} | {v_str} |")
     bt = by_sp.get(reg.SPLIT_BLIND, {"met": 0, "total": 0})
     ct = by_sp.get(reg.SPLIT_CALIBRATION, {"met": 0, "total": 0})
+    v_all_mean = v_meta.get("mean")
+    v_all_str = f"**{v_all_mean:.3f}**" if v_all_mean is not None else ""
     add(
         f"| **All empirical validation** | **{bt['met']} / {bt['total']}** | **{ct['met']} / {ct['total']}** | "
-        f"**{val['total']['met']} / {val['total']['total']}** |"
+        f"**{val['total']['met']} / {val['total']['total']}** | {v_all_str} |"
     )
     add("")
     by_tier = val.get("by_tier", {})
@@ -1211,8 +1278,8 @@ def render(card: dict) -> str:
         "`Regression log pass / fail` reflects runner stability checks; `Targets met` reflects accuracy goals."
     )
     add("")
-    add("| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Targets met | Measured at |")
-    add("|---|---|---|---|---:|---:|---:|---|")
+    add("| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |")
+    add("|---|---|---|---|---:|---:|---:|---:|---|")
     for s in card["suites"]:
         run = s["run"]
         scored = [c for c in s["checks"] if c["status"] != "info"]
@@ -1224,7 +1291,9 @@ def render(card: dict) -> str:
         lines = s.get("status_lines") or {}
         line_cell = f"{lines.get('pass', 0)} / {lines.get('fail', 0)}" if lines.get("pass") or lines.get("fail") else ""
         vv_cell = reg.VV_SHORT.get(s.get("vv", reg.VV_CODE), "")
-        add(f"| [{s['id']}](#{s['id']}) | {vv_cell} | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {when} |")
+        vm_s = (s.get("validation_metrics") or {}).get("v_mean")
+        v_cell = f"{vm_s:.3f}" if vm_s is not None else ""
+        add(f"| [{s['id']}](#{s['id']}) | {vv_cell} | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {v_cell} | {when} |")
     add("")
 
     # --- pipelines side by side ---
@@ -1286,6 +1355,15 @@ def render(card: dict) -> str:
         vv_label = reg.VV_LABEL.get(s.get("vv", reg.VV_CODE), "")
         add(f"{s['title']}. *(Primary category: **{vv_label}**)*")
         add("")
+        vm = s.get("validation_metrics") or {}
+        if vm.get("v_mean") is not None:
+            tuple_parts = [f"V = **{vm['v_mean']:.3f}** (min {vm['v_min']:.3f}, n = {vm['n_v']})"]
+            if vm.get("e1_max_rel") is not None:
+                tuple_parts.append(f"E1 max ±{_num(100 * vm['e1_max_rel'])}%")
+            if vm.get("e4_max_rel") is not None:
+                tuple_parts.append(f"E4 max ±{_num(100 * vm['e4_max_rel'])}%")
+            add("Validation metric & error tuple `(E4, E1, V)`: " + " · ".join(tuple_parts) + ".")
+            add("")
         if run["status"] == "not_run":
             add("Not yet run.")
             continue
@@ -1526,10 +1604,11 @@ def cmd_diff(args) -> int:
             new = json.load(f)
     else:
         new = _load(SCORECARD_JSON)
+    min_v_move = getattr(args, "min_v_move", 0.005)
     # Check ids are unique within a suite only (two suites may both report `suboff.rest_buoyancy`).
     old_checks = {f"{s['id']}/{c['id']}": c for s in old["suites"] for c in s["checks"]}
     new_checks = {f"{s['id']}/{c['id']}": c for s in new["suites"] for c in s["checks"]}
-    flips, moves = [], []
+    flips, moves, v_moves = [], [], []
     for cid, c in new_checks.items():
         o = old_checks.get(cid)
         if o is None:
@@ -1539,6 +1618,10 @@ def cmd_diff(args) -> int:
         a, b = o.get("error", o.get("measured")), c.get("error", c.get("measured"))
         if a is not None and b is not None and abs(b - a) > args.min_move * max(abs(a), abs(b), 1e-12):
             moves.append((cid, a, b, c))
+        vo = o.get("v_metric") if o.get("v_metric") is not None else vvm.check_validation_metric(o)
+        vn = c.get("v_metric") if c.get("v_metric") is not None else vvm.check_validation_metric(c)
+        if vo is not None and vn is not None and abs(vn - vo) >= min_v_move:
+            v_moves.append((cid, vo, vn))
     print(f"checks: {len(old_checks)} -> {len(new_checks)}; added {len(new_checks.keys() - old_checks.keys())}, removed {len(old_checks.keys() - new_checks.keys())}")
     for cid, o, c in flips:
         print(f"  {o['status']:>4} -> {c['status']:<4} {cid}  ({_err(o) or _num(o.get('measured'))} -> {_err(c) or _num(c.get('measured'))})")
@@ -1548,11 +1631,18 @@ def cmd_diff(args) -> int:
                 print(f"  moved {cid}: {100 * a:+.1f}% -> {100 * b:+.1f}%")
             else:
                 print(f"  moved {cid}: {_num(a)} -> {_num(b)}")
+        for cid, vo, vn in sorted(v_moves, key=lambda m: -abs(m[2] - m[1])):
+            print(f"  moved V {cid}: {vo:.3f} -> {vn:.3f} ({vn - vo:+.3f})")
     for sid in sorted({s["id"] for s in new["suites"]}):
         o = next((s for s in old["suites"] if s["id"] == sid), None)
         n = next(s for s in new["suites"] if s["id"] == sid)
         if o and o["run"]["status"] != n["run"]["status"]:
             print(f"  suite {sid}: {o['run']['status']} -> {n['run']['status']}")
+        if o and not args.flips_only:
+            vo_s = (o.get("validation_metrics") or vvm.suite_validation_summary(o.get("checks") or [])).get("v_mean")
+            vn_s = (n.get("validation_metrics") or vvm.suite_validation_summary(n.get("checks") or [])).get("v_mean")
+            if vo_s is not None and vn_s is not None and abs(vn_s - vo_s) >= min_v_move:
+                print(f"  suite {sid} V: {vo_s:.3f} -> {vn_s:.3f} ({vn_s - vo_s:+.3f})")
     return 0
 
 
@@ -1623,6 +1713,7 @@ def main() -> int:
     p.add_argument("old")
     p.add_argument("new", nargs="?", default="")
     p.add_argument("--min-move", type=float, default=0.05, help="report checks whose error moved by more than this fraction")
+    p.add_argument("--min-v-move", type=float, default=0.005, help="report checks/suites whose continuous metric V moved by at least this amount")
     p.add_argument("--flips-only", action="store_true")
     p_list = sub.add_parser("list", help="list registered suites")
     p_list.add_argument("--vv", choices=reg.VV_KINDS, default="", help="filter by V&V category")
