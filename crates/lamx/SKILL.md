@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless CFD/wave PNG & ParaView .vtr rendering, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -93,6 +93,8 @@ TOML
 
 ```bash
 lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
+lamx --json hydro eval /tmp/study/hull.stl --cg-z 0.0 --heel-deg 10.0
+lamx --json hydro gz /tmp/study/hull.stl --disp 0.22 --lcg 0.0 --kg -0.05 --csv /tmp/study/gz.csv
 lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
 lamx --json hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --check-fd -o /tmp/study/wigley_opt.sdf
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
