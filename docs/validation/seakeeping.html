@@ -9,34 +9,33 @@
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="../index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="../index.html">Home</a>
-      <a href="../solvers.html">Solver Feature Matrix</a>
-      <a href="../validation.html" class="active" aria-current="page">Validation</a>
-      <a href="../hummingbird.html">Hummingbird CFD</a>
-      <a href="../sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="../index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="../index.html">Overview</a>
+      <a href="../lamx.html">CLI &amp; Workflows</a>
+      <a href="../solvers.html">Capabilities</a>
+      <a href="../validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="../hydro-architecture.html">Architecture</a>
-      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
+<nav class="rung-bar" aria-label="Evidence dossiers">
   <div class="rung-bar-inner">
-    <a href="../validation.html">Overview</a>
-    <a href="floating.html">1. Floating</a>
-    <a href="waves.html">2. Waves</a>
-    <a href="turbulence.html">3. Eddies</a>
-    <a href="splashes.html">4. Splashes</a>
-    <a href="seakeeping.html" class="active" aria-current="page">5. Seakeeping</a>
-    <a href="propulsion.html">6. Propulsion</a>
+    <a href="../validation.html">V&amp;V Overview</a>
+    <a href="floating.html">Hydrostatics &amp; CAD</a>
+    <a href="waves.html">Waves &amp; Foils</a>
+    <a href="turbulence.html">Single-Phase LES</a>
+    <a href="splashes.html">Two-Phase VOF</a>
+    <a href="seakeeping.html" class="active" aria-current="page">6-DOF Seakeeping</a>
+    <a href="propulsion.html">Propulsion</a>
+    <a href="../validation.html#cross-code">Cross-Code</a>
   </div>
 </nav>
 <main>
 <section class="rung-body" id="rung5">
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 5 of 6</div><h1>Rung 5: A free vessel in waves</h1><p class="q">How far does a ship heave, pitch and roll in real seas, and how quickly does the rolling die out?</p><p>This adds a moving hull to rung 4. The hull is described by a signed distance, so it cuts smoothly through grid cells, and water forces and hull motion are solved together.</p>
-<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / cross-code / @grad / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
+<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / cross-code / @grad / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#verification">Taxonomy &rarr;</a></div>
 <div class="vids">
 <figure><h4>KCS container ship in head waves (Tokyo 2015 Case 2.10 C4)</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_seakeeping_kcs.mp4" type="video/mp4"></video><figcaption>Live 3D two-phase VOF <code>seakeeping</code> run at Fn = 0.261, λ/L = 1.37 (heave −95 to +61 mm, pitch ±3.6°; 176×32×36 GPU grid), raymarched with <code>sdf_raymarch.lay</code>.</figcaption>
 </figure>
@@ -136,19 +135,19 @@
 </tr>
 </tbody></table></div>
 </article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping_strip.lay">seakeeping_strip</a> (<code>.lamp</code> 6-DOF STF strip theory, added resistance, JONSWAP &amp; Ochi slamming with <code>@grad</code>)</h3><p>Generalized 6-DOF Salvesen&ndash;Tuck&ndash;Faltinsen forward-speed strip theory operating on arbitrary hull station tables (Lewis conformal 2D added mass/damping, Ikeda bilge/chine roll damping, Gerritsma&ndash;Beukelman/Maruo added resistance &amp; lateral drift, finite-depth JONSWAP + Longuet-Higgins directional spectra, and Ochi bow slamming) compiled to <code>.lamp</code> / Metal GPU / Swift 6 with end-to-end <code>@grad</code> reverse-mode differentiation (also runnable via <code>lamx validate run strip</code>).</p>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping_strip.lay">seakeeping_strip</a> (6-DOF STF strip theory, added resistance, JONSWAP &amp; Ochi slamming with <code>@grad</code>)</h3><p>Generalized 6-DOF Salvesen&ndash;Tuck&ndash;Faltinsen forward-speed strip theory operating on arbitrary hull station tables (Lewis conformal 2D added mass/damping, Ikeda bilge/chine roll damping, Gerritsma&ndash;Beukelman/Maruo added resistance &amp; lateral drift, finite-depth JONSWAP + Longuet-Higgins directional spectra, and Ochi bow slamming) compiled to C99 / Metal GPU / Rust (<code>lamx seakeeping rao</code>) with end-to-end <code>@grad</code> reverse-mode differentiation (also runnable via <code>lamx validate run strip</code>).</p>
 <div class="scroll"><table class="t">
 <thead>
 <tr><th>Checked against</th><th>V&amp;V</th><th>Result</th><th>Target</th><th>Verdict</th>
 </tr></thead>
 <tbody>
-<tr><td>Analytical limits, JONSWAP/spectral parity + multi-backend &amp; G4 <code>@grad</code> parity</td><td><span class="vv vv-code">Code Verif.</span></td><td>Matches long beam-wave limits (heave 1.000, roll 1.003, sway 0.999), shallow dispersion (1.7×10<sup>−12</sup>), spectral Python parity (4.4×10<sup>−16</sup>), and 3/3 <code>@grad</code> G4 FD (med ≤ 1.5×10<sup>−10</sup>). 1,024-query 6-DOF RAO polar runs in <b>2.85 ms</b> on Metal GPU (<b>180×</b> over Python).</td><td>Limits &lt; 1%, G4 &le; 10<sup>&minus;5</sup>, <code>.lamp</code> PASS *</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Analytical limits, JONSWAP/spectral parity + multi-backend &amp; G4 <code>@grad</code> parity</td><td><span class="vv vv-code">Code Verif.</span></td><td>Matches long beam-wave limits (heave 1.000, roll 1.003, sway 0.999), shallow dispersion (1.7×10<sup>−12</sup>), spectral Python parity (4.4×10<sup>−16</sup>), and 3/3 <code>@grad</code> G4 FD (med ≤ 1.5×10<sup>−10</sup>). 1,024-query 6-DOF RAO polar runs in <b>2.85 ms</b> on Metal GPU (<b>180×</b> over Python).</td><td>Limits &lt; 1%, G4 &le; 10<sup>&minus;5</sup>, backend parity PASS *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
 <tr><td>Journ&eacute;e (1992) Wigley IV (Fn 0.20) &amp; Fujii&ndash;Takahashi (1975) ITTC S-175 24-station MGF (Fn 0.275, SS-6 JONSWAP)</td><td><span class="vv vv-emp">Empirical Val.</span></td><td>Hydrostatics match Wigley IV (0.00%) and S-175 (0.04% vs Capytaine). Meets ±10% on 4/7 Wigley IV heave points and 3/6 S-175 heave/pitch points; linear STF underpredicts Wigley IV pitch and σ<sub>aw</sub>. SS-6 short-crested S-175 runs in 8.7 ms C99 with exact H<sub>s</sub> = 5.000 m and Ochi P<sub>slam</sub> = 0.055%.</td><td>Motions 10%, &sigma;<sub>aw</sub> 20% (15% STF ref) *</td><td><span class="s part">◐ Meets 7 of 27 EFD</span></td>
 </tr>
 </tbody></table></div>
 </article>
-<figure><h4>Native <code>seakeeping_strip.lay</code> (<code>.lamp</code> / <code>@grad</code>): 6-DOF STF strip theory vs Journ&eacute;e Wigley IV &amp; ITTC S-175 MGF towing-tank EFD</h4><img src="../seakeeping_strip_validation.svg" alt="3-panel validation plot comparing seakeeping_strip.lay STF strip theory heave, pitch, and added resistance against Journee 1992 Wigley IV and Fujii-Takahashi 1975 ITTC S-175 tank EFD" width="1200" height="420"><figcaption><b>Left &amp; Center:</b> Journ&eacute;e (1992) TU Delft Wigley IV (a<sub>2</sub> = 0.2, Fn = 0.20) heave/pitch RAOs and Gerritsma&ndash;Beukelman added resistance &sigma;<sub>aw</sub> vs Table 8-IV EFD. <b>Right:</b> ITTC S-175 container ship (L<sub>pp</sub> = 175 m, Fn = 0.275) integrated directly from the real 24-station ShipX MGF offset table vs Fujii &amp; Takahashi (1975) EFD (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_seakeeping_strip.py"><code>validate_seakeeping_strip.py</code></a>).</figcaption>
+<figure><h4>Native <code>seakeeping_strip.lay</code> (<code>lamx seakeeping rao</code> / <code>@grad</code>): 6-DOF STF strip theory vs Journ&eacute;e Wigley IV &amp; ITTC S-175 MGF towing-tank EFD</h4><img src="../seakeeping_strip_validation.svg" alt="3-panel validation plot comparing seakeeping_strip.lay STF strip theory heave, pitch, and added resistance against Journee 1992 Wigley IV and Fujii-Takahashi 1975 ITTC S-175 tank EFD" width="1200" height="420"><figcaption><b>Left &amp; Center:</b> Journ&eacute;e (1992) TU Delft Wigley IV (a<sub>2</sub> = 0.2, Fn = 0.20) heave/pitch RAOs and Gerritsma&ndash;Beukelman added resistance &sigma;<sub>aw</sub> vs Table 8-IV EFD. <b>Right:</b> ITTC S-175 container ship (L<sub>pp</sub> = 175 m, Fn = 0.275) integrated directly from the real 24-station ShipX MGF offset table vs Fujii &amp; Takahashi (1975) EFD (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_seakeeping_strip.py"><code>validate_seakeeping_strip.py</code></a>).</figcaption>
 </figure>
 <div class="figs">
 <figure><h4>Journée (1992) deep-water Wigley IV motions: seakeeping nails heave; hullwave matches 5/6 wavelengths</h4><div class="key" id="journee_raok"></div><div class="plot"><svg id="journee_rao" role="img" aria-label="Journée (1992) deep-water Wigley IV motions: seakeeping nails heave; hullwave matches 5/6 wavelengths"></svg><div class="tip" hidden></div></div><figcaption>Heave RAO z/A (solid) and pitch RAO θ/(kA) (dashed) against λ/L at Fn 0.20 (TU Delft Report 0909 Table 8-IV). Compares tank data, <code>seakeeping</code> (VOF) and <code>hullwave</code> (M8 WLS Test 8.8, 1.3%–5.9% at 5/6 wavelengths).</figcaption>

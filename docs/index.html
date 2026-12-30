@@ -3,54 +3,348 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Laminate Physics</title>
-<style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e7e9ee);--mut:light-dark(#525866,#a3a9b6);--line:light-dark(#dde1e8,#2a2f3a);--link:light-dark(#0369a1,#7dd3fc)}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif}
-.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
-.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
-.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
-.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
-.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
-.site-switch a:hover{color:#fff}.site-switch a.active{background:#0284c7;color:#fff}
-main{max-width:1240px;margin:0 auto;padding:clamp(28px,5vw,64px) max(5vw,16px)}
-@media(min-width:1378px){main{padding-inline:0}}
-h1{font-size:clamp(32px,4.6vw,50px);line-height:1.08;margin:0 0 14px}
-h2{font-size:22px;margin:0 0 4px}
-p{margin:0;max-width:68ch;color:var(--mut)}
-ul{list-style:none;margin:36px 0 0;padding:0}
-li{border-top:1px solid var(--line);padding:20px 0}
-main a{color:var(--link)}
-</style>
+<title>Laminate Physics — Marine Hydrodynamics via lamx</title>
+<link rel="stylesheet" href="site.css">
 </head>
 <body>
+
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="index.html" class="active" aria-current="page">Home</a>
-      <a href="solvers.html">Solver Feature Matrix</a>
-      <a href="validation.html">Validation</a>
-      <a href="hummingbird.html">Hummingbird CFD</a>
-      <a href="sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html" class="active" aria-current="page">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="validation.html">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
-      <a href="lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
+
+<header class="page-head">
+  <div class="wrap two-wide">
+    <div>
+      <h1>Laminate Physics</h1>
+      <p class="lead">Open-source marine hydrodynamics solvers written in <a href="https://electricshipwrights.github.io/laminate/">Laminate</a> and packaged into a single command-line tool, <code>lamx</code>.</p>
+      <p class="lead">Start from a CAD file or parametric hull, check hydrostatics, run nonlinear potential flow or reverse-mode gradient optimization, and step up to two-phase viscous CFD &mdash; all using the same geometry format, on Apple Metal GPUs (macOS) or standard C99 CPUs (Linux).</p>
+      <nav class="toc-links" aria-label="Page sections">
+        <a href="#pipeline">How the pieces fit</a>
+        <a href="#modes">Solver modes</a>
+        <a href="#workflows">Workflows</a>
+        <a href="#visualization">Visualization</a>
+        <a href="#vv">Verification &amp; validation</a>
+        <a href="#explore">Documentation map</a>
+      </nav>
+    </div>
+    <div>
+      <pre><code># Install standalone lamx (macOS arm64 &amp; Linux x86_64)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
+
+# Check your local GPU/CPU setup and bundled data
+lamx doctor
+
+# Run an example workflow and watch it in a browser
+lamx run crates/lamx/examples/wigley_study.workflow.toml --serve</code></pre>
+    </div>
+  </div>
+</header>
+
 <main>
-  <h1>Laminate Physics</h1>
-  <p>Marine hydrodynamics and CFD solvers written in <a href="https://github.com/electricshipwrights/laminate">Laminate</a>, a typed functional GPU array language: hydrostatics, potential flow, lattice Boltzmann, two-phase free-surface flow and seakeeping.</p>
-  <ul>
-    <li><h2><a href="lamx.html">Rust CLI (<code>lamx</code>) and single-process TOML workflows</a></h2><p>Guide and reference for the cross-platform <code>lamx</code> binary: declarative <code>workflow.toml</code> pipelines, headless rendering, the live remote HTML viewer (<code>lamx serve</code>), and native Rust validation runners.</p></li>
-    <li><h2><a href="solvers.html">Solver feature matrix</a></h2><p>What each solver accepts, computes, and has been validated against, with typical run times.</p></li>
-    <li><h2><a href="sdf-brick.html">How an SDF brick stores a hull</a></h2><p>An interactive explainer of the signed-distance format the 3D grid solvers use for hull geometry.</p></li>
-    <li><h2><a href="hydro-architecture.html">Unified hydrodynamic solver architecture</a></h2><p>How the potential-flow and two-phase VOF solvers share one <code>stdlib</code> layer and connect through a multi-fidelity warm-start bridge.</p></li>
-    <li><h2><a href="validation.html">What each solver has been tested against</a></h2><p>Benchmarks across six capability rungs, separating code and solution verification from physical towing-tank and wind-tunnel experiments.</p></li>
-    <li><h2><a href="hummingbird.html">Hummingbird (NACRA F18) OpenFOAM benchmark</a></h2><p>Cross-code comparison of Laminate Physics against OpenFOAM v2512 and Ventus across calm drag, free trim, head-wave seakeeping, and 3D T-foil polars.</p></li>
-  </ul>
+
+<section class="band" id="pipeline">
+  <div class="wrap">
+    <h2>How the pieces fit together</h2>
+    <p>Rather than treating each solver as a separate program with its own mesh format, every mode in <code>lamx</code> works on the same geometry &mdash; watertight triangle meshes (<code>.stl</code>) and <a href="sdf-brick.html">two-level signed-distance bricks (<code>SDFBrick</code>)</a>. Inside a <code>workflow.toml</code> run, results pass from one step to the next in memory without intermediate disk conversion.</p>
+
+    <div class="diagram-box" role="img" aria-label="Pipeline diagram showing CAD and SDF geometry feeding Hydrostatics, Potential Flow and Strip Theory, Single-Phase LES, and Two-Phase VOF CFD, with outputs flowing to Render, Serve, and View">
+      <svg viewBox="0 0 1100 290" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/>
+          </marker>
+          <marker id="arr-warm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--warn-fg)"/>
+          </marker>
+        </defs>
+
+        <!-- Stage 1: Geometry -->
+        <rect x="10" y="34" width="215" height="222" rx="10" fill="var(--pale)" stroke="var(--line-strong)" stroke-width="1.3"/>
+        <text x="26" y="60" fill="var(--accent-ink)" font-family="monospace" font-size="11.5" font-weight="700">1. GEOMETRY &amp; CAD</text>
+        <text x="26" y="88" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx cad import</text>
+        <text x="26" y="105" fill="var(--mut)" font-family="sans-serif" font-size="11.5">STEP / IGES / Rhino 3DM &rarr; .stl</text>
+        <text x="26" y="132" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx hull solve</text>
+        <text x="26" y="149" fill="var(--mut)" font-family="sans-serif" font-size="11.5">B-spline hull + direct GPU SDF</text>
+        <text x="26" y="176" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx sdf bake</text>
+        <text x="26" y="193" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Mesh .stl &rarr; v2 SDFBrick</text>
+        <rect x="26" y="212" width="183" height="28" rx="6" fill="var(--card)" stroke="var(--line)"/>
+        <text x="38" y="230" fill="var(--ok-fg)" font-family="monospace" font-size="11.5">Mesh (.stl) + SDFBrick v2</text>
+
+        <line x1="227" y1="145" x2="268" y2="145" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arr)"/>
+
+        <!-- Stage 2: Fidelity Tiers -->
+        <rect x="272" y="10" width="545" height="270" rx="10" fill="var(--pale)" stroke="var(--line-strong)" stroke-width="1.3"/>
+        <text x="290" y="34" fill="var(--accent-ink)" font-family="monospace" font-size="11.5" font-weight="700">2. FOUR FIDELITY TIERS (SHARED STDLIB)</text>
+
+        <!-- Tier 0 -->
+        <rect x="290" y="48" width="248" height="96" rx="8" fill="var(--card)" stroke="var(--line)"/>
+        <text x="304" y="69" fill="var(--accent-ink)" font-family="monospace" font-size="11" font-weight="700">TIER 0 &middot; HYDROSTATICS (~6 ms)</text>
+        <text x="304" y="90" fill="var(--ink)" font-family="monospace" font-size="12.5">lamx hydro eval | eq | gz | opt</text>
+        <text x="304" y="109" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Closed-mesh SE(3) flotation, free-trim GZ</text>
+        <text x="304" y="126" fill="var(--ok-fg)" font-family="monospace" font-size="11">@grad stability &amp; beam optimization</text>
+
+        <!-- Tier 1 -->
+        <rect x="552" y="48" width="248" height="96" rx="8" fill="var(--card)" stroke="var(--line)"/>
+        <text x="566" y="69" fill="var(--accent-ink)" font-family="monospace" font-size="11" font-weight="700">TIER 1 &middot; POTENTIAL &amp; STRIP (ms&ndash;3 s)</text>
+        <text x="566" y="90" fill="var(--ink)" font-family="monospace" font-size="12">lamx hullwave | foil | prop | self-prop</text>
+        <text x="566" y="108" fill="var(--ink)" font-family="monospace" font-size="12">lamx seakeeping rao | irregular | roll-opt</text>
+        <text x="566" y="127" fill="var(--ok-fg)" font-family="monospace" font-size="11">@grad shape, foil, prop &amp; 6-DOF TD</text>
+
+        <!-- Tier 2 -->
+        <rect x="290" y="164" width="248" height="98" rx="8" fill="var(--card)" stroke="var(--line)"/>
+        <text x="304" y="185" fill="var(--sol-fg)" font-family="monospace" font-size="11" font-weight="700">TIER 2 &middot; SINGLE-PHASE LES (~0.5 s)</text>
+        <text x="304" y="206" fill="var(--ink)" font-family="monospace" font-size="12.5">lamx les wake | tgv</text>
+        <text x="304" y="225" fill="var(--mut)" font-family="sans-serif" font-size="11.5">D3Q19 HRR Lattice-Boltzmann + Vreman/WALE</text>
+        <text x="304" y="242" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Submerged wakes &amp; turbulent decay</text>
+
+        <!-- Tier 3 -->
+        <rect x="552" y="164" width="248" height="98" rx="8" fill="var(--card)" stroke="var(--line)"/>
+        <text x="566" y="185" fill="var(--ok-fg)" font-family="monospace" font-size="11" font-weight="700">TIER 3 &middot; TWO-PHASE VOF CFD (3&ndash;46 s)</text>
+        <text x="566" y="206" fill="var(--ink)" font-family="monospace" font-size="12">lamx interfoam tank | dambreak | foil-polar</text>
+        <text x="566" y="224" fill="var(--ink)" font-family="monospace" font-size="12">lamx seakeeping tank | multifidelity</text>
+        <text x="566" y="243" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Sharp GCIBM + MYC-PLIC + k-&omega; SST + 6-DOF</text>
+
+        <!-- Multi-fidelity arrow Tier 1 -> Tier 3 -->
+        <line x1="676" y1="145" x2="676" y2="162" stroke="var(--warn-fg)" stroke-width="1.8" marker-end="url(#arr-warm)"/>
+        <text x="686" y="158" fill="var(--warn-fg)" font-family="monospace" font-size="10.5">HullWave&rarr;VOF warm-start</text>
+
+        <line x1="819" y1="145" x2="860" y2="145" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arr)"/>
+
+        <!-- Stage 3: Outputs & V&V -->
+        <rect x="864" y="34" width="226" height="222" rx="10" fill="var(--pale)" stroke="var(--line-strong)" stroke-width="1.3"/>
+        <text x="880" y="60" fill="var(--accent-ink)" font-family="monospace" font-size="11.5" font-weight="700">3. VISUALIZE &amp; CHECK</text>
+        <text x="880" y="88" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx render</text>
+        <text x="880" y="105" fill="var(--mut)" font-family="sans-serif" font-size="11.5">PNG, APNG, MP4, storyboard, .vtr</text>
+        <text x="880" y="132" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx serve / --serve</text>
+        <text x="880" y="149" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Live HTML+SSE viewer (SSH/Tailscale)</text>
+        <text x="880" y="176" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx view</text>
+        <text x="880" y="193" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Native macOS Metal (Lam Studio)</text>
+        <text x="880" y="220" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx validate</text>
+        <text x="880" y="237" fill="var(--mut)" font-family="sans-serif" font-size="11.5">11 native Rust V&amp;V suites</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="modes">
+  <div class="wrap">
+    <h2>Solver modes at a glance</h2>
+    <p>Each mode has one name and CLI entry point used consistently across the <a href="lamx.html">CLI guide</a>, <a href="solvers.html">capability matrix</a>, and <a href="validation.html">V&amp;V pages</a>. Check the capability matrix for what is validated, what only gives trends, and where known gaps remain.</p>
+
+    <div class="table-wrap" style="margin-top: 16px;">
+      <table class="stack">
+        <thead>
+          <tr>
+            <th>Mode</th>
+            <th><code>lamx</code> Command(s)</th>
+            <th>What it models</th>
+            <th><code>@grad</code></th>
+            <th class="num">Typical M4 Max</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>CAD &amp; SDF Geometry</strong></td>
+            <td><code>lamx cad</code>, <code>hull</code>, <code>sdf</code></td>
+            <td>Pure-Rust STEP/IGES/3DM import, variational B-spline hull CAD, GPU format-v2 <code>SDFBrick</code> baking</td>
+            <td><span class="badge b-grad">hull</span></td>
+            <td class="num">10&ndash;450 ms</td>
+          </tr>
+          <tr>
+            <td><strong>Hydrostatics</strong></td>
+            <td><code>lamx hydro</code></td>
+            <td>Closed-mesh <code>SE(3)</code> displacement, 1/2-DOF equilibrium, free-trim <code>GZ</code> stability, volume-preserving beam opt</td>
+            <td><span class="badge b-grad">@grad</span></td>
+            <td class="num">~6 ms</td>
+          </tr>
+          <tr>
+            <td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong></td>
+            <td><code>lamx hullwave</code></td>
+            <td>Nonlinear &sigma;-grid wave drag, wet-to-dry transoms, catamaran tunnels, 2-DOF squat, time-domain 6-DOF seakeeping</td>
+            <td><span class="badge b-grad">@grad</span></td>
+            <td class="num">0.25&ndash;3 s</td>
+          </tr>
+          <tr>
+            <td><strong>Potential Flow &mdash; Foil VLM</strong></td>
+            <td><code>lamx foil</code></td>
+            <td>3D horseshoe vortex-lattice hydrofoils &amp; multi-surface T-foils with Wadlin free-surface images and twist optimization</td>
+            <td><span class="badge b-grad">@grad</span></td>
+            <td class="num">&lt;5 ms</td>
+          </tr>
+          <tr>
+            <td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong></td>
+            <td><code>lamx prop</code>, <code>self-prop</code></td>
+            <td>Cyclic helical propeller VLM optimization, watertight 3D blade lofting, and ITTC-78 hull&ndash;propeller matching</td>
+            <td><span class="badge b-grad">@grad</span></td>
+            <td class="num">~52 ms</td>
+          </tr>
+          <tr>
+            <td><strong>Strip Theory &amp; Roll Co-Design</strong></td>
+            <td><code>lamx seakeeping rao|irregular|strip-opt|roll-opt</code></td>
+            <td>6-DOF frequency-domain STF RAOs, directional JONSWAP spectra, Ochi slamming, and Ikeda bilge-keel roll opt</td>
+            <td><span class="badge b-grad">@grad</span></td>
+            <td class="num">~2.9 ms</td>
+          </tr>
+          <tr>
+            <td><strong>Single-Phase LES</strong></td>
+            <td><code>lamx les</code></td>
+            <td>3D Hybrid Recursive Regularized <code>D3Q19</code> Lattice-Boltzmann with Vreman/WALE SGS closures for submerged wakes &amp; eddies</td>
+            <td><span class="badge b-cpu">forward</span></td>
+            <td class="num">~0.5 s</td>
+          </tr>
+          <tr>
+            <td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong></td>
+            <td><code>lamx interfoam</code></td>
+            <td>3D air&ndash;water (833:1) Navier&ndash;Stokes, sharp GCIBM, Geometric MYC-PLIC, <code>k-&omega; SST</code> / LES / SA, optional cavitation, 3D foil polars</td>
+            <td><span class="badge b-cpu">forward</span></td>
+            <td class="num">~3.3 s</td>
+          </tr>
+          <tr>
+            <td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong></td>
+            <td><code>lamx seakeeping tank|multifidelity</code></td>
+            <td>6-DOF vessel in regular Stokes &amp; directional JONSWAP waves, Stage-2 stretched hybrid grids, and HullWave&rarr;VOF warm-start</td>
+            <td><span class="badge b-cpu">forward</span></td>
+            <td class="num">3&ndash;46 s</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="workflows">
+  <div class="wrap two">
+    <div>
+      <h2>Chaining steps in <code>workflow.toml</code></h2>
+      <p>For multi-step studies, put the steps in a short TOML file and run <code>lamx run study.workflow.toml</code> (add <code>--json</code> for structured stdout). Steps share meshes, <code>SDFBrick</code>s, wave fields, and tables in memory via <code>$step_id</code> references, so you only write files to disk where you want them.</p>
+      <p>If you are running on a headless machine over SSH or Tailscale, pass <code>--serve</code> to open a live browser view of frames, slices, and convergence plots while the workflow runs.</p>
+      <p style="margin-top: 14px;"><a href="lamx.html#recipes">Read the 4 checked-in workflow examples and full 40-op reference &rarr;</a></p>
+    </div>
+    <div>
+      <pre><code>name = "multifidelity_hullwave_to_vof"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+bake_direct_sdf = true
+h_fine = 0.06
+
+[[step]]
+op = "seakeeping.multifidelity"
+id = "mf_tank"
+brick = "$hull"
+speed = 1.4
+steps = 40
+free_2dof = true
+compare_cold = true
+vtr = "mf_final.vtr"
+
+[[step]]
+op = "render.sdf"
+brick = "$hull"
+wave = "$mf_tank"
+ssaa = 2
+out = "mf_hull_waves.png"</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="visualization">
+  <div class="wrap">
+    <h2>Viewing results</h2>
+    <p>Every solver produces the same artifact types, which can be inspected in three ways depending on whether you want static files, a remote browser view, or a local macOS window.</p>
+    <div class="three" style="margin-top: 18px;">
+      <div class="card">
+        <h3><code>lamx render</code> (files)</h3>
+        <p>Headless 3D SDF + free-surface raymarching (<code>render sdf</code>), 2D CFD slices (<code>render slice</code>), wave heatmaps (<code>render wave</code>), Surface Nets <code>.stl</code> export, ParaView <code>.vtr</code> export, and offline PNG / APNG / storyboard / MP4 rendering.</p>
+      </div>
+      <div class="card">
+        <h3><code>lamx serve</code> (browser)</h3>
+        <p>A small HTTP + SSE server built into <code>lamx</code> for inspecting runs remotely over SSH or Tailscale (<code>--tailscale</code>). Shows live frames, optimization curves, and saved sequences without installing anything else.</p>
+      </div>
+      <div class="card">
+        <h3><code>lamx view</code> (macOS window)</h3>
+        <p>Streams interactive 3D meshes, live GPU raymarching, animated wave playback (<code>view play</code>), and 2D plots to <a href="https://electricshipwrights.github.io/laminate/studio.html">Lam Studio</a> over a local Unix socket on Apple Silicon.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="vv">
+  <div class="wrap">
+    <h2>Verification &amp; validation</h2>
+    <p>Following ASME V&amp;V 20 and Oberkampf &amp; Trucano (2002), we separate <strong>verification</strong> (checking our equations and discretization against exact solutions, MMS, DNS, 3-grid convergence, and other codes) from <strong>empirical validation</strong> (checking against physical towing-tank and wind-tunnel experiments, split strictly into held-out blind tests vs. calibration/dev datasets).</p>
+
+    <div class="two" style="margin-top: 18px;">
+      <div class="card">
+        <h3>Verification (E<sub>3</sub>, E<sub>4</sub>)</h3>
+        <p>97 / 107 analytic &amp; DNS checks met, 23 / 23 three-grid Roache GCI convergence checks met, 40 / 40 MMS &amp; consistency gates, 263 / 265 active kernels mapped in frozen SQE specs, and 28 / 42 cross-code checks including the <a href="validation.html#cross-code">Hummingbird OpenFOAM v2512 comparison</a>.</p>
+        <p><a href="validation.html#verification">See verification tables &rarr;</a></p>
+      </div>
+      <div class="card">
+        <h3>Empirical validation (E<sub>1</sub>, E<sub>2</sub>)</h3>
+        <p>36 archived physical datasets grouped into three 4-tier pyramids (Foiling Multihull, Displacement/Planing Monohull, Self-Propelled Vessel): 92 / 178 held-out blind targets met, 128 / 206 calibration/dev targets met, Mean V = 0.784 across 406 checks, plus a ranked list of modeling gaps.</p>
+        <p><a href="validation.html#empirical">See pyramids &amp; open gaps &rarr;</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="explore">
+  <div class="wrap">
+    <h2>Documentation map</h2>
+    <div class="four" style="margin-top: 16px;">
+      <a class="card card-link" href="lamx.html">
+        <h3>CLI &amp; Workflows</h3>
+        <p>Installing <code>lamx</code>, <code>workflow.toml</code> examples, all 40 ops, <code>lamx serve</code>, artifacts, and <code>lamx validate</code>.</p>
+        <span class="go">Read guide &rarr;</span>
+      </a>
+      <a class="card card-link" href="solvers.html">
+        <h3>Capabilities</h3>
+        <p>Side-by-side geometry, DOFs, regimes, forces, runtimes, and known caveats for each mode.</p>
+        <span class="go">Compare modes &rarr;</span>
+      </a>
+      <a class="card card-link" href="validation.html">
+        <h3>Verification &amp; Validation</h3>
+        <p>Code &amp; solution verification, 4-tier empirical pyramids, blind vs. calibration split, and evidence dossiers.</p>
+        <span class="go">Read V&amp;V report &rarr;</span>
+      </a>
+      <div class="card">
+        <h3>Architecture &amp; SDF</h3>
+        <p>Shared <code>stdlib</code> layers, the HullWave&rarr;VOF warm-start bridge, and the two-level signed-distance brick format.</p>
+        <p style="margin-top: auto; padding-top: 10px; font-size: 13.5px; font-weight: 600;"><a href="hydro-architecture.html">Architecture &rarr;</a> &nbsp;&middot;&nbsp; <a href="sdf-brick.html">SDF bricks &rarr;</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
 </main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>Laminate Physics &middot; Built on <a href="https://electricshipwrights.github.io/laminate/">Laminate</a> &amp; <a href="https://electricshipwrights.github.io/laminate/studio.html">Lam Studio</a></span>
+    <span><a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
+  </div>
+</footer>
+
+<script>
+for (const c of document.querySelectorAll('table.stack td:not([data-l])')) {
+  let i = 0, p = c;
+  while ((p = p.previousElementSibling)) i += p.colSpan || 1;
+  const th = c.closest('table').querySelectorAll('thead th')[i];
+  if (th) c.dataset.l = th.textContent.trim();
+}
+</script>
 </body>
 </html>
