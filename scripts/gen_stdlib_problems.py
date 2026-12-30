@@ -10,42 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import gen_lam_seakeeping as gsk
 import gen_lam_interfoam as gif
-import gen_froude_problems as gfr
 import roll_damping as rd
-
-
-def _gl_3x3_grid():
-    s = math.sqrt(3.0 / 5.0)
-    g1d = [-s, 0.0, s]
-    w1d = [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
-    return [[g1d[i], g1d[j], w1d[i] * w1d[j]] for i in range(3) for j in range(3)]
-
-
-GL9 = _gl_3x3_grid()
-
-
-def _quad_gauss9_one(quad, gl_grid, surface_z):
-    p0, p1, p2, p3 = quad
-    pts = []
-    raw_w = []
-    sum_w = 0.0
-    for xi, eta, w2d in gl_grid:
-        n0 = 0.25 * (1.0 - xi) * (1.0 - eta)
-        n1 = 0.25 * (1.0 + xi) * (1.0 - eta)
-        n2 = 0.25 * (1.0 + xi) * (1.0 + eta)
-        n3 = 0.25 * (1.0 - xi) * (1.0 + eta)
-        pt = [n0 * p0[c] + n1 * p1[c] + n2 * p2[c] + n3 * p3[c] for c in range(3)]
-        pts.append([pt[0], pt[1], min(pt[2] - surface_z, 0.0)])
-        dxi = [0.25 * ((1.0 - eta) * (p1[c] - p0[c]) + (1.0 + eta) * (p2[c] - p3[c])) for c in range(3)]
-        deta = [0.25 * ((1.0 - xi) * (p3[c] - p0[c]) + (1.0 + xi) * (p2[c] - p1[c])) for c in range(3)]
-        cx = dxi[1] * deta[2] - dxi[2] * deta[1]
-        cy = dxi[2] * deta[0] - dxi[0] * deta[2]
-        cz = dxi[0] * deta[1] - dxi[1] * deta[0]
-        rw = math.sqrt(cx * cx + cy * cy + cz * cz + 1e-30) * w2d
-        raw_w.append(rw)
-        sum_w += rw
-    inv_sum = 1.0 / max(sum_w, 1e-20)
-    return [[pts[g][0], pts[g][1], pts[g][2], raw_w[g] * inv_sum] for g in range(9)]
 
 
 def _hollow_transfer(kx, hollow_len):
@@ -439,7 +404,7 @@ def main():
         out1 = jpair(
             jpair(math.log(x_ln), math.atan2(y_at, x_at)),
             jpair(
-                gfr.softplus_min(a_sp, b_sp, tau_sp),
+                softplus_min_py(a_sp, b_sp, tau_sp),
                 jpair(smooth5_py(t_sm), (2.0 * h_a * h_b) / (h_a + h_b + 1e-12)),
             ),
         )
@@ -545,42 +510,6 @@ def main():
             jpair(eta, jpair(ch_pr, jpair(hyp_vel[0], hyp_vel[1]))),
         )
         std5_tests.append({"in": [in5], "out": out5})
-
-    # 6. std6_panels_bem: near-field + far-field evaluation points
-    quad = [[-0.5, -0.4, -0.3], [0.5, -0.4, -0.3], [0.5, 0.4, -0.2], [-0.5, 0.4, -0.2]]
-    q9 = _quad_gauss9_one(quad, GL9, 0.0)
-    centroid = [0.0, 0.0, -0.25]
-    normal = [0.0, -0.12403473458920847, 0.9922778767136677]
-    area = 0.806225774829855
-    char_len = math.sqrt(area)
-    std6_tests = []
-    for pt_eval, fr2 in [([0.15, -0.1, -0.85], 0.36), ([3.5, -2.5, -4.0], 0.16)]:
-        sd = gfr.quad_source_doublet(pt_eval, quad, centroid, normal, area, char_len, False)
-        fw = (1.0 - fr2) / (1.0 + fr2)
-        in6 = jpair(
-            jpair(
-                jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
-                jpair([j_v3(g) for g in GL9], 0.0),
-            ),
-            jpair(
-                jpair(
-                    j_v3(pt_eval),
-                    jpair(
-                        jpair(
-                            jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
-                            jpair(j_v3(centroid), jpair(j_v3(normal), jpair(area, char_len))),
-                        ),
-                        True,
-                    ),
-                ),
-                fr2,
-            ),
-        )
-        out6 = jpair(
-            [jpair(g[0], jpair(g[1], jpair(g[2], g[3]))) for g in q9],
-            jpair(jpair(sd[0], sd[1]), fw),
-        )
-        std6_tests.append({"in": [in6], "out": out6})
 
     # 7. std7_turbulence_sgs (@grad): pure shear, 3D strain, uniform flow (0), 2D strain, 2D solid-body rotation
     nu_tilde, nu_0 = 4.0e-3, 1.0e-3
@@ -2818,7 +2747,6 @@ def main():
         {"id": "std3_stencil_nbr6", "max_dispatches": 2, "max_w_dyn": 50.0, "tests": [{"in": [grid, dims_j], "out": lap}]},
         {"id": "std4_pegasus_root", "max_dispatches": 1, "max_w_dyn": 2190.0, "tests": std4_tests},
         {"id": "std5_waves_stokes", "max_dispatches": 1, "max_w_dyn": 565.0, "tests": std5_tests},
-        {"id": "std6_panels_bem", "max_dispatches": 1, "max_w_dyn": 860.0, "tests": std6_tests},
         {"id": "std7_turbulence_sgs", "max_dispatches": 1, "max_w_dyn": 1825.0, "tests": std7_tests},
         {"id": "std8_vof_lbm", "max_dispatches": 1, "max_w_dyn": 1440.0, "tests": std8_tests},
         {"id": "std9_math_edges", "max_dispatches": 1, "max_w_dyn": 115.0, "tests": std9_tests},

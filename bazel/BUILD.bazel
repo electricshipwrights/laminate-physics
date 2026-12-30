@@ -43,7 +43,6 @@ lam_py_test(
     data = [
         "//stdlib:build_sync_srcs",
         "//lam_cad:build_sync_srcs",
-        "//lam_froude:build_sync_srcs",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",
         "//lam_interfoam:build_sync_srcs",
@@ -67,7 +66,6 @@ lam_py_test(
     data = [
         "//:BUILD.bazel",
         "//lam_cad:build_sync_srcs",
-        "//lam_froude:build_sync_srcs",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",
         "//lam_interfoam:build_sync_srcs",
@@ -90,9 +88,6 @@ filegroup(
         "//lam_cad:build_sync_srcs",
         "//lam_cad:problems_hull_cad.json",
         "//lam_cad:problems_prop_cad.json",
-        "//lam_froude:build_sync_srcs",
-        "//lam_froude:problems.json",
-        "//lam_froude:problems_stage1.json",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hullwave:problems.json",
         "//lam_hullwave:problems_rk4.json",

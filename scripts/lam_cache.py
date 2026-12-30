@@ -133,9 +133,12 @@ def _discover_local_imports(seed_files: Iterable[str], repo_root: str = ROOT) ->
                         continue
                     pkg, mod = m.group(1), m.group(2)
                     for ext in (".lam", ".lay"):
-                        cand = os.path.abspath(os.path.join(repo_root, pkg, mod + ext))
-                        if os.path.isfile(cand) and cand not in visited:
-                            queue.append(cand)
+                        for root_dir in (repo_root, os.path.join(repo_root, "archive")):
+                            cand = os.path.abspath(os.path.join(root_dir, pkg, mod + ext))
+                            if os.path.isfile(cand):
+                                if cand not in visited:
+                                    queue.append(cand)
+                                break
         except OSError:
             continue
 

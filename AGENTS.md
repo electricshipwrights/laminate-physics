@@ -15,6 +15,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 | `archive/lam_rankine` | Linearized Dawson panel BEM; requires surface-panel meshing; breaks down at `Fn ≥ 0.45` | `lam_hullwave` + `lam_hullwave/hullwave_grad{,_2dof}.lay` (operates directly on two-level SDF bricks) |
 | `archive/lam_kochin` | Linearized thin-ship (Michell/Havelock) wave resistance at fixed attitude; breaks down 2–5× on non-slender hulls | `lam_hullwave` (3D nonlinear σ-grid, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnels) |
 | `archive/lam_ad` | Thin-ship `@grad` mesh-vertex wave drag (`kochin_ad.lay`); same linearized fixed-attitude limits | `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_cad/hull_cad.lay` (`@grad` nonlinear 2-DOF hull & foiling co-design) |
+| `archive/lam_froude` (and `archive/stdlib/panels.{lam,lay}`) | Quad panel/wake influence matrix assembly only (not a standalone flow solver; no active callers) | `lam_hullwave` (3D nonlinear σ-grid potential flow on SDF bricks) & `lam_hullwave/hullwave_vlm*` / `prop_vlm_grad` (lifting foils & propellers) |
 
 ### Superseded Internal Kernels (Active `.lay` Files)
 

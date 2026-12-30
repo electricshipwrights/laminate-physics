@@ -5,7 +5,6 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.rootfind.*
 import stdlib.waves.*
-import stdlib.panels.*
 import stdlib.turbulence.*
 import stdlib.lbm.*
 import stdlib.vof.*
@@ -55,14 +54,6 @@ def evalStd5(in5) = {
   val chPr = waveChPr(zPt, etaIn, wk2, depth)
   val hypVel = waveHypVel(zPt, etaIn, wk2, depth)
   ((disp, hTr), (eta, (chPr, hypVel)))
-}
-
-def evalStd6(in6) = {
-  val ((quad, (glGrid, surfZ)), ((ptEval, query), fr2)) = in6
-  val q9 = quadGauss9(quad, glGrid, surfZ)
-  val sd = quadSd(ptEval, query.geom, query.active)
-  val fw = froudeWFromFr2(fr2)
-  (q9, (sd, fw))
 }
 
 def evalStd7(in7) = {

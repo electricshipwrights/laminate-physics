@@ -7,6 +7,7 @@ These solver packages are preserved for historical reference but have been super
 - **`archive/lam_rankine`** — Linearized Dawson free-surface panel BEM (`r1..r5`). Superseded by `lam_hullwave` + `hullwave_grad{,_2dof}.lay` (nonlinear free surface directly on CAD/SDF bricks without surface-panel meshing, better Wigley/CAD EFD, no `Fn ≥ 0.45` trim/sinkage breakdown).
 - **`archive/lam_kochin`** — Linearized thin-ship (Michell/Havelock) far-field wave resistance and Kelvin wake (`k1..k5`). Superseded by `lam_hullwave` (fast GPU 3D nonlinear free surface, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnel guard, without thin-ship 2–5× breakdown on full/wide hulls).
 - **`archive/lam_ad`** — Reverse-mode `@grad` thin-ship mesh-vertex wave drag (`kochin_ad.lay`, `ad0..ad2`, `kochinMeshRw`). Superseded by `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_cad/hull_cad.lay` (end-to-end `@grad` nonlinear 2-DOF hull & foiling co-design with AP214 STEP export).
+- **`archive/lam_froude`** (and **`archive/stdlib/panels.{lam,lay}`**) — Katz–Plotkin / Morino 1-image and 4-image quad panel & trailing-wake influence matrix assembly kernels (`froude.{lam,lay}`, `froude_stage1.{lam,lay}`, plus shared panel quadrature/reflection library `stdlib/panels.{lam,lay}`). Not a standalone flow solver; superseded by SDF-brick `lam_hullwave` (3D nonlinear σ-grid potential flow without surface-panel meshing) and `lam_hullwave` VLM (`hullwave_vlm*`, `prop_vlm_grad`) for lifting foils and propellers.
 
 `archive/` is listed in `.bazelignore` so Bazel `//...` ignores these packages cleanly.
 
@@ -14,6 +15,8 @@ These solver packages are preserved for historical reference but have been super
 
 Standalone fixture generators and render exporters belonging solely to archived solvers have also been moved here:
 
+- `archive/scripts/gen_froude_problems.py`
+- `archive/scripts/gen_froude_stage1_problems.py`
 - `archive/scripts/gen_lam_ad.py`
 - `archive/scripts/gen_lam_kochin.py`
 - `archive/scripts/gen_lam_rankine.py`
@@ -21,6 +24,7 @@ Standalone fixture generators and render exporters belonging solely to archived 
 - `archive/scripts/gen_lam_wave_ib.py`
 - `archive/scripts/export_wave_ib_render_fields.py`
 - `archive/scripts/optimize_hull_ad.py`
+- `archive/scripts/verify_stage1_g7.py`
 
 *(Validation helpers `scripts/validate_kelvin_wake.py`, `scripts/validate_rankine_m2.py`, `scripts/validate_wave_ib.py`, and `scripts/run_urans_hydrofoil.py` remain in `scripts/` for now because active multi-solver literature/tandem-wake scripts import utility functions from them.)*
 
