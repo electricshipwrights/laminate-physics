@@ -12,7 +12,6 @@ rust_library(
         "//crates/lam-hydro:lam_hydro",
         "//crates/lam-opt:lam_opt",
         "//lam_hydro:hull_roll_opt_rust",
-        "//lam_seakeeping:seakeeping_fsi_grad_rust",
         "//lam_seakeeping:seakeeping_rust",
         "//lam_seakeeping:seakeeping_strip_rust",
         "@crates//:schemars",

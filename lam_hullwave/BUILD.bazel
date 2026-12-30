@@ -137,6 +137,30 @@ lam_corpus(
     grad_timeout = "eternal",
 )
 
+lam_corpus(
+    name = "hullwave_grad_td",
+    lay = "hullwave_grad_td.lay",
+    problems = "problems_grad_td.json",
+    deps = [
+        ":hullwave_grad_ops",
+        "//stdlib:core",
+        "//stdlib:rigid6dof",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+        "//stdlib:waves",
+    ],
+    has_grad = True,
+    grad_slow = True,
+    grad_local_only = True,
+    has_c_emu = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "eternal",
+    grad_size = "enormous",
+    grad_timeout = "eternal",
+    lamp_metallib = "off",
+)
+
 # Prebuilt C99 f64 kernel runners for Milestone 5 validation (`validate_hullwave_grad_test`)
 # so Bazel compiles and caches all 6 primal + VJP runners in parallel instead of serially
 # inside a single test action.
@@ -263,6 +287,7 @@ exports_files([
     "problems_grad.json",
     "problems_grad_2dof.json",
     "problems_grad_foiling.json",
+    "problems_grad_td.json",
     "problems_surface.json",
     "problems_vlm.json",
     "problems_prop_grad.json",

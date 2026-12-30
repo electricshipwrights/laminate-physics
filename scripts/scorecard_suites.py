@@ -184,7 +184,6 @@ SOLVER_SOURCES = {
     "les": ("lam_les", "lam_sdf_brick", "lam_sdf_foil"),
     "interfoam": ("lam_interfoam", "lam_sdf_brick", "lam_sdf_foil"),
     "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
-    "sk_ad": ("lam_seakeeping",),
     "geometry": ("lam_cad", "lam_sdf_brick"),
     "multi": ("lam_hydro", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
 }
@@ -192,14 +191,13 @@ SOLVER_TITLE = {
     "hydro": "`lam_hydro` — hydrostatics",
     "froude": "`lam_froude` — panel influence kernels",
     "hullwave": "`lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils",
-    "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag and foil design",
+    "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag, 6-DOF seakeeping and foil design",
     "prop": "`lam_hullwave` propeller and self-propulsion",
     "strip": "`lam_seakeeping` strip theory",
     "vof": "`lam_vof` — interface advection",
     "les": "`lam_les` — single-phase LBM",
     "interfoam": "`lam_interfoam` — two-phase viscous",
     "seakeeping": "`lam_seakeeping` — two-phase 6-DOF",
-    "sk_ad": "`lam_seakeeping` `@grad` FSI",
     "geometry": "CAD and SDF geometry",
     "multi": "Multi-solver campaigns",
 }
@@ -1909,6 +1907,7 @@ SUITES: tuple[Suite, ...] = (
         applications=(APP_MONOHULL,),
     ),
     Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_grad"),
+    Suite("hullwave_grad_td", "`@grad` time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and finite differences", "hw_ad", "validate_hullwave_grad_td.py", tier="fast", no_metal_args=(), vv=VV_CODE),
     Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
     Suite(
@@ -2139,8 +2138,6 @@ SUITES: tuple[Suite, ...] = (
         extract=irregular_basin,
         vv=VV_CODE,
     ),
-    Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c"), vv=VV_CODE),
-    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", vv=VV_CODE, extra_sources=("lam_vof",)),
     Suite(
         "mms_consistency",
         "Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave",

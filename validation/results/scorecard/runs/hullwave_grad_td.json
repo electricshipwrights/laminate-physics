@@ -1,0 +1,20 @@
+{
+ "suite": "hullwave_grad_td",
+ "started_utc": "2026-12-29T23:12:54Z",
+ "git_sha": "151799a32a34af61e6fc62067b69ec3166839cca",
+ "sources_dirty": true,
+ "sources_digest": "b1c30a5e37a9777cc30b",
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_grad_td.py",
+ "wall_s": 968.8,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": []
+}

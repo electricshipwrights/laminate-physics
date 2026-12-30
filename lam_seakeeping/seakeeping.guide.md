@@ -12,9 +12,9 @@ foils. The tank can have a wave maker, absorbing beaches, a uniform stream that 
 speed, and regular or irregular waves. One time step is a chain of four kernels, and
 `sk6_forces_moments` returns the force and moment of the fluid on the craft. The bundle does not
 move the craft: the caller integrates the rigid-body motion and passes each new pose and velocity
-in `cfg`. The `seakeeping_fsi_grad` bundle has a related solver with a built-in 6-DOF integrator
-and gradients. The `*_stretched_*` kernels run the same step on a grid whose cell widths vary
-along each axis.
+in `cfg`. For differentiable time-domain 6-DOF seakeeping with a built-in 6-DOF integrator and
+`@grad` shape gradients, use the `hullwave_grad_td` bundle. The `*_stretched_*` kernels run the
+same step on a grid whose cell widths vary along each axis.
 
 ## Conventions
 

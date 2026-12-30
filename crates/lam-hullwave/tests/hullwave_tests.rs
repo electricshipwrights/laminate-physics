@@ -13,9 +13,10 @@
 use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
 use lam_hullwave::{
     FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
-    HullwaveGradSolver, PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve,
-    PropSpec, PropVlmSolver, SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig,
-    TankGridSpec, hullwave_vlm_grad_gen as vg, prop_vlm_grad_gen as pv, self_propulsion_gen as sp,
+    HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig, PropPolarConfig,
+    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropSpeedInput, SelfPropulsionSolver,
+    SteadyWaveConfig, TankGridSpec, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig,
+    TdWaveSpec, hullwave_vlm_grad_gen as vg, prop_vlm_grad_gen as pv, self_propulsion_gen as sp,
 };
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
@@ -683,4 +684,268 @@ fn steady_wave_fields_stitch_dirichlet_top_plane_0dof_and_2dof() {
             "free_2dof={free_2dof}: phi_3d[:, :, nz-1] must match phi_s (max_diff={max_diff})"
         );
     }
+}
+
+#[test]
+fn hullwave_td_seakeeping_parity_and_grad_fd() {
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let solver = HullwaveTdSolver::new(&rt).expect("hullwave td solver");
+    let brick = build_guide_half_ellipsoid_brick();
+
+    let mut tank = TankGridSpec::uniform(-2.0, 2.0, 5, -1.5, 1.5, 4, 5, 2.0, 0.5);
+    tank.nu_max = 3.0;
+    tank.sponge_xmin = 0.01;
+    tank.sponge_xmax = 0.01;
+    tank.sponge_ymin = 0.0;
+    tank.sponge_ymax = 0.0;
+
+    let rigid = TdRigidSpec {
+        dof_mask: 20, // heave + pitch
+        ..TdRigidSpec::default()
+    };
+    let waves = vec![TdWaveSpec {
+        amp_m: 0.04,
+        wavelength_m: 4.0,
+        heading_deg: 180.0,
+        phase_rad: 0.25,
+    }];
+    let cfg_f64 = TdSeakeepingConfig {
+        speed: 1.0,
+        dt: 0.02,
+        steps: 3,
+        avg_start_step: 1,
+        pcg_tol: 1.0e-10,
+        pcg_max_it: 120,
+        use_f32: false,
+        ..TdSeakeepingConfig::default()
+    };
+    let cfg_f32 = TdSeakeepingConfig {
+        pcg_tol: 1.0e-6,
+        use_f32: true,
+        ..cfg_f64
+    };
+
+    // 1. Evolve F64 vs step-by-step rollout timeseries exact parity
+    let ev64 = solver
+        .eval_evolve(&tank, &brick, &rigid, &waves, &cfg_f64)
+        .expect("td evolve f64");
+    let (ts64, table) = solver
+        .rollout_timeseries(&tank, &brick, &rigid, &waves, &cfg_f64)
+        .expect("td rollout timeseries");
+    assert_eq!(table.rows.len(), cfg_f64.steps);
+    assert!(
+        (ev64.mass_kg - 19_990.79 / 9.81).abs() < 4.0,
+        "auto-resolved mass mismatch: {}",
+        ev64.mass_kg
+    );
+    for c in 0..3 {
+        assert!(
+            (ev64.final_cg[c] - ts64.final_cg[c]).abs() < 1.0e-11,
+            "cg[{c}] mismatch: {} vs {}",
+            ev64.final_cg[c],
+            ts64.final_cg[c]
+        );
+        assert!(
+            (ev64.mean_force_n[c] - ts64.mean_force_n[c]).abs() < 1.0e-8,
+            "meanForce[{c}] mismatch: {} vs {}",
+            ev64.mean_force_n[c],
+            ts64.mean_force_n[c]
+        );
+    }
+
+    // 2. Native F32 evolve + timeseries rollout parity against F64 (with auto-resolved mass_kg == 0.0)
+    let ev32 = solver
+        .eval_evolve(&tank, &brick, &rigid, &waves, &cfg_f32)
+        .expect("td evolve f32");
+    let (ts32, table32) = solver
+        .rollout_timeseries(&tank, &brick, &rigid, &waves, &cfg_f32)
+        .expect("td rollout timeseries f32");
+    assert_eq!(ts32.precision, "f32");
+    assert_eq!(table32.rows.len(), cfg_f32.steps);
+    assert!(
+        (ev32.mass_kg - ev64.mass_kg).abs() / ev64.mass_kg < 1.0e-4,
+        "f32 auto-resolved mass mismatch: {} vs {}",
+        ev32.mass_kg,
+        ev64.mass_kg
+    );
+    assert!(
+        (ev32.final_cg[2] - ts32.final_cg[2]).abs() < 1.0e-6,
+        "f32 evolve vs timeseries heave mismatch: {} vs {}",
+        ev32.final_cg[2],
+        ts32.final_cg[2]
+    );
+    assert!(
+        (ev32.final_cg[2] - ev64.final_cg[2]).abs() < 2.0e-5,
+        "f32 vs f64 heave mismatch: {} vs {}",
+        ev32.final_cg[2],
+        ev64.final_cg[2]
+    );
+    assert!(
+        (ev32.mean_force_n[2] - ev64.mean_force_n[2]).abs() / ev64.mean_force_n[2].abs().max(1.0)
+            < 5.0e-4,
+        "f32 vs f64 mean Fz mismatch: {} vs {}",
+        ev32.mean_force_n[2],
+        ev64.mean_force_n[2]
+    );
+
+    // 3. Revolve @grad VJP wrt SDFBrick coarse grid + central-FD directional check
+    //    Includes both short rollout (3 steps) and >12-step Revolve checkpoint-recomputation rollout (14 steps).
+    let fixed_mass_rigid = TdRigidSpec {
+        mass_kg: ev64.mass_kg,
+        ..rigid
+    };
+    let weights = TdObjectiveWeights {
+        w_mean_fx: -1.0,
+        w_mean_fz: 0.01,
+        w_mean_heave_sq: 1000.0,
+        w_mean_pitch_sq: 100.0,
+        w_mean_az_sq: 10.0,
+        ..TdObjectiveWeights::default()
+    };
+    for (steps, avg_start_step) in [(3usize, 1usize), (14usize, 4usize)] {
+        let cfg_grad = TdSeakeepingConfig {
+            steps,
+            avg_start_step,
+            ..cfg_f64
+        };
+        let grad64 = solver
+            .eval_evolve_grad(
+                &tank,
+                &brick,
+                &fixed_mass_rigid,
+                &waves,
+                &cfg_grad,
+                &weights,
+            )
+            .expect("td evolve grad f64");
+        assert!(
+            grad64.d_coarse_l2 > 1.0,
+            "steps={steps}: expected nonzero d_coarse_l2, got {}",
+            grad64.d_coarse_l2
+        );
+        let (best_idx, best_g) = grad64
+            .d_coarse
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .unwrap();
+        let v0 = brick.coarse[best_idx];
+        let h = 1.0e-4_f64;
+        let v_plus = (v0 as f64 + h) as f32;
+        let v_minus = (v0 as f64 - h) as f32;
+        let eval_at = |v: f32| -> Result<f64, String> {
+            let mut b = brick.clone();
+            b.coarse[best_idx] = v;
+            let r = solver.eval_evolve(&tank, &b, &fixed_mass_rigid, &waves, &cfg_grad)?;
+            Ok(weights.w_mean_fx * r.mean_force_n[0]
+                + weights.w_mean_fz * r.mean_force_n[2]
+                + weights.w_mean_heave_sq * r.mean_mot_sq[0]
+                + weights.w_mean_pitch_sq * r.mean_mot_sq[2]
+                + weights.w_mean_az_sq * r.mean_acc_sq[2])
+        };
+        let fd = (eval_at(v_plus).unwrap() - eval_at(v_minus).unwrap())
+            / ((v_plus as f64) - (v_minus as f64));
+        let rel = (best_g - fd).abs() / fd.abs().max(1.0);
+        assert!(
+            rel < 1.0e-3,
+            "steps={steps} hullwave_grad_td @grad coarse[{best_idx}] mismatch: ad={best_g:.6} fd={fd:.6} rel={rel:.3e}"
+        );
+    }
+
+    // 4. Locked DOFs with nonzero initial vel0/omega0 must leak zero displacement/rotation on step 0
+    let leak_rigid = TdRigidSpec {
+        mass_kg: ev64.mass_kg,
+        dof_mask: 20, // heave (bit 2) + pitch (bit 4) free; surge, sway, roll, yaw locked
+        vel0: [0.35, -0.40, 0.02],
+        omega0: [0.25, 0.08, -0.30],
+        ..TdRigidSpec::default()
+    };
+    let leak_res = solver
+        .eval_evolve(
+            &tank,
+            &brick,
+            &leak_rigid,
+            &waves,
+            &TdSeakeepingConfig {
+                steps: 2,
+                avg_start_step: 0,
+                ..cfg_f64
+            },
+        )
+        .expect("locked-dof leak check");
+    assert!(
+        (leak_res.final_cg[0] - leak_rigid.cg0[0]).abs() < 1.0e-12
+            && (leak_res.final_cg[1] - leak_rigid.cg0[1]).abs() < 1.0e-12,
+        "locked surge/sway leaked displacement: {:?}",
+        leak_res.final_cg
+    );
+    assert!(
+        leak_res.final_vel[0].abs() < 1.0e-12 && leak_res.final_vel[1].abs() < 1.0e-12,
+        "locked surge/sway retained velocity: {:?}",
+        leak_res.final_vel
+    );
+    assert!(
+        leak_res.final_omega[0].abs() < 1.0e-12 && leak_res.final_omega[2].abs() < 1.0e-12,
+        "locked roll/yaw retained angular velocity: {:?}",
+        leak_res.final_omega
+    );
+    assert!(
+        leak_res.final_rpy_deg[0].abs() < 1.0e-10 && leak_res.final_rpy_deg[2].abs() < 1.0e-10,
+        "locked roll/yaw leaked orientation: {:?}",
+        leak_res.final_rpy_deg
+    );
+
+    // 5. Partial rotational dofMask = 28 (heave + roll + pitch free, yaw locked) at finite initial roll+pitch
+    //    must keep body-frame yaw angular velocity identically zero in oblique waves.
+    let oblique_waves = vec![TdWaveSpec {
+        amp_m: 0.04,
+        wavelength_m: 4.0,
+        heading_deg: 135.0,
+        phase_rad: 0.25,
+    }];
+    let partial_rot_rigid = TdRigidSpec {
+        mass_kg: ev64.mass_kg,
+        dof_mask: 28, // heave (4) + roll (8) + pitch (16); body yaw (32) locked
+        rpy0_rad: [0.18, 0.12, 0.0],
+        ..TdRigidSpec::default()
+    };
+    let partial_rot_res = solver
+        .eval_evolve(
+            &tank,
+            &brick,
+            &partial_rot_rigid,
+            &oblique_waves,
+            &TdSeakeepingConfig {
+                steps: 3,
+                avg_start_step: 1,
+                ..cfg_f64
+            },
+        )
+        .expect("partial rotational dofMask check");
+    // Rotate world-frame `final_omega` back into the body frame (`R(rpy)^T * omega_w`)
+    let roll = partial_rot_res.final_rpy_deg[0].to_radians();
+    let pitch = partial_rot_res.final_rpy_deg[1].to_radians();
+    let yaw = partial_rot_res.final_rpy_deg[2].to_radians();
+    let (sr, cr) = roll.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    // Columns of R = Rz(yaw) * Ry(pitch) * Rx(roll) are the body axes in world frame
+    let bx = [cy * cp, sy * cp, -sp];
+    let by = [cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr];
+    let bz = [cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr];
+    let ow = partial_rot_res.final_omega;
+    let omega_b = [
+        bx[0] * ow[0] + bx[1] * ow[1] + bx[2] * ow[2],
+        by[0] * ow[0] + by[1] * ow[1] + by[2] * ow[2],
+        bz[0] * ow[0] + bz[1] * ow[1] + bz[2] * ow[2],
+    ];
+    assert!(
+        omega_b[2].abs() < 1.0e-12,
+        "body-frame yaw velocity leaked under dofMask=28 at finite roll+pitch: omega_b={omega_b:?} (omega_w={ow:?})"
+    );
+    assert!(
+        omega_b[0].abs() > 1.0e-6 && omega_b[1].abs() > 1.0e-6,
+        "expected active roll/pitch motion in oblique waves: omega_b={omega_b:?}"
+    );
 }

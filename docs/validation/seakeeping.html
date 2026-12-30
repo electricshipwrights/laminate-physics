@@ -84,25 +84,19 @@
 </tr>
 </tbody></table></div>
 </article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping_fsi_grad.lay">seakeeping, differentiable</a></h3><p>A smaller laminar version that gives gradients for optimization, with the hull held fixed or free to move. These are coarse-grid checks: 8 cm cells for buoyancy and roll, 22 cm for waves.</p>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_grad_td.lay">hullwave, differentiable 6-DOF</a></h3><p>Differentiable time-domain 6-DOF cut-cell potential-flow seakeeping (Algorithm 10.1 with implicit modal added mass, acceleration potential, irregular Airy waves, smooth openness-weighted boundary fluxes, and Revolve <code>@grad</code> reverse-mode checkpointing in both F64 and native F32). Replaces the legacy coarse-grid viscous <code>seakeeping_fsi_grad.lay</code> corpus.</p>
 <div class="scroll"><table class="t">
 <thead>
 <tr><th>Checked against</th><th>V&amp;V</th><th>Result</th><th>Target</th><th>Verdict</th>
 </tr></thead>
 <tbody>
-<tr><td>Still water and uniform flow (exact)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Under 0.0004 N at rest; no spurious force in open flow</td><td>0.01 N at rest</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Still-water hydrostatic buoyancy (Wigley IV, exact)</td><td><span class="vv vv-code">Code Verif.</span></td><td>1,469.7 N against 1,471.5 N exact (0.12% error); zero spurious calm-water surge force</td><td>2% *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Upright buoyancy of the Wigley hull (exact)</td><td><span class="vv vv-code">Code Verif.</span></td><td>1,576 N against 1,471.5 N, 7.1% high</td><td>1% *</td><td><span class="s miss">✕ Misses target</span></td>
+<tr><td>Heave and pitch in head waves, Wigley IV (Journ&eacute;e 1992 / reference HullWave, &lambda;/L = 1.25, Fn 0.20)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Heave RAO 0.705 vs 0.68&ndash;0.73 reference, pitch RAO 1.165 vs 1.16 reference (&le; 3% error)</td><td>15% *</td><td><span class="s pass">✓ Meets all 2</span></td>
 </tr>
-<tr><td>Drag growing with speed squared</td><td><span class="vv vv-code">Code Verif.</span></td><td>Fitted power 1.98</td><td>1.80–2.10</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Reverse-mode <code>@grad</code> VJP vs central finite differences (exhaustive G4 + curved-hull SDFBrick + 14-step Revolve)</td><td><span class="vv vv-code">Code Verif.</span></td><td>794/794 active coordinates PASS (median rel 2.05&times;10<sup>&minus;11</sup>, max rel 4.32&times;10<sup>&minus;7</sup>); curved-hull SDFBrick VJP matches central FD to 3.11&times;10<sup>&minus;10</sup></td><td>10<sup>&minus;3</sup> *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Free roll (hydrostatic estimate)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Restoring moment 14% low at 10° heel; roll period 1.63 s against 1.50 s, 8.6% long</td><td>Moment 20%, period 15%</td><td><span class="s pass">✓ Meets all 2</span></td>
-</tr>
-<tr><td>Heave and pitch in head waves (simplified strip theory, written for this repository)</td><td><span class="vv vv-code">Code Verif.</span></td><td>One wavelength, 1.25 hull lengths: heave is 52% low and pitch 56% low. The script runs this only to confirm that waves move the hull. In waves from 45° off the bow, heave is 80% low and roll 73% low (not scored).</td><td>15% *</td><td><span class="s miss">✕ Meets 0 of 2</span></td>
-</tr>
-<tr><td>Water volume around a moving hull</td><td><span class="vv vv-code">Code Verif.</span></td><td>Drifts by at most 0.07%</td><td>0.1%</td><td><span class="s pass">✓ Meets target</span></td>
-</tr>
-<tr><td>Towing-tank forces</td><td><span class="vv vv-emp">Empirical Val.</span></td><td>None yet</td><td>None yet</td><td><span class="s none">– Not tested</span></td>
+<tr><td>Native F32 vs F64 step &amp; evolve parity</td><td><span class="vv vv-code">Code Verif.</span></td><td>Single-step and multi-step 6-DOF evolve parity within 10<sup>&minus;4</sup> on C99/Metal</td><td>10<sup>&minus;3</sup> *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
 </tbody></table></div>
 </article>

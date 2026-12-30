@@ -1,16 +1,12 @@
 //! Unit, analytical-limit, worked-example golden, and `@grad` central-FD verification tests
-//! across all 4 corpora wrapped by `lam-seakeeping` (`seakeeping_strip`, `hull_roll_opt`,
-//! `seakeeping_fsi_grad`, and `seakeeping`):
+//! across all 3 corpora wrapped by `lam-seakeeping` (`seakeeping_strip`, `hull_roll_opt`,
+//! and `seakeeping`):
 //!   1. `seakeeping_strip`: long-wave beam-sea static roll limit `|phi_4|/(kA) -> 1.0`, JONSWAP
 //!      exact variance normalization `sum(weightE) == Hs^2 / 16`, 3-kernel chained `@grad` VJP vs
 //!      central FD (`< 1e-6`), and volume-conserving L-BFGS-B station-beam optimization.
 //!   2. `hull_roll_opt`: variational B-spline + Kato/Ikeda/bilge-keel `@grad` VJP vs central FD
 //!      across both hull targets and `(b_bk, l_bk)`, plus L-BFGS-B co-design hitting target `zeta_roll`.
-//!   3. `seakeeping_fsi_grad`: `seakeeping_fsi_grad.guide.md` cube hydrostatics (`~326.86 N`),
-//!      20-step stream drag (`187.71 N`), exact `@grad` VJP (`dFx/drho = Fx/rho`, `dFx/dcg_x = -dFx/dpivot_x`,
-//!      `|dFx/dCoarse| = 145.22`), `f32` vs `f64` parity, and `sk_step_two_level_6dof_f64` ==
-//!      `sk_evolve_two_level_6dof_f64` rollout parity.
-//!   4. `seakeeping`: `seakeeping.guide.md` exact hydrostatic equilibrium (`maxCo == 0`,
+//!   3. `seakeeping`: `seakeeping.guide.md` exact hydrostatic equilibrium (`maxCo == 0`,
 //!      `waterVol == 0.016 m^3`) + raised-slab collapse mass conservation & free-fall bound.
 
 use lam_artifacts::{
@@ -19,8 +15,7 @@ use lam_artifacts::{
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
 use lam_seakeeping::{
-    FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
-    IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
+    HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig,
     SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
     StripVesselSpec, WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec,
     seakeeping_strip_gen as sg,
@@ -234,165 +229,6 @@ fn hull_roll_opt_grad_fd_and_codesign() {
     );
     let vol_rel = (rep.optimized.volume_m3 / rep.initial.volume_m3 - 1.0).abs();
     assert!(vol_rel < 0.02, "volume drifted by {:.2}%", vol_rel * 100.0);
-}
-
-#[test]
-fn seakeeping_fsi_grad_guide_goldens_and_6dof_rollout_parity() {
-    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
-    let solver = SeakeepingFsiSolver::new(&rt).expect("fsi solver");
-    let cube = build_guide_coarse_cube_brick();
-
-    // 1. Guide worked example A: held half-immersed cube in closed still-water tank (`16 x 10 x 10`, `dx = 0.1`)
-    let tank_closed = FsiTankSpec {
-        dims: [16, 10, 10],
-        dx: 0.1,
-        origin: [0.05, -0.45, -0.45],
-        domain: FsiDomainKind::ClosedWaveTank,
-        wave_maker_cells: 0,
-        beach_cells: 0,
-        sharp_alpha0: true,
-        submerged_all_water: false,
-    };
-    let rigid_held = FsiRigidSpec {
-        cg0: [0.8, 0.0, 0.0],
-        mass_kg: 32.0,
-        inertia_b: [0.85, 0.85, 0.85],
-        dof_mask: 0,
-        pos_lim: [0.2, 0.2, 0.2],
-        ..FsiRigidSpec::default()
-    };
-    let phys_tank = FsiPhysSpec {
-        rho_water: 1000.0,
-        rho_air: 1.2,
-        nu: 0.001,
-        nu_alpha: 0.001,
-        gamma_brink: 400.0,
-        u_inf: 0.0,
-        grav_z: 9.81,
-        z_ref: 0.0,
-        c_alpha_smooth: 0.0,
-        pcg_max_it: 140,
-    };
-    let wave0 = FsiWaveSpec::default();
-
-    let evolved = solver
-        .eval_6dof(
-            &tank_closed,
-            &cube,
-            &rigid_held,
-            &phys_tank,
-            &wave0,
-            0.01,
-            2,
-            Some(0.1),
-        )
-        .expect("eval_6dof");
-    let (streamed, tbl) = solver
-        .rollout_6dof_timeseries(
-            &tank_closed,
-            &cube,
-            &rigid_held,
-            &phys_tank,
-            &wave0,
-            0.01,
-            2,
-            Some(0.1),
-        )
-        .expect("rollout_6dof_timeseries");
-    assert_eq!(tbl.rows.len(), 2);
-    // Analytical Archimedes buoyancy is 313.92 N; guide smeared-interface value is ~326.86 N (within 6%)
-    assert!(
-        (evolved.mean_force_n[2] - 313.92).abs() / 313.92 < 0.06,
-        "fz={}",
-        evolved.mean_force_n[2]
-    );
-    assert!(evolved.mean_force_n[0].abs() < 1.0e-3);
-    assert!(evolved.mean_moment_nm[1].abs() < 1.0e-3);
-    assert!(
-        (evolved.mean_force_n[2] - streamed.mean_force_n[2]).abs() < 1.0e-7,
-        "evolve vs step mismatch: {} vs {}",
-        evolved.mean_force_n[2],
-        streamed.mean_force_n[2]
-    );
-
-    // 2. Guide worked example B: 20-step submerged stream channel drag + exact `@grad` VJP invariants!
-    let tank_stream = FsiTankSpec {
-        dims: [16, 10, 10],
-        dx: 0.1,
-        origin: [0.05, -0.45, -0.45],
-        domain: FsiDomainKind::StreamChannel,
-        wave_maker_cells: 0,
-        beach_cells: 0,
-        sharp_alpha0: true,
-        submerged_all_water: true,
-    };
-    let rigid_stream = FsiRigidSpec {
-        cg0: [0.6, 0.0, 0.0],
-        pivot: [0.0, 0.0, 0.0],
-        ..FsiRigidSpec::default()
-    };
-    let phys_stream = FsiPhysSpec {
-        rho_water: 1000.0,
-        rho_air: 1.2,
-        nu: 0.0005,
-        nu_alpha: 0.0001,
-        gamma_brink: 500.0,
-        u_inf: 1.0,
-        grav_z: 0.0,
-        z_ref: 0.0,
-        c_alpha_smooth: 0.0,
-        pcg_max_it: 140,
-    };
-    let g_fsi = solver
-        .eval_fsi_drag_vjp(
-            &tank_stream,
-            &cube,
-            &rigid_stream,
-            &phys_stream,
-            &wave0,
-            0.02,
-            20,
-            Some(0.1),
-        )
-        .expect("fsi drag vjp");
-    assert!(
-        (g_fsi.primal.drag_fx_n - 187.71).abs() / 187.71 < 5.0e-4,
-        "drag_fx_n={}",
-        g_fsi.primal.drag_fx_n
-    );
-    // Exact linear density scaling: d(Fx)/d(rhoWater) == Fx / rhoWater
-    let expected_drho = g_fsi.primal.drag_fx_n / 1000.0;
-    assert!(
-        (g_fsi.d_rho_water - expected_drho).abs() / expected_drho < 5.0e-4,
-        "d_rho={} expected {expected_drho}",
-        g_fsi.d_rho_water
-    );
-    // Translation invariance: d(Fx)/d(cg.x) == -d(Fx)/d(pivot.x) == -164.54, and y-symmetry d(Fx)/d(cg.y) == 0
-    assert!((g_fsi.d_cg[0] + 164.54).abs() / 164.54 < 2.0e-3);
-    assert!((g_fsi.d_cg[0] + g_fsi.d_pivot[0]).abs() < 1.0e-6);
-    assert!(g_fsi.d_cg[1].abs() < 1.0e-3);
-    assert!((g_fsi.d_coarse_l2 - 145.22).abs() / 145.22 < 2.0e-3);
-
-    // f32 primal matches f64 primal closely
-    let f32_res = solver
-        .eval_fsi_drag(
-            &tank_stream,
-            &cube,
-            &rigid_stream,
-            &phys_stream,
-            &wave0,
-            0.02,
-            20,
-            Some(0.1),
-            true,
-        )
-        .expect("fsi f32");
-    assert!(
-        (f32_res.drag_fx_n - g_fsi.primal.drag_fx_n).abs() / g_fsi.primal.drag_fx_n < 1.0e-4,
-        "f32={} vs f64={}",
-        f32_res.drag_fx_n,
-        g_fsi.primal.drag_fx_n
-    );
 }
 
 #[test]

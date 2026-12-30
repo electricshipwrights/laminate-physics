@@ -5,11 +5,13 @@
 pub mod foil_vlm;
 pub mod grid;
 pub mod propeller;
+pub mod seakeeping_td;
 pub mod self_propulsion;
 pub mod wave_drag;
 
 pub use lam_gen_hullwave_grad as hullwave_grad_gen;
 pub use lam_gen_hullwave_grad_2dof as hullwave_grad_2dof_gen;
+pub use lam_gen_hullwave_grad_td as hullwave_grad_td_gen;
 pub use lam_gen_hullwave_vlm_grad as hullwave_vlm_grad_gen;
 pub use lam_gen_prop_cad as prop_cad_gen;
 pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
@@ -23,6 +25,10 @@ pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec};
 pub use propeller::{
     PropCurveFit, PropEvalConfig, PropMetrics, PropOptConfig, PropOptReport, PropPolarConfig,
     PropPolarSummary, PropSpec, PropVlmSolver,
+};
+pub use seakeeping_td::{
+    HullwaveTdSolver, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdSeakeepingGradResult,
+    TdSeakeepingResult, TdWaveSpec,
 };
 pub use self_propulsion::{
     PropQuadraticCurve, SelfPropPointResult, SelfPropSpeedInput, SelfPropSummary,
@@ -53,6 +59,9 @@ lamx hullwave polar hull.sdf --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 
 
 # @grad L-BFGS-B hull SDF shape optimization (3 smooth C1 modes at fixed length & optional free 2-DOF)
 lamx hullwave opt hull.sdf --speed 1.7 --free-2dof --check-fd -o opt_hull.sdf
+
+# Time-domain 6-DOF cut-cell seakeeping rollout & @grad adjoint (`hullwave_grad_td`)
+lamx hullwave seakeeping hull.sdf --speed 1.08 --wave-amp 0.02 --wave-len 3.75 --dof-mask 20 --steps 40 --dt 0.02 --grad --json
 ```
 "#;
 

@@ -460,7 +460,7 @@ footer.band {
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Any step can assign <code>id = "hull"</code>, and downstream steps reference its typed in-memory output with <code>"$hull"</code> — no temporary files required unless you ask for <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all relevant views under the same <code>$id</code>: for example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code> (for <code>hydro.*</code>, <code>sdf.bake</code>, or <code>view.mesh</code>), a <code>StationsSpec</code> (for <code>seakeeping.{rao,irregular,strip_opt}</code>), a <code>VbsHullSpec</code>, and a direct analytical <code>SdfBrickArtifact</code> (for <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, and <code>interfoam.tank</code>).</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.{sdf,sequence}</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>MeshTri[F64] + SE(3)</code> mesh hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
+      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.{sdf,sequence}</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>hullwave.seakeeping</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>MeshTri[F64] + SE(3)</code> mesh hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
@@ -1001,19 +1001,12 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>hull_roll_opt.lay</code></td>
             <td>Co-designs variational B-spline hull parameters and bilge-keel dimensions via Kato frictional + Ikeda eddy + wave roll-damping <code>@grad</code> while preserving positive <code>GM_T</code>.</td>
           </tr>
-          <tr data-dom="sea">
-            <td><code>seakeeping.fsi</code></td>
-            <td><code>lamx seakeeping fsi</code></td>
+          <tr data-dom="hull">
+            <td><code>hullwave.seakeeping</code></td>
+            <td><code>lamx hullwave seakeeping</code></td>
             <td><span class="badge b-gpu">Metal / C99</span> <span class="badge b-grad">@grad Revolve</span></td>
-            <td><code>seakeeping_fsi_grad.lay</code></td>
-            <td>Runs differentiable 3D two-phase VOF + cut-cell rigid-body FSI rollouts (fixed or free 6-DOF) with Revolve-checkpointed reverse-mode <code>@grad</code> wrt initial velocity, CG, and SDF.</td>
-          </tr>
-          <tr data-dom="sea">
-            <td><code>seakeeping.fsi_opt</code></td>
-            <td><code>lamx seakeeping fsi-opt</code></td>
-            <td><span class="badge b-gpu">Metal / C99</span> <span class="badge b-grad">@grad L-BFGS-B</span></td>
-            <td><code>seakeeping_fsi_grad.lay</code></td>
-            <td>Optimizes two-phase viscous FSI drag wrt static pitch trim and smooth hull <code>SDFBrick</code> morph modes via Revolve reverse-mode <code>@grad</code> L-BFGS-B with optional central-FD verification.</td>
+            <td><code>hullwave_grad_td.lay</code></td>
+            <td>Runs differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping rollouts (implicit added mass, irregular Airy waves, F64/F32) with Revolve-checkpointed reverse-mode <code>@grad</code> wrt the <code>SDFBrick</code>.</td>
           </tr>
           <tr data-dom="sea">
             <td><code>seakeeping.tank</code></td>
@@ -1184,7 +1177,7 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><strong>SdfBrickArtifact (v2)</strong></td>
             <td><code>&lt;stem&gt;.{json,blocks.bin,pool.bin,coarse.bin}</code></td>
             <td><code>lamx schema sdf-meta</code></td>
-            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code>, <code>seakeeping.fsi_opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{fsi,fsi_opt,tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>view.{sdf,play}</code></td>
+            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>view.{sdf,play}</code></td>
           </tr>
           <tr>
             <td><strong>VbsHullSpec</strong></td>
@@ -1298,11 +1291,11 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-hullwave</code></td>
-                <td>Nonlinear cut-cell wave drag &amp; <code>@grad</code> SDF shape optimization (0/2-DOF), lifting-line hydrofoil VLM <code>@grad</code>, propeller VLM &amp; watertight blade CAD, and ITTC-78 self-propulsion</td>
+                <td>Nonlinear cut-cell wave drag &amp; <code>@grad</code> SDF shape optimization (0/2-DOF), Revolve <code>@grad</code> 6-DOF time-domain seakeeping (<code>hullwave_grad_td</code>), lifting-line hydrofoil VLM <code>@grad</code>, propeller VLM &amp; watertight blade CAD, and ITTC-78 self-propulsion</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-seakeeping</code></td>
-                <td>6-DOF STF strip-theory RAOs &amp; JONSWAP irregular seas <code>@grad</code>, hull + bilge-keel roll co-design, Revolve <code>@grad</code> FSI &amp; <code>fsi-opt</code>, Stage-2 stretched hybrid &amp; multi-fidelity HullWave&rarr;VOF warm-start wave basin</td>
+                <td>6-DOF STF strip-theory RAOs &amp; JONSWAP irregular seas <code>@grad</code>, hull + bilge-keel roll co-design, Stage-2 stretched hybrid &amp; multi-fidelity HullWave&rarr;VOF warm-start wave basin</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-cfd</code></td>

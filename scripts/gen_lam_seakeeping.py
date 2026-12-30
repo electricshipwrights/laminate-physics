@@ -2290,25 +2290,11 @@ if __name__ == "__main__":
     from gen_two_level_vof_seakeeping_fixtures import (
         build_sk0_two_level_tests,
         build_sk0_two_level_craft_tests,
-        build_sk_evolve_two_level_fsi_test,
-        build_sk_6dof_two_level_tests,
     )
 
-    fsi_grad_only = "--fsi-grad" in sys.argv[1:]
     pos_args = [a for a in sys.argv[1:] if not a.startswith("-")]
     sk_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping")
-    if fsi_grad_only:
-        step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
-        _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
-        problems = [
-            build_sk_evolve_two_level_fsi_test(as_f32=False),
-            build_sk_evolve_two_level_fsi_test(as_f32=True),
-            step_6dof_prob,
-            evolve_6dof_prob,
-            evolve_6dof_f32_prob,
-        ]
-        default_out = os.path.join(sk_dir, "problems_fsi_grad.json")
-    else:
+    if True:
         problems.extend([
             build_sk0_two_level_tests(problems),
             build_sk0_two_level_craft_tests(problems),

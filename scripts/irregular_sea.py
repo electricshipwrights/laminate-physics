@@ -207,8 +207,7 @@ def sea_tail_floats(sea) -> list[float]:
 
 def sea_to_sk_cut_comps(sea) -> list[dict]:
     """Convert any synthesized irregular sea dict (`synthesize_jonswap` or `synthesize_from_buoy_spectrum`)
-    into the runtime-sized `SkCutSeaComp` list of dicts consumed by `sk_step_two_level_6dof_f64`,
-    `sk_evolve_two_level_6dof_f64`, and `sk_evolve_two_level_fsi_f64`."""
+    into a runtime-sized list of irregular-wave component dicts `(amp, kx, ky, omega0, omegaE, phase0)`."""
     if sea is None:
         return []
     u_inf = float(sea["u_inf"])

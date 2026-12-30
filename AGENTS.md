@@ -32,12 +32,12 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 - **Unified CLI, declarative workflows, headless rendering & fast native validation:** `crates/lamx/` (`lamx`, 41 `workflow.toml` ops across 11 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, and 11 native Rust `lamx validate` suites)
 - **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `lam_cad` (`cad_import.lamp` native Swift STEP/IGES/3DM importer, `hull_cad.lay`, `prop_cad.lay`; `swift test --package-path lam_cad`)
 - **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
-- **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
+- **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling,_td}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
 - **Propeller VLM `@grad` optimization & self-propulsion / actuator disk:** `lam_hullwave/prop_vlm_grad.lay`, `lam_hullwave/self_propulsion.lay`
 - **Single-phase 3D wakes & eddy decay:** `lam_les`
 - **Two-phase viscous hulls, foils, slamming, cavitation:** `lam_interfoam` (SDF + sharp GCIBM + `k-ω SST` / LES + MG / MG-PCG + MYC-PLIC, uniform & rectilinear stretched)
-- **Two-phase viscous 6-DOF seakeeping, Stage-2 hybrid stretched grids & HullWave→VOF warm-start:** `lam_seakeeping/seakeeping.lay` (forward GPU, incl. `sk2_stretched_mom_sst_hybrid_predict` & `sk6_stretched_forces_moments_hybrid` + dual-focus HullWave→VOF warm-start in `#229/#231/#252/#262` / `seakeeping.multifidelity`) and `lam_seakeeping/seakeeping_fsi_grad.lay` (`@grad` / `seakeeping.fsi_opt`)
+- **Two-phase viscous 6-DOF seakeeping, Stage-2 hybrid stretched grids & HullWave→VOF warm-start:** `lam_seakeeping/seakeeping.lay` (forward GPU, incl. `sk2_stretched_mom_sst_hybrid_predict` & `sk6_stretched_forces_moments_hybrid` + dual-focus HullWave→VOF warm-start in `#229/#231/#252/#262` / `seakeeping.multifidelity`)
 
 ## Repo Conventions & Verification
 

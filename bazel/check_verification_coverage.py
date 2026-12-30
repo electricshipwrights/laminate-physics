@@ -79,8 +79,8 @@ KNOWN_COVERAGE_GAPS: dict[str, str] = {
 # Explicit, auditable allowlist of active `@grad` kernels not yet executed in Linux CI `@grad` jobs.
 # CI fails if any UNLISTED `@grad` kernel lacks CI `@grad` coverage OR if a listed kernel gains it.
 KNOWN_GRAD_CI_GAPS: dict[str, str] = {
-    "sk_evolve_two_level_6dof_f64": "seakeeping_fsi_grad_grad_test is local_only in Bazel; CI seakeeping-revolve-grad (test_seakeeping_revolve_f32.py) only exercises sk_evolve_two_level_fsi_{f64,f32} so far",
-    "sk_evolve_two_level_6dof_f32": "seakeeping_fsi_grad_grad_test is local_only in Bazel; CI seakeeping-revolve-grad (test_seakeeping_revolve_f32.py) only exercises sk_evolve_two_level_fsi_{f64,f32} so far",
+    "hw_grad_td_evolve_f64": "hullwave_grad_td_grad_test is local_only in Bazel; exercised via crates/lam-hullwave lam_hullwave_test and scripts/validate_hullwave_grad_td.py",
+    "hw_grad_td_evolve_f32": "hullwave_grad_td_grad_test is local_only in Bazel; native F32 primal/c-emu checked in CI, F32 VJP checked locally",
 }
 
 # Active solver pipeline / feature-option combinations that must stay covered by active kernels
@@ -133,7 +133,7 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         "lam_seakeeping",
         "Uniform two-phase 6-DOF seakeeping with k-omega SST + MYC-PLIC + MG / MG-PCG",
         ("sk0_sdf_two_level_craft", "sk1_plic_advect", "sk2_mom_sst_predict", "sk3_prgh_rhs_init", "sk4_prgh_mg", "sk4_prgh_poisson_pcg", "sk5_vel_correct", "sk6_forces_moments"),
-        ("scripts/validate_seakeeping_journee.py", "scripts/validate_seakeeping_6dof.py", "scripts/validate_solution_verification.py"),
+        ("scripts/validate_seakeeping_journee.py", "scripts/validate_solution_verification.py"),
         ("lam_seakeeping/problems.json",),
     ),
     PipelineCombo(
@@ -145,12 +145,12 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         ("lam_seakeeping/problems.json",),
     ),
     PipelineCombo(
-        "seakeeping_fsi_grad_revolve",
-        "lam_seakeeping",
-        "Differentiable 2-phase 6-DOF FSI rollout with Revolve checkpointing (@grad)",
-        ("sk_evolve_two_level_fsi_f64", "sk_evolve_two_level_fsi_f32", "sk_evolve_two_level_6dof_f64", "sk_evolve_two_level_6dof_f32"),
-        ("scripts/validate_seakeeping_fsi.py",),
-        ("lam_seakeeping/problems_fsi_grad.json", "scripts/test_seakeeping_revolve_f32.py"),
+        "hullwave_grad_td_revolve",
+        "lam_hullwave",
+        "Differentiable time-domain 6-DOF cut-cell potential-flow seakeeping with Revolve checkpointing (@grad)",
+        ("hw_grad_td_step_f64", "hw_grad_td_step_f32", "hw_grad_td_evolve_f64", "hw_grad_td_evolve_f32"),
+        ("scripts/validate_hullwave_grad_td.py",),
+        ("lam_hullwave/problems_grad_td.json",),
     ),
     PipelineCombo(
         "seakeeping_strip_grad",
@@ -205,7 +205,7 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         "lam_vof",
         "3D Geometric MYC-PLIC + Weymouth-Yue Strang advection & differentiable 2-level VOF (@grad)",
         ("vof4_plic_xyz", "vof4_plic_zyx", "vof3_evolve_two_level_f64"),
-        ("scripts/run_vof_convergence.py", "scripts/validate_seakeeping_fsi.py"),
+        ("scripts/run_vof_convergence.py",),
         ("lam_vof/problems.json",),
     ),
     PipelineCombo(
@@ -460,9 +460,7 @@ def audit_verification_coverage(root: str = ROOT) -> tuple[dict, list[str]]:
             grad_target = f"//{pkg}:{corpus_name}_grad_test"
             c_emu_target = f"//{pkg}:{corpus_name}_c_emu_test"
             corpus_in_grad_matrix = grad_target in grad_ci_targets
-            corpus_has_revolve_ci = (
-                pkg == "lam_seakeeping" and corpus_name == "seakeeping_fsi_grad" and has_revolve_grad and revolve_test_idx is not None
-            )
+            corpus_has_revolve_ci = False
             corpus_has_c_emu_ci = c_emu_target in c_emu_ci_targets
 
             corpora_summary.append({

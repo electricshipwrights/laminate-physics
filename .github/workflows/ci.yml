@@ -71,7 +71,7 @@ jobs:
   rust:
     name: Rust CLI, workflow runner & solver crates (rules_rust + C99)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -97,7 +97,7 @@ jobs:
 
       # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
       - name: Run seakeeping primal checks in emulated F32 (c-emu)
-        run: bazel test //lam_seakeeping:seakeeping_c_emu_test //lam_seakeeping:seakeeping_fsi_grad_c_emu_test
+        run: bazel test //lam_seakeeping:seakeeping_c_emu_test //lam_hullwave:hullwave_grad_td_c_emu_test
 
   grad:
     name: "@grad (${{ matrix.name }})"
@@ -213,19 +213,3 @@ jobs:
 
       - name: Build and test the STEP / IGES / Rhino 3DM readers, tessellator and plugin ABI
         run: swift test --package-path lam_cad
-
-  seakeeping-revolve-grad:
-    name: Seakeeping Revolve (>12-step) @grad test
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/setup-bazel
-        with:
-          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          cache-scope: seakeeping-revolve-grad
-          install-python-deps: "true"
-
-      - name: Run >12-step Revolve checkpoint recomputation @grad check
-        run: bazel test //scripts:test_seakeeping_revolve_f32
