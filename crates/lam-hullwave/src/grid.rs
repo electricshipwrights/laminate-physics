@@ -500,7 +500,7 @@ pub fn build_hstencil(x: &[f64]) -> (Vec<[usize; 5]>, Vec<[f64; 5]>, Vec<[f64; 5
                 idx[i][m] = ju;
             }
         }
-        let w = fornberg_weights(x[i], &pos, 2);
+        let w = fornberg_weights(x[i], &pos, 4);
         for m in 0..5 {
             d1[i][m] = w[m][1];
         }
@@ -511,8 +511,17 @@ pub fn build_hstencil(x: &[f64]) -> (Vec<[usize; 5]>, Vec<[f64; 5]>, Vec<[f64; 5
         } else {
             0.5 * (x[i + 1] - x[i - 1])
         };
-        for m in 0..5 {
-            d4[i][m] = l4[m] / h_loc;
+        if n >= 3 {
+            // Exact non-uniform 4th-derivative weights scaled by h^3/12: identical to
+            // [1,-4,6,-4,1]/(12*h) on uniform grids while annihilating degree 0..3 on stretched grids.
+            let scale = h_loc.powi(3) / 12.0;
+            for m in 0..5 {
+                d4[i][m] = w[m][4] * scale;
+            }
+        } else {
+            for m in 0..5 {
+                d4[i][m] = l4[m] / h_loc;
+            }
         }
     }
     (idx, d1, d4)
