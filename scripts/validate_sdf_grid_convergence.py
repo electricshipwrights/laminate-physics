@@ -7,7 +7,7 @@
   Study D: Two-Phase `lam_interfoam` (SA) 3D H105 Hydrofoil + Piercing T-Strut (1x/12p vs 1x/24p vs 2x/24p)
            Regression check only: these grids are under-resolved and the runs stop during start-up (about 1 s).
   Study E: The Study D case at 3x (48 cells per chord), where L/D is grid-converged, averaged over 2.4-4.0 s
-  Study F: The Study C hull (SA, 1x) in a wide, deep tank, averaged over 3.2-6.4 s, for its settled drag
+  Study F: Settled interFoam SDF Wigley hull (Fn = 0.25) in a deep, wide rectilinear stretched tank (128x64x48, MG)
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compi
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
+from stretched_grid import make_stretched_axis, make_stretched_grid_3d
 from validate_lbm_sdf import (
     ensure_wigley_brick,
     pack_foil3d_f32,
@@ -70,7 +71,8 @@ class SettledForces(NamedTuple):
     drag: float
     lift: float  # excludes buoyancy
     drag_halves: tuple[float, float]  # means over each half of the window; they match once settled
-    dvol_pct: float  # change in water volume since the start
+    dvol_pct: float  # change in water volume since t = 0 (includes open-channel wave/trough displacement)
+    dvol_window_pct: float = 0.0  # change in water volume across the settled averaging window
 
 
 SAMPLE_S = 0.04
@@ -156,6 +158,7 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         chunk = round(SAMPLE_S / dt)
         run(pipe_dir, "pipe_metal", state_in, state_out, round(settle_s / dt))
         append_tail(state_out, state_in, dims, cfg)
+        vol_settle, _, _ = diag()
         samples = []
         for _ in range(round(average_s / SAMPLE_S)):
             run(pipe_dir, "pipe_metal", state_in, state_out, chunk)
@@ -165,7 +168,140 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         _, drag, fz = np.mean(samples, axis=0)
         halves = tuple(float(np.mean([s[1] for s in part])) for part in (samples[:half], samples[half:]))
         dvol = 100.0 * abs(samples[-1][0] - vol0) / vol0
-        yield SettledForces(shift, float(drag), float(fz - buoyancy), halves, dvol)
+        win_vols = [vol_settle, *(s[0] for s in samples)]
+        dvol_win = 100.0 * (max(win_vols) - min(win_vols)) / vol0
+        yield SettledForces(shift, float(drag), float(fz - buoyancy), halves, dvol, dvol_win)
+
+
+def settled_wigley_wide_stretched(
+    lam_bin: str,
+    settle_s: float = 3.2,
+    average_s: float = 3.2,
+) -> tuple[SettledForces, float, float]:
+    """
+    Settled Fn = 0.25 Wigley hull in a deep, wide rectilinear stretched open-water tank
+    (`128x64x48 = 393,216` cells, fluid `W/L = 2.02`, `h/L = 0.82`, `Fn_h = 0.275`,
+    `B/dy = 15.6`, `T/dz = 10.4`) using the preferred stretched sharp-GCIBM + 5-level MG pipeline.
+
+    Returns `(SettledForces, rest_buoy_err_pct, rest_fx_N)`.
+    """
+    L = 2.50
+    speed = 0.25 * math.sqrt(GRAV * L)
+    nx, ny, nz = 128, 64, 48
+    dims = (nx, ny, nz)
+    n = nx * ny * nz
+    cx, wx, fx_faces = make_stretched_axis(nx, -1.45, 1.65, 0.035, max_ratio=1.14)
+    cy, wy, fy_faces = make_stretched_axis(ny, -0.18, 0.18, 0.016, max_ratio=1.18, snap_face=0.0)
+    cz, wz, fz_faces = make_stretched_axis(nz, -0.22, 0.08, 0.015, n_hi=8, max_ratio=1.18, snap_face=0.0)
+    pos, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
+    W = float(fy_faces[-2] - fy_faces[1])
+    H = float(-fz_faces[1])
+    fn_h = speed / math.sqrt(GRAV * H)
+    assert W / L >= 1.0 and H / L >= 0.45 and fn_h <= 0.55, (
+        f"Study F stretched tank violates open-water limits: W/L={W/L:.2f}, h/L={H/L:.2f}, Fn_h={fn_h:.3f}"
+    )
+
+    dx_ref = float(np.cbrt(wx.min() * wy.min() * wz.min()))
+    dt = 0.003
+    cfg = (dt, dx_ref, speed, 1.0, 0.78, 0.58)
+    brick = read_two_level_brick_laminate(ensure_wigley_brick(ROOT))
+
+    work = os.path.join(BUILD_ROOT, "study_f_wigley_wide_stretched_sa_mg")
+    geom_dir, diag_dir, pipe_dir = (os.path.join(work, d) for d in ("geom", "diag", "pipe"))
+    sizes = f"P={len(brick['pool_f32'])},S={len(brick['slots'])},C={len(brick['coarse_f32'])}"
+    compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", geom_dir, dims=f"N={n},{sizes}", build_sim=False)
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", diag_dir, dims=f"N={n}", build_sim=False)
+    sched = (
+        "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,"
+        "if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    )
+    compile_pipeline(lam_bin, IF_CORPUS, sched, n, pipe_dir)
+
+    # Periodic x-channel with wave-absorbing sponges ramping to i = 0 and i = nx - 1
+    # (matches open-water towing tanks across validate_interfoam_sdf / validate_literature_viscous).
+    bc = np.zeros(dims, dtype=np.float32)
+    for i in range(12):
+        s = 1.0 - (i + 0.5) / 12.0
+        bc[i, :, :] = np.maximum(bc[i, :, :], 0.65 * s * s)
+    for i in range(nx - 12, nx):
+        s = 1.0 - (nx - 1 - i + 0.5) / 12.0
+        bc[i, :, :] = np.maximum(bc[i, :, :], 0.65 * s * s)
+    bc[:, 0, :] = -1.0
+    bc[:, -1, :] = -1.0
+    bc[:, :, 0] = -1.0
+    bc[:, 1:-1, -1] = -2.0
+    fl = (bc > -0.5).astype(np.float32)
+    atm = (bc < -1.75).astype(np.float32)
+    gz = (GRAV * pos[..., 2]).astype(np.float32)
+    alpha = np.clip(0.5 - pos[..., 2] / np.maximum(dxyz[..., 2], 1e-6), 0.0, 1.0) * fl
+    st_base = np.zeros(dims + (18,), dtype=np.float32)
+    st_base[..., 0] = alpha
+    st_base[..., 1] = 1e-4 * fl
+    st_base[..., 2] = gz
+    st_base[..., 3] = bc
+    st_base[..., 4] = 10.0
+    st_base[..., 6] = speed * (fl + atm)
+    st_base[..., 12:15] = 1.0
+    st_base[..., 15:18] = dxyz
+
+    g_in, g_out = os.path.join(work, "g_in.bin"), os.path.join(work, "g_out.bin")
+    with open(g_in, "wb") as f:
+        st_base.ravel().tofile(f)
+        pos.astype(np.float32).ravel().tofile(f)
+        brick["pool_f32"].tofile(f)
+        brick["slots"].astype(np.float32).tofile(f)
+        brick["coarse_f32"].tofile(f)
+        np.array(pack_two_level_dims_f32(brick), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(brick), dtype=np.float32).tofile(f)
+        np.array(pack_pose_f32((0.0,) * 3, (0.0,) * 3, (1.0, 0.0, 0.0, 0.0), 0.0), dtype=np.float32).tofile(f)
+        np.array([nx, ny, nz, 0.65], dtype=np.float32).tofile(f)
+    subprocess.run([os.path.join(geom_dir, "bench_metal"), g_in, g_out, "1"], check=True, capture_output=True)
+    st0 = np.fromfile(g_out, dtype=np.float32).reshape(dims + (18,))
+    solid_mask = st0[..., 4] <= 0.0
+    st0[solid_mask, 1] = 0.0
+    st0[solid_mask, 6:9] = 0.0
+
+    tail = np.array([nx, ny, nz, *cfg], dtype=np.float32)
+    st_in, st_out, diag_out = os.path.join(work, "in.bin"), os.path.join(work, "out.bin"), os.path.join(work, "diag.bin")
+
+    def run_diag(arr: np.ndarray) -> tuple[float, float, float]:
+        with open(st_in, "wb") as f:
+            arr.astype(np.float32).ravel().tofile(f)
+            tail.tofile(f)
+        subprocess.run([os.path.join(diag_dir, "bench_metal"), st_in, diag_out, "1"], check=True, capture_output=True)
+        vals = struct.unpack("<6f", open(diag_out, "rb").read(24))
+        return vals[0], vals[4], vals[5]
+
+    rest = st0.copy()
+    rest[..., 6:9] = 0.0
+    vol0, rest_fx, buoyancy = run_diag(rest)
+    exact_buoy = 1000.0 * GRAV * (4.0 / 9.0 * 2.5 * 0.25 * 0.15625)
+    buoy_err_pct = 100.0 * (buoyancy - exact_buoy) / exact_buoy
+
+    with open(st_in, "wb") as f:
+        st0.ravel().tofile(f)
+        tail.tofile(f)
+    subprocess.run([os.path.join(pipe_dir, "pipe_metal"), st_in, st_out, str(round(settle_s / dt))], check=True, capture_output=True)
+    cur = np.fromfile(st_out, dtype=np.float32)
+    vol_settle, _, _ = run_diag(cur)
+    n_samps = 40
+    chunk = round((average_s / n_samps) / dt)
+    samples = []
+    for _ in range(n_samps):
+        with open(st_in, "wb") as f:
+            cur.tofile(f)
+            tail.tofile(f)
+        subprocess.run([os.path.join(pipe_dir, "pipe_metal"), st_in, st_out, str(chunk)], check=True, capture_output=True)
+        cur = np.fromfile(st_out, dtype=np.float32)
+        samples.append(run_diag(cur))
+
+    half = len(samples) // 2
+    _, drag, fz = np.mean(samples, axis=0)
+    halves = tuple(float(np.mean([s[1] for s in part])) for part in (samples[:half], samples[half:]))
+    dvol = 100.0 * abs(samples[-1][0] - vol0) / vol0
+    win_vols = [vol_settle, *(s[0] for s in samples)]
+    dvol_win = 100.0 * (max(win_vols) - min(win_vols)) / vol0
+    return SettledForces(0.0, float(drag), float(fz - buoyancy), halves, dvol, dvol_win), float(buoy_err_pct), float(rest_fx)
 
 
 def lbm_wigley_wet_area(geom_f32: np.ndarray) -> float:
@@ -564,26 +700,38 @@ def main():
         # 2.4-4.0 s gives the same L/D as the full 3.2-6.4 s study window within 0.3%.
         for f in settled_sdf_forces(lam_bin, "h105", 3, settle_s=2.4, average_s=1.6):
             ld = f.lift / f.drag if f.drag > 0.0 else math.nan  # NaN fails the gate below
-            conv_records["study_e"]["3.0x_sa_12p"] = dict(fx=f.drag, fz_dyn=f.lift, ld=ld, dvol_pct=f.dvol_pct)
+            conv_records["study_e"]["3.0x_sa_12p"] = dict(
+                fx=f.drag, fz_dyn=f.lift, ld=ld, dvol_pct=f.dvol_pct, dvol_window_pct=f.dvol_window_pct,
+            )
             first, second = f.drag_halves
-            print(f"3.0x SA/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | lift {f.lift:7.2f} N | L/D {ld:.3f} | dVol {f.dvol_pct:.2f}%")
+            print(
+                f"3.0x SA/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | "
+                f"lift {f.lift:7.2f} N | L/D {ld:.3f} | dVol {f.dvol_pct:.2f}% (win {f.dvol_window_pct:.2f}%)"
+            )
 
     # =========================================================================
-    # STUDY F: Settled two-phase Wigley hull in a wide, deep tank
+    # STUDY F: Settled two-phase Wigley hull in a deep, wide rectilinear stretched tank
     # =========================================================================
     print("\n" + "=" * 94)
     if args.skip_study_f:
         print("STUDY F: skipped (--skip-study-f)")
     else:
-        print("STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA")
+        print("STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep stretched tank (128x64x48, SA/MG)")
         print("=" * 94)
         q_s = 0.5 * 1000.0 * SETTLED_CASES["wigley_wide"][3] ** 2 * 0.931
         # The drag swings with a period of about 3 s, so average over a full 3.2 s.
-        for f in settled_sdf_forces(lam_bin, "wigley_wide", 1):
-            ct = f.drag / q_s
-            conv_records["study_f"]["1.0x_sa_12p"] = dict(ct=ct, dvol_pct=f.dvol_pct)
-            first, second = f.drag_halves
-            print(f"1.0x SA/12p | drag {f.drag:6.2f} N (halves {first:.2f} / {second:.2f}) | Ct {ct:.5f} (reference about 0.0049) | dVol {f.dvol_pct:.2f}%")
+        f, buoy_err_f, rest_fx_f = settled_wigley_wide_stretched(lam_bin)
+        ct = f.drag / q_s
+        conv_records["study_f"]["stretched_sa_mg"] = dict(
+            ct=ct, dvol_pct=f.dvol_pct, dvol_window_pct=f.dvol_window_pct,
+            buoy_err_pct=buoy_err_f, rest_fx_N=rest_fx_f,
+        )
+        first, second = f.drag_halves
+        print(
+            f"128x64x48 SA/MG | rest buoy {buoy_err_f:+.2f}% (|Fx|={abs(rest_fx_f):.2e} N) | "
+            f"drag {f.drag:6.2f} N (halves {first:.2f} / {second:.2f}) | "
+            f"Ct {ct:.5f} (reference about 0.0049) | dVol {f.dvol_pct:.2f}% (win {f.dvol_window_pct:.2f}%)"
+        )
 
     # Enforce regression bounds from validation/baselines.json
     baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
@@ -629,11 +777,20 @@ def main():
                 violations.append(f"Study E {k} drag={v['fx']:.2f} N outside [{bounds['study_e_drag_min']}, {bounds['study_e_drag_max']}]")
             if not v["dvol_pct"] <= bounds["study_e_dvol_pct_max"]:
                 violations.append(f"Study E {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_e_dvol_pct_max']:.2f}%")
+            win_max = bounds.get("study_e_dvol_window_pct_max")
+            if win_max is not None and not v["dvol_window_pct"] <= win_max:
+                violations.append(f"Study E {k} settled-window dVol={v['dvol_window_pct']:.2f}% > {win_max:.2f}%")
             if not (bounds["study_e_ld_min"] <= v["ld"] <= bounds["study_e_ld_max"]):
                 violations.append(f"Study E {k} settled L/D={v['ld']:.3f} outside [{bounds['study_e_ld_min']}, {bounds['study_e_ld_max']}]")
         for k, v in conv_records["study_f"].items():
             if not v["dvol_pct"] <= bounds["study_f_dvol_pct_max"]:
                 violations.append(f"Study F {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_f_dvol_pct_max']:.2f}%")
+            buoy_f_max = bounds.get("study_f_buoy_err_pct_max")
+            if buoy_f_max is not None and not abs(v["buoy_err_pct"]) <= buoy_f_max:
+                violations.append(f"Study F {k} |buoy_err|={abs(v['buoy_err_pct']):.2f}% > {buoy_f_max:.2f}%")
+            rest_fx_f_max = bounds.get("study_f_rest_fx_max")
+            if rest_fx_f_max is not None and not abs(v["rest_fx_N"]) <= rest_fx_f_max:
+                violations.append(f"Study F {k} |rest_fx|={abs(v['rest_fx_N']):.2e} N > {rest_fx_f_max:.2e} N")
             if not (bounds["study_f_ct_min"] <= v["ct"] <= bounds["study_f_ct_max"]):
                 violations.append(f"Study F {k} settled Ct={v['ct']:.5f} outside [{bounds['study_f_ct_min']}, {bounds['study_f_ct_max']}]")
         if known_failures:

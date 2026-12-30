@@ -39,7 +39,7 @@ def main() -> None:
         report_foil_resolution(0.5 * (foil.chord_root + foil.chord_tip), dx0 / args.scale)
 
     results = []
-    for shift, drag, lift, (first, second), dvol in settled_sdf_forces(
+    for shift, drag, lift, (first, second), dvol, _dvol_win in settled_sdf_forces(
         find_lam_bin(ROOT), args.case, args.scale, args.shifts, args.axis, args.mode, args.poisson,
     ):
         results.append((drag, lift))

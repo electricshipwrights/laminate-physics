@@ -26,7 +26,7 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
 | **All verification** | **93 / 103** | **28 / 42** | **23 / 23** |
 
-Verification suites — Code verification: 24 ran clean; Solution verification: 1 ran clean, 1 failed.
+Verification suites — Code verification: 24 ran clean; Solution verification: 2 ran clean.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -53,7 +53,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 16 ran clean.
 
-All suites combined: 41 ran clean, 1 failed.
+All suites combined: 42 ran clean.
 
 ## Suites
 
@@ -87,7 +87,7 @@ All suites combined: 41 ran clean, 1 failed.
 | [interfoam_les](#interfoam_les) | Empirical val. | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 | 2026-12-28 at `e16d838` |
 | [interfoam_dambreak](#interfoam_dambreak) | Empirical val. | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  | 2026-12-27 at `7c46fb1` |
 | [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  | 2026-12-28 at `e16d838` |
-| [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | **failed** | 790 s |  |  | 2026-12-28 at `e16d838` |
+| [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  | 2026-12-29 at `6ca7dc0`+ |
 | [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 2026-12-28 at `e16d838` |
 | [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 2026-12-28 at `e16d838` |
 | [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
@@ -718,23 +718,6 @@ No structured results yet; this suite is tracked by its exit code only.
 SDF grid-convergence studies A-F. *(Primary category: **Solution verification**)*
 
 `python3 scripts/validate_sdf_grid_convergence.py --strict`
-
-**The runner failed** (exit code 2), so the numbers below may be incomplete.
-
-```text
-==============================================================================================
-STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)
-==============================================================================================
-Foil resolution: 48.0 cells per chord
-3.0x SA/12p | drag  185.76 N (halves 186.22 / 185.30) | lift  349.75 N | L/D 1.883 | dVol 1.18%
-==============================================================================================
-STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA
-==============================================================================================
-1.0x SA/12p | drag   2.71 N (halves 2.73 / 2.69) | Ct 0.00380 (reference about 0.0049) | dVol 0.01%
-SDF grid-convergence gate FAILED:
-  Study E 3.0x_sa_12p dVol=1.18% > 0.50%
-  Study F 1.0x_sa_12p settled Ct=0.00380 outside [0.0047, 0.0056]
-```
 
 No structured results yet; this suite is tracked by its exit code only.
 
