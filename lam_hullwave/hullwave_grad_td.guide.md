@@ -200,6 +200,9 @@ stored in `hullwave_grad_td.guide.data.json` beside this guide and built identic
 - **Revolve checkpoint budget.** `Solver.evolve` uses 12 checkpoint slots; rollouts longer than 12
   steps automatically recompute intermediate checkpoints during `run_grad` without increasing peak
   memory.
+- **Frozen added mass across RK2 stages.** Each RK2 Heun step computes the modal added-mass matrix
+  `A(t_n)` once on Stage 1 and reuses it on the Stage-2 corrector, halving modal PCG solves per
+  step (use smaller `dt` if `dA/dt` is large, e.g., during violent slamming or rapid emergence).
 - **Inviscid potential flow.** Viscous skin friction and bilge-keel vortex shedding (especially
   roll damping at resonance) are not modelled; add ITTC-57 friction or Ikeda roll damping
   separately, or validate the final hull in `seakeeping` / `interfoam`.

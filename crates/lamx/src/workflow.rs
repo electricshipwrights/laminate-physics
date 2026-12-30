@@ -3920,9 +3920,9 @@ pub fn run_workflow(
                 csv,
                 ..
             } => {
-                if (out.is_some() || csv.is_some()) && (*with_grad || *use_f32) {
+                if (out.is_some() || csv.is_some()) && *with_grad {
                     return Err(
-                        "`out`/`csv` timeseries export uses `hw_grad_td_step_f64` and is incompatible with `with_grad = true` or `use_f32 = true`"
+                        "`out`/`csv` timeseries export uses step-by-step rollout and is incompatible with `with_grad = true`"
                             .to_string(),
                     );
                 }

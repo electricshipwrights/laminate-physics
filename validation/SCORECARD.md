@@ -26,7 +26,7 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
 | **All verification** | **97 / 107** | **28 / 42** | **23 / 23** |
 
-Verification suites — Code verification: 22 ran clean, 1 not yet run; Solution verification: 2 ran clean.
+Verification suites — Code verification: 23 ran clean; Solution verification: 2 ran clean.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -65,7 +65,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 18 ran clean.
 
-All suites combined: 42 ran clean, 1 not yet run.
+All suites combined: 43 ran clean.
 
 ## Suites
 
@@ -87,7 +87,7 @@ All suites combined: 42 ran clean, 1 not yet run.
 | [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | not run |  |  |  |  |  |
+| [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | ran | 969 s |  |  |  | 2026-12-29 at `151799a`+ |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
 | [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
@@ -583,7 +583,9 @@ No structured results yet; this suite is tracked by its exit code and its log: 6
 
 `@grad` time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and finite differences. *(Primary category: **Code verification**)*
 
-Not yet run.
+`python3 scripts/validate_hullwave_grad_td.py`
+
+No structured results yet; this suite is tracked by its exit code only.
 
 ### hullwave_vlm_grad
 

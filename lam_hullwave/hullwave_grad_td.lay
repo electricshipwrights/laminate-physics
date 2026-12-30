@@ -255,10 +255,14 @@ def hwTdWaveRhs[T: Float, N, NW](
 
 // Modal acceleration-potential RHS for mode `modeIdx in 0..5` scaled by `modeActive in {0.0, 1.0}`.
 // When `modeActive == 0.0` (locked DOF), `rhs == 0` identically so `Solver.pcg` exits on iter 0!
+// Modal radiation RHS for unit translation (0..2, world axes) or unit body-frame rotation
+// (3..5, body axes rotated into world frame via `quat`), gated by `modeActive` so locked DOFs
+// produce an exact zero RHS and `Solver.pcg` exits on iter 0 in both forward and backward passes.
 def hwTdModalRhs[T: Float, N](
   cd:         Buf[HwgCutCell[T], N],
   actBuf:     Buf[T, N],
   xG:         Vec3[T],
+  rotAxisW:   Vec3[T],
   modeIdx:    I32,
   modeActive: T,
 ): Buf[T, N] = {
@@ -271,12 +275,9 @@ def hwTdModalRhs[T: Float, N](
       -s.y
     } else if (modeIdx == 2) {
       -s.z
-    } else if (modeIdx == 3) {
-      -(r.y * s.z - r.z * s.y)
-    } else if (modeIdx == 4) {
-      -(r.z * s.x - r.x * s.z)
     } else {
-      -(r.x * s.y - r.y * s.x)
+      val rxs = r.cross(s)
+      -(rotAxisW.x * rxs.x + rotAxisW.y * rxs.y + rotAxisW.z * rxs.z)
     }
     modeActive * act * rhsMode
   }.toBuf
@@ -869,6 +870,9 @@ grad hwTdSolve6x6[T: Float] {
   }
 }
 
+// Solves the coupled 6-DOF Newton-Euler + implicit added-mass linear system in
+// `(aLin_world, alphaB_body)` coordinates so rotational `dofMask` bits (8=roll, 16=pitch, 32=yaw)
+// gate body-frame angular acceleration consistently with `stdlib.rigid6dof` and `hwTdRk2Step`.
 def hwTdSolveMotion6Dof[T: Float](
   st:    Rigid6State[T],
   cfg:   Rigid6Cfg[T],
@@ -884,22 +888,10 @@ def hwTdSolveMotion6Dof[T: Float](
   val act4: T = dofBit(cfg.dofMask, 16)
   val act5: T = dofBit(cfg.dofMask, 32)
 
-  val rot = quatToRot(st.quat)
-  val r0 = rot.r0; val r1 = rot.r1; val r2 = rot.r2
+  val rotT = st.quat.toRotTranspose
   val ib = cfg.inertiaB
-  val ig00 = r0.x * r0.x * ib.x + r0.y * r0.y * ib.y + r0.z * r0.z * ib.z
-  val ig01 = r0.x * r1.x * ib.x + r0.y * r1.y * ib.y + r0.z * r1.z * ib.z
-  val ig02 = r0.x * r2.x * ib.x + r0.y * r2.y * ib.y + r0.z * r2.z * ib.z
-  val ig11 = r1.x * r1.x * ib.x + r1.y * r1.y * ib.y + r1.z * r1.z * ib.z
-  val ig12 = r1.x * r2.x * ib.x + r1.y * r2.y * ib.y + r1.z * r2.z * ib.z
-  val ig22 = r2.x * r2.x * ib.x + r2.y * r2.y * ib.y + r2.z * r2.z * ib.z
-
-  val iw = Vec3(
-    ig00 * st.omega.x + ig01 * st.omega.y + ig02 * st.omega.z,
-    ig01 * st.omega.x + ig11 * st.omega.y + ig12 * st.omega.z,
-    ig02 * st.omega.x + ig12 * st.omega.y + ig22 * st.omega.z,
-  )
-  val bGyro = st.omega.cross(iw)
+  val wb = rotT.mulVec(st.omega)
+  val bGyroB = wb.cross(Vec3(ib.x * wb.x, ib.y * wb.y, ib.z * wb.z))
 
   val omMoor = cfg.omegaMoor.max(zeroT)
   val c125: T = 1.25
@@ -913,15 +905,24 @@ def hwTdSolveMotion6Dof[T: Float](
   val yawCur = quatYaw(st.quat)
   val mzMoor = izOm * omRot * yawCur + c084 * izOm * st.omega.z
 
+  val mNetW = Vec3(
+    f0.moment.x - cfg.mTare.x,
+    f0.moment.y - cfg.mTare.y,
+    f0.moment.z - cfg.mTare.z - mzMoor,
+  )
+  val mNetB = rotT.mulVec(mNetW)
+
   val rhs0 = act0 * (f0.force.x - cfg.fTare.x - kXY * (st.cg.x - cfg.cgRef.x) - cXY * st.vel.x)
   val rhs1 = act1 * (f0.force.y - cfg.fTare.y - kXY * (st.cg.y - cfg.cgRef.y) - cXY * st.vel.y)
   val rhs2 = act2 * (f0.force.z - cfg.mass * cfg.gravity - cfg.fTare.z)
-  val rhs3 = act3 * (f0.moment.x - cfg.mTare.x - bGyro.x)
-  val rhs4 = act4 * (f0.moment.y - cfg.mTare.y - bGyro.y)
-  val rhs5 = act5 * (f0.moment.z - cfg.mTare.z - mzMoor - bGyro.z)
+  val rhs3 = act3 * (mNetB.x - bGyroB.x)
+  val rhs4 = act4 * (mNetB.y - bGyroB.y)
+  val rhs5 = act5 * (mNetB.z - bGyroB.z)
 
   val c0 = aCols(0); val c1 = aCols(1); val c2 = aCols(2)
   val c3 = aCols(3); val c4 = aCols(4); val c5 = aCols(5)
+  val c0mB = rotT.mulVec(c0.moment); val c1mB = rotT.mulVec(c1.moment); val c2mB = rotT.mulVec(c2.moment)
+  val c3mB = rotT.mulVec(c3.moment); val c4mB = rotT.mulVec(c4.moment); val c5mB = rotT.mulVec(c5.moment)
   val m = cfg.mass
   val sMat = Arr(
     Arr(
@@ -937,16 +938,16 @@ def hwTdSolveMotion6Dof[T: Float](
       act2 * act3 * c3.force.z, act2 * act4 * c4.force.z, act2 * act5 * c5.force.z,
     ),
     Arr(
-      act3 * act0 * c0.moment.x, act3 * act1 * c1.moment.x, act3 * act2 * c2.moment.x,
-      act3 * act3 * (ig00 + c3.moment.x) + (oneT - act3), act3 * act4 * (ig01 + c4.moment.x), act3 * act5 * (ig02 + c5.moment.x),
+      act3 * act0 * c0mB.x, act3 * act1 * c1mB.x, act3 * act2 * c2mB.x,
+      act3 * act3 * (ib.x + c3mB.x) + (oneT - act3), act3 * act4 * c4mB.x, act3 * act5 * c5mB.x,
     ),
     Arr(
-      act4 * act0 * c0.moment.y, act4 * act1 * c1.moment.y, act4 * act2 * c2.moment.y,
-      act4 * act3 * (ig01 + c3.moment.y), act4 * act4 * (ig11 + c4.moment.y) + (oneT - act4), act4 * act5 * (ig12 + c5.moment.y),
+      act4 * act0 * c0mB.y, act4 * act1 * c1mB.y, act4 * act2 * c2mB.y,
+      act4 * act3 * c3mB.y, act4 * act4 * (ib.y + c4mB.y) + (oneT - act4), act4 * act5 * c5mB.y,
     ),
     Arr(
-      act5 * act0 * c0.moment.z, act5 * act1 * c1.moment.z, act5 * act2 * c2.moment.z,
-      act5 * act3 * (ig02 + c3.moment.z), act5 * act4 * (ig12 + c4.moment.z), act5 * act5 * (ig22 + c5.moment.z) + (oneT - act5),
+      act5 * act0 * c0mB.z, act5 * act1 * c1mB.z, act5 * act2 * c2mB.z,
+      act5 * act3 * c3mB.z, act5 * act4 * c4mB.z, act5 * act5 * (ib.z + c5mB.z) + (oneT - act5),
     ),
   )
   val aSol = hwTdSolve6x6(sMat, Arr(rhs0, rhs1, rhs2, rhs3, rhs4, rhs5))
@@ -954,11 +955,11 @@ def hwTdSolveMotion6Dof[T: Float](
   val a0 = aSol(0); val a1 = aSol(1); val a2 = aSol(2)
   val a3 = aSol(3); val a4 = aSol(4); val a5 = aSol(5)
   val aLin = Vec3(a0, a1, a2)
-  val aAng = Vec3(a3, a4, a5)
+  val aAngB = Vec3(a3, a4, a5)
 
   val aReaction = c0 * a0 + c1 * a1 + c2 * a2 + c3 * a3 + c4 * a4 + c5 * a5
   val fTot = HwTdWrench(f0.force - aReaction.force, f0.moment - aReaction.moment)
-  (aLin, aAng, fTot)
+  (aLin, aAngB, fTot)
 }
 
 // ============================================================================
@@ -1033,6 +1034,8 @@ def hwTdAssembleAndSolvePhi[T: Float, N, NF, NW, P, S, C](
     grid, eta3D, phys.h, dims, pool, slots, coarse, brickDims, brickGeom, pose,
   )
   val (ap, actBuf, l0, rbMask0) = hwgBuildApplyAndMgL0(cd, dims)
+  // Unconditional 3-level coarsening keeps buffer shapes branch-free inside `@grad Solver.evolve`
+  // (avoids `if`-on-`Buf` SSA issues in `__bwd`); `hwgMgVcycle` still skips coarse levels when small.
   val l1 = hwgMgCoarsen(l0)
   val l2 = hwgMgCoarsen(l1)
   val l3 = hwgMgCoarsen(l2)
@@ -1068,13 +1071,19 @@ def hwTdSolveAddedMass[T: Float, N](
   computeA: T,
   aColsIn:  Arr[HwTdWrench[T], 6],
 ): Arr[HwTdWrench[T], 6] = {
+  val zeroT: T = 0.0
   val oneT: T = 1.0
   val keepPrev = oneT - computeA
+  val rot = quatToRot(st.quat)
   Solver.loop(aColsIn, 6) { (acc, j) =>
     val bitDiv = if (j == 0) { 1 } else if (j == 1) { 2 } else if (j == 2) { 4 } else if (j == 3) { 8 } else if (j == 4) { 16 } else { 32 }
     val db: T = dofBit(rigidCfg.dofMask, bitDiv)
     val modeAct = computeA * db
-    val rhsM = hwTdModalRhs(cd, actBuf, st.cg, j, modeAct)
+    val axX: T = select(j == 3, oneT, zeroT)
+    val axY: T = select(j == 4, oneT, zeroT)
+    val axZ: T = select(j == 5, oneT, zeroT)
+    val rotAxisW = rot.mulVec(Vec3(axX, axY, axZ))
+    val rhsM = hwTdModalRhs(cd, actBuf, st.cg, rotAxisW, j, modeAct)
     val psiJ = hwTdSolveLinear(ap, actBuf, l0._1, l0._2, rbMask0, l1._1, l1._2, l2._1, l2._2, l3._1, l3._2, rhsM, zeroN, pcgTol, phys.pcgMaxIt)
     val colW = hwTdModalWrench(grid, psiJ, cd, phys.rho, st.cg, modeAct, dims)
     val prevW = hwTdPickCol(acc, j)
@@ -1175,12 +1184,27 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
   val zV = Vec3(zeroT, zeroT, zeroT)
   val zW = HwTdWrench(zV, zV)
   val zCols = Arr(zW, zW, zW, zW, zW, zW)
+  val ax: T = dofBit(rigidCfg.dofMask, 1)
+  val ay: T = dofBit(rigidCfg.dofMask, 2)
+  val az: T = dofBit(rigidCfg.dofMask, 4)
+  val arx: T = dofBit(rigidCfg.dofMask, 8)
+  val ary: T = dofBit(rigidCfg.dofMask, 16)
+  val arz: T = dofBit(rigidCfg.dofMask, 32)
+
+  // Mask initial linear (world) and angular (body) velocities by `dofMask` before both RK2
+  // stages so nonzero initial velocities on locked axes never leak step-0 motion.
+  val v0 = Vec3(ax * st.vel.x, ay * st.vel.y, az * st.vel.z)
   val rotT0 = st.quat.toRotTranspose
-  val wb0 = rotT0.mulVec(st.omega)
+  val wb0Raw = rotT0.mulVec(st.omega)
+  val wb0 = Vec3(arx * wb0Raw.x, ary * wb0Raw.y, arz * wb0Raw.z)
+  val om0 = quatRotateVec(st.quat, wb0)
+  val st0 = Rigid6State(st.cg, st.quat, v0, om0, st.accEff, st.alphaBEff, st.limitHits)
   val qPred0 = quatNormalize(quatMul(st.quat, quatExpBody(wb0 * dt)))
 
-  val initRk = (u, st, u, zV, zV, zW, zCols)
-  val (_, stPred, kSumU, aLinSum, aAngSum, fTotSum, _) = Solver.loop(initRk, 2) { (rk, s) =>
+  // RK2 Heun inside `Solver.loop(2)`: `compA = (s == 0)` freezes added mass `A(t_n)` across
+  // the Stage-2 corrector (halving modal PCG solves per step).
+  val initRk = (u, st0, u, zV, zV, zW, zCols)
+  val (_, stPred, kSumU, aLinSum, aAngBSum, fTotSum, _) = Solver.loop(initRk, 2) { (rk, s) =>
     val (uStage, stStage, kAcc, aLAcc, aAAcc, fAcc, aColsCur) = rk
     val sF: T = s * oneT
     val tStage = t + sF * dt
@@ -1199,7 +1223,7 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
       grid, cdS, apS, actBufS, l0S, rbMask0S, l1S, l2S, l3S, zeroN,
       stStage, dims, phys, pcgTol, rigidCfg, compA, aColsCur,
     )
-    val (kSU, aSLin, aSAng, fSTot) = hwTdFinishStage[T, N, NF](
+    val (kSU, aSLin, aSAngB, fSTot) = hwTdFinishStage[T, N, NF](
       grid, fsGrid, sMaskS, uFilledS, uTargetS,
       eta3DS, phiS3DS, cdS, apS, actBufS, phiS,
       l0S, rbMask0S, l1S, l2S, l3S, zeroN,
@@ -1213,16 +1237,19 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
         Complex(ka.re * keepSt + ks.re, ka.im * keepSt + ks.im),
       )
     }.toBufs
+    val vPred1 = Vec3(ax * (v0.x + aSLin.x * dt), ay * (v0.y + aSLin.y * dt), az * (v0.z + aSLin.z * dt))
+    val wbPred1 = Vec3(arx * (wb0.x + aSAngB.x * dt), ary * (wb0.y + aSAngB.y * dt), arz * (wb0.z + aSAngB.z * dt))
+    val omPred1 = quatRotateVec(qPred0, wbPred1)
     val stNextStage = Rigid6State(
-      st.cg + st.vel * dt,
+      st.cg + v0 * dt,
       qPred0,
-      st.vel * compA + stStage.vel * keepSt + aSLin * (compA * dt),
-      st.omega * compA + stStage.omega * keepSt + aSAng * (compA * dt),
+      vPred1 * compA + stStage.vel * keepSt,
+      omPred1 * compA + stStage.omega * keepSt,
       aSLin,
-      aSAng,
+      aSAngB,
       st.limitHits,
     )
-    (uNextStage, stNextStage, kAccNext, aLAcc + aSLin, aAAcc + aSAng, fAcc + fSTot, aColsS)
+    (uNextStage, stNextStage, kAccNext, aLAcc + aSLin, aAAcc + aSAngB, fAcc + fSTot, aColsS)
   }
 
   val halfDt = halfT * dt
@@ -1230,30 +1257,26 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
     Complex(uc.re + halfDt * ks.re, uc.im + halfDt * ks.im)
   }.toBuf
 
-  val ax: T = dofBit(rigidCfg.dofMask, 1)
-  val ay: T = dofBit(rigidCfg.dofMask, 2)
-  val az: T = dofBit(rigidCfg.dofMask, 4)
-  val arx: T = dofBit(rigidCfg.dofMask, 8)
-  val ary: T = dofBit(rigidCfg.dofMask, 16)
-  val arz: T = dofBit(rigidCfg.dofMask, 32)
-
   val aLinAvg = aLinSum * halfT
-  val aAngAvg = aAngSum * halfT
-  val cgRaw = st.cg + (st.vel + stPred.vel) * halfDt
+  val aAngBAvg = aAngBSum * halfT
+  val cgRaw = st.cg + (v0 + stPred.vel) * halfDt
   val velRaw = Vec3(
-    ax * (st.vel.x + dt * aLinAvg.x),
-    ay * (st.vel.y + dt * aLinAvg.y),
-    az * (st.vel.z + dt * aLinAvg.z),
+    ax * (v0.x + dt * aLinAvg.x),
+    ay * (v0.y + dt * aLinAvg.y),
+    az * (v0.z + dt * aLinAvg.z),
   )
   val (cx, vx, hx) = hwTdClampAxis(cgRaw.x, rigidCfg.cgRef.x, velRaw.x, rigidCfg.posLim.x, ax)
   val (cy, vy, hy) = hwTdClampAxis(cgRaw.y, rigidCfg.cgRef.y, velRaw.y, rigidCfg.posLim.y, ay)
   val (cz, vz, hz) = hwTdClampAxis(cgRaw.z, rigidCfg.cgRef.z, velRaw.z, rigidCfg.posLim.z, az)
 
-  val wbPred = stPred.quat.toRotTranspose.mulVec(stPred.omega)
+  val wbPredRaw = stPred.quat.toRotTranspose.mulVec(stPred.omega)
+  val wbPred = Vec3(arx * wbPredRaw.x, ary * wbPredRaw.y, arz * wbPredRaw.z)
   val qNext = quatNormalize(quatMul(st.quat, quatExpBody((wb0 + wbPred) * halfDt)))
-  val omRaw = st.omega + aAngAvg * dt
-  val wbNext = qNext.toRotTranspose.mulVec(omRaw)
-  val wbMasked = Vec3(arx * wbNext.x, ary * wbNext.y, arz * wbNext.z)
+  val wbMasked = Vec3(
+    arx * (wb0.x + aAngBAvg.x * dt),
+    ary * (wb0.y + aAngBAvg.y * dt),
+    arz * (wb0.z + aAngBAvg.z * dt),
+  )
   val omNext = quatRotateVec(qNext, wbMasked)
 
   val stNext = Rigid6State(
@@ -1262,7 +1285,7 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
     Vec3(vx, vy, vz),
     omNext,
     aLinAvg,
-    aAngAvg,
+    aAngBAvg,
     st.limitHits + hx + hy + hz,
   )
   val fStep = fTotSum * halfT
@@ -1297,7 +1320,8 @@ def hwTdEvolveCore[T: Float, N, NF, NW, P, S, C](
   val zV = Vec3(zeroT, zeroT, zeroT)
   val zeroN = (0 until N).map { _ => zeroT }.toBuf
   val stInit: HwTdEvolveStateT[T, NF] = (u0, (rigid0, (t0, (0, (zV, (zV, (zV, zV)))))))
-  val invAvg: T = oneT / ((steps - avgStartStep) * oneT).max(oneT)
+  val avgStart = if (avgStartStep < 0) { 0 } else { avgStartStep }
+  val invAvg: T = oneT / ((steps - avgStart) * oneT).max(oneT)
 
   val (_, (rigEnd, (_, (_, (sumForce, (sumMoment, (sumMotSq, sumAccSq))))))) =
     Solver.evolve(stInit, steps, 12) { st =>
@@ -1306,7 +1330,7 @@ def hwTdEvolveCore[T: Float, N, NF, NW, P, S, C](
         grid, fsGrid, uCur, rigCur, tCur, wSig, dims, dt, phys, pcgTol, waves, rigidCfg, zeroN,
         pool, slots, coarse, brickDims, brickGeom, pivot, demiOff,
       )
-      val wAvg: T = select(stepIdx >= avgStartStep, oneT, zeroT)
+      val wAvg: T = select(stepIdx >= avgStart, oneT, zeroT)
       val rpyNext = quatToEulerZyx(rigNext.quat)
       val dHeave = rigNext.cg.z - rigid0.cg.z
       val motSq = Vec3(dHeave.sq, rpyNext.x.sq, rpyNext.y.sq)

@@ -180,7 +180,6 @@ _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
     "les": ("crates/lam-cfd/src",),
     "interfoam": ("crates/lam-cfd/src",),
     "seakeeping": ("crates/lam-seakeeping/src",),
-    "sk_ad": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
     "multi": ("crates/lam-cfd/src", "crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-seakeeping/src"),
 }

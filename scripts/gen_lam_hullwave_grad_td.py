@@ -229,7 +229,7 @@ def build_case(
 
     t0 = 0.05
     pcg_tol_64 = 1.0e-11
-    pcg_tol_32 = 2.0e-6
+    pcg_tol_32 = 1.0e-8
     pcg_max_it = 60
     pivot = np.array([0.0, 0.0, 0.0], dtype=np.float64)
     demi_off = 0.0
@@ -461,7 +461,7 @@ def main():
         True,   # 20: demiOff
     ]
     g3_f32_note = (
-        "F32 2-step coupled 6-DOF cut-cell HullWave Algorithm 10.1 + 4-level MG-PCG (tol=2e-6) "
+        "F32 2-step coupled 6-DOF cut-cell HullWave Algorithm 10.1 + 4-level MG-PCG (tol=1e-8) "
         "vs 64-bit C99 oracle (~1e-4 rel F32 accumulation across 2 RK2 steps)"
     )
     suite = [

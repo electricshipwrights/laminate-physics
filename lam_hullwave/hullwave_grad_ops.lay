@@ -1531,11 +1531,12 @@ def hwgBuildApplyAndMgL0[T: Float, N](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val negOneT: T = -1.0
+  val epsDiag: T = selectPrec(1.0e-12, 1.0e-24)
   val (cXsBuf, cYsBuf, cX, cY, cZ, diagInfo, rbMask0) = View.map(0 until N, cd) { (idx, c) =>
     val ac = c.act
     val offSum = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im
     val rawDiag = offSum + c.dex
-    val dexSafe = select(rawDiag > 1.0e-24, c.dex, 1.0e-24)
+    val dexSafe = select(rawDiag > epsDiag, c.dex, epsDiag)
     val diagAct = offSum + dexSafe
     val invD = ac * (oneT / diagAct) + (oneT - ac) * oneT
     val dexL0 = ac * dexSafe + (oneT - ac) * oneT

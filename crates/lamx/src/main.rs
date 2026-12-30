@@ -610,10 +610,10 @@ enum HullwaveCmd {
         /// Evaluate Revolve `@grad` reverse-mode gradients wrt two-level `SDFBrick`.
         #[arg(long)]
         grad: bool,
-        /// Optional timeseries `.table.json` output path (incompatible with `--grad` / `--f32`).
+        /// Optional timeseries `.table.json` output path (incompatible with `--grad`).
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Optional timeseries `.csv` output path (incompatible with `--grad` / `--f32`).
+        /// Optional timeseries `.csv` output path (incompatible with `--grad`).
         #[arg(long)]
         csv: Option<PathBuf>,
     },
@@ -3012,9 +3012,9 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             out,
             csv,
         } => {
-            if (out.is_some() || csv.is_some()) && (grad || use_f32) {
+            if (out.is_some() || csv.is_some()) && grad {
                 return Err(
-                    "`--out`/`--csv` timeseries export uses `hw_grad_td_step_f64` and is incompatible with `--grad` or `--f32`"
+                    "`--out`/`--csv` timeseries export uses step-by-step rollout and is incompatible with `--grad`"
                         .to_string(),
                 );
             }
@@ -3314,6 +3314,8 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     ..LbfgsConfig::default()
                 },
             };
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+            let solver = HullwaveGradSolver::new(&rt)?;
             let (opt_brick, report) = solver.optimize_hull_shape(&tank, &art, &opt_cfg)?;
             let brick_json = match &out {
                 Some(p) => Some(opt_brick.write_laminate(p)?),
