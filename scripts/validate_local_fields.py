@@ -76,9 +76,16 @@ from validate_literature_viscous import (
 )
 from validate_viscous_hydrofoil import (
     PRGH_3D_STAGE,
+    PRGH_3D_STRETCHED_STAGE,
     _ensure_if6,
+    _ensure_if6_stretched,
     _ensure_pipeline,
     _run_if6_diag,
+    _sdf_stretched_geom_2d,
+    _stretched_sponge_bc,
+    _wall_bounded_stretched_axis,
+    make_foil_chord_axis,
+    make_stretched_grid_3d,
     naca4_sdf_2d,
     sdf_face_openings,
 )
@@ -503,6 +510,38 @@ def _naca0012_surface_point_and_normal(
     return wx, wz, nx_w, nz_w
 
 
+def trilinear_sample_fluid(
+    field: np.ndarray,
+    phi_field: np.ndarray,
+    cx: np.ndarray,
+    cy: np.ndarray,
+    cz: np.ndarray,
+    x: float,
+    y: float,
+    z: float,
+) -> float:
+    """Fluid-only (`phi > 0`) trilinear interpolation preventing zeroed solid-cell values from polluting surface taps."""
+    nx, ny, nz = field.shape
+    ix = int(np.clip(np.searchsorted(cx, x) - 1, 0, nx - 2))
+    iy = int(np.clip(np.searchsorted(cy, y) - 1, 0, ny - 2))
+    iz = int(np.clip(np.searchsorted(cz, z) - 1, 0, nz - 2))
+    tx = float(np.clip((x - cx[ix]) / max(cx[ix + 1] - cx[ix], 1.0e-12), 0.0, 1.0))
+    ty = float(np.clip((y - cy[iy]) / max(cy[iy + 1] - cy[iy], 1.0e-12), 0.0, 1.0))
+    tz = float(np.clip((z - cz[iz]) / max(cz[iz + 1] - cz[iz], 1.0e-12), 0.0, 1.0))
+    val = 0.0
+    w_tot = 0.0
+    for dx_i, wx in ((0, 1.0 - tx), (1, tx)):
+        for dy_i, wy in ((0, 1.0 - ty), (1, ty)):
+            for dz_i, wz in ((0, 1.0 - tz), (1, tz)):
+                if phi_field[ix + dx_i, iy + dy_i, iz + dz_i] > 0.0:
+                    w = wx * wy * wz
+                    val += w * float(field[ix + dx_i, iy + dy_i, iz + dz_i])
+                    w_tot += w
+    if w_tot > 1.0e-12:
+        return val / w_tot
+    return trilinear_sample(field, cx, cy, cz, x, y, z)
+
+
 def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
     print("\n" + "=" * 78)
     print("B3-2: 2D NACA 0012 Surface Cp(x/c) [L3] vs NASA TMR Ladson & Drag Split [L2]")
@@ -513,38 +552,47 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
     U = 6.0  # Re_c = 3.0e6
     rho = 1000.0
     q_inf = 0.5 * rho * U * U
-    c_cells = 48
-    dx = chord / c_cells
-    nx, ny, nz = int(round(6.0 * c_cells)), 4, int(round(5.0 * c_cells))
-    dims = (nx, ny, nz)
+    c_dz, c_dx_le, c_dx_te, c_dx_mid = 96, 144, 80, 64
+    dz_fine = chord / c_dz
+    dx_le = chord / c_dx_le
+    dx_te = chord / c_dx_te
+    dx_mid = chord / c_dx_mid
+    ny = 4
+    dy = chord / 48.0
+    cx, wx, _ = make_foil_chord_axis(
+        -0.27 * chord, -0.18 * chord, dx_le,
+        0.65 * chord, 0.78 * chord, dx_te,
+        lo_target=-2.2 * chord, hi_target=4.0 * chord,
+        dx_mid_max=dx_mid, r_mid=1.14, max_ratio=1.15, align_mult=16,
+    )
+    cz, wz = _wall_bounded_stretched_axis(
+        -5.0 * chord, 5.0 * chord, -0.10 * chord, 0.16 * chord,
+        dz_fine, 30, 30, max_ratio=1.15, snap_face=0.0,
+    )
+    cy = (np.arange(ny, dtype=np.float64) + 0.5) * dy
+    wy = np.full(ny, dy, dtype=np.float64)
+    dims = (len(cx), ny, len(cz))
+    nx, _, nz = dims
     n_cells = nx * ny * nz
-    dt = 0.35 * dx / U
+    dx_min = float(min(np.min(wx), dz_fine))
+    dt = 0.22 * dx_min / U
     n_steps = int(round(8.0 * chord / (U * dt)))
-    qS = q_inf * chord * (ny * dx)
-    x_qc, z_qc = 2.0 * chord, 0.5 * nz * dx
-    cx = (np.arange(nx, dtype=np.float64) + 0.5) * dx
-    cy = (np.arange(ny, dtype=np.float64) + 0.5) * dx
-    cz = (np.arange(nz, dtype=np.float64) + 0.5) * dx
-    X2, Z2 = np.meshgrid(cx, cz, indexing="ij")
+    qS = q_inf * chord * (ny * dy)
+    x_qc, z_qc = 0.0, 0.0
 
-    sp_in, sp_out = max(8, c_cells // 3), max(16, (2 * c_cells) // 3)
-    bc = np.zeros(dims, dtype=np.float32)
-    for i in range(nx):
-        if i < sp_in:
-            bc[i, :, :] = ((sp_in - i) / float(sp_in)) ** 2 * 0.65
-        elif i >= nx - sp_out:
-            bc[i, :, :] = ((i - (nx - sp_out) + 1) / float(sp_out)) ** 2 * 0.65
+    bc = _stretched_sponge_bc(cx, dims, x_in_end=-1.25 * chord, x_out_start=2.25 * chord)
     bc[:, :, 0] = -1.0
     bc[:, :, -1] = -1.0
     fl = (bc > -0.5).astype(np.float32)
-    tail = np.array([nx, ny, nz, dt, dx, U, 0.0, 0.78, 0.58], dtype=np.float32)
+    _, dxyz = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
+    tail = np.array([nx, ny, nz, dt, dz_fine, U, 0.0, 0.78, 0.58], dtype=np.float32)
 
-    ddir = _ensure_if6(lam_bin, work_dir)
+    ddir = _ensure_if6_stretched(lam_bin, work_dir)
     pdir = _ensure_pipeline(
         lam_bin,
         work_dir,
-        f"pipe_local_2d_c{c_cells}_sst_mg",
-        f"if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,{PRGH_3D_STAGE},if5_sdf_vel_correct:1",
+        f"pipe_local_s2d_c{c_dz}_{nx}x{nz}_sst_mg",
+        f"if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,{PRGH_3D_STRETCHED_STAGE},if5_sdf_stretched_vel_correct:1",
         n_cells,
     )
 
@@ -553,26 +601,21 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
         ("alpha10", 10.0, "Re=3 million, alpha=10.0130, fixed transition", 1.078, 0.0124),
     ]
     out_cases = {}
-    probe_d = 1.35 * dx
+    probe_d = 1.0 * dz_fine
     for tag, alpha, lad_key, cl_efd, cd_efd in cases:
-        def phi_at(off, a=alpha):
-            d2 = naca4_sdf_2d(X2 + off[0] * dx, Z2 + off[2] * dx, 0.0, 0.0, 0.12, chord, a, x_qc, z_qc)
-            return np.broadcast_to(d2[:, None, :], dims)
-
-        phi = phi_at((0.0, 0.0, 0.0))
-        sig = np.clip(0.5 - phi / (2.0 * 0.65 * dx), 0.0, 1.0)
-        chi = (sig * sig * (3.0 - 2.0 * sig) * fl).astype(np.float32)
-        ops = sdf_face_openings(phi_at, dx, bc=bc).astype(np.float32)
-        st0 = np.zeros(dims + (15,), dtype=np.float32)
+        phi3, chi3, ops3 = _sdf_stretched_geom_2d(cx, wx, cz, wz, ny, dy, bc, 0.0, 0.0, 0.12, chord, alpha, x_qc, z_qc, 0.65)
+        st0 = np.zeros(dims + (18,), dtype=np.float32)
         st0[..., 0] = fl
         st0[..., 1] = 1.0e-5 * fl
         st0[..., 2] = -1.0e-3
         st0[..., 3] = bc
-        st0[..., 4] = phi.astype(np.float32)
-        st0[..., 5] = chi
+        st0[..., 4] = phi3
+        st0[..., 5] = chi3
         st0[..., 6] = U * fl
-        st0[..., 12:15] = ops
-        st0 = apply_solid_vel_init(st0, dx)
+        st0[..., 12:15] = ops3
+        st0[..., 15:18] = dxyz
+        solid = st0[..., 4] <= 0.0
+        st0[..., 6][solid] = 0.0
 
         in_p = os.path.join(pdir, f"in_local_naca0012_{tag}.bin")
         out_p = os.path.join(pdir, f"out_local_naca0012_{tag}.bin")
@@ -582,7 +625,7 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
         t0 = time.perf_counter()
         subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], check=True, capture_output=True)
         wall_s = time.perf_counter() - t0
-        st = np.fromfile(out_p, dtype=np.float32).reshape(dims + (15,))
+        st = np.fromfile(out_p, dtype=np.float32).reshape(dims + (18,))
         if not np.all(np.isfinite(st)):
             raise RuntimeError(f"naca0012 {tag} produced non-finite state")
 
@@ -596,10 +639,11 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
         cd_v = float(fx_v / qS)
         cd_p = cd - cd_v
 
-        # Span-averaged 2D pressure field p(x, z)
+        # Span-averaged 2D fluid-only pressure field p(x, z)
         p_field = st[..., 9].astype(np.float64)
+        phi_field = st[..., 4].astype(np.float64)
         y_mid = float(np.mean(cy))
-        p_inf = trilinear_sample(p_field, cx, cy, cz, 0.70 * chord, y_mid, z_qc)
+        p_inf = trilinear_sample_fluid(p_field, phi_field, cx, cy, cz, -1.0 * chord, y_mid, z_qc)
 
         # Ladson 45-tap ordering: lower surface TE->LE (index 0..idx_le) then upper surface LE->TE
         taps = cp_sets[lad_key]
@@ -611,8 +655,8 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
             xc = float(tp["x_over_c"])
             cp_efd = float(tp["cp"])
             side = -1 if idx < idx_le else +1
-            wx, wz, nx_w, nz_w = _naca0012_surface_point_and_normal(xc, side, chord, alpha, x_qc, z_qc)
-            p_loc = trilinear_sample(p_field, cx, cy, cz, wx + probe_d * nx_w, y_mid, wz + probe_d * nz_w)
+            wx_p, wz_p, nx_w, nz_w = _naca0012_surface_point_and_normal(xc, side, chord, alpha, x_qc, z_qc)
+            p_loc = trilinear_sample_fluid(p_field, phi_field, cx, cy, cz, wx_p + probe_d * nx_w, y_mid, wz_p + probe_d * nz_w)
             cp_pred = (p_loc - p_inf) / q_inf
             cp_all_pred.append(cp_pred)
             cp_all_efd.append(cp_efd)
@@ -659,7 +703,7 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
             "taps": sampled_taps,
         }
 
-    return {"c_cells": c_cells, "grid": f"{nx}x{ny}x{nz}", "Re_c": 3.0e6, "cases": out_cases}
+    return {"c_cells": c_dz, "grid": f"{nx}x{ny}x{nz}", "Re_c": 3.0e6, "cases": out_cases}
 
 
 # =============================================================================
