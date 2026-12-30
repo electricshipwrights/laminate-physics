@@ -1380,16 +1380,16 @@ def registry_problems() -> list[str]:
                                 )
             elif manifest is not None:
                 problems.append(f"{CALIBRATION_MANIFEST} root must be a JSON object")
-        # Validate any experimental_uncertainty (E1) blocks present in validation/literature/*.json
-        import vv_uq_ensemble as _uq
-
+        # Validate any experimental_uncertainty (E1) blocks present in validation/literature/*.json (pure stdlib)
         for fname in lit_files:
+            rel_lit = f"validation/literature/{fname}"
             try:
-                lit_obj = _load(f"validation/literature/{fname}")
-            except (OSError, ValueError):
+                lit_obj = _load(rel_lit)
+            except (OSError, ValueError) as e:
+                problems.append(f"{rel_lit} could not be parsed: {e}")
                 continue
             if isinstance(lit_obj, dict) and "experimental_uncertainty" in lit_obj:
-                problems.extend(_uq.validate_e1_block(lit_obj, f"validation/literature/{fname}"))
+                problems.extend(reg.validate_e1_block(lit_obj, rel_lit))
     return problems
 
 

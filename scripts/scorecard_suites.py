@@ -398,8 +398,68 @@ def _fn_tag(fn: float) -> str:
 _E1_CACHE: dict[tuple[str, str], dict] = {}
 
 
-def _e1_val(ctx: Ctx, lit_file: str, quantity: str, mode: str = "rel") -> float | None:
-    """Read 95% combined experimental uncertainty E1 from `validation/literature/<lit_file>`."""
+def validate_e1_block(data: dict, filename: str = "") -> list[str]:
+    """Validate optional top-level `experimental_uncertainty` block in a literature JSON (pure stdlib)."""
+    if "experimental_uncertainty" not in data:
+        return []
+    prefix = f"{filename}: " if filename else ""
+    eu = data["experimental_uncertainty"]
+    problems: list[str] = []
+    if not isinstance(eu, dict):
+        return [f"{prefix}experimental_uncertainty must be a JSON object"]
+    if eu.get("schema") != 1 or isinstance(eu.get("schema"), bool):
+        problems.append(f"{prefix}experimental_uncertainty.schema must be 1, got {eu.get('schema')!r}")
+    conf = eu.get("confidence_level")
+    if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not (0.5 <= float(conf) < 1.0):
+        problems.append(f"{prefix}experimental_uncertainty.confidence_level must be in [0.5, 1.0), got {conf!r}")
+    if not isinstance(eu.get("source_note"), str) or not eu["source_note"].strip():
+        problems.append(f"{prefix}experimental_uncertainty.source_note must be a non-empty string")
+    qs = eu.get("quantities")
+    if not isinstance(qs, dict) or not qs:
+        problems.append(f"{prefix}experimental_uncertainty.quantities must be a non-empty object")
+        return problems
+    for qname, q in qs.items():
+        if not isinstance(q, dict):
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} must be an object")
+            continue
+        has_rel = all(k in q for k in ("random_rel", "bias_rel", "combined_rel"))
+        has_abs = all(k in q for k in ("random_abs", "bias_abs", "combined_abs"))
+        if not (has_rel or has_abs):
+            problems.append(
+                f"{prefix}experimental_uncertainty.quantities.{qname} must specify either "
+                "(random_rel, bias_rel, combined_rel) or (random_abs, bias_abs, combined_abs)"
+            )
+            continue
+        for kind_keys in (("random_rel", "bias_rel", "combined_rel"), ("random_abs", "bias_abs", "combined_abs")):
+            if not all(k in q for k in kind_keys):
+                continue
+            r_v, b_v, c_v = (q[k] for k in kind_keys)
+            if not all(
+                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) >= 0.0
+                for v in (r_v, b_v, c_v)
+            ):
+                problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} values must be finite >= 0")
+                continue
+            rss = math.hypot(float(r_v), float(b_v))
+            if abs(float(c_v) - rss) > max(1e-6, 0.05 * max(rss, 1e-12)):
+                problems.append(
+                    f"{prefix}experimental_uncertainty.quantities.{qname} combined ({c_v}) "
+                    f"inconsistent with hypot(random={r_v}, bias={b_v})={rss:.5g}"
+                )
+        n_rep = q.get("n_replicates")
+        if n_rep is not None and (isinstance(n_rep, bool) or not isinstance(n_rep, int) or n_rep < 1):
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.n_replicates must be int >= 1 or null")
+        if not isinstance(q.get("source_note"), str) or not q["source_note"].strip():
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.source_note must be a non-empty string")
+    return problems
+
+
+def _e1_val(ctx: Ctx, lit_file: str, quantity: str, mode: str = "rel", ref: float | None = None) -> float | None:
+    """Read 95% combined experimental uncertainty E1 from `validation/literature/<lit_file>`.
+
+    When `mode` (`"rel"` or `"abs"`) differs from what the dataset stores, converts via `abs(ref)`
+    when `ref` is supplied (`combined_abs / abs(ref)` or `combined_rel * abs(ref)`).
+    """
     key = (ctx.root, lit_file)
     eu = _E1_CACHE.get(key)
     if eu is None:
@@ -413,9 +473,20 @@ def _e1_val(ctx: Ctx, lit_file: str, quantity: str, mode: str = "rel") -> float 
     q = (eu.get("quantities") or {}).get(quantity)
     if not isinstance(q, dict):
         return None
-    field = "combined_rel" if mode == "rel" else "combined_abs"
-    val = q.get(field)
-    return float(val) if isinstance(val, (int, float)) else None
+    primary = "combined_rel" if mode == "rel" else "combined_abs"
+    val = q.get(primary)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    if ref is not None and math.isfinite(float(ref)):
+        if mode == "rel" and abs(float(ref)) > 1e-30:
+            alt = q.get("combined_abs")
+            if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+                return float(alt) / abs(float(ref))
+        elif mode == "abs":
+            alt = q.get("combined_rel")
+            if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+                return float(alt) * abs(float(ref))
+    return None
 
 
 def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -486,7 +557,7 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield absolute(f"hullwave.npl4b_cat.{cfg}.sink.{tag}",
                            f"Southampton NPL 4b catamaran ({s_lbl}) sinkage / T (%) at Fn = {fn:g}",
                            row["sink_pct_T_pred"], row["sink_pct_T_efd"], units="% T", solver="hullwave",
-                           e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "sinkage_pct_T", mode="abs"))
+                           e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "sinkage_pct_T", mode="abs", ref=row["sink_pct_T_efd"]))
             yield absolute(f"hullwave.npl4b_cat.{cfg}.trim.{tag}",
                            f"Southampton NPL 4b catamaran ({s_lbl}) trim at Fn = {fn:g}",
                            row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave",
@@ -581,7 +652,7 @@ def hullwave_cad_seakeeping(raw: dict, ctx: Ctx) -> Iterator[Check]:
     roll = raw.get("test_c2_dtmb5415_roll_decay")
     if roll:
         yield rel("dtmb5415.roll_period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_sim_s"], roll["T_phi_efd_s"], t["period_rel"], units="s", solver="hullwave",
-                  val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s"), target_source="scorecard_targets.period_rel")
+                  val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_s"]), target_source="scorecard_targets.period_rel")
     kcs = raw.get("test_c1_kcs_case_2_10")
     if kcs:
         rao_t = dict(target=t["motion_rao_rel"], solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
@@ -626,20 +697,17 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
         ar = w["AR"]
         yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
                   ref=REF_ANALYTIC, solver="interfoam", target_source=src + "helmbold_wing_cl_rel")
-    e1_amc_cl = _e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CL")
-    e1_amc_cm = _e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CM")
-    e1_amc_cd = _e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CD")
     for grid, sec in sorted((raw.get("amc0009") or {}).items()):
         for row in sec.get("points", []):
             a = row["alpha_deg"]
             tag = f"amc0009.{grid}.a{a:g}"
             head = f"AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = {a:g}°, {sec['c_mean_cells']:g} cells per mean chord:"
             yield rel(f"{tag}.cl", f"{head} C_L", row["CL"], row["CL_efd"], g["amc_naca0009_cl_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
-                      e1_uncert=e1_amc_cl, target_source=src + "amc_naca0009_cl_rel")
+                      e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CL", ref=row["CL_efd"]), target_source=src + "amc_naca0009_cl_rel")
             yield rel(f"{tag}.cm", f"{head} C_M", row["CM"], row["CM_efd"], g["amc_naca0009_cm_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
-                      e1_uncert=e1_amc_cm, target_source=src + "amc_naca0009_cm_rel")
+                      e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CM", ref=row["CM_efd"]), target_source=src + "amc_naca0009_cm_rel")
             yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
-                      val_tier=VAL_TIER_BENCHMARK, e1_uncert=e1_amc_cd, target_source="scorecard_targets.resistance_rel")
+                      val_tier=VAL_TIER_BENCHMARK, e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CD", ref=row["CD_efd"]), target_source="scorecard_targets.resistance_rel")
     for row in ((raw.get("freesurface") or {}).get("depths") or [])[1:]:  # the first depth (h/c = 2.5) is the deep reference the ratio is formed against
         h = row["h_over_c"]
         yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
@@ -930,7 +998,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"simman.{tag}.mz", f"{head} yaw moment", row["MZ_body_Nm"], row["MZ_efd_Nm"], units="N·m", **force_t)
         roll = dr["dtmb5415_roll_decay"]
         yield rel("dtmb5415.roll.period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_pred_s"], roll["T_phi_efd_wet_scaled_s"], t["period_rel"], units="s",
-                  solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s"), target_source="scorecard_targets.period_rel")
+                  solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_wet_scaled_s"]), target_source="scorecard_targets.period_rel")
         yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping", val_split=SPLIT_CALIBRATION,
                    e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_damping_zeta"))
         onrt = dr["onrt_5613"]

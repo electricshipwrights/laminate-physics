@@ -50,7 +50,7 @@ if SCRIPT_DIR not in sys.path:
 # ============================================================================
 
 def norm_ppf(p: float) -> float:
-    """Inverse standard normal CDF (Acklam's rational approximation, |err| < 1.15e-9)."""
+    """Inverse standard normal CDF (Acklam's rational approximation, relative error < 1.15e-9)."""
     if not (0.0 < p < 1.0):
         raise ValueError(f"norm_ppf requires 0 < p < 1, got {p}")
     a = (
@@ -128,6 +128,8 @@ class InputParam:
     def __post_init__(self) -> None:
         if self.dist not in ("normal", "uniform", "lognormal"):
             raise ValueError(f"Unsupported distribution {self.dist!r} for {self.name}")
+        if not (math.isfinite(self.p1) and math.isfinite(self.p2)):
+            raise ValueError(f"Parameters must be finite for {self.name}, got ({self.p1}, {self.p2})")
         if self.dist == "normal" and self.p2 <= 0.0:
             raise ValueError(f"Normal std must be > 0 for {self.name}, got {self.p2}")
         if self.dist == "uniform" and self.p2 <= self.p1:
@@ -343,57 +345,7 @@ def validation_metric(
 # 2. Standardized `experimental_uncertainty` ($E_1$) Schema Loader & Validator
 # ============================================================================
 
-def validate_e1_block(data: dict[str, Any], filename: str = "") -> list[str]:
-    """Validate optional top-level `experimental_uncertainty` block in a literature JSON."""
-    if "experimental_uncertainty" not in data:
-        return []
-    prefix = f"{filename}: " if filename else ""
-    eu = data["experimental_uncertainty"]
-    problems: list[str] = []
-    if not isinstance(eu, dict):
-        return [f"{prefix}experimental_uncertainty must be a JSON object"]
-    if eu.get("schema") != 1:
-        problems.append(f"{prefix}experimental_uncertainty.schema must be 1, got {eu.get('schema')!r}")
-    conf = eu.get("confidence_level")
-    if not isinstance(conf, (int, float)) or not (0.5 <= float(conf) < 1.0):
-        problems.append(f"{prefix}experimental_uncertainty.confidence_level must be in [0.5, 1.0), got {conf!r}")
-    if not isinstance(eu.get("source_note"), str) or not eu["source_note"].strip():
-        problems.append(f"{prefix}experimental_uncertainty.source_note must be a non-empty string")
-    qs = eu.get("quantities")
-    if not isinstance(qs, dict) or not qs:
-        problems.append(f"{prefix}experimental_uncertainty.quantities must be a non-empty object")
-        return problems
-    for qname, q in qs.items():
-        if not isinstance(q, dict):
-            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} must be an object")
-            continue
-        has_rel = all(k in q for k in ("random_rel", "bias_rel", "combined_rel"))
-        has_abs = all(k in q for k in ("random_abs", "bias_abs", "combined_abs"))
-        if not (has_rel or has_abs):
-            problems.append(
-                f"{prefix}experimental_uncertainty.quantities.{qname} must specify either "
-                "(random_rel, bias_rel, combined_rel) or (random_abs, bias_abs, combined_abs)"
-            )
-            continue
-        for kind_keys in (("random_rel", "bias_rel", "combined_rel"), ("random_abs", "bias_abs", "combined_abs")):
-            if not all(k in q for k in kind_keys):
-                continue
-            r_v, b_v, c_v = (q[k] for k in kind_keys)
-            if not all(isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) >= 0.0 for v in (r_v, b_v, c_v)):
-                problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} values must be finite >= 0")
-                continue
-            rss = math.hypot(float(r_v), float(b_v))
-            if abs(float(c_v) - rss) > max(1e-3, 0.05 * max(rss, 1e-12)):
-                problems.append(
-                    f"{prefix}experimental_uncertainty.quantities.{qname} combined ({c_v}) "
-                    f"inconsistent with hypot(random={r_v}, bias={b_v})={rss:.5g}"
-                )
-        n_rep = q.get("n_replicates")
-        if n_rep is not None and (not isinstance(n_rep, int) or n_rep < 1):
-            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.n_replicates must be int >= 1 or null")
-        if not isinstance(q.get("source_note"), str) or not q["source_note"].strip():
-            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.source_note must be a non-empty string")
-    return problems
+from scorecard_suites import validate_e1_block  # noqa: E402
 
 
 def load_e1_uncertainty(lit_path: str, quantity: str) -> dict[str, Any] | None:
@@ -536,7 +488,10 @@ def _run_sp_metal(build_dir: str, speeds: list[SpHullSpeedC], prop: SpPropCurveC
     m_sig = re.search(r"lam_hydro__self_propulsion__sp_operating_point_f64_metal_run\(([^)]+)\)", body)
     if not m_sig:
         raise RuntimeError("Could not parse Metal runner signature for sp_operating_point_f64")
-    prop_ty = re.search(r"(\w+)\s+in_prop", m_sig.group(1)).group(1)
+    m_prop = re.search(r"(\w+)\s+in_prop", m_sig.group(1))
+    if not m_prop:
+        raise RuntimeError("Could not parse in_prop type for sp_operating_point_f64")
+    prop_ty = m_prop.group(1)
     pso_init = "\n".join(
         f'        id<MTLFunction> fn_{i} = [lib newFunctionWithName:@"{nm}"]; if (!fn_{i}) return 9;'
         f' psos[{i}] = [dev newComputePipelineStateWithFunction:fn_{i} error:&err]; if (!psos[{i}]) return 10;'
@@ -615,7 +570,10 @@ int main(int argc, char** argv) {{
     with open(pr_p, "wb") as f:
         f.write(bytes(prop))
     txt = subprocess.check_output([exe, sp_p, pr_p, out_p, str(nv)], text=True)
-    gpu_ms = float(re.search(r"GPU_MS=([0-9.]+)", txt).group(1))
+    m_ms = re.search(r"GPU_MS=([0-9.]+)", txt)
+    if not m_ms:
+        raise RuntimeError(f"Unexpected Metal runner output: {txt!r}")
+    gpu_ms = float(m_ms.group(1))
     arr = np.fromfile(out_p, dtype=np.float64).reshape(nv, 16)
     return arr, gpu_ms
 
@@ -700,11 +658,16 @@ def run_benchmark_jbc_self_prop(
         used_backend = "c"
         gpu_ms = None
         gpu_c_max_diff = None
-        if backend == "metal":
-            gpu_mat, gpu_ms = _run_sp_metal(dir_fwd, speeds_lhs, prop)
-            gpu_c_max_diff = float(np.max(np.abs(gpu_mat - c_mat)))
-            ens_mat = gpu_mat
-            used_backend = "metal"
+        if backend in ("metal", "auto"):
+            try:
+                gpu_mat, gpu_ms = _run_sp_metal(dir_fwd, speeds_lhs, prop)
+                gpu_c_max_diff = float(np.max(np.abs(gpu_mat - c_mat)))
+                ens_mat = gpu_mat
+                used_backend = "metal"
+            except (subprocess.CalledProcessError, RuntimeError):
+                if backend == "metal":
+                    raise
+                ens_mat = c_mat
         else:
             ens_mat = c_mat
 
@@ -755,9 +718,9 @@ def run_benchmark_jbc_self_prop(
             grads_ad = vjp_for_field(field_name)
             grads_fd = fd_for_field(col_idx)
             for pname in grads_ad:
-                denom = max(abs(grads_fd[pname]), 1e-6)
-                rel_d = abs(grads_ad[pname] - grads_fd[pname]) / denom
-                if abs(grads_fd[pname]) > 1e-9:
+                if max(abs(grads_ad[pname]), abs(grads_fd[pname])) > 1e-6:
+                    denom = abs(grads_fd[pname]) if abs(grads_fd[pname]) > 1e-6 else 1.0
+                    rel_d = abs(grads_ad[pname] - grads_fd[pname]) / denom
                     max_grad_fd_rel_err = max(max_grad_fd_rel_err, rel_d)
             ranking = rank_sensitivities_first_order(grads_ad, params, X, y_samples)
             first_order_std = ranking[0]["first_order_total_std"] if ranking else 0.0
@@ -923,8 +886,11 @@ def _run_strip_metal_ensemble(
     if not m_sig:
         raise RuntimeError("Could not parse Metal runner signature for strip_rao_6dof_f64")
     sig_args = m_sig.group(1)
-    hyd_ty = re.search(r"(\w+)\s+in_hydro", sig_args).group(1)
-    ves_ty = re.search(r"(\w+)\s+in_vessel", sig_args).group(1)
+    m_hyd = re.search(r"(\w+)\s+in_hydro", sig_args)
+    m_ves = re.search(r"(\w+)\s+in_vessel", sig_args)
+    if not m_hyd or not m_ves:
+        raise RuntimeError("Could not parse in_hydro / in_vessel types for strip_rao_6dof_f64")
+    hyd_ty, ves_ty = m_hyd.group(1), m_ves.group(1)
     pso_init = "\n".join(
         f'        id<MTLFunction> fn_{i} = [lib newFunctionWithName:@"{nm}"]; if (!fn_{i}) return 9;'
         f' psos[{i}] = [dev newComputePipelineStateWithFunction:fn_{i} error:&err]; if (!psos[{i}]) return 10;'
@@ -1035,7 +1001,10 @@ int main(int argc, char** argv) {{
     with open(q_p, "wb") as f:
         f.write(bytes((StripWaveQueryC * n_ens)(*queries)))
     txt = subprocess.check_output([exe, sta_p, hyd_p, ves_p, q_p, out_p, str(ns), str(n_ens)], text=True)
-    gpu_ms = float(re.search(r"GPU_MS=([0-9.]+)", txt).group(1))
+    m_ms = re.search(r"GPU_MS=([0-9.]+)", txt)
+    if not m_ms:
+        raise RuntimeError(f"Unexpected Metal runner output: {txt!r}")
+    gpu_ms = float(m_ms.group(1))
     arr = np.fromfile(out_p, dtype=np.float64).reshape(n_ens, 16)
     return arr, gpu_ms
 
@@ -1176,11 +1145,16 @@ def run_benchmark_journee_strip(
         used_backend = "c"
         gpu_ms = None
         gpu_c_max_diff = None
-        if backend == "metal":
-            gpu_mat, gpu_ms = _run_strip_metal_ensemble(dir_rao, stations, hydros_lhs, vessels_lhs, queries_lhs)
-            gpu_c_max_diff = float(np.max(np.abs(gpu_mat - c_mat)))
-            ens_mat = gpu_mat
-            used_backend = "metal"
+        if backend in ("metal", "auto"):
+            try:
+                gpu_mat, gpu_ms = _run_strip_metal_ensemble(dir_rao, stations, hydros_lhs, vessels_lhs, queries_lhs)
+                gpu_c_max_diff = float(np.max(np.abs(gpu_mat - c_mat)))
+                ens_mat = gpu_mat
+                used_backend = "metal"
+            except (subprocess.CalledProcessError, RuntimeError):
+                if backend == "metal":
+                    raise
+                ens_mat = c_mat
         else:
             ens_mat = c_mat
 
@@ -1251,8 +1225,9 @@ def run_benchmark_journee_strip(
             grads_ad = vjp_for_field(field_name)
             grads_fd = fd_for_col(col_idx)
             for pname in grads_ad:
-                if abs(grads_fd[pname]) > 1e-6:
-                    rel_d = abs(grads_ad[pname] - grads_fd[pname]) / abs(grads_fd[pname])
+                if max(abs(grads_ad[pname]), abs(grads_fd[pname])) > 1e-6:
+                    denom = abs(grads_fd[pname]) if abs(grads_fd[pname]) > 1e-6 else 1.0
+                    rel_d = abs(grads_ad[pname] - grads_fd[pname]) / denom
                     max_grad_fd_rel_err = max(max_grad_fd_rel_err, rel_d)
             ranking = rank_sensitivities_first_order(grads_ad, params, X, y_samples)
             first_order_std = ranking[0]["first_order_total_std"] if ranking else 0.0
@@ -1320,7 +1295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--json-out", default="", help="Optional path to write structured UQ JSON report")
     args = ap.parse_args(argv)
 
-    backend = ("metal" if sys.platform == "darwin" else "c") if args.backend == "auto" else args.backend
+    backend = ("auto" if sys.platform == "darwin" else "c") if args.backend == "auto" else args.backend
     if args.only:
         names = [n.strip() for n in args.only.split(",") if n.strip()]
         unknown = [n for n in names if n not in BENCHMARKS]

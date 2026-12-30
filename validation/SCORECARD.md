@@ -277,64 +277,64 @@ Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(
 | DTMB 5415 C_T ×10³ at Fn = 0.28 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 4.435 | 4.23 |  | +4.9% | ±15% | met |
 | DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 6.584 | 6.48 |  | +1.6% | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.549 | 8.519 | ±1.921% | +12.1% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.569 % T | 4.256 |  | +0.313 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.569 % T | 4.256 | ±0.1064 % T | +0.313 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | Empirical val. | 0.2954 deg | 0.25 | ±0.09434 deg | +0.0454 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.47 | 11.63 | ±1.921% | -1.4% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | Empirical val. | 10.5 % T | 10 |  | +0.501 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | Empirical val. | 10.5 % T | 10 | ±0.2501 % T | +0.501 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.45 | Empirical val. | 1.43 deg | 1.918 | ±0.09434 deg | -0.488 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.5 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.49 | 12.22 | ±1.921% | -6.0% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.5 | Empirical val. | 10.78 % T | 9.128 |  | +1.66 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.5 | Empirical val. | 10.78 % T | 9.128 | ±0.2282 % T | +1.66 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.5 | Empirical val. | 1.931 deg | 2.497 | ±0.09434 deg | -0.566 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.36 | 10.82 | ±1.921% | -4.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.442 % T | 4.394 |  | +1.05 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.442 % T | 4.394 | ±0.1099 % T | +1.05 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.6 | Empirical val. | 2.405 deg | 2.969 | ±0.09434 deg | -0.564 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.564 | 7.076 | ±1.921% | +6.9% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.8 | Empirical val. | -0.9295 % T | -3.504 |  | +2.57 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.8 | Empirical val. | -0.9295 % T | -3.504 | ±0.0876 % T | +2.57 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.8 | Empirical val. | 2.039 deg | 2.223 | ±0.09434 deg | -0.184 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.096 | 8.321 | ±1.921% | +9.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.168 % T | 3.749 |  | +0.419 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.168 % T | 3.749 | ±0.09373 % T | +0.419 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | Empirical val. | 0.3117 deg | 0.2 | ±0.09434 deg | +0.112 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.52 | 11.65 | ±1.921% | -9.7% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | Empirical val. | 8.393 % T | 9.261 |  | -0.868 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | Empirical val. | 8.393 % T | 9.261 | ±0.2315 % T | -0.868 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.45 | Empirical val. | 1.263 deg | 2.009 | ±0.09434 deg | -0.746 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.25 | 11.47 | ±1.921% | -10.6% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.793 % T | 7.887 |  | +0.906 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.793 % T | 7.887 | ±0.1972 % T | +0.906 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.5 | Empirical val. | 1.449 deg | 2.521 | ±0.09434 deg | -1.07 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.14 | 9.137 | ±1.921% | +0.0% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.117 % T | 4.106 |  | +1.01 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.117 % T | 4.106 | ±0.1027 % T | +1.01 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.6 | Empirical val. | 1.807 deg | 2.532 | ±0.09434 deg | -0.725 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.033 | 6.797 | ±1.921% | +3.5% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 |  | -0.11 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 | ±0.01935 % T | -0.11 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.8 | Empirical val. | 1.749 deg | 2.235 | ±0.09434 deg | -0.486 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.911 | 8.357 | ±1.921% | +6.6% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.002 % T | 3.175 |  | +0.827 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.002 % T | 3.175 | ±0.07938 % T | +0.827 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | Empirical val. | 0.3215 deg | 0.144 | ±0.09434 deg | +0.178 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.992 | 10.96 | ±1.921% | -8.8% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.657 % T | 8.552 |  | -0.895 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.657 % T | 8.552 | ±0.2138 % T | -0.895 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.45 | Empirical val. | 1.062 deg | 1.535 | ±0.09434 deg | -0.473 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.716 | 10.72 | ±1.921% | -9.4% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.411 % T | 7.64 |  | +0.771 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.411 % T | 7.64 | ±0.191 % T | +0.771 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.5 | Empirical val. | 1.25 deg | 1.805 | ±0.09434 deg | -0.555 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.939 | 8.981 | ±1.921% | -0.5% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.615 % T | 4.491 |  | +1.12 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.615 % T | 4.491 | ±0.1123 % T | +1.12 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.6 | Empirical val. | 1.766 deg | 1.925 | ±0.09434 deg | -0.159 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.899 | 6.911 | ±1.921% | -0.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 |  | +1.3 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 | ±0.01613 % T | +1.3 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.8 | Empirical val. | 1.761 deg | 1.998 | ±0.09434 deg | -0.237 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.778 | 8.11 | ±1.921% | +8.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | Empirical val. | 3.86 % T | 3.331 |  | +0.529 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | Empirical val. | 3.86 % T | 3.331 | ±0.08328 % T | +0.529 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | Empirical val. | 0.3047 deg | 0.226 | ±0.09434 deg | +0.0787 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.745 | 10.62 | ±1.921% | -8.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.333 % T | 8.078 |  | -0.745 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.333 % T | 8.078 | ±0.2019 % T | -0.745 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.45 | Empirical val. | 0.9839 deg | 1.45 | ±0.09434 deg | -0.466 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.519 | 10.38 | ±1.921% | -8.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.342 % T | 7.346 |  | +0.996 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.342 % T | 7.346 | ±0.1837 % T | +0.996 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.5 | Empirical val. | 1.189 deg | 1.754 | ±0.09434 deg | -0.565 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.846 | 8.875 | ±1.921% | -0.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.914 % T | 4.928 |  | +0.986 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.914 % T | 4.928 | ±0.1232 % T | +0.986 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.6 | Empirical val. | 1.768 deg | 2.037 | ±0.09434 deg | -0.269 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.875 | 6.992 | ±1.921% | -1.7% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 |  | +1.81 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 | ±0.0209 % T | +1.81 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.8 | Empirical val. | 1.825 deg | 2.185 | ±0.09434 deg | -0.36 |  | — |
 
 ### hummingbird
@@ -473,7 +473,7 @@ M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique. *(Primary 
 
 | Check | Measured | Reference | E1 (±) | Error | Target |  |
 |---|---:|---:|---:|---:|---:|---|
-| DTMB 5415 free roll period, Fn = 0.138 | 1.663 s | 1.678 |  | -0.9% | ±5% | met |
+| DTMB 5415 free roll period, Fn = 0.138 | 1.663 s | 1.678 | ±2.043% | -0.9% | ±5% | met |
 | KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | ±3.905% | +45.2% | ±10% | **miss** |
 | KCS Case 2.10 C1 pitch RAO, λ/L = 0.6506 | 0.1856 | 0.0163 | ±3.905% | +1038.3% | ±10% | **miss** |
 | KCS Case 2.10 C1 added resistance ΔC_T ×10³ | -0.5504 | 0.293 | ±7.81% | -287.9% | ±20% | **miss** |
@@ -728,24 +728,24 @@ U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil. *(Primary
 
 `python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json`
 
-| Check | V&V | Measured | Reference | Error | Target |  |
-|---|---|---:|---:|---:|---:|---|
-| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | Code verif. | 0.3486 | 0.3389 | +2.9% | ±3% | met |
-| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | Code verif. | 0.4064 | 0.3952 | +2.8% | ±3% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | Empirical val. | 0.1579 | 0.1545 | +2.2% | ±6% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | Empirical val. | 0.04303 | 0.04615 | -6.8% | ±4% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0173 | 0.01041 | +66.2% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | Empirical val. | 0.3151 | 0.3263 | -3.4% | ±6% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | Empirical val. | 0.0858 | 0.08899 | -3.6% | ±4% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.02621 | 0.01432 | +83.0% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | Empirical val. | 0.4685 | 0.5021 | -6.7% | ±6% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | Empirical val. | 0.1278 | 0.1308 | -2.3% | ±4% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0414 | 0.02216 | +86.8% | ±15% | **miss** |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9804 | 0.9946 | -1.4% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9524 | 0.9833 | -3.1% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.8991 | 0.9538 | -5.7% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.7487 | 0.8416 | -11.0% | ±10% | **miss** |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.6711 | 0.7723 | -13.1% | ±10% | **miss** |
+| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
+|---|---|---:|---:|---:|---:|---:|---|
+| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | Code verif. | 0.3486 | 0.3389 |  | +2.9% | ±3% | met |
+| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | Code verif. | 0.4064 | 0.3952 |  | +2.8% | ±3% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | Empirical val. | 0.1579 | 0.1545 | ±11.01% | +2.2% | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | Empirical val. | 0.04303 | 0.04615 | ±9.686% | -6.8% | ±4% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0173 | 0.01041 | ±9.03% | +66.2% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | Empirical val. | 0.3151 | 0.3263 | ±5.21% | -3.4% | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | Empirical val. | 0.0858 | 0.08899 | ±5.023% | -3.6% | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.02621 | 0.01432 | ±6.564% | +83.0% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | Empirical val. | 0.4685 | 0.5021 | ±3.386% | -6.7% | ±6% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | Empirical val. | 0.1278 | 0.1308 | ±3.416% | -2.3% | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0414 | 0.02216 | ±4.242% | +86.8% | ±15% | **miss** |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9804 | 0.9946 |  | -1.4% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9524 | 0.9833 |  | -3.1% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.8991 | 0.9538 |  | -5.7% | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.7487 | 0.8416 |  | -11.0% | ±10% | **miss** |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.6711 | 0.7723 |  | -13.1% | ±10% | **miss** |
 
 One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
 
@@ -929,7 +929,7 @@ Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Pr
 | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | Empirical val. | -338.3 N | -216.9 | ±2.915% | +56.0% | ±15% | **miss** |
 | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: side force | Empirical val. | -814.3 N | -853.1 | ±2.915% | -4.5% | ±15% | met |
 | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: yaw moment | Empirical val. | -1508 N·m | -1710 | ±2.915% | -11.8% | ±15% | met |
-| DTMB 5415 free roll period, Fn = 0.138 | Empirical val. | 2.296 s | 2.299 |  | -0.1% | ±5% | met |
+| DTMB 5415 free roll period, Fn = 0.138 | Empirical val. | 2.296 s | 2.299 | ±1.491% | -0.1% | ±5% | met |
 | DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels | Empirical val. | 0.02886 | 0.05281 | ±5.315% | -45.4% |  | — |
 | ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.262 | 0.6309 | ±4.301% | +100.0% | ±10% | **miss** |
 | ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.157 | 0.6961 | ±4.301% | +66.3% | ±10% | **miss** |

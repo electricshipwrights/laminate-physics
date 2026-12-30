@@ -20,26 +20,26 @@
     if (p.length >= 3 && typeof p[2] === 'number' && Number.isFinite(p[2])) return Math.abs(p[2]);
     const spec = s[5];
     if (!spec) return 0;
-    if (typeof spec === 'number') return Math.abs(p[1]) * Math.abs(spec);
+    if (typeof spec === 'number' && Number.isFinite(spec)) return Math.abs(p[1]) * Math.abs(spec);
     if (typeof spec === 'object') {
-      if (typeof spec.abs === 'number') return Math.abs(spec.abs);
-      if (typeof spec.rel === 'number') return Math.abs(p[1]) * Math.abs(spec.rel);
+      if (typeof spec.abs === 'number' && Number.isFinite(spec.abs)) return Math.abs(spec.abs);
+      if (typeof spec.rel === 'number' && Number.isFinite(spec.rel)) return Math.abs(p[1]) * Math.abs(spec.rel);
     }
     return 0;
   };
-  const hasErr = (s) => Boolean(s[5]) || s[1].some((p) => p.length >= 3 && typeof p[2] === 'number' && p[2] > 0);
+  const hasErr = (s) => s[1].some((p) => errOf(s, p) > 0);
   const errTagText = (s, ref) => {
     if (!hasErr(s)) return '';
     const spec = s[5];
     const kind = ref ? 'E1' : 'UQ';
-    if (spec && typeof spec === 'object' && typeof spec.rel === 'number') {
+    if (spec && typeof spec === 'object' && typeof spec.abs === 'number' && Number.isFinite(spec.abs) && spec.abs > 0) {
+      return `±${fmt(spec.abs)} ${kind}`;
+    }
+    if (spec && typeof spec === 'object' && typeof spec.rel === 'number' && Number.isFinite(spec.rel) && spec.rel > 0) {
       return `±${+(spec.rel * 100).toFixed(1)}% ${kind}`;
     }
-    if (typeof spec === 'number') {
+    if (typeof spec === 'number' && Number.isFinite(spec) && spec > 0) {
       return `±${+(spec * 100).toFixed(1)}% ${kind}`;
-    }
-    if (spec && typeof spec === 'object' && typeof spec.abs === 'number') {
-      return `±${fmt(spec.abs)} ${kind}`;
     }
     return `±${kind}`;
   };

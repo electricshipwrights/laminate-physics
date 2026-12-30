@@ -447,7 +447,7 @@
         "random_rel": 0.025,
         "bias_rel": 0.03,
         "combined_rel": 0.03905,
-        "source_note": "Tokyo 2015 Case 2.10 FORCE 1:52.67 & IIHR 1:75.24 regular head-wave heave RAO uncertainty"
+        "source_note": "Tokyo 2015 Case 2.10 FORCE Technology (scale 1:37.89, Lpp = 6.0702 m) regular head-wave heave RAO uncertainty"
       },
       "pitch_rao": {
         "random_rel": 0.025,
@@ -466,7 +466,7 @@
         "bias_abs": 0.02,
         "combined_abs": 0.025,
         "units": "1",
-        "source_note": "Tokyo 2015 Case 2.7 SRI LDV/PIV propeller-plane velocity uncertainty (~0.025 U0)"
+        "source_note": "Tokyo 2015 Case 2.7 NMRI LDV/PIV propeller-plane velocity uncertainty (~0.025 U0)"
       }
     },
     "systematic_notes": "Correlated facility biases include wave-maker spatial nonuniformity, carriage speed calibration, and model ballasting (k_yy, z_G).",

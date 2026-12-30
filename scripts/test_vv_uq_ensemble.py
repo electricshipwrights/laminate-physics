@@ -143,6 +143,33 @@ class TestE1SchemaValidator(unittest.TestCase):
         probs = uq.validate_e1_block(bad_rss, "bad.json")
         self.assertTrue(any("inconsistent with hypot" in p for p in probs))
 
+        # Tight 1e-6 floor catches zero combined_abs even for small absolute uncertainties (~1e-3).
+        bad_small = {
+            "experimental_uncertainty": {
+                "schema": 1,
+                "confidence_level": 0.95,
+                "quantities": {
+                    "CD": {
+                        "random_abs": 0.0007,
+                        "bias_abs": 0.0006,
+                        "combined_abs": 0.0,
+                        "n_replicates": True,  # bool must be rejected
+                        "source_note": "small abs check",
+                    }
+                },
+                "source_note": "small",
+            }
+        }
+        small_probs = "\n".join(uq.validate_e1_block(bad_small, "small.json"))
+        self.assertIn("inconsistent with hypot", small_probs)
+        self.assertIn("n_replicates", small_probs)
+
+        # NaN/inf rejected in InputParam
+        with self.assertRaises(ValueError):
+            uq.InputParam("x", "normal", float("nan"), 1.0)
+        with self.assertRaises(ValueError):
+            uq.InputParam("x", "normal", 1.0, float("inf"))
+
     def test_repo_literature_e1_coverage_and_validity(self) -> None:
         lit_dir = os.path.join(uq.ROOT, "validation", "literature")
         if not os.path.isdir(lit_dir):
