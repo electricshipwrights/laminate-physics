@@ -21,12 +21,13 @@ use lam_cfd::{
     SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
-    FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec,
-    HULLWAVE_GUIDE_MD, HullPoseSpec, HullWaveOptConfig, HullwaveGradSolver, HullwaveTdSolver,
-    PROP_GUIDE_MD,
-    PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
-    SELF_PROP_GUIDE_MD, SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
-    TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, WavePolarConfig,
+    CoupledSeakeepingConfig, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec,
+    FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig, HULLWAVE_GUIDE_MD,
+    HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver, HullwaveForwardSolver,
+    HullwaveGradSolver, HullwaveTdSolver, PROP_GUIDE_MD, PropEvalConfig, PropOptConfig,
+    PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver, SELF_PROP_GUIDE_MD,
+    SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec, TdObjectiveWeights,
+    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HULL_GUIDE_MD, HYDRO_GUIDE_MD, HydroOptConfig,
@@ -241,7 +242,7 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: HydroCmd,
     },
-    /// Nonlinear 3D cut-cell hull wave resistance & `@grad` steady/2-DOF/time-domain seakeeping (`lam_hullwave/hullwave_grad{,_2dof,_td}.lay`).
+    /// Nonlinear 3D hull wave resistance & seakeeping (forward Metal GMG/WLS + `@grad` steady/2-DOF/6-DOF optimization).
     Hullwave {
         #[command(subcommand)]
         cmd: HullwaveCmd,
@@ -555,14 +556,17 @@ enum HydroCmd {
 
 #[derive(Subcommand)]
 enum HullwaveCmd {
-    /// Solve steady nonlinear wave resistance (and optional 2-DOF sinkage/trim + `@grad` adjoint) at one speed.
+    /// Solve steady nonlinear wave resistance (5-level GMG + optional M6 WLS & dry-transom BC on Metal/CPU; `--grad` routes to `@grad` adjoint).
     Steady {
         /// Input format-v2 `SDFBrick` base or `.json` path.
         brick: PathBuf,
+        /// Optional closed outward hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 waterline-clipped harmonic WLS & dry-transom BC.
+        #[arg(long)]
+        mesh: Option<PathBuf>,
         /// Forward speed [m/s].
         #[arg(long, default_value_t = 1.5)]
         speed: f64,
-        /// Solve coupled 2-DOF free sinkage + trim equilibrium (`hullwave_grad_2dof`).
+        /// Solve coupled 2-DOF free sinkage + trim equilibrium.
         #[arg(long)]
         free_2dof: bool,
         /// Vessel mass [kg] for `--free-2dof` (omit to auto-resolve from calm-water buoyancy on the grid).
@@ -580,41 +584,75 @@ enum HullwaveCmd {
         /// Optional wetted area [m^2] for ITTC-57 friction drag estimate.
         #[arg(long)]
         wetted_area: Option<f64>,
+        /// Optional ITTC-78 viscous form factor `1 + k` applied to friction drag (default `1.0`).
+        #[arg(long, default_value_t = 1.0)]
+        form_factor: f64,
         /// Optional waterline length [m] for Froude & Reynolds numbers.
         #[arg(long)]
         length: Option<f64>,
+        /// Catamaran demihull half-spacing `s/2` [m] (`0.0` for monohull).
+        #[arg(long, default_value_t = 0.0)]
+        demihull_offset: f64,
+        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when `--mesh` includes a transom).
+        #[arg(long, default_value = "auto")]
+        transom_mode: String,
         /// Rotate brick 180 deg about `+z` so canonical `forward = -x` bricks advance along `+x`.
         #[arg(long)]
         yaw180: bool,
         /// Export converged free-surface wave elevation (`<stem>.wave.json` + `.wave.bin`).
         #[arg(long)]
         wave_out: Option<PathBuf>,
-        /// Evaluate reverse-mode `@grad` steady adjoint gradients (`d_cg`, `d_mass`, SDF gradient norm).
+        /// Evaluate reverse-mode `@grad` steady adjoint gradients (`d_cg`, `d_mass`, SDF gradient norm) via `hullwave_grad{,_2dof}`.
         #[arg(long)]
         grad: bool,
     },
-    /// Sweep steady wave resistance (and optional ITTC-57 friction + 2-DOF squat/trim) across speeds.
+    /// Sweep steady wave resistance (5-level GMG + optional M6 WLS, ITTC-57 friction & 2-DOF squat/trim) across speeds.
     Polar {
+        /// Input format-v2 `SDFBrick` base or `.json` path.
         brick: PathBuf,
+        /// Optional hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 waterline-clipped harmonic WLS & dry-transom BC.
+        #[arg(long)]
+        mesh: Option<PathBuf>,
         /// Comma-separated forward speeds [m/s] (e.g. `1.0,1.4,1.8,2.2`).
         #[arg(long, default_value = "1.0,1.4,1.8,2.2")]
         speeds: String,
+        /// Solve free 2-DOF dynamic sinkage and trim equilibrium at each speed.
         #[arg(long)]
         free_2dof: bool,
+        /// Optional vessel mass [kg] for free 2-DOF equilibrium (defaults to calm-water hydrostatic displacement).
         #[arg(long)]
         mass: Option<f64>,
+        /// Horizontal grid resolution in cells per hull length (default `10`).
         #[arg(long, default_value_t = 10)]
         cells_per_len: usize,
+        /// Vertical grid cells in the water column (default `6`).
         #[arg(long, default_value_t = 6)]
         nz: usize,
+        /// Optional tank depth [m].
         #[arg(long)]
         depth: Option<f64>,
+        /// Optional wetted area [m^2] for ITTC-57 friction drag estimate.
         #[arg(long)]
         wetted_area: Option<f64>,
+        /// Optional ITTC-78 viscous form factor `1 + k` applied to friction drag (default `1.0`).
+        #[arg(long, default_value_t = 1.0)]
+        form_factor: f64,
+        /// Optional waterline length [m] for Froude & Reynolds numbers.
         #[arg(long)]
         length: Option<f64>,
+        /// Catamaran demihull half-spacing `s/2` [m] (`0.0` for monohull).
+        #[arg(long, default_value_t = 0.0)]
+        demihull_offset: f64,
+        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when `--mesh` includes a transom).
+        #[arg(long, default_value = "auto")]
+        transom_mode: String,
+        /// Rotate brick 180 deg about `+z` so canonical `forward = -x` bricks advance along `+x`.
+        #[arg(long)]
+        yaw180: bool,
+        /// Optional output path for canonical `TableArtifact` JSON.
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Optional output path for CSV table.
         #[arg(long)]
         csv: Option<PathBuf>,
     },
@@ -651,10 +689,13 @@ enum HullwaveCmd {
         #[command(flatten)]
         live_serve: LiveServeArgs,
     },
-    /// Run differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping (`hullwave_grad_td`).
+    /// Run 3D time-domain 6-DOF potential-flow seakeeping (forward Metal/CPU 5-level GMG + RK4 + optional M6 WLS & dry-transom BC; `--grad` routes to Revolve `@grad` in `hullwave_grad_td`).
     Seakeeping {
         /// Input format-v2 `SDFBrick` base or `.json` path.
         brick: PathBuf,
+        /// Optional closed outward hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 WLS surface forces & dry-transom BC.
+        #[arg(long)]
+        mesh: Option<PathBuf>,
         /// Forward speed [m/s].
         #[arg(long, default_value_t = 0.0)]
         speed: f64,
@@ -682,7 +723,7 @@ enum HullwaveCmd {
         /// Optional tank depth [m].
         #[arg(long)]
         depth: Option<f64>,
-        /// Number of RK2 time steps.
+        /// Number of RK4 (forward) or RK2 (`--grad`) time steps.
         #[arg(long, default_value_t = 20)]
         steps: usize,
         /// First step included in force/motion averaging window.
@@ -697,10 +738,25 @@ enum HullwaveCmd {
         /// Soft towing-carriage mooring natural frequency [rad/s] (`0` = unmoored).
         #[arg(long, default_value_t = 0.0)]
         omega_moor: f64,
-        /// Use native F32 precision (prefers Apple Metal GPU under `--backend auto`).
+        /// Catamaran demihull half-spacing `s/2` [m] (`0.0` for monohull).
+        #[arg(long, default_value_t = 0.0)]
+        demihull_offset: f64,
+        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when `--mesh` includes a transom).
+        #[arg(long, default_value = "auto")]
+        transom_mode: String,
+        /// Optional linear viscous bare-hull roll damping [N*m*s/rad] (forward coupled solver).
+        #[arg(long, default_value_t = 0.0)]
+        roll_damp_lin: f64,
+        /// Optional quadratic viscous bare-hull roll damping [N*m*s^2/rad^2] (forward coupled solver).
+        #[arg(long, default_value_t = 0.0)]
+        roll_damp_quad: f64,
+        /// Rotate brick/mesh 180 deg about `+z` so canonical `forward = -x` hulls advance along `+x`.
+        #[arg(long)]
+        yaw180: bool,
+        /// Use native F32 precision for `--grad` (`hullwave_grad_td`); forward coupled RK4 always runs native F32 on Metal/CPU.
         #[arg(long)]
         f32: bool,
-        /// Evaluate Revolve `@grad` reverse-mode gradients wrt two-level `SDFBrick`.
+        /// Evaluate Revolve `@grad` reverse-mode gradients wrt two-level `SDFBrick` (`hullwave_grad_td`).
         #[arg(long)]
         grad: bool,
         /// Optional timeseries `.table.json` output path (incompatible with `--grad`).
@@ -1166,6 +1222,9 @@ enum SeakeepingCmd {
     /// Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow (replaces `scripts/multifidelity_hull.py`).
     Multifidelity {
         brick: PathBuf,
+        /// Optional closed outward hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 WLS & dry-transom BC in Fidelity-1 HullWave.
+        #[arg(long)]
+        mesh: Option<PathBuf>,
         #[arg(long, default_value_t = 1.2)]
         speed: f64,
         #[arg(long, default_value_t = 20)]
@@ -1184,6 +1243,9 @@ enum SeakeepingCmd {
         hw_cells_per_len: usize,
         #[arg(long, default_value_t = 6)]
         hw_nz: usize,
+        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`) in Fidelity-1 HullWave when `--mesh` is provided.
+        #[arg(long, default_value = "auto")]
+        transom_mode: String,
         /// Disable 180 deg yaw rotation into HullWave (default rotates canonical bow-at-`-x` bricks so HullWave and VOF freestreams align).
         #[arg(long)]
         no_yaw180: bool,
@@ -1789,7 +1851,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
                 json!({"domain": "hydro", "commands": ["preset", "eval", "eq", "gz", "opt"], "summary": "Watertight mesh SE(3) hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
-                json!({"domain": "hullwave", "commands": ["steady", "polar", "opt", "seakeeping"], "summary": "Nonlinear 3D cut-cell potential-flow wave resistance, 2-DOF squat/trim, @grad shape opt & 6-DOF time-domain @grad seakeeping"}),
+                json!({"domain": "hullwave", "commands": ["steady", "polar", "opt", "seakeeping"], "summary": "Forward Metal/CPU 5-level GMG + M6 WLS & dry-transom steady wave drag, polars & 6-DOF RK4 seakeeping (with M7 VLM foils), plus @grad shape opt & Revolve seakeeping adjoint"}),
                 json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
                 json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
                 json!({"domain": "self-prop", "commands": ["solve"], "summary": "ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
@@ -1936,9 +1998,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydro-gz" => serde_json::to_value(schema_for!(GzSweepConfig)),
                 "hydro-opt" => serde_json::to_value(schema_for!(HydroOptConfig)),
                 "tank-grid" => serde_json::to_value(schema_for!(TankGridSpec)),
-                "hullwave-steady" => serde_json::to_value(schema_for!(SteadyWaveConfig)),
+                "hullwave-steady" => serde_json::to_value(schema_for!(ForwardSteadyConfig)),
                 "hullwave-opt" => serde_json::to_value(schema_for!(HullWaveOptConfig)),
-                "hullwave-seakeeping" => serde_json::to_value(schema_for!(TdSeakeepingConfig)),
+                "hullwave-seakeeping" => serde_json::to_value(schema_for!(CoupledSeakeepingConfig)),
                 "foil-wing" => serde_json::to_value(schema_for!(FoilWingSpec)),
                 "foil-opt" => serde_json::to_value(schema_for!(FoilOptConfig)),
                 "prop-spec" => serde_json::to_value(schema_for!(PropSpec)),
@@ -3140,6 +3202,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
     match cmd {
         HullwaveCmd::Seakeeping {
             brick,
+            mesh,
             speed,
             wave_amp,
             wave_len,
@@ -3154,26 +3217,72 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             dt,
             t_fade,
             omega_moor,
+            demihull_offset,
+            transom_mode,
+            roll_damp_lin,
+            roll_damp_quad,
+            yaw180,
             f32: use_f32,
             grad,
             out,
             csv,
         } => {
-            if (out.is_some() || csv.is_some()) && grad {
-                return Err(
-                    "`--out`/`--csv` timeseries export uses step-by-step rollout and is incompatible with `--grad`"
-                        .to_string(),
-                );
+            if !wave_amp.is_finite() || wave_amp < 0.0 {
+                return Err(format!("`--wave-amp` must be non-negative and finite, got {wave_amp}"));
+            }
+            let tmode: TransomMode = transom_mode.parse()?;
+            if grad {
+                if out.is_some() || csv.is_some() {
+                    return Err(
+                        "`--out`/`--csv` timeseries export uses step-by-step rollout and is incompatible with `--grad`"
+                            .to_string(),
+                    );
+                }
+                if mesh.is_some() {
+                    return Err(
+                        "`--mesh` M6 surface WLS is only supported on the forward coupled solver (omit `--grad`)"
+                            .to_string(),
+                    );
+                }
+                if tmode != TransomMode::Auto {
+                    return Err(
+                        "`--transom-mode` is only supported on the forward coupled solver (omit `--grad`)"
+                            .to_string(),
+                    );
+                }
+                if !roll_damp_lin.is_finite()
+                    || !roll_damp_quad.is_finite()
+                    || roll_damp_lin != 0.0
+                    || roll_damp_quad != 0.0
+                {
+                    return Err(
+                        "`--roll-damp-lin` / `--roll-damp-quad` are only supported on the forward coupled solver (omit `--grad`)"
+                            .to_string(),
+                    );
+                }
+                if yaw180 {
+                    return Err(
+                        "`--yaw180` is only supported on the forward coupled solver (omit `--grad`)"
+                            .to_string(),
+                    );
+                }
             }
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let tank = TankGridSpec::auto_for_brick_with_offset(
+                &art,
+                cells_per_len,
+                nz,
+                depth,
+                demihull_offset,
+            );
             let rigid = TdRigidSpec {
                 mass_kg: mass.unwrap_or(0.0),
                 omega_moor,
                 dof_mask,
+                demihull_offset,
                 ..TdRigidSpec::default()
             };
-            let waves = if wave_amp.abs() > 0.0 {
+            let waves = if wave_amp > 0.0 {
                 vec![TdWaveSpec {
                     amp_m: wave_amp,
                     wavelength_m: wave_len,
@@ -3183,53 +3292,25 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             } else {
                 Vec::new()
             };
-            let cfg = TdSeakeepingConfig {
-                speed,
-                t_fade,
-                dt,
-                steps,
-                avg_start_step,
-                use_f32,
-                ..TdSeakeepingConfig::default()
-            };
-            let rt = Runtime::new(backend.resolve(use_f32)).map_err(|e| e.to_string())?;
-            let solver = HullwaveTdSolver::new(&rt)?;
-
-            if out.is_some() || csv.is_some() {
-                let (res, table) = solver.rollout_timeseries(&tank, &art, &rigid, &waves, &cfg)?;
-                if let Some(p) = &out {
-                    table.save_json(p)?;
-                }
-                if let Some(p) = &csv {
-                    table.save_csv(p)?;
-                }
-                if json_mode {
-                    return emit_json(&json!({
-                        "result": res,
-                        "timeseries_json": out,
-                        "csv": csv,
-                    }));
-                }
-                println!(
-                    "Hullwave TD Seakeeping ({}, {}, {} steps): mean_Rx={:.3} N, rms_heave={:.2} mm, rms_pitch={:.3} deg, rms_az={:.3} m/s^2",
-                    res.backend,
-                    res.precision,
-                    res.steps,
-                    res.mean_surge_resistance_n,
-                    res.rms_heave_m * 1000.0,
-                    res.rms_pitch_deg,
-                    res.rms_az_mps2
-                );
-                return Ok(());
-            }
 
             if grad {
+                let td_cfg = TdSeakeepingConfig {
+                    speed,
+                    t_fade,
+                    dt,
+                    steps,
+                    avg_start_step,
+                    use_f32,
+                    ..TdSeakeepingConfig::default()
+                };
+                let rt = Runtime::new(backend.resolve(use_f32)).map_err(|e| e.to_string())?;
+                let solver = HullwaveTdSolver::new(&rt)?;
                 let g = solver.eval_evolve_grad(
                     &tank,
                     &art,
                     &rigid,
                     &waves,
-                    &cfg,
+                    &td_cfg,
                     &TdObjectiveWeights::default(),
                 )?;
                 if json_mode {
@@ -3249,26 +3330,68 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 return Ok(());
             }
 
-            let res = solver.eval_evolve(&tank, &art, &rigid, &waves, &cfg)?;
-            if json_mode {
-                emit_json(&res)
-            } else {
-                println!(
-                    "Hullwave TD Seakeeping ({}, {}, {} steps): mean_Rx={:.3} N, rms_heave={:.2} mm, rms_pitch={:.3} deg, rms_az={:.3} m/s^2",
-                    res.backend,
-                    res.precision,
-                    res.steps,
-                    res.mean_surge_resistance_n,
-                    res.rms_heave_m * 1000.0,
-                    res.rms_pitch_deg,
-                    res.rms_az_mps2
-                );
-                Ok(())
+            let mesh_art = match &mesh {
+                Some(mp) => Some(load_mesh_or_cad(mp)?),
+                None => None,
+            };
+            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let solver = HullwaveCoupledSolver::new(&rt)?;
+            let cpl_cfg = CoupledSeakeepingConfig {
+                speed,
+                t_fade,
+                dt,
+                steps,
+                avg_start_step,
+                transom_mode: tmode,
+                roll_damp_lin,
+                roll_damp_quad,
+                yaw180,
+                ..CoupledSeakeepingConfig::default()
+            };
+            let (rep, table) = solver.rollout(
+                &tank,
+                &art,
+                mesh_art.as_ref(),
+                None,
+                &rigid,
+                &waves,
+                &cpl_cfg,
+            )?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
             }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                if out.is_some() || csv.is_some() {
+                    return emit_json(&json!({
+                        "result": rep,
+                        "timeseries_json": out,
+                        "csv": csv,
+                    }));
+                }
+                return emit_json(&rep);
+            }
+            let res = &rep.result;
+            let d = &rep.diagnostics;
+            println!(
+                "Hullwave 6-DOF Seakeeping ({}, {}, {} steps): mean_Rx={:.3} N, rms_heave={:.2} mm, rms_pitch={:.3} deg, rms_az={:.3} m/s^2 [solves={}]",
+                res.backend,
+                d.solver,
+                res.steps,
+                res.mean_surge_resistance_n,
+                res.rms_heave_m * 1000.0,
+                res.rms_pitch_deg,
+                res.rms_az_mps2,
+                d.n_solves
+            );
+            Ok(())
         }
 
         HullwaveCmd::Steady {
             brick,
+            mesh,
             speed,
             free_2dof,
             mass,
@@ -3276,31 +3399,53 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             nz,
             depth,
             wetted_area,
+            form_factor,
             length,
+            demihull_offset,
+            transom_mode,
             yaw180,
             wave_out,
             grad,
         } => {
-            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
-            let solver = HullwaveGradSolver::new(&rt)?;
+            let tmode: TransomMode = transom_mode.parse()?;
+            if grad {
+                if mesh.is_some() {
+                    return Err("`--mesh` M6 surface WLS is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+                if tmode != TransomMode::Auto {
+                    return Err("`--transom-mode` is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+                if !form_factor.is_finite() || (form_factor - 1.0).abs() > 1.0e-12 {
+                    return Err("`--form-factor` is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+            }
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
-            let cfg = SteadyWaveConfig {
+            let tank = TankGridSpec::auto_for_brick_with_offset(
+                &art,
+                cells_per_len,
+                nz,
+                depth,
+                demihull_offset,
+            );
+            let steady_cfg = SteadyWaveConfig {
                 speed,
                 free_2dof,
                 mass_kg: mass,
                 wetted_area_m2: wetted_area,
                 waterline_length_m: length,
                 pose: HullPoseSpec {
+                    demihull_offset,
                     yaw180,
                     ..HullPoseSpec::default()
                 },
                 ..SteadyWaveConfig::default()
             };
             if grad {
-                let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
+                let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+                let solver = HullwaveGradSolver::new(&rt)?;
+                let g = solver.eval_steady_vjp(&tank, &art, &steady_cfg)?;
                 let wave_json = if let Some(wp) = &wave_out {
-                    let (_, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                    let (_, field) = solver.eval_steady_with_fields(&tank, &art, &steady_cfg)?;
                     let wf = field.to_wave_field_artifact()?;
                     Some(wf.write_laminate(wp)?)
                 } else {
@@ -3333,7 +3478,20 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     Ok(())
                 }
             } else {
-                let (res, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                let mesh_art = match &mesh {
+                    Some(mp) => Some(load_mesh_or_cad(mp)?),
+                    None => None,
+                };
+                let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+                let solver = HullwaveForwardSolver::new(&rt)?;
+                let fwd_cfg = ForwardSteadyConfig {
+                    steady: steady_cfg,
+                    transom_mode: tmode,
+                    form_factor_1pk: form_factor,
+                    ..ForwardSteadyConfig::default()
+                };
+                let (rep, field) =
+                    solver.eval_steady_with_fields(&tank, &art, mesh_art.as_ref(), &fwd_cfg)?;
                 let wave_json = if let Some(wp) = &wave_out {
                     let wf = field.to_wave_field_artifact()?;
                     Some(wf.write_laminate(wp)?)
@@ -3341,7 +3499,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     None
                 };
                 if json_mode {
-                    let mut v = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let mut v = serde_json::to_value(&rep).map_err(|e| e.to_string())?;
                     if let Some(wj) = wave_json
                         && let Some(obj) = v.as_object_mut()
                     {
@@ -3349,17 +3507,28 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     }
                     emit_json(&v)
                 } else {
+                    let res = &rep.result;
+                    let d = &rep.diagnostics;
                     println!(
-                        "Hullwave Steady ({}) @ U={:.2} m/s (Fn={:.3}): Rw={:.3} N, Rf={:.3} N, Rt={:.3} N, sinkage={:.2} mm, trim={:.3} deg",
+                        "Hullwave Steady ({}, {}) @ U={:.2} m/s (Fn={:.3}): Rw={:.3} N, Rf={:.3} N, Rt={:.3} N, sinkage={:.2} mm, trim={:.3} deg [iters={}, rms={:.2e} m]",
                         res.backend,
+                        d.solver,
                         res.speed_mps,
                         res.froude_number,
                         res.wave_drag_n,
                         res.friction_drag_n,
                         res.total_drag_n,
                         res.sinkage_m * 1000.0,
-                        res.trim_deg
+                        res.trim_deg,
+                        d.total_iters,
+                        d.rms_m
                     );
+                    if d.used_surface_wls {
+                        println!(
+                            "  M6 WLS surface: wet_tris={} (wls_ok={}), transom_dry_frac={:.2}",
+                            d.n_wet_tris, d.n_wls_ok, d.transom_dry_frac
+                        );
+                    }
                     if let Some(wj) = wave_json {
                         println!("  Wave field: {}", wj.display());
                     }
@@ -3370,6 +3539,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
 
         HullwaveCmd::Polar {
             brick,
+            mesh,
             speeds,
             free_2dof,
             mass,
@@ -3377,26 +3547,52 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             nz,
             depth,
             wetted_area,
+            form_factor,
             length,
+            demihull_offset,
+            transom_mode,
+            yaw180,
             out,
             csv,
         } => {
-            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
-            let solver = HullwaveGradSolver::new(&rt)?;
+            let tmode: TransomMode = transom_mode.parse()?;
+            let mesh_art = match &mesh {
+                Some(mp) => Some(load_mesh_or_cad(mp)?),
+                None => None,
+            };
+            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let solver = HullwaveForwardSolver::new(&rt)?;
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let tank = TankGridSpec::auto_for_brick_with_offset(
+                &art,
+                cells_per_len,
+                nz,
+                depth,
+                demihull_offset,
+            );
             let spd_vec = parse_csv_f64(&speeds)?;
             let (summary, table) = solver.sweep_speed_polar(
                 &tank,
                 &art,
-                &WavePolarConfig {
+                mesh_art.as_ref(),
+                &ForwardPolarConfig {
                     speeds: spd_vec,
-                    base: SteadyWaveConfig {
-                        free_2dof,
-                        mass_kg: mass,
-                        wetted_area_m2: wetted_area,
-                        waterline_length_m: length,
-                        ..SteadyWaveConfig::default()
+                    base: ForwardSteadyConfig {
+                        steady: SteadyWaveConfig {
+                            free_2dof,
+                            mass_kg: mass,
+                            wetted_area_m2: wetted_area,
+                            waterline_length_m: length,
+                            pose: HullPoseSpec {
+                                demihull_offset,
+                                yaw180,
+                                ..HullPoseSpec::default()
+                            },
+                            ..SteadyWaveConfig::default()
+                        },
+                        transom_mode: tmode,
+                        form_factor_1pk: form_factor,
+                        ..ForwardSteadyConfig::default()
                     },
                 },
             )?;
@@ -4908,6 +5104,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
 
         SeakeepingCmd::Multifidelity {
             brick,
+            mesh,
             speed,
             steps,
             nx,
@@ -4917,6 +5114,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             dt,
             hw_cells_per_len,
             hw_nz,
+            transom_mode,
             no_yaw180,
             free_2dof,
             mass_kg,
@@ -4933,16 +5131,21 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             iso_stl,
         } => {
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let rt_hw = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
-            let rt_vof = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
-            let hw_solver = HullwaveGradSolver::new(&rt_hw)?;
-            let vof_solver = SeakeepingWaveTankSolver::new(&rt_vof)?;
+            let mesh_art = match &mesh {
+                Some(mp) => Some(load_mesh_or_cad(mp)?),
+                None => None,
+            };
+            let tmode: TransomMode = transom_mode.parse()?;
+            let rt_gpu = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let hw_solver = HullwaveForwardSolver::new(&rt_gpu)?;
+            let vof_solver = SeakeepingWaveTankSolver::new(&rt_gpu)?;
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
             let (summary_val, tbl, fields) = run_multifidelity_pipeline(
                 &hw_solver,
                 &vof_solver,
                 &art,
+                mesh_art.as_ref(),
                 MultifidelityParams {
                     speed,
                     steps,
@@ -4951,6 +5154,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     dt,
                     hw_cells_per_len,
                     hw_nz,
+                    transom_mode: tmode,
                     yaw180: !no_yaw180,
                     free_2dof,
                     mass_kg,
@@ -5018,6 +5222,7 @@ pub(crate) struct MultifidelityParams {
     pub dt: Option<f64>,
     pub hw_cells_per_len: usize,
     pub hw_nz: usize,
+    pub transom_mode: TransomMode,
     pub yaw180: bool,
     pub free_2dof: bool,
     pub mass_kg: Option<f64>,
@@ -5030,9 +5235,10 @@ pub(crate) struct MultifidelityParams {
 }
 
 pub(crate) fn run_multifidelity_pipeline(
-    hw_solver: &HullwaveGradSolver,
+    hw_solver: &HullwaveForwardSolver,
     vof_solver: &SeakeepingWaveTankSolver,
     brick: &SdfBrickArtifact,
+    mesh: Option<&MeshArtifact>,
     p: MultifidelityParams,
 ) -> Result<
     (
@@ -5045,26 +5251,30 @@ pub(crate) fn run_multifidelity_pipeline(
     let (l_est, _, _, _) = estimate_brick_dimensions(brick);
     let tank_vof = StretchedTankGrid::auto_for_brick(brick, p.dims, p.dx_core)?;
 
-    // Fidelity 1: HullWave steady nonlinear potential flow matched to VOF water depth
+    // Fidelity 1: Forward Metal/CPU 5-level GMG (+ optional M6 WLS) HullWave steady nonlinear potential flow
     let hw_tank = TankGridSpec::auto_for_brick(
         brick,
         p.hw_cells_per_len,
         p.hw_nz,
         Some(tank_vof.water_depth),
     );
-    let hw_cfg = SteadyWaveConfig {
-        speed: p.speed,
-        free_2dof: p.free_2dof,
-        mass_kg: p.mass_kg,
-        wetted_area_m2: p.wetted_area_m2,
-        waterline_length_m: Some(l_est),
-        pose: HullPoseSpec {
-            yaw180: p.yaw180,
-            ..HullPoseSpec::default()
+    let hw_cfg = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: p.speed,
+            free_2dof: p.free_2dof,
+            mass_kg: p.mass_kg,
+            wetted_area_m2: p.wetted_area_m2,
+            waterline_length_m: Some(l_est),
+            pose: HullPoseSpec {
+                yaw180: p.yaw180,
+                ..HullPoseSpec::default()
+            },
+            ..SteadyWaveConfig::default()
         },
-        ..SteadyWaveConfig::default()
+        transom_mode: p.transom_mode,
+        ..ForwardSteadyConfig::default()
     };
-    let (hw_res, hw_field) = hw_solver.eval_steady_with_fields(&hw_tank, brick, &hw_cfg)?;
+    let (hw_res, hw_field) = hw_solver.eval_steady_with_fields(&hw_tank, brick, mesh, &hw_cfg)?;
 
     // Zero-translation sigma-grid grad(phi) -> stretched VOF initial condition projection
     let warm: VofWarmStart = project_hullwave_to_vof_ic(

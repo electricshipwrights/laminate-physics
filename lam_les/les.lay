@@ -54,8 +54,13 @@ kernel def les4_d3q19_les_step[N](
       solidCell
     } else {
       val gradU = stencil6ToGradU(us)
+      val hpfW = if (hrrSgsCfg._2.re > 0.0 || hrrSgsCfg._2.im > 0.0) {
+        stencil6HpfWeight(us, gradU)
+      } else {
+        0.0
+      }
       val (rhoLoc, uLoc) = d3q19Moments(fStr)
-      val (omNu, fCol) = hrrCollideMoments(fStr, rhoLoc, uLoc, gradU, colCfg)
+      val (omNu, fCol) = hrrCollideMomentsScaled(fStr, rhoLoc, uLoc, gradU, colCfg, hpfW)
       if (bc == 2) {
         val spongeCell: LesStateCell = (
           lerpC19(fCol, eqInf, spongeRate),
@@ -190,8 +195,13 @@ kernel def les4_sdf_d3q19_les_step[N](
         ((uLocWm, omNu.im), fColWm)
       } else {
         val gradU = stencil6ToGradU(us)
+        val hpfW = if (hrrSgsCfg._2.re > 0.0 || hrrSgsCfg._2.im > 0.0) {
+          stencil6HpfWeight(us, gradU)
+        } else {
+          0.0
+        }
         val (rhoInt, uInt) = d3q19Moments(fStr)
-        val (omNu, fColInt) = hrrCollideMoments(fStr, rhoInt, uInt, gradU, colCfg)
+        val (omNu, fColInt) = hrrCollideMomentsScaled(fStr, rhoInt, uInt, gradU, colCfg, hpfW)
         ((uInt, omNu.im), fColInt)
       }
       if (isSponge) {

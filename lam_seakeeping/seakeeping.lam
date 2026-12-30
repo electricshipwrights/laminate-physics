@@ -5,7 +5,8 @@
 // Cell Layout (17 floats):
 //   SkCell = (((Complex(alpha, nuT), bc), Complex(phi, chi)), (pos, (vel, (Vec3(pRgh, pPrev, rhs), open))))
 //   - `phi`:  signed distance to craft surface in meters (> 0 fluid, <= 0 solid)
-//   - `chi`:  smooth cut-cell solid volume fraction in [0, 1] (`sdfSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)`)
+//   - `chi`:  smooth cut-cell solid volume fraction in [0, 1] (3x3x3 sub-cell solid volume quadrature
+//             in `sk0_sdf_hull`; `skSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)` in brick/stretched variants)
 //   - `open`: 5x5 sampled open-area fractions of the cell's east faces in x, y and z (set each step by `sk0*`).
 //     Tank-wall cells store them too, so `sk6` knows which part of a wall face the craft covers.
 package cfd.seakeeping
@@ -453,47 +454,73 @@ def applyVelSponge(v1, bc, pos, cfg, sea) = {
 
 def sk0SdfHullCellWithRot(c, yNext, cfg, rotT) = {
   val dx = cfg._1._1._1.im
-  val epsSdf = cfg._2._1._2.im
   val cg = cfg._2._2._1._1
   val bc = c._1._1._2
   val pos = c._2._1
   val phi = hullSdfPhiBody(rotT.mulVec(pos - cg), cfg)
   val flDom = isFluidDomOf(bc)
-  val chiNew = skSmoothstepChi(phi, epsSdf) * flDom
-  val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.25 * dx) {
-    Vec3(1.0, 1.0, 1.0)
+  val (chiNew, openNew) = if (isAtmOf(bc) > 0.5 || phi >= 1.25 * dx) {
+    (0.0, Vec3(1.0, 1.0, 1.0))
   } else if (phi <= -1.25 * dx) {
-    Vec3(0.0, 0.0, 0.0)
+    (flDom, Vec3(0.0, 0.0, 0.0))
   } else {
-    // Single-loop symmetric y-paired 5x5 east-face integration + exact midpoint yFace = 0.5*(y + yNext):
-    // keeps only 1 inlined `hullSdfPhiBody` copy (~1k Metal lines) while guaranteeing exact `0.000e+00`
-    // bit-for-bit `y <-> -y` mirror symmetry across ox, oy, and oz.
+    // Single-loop symmetric y-paired 5x5 east-face integration (n=0..74) + 3x3x3 sub-cell solid
+    // volume quadrature (n=75..101): keeps only 1 inlined `hullSdfPhiBody` copy (~1k Metal lines),
+    // eliminates +1.8% convex-hull smoothstep volume bias (down to +0.21% geometric volume / +0.36% sk6
+    // buoyancy on Wigley IV), and guarantees exact `0.000e+00` bit-for-bit `y <-> -y` mirror symmetry
     val yFace = select(yNext > pos.y, 0.5 * (pos.y + yNext), pos.y + 0.5 * dx)
-    val (sumOpen, _) = (0 until 75).foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (st, n) =>
-      val (acc, prev) = st
-      val ax = n / 25
-      val r = n % 25
-      val uOut = ((r / 5) - 2) * 0.2 * dx
-      val iIn = r % 5
-      val dIn = select(iIn == 0, 0.0, select(iIn == 1, -0.2, select(iIn == 2, 0.2, select(iIn == 3, -0.4, 0.4)))) * dx
-      val pt = v3Select(
-        ax == 0,
-        Vec3(pos.x + 0.5 * dx, pos.y + dIn, pos.z + uOut),
+    val inv3 = 1.0 / 3.0
+    val (sumOpen, (sumChi, _)) = (0 until 102).foldLeft((Vec3(0.0, 0.0, 0.0), (0.0, 0.0))) { (st, n) =>
+      val (accO, (accC, prev)) = st
+      val isChi = n >= 75
+      val pt = if (!isChi) {
+        val ax = n / 25
+        val r = n % 25
+        val uOut = ((r / 5) - 2) * 0.2 * dx
+        val iIn = r % 5
+        val dIn = select(iIn == 0, 0.0, select(iIn == 1, -0.2, select(iIn == 2, 0.2, select(iIn == 3, -0.4, 0.4)))) * dx
         v3Select(
-          ax == 1,
-          Vec3(pos.x + uOut, yFace, pos.z + dIn),
-          Vec3(pos.x + uOut, pos.y + dIn, pos.z + 0.5 * dx),
-        ),
-      )
-      val a = skSampleWeight(hullSdfPhiBody(rotT.mulVec(pt - cg), cfg), dx)
-      val isFirst = (iIn == 1) || (iIn == 3)
-      val isSecond = (iIn == 2) || (iIn == 4)
-      val addVal = select(isFirst, 0.0, select(isSecond, prev + a, a))
-      val nextPrev = select(isFirst, a, 0.0)
-      val nextAcc = acc + Vec3(select(ax == 0, addVal, 0.0), select(ax == 1, addVal, 0.0), select(ax == 2, addVal, 0.0))
-      (nextAcc, nextPrev)
+          ax == 0,
+          Vec3(pos.x + 0.5 * dx, pos.y + dIn, pos.z + uOut),
+          v3Select(
+            ax == 1,
+            Vec3(pos.x + uOut, yFace, pos.z + dIn),
+            Vec3(pos.x + uOut, pos.y + dIn, pos.z + 0.5 * dx),
+          ),
+        )
+      } else {
+        val m = n - 75
+        val ix = m / 9
+        val rem = m % 9
+        val iz = rem / 3
+        val iy = rem % 3
+        val ox = (ix - 1) * inv3 * dx
+        val oz = (iz - 1) * inv3 * dx
+        val oy = select(iy == 0, 0.0, select(iy == 1, -inv3, inv3)) * dx
+        Vec3(pos.x + ox, pos.y + oy, pos.z + oz)
+      }
+      val ph = hullSdfPhiBody(rotT.mulVec(pt - cg), cfg)
+      if (!isChi) {
+        val ax = n / 25
+        val iIn = (n % 25) % 5
+        val a = skSampleWeight(ph, dx)
+        val isFirst = (iIn == 1) || (iIn == 3)
+        val isSecond = (iIn == 2) || (iIn == 4)
+        val addVal = select(isFirst, 0.0, select(isSecond, prev + a, a))
+        val nextPrev = select(isFirst, a, 0.0)
+        val nextAccO = accO + Vec3(select(ax == 0, addVal, 0.0), select(ax == 1, addVal, 0.0), select(ax == 2, addVal, 0.0))
+        (nextAccO, (accC, nextPrev))
+      } else {
+        val iy = (n - 75) % 3
+        val s = (0.5 - ph * (3.0 / dx)).clamp(0.0, 1.0)
+        val isFirst = iy == 1
+        val isSecond = iy == 2
+        val addC = select(isFirst, 0.0, select(isSecond, prev + s, s))
+        val nextPrev = select(isFirst, s, 0.0)
+        (accO, (accC + addC, nextPrev))
+      }
     }
-    sumOpen * 0.04
+    ((sumChi * (1.0 / 27.0)) * flDom, sumOpen * 0.04)
   }
   ((c._1._1, Complex(phi, chiNew)), (pos, (c._2._2._1, (c._2._2._2._1, openNew))))
 }
@@ -592,7 +619,7 @@ def skAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, cm, cp, ax, opC, dtOverDx, 
   val gpM = sk5FaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cm, opM, false)
   val opSum = opP + opM
   val raw = dtOverDx * (gpP + gpM)
-  if (opSum == 2.0) raw * 0.5 else if (opSum <= 1.0) raw else raw / opSum
+  if (opSum == 2.0) raw * 0.5 else if (opSum > 1e-6) raw / opSum else 0.0
 }
 
 def skPresCorrCell(st, cfg) = {
@@ -1283,7 +1310,7 @@ def sk5AxisVel(alphaC, rhoC, invRhoC, gzC, pRgh, cm, cp, ax, opC, vsAx, dtOverDx
   val gpM = sk5FaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cm, opM, false)
   val opSum = opP + opM
   val raw = dtOverDx * (gpP + gpM)
-  val delta = if (opSum == 2.0) raw * 0.5 else if (opSum <= 1.0) raw else raw / opSum
+  val delta = if (opSum == 2.0) raw * 0.5 else if (opSum > 1e-6) raw / opSum else 0.0
   (vsAx - delta).clamp(-uCap, uCap)
 }
 
@@ -1962,7 +1989,7 @@ def sk5StretchedAxisVel(alphaC, rhoC, invRhoC, gzC, pRgh, scm, scp, ax, opC, dC,
   val gpM = sk5StretchedFaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cm, opM, dC, dM, false)
   val opSum = opP + opM
   val raw = dt * (gpP + gpM)
-  val delta = if (opSum == 2.0) raw * 0.5 else if (opSum <= 1.0) raw else raw / opSum
+  val delta = if (opSum == 2.0) raw * 0.5 else if (opSum > 1e-6) raw / opSum else 0.0
   val uCap = 2.5 * dC / dt.max(1e-12)
   (vsAx - delta).clamp(-uCap, uCap)
 }
@@ -2462,7 +2489,7 @@ def skStretchedAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, scm, scp, ax, opC,
   val gpM = sk5StretchedFaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cm, opM, dC, dM, false)
   val opSum = opP + opM
   val raw = dt * (gpP + gpM)
-  if (opSum == 2.0) raw * 0.5 else if (opSum <= 1.0) raw else raw / opSum
+  if (opSum == 2.0) raw * 0.5 else if (opSum > 1e-6) raw / opSum else 0.0
 }
 
 def skStretchedPresCorrCell(st, cfg) = {

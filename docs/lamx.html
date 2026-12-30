@@ -71,7 +71,7 @@ lamx schema workflow       # emits exact JSON Schema for workflow.toml</code></p
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Assigning <code>id = "hull"</code> registers that step&rsquo;s typed output in memory; downstream steps reference it via <code>"$hull"</code> with zero intermediate disk serialization unless you explicitly request <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all compatible views under one <code>$id</code>. For instance, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code>, a <code>StationsSpec</code>, a <code>VbsHullSpec</code>, and an analytical format-v2 <code>SdfBrickArtifact</code>.</p>
       <h3>Smart backend selection (<code>--backend auto</code>)</h3>
-      <p>3D grid and raymarch modes (<code>sdf.bake</code>, <code>render.sdf</code>, <code>les.*</code>, <code>interfoam.*</code>, <code>seakeeping.tank</code>, <code>seakeeping.multifidelity</code>) run on <strong>Apple Metal GPU</strong> on macOS (falling back to C99 CPU on Linux). Small <code>f64</code> station, spline, VLM, and steady HullWave solves default to sub-second native IEEE-754 C99 CPU unless <code>--backend metal</code> is passed.</p>
+      <p>3D grid, forward HullWave (<code>hullwave.steady</code>, <code>hullwave.polar</code>, <code>hullwave.seakeeping</code>), and raymarch modes (<code>sdf.bake</code>, <code>render.sdf</code>, <code>les.*</code>, <code>interfoam.*</code>, <code>seakeeping.tank</code>, <code>seakeeping.multifidelity</code>) run on <strong>Apple Metal GPU</strong> on macOS (falling back to C99 CPU on Linux). Small <code>f64</code> station, spline, VLM, and <code>@grad</code> HullWave solves default to sub-second native IEEE-754 C99 CPU unless <code>--backend metal</code> is passed.</p>
     </div>
     <div>
       <h3>Validate, run, or pipe from stdin</h3>
@@ -498,15 +498,15 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
             <td><code>hullwave.steady</code></td>
             <td><code>lamx hullwave steady</code></td>
             <td><span class="badge b-gpu">Metal / C99</span> <span class="badge b-grad">@grad</span></td>
-            <td><code>hullwave_grad{,_2dof}.lay</code></td>
-            <td>Solves 3D nonlinear cut-cell &sigma;-grid wave drag, ITTC-57 skin friction, optional coupled 2-DOF squat, <code>WaveFieldArtifact</code>, and reverse-mode sensitivities.</td>
+            <td><code>hullwave{,_rk4,_steady,_surface}.lay</code> + <code>hullwave_grad{,_2dof}.lay</code></td>
+            <td>Solves 3D nonlinear &sigma;-grid wave drag on Metal/CPU via 5-level GMG + active-set Anderson, optional M6 clipped-surface harmonic WLS &amp; Doctors dry-transom BC (<code>--mesh</code>, <code>--transom-mode</code>), ITTC-57 friction + form factor, coupled 2-DOF squat/trim, <code>WaveFieldArtifact</code>, and reverse-mode <code>@grad</code> sensitivities (<code>--grad</code>).</td>
           </tr>
           <tr data-dom="potential">
             <td><code>hullwave.polar</code></td>
             <td><code>lamx hullwave polar</code></td>
             <td><span class="badge b-gpu">Metal / C99</span></td>
-            <td><code>hullwave_grad_2dof.lay</code></td>
-            <td>Sweeps calm-water wave resistance, friction, total drag, sinkage, and trim across speeds into a <code>TableArtifact</code> ready for <code>self_prop.solve</code>.</td>
+            <td><code>hullwave{,_rk4,_steady,_surface}.lay</code></td>
+            <td>Sweeps calm-water wave resistance (5-level GMG + optional M6 WLS &amp; dry-transom BC via <code>--mesh</code>), ITTC-57 friction + form factor, total drag, sinkage, and trim across speeds into a <code>TableArtifact</code> ready for <code>self_prop.solve</code>.</td>
           </tr>
           <tr data-dom="potential">
             <td><code>hullwave.opt</code></td>
@@ -519,8 +519,8 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
             <td><code>hullwave.seakeeping</code></td>
             <td><code>lamx hullwave seakeeping</code></td>
             <td><span class="badge b-gpu">Metal / C99</span> <span class="badge b-grad">@grad Revolve</span></td>
-            <td><code>hullwave_grad_td.lay</code></td>
-            <td>Runs differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping rollouts (implicit added mass, Airy waves) with Revolve <code>@grad</code> wrt the <code>SDFBrick</code>.</td>
+            <td><code>hullwave{,_rk4,_coupled,_surface,_vlm}.lay</code> + <code>hullwave_grad_td.lay</code></td>
+            <td>Runs forward Metal/CPU 4-stage RK4 + 5-level GMG coupled 6-DOF potential-flow seakeeping with exact implicit 6&times;6 added mass, regular Airy waves (plus multi-component irregular seas &amp; M7 2-way VLM hydrofoils via Rust API), optional M6 surface WLS &amp; dry-transom BC (<code>--mesh</code>, <code>--transom-mode</code>), and user-supplied linear/quadratic bare-hull roll damping; pass <code>--grad</code> for Revolve <code>@grad</code> sensitivities wrt the <code>SDFBrick</code>.</td>
           </tr>
           <tr data-dom="potential">
             <td><code>foil.eval</code></td>
@@ -649,8 +649,8 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
             <td><code>seakeeping.multifidelity</code></td>
             <td><code>lamx seakeeping multifidelity</code></td>
             <td><span class="badge b-gpu">Metal / C99</span></td>
-            <td><code>hullwave_grad_2dof.lay</code> + <code>seakeeping.lay</code></td>
-            <td>Projects steady nonlinear HullWave free surface &amp; velocities directly into a Stage-2 stretched hybrid VOF wave basin, cutting initial settling transients with optional cold-start A/B comparison.</td>
+            <td><code>hullwave{,_rk4,_steady,_surface}.lay</code> + <code>seakeeping.lay</code></td>
+            <td>Projects steady nonlinear HullWave free surface &amp; velocities (forward 5-level GMG + optional M6 WLS via <code>--mesh</code>) directly into a Stage-2 stretched hybrid VOF wave basin, cutting initial settling transients with optional cold-start A/B comparison.</td>
           </tr>
 
           <!-- Render & View (9) -->
@@ -853,7 +853,7 @@ bazel test -c opt --config=metal //crates/...</code></pre>
               <tr><td><code>lam-artifacts</code> &amp; <code>lam-opt</code></td><td>Canonical serde + JSON-Schema artifacts, ParaView <code>.vtr</code>, Surface Nets, pure-Rust PNG/APNG, projected L-BFGS-B + FD verifier</td></tr>
               <tr><td><code>lam-cad</code> &amp; <code>lam-sdf</code></td><td>Zero-<code>unsafe</code> STEP/IGES/3DM NURBS B-Rep importer, normal healer, and GPU mesh-to-<code>SDFBrick</code> baker</td></tr>
               <tr><td><code>lam-hydro</code></td><td>Closed-mesh <code>SE(3)</code> hydrostatics, free-trim <code>GZ</code>, <code>@grad</code> beam opt, and variational B-spline hull CAD</td></tr>
-              <tr><td><code>lam-hullwave</code></td><td>Nonlinear hull wave drag &amp; <code>@grad</code> shape opt, 6-DOF time-domain <code>@grad</code>, foil &amp; prop VLM <code>@grad</code>, blade CAD, ITTC-78 self-propulsion</td></tr>
+              <tr><td><code>lam-hullwave</code></td><td>Forward Metal/CPU 5-level GMG + M6 WLS &amp; dry-transom steady wave drag, polars &amp; 6-DOF coupled RK4 seakeeping (with M7 2-way VLM foils), <code>@grad</code> shape opt &amp; Revolve 6-DOF seakeeping, foil &amp; prop VLM <code>@grad</code>, blade CAD, ITTC-78 self-propulsion</td></tr>
               <tr><td><code>lam-seakeeping</code></td><td>6-DOF STF strip RAOs &amp; JONSWAP <code>@grad</code>, roll co-design, Stage-2 stretched VOF basin &amp; HullWave&rarr;VOF warm-start</td></tr>
               <tr><td><code>lam-cfd</code></td><td>Single-phase HRR <code>D3Q19</code> LES wakes/TGV, two-phase stretched sharp-GCIBM <code>k-&omega; SST</code> InterFoam, cavitation &amp; 3D foil polars</td></tr>
               <tr><td><code>lam-render</code> &amp; <code>lam-validate</code></td><td>GPU/CPU 3D SDF+wave raymarching, 2D slices, APNG/MP4/storyboards, and 11 native Rust V&amp;V scorecard suites</td></tr>
