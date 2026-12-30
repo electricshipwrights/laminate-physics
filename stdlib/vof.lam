@@ -104,6 +104,54 @@ def projectedFaceCourantFull(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtPr
   (dtProj / dx) * phiRaw
 }
 
+// Interface-masked balanced-force face curvature interpolation (Francois et al. 2006; Popinet 2009):
+// averages valid interface cells on both sides, or inherits the single interface side across a
+// sharp interface/pure-phase boundary so `sum_f sigma * kappa_f * (aR - aL)` sums to the exact
+// Young-Laplace pressure jump regardless of sub-cell interface location.
+def csfFaceCurv(kL, mL, kR, mR) = {
+  val hasL = mL > 0.5
+  val hasR = mR > 0.5
+  select(hasL && hasR, 0.5 * (kL + kR), select(hasL, kL, select(hasR, kR, 0.0)))
+}
+
+// 2nd-order 3D Height-Function mean curvature (Cummins et al. 2005; Popinet 2009 Eq. 17)
+// from 9 transverse dimensionless 7-cell column sums `H(s1, s2) = sum_{sd=-3..+3} alpha`:
+//   kappa = -(1/dx) * (H_uu*(1 + H_v^2) + H_vv*(1 + H_u^2) - 2*H_u*H_v*H_uv) / (1 + H_u^2 + H_v^2)^(3/2)
+// Sign convention: `kappa = +2/R > 0` for a spherical liquid drop (`alpha = 1` inside,
+// `p_liq - p_air = +2*sigma/R`), `kappa = -2/R < 0` for a spherical air bubble (`alpha = 0` inside).
+def csfHfCurvFrom3x3(hMm, hM0, hMp, h0m, h00, h0p, hPm, hP0, hPp, dx) = {
+  val hu = 0.5 * (hP0 - hM0)
+  val hv = 0.5 * (h0p - h0m)
+  val huu = hP0 - 2.0 * h00 + hM0
+  val hvv = h0p - 2.0 * h00 + h0m
+  val huv = 0.25 * (hPp - hPm - hMp + hMm)
+  val g2 = 1.0 + hu.sq + hv.sq
+  val invG = g2.rsqrt
+  val invG3 = invG * (invG * invG)
+  val num = huu * (1.0 + hv.sq) + hvv * (1.0 + hu.sq) - 2.0 * hu * hv * huv
+  val invDx = 1.0 / dx.max(1.0e-12)
+  val kMax = 2.0 * invDx
+  (-(num * invG3) * invDx).clamp(-kMax, kMax)
+}
+
+// Balanced-force projected face Courant number with exact Francois et al. (2006) CSF capillary term:
+//   dp_bf = (pR - pL) - gz_f * (rhoR - rhoL) - sigma * kappa_f * (aR - aL)
+// Reduces bit-identically (0-ULP) to `projectedFaceCourantFull` when `sigma == 0.0`.
+def projectedFaceCourantFullCsf(aL, aR, velL, velR, pL, pR, gzL, gzR, kL, mL, kR, mR, openVof, dtProj, dx, sigma) = {
+  val rhoL = rhoOf(aL)
+  val rhoR = rhoOf(aR)
+  val betaF = invRhoAvg(rhoL, rhoR)
+  val gzF = 0.5 * (gzL + gzR)
+  val csfDp = if (sigma != 0.0) {
+    sigma * csfFaceCurv(kL, mL, kR, mR) * (aR - aL)
+  } else {
+    0.0
+  }
+  val dpBf = (pR - pL) - gzF * (rhoR - rhoL) - csfDp
+  val phiRaw = (0.5 * (velL + velR) - (dtProj / dx) * betaF * dpBf) * openVof
+  (dtProj / dx) * phiRaw
+}
+
 // Rectilinear stretched-grid unclipped full-step balanced-force volumetric face flux `Q_f / dxRef^3`:
 //   - Uses exact linear face elevation `gz_f = (dR * gzL + dL * gzR) / (dL + dR)` so still-water
 //     hydrostatic equilibrium (`(pR - pL) - gz_f * (rhoR - rhoL) == 0`) holds to machine precision

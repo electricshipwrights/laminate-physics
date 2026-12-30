@@ -164,6 +164,84 @@ def ifEastOpenAndPhiRc(cL, cR, gL, gR, ax, cfg) = {
   }
 }
 
+def ifEastOpenAndPhiCsf(cL, cR, kL, kR, ax, cfg, sigma) = {
+  if (cL._1._2.im <= -0.5 || cR._1._2.im <= -0.5) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val phiFull = projectedFaceCourantFullCsf(
+      cL._1._1.re, cR._1._1.re,
+      axisComp(cL._2._1, ax), axisComp(cR._2._1, ax),
+      cL._2._2.x, cR._2._2.x,
+      cL._1._2.re, cR._1._2.re,
+      kL.re, kL.im, kR.re, kR.im,
+      1.0, dt, dx, sigma,
+    )
+    Complex(1.0, phiFull)
+  }
+}
+
+def ifAxisPresCorrCsf(rhoC, aC, gz, pRgh, kC, cm, km, cp, kp, dtInvDx, sigma) = {
+  val opP = notSolidOf(cp._1._2.im)
+  val opM = notSolidOf(cm._1._2.im)
+  val gpP = if (opP > 0.5) {
+    val rhoP = rhoOf(cp._1._1.re)
+    val csfP = if (sigma != 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
+    invRhoAvg(rhoC, rhoP) * ((cp._2._2.x - pRgh) - 0.5 * (gz + cp._1._2.re) * (rhoP - rhoC) - csfP)
+  } else {
+    0.0
+  }
+  val gpM = if (opM > 0.5) {
+    val rhoM = rhoOf(cm._1._1.re)
+    val csfM = if (sigma != 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
+    invRhoAvg(rhoC, rhoM) * ((pRgh - cm._2._2.x) - 0.5 * (cm._1._2.re + gz) * (rhoC - rhoM) - csfM)
+  } else {
+    0.0
+  }
+  val dtStep = select(opP + opM > 1.5, 0.5 * dtInvDx, dtInvDx)
+  dtStep * (gpP + gpM)
+}
+
+def ifPresCorrCsfCell(s, ks, cfg, sigma) = {
+  val c = s.c
+  if (c._1._2.im <= -0.5) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val dtInvDx = cfg._1.re / cfg._1.im
+    val aC = c._1._1.re
+    val rhoC = rhoOf(aC)
+    val gz = c._1._2.re
+    val pRgh = c._2._2.x
+    val kC = ks.c
+    Vec3(
+      ifAxisPresCorrCsf(rhoC, aC, gz, pRgh, kC, s.xm, ks.xm, s.xp, ks.xp, dtInvDx, sigma),
+      ifAxisPresCorrCsf(rhoC, aC, gz, pRgh, kC, s.ym, ks.ym, s.yp, ks.yp, dtInvDx, sigma),
+      ifAxisPresCorrCsf(rhoC, aC, gz, pRgh, kC, s.zm, ks.zm, s.zp, ks.zp, dtInvDx, sigma),
+    )
+  }
+}
+
+def ifEastOpenAndPhiRcCsf(cL, cR, gL, gR, kL, kR, ax, cfg, sigma) = {
+  if (cL._1._2.im <= -0.5 || cR._1._2.im <= -0.5) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val uStarL = axisComp(cL._2._1 + gL, ax)
+    val uStarR = axisComp(cR._2._1 + gR, ax)
+    val phiFull = projectedFaceCourantFullCsf(
+      cL._1._1.re, cR._1._1.re,
+      uStarL, uStarR,
+      cL._2._2.x, cR._2._2.x,
+      cL._1._2.re, cR._1._2.re,
+      kL.re, kL.im, kR.re, kR.im,
+      1.0, dt, dx, sigma,
+    )
+    Complex(1.0, phiFull)
+  }
+}
+
 def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
@@ -632,6 +710,67 @@ def if3PrghRhsCell(s, cfg) = {
   }
 }
 
+// Balanced-force CSF pressure-Poisson RHS (`if3_prgh_rhs_csf`):
+// adds `+dt/dx * beta_f * sigma * kappa_f * (alphaR - alphaL)` to the face velocity flux
+// so `-div(beta * grad(p_rgh)) = -div(u*) - div(beta * (gz*grad(rho) + sigma*kappa*grad(alpha)))`.
+// Reduces bit-identically (0-ULP) to `if3PrghRhsCell` when `sigma == 0.0`.
+def if3AxisDivCsf(rhoC, aC, gz, vc, kC, cm, vm, km, cp, vp, kp, dtOverDx, sigma) = {
+  val ufEast = if (cp._1._2.im > -0.5 || cp._1._2.im < -1.75) {
+    val rhoP = rhoOf(cp._1._1.re)
+    val baseP = 0.5 * (vc + vp) + dtOverDx * invRhoAvg(rhoC, rhoP) * (0.5 * (gz + cp._1._2.re)) * (rhoP - rhoC)
+    if (sigma != 0.0) {
+      baseP + dtOverDx * invRhoAvg(rhoC, rhoP) * sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC)
+    } else {
+      baseP
+    }
+  } else {
+    0.0
+  }
+  val ufWest = if (cm._1._2.im > -0.5 || cm._1._2.im < -1.75) {
+    val rhoM = rhoOf(cm._1._1.re)
+    val baseM = 0.5 * (vm + vc) + dtOverDx * invRhoAvg(rhoC, rhoM) * (0.5 * (cm._1._2.re + gz)) * (rhoC - rhoM)
+    if (sigma != 0.0) {
+      baseM + dtOverDx * invRhoAvg(rhoC, rhoM) * sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re)
+    } else {
+      baseM
+    }
+  } else {
+    0.0
+  }
+  ufEast - ufWest
+}
+
+def if3PrghRhsCsfCell(s, ks, cfg, sigma) = {
+  val c = s.c
+  val bc = c._1._2.im
+  if (bc <= -0.5) {
+    (c._1, (c._2._1, Vec3(0.0, 0.0, 0.0)))
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val dtOverDx = dt / dx
+    val aC = c._1._1.re
+    val rhoC = rhoOf(aC)
+    val gz = c._1._2.re
+    val velC = c._2._1
+    val kC = ks.c
+    val xm = s.xm
+    val xp = s.xp
+    val ym = s.ym
+    val yp = s.yp
+    val zm = s.zm
+    val zp = s.zp
+    val divUf = (
+      if3AxisDivCsf(rhoC, aC, gz, velC.x, kC, xm, xm._2._1.x, ks.xm, xp, xp._2._1.x, ks.xp, dtOverDx, sigma) +
+      if3AxisDivCsf(rhoC, aC, gz, velC.y, kC, ym, ym._2._1.y, ks.ym, yp, yp._2._1.y, ks.yp, dtOverDx, sigma) +
+      if3AxisDivCsf(rhoC, aC, gz, velC.z, kC, zm, zm._2._1.z, ks.zm, zp, zp._2._1.z, ks.zp, dtOverDx, sigma)
+    )
+    val rhsNew = (dx / dt) * divUf
+    val pClean = if (bc > 0.0) c._2._2.x * (1.0 - bc) else c._2._2.x
+    (c._1, (c._2._1, Vec3(pClean, pClean, rhsNew)))
+  }
+}
+
 def if4AxisWeight(rhoC, cm, cp) = {
   val bp = if (cp._1._2.im > -0.5 || cp._1._2.im < -1.75) invRhoAvg(rhoC, rhoOf(cp._1._1.re)) else 0.0
   val bm = if (cm._1._2.im > -0.5 || cm._1._2.im < -1.75) invRhoAvg(rhoC, rhoOf(cm._1._1.re)) else 0.0
@@ -733,6 +872,79 @@ def if5VofVelCombineCell(s, aNew, cfg) = {
     // shift invariance across finite Jacobi Poisson sweeps in the absence of sponge cells
     // (where bc > 0 defines gz = 0 as the still-water level).
     val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re
+    ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
+  }
+}
+
+def if5AxisVelFluidCsf(rhoC, aC, gz, pRgh, sp, kC, cm, km, cp, kp, vsAx, targetAx, dtInvDx, uCap, sigma) = {
+  val opP = notSolidOf(cp._1._2.im)
+  val opM = notSolidOf(cm._1._2.im)
+  val gpP = if (opP > 0.5) {
+    val rhoP = rhoOf(cp._1._1.re)
+    val csfP = if (sigma != 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
+    invRhoAvg(rhoC, rhoP) * ((cp._2._2.x - pRgh) - 0.5 * (gz + cp._1._2.re) * (rhoP - rhoC) - csfP)
+  } else {
+    0.0
+  }
+  val gpM = if (opM > 0.5) {
+    val rhoM = rhoOf(cm._1._1.re)
+    val csfM = if (sigma != 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
+    invRhoAvg(rhoC, rhoM) * ((pRgh - cm._2._2.x) - 0.5 * (cm._1._2.re + gz) * (rhoC - rhoM) - csfM)
+  } else {
+    0.0
+  }
+  val dtStep = select(opP + opM > 1.5, 0.5 * dtInvDx, dtInvDx)
+  val vc = (vsAx - dtStep * (gpP + gpM)).clamp(-uCap, uCap)
+  if (sp > 0.0) (1.0 - sp) * vc + sp * targetAx else vc
+}
+
+def if5VelCorrectFluidCsf(s, ks, rhoC, cfg, sigma) = {
+  val c = s.c
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val uInf = cfg._2._1.re
+  val invDx = 1.0 / dx
+  val dtInvDx = dt * invDx
+  val uCap = 2.5 * dx / dt.max(1e-12)
+  val aC = c._1._1.re
+  val gz = c._1._2.re
+  val sp = spongeOf(c._1._2.im)
+  val vs = c._2._1
+  val pRgh = c._2._2.x
+  val kC = ks.c
+  Vec3(
+    if5AxisVelFluidCsf(rhoC, aC, gz, pRgh, sp, kC, s.xm, ks.xm, s.xp, ks.xp, vs.x, uInf, dtInvDx, uCap, sigma),
+    if5AxisVelFluidCsf(rhoC, aC, gz, pRgh, sp, kC, s.ym, ks.ym, s.yp, ks.yp, vs.y, 0.0, dtInvDx, uCap, sigma),
+    if5AxisVelFluidCsf(rhoC, aC, gz, pRgh, sp, kC, s.zm, ks.zm, s.zp, ks.zp, vs.z, 0.0, dtInvDx, uCap, sigma),
+  )
+}
+
+def if5VelCorrectCsfCell(s, ks, cfg, sigma) = {
+  val c = s.c
+  val bc = c._1._2.im
+  if (bc <= -0.5) {
+    val vNew = if (bc < -1.75) s.zm._2._1 else Vec3(0.0, 0.0, 0.0)
+    (c._1, (vNew, c._2._2))
+  } else {
+    val rhoC = rhoOf(c._1._1.re)
+    (c._1, (if5VelCorrectFluidCsf(s, ks, rhoC, cfg, sigma), c._2._2))
+  }
+}
+
+def if5VofVelCombineCsfCell(s, ks, aNew, cfg, sigma) = {
+  val c = s.c
+  val bc = c._1._2.im
+  val nuT = c._1._1.im
+  val pOld = c._2._2.x
+  if (bc <= -0.5) {
+    val vNew = if (bc < -1.75) s.zm._2._1 else Vec3(0.0, 0.0, 0.0)
+    ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
+  } else {
+    val aOld = c._1._1.re
+    val rhoOld = rhoOf(aOld)
+    val vNew = if5VelCorrectFluidCsf(s, ks, rhoOld, cfg, sigma)
+    val csfShift = if (sigma != 0.0 && ks.c.im > 0.5) sigma * ks.c.re * (aNew - aOld) else 0.0
+    val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re + csfShift
     ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
   }
 }
