@@ -1149,7 +1149,7 @@ static float probe_eta(const float* buf, int ix, int iy) {{
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 18) {{ fprintf(stderr, "args\\n"); return 1; }}
+        if (argc < 19) {{ fprintf(stderr, "args\\n"); return 1; }}
         const char* in_path = argv[1];
         const char* craft_path = argv[2];
         int steps = atoi(argv[3]);
@@ -1166,7 +1166,8 @@ int main(int argc, char** argv) {{
         double foil_x_rel = atof(argv[14]);
         double foil_z_rel = atof(argv[15]);
         double foil_am_half = atof(argv[16]);
-        const char* trace_path = argv[17];
+        double foil_chord = atof(argv[17]);
+        const char* trace_path = argv[18];
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
@@ -1245,48 +1246,76 @@ int main(int argc, char** argv) {{
             double foil_L_full = 0.0, foil_D_full = 0.0, foil_Fz_full = 0.0;
             double fz_foil_rhs = 0.0, my_foil_rhs = 0.0;
             double ma_foil = 0.0, a_fluid_foil = 0.0;
+            double x_am = foil_x_rel + 0.25 * foil_chord;
+            double fz_circ_half = 0.0, fz_nc_vel_half = 0.0;
             double rs = (double){rho_scale};
             if (foil_scale > 0.0 && free_step >= 0 && step >= free_step) {{
-                double vz_foil = vz - wy * foil_x_rel;
+                // First-principles Theodorsen + finite-depth Wheeler-stretched foil kinematics:
+                //   - Live moving foil depth z_foil_live = z_cg - x_f*sin(pitch) + z_f*cos(pitch)
+                //   - Finite-depth vertical & horizontal orbital velocities matching build_tank
+                //     (sinh(k*(z+h))/sinh(kh), cosh(k*(z+h))/sinh(kh))
+                //   - 3/4-chord circulatory boundary condition (x_34 = x_qc + 0.5*c)
+                //   - Mid-chord non-circulatory added mass + pitch-rate lift (+m_a*u_rel*wy)
+                //   - Inflow-angle force rotation & dynamic-pressure scaling (V_rel / U)^2
+                double x_34 = foil_x_rel + 0.5 * foil_chord;
+                double vz_foil_34 = vz - wy * x_34;
                 double w_k = (double)tailA[10];
                 double w_om0 = (double)tailA[12];
-                double w_z = foil_z_rel + z_cg0;
-                double vz_wave = (w_amp_target > 0.0)
-                    ? (ramp * w_amp_target * w_om0 * exp(w_k * fmin(w_z, 0.0)) * sin(w_k * foil_x_rel - omega_e * t_next))
-                    : 0.0;
-                double d_alpha = (vz_wave - vz_foil) / fmax(u_inf, 0.5);
-                double pitch_qs = pitch * 57.29577951308232 + d_alpha * 57.29577951308232;
+                double h_depth = (double){water_depth};
+                double psi_f = w_k * foil_x_rel - omega_e * t_next;
+                double wave_eta = (w_amp_target > 0.0) ? (ramp * w_amp_target * cos(psi_f)) : 0.0;
+                double z_foil_live = z_cg - foil_x_rel * sin(pitch) + foil_z_rel * cos(pitch);
+                double zw = fmin(z_foil_live - wave_eta, 0.0);
+                double sz = fmin(fmax(zw + h_depth, 0.0), h_depth);
+                double kh = fmax(w_k * h_depth, 0.05);
+                double ep = exp(w_k * (sz - h_depth));
+                double em = exp(-w_k * (sz + h_depth));
+                double e0 = exp(-2.0 * kh);
+                double inv_1me0 = 1.0 / fmax(1.0 - e0, 1e-6);
+                double fd_sinh = (ep - em) * inv_1me0;
+                double fd_cosh = (ep + em) * inv_1me0;
+                double ux_wave = (w_amp_target > 0.0) ? (ramp * w_amp_target * w_om0 * fd_cosh * cos(psi_f)) : 0.0;
+                double vz_wave = (w_amp_target > 0.0) ? (ramp * w_amp_target * w_om0 * fd_sinh * sin(psi_f)) : 0.0;
+                double u_rel = fmax(u_inf + ux_wave, 0.5);
+                double w_rel = vz_wave - vz_foil_34;
+                double phi_flow = atan2(w_rel, u_rel);
+                double q_ratio = (u_rel * u_rel + w_rel * w_rel) / fmax(u_inf * u_inf, 0.25);
+                double pitch_qs = (pitch + phi_flow) * 57.29577951308232;
                 if (!lag_init) {{ lag_init = 1; a_prev = pitch_qs; x1 = 0.0; x2 = 0.0; }}
-                double beta = 2.0 * u_inf / 0.20;
+                double c_eff = fmax(foil_chord, 0.05);
+                double beta = 2.0 * u_rel / c_eff;
                 double da = pitch_qs - a_prev;
                 x1 = x1 * exp(-0.0455 * beta * dt) + 0.165 * da * exp(-0.02275 * beta * dt);
                 x2 = x2 * exp(-0.30 * beta * dt) + 0.335 * da * exp(-0.15 * beta * dt);
                 a_prev = pitch_qs;
                 double pitch_eff = pitch_qs - x1 - x2;
                 interp_foil(pitch_eff, &foil_L_full, &foil_D_full);
-                foil_L_full *= foil_scale;
-                foil_D_full *= foil_scale;
-                double wave_eta = (w_amp_target > 0.0)
-                    ? (ramp * w_amp_target * cos(w_k * foil_x_rel - omega_e * t_next))
-                    : 0.0;
-                a_fluid_foil = -(w_om0 * w_om0) * exp(w_k * fmin(w_z, 0.0)) * wave_eta;
+                foil_L_full *= foil_scale * q_ratio;
+                foil_D_full *= foil_scale * q_ratio;
+                double c_fl = cos(phi_flow), s_fl = sin(phi_flow);
+                double fx_circ_full = foil_D_full * c_fl - foil_L_full * s_fl;
+                double fz_circ_full = foil_L_full * c_fl + foil_D_full * s_fl;
+                foil_D_full = fx_circ_full;
+                a_fluid_foil = -(w_om0 * w_om0) * fd_sinh * wave_eta;
                 ma_foil = foil_am_half * rs;
-                fz_foil_rhs = 0.5 * foil_L_full * rs + ma_foil * a_fluid_foil;
-                double fx_foil_half = 0.5 * foil_D_full * rs;
-                my_foil_rhs = foil_z_rel * fx_foil_half - foil_x_rel * fz_foil_rhs;
+                fz_circ_half = 0.5 * fz_circ_full * rs;
+                fz_nc_vel_half = ma_foil * (a_fluid_foil + u_rel * wy);
+                fz_foil_rhs = fz_circ_half + fz_nc_vel_half;
+                double fx_foil_half = 0.5 * fx_circ_full * rs;
+                my_foil_rhs = foil_z_rel * fx_foil_half - foil_x_rel * fz_circ_half - x_am * fz_nc_vel_half;
             }}
 
             if (free_step >= 0 && step >= free_step) {{
-                // Move the analytical foil added-mass tensor to the implicit 2x2 mass-matrix LHS
-                // so small-inertia cases (e.g. k_yy = 0.86 m) stay unconditionally stable without
-                // artificial relaxation lag on the known foil added inertia.
+                // Move the analytical foil added-mass tensor (at mid-chord x_am) to the implicit
+                // 2x2 mass-matrix LHS so small-inertia cases (e.g. k_yy = 0.86 m) stay
+                // unconditionally stable without artificial relaxation lag.
                 int free_z = (dof_mask & 4) != 0;
                 int free_p = (dof_mask & 16) != 0;
                 double rhs_z = (double)sk6[4] + fz_foil_rhs - fz_tare;
                 double rhs_p = (double)sk6[6] + my_foil_rhs + my_ext_half;
                 double m11 = mass_half + (free_z ? ma_foil : 0.0);
-                double m22 = I55_half + (free_p ? ma_foil * foil_x_rel * foil_x_rel : 0.0);
-                double m12 = (free_z && free_p) ? (-ma_foil * foil_x_rel) : 0.0;
+                double m22 = I55_half + (free_p ? ma_foil * x_am * x_am : 0.0);
+                double m12 = (free_z && free_p) ? (-ma_foil * x_am) : 0.0;
                 double a_raw = 0.0, al_raw = 0.0;
                 if (free_z && free_p) {{
                     double det = m11 * m22 - m12 * m12;
@@ -1314,8 +1343,8 @@ int main(int argc, char** argv) {{
                     if (pitch < -0.785) {{ pitch = -0.785; if (wy < 0) wy = 0; clamp_hits++; }}
                 }}
                 if (foil_scale > 0.0) {{
-                    double a_foil = az_eff - foil_x_rel * ay_eff;
-                    double fz_foil_tot = 0.5 * foil_L_full * rs + ma_foil * (a_fluid_foil - a_foil);
+                    double a_foil = az_eff - x_am * ay_eff;
+                    double fz_foil_tot = fz_circ_half + fz_nc_vel_half - ma_foil * a_foil;
                     foil_Fz_full = 2.0 * fz_foil_tot / rs;
                 }}
             }}
@@ -1521,11 +1550,11 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
             )
             build_tank._checked_size = True
 
-    def run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv, i55_h=i55_half, foil_am_h=28.7):
+    def run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv, i55_h=i55_half, foil_am_h=28.7, foil_chord=0.20):
         res = subprocess.run(
             [host_bin, in_bin, cr_bin, str(steps), str(dof_mask), str(mass_half), str(i55_h),
              str(omega_e), "0.85", str(fz_tare), str(my_ext_half), str(ramp), str(free_step),
-             str(foil_scale), str(fx_rel), str(fz_rel), str(foil_am_h), tr_csv],
+             str(foil_scale), str(fx_rel), str(fz_rel), str(foil_am_h), str(foil_chord), tr_csv],
             capture_output=True, text=True,
         )
         if res.returncode != 0:
@@ -1761,7 +1790,8 @@ def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
     for c in calm_cases:
         u_c = float(c["U_m_s"])
         lcg_c = float(c["lcg_m"])
-        fscale = float(c["foil_scale"]) * ((u_c / 6.0) ** 2)
+        fscale_base = float(c["foil_scale"])
+        fscale = fscale_base * ((u_c / 6.0) ** 2)
         fx_rel = float(c["foil_qc_x_m"]) - lcg_c
         fz_rel = -1.20 - vcg
         my_ext = 0.5 * float(c["thrust_net_full_N"]) * 0.4774 * rho_scale - my_rest
@@ -1769,7 +1799,11 @@ def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
         write_craft_bin(cr, _shifted_brick(brick_raw, lcg_c, vcg), foils=None, demi_off=demi_off)
         in_b = in_c6 if u_c < 8.0 else in_c10
         steps_c = 800 if u_c < 8.0 else 1000
-        rows, kv = run_case(in_b, cr, steps_c, 20, 0.0, fz_rest, my_ext, 0, 20, fscale, fx_rel, fz_rel, os.path.join(work_dir, f"p8_{c['case']}.csv"), i55_h=i55_base_half, foil_am_h=28.7)
+        rows, kv = run_case(
+            in_b, cr, steps_c, 20, 0.0, fz_rest, my_ext, 0, 20, fscale, fx_rel, fz_rel,
+            os.path.join(work_dir, f"p8_{c['case']}.csv"),
+            i55_h=i55_base_half, foil_am_h=28.7 * (fscale_base ** 1.5), foil_chord=0.20 * math.sqrt(fscale_base),
+        )
         p_m = float(np.mean([float(r["pitch_deg"]) for r in rows[-200:]]))
         h_m = float(np.mean([float(r["heave_m"]) for r in rows[-200:]])) * 1000.0
         fl_m = float(np.mean([float(r["foil_Fz_full"]) for r in rows[-200:]]))
@@ -1828,7 +1862,11 @@ def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
         in_b = in_w6 if u_c < 8.0 else in_w10
         steps_w = 1600 if u_c < 8.0 else 2000
         ramp_w = 200 if u_c < 8.0 else 280
-        rows, kv = run_case(in_b, cr, steps_w, 20, w_ome, fz_rest, my_ext, ramp_w, 10, fscale, fx_rel, fz_rel, os.path.join(work_dir, f"p8_{c['case']}.csv"), i55_h=i55_h, foil_am_h=28.7)
+        rows, kv = run_case(
+            in_b, cr, steps_w, 20, w_ome, fz_rest, my_ext, ramp_w, 10, fscale, fx_rel, fz_rel,
+            os.path.join(work_dir, f"p8_{c['case']}.csv"),
+            i55_h=i55_h, foil_am_h=28.7 * (fscale_base ** 1.5), foil_chord=0.20 * math.sqrt(fscale_base),
+        )
 
         t = np.array([float(r["t"]) for r in rows])
         z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
