@@ -653,7 +653,7 @@ def tvd_lw_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):
 def oracle_if2_mom_les_predict(grid, dims, cfg):
     """
     2nd-Order Two-Phase LES Momentum + Interface-Consistent Vreman (2004) SGS Predictor:
-      - Evaluates Vreman (2004) algebraic subgrid eddy viscosity `nu_vreman = 0.07225 * dx^2 * sqrt(B_beta / (A + 1e-12))`
+      - Evaluates Vreman (2004) algebraic subgrid eddy viscosity `nu_vreman = 0.036 * dx^2 * sqrt(B_beta / (A + 1e-12)) * f_rot`
         (vanishing identically in pure shear & at walls) multiplied by sharp free-surface interface damping
         `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D diffusive CFL ceiling
         `max(0, 0.08 * dx^2 / dt - nu_mol)` [m^2/s].
@@ -717,23 +717,6 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             )
             du_d.append(g_vec)
 
-        # Columns c_j = grad(u_j) = (du_j/dx, du_j/dy, du_j/dz) for j = 0, 1, 2
-        c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
-        c1 = (du_d[0][1], du_d[1][1], du_d[2][1])
-        c2 = (du_d[0][2], du_d[1][2], du_d[2][2])
-
-        b11 = c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]
-        b22 = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
-        b33 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]
-        b12 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2]
-        b13 = c0[0] * c2[0] + c0[1] * c2[1] + c0[2] * c2[2]
-        b23 = c1[0] * c2[0] + c1[1] * c2[1] + c1[2] * c2[2]
-
-        a_frob = b11 + b22 + b33
-        b_inv = max(
-            0.0,
-            (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23),
-        )
         nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
@@ -854,17 +837,6 @@ def oracle_if2_mom_les_visc(grid, dims, cfg):
             vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
             vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
             du_d.append(tuple(((vp_vec[ci] if op_p1[ax] > 0.5 else vel_c[ci]) - (vm_vec[ci] if op_m1[ax] > 0.5 else vel_c[ci])) * inv_2dx for ci in range(3)))
-        c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
-        c1 = (du_d[0][1], du_d[1][1], du_d[2][1])
-        c2 = (du_d[0][2], du_d[1][2], du_d[2][2])
-        b11 = c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]
-        b22 = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
-        b33 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]
-        b12 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2]
-        b13 = c0[0] * c2[0] + c0[1] * c2[1] + c0[2] * c2[2]
-        b23 = c1[0] * c2[0] + c1[1] * c2[1] + c1[2] * c2[2]
-        a_frob = b11 + b22 + b33
-        b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
         nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
@@ -2750,17 +2722,6 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
             v_p = u_p_eff[ax] if (op_p1 > 0.0 or cut_p1) else vel_c
             du_d.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
-        c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
-        c1 = (du_d[0][1], du_d[1][1], du_d[2][1])
-        c2 = (du_d[0][2], du_d[1][2], du_d[2][2])
-        b11 = sum(x * x for x in c0)
-        b22 = sum(x * x for x in c1)
-        b33 = sum(x * x for x in c2)
-        b12 = sum(x * y for x, y in zip(c0, c1))
-        b13 = sum(x * y for x, y in zip(c0, c2))
-        b23 = sum(x * y for x, y in zip(c1, c2))
-        a_frob = b11 + b22 + b33
-        b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
         nu_vreman = dx2 * vreman_ratio_if_py(du_d) * les_f_rot_py(du_d)
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
         f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
