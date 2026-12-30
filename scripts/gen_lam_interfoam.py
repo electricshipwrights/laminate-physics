@@ -2393,7 +2393,7 @@ def _sst_step_cell_py(
     k_in, w_in, y_wall, g_rows, grad_a_sq,
     lap_k, lap_w, adv_k, adv_w, gkw,
     nu_mol, u_tau, nu_tw, has_wall,
-    dx, dt, nu_cap, lam2=0.05, fs_damp=0.5,
+    dx, dt, nu_cap, lam2=0.05, fs_damp=0.5, gamma_eff=1.0,
 ):
     beta_star, sqrt_bs, a1, kappa = 0.09, 0.3, 0.31, 0.41
     sk1, sk2, sw1, sw2 = 0.85, 1.0, 0.5, 0.856
@@ -2443,7 +2443,10 @@ def _sst_step_cell_py(
     s_fs_w = a_int * beta * w_tgt * w_tgt
     w_dest_ref = max(w_cur, a_int * w_tgt)
 
-    pk = min(nut_cur * s2, 10.0 * beta_star * k_cur * w_cur)
+    g_eff = clamp_py(gamma_eff, 0.0, 1.0)
+    use_trans = g_eff < 1.0
+    pk_raw = min(nut_cur * s2, 10.0 * beta_star * k_cur * w_cur)
+    pk = (g_eff * pk_raw) if use_trans else pk_raw
     pw = gamma * min(s2, 10.0 * beta_star * w_cur * max(weff, s_mag * f2 / a1))
     cd_term = (2.0 * (1.0 - f1) * sw2 * gkw) / w_cur
     cd_pos, cd_neg = max(cd_term, 0.0), max(-cd_term, 0.0)
@@ -2458,14 +2461,16 @@ def _sst_step_cell_py(
         w_wall = math.hypot(w_vis, w_log)
         f_log = (w_log / max(w_wall, 1e-12)) ** 2
         k_wall = (ut * ut / sqrt_bs) * f_log
-        k_new = max(k_min, min(100.0, k_free * (1.0 - f_log) + k_wall))
+        k_wall_eff = (g_eff * k_wall) if use_trans else k_wall
+        k_new = max(k_min, min(100.0, k_free * (1.0 - f_log) + k_wall_eff))
         w_new = max(w_min, min(w_max, w_wall))
     else:
         k_new, w_new = k_free, w_free
     arg2_new = min(max(2.0 * math.sqrt(max(k_new, 1e-12)) / (beta_star * max(w_new, 1e-6) * y), 500.0 * np_ / (y2 * max(w_new, 1e-6))), 10.0)
     f2_new = _sst_tanh_pos_py(arg2_new * arg2_new)
     nut_sst, _ = _ev(k_new, w_new, f2_new)
-    nut_raw = max(nut_sst, nu_tw) if has_wall > 0.5 else nut_sst
+    nu_tw_eff = (g_eff * nu_tw) if use_trans else nu_tw
+    nut_raw = max(nut_sst, nu_tw_eff) if has_wall > 0.5 else nut_sst
     nut_out = max(0.0, min(nu_cap, nut_raw))
     return (k_new, w_new), nut_out
 
@@ -2480,7 +2485,7 @@ def cav_reboud_factor_py(alpha_l, rho_l, rho_v):
     return clamp_py(f_rho / rho, 0.0, 1.0)
 
 
-def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
+def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False, gt_in=None, tu_inf=0.0):
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2489,6 +2494,13 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
     kw_m1 = [shift3d_grid(kw_in, dims, (-d[0], -d[1], -d[2])) for d in axes]
     kw_p1 = [shift3d_grid(kw_in, dims, d) for d in axes]
+    if gt_in is not None:
+        gt_m1 = [shift3d_grid(gt_in, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        gt_p1 = [shift3d_grid(gt_in, dims, d) for d in axes]
+    else:
+        gt_m1 = gt_p1 = None
+    gt_def = (1.0, 0.0) if tu_inf <= 0.0 else (0.0, 0.0)
+    out_gt = []
     inv_dx = 1.0 / dx
     inv_2dx = 0.5 / dx
     inv_dx2 = 1.0 / (dx * dx)
@@ -2509,10 +2521,12 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
             vel_out = (cm1[2][6], cm1[2][7], cm1[2][8]) if bc < -1.75 else (0.0, 0.0, 0.0)
             out_grid.append((alpha, 0.0, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
             out_kw.append((0.0, 0.0))
+            out_gt.append(gt_def)
             continue
         if phi <= 0.0:
             out_grid.append((alpha, 0.0, gz, bc, phi, chi, 0.0, 0.0, 0.0, p_rgh, p_prev, rhs, *c[12:15]))
             out_kw.append((0.0, 0.0))
+            out_gt.append(gt_def)
             continue
 
         rho_c = rho_of(alpha)
@@ -2555,14 +2569,24 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
         f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
         co3d = (abs(vel_c[0]) + abs(vel_c[1]) + abs(vel_c[2])) * dt_over_dx
         w_quick = (1.0 / (1.0 + 4.0 * dx * dx * da_sq)) * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
-        u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+        if gt_in is not None:
+            import trans_oracle as to
+            d3 = [dx, dx, dx]
+            gt_out, gamma_sst, u_tau, nu_t_wall, t_hat = to.if_sdf_trans_step_py(
+                c, cm1, cp1, gt_in[idx], [gt_m1[ax][idx] for ax in range(3)], [gt_p1[ax][idx] for ax in range(3)],
+                d3, d3, dx, dx, phi, bc, u_ref, n_hat, d_area, dx, rho_c, nu_mol, dt, tu_inf, if_sdf_spalding_from_probe_py,
+            )
+            out_gt.append(gt_out)
+        else:
+            u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+            gamma_sst = 1.0
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * dx)
         kw_st, nu_sst_raw = _sst_step_cell_py(
             k_c, w_c, y_wall, g_rows, da_sq,
             lap_k, lap_w, adv_k, adv_w, gkw,
             nu_mol, u_tau, nu_t_wall, has_wall,
-            dx, dt, nu_cap, 0.05, 4.0,
+            dx, dt, nu_cap, 0.05, 4.0, gamma_eff=gamma_sst,
         )
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st
         nu_new = nu_sst_raw * f_reb
@@ -2575,7 +2599,13 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
         vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
         out_grid.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
         out_kw.append(kw_out)
+    if gt_in is not None:
+        return out_grid, out_kw, out_gt
     return out_grid, out_kw
+
+
+def oracle_if2_sdf_mom_sst_trans_predict(grid, kw_in, gt_in, dims, cfg, tu_inf):
+    return oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False, gt_in=gt_in, tu_inf=tu_inf)
 
 
 def oracle_if2_sdf_mom_sst_cav_predict(grid, kw_in, dims, cfg, cav):
@@ -3195,7 +3225,7 @@ def _cross3_py(a, b):
     )
 
 
-def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
+def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref, gt_in=None, tu_inf=0.0):
     _, dx, _, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -3430,7 +3460,14 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref):
             n_hat, d_area, _, _, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm, cp, phi2_m, phi2_p, dx)
             if d_area > 0.0:
                 nu_mol = mu_of(alpha) / rho_c
-                u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+                if tu_inf > 0.0 and gt_in is not None:
+                    import trans_oracle as to
+                    d3 = [dx, dx, dx]
+                    u_tau, _, t_hat = to.if_sdf_trans_wall_utau_py(
+                        c, cm, cp, d3, d3, dx, phi, u_ref, n_hat, d_area, dx, rho_c, nu_mol, gt_in[idx], tu_inf, if_sdf_spalding_from_probe_py,
+                    )
+                else:
+                    u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
                 tau_area = rho_c * (u_tau * u_tau) * d_area
                 df_s = (t_hat[0] * tau_area, t_hat[1] * tau_area, t_hat[2] * tau_area)
                 fx_craft += df_s[0]
@@ -3457,6 +3494,16 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
 
 def oracle_if6_sdf_forces_moments(grid, dims, cfg, grid_origin, x_ref):
     wv, ke, _, _, f_vec, m_vec = _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref)
+    return ((wv, ke), (f_vec, m_vec))
+
+
+def oracle_if6_sdf_two_phase_forces_trans(grid, gt_in, dims, cfg, tu_inf):
+    wv, ke, px, pz, f_vec, _ = _if6_sdf_wrench_core(grid, dims, cfg, None, (0.0, 0.0, 0.0), gt_in=gt_in, tu_inf=tu_inf)
+    return ((wv, ke), ((px, pz), (f_vec[0], f_vec[2])))
+
+
+def oracle_if6_sdf_forces_moments_trans(grid, gt_in, dims, cfg, grid_origin, x_ref, tu_inf):
+    wv, ke, _, _, f_vec, m_vec = _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref, gt_in=gt_in, tu_inf=tu_inf)
     return ((wv, ke), (f_vec, m_vec))
 
 
@@ -4896,6 +4943,166 @@ def generate_problems():
                 ]
             ],
         },
+        {
+            "id": "if2_sdf_mom_sst_trans_predict",
+            "title": "SDF Cut-Cell k-omega SST + Wall-Modeled Transition (gamma - theta^2) Predictor",
+            "effect": "( SdfGrid KwBuf TransBuf Dims Cfg TuInf -- (SdfGrid, KwBuf, TransBuf) )",
+            "description": "Opt-in wall-modeled Thwaites theta^2 + Langtry-Menter/Dhawan-Narasimha/Mayle intermittency extension for uniform SDF k-omega SST (0-ULP parity at tuInf=0).",
+            "tol": 5e-5,
+            "g3_budget": "F32 k-omega SST + wall-modeled Thwaites/intermittency transition Patankar update across wall-adjacent cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_cell(c) for c in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        float(tu),
+                    ],
+                    "out": jpair(
+                        [j_sdf_cell(c) for c in og],
+                        jpair(
+                            [jpair(float(k), float(w)) for k, w in okw],
+                            [jpair(float(gm), float(th2)) for gm, th2 in ogt],
+                        ),
+                    ),
+                }
+                for (g, d, c), kw_g, gt_g, tu in [
+                    ((s1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(s1_grid), [(0.25, 2.0e-7)] * len(s1_grid), 0.0),
+                    ((s2_grid, s2_dims, s2_cfg), _kw_s2, [(0.35, 3.5e-7)] * len(s2_grid), 0.5),
+                ]
+                for og, okw, ogt in [oracle_if2_sdf_mom_sst_trans_predict(g, kw_g, gt_g, d, c, tu)]
+            ],
+        },
+        {
+            "id": "if6_sdf_two_phase_forces_trans",
+            "title": "SDF Cut-Cell Transition-Consistent Force & Conservation Diagnostic",
+            "effect": "( SdfGrid TransBuf Dims Cfg TuInf -- Diag6 )",
+            "description": "Uniform-grid if6 force diagnostic matching if2_sdf_mom_sst_trans_predict blended laminar/turbulent wall stress (exact Newton's 3rd law parity).",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_cell(c) for c in g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        float(tu),
+                    ],
+                    "out": j_diag6(oracle_if6_sdf_two_phase_forces_trans(g, gt_g, d, c, tu)),
+                }
+                for (g, d, c), gt_g, tu in [
+                    ((s1_grid, s1_dims, s1_cfg), [(0.25, 2.0e-7)] * len(s1_grid), 0.0),
+                    ((s2_grid, s2_dims, s2_cfg), [(0.35, 3.5e-7)] * len(s2_grid), 0.5),
+                ]
+            ],
+        },
+        {
+            "id": "if6_sdf_forces_moments_trans",
+            "title": "SDF Cut-Cell Transition-Consistent 6-Component Force & Moment Wrench",
+            "effect": "( SdfGrid TransBuf Dims Cfg GridOrigin XRef TuInf -- Wrench8 )",
+            "description": "Uniform-grid if6 6-DOF wrench matching if2_sdf_mom_sst_trans_predict blended laminar/turbulent wall stress.",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_cell(c) for c in g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_vec3_s((-0.10, -0.05, -0.08)),
+                        j_vec3_s((0.05, -0.02, -0.04)),
+                        float(tu),
+                    ],
+                    "out": j_wrench8(
+                        oracle_if6_sdf_forces_moments_trans(g, gt_g, d, c, (-0.10, -0.05, -0.08), (0.05, -0.02, -0.04), tu)
+                    ),
+                }
+                for (g, d, c), gt_g, tu in [
+                    ((s1_grid, s1_dims, s1_cfg), [(0.25, 2.0e-7)] * len(s1_grid), 0.0),
+                    ((s2_grid, s2_dims, s2_cfg), [(0.35, 3.5e-7)] * len(s2_grid), 0.5),
+                ]
+            ],
+        },
+        {
+            "id": "if2_sdf_stretched_mom_sst_trans_predict",
+            "title": "Stretched-Grid SDF Cut-Cell k-omega SST + Wall-Modeled Transition Predictor",
+            "effect": "( SdfSGrid KwBuf TransBuf Dims Cfg TuInf -- (SdfSGrid, KwBuf, TransBuf) )",
+            "description": "Opt-in wall-modeled Thwaites theta^2 + Langtry-Menter/Dhawan-Narasimha/Mayle intermittency extension for stretched SDF k-omega SST (0-ULP parity at tuInf=0).",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST + wall-modeled Thwaites/intermittency transition Patankar update across wall-adjacent cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        float(tu),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        jpair(
+                            [jpair(float(k), float(w)) for k, w in okw],
+                            [jpair(float(gm), float(th2)) for gm, th2 in ogt],
+                        ),
+                    ),
+                }
+                for (g, d, c), kw_g, gt_g, tu in [
+                    ((ss1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(ss1_grid), [(0.25, 2.0e-7)] * len(ss1_grid), 0.0),
+                    ((ss2_grid, s2_dims, s2_cfg), _kw_s2, [(0.35, 3.5e-7)] * len(ss2_grid), 0.5),
+                ]
+                for og, okw, ogt in [so.oracle_if2_sdf_stretched_mom_sst_trans_predict(g, kw_g, gt_g, d, c, tu, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if6_sdf_stretched_two_phase_forces_trans",
+            "title": "Stretched-Grid SDF Cut-Cell Transition-Consistent Force & Conservation Diagnostic",
+            "effect": "( SdfSGrid TransBuf Dims Cfg TuInf -- Diag6 )",
+            "description": "Stretched-grid if6 force diagnostic matching if2_sdf_stretched_mom_sst_trans_predict blended laminar/turbulent wall stress (exact Newton's 3rd law parity).",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        float(tu),
+                    ],
+                    "out": j_diag6(so.oracle_if6_sdf_stretched_two_phase_forces_trans(g, gt_g, d, c, tu, if_s_helpers)),
+                }
+                for (g, d, c), gt_g, tu in [
+                    ((ss1_grid, s1_dims, s1_cfg), [(0.25, 2.0e-7)] * len(ss1_grid), 0.0),
+                    ((ss2_grid, s2_dims, s2_cfg), [(0.35, 3.5e-7)] * len(ss2_grid), 0.5),
+                ]
+            ],
+        },
+        {
+            "id": "if6_sdf_stretched_forces_moments_trans",
+            "title": "Stretched-Grid SDF Cut-Cell Transition-Consistent 6-Component Force & Moment Wrench",
+            "effect": "( SdfSGrid TransBuf Pos Dims Cfg XRef TuInf -- Wrench8 )",
+            "description": "Stretched-grid if6 6-DOF wrench matching if2_sdf_stretched_mom_sst_trans_predict blended laminar/turbulent wall stress.",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(gm), float(th2)) for gm, th2 in gt_g],
+                        [j_vec3_s(p) for p in p_lst],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_vec3_s((0.05, -0.02, -0.04)),
+                        float(tu),
+                    ],
+                    "out": j_wrench8(
+                        so.oracle_if6_sdf_stretched_forces_moments_trans(g, gt_g, p_lst, d, c, (0.05, -0.02, -0.04), tu, if_s_helpers)
+                    ),
+                }
+                for (g, p_lst, d, c), gt_g, tu in [
+                    ((ss1_grid, ss1_pos, s1_dims, s1_cfg), [(0.25, 2.0e-7)] * len(ss1_grid), 0.0),
+                    ((ss2_grid, ss2_pos, s2_dims, s2_cfg), [(0.35, 3.5e-7)] * len(ss2_grid), 0.5),
+                ]
+            ],
+        },
     ])
 
     perf_budgets = {
@@ -4951,6 +5158,12 @@ def generate_problems():
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
         "if6_sdf_stretched_two_phase_forces": (5, 510.0),
         "if6_sdf_stretched_forces_moments": (5, 520.0),
+        "if2_sdf_mom_sst_trans_predict": (2, 1400.0),
+        "if6_sdf_two_phase_forces_trans": (5, 560.0),
+        "if6_sdf_forces_moments_trans": (5, 600.0),
+        "if2_sdf_stretched_mom_sst_trans_predict": (2, 1650.0),
+        "if6_sdf_stretched_two_phase_forces_trans": (5, 620.0),
+        "if6_sdf_stretched_forces_moments_trans": (5, 640.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
