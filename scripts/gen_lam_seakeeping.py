@@ -683,23 +683,19 @@ def sk_spalding_wall_py(c, cm, cp, cfg, nu_mol):
 
 
 def vreman_ratio_py(du_d):
-    # du_d[ax][ci] = d(u_ci)/d(x_ax), matching Mat3(g0, g1, g2) where rows are g0, g1, g2
-    # gradU.transpose has rows r0 = (du/dx, du/dy, du/dz), r1 = (dv/dx, ...), r2 = (dw/dx, ...)
-    aa = sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1e-12
-    # B_beta for gradU^T: b_ij = sum_k gradU^T[k,i] * gradU^T[k,j] = sum_ci du_d[i][ci] * du_d[j][ci]
-    # Wait: check stdlib/turbulence.lam vremanBInv(gradU.transpose)!
-    # In stdlib/turbulence.lam: vremanBInv(g) takes rows (g.r0, g.r1, g.r2):
-    # b00 = g.r0.normSq, b11 = g.r1.normSq, b22 = g.r2.normSq, b01 = g.r0.dot(g.r1), ...
-    # For g = Mat3(g0, g1, g2).transpose: g.r_ci = (du_d[0][ci], du_d[1][ci], du_d[2][ci])
-    r = [[du_d[0][ci], du_d[1][ci], du_d[2][ci]] for ci in range(3)]
-    b00 = sum(x * x for x in r[0])
-    b11 = sum(x * x for x in r[1])
-    b22 = sum(x * x for x in r[2])
-    b01 = sum(r[0][k] * r[1][k] for k in range(3))
-    b02 = sum(r[0][k] * r[2][k] for k in range(3))
-    b12 = sum(r[1][k] * r[2][k] for k in range(3))
-    bb = max(0.0, b00 * b11 - b01 * b01 + b00 * b22 - b02 * b02 + b11 * b22 - b12 * b12)
-    return math.sqrt(bb / aa + 1e-24) * 0.07225
+    # Scale-normalized Lagrange-identity Vreman (2004) ratio matching `stdlib/turbulence.lam`.
+    a0 = math.sqrt(sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1e-24)
+    inv_a0 = 1.0 / a0
+    r = [[du_d[0][ci] * inv_a0, du_d[1][ci] * inv_a0, du_d[2][ci] * inv_a0] for ci in range(3)]
+
+    def pdet(a, b):
+        cx = a[1] * b[2] - a[2] * b[1]
+        cy = a[2] * b[0] - a[0] * b[2]
+        cz = a[0] * b[1] - a[1] * b[0]
+        return cx * cx + cy * cy + cz * cz
+
+    bb = max(0.0, pdet(r[0], r[1]) + pdet(r[0], r[2]) + pdet(r[1], r[2]))
+    return 0.036 * a0 * math.sqrt(bb + 1e-24)
 
 
 def tvd_lw_face_scalar_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):

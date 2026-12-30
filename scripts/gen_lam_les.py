@@ -931,7 +931,7 @@ def generate_problems():
             "effect": "state_grid static_ctx -- next_state_grid",
             "description": "Streams all 19 D3Q19 populations + 6 neighbor velocity vectors via zero-copy shift3d, evaluates 3D central-difference velocity gradients, applies solid bounce-back & sponge BCs, and collides via HRR-LBM + Vreman/WALE SGS.",
             "max_dispatches": 1,
-            "max_w_dyn": 495.0,
+            "max_w_dyn": 520.0,
             "tests": [
                 {
                     "in": [

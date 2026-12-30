@@ -99,17 +99,27 @@ def vof_air_stab_nu_py(alpha: float, vel_c, dx: float) -> float:
     return 0.0
 
 
+def _pair_det2_py(a, b) -> float:
+    cx = a[1] * b[2] - a[2] * b[1]
+    cy = a[2] * b[0] - a[0] * b[2]
+    cz = a[0] * b[1] - a[1] * b[0]
+    return cx * cx + cy * cy + cz * cz
+
+
 def vreman_ratio_py(du_d) -> float:
-    aa = sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1.0e-12
-    r = [[du_d[0][ci], du_d[1][ci], du_d[2][ci]] for ci in range(3)]
-    b00 = sum(x * x for x in r[0])
-    b11 = sum(x * x for x in r[1])
-    b22 = sum(x * x for x in r[2])
-    b01 = sum(r[0][k] * r[1][k] for k in range(3))
-    b02 = sum(r[0][k] * r[2][k] for k in range(3))
-    b12 = sum(r[1][k] * r[2][k] for k in range(3))
-    bb = max(0.0, b00 * b11 - b01 * b01 + b00 * b22 - b02 * b02 + b11 * b22 - b12 * b12)
-    return math.sqrt(bb / aa + 1.0e-24) * 0.07225
+    a0 = math.sqrt(sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1.0e-24)
+    inv_a0 = 1.0 / a0
+    r = [[du_d[0][ci] * inv_a0, du_d[1][ci] * inv_a0, du_d[2][ci] * inv_a0] for ci in range(3)]
+    bb = max(0.0, _pair_det2_py(r[0], r[1]) + _pair_det2_py(r[0], r[2]) + _pair_det2_py(r[1], r[2]))
+    return 0.036 * a0 * math.sqrt(bb + 1.0e-24)
+
+
+def vreman_aniso_nu_sgs_py(du_d, d_c, c_vreman: float = 0.036) -> float:
+    a0 = math.sqrt(sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1.0e-24)
+    inv_a0 = 1.0 / a0
+    m = [[du_d[ax][ci] * (d_c[ax] * inv_a0) for ci in range(3)] for ax in range(3)]
+    bb = max(0.0, _pair_det2_py(m[0], m[1]) + _pair_det2_py(m[0], m[2]) + _pair_det2_py(m[1], m[2]))
+    return c_vreman * a0 * math.sqrt(bb + 1.0e-24)
 
 
 def projected_stretched_face_flux_full_py(a_l, a_r, v_l, v_r, p_l, p_r, gz_l, gz_r, d_l, d_r, area_f, open_vof, dt, dx_ref):
@@ -778,7 +788,19 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
             v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_span for j in range(3)])
 
-        nu_vreman = d_vol2 * vreman_ratio(g_rows)
+        om2 = (
+            (g_rows[1][0] - g_rows[0][1]) ** 2
+            + (g_rows[2][0] - g_rows[0][2]) ** 2
+            + (g_rows[2][1] - g_rows[1][2]) ** 2
+        )
+        s2_v = (
+            2.0 * (g_rows[0][0] ** 2 + g_rows[1][1] ** 2 + g_rows[2][2] ** 2)
+            + (g_rows[1][0] + g_rows[0][1]) ** 2
+            + (g_rows[2][0] + g_rows[0][2]) ** 2
+            + (g_rows[2][1] + g_rows[1][2]) ** 2
+        )
+        f_rot = min(1.0, om2 / (s2_v + 1.0e-12))
+        nu_vreman = vreman_aniso_nu_sgs_py(g_rows, d_c, 0.036) * f_rot
         f_fs = 1.0 / (1.0 + 4.0 * d_vol2 * da_sq)
         co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
         w_quick = f_fs * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)

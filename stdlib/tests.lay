@@ -644,3 +644,15 @@ kernel def std38_sa_des_step(
     saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsDamp, dDes2, dVol2, dt, wallNuT, nuCap),
   )
 }
+
+// `@grad` Vreman (2004) Eq. (6) exact anisotropic subgrid eddy viscosity (`vremanAnisoNuSgs`)
+// with Lagrange-identity `pairDet2` and scale normalization: verifies exact uniform-cell reduction
+// to `dx^2 * vremanRatio(gradU)`, pure-shear vanishing, and anisotropic stretched-cell scaling.
+@grad
+kernel def std39_vreman_aniso(
+  gradU: Mat3[Vec3[F64]],
+  dC:    Vec3[F64],
+  cVrem: F64,
+): (F64, F64) = {
+  (vremanRatio(gradU), vremanAnisoNuSgs(gradU, dC, cVrem))
+}

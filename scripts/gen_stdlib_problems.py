@@ -119,24 +119,27 @@ def wave_vert_profile_smooth_py(z_rel, eta, k, depth):
 
 
 def vreman_b_inv_py(m):
-    def dot(a, b):
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-    def nsq(a):
-        return dot(a, a)
-
     def pdet(a, b):
-        d = dot(a, b)
-        return nsq(a) * nsq(b) - d * d
+        cx = a[1] * b[2] - a[2] * b[1]
+        cy = a[2] * b[0] - a[0] * b[2]
+        cz = a[0] * b[1] - a[1] * b[0]
+        return cx * cx + cy * cy + cz * cz
 
     return max(0.0, pdet(m[0], m[1]) + pdet(m[0], m[2]) + pdet(m[1], m[2]))
 
 
 def vreman_ratio_py(grad_u):
-    aa = sum(x * x for row in grad_u for x in row) + 1e-12
-    gt = [[grad_u[r][c] for r in range(3)] for c in range(3)]
-    bb = vreman_b_inv_py(gt)
-    return math.sqrt(bb / aa + 1e-24) * 0.07225
+    a0 = math.sqrt(sum(x * x for row in grad_u for x in row) + 1e-24)
+    inv_a0 = 1.0 / a0
+    ht = [[grad_u[r][c] * inv_a0 for r in range(3)] for c in range(3)]
+    return 0.036 * a0 * math.sqrt(vreman_b_inv_py(ht) + 1e-24)
+
+
+def vreman_aniso_nu_sgs_py(grad_u, d_c, c_vreman=0.036):
+    a0 = math.sqrt(sum(x * x for row in grad_u for x in row) + 1e-24)
+    inv_a0 = 1.0 / a0
+    m = [[grad_u[r][c] * (d_c[r] * inv_a0) for c in range(3)] for r in range(3)]
+    return c_vreman * a0 * math.sqrt(vreman_b_inv_py(m) + 1e-24)
 
 
 def vreman_wale_sgs_py(grad_u, sgs_weights):
@@ -2955,6 +2958,26 @@ def main():
             "out": jpair(om_o, nu_o),
         })
 
+    # 39. std39_vreman_aniso (@grad): Lagrange-identity scale-normalized Vreman (2004) Eq. (6)
+    std39_cases = [
+        ([[0.0, 2.5, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], (0.04, 0.02, 0.01), 0.036),  # pure shear -> ~0
+        ([[1.2, -0.4, 0.3], [0.5, -0.8, 0.2], [-0.2, 0.6, -0.4]], (0.05, 0.05, 0.05), 0.036),  # uniform exact match
+        ([[1.2, -0.4, 0.3], [0.5, -0.8, 0.2], [-0.2, 0.6, -0.4]], (0.06, 0.025, 0.008), 0.036),  # stretched AR=7.5
+        ([[1e4, -5e3, 2e3], [3e3, -8e3, 1e3], [-1e3, 4e3, -2e3]], (0.02, 0.01, 0.005), 0.025),  # large |gradU| scale-norm
+    ]
+    std39_tests = []
+    for gu39, dc39, cv39 in std39_cases:
+        vr39 = vreman_ratio_py(gu39)
+        va39 = vreman_aniso_nu_sgs_py(gu39, dc39, cv39)
+        std39_tests.append({
+            "in": [j_m3(gu39), j_v3(dc39), cv39],
+            "out": jpair(vr39, va39),
+        })
+    assert abs(
+        vreman_aniso_nu_sgs_py(std39_cases[1][0], (0.05, 0.05, 0.05), 0.036)
+        - 0.05 * 0.05 * vreman_ratio_py(std39_cases[1][0])
+    ) < 1e-14
+
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -2967,7 +2990,7 @@ def main():
         {"id": "std9_math_edges", "max_dispatches": 1, "max_w_dyn": 115.0, "tests": std9_tests},
         {"id": "std10_pegasus_bracket", "max_dispatches": 1, "max_w_dyn": 160.0, "tests": std10_tests},
         {"id": "std11_waves_ext", "max_dispatches": 1, "max_w_dyn": 1735.0, "tests": std11_tests},
-        {"id": "std12_turbulence_vreman_ratio", "max_dispatches": 1, "max_w_dyn": 480.0, "tests": std12_tests},
+        {"id": "std12_turbulence_vreman_ratio", "max_dispatches": 1, "max_w_dyn": 650.0, "tests": std12_tests},
         {"id": "std13_vof_flux_helpers", "max_dispatches": 1, "max_w_dyn": 900.0, "tests": std13_tests},
         {
             "id": "std14_vof_mules_grid",
@@ -3033,6 +3056,7 @@ def main():
         {"id": "std36_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 18000.0, "tests": std36_tests},
         {"id": "std37_stretched_csf_hf", "max_dispatches": 1, "max_w_dyn": 1300.0, "tests": std37_tests},
         {"id": "std38_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std38_tests},
+        {"id": "std39_vreman_aniso", "max_dispatches": 1, "max_w_dyn": 1050.0, "tests": std39_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)
