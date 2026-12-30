@@ -2989,6 +2989,102 @@ def if3SdfStretchedPrghRhsCell(s, nHat, uGhosts, cfg) = {
   }
 }
 
+def if3SdfStretchedAxisDivCsf(
+  aC, rhoC, gz, phiC, velC, nHat, kC,
+  cm, uMEff, opM, cutM, dM, kM,
+  cp, uPEff, opP, cutP, dP, kP,
+  dC, areaF, ax, dt, sigma,
+) = {
+  val vc = axisComp(velC, ax)
+  val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  val distM = cutFaceDist(dM, dC).max(1.0e-12)
+  val ufEast = if (opP > 0.0) {
+    val aP = cp._1._1._1.re
+    val rhoP = rhoOf(aP)
+    val uF = cutFaceInterp(vc, axisComp(uPEff, ax), dC, dP)
+    val gzF = cutFaceInterp(gz, cp._1._1._2.re, dC, dP)
+    val baseP = uF + (dt / distP) * invRhoAvg(rhoC, rhoP) * gzF * (rhoP - rhoC)
+    if (sigma > 0.0) {
+      baseP + (dt / distP) * invRhoAvg(rhoC, rhoP) * sigma * csfStretchedFaceCurv(kC.re, kC.im, kP.re, kP.im, dC, dP) * (aP - aC)
+    } else {
+      baseP
+    }
+  } else if (cutP) {
+    val uMid = (velC + uPEff) * 0.5
+    val uFace = uMid - nHat * uMid.dot(nHat)
+    axisComp(uFace, ax)
+  } else {
+    0.0
+  }
+  val ufWest = if (opM > 0.0) {
+    val aM = cm._1._1._1.re
+    val rhoM = rhoOf(aM)
+    val uF = cutFaceInterp(axisComp(uMEff, ax), vc, dM, dC)
+    val gzF = cutFaceInterp(cm._1._1._2.re, gz, dM, dC)
+    val baseM = uF + (dt / distM) * invRhoAvg(rhoC, rhoM) * gzF * (rhoC - rhoM)
+    if (sigma > 0.0) {
+      baseM + (dt / distM) * invRhoAvg(rhoC, rhoM) * sigma * csfStretchedFaceCurv(kM.re, kM.im, kC.re, kC.im, dM, dC) * (aC - aM)
+    } else {
+      baseM
+    }
+  } else if (cutM) {
+    val uMid = (velC + uMEff) * 0.5
+    val uFace = uMid - nHat * uMid.dot(nHat)
+    axisComp(uFace, ax)
+  } else {
+    0.0
+  }
+  areaF * (ufEast - ufWest)
+}
+
+def if3SdfStretchedPrghRhsCsfCell(s, kSt, nHat, uGhosts, cfg, sigma) = {
+  val c = s.c._1
+  val dC = s.c._2
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val bc = c._1._1._2.im
+  if (!sdfIsFluid(c)) {
+    ((c._1, (c._2._1, (Vec3(0.0, 0.0, 0.0), c._2._2._2))), dC)
+  } else {
+    val aC = c._1._1._1.re
+    val phiC = c._1._2.re
+    val rhoC = rhoOf(aC)
+    val gz = c._1._1._2.re
+    val velC = c._2._1
+    val openC = c._2._2._2
+    val xm = s.xm._1
+    val xp = s.xp._1
+    val ym = s.ym._1
+    val yp = s.yp._1
+    val zm = s.zm._1
+    val zp = s.zp._1
+    val ((uXmE, uXpE), ((uYmE, uYpE), (uZmE, uZpE))) = uGhosts
+
+    val opXm = sdfFaceOpenBin(xm, xm._2._2._2.x)
+    val opXp = sdfFaceOpenBin(xp, openC.x)
+    val opYm = sdfFaceOpenBin(ym, ym._2._2._2.y)
+    val opYp = sdfFaceOpenBin(yp, openC.y)
+    val opZm = sdfFaceOpenBin(zm, zm._2._2._2.z)
+    val opZp = sdfFaceOpenBin(zp, openC.z)
+
+    val cutXm = sdfFaceIsBodyCut(xm, xm._2._2._2.x)
+    val cutXp = sdfFaceIsBodyCut(xp, openC.x)
+    val cutYm = sdfFaceIsBodyCut(ym, ym._2._2._2.y)
+    val cutYp = sdfFaceIsBodyCut(yp, openC.y)
+    val cutZm = sdfFaceIsBodyCut(zm, zm._2._2._2.z)
+    val cutZp = sdfFaceIsBodyCut(zp, openC.z)
+
+    val divQ = (
+      if3SdfStretchedAxisDivCsf(aC, rhoC, gz, phiC, velC, nHat, kSt.c, xm, uXmE, opXm, cutXm, s.xm._2.x, kSt.xm, xp, uXpE, opXp, cutXp, s.xp._2.x, kSt.xp, dC.x, dC.y * dC.z, 0, dt, sigma) +
+      if3SdfStretchedAxisDivCsf(aC, rhoC, gz, phiC, velC, nHat, kSt.c, ym, uYmE, opYm, cutYm, s.ym._2.y, kSt.ym, yp, uYpE, opYp, cutYp, s.yp._2.y, kSt.yp, dC.y, dC.x * dC.z, 1, dt, sigma) +
+      if3SdfStretchedAxisDivCsf(aC, rhoC, gz, phiC, velC, nHat, kSt.c, zm, uZmE, opZm, cutZm, s.zm._2.z, kSt.zm, zp, uZpE, opZp, cutZp, s.zp._2.z, kSt.zp, dC.z, dC.x * dC.y, 2, dt, sigma)
+    )
+    val rhsNew = divQ / (dt * dxRef).max(1.0e-18)
+    val pClean = if (bc > 0.0) c._2._2._1.x * (1.0 - bc) else c._2._2._1.x
+    ((c._1, (c._2._1, (Vec3(pClean, pClean, rhsNew), c._2._2._2))), dC)
+  }
+}
+
 def if5SdfStretchedAxisVelFluid(rhoC, gz, pRgh, sp, cm, opM, dM, cp, opP, dP, dC, vsAx, targetAx, dt) = {
   val distP = cutFaceDist(dC, dP).max(1.0e-12)
   val distM = cutFaceDist(dM, dC).max(1.0e-12)
@@ -3060,6 +3156,98 @@ def if5SdfStretchedVofVelCombineCell(s, aNew, cfg) = {
     val rhoOld = rhoOf(c._1._1._1.re)
     val vNew = if5SdfStretchedVelCorrectFluid(s, rhoOld, cfg)
     val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._1._2.re
+    ((((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(pWarm, pOld, c._2._2._1.z), c._2._2._2))), dC)
+  }
+}
+
+def if5SdfStretchedAxisVelFluidCsf(aC, rhoC, gz, pRgh, sp, kC, cm, opM, dM, kM, cp, opP, dP, kP, dC, vsAx, targetAx, dt, sigma) = {
+  val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  val distM = cutFaceDist(dM, dC).max(1.0e-12)
+  val gpP = if (opP > 0.0) {
+    val aP = cp._1._1._1.re
+    val rhoP = rhoOf(aP)
+    val gzF = cutFaceInterp(gz, cp._1._1._2.re, dC, dP)
+    val dpP = (cp._2._2._1.x - pRgh) - gzF * (rhoP - rhoC)
+    val dpTotP = if (sigma > 0.0) {
+      dpP - sigma * csfStretchedFaceCurv(kC.re, kC.im, kP.re, kP.im, dC, dP) * (aP - aC)
+    } else {
+      dpP
+    }
+    invRhoAvg(rhoC, rhoP) * opP * dpTotP / distP
+  } else {
+    0.0
+  }
+  val gpM = if (opM > 0.0) {
+    val aM = cm._1._1._1.re
+    val rhoM = rhoOf(aM)
+    val gzF = cutFaceInterp(cm._1._1._2.re, gz, dM, dC)
+    val dpM = (pRgh - cm._2._2._1.x) - gzF * (rhoC - rhoM)
+    val dpTotM = if (sigma > 0.0) {
+      dpM - sigma * csfStretchedFaceCurv(kM.re, kM.im, kC.re, kC.im, dM, dC) * (aC - aM)
+    } else {
+      dpM
+    }
+    invRhoAvg(rhoC, rhoM) * opM * dpTotM / distM
+  } else {
+    0.0
+  }
+  val uCap = 2.5 * dC / dt.max(1e-12)
+  val vc = (vsAx - 0.5 * dt * (gpP + gpM)).clamp(-uCap, uCap)
+  if (sp > 0.0) (1.0 - sp) * vc + sp * targetAx else vc
+}
+
+def if5SdfStretchedVelCorrectFluidCsf(s, kSt, rhoC, cfg, sigma) = {
+  val c = s.c._1
+  val dC = s.c._2
+  val dt = cfg._1.re
+  val uInf = cfg._2._1.re
+  val aC = c._1._1._1.re
+  val gz = c._1._1._2.re
+  val sp = spongeOf(c._1._1._2.im)
+  val vs = c._2._1
+  val pRgh = c._2._2._1.x
+  val openC = c._2._2._2
+  val xm = s.xm._1
+  val xp = s.xp._1
+  val ym = s.ym._1
+  val yp = s.yp._1
+  val zm = s.zm._1
+  val zp = s.zp._1
+  Vec3(
+    if5SdfStretchedAxisVelFluidCsf(aC, rhoC, gz, pRgh, sp, kSt.c, xm, sdfFaceOpenBin(xm, xm._2._2._2.x), s.xm._2.x, kSt.xm, xp, sdfFaceOpenBin(xp, openC.x), s.xp._2.x, kSt.xp, dC.x, vs.x, uInf, dt, sigma),
+    if5SdfStretchedAxisVelFluidCsf(aC, rhoC, gz, pRgh, sp, kSt.c, ym, sdfFaceOpenBin(ym, ym._2._2._2.y), s.ym._2.y, kSt.ym, yp, sdfFaceOpenBin(yp, openC.y), s.yp._2.y, kSt.yp, dC.y, vs.y, 0.0, dt, sigma),
+    if5SdfStretchedAxisVelFluidCsf(aC, rhoC, gz, pRgh, sp, kSt.c, zm, sdfFaceOpenBin(zm, zm._2._2._2.z), s.zm._2.z, kSt.zm, zp, sdfFaceOpenBin(zp, openC.z), s.zp._2.z, kSt.zp, dC.z, vs.z, 0.0, dt, sigma),
+  )
+}
+
+def if5SdfStretchedVelCorrectCsfCell(s, kSt, cfg, sigma) = {
+  val c = s.c._1
+  val dC = s.c._2
+  val bc = c._1._1._2.im
+  if (!sdfIsFluid(c)) {
+    val vNew = if (bc < -1.75) s.zm._1._2._1 else Vec3(0.0, 0.0, 0.0)
+    ((c._1, (vNew, c._2._2)), dC)
+  } else {
+    val rhoC = rhoOf(c._1._1._1.re)
+    ((c._1, (if5SdfStretchedVelCorrectFluidCsf(s, kSt, rhoC, cfg, sigma), c._2._2)), dC)
+  }
+}
+
+def if5SdfStretchedVofVelCombineCsfCell(s, kSt, aNew, cfg, sigma) = {
+  val c = s.c._1
+  val dC = s.c._2
+  val nuT = c._1._1._1.im
+  val bc = c._1._1._2.im
+  val pOld = c._2._2._1.x
+  if (!sdfIsFluid(c)) {
+    val vNew = if (bc < -1.75) s.zm._1._2._1 else Vec3(0.0, 0.0, 0.0)
+    ((((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(0.0, pOld, c._2._2._1.z), c._2._2._2))), dC)
+  } else {
+    val aOld = c._1._1._1.re
+    val rhoOld = rhoOf(aOld)
+    val vNew = if5SdfStretchedVelCorrectFluidCsf(s, kSt, rhoOld, cfg, sigma)
+    val pWarmBase = pOld + (rhoOf(aNew) - rhoOld) * c._1._1._2.re
+    val pWarm = if (sigma > 0.0 && kSt.c.im > 0.5) pWarmBase + sigma * kSt.c.re * (aNew - aOld) else pWarmBase
     ((((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(pWarm, pOld, c._2._2._1.z), c._2._2._2))), dC)
   }
 }

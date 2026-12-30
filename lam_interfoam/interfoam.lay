@@ -5042,3 +5042,290 @@ kernel def if5_sdf_stretched_cav_vof_vel_step[N](
     if5SdfStretchedVofVelCombineCell(s, aNew, cfg)
   }.toBuf
 }
+
+
+// ============================================================================
+// Opt-in Stretched-Grid Balanced-Force CSF Surface Tension Kernels (`sigma > 0`)
+// ============================================================================
+
+// Stretched-grid 3D Height-Function + smoothed-VOF interface curvature field
+// `Buf[Complex[F32], N]` (`re = kappa [1/m]`, `im = validMask in {0, 1}`).
+// Uses `sdfActP` as the fluid mask so open-atmosphere cells (`bc < -1.75`) are treated as
+// fluid air while solid bodies (`phi <= 0`) and solid tank walls are masked out.
+// Note: when `sigma > 0`, pair this curvature buffer with the post-Poisson coupled VOF+velocity
+// kernels (`if5_sdf_stretched_vof_vel_csf_step` or `if5_sdf_stretched_plic_vof_vel_csf_step`),
+// not the non-CSF start-of-step `if1_sdf_stretched_plic_advect`.
+kernel def if0_sdf_stretched_csf_curvature[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+): Buf[Complex[F32], N] = {
+  val (alphaBuf, dxyzBuf, fmBuf) = grid.view.map { sc =>
+    (sc._1._1._1._1.re, sc._2, sdfActP(sc._1))
+  }.toBufs
+  csfStretchedCurvature3d(alphaBuf, dxyzBuf, fmBuf, dims)
+}
+
+// Opt-in stretched-grid balanced-force CSF pressure-Poisson RHS (`sigma` in N/m).
+// Reduces bit-identically (0-ULP) to `if3_sdf_stretched_prgh_rhs_init` when `sigma <= 0.0`.
+kernel def if3_sdf_stretched_prgh_rhs_csf_init[N](
+  grid:  Buf[IfSdfSCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfSdfSCell, N] = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, false)
+  View.map(grid.stencil6(dims, Halo.Periodic), curv.stencil6(dims, Halo.Periodic), gcibmView) { (s, kSt, gcibm) =>
+    if3SdfStretchedPrghRhsCsfCell(s, kSt, gcibm._1._1._1, gcibm._2, cfg, sigma)
+  }.toBuf
+}
+
+// Opt-in stretched-grid balanced-force CSF velocity correction (`sigma` in N/m).
+// Reduces bit-identically (0-ULP) to `if5_sdf_stretched_vel_correct` when `sigma <= 0.0`.
+kernel def if5_sdf_stretched_vel_csf_correct[N](
+  grid:  Buf[IfSdfSCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfSdfSCell, N] = {
+  View.map(grid.stencil6(dims, Halo.Periodic), curv.stencil6(dims, Halo.Periodic)) { (s, kSt) =>
+    if5SdfStretchedVelCorrectCsfCell(s, kSt, cfg, sigma)
+  }.toBuf
+}
+
+// Opt-in coupled stretched-grid conservative CICSAM-MULES VOF + matched balanced-force CSF
+// velocity correction (`sigma` in N/m). Reduces bit-identically (0-ULP) to
+// `if5_sdf_stretched_vof_vel_step` when `sigma <= 0.0`.
+kernel def if5_sdf_stretched_vof_vel_csf_step[N](
+  grid:  Buf[IfSdfSCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfSdfSCell, N] = {
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kStAll = curv.stencil6(dims, Halo.Periodic)
+  val (opQX, opQY, opQZ, a0, volCell, dxyzBuf, bodyCut) = View.map(gSt, kStAll) { (s, kSt) =>
+    val cL = s.c._1
+    val dL = s.c._2
+    val actL = sdfActVof(cL)
+    val aL = cL._1._1._1.re
+    val gzL = cL._1._1._2.re
+    val vL = cL._2._1
+    val pL = cL._2._2._1.x
+    val opC = cL._2._2._2
+
+    val cX = s.xp._1
+    val opX = actL * sdfActVof(cX) * select(opC.x > 0.0, 1.0, 0.0)
+    val qX = if (opX > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cX._1._1._1.re, vL.x, cX._2._1.x, pL, cX._2._2._1.x, gzL, cX._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.xp.re, kSt.xp.im,
+        dL.x, s.xp._2.x, dL.y * dL.z, opX, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    val cY = s.yp._1
+    val opY = actL * sdfActVof(cY) * select(opC.y > 0.0, 1.0, 0.0)
+    val qY = if (opY > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cY._1._1._1.re, vL.y, cY._2._1.y, pL, cY._2._2._1.x, gzL, cY._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.yp.re, kSt.yp.im,
+        dL.y, s.yp._2.y, dL.x * dL.z, opY, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    val cZ = s.zp._1
+    val opZ = actL * sdfActVof(cZ) * select(opC.z > 0.0, 1.0, 0.0)
+    val qZ = if (opZ > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cZ._1._1._1.re, vL.z, cZ._2._1.z, pL, cZ._2._2._1.x, gzL, cZ._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.zp.re, kSt.zp.im,
+        dL.z, s.zp._2.z, dL.x * dL.y, opZ, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, sdfStretchedBodyCutMask(s))
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
+  val nSub: I32 = vofAdaptiveSubcycles(maxCo)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val divQRaw = vofStretchedDivQSub(volCell, opQX, opQY, opQZ, dims, invN)
+  val aAdvBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val divV = cicsamStretchedMulesAdvDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volCell.view, bodyCut.view, divQRaw, opQX, opQY, opQZ, dims, wCic, invN)
+    View.map(aCur.stencil6(dims, Halo.Periodic), gSt, divV, volCell) { (aSt, s, dv, vc) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      val aC = aSt.c
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else aC
+      } else if (c._1._2.re <= 0.0) {
+        aC
+      } else {
+        val aRaw = (aC - dv / vc.max(1.0e-12)).clamp(0.0, 1.0)
+        if (bc > 0.0) lerp(aRaw, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc) else aRaw
+      }
+    }.toBuf
+  }
+  View.map(aAdvBuf.stencil6(dims, Halo.Periodic), gSt, kStAll) { (aSt, s, kSt) =>
+    val c = s.c._1
+    val aNew = if (c._1._1._2.im <= -0.5 || c._1._2.re > 0.0) {
+      aSt.c
+    } else {
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val wxm = sdfActVof(xm)
+      val wxp = sdfActVof(xp)
+      val wym = sdfActVof(ym)
+      val wyp = sdfActVof(yp)
+      val wXY = wxm + wxp + wym + wyp
+      if (wXY > 0.5) {
+        (wxm * aSt.xm + wxp * aSt.xp + wym * aSt.ym + wyp * aSt.yp) / wXY
+      } else {
+        aSt.c
+      }
+    }
+    if5SdfStretchedVofVelCombineCsfCell(s, kSt, aNew, cfg, sigma)
+  }.toBuf
+}
+
+// Opt-in coupled stretched-grid Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) +
+// matched balanced-force CSF velocity correction (`sigma` in N/m). Use this post-Poisson
+// coupled kernel (rather than non-CSF `if1_sdf_stretched_plic_advect`) whenever `sigma > 0`.
+// Reduces bit-identically (0-ULP) to `if5_sdf_stretched_plic_vof_vel_step` when `sigma <= 0.0`.
+kernel def if5_sdf_stretched_plic_vof_vel_csf_step[N](
+  grid:  Buf[IfSdfSCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfSdfSCell, N] = {
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kStAll = curv.stencil6(dims, Halo.Periodic)
+  val (opQXFull, opQYFull, opQZFull, a0, volCell, dxyzBuf, bodyCut) = View.map(gSt, kStAll) { (s, kSt) =>
+    val cL = s.c._1
+    val dL = s.c._2
+    val actL = sdfActVof(cL)
+    val aL = cL._1._1._1.re
+    val gzL = cL._1._1._2.re
+    val vL = cL._2._1
+    val pL = cL._2._2._1.x
+    val opC = cL._2._2._2
+
+    val cX = s.xp._1
+    val opX = actL * sdfActVof(cX) * select(opC.x > 0.0, 1.0, 0.0)
+    val qX = if (opX > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cX._1._1._1.re, vL.x, cX._2._1.x, pL, cX._2._2._1.x, gzL, cX._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.xp.re, kSt.xp.im,
+        dL.x, s.xp._2.x, dL.y * dL.z, opX, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    val cY = s.yp._1
+    val opY = actL * sdfActVof(cY) * select(opC.y > 0.0, 1.0, 0.0)
+    val qY = if (opY > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cY._1._1._1.re, vL.y, cY._2._1.y, pL, cY._2._2._1.x, gzL, cY._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.yp.re, kSt.yp.im,
+        dL.y, s.yp._2.y, dL.x * dL.z, opY, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    val cZ = s.zp._1
+    val opZ = actL * sdfActVof(cZ) * select(opC.z > 0.0, 1.0, 0.0)
+    val qZ = if (opZ > 0.0) {
+      projectedStretchedFaceFluxFullCsf(
+        aL, cZ._1._1._1.re, vL.z, cZ._2._1.z, pL, cZ._2._2._1.x, gzL, cZ._1._1._2.re,
+        kSt.c.re, kSt.c.im, kSt.zp.re, kSt.zp.im,
+        dL.z, s.zp._2.z, dL.x * dL.y, opZ, dt, dxRef, sigma,
+      )
+    } else {
+      0.0
+    }
+
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, sdfStretchedBodyCutMask(s))
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQXFull, opQYFull, opQZFull, volCell, dims)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxCo)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opQX, opQY, opQZ) = vofScaleStretchedOpQSub3(opQXFull, opQYFull, opQZFull, volCell, dims, invN)
+  val oneF: F32 = 1.0
+  val onesVf = a0.view.map { _ => oneF }
+
+  val aAdvBuf = Solver.loop(a0, nPairs) { (aIn, _) =>
+    val a1Raw = plicStretchedWeymouthYueStepVolFracMaskXyz(aIn, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims)
+    val a1 = View.map(gSt, a1Raw) { (s, a) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (c._1._2.re <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+    }.toBuf
+    val a2Raw = plicStretchedWeymouthYueStepVolFracMaskZyx(a1, dxyzBuf, volCell, onesVf, bodyCut.view, opQX, opQY, opQZ, dims)
+    View.map(gSt, a2Raw) { (s, a) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (c._1._2.re <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+    }.toBuf
+  }
+
+  View.map(aAdvBuf.stencil6(dims, Halo.Periodic), gSt, kStAll) { (aSt, s, kSt) =>
+    val c = s.c._1
+    val aNew = if (c._1._1._2.im <= -0.5 || c._1._2.re > 0.0) {
+      aSt.c
+    } else {
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val wxm = sdfActVof(xm)
+      val wxp = sdfActVof(xp)
+      val wym = sdfActVof(ym)
+      val wyp = sdfActVof(yp)
+      val wXY = wxm + wxp + wym + wyp
+      if (wXY > 0.5) {
+        (wxm * aSt.xm + wxp * aSt.xp + wym * aSt.ym + wyp * aSt.yp) / wXY
+      } else {
+        aSt.c
+      }
+    }
+    if5SdfStretchedVofVelCombineCsfCell(s, kSt, aNew, cfg, sigma)
+  }.toBuf
+}
