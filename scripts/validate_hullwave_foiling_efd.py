@@ -51,7 +51,7 @@ from validate_hullwave_surface import (
     build_scaled_isotropic_grid,
     ittc78_form_factor_1pk,
     make_catamaran_tris,
-    make_offset_hull_tris,
+    pack_surf_tris,
     transom_dry_frac_doctors,
 )
 from validate_hullwave_vlm import (
@@ -514,7 +514,79 @@ def build_catamaran_hull_vane_model(L_wl: float = 2.811, y_demi: float = 0.42):
             else:
                 hb_hw[i, k] = b_loc * (1.0 + 0.04 * (zv / F_d))
 
-    tris_one = make_offset_hull_tris(xs_hw, zs_hw, hb_hw, stride_x=1, stride_z=1, tag_transom=True)
+    # Build body-fitted keel-conforming watertight mesh (`z(i, k)` follows the smooth keel curve
+    # `z_keel[i]` below z = 0) so rising-keel stations never create rectangular staircase facets
+    # falsely tagged as transom (`flags = 2` is set ONLY on the true stern closure at x = -L_wl/2).
+    u_sub = np.linspace(0.0, 1.0, 25, dtype=np.float64)
+    z_fb = np.linspace(0.0, F_d, 9, dtype=np.float64)[1:]
+    n_sub = len(u_sub)
+    n_tot_z = n_sub + len(z_fb)
+    Z_bf = np.zeros((len(xs_hw), n_tot_z), dtype=np.float64)
+    Y_bf = np.zeros((len(xs_hw), n_tot_z), dtype=np.float64)
+    for i in range(len(xs_hw)):
+        zk = float(z_keel[i])
+        b_loc = 0.5 * B_d * max(0.0, float(wl_shape[i]))
+        Z_bf[i, :n_sub] = zk * (1.0 - u_sub)
+        Y_bf[i, :n_sub] = b_loc * (u_sub ** 0.42)
+        Z_bf[i, n_sub:] = z_fb
+        Y_bf[i, n_sub:] = b_loc * (1.0 + 0.04 * (z_fb / F_d))
+
+    v0s, v1s, v2s, ns_t, flags_t = [], [], [], [], []
+
+    def _add_bf_tri(a, b, c, fl=0):
+        cr = np.cross(b - a, c - a)
+        nm = float(np.linalg.norm(cr))
+        if nm < 1e-13:
+            return
+        v0s.append(a); v1s.append(b); v2s.append(c); ns_t.append(cr / nm); flags_t.append(int(fl))
+
+    nx_m, nz_m = len(xs_hw) - 1, n_tot_z - 1
+    for side in (+1.0, -1.0):
+        for i in range(nx_m):
+            for k in range(nz_m):
+                y00, y10 = Y_bf[i, k], Y_bf[i + 1, k]
+                y11, y01 = Y_bf[i + 1, k + 1], Y_bf[i, k + 1]
+                if max(y00, y10, y11, y01) < 1e-8:
+                    continue
+                p00 = np.array([xs_hw[i],     side * y00, Z_bf[i, k]])
+                p10 = np.array([xs_hw[i + 1], side * y10, Z_bf[i + 1, k]])
+                p11 = np.array([xs_hw[i + 1], side * y11, Z_bf[i + 1, k + 1]])
+                p01 = np.array([xs_hw[i],     side * y01, Z_bf[i, k + 1]])
+                if side > 0:
+                    _add_bf_tri(p00, p11, p10, 0)
+                    _add_bf_tri(p00, p01, p11, 0)
+                else:
+                    _add_bf_tri(p00, p10, p11, 0)
+                    _add_bf_tri(p00, p11, p01, 0)
+    # True vertical stern transom end-cap at i = 0 (`flags = 2`) and bow end at i = nx_m
+    for end_i, outward_plus_x in ((0, False), (nx_m, True)):
+        fl_end = 0 if outward_plus_x else 2
+        for k in range(nz_m):
+            y0, y1 = Y_bf[end_i, k], Y_bf[end_i, k + 1]
+            if max(y0, y1) < 1e-8:
+                continue
+            p0p = np.array([xs_hw[end_i],  y0, Z_bf[end_i, k]])
+            p0m = np.array([xs_hw[end_i], -y0, Z_bf[end_i, k]])
+            p1m = np.array([xs_hw[end_i], -y1, Z_bf[end_i, k + 1]])
+            p1p = np.array([xs_hw[end_i],  y1, Z_bf[end_i, k + 1]])
+            if outward_plus_x:
+                _add_bf_tri(p0p, p1m, p0m, fl_end)
+                _add_bf_tri(p0p, p1p, p1m, fl_end)
+            else:
+                _add_bf_tri(p0p, p0m, p1m, fl_end)
+                _add_bf_tri(p0p, p1m, p1p, fl_end)
+    # Deck closure at top row (`flags = 1`)
+    for i in range(nx_m):
+        y0, y1 = Y_bf[i, nz_m], Y_bf[i + 1, nz_m]
+        if max(y0, y1) < 1e-8:
+            continue
+        p0p = np.array([xs_hw[i],      y0, F_d])
+        p1p = np.array([xs_hw[i + 1],  y1, F_d])
+        p1m = np.array([xs_hw[i + 1], -y1, F_d])
+        p0m = np.array([xs_hw[i],     -y0, F_d])
+        _add_bf_tri(p0p, p0m, p1p, 1)
+        _add_bf_tri(p1p, p0m, p1m, 1)
+    tris_one = pack_surf_tris(v0s, v1s, v2s, ns_t, flags_t)
     tris_cat = make_catamaran_tris(tris_one, y_demi)
 
     # Bake single-demihull two-level SDFBrick (`sym_axis = 1`); catamaran tunnel fold is applied via `demihull_offset = y_demi`
@@ -551,7 +623,7 @@ def make_hull_vane_panels_hw_f32(
     """
     alpha_rad = math.radians(alpha_deg)
     ca, sa = math.cos(alpha_rad), math.sin(alpha_rad)
-    x_center = -0.5 * L_wl - x_aft
+    x_center = -0.5 * L_wl - x_aft - 0.5 * chord_hv
     z0 = -z_sub
 
     th = np.linspace(math.pi, 0.0, ns + 1)
@@ -638,7 +710,7 @@ def hull_vane_viscous_and_info(
     )
     d_visc = q_hv * (cd0_vane + cd0_struts)
 
-    x_hw = -0.5 * L_wl - x_aft
+    x_hw = -0.5 * L_wl - x_aft - 0.5 * chord_hv
     dx_arm = x_hw - lcb_x
     dz_rel = -z_sub * math.cos(pitch_hull) - dx_arm * math.sin(pitch_hull)
     drag_foil = drag_inv + d_visc
@@ -686,7 +758,7 @@ def solve_coupled_catamaran_2dof(
     hv_s_ref = 0.0
     if hv_params is not None:
         chord_hv = float(hv_params.get("chord_hv", 0.112))
-        x_center_hv = -0.5 * 2.811 - float(hv_params["x_aft"])
+        x_center_hv = -0.5 * 2.811 - float(hv_params["x_aft"]) - 0.5 * chord_hv
         # Extend steady trailing horseshoe wake far past the outflow domain boundary `x[0]`
         # so the closing starting vortex never sits inside the computational free-surface grid.
         wake_len_hv = max(30.0 * chord_hv, (x_center_hv - float(solver.x[0])) + 15.0)
@@ -753,7 +825,8 @@ def solve_coupled_catamaran_2dof(
             eta, phiS, z_off=z_off, pitch_rad=pitch,
             do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
         )
-        rf_hull = k1_cat * ittc57_cf(U * 2.811 / nu_water) * (0.5 * 998.8 * U * U * s_wet_0)
+        s_wet_live = float(solver.last_hyd[7]) if float(solver.last_hyd[7]) > 1e-6 else s_wet_0
+        rf_hull = k1_cat * ittc57_cf(U * 2.811 / nu_water) * (0.5 * 998.8 * U * U * s_wet_live)
         rw_hull = -float(frc[0]) * (998.8 / 1000.0)
 
         fz_foil, my_foil, drag_foil = 0.0, 0.0, 0.0
@@ -964,10 +1037,12 @@ def run_catamaran_hull_vane_2026_suite(metal_lib: ctypes.CDLL) -> dict:
     )
 
     # Eight Hull Vane configurations from Zenodo 18459868 parametric matrix:
-    #   X_aft in {LWL/75, LWL/43, LWL/31, LWL/24}, Z_sub = LWL/43,
+    #   X_aft in {LWL/75, LWL/43, LWL/31, LWL/24} aft of transom to foil LE,
+    #   Z_sub = LWL/43 below the transom keel (T_tr0 + LWL/43 below the calm waterline;
+    #   the shallower Zenodo setting LWL/128 = 22 mm is less than T_tr0 = 49 mm),
     #   HV1-HV4: moderate-lift alpha = 0.0 deg; HV5-HV8: high-lift alpha = +3.5 deg
     x_locs = [L_wl / 75.0, L_wl / 43.0, L_wl / 31.0, L_wl / 24.0]
-    z_sub_hv = L_wl / 43.0
+    z_sub_hv = T_tr0 + L_wl / 43.0
     hv_matrix = {
         "HV1": dict(x_aft=x_locs[0], z_sub=z_sub_hv, alpha_deg=0.0),
         "HV2": dict(x_aft=x_locs[1], z_sub=z_sub_hv, alpha_deg=0.0),

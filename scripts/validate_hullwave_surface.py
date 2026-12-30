@@ -1549,7 +1549,7 @@ typedef struct {
     id<MTLBuffer> beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
     id<MTLBuffer> brhs, bsol_tmp, bphi, bpsi0, bpsi[6], bfs_out, bpsi0_dir, bzeroNF;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
     id<MTLBuffer> bhull_idx, bcell_to_hull, bcq, bcwls;
 
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
@@ -1896,6 +1896,8 @@ void* hw_sc_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
+        c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
     }
     int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;
