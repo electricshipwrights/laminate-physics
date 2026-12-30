@@ -11,15 +11,54 @@ pub mod video;
 
 pub use lam_gen_sdf_raymarch as sdf_raymarch_gen;
 
-pub use raymarch::{SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SdfRenderSummary};
+pub use raymarch::{
+    SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SdfRenderSession, SdfRenderSummary,
+};
 pub use slice::{
     ColorMap, SliceAxis, SliceRenderOptions, SliceRenderSummary, WaveRenderOptions,
     WaveRenderSummary, render_volume_slice_png, render_volume_slice_rgb, render_wave_field_png,
+    render_wave_field_rgb,
 };
 pub use video::{
     FrameLayout, VideoOutputConfig, VideoSequenceSummary, VideoSequenceWriter,
     stack_frames_vertical, write_storyboard_png,
 };
+
+/// Encodes tightly packed row-major 8-bit sRGB pixels (`width * height * 3` bytes) as a
+/// baseline JPEG byte vector (`quality` in `1..=100`, recommended `72..=90` for interactive streaming).
+pub fn encode_rgb_jpeg(
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "JPEG dimensions must be > 0 (got {width}x{height})"
+        ));
+    }
+    let w = u16::try_from(width)
+        .map_err(|_| format!("JPEG width {width} exceeds u16::MAX"))?;
+    let h = u16::try_from(height)
+        .map_err(|_| format!("JPEG height {height} exceeds u16::MAX"))?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "JPEG dimensions overflow".to_string())?;
+    if rgb.len() != expected {
+        return Err(format!(
+            "RGB buffer length {} does not match {}x{}x3 ({expected})",
+            rgb.len(),
+            width,
+            height
+        ));
+    }
+    let mut out = Vec::with_capacity((expected / 12).max(4096));
+    let enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    enc.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(out)
+}
 
 pub const RENDER_GUIDE_MD: &str = r#"# Headless CFD, Free-Surface & 3D SDF Rendering (`lamx render`)
 

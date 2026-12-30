@@ -113,22 +113,39 @@ impl SnapshotRecorder {
             field_json: Some(field_rel),
             wave_json: wave_rel,
         });
+        // Atomically flush `sequence.json` after each recorded snapshot so live viewers
+        // (`lamx serve`) can follow unsteady CFD runs in real time with pose & timing metadata.
+        self.write_manifest_atomic()?;
         Ok(())
     }
 
-    pub fn finish(self) -> Result<SnapshotDirSummary, String> {
+    fn write_manifest_atomic(&self) -> Result<PathBuf, String> {
         let manifest_path = self.dir.join("sequence.json");
+        let tmp_path = self.dir.join(".sequence.json.tmp");
         let manifest = SequenceManifest {
             version: 1,
-            frames: self.entries,
+            frames: self.entries.clone(),
         };
         let body = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        fs::write(&manifest_path, body)
-            .map_err(|e| format!("failed writing {}: {e}", manifest_path.display()))?;
+        fs::write(&tmp_path, body)
+            .map_err(|e| format!("failed writing {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &manifest_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!(
+                "failed moving {} -> {}: {e}",
+                tmp_path.display(),
+                manifest_path.display()
+            )
+        })?;
+        Ok(manifest_path)
+    }
+
+    pub fn finish(self) -> Result<SnapshotDirSummary, String> {
+        let manifest_path = self.write_manifest_atomic()?;
         Ok(SnapshotDirSummary {
             dir: self.dir.to_string_lossy().into_owned(),
             manifest: manifest_path.to_string_lossy().into_owned(),
-            frame_count: manifest.frames.len(),
+            frame_count: self.entries.len(),
         })
     }
 }

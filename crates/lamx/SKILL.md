@@ -114,6 +114,7 @@ lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf -
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast
+lamx serve /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
 lamx view status
 lamx view sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --mode shaded --show-lines
 lamx view play /tmp/study/wigley.sdf --waves-dir /tmp/study/tow_snaps --fps 15 --loops 2 --show-lines

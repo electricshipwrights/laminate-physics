@@ -16,6 +16,7 @@ rust_library(
         "//crates/lam-artifacts:lam_artifacts",
         "//bazel:lam_rt",
         "//lam_sdf_brick:sdf_raymarch_rust",
+        "@crates//:jpeg-encoder",
         "@crates//:schemars",
         "@crates//:serde",
     ],
