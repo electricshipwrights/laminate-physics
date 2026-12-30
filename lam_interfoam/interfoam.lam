@@ -201,8 +201,8 @@ def ifSaAxisStat(alpha, nuT, rhoC, muEffC, velC, cm, cp, opM, opP, va, invDx, in
   // `transPos = sum(g_f * nu_nbr) + a_upw * nu_upw >= 0`, `transDiag = sum(g_f) + a_upw >= 0`.
   val muEffM = if (opM > 0.5) muOf(aM) + rhoOf(aM) * nuM else muEffC
   val muEffP = if (opP > 0.5) muOf(aP) + rhoOf(aP) * nuP else muEffC
-  val gM = select(opM > 0.5, SaInvSigma * harmMean(muEffM, muEffC) * (invDx2 / rhoC), 0.0)
-  val gP = select(opP > 0.5, SaInvSigma * harmMean(muEffC, muEffP) * (invDx2 / rhoC), 0.0)
+  val gM = if (opM > 0.5) SaInvSigma * harmMean(muEffM, muEffC) * (invDx2 / rhoC) else 0.0
+  val gP = if (opP > 0.5) SaInvSigma * harmMean(muEffC, muEffP) * (invDx2 / rhoC) else 0.0
   val vaInvDx = va * invDx
   val aUpw = select(va >= 0.0, aM, aP)
   val rhoUpw = rhoOf(aUpw)
