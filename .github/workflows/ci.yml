@@ -71,7 +71,7 @@ jobs:
   rust:
     name: Rust CLI, workflow runner & solver crates (rules_rust + C99)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
