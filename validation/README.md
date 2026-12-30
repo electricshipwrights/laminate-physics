@@ -85,6 +85,14 @@ python3 scripts/vv_uq_ensemble.py --backend metal --samples 64   # Apple Silicon
 python3 scripts/vv_uq_ensemble.py --backend c --samples 64       # C99 fallback (Linux / headless CI)
 ```
 
+### Continuous Validation Metrics ($V \in [0, 1]$) vs. Qualification Gates (`scripts/vv_metrics.py`)
+
+Following Oberkampf & Trucano (2002, §§4.6–4.7, Eq. 16/18/22 & §5 p. 91), **validation is an estimation problem, not a binary pass/fail test**:
+
+- **Continuous metric library ([`scripts/vv_metrics.py`](../scripts/vv_metrics.py)):** Pure-stdlib implementation of Oberkampf & Trucano's non-canceling continuous validation metrics $V \in [0, 1]$ ($V = 1$ exact agreement, $V \to 0$ large discrepancy):
+  - **Eq. (16)** discrete average (`metric_discrete`), **Eq. (18)** non-uniform curve integral (`metric_curve`) with zero-crossing guarded normalization (`curve_scales`), **Eq. (22)** finite-sample Student-$t$ confidence metric (`metric_student_t`, strictly separating deterministic $E_4$ from experimental random variance and correlated bias $E_1$), nondeterministic ensemble expectation (`metric_nondeterministic`), and a phase-invariant **frequency-domain spectral/modal metric** (`spectral_validation_metric`, `rao_curve_validation_metric`) for periodic and irregular wave/seakeeping flows.
+- **Scorecard separation & `(E4, E1, V)` tuple:** [`scorecard.py`](../scripts/scorecard.py) stores continuous `v_metric` on every measured-vs-reference check and `validation_metrics` `(E4, E1, V)` per suite in `validation/scorecard.json`, explicitly separating continuous validation agreement ($V$) from binary **Qualification Gates** (`baselines.json` `future_phase_gates` / `scorecard_targets`). `python3 scripts/scorecard.py diff` reports changes in both per-check and per-suite $V$ even when no binary gate flips.
+
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
 Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:
