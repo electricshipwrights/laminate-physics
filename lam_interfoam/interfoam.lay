@@ -4418,6 +4418,7 @@ kernel def if5_sdf_stretched_cav_vof_vel_step[N](
   val dxRef = cfg._1.im
   val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val useCav = cav._2._1.re > 0.0 || cav._2._1.im > 0.0
   val gSt = grid.stencil6(dims, Halo.Periodic)
   val (opQX, opQY, opQZ, a0, volCell, dxyzBuf, bodyCut) = gSt.map { s =>
     val cL = s.c._1
@@ -4453,7 +4454,7 @@ kernel def if5_sdf_stretched_cav_vof_vel_step[N](
       0.0
     }
 
-    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, sdfStretchedBodyCutMask(s))
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, if (useCav) 1.0 else sdfStretchedBodyCutMask(s))
   }.toBufs
 
   val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)

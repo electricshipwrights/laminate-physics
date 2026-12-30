@@ -1057,10 +1057,14 @@ def _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=None):
 
     import plic_vof_oracle as pvo
     sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
-    cells_only = [c for c, _ in sgrid]
-    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
-    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
-    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
+    use_cav = (cav is not None) and (cav[2] > 0.0 or cav[3] > 0.0)
+    if use_cav:
+        body_cut = [1.0] * n
+    else:
+        cells_only = [c for c, _ in sgrid]
+        nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
+        np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
+        body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
     a_cur = [sc[0][0] for sc in sgrid]
     for _ in range(n_sub):
         div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_cell, opq_axes, dims, w_cic, inv_n, body_cut=body_cut)
