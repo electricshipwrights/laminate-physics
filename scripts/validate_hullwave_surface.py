@@ -359,7 +359,7 @@ typedef struct {
     id<MTLBuffer> brhs, bsol_tmp, bphi, bzeroN, bzeroNF;
     id<MTLBuffer> bfs_out, bres_c, bzero_c, bd_raw, bd_out;
     id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
 
     double last_cut_forces[10];
     double last_surf_forces[10];
@@ -473,8 +473,6 @@ void* hw_ss_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
-        c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
-        c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
         c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
         c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
@@ -530,7 +528,7 @@ void hw_ss_destroy(void* ptr) {
     c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bzeroN = nil; c->bzeroNF = nil;
     c->bfs_out = nil; c->bres_c = nil; c->bzero_c = nil; c->bd_raw = nil; c->bd_out = nil;
     c->baMat = nil; c->bkInv = nil; c->bvy = nil; c->bvyInv = nil; c->bnuM = nil;
-    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil; c->bp0q = nil; c->bwls_p0 = nil;
+    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
     free(c);
 }
@@ -991,7 +989,7 @@ typedef struct {
     id<MTLBuffer> beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
     id<MTLBuffer> brhs, bsol_tmp, bphi, bpsi0, bpsi[6], bfs_out, bpsi0_dir, bzeroNF;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
     id<MTLBuffer> bhull_idx, bcell_to_hull, bcq, bcwls;
 
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
@@ -1338,8 +1336,6 @@ void* hw_sc_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
-        c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
-        c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
     }
     int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;

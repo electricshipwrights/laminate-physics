@@ -428,7 +428,7 @@ def hwTdFsRhs[T: Float, N, NF](
   val uYp1 = uFilled.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
   val uYp2 = uFilled.shift3d(dimsFs, (0, 2, 0), Halo.Zero)
 
-  val (ratesMasked, wFs) = View.map(
+  val (ratesMasked, wFsMasked) = View.map(
     uFilled, uTarget, sMask, fsGrid, dPhiTop,
     uXm2, uXm1, uXp1, uXp2,
     uYm2, uYm1, uYp1, uYp2,
@@ -437,7 +437,10 @@ def hwTdFsRhs[T: Float, N, NF](
   }.toBufs
 
   val ratesFilled = hwgFillFromMaskShift3D(ratesMasked, sMask, dimsFs)
-  (ratesFilled, wFs)
+  val zeroT: T = 0.0
+  val wFsC = wFsMasked.view.map { w => Complex(w, zeroT) }.toBuf
+  val wFsFilled = hwgFillFromMaskShift3D(wFsC, sMask, dimsFs).view.map { c => c.re }.toBuf
+  (ratesFilled, wFsFilled)
 }
 
 // ============================================================================
@@ -475,14 +478,23 @@ def hwTdCellGradPhi[T: Float](
   val eps24: T = selectPrec(1.0e-12, 1.0e-24)
   val dCol = (ec + h).max(eps6)
   val invDCol = oneT / dCol
+  val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
+  val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
+  val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
+  val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
+  val etaX = (exp - exm) / g.dSpan.x.max(eps12)
+  val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
+  val smP1 = g.sMid.re + oneT
+  val sxm = -smP1 * etaX * invDCol
+  val sym = -smP1 * etaY * invDCol
+  val gssM = dCol * (sxm * sxm + sym * sym + invDCol * invDCol)
   val wyWsD = g.wCell.y * g.wCell.z * dCol
   val wxWsD = g.wCell.x * g.wCell.z * dCol
-  val wxWyInvD = g.wCell.x * g.wCell.y * invDCol
   val fxFullM = (wyWsD / g.dFace.x.max(eps12)).max(eps12)
   val fxFullP = (wyWsD / g.dPlus.x.max(eps12)).max(eps12)
   val fyFullM = (wxWsD / g.dFace.y.max(eps12)).max(eps12)
   val fyFullP = (wxWsD / g.dPlus.y.max(eps12)).max(eps12)
-  val fzFullM = (wxWyInvD / g.dFace.z.max(eps12)).max(eps12)
+  val fzFullM = (g.wCell.x * g.wCell.y * gssM / g.dFace.z.max(eps12)).max(eps12)
 
   val oxm = (c.cx.re / fxFullM).clamp(zeroT, oneT)
   val oxp = (c.cx.im / fxFullP).clamp(zeroT, oneT)
@@ -506,14 +518,6 @@ def hwTdCellGradPhi[T: Float](
   val mzp = g.fMask.z * ozp
   val szFd = hwgSmoothOpenInv(mzm + mzp - c05, inv2EpsFd)
   val dPhiDsig = szFd * (mzp * (pzp0 - pc) + mzm * (pc - pzm0)) / (mzp * g.dPlus.z + mzm * g.dFace.z).max(eps12)
-
-  val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
-  val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
-  val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
-  val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
-
-  val etaX = (exp - exm) / g.dSpan.x.max(eps12)
-  val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
 
   val gz0 = dPhiDsig * invDCol
   val sp1Gz = (g.pos.z + oneT) * gz0
@@ -574,14 +578,23 @@ def hwTdCellPsi0MovingTerm[T: Float](
 
   val dCol = (ec + h).max(eps6)
   val invDCol = oneT / dCol
+  val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
+  val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
+  val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
+  val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
+  val etaX = (exp - exm) / g.dSpan.x.max(eps12)
+  val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
+  val smP1 = g.sMid.re + oneT
+  val sxm = -smP1 * etaX * invDCol
+  val sym = -smP1 * etaY * invDCol
+  val gssM = dCol * (sxm * sxm + sym * sym + invDCol * invDCol)
   val wyWsD = g.wCell.y * g.wCell.z * dCol
   val wxWsD = g.wCell.x * g.wCell.z * dCol
-  val wxWyInvD = g.wCell.x * g.wCell.y * invDCol
   val fxFullM = (wyWsD / g.dFace.x.max(eps12)).max(eps12)
   val fxFullP = (wyWsD / g.dPlus.x.max(eps12)).max(eps12)
   val fyFullM = (wxWsD / g.dFace.y.max(eps12)).max(eps12)
   val fyFullP = (wxWsD / g.dPlus.y.max(eps12)).max(eps12)
-  val fzFullM = (wxWyInvD / g.dFace.z.max(eps12)).max(eps12)
+  val fzFullM = (g.wCell.x * g.wCell.y * gssM / g.dFace.z.max(eps12)).max(eps12)
 
   val oxm = (c.cx.re / fxFullM).clamp(zeroT, oneT)
   val oxp = (c.cx.im / fxFullP).clamp(zeroT, oneT)
@@ -608,13 +621,6 @@ def hwTdCellPsi0MovingTerm[T: Float](
   val szFd = hwgSmoothOpenInv(mzm + mzp - c05, inv2EpsFd)
   val invDz = szFd / (mzp * g.dPlus.z + mzm * g.dFace.z).max(eps12)
   val dgDs = ((gzp - gc) * mzp + (gc - gzm) * mzm) * invDz
-
-  val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
-  val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
-  val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
-  val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
-  val etaX = (exp - exm) / g.dSpan.x.max(eps12)
-  val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
 
   val sp1InvD = (g.pos.z + oneT) * invDCol
   val fxS = sp1InvD * etaX

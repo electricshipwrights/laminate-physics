@@ -709,6 +709,22 @@ def main():
                 dict(NT2=NT2),
             )
             p0q = p0q_out.reshape(NT2, 8)
+            # Independent Python check of kinematic Neumann BC `d(psi0)/dn = q_0` (HullWave Eq. 8.6):
+            for k in range(NT2):
+                if wet[k, 15] > 1e-14 and round(wls_surf[k, 13]) == 1:
+                    xc_k = wet[k, 12:15]
+                    n_k = wet[k, 9:12]
+                    g_phi = wls_surf[k, 1:4]
+                    hn_phi = wls_surf[k, 4:7]
+                    r_k = xc_k - xG
+                    oxr_k = np.cross(omega, r_k)
+                    w_rel_k = u_body + oxr_k
+                    v_tot_k = np.array([u_frame, 0.0, 0.0]) + w_rel_k
+                    q_base_k = np.array([u_dot, 0.0, 0.0]) + np.cross(omega, oxr_k) + np.cross(v_tot_k - g_phi, omega)
+                    q0_ref = float(np.dot(q_base_k, n_k) - np.dot(w_rel_k, hn_phi))
+                    assert abs(p0q[k, 6] - q0_ref) < (2e-5 if as_f32 else 1e-11), (
+                        f"p0q[{k}] q0 mismatch: {p0q[k, 6]} vs {q0_ref}"
+                    )
             add_prob(
                 f"hw_surf_psi0_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
                 [j_wet, j_wls_surf, jflt(u_frame, as_f32), jflt(u_dot, as_f32),
@@ -718,6 +734,7 @@ def main():
             )
 
             wls_psi0 = np.zeros((NT2, 14), dtype=np.float64)
+            n_fb_marked = 0
             for k in range(NT2):
                 if wet[k, 15] > 1e-14:
                     xc_k = wet[k, 12:15]
@@ -727,7 +744,13 @@ def main():
                     wls_psi0[k, 4:7] = 0.35 * (Hv @ wet[k, 9:12])
                     wls_psi0[k, 7:10] = 0.35 * np.array([Hv[0, 0], Hv[1, 1], Hv[2, 2]])
                     wls_psi0[k, 10:13] = 0.35 * np.array([Hv[0, 1], Hv[0, 2], Hv[1, 2]])
-                    wls_psi0[k, 13] = 1.0
+                    # Leave 2 wetted triangles at ok=0 to exercise the trilinear psi0 fallback branch:
+                    if n_fb_marked < 2:
+                        wls_psi0[k, 13] = 0.0
+                        n_fb_marked += 1
+                    else:
+                        wls_psi0[k, 13] = 1.0
+            assert n_fb_marked == 2, f"Expected 2 ok=0 fallback triangles, got {n_fb_marked}"
             j_wls_psi0 = [encode_wls_result(row, as_f32) for row in wls_psi0]
             frcw_out, _, _, _ = runner.run(
                 f"hw_surf_forces_wls_psi0_{dtype}",
