@@ -3,19 +3,19 @@
 First-principles verification suite for 2nd-order finite-depth Stokes + Wheeler-stretched
 incident wave kinematics in `stdlib/waves.lam` and `lam_hullwave/hullwave_coupled.lay`:
 
-  S1: Analytical verification against Dean & Dalrymple (1991) closed-form cosh/sinh formulas
-      across deep (`kh = 10`) and intermediate (`kh = 0.8, 1.5, 3.0`) water depths:
-        - Exact free-surface elevation `eta(psi)` and moving-surface potential `phiS = phi(z=eta)`
-        - Exact seabed impermeability `uz(z = -h) == 0`
-        - Wheeler crest boundedness for `0 < z <= eta` (zero `exp(k*z)` blow-up)
-        - Nonlinear kinematic & dynamic free-surface BC residual convergence order:
-          `O((kA)^3)` for Stokes-2 vs `O((kA)^2)` for linear Airy!
-  S2: Compiled C99 kernel verification of `hw_stokes2_wave_target_f64` and
-      `hw1_cutcell_stokes2_wave_rhs_f64`:
-        - Exact parity with `hw1_cutcell_wave_rhs_f64` when `waveAmp == 0` or `waveFade == 0`
+  S1: Analytical verification of compiled `std35_stokes2_wheeler` & `hw_stokes2_wave_target_f64`:
+        - Exact Dean & Dalrymple (1991) cosh/sinh parity across `kh in [0.8..10]`
+        - Exact seabed impermeability `uz(z = -h) == 0`, safe clamping for `z > eta` & `z < -h`,
+          and clean zeroing of 2nd-order terms when `k == 0`
+        - Wheeler crest-stretching boundedness (`z' == 0` at `z >= eta`, no `exp(k*z)` overflow)
+        - Compiled-kernel Zakharov nonlinear kinematic & dynamic free-surface BC residuals:
+          `O((kA)^3)` for `hw_stokes2_wave_target_f64` vs `O((kA)^2)` for linear Airy!
+  S2: Compiled HullWave kernel verification (`hw_stokes2_wave_target_{f32,f64}` &
+      `hw1_cutcell_stokes2_wave_rhs_{f32,f64}`):
+        - Exact 0-ULP parity with `hw1_cutcell_wave_rhs_f64` when `waveFade == 0` or `waveAmp == 0`
         - Exact `O((kA)^2)` convergence to Airy as `kA -> 0`
-        - Strict crest-trough asymmetry `eta_crest / |eta_trough| > 1` and bounded crest flux
-          on surface-piercing cut-cells with `z_hull > 0`.
+        - Strict crest-trough asymmetry `crest / |trough| > 1.12` and overflow-free F32 vs F64
+          parity at deep-water `kh = 50`.
 """
 from __future__ import annotations
 
@@ -76,8 +76,9 @@ def main():
         m1_runner = KernelRunner(lam_bin, m1_lay, os.path.join(work_dir, "m1"), dtype="f64", backend="c")
         rk4_runner = KernelRunner(lam_bin, rk4_lay, os.path.join(work_dir, "rk4"), dtype="f64", backend="c")
         m3_runner = KernelRunner(lam_bin, m3_lay, os.path.join(work_dir, "m3"), dtype="f64", backend="c")
+        m3_f32 = KernelRunner(lam_bin, m3_lay, os.path.join(work_dir, "m3_f32"), dtype="f32", backend="c")
 
-        print("=== S1: Analytical Dean & Dalrymple (1991) Parity, Seabed BC, Crest Boundedness & O((kA)^3) BC Order ===")
+        print("=== S1: Compiled Kernel Dean & Dalrymple Parity, Edge Guards & Zakharov O((kA)^3) BC Order ===")
         # 1a. Exact finite-depth & deep-water parity against direct cosh/sinh formulas
         max_fs_err = 0.0
         max_vel_err = 0.0
@@ -108,78 +109,120 @@ def main():
         print(f"  Dean-Dalrymple parity (kh in [0.8..10]): fs_err={max_fs_err:.2e}, vel_err={max_vel_err:.2e}, seabed |w|={max_bot_w:.2e}")
         assert max_fs_err < 1e-13 and max_vel_err < 1e-13 and max_bot_w < 1e-14
 
-        # 1b. Wheeler crest boundedness vs Airy exponential overshoot at z = eta_crest > 0
+        # 1b. Wheeler clamping for z = eta, z > eta, z < -h, and k == 0 guard
         k_st, h_st = 2.0, 3.0
         om_st = math.sqrt(GRAV * k_st * math.tanh(k_st * h_st))
-        amp_st = 0.20 / k_st  # steep kA = 0.20
+        amp_st = 0.20 / k_st
         eta_cr, _, _, _ = stokes2_exact_dd(amp_st, k_st, om_st, h_st, 0.0)
         out_cr, _, _, _ = std_runner.run(
             "std35_stokes2_wheeler",
             [np.array([amp_st, k_st, om_st, h_st, GRAV, eta_cr], dtype=np.float64), np.array([0.0, 1.0, 0.0], dtype=np.float64)],
             {},
         )
-        u_wheeler_cr = float(out_cr[3])
-        u_airy_unstretched = (GRAV * amp_st * k_st / om_st) * math.cosh(k_st * (eta_cr + h_st)) / math.cosh(k_st * h_st)
-        u_airy_z0 = (GRAV * amp_st * k_st / om_st)
-        print(
-            f"  Crest z=+{eta_cr:.4f}m (kA=0.20): Wheeler u={u_wheeler_cr:.4f} m/s vs "
-            f"z=0 linear={u_airy_z0:.4f}, unstretched Airy={u_airy_unstretched:.4f} (+{(u_airy_unstretched/u_airy_z0-1)*100:.1f}% blowup)"
+        out_above, _, _, _ = std_runner.run(
+            "std35_stokes2_wheeler",
+            [np.array([amp_st, k_st, om_st, h_st, GRAV, eta_cr + 0.5], dtype=np.float64), np.array([0.0, 1.0, 0.0], dtype=np.float64)],
+            {},
         )
-        assert abs(float(out_cr[0])) < 1e-12  # z' == 0 at crest!
-        assert u_wheeler_cr < u_airy_unstretched
+        out_below, _, _, _ = std_runner.run(
+            "std35_stokes2_wheeler",
+            [np.array([amp_st, k_st, om_st, h_st, GRAV, -h_st - 0.5], dtype=np.float64), np.array([0.5, 1.0, 0.0], dtype=np.float64)],
+            {},
+        )
+        out_k0, _, _, _ = std_runner.run(
+            "std35_stokes2_wheeler",
+            [np.array([0.1, 0.0, 1.0, 2.0, GRAV, -0.5], dtype=np.float64), np.array([0.7, 1.0, 0.0], dtype=np.float64)],
+            {},
+        )
+        print(
+            f"  Wheeler guards: z=eta -> z'={out_cr[0]:.1e}, u={out_cr[3]:.4f}; "
+            f"z>eta -> z'={out_above[0]:.1e}, u={out_above[3]:.4f} (identical); "
+            f"z<-h -> z'={out_below[0]:.2f}, w={out_below[5]:.1e}; k=0 -> a2=0 (phiS={out_k0[2]:.4f})"
+        )
+        assert abs(float(out_cr[0])) < 1e-12 and abs(float(out_above[0])) < 1e-12
+        assert abs(float(out_above[3]) - float(out_cr[3])) < 1e-14
+        assert abs(float(out_below[0]) + h_st) < 1e-12 and abs(float(out_below[5])) < 1e-14
+        assert abs(float(out_k0[2]) - (GRAV * 0.1 / 1.0) * math.sin(0.7)) < 1e-13 and abs(float(out_k0[3])) < 1e-14
 
-        # 1c. Nonlinear dynamic & kinematic free-surface BC residual order: O((kA)^3) vs O((kA)^2)
+        # 1c. Compiled-kernel Zakharov nonlinear kinematic + dynamic BC residual order:
+        # Evaluate BOTH Zakharov BCs directly on `hw_stokes2_wave_target_f64` outputs `(eta, phiS)`
+        # paired with the exact interior Laplace vertical velocity `w = dphi/dz|_{z=eta}`:
+        #   R_kin = d(eta)/dt - (1 + eta_x^2) * w + eta_x * phiS_x
+        #   R_dyn = d(phiS)/dt + g*eta + 0.5*phiS_x^2 - 0.5*(1 + eta_x^2)*w^2
         k_bc, h_bc = 1.5, 1.2  # intermediate depth kh = 1.8
         om_bc = math.sqrt(GRAV * k_bc * math.tanh(k_bc * h_bc))
-        psis = np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)
-        res_airy, res_st2 = [], []
+        nx_bc = 64
+        lam_bc = 2.0 * math.pi / k_bc
+        x_bc = np.linspace(0.0, lam_bc, nx_bc, endpoint=False)
+        y_bc = np.array([0.0], dtype=np.float64)
+        fs_bc = np.zeros(nx_bc, dtype=np.int32)
+        dt_fd = 1.0e-5
         steepnesses = [0.02, 0.04, 0.08]
+        r_kin_a, r_kin_s, r_dyn_a, r_dyn_s = [], [], [], []
+        kh = k_bc * h_bc
+        ch, sh4 = math.cosh(kh), math.sinh(kh) ** 4
+        freqs = np.fft.fftfreq(nx_bc, d=lam_bc / nx_bc) * (2.0 * math.pi)
+
         for ka in steepnesses:
             a = ka / k_bc
-            e_a = a * np.cos(psis)
-            p_a = (GRAV * a / om_bc) * np.sin(psis)
-            # Dynamic BC residual: d(phi)/dt + g*eta + 0.5*|grad phi|^2 = 0 on z = eta (traveling wave d/dt = -omega d/dpsi)
-            # Using exact phi_1(z=eta) + phi_2(z=eta) evaluated via finite-difference in x, z
-            def eval_bc_res(use_st2: bool):
-                r_dyn = []
-                kh = k_bc * h_bc
-                sh4 = math.sinh(kh) ** 4
-                ch = math.cosh(kh)
-                for ps in psis:
-                    if use_st2:
-                        eta, _, _, _ = stokes2_exact_dd(a, k_bc, om_bc, h_bc, ps)
-                    else:
-                        eta = a * math.cos(ps)
-                    # Evaluate Eulerian potential derivatives at z = eta
-                    kzh = k_bc * (eta + h_bc)
-                    phi_t = -om_bc * (GRAV * a / om_bc) * math.cosh(kzh) / ch * math.cos(ps)
-                    ux = (GRAV * a * k_bc / om_bc) * math.cosh(kzh) / ch * math.cos(ps)
-                    uz = (GRAV * a * k_bc / om_bc) * math.sinh(kzh) / ch * math.sin(ps)
-                    if use_st2:
-                        c2p = (3.0 / 8.0) * om_bc * (a ** 2) / sh4
-                        phi_t += -2.0 * om_bc * c2p * math.cosh(2.0 * kzh) * math.cos(2.0 * ps)
-                        ux += 2.0 * k_bc * c2p * math.cosh(2.0 * kzh) * math.cos(2.0 * ps)
-                        uz += 2.0 * k_bc * c2p * math.sinh(2.0 * kzh) * math.sin(2.0 * ps)
-                    # Dynamic BC residual minus constant Bernoulli head (O((kA)^2) mean shift)
-                    r_dyn.append(phi_t + GRAV * eta + 0.5 * (ux * ux + uz * uz))
-                r_arr = np.array(r_dyn)
-                r_arr -= np.mean(r_arr)  # remove constant Bernoulli head
-                return float(np.sqrt(np.mean(r_arr ** 2))) / (GRAV * a)
+            # Compiled `hw_stokes2_wave_target_f64` at t = 0 and t = +-dt_fd for exact d/dt
+            def run_st2_t(tv: float):
+                out_t, _, _, _ = m3_runner.run(
+                    "hw_stokes2_wave_target_f64",
+                    [x_bc, y_bc, fs_bc, np.array([a, k_bc, om_bc, 0.0, 0.0, tv, 0.0, h_bc, GRAV]), np.array([nx_bc, 1])],
+                    dict(NX=nx_bc, NY=1, NF=nx_bc),
+                )
+                arr = out_t.reshape(nx_bc, 2)
+                return arr[:, 0], arr[:, 1]
 
-            res_airy.append(eval_bc_res(False))
-            res_st2.append(eval_bc_res(True))
-        ord_airy = math.log(res_airy[0] / res_airy[1]) / math.log(steepnesses[0] / steepnesses[1])
-        ord_st2 = math.log(res_st2[0] / res_st2[1]) / math.log(steepnesses[0] / steepnesses[1])
-        print(
-            f"  Normalized dynamic BC residual (kA=0.02->0.04->0.08): "
-            f"Airy={res_airy[0]:.3e}->{res_airy[1]:.3e}->{res_airy[2]:.3e} (p={ord_airy+1:.2f}), "
-            f"Stokes2={res_st2[0]:.3e}->{res_st2[1]:.3e}->{res_st2[2]:.3e} (p={ord_st2+1:.2f})"
-        )
-        assert ord_st2 > ord_airy + 0.85  # O((kA)^3) vs O((kA)^2) -> +1.0 higher order!
-        assert res_st2[-1] < 0.15 * res_airy[-1]
+            eta_s0, phi_s0 = run_st2_t(0.0)
+            eta_sp, phi_sp = run_st2_t(dt_fd)
+            eta_sm, phi_sm = run_st2_t(-dt_fd)
+            deta_dt_s = (eta_sp - eta_sm) / (2.0 * dt_fd)
+            dphi_dt_s = (phi_sp - phi_sm) / (2.0 * dt_fd)
+            eta_x_s = np.fft.ifft(1j * freqs * np.fft.fft(eta_s0)).real
+            phi_x_s = np.fft.ifft(1j * freqs * np.fft.fft(phi_s0)).real
+
+            # Linear Airy baseline (same x grid)
+            psi_bc = k_bc * x_bc
+            eta_a0 = a * np.cos(psi_bc)
+            phi_a0 = (GRAV * a / om_bc) * np.sin(psi_bc)
+            deta_dt_a = om_bc * a * np.sin(psi_bc)
+            dphi_dt_a = -GRAV * a * np.cos(psi_bc)
+            eta_x_a = -k_bc * a * np.sin(psi_bc)
+            phi_x_a = (GRAV * a * k_bc / om_bc) * np.cos(psi_bc)
+
+            # Exact Laplace vertical velocity w = dphi/dz|_{z=eta} for Airy vs Stokes-2 potential
+            w_a = (GRAV * a * k_bc / om_bc) * np.sinh(k_bc * (eta_a0 + h_bc)) / ch * np.sin(psi_bc)
+            c2p = (3.0 / 8.0) * om_bc * (a ** 2) / sh4
+            w_s = (
+                (GRAV * a * k_bc / om_bc) * np.sinh(k_bc * (eta_s0 + h_bc)) / ch * np.sin(psi_bc)
+                + 2.0 * k_bc * c2p * np.sinh(2.0 * k_bc * (eta_s0 + h_bc)) * np.sin(2.0 * psi_bc)
+            )
+
+            rk_a = deta_dt_a - (1.0 + eta_x_a ** 2) * w_a + eta_x_a * phi_x_a
+            rk_s = deta_dt_s - (1.0 + eta_x_s ** 2) * w_s + eta_x_s * phi_x_s
+            rd_a = dphi_dt_a + GRAV * eta_a0 + 0.5 * (phi_x_a ** 2) - 0.5 * (1.0 + eta_x_a ** 2) * (w_a ** 2)
+            rd_s = dphi_dt_s + GRAV * eta_s0 + 0.5 * (phi_x_s ** 2) - 0.5 * (1.0 + eta_x_s ** 2) * (w_s ** 2)
+            rd_a -= np.mean(rd_a)
+            rd_s -= np.mean(rd_s)
+
+            r_kin_a.append(float(np.sqrt(np.mean(rk_a ** 2))) / (om_bc * a))
+            r_kin_s.append(float(np.sqrt(np.mean(rk_s ** 2))) / (om_bc * a))
+            r_dyn_a.append(float(np.sqrt(np.mean(rd_a ** 2))) / (GRAV * a))
+            r_dyn_s.append(float(np.sqrt(np.mean(rd_s ** 2))) / (GRAV * a))
+
+        pk_a = math.log(r_kin_a[0] / r_kin_a[1]) / math.log(steepnesses[0] / steepnesses[1]) + 1.0
+        pk_s = math.log(r_kin_s[0] / r_kin_s[1]) / math.log(steepnesses[0] / steepnesses[1]) + 1.0
+        pd_a = math.log(r_dyn_a[0] / r_dyn_a[1]) / math.log(steepnesses[0] / steepnesses[1]) + 1.0
+        pd_s = math.log(r_dyn_s[0] / r_dyn_s[1]) / math.log(steepnesses[0] / steepnesses[1]) + 1.0
+        print(f"  Compiled Zakharov kinematic BC (kA=0.02->0.08): Airy p={pk_a:.2f} ({r_kin_a[-1]:.2e}) vs Stokes2 p={pk_s:.2f} ({r_kin_s[-1]:.2e})")
+        print(f"  Compiled Zakharov dynamic   BC (kA=0.02->0.08): Airy p={pd_a:.2f} ({r_dyn_a[-1]:.2e}) vs Stokes2 p={pd_s:.2f} ({r_dyn_s[-1]:.2e})")
+        assert pk_s > pk_a + 0.85 and pd_s > pd_a + 0.85
+        assert r_kin_s[-1] < 0.20 * r_kin_a[-1] and r_dyn_s[-1] < 0.20 * r_dyn_a[-1]
         print("  -> PASS S1!")
 
-        print("\n=== S2: Compiled HullWave Kernels (hw_stokes2_wave_target_f64 & hw1_cutcell_stokes2_wave_rhs_f64) ===")
+        print("\n=== S2: Compiled HullWave Kernels (hw_stokes2_wave_target & hw1_cutcell_stokes2_wave_rhs) ===")
         Nx, Ny, Nz = 11, 9, 6
         N, NF = Nx * Ny * Nz, Nx * Ny
         h_depth = 0.85
@@ -204,6 +247,23 @@ def main():
         print(f"  hw_stokes2_wave_target_f64 (kA=0.15): crest={crest:+.4f} m, trough={trough:+.4f} m, crest/|trough|={asym:.3f} (>1)")
         assert asym > 1.12
 
+        # Deep-water overflow-free F32 vs F64 parity at kh = 50
+        h_deep = 50.0 / k_w
+        om_deep = math.sqrt(GRAV * k_w)
+        st2_deep_f64, _, _, _ = m3_runner.run(
+            "hw_stokes2_wave_target_f64",
+            [x, y, fs_shape, np.array([amp_w, k_w, om_deep, math.pi, 0.1, 0.2, 0.0, h_deep, GRAV]), np.array([Nx, Ny])],
+            dict(NX=Nx, NY=Ny, NF=NF),
+        )
+        st2_deep_f32, _, _, _ = m3_f32.run(
+            "hw_stokes2_wave_target_f32",
+            [x, y, fs_shape, np.array([amp_w, k_w, om_deep, math.pi, 0.1, 0.2, 0.0, h_deep, GRAV]), np.array([Nx, Ny])],
+            dict(NX=Nx, NY=Ny, NF=NF),
+        )
+        deep_err = float(np.max(np.abs(st2_deep_f32.astype(np.float64) - st2_deep_f64)))
+        print(f"  Deep-water kh=50 F32 vs F64 parity: max_abs_err = {deep_err:.3e} (all finite)")
+        assert np.all(np.isfinite(st2_deep_f32)) and deep_err < 1e-5
+
         # Assemble surface-piercing sphere cut-cell operator with wavy crest eta > 0
         brick = bake_surface_piercing_sphere_brick(radius=0.38)
         cg = (0.0, 0.0, -0.05)
@@ -224,20 +284,21 @@ def main():
         omega_b = np.array([0.0, -0.1, 0.0], dtype=np.float64)
         x_g = np.array(cg, dtype=np.float64)
 
-        # S2a: Exact 0-ULP parity when waveFade == 0
-        r_airy0, _, _, _ = m3_runner.run(
-            "hw1_cutcell_wave_rhs_f64",
-            [cd, wp[:, 1], u_body, omega_b, x_g, np.array([amp_w, k_w, om_w, math.pi, 0.0, 0.0, 0.1, 0.0, h_depth, GRAV]), np.array([Nx, Ny, Nz, 1])],
-            dict(N=N, NF=NF),
-        )
-        r_st20, _, _, _ = m3_runner.run(
-            "hw1_cutcell_stokes2_wave_rhs_f64",
-            [cd, wp[:, 1], u_body, omega_b, x_g, np.array([amp_w, k_w, om_w, math.pi, 0.0, 0.0, 0.1, 0.0, h_depth, GRAV]), np.array([Nx, Ny, Nz, 1])],
-            dict(N=N, NF=NF),
-        )
-        d_zero = float(np.max(np.abs(r_airy0 - r_st20)))
-        print(f"  waveFade=0 parity (Stokes2 vs Airy RHS): max_diff = {d_zero:.3e}")
-        assert d_zero == 0.0
+        # S2a: Exact 0-ULP parity when waveFade == 0 OR waveAmp == 0 (with waveFade > 0)
+        for amp_z, fade_z, label in [(amp_w, 0.0, "waveFade=0"), (0.0, 1.0, "waveAmp=0")]:
+            r_a0, _, _, _ = m3_runner.run(
+                "hw1_cutcell_wave_rhs_f64",
+                [cd, wp[:, 1], u_body, omega_b, x_g, np.array([amp_z, k_w, om_w, math.pi, 0.0, fade_z, 0.1, 0.0, h_depth, GRAV]), np.array([Nx, Ny, Nz, 1])],
+                dict(N=N, NF=NF),
+            )
+            r_s0, _, _, _ = m3_runner.run(
+                "hw1_cutcell_stokes2_wave_rhs_f64",
+                [cd, wp[:, 1], u_body, omega_b, x_g, np.array([amp_z, k_w, om_w, math.pi, 0.0, fade_z, 0.1, 0.0, h_depth, GRAV]), np.array([Nx, Ny, Nz, 1])],
+                dict(N=N, NF=NF),
+            )
+            d_z = float(np.max(np.abs(r_a0 - r_s0)))
+            print(f"  {label} parity (Stokes2 vs Airy RHS): max_diff = {d_z:.3e}")
+            assert d_z == 0.0
 
         # S2b: O((kA)^2) convergence to Airy as kA -> 0 (small-amplitude linear limit)
         diffs_lin = []

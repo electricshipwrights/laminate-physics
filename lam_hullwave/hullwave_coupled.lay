@@ -143,7 +143,6 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val waveKxCosB = waveK * cosB
   val waveKySinB = waveK * sinB
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
-  val ((_, c1Scale), (aEta2, (_, c2Scale))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
   val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
 

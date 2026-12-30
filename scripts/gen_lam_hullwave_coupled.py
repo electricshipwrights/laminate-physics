@@ -539,10 +539,10 @@ def main():
         "hw1_cutcell_modal_wrench_f64": (3, 108.33),
         "hw_irreg_wave_target_f64": (4, 393.13),
         "hw1_cutcell_irreg_wave_rhs_f64": (5, 307.48),
-        "hw_stokes2_wave_target_f32": (2, 120.0),
-        "hw1_cutcell_stokes2_wave_rhs_f32": (2, 120.0),
-        "hw_stokes2_wave_target_f64": (2, 350.0),
-        "hw1_cutcell_stokes2_wave_rhs_f64": (2, 350.0),
+        "hw_stokes2_wave_target_f32": (2, 45.0),
+        "hw1_cutcell_stokes2_wave_rhs_f32": (2, 45.0),
+        "hw_stokes2_wave_target_f64": (2, 200.0),
+        "hw1_cutcell_stokes2_wave_rhs_f64": (2, 160.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]

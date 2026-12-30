@@ -418,7 +418,8 @@ def waveAiryOrbitalVel(cInvDen, k, depth, z, cosB, sinB, psi) = {
 
 // Wheeler (1970) vertical stretching `z' = clamp((z - eta) * h / max(h + eta, 0.1 * h), -h, 0)`:
 // maps the instantaneous free surface `z = eta` to `z' = 0` and seabed `z = -h` to `z' = -h`,
-// eliminating unphysical `exp(k * z)` exponential blow-up inside wave crests (`0 < z <= eta`).
+// preventing unphysical `exp(k * z)` exponential blow-up above the crest (`z > eta`) and inside
+// steep crests during transient fade-in. Note: uses hard `.clamp` (zero `@grad` outside `[-h, eta]`).
 def waveWheelerZ(z, eta, depth) = {
   val hPos = depth.max(1.0e-6)
   val denom = (hPos + eta).max(0.1 * hPos)
@@ -428,6 +429,9 @@ def waveWheelerZ(z, eta, depth) = {
 // Precomputed depth/steepness constants `((ampPhi1, c1Scale), (aEta2, (aPhiS2, c2Scale)))`
 // for 2nd-order finite-depth Stokes waves (Dean & Dalrymple 1991, eqs. 11.42-11.48),
 // in overflow-free `e = exp(-2*k*h)` form so spatial loops hoist all `k*h` evaluations.
+// Assumes linear dispersion `omega = sqrt(g * k * tanh(k * h))` and intermediate/deep water
+// `k * h >= 0.22` (clamping `1 - e >= 0.35` guards F32 overflow in the shallow Ursell breakdown
+// regime; `k <= 0` cleanly zeroes all 2nd-order terms).
 def waveStokes2Coeffs(amp, k, omega, depth, grav) = {
   val kh = (k * depth).posPart
   val e = (-2.0 * kh).exp
@@ -438,9 +442,10 @@ def waveStokes2Coeffs(amp, k, omega, depth, grav) = {
   val a2 = amp.sq
   val ampPhi1 = waveAiryPhiAmp(amp, omega, grav)
   val c1Scale = (ampPhi1 * k) / (1.0 + e)
-  val aEta2 = cEta2 * k * a2
-  val aPhiS2 = omega * a2 * (0.5 + cPhi2)
-  val c2Scale = 6.0 * k * omega * a2 * e / (omE2 * omE2)
+  val hasK = k > 0.0
+  val aEta2 = if (hasK) cEta2 * k * a2 else 0.0
+  val aPhiS2 = if (hasK) omega * a2 * (0.5 + cPhi2) else 0.0
+  val c2Scale = if (hasK) 6.0 * k * omega * a2 * e / (omE2 * omE2) else 0.0
   ((ampPhi1, c1Scale), (aEta2, (aPhiS2, c2Scale)))
 }
 
