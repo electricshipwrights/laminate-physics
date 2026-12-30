@@ -659,6 +659,7 @@ h_fine = 0.12
 op = "hullwave.polar"
 id = "drag"
 brick = "$hull"
+mesh = "$hull"
 speeds = [1.2, 1.6]
 free_2dof = true
 cells_per_len = 8
@@ -1765,6 +1766,7 @@ sdf = "wigley_mf"
 op = "hullwave.steady"
 id = "hw"
 brick = "$hull"
+mesh = "$hull"
 speed = 1.1
 cells_per_len = 8
 nz = 5
@@ -1794,9 +1796,26 @@ width = 200
 out = "hw_wave.png"
 
 [[step]]
+op = "hullwave.seakeeping"
+id = "hw_sk_fwd"
+brick = "$hull"
+mesh = "$hull"
+speed = 1.0
+wave_amp_m = 0.02
+wavelength_m = 3.0
+dof_mask = 20
+cells_per_len = 8
+nz = 5
+steps = 2
+dt = 0.02
+yaw180 = true
+out = "hw_sk_fwd.table.json"
+
+[[step]]
 op = "seakeeping.multifidelity"
 id = "mf"
 brick = "$hull"
+mesh = "$hull"
 speed = 1.1
 steps = 3
 dims = [20, 10, 12]
@@ -1826,13 +1845,92 @@ out = "mf.table.json"
     );
     let mf_json: serde_json::Value = serde_json::from_slice(&r_mf.stdout).unwrap();
     let mf_steps = mf_json["steps"].as_array().unwrap();
-    assert_eq!(mf_steps.len(), 5);
+    assert_eq!(mf_steps.len(), 6);
     assert!(mf_out.join("hw_wake.wave.json").is_file());
     assert!(mf_out.join("hw_wave.png").is_file());
     assert!(mf_out.join("vof_warm.table.json").is_file());
+    assert!(mf_out.join("hw_sk_fwd.table.json").is_file());
     assert!(mf_out.join("mf.table.json").is_file());
     assert!(
-        mf_steps[4]["result"]["cold_comparison"]["cold_settle_step"]
+        mf_steps[1]["result"]["diagnostics"]["used_surface_wls"]
+            .as_bool()
+            .unwrap_or(false),
+        "expected hullwave.steady with mesh=$hull to use M6 WLS surface quadrature: {}",
+        mf_steps[1]["result"]
+    );
+    assert!(
+        mf_steps[4]["result"]["result"]["diagnostics"]["used_surface_wls"]
+            .as_bool()
+            .unwrap_or(false),
+        "expected hullwave.seakeeping with mesh=$hull to use forward M6 WLS RK4: {}",
+        mf_steps[4]["result"]
+    );
+    let sk_tbl: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(mf_out.join("hw_sk_fwd.table.json")).unwrap())
+            .unwrap();
+    assert_eq!(sk_tbl["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(sk_tbl["columns"].as_array().unwrap().len(), 13);
+    assert_eq!(sk_tbl["summary"]["speed_mps"].as_f64(), Some(1.0));
+    assert_eq!(sk_tbl["summary"]["dof_mask"].as_f64(), Some(20.0));
+
+    // Verify `lamx schema hullwave-seakeeping` emits clean CoupledSeakeepingConfig without dead fields
+    let schema_sk = Command::new(&bin)
+        .args(["schema", "hullwave-seakeeping"])
+        .output()
+        .unwrap();
+    assert!(schema_sk.status.success());
+    let sk_schema_txt = String::from_utf8_lossy(&schema_sk.stdout);
+    assert!(sk_schema_txt.contains("roll_damp_lin"));
+    assert!(sk_schema_txt.contains("rtol"));
+    assert!(!sk_schema_txt.contains("pcg_tol"));
+
+    // Verify standalone CLI forward seakeeping and `--grad` conflict rejection
+    let sdf_path = mf_out.join("wigley_mf.json");
+    let cli_bad_grad = Command::new(&bin)
+        .args([
+            "hullwave",
+            "seakeeping",
+            sdf_path.to_str().unwrap(),
+            "--grad",
+            "--yaw180",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !cli_bad_grad.status.success(),
+        "expected `--grad --yaw180` to fail loudly"
+    );
+
+    // Verify `--dry-run` catches `with_grad = true` + `mesh` conflict in workflow.toml
+    let bad_wf = tmp.join("bad_grad_sk.workflow.toml");
+    fs::write(
+        &bad_wf,
+        r#"
+name = "bad_grad_sk"
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+bake_direct_sdf = true
+[[step]]
+op = "hullwave.seakeeping"
+brick = "$hull"
+mesh = "$hull"
+with_grad = true
+"#,
+    )
+    .unwrap();
+    let dry_bad = Command::new(&bin)
+        .args(["run", bad_wf.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        !dry_bad.status.success(),
+        "expected `--dry-run` to reject `with_grad = true` with `mesh`"
+    );
+
+    assert!(
+        mf_steps[5]["result"]["cold_comparison"]["cold_settle_step"]
             .as_u64()
             .is_some()
     );

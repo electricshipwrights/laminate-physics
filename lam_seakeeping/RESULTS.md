@@ -287,3 +287,55 @@ Completes the Issue #22 unification of forward and differentiable two-phase cut-
   - Uses a positively stable widened hull (`L = 2.0 m, B = 0.72 m, T = 0.20 m, piv_z = -0.32 m`, verified calm `5.0° → +2.04°` righting in `0.5 s`), explicit `gravity = 9.81`, upright initial release (`roll0 = 0°`), `55`-step (`1.10 s`) pre-initialized wave rollout (line search rejects and halves step on any `limitHits > 0` or kernel fault), and zero-wave calm control (`RMS roll = 0.000°` calm vs `3.30°` regular / `2.16°` JONSWAP wave). *(Note: `1.10 s` is a compact optimization-horizon rollout demonstrating live end-to-end 6-DOF VJP descent rather than a stationary multi-minute sea-state average.)*
   - **Regular Oblique Waves (`20×12×10`, `55` steps, `beta = 135°`)**: C99 primal **`244 ms`**, full 6-DOF reverse-mode VJP **`2,253 ms`** (`9.25×` primal), matching central FD to **`1.40e-10 .. 3.58e-09`** across all 5 design variables (`twist_deg`, `chord_m`, `camber`, `mount_x`, `trim_deg`) and top active 3D `SDFBrick` `pool` coefficient (`1.40e-10`), cutting `J` by **`-13.0%`** (`78.40 → 68.19`, RMS heave `3.33 → 2.94 cm`, RMS roll `3.30° → 2.89°`, RMS pitch `5.92° → 5.65°`).
   - **Short-Crested JONSWAP & Buoy-Spectrum Mode (`--jonswap` / `--buoy-spec`, `K = 24` directional `cos-2s` `s = 8.0` × `2` random-phase seeds, 4-wall relaxation perimeter)**: Multi-seed averaged `@grad` VJP matches central FD to **`1.16e-10 .. 7.44e-09`** across all 5 foil/trim parameters + `SDFBrick` `pool` (`1.16e-10`), cutting coupled 6-DOF seakeeping objective `J` by **`-23.6%`** (`37.32 → 28.53`, RMS roll `2.16° → 1.75°`, RMS pitch `4.08° → 3.47°`, RMS heave `1.34 → 1.19 cm`).
+
+---
+
+## 11. Chunked Forward 6-DOF Craft Kernel with Per-Step Motion Traces (`sk_evolve_craft_6dof_trace_f32`, Issue #215)
+
+Forward-only chunked `f32` kernel in `lam_seakeeping/seakeeping.lay` that runs arbitrary `steps`-step chunks of coupled 6-DOF craft seakeeping inside a single `.lamp` / Metal / C99 invocation, eliminating the need to compile a custom native host binary for irregular-sea studies.
+
+### Physics & State Handoff
+- **Per-step pipeline:** `sk0SdfTwoLevelCraftPass` (two-level SDF brick hull + up to 4 analytic H105 foils) $\to$ `sk2MomSaPass` (`useSst == 0`) or `sk2MomSstPass` (`useSst != 0`, persistent `(k, omega)` buffer `kw`) $\to$ `sk3PrghRhsPass` $\to$ `sk4PrghMgPass` (`nPoisson <= 0`, sync-free 5-level Exact-Galerkin MG via `s1..s4`) or `nPoisson` sweeps of `sk4PrghPoissonPass` (`nPoisson > 0`, Heavy-Ball Jacobi parity mode) $\to$ `sk5VofVelStepPass` $\to$ fused `sk6ForcesMomentsProbesAndWalls` (6-DOF wrench + 2 surface-elevation probes + tank-wall proximity check) $\to$ `stdlib.rigid6dof.rigid6Step` (with optional Munk yaw stiffness `kMunk`).
+- **In-kernel wave advancement & chunking invariance:** Pass the unmodified base `cfg` (target primary amplitude and `t = 0` phase) and unmodified base `sea` (32 irregular components with un-ramped amplitudes and `t = 0` phases) on every chunk. Each step advances `tNext = tStep + dt`, applies the cosine start-up ramp (`tRamp`), wraps encounter phases `(omega0 + kx * uInf) * tStep` via three-part Cody-Waite range reduction (`6.28125f`, `0.0019350052f`, `3.019916e-7f`, exact for `|q| <= 4096`) into `[0, 2*pi)`, and unlocks rigid-body motion once `tStep + 0.5*dt >= tFree` (when `tFree >= 0`; pass `tFree < 0` to keep the craft restrained for the full chunk regardless of `dofMask`). Passing `(gridOut, kwOut, rigOut, tOut)` directly into the next chunk produces bit-identical (`0.000e+00`) results to running all steps in one call. Note: repeated `f32` `tNext = tStep + dt` accumulation over multi-minute runs (`~15,000` steps) with non-dyadic `dt` (e.g. `0.004 s`) can accumulate `~10 ms` of float32 rounding drift; choose a binary-exact `dt` (such as `1/256 s = 0.00390625 s`) for zero drift over long horizons.
+- **Inputs & Outputs:**
+  - `evolveCfg: SkEvolveCfg(tRamp, tFree, kMunk, useSst, nPoisson, probe0XY, probe1XY)` — `kMunk` applies `-kMunk * yaw` only when both `kMunk > 0` and `rigidCfg.omegaMoor > 0`; probe coordinates outside `[0, nx) × [0, ny)` (e.g. `(-1, -1)`) disable that probe and return `0.0`.
+  - `s1..s4`: MG coarse-level scratch buffers sized by `N_k = nx_k * ny_k * nz_k` with `n_{k+1} = max(1, (n_k + 1) // 2)` for `k = 1..4` (matching `sk4_prgh_mg`).
+  - `traceIn: Buf[F32, T]` (`T >= steps * 29`) sizes the flat output trace buffer.
+  - Returns `(gridOut, kwOut, rigOut, tOut, wallHits, traceOut)` where `rigOut.limitHits` tracks cumulative translational limit hits and `wallHits` counts steps in the chunk where the craft came within `0.5 * dx` of a tank wall.
+
+### Per-Step Trace Layout (`steps × 29` flat `f32`)
+
+| Columns | Quantities | Units |
+|---|---|---|
+| `0` | `t` | s |
+| `1..3` | `cg.x, cg.y, cg.z` | m |
+| `4..6` | `roll, pitch, yaw` (ZYX Euler) | rad |
+| `7..9` | `vel.x, vel.y, vel.z` | m/s |
+| `10..12` | `omega.x, omega.y, omega.z` | rad/s |
+| `13..15` | `accEff.x, accEff.y, accEff.z` | m/s² |
+| `16..18` | `alphaBEff.x, alphaBEff.y, alphaBEff.z` | rad/s² |
+| `19..21` | `fx, fy, fz` | N |
+| `22..24` | `mx, my, mz` | N·m |
+| `25..26` | `waterVol, mixKe` | m³, J |
+| `27..28` | `etaP0, etaP1` | m |
+
+### Worked Multi-Chunk Irregular-Sea Example
+```python
+# Initialize tank grid (17*N f32), kw (2*N f32, zeros for auto-init), two-level brick + 4 foils,
+# base cfg (target waveAmp & t=0 phase), base 32-component JONSWAP sea, rig0, and rigidCfg.
+evolve_cfg = (t_ramp, t_free, k_munk, use_sst=1, n_poisson=0, probe0_xy=(5, 5), probe1_xy=(12, 5))
+t_cur = 0.0
+traces = []
+for chunk in range(n_chunks):
+    grid, kw, rig, t_cur, wall_hits, trace_chunk = run_sk_evolve_craft_6dof_trace_f32(
+        grid, kw, pool, slots, coarse, brick_dims, brick_geom, foils4, demi_off,
+        dims, cfg_base, sea_base, rig, rigid_cfg, evolve_cfg, t_cur, chunk_steps,
+        s1, s2, s3, s4, np.zeros(chunk_steps * 29, dtype=np.float32),
+    )
+    traces.append(trace_chunk.reshape(chunk_steps, 29))
+full_trace = np.vstack(traces)  # bit-identical to running n_chunks * chunk_steps in one call
+```
+- **Verification (`scripts/test_seakeeping_chunked_trace.py`):**
+  - Exact `0.000e+00` bit-for-bit chunking (`1 × 6` vs `3 × 2` chunks) on live Apple Metal GPU for both SA+Jacobi (`23.2 ms`) and Menter `k-ω SST` + 5-level MG (`31.1 ms`) with 32-component JONSWAP sea, start-up ramp, delayed `tFree` unlock, active H105 foil, mooring, and `kMunk`.
+  - Direct live Metal GPU parity vs `make_fsi_host_metal_src(..., craft=True)`: `max_F_rel = 2.07e-7` (`max|deta| = 4.67e-7`) on restrained `dofMask = 0`, `max_F_rel = 4.33e-3` (`max|dz| = 0.17 mm`) on free heave+pitch `dofMask = 20`, and matching 6-DOF mooring + `kMunk` yaw stiffness (`dofMask = 63`); the small free-motion delta is expected because `stdlib.rigid6dof.rigid6Step` uses symplectic Euler (`p += dt * v_new`) whereas the legacy Metal host uses trapezoidal position/angle integration (`p += 0.5 * dt * (v + v_new)`).
+  - Verified `wallHits` and `limitHits` accounting and `.lamp` plugin bundle export (`lam compile -target lamp`).

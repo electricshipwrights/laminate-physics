@@ -2190,6 +2190,9 @@ EXCLUDED: dict[str, str] = {
     "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
     "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
     "run_interfoam_ventilation.py": "throughput showcase with no reference data",
+    "validate_transition_flatplate.py": "standalone zero-ULP, Newton 3rd law & Blasius-to-turbulent verification for wall transition",
+    "validate_stretched_cavitation.py": "standalone 0-ULP, uniform-limit & 4:1 stretched-grid verification for Schnerr-Sauer cavitation",
+    "validate_surface_tension.py": "standalone analytical & multi-step verification for balanced-force CSF surface tension",
 }
 
 
