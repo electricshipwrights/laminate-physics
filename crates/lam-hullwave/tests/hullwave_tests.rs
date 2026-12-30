@@ -2156,3 +2156,333 @@ fn build_hstencil_d4_matches_uniform_and_annihilates_cubics_on_stretched_grid() 
         );
     }
 }
+
+#[test]
+fn vlm_cutcell_interp_and_analytic_hessian_invariants() {
+    use lam_hullwave::hullwave_vlm_gen as vlm;
+    use lam_rt::{Backend, Runtime};
+
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let k = vlm::HullwaveVlmKernels::new(&rt).expect("init HullwaveVlmKernels");
+
+    // 1. Cut-cell-masked sigma-grid velocity vs unmasked trilinear near an inactive hull cell.
+    let x_g = vec![-0.4f64, -0.05, 0.25, 0.70];
+    let y_g = vec![-0.5f64, 0.0, 0.5];
+    let sig_g = vec![-1.0f64, -0.62, -0.22, 0.0];
+    let (nx, ny, nz) = (x_g.len(), y_g.len(), sig_g.len());
+    let nf = nx * ny;
+    let n3 = nf * nz;
+    let h_depth = 1.2f64;
+    let g_exact = [1.7f64, -0.6, 0.9];
+
+    let mut eta = vec![0.0f64; nf];
+    let mut phi_r = vec![0.0f64; n3];
+    let mut phi_top = vec![0.0f64; nf];
+    let mut cut_data = vec![
+        vlm::HwCutCellData_lay_F64 {
+            cx: vlm::Complex_F64 { re: 0.0, im: 0.0 },
+            cy: vlm::Complex_F64 { re: 0.0, im: 0.0 },
+            cz: vlm::Complex_F64 { re: 0.0, im: 0.0 },
+            cXs: 0.0,
+            cYs: 0.0,
+            dex: 0.0,
+            act: 1.0,
+            phiSdf: 0.1,
+            hullS: vlm::Vec3_F64 { x: 0.0, y: 0.0, z: 0.0 },
+            hullXB: vlm::Vec3_F64 { x: 0.0, y: 0.0, z: 0.0 },
+            hullNB: vlm::Vec3_F64 { x: 0.0, y: 0.0, z: 0.0 },
+        };
+        n3
+    ];
+    for ix in 0..nx {
+        for iy in 0..ny {
+            let ij = ix * ny + iy;
+            eta[ij] = 0.03 * (2.0 * x_g[ix]).sin() + 0.015 * y_g[iy];
+            let d_col = eta[ij] + h_depth;
+            phi_top[ij] = g_exact[0] * x_g[ix] + g_exact[1] * y_g[iy] + g_exact[2] * eta[ij] + 5.0;
+            for iz in 0..nz {
+                let z = -h_depth + (sig_g[iz] + 1.0) * d_col;
+                phi_r[ij * nz + iz] = g_exact[0] * x_g[ix] + g_exact[1] * y_g[iy] + g_exact[2] * z + 5.0;
+            }
+        }
+    }
+    // Mark a solid hull corner inactive with phiR = 0, phiTop = 0.
+    for &(bx, by, bz) in &[(1usize, 0usize, 2usize), (0, 0, 2), (0, 0, 3)] {
+        let bidx = (bx * ny + by) * nz + bz;
+        cut_data[bidx].act = 0.0;
+        cut_data[bidx].phiSdf = -0.1;
+        phi_r[bidx] = 0.0;
+        if bz == nz - 1 {
+            phi_top[bx * ny + by] = 0.0;
+        }
+    }
+
+    let pts = vec![
+        vlm::Vec3_F64 { x: 0.35, y: 0.22, z: -0.20 },  // open fluid (fast path)
+        vlm::Vec3_F64 { x: 0.08, y: -0.15, z: -0.45 }, // adjacent to inactive (1,0,2)
+        vlm::Vec3_F64 { x: -0.15, y: -0.15, z: -0.10 }, // adjacent to inactive top (0,0,3)
+    ];
+    let bpts = rt.buffer_from_slice(&pts).unwrap();
+    let bphi = rt.buffer_from_slice(&phi_r).unwrap();
+    let btop = rt.buffer_from_slice(&phi_top).unwrap();
+    let bcut = rt.buffer_from_slice(&cut_data).unwrap();
+    let beta = rt.buffer_from_slice(&eta).unwrap();
+    let bx = rt.buffer_from_slice(&x_g).unwrap();
+    let by = rt.buffer_from_slice(&y_g).unwrap();
+    let bsig = rt.buffer_from_slice(&sig_g).unwrap();
+    let dims = vlm::Tuple2 {
+        _1: nx as i32,
+        _2: vlm::Tuple2_2 {
+            _1: ny as i32,
+            _2: nz as i32,
+        },
+    };
+
+    let u_raw = k
+        .hw_vlm_interp_grid_vel_f64(&bpts, &bphi, &btop, 1, &beta, &bx, &by, &bsig, h_depth, dims)
+        .unwrap()
+        .to_vec();
+    let u_cut = k
+        .hw_vlm_interp_grid_vel_cut_f64(&bpts, &bphi, &btop, 1, &bcut, &beta, &bx, &by, &bsig, h_depth, dims)
+        .unwrap()
+        .to_vec();
+
+    // Open-fluid fast path is bit-identical to unmasked trilinear.
+    assert_eq!(u_cut[0].x, u_raw[0].x);
+    assert_eq!(u_cut[0].y, u_raw[0].y);
+    assert_eq!(u_cut[0].z, u_raw[0].z);
+
+    // Unmasked trilinear suffers O(phiR / dx) corruption next to inactive hull cells.
+    let raw_err = ((u_raw[1].x - g_exact[0]).powi(2)
+        + (u_raw[1].y - g_exact[1]).powi(2)
+        + (u_raw[1].z - g_exact[2]).powi(2))
+    .sqrt();
+    assert!(raw_err > 0.5, "expected large unmasked cut-cell error, got {raw_err}");
+
+    // Cut-cell-masked 4x4 WLS recovers exact linear gradient everywhere.
+    for (idx, u) in u_cut.iter().enumerate() {
+        let err = ((u.x - g_exact[0]).powi(2)
+            + (u.y - g_exact[1]).powi(2)
+            + (u.z - g_exact[2]).powi(2))
+        .sqrt();
+        assert!(err < 1.0e-10, "cut-cell interp failed at pt[{idx}]: got ({}, {}, {}), err={err}", u.x, u.y, u.z);
+    }
+
+    // 1b. Thick planar half-space hull wall test (`jy <= 1` inactive on a 4x4x4 grid,
+    //     query at `ty = 0.4 < 0.5` where a 3x3x3 nearest-node stencil would be rank-3,
+    //     plus overhead hull bottom `jz >= 2` inactive with `tz = 0.7 > 0.5`).
+    let y_g4 = vec![-0.6f64, -0.1, 0.4, 0.9];
+    let ny4 = y_g4.len();
+    let nf4 = nx * ny4;
+    let n3_4 = nf4 * nz;
+    let mut eta4 = vec![0.0f64; nf4];
+    let mut phi4 = vec![0.0f64; n3_4];
+    let mut top4 = vec![0.0f64; nf4];
+    let mut cut4_y = vec![cut_data[0]; n3_4];
+    let mut cut4_z = vec![cut_data[0]; n3_4];
+    for ix in 0..nx {
+        for iy in 0..ny4 {
+            let ij = ix * ny4 + iy;
+            eta4[ij] = 0.02 * (1.5 * x_g[ix]).sin();
+            let d_col = eta4[ij] + h_depth;
+            top4[ij] = g_exact[0] * x_g[ix] + g_exact[1] * y_g4[iy] + g_exact[2] * eta4[ij] + 5.0;
+            for iz in 0..nz {
+                let z = -h_depth + (sig_g[iz] + 1.0) * d_col;
+                let idx = ij * nz + iz;
+                phi4[idx] = g_exact[0] * x_g[ix] + g_exact[1] * y_g4[iy] + g_exact[2] * z + 5.0;
+                cut4_y[idx].act = 1.0;
+                cut4_y[idx].phiSdf = 0.1;
+                cut4_z[idx].act = 1.0;
+                cut4_z[idx].phiSdf = 0.1;
+            }
+        }
+    }
+    let mut phi4_y = phi4.clone();
+    let mut top4_y = top4.clone();
+    let mut phi4_z = phi4.clone();
+    let mut top4_z = top4.clone();
+    for ix in 0..nx {
+        for iy in 0..ny4 {
+            for iz in 0..nz {
+                let idx = (ix * ny4 + iy) * nz + iz;
+                if iy <= 1 {
+                    cut4_y[idx].act = 0.0;
+                    cut4_y[idx].phiSdf = -0.1;
+                    phi4_y[idx] = 0.0;
+                    if iz == nz - 1 {
+                        top4_y[ix * ny4 + iy] = 0.0;
+                    }
+                }
+                if iz >= 2 {
+                    cut4_z[idx].act = 0.0;
+                    cut4_z[idx].phiSdf = -0.1;
+                    phi4_z[idx] = 0.0;
+                    if iz == nz - 1 {
+                        top4_z[ix * ny4 + iy] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+    let dims4 = vlm::Tuple2 {
+        _1: nx as i32,
+        _2: vlm::Tuple2_2 {
+            _1: ny4 as i32,
+            _2: nz as i32,
+        },
+    };
+    let beta4 = rt.buffer_from_slice(&eta4).unwrap();
+    let by4 = rt.buffer_from_slice(&y_g4).unwrap();
+    // Query in cut cell iy=1..2 at ty=0.4 (y = -0.1 + 0.4*0.5 = 0.10)
+    let p_wall_y = rt.buffer_from_slice(&[vlm::Vec3_F64 { x: 0.10, y: 0.10, z: -0.45 }]).unwrap();
+    let u_wall_y = k
+        .hw_vlm_interp_grid_vel_cut_f64(
+            &p_wall_y,
+            &rt.buffer_from_slice(&phi4_y).unwrap(),
+            &rt.buffer_from_slice(&top4_y).unwrap(),
+            1,
+            &rt.buffer_from_slice(&cut4_y).unwrap(),
+            &beta4,
+            &bx,
+            &by4,
+            &bsig,
+            h_depth,
+            dims4,
+        )
+        .unwrap()
+        .to_vec()[0];
+    let err_wy = ((u_wall_y.x - g_exact[0]).powi(2)
+        + (u_wall_y.y - g_exact[1]).powi(2)
+        + (u_wall_y.z - g_exact[2]).powi(2))
+    .sqrt();
+    assert!(err_wy < 1.0e-10, "planar y-wall cut-cell interp failed (ty=0.4): err={err_wy}, u={u_wall_y:?}");
+
+    // Query in cut cell iz=1..2 at tz~0.75 (below inactive hull bottom jz>=2)
+    let p_wall_z = rt.buffer_from_slice(&[vlm::Vec3_F64 { x: 0.10, y: 0.15, z: -0.38 }]).unwrap();
+    let u_wall_z = k
+        .hw_vlm_interp_grid_vel_cut_f64(
+            &p_wall_z,
+            &rt.buffer_from_slice(&phi4_z).unwrap(),
+            &rt.buffer_from_slice(&top4_z).unwrap(),
+            0, // also exercises useTop == 0 path
+            &rt.buffer_from_slice(&cut4_z).unwrap(),
+            &beta4,
+            &bx,
+            &by4,
+            &bsig,
+            h_depth,
+            dims4,
+        )
+        .unwrap()
+        .to_vec()[0];
+    let err_wz = ((u_wall_z.x - g_exact[0]).powi(2)
+        + (u_wall_z.y - g_exact[1]).powi(2)
+        + (u_wall_z.z - g_exact[2]).powi(2))
+    .sqrt();
+    assert!(err_wz < 1.0e-10, "planar z-wall cut-cell interp failed (tz>0.5): err={err_wz}, u={u_wall_z:?}");
+
+    // 2. Analytic VLM Hessian H_v vs central finite differences & tracelessness,
+    //    exercising BOTH direct (`pts.size < 8`) and edge-deduplicated (`pts.size >= 8`) paths
+    //    with 2 spanwise-adjacent panels sharing an interior edge.
+    let wp = vec![
+        vlm::HwVlmWorldPanel_lay_F64 {
+            p0: vlm::Vec3_F64 { x: 0.0, y: 0.4, z: -0.30 },
+            p1: vlm::Vec3_F64 { x: 0.0, y: 0.0, z: -0.31 },
+            p2: vlm::Vec3_F64 { x: -0.20, y: 0.0, z: -0.34 },
+            p3: vlm::Vec3_F64 { x: -0.20, y: 0.4, z: -0.33 },
+            xc: vlm::Vec3_F64 { x: -0.15, y: 0.2, z: -0.32 },
+            n: vlm::Vec3_F64 { x: 0.1, y: 0.0, z: 0.99498743710662 },
+            area: 0.08,
+            coreEps: 1.0e-4,
+            upIdx: -1,
+            isTe: 1,
+            spanIdx: 0,
+        },
+        vlm::HwVlmWorldPanel_lay_F64 {
+            p0: vlm::Vec3_F64 { x: 0.0, y: 0.0, z: -0.31 },
+            p1: vlm::Vec3_F64 { x: 0.0, y: -0.4, z: -0.32 },
+            p2: vlm::Vec3_F64 { x: -0.20, y: -0.4, z: -0.35 },
+            p3: vlm::Vec3_F64 { x: -0.20, y: 0.0, z: -0.34 },
+            xc: vlm::Vec3_F64 { x: -0.15, y: -0.2, z: -0.33 },
+            n: vlm::Vec3_F64 { x: 0.1, y: 0.0, z: 0.99498743710662 },
+            area: 0.08,
+            coreEps: 1.0e-4,
+            upIdx: -1,
+            isTe: 1,
+            spanIdx: 1,
+        },
+    ];
+    let gam = vec![0.42f64, 0.31];
+    let wk = vec![
+        vlm::HwVlmRing_lay_F64 {
+            p0: vlm::Vec3_F64 { x: -0.20, y: 0.4, z: -0.33 },
+            p1: vlm::Vec3_F64 { x: -0.20, y: 0.0, z: -0.34 },
+            p2: vlm::Vec3_F64 { x: -1.20, y: 0.0, z: -0.34 },
+            p3: vlm::Vec3_F64 { x: -1.20, y: 0.4, z: -0.33 },
+            gamma: 0.42,
+            coreEps: 1.0e-4,
+        },
+        vlm::HwVlmRing_lay_F64 {
+            p0: vlm::Vec3_F64 { x: -0.20, y: 0.0, z: -0.34 },
+            p1: vlm::Vec3_F64 { x: -0.20, y: -0.4, z: -0.35 },
+            p2: vlm::Vec3_F64 { x: -1.20, y: -0.4, z: -0.35 },
+            p3: vlm::Vec3_F64 { x: -1.20, y: 0.0, z: -0.34 },
+            gamma: 0.31,
+            coreEps: 1.0e-4,
+        },
+    ];
+    let q0 = vlm::Vec3_F64 { x: 0.18, y: -0.12, z: -0.05 };
+    let eps = 1.0e-6f64;
+    let q_batch = vec![
+        q0,
+        vlm::Vec3_F64 { x: q0.x + eps, y: q0.y, z: q0.z },
+        vlm::Vec3_F64 { x: q0.x - eps, y: q0.y, z: q0.z },
+        vlm::Vec3_F64 { x: q0.x, y: q0.y + eps, z: q0.z },
+        vlm::Vec3_F64 { x: q0.x, y: q0.y - eps, z: q0.z },
+        vlm::Vec3_F64 { x: q0.x, y: q0.y, z: q0.z + eps },
+        vlm::Vec3_F64 { x: q0.x, y: q0.y, z: q0.z - eps },
+        vlm::Vec3_F64 { x: 0.25, y: 0.15, z: -0.10 }, // 8th point triggers useDedup = true!
+    ];
+    let bwp = rt.buffer_from_slice(&wp).unwrap();
+    let bgam = rt.buffer_from_slice(&gam).unwrap();
+    let bwk = rt.buffer_from_slice(&wk).unwrap();
+    let bq0 = rt.buffer_from_slice(&[q0]).unwrap();
+    let bqb = rt.buffer_from_slice(&q_batch).unwrap();
+
+    let fg_direct = k.hw_vlm_eval_points_grad_f64(&bwp, &bgam, &bwk, &bq0).unwrap().to_vec()[0];
+    let fg_dedup = k.hw_vlm_eval_points_grad_f64(&bwp, &bgam, &bwk, &bqb).unwrap().to_vec()[0];
+    let fb = k.hw_vlm_eval_points_f64(&bwp, &bgam, &bwk, &bqb).unwrap().to_vec();
+
+    // Direct vs edge-deduplicated paths must agree to machine precision!
+    assert!((fg_direct.phi - fg_dedup.phi).abs() < 1.0e-14);
+    assert!((fg_direct.vel.x - fg_dedup.vel.x).abs() < 1.0e-14);
+    assert!((fg_direct.hessDiag.x - fg_dedup.hessDiag.x).abs() < 1.0e-13);
+    assert!((fg_direct.hessOff.x - fg_dedup.hessOff.x).abs() < 1.0e-13);
+
+    let fg = fg_dedup;
+
+    assert!((fg.phi - fb[0].phi).abs() < 1.0e-14);
+    assert!((fg.vel.x - fb[0].vel.x).abs() < 1.0e-14);
+    assert!((fg.vel.y - fb[0].vel.y).abs() < 1.0e-14);
+    assert!((fg.vel.z - fb[0].vel.z).abs() < 1.0e-14);
+    assert!((fg.hessDiag.x + fg.hessDiag.y + fg.hessDiag.z).abs() < 1.0e-14);
+
+    let dux_dx = (fb[1].vel.x - fb[2].vel.x) / (2.0 * eps);
+    let duy_dy = (fb[3].vel.y - fb[4].vel.y) / (2.0 * eps);
+    let duz_dz = (fb[5].vel.z - fb[6].vel.z) / (2.0 * eps);
+    let hxy_fd = 0.5 * ((fb[3].vel.x - fb[4].vel.x) + (fb[1].vel.y - fb[2].vel.y)) / (2.0 * eps);
+    let hxz_fd = 0.5 * ((fb[5].vel.x - fb[6].vel.x) + (fb[1].vel.z - fb[2].vel.z)) / (2.0 * eps);
+    let hyz_fd = 0.5 * ((fb[5].vel.y - fb[6].vel.y) + (fb[3].vel.z - fb[4].vel.z)) / (2.0 * eps);
+
+    let max_h_err = [
+        (fg.hessDiag.x - dux_dx).abs(),
+        (fg.hessDiag.y - duy_dy).abs(),
+        (fg.hessDiag.z - duz_dz).abs(),
+        (fg.hessOff.x - hxy_fd).abs(),
+        (fg.hessOff.y - hxz_fd).abs(),
+        (fg.hessOff.z - hyz_fd).abs(),
+    ]
+    .into_iter()
+    .fold(0.0f64, f64::max);
+    assert!(max_h_err < 1.0e-7, "analytic VLM Hessian FD mismatch: max_err={max_h_err}");
+}

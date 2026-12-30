@@ -2,7 +2,7 @@
 """
 Deterministic fixture generator for `lam_hullwave/problems_vlm.json` (Issue #87 Milestone 7).
 
-Generates compact, physically valid golden fixtures covering all 18 entry kernels (F32 + F64)
+Generates compact, physically valid golden fixtures covering all 22 entry kernels (F32 + F64)
 in `lam_hullwave/hullwave_vlm.lay`:
   - hw_vlm_transform_{f32,f64}
   - hw_vlm_solve_gamma_{f32,f64}
@@ -10,8 +10,10 @@ in `lam_hullwave/hullwave_vlm.lay`:
   - hw_vlm_forces_{f32,f64}
   - hw_vlm_eval_fs_{f32,f64}
   - hw_vlm_eval_points_{f32,f64}
+  - hw_vlm_eval_points_grad_{f32,f64}
   - hw_vlm_cutcell_rhs_{f32,f64}
   - hw_vlm_interp_grid_vel_{f32,f64}
+  - hw_vlm_interp_grid_vel_cut_{f32,f64}
   - hw_vlm_wake_step_{f32,f64}
 
 Cross-validates against an independent NumPy F64 reference implementation:
@@ -96,6 +98,15 @@ def encode_vlm_field(phi: float, vel, as_f32: bool):
     return rtuple(jflt(phi, as_f32), jvec3(vel, as_f32))
 
 
+def encode_vlm_field_grad(phi: float, vel, hdiag, hoff, as_f32: bool):
+    return rtuple(
+        jflt(phi, as_f32),
+        jvec3(vel, as_f32),
+        jvec3(hdiag, as_f32),
+        jvec3(hoff, as_f32),
+    )
+
+
 def encode_vlm_force_out(f_tot, m_tot, f_circ, f_am, as_f32: bool):
     return rtuple(
         jvec3(f_tot, as_f32),
@@ -140,6 +151,59 @@ def seg_vel_unit_np(x, a, b, core_eps):
         return np.zeros(3, dtype=np.float64)
     dot_term = float(np.dot(r0, r1 / math.sqrt(s1) - r2 / math.sqrt(s2)))
     return cr * (INV_4PI * dot_term / denom)
+
+
+def seg_vel_grad_unit_np(x, a, b, core_eps):
+    """Return `(vel, h_diag, h_off)` for unit-circulation segment `a -> b`.
+    Symmetric part `0.5*(J + J^T)` of `J = S [d]_x + c (x) grad(S)` is identically
+    `0.5*(c (x) grad(S) + grad(S) (x) c)` since `[d]_x` is skew-symmetric and `c . grad(S) == 0`."""
+    r1 = x - a
+    r2 = x - b
+    d = b - a
+    s1 = float(np.dot(r1, r1))
+    s2 = float(np.dot(r2, r2))
+    s0 = float(np.dot(d, d))
+    z3 = np.zeros(3, dtype=np.float64)
+    if s0 <= 1e-24 or s1 <= 1e-24 or s2 <= 1e-24:
+        return z3, z3, z3
+    cr = np.cross(r1, r2)
+    cr_sq = float(np.dot(cr, cr))
+    if cr_sq <= 1e-11 * s1 * s2:
+        return z3, z3, z3
+    eps_r0 = core_eps * s0
+    denom = cr_sq + eps_r0 * eps_r0
+    if denom <= 1e-24:
+        return z3, z3, z3
+    inv_d = 1.0 / denom
+    i1 = 1.0 / math.sqrt(s1)
+    i2 = 1.0 / math.sqrt(s2)
+    d_dot_r1 = float(np.dot(d, r1))
+    d_dot_r2 = float(np.dot(d, r2))
+    dot_term = d_dot_r1 * i1 - d_dot_r2 * i2
+    scale = INV_4PI * dot_term * inv_d
+    vel = cr * scale
+    grad_n = d * (i1 - i2) - r1 * (d_dot_r1 * (i1 ** 3)) + r2 * (d_dot_r2 * (i2 ** 3))
+    grad_d = 2.0 * np.cross(cr, d)
+    grad_s = (INV_4PI * grad_n - scale * grad_d) * inv_d
+    h_diag = cr * grad_s
+    h_off = np.array([
+        0.5 * (cr[0] * grad_s[1] + cr[1] * grad_s[0]),
+        0.5 * (cr[0] * grad_s[2] + cr[2] * grad_s[0]),
+        0.5 * (cr[1] * grad_s[2] + cr[2] * grad_s[1]),
+    ], dtype=np.float64)
+    return vel, h_diag, h_off
+
+
+def ring_vel_grad_unit_np(x, p0, p1, p2, p3, core_eps):
+    u = np.zeros(3, dtype=np.float64)
+    hd = np.zeros(3, dtype=np.float64)
+    ho = np.zeros(3, dtype=np.float64)
+    for a, b in ((p0, p1), (p1, p2), (p2, p3), (p3, p0)):
+        ui, hdi, hoi = seg_vel_grad_unit_np(x, a, b, core_eps)
+        u += ui
+        hd += hdi
+        ho += hoi
+    return u, hd, ho
 
 
 def ring_vel_unit_np(x, p0, p1, p2, p3, core_eps, image_mode=0, z_img=0.0):
@@ -467,17 +531,70 @@ def main():
             fs_out.append((phi_s, vel_s))
 
     pts_out = []
+    pts_grad_out = []
     for q in q_pts:
         phi_s = 0.0
         vel_s = np.zeros(3)
+        hd_s = np.zeros(3)
+        ho_s = np.zeros(3)
         for j, pj in enumerate(wpanels):
             phi_s += gamma_ref[j] * ring_phi_unit_np(q, pj["p0"], pj["p1"], pj["p2"], pj["p3"])
-            vel_s += gamma_ref[j] * ring_vel_unit_np(q, pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"])
+            u_j, hd_j, ho_j = ring_vel_grad_unit_np(q, pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"])
+            vel_s += gamma_ref[j] * u_j
+            hd_s += gamma_ref[j] * hd_j
+            ho_s += gamma_ref[j] * ho_j
         for wk in wake:
             if wk["gamma"] != 0.0:
                 phi_s += wk["gamma"] * ring_phi_unit_np(q, wk["p0"], wk["p1"], wk["p2"], wk["p3"])
-                vel_s += wk["gamma"] * ring_vel_unit_np(q, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"])
+                u_k, hd_k, ho_k = ring_vel_grad_unit_np(q, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"])
+                vel_s += wk["gamma"] * u_k
+                hd_s += wk["gamma"] * hd_k
+                ho_s += wk["gamma"] * ho_k
+        hd_s = hd_s - (float(np.sum(hd_s)) / 3.0)
+        # Verify exact analytic Hessian against central finite differences of u_v(q)
+        eps_fd = 1e-6
+        j_fd = np.zeros((3, 3), dtype=np.float64)
+        for ax in range(3):
+            dq = np.zeros(3, dtype=np.float64)
+            dq[ax] = eps_fd
+            up = np.zeros(3); um = np.zeros(3)
+            for j, pj in enumerate(wpanels):
+                up += gamma_ref[j] * ring_vel_unit_np(q + dq, pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"])
+                um += gamma_ref[j] * ring_vel_unit_np(q - dq, pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"])
+            for wk in wake:
+                if wk["gamma"] != 0.0:
+                    up += wk["gamma"] * ring_vel_unit_np(q + dq, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"])
+                    um += wk["gamma"] * ring_vel_unit_np(q - dq, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"])
+            j_fd[:, ax] = (up - um) / (2.0 * eps_fd)
+        h_fd = 0.5 * (j_fd + j_fd.T)
+        h_ana = np.array([
+            [hd_s[0], ho_s[0], ho_s[1]],
+            [ho_s[0], hd_s[1], ho_s[2]],
+            [ho_s[1], ho_s[2], hd_s[2]],
+        ], dtype=np.float64)
+        assert float(np.max(np.abs(h_ana - h_fd))) < 1e-7 * max(1.0, float(np.max(np.abs(h_fd)))), (
+            f"VLM Hessian FD mismatch at {q}: ana={h_ana}, fd={h_fd}"
+        )
+        assert abs(float(np.sum(hd_s))) < 1e-14
         pts_out.append((phi_s, vel_s))
+        pts_grad_out.append((phi_s, vel_s, hd_s, ho_s))
+
+    # Cut-cell-masked velocity interpolation fixture: mark a hull corner inactive with phiR=0
+    # adjacent to q_pts[0] (interior cut cell) and a top-layer node with phiSdf=-0.1, phiTop=0
+    # adjacent to a surface-near point q_pts_cut[3], while q_pts[1] stays on the all-valid fast path.
+    cut_data_vel = np.zeros((n3, 20), dtype=np.float64)
+    cut_data_vel[:, 9] = 1.0   # act = 1.0
+    cut_data_vel[:, 10] = 0.1  # phiSdf > 0
+    phi_r_cut = phi_r.copy()
+    phi_top_cut = phi_top.copy()
+    for (bx, by, bz) in ((1, 0, 2), (0, 0, 2), (0, 0, 3)):
+        bidx = bx * ny * nz + by * nz + bz
+        cut_data_vel[bidx, 9] = 0.0
+        cut_data_vel[bidx, 10] = -0.1
+        phi_r_cut[bidx] = 0.0
+        if bz == nz - 1:
+            phi_top_cut[bx * ny + by] = 0.0
+    q_pts_cut = list(q_pts) + [np.array([-0.15, -0.15, -0.10], dtype=np.float64)]
 
     cc_rhs_out = np.zeros(n3, dtype=np.float64)
     for idx in range(n3):
@@ -589,7 +706,7 @@ def main():
         wpanels_far, gamma_lid, gamma_dot, wake_far, u_ext, xG_far, -1, 0.0,
     )
 
-    # Assemble problems_vlm.json for all 18 kernels (F32 + F64 pairs)
+    # Assemble problems_vlm.json for all 22 kernels (F32 + F64 pairs)
     # Conservative (~1.15x headroom) dynamic dispatch & W_dyn regression budgets
     perf_budgets = {
         "hw_vlm_transform_f32": (2, 160.0),
@@ -604,10 +721,14 @@ def main():
         "hw_vlm_eval_fs_f64": (15, 17815.0),
         "hw_vlm_eval_points_f32": (10, 3443.0),
         "hw_vlm_eval_points_f64": (10, 19886.0),
+        "hw_vlm_eval_points_grad_f32": (10, 6600.0),
+        "hw_vlm_eval_points_grad_f64": (10, 39000.0),
         "hw_vlm_cutcell_rhs_f32": (14, 330.0),
         "hw_vlm_cutcell_rhs_f64": (14, 1496.0),
         "hw_vlm_interp_grid_vel_f32": (2, 418.0),
         "hw_vlm_interp_grid_vel_f64": (2, 1253.0),
+        "hw_vlm_interp_grid_vel_cut_f32": (3, 8200.0),
+        "hw_vlm_interp_grid_vel_cut_f64": (2, 9000.0),
         "hw_vlm_wake_step_f32": (2, 28.0),
         "hw_vlm_wake_step_f64": (2, 85.0),
     }
@@ -785,6 +906,21 @@ def main():
     )
 
     add_pair(
+        "hw_vlm_eval_points_grad",
+        lambda f32: (
+            [
+                [encode_vlm_world_panel(wp, f32) for wp in wpanels],
+                encode_float_buf(gamma_ref, f32),
+                [encode_vlm_ring(wk, f32) for wk in wake],
+                [jvec3(q, f32) for q in q_pts],
+            ],
+            [encode_vlm_field_grad(phi_s, vel_s, hd_s, ho_s, f32) for (phi_s, vel_s, hd_s, ho_s) in pts_grad_out],
+        ),
+        2e-5,
+        "F32 solid-angle potential + Biot-Savart velocity + analytic symmetric traceless Hessian H_v (~2e-6 rel)",
+    )
+
+    add_pair(
         "hw_vlm_cutcell_rhs",
         lambda f32: (
             [
@@ -818,6 +954,28 @@ def main():
         ),
         2e-5,
         "F32 stretched curved sigma-grid trilinear gradient + chain rule (~2e-6 rel)",
+    )
+
+    add_pair(
+        "hw_vlm_interp_grid_vel_cut",
+        lambda f32: (
+            [
+                [jvec3(q, f32) for q in q_pts_cut],
+                encode_float_buf(phi_r_cut, f32),
+                encode_float_buf(phi_top_cut, f32),
+                jint(1),
+                [encode_cutcell_data(row, f32) for row in cut_data_vel],
+                encode_float_buf(eta_grid, f32),
+                encode_float_buf(x_grid, f32),
+                encode_float_buf(y_grid, f32),
+                encode_float_buf(sig_grid, f32),
+                jflt(h_depth, f32),
+                rtuple(jint(nx), jint(ny), jint(nz)),
+            ],
+            [jvec3(g_exact, f32) for _ in q_pts_cut],
+        ),
+        5e-5,
+        "F32 cut-cell-masked sigma-grid velocity (trilinear fast path + 4x4 F64 WLS near inactive hull cells)",
     )
 
     add_pair(

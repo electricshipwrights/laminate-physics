@@ -2474,11 +2474,12 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                         .map_err(|e| e.to_string())?;
                     self.solver
                         .vlm_k
-                        .hw_vlm_interp_grid_vel_f32(
+                        .hw_vlm_interp_grid_vel_cut_f32(
                             &bpts,
                             &bphi_prev,
                             &bps_prev,
                             1,
+                            &bcut_vlm,
                             &beta,
                             &self.bx,
                             &self.by,
@@ -2649,11 +2650,12 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             let buext_final = self
                 .solver
                 .vlm_k
-                .hw_vlm_interp_grid_vel_f32(
+                .hw_vlm_interp_grid_vel_cut_f32(
                     &bpts,
                     &bphi_r,
                     bps_r_ref,
                     1,
+                    &bcut_vlm,
                     &beta,
                     &self.bx,
                     &self.by,
@@ -2904,7 +2906,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
 
                 let mut q_mod = bsq.to_vec();
                 let mut active_map: Vec<usize> = Vec::new();
-                let mut vlm_fields: Vec<vlm::HwVlmField_lay_F32> = Vec::new();
+                let mut vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
                 if self.has_vlm {
                     if let (Some(bwp), Some(bg), Some(bwk)) =
                         (bwpanels_vlm.as_ref(), bgamma_vlm.as_ref(), bwake_vlm.as_ref())
@@ -2926,7 +2928,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                             vlm_fields = self
                                 .solver
                                 .vlm_k
-                                .hw_vlm_eval_points_f32(bwp, bg, bwk, &bqpts)
+                                .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bqpts)
                                 .map_err(|e| e.to_string())?
                                 .to_vec();
                             for (m, &k) in active_map.iter().enumerate() {
@@ -2969,10 +2971,21 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 let mut wls_vec = bwls_raw.to_vec();
                 if self.has_vlm && !active_map.is_empty() {
                     for (m, &k) in active_map.iter().enumerate() {
-                        wls_vec[k].phiVal += vlm_fields[m].phi;
-                        wls_vec[k].gradPhi.x += vlm_fields[m].vel.x;
-                        wls_vec[k].gradPhi.y += vlm_fields[m].vel.y;
-                        wls_vec[k].gradPhi.z += vlm_fields[m].vel.z;
+                        let fg = &vlm_fields[m];
+                        let nrm = q_mod[k].norm;
+                        wls_vec[k].phiVal += fg.phi;
+                        wls_vec[k].gradPhi.x += fg.vel.x;
+                        wls_vec[k].gradPhi.y += fg.vel.y;
+                        wls_vec[k].gradPhi.z += fg.vel.z;
+                        wls_vec[k].hessDiag.x += fg.hessDiag.x;
+                        wls_vec[k].hessDiag.y += fg.hessDiag.y;
+                        wls_vec[k].hessDiag.z += fg.hessDiag.z;
+                        wls_vec[k].hessOff.x += fg.hessOff.x;
+                        wls_vec[k].hessOff.y += fg.hessOff.y;
+                        wls_vec[k].hessOff.z += fg.hessOff.z;
+                        wls_vec[k].hessN.x += fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
+                        wls_vec[k].hessN.y += fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
+                        wls_vec[k].hessN.z += fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
                     }
                 }
                 let bwls = if self.has_vlm && !active_map.is_empty() {

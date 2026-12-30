@@ -1669,7 +1669,7 @@ impl<'a> CoupledWorkspace<'a> {
         let rt = self.solver.runtime();
         let mut q_mod = queries.to_vec();
         let mut active_map: Vec<usize> = Vec::new();
-        let mut vlm_fields: Vec<vlm::HwVlmField_lay_F32> = Vec::new();
+        let mut vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
 
         if self.has_vlm {
             if let (Some(bwp), Some(bg), Some(bwk)) = (bwpanels, bgamma, bwake) {
@@ -1689,7 +1689,7 @@ impl<'a> CoupledWorkspace<'a> {
                     vlm_fields = self
                         .solver
                         .vlm_k
-                        .hw_vlm_eval_points_f32(bwp, bg, bwk, &bpts)
+                        .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bpts)
                         .map_err(|e| e.to_string())?
                         .to_vec();
                     for (m, &k) in active_map.iter().enumerate() {
@@ -1729,10 +1729,21 @@ impl<'a> CoupledWorkspace<'a> {
 
         if self.has_vlm && !active_map.is_empty() {
             for (m, &k) in active_map.iter().enumerate() {
-                res[k].phiVal += vlm_fields[m].phi;
-                res[k].gradPhi.x += vlm_fields[m].vel.x;
-                res[k].gradPhi.y += vlm_fields[m].vel.y;
-                res[k].gradPhi.z += vlm_fields[m].vel.z;
+                let fg = &vlm_fields[m];
+                let nrm = q_mod[k].norm;
+                res[k].phiVal += fg.phi;
+                res[k].gradPhi.x += fg.vel.x;
+                res[k].gradPhi.y += fg.vel.y;
+                res[k].gradPhi.z += fg.vel.z;
+                res[k].hessDiag.x += fg.hessDiag.x;
+                res[k].hessDiag.y += fg.hessDiag.y;
+                res[k].hessDiag.z += fg.hessDiag.z;
+                res[k].hessOff.x += fg.hessOff.x;
+                res[k].hessOff.y += fg.hessOff.y;
+                res[k].hessOff.z += fg.hessOff.z;
+                res[k].hessN.x += fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
+                res[k].hessN.y += fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
+                res[k].hessN.z += fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
             }
         }
         Ok(res)
@@ -1969,16 +1980,20 @@ impl<'a> CoupledWorkspace<'a> {
             let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
             let bwk = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
 
+            let cut_vlm_vec = cutcell_hw_to_vlm(&cut_hw_vec);
+            let bcut_vlm = rt.buffer_from_slice(&cut_vlm_vec).map_err(|e| e.to_string())?;
+
             let mut buext = if self.vlm_phi_valid {
                 let bphi_prev = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
                 let bps_prev = rt.buffer_from_slice(&self.phi_s_r_warm).map_err(|e| e.to_string())?;
                 self.solver
                     .vlm_k
-                    .hw_vlm_interp_grid_vel_f32(
+                    .hw_vlm_interp_grid_vel_cut_f32(
                         &bpts,
                         &bphi_prev,
                         &bps_prev,
                         1,
+                        &bcut_vlm,
                         &beta,
                         &self.bx,
                         &self.by,
@@ -1999,9 +2014,6 @@ impl<'a> CoupledWorkspace<'a> {
                 self.add_airy_vel_at_pts(t, s_frame, &pts, &mut uext);
                 rt.buffer_from_slice(&uext).map_err(|e| e.to_string())?
             };
-
-            let cut_vlm_vec = cutcell_hw_to_vlm(&cut_hw_vec);
-            let bcut_vlm = rt.buffer_from_slice(&cut_vlm_vec).map_err(|e| e.to_string())?;
 
             let mut bgam_final = None;
             for _it in 0..self.vlm_iters {
@@ -2087,11 +2099,12 @@ impl<'a> CoupledWorkspace<'a> {
                 buext = self
                     .solver
                     .vlm_k
-                    .hw_vlm_interp_grid_vel_f32(
+                    .hw_vlm_interp_grid_vel_cut_f32(
                         &bpts,
                         &bphi_cur,
                         &bps_r,
                         1,
+                        &bcut_vlm,
                         &beta,
                         &self.bx,
                         &self.by,

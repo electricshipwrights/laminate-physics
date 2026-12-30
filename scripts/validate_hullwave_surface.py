@@ -844,7 +844,7 @@ static int ss_wls_eval_split(
         if (nq > c->vlm_qcap) {
             c->vlm_qcap = nq;
             c->bvlm_qpts = mk_buf((size_t)nq * 3u * 4u);
-            c->bvlm_qfld = mk_buf((size_t)nq * 4u * 4u);
+            c->bvlm_qfld = mk_buf((size_t)nq * 10u * 4u);
             free(c->vlm_qmap);
             c->vlm_qmap = (int32_t*)malloc((size_t)nq * sizeof(int32_t));
         }
@@ -871,7 +871,7 @@ static int ss_wls_eval_split(
             for (int32_t m = 0; m < n_act; m++) {
                 int32_t k = c->vlm_qmap[m];
                 float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-                float uvn = fld[m * 4 + 1] * nx + fld[m * 4 + 2] * ny + fld[m * 4 + 3] * nz;
+                float uvn = fld[m * 10 + 1] * nx + fld[m * 10 + 2] * ny + fld[m * 10 + 3] * nz;
                 q_p[k * 8 + 6] -= uvn;
             }
         }
@@ -896,13 +896,26 @@ static int ss_wls_eval_split(
 
     if (c->has_vlm && n_act > 0) {
         const float* fld = (const float*)[c->bvlm_qfld contents];
+        const float* q_p = (const float*)[bq contents];
         float* wl = (float*)[bwls_out contents];
         for (int32_t m = 0; m < n_act; m++) {
             int32_t k = c->vlm_qmap[m];
-            wl[k * 14 + 0] += fld[m * 4 + 0];
-            wl[k * 14 + 1] += fld[m * 4 + 1];
-            wl[k * 14 + 2] += fld[m * 4 + 2];
-            wl[k * 14 + 3] += fld[m * 4 + 3];
+            float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
+            float hxx = fld[m * 10 + 4], hyy = fld[m * 10 + 5], hzz = fld[m * 10 + 6];
+            float hxy = fld[m * 10 + 7], hxz = fld[m * 10 + 8], hyz = fld[m * 10 + 9];
+            wl[k * 14 + 0] += fld[m * 10 + 0];
+            wl[k * 14 + 1] += fld[m * 10 + 1];
+            wl[k * 14 + 2] += fld[m * 10 + 2];
+            wl[k * 14 + 3] += fld[m * 10 + 3];
+            wl[k * 14 + 4] += hxx * nx + hxy * ny + hxz * nz;
+            wl[k * 14 + 5] += hxy * nx + hyy * ny + hyz * nz;
+            wl[k * 14 + 6] += hxz * nx + hyz * ny + hzz * nz;
+            wl[k * 14 + 7] += hxx;
+            wl[k * 14 + 8] += hyy;
+            wl[k * 14 + 9] += hzz;
+            wl[k * 14 + 10] += hxy;
+            wl[k * 14 + 11] += hxz;
+            wl[k * 14 + 12] += hyz;
         }
     }
     return 0;
@@ -926,7 +939,7 @@ int hw_ss_eval_and_precond(
     void* qp = (__bridge void*)g_queue;
     int rc = 0;
 
-    c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = xG[2];
+    c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = c->has_hull ? xG[2] : 1.0e6;
     c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
     c->brick_meta[30] = q[0]; c->brick_meta[31] = q[1]; c->brick_meta[32] = q[2]; c->brick_meta[33] = q[3];
     c->brick_meta[34] = c->wls_demi_off;
@@ -1144,10 +1157,10 @@ int hw_ss_eval_and_precond(
             if (c->vlm_phi_valid) {
                 int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
                 double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-                void* b_igv[8] = {
+                void* b_igv[9] = {
                     (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                    (__bridge void*)c->beta, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-                    (__bridge void*)c->bvlm_uext
+                    (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
+                    (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
                 };
                 if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) { free(g_in); free(r_prev); return 3810 + rc; }
             } else {
@@ -1242,10 +1255,10 @@ int hw_ss_eval_and_precond(
         {
             int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
             double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-            void* b_igv[8] = {
+            void* b_igv[9] = {
                 (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                (__bridge void*)c->beta, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-                (__bridge void*)c->bvlm_uext
+                (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
             };
             if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3850 + rc;
             const float* ue = (const float*)[c->bvlm_uext contents];
@@ -2148,10 +2161,10 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
 }
 
 // Dynamically consistent potential-split WLS evaluation (`phi_total = phi_r + phi_v`):
-// When `c->has_vlm`, evaluates `hw_vlm_eval_points_f32` at all active query points, subtracts
+// When `c->has_vlm`, evaluates `hw_vlm_eval_points_grad_f32` at all active query points, subtracts
 // `u_v . n` from each query's Neumann BC `gn` before fitting `phi_r` with `k_wls_run`, and adds
-// `(phi_v, u_v)` back into `(phiVal, gradPhi)` so hull Bernoulli pressure & `psi_0` m-terms see
-// the full foil-induced velocity field on the hull surface.
+// `(phi_v, u_v, H_v, H_v * n)` back into `(phiVal, gradPhi, hessDiag, hessOff, hessN)` so hull
+// Bernoulli pressure & `psi_0` m-terms see the full foil-induced velocity and gradient field.
 static int sc_wls_eval_split(
     HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out,
     const double xG[3], const double q[4]
@@ -2164,7 +2177,7 @@ static int sc_wls_eval_split(
         if (nq > c->vlm_qcap) {
             c->vlm_qcap = nq;
             c->bvlm_qpts = mk_buf((size_t)nq * 3u * 4u);
-            c->bvlm_qfld = mk_buf((size_t)nq * 4u * 4u);
+            c->bvlm_qfld = mk_buf((size_t)nq * 10u * 4u);
             free(c->vlm_qmap);
             c->vlm_qmap = (int32_t*)malloc((size_t)nq * sizeof(int32_t));
         }
@@ -2191,7 +2204,7 @@ static int sc_wls_eval_split(
             for (int32_t m = 0; m < n_act; m++) {
                 int32_t k = c->vlm_qmap[m];
                 float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-                float uvn = fld[m * 4 + 1] * nx + fld[m * 4 + 2] * ny + fld[m * 4 + 3] * nz;
+                float uvn = fld[m * 10 + 1] * nx + fld[m * 10 + 2] * ny + fld[m * 10 + 3] * nz;
                 q_p[k * 8 + 6] -= uvn;
             }
         }
@@ -2216,13 +2229,26 @@ static int sc_wls_eval_split(
 
     if (c->has_vlm && n_act > 0) {
         const float* fld = (const float*)[c->bvlm_qfld contents];
+        const float* q_p = (const float*)[bq contents];
         float* wl = (float*)[bwls_out contents];
         for (int32_t m = 0; m < n_act; m++) {
             int32_t k = c->vlm_qmap[m];
-            wl[k * 14 + 0] += fld[m * 4 + 0];
-            wl[k * 14 + 1] += fld[m * 4 + 1];
-            wl[k * 14 + 2] += fld[m * 4 + 2];
-            wl[k * 14 + 3] += fld[m * 4 + 3];
+            float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
+            float hxx = fld[m * 10 + 4], hyy = fld[m * 10 + 5], hzz = fld[m * 10 + 6];
+            float hxy = fld[m * 10 + 7], hxz = fld[m * 10 + 8], hyz = fld[m * 10 + 9];
+            wl[k * 14 + 0] += fld[m * 10 + 0];
+            wl[k * 14 + 1] += fld[m * 10 + 1];
+            wl[k * 14 + 2] += fld[m * 10 + 2];
+            wl[k * 14 + 3] += fld[m * 10 + 3];
+            wl[k * 14 + 4] += hxx * nx + hxy * ny + hxz * nz;
+            wl[k * 14 + 5] += hxy * nx + hyy * ny + hyz * nz;
+            wl[k * 14 + 6] += hxz * nx + hyz * ny + hzz * nz;
+            wl[k * 14 + 7] += hxx;
+            wl[k * 14 + 8] += hyy;
+            wl[k * 14 + 9] += hzz;
+            wl[k * 14 + 10] += hxy;
+            wl[k * 14 + 11] += hxz;
+            wl[k * 14 + 12] += hyz;
         }
     }
     return 0;
@@ -2401,10 +2427,10 @@ static int sc_eval_stage(
         if (c->vlm_phi_valid) {
             int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
             double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-            void* b_igv[8] = {
+            void* b_igv[9] = {
                 (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                (__bridge void*)c->beta, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-                (__bridge void*)c->bvlm_uext
+                (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
             };
             if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3810 + rc;
         } else {
@@ -2538,10 +2564,10 @@ static int sc_eval_stage(
             if (it + 1 < n_it) {
                 int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
                 double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-                void* b_igv[8] = {
+                void* b_igv[9] = {
                     (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                    (__bridge void*)c->beta, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-                    (__bridge void*)c->bvlm_uext
+                    (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
+                    (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
                 };
                 if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3850 + rc;
             }
@@ -3172,9 +3198,9 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
             (m7_lay, "hw_vlm_modal_added_mass_f32", "k_vlm_am"),
             (m7_lay, "hw_vlm_forces_f32", "k_vlm_frc"),
             (m7_lay, "hw_vlm_eval_fs_f32", "k_vlm_efs"),
-            (m7_lay, "hw_vlm_eval_points_f32", "k_vlm_ep"),
+            (m7_lay, "hw_vlm_eval_points_grad_f32", "k_vlm_ep"),
             (m7_lay, "hw_vlm_cutcell_rhs_f32", "k_vlm_crhs"),
-            (m7_lay, "hw_vlm_interp_grid_vel_f32", "k_vlm_igv"),
+            (m7_lay, "hw_vlm_interp_grid_vel_cut_f32", "k_vlm_igv"),
             (m7_lay, "hw_vlm_wake_step_f32", "k_vlm_wk"),
         ]
         objs = []
