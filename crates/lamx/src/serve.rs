@@ -1,9 +1,9 @@
 //! Zero-dependency HTTP/1.1 + Server-Sent Events (SSE) interactive remote viewer for `lamx`
-//! (`lamx serve`).
+//! (`lamx serve` and in-process `--serve` on live solver / workflow runs).
 //!
-//! Designed for remote SSH port-forwarding and Tailscale (`--tailscale`) viewing of both static
-//! artifacts and live unsteady CFD / optimization runs, reusing `lam-render`'s GPU/CPU 3D SDF
-//! raymarcher (with cached device buffers) and 2D slice / wave renderers over compressed JPEG/PNG.
+//! Designed for Tailscale (`--tailscale`) and remote SSH viewing of both static artifacts and
+//! live unsteady CFD / `@grad` optimization runs, reusing `lam-render`'s cached GPU/CPU 3D SDF
+//! raymarcher (multi-brick comparison + `@grad` adjoint sensitivity) and 2D slice / wave renderers.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,17 +27,17 @@ use lam_render::{
     render_wave_field_rgb,
 };
 use lam_rt::{Backend, Runtime};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::sequence::{DiscoveredFrame, discover_sequence_frames, read_wave_meta_max_abs};
 
-pub const SERVE_GUIDE_MD: &str = r#"# Remote HTML & Live-Run Viewer (`lamx serve`)
+pub const SERVE_GUIDE_MD: &str = r#"# Remote HTML & Live-Run Viewer (`lamx serve` & `--serve`)
 
-Starts a lightweight, zero-dependency HTTP + Server-Sent Events (SSE) visual server for remote
-SSH or Tailscale inspection of both finished artifacts and live unsteady CFD / optimization runs.
+Starts a lightweight, zero-dependency HTTP + Server-Sent Events (SSE) visual server for Tailscale
+or remote SSH inspection of both finished artifacts and live unsteady CFD / `@grad` optimization runs.
 
-## Commands
+## Standalone Commands
 
 ```bash
 # Serve a live CFD snapshots directory or workflow output directory on loopback (SSH tunnel)
@@ -47,20 +47,37 @@ lamx serve /tmp/study/snaps --brick /tmp/study/wigley.sdf
 # Bind directly to your Tailscale IPv4 address (Tailnet-only, prints MagicDNS URL)
 lamx serve /tmp/study/snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
 
+# Side-by-side 3D comparison of baseline vs @grad-optimized hull (synchronized orbit camera)
+lamx serve baseline.sdf --compare optimized.sdf --tailscale
+
 # Inspect a single artifact directly (.sdf, .field.json, .wave.json, .table.json, or .png)
 lamx serve hull.sdf --tailscale
 lamx serve tank.field.json --tailscale
 lamx serve drag_polar.table.json --port 8080
 ```
 
+## In-Process Live Runs (`--serve`, zero disk snapshot overhead)
+
+```bash
+# Stream 2-DOF wave-tank frames, forces & slices directly from memory over Tailscale
+lamx seakeeping tank --brick hull.sdf --stretched --free-heave-pitch --steps 400 --frame-every 4 \
+  --serve --serve-tailscale --serve-hold
+
+# Stream live @grad hull shape optimization (baseline vs morphed hull + adjoint heatmap + drag curve)
+lamx hullwave opt hull.sdf --speed 1.8 --free-2dof --max-iters 12 \
+  --serve --serve-tailscale --serve-hold
+
+# Stream a multi-step workflow.toml live as each step produces bricks, fields, waves & tables
+lamx run study.workflow.toml --serve --serve-tailscale --serve-hold
+```
+
 ## Capabilities
 - **Interactive 3D SDF + dynamic wave orbit:** cached GPU/CPU `SdfRenderSession` with progressive
   half-resolution JPEG drag + full-resolution settle, camera presets, waterlines, and PNG export.
-- **Interactive 2D CFD slices & wave maps:** switch scalar field (`alpha`, `u_mag`, `vorticity_mag`,
-  `p_rgh`, …), orthogonal axis (`x`/`y`/`z`), live physical coordinate slider, and colormaps.
-- **Live run streaming:** watches `sequence.json`, `step_*.{field,wave}.json`, `*.table.json`, and
-  `*.png`, pushing updates over SSE (`/events`) with Follow-Latest, scrubber playback, and live
-  2-DOF heave/pitch + table plots.
+- **Side-by-side hull comparison & `@grad` adjoint mode:** synchronized dual-viewport 3D comparison
+  plus live surface sensitivity heatmaps (`mode=adjoint`) with auto-normalized scale.
+- **Smooth prefetch playback & linked plot playhead:** FPS selector (`5..30 fps`) with lookahead
+  frame cache, live `Fx`/`Fz`/`My`/`CFL` + heave/pitch telemetry plots, and click-to-jump playhead.
 "#;
 
 const SERVE_UI_HTML: &str = include_str!("serve_ui.html");
@@ -68,6 +85,10 @@ const DEFAULT_PORT: u16 = 8765;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_ACTIVE_CONNS: usize = 64;
 const MAX_SSE_CONNS: usize = 16;
+/// Bounded sliding window of full 3D volume fields kept in RAM during in-process `--serve` runs.
+const MAX_LIVE_VOLUME_FIELDS: usize = 16;
+/// Maximum cached GPU/CPU `SdfRenderSession`s kept simultaneously (supports fast Compare mode).
+const MAX_CACHED_BRICK_SESSIONS: usize = 4;
 
 struct AtomicCounterGuard<'a> {
     counter: &'a AtomicUsize,
@@ -106,10 +127,32 @@ pub struct ServeOptions {
     pub port: Option<u16>,
     pub tailscale: bool,
     pub brick: Option<PathBuf>,
+    pub compare: Option<PathBuf>,
+    pub adjoint: Option<PathBuf>,
     pub poll_ms: u64,
     pub quality: u8,
     pub title: Option<String>,
     pub backend: Backend,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveServeConfig {
+    pub bind: Option<String>,
+    pub port: Option<u16>,
+    pub tailscale: bool,
+    pub quality: u8,
+    pub title: String,
+    pub backend: Backend,
+    pub hold: bool,
+    pub json_mode: bool,
+}
+
+/// Optional standalone `@grad` adjoint sensitivity JSON file (`--adjoint`).
+#[derive(Clone, Debug, Deserialize)]
+struct AdjointFileDto {
+    #[serde(default)]
+    d_pool: Vec<f32>,
+    d_coarse: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +175,35 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
+#[inline]
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+#[inline]
+fn finite_opt(v: Option<f64>) -> Option<f64> {
+    v.filter(|x| x.is_finite())
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct RunStatusDto {
+    status: String,
+    label: String,
+    step: usize,
+    total_steps: Option<usize>,
+}
+
+impl Default for RunStatusDto {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            label: "Watching disk".to_string(),
+            step: 0,
+            total_steps: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct FrameSummaryDto {
     index: usize,
@@ -141,6 +213,14 @@ struct FrameSummaryDto {
     cg: [f64; 3],
     pitch_rad: f64,
     pitch_deg: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fx_n: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fz_n: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    my_nm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_co: Option<f64>,
     has_field: bool,
     has_wave: bool,
 }
@@ -179,6 +259,19 @@ struct PoseHistoryDto {
 }
 
 #[derive(Clone, Debug, Serialize)]
+struct TelemetryHistoryDto {
+    steps: Vec<usize>,
+    t_s: Vec<f64>,
+    heave_m: Vec<f64>,
+    pitch_deg: Vec<f64>,
+    fx_n: Vec<Option<f64>>,
+    fz_n: Vec<Option<f64>>,
+    my_nm: Vec<Option<f64>>,
+    max_co: Vec<Option<f64>>,
+    has_forces: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 struct PublicStateDto {
     title: String,
     root: String,
@@ -186,8 +279,13 @@ struct PublicStateDto {
     device_name: String,
     generation: u64,
     default_quality: u8,
+    run_status: RunStatusDto,
     has_brick: bool,
     brick_name: Option<String>,
+    bricks: Vec<String>,
+    has_adjoint: bool,
+    adjoint_bricks: Vec<String>,
+    wave_max_amp_ref: Option<f64>,
     frames: Vec<FrameSummaryDto>,
     latest_field_info: Option<FieldInfoDto>,
     standalone_fields: Vec<FieldInfoDto>,
@@ -195,10 +293,70 @@ struct PublicStateDto {
     tables: Vec<TableSummaryDto>,
     images: Vec<ImageSummaryDto>,
     pose_history: Option<PoseHistoryDto>,
+    telemetry_history: Option<TelemetryHistoryDto>,
+}
+
+/// In-memory frame payload pushed by live solver runs (`--serve`).
+pub struct LiveFrameInput {
+    pub step: usize,
+    pub t_s: f64,
+    pub z_ref: f64,
+    pub cg: [f64; 3],
+    pub pitch_rad: f64,
+    pub fx_n: Option<f64>,
+    pub fz_n: Option<f64>,
+    pub my_nm: Option<f64>,
+    pub max_co: Option<f64>,
+    pub field: Option<VolumeFieldArtifact>,
+    pub wave: Option<WaveFieldArtifact>,
+}
+
+struct LiveFrameStored {
+    step: usize,
+    t_s: f64,
+    z_ref: f64,
+    cg: [f64; 3],
+    pitch_rad: f64,
+    fx_n: Option<f64>,
+    fz_n: Option<f64>,
+    my_nm: Option<f64>,
+    max_co: Option<f64>,
+    field: Option<Arc<VolumeFieldArtifact>>,
+    field_info: Option<FieldInfoDto>,
+    wave: Option<(u64, Arc<WaveFieldArtifact>)>,
+}
+
+struct LiveBrickStored {
+    version: u64,
+    brick: Arc<SdfBrickArtifact>,
+    adjoint: Option<(u64, Arc<(Vec<f32>, Vec<f32>)>, f64)>,
+}
+
+#[derive(Default)]
+struct LiveOverlay {
+    active: bool,
+    next_ver: u64,
+    run_status: RunStatusDto,
+    bricks: BTreeMap<String, LiveBrickStored>,
+    brick_order: Vec<String>,
+    frames: Vec<LiveFrameStored>,
+    wave_max_amp_ref: Option<f64>,
+    standalone_fields: BTreeMap<String, (FieldInfoDto, Arc<VolumeFieldArtifact>)>,
+    standalone_waves: BTreeMap<String, (u64, Arc<WaveFieldArtifact>)>,
+    tables: BTreeMap<String, TableArtifact>,
+}
+
+impl LiveOverlay {
+    fn bump_ver(&mut self) -> u64 {
+        self.next_ver += 1;
+        self.next_ver
+    }
 }
 
 struct DiscoveredWorkspace {
-    brick_path: Option<PathBuf>,
+    bricks: BTreeMap<String, PathBuf>,
+    brick_order: Vec<String>,
+    adjoint_path: Option<PathBuf>,
     frames: Vec<DiscoveredFrame>,
     wave_max_amp_ref: Option<f64>,
     standalone_fields: BTreeMap<String, PathBuf>,
@@ -209,11 +367,28 @@ struct DiscoveredWorkspace {
     public: PublicStateDto,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SourceKey {
+    Disk(PathBuf, FileStamp),
+    Memory(u64),
+}
+
+struct CachedBrickSession {
+    brick_key: SourceKey,
+    adjoint_key: Option<SourceKey>,
+    /// Reference gradient magnitude mapping to `±1.0` in `sdf_raymarch.lam` (`adjVal / adjScale`).
+    adjoint_ref_mag: f64,
+    wave_key: Option<SourceKey>,
+    last_used: u64,
+    session: SdfRenderSession,
+}
+
 struct RenderEngine {
     rt: Runtime,
     sdf_renderer: Option<SdfRaymarchRenderer>,
-    sdf_session: Option<(PathBuf, FileStamp, SdfRenderSession)>,
-    session_wave: Option<(PathBuf, FileStamp)>,
+    sdf_sessions: BTreeMap<String, CachedBrickSession>,
+    use_tick: u64,
+    cached_disk_adjoint: Option<(PathBuf, FileStamp, Arc<(Vec<f32>, Vec<f32>)>, f64)>,
     cached_field: Option<(PathBuf, FileStamp, VolumeFieldArtifact)>,
     cached_wave: Option<(PathBuf, FileStamp, WaveFieldArtifact)>,
 }
@@ -223,13 +398,57 @@ fn resolve_brick_json_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.json", base.to_string_lossy()))
 }
 
+/// Returns the reference gradient magnitude (`max_abs`) mapping to `±1.0` in
+/// `lam_sdf_brick/sdf_raymarch.lam` (`val adjNorm = (adjVal / adjScale.max(1e-12)).clamp(-1, 1)`).
+fn compute_adjoint_ref_mag(d_pool: &[f32], d_coarse: &[f32]) -> f64 {
+    let mut max_abs = 0.0_f32;
+    for &v in d_pool.iter().chain(d_coarse.iter()) {
+        if v.is_finite() {
+            max_abs = max_abs.max(v.abs());
+        }
+    }
+    if max_abs > 1.0e-12 {
+        (max_abs as f64).clamp(1.0e-9, 1.0e9)
+    } else {
+        1.0
+    }
+}
+
+enum BrickInput {
+    Disk(PathBuf),
+    Memory {
+        version: u64,
+        brick: Arc<SdfBrickArtifact>,
+    },
+}
+
+enum AdjointInput {
+    None,
+    Disk(PathBuf),
+    Memory {
+        version: u64,
+        buffers: Arc<(Vec<f32>, Vec<f32>)>,
+        ref_mag: f64,
+    },
+}
+
+enum WaveInput {
+    None,
+    Disk(PathBuf),
+    Memory {
+        version: u64,
+        wave: Arc<WaveFieldArtifact>,
+    },
+}
+
 impl RenderEngine {
     fn new(rt: Runtime) -> Self {
         Self {
             rt,
             sdf_renderer: None,
-            sdf_session: None,
-            session_wave: None,
+            sdf_sessions: BTreeMap::new(),
+            use_tick: 0,
+            cached_disk_adjoint: None,
             cached_field: None,
             cached_wave: None,
         }
@@ -263,59 +482,178 @@ impl RenderEngine {
         Ok(self.cached_wave.as_ref().unwrap().2.clone())
     }
 
+    fn load_disk_adjoint_cached(
+        &mut self,
+        path: &Path,
+    ) -> Result<(FileStamp, Arc<(Vec<f32>, Vec<f32>)>, f64), String> {
+        let stamp = file_stamp(path)
+            .ok_or_else(|| format!("adjoint file not accessible: {}", path.display()))?;
+        let needs_load = match &self.cached_disk_adjoint {
+            Some((p, s, _, _)) => p != path || s != &stamp,
+            None => true,
+        };
+        if needs_load {
+            let raw = fs::read_to_string(path)
+                .map_err(|e| format!("read adjoint {}: {e}", path.display()))?;
+            let dto: AdjointFileDto = serde_json::from_str(&raw)
+                .map_err(|e| format!("invalid adjoint JSON {}: {e}", path.display()))?;
+            let ref_mag = compute_adjoint_ref_mag(&dto.d_pool, &dto.d_coarse);
+            let arc = Arc::new((dto.d_pool, dto.d_coarse));
+            self.cached_disk_adjoint = Some((path.to_path_buf(), stamp.clone(), arc, ref_mag));
+        }
+        let (_, st, arc, ref_mag) = self.cached_disk_adjoint.as_ref().unwrap();
+        Ok((st.clone(), Arc::clone(arc), *ref_mag))
+    }
+
     fn render_sdf_rgb(
         &mut self,
-        brick_path: &Path,
-        wave_path: Option<&Path>,
-        opts: &SdfRenderOptions,
+        cache_name: &str,
+        brick_input: BrickInput,
+        adjoint_input: AdjointInput,
+        wave_input: WaveInput,
+        opts: &mut SdfRenderOptions,
+        adj_gain: f64,
     ) -> Result<Vec<u8>, String> {
         if self.sdf_renderer.is_none() {
             self.sdf_renderer = Some(SdfRaymarchRenderer::new(&self.rt)?);
         }
-        let brick_stamp = file_stamp(brick_path)
-            .ok_or_else(|| format!("SDF brick not accessible: {}", brick_path.display()))?;
-        let needs_brick = match &self.sdf_session {
-            Some((p, s, _)) => p != brick_path || s != &brick_stamp,
-            None => true,
+        self.use_tick += 1;
+        let tick = self.use_tick;
+
+        // 1. Resolve brick source key & upload if missing or changed.
+        let brick_key = match &brick_input {
+            BrickInput::Disk(p) => {
+                let st = file_stamp(p)
+                    .ok_or_else(|| format!("SDF brick not accessible: {}", p.display()))?;
+                SourceKey::Disk(p.clone(), st)
+            }
+            BrickInput::Memory { version, .. } => SourceKey::Memory(*version),
         };
+        let needs_brick = self
+            .sdf_sessions
+            .get(cache_name)
+            .is_none_or(|c| c.brick_key != brick_key);
+
         if needs_brick {
-            let brick = SdfBrickArtifact::read_laminate(brick_path)?;
+            let brick_loaded: Arc<SdfBrickArtifact> = match brick_input {
+                BrickInput::Disk(p) => Arc::new(SdfBrickArtifact::read_laminate(&p)?),
+                BrickInput::Memory { brick, .. } => brick,
+            };
             let renderer = self.sdf_renderer.as_ref().unwrap();
-            let session = renderer.create_session(&brick, None)?;
-            self.sdf_session = Some((brick_path.to_path_buf(), brick_stamp, session));
-            self.session_wave = None;
+            let session = renderer.create_session(&brick_loaded, None)?;
+            if self.sdf_sessions.len() >= MAX_CACHED_BRICK_SESSIONS
+                && !self.sdf_sessions.contains_key(cache_name)
+                && let Some(evict_key) = self
+                    .sdf_sessions
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used)
+                    .map(|(k, _)| k.clone())
+            {
+                self.sdf_sessions.remove(&evict_key);
+            }
+            self.sdf_sessions.insert(
+                cache_name.to_string(),
+                CachedBrickSession {
+                    brick_key,
+                    adjoint_key: None,
+                    adjoint_ref_mag: 1.0,
+                    wave_key: None,
+                    last_used: tick,
+                    session,
+                },
+            );
         }
 
-        // Load wave outside session borrow if changed.
-        match wave_path {
-            Some(wp) => {
-                let wstamp = file_stamp(wp)
-                    .ok_or_else(|| format!("wave file not accessible: {}", wp.display()))?;
-                let needs_wave = match &self.session_wave {
-                    Some((p, s)) => p != wp || s != &wstamp,
-                    None => true,
-                };
-                if needs_wave {
-                    let wf = self.load_wave_cached(wp)?;
-                    let renderer = self.sdf_renderer.as_ref().unwrap();
-                    let session = &mut self.sdf_session.as_mut().unwrap().2;
-                    session.set_wave(renderer, Some(&wf))?;
-                    self.session_wave = Some((wp.to_path_buf(), wstamp));
+        // 2. Resolve adjoint buffers before mutably borrowing cached session.
+        let adj_resolved: Option<(SourceKey, Arc<(Vec<f32>, Vec<f32>)>, f64)> = match adjoint_input
+        {
+            AdjointInput::None => None,
+            AdjointInput::Disk(p) => {
+                let (st, arc, rm) = self.load_disk_adjoint_cached(&p)?;
+                Some((SourceKey::Disk(p, st), arc, rm))
+            }
+            AdjointInput::Memory {
+                version,
+                buffers,
+                ref_mag,
+            } => Some((SourceKey::Memory(version), buffers, ref_mag)),
+        };
+
+        // 3. Resolve wave field outside session borrow if changed.
+        let cur_wave_key = self
+            .sdf_sessions
+            .get(cache_name)
+            .and_then(|c| c.wave_key.clone());
+        let wave_update: Option<Option<(SourceKey, WaveFieldArtifact)>> = match wave_input {
+            WaveInput::None => cur_wave_key.map(|_| None),
+            WaveInput::Disk(p) => {
+                let st = file_stamp(&p)
+                    .ok_or_else(|| format!("wave file not accessible: {}", p.display()))?;
+                let key = SourceKey::Disk(p.clone(), st);
+                if cur_wave_key.as_ref() != Some(&key) {
+                    let wf = self.load_wave_cached(&p)?;
+                    Some(Some((key, wf)))
+                } else {
+                    None
                 }
             }
-            None => {
-                if self.session_wave.is_some() {
-                    let renderer = self.sdf_renderer.as_ref().unwrap();
-                    let session = &mut self.sdf_session.as_mut().unwrap().2;
-                    session.set_wave(renderer, None)?;
-                    self.session_wave = None;
+            WaveInput::Memory { version, wave } => {
+                let key = SourceKey::Memory(version);
+                if cur_wave_key.as_ref() != Some(&key) {
+                    Some(Some((key, (*wave).clone())))
+                } else {
+                    None
                 }
             }
-        }
+        };
 
         let renderer = self.sdf_renderer.as_ref().unwrap();
-        let session = &self.sdf_session.as_ref().unwrap().2;
-        session.render_rgb(renderer, opts)
+        let entry = self.sdf_sessions.get_mut(cache_name).unwrap();
+        entry.last_used = tick;
+
+        match adj_resolved {
+            Some((akey, abufs, ref_mag))
+                if entry.session.adjoint_matches(abufs.0.len(), abufs.1.len()) =>
+            {
+                if entry.adjoint_key.as_ref() != Some(&akey) {
+                    entry
+                        .session
+                        .set_adjoint(renderer, Some((&abufs.0, &abufs.1)))?;
+                    entry.adjoint_key = Some(akey);
+                    entry.adjoint_ref_mag = ref_mag;
+                }
+            }
+            _ => {
+                // Either no adjoint or buffer sizes do not match this brick (e.g. a `--compare`
+                // brick with different voxel dimensions): clear adjoint rather than rendering
+                // corrupted strides.
+                if entry.adjoint_key.is_some() {
+                    entry.session.set_adjoint(renderer, None)?;
+                    entry.adjoint_key = None;
+                    entry.adjoint_ref_mag = 1.0;
+                }
+            }
+        }
+
+        if let Some(upd) = wave_update {
+            match upd {
+                Some((wkey, wf)) => {
+                    entry.session.set_wave(renderer, Some(&wf))?;
+                    entry.wave_key = Some(wkey);
+                }
+                None => {
+                    entry.session.set_wave(renderer, None)?;
+                    entry.wave_key = None;
+                }
+            }
+        }
+
+        // Shader divides by `adjScale` (`adjVal / adjScale`), so higher user gain divides `ref_mag`.
+        if opts.mode == SdfRenderMode::Adjoint {
+            opts.adj_scale = (entry.adjoint_ref_mag / adj_gain.max(1.0e-3)).clamp(1.0e-12, 1.0e9);
+        }
+
+        entry.session.render_rgb(renderer, opts)
     }
 }
 
@@ -324,6 +662,7 @@ struct SharedServer {
     backend_name: String,
     device_name: String,
     workspace: RwLock<DiscoveredWorkspace>,
+    live: RwLock<LiveOverlay>,
     engine: Mutex<RenderEngine>,
     gen_notify: (Mutex<u64>, Condvar),
     active_conns: AtomicUsize,
@@ -332,7 +671,14 @@ struct SharedServer {
 }
 
 impl SharedServer {
-    fn refresh(&self) {
+    fn bump_generation(&self) {
+        let (lock, cvar) = &self.gen_notify;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *g += 1;
+        cvar.notify_all();
+    }
+
+    fn refresh_disk(&self) {
         let prev_gen = *self
             .gen_notify
             .0
@@ -353,17 +699,34 @@ impl SharedServer {
                 let mut cur = self.workspace.write().unwrap_or_else(|e| e.into_inner());
                 *cur = next;
             }
-            let (lock, cvar) = &self.gen_notify;
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *g = prev_gen + 1;
-            cvar.notify_all();
+            self.bump_generation();
         }
     }
 
     fn public_state_with_gen(&self) -> (u64, String) {
+        let live = self.live.read().unwrap_or_else(|e| e.into_inner());
         let ws = self.workspace.read().unwrap_or_else(|e| e.into_inner());
-        let json = serde_json::to_string(&ws.public).unwrap_or_else(|_| "{}".to_string());
-        (ws.public.generation, json)
+        let generation = *self
+            .gen_notify
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dto = if live.active {
+            build_live_public_state(
+                &self.opts,
+                &self.backend_name,
+                &self.device_name,
+                generation,
+                &live,
+                &ws,
+            )
+        } else {
+            let mut p = ws.public.clone();
+            p.generation = generation;
+            p
+        };
+        let json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+        (generation, json)
     }
 
     fn public_state_json(&self) -> String {
@@ -371,7 +734,147 @@ impl SharedServer {
     }
 }
 
-/// Running handle for an embedded `lamx serve` HTTP/SSE server (useful both for CLI and tests).
+fn field_info_from_artifact(name: String, vf: &VolumeFieldArtifact) -> FieldInfoDto {
+    let xmin = vf.xs.first().copied().unwrap_or(0.0);
+    let xmax = vf.xs.last().copied().unwrap_or(1.0);
+    let ymin = vf.ys.first().copied().unwrap_or(0.0);
+    let ymax = vf.ys.last().copied().unwrap_or(1.0);
+    let zmin = vf.zs.first().copied().unwrap_or(0.0);
+    let zmax = vf.zs.last().copied().unwrap_or(1.0);
+    FieldInfoDto {
+        name,
+        dims: [vf.xs.len(), vf.ys.len(), vf.zs.len()],
+        domain_min: [xmin, ymin, zmin],
+        domain_max: [xmax, ymax, zmax],
+        scalars: vf.scalars.keys().cloned().collect(),
+    }
+}
+
+fn build_telemetry_and_pose(
+    frames: &[FrameSummaryDto],
+) -> (Option<PoseHistoryDto>, Option<TelemetryHistoryDto>) {
+    if frames.len() < 2 {
+        return (None, None);
+    }
+    let steps: Vec<usize> = frames.iter().map(|f| f.step).collect();
+    let t_s: Vec<f64> = frames.iter().map(|f| f.t_s).collect();
+    let heave_m: Vec<f64> = frames.iter().map(|f| f.cg[2]).collect();
+    let pitch_deg: Vec<f64> = frames.iter().map(|f| f.pitch_deg).collect();
+    let fx_n: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.fx_n)).collect();
+    let fz_n: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.fz_n)).collect();
+    let my_nm: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.my_nm)).collect();
+    let max_co: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.max_co)).collect();
+    let has_forces = fx_n.iter().any(Option::is_some)
+        || fz_n.iter().any(Option::is_some)
+        || my_nm.iter().any(Option::is_some);
+    let pose = PoseHistoryDto {
+        steps: steps.clone(),
+        t_s: t_s.clone(),
+        heave_m: heave_m.clone(),
+        pitch_deg: pitch_deg.clone(),
+    };
+    let tele = TelemetryHistoryDto {
+        steps,
+        t_s,
+        heave_m,
+        pitch_deg,
+        fx_n,
+        fz_n,
+        my_nm,
+        max_co,
+        has_forces,
+    };
+    (Some(pose), Some(tele))
+}
+
+fn build_live_public_state(
+    opts: &ServeOptions,
+    backend_name: &str,
+    device_name: &str,
+    generation: u64,
+    live: &LiveOverlay,
+    ws: &DiscoveredWorkspace,
+) -> PublicStateDto {
+    let bricks = live.brick_order.clone();
+    let adjoint_bricks: Vec<String> = live
+        .brick_order
+        .iter()
+        .filter(|name| live.bricks.get(*name).is_some_and(|b| b.adjoint.is_some()))
+        .cloned()
+        .collect();
+    let frames: Vec<FrameSummaryDto> = live
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(index, f)| {
+            let pitch_rad = finite_or_zero(f.pitch_rad);
+            FrameSummaryDto {
+                index,
+                step: f.step,
+                t_s: finite_or_zero(f.t_s),
+                z_ref: finite_or_zero(f.z_ref),
+                cg: [
+                    finite_or_zero(f.cg[0]),
+                    finite_or_zero(f.cg[1]),
+                    finite_or_zero(f.cg[2]),
+                ],
+                pitch_rad,
+                pitch_deg: pitch_rad.to_degrees(),
+                fx_n: finite_opt(f.fx_n),
+                fz_n: finite_opt(f.fz_n),
+                my_nm: finite_opt(f.my_nm),
+                max_co: finite_opt(f.max_co),
+                has_field: f.field.is_some(),
+                has_wave: f.wave.is_some(),
+            }
+        })
+        .collect();
+    let latest_field_info = live.frames.iter().rev().find_map(|f| f.field_info.clone());
+    let standalone_fields: Vec<FieldInfoDto> = live
+        .standalone_fields
+        .values()
+        .map(|(info, _)| info.clone())
+        .collect();
+    let standalone_waves: Vec<String> = live.standalone_waves.keys().cloned().collect();
+    let tables: Vec<TableSummaryDto> = live
+        .tables
+        .iter()
+        .map(|(name, t)| TableSummaryDto {
+            name: name.clone(),
+            title: t.title.clone(),
+            columns: t.columns.clone(),
+            units: t.units.clone(),
+            row_count: t.rows.len(),
+        })
+        .collect();
+    let (pose_history, telemetry_history) = build_telemetry_and_pose(&frames);
+
+    PublicStateDto {
+        title: opts.title.clone().unwrap_or_else(|| "lamx live".to_string()),
+        root: "in-memory live stream".to_string(),
+        backend: backend_name.to_string(),
+        device_name: device_name.to_string(),
+        generation,
+        default_quality: opts.quality,
+        run_status: live.run_status.clone(),
+        has_brick: !bricks.is_empty(),
+        brick_name: bricks.first().cloned(),
+        bricks,
+        has_adjoint: !adjoint_bricks.is_empty(),
+        adjoint_bricks,
+        wave_max_amp_ref: live.wave_max_amp_ref,
+        frames,
+        latest_field_info,
+        standalone_fields,
+        standalone_waves,
+        tables,
+        images: ws.public.images.clone(),
+        pose_history,
+        telemetry_history,
+    }
+}
+
+/// Running handle for an embedded `lamx serve` HTTP/SSE server.
 pub struct ServeHandle {
     addr: SocketAddr,
     tailscale_dns: Option<String>,
@@ -400,6 +903,17 @@ impl ServeHandle {
 
     pub fn device_name(&self) -> &str {
         &self.shared.device_name
+    }
+
+    pub fn primary_url(&self) -> String {
+        let port = self.addr.port();
+        if let Some(dns) = self.tailscale_dns() {
+            format!("http://{dns}:{port}")
+        } else if let Some(ip) = self.tailscale_ip() {
+            format!("http://{ip}:{port}")
+        } else {
+            format!("http://{}", self.addr)
+        }
     }
 
     /// Signals shutdown and joins background threads.
@@ -434,6 +948,296 @@ impl Drop for ServeHandle {
         self.shutdown();
     }
 }
+
+/// In-process live viewer session attached to a running solver or workflow (`--serve`).
+pub struct LiveServeSession {
+    handle: ServeHandle,
+    hold: bool,
+    json_mode: bool,
+}
+
+impl LiveServeSession {
+    pub fn start(cfg: LiveServeConfig) -> Result<Self, String> {
+        let opts = ServeOptions {
+            path: PathBuf::new(),
+            bind: cfg.bind,
+            port: cfg.port,
+            tailscale: cfg.tailscale,
+            brick: None,
+            compare: None,
+            adjoint: None,
+            poll_ms: 500,
+            quality: cfg.quality,
+            title: Some(cfg.title.clone()),
+            backend: cfg.backend,
+        };
+        let handle = start_server_internal(opts, true)?;
+        {
+            let mut live = handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            live.active = true;
+            live.run_status = RunStatusDto {
+                status: "running".to_string(),
+                label: cfg.title,
+                step: 0,
+                total_steps: None,
+            };
+        }
+        handle.shared.bump_generation();
+
+        let port = handle.addr().port();
+        if !cfg.json_mode {
+            eprintln!("lamx --serve — live in-memory HTML + SSE viewer");
+            eprintln!("  Backend  : {} ({})", handle.backend_name(), handle.device_name());
+            if let Some(dns) = handle.tailscale_dns() {
+                eprintln!("  Tailscale: http://{dns}:{port}");
+            }
+            if let Some(ip) = handle.tailscale_ip() {
+                eprintln!("  TailnetIP: http://{ip}:{port}");
+            }
+            if handle.addr().ip().is_loopback() {
+                eprintln!("  Local    : http://127.0.0.1:{port}");
+                eprintln!("  SSH tip  : ssh -L {port}:localhost:{port} <remote-host>");
+            }
+        } else {
+            eprintln!(
+                "{}",
+                json!({
+                    "live_serve_bind": handle.addr().to_string(),
+                    "live_serve_url": handle.primary_url(),
+                })
+            );
+        }
+
+        Ok(Self {
+            handle,
+            hold: cfg.hold,
+            json_mode: cfg.json_mode,
+        })
+    }
+
+    pub fn url(&self) -> String {
+        self.handle.primary_url()
+    }
+
+    pub fn set_status(
+        &self,
+        status: &str,
+        label: impl Into<String>,
+        step: usize,
+        total_steps: Option<usize>,
+    ) {
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            live.run_status = RunStatusDto {
+                status: status.to_string(),
+                label: label.into(),
+                step,
+                total_steps,
+            };
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    pub fn set_brick(
+        &self,
+        name: impl Into<String>,
+        brick: SdfBrickArtifact,
+        adjoint: Option<(Vec<f32>, Vec<f32>)>,
+    ) {
+        let name = name.into();
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let bver = live.bump_ver();
+            let adj_stored = adjoint.and_then(|(dp, dc)| {
+                // Allow coarse-only bricks (`dp.is_empty()`) as long as `dc` matches `brick.coarse`.
+                let coarse_ok = !dc.is_empty() && dc.len() == brick.coarse.len();
+                let pool_ok = if brick.pool.is_empty() {
+                    dp.is_empty() || dp.len() == 1
+                } else {
+                    dp.len() == brick.pool.len()
+                };
+                if coarse_ok && pool_ok {
+                    let aver = live.bump_ver();
+                    let ref_mag = compute_adjoint_ref_mag(&dp, &dc);
+                    Some((aver, Arc::new((dp, dc)), ref_mag))
+                } else {
+                    None
+                }
+            });
+            if !live.brick_order.contains(&name) {
+                live.brick_order.push(name.clone());
+            }
+            live.bricks.insert(
+                name,
+                LiveBrickStored {
+                    version: bver,
+                    brick: Arc::new(brick),
+                    adjoint: adj_stored,
+                },
+            );
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    pub fn set_wave(&self, name: impl Into<String>, wave: WaveFieldArtifact) {
+        let name = name.into();
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let wver = live.bump_ver();
+            let amp = wave.max_abs_eta() as f64;
+            if amp > 1.0e-7 && amp.is_finite() {
+                live.wave_max_amp_ref = Some(live.wave_max_amp_ref.unwrap_or(0.0).max(amp));
+            }
+            live.standalone_waves.insert(name, (wver, Arc::new(wave)));
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    pub fn set_field(&self, name: impl Into<String>, field: VolumeFieldArtifact) {
+        let name = name.into();
+        let info = field_info_from_artifact(name.clone(), &field);
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            live.standalone_fields
+                .insert(name, (info, Arc::new(field)));
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    pub fn set_table(&self, name: impl Into<String>, table: TableArtifact) {
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            live.tables.insert(name.into(), table);
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    pub fn push_frame(&self, frame: LiveFrameInput) {
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let field_info = frame
+                .field
+                .as_ref()
+                .map(|vf| field_info_from_artifact(format!("step_{:05}", frame.step), vf));
+            let wave_stored = frame.wave.map(|wf| {
+                let amp = wf.max_abs_eta() as f64;
+                if amp > 1.0e-7 && amp.is_finite() {
+                    live.wave_max_amp_ref = Some(live.wave_max_amp_ref.unwrap_or(0.0).max(amp));
+                }
+                let ver = live.bump_ver();
+                (ver, Arc::new(wf))
+            });
+            live.frames.push(LiveFrameStored {
+                step: frame.step,
+                t_s: finite_or_zero(frame.t_s),
+                z_ref: finite_or_zero(frame.z_ref),
+                cg: [
+                    finite_or_zero(frame.cg[0]),
+                    finite_or_zero(frame.cg[1]),
+                    finite_or_zero(frame.cg[2]),
+                ],
+                pitch_rad: finite_or_zero(frame.pitch_rad),
+                fx_n: finite_opt(frame.fx_n),
+                fz_n: finite_opt(frame.fz_n),
+                my_nm: finite_opt(frame.my_nm),
+                max_co: finite_opt(frame.max_co),
+                field: frame.field.map(Arc::new),
+                field_info,
+                wave: wave_stored,
+            });
+            let n = live.frames.len();
+            if n > MAX_LIVE_VOLUME_FIELDS {
+                for f in &mut live.frames[..n - MAX_LIVE_VOLUME_FIELDS] {
+                    f.field = None;
+                }
+            }
+            live.run_status.step = frame.step;
+        }
+        self.handle.shared.bump_generation();
+    }
+
+    fn finish_with_status(mut self, status: &str, label: String) {
+        {
+            let mut live = self
+                .handle
+                .shared
+                .live
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            live.run_status.status = status.to_string();
+            live.run_status.label = label.clone();
+        }
+        self.handle.shared.bump_generation();
+        if self.hold {
+            if self.json_mode {
+                eprintln!(
+                    "{}",
+                    json!({
+                        "live_serve_status": status,
+                        "live_serve_label": label,
+                        "live_serve_url": self.url(),
+                        "holding": true,
+                    })
+                );
+            } else {
+                eprintln!(
+                    "Run {status} ({label}) — keeping viewer open at {} (Press Ctrl-C to stop).",
+                    self.url()
+                );
+            }
+            loop {
+                thread::sleep(Duration::from_secs(3600));
+            }
+        }
+        self.handle.shutdown();
+    }
+
+    pub fn finish(self, label: impl Into<String>) {
+        self.finish_with_status("complete", label.into());
+    }
+
+    pub fn finish_err(self, err: &str) {
+        self.finish_with_status("failed", err.to_string());
+    }
+}
+
+// ============================================================================
+// Tailscale & Network Binding Helpers
+// ============================================================================
 
 fn run_tailscale_cmd(args: &[&str]) -> Result<std::process::Output, String> {
     const CANDIDATES: &[&str] = &[
@@ -509,11 +1313,16 @@ fn detect_tailscale_dns_name() -> Option<String> {
     }
 }
 
-fn resolve_bind_addr(opts: &ServeOptions) -> Result<(SocketAddr, Option<Ipv4Addr>, Option<String>), String> {
+fn resolve_bind_addr(
+    opts: &ServeOptions,
+) -> Result<(SocketAddr, Option<Ipv4Addr>, Option<String>), String> {
     let port = opts.port.unwrap_or(DEFAULT_PORT);
     if opts.tailscale {
         if opts.bind.is_some() {
-            return Err("cannot combine `--tailscale` with explicit `--bind` (use `--port` with `--tailscale`)".to_string());
+            return Err(
+                "cannot combine `--tailscale` with explicit `--bind` (use `--port` with `--tailscale`)"
+                    .to_string(),
+            );
         }
         let ts_ip = detect_tailscale_ipv4()?;
         let ts_dns = detect_tailscale_dns_name();
@@ -540,8 +1349,12 @@ fn resolve_bind_addr(opts: &ServeOptions) -> Result<(SocketAddr, Option<Ipv4Addr
     Ok((addr, None, None))
 }
 
-/// Starts the `lamx serve` HTTP + SSE server in background threads and returns a [`ServeHandle`].
-pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
+/// Starts the standalone `lamx serve` HTTP + SSE server in background threads.
+pub fn start_server(opts: ServeOptions) -> Result<ServeHandle, String> {
+    start_server_internal(opts, false)
+}
+
+fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<ServeHandle, String> {
     opts.poll_ms = opts.poll_ms.clamp(100, 10_000);
     opts.quality = opts.quality.clamp(20, 98);
     if let Some(ref mut b) = opts.brick {
@@ -554,6 +1367,22 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
             ));
         }
         *b = resolved;
+    }
+    if let Some(ref mut c) = opts.compare {
+        let resolved = resolve_brick_json_path(c);
+        if !resolved.is_file() {
+            return Err(format!(
+                "--compare file does not exist: {} (checked {})",
+                c.display(),
+                resolved.display()
+            ));
+        }
+        *c = resolved;
+    }
+    if let Some(ref a) = opts.adjoint
+        && !a.is_file()
+    {
+        return Err(format!("--adjoint file does not exist: {}", a.display()));
     }
 
     let (bind_addr, ts_ip, ts_dns) = resolve_bind_addr(&opts)?;
@@ -576,6 +1405,7 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
         backend_name,
         device_name,
         workspace: RwLock::new(initial),
+        live: RwLock::new(LiveOverlay::default()),
         engine: Mutex::new(RenderEngine::new(rt)),
         gen_notify: (Mutex::new(1u64), Condvar::new()),
         active_conns: AtomicUsize::new(0),
@@ -583,23 +1413,27 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
         shutdown: AtomicBool::new(false),
     });
 
-    // Background watcher thread
-    let watcher_shared = Arc::clone(&shared);
-    let poll_dur = Duration::from_millis(opts.poll_ms);
-    let watcher_thread = thread::Builder::new()
-        .name("lamx-serve-watcher".to_string())
-        .spawn(move || {
-            while !watcher_shared.shutdown.load(Ordering::Relaxed) {
-                thread::sleep(poll_dur);
-                if watcher_shared.shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-                watcher_shared.refresh();
-            }
-        })
-        .map_err(|e| format!("failed to spawn watcher thread: {e}"))?;
+    let watcher_thread = if !live_mode {
+        let watcher_shared = Arc::clone(&shared);
+        let poll_dur = Duration::from_millis(opts.poll_ms);
+        Some(
+            thread::Builder::new()
+                .name("lamx-serve-watcher".to_string())
+                .spawn(move || {
+                    while !watcher_shared.shutdown.load(Ordering::Relaxed) {
+                        thread::sleep(poll_dur);
+                        if watcher_shared.shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        watcher_shared.refresh_disk();
+                    }
+                })
+                .map_err(|e| format!("failed to spawn watcher thread: {e}"))?,
+        )
+    } else {
+        None
+    };
 
-    // Accept loop thread
     let accept_shared = Arc::clone(&shared);
     let accept_thread = thread::Builder::new()
         .name("lamx-serve-accept".to_string())
@@ -656,12 +1490,12 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
         tailscale_dns: ts_dns,
         tailscale_ip: ts_ip,
         shared,
-        watcher_thread: Some(watcher_thread),
+        watcher_thread,
         accept_thread: Some(accept_thread),
     })
 }
 
-/// Runs `lamx serve` in the foreground, printing connection URLs (including Tailscale / SSH hints).
+/// Runs standalone `lamx serve` in the foreground, printing connection URLs.
 pub fn run_serve(opts: ServeOptions, json_mode: bool) -> Result<(), String> {
     let handle = start_server(opts.clone())?;
     let addr = handle.addr();
@@ -692,7 +1526,7 @@ pub fn run_serve(opts: ServeOptions, json_mode: bool) -> Result<(), String> {
             eprintln!("  TailnetIP: http://{ip}:{port}");
         }
         if addr.ip().is_loopback() {
-            eprintln!("  Local    : http://127.0.0.1:{port}");
+            eprintln!("  Local    : http://{addr}");
             eprintln!("  SSH tip  : ssh -L {port}:localhost:{port} <remote-host>");
             eprintln!("  Tailscale: re-run with `--tailscale` to bind directly to your tailnet IP");
         } else if !opts.tailscale {
@@ -701,7 +1535,6 @@ pub fn run_serve(opts: ServeOptions, json_mode: bool) -> Result<(), String> {
         eprintln!("  Press Ctrl-C to stop.");
     }
 
-    // Block foreground thread until interrupted.
     loop {
         thread::sleep(Duration::from_secs(3600));
     }
@@ -740,6 +1573,30 @@ fn read_table_summary(name: String, path: &Path) -> Option<TableSummaryDto> {
     })
 }
 
+fn register_brick(
+    bricks: &mut BTreeMap<String, PathBuf>,
+    order: &mut Vec<String>,
+    path: PathBuf,
+    fallback_label: &str,
+) {
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| fallback_label.to_string());
+    if bricks.values().any(|p| p == &path) {
+        return;
+    }
+    let mut name = base_name.clone();
+    let mut suffix = 2usize;
+    while bricks.contains_key(&name) {
+        name = format!("{base_name}#{suffix}");
+        suffix += 1;
+    }
+    bricks.insert(name.clone(), path);
+    order.push(name);
+}
+
 fn scan_workspace(
     opts: &ServeOptions,
     backend_name: &str,
@@ -760,21 +1617,24 @@ fn scan_workspace(
             })
     });
 
-    let mut brick_path = opts.brick.clone();
+    let mut bricks: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut brick_order: Vec<String> = Vec::new();
+    if let Some(ref b) = opts.brick {
+        register_brick(&mut bricks, &mut brick_order, b.clone(), "primary.sdf.json");
+    }
+    let mut adjoint_path = opts.adjoint.clone();
     let mut frames: Vec<DiscoveredFrame> = Vec::new();
     let mut standalone_fields: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut standalone_waves: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut tables: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut images: BTreeMap<String, PathBuf> = BTreeMap::new();
 
-    let resolved_single_brick = (!root.is_dir() && !root.is_file())
+    let resolved_single_brick = (!root.as_os_str().is_empty() && !root.is_dir() && !root.is_file())
         .then(|| resolve_brick_json_path(root))
         .filter(|p| p.is_file());
 
     if let Some(bp) = resolved_single_brick {
-        if brick_path.is_none() {
-            brick_path = Some(bp);
-        }
+        register_brick(&mut bricks, &mut brick_order, bp, "hull.sdf.json");
     } else if root.is_file() {
         let fname = root
             .file_name()
@@ -782,9 +1642,12 @@ fn scan_workspace(
             .unwrap_or("artifact")
             .to_string();
         if fname.ends_with(".sdf.json") || fname.ends_with(".sdf") {
-            if brick_path.is_none() {
-                brick_path = Some(resolve_brick_json_path(root));
-            }
+            register_brick(
+                &mut bricks,
+                &mut brick_order,
+                resolve_brick_json_path(root),
+                "hull.sdf.json",
+            );
         } else if fname.ends_with(".field.json") {
             standalone_fields.insert(fname, root.clone());
         } else if fname.ends_with(".wave.json") {
@@ -793,11 +1656,11 @@ fn scan_workspace(
             tables.insert(fname, root.clone());
         } else if fname.ends_with(".png") || fname.ends_with(".apng") {
             images.insert(fname, root.clone());
+        } else if fname.ends_with(".adjoint.json") && adjoint_path.is_none() {
+            adjoint_path = Some(root.clone());
         }
     } else if root.is_dir() {
-        // Discover sequence frames if sequence.json or step_* files exist.
         if let Ok(found) = discover_sequence_frames(root) {
-            // Only treat as a sequence if it came from sequence.json OR has >= 2 frames OR step_ prefix.
             let is_seq = found.first().is_some_and(|f| {
                 f.from_manifest
                     || found.len() > 1
@@ -822,7 +1685,6 @@ fn scan_workspace(
                     .chain(f.wave_json.clone().into_iter())
             })
             .collect();
-
         let has_manifest = frames.first().is_some_and(|f| f.from_manifest);
         let is_uncommitted_seq_file = |name: &str| {
             has_manifest && (name.starts_with("step_") || name.starts_with("frame_"))
@@ -845,6 +1707,8 @@ fn scan_workspace(
                 }
                 if name.ends_with(".sdf.json") {
                     dir_bricks.push(p);
+                } else if name.ends_with(".adjoint.json") && adjoint_path.is_none() {
+                    adjoint_path = Some(p);
                 } else if name.ends_with(".field.json")
                     && !seq_paths.contains(&p)
                     && !is_uncommitted_seq_file(&name)
@@ -863,11 +1727,10 @@ fn scan_workspace(
             }
         }
         dir_bricks.sort();
-        if brick_path.is_none() {
-            brick_path = dir_bricks.into_iter().next();
+        for b in dir_bricks {
+            register_brick(&mut bricks, &mut brick_order, b, "hull.sdf.json");
         }
-        // Convenience: if serving a snapshots subdir with no local .sdf, check parent for an unambiguous single .sdf.
-        if brick_path.is_none()
+        if bricks.is_empty()
             && !frames.is_empty()
             && let Some(parent) = root.parent()
             && let Ok(rd) = fs::read_dir(parent)
@@ -876,7 +1739,7 @@ fn scan_workspace(
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    p.is_file()
+                    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
                         && p.file_name()
                             .and_then(|n| n.to_str())
                             .is_some_and(|n| n.ends_with(".sdf.json"))
@@ -884,20 +1747,33 @@ fn scan_workspace(
                 .collect();
             parent_bricks.sort();
             if parent_bricks.len() == 1 {
-                brick_path = parent_bricks.pop();
+                register_brick(
+                    &mut bricks,
+                    &mut brick_order,
+                    parent_bricks.pop().unwrap(),
+                    "hull.sdf.json",
+                );
             }
         }
     }
 
-    // Build fingerprint for cheap change detection.
+    if let Some(ref cmp) = opts.compare {
+        register_brick(&mut bricks, &mut brick_order, cmp.clone(), "compare.sdf.json");
+    }
+
     let mut fp = String::new();
     let push_stamp = |fp: &mut String, tag: &str, p: &Path| {
         if let Some(st) = file_stamp(p) {
             fp.push_str(&format!("{tag}:{}:{}:{};", p.display(), st.modified_ns, st.len));
         }
     };
-    if let Some(ref b) = brick_path {
-        push_stamp(&mut fp, "B", b);
+    for name in &brick_order {
+        if let Some(p) = bricks.get(name) {
+            push_stamp(&mut fp, &format!("B({name})"), p);
+        }
+    }
+    if let Some(ref a) = adjoint_path {
+        push_stamp(&mut fp, "ADJ", a);
     }
     if root.is_dir() {
         let seq_manifest = root.join("sequence.json");
@@ -926,7 +1802,6 @@ fn scan_workspace(
         push_stamp(&mut fp, &format!("IM({k})"), p);
     }
 
-    // Compute wave_max_amp_ref across sequence frames (metadata-only, super fast).
     let mut max_amp = 0.0_f64;
     for f in &frames {
         if let Some(ref wp) = f.wave_json
@@ -940,27 +1815,35 @@ fn scan_workspace(
     let frame_dtos: Vec<FrameSummaryDto> = frames
         .iter()
         .enumerate()
-        .map(|(index, f)| FrameSummaryDto {
-            index,
-            step: f.step,
-            t_s: f.t_s,
-            z_ref: f.z_ref,
-            cg: f.cg,
-            pitch_rad: f.pitch_rad,
-            pitch_deg: f.pitch_rad.to_degrees(),
-            has_field: f.field_json.is_some(),
-            has_wave: f.wave_json.is_some(),
+        .map(|(index, f)| {
+            let pitch_rad = finite_or_zero(f.pitch_rad);
+            FrameSummaryDto {
+                index,
+                step: f.step,
+                t_s: finite_or_zero(f.t_s),
+                z_ref: finite_or_zero(f.z_ref),
+                cg: [
+                    finite_or_zero(f.cg[0]),
+                    finite_or_zero(f.cg[1]),
+                    finite_or_zero(f.cg[2]),
+                ],
+                pitch_rad,
+                pitch_deg: pitch_rad.to_degrees(),
+                fx_n: finite_opt(f.fx_n),
+                fz_n: finite_opt(f.fz_n),
+                my_nm: finite_opt(f.my_nm),
+                max_co: finite_opt(f.max_co),
+                has_field: f.field_json.is_some(),
+                has_wave: f.wave_json.is_some(),
+            }
         })
         .collect();
 
-    let latest_field_info = frames
-        .iter()
-        .rev()
-        .find_map(|f| {
-            f.field_json
-                .as_ref()
-                .and_then(|p| read_field_info(format!("step_{:05}", f.step), p))
-        });
+    let latest_field_info = frames.iter().rev().find_map(|f| {
+        f.field_json
+            .as_ref()
+            .and_then(|p| read_field_info(format!("step_{:05}", f.step), p))
+    });
 
     let standalone_field_dtos: Vec<FieldInfoDto> = standalone_fields
         .iter()
@@ -986,22 +1869,12 @@ fn scan_workspace(
         })
         .collect();
 
-    let pose_history = if frames.len() >= 2 {
-        Some(PoseHistoryDto {
-            steps: frames.iter().map(|f| f.step).collect(),
-            t_s: frames.iter().map(|f| f.t_s).collect(),
-            heave_m: frames.iter().map(|f| f.cg[2]).collect(),
-            pitch_deg: frames.iter().map(|f| f.pitch_rad.to_degrees()).collect(),
-        })
+    let (pose_history, telemetry_history) = build_telemetry_and_pose(&frame_dtos);
+    let adjoint_bricks = if adjoint_path.is_some() {
+        brick_order.clone()
     } else {
-        None
+        Vec::new()
     };
-
-    let brick_name = brick_path
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(ToString::to_string);
 
     let public = PublicStateDto {
         title,
@@ -1010,8 +1883,13 @@ fn scan_workspace(
         device_name: device_name.to_string(),
         generation,
         default_quality: opts.quality,
-        has_brick: brick_path.is_some(),
-        brick_name,
+        run_status: RunStatusDto::default(),
+        has_brick: !brick_order.is_empty(),
+        brick_name: brick_order.first().cloned(),
+        bricks: brick_order.clone(),
+        has_adjoint: adjoint_path.is_some(),
+        adjoint_bricks,
+        wave_max_amp_ref,
         frames: frame_dtos,
         latest_field_info,
         standalone_fields: standalone_field_dtos,
@@ -1019,10 +1897,13 @@ fn scan_workspace(
         tables: table_dtos,
         images: image_dtos,
         pose_history,
+        telemetry_history,
     };
 
     DiscoveredWorkspace {
-        brick_path,
+        bricks,
+        brick_order,
+        adjoint_path,
         frames,
         wave_max_amp_ref,
         standalone_fields,
@@ -1082,7 +1963,6 @@ enum ReadRequestError {
 
 fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, ReadRequestError> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    // Cap total bytes read before buffering so a single line without `\n` cannot allocate unboundedly.
     let limited = stream.take((MAX_HEADER_BYTES + 1) as u64);
     let mut reader = BufReader::new(limited);
     let mut first_line = String::new();
@@ -1096,7 +1976,6 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, ReadRequestError
     if total > MAX_HEADER_BYTES {
         return Err(ReadRequestError::TooLarge);
     }
-    // Drain headers up to empty line.
     loop {
         let mut line = String::new();
         let m = reader
@@ -1166,16 +2045,26 @@ fn send_response(
     let _ = stream.flush();
 }
 
-fn send_json_error(stream: &mut TcpStream, status: &str, msg: &str, head_only: bool) {
+fn send_json_error_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    extra_headers: &[(&str, String)],
+    msg: &str,
+    head_only: bool,
+) {
     let body = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
     send_response(
         stream,
         status,
         "application/json; charset=utf-8",
-        &[],
+        extra_headers,
         &body,
         head_only,
     );
+}
+
+fn send_json_error(stream: &mut TcpStream, status: &str, msg: &str, head_only: bool) {
+    send_json_error_with_headers(stream, status, &[], msg, head_only);
 }
 
 fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
@@ -1284,7 +2173,6 @@ fn handle_sse(stream: &mut TcpStream, shared: &SharedServer) {
         return;
     }
 
-    // Read initial generation and JSON consistently under one workspace read lock.
     let (mut last_gen, init_data) = shared.public_state_with_gen();
     if stream
         .write_all(format!("event: state\ndata: {init_data}\n\n").as_bytes())
@@ -1335,11 +2223,52 @@ fn handle_table(
     head_only: bool,
 ) {
     let Some(name) = query.get("name") else {
-        send_json_error(stream, "400 Bad Request", "missing `name` query param", head_only);
+        send_json_error(
+            stream,
+            "400 Bad Request",
+            "missing `name` query param",
+            head_only,
+        );
         return;
     };
+    {
+        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+        if live.active {
+            if let Some(tbl) = live.tables.get(name) {
+                match serde_json::to_vec(tbl) {
+                    Ok(bytes) => {
+                        send_response(
+                            stream,
+                            "200 OK",
+                            "application/json; charset=utf-8",
+                            &[],
+                            &bytes,
+                            head_only,
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        send_json_error(
+                            stream,
+                            "500 Internal Server Error",
+                            &e.to_string(),
+                            head_only,
+                        );
+                        return;
+                    }
+                }
+            }
+            send_json_error(
+                stream,
+                "404 Not Found",
+                &format!("table `{name}` not found"),
+                head_only,
+            );
+            return;
+        }
+    }
     let path = {
-        let ws = shared.workspace.read().unwrap();
+        let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
         ws.tables.get(name).cloned()
     };
     let Some(path) = path else {
@@ -1351,7 +2280,8 @@ fn handle_table(
         );
         return;
     };
-    match TableArtifact::load_json(&path).and_then(|t| serde_json::to_vec(&t).map_err(|e| e.to_string()))
+    match TableArtifact::load_json(&path)
+        .and_then(|t| serde_json::to_vec(&t).map_err(|e| e.to_string()))
     {
         Ok(bytes) => send_response(
             stream,
@@ -1372,11 +2302,16 @@ fn handle_raw_image(
     head_only: bool,
 ) {
     let Some(name) = query.get("name") else {
-        send_json_error(stream, "400 Bad Request", "missing `name` query param", head_only);
+        send_json_error(
+            stream,
+            "400 Bad Request",
+            "missing `name` query param",
+            head_only,
+        );
         return;
     };
     let path = {
-        let ws = shared.workspace.read().unwrap();
+        let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
         ws.images.get(name).cloned()
     };
     let Some(path) = path else {
@@ -1451,40 +2386,180 @@ fn handle_render_sdf(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let (brick_path, wave_path, cg, pitch_rad, wave_ref, lock_cam) = {
-        let ws = shared.workspace.read().unwrap();
-        let Some(bp) = ws.brick_path.clone() else {
-            send_json_error(
-                stream,
-                "404 Not Found",
-                "no .sdf brick available in watched workspace (pass `--brick <hull.sdf>`)",
-                head_only,
-            );
-            return;
-        };
+    let req_brick = query.get("brick").filter(|s| !s.is_empty()).cloned();
+    let explicit_wave = query.get("wave").map(|s| s.as_str());
 
-        let explicit_wave = query.get("wave").map(|s| s.as_str());
-        if explicit_wave == Some("none") {
-            let (cg, pitch_rad, lock_cam) = resolve_frame_idx(query, ws.frames.len())
-                .map(|idx| (ws.frames[idx].cg, ws.frames[idx].pitch_rad, true))
-                .unwrap_or(([0.0; 3], 0.0, false));
-            (bp, None, cg, pitch_rad, ws.wave_max_amp_ref, lock_cam)
-        } else if let Some(wname) = explicit_wave.filter(|s| !s.is_empty()) {
-            let wp = ws.standalone_waves.get(wname).cloned();
-            (bp, wp, [0.0; 3], 0.0, None, false)
-        } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
-            let f = &ws.frames[idx];
-            (
-                bp,
-                f.wave_json.clone(),
-                f.cg,
-                f.pitch_rad,
-                ws.wave_max_amp_ref,
-                true,
-            )
+    enum BrickLookup {
+        Found(
+            String,
+            BrickInput,
+            AdjointInput,
+            WaveInput,
+            [f64; 3],
+            f64,
+            Option<f64>,
+            bool,
+        ),
+        NotFound(String),
+    }
+
+    let lookup = {
+        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+        if live.active {
+            let bname = match req_brick {
+                Some(ref n) => {
+                    if live.bricks.contains_key(n) {
+                        Ok(n.clone())
+                    } else {
+                        Err(format!("brick `{n}` not found"))
+                    }
+                }
+                None => live
+                    .brick_order
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "no .sdf brick available in live session".to_string()),
+            };
+            match bname {
+                Err(msg) => BrickLookup::NotFound(msg),
+                Ok(name) => {
+                    let stored = &live.bricks[&name];
+                    let b_in = BrickInput::Memory {
+                        version: stored.version,
+                        brick: Arc::clone(&stored.brick),
+                    };
+                    let adj_in = match &stored.adjoint {
+                        Some((v, bufs, rm)) => AdjointInput::Memory {
+                            version: *v,
+                            buffers: Arc::clone(bufs),
+                            ref_mag: *rm,
+                        },
+                        None => AdjointInput::None,
+                    };
+                    let (w_in, cg, pitch_rad, lock_cam) = if explicit_wave == Some("none") {
+                        let (cg, pitch, lock) = resolve_frame_idx(query, live.frames.len())
+                            .map(|i| (live.frames[i].cg, live.frames[i].pitch_rad, true))
+                            .unwrap_or(([0.0; 3], 0.0, false));
+                        (WaveInput::None, cg, pitch, lock)
+                    } else if let Some(wname) = explicit_wave.filter(|s| !s.is_empty()) {
+                        let w = live
+                            .standalone_waves
+                            .get(wname)
+                            .map(|(v, wf)| WaveInput::Memory {
+                                version: *v,
+                                wave: Arc::clone(wf),
+                            })
+                            .unwrap_or(WaveInput::None);
+                        (w, [0.0; 3], 0.0, false)
+                    } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
+                        let f = &live.frames[idx];
+                        let w = f
+                            .wave
+                            .as_ref()
+                            .map(|(v, wf)| WaveInput::Memory {
+                                version: *v,
+                                wave: Arc::clone(wf),
+                            })
+                            .unwrap_or(WaveInput::None);
+                        (w, f.cg, f.pitch_rad, true)
+                    } else {
+                        let w = live
+                            .standalone_waves
+                            .values()
+                            .next()
+                            .map(|(v, wf)| WaveInput::Memory {
+                                version: *v,
+                                wave: Arc::clone(wf),
+                            })
+                            .unwrap_or(WaveInput::None);
+                        (w, [0.0; 3], 0.0, false)
+                    };
+                    BrickLookup::Found(
+                        name,
+                        b_in,
+                        adj_in,
+                        w_in,
+                        cg,
+                        pitch_rad,
+                        live.wave_max_amp_ref,
+                        lock_cam,
+                    )
+                }
+            }
         } else {
-            let wp = ws.standalone_waves.values().next().cloned();
-            (bp, wp, [0.0; 3], 0.0, None, false)
+            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+            let bname = match req_brick {
+                Some(ref n) => {
+                    if ws.bricks.contains_key(n) {
+                        Ok(n.clone())
+                    } else {
+                        Err(format!("brick `{n}` not found"))
+                    }
+                }
+                None => ws.brick_order.first().cloned().ok_or_else(|| {
+                    "no .sdf brick available in watched workspace (pass `--brick <hull.sdf>`)"
+                        .to_string()
+                }),
+            };
+            match bname {
+                Err(msg) => BrickLookup::NotFound(msg),
+                Ok(name) => {
+                    let bp = ws.bricks[&name].clone();
+                    let adj_in = match &ws.adjoint_path {
+                        Some(p) => AdjointInput::Disk(p.clone()),
+                        None => AdjointInput::None,
+                    };
+                    let (w_in, cg, pitch_rad, lock_cam) = if explicit_wave == Some("none") {
+                        let (cg, pitch, lock) = resolve_frame_idx(query, ws.frames.len())
+                            .map(|i| (ws.frames[i].cg, ws.frames[i].pitch_rad, true))
+                            .unwrap_or(([0.0; 3], 0.0, false));
+                        (WaveInput::None, cg, pitch, lock)
+                    } else if let Some(wname) = explicit_wave.filter(|s| !s.is_empty()) {
+                        let w = ws
+                            .standalone_waves
+                            .get(wname)
+                            .cloned()
+                            .map(WaveInput::Disk)
+                            .unwrap_or(WaveInput::None);
+                        (w, [0.0; 3], 0.0, false)
+                    } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
+                        let f = &ws.frames[idx];
+                        let w = f
+                            .wave_json
+                            .clone()
+                            .map(WaveInput::Disk)
+                            .unwrap_or(WaveInput::None);
+                        (w, f.cg, f.pitch_rad, true)
+                    } else {
+                        let w = ws
+                            .standalone_waves
+                            .values()
+                            .next()
+                            .cloned()
+                            .map(WaveInput::Disk)
+                            .unwrap_or(WaveInput::None);
+                        (w, [0.0; 3], 0.0, false)
+                    };
+                    BrickLookup::Found(
+                        name,
+                        BrickInput::Disk(bp),
+                        adj_in,
+                        w_in,
+                        cg,
+                        pitch_rad,
+                        ws.wave_max_amp_ref,
+                        lock_cam,
+                    )
+                }
+            }
+        }
+    };
+
+    let (cache_name, brick_in, adj_in, wave_in, cg, pitch_rad, wave_ref, lock_cam) = match lookup {
+        BrickLookup::Found(a, b, c, d, e, f, g, h) => (a, b, c, d, e, f, g, h),
+        BrickLookup::NotFound(msg) => {
+            send_json_error(stream, "404 Not Found", &msg, head_only);
+            return;
         }
     };
 
@@ -1497,11 +2572,12 @@ fn handle_render_sdf(
     let ssaa = q_u32(query, "ssaa", 1, 1, 2);
     let quality = q_u32(query, "q", shared.opts.quality as u32, 20, 98) as u8;
     let fmt = query.get("fmt").map(|s| s.as_str()).unwrap_or("jpg");
+    let adj_gain = q_f64(query, "adj_scale", 1.0).clamp(0.05, 50.0);
 
     let half_p = 0.5 * pitch_rad;
     let quat = [half_p.cos(), 0.0, half_p.sin(), 0.0];
 
-    let opts = SdfRenderOptions {
+    let mut opts = SdfRenderOptions {
         width,
         height,
         mode,
@@ -1520,6 +2596,7 @@ fn handle_render_sdf(
         ..SdfRenderOptions::default()
     };
 
+    // Release render engine lock before CPU JPEG/PNG encoding.
     let rgb_res = {
         let mut eng = match shared.engine.lock() {
             Ok(g) => g,
@@ -1533,7 +2610,14 @@ fn handle_render_sdf(
                 return;
             }
         };
-        eng.render_sdf_rgb(&brick_path, wave_path.as_deref(), &opts)
+        eng.render_sdf_rgb(
+            &cache_name,
+            brick_in,
+            adj_in,
+            wave_in,
+            &mut opts,
+            adj_gain,
+        )
     };
     let res = rgb_res.and_then(|rgb| encode_image(width, height, &rgb, fmt, quality));
 
@@ -1549,27 +2633,66 @@ fn handle_render_slice(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let field_path = {
-        let ws = shared.workspace.read().unwrap();
-        if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
-            ws.standalone_fields.get(src).cloned()
-        } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
-            ws.frames[idx]
-                .field_json
-                .clone()
-                .or_else(|| ws.standalone_fields.values().next().cloned())
+    enum FieldLookup {
+        Disk(PathBuf),
+        Memory(Arc<VolumeFieldArtifact>),
+        Evicted(usize),
+        NotFound,
+    }
+
+    let explicit_frame = query
+        .get("frame")
+        .filter(|s| !s.is_empty() && *s != "latest")
+        .is_some();
+
+    let source = {
+        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+        if live.active {
+            if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
+                match live.standalone_fields.get(src) {
+                    Some((_, vf)) => FieldLookup::Memory(Arc::clone(vf)),
+                    None => FieldLookup::NotFound,
+                }
+            } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
+                if let Some(vf) = live.frames[idx].field.as_ref() {
+                    FieldLookup::Memory(Arc::clone(vf))
+                } else if explicit_frame && live.frames[idx].field_info.is_some() {
+                    FieldLookup::Evicted(live.frames[idx].step)
+                } else if let Some(vf) = live.frames.iter().rev().find_map(|f| f.field.as_ref()) {
+                    FieldLookup::Memory(Arc::clone(vf))
+                } else if let Some((_, vf)) = live.standalone_fields.values().next() {
+                    FieldLookup::Memory(Arc::clone(vf))
+                } else {
+                    FieldLookup::NotFound
+                }
+            } else if let Some((_, vf)) = live.standalone_fields.values().next() {
+                FieldLookup::Memory(Arc::clone(vf))
+            } else {
+                FieldLookup::NotFound
+            }
         } else {
-            ws.standalone_fields.values().next().cloned()
+            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
+                match ws.standalone_fields.get(src).cloned() {
+                    Some(p) => FieldLookup::Disk(p),
+                    None => FieldLookup::NotFound,
+                }
+            } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
+                match ws.frames[idx]
+                    .field_json
+                    .clone()
+                    .or_else(|| ws.standalone_fields.values().next().cloned())
+                {
+                    Some(p) => FieldLookup::Disk(p),
+                    None => FieldLookup::NotFound,
+                }
+            } else {
+                match ws.standalone_fields.values().next().cloned() {
+                    Some(p) => FieldLookup::Disk(p),
+                    None => FieldLookup::NotFound,
+                }
+            }
         }
-    };
-    let Some(field_path) = field_path else {
-        send_json_error(
-            stream,
-            "404 Not Found",
-            "no .field.json volume available in watched workspace",
-            head_only,
-        );
-        return;
     };
 
     let axis = query
@@ -1596,45 +2719,72 @@ fn handle_render_slice(
     let show_solid = q_bool(query, "solid", true);
     let colorbar = q_bool(query, "cbar", true);
 
-    let slice_res = {
-        let mut eng = match shared.engine.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                send_json_error(
-                    stream,
-                    "500 Internal Server Error",
-                    "render engine lock poisoned",
-                    head_only,
-                );
-                return;
-            }
+    let render_vf = |vf: &VolumeFieldArtifact| {
+        let field_name = match req_field.as_deref() {
+            Some(f) if !f.is_empty() && vf.scalars.contains_key(f) => f.to_string(),
+            _ => ["alpha", "u_mag", "vorticity_mag", "p_rgh", "phi"]
+                .iter()
+                .find(|&&k| vf.scalars.contains_key(k))
+                .map(|s| (*s).to_string())
+                .or_else(|| vf.scalars.keys().next().cloned())
+                .ok_or_else(|| "volume field contains no scalars".to_string())?,
         };
-        eng.load_field_cached(&field_path).and_then(|vf| {
-            let field_name = match req_field.as_deref() {
-                Some(f) if !f.is_empty() && vf.scalars.contains_key(f) => f.to_string(),
-                _ => ["alpha", "u_mag", "vorticity_mag", "p_rgh", "phi"]
-                    .iter()
-                    .find(|&&k| vf.scalars.contains_key(k))
-                    .map(|s| (*s).to_string())
-                    .or_else(|| vf.scalars.keys().next().cloned())
-                    .ok_or_else(|| "volume field contains no scalars".to_string())?,
-            };
-            let opts = SliceRenderOptions {
-                field: field_name,
-                axis,
-                coord,
-                width,
-                height,
-                cmap,
-                vmin: None,
-                vmax: None,
-                show_free_surface,
-                show_solid,
-                colorbar,
-            };
-            render_volume_slice_rgb(vf, &opts)
-        })
+        let opts = SliceRenderOptions {
+            field: field_name,
+            axis,
+            coord,
+            width,
+            height,
+            cmap,
+            vmin: None,
+            vmax: None,
+            show_free_surface,
+            show_solid,
+            colorbar,
+        };
+        render_volume_slice_rgb(vf, &opts)
     };
+
+    let slice_res = match source {
+        FieldLookup::NotFound => {
+            send_json_error(
+                stream,
+                "404 Not Found",
+                "no .field.json volume available in watched workspace",
+                head_only,
+            );
+            return;
+        }
+        FieldLookup::Evicted(step) => {
+            send_json_error_with_headers(
+                stream,
+                "410 Gone",
+                &[("X-Lamx-Evicted", "1".to_string())],
+                &format!(
+                    "volume slice for step {step} was evicted from in-memory window (latest {MAX_LIVE_VOLUME_FIELDS} frames retained)"
+                ),
+                head_only,
+            );
+            return;
+        }
+        FieldLookup::Memory(vf) => render_vf(&vf),
+        FieldLookup::Disk(path) => {
+            let mut eng = match shared.engine.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    send_json_error(
+                        stream,
+                        "500 Internal Server Error",
+                        "render engine lock poisoned",
+                        head_only,
+                    );
+                    return;
+                }
+            };
+            eng.load_field_cached(&path).and_then(render_vf)
+        }
+    };
+
     let res = slice_res.and_then(|(w, h, rgb, summary)| {
         let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
         Ok((ct, bytes, summary))
@@ -1661,23 +2811,68 @@ fn handle_render_wave(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let (wave_path, wave_ref) = {
-        let ws = shared.workspace.read().unwrap();
-        if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
-            (ws.standalone_waves.get(src).cloned(), None)
-        } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
-            (
-                ws.frames[idx]
-                    .wave_json
-                    .clone()
-                    .or_else(|| ws.standalone_waves.values().next().cloned()),
-                ws.wave_max_amp_ref,
-            )
+    enum WaveSource {
+        Disk(PathBuf),
+        Memory(Arc<WaveFieldArtifact>),
+    }
+
+    let (source, wave_ref): (Option<WaveSource>, Option<f64>) = {
+        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+        if live.active {
+            if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
+                (
+                    live.standalone_waves
+                        .get(src)
+                        .map(|(_, wf)| WaveSource::Memory(Arc::clone(wf))),
+                    None,
+                )
+            } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
+                let s = live.frames[idx]
+                    .wave
+                    .as_ref()
+                    .map(|(_, wf)| WaveSource::Memory(Arc::clone(wf)))
+                    .or_else(|| {
+                        live.standalone_waves
+                            .values()
+                            .next()
+                            .map(|(_, wf)| WaveSource::Memory(Arc::clone(wf)))
+                    });
+                (s, live.wave_max_amp_ref)
+            } else {
+                (
+                    live.standalone_waves
+                        .values()
+                        .next()
+                        .map(|(_, wf)| WaveSource::Memory(Arc::clone(wf))),
+                    None,
+                )
+            }
         } else {
-            (ws.standalone_waves.values().next().cloned(), None)
+            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
+                (
+                    ws.standalone_waves.get(src).cloned().map(WaveSource::Disk),
+                    None,
+                )
+            } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
+                (
+                    ws.frames[idx]
+                        .wave_json
+                        .clone()
+                        .or_else(|| ws.standalone_waves.values().next().cloned())
+                        .map(WaveSource::Disk),
+                    ws.wave_max_amp_ref,
+                )
+            } else {
+                (
+                    ws.standalone_waves.values().next().cloned().map(WaveSource::Disk),
+                    None,
+                )
+            }
         }
     };
-    let Some(wave_path) = wave_path else {
+
+    let Some(source) = source else {
         send_json_error(
             stream,
             "404 Not Found",
@@ -1703,22 +2898,26 @@ fn handle_render_wave(
         colorbar: q_bool(query, "cbar", true),
     };
 
-    let wave_res = {
-        let mut eng = match shared.engine.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                send_json_error(
-                    stream,
-                    "500 Internal Server Error",
-                    "render engine lock poisoned",
-                    head_only,
-                );
-                return;
-            }
-        };
-        eng.load_wave_cached(&wave_path)
-            .and_then(|wf| render_wave_field_rgb(&wf, &opts))
+    let wave_res = match source {
+        WaveSource::Memory(wf) => render_wave_field_rgb(&wf, &opts),
+        WaveSource::Disk(path) => {
+            let mut eng = match shared.engine.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    send_json_error(
+                        stream,
+                        "500 Internal Server Error",
+                        "render engine lock poisoned",
+                        head_only,
+                    );
+                    return;
+                }
+            };
+            eng.load_wave_cached(&path)
+                .and_then(|wf| render_wave_field_rgb(&wf, &opts))
+        }
     };
+
     let res = wave_res.and_then(|(w, h, rgb, summary)| {
         let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
         Ok((ct, bytes, summary))

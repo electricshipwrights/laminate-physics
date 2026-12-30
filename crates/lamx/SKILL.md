@@ -121,6 +121,9 @@ lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast
 lamx serve /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
+lamx serve /tmp/study/baseline.sdf --compare /tmp/study/opt.sdf --tailscale
+lamx seakeeping tank --brick /tmp/study/wigley.sdf --stretched --free-heave-pitch --steps 200 --frame-every 4 --serve --serve-tailscale --serve-hold
+lamx hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --serve --serve-tailscale --serve-hold
 lamx view status
 lamx view sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --mode shaded --show-lines
 lamx view play /tmp/study/wigley.sdf --waves-dir /tmp/study/tow_snaps --fps 15 --loops 2 --show-lines

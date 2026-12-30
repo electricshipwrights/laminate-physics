@@ -25,6 +25,14 @@ pub struct SequenceFrameEntry {
     pub cg: [f64; 3],
     #[serde(default)]
     pub pitch_rad: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_n: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fz_n: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_nm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_co: Option<f64>,
     #[serde(default)]
     pub field_json: Option<String>,
     #[serde(default)]
@@ -51,6 +59,10 @@ pub struct DiscoveredFrame {
     pub z_ref: f64,
     pub cg: [f64; 3],
     pub pitch_rad: f64,
+    pub fx_n: Option<f64>,
+    pub fz_n: Option<f64>,
+    pub my_nm: Option<f64>,
+    pub max_co: Option<f64>,
     pub field_json: Option<PathBuf>,
     pub wave_json: Option<PathBuf>,
     pub from_manifest: bool,
@@ -83,6 +95,26 @@ impl SnapshotRecorder {
         field: &VolumeFieldArtifact,
         wave: Option<&WaveFieldArtifact>,
     ) -> Result<(), String> {
+        self.record_with_telemetry(
+            step, t_s, z_ref, cg, pitch_rad, None, None, None, None, field, wave,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_telemetry(
+        &mut self,
+        step: usize,
+        t_s: f64,
+        z_ref: f64,
+        cg: [f64; 3],
+        pitch_rad: f64,
+        fx_n: Option<f64>,
+        fz_n: Option<f64>,
+        my_nm: Option<f64>,
+        max_co: Option<f64>,
+        field: &VolumeFieldArtifact,
+        wave: Option<&WaveFieldArtifact>,
+    ) -> Result<(), String> {
         let stem = format!("step_{step:05}");
         let base = self.dir.join(&stem);
         let field_path = field.write_laminate(&base)?;
@@ -110,6 +142,10 @@ impl SnapshotRecorder {
             z_ref,
             cg,
             pitch_rad,
+            fx_n,
+            fz_n,
+            my_nm,
+            max_co,
             field_json: Some(field_rel),
             wave_json: wave_rel,
         });
@@ -277,6 +313,10 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
                 z_ref: f.z_ref,
                 cg: f.cg,
                 pitch_rad: f.pitch_rad,
+                fx_n: f.fx_n,
+                fz_n: f.fz_n,
+                my_nm: f.my_nm,
+                max_co: f.max_co,
                 field_json,
                 wave_json,
                 from_manifest: true,
@@ -331,6 +371,10 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
             z_ref: 0.0,
             cg: [0.0; 3],
             pitch_rad: 0.0,
+            fx_n: None,
+            fz_n: None,
+            my_nm: None,
+            max_co: None,
             field_json,
             wave_json,
             from_manifest: false,

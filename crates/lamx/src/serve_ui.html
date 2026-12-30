@@ -27,7 +27,7 @@
   }
   .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   header {
-    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
   }
   .brand { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: #f8fafc; }
@@ -37,19 +37,23 @@
     padding: 3px 9px; border-radius: 999px; background: var(--panel2);
     border: 1px solid var(--border); color: var(--muted); font-size: 12px;
   }
+  .pill.running { border-color: var(--accent); color: var(--accent); }
+  .pill.complete { border-color: var(--live); color: var(--live); }
+  .pill.failed { border-color: var(--err); color: var(--err); }
+  .pill.hidden { display: none; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
   .dot.live { background: var(--live); box-shadow: 0 0 8px var(--live); }
   .tabs { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
   .tab {
     background: transparent; color: var(--muted); border: 1px solid transparent;
-    padding: 5px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500;
+    padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500;
   }
   .tab:hover { color: var(--text); background: var(--panel2); }
   .tab.active { color: #0b1120; background: var(--accent); border-color: var(--accent); font-weight: 600; }
   .tab:disabled { opacity: 0.35; cursor: not-allowed; }
 
   .timeline {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     padding: 7px 14px; background: #0e1628; border-bottom: 1px solid var(--border);
   }
   .timeline.hidden { display: none; }
@@ -62,9 +66,9 @@
   input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   select {
     background: var(--panel2); color: var(--text); border: 1px solid var(--border);
-    padding: 4px 8px; border-radius: 6px; font-size: 12px;
+    padding: 4px 8px; border-radius: 6px; font-size: 12px; max-width: 170px;
   }
-  .scrub { flex: 1; min-width: 140px; }
+  .scrub { flex: 1; min-width: 120px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
 
   .main { display: flex; flex: 1; min-height: 0; overflow: hidden; }
@@ -73,7 +77,7 @@
     position: relative; background: #070c17;
   }
   .sidebar {
-    width: 280px; background: var(--panel); border-left: 1px solid var(--border);
+    width: 286px; background: var(--panel); border-left: 1px solid var(--border);
     padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   }
   @media (max-width: 860px) {
@@ -96,36 +100,50 @@
     position: relative; overflow: hidden; user-select: none;
   }
   .stage.split { flex-direction: column; gap: 6px; padding: 8px; }
+  .stage.compare { flex-direction: row; gap: 8px; padding: 8px; }
+  @media (max-width: 860px) {
+    .stage.compare { flex-direction: column; }
+  }
   .stage img {
     max-width: 100%; max-height: 100%; object-fit: contain; display: block;
     border-radius: 4px; background: #0a1020;
   }
-  .stage.split .pane {
-    flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center;
-    position: relative;
+  .stage.split .pane, .stage.compare .pane {
+    flex: 1; min-height: 0; min-width: 0; width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    position: relative; border: 1px solid #1b2844; border-radius: 6px; background: #0a1020;
   }
-  .stage.orbit { cursor: grab; touch-action: none; }
-  .stage.orbit:active { cursor: grabbing; }
+  .pane-tag {
+    position: absolute; top: 8px; left: 10px;
+    background: rgba(11, 17, 32, 0.85); border: 1px solid var(--border);
+    padding: 3px 8px; border-radius: 5px; font-size: 11px; color: var(--accent);
+    pointer-events: none;
+  }
+  .stage.orbit, .pane.orbit { cursor: grab; touch-action: none; }
+  .stage.orbit:active, .pane.orbit:active { cursor: grabbing; }
 
   .hud {
     position: absolute; left: 10px; bottom: 10px;
-    background: rgba(11, 17, 32, 0.82); border: 1px solid var(--border);
+    background: rgba(11, 17, 32, 0.84); border: 1px solid var(--border);
     padding: 5px 9px; border-radius: 6px; color: var(--muted); pointer-events: none;
   }
   .empty {
-    color: var(--muted); text-align: center; padding: 32px; max-width: 460px; line-height: 1.6;
+    color: var(--muted); text-align: center; padding: 32px; max-width: 480px; line-height: 1.6;
   }
   .plot-wrap {
     flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px; gap: 8px;
   }
-  .plot-canvas-box { flex: 1; min-height: 220px; position: relative; }
+  .plot-canvas-box { flex: 1; min-height: 240px; position: relative; }
   canvas.plot {
     width: 100%; height: 100%; display: block; background: #0d1526;
-    border: 1px solid var(--border); border-radius: 8px;
+    border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; touch-action: none;
   }
-  .summary-grid {
-    display: flex; flex-wrap: wrap; gap: 8px;
+  .plot-tip {
+    position: absolute; top: 10px; right: 12px;
+    background: rgba(11, 17, 32, 0.88); border: 1px solid var(--border);
+    padding: 4px 9px; border-radius: 6px; color: var(--text); pointer-events: none;
   }
+  .summary-grid { display: flex; flex-wrap: wrap; gap: 8px; }
   .metric {
     background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
     padding: 4px 8px; font-size: 12px;
@@ -150,9 +168,11 @@
   <header>
     <div class="brand"><span>lamx</span> serve · <span id="title" style="color:#f8fafc">loading…</span></div>
     <div class="pill"><span id="connDot" class="dot"></span><span id="connText">Connecting</span></div>
+    <div class="pill hidden mono" id="runStatusBadge"></div>
     <div class="pill mono" id="backendBadge">—</div>
     <div class="tabs" id="tabs">
       <button class="tab" data-tab="sdf">3D SDF</button>
+      <button class="tab" data-tab="compare">Compare</button>
       <button class="tab" data-tab="slice">2D Slice</button>
       <button class="tab" data-tab="split">Split</button>
       <button class="tab" data-tab="wave">Wave Map</button>
@@ -163,9 +183,17 @@
 
   <div class="timeline hidden" id="timeline">
     <button class="btn" id="playBtn">Play</button>
+    <select id="fpsSelect" title="Playback frame rate">
+      <option value="5">5 fps</option>
+      <option value="10">10 fps</option>
+      <option value="15" selected>15 fps</option>
+      <option value="24">24 fps</option>
+      <option value="30">30 fps</option>
+    </select>
     <button class="btn active" id="followBtn">Follow Latest</button>
     <input class="scrub" id="frameSlider" type="range" min="0" max="0" value="0">
     <span class="mono" id="frameLabel">step 0 · t=0.000s</span>
+    <span class="mono" id="cacheBadge" style="color:var(--muted)"></span>
   </div>
 
   <div class="main">
@@ -176,16 +204,25 @@
 
 <script>
 (() => {
+  const MAX_CACHE_ENTRIES = 160;
+  const PREFETCH_AHEAD = 6;
+  const PREFETCH_CONCURRENCY = 3;
+  const REVOKE_GRACE_MS = 1500;
+
   const S = {
     state: null,
     tab: null,
     frameIdx: 0,
     followLatest: true,
     playing: false,
+    playFps: 15,
     playTimer: null,
-    // 3D camera
+    // 3D camera & style
     az: -130, el: 22, dist: 1.55,
-    mode: 'shaded', water: true, lines: false, floor: false, waveAmp: 1.0,
+    mode: 'shaded', water: true, lines: false, floor: false, waveAmp: 1.0, adjScale: 1.0,
+    brickName: '',
+    compareLeft: '',
+    compareRight: '',
     standaloneWave: '',
     // 2D slice
     sliceSource: '',
@@ -200,30 +237,45 @@
     waveSource: '',
     waveCmap: 'rdbu',
     waveMirror: true,
-    // Plots
-    plotSource: '__pose__',
+    // Plots & linked playhead
+    plotSource: '__telemetry__',
     plotX: '',
     plotY: '',
     plotReqId: 0,
+    plotGeom: null,
+    plotData: null,
+    plotHoverIdx: null,
     tableCache: {},
     resizeTimer: null,
     lastGallerySig: '',
-    // Request gating (avoid pile-up on slow links)
-    sdfInFlight: false,
-    sdfDirty: false,
-    sdfDraft: false,
-    sdfSettleTimer: null,
-    sdfLatencyMs: 0,
-    sliceInFlight: false,
-    sliceDirty: false,
-    waveInFlight: false,
-    waveDirty: false,
+    lastWaveRef: null,
+    // Request gating & LRU prefetch cache with epoch invalidation
+    sdfInFlight: false, sdfDirty: false, sdfDraft: false, sdfSettleTimer: null, sdfLatencyMs: 0,
+    cmpInFlight: false, cmpDirty: false, cmpDraft: false, cmpSettleTimer: null,
+    sliceInFlight: false, sliceDirty: false,
+    waveInFlight: false, waveDirty: false,
     blobUrls: {},
+    cacheEpoch: 0,
+    frameCache: new Map(), // key -> { url, meta } (insertion order = LRU)
+    prefetchControllers: new Map(), // url -> AbortController
   };
 
   const $ = id => document.getElementById(id);
   const vp = $('viewport');
   const sb = $('sidebar');
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function fmtNum(v, digits, fallback = '—') {
+    return Number.isFinite(v) ? v.toFixed(digits) : fallback;
+  }
+
+  function scheduleRevoke(url) {
+    if (!url) return;
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, REVOKE_GRACE_MS);
+  }
 
   function setBlobImg(imgEl, key, blob) {
     if (!imgEl) return;
@@ -231,11 +283,65 @@
     const url = URL.createObjectURL(blob);
     S.blobUrls[key] = url;
     imgEl.src = url;
-    if (prev) setTimeout(() => URL.revokeObjectURL(prev), 1000);
+    if (prev) scheduleRevoke(prev);
+  }
+
+  function clearFrameCache() {
+    S.cacheEpoch += 1;
+    for (const ctrl of S.prefetchControllers.values()) {
+      try { ctrl.abort(); } catch (_) {}
+    }
+    S.prefetchControllers.clear();
+    for (const v of S.frameCache.values()) {
+      scheduleRevoke(v.url);
+    }
+    S.frameCache.clear();
+    updateCacheBadge();
+  }
+
+  function getFrameCacheLru(key) {
+    if (!S.frameCache.has(key)) return null;
+    const entry = S.frameCache.get(key);
+    // Refresh recency for true LRU eviction.
+    S.frameCache.delete(key);
+    S.frameCache.set(key, entry);
+    return entry;
+  }
+
+  function putFrameCache(key, blob, meta, epoch) {
+    if (epoch !== S.cacheEpoch) {
+      return URL.createObjectURL(blob); // stale epoch: do not pollute cache
+    }
+    if (S.frameCache.has(key)) {
+      const old = S.frameCache.get(key);
+      S.frameCache.delete(key);
+      scheduleRevoke(old.url);
+    }
+    const url = URL.createObjectURL(blob);
+    S.frameCache.set(key, { url, meta });
+    while (S.frameCache.size > MAX_CACHE_ENTRIES) {
+      const oldestKey = S.frameCache.keys().next().value;
+      const oldest = S.frameCache.get(oldestKey);
+      S.frameCache.delete(oldestKey);
+      if (oldest) scheduleRevoke(oldest.url);
+    }
+    updateCacheBadge();
+    return url;
+  }
+
+  function updateCacheBadge() {
+    const el = $('cacheBadge');
+    if (!el) return;
+    if (!hasFrames() || S.frameCache.size === 0) {
+      el.textContent = '';
+    } else {
+      el.textContent = `cached ${S.frameCache.size}/${S.state.frames.length}`;
+    }
   }
 
   function hasFrames() { return S.state && S.state.frames.length > 0; }
   function hasSdf() { return S.state && S.state.has_brick; }
+  function hasCompare() { return S.state && (S.state.bricks?.length || 0) >= 2; }
   function hasSlice() {
     if (!S.state) return false;
     return S.state.frames.some(f => f.has_field) || S.state.standalone_fields.length > 0;
@@ -246,11 +352,12 @@
   }
   function hasPlots() {
     if (!S.state) return false;
-    return Boolean(S.state.pose_history) || S.state.tables.length > 0;
+    return Boolean(S.state.telemetry_history || S.state.pose_history) || S.state.tables.length > 0;
   }
   function hasImages() { return S.state && S.state.images.length > 0; }
 
   function pickDefaultTab() {
+    if (hasCompare() && !hasFrames()) return 'compare';
     if (hasSdf() && hasSlice() && hasFrames()) return 'split';
     if (hasSdf()) return 'sdf';
     if (hasSlice()) return 'slice';
@@ -270,15 +377,48 @@
 
   function axisIndex(ax) { return ax === 'x' ? 0 : ax === 'y' ? 1 : 2; }
 
+  function syncBrickDefaults() {
+    const bricks = S.state?.bricks || [];
+    if (bricks.length > 0) {
+      if (!bricks.includes(S.brickName)) S.brickName = bricks[0];
+      if (!bricks.includes(S.compareLeft)) S.compareLeft = bricks[0];
+      if (!bricks.includes(S.compareRight)) {
+        S.compareRight = bricks[Math.min(1, bricks.length - 1)];
+      }
+      // If a second brick arrives later (e.g. live `hullwave opt`), auto-pair it against Left.
+      if (bricks.length >= 2 && S.compareRight === S.compareLeft) {
+        const other = bricks.find(b => b !== S.compareLeft);
+        if (other) S.compareRight = other;
+      }
+    }
+  }
+
   function updateHeaderAndTimeline() {
     const st = S.state;
     if (!st) return;
+    syncBrickDefaults();
     $('title').textContent = st.title;
     document.title = `lamx serve · ${st.title}`;
     $('backendBadge').textContent = `${st.backend} · ${st.device_name}`;
 
+    const rs = st.run_status;
+    const rbadge = $('runStatusBadge');
+    if (rs && rs.status !== 'idle') {
+      rbadge.classList.remove('hidden', 'running', 'complete', 'failed');
+      const cls = rs.status === 'running' ? 'running' : (rs.status === 'failed' ? 'failed' : 'complete');
+      rbadge.classList.add(cls);
+      const prog = rs.total_steps ? ` ${rs.step}/${rs.total_steps}` : (rs.step ? ` step ${rs.step}` : '');
+      const prefix = rs.status === 'running' ? '● Live Run' : (rs.status === 'failed' ? '✕ Failed' : '✓ Complete');
+      rbadge.textContent = `${prefix}${prog}`;
+      rbadge.title = rs.label || '';
+    } else {
+      rbadge.classList.add('hidden');
+      rbadge.title = '';
+    }
+
     const availability = {
       sdf: hasSdf(),
+      compare: hasCompare(),
       slice: hasSlice(),
       split: hasSdf() && hasSlice(),
       wave: hasWave(),
@@ -300,20 +440,24 @@
       S.frameIdx = Math.min(S.frameIdx, st.frames.length - 1);
       sl.value = String(S.frameIdx);
       const f = st.frames[S.frameIdx];
+      const cgZ = Array.isArray(f.cg) ? f.cg[2] : NaN;
+      let extra = '';
+      if (Number.isFinite(f.fx_n)) extra += ` · Fx=${f.fx_n.toFixed(1)}N`;
       $('frameLabel').textContent =
-        `frame ${S.frameIdx + 1}/${st.frames.length} · step ${f.step} · t=${f.t_s.toFixed(3)}s · heave=${(f.cg[2]*1000).toFixed(1)}mm · trim=${f.pitch_deg.toFixed(2)}°`;
+        `frame ${S.frameIdx + 1}/${st.frames.length} · step ${f.step} · t=${fmtNum(f.t_s, 3)}s · heave=${fmtNum(cgZ * 1000, 1)}mm · trim=${fmtNum(f.pitch_deg, 2)}°${extra}`;
       $('followBtn').classList.toggle('active', S.followLatest);
       $('playBtn').textContent = S.playing ? 'Pause' : 'Play';
     } else {
       tl.classList.add('hidden');
     }
+    updateCacheBadge();
   }
 
-  function buildSdfUrl(draft, fmt) {
-    const stage = $('sdfStage') || vp;
+  function buildSdfUrl(draft, fmt, frameOverride = null, brickOverride = null) {
+    const stage = $('sdfStage') || $('cmpLeftStage') || vp;
     const rect = stage.getBoundingClientRect();
-    const baseW = Math.max(320, Math.min(1400, Math.round(rect.width || 960)));
-    const baseH = Math.max(240, Math.min(900, Math.round(rect.height || 540)));
+    const baseW = Math.max(320, Math.min(1360, Math.round(rect.width || 960)));
+    const baseH = Math.max(220, Math.min(900, Math.round(rect.height || 540)));
     const scale = draft ? 0.52 : 1.0;
     const w = Math.max(192, Math.round(baseW * scale));
     const h = Math.max(128, Math.round(baseH * scale));
@@ -327,20 +471,82 @@
       lines: S.lines ? '1' : '0',
       floor: S.floor ? '1' : '0',
       wave_amp: S.waveAmp.toFixed(2),
+      adj_scale: S.adjScale.toFixed(2),
       w: String(w),
       h: String(h),
       q: String(q),
       fmt: fmt || 'jpg',
     });
+    const bname = brickOverride || S.brickName;
+    if (bname) p.set('brick', bname);
     if (hasFrames()) {
-      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+      const fidx = frameOverride !== null ? frameOverride : (S.followLatest ? S.state.frames.length - 1 : S.frameIdx);
+      p.set('frame', String(fidx));
     }
     if (S.standaloneWave) p.set('wave', S.standaloneWave);
     return `/render/sdf?${p.toString()}`;
   }
 
+  function prefetchUpcoming() {
+    if (!hasFrames() || S.state.frames.length < 2) return;
+    if (S.tab !== 'sdf' && S.tab !== 'slice' && S.tab !== 'split' && S.tab !== 'wave') return;
+    const n = S.state.frames.length;
+    const epoch = S.cacheEpoch;
+    const jobs = [];
+    for (let k = 1; k <= PREFETCH_AHEAD; k++) {
+      const idx = (S.frameIdx + k) % n;
+      const frame = S.state.frames[idx];
+      if (S.tab === 'sdf' || S.tab === 'split') {
+        jobs.push({ url: buildSdfUrl(false, 'jpg', idx), kind: 'sdf' });
+      }
+      if ((S.tab === 'slice' || S.tab === 'split') && frame?.has_field) {
+        jobs.push({ url: buildSliceUrl('jpg', idx), kind: 'slice' });
+      }
+      if (S.tab === 'wave' && frame?.has_wave) {
+        jobs.push({ url: buildWaveUrl('jpg', idx), kind: 'wave' });
+      }
+    }
+    for (const job of jobs) {
+      if (S.prefetchControllers.size >= PREFETCH_CONCURRENCY) break;
+      if (S.frameCache.has(job.url) || S.prefetchControllers.has(job.url)) continue;
+      const ctrl = new AbortController();
+      S.prefetchControllers.set(job.url, ctrl);
+      fetch(job.url, { signal: ctrl.signal })
+        .then(async r => {
+          if (!r.ok || r.headers.get('X-Lamx-Evicted') === '1') return;
+          const meta = job.kind === 'slice' ? {
+            field: r.headers.get('X-Lamx-Field') || S.sliceField,
+            min: r.headers.get('X-Lamx-Min') || '',
+            max: r.headers.get('X-Lamx-Max') || '',
+            coord: r.headers.get('X-Lamx-Coord') || '',
+          } : job.kind === 'wave' ? {
+            min: r.headers.get('X-Lamx-Min') || '',
+            max: r.headers.get('X-Lamx-Max') || '',
+          } : null;
+          const blob = await r.blob();
+          if (epoch === S.cacheEpoch) {
+            putFrameCache(job.url, blob, meta, epoch);
+          }
+        })
+        .catch(() => {})
+        .finally(() => { S.prefetchControllers.delete(job.url); });
+    }
+  }
+
   function requestSdf(draft = false) {
     if (!hasSdf() || (S.tab !== 'sdf' && S.tab !== 'split')) return;
+    const url = buildSdfUrl(draft, 'jpg');
+    if (!draft) {
+      const hit = getFrameCacheLru(url);
+      if (hit) {
+        const img = $('sdfImg');
+        if (img) img.src = hit.url;
+        const hud = $('sdfHud');
+        if (hud) hud.textContent = `az ${S.az.toFixed(0)}° · el ${S.el.toFixed(0)}° · dist ${S.dist.toFixed(2)} · cached`;
+        prefetchUpcoming();
+        return;
+      }
+    }
     if (S.sdfInFlight) {
       S.sdfDirty = true;
       S.sdfDraft = draft;
@@ -348,17 +554,24 @@
     }
     S.sdfInFlight = true;
     S.sdfDirty = false;
+    const epoch = S.cacheEpoch;
     const t0 = performance.now();
-    const url = buildSdfUrl(draft, 'jpg');
     fetch(url)
-      .then(r => { if (!r.ok) throw new Error(r.statusText); return r.blob(); })
+      .then(r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); return r.blob(); })
       .then(blob => {
         S.sdfLatencyMs = Math.round(performance.now() - t0);
-        setBlobImg($('sdfImg'), 'sdf', blob);
+        if (!draft && hasFrames() && epoch === S.cacheEpoch) {
+          const cachedUrl = putFrameCache(url, blob, null, epoch);
+          const img = $('sdfImg');
+          if (img) img.src = cachedUrl;
+        } else {
+          setBlobImg($('sdfImg'), 'sdf', blob);
+        }
         const hud = $('sdfHud');
         if (hud) {
           hud.textContent = `az ${S.az.toFixed(0)}° · el ${S.el.toFixed(0)}° · dist ${S.dist.toFixed(2)} · ${S.sdfLatencyMs}ms${draft ? ' (draft)' : ''}`;
         }
+        if (!draft) prefetchUpcoming();
       })
       .catch(err => {
         const hud = $('sdfHud');
@@ -376,10 +589,51 @@
 
   function scheduleSdfSettle() {
     clearTimeout(S.sdfSettleTimer);
-    S.sdfSettleTimer = setTimeout(() => requestSdf(false), 140);
+    S.sdfSettleTimer = setTimeout(() => { clearFrameCache(); requestSdf(false); }, 130);
   }
 
-  function buildSliceUrl(fmt) {
+  function requestCompare(draft = false) {
+    if (!hasCompare() || S.tab !== 'compare') return;
+    if (S.cmpInFlight) {
+      S.cmpDirty = true;
+      S.cmpDraft = draft;
+      return;
+    }
+    S.cmpInFlight = true;
+    S.cmpDirty = false;
+    const t0 = performance.now();
+    const uL = buildSdfUrl(draft, 'jpg', null, S.compareLeft);
+    const uR = buildSdfUrl(draft, 'jpg', null, S.compareRight);
+    Promise.all([
+      fetch(uL).then(r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); return r.blob(); }),
+      fetch(uR).then(r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); return r.blob(); }),
+    ])
+      .then(([bL, bR]) => {
+        const ms = Math.round(performance.now() - t0);
+        setBlobImg($('cmpLeftImg'), 'cmpL', bL);
+        setBlobImg($('cmpRightImg'), 'cmpR', bR);
+        const hud = $('cmpHud');
+        if (hud) hud.textContent = `Synced camera · az ${S.az.toFixed(0)}° · el ${S.el.toFixed(0)}° · ${ms}ms${draft ? ' (draft)' : ''}`;
+      })
+      .catch(err => {
+        const hud = $('cmpHud');
+        if (hud) hud.textContent = `Compare render error: ${err?.message || err}`;
+      })
+      .finally(() => {
+        S.cmpInFlight = false;
+        if (S.cmpDirty) {
+          const nd = S.cmpDraft; S.cmpDirty = false;
+          requestCompare(nd);
+        }
+      });
+  }
+
+  function scheduleCompareSettle() {
+    clearTimeout(S.cmpSettleTimer);
+    S.cmpSettleTimer = setTimeout(() => requestCompare(false), 130);
+  }
+
+  function buildSliceUrl(fmt, frameOverride = null) {
     const info = currentFieldInfo();
     if (!S.sliceField && info && info.scalars.length) {
       S.sliceField = info.scalars.includes('alpha') ? 'alpha' : info.scalars[0];
@@ -401,19 +655,37 @@
     if (S.sliceSource) {
       p.set('source', S.sliceSource);
     } else if (hasFrames()) {
-      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+      const fidx = frameOverride !== null ? frameOverride : (S.followLatest ? S.state.frames.length - 1 : S.frameIdx);
+      p.set('frame', String(fidx));
     }
     return `/render/slice?${p.toString()}`;
   }
 
   function requestSlice() {
     if (!hasSlice() || (S.tab !== 'slice' && S.tab !== 'split')) return;
+    const url = buildSliceUrl('jpg');
+    const hit = getFrameCacheLru(url);
+    if (hit) {
+      const img = $('sliceImg');
+      if (img) img.src = hit.url;
+      if (hit.meta) S.sliceMeta = hit.meta;
+      const hud = $('sliceHud');
+      if (hud) hud.textContent = `${S.sliceMeta.field} · ${S.sliceAxis}=${S.sliceMeta.coord}m · [${S.sliceMeta.min}, ${S.sliceMeta.max}] · cached`;
+      prefetchUpcoming();
+      return;
+    }
     if (S.sliceInFlight) { S.sliceDirty = true; return; }
     S.sliceInFlight = true;
     S.sliceDirty = false;
-    fetch(buildSliceUrl('jpg'))
+    const epoch = S.cacheEpoch;
+    fetch(url)
       .then(async r => {
-        if (!r.ok) throw new Error(r.statusText);
+        if (r.status === 410 || r.headers.get('X-Lamx-Evicted') === '1') {
+          const hud = $('sliceHud');
+          if (hud) hud.textContent = 'Volume slice evicted from RAM window (latest 16 frames kept — scrub closer to latest)';
+          return null;
+        }
+        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
         S.sliceMeta = {
           field: r.headers.get('X-Lamx-Field') || S.sliceField,
           min: r.headers.get('X-Lamx-Min') || '',
@@ -423,11 +695,18 @@
         return r.blob();
       })
       .then(blob => {
-        setBlobImg($('sliceImg'), 'slice', blob);
+        if (!blob) return;
+        if (hasFrames() && epoch === S.cacheEpoch) {
+          const cu = putFrameCache(url, blob, { ...S.sliceMeta }, epoch);
+          const img = $('sliceImg'); if (img) img.src = cu;
+        } else {
+          setBlobImg($('sliceImg'), 'slice', blob);
+        }
         const hud = $('sliceHud');
         if (hud) {
           hud.textContent = `${S.sliceMeta.field} · ${S.sliceAxis}=${S.sliceMeta.coord}m · [${S.sliceMeta.min}, ${S.sliceMeta.max}]`;
         }
+        prefetchUpcoming();
       })
       .catch(err => {
         const hud = $('sliceHud');
@@ -439,7 +718,7 @@
       });
   }
 
-  function buildWaveUrl(fmt) {
+  function buildWaveUrl(fmt, frameOverride = null) {
     const p = new URLSearchParams({
       cmap: S.waveCmap,
       mirror: S.waveMirror ? '1' : '0',
@@ -451,25 +730,41 @@
     if (S.waveSource) {
       p.set('source', S.waveSource);
     } else if (hasFrames()) {
-      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+      const fidx = frameOverride !== null ? frameOverride : (S.followLatest ? S.state.frames.length - 1 : S.frameIdx);
+      p.set('frame', String(fidx));
     }
     return `/render/wave?${p.toString()}`;
   }
 
   function requestWave() {
     if (!hasWave() || S.tab !== 'wave') return;
+    const url = buildWaveUrl('jpg');
+    const hit = getFrameCacheLru(url);
+    if (hit) {
+      const img = $('waveImg'); if (img) img.src = hit.url;
+      const hud = $('waveHud');
+      if (hud && hit.meta) hud.textContent = `eta(x, y) · min=${hit.meta.min}m · max=${hit.meta.max}m · cached`;
+      prefetchUpcoming();
+      return;
+    }
     if (S.waveInFlight) { S.waveDirty = true; return; }
     S.waveInFlight = true;
     S.waveDirty = false;
-    fetch(buildWaveUrl('jpg'))
+    const epoch = S.cacheEpoch;
+    fetch(url)
       .then(async r => {
-        if (!r.ok) throw new Error(r.statusText);
-        const mn = r.headers.get('X-Lamx-Min') || '';
-        const mx = r.headers.get('X-Lamx-Max') || '';
+        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+        const meta = { min: r.headers.get('X-Lamx-Min') || '', max: r.headers.get('X-Lamx-Max') || '' };
         const blob = await r.blob();
-        setBlobImg($('waveImg'), 'wave', blob);
+        if (hasFrames() && epoch === S.cacheEpoch) {
+          const cu = putFrameCache(url, blob, meta, epoch);
+          const img = $('waveImg'); if (img) img.src = cu;
+        } else {
+          setBlobImg($('waveImg'), 'wave', blob);
+        }
         const hud = $('waveHud');
-        if (hud) hud.textContent = `eta(x, y) · min=${mn}m · max=${mx}m`;
+        if (hud) hud.textContent = `eta(x, y) · min=${meta.min}m · max=${meta.max}m`;
+        prefetchUpcoming();
       })
       .catch(err => {
         const hud = $('waveHud');
@@ -481,7 +776,7 @@
       });
   }
 
-  function attachOrbitHandlers(stageEl) {
+  function attachOrbitHandlers(stageEl, onDrag, onSettle) {
     let dragging = false, lx = 0, ly = 0;
     stageEl.addEventListener('pointerdown', e => {
       dragging = true; lx = e.clientX; ly = e.clientY;
@@ -493,41 +788,63 @@
       lx = e.clientX; ly = e.clientY;
       S.az = ((S.az - dx * 0.45 + 180) % 360 + 360) % 360 - 180;
       S.el = Math.max(-85, Math.min(85, S.el + dy * 0.35));
-      requestSdf(true);
-      scheduleSdfSettle();
+      onDrag(true);
+      onSettle();
     });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
-      scheduleSdfSettle();
+      onSettle();
     };
     stageEl.addEventListener('pointerup', endDrag);
     stageEl.addEventListener('pointercancel', endDrag);
     stageEl.addEventListener('wheel', e => {
       e.preventDefault();
       S.dist = Math.max(0.45, Math.min(6.0, S.dist * Math.exp(e.deltaY * 0.0012)));
-      requestSdf(true);
-      scheduleSdfSettle();
+      onDrag(true);
+      onSettle();
     }, { passive: false });
     stageEl.addEventListener('dblclick', () => {
       S.az = -130; S.el = 22; S.dist = 1.55;
-      requestSdf(false);
+      clearFrameCache();
+      onDrag(false);
     });
   }
 
-  function renderSdfControls() {
+  function renderSdfControls(isCompare = false) {
+    const bricks = S.state?.bricks || [];
     const waves = S.state?.standalone_waves || [];
+    const modes = ['shaded', 'cutcell', 'cutaway', 'zebra', 'diag'];
+    if (S.state?.has_adjoint) modes.push('adjoint');
     const waveOpts = [`<option value="">Auto (frame/first)</option>`, `<option value="none">None (flat water)</option>`]
       .concat(waves.map(w => `<option value="${esc(w)}" ${S.standaloneWave===w?'selected':''}>${esc(w)}</option>`))
       .join('');
+    const brickPicker = isCompare
+      ? `
+        <div class="row"><label>Left Hull</label>
+          <select id="ctlCmpLeft">${bricks.map(b => `<option value="${esc(b)}" ${S.compareLeft===b?'selected':''}>${esc(b)}</option>`).join('')}</select>
+        </div>
+        <div class="row"><label>Right Hull</label>
+          <select id="ctlCmpRight">${bricks.map(b => `<option value="${esc(b)}" ${S.compareRight===b?'selected':''}>${esc(b)}</option>`).join('')}</select>
+        </div>`
+      : (bricks.length > 1
+        ? `<div class="row"><label>Hull Brick</label>
+            <select id="ctlBrick">${bricks.map(b => `<option value="${esc(b)}" ${S.brickName===b?'selected':''}>${esc(b)}</option>`).join('')}</select>
+           </div>`
+        : '');
     return `
       <div class="group">
-        <h3>3D SDF Camera &amp; Style</h3>
+        <h3>${isCompare ? 'Synchronized Compare' : '3D SDF Camera & Style'}</h3>
+        ${brickPicker}
         <div class="row"><label>Mode</label>
           <select id="ctlMode">
-            ${['shaded','cutcell','cutaway','zebra','diag'].map(m => `<option value="${m}" ${S.mode===m?'selected':''}>${m}</option>`).join('')}
+            ${modes.map(m => `<option value="${m}" ${S.mode===m?'selected':''}>${m === 'adjoint' ? 'adjoint (@grad)' : m}</option>`).join('')}
           </select>
         </div>
+        ${S.mode === 'adjoint' ? `
+        <div class="row"><label>Adj Gain <span class="mono" id="lblAdj">${S.adjScale.toFixed(1)}×</span></label>
+          <input id="ctlAdj" type="range" min="0.2" max="10" step="0.2" value="${S.adjScale}" style="width:110px">
+        </div>` : ''}
         <div class="row"><label>Water</label><input id="ctlWater" type="checkbox" ${S.water?'checked':''}></div>
         <div class="row"><label>Waterlines</label><input id="ctlLines" type="checkbox" ${S.lines?'checked':''}></div>
         <div class="row"><label>Wave Amp <span class="mono" id="lblAmp">${S.waveAmp.toFixed(1)}×</span></label>
@@ -540,24 +857,37 @@
           <button class="btn" data-cam="-90,82,1.8">Plan</button>
           <button class="btn" data-cam="145,20,1.55">Stern</button>
         </div>
-        <a class="btn" id="dlSdf" style="text-align:center;text-decoration:none" download="lamx_sdf.png" href="#">Download PNG</a>
+        ${!isCompare ? `<a class="btn" id="dlSdf" style="text-align:center;text-decoration:none" download="lamx_sdf.png" href="#">Download PNG</a>` : ''}
       </div>`;
   }
 
-  function bindSdfControls() {
-    const m = $('ctlMode'); if (m) m.onchange = () => { S.mode = m.value; requestSdf(false); };
-    const w = $('ctlWater'); if (w) w.onchange = () => { S.water = w.checked; requestSdf(false); };
-    const l = $('ctlLines'); if (l) l.onchange = () => { S.lines = l.checked; requestSdf(false); };
+  function bindSdfControls(isCompare = false) {
+    const trigger = (draft = false) => {
+      if (!draft) clearFrameCache();
+      if (isCompare) requestCompare(draft); else requestSdf(draft);
+    };
+    const settle = () => { if (isCompare) scheduleCompareSettle(); else scheduleSdfSettle(); };
+
+    const b = $('ctlBrick'); if (b) b.onchange = () => { S.brickName = b.value; trigger(false); };
+    const cl = $('ctlCmpLeft'); if (cl) cl.onchange = () => { S.compareLeft = cl.value; $('cmpLeftTag').textContent = S.compareLeft; requestCompare(false); };
+    const cr = $('ctlCmpRight'); if (cr) cr.onchange = () => { S.compareRight = cr.value; $('cmpRightTag').textContent = S.compareRight; requestCompare(false); };
+    const m = $('ctlMode'); if (m) m.onchange = () => { S.mode = m.value; clearFrameCache(); rebuildView(); };
+    const adj = $('ctlAdj'); if (adj) adj.oninput = () => {
+      S.adjScale = parseFloat(adj.value); $('lblAdj').textContent = `${S.adjScale.toFixed(1)}×`;
+      trigger(true); settle();
+    };
+    const w = $('ctlWater'); if (w) w.onchange = () => { S.water = w.checked; trigger(false); };
+    const l = $('ctlLines'); if (l) l.onchange = () => { S.lines = l.checked; trigger(false); };
     const a = $('ctlAmp'); if (a) a.oninput = () => {
       S.waveAmp = parseFloat(a.value); $('lblAmp').textContent = `${S.waveAmp.toFixed(1)}×`;
-      requestSdf(true); scheduleSdfSettle();
+      trigger(true); settle();
     };
-    const ws = $('ctlWaveSrc'); if (ws) ws.onchange = () => { S.standaloneWave = ws.value; requestSdf(false); };
+    const ws = $('ctlWaveSrc'); if (ws) ws.onchange = () => { S.standaloneWave = ws.value; trigger(false); };
     document.querySelectorAll('[data-cam]').forEach(btn => {
       btn.onclick = () => {
         const [az, el, d] = btn.dataset.cam.split(',').map(Number);
         S.az = az; S.el = el; S.dist = d;
-        requestSdf(false);
+        trigger(false);
       };
     });
     const dl = $('dlSdf');
@@ -611,23 +941,26 @@
 
   function bindSliceControls() {
     const src = $('ctlSliceSrc');
-    if (src) src.onchange = () => { S.sliceSource = src.value; S.sliceCoord = null; rebuildView(); };
-    const f = $('ctlField'); if (f) f.onchange = () => { S.sliceField = f.value; requestSlice(); };
+    if (src) src.onchange = () => { S.sliceSource = src.value; S.sliceCoord = null; clearFrameCache(); rebuildView(); };
+    const f = $('ctlField'); if (f) f.onchange = () => { S.sliceField = f.value; clearFrameCache(); requestSlice(); };
     const ax = $('ctlAxis');
-    if (ax) ax.onchange = () => { S.sliceAxis = ax.value; S.sliceCoord = null; rebuildView(); };
+    if (ax) ax.onchange = () => { S.sliceAxis = ax.value; S.sliceCoord = null; clearFrameCache(); rebuildView(); };
     const c = $('ctlCoord');
     if (c) c.oninput = () => {
       S.sliceCoord = parseFloat(c.value);
       $('lblCoord').textContent = `${S.sliceCoord.toFixed(3)}m`;
+      clearFrameCache();
       requestSlice();
     };
-    const cm = $('ctlCmap'); if (cm) cm.onchange = () => { S.sliceCmap = cm.value; requestSlice(); };
-    const fs = $('ctlFs'); if (fs) fs.onchange = () => { S.sliceFs = fs.checked; requestSlice(); };
-    const so = $('ctlSolid'); if (so) so.onchange = () => { S.sliceSolid = so.checked; requestSlice(); };
+    const cm = $('ctlCmap'); if (cm) cm.onchange = () => { S.sliceCmap = cm.value; clearFrameCache(); requestSlice(); };
+    const fs = $('ctlFs'); if (fs) fs.onchange = () => { S.sliceFs = fs.checked; clearFrameCache(); requestSlice(); };
+    const so = $('ctlSolid'); if (so) so.onchange = () => { S.sliceSolid = so.checked; clearFrameCache(); requestSlice(); };
     const dl = $('dlSlice'); if (dl) dl.onclick = () => { dl.href = buildSliceUrl('png'); };
   }
 
-  function drawLinePlot(canvas, title, xs, ys, xLabel, yLabel) {
+  function drawLinePlot(canvas, data) {
+    if (!canvas || !data) return;
+    const { title, xs, ys, xLabel, yLabel, isTelemetry } = data;
     const rect = canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(300, Math.round(rect.width));
@@ -637,22 +970,23 @@
     ctx.scale(dpr, dpr);
     ctx.fillStyle = '#0d1526'; ctx.fillRect(0, 0, w, h);
 
-    const pad = { l: 64, r: 22, t: 30, b: 42 };
+    const pad = { l: 68, r: 24, t: 32, b: 44 };
     const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
     const pts = [];
     for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
-      if (Number.isFinite(xs[i]) && Number.isFinite(ys[i])) pts.push([xs[i], ys[i]]);
+      if (Number.isFinite(xs[i]) && Number.isFinite(ys[i])) pts.push({ i, x: xs[i], y: ys[i] });
     }
     ctx.fillStyle = '#e2e8f0'; ctx.font = '600 13px sans-serif';
-    ctx.fillText(title, pad.l, 19);
+    ctx.fillText(title, pad.l, 20);
     if (pts.length === 0) {
       ctx.fillStyle = '#94a3b8'; ctx.fillText('No finite data points yet', pad.l, pad.t + 30);
+      S.plotGeom = null;
       return;
     }
     let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
-    for (const [x, y] of pts) {
-      if (x < xmin) xmin = x; if (x > xmax) xmax = x;
-      if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+    for (const p of pts) {
+      if (p.x < xmin) xmin = p.x; if (p.x > xmax) xmax = p.x;
+      if (p.y < ymin) ymin = p.y; if (p.y > ymax) ymax = p.y;
     }
     if (xmax === xmin) { xmin -= 1; xmax += 1; }
     if (ymax === ymin) { ymin -= 1; ymax += 1; }
@@ -661,8 +995,8 @@
 
     const sx = x => pad.l + ((x - xmin) / (xmax - xmin)) * pw;
     const sy = y => pad.t + (1 - (y - ymin) / (ymax - ymin)) * ph;
+    S.plotGeom = { pad, pw, ph, xmin, xmax, ymin, ymax, pts, isTelemetry, sx, sy };
 
-    // Grid
     ctx.strokeStyle = '#1e2c48'; ctx.lineWidth = 1;
     ctx.fillStyle = '#94a3b8'; ctx.font = '11px monospace';
     for (let i = 0; i <= 4; i++) {
@@ -678,44 +1012,144 @@
       ctx.fillText(val.toPrecision(4), gx - 16, h - pad.b + 16);
     }
     ctx.fillStyle = '#cbd5e1'; ctx.font = '12px sans-serif';
-    ctx.fillText(xLabel, pad.l + pw / 2 - 20, h - 8);
+    ctx.fillText(xLabel, pad.l + pw / 2 - 24, h - 8);
     ctx.save();
     ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
-    ctx.fillText(yLabel, -24, 0);
+    ctx.fillText(yLabel, -28, 0);
     ctx.restore();
 
-    // Curve
     ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
     ctx.beginPath();
-    pts.forEach(([x, y], i) => {
-      const px = sx(x), py = sy(y);
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    pts.forEach((p, idx) => {
+      const px = sx(p.x), py = sy(p.y);
+      if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     });
     ctx.stroke();
 
-    ctx.fillStyle = '#22d3ee';
-    if (pts.length <= 200) {
-      for (const [x, y] of pts) {
-        ctx.beginPath(); ctx.arc(sx(x), sy(y), 2.8, 0, Math.PI * 2); ctx.fill();
+    if (pts.length <= 240) {
+      ctx.fillStyle = '#22d3ee';
+      for (const p of pts) {
+        ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y), 2.5, 0, Math.PI * 2); ctx.fill();
       }
     }
+
+    if (isTelemetry && hasFrames()) {
+      const activePt = pts.find(p => p.i === S.frameIdx);
+      if (activePt) {
+        const px = sx(activePt.x), py = sy(activePt.y);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.75)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (S.plotHoverIdx !== null) {
+      const hp = pts.find(p => p.i === S.plotHoverIdx);
+      if (hp) {
+        const px = sx(hp.x), py = sy(hp.y);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(w - pad.r, py); ctx.stroke();
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  function bindPlotInteractions(canvas) {
+    let scrubbing = false;
+    const findNearest = clientX => {
+      const g = S.plotGeom;
+      if (!g || !g.pts.length) return null;
+      const rect = canvas.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      let best = g.pts[0], bestDist = Infinity;
+      for (const p of g.pts) {
+        const d = Math.abs(g.sx(p.x) - mx);
+        if (d < bestDist) { bestDist = d; best = p; }
+      }
+      return best;
+    };
+    const updateTip = pt => {
+      const tip = $('plotTip');
+      if (!tip) return;
+      if (!pt) { tip.textContent = S.plotGeom?.isTelemetry ? 'Click plot to jump 3D playhead' : 'Hover for values'; return; }
+      const ftag = S.plotGeom?.isTelemetry ? `frame ${pt.i + 1} · ` : '';
+      tip.textContent = `${ftag}${S.plotX}=${pt.x.toPrecision(5)}, ${S.plotY}=${pt.y.toPrecision(5)}`;
+    };
+    const jumpIfTelemetry = pt => {
+      if (!pt || !S.plotGeom?.isTelemetry || !hasFrames()) return;
+      S.followLatest = false;
+      S.playing = false; clearInterval(S.playTimer);
+      S.frameIdx = Math.max(0, Math.min(S.state.frames.length - 1, pt.i));
+      updateHeaderAndTimeline();
+      const jb = $('jump3dBtn');
+      if (jb) jb.textContent = `Inspect Frame ${S.frameIdx + 1} in 3D`;
+      drawLinePlot(canvas, S.plotData);
+    };
+    canvas.addEventListener('pointerdown', e => {
+      scrubbing = true;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      const pt = findNearest(e.clientX);
+      if (pt) { S.plotHoverIdx = pt.i; updateTip(pt); jumpIfTelemetry(pt); }
+    });
+    canvas.addEventListener('pointermove', e => {
+      const pt = findNearest(e.clientX);
+      S.plotHoverIdx = pt ? pt.i : null;
+      updateTip(pt);
+      if (scrubbing && pt) jumpIfTelemetry(pt);
+      else drawLinePlot(canvas, S.plotData);
+    });
+    const endScrub = () => { scrubbing = false; };
+    canvas.addEventListener('pointerup', endScrub);
+    canvas.addEventListener('pointercancel', endScrub);
+    canvas.addEventListener('pointerleave', () => {
+      if (!scrubbing) {
+        S.plotHoverIdx = null;
+        updateTip(null);
+        drawLinePlot(canvas, S.plotData);
+      }
+    });
   }
 
   async function renderPlotView() {
     const reqId = ++S.plotReqId;
     const st = S.state;
     const sources = [];
-    if (st.pose_history) sources.push({ id: '__pose__', label: 'Live 2-DOF Pose (sequence)' });
+    const th = st.telemetry_history || st.pose_history;
+    if (th) sources.push({ id: '__telemetry__', label: th.has_forces ? 'Live Telemetry (Pose & Forces)' : 'Live 2-DOF Pose (sequence)' });
     for (const t of st.tables) sources.push({ id: t.name, label: `${t.title || t.name} (${t.row_count} rows)` });
     if (!sources.some(s => s.id === S.plotSource)) S.plotSource = sources[0]?.id || '';
 
     let cols = [], units = [], rows = [], summary = {}, plotTitle = '';
-    if (S.plotSource === '__pose__' && st.pose_history) {
-      const ph = st.pose_history;
-      plotTitle = '2-DOF Hull Pose History';
+    const isTelemetry = S.plotSource === '__telemetry__' && Boolean(th);
+    if (isTelemetry) {
+      plotTitle = th.has_forces ? 'Live CFD Telemetry (Click to scrub)' : '2-DOF Hull Pose History (Click to scrub)';
       cols = ['t_s', 'step', 'heave_m', 'pitch_deg'];
       units = ['s', '-', 'm', 'deg'];
-      rows = ph.t_s.map((t, i) => [t, ph.steps[i], ph.heave_m[i], ph.pitch_deg[i]]);
+      if (th.fx_n && th.fx_n.some(v => Number.isFinite(v))) { cols.push('fx_n'); units.push('N'); }
+      if (th.fz_n && th.fz_n.some(v => Number.isFinite(v))) { cols.push('fz_n'); units.push('N'); }
+      if (th.my_nm && th.my_nm.some(v => Number.isFinite(v))) { cols.push('my_nm'); units.push('N·m'); }
+      if (th.max_co && th.max_co.some(v => Number.isFinite(v))) { cols.push('max_co'); units.push('-'); }
+      rows = th.t_s.map((t, i) => {
+        const r = [t, th.steps[i], th.heave_m[i], th.pitch_deg[i]];
+        if (cols.includes('fx_n')) r.push(th.fx_n[i]);
+        if (cols.includes('fz_n')) r.push(th.fz_n[i]);
+        if (cols.includes('my_nm')) r.push(th.my_nm[i]);
+        if (cols.includes('max_co')) r.push(th.max_co[i]);
+        return r;
+      });
     } else if (S.plotSource) {
       let tbl = S.tableCache[S.plotSource];
       if (!tbl) {
@@ -737,7 +1171,9 @@
     }
     if (reqId !== S.plotReqId || S.tab !== 'plots') return;
     if (!cols.includes(S.plotX)) S.plotX = cols[0] || '';
-    if (!cols.includes(S.plotY)) S.plotY = cols[Math.min(2, cols.length - 1)] || cols[1] || cols[0] || '';
+    if (!cols.includes(S.plotY)) {
+      S.plotY = cols.includes('fx_n') ? 'fx_n' : (cols[Math.min(2, cols.length - 1)] || cols[1] || cols[0] || '');
+    }
 
     sb.innerHTML = `
       <div class="group">
@@ -753,6 +1189,7 @@
         <div class="row"><label>Y Axis</label>
           <select id="ctlPlotY">${cols.map(c => `<option value="${esc(c)}" ${S.plotY===c?'selected':''}>${esc(c)}</option>`).join('')}</select>
         </div>
+        ${isTelemetry && hasSdf() ? `<button class="btn active" id="jump3dBtn">Inspect Frame ${S.frameIdx + 1} in 3D</button>` : ''}
       </div>`;
 
     const summaryHtml = Object.entries(summary).map(([k, v]) =>
@@ -761,22 +1198,26 @@
     vp.innerHTML = `
       <div class="plot-wrap">
         ${summaryHtml ? `<div class="summary-grid">${summaryHtml}</div>` : ''}
-        <div class="plot-canvas-box"><canvas id="plotCanvas" class="plot"></canvas></div>
+        <div class="plot-canvas-box">
+          <canvas id="plotCanvas" class="plot"></canvas>
+          <div class="plot-tip mono" id="plotTip">${isTelemetry ? 'Click plot to jump 3D playhead' : 'Hover for values'}</div>
+        </div>
       </div>`;
 
     const xi = cols.indexOf(S.plotX), yi = cols.indexOf(S.plotY);
     const xs = rows.map(r => r[xi]), ys = rows.map(r => r[yi]);
     const xl = units[xi] ? `${S.plotX} [${units[xi]}]` : S.plotX;
     const yl = units[yi] ? `${S.plotY} [${units[yi]}]` : S.plotY;
-    drawLinePlot($('plotCanvas'), `${plotTitle}: ${S.plotY} vs ${S.plotX}`, xs, ys, xl, yl);
+    S.plotData = { title: `${plotTitle}: ${S.plotY} vs ${S.plotX}`, xs, ys, xLabel: xl, yLabel: yl, isTelemetry };
+    const canvas = $('plotCanvas');
+    drawLinePlot(canvas, S.plotData);
+    bindPlotInteractions(canvas);
 
     $('ctlPlotSrc').onchange = e => { S.plotSource = e.target.value; S.plotX = ''; S.plotY = ''; renderPlotView(); };
     $('ctlPlotX').onchange = e => { S.plotX = e.target.value; renderPlotView(); };
     $('ctlPlotY').onchange = e => { S.plotY = e.target.value; renderPlotView(); };
-  }
-
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const jb = $('jump3dBtn');
+    if (jb) jb.onclick = () => { S.tab = hasSlice() ? 'split' : 'sdf'; rebuildView(); };
   }
 
   function rebuildView() {
@@ -790,10 +1231,28 @@
         return;
       }
       vp.innerHTML = `<div class="stage orbit" id="sdfStage"><img id="sdfImg" alt="3D SDF"><div class="hud mono" id="sdfHud">Drag to orbit · Scroll to zoom · Double-click to reset</div></div>`;
-      sb.innerHTML = renderSdfControls();
-      attachOrbitHandlers($('sdfStage'));
-      bindSdfControls();
+      sb.innerHTML = renderSdfControls(false);
+      attachOrbitHandlers($('sdfStage'), requestSdf, scheduleSdfSettle);
+      bindSdfControls(false);
       requestSdf(false);
+    } else if (S.tab === 'compare') {
+      vp.innerHTML = `
+        <div class="stage compare">
+          <div class="pane orbit" id="cmpLeftStage">
+            <img id="cmpLeftImg" alt="Left Hull">
+            <div class="pane-tag mono" id="cmpLeftTag">${esc(S.compareLeft)}</div>
+          </div>
+          <div class="pane orbit" id="cmpRightStage">
+            <img id="cmpRightImg" alt="Right Hull">
+            <div class="pane-tag mono" id="cmpRightTag">${esc(S.compareRight)}</div>
+          </div>
+          <div class="hud mono" id="cmpHud">Synced camera · drag either pane to orbit both hulls</div>
+        </div>`;
+      sb.innerHTML = renderSdfControls(true);
+      attachOrbitHandlers($('cmpLeftStage'), requestCompare, scheduleCompareSettle);
+      attachOrbitHandlers($('cmpRightStage'), requestCompare, scheduleCompareSettle);
+      bindSdfControls(true);
+      requestCompare(false);
     } else if (S.tab === 'slice') {
       vp.innerHTML = `<div class="stage"><img id="sliceImg" alt="2D CFD Slice"><div class="hud mono" id="sliceHud">Loading slice…</div></div>`;
       sb.innerHTML = renderSliceControls();
@@ -805,9 +1264,9 @@
           <div class="pane orbit" id="sdfStage"><img id="sdfImg" alt="3D SDF"><div class="hud mono" id="sdfHud">Drag to orbit · Scroll to zoom</div></div>
           <div class="pane"><img id="sliceImg" alt="2D Slice"><div class="hud mono" id="sliceHud">Loading slice…</div></div>
         </div>`;
-      sb.innerHTML = renderSdfControls() + renderSliceControls();
-      attachOrbitHandlers($('sdfStage'));
-      bindSdfControls();
+      sb.innerHTML = renderSdfControls(false) + renderSliceControls();
+      attachOrbitHandlers($('sdfStage'), requestSdf, scheduleSdfSettle);
+      bindSdfControls(false);
       bindSliceControls();
       requestSdf(false);
       requestSlice();
@@ -827,9 +1286,9 @@
           <div class="row"><label>Mirror Y</label><input id="ctlWaveMirror" type="checkbox" ${S.waveMirror?'checked':''}></div>
           <a class="btn" id="dlWave" style="text-align:center;text-decoration:none" download="lamx_wave.png" href="#">Download PNG</a>
         </div>`;
-      const s = $('ctlWaveMapSrc'); if (s) s.onchange = () => { S.waveSource = s.value; requestWave(); };
-      $('ctlWaveCmap').onchange = e => { S.waveCmap = e.target.value; requestWave(); };
-      $('ctlWaveMirror').onchange = e => { S.waveMirror = e.target.checked; requestWave(); };
+      const s = $('ctlWaveMapSrc'); if (s) s.onchange = () => { S.waveSource = s.value; clearFrameCache(); requestWave(); };
+      $('ctlWaveCmap').onchange = e => { S.waveCmap = e.target.value; clearFrameCache(); requestWave(); };
+      $('ctlWaveMirror').onchange = e => { S.waveMirror = e.target.checked; clearFrameCache(); requestWave(); };
       $('dlWave').onclick = e => { e.target.href = buildWaveUrl('png'); };
       requestWave();
     } else if (S.tab === 'plots') {
@@ -847,24 +1306,44 @@
   function refreshActiveFrame() {
     updateHeaderAndTimeline();
     if (S.tab === 'sdf') requestSdf(false);
+    else if (S.tab === 'compare') requestCompare(false);
     else if (S.tab === 'slice') requestSlice();
     else if (S.tab === 'split') { requestSdf(false); requestSlice(); }
     else if (S.tab === 'wave') requestWave();
-    else if (S.tab === 'plots') renderPlotView();
-    else if (S.tab === 'gallery') {
+    else if (S.tab === 'plots') {
+      const c = $('plotCanvas');
+      if (c && S.plotData && S.plotData.isTelemetry) {
+        drawLinePlot(c, S.plotData);
+        const jb = $('jump3dBtn');
+        if (jb) jb.textContent = `Inspect Frame ${S.frameIdx + 1} in 3D`;
+      } else {
+        renderPlotView();
+      }
+    } else if (S.tab === 'gallery') {
       const sig = S.state.images.map(im => `${im.name}:${im.version}:${im.size_bytes}`).join('|');
       if (sig !== S.lastGallerySig) rebuildView();
     }
   }
 
+  function restartPlayTimer() {
+    clearInterval(S.playTimer);
+    if (!S.playing) return;
+    const ms = Math.max(33, Math.round(1000 / S.playFps));
+    S.playTimer = setInterval(() => {
+      if (!hasFrames()) return;
+      S.frameIdx = (S.frameIdx + 1) % S.state.frames.length;
+      refreshActiveFrame();
+    }, ms);
+  }
+
   function sidebarSignature(st) {
     if (!st) return '';
-    const fi = st.latest_field_info;
     return JSON.stringify({
-      scalars: fi?.scalars || [],
+      bricks: st.bricks || [],
+      adj: Boolean(st.has_adjoint),
+      scalars: st.latest_field_info?.scalars || [],
       sfs: (st.standalone_fields || []).map(f => [f.name, f.scalars]),
       sws: st.standalone_waves || [],
-      brick: st.brick_name || '',
     });
   }
 
@@ -873,24 +1352,33 @@
     const prevSig = sidebarSignature(S.state);
     const prevTabValid = S.tab && (
       (S.tab === 'sdf' && nextState.has_brick) ||
+      (S.tab === 'compare' && (nextState.bricks?.length || 0) >= 2) ||
       (S.tab === 'slice' && (nextState.frames.some(f => f.has_field) || nextState.standalone_fields.length > 0)) ||
       (S.tab === 'split' && nextState.has_brick && (nextState.frames.some(f => f.has_field) || nextState.standalone_fields.length > 0)) ||
       (S.tab === 'wave' && (nextState.frames.some(f => f.has_wave) || nextState.standalone_waves.length > 0)) ||
-      (S.tab === 'plots' && (Boolean(nextState.pose_history) || nextState.tables.length > 0)) ||
+      (S.tab === 'plots' && (Boolean(nextState.telemetry_history || nextState.pose_history) || nextState.tables.length > 0)) ||
       (S.tab === 'gallery' && nextState.images.length > 0)
     );
     const hadNoneBefore = S.state && !hasSdf() && !hasSlice() && !hasWave() && !hasPlots() && !hasImages();
+    if (nextState.wave_max_amp_ref !== S.lastWaveRef) {
+      S.lastWaveRef = nextState.wave_max_amp_ref ?? null;
+      clearFrameCache();
+    }
     S.tableCache = {};
     S.state = nextState;
-    if (first || !prevTabValid || hadNoneBefore || sidebarSignature(nextState) !== prevSig) {
-      if (first || !prevTabValid || hadNoneBefore) S.tab = pickDefaultTab();
+    if (first || !prevTabValid || hadNoneBefore) {
+      S.tab = pickDefaultTab();
       rebuildView();
+    } else if (sidebarSignature(nextState) !== prevSig) {
+      rebuildView();
+    } else if (S.tab === 'plots') {
+      updateHeaderAndTimeline();
+      renderPlotView();
     } else {
       refreshActiveFrame();
     }
   }
 
-  // Tabs & timeline listeners
   document.querySelectorAll('.tab').forEach(btn => {
     btn.onclick = () => {
       if (btn.disabled) return;
@@ -903,6 +1391,10 @@
     S.frameIdx = parseInt(e.target.value, 10) || 0;
     refreshActiveFrame();
   };
+  $('fpsSelect').onchange = e => {
+    S.playFps = parseInt(e.target.value, 10) || 15;
+    if (S.playing) restartPlayTimer();
+  };
   $('followBtn').onclick = () => {
     S.followLatest = !S.followLatest;
     if (S.followLatest && hasFrames()) {
@@ -914,14 +1406,11 @@
   $('playBtn').onclick = () => {
     if (!hasFrames()) return;
     S.playing = !S.playing;
-    clearInterval(S.playTimer);
     if (S.playing) {
       S.followLatest = false;
-      S.playTimer = setInterval(() => {
-        if (!hasFrames()) return;
-        S.frameIdx = (S.frameIdx + 1) % S.state.frames.length;
-        refreshActiveFrame();
-      }, 220);
+      restartPlayTimer();
+    } else {
+      clearInterval(S.playTimer);
     }
     updateHeaderAndTimeline();
   };
@@ -939,11 +1428,13 @@
   window.addEventListener('resize', () => {
     clearTimeout(S.resizeTimer);
     S.resizeTimer = setTimeout(() => {
-      if (S.tab === 'plots') renderPlotView();
+      clearFrameCache();
+      if (S.tab === 'plots' && S.plotData && $('plotCanvas')) {
+        drawLinePlot($('plotCanvas'), S.plotData);
+      }
     }, 150);
   });
 
-  // Connect SSE with automatic reconnect if EventSource transitions to CLOSED.
   let sseConn = null;
   function connect() {
     if (sseConn) { try { sseConn.close(); } catch (_) {} }

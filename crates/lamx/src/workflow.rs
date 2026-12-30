@@ -51,6 +51,7 @@ use serde_json::{Value, json};
 
 use crate::BackendArg;
 use crate::sequence::{SnapshotRecorder, render_frame_rgb, render_snapshot_sequence};
+use crate::serve::LiveServeSession;
 use crate::stage_client::{SdfViewOptions, StageClient};
 
 pub const WORKFLOW_GUIDE_MD: &str = r#"# Single-Process TOML Workflows (`lamx run`)
@@ -2422,6 +2423,7 @@ pub fn run_workflow(
     out_dir_override: Option<&Path>,
     dry_run: bool,
     json_mode: bool,
+    live: Option<LiveServeSession>,
 ) -> Result<(), String> {
     let (spec, toml_dir) = load_workflow_toml(path)?;
     let out_root = if let Some(ov) = out_dir_override {
@@ -2644,13 +2646,22 @@ pub fn run_workflow(
         }
     }
 
+    let n_steps = spec.steps.len();
     for (idx, step) in spec.steps.iter().enumerate() {
         let t_step = Instant::now();
         let op = step.op_name();
         let step_id = step.step_id().map(str::to_string);
+        if let Some(ref ls) = live {
+            ls.set_status(
+                "running",
+                format!("{op} ({}/{n_steps})", idx + 1),
+                idx + 1,
+                Some(n_steps),
+            );
+        }
         let mut slot = ArtifactSlot::default();
 
-        let result_json: Value = (|| -> Result<Value, String> {
+        let result_json = match (|| -> Result<Value, String> {
             Ok(match step {
             WorkflowStep::CadImport {
                 path,
@@ -5694,9 +5705,34 @@ pub fn run_workflow(
             }
         })
         })()
-        .map_err(|e| format!("step #{idx} (`{op}`): {e}"))?;
+        .map_err(|e| format!("step #{idx} (`{op}`): {e}")) {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(ls) = live {
+                    ls.finish_err(&e);
+                }
+                return Err(e);
+            }
+        };
 
         let elapsed_ms = t_step.elapsed().as_secs_f64() * 1000.0;
+        if let Some(ref ls) = live {
+            let label = step_id
+                .clone()
+                .unwrap_or_else(|| format!("step_{idx:02}_{op}"));
+            if let Some(ref b) = slot.brick {
+                ls.set_brick(label.clone(), b.clone(), None);
+            }
+            if let Some(ref vf) = slot.volume_field {
+                ls.set_field(format!("{label}.field"), vf.clone());
+            }
+            if let Some(ref wf) = slot.wave_field {
+                ls.set_wave(format!("{label}.wave"), wf.clone());
+            }
+            if let Some(ref t) = slot.table {
+                ls.set_table(format!("{label}.table"), t.clone());
+            }
+        }
         if let Some(id) = &step_id {
             slots.insert(id.clone(), slot);
         }
@@ -5733,6 +5769,9 @@ pub fn run_workflow(
             spec.name,
             step_records.len()
         );
+    }
+    if let Some(ls) = live {
+        ls.finish(format!("Workflow `{}` complete", spec.name));
     }
     Ok(())
 }

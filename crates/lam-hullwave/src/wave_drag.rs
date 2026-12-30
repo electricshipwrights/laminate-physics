@@ -1291,6 +1291,34 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         opt_cfg: &HullWaveOptConfig,
     ) -> Result<(SdfBrickArtifact, HullWaveOptReport), String> {
+        self.optimize_hull_shape_impl::<fn(HullWaveOptProgress) -> Result<(), String>>(
+            tank, brick, opt_cfg, None,
+        )
+    }
+
+    pub fn optimize_hull_shape_with_progress<F>(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        opt_cfg: &HullWaveOptConfig,
+        mut on_progress: F,
+    ) -> Result<(SdfBrickArtifact, HullWaveOptReport), String>
+    where
+        F: FnMut(HullWaveOptProgress) -> Result<(), String>,
+    {
+        self.optimize_hull_shape_impl(tank, brick, opt_cfg, Some(&mut on_progress))
+    }
+
+    fn optimize_hull_shape_impl<F>(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        opt_cfg: &HullWaveOptConfig,
+        mut on_progress: Option<&mut F>,
+    ) -> Result<(SdfBrickArtifact, HullWaveOptReport), String>
+    where
+        F: FnMut(HullWaveOptProgress) -> Result<(), String>,
+    {
         Self::validate_steady_cfg(&opt_cfg.steady)?;
         if !opt_cfg.max_morph_m.is_finite() || opt_cfg.max_morph_m <= 0.0 {
             return Err(format!(
@@ -1359,7 +1387,7 @@ impl HullwaveGradSolver {
             Ok(rw + pen)
         };
 
-        let eval_obj_grad = |c: &[f64]| -> Result<(f64, Vec<f64>, SteadyWaveResult), String> {
+        let eval_obj_grad = |c: &[f64]| -> Result<(f64, Vec<f64>, SteadyWaveResult, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), String> {
             let (p_buf, c_buf) = build_morphed(c);
             let g = self.eval_steady_vjp_f64_buffers(
                 tank,
@@ -1387,11 +1415,42 @@ impl HullwaveGradSolver {
             for m in 0..3 {
                 grad_c[m] += reg * c[m];
             }
-            Ok((g.primal.wave_drag_n + pen, grad_c, g.primal))
+            Ok((
+                g.primal.wave_drag_n + pen,
+                grad_c,
+                g.primal,
+                p_buf,
+                c_buf,
+                g.d_pool,
+                g.d_coarse,
+            ))
+        };
+
+        let make_brick = |p_buf: &[f64], c_buf: &[f64]| -> SdfBrickArtifact {
+            let mut b = brick.clone();
+            if !b.pool.is_empty() {
+                b.pool = p_buf.iter().map(|&v| v as f32).collect();
+            }
+            b.coarse = c_buf.iter().map(|&v| v as f32).collect();
+            b
         };
 
         let x0 = vec![0.0, 0.0, 0.0];
-        let (_f0, g0_vec, init_res) = eval_obj_grad(&x0)?;
+        let (f0, g0_vec, init_res, p0, c0, dp0, dc0) = eval_obj_grad(&x0)?;
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(HullWaveOptProgress {
+                eval_idx: 0,
+                objective: f0,
+                wave_drag_n: init_res.wave_drag_n,
+                total_drag_n: init_res.total_drag_n,
+                sinkage_m: init_res.sinkage_m,
+                trim_deg: init_res.trim_deg,
+                mode_coeffs_m: [0.0, 0.0, 0.0],
+                brick: make_brick(&p0, &c0),
+                d_pool: dp0.iter().map(|&v| v as f32).collect(),
+                d_coarse: dc0.iter().map(|&v| v as f32).collect(),
+            })?;
+        }
 
         let fd_check = if opt_cfg.check_fd {
             let rpt = verify_central_fd(&x0, &g0_vec, 1.0e-5, |x| eval_primal_obj(x))?;
@@ -1400,23 +1459,54 @@ impl HullwaveGradSolver {
             None
         };
 
+        let mut eval_counter = 0usize;
         let bounds = vec![(-opt_cfg.max_morph_m, opt_cfg.max_morph_m); 3];
         let lbfgs_res = lbfgs_b_minimize(&x0, &bounds, &opt_cfg.lbfgs, |x| {
             match eval_obj_grad(x) {
-                Ok((f, g, _)) if f.is_finite() && g.iter().all(|v| v.is_finite()) => Ok((f, g)),
+                Ok((f, g, res, pb, cb, dp, dc)) if f.is_finite() && g.iter().all(|v| v.is_finite()) => {
+                    eval_counter += 1;
+                    if let Some(progress_cb) = on_progress.as_deref_mut() {
+                        progress_cb(HullWaveOptProgress {
+                            eval_idx: eval_counter,
+                            objective: f,
+                            wave_drag_n: res.wave_drag_n,
+                            total_drag_n: res.total_drag_n,
+                            sinkage_m: res.sinkage_m,
+                            trim_deg: res.trim_deg,
+                            mode_coeffs_m: [x[0], x[1], x[2]],
+                            brick: make_brick(&pb, &cb),
+                            d_pool: dp.iter().map(|&v| v as f32).collect(),
+                            d_coarse: dc.iter().map(|&v| v as f32).collect(),
+                        })?;
+                    }
+                    Ok((f, g))
+                }
                 Ok(_) => Ok((f64::INFINITY, vec![0.0; 3])),
                 Err(msg) if msg.contains("NOCONVERGE") => Ok((f64::INFINITY, vec![0.0; 3])),
                 Err(e) => Err(e),
             }
         })?;
 
-        let (_, _, opt_res) = eval_obj_grad(&lbfgs_res.x)?;
-        let (opt_pool_f64, opt_coarse_f64) = build_morphed(&lbfgs_res.x);
-        let mut opt_brick = brick.clone();
-        if !opt_brick.pool.is_empty() {
-            opt_brick.pool = opt_pool_f64.into_iter().map(|v| v as f32).collect();
+        let (_, _, opt_res, opt_pool_f64, opt_coarse_f64, opt_dp, opt_dc) =
+            eval_obj_grad(&lbfgs_res.x)?;
+        let opt_brick = make_brick(&opt_pool_f64, &opt_coarse_f64);
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(HullWaveOptProgress {
+                eval_idx: eval_counter + 1,
+                objective: opt_res.wave_drag_n
+                    + 0.5
+                        * opt_cfg.reg_weight
+                        * (lbfgs_res.x[0].powi(2) + lbfgs_res.x[1].powi(2) + lbfgs_res.x[2].powi(2)),
+                wave_drag_n: opt_res.wave_drag_n,
+                total_drag_n: opt_res.total_drag_n,
+                sinkage_m: opt_res.sinkage_m,
+                trim_deg: opt_res.trim_deg,
+                mode_coeffs_m: [lbfgs_res.x[0], lbfgs_res.x[1], lbfgs_res.x[2]],
+                brick: opt_brick.clone(),
+                d_pool: opt_dp.iter().map(|&v| v as f32).collect(),
+                d_coarse: opt_dc.iter().map(|&v| v as f32).collect(),
+            })?;
         }
-        opt_brick.coarse = opt_coarse_f64.into_iter().map(|v| v as f32).collect();
 
         let red_pct = if init_res.wave_drag_n.abs() > 1.0e-9 {
             100.0 * (init_res.wave_drag_n - opt_res.wave_drag_n) / init_res.wave_drag_n.abs()
@@ -1443,6 +1533,21 @@ impl HullwaveGradSolver {
         };
         Ok((opt_brick, report))
     }
+}
+
+/// Live iteration snapshot passed to [`HullwaveGradSolver::optimize_hull_shape_with_progress`].
+#[derive(Clone, Debug)]
+pub struct HullWaveOptProgress {
+    pub eval_idx: usize,
+    pub objective: f64,
+    pub wave_drag_n: f64,
+    pub total_drag_n: f64,
+    pub sinkage_m: f64,
+    pub trim_deg: f64,
+    pub mode_coeffs_m: [f64; 3],
+    pub brick: SdfBrickArtifact,
+    pub d_pool: Vec<f32>,
+    pub d_coarse: Vec<f32>,
 }
 
 /// Configuration for `@grad` L-BFGS-B hull `SDFBrick` shape optimization (`lamx hullwave opt`).

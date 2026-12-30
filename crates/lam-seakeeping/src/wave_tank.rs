@@ -128,6 +128,10 @@ pub struct WaveTankFrameSnapshot {
     pub cg: [f64; 3],
     pub pitch_rad: f64,
     pub heave_m: f64,
+    pub fx_n: f64,
+    pub fz_n: f64,
+    pub my_nm: f64,
+    pub max_co: f64,
     pub field: VolumeFieldArtifact,
     pub wave: WaveFieldArtifact,
 }
@@ -957,6 +961,10 @@ impl SeakeepingWaveTankSolver {
                     cg,
                     pitch_rad,
                     heave_m,
+                    fx_n: f[0],
+                    fz_n: f[2],
+                    my_nm: m[1],
+                    max_co,
                     field: vf,
                     wave: wf,
                 })?;
