@@ -1899,3 +1899,152 @@ fn coupled_vlm_yaw180_pivot_and_auto_transom_gating() {
         rep_box.diagnostics.last_dry_frac
     );
 }
+
+#[test]
+fn forward_steady_vlm_potential_split_hull_foil_and_2dof() {
+    let rt_cpu = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let fwd = HullwaveForwardSolver::new(&rt_cpu).expect("forward steady solver");
+
+    let l = 2.0;
+    let b = 0.20;
+    let t = 0.125;
+    let wigley_mesh = build_wigley_mesh(l, b, t, t, 24, 10);
+    let wigley_brick = build_wigley_brick(l, b, t, t);
+    let tank = TankGridSpec::auto_for_brick(&wigley_brick, 10, 5, Some(1.0));
+    let u_test = 1.6;
+
+    // 1. Bare hull steady M6 WLS solve with dynamic wetted-area ITTC-57 friction fallback (`wetted_area_m2: None`)
+    let cfg_bare = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: u_test,
+            free_2dof: false,
+            waterline_length_m: Some(l),
+            wetted_area_m2: None,
+            ..SteadyWaveConfig::default()
+        },
+        transom_mode: TransomMode::Auto,
+        ..ForwardSteadyConfig::default()
+    };
+    let rep_bare = fwd
+        .eval_steady(&tank, &wigley_brick, Some(&wigley_mesh), &cfg_bare)
+        .expect("bare hull steady");
+    assert!(!rep_bare.diagnostics.has_vlm);
+    assert!(
+        rep_bare.result.friction_drag_n > 0.5,
+        "dynamic wettedArea fallback should compute positive ITTC-57 friction drag: {}",
+        rep_bare.result.friction_drag_n
+    );
+
+    // 2. Submerged stern lifting hydrofoil (Hull Vane style) coupled via M7 steady potential split
+    let foil = CoupledVlmFoilSpec::rectangular_wing(0.50, 0.12, -1.08, -0.22, 4.0, 2, 4, 6);
+    let (rep_foil, field_foil) = fwd
+        .eval_steady_with_foil_and_fields(
+            &tank,
+            &wigley_brick,
+            Some(&wigley_mesh),
+            Some(&foil),
+            &cfg_bare,
+        )
+        .expect("hull+foil steady 0-DOF");
+    assert!(rep_foil.diagnostics.has_vlm);
+    assert!(
+        rep_foil.diagnostics.rms_m < 2.0e-3 && rep_foil.diagnostics.rms_m.is_finite(),
+        "hull+foil steady rms did not converge: {:?}",
+        rep_foil.diagnostics
+    );
+    let ff = rep_foil.diagnostics.foil_force_n.expect("foil_force_n");
+    let fm = rep_foil.diagnostics.foil_moment_nm.expect("foil_moment_nm");
+    let upw = rep_foil.diagnostics.foil_mean_upwash_mps.expect("foil_mean_upwash_mps");
+    assert!(
+        ff[2] > 5.0 && ff[2].is_finite(),
+        "expected significant positive foil lift at +4 deg: ff={ff:?}"
+    );
+    assert!(
+        fm[1].is_finite() && upw.is_finite(),
+        "expected finite foil moment & upwash: fm={fm:?}, upw={upw}"
+    );
+    // Foil lift at aft x = -1.08 m increases total Fz and adds bow-down (+My) pitching moment
+    assert!(
+        rep_foil.result.fz_n > rep_bare.result.fz_n + 3.0,
+        "total Fz must include foil lift: foil={:.2} vs bare={:.2} (ff_z={:.2})",
+        rep_foil.result.fz_n,
+        rep_bare.result.fz_n,
+        ff[2]
+    );
+    assert!(
+        rep_foil.result.my_nm > rep_bare.result.my_nm + 1.0,
+        "aft foil lift must shift total pitch moment bow-down (+My): foil={:.2} vs bare={:.2}",
+        rep_foil.result.my_nm,
+        rep_bare.result.my_nm
+    );
+    // Extracted regular 3D potential field must stay finite
+    assert!(field_foil.phi_3d.iter().all(|v| v.is_finite()));
+
+    // 3. Coupled 2-DOF free sinkage + trim equilibrium with active M7 steady VLM foil
+    let cfg_2dof = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            free_2dof: true,
+            ..cfg_bare.steady.clone()
+        },
+        ..cfg_bare.clone()
+    };
+    let rep_2dof = fwd
+        .eval_steady_with_foil(
+            &tank,
+            &wigley_brick,
+            Some(&wigley_mesh),
+            Some(&foil),
+            &cfg_2dof,
+        )
+        .expect("hull+foil steady 2-DOF");
+    assert!(rep_2dof.diagnostics.has_vlm);
+    let weight_n = rep_2dof.result.mass_kg * 9.81;
+    let fz_imb = (rep_2dof.result.fz_n - weight_n).abs() / weight_n;
+    let my_imb = rep_2dof.result.my_nm.abs() / (weight_n * l);
+    assert!(
+        fz_imb < 0.05 && my_imb < 0.02,
+        "2-DOF hull+foil equilibrium imbalance: fz_imb={:.3}, my_imb={:.4} (diag={:?})",
+        fz_imb,
+        my_imb,
+        rep_2dof.diagnostics
+    );
+
+    // 4. yaw180=true symmetry with nonzero pivot on symmetric box barge + VLM foil
+    let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
+    let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
+    let b_tank = TankGridSpec::auto_for_brick(&barge_brick, 8, 5, Some(1.0));
+    let b_foil = CoupledVlmFoilSpec::rectangular_wing(0.50, 0.12, 0.0, -0.30, 5.0, 2, 4, 6);
+    let cfg_ny = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: 1.5,
+            pose: HullPoseSpec {
+                pivot: [0.20, 0.06, 0.0],
+                yaw180: false,
+                ..HullPoseSpec::default()
+            },
+            ..SteadyWaveConfig::default()
+        },
+        transom_mode: TransomMode::Wet,
+        ..ForwardSteadyConfig::default()
+    };
+    let mut cfg_y180 = cfg_ny.clone();
+    cfg_y180.steady.pose.pivot = [-0.20, -0.06, 0.0];
+    cfg_y180.steady.pose.yaw180 = true;
+
+    let rep_ny = fwd
+        .eval_steady_with_foil(&b_tank, &barge_brick, Some(&barge_mesh), Some(&b_foil), &cfg_ny)
+        .expect("steady vlm yaw180=false");
+    let rep_y180 = fwd
+        .eval_steady_with_foil(&b_tank, &barge_brick, Some(&barge_mesh), Some(&b_foil), &cfg_y180)
+        .expect("steady vlm yaw180=true");
+    let ff_ny = rep_ny.diagnostics.foil_force_n.expect("ff_ny");
+    let ff_y180 = rep_y180.diagnostics.foil_force_n.expect("ff_y180");
+    let lift_rel = (ff_ny[2] - ff_y180[2]).abs() / ff_ny[2].abs().max(1.0);
+    assert!(
+        lift_rel < 5.0e-3,
+        "steady VLM yaw180 pivot lift mismatch: ny={:.3} vs y180={:.3} ({:.3}%)",
+        ff_ny[2],
+        ff_y180[2],
+        lift_rel * 100.0
+    );
+}
