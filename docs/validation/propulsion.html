@@ -9,34 +9,33 @@
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="../index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="../index.html">Home</a>
-      <a href="../solvers.html">Solver Feature Matrix</a>
-      <a href="../validation.html" class="active" aria-current="page">Validation</a>
-      <a href="../hummingbird.html">Hummingbird CFD</a>
-      <a href="../sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="../index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="../index.html">Overview</a>
+      <a href="../lamx.html">CLI &amp; Workflows</a>
+      <a href="../solvers.html">Capabilities</a>
+      <a href="../validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="../hydro-architecture.html">Architecture</a>
-      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
+<nav class="rung-bar" aria-label="Evidence dossiers">
   <div class="rung-bar-inner">
-    <a href="../validation.html">Overview</a>
-    <a href="floating.html">1. Floating</a>
-    <a href="waves.html">2. Waves</a>
-    <a href="turbulence.html">3. Eddies</a>
-    <a href="splashes.html">4. Splashes</a>
-    <a href="seakeeping.html">5. Seakeeping</a>
-    <a href="propulsion.html" class="active" aria-current="page">6. Propulsion</a>
+    <a href="../validation.html">V&amp;V Overview</a>
+    <a href="floating.html">Hydrostatics &amp; CAD</a>
+    <a href="waves.html">Waves &amp; Foils</a>
+    <a href="turbulence.html">Single-Phase LES</a>
+    <a href="splashes.html">Two-Phase VOF</a>
+    <a href="seakeeping.html">6-DOF Seakeeping</a>
+    <a href="propulsion.html" class="active" aria-current="page">Propulsion</a>
+    <a href="../validation.html#cross-code">Cross-Code</a>
   </div>
 </nav>
 <main>
 <section class="rung-body" id="propulsion">
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 6 of 6</div><h1>Rung 6: Propellers &amp; self-propulsion</h1><p class="q">Can the same solvers drive a boat under its own propeller thrust, resolve rotating 3D blades directly — and differentiate through them with <code>@grad</code> to optimize blade shape?</p><p>Four benchmarks exercise the propulsion stack against towing-tank datasets: a coupled fixed-pitch actuator disk in <code>seakeeping</code>, a blade-resolved rotating 5-blade VLM solver, a cyclic-symmetric <code>@grad</code> blade optimizer (<code>prop_vlm_grad.lay</code>), and a native <code>self_propulsion.lay</code> operating-point and PI-governor suite (also runnable via <code>lamx validate run self_propulsion</code> and <code>lamx validate run prop_cad</code>).</p>
-<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / @grad / CAD / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
+<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / @grad / CAD / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#verification">Taxonomy &rarr;</a></div>
 <div class="figs">
 <figure><h4>Raymarched live GPU solve: self-propelled Tokyo 2015 JBC in head waves (3-DOF, FPP actuator disk)</h4><video autoplay loop muted playsinline controls preload="metadata" poster="../self_propelled_jbc_fpp_preview.png" width="640" height="360"><source src="../video_self_propelled_jbc_fpp.mp4" type="video/mp4"></video><figcaption>Free-running 3-DOF (surge, heave, pitch) Tokyo 2015 JBC bulk carrier (L<sub>pp</sub> = 7.0 m, Fn = 0.142) driven solely by a stern NMRI MP687 FPP actuator disk at constant shaft RPM (16.33 rps, zero tow rope or surge spring) in H = 0.18 m, λ = L head waves (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_self_propelled_fpp.py"><code>demo_self_propelled_fpp.py</code></a>, 176×32×36 Metal GPU, 1.81 s raymarch).</figcaption>
 </figure>
@@ -67,7 +66,7 @@
 <tr><th>Checked against</th><th>V&amp;V</th><th>Result</th><th>Target</th><th>Verdict</th>
 </tr></thead>
 <tbody>
-<tr><td>G4 exhaustive central-FD &amp; VJP parity + VM/C99/Metal/Swift 6 parity (<code>prop_vlm_eval_f64</code>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Passes across all backends; 170-coord G4 FD reaches max rel 3.0&times;10<sup>&minus;7</sup> (54-coord VP1304 FD 2.0&times;10<sup>&minus;7</sup>, 52 ms VJP). At J = 1.00, primal matches SVA EFD on K<sub>T</sub> (&minus;0.3%) and 10K<sub>Q</sub> (+3.1%).</td><td>G4 med &le; 10<sup>&minus;5</sup>, max &le; 10<sup>&minus;4</sup></td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>G4 exhaustive central-FD &amp; VJP parity + VM/C99/Metal/Rust parity (<code>prop_vlm_eval_f64</code>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Passes across all backends; 170-coord G4 FD reaches max rel 3.0&times;10<sup>&minus;7</sup> (54-coord VP1304 FD 2.0&times;10<sup>&minus;7</sup>, 52 ms VJP). At J = 1.00, primal matches SVA EFD on K<sub>T</sub> (&minus;0.3%) and 10K<sub>Q</sub> (+3.1%).</td><td>G4 med &le; 10<sup>&minus;5</sup>, max &le; 10<sup>&minus;4</sup></td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
 <tr><td>Benchmark A: from-scratch constrained <code>@grad</code> blade design at J = 1.00, K<sub>T</sub> = 0.3997 (7.5 s)</td><td><span class="vv vv-code">Code Verif.</span></td><td>From a flat constant-pitch start at locked K<sub>T</sub>, raises &eta;<sub>O</sub> from 0.6116 &rarr; <b>0.6431 (+3.14 pts)</b>, rediscovering Betz/Lerbs hub+tip pitch unloading and elliptic chord taper, beating VP1304 (0.6301) at equal thrust.</td><td>&Delta;&eta;<sub>O</sub> &gt; +1 pt at |&Delta;K<sub>T</sub>| &lt; 10<sup>&minus;3</sup> *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
@@ -75,9 +74,9 @@
 </tr>
 <tr><td>ISO 10303-21 AP214 NURBS STEP / STL / PFF CAD export &amp; independent unsteady M7 VLM check (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/export_propeller_cad_and_verify.py"><code>export_propeller_cad_and_verify.py</code></a>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Exports watertight 6-solid NURBS STEP (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/prop_grad_opt_b.step"><code>prop_grad_opt_b.step</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/prop_grad_opt_a.step"><code>prop_grad_opt_a.step</code></a>: &chi; = 2, seam 7.1&times;10<sup>&minus;14</sup> mm), STL, and PFF. Independent unsteady 5-blade M7 VLM confirms Opt-B &eta;<sub>O</sub> = 0.7234 vs 0.6772 (+4.62 pts, matching cyclic VLM within 0.0004).</td><td>&chi; = 2 STEP (&lt;10<sup>&minus;10</sup> mm seam), watertight STL, M7 &Delta;&eta;<sub>O</sub> &gt; 0 *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td><code>.lamp</code>-compiled CAD/NURBS &amp; GPU mesh SDF baker (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/prop_cad.lay"><code>prop_cad.lay</code></a> + <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_mesh_bake.lay"><code>sdf_mesh_bake.lay</code></a>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>7/7 kernels pass across VM/C99/Metal/Swift/<code>.lamp</code>. NURBS fit matches Python to 1.1&times;10<sup>&minus;13</sup> mm (0.15 ms); GPU baking of 6-solid Opt-B (h = 1.2 mm) finishes in <b>993 ms</b> (<b>36.2&times;</b> faster than 14-core Python, err &le; 4.8&times;10<sup>&minus;8</sup> m).</td><td>VM/C99/Metal/Swift/<code>.lamp</code> PASS, &lt;10<sup>&minus;6</sup> m SDF parity *</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Compiled CAD/NURBS &amp; GPU mesh SDF baker (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/prop_cad.lay"><code>prop_cad.lay</code></a> + <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_mesh_bake.lay"><code>sdf_mesh_bake.lay</code></a>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>7/7 kernels pass across VM/C99/Metal/Rust. NURBS fit matches Python to 1.1&times;10<sup>&minus;13</sup> mm (0.15 ms); GPU baking of 6-solid Opt-B (h = 1.2 mm) finishes in <b>993 ms</b> (<b>36.2&times;</b> faster than 14-core Python, err &le; 4.8&times;10<sup>&minus;8</sup> m).</td><td>VM/C99/Metal/Rust PASS, &lt;10<sup>&minus;6</sup> m SDF parity *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Native <code>.lamp</code> / <code>@grad</code> self-propulsion &amp; 3D actuator-disk coupling (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/self_propulsion.lay"><code>self_propulsion.lay</code></a>)</td><td><span class="vv vv-emp">Empirical Val.</span></td><td>All 4 kernels pass across backends with 180-coord G4 FD &le; 7.2&times;10<sup>&minus;8</sup>. Matches JBC Case 1.5a operating point (n<sub>SP</sub> +0.47%, K<sub>T</sub> +0.37%), Opt-B cuts delivered power P<sub>D</sub> <b>&minus;4.5%</b> (+2.8&ndash;2.9 pts &eta;<sub>D</sub>), and Metal GPU actuator-disk injection runs in <b>0.285 ms</b> with thrust/torque conserved to &le;5.7&times;10<sup>&minus;16</sup>.</td><td>15% JBC EFD; VM/C99/Metal/Swift/<code>.lamp</code>/G4 PASS, &lt;10<sup>&minus;12</sup> disk conservation *</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Native <code>@grad</code> self-propulsion &amp; 3D actuator-disk coupling (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/self_propulsion.lay"><code>self_propulsion.lay</code></a>)</td><td><span class="vv vv-emp">Empirical Val.</span></td><td>All 4 kernels pass across backends with 180-coord G4 FD &le; 7.2&times;10<sup>&minus;8</sup>. Matches JBC Case 1.5a operating point (n<sub>SP</sub> +0.47%, K<sub>T</sub> +0.37%), Opt-B cuts delivered power P<sub>D</sub> <b>&minus;4.5%</b> (+2.8&ndash;2.9 pts &eta;<sub>D</sub>), and Metal GPU actuator-disk injection runs in <b>0.285 ms</b> with thrust/torque conserved to &le;5.7&times;10<sup>&minus;16</sup>.</td><td>15% JBC EFD; VM/C99/Metal/Rust/G4 PASS, &lt;10<sup>&minus;12</sup> disk conservation *</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
 </tbody></table></div>
 </article>
@@ -91,7 +90,7 @@
 <div class="figs">
 <figure><h4><code>@grad</code> propeller optimization: convergence, Betz/Lerbs pitch unloading, chord/camber &amp; open-water curves</h4><img src="../propeller_grad_opt.png" alt="4-panel @grad propeller optimization summary showing L-BFGS convergence, radial pitch unloading, chord and camber schedules, and open-water curves" width="1440" height="960"><figcaption><b>Top-left:</b> Benchmark A projected L-BFGS + Augmented Lagrangian convergence at J = 1.00 (&eta;<sub>O</sub>: 0.612 &rarr; 0.643 at locked K<sub>T</sub> = 0.3997). <b>Top-right:</b> Rediscovered radial pitch P(r)/D hub &amp; tip unloading vs naive constant pitch and VP1304. <b>Bottom-left:</b> Optimized chord c(r)/D taper and shock-free camber 10&middot;f/c. <b>Bottom-right:</b> Full J = 0.6&ndash;1.4 open-water lift of Opt-B over VP1304.</figcaption>
 </figure>
-<figure><h4>Native <code>self_propulsion.lay</code> (<code>.lamp</code> / <code>@grad</code>): coupled powering, JBC Case 1.5a &amp; 202k-cell Metal GPU disk</h4><img src="../self_propulsion_lamp.svg" alt="Native self_propulsion.lay powering curve comparing PPTC VP1304 vs @grad Opt-B, quasi-propulsive efficiency eta_D, JBC Case 1.5a EFD check, and 202,752-cell Metal GPU actuator-disk timing" width="1200" height="420"><figcaption>Coupled hull + propeller powering sweep via <code>sp_operating_point_f64</code> showing <b>&minus;4.5%</b> delivered power P<sub>D</sub> (+2.8&ndash;2.9 pts &eta;<sub>D</sub>) for <code>@grad</code> Opt-B vs PPTC VP1304, Tokyo 2015 JBC Case 1.5a EFD match (n<sub>SP</sub> = 7.837 vs 7.80 rps), and exact discrete thrust/torque conservation (&lt;10<sup>&minus;15</sup>) in 0.285 ms on Metal GPU.</figcaption>
+<figure><h4>Native <code>self_propulsion.lay</code> (<code>lamx self-prop</code> / <code>@grad</code>): coupled powering, JBC Case 1.5a &amp; 202k-cell Metal GPU disk</h4><img src="../self_propulsion_lamp.svg" alt="Native self_propulsion.lay powering curve comparing PPTC VP1304 vs @grad Opt-B, quasi-propulsive efficiency eta_D, JBC Case 1.5a EFD check, and 202,752-cell Metal GPU actuator-disk timing" width="1200" height="420"><figcaption>Coupled hull + propeller powering sweep via <code>sp_operating_point_f64</code> showing <b>&minus;4.5%</b> delivered power P<sub>D</sub> (+2.8&ndash;2.9 pts &eta;<sub>D</sub>) for <code>@grad</code> Opt-B vs PPTC VP1304, Tokyo 2015 JBC Case 1.5a EFD match (n<sub>SP</sub> = 7.837 vs 7.80 rps), and exact discrete thrust/torque conservation (&lt;10<sup>&minus;15</sup>) in 0.285 ms on Metal GPU.</figcaption>
 </figure></div>
 </section>
 <nav class="rung-pager" aria-label="Rung navigation">

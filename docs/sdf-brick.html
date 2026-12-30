@@ -61,28 +61,27 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
 .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;margin:18px 0}
 .figs span{display:block;color:var(--mut);font-size:14px;margin-top:4px}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}.row{grid-template-columns:7em minmax(0,1fr) 4.5em}}
-.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
-.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
-.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
-.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
-.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
-.site-switch a:hover{color:#fff}.site-switch a.active{background:#0284c7;color:#fff}
+.site-bar{background:#070d19;border-bottom:1px solid #1e293b;padding:.55rem max(4vw,16px);font-size:.85rem}
+.site-bar-inner{max-width:1200px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
+.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none;display:inline-flex;align-items:center;gap:.5rem}
+.site-brand .brand-pill{font-size:.72rem;font-weight:600;color:#7dd3fc;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.3);padding:.08rem .48rem;border-radius:999px}
+.site-switch{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}
+.site-switch a{text-decoration:none;font-weight:600;font-size:.82rem;padding:.3rem .82rem;border-radius:999px;color:#cbd5e1}
+.site-switch a:hover{color:#fff;background:rgba(255,255,255,.07)}.site-switch a.active{background:#0284c7;color:#fff}.site-switch a.ext{color:#94a3b8;margin-left:.25rem}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="index.html">Home</a>
-      <a href="solvers.html">Solver Feature Matrix</a>
-      <a href="validation.html">Validation</a>
-      <a href="hummingbird.html">Hummingbird CFD</a>
-      <a href="sdf-brick.html" class="active" aria-current="page">SDF Bricks</a>
-      <a href="hydro-architecture.html">Architecture</a>
-      <a href="lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    <a class="site-brand" href="index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="validation.html">V&amp;V</a>
+      <a href="hydro-architecture.html" class="active">Architecture</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
@@ -255,26 +254,25 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
       <p><b>Cut cells &amp; GCIBM.</b> <code>lam_seakeeping</code> turns φ into smooth 5&times;5 sub-cell apertures through a smoothstep of half-width ε (<code>σ = clamp(½ − φ/2ε, 0, 1)</code>, <code>χ = σ²(3 − 2σ)</code>) so moving hulls cross cell faces without jumps, pairing those apertures with fluid-side stretched GCIBM wall shear in Stage-2 Hybrid. For fixed hulls and thin foils, <code>lam_interfoam</code> uses sharp fluid-side GCIBM (<code>φ &gt; 0</code> wall probes and exact binary open-fluid apertures) to eliminate form-drag smearing. <code>lam_les</code> skips cut-cell apertures and uses φ directly for Bouzidi curved-wall bounce-back.</p>
       <p><b>Curved-hull &amp; thin-appendage helpers.</b> <code>stdlib/sdf_brick.lam</code> shares four geometry primitives across the hydrodynamic solvers: 5-point thin-sheet sealing to catch sub-cell bilge keels and rudders, a thin-bow <code>|&nabla;&phi;| &lt; 0.5</code> centreplane guard, medial-axis-safe RMS face normals, and smooth 4-triangle fan apertures (<code>hwgFan4Open</code>) for differentiable wave-drag solvers.</p>
       <p><b>Gradients.</b> φ is linear in the coefficients and has a continuous slope in position, so <code>@grad</code> gives derivatives with respect to both the hull's shape and its pose.</p>
-      <p><b>CAD import &amp; Rust baking.</b> STEP, IGES, and Rhino 3DM files flow directly into bricks via <code>lam_cad/cad_import.lamp</code> (STEP/IGES/3DM &rarr; outward <code>MeshTri</code> &rarr; <code>sdf_mesh_bake</code>) or cross-platform pure-Rust <code>crates/lam-sdf</code> and <code>lamx sdf bake</code>.</p>
+      <p><b>CAD import &amp; baking in <code>lamx</code>.</b> STEP, IGES, and Rhino 3DM files flow directly into format-v2 bricks via pure-Rust <code>lamx cad import</code> &rarr; <code>lamx sdf bake</code>, or zero-tessellation variational B-spline baking via <code>lamx hull solve --sdf &lt;path&gt;</code> (<code>bake_direct_sdf = true</code> in <code>workflow.toml</code>).</p>
     </div>
     <div>
       <h3>Where to look</h3>
       <div class="scroll"><table>
         <tbody>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/stdlib/sdf_brick.lam">stdlib/sdf_brick</a></td><td>sampler, pose &amp; folds, 5-pt thin-sheet sealing, <code>|&nabla;&phi;|&lt;0.5</code> guard, RMS normals, <code>hwgFan4Open</code>, CSG, pullbacks</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping.lay">lam_seakeeping</a></td><td>two-phase 6-DOF seakeeping (smooth 5&times;5 apertures + Stage-2 Hybrid GCIBM shear)</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave.lay">lam_hullwave</a></td><td>3D nonlinear σ-grid potential flow &amp; 6-DOF seakeeping around a brick hull</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_interfoam/interfoam.lay">lam_interfoam</a></td><td>two-phase flow around fixed brick hulls &amp; foils (sharp fluid-side <code>&phi; &gt; 0</code> GCIBM)</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">lam_les</a></td><td>single-phase turbulent flow (Vreman/WALE LES) around a brick hull and foils</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/README.md">lam_cad/cad_import.lamp</a></td><td>STEP / IGES / Rhino 3DM &rarr; outward <code>MeshTri</code> &rarr; <code>sdf_mesh_bake</code></td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_mesh_bake.lay">sdf_mesh_bake (.lamp)</a></td><td>GPU triangle-mesh to two-level SDF brick baker (36.2&times; vs 14-core Python)</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/crates/lam-sdf/src/lib.rs">crates/lam-sdf &amp; lamx sdf bake</a></td><td>cross-platform pure-Rust two-level SDF brick baker, inspector &amp; <code>workflow.toml</code> op</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/hull_cad.lay">hull_cad (.lamp)</a></td><td>direct GPU 2&times;2 Newton B-spline SDF baker (0.4 &mu;m, zero mesh) + Envelope pullback</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay">sdf_raymarch</a></td><td>GPU sphere-tracing renderers</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping.lay">lamx seakeeping tank</a> (<code>lam_seakeeping</code>)</td><td>two-phase 6-DOF wave basin (smooth 5&times;5 apertures + Stage-2 Hybrid GCIBM shear)</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave.lay">lamx hullwave</a> (<code>lam_hullwave</code>)</td><td>3D nonlinear σ-grid potential flow &amp; 6-DOF seakeeping around a brick hull</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_interfoam/interfoam.lay">lamx interfoam</a> (<code>lam_interfoam</code>)</td><td>two-phase flow around fixed brick hulls &amp; foils (sharp fluid-side <code>&phi; &gt; 0</code> GCIBM)</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">lamx les</a> (<code>lam_les</code>)</td><td>single-phase turbulent flow (Vreman/WALE LES) around a brick hull and foils</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/crates/lam-cad/src/lib.rs">lamx cad import</a> (<code>crates/lam-cad</code>)</td><td>pure-Rust STEP / IGES / Rhino 3DM &rarr; outward watertight <code>.stl</code></td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_mesh_bake.lay">lamx sdf bake</a> (<code>sdf_mesh_bake.lay</code>)</td><td>GPU triangle-mesh to two-level SDF brick baker (36.2&times; vs 14-core Python)</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/hull_cad.lay">lamx hull solve</a> (<code>hull_cad.lay</code>)</td><td>direct GPU 2&times;2 Newton B-spline SDF baker (0.4 &mu;m, zero mesh) + Envelope pullback</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay">lamx render sdf / view sdf</a> (<code>sdf_raymarch.lay</code>)</td><td>GPU sphere-tracing renderers (headless &amp; Lam Studio)</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/bricks/README.md">validation/bricks</a></td><td>bake the reference hulls yourself</td></tr>
         </tbody>
       </table></div>
-      <p class="note" style="margin-top:10px">See also the <a href="solvers.html">solver feature matrix</a>, <a href="hydro-architecture.html">unified hydrodynamic solver architecture</a>, and <a href="lamx.html">Rust CLI (<code>lamx</code>) &amp; workflows</a>.</p>
+      <p class="note" style="margin-top:10px">See also the <a href="lamx.html">CLI &amp; Workflows guide</a>, <a href="solvers.html">Capability Matrix</a>, and <a href="hydro-architecture.html">Architecture</a>.</p>
     </div>
   </div>
 </section>

@@ -23,13 +23,15 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 
 /* Primary site navigation bar */
-.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
-.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
-.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
-.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
-.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
-.site-switch a:hover{color:#fff}
+.site-bar{background:#070d19;border-bottom:1px solid #1e293b;padding:.55rem max(4vw,16px);font-size:.85rem}
+.site-bar-inner{max-width:1200px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
+.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none;display:inline-flex;align-items:center;gap:.5rem}
+.site-brand .brand-pill{font-size:.72rem;font-weight:600;color:#7dd3fc;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.3);padding:.08rem .48rem;border-radius:999px}
+.site-switch{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}
+.site-switch a{text-decoration:none;font-weight:600;font-size:.82rem;padding:.3rem .82rem;border-radius:999px;color:#cbd5e1}
+.site-switch a:hover{color:#fff;background:rgba(255,255,255,.07)}
 .site-switch a.active{background:#0284c7;color:#fff}
+.site-switch a.ext{color:#94a3b8;margin-left:.25rem}
 .site-bar a{color:#cbd5e1}
 .site-bar .site-brand{color:#f8fafc}
 
@@ -53,31 +55,6 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
 .eyebrow{font-size:12.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--accent);margin-bottom:6px}
 .q{font-size:19px;font-weight:600;max-width:68ch}
 .lead{font-size:16.5px;color:var(--mut);max-width:76ch}
-
-/* Hub rung cards */
-.rung-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px;margin:26px 0 36px}
-.rung-card{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;text-decoration:none;color:inherit;transition:border-color .15s,transform .15s,box-shadow .15s}
-.rung-card:hover{border-color:var(--accent);transform:translateY(-1px);box-shadow:0 6px 20px color-mix(in srgb,var(--ink) 8%,transparent)}
-.rc-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
-.rc-num{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
-.rc-meta{font-size:12.5px;color:var(--mut);white-space:nowrap}
-.rung-card h3{font-size:19px;margin:0 0 6px;color:var(--ink)}
-.rc-q{font-size:14.5px;font-weight:600;color:var(--ink);margin:0 0 8px;max-width:none}
-.rc-sum{font-size:14px;color:var(--mut);margin:0 0 12px;flex:1;max-width:none}
-.rc-solvers{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px}
-.rc-solvers span{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;padding:2px 7px;border-radius:6px;background:var(--pale);border:1px solid var(--line);color:var(--ink)}
-.bar{display:flex;height:6px;border-radius:999px;overflow:hidden;background:var(--line);margin-bottom:8px}
-.bar i{display:block;height:100%}
-.bar .bp{background:var(--pass)}
-.bar .ba{background:var(--part)}
-.bar .bm{background:var(--miss)}
-.bar .bi{background:var(--mut);opacity:.45}
-.rc-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px}
-.rc-tallies{display:flex;flex-wrap:wrap;gap:8px;color:var(--mut)}
-.rc-tallies .tp{color:var(--pass);font-weight:600}
-.rc-tallies .ta{color:var(--part);font-weight:600}
-.rc-tallies .tm{color:var(--miss);font-weight:600}
-.rc-go{font-weight:600;color:var(--link);white-space:nowrap}
 
 /* Sections, solver articles, tables */
 section{border-top:1px solid var(--line);padding:34px 0 12px;margin-top:28px;scroll-margin-top:54px}
