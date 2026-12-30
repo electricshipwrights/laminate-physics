@@ -2584,16 +2584,21 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
           val faceBand = 1.15 * dMax
           val dN = select(ax == 0, dC.x, select(ax == 1, dC.y, dC.z))
           val bFc = bCenter + stepN * 0.5
-          val (fSum, (prevChi, (fcMinAx, _))) = (0 until 29).foldLeft((0.0, (0.0, (phi, false)))) { (st, k) =>
-            val (sAcc, (pChi, (fcM, done))) = st
-            val isSeg = !isChi && k >= 25
-            val segDist = select(isSeg, sdfThinSheetSegDist(k - 25), 0.0)
-            val segSkip = isSeg && sdfThinSheetCanSkip(phi, fcM, done, segDist, dN)
-            if ((isChi && k >= 27) || (!isChi && done && !isSeg) || segSkip) {
+          // Two-sided thin-sheet segment seal: k=25 probes opposite fluid cell center `bFc + 0.5*stepN`
+          // (`phiR`); k=26..29 probe the symmetric 5-pt segment only when BOTH sides are fluid (`phi > 0`
+          // and `phiR > 0`), sealing sub-grid thin keels/foils without falsely sealing smooth hull faces.
+          val ((fSum, _), (fcMinAx, (phiR, _))) = (0 until 30).foldLeft(((0.0, 0.0), (phi, (-1.0, false)))) { (st, k) =>
+            val ((sAcc, pChi), (fcM, (pR, done))) = st
+            val isRProbe = !isChi && k == 25
+            val isSeg = !isChi && k >= 26
+            val rSkip = isRProbe && !(phi > 0.0 && !done && fcM <= 1.45 * 0.33333334 * dN)
+            val segDist = select(isSeg, sdfThinSheetSegDist(k - 26), 0.0)
+            val segSkip = isSeg && (!(pR > 0.0) || sdfThinSheetCanSkip(phi, fcM, done, segDist, dN))
+            if ((isChi && k >= 27) || (!isChi && done && !isRProbe && !isSeg) || rSkip || segSkip) {
               st
             } else if (isChi && k == 0) {
               val s0 = (0.5 - phi * invD3).clamp(0.0, 1.0)
-              (sAcc + s0, (0.0, (fcM, false)))
+              ((sAcc + s0, 0.0), (fcM, (pR, false)))
             } else {
               val (offC, (_, iyC)) = if (isChi) skChiQuadStep(k) else (Vec3(0.0, 0.0, 0.0), (0.0, 0))
               val distPhys = if (isChi) ((offC.x * dC.x).sq + (offC.y * dC.y).sq + (offC.z * dC.z).sq).sqrt else 0.0
@@ -2603,12 +2608,14 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
                 val isSecond = iyC == 2
                 val addC = select(isFirst, 0.0, select(isSecond, pChi + sPr, sPr))
                 val nextPrev = select(isFirst, sPr, 0.0)
-                (sAcc + addC, (nextPrev, (fcM, false)))
+                ((sAcc + addC, nextPrev), (fcM, (pR, false)))
               } else {
                 val bRaw = if (isChi) {
                   bCenter + stepX * offC.x + stepY * offC.y + stepZ * offC.z
+                } else if (isRProbe) {
+                  bFc + stepN * 0.5
                 } else if (isSeg) {
-                  bFc + stepN * sdfThinSheetSegOff(k - 25)
+                  bFc + stepN * sdfThinSheetSegOff(k - 26)
                 } else {
                   val kMap = select(k == 0, 12, select(k <= 12, k - 1, k))
                   val iu = kMap / 5
@@ -2692,16 +2699,18 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
                   val isSecond = iyC == 2
                   val addC = select(isFirst, 0.0, select(isSecond, pChi + s, s))
                   val nextPrev = select(isFirst, s, 0.0)
-                  (sAcc + addC, (nextPrev, (fcM, false)))
+                  ((sAcc + addC, nextPrev), (fcM, (pR, false)))
+                } else if (isRProbe) {
+                  ((sAcc, pChi), (fcM, (ph, done)))
                 } else if (isSeg) {
-                  (sAcc, (pChi, (fcM.min(ph), done)))
+                  ((sAcc, pChi), (fcM.min(ph), (pR, done)))
                 } else if (k == 0 && ph >= faceBand) {
-                  (25.0, (pChi, (ph, true)))
+                  ((25.0, pChi), (ph, (pR, true)))
                 } else if (k == 0 && ph <= -faceBand) {
-                  (0.0, (pChi, (ph, true)))
+                  ((0.0, pChi), (ph, (pR, true)))
                 } else {
                   val nextFc = select(k == 0, ph, fcM)
-                  (sAcc + (0.5 + ph * invD5).clamp(0.0, 1.0), (pChi, (nextFc, false)))
+                  ((sAcc + (0.5 + ph * invD5).clamp(0.0, 1.0), pChi), (nextFc, (pR, false)))
                 }
               }
             }
@@ -2709,7 +2718,7 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
           if (isChi) {
             (openAcc, (fSum * (1.0 / 27.0)) * flDom)
           } else {
-            val faceOpen = sdfThinSheetSealOpen(phi, fcMinAx, fSum * 0.04)
+            val faceOpen = select(phi > 0.0 && phiR > 0.0 && fcMinAx <= 0.0, 0.0, fSum * 0.04)
             (openAcc + Vec3(select(ax == 0, faceOpen, 0.0), select(ax == 1, faceOpen, 0.0), select(ax == 2, faceOpen, 0.0)), chiAcc)
           }
         }
