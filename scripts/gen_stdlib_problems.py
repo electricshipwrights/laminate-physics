@@ -2815,6 +2815,79 @@ def main():
             "out": jpair(jpair(ut, nut), jpair(yp, up)),
         })
 
+    # --- std37_stretched_csf_hf (@grad): non-uniform 3x3 HF curvature + stretched CSF face flux ---
+    import stretched_csf_oracle as scsf
+
+    def _paraboloid_3x3(hu_l, hu_r, hv_l, hv_r, a_uu, b_uv, c_vv, d_u, e_v):
+        us = (-hu_l, 0.0, hu_r)
+        vs = (-hv_l, 0.0, hv_r)
+        rows = []
+        for u in us:
+            rows.append(tuple(0.5 * a_uu * u * u + b_uv * u * v + 0.5 * c_vv * v * v + d_u * u + e_v * v for v in vs))
+        return tuple(rows)
+
+    std37_cases = [
+        # 1) Anisotropic stretched tilted paraboloid (huL!=huR, hvL!=hvR, nonzero H_uv), active sigma > 0, both masked
+        (
+            _paraboloid_3x3(0.018, 0.026, 0.012, 0.019, -3.5, 1.4, -2.2, 0.35, -0.25),
+            ((0.018, 0.026), ((0.012, 0.019), 0.012)),
+            ((0.82, 0.18), ((0.45, 0.38), (125.0, 108.0))),
+            ((-1.2, -1.0), ((4.2, 1.0), (3.6, 1.0))),
+            ((0.016, 0.024), ((0.0004, 1.0), (0.002, 0.0728))),
+        ),
+        # 2) Concave-up bubble cap (kappa < 0), one-sided left interface mask, active sigma
+        (
+            _paraboloid_3x3(0.025, 0.015, 0.022, 0.014, 4.0, -0.9, 3.0, -0.18, 0.22),
+            ((0.025, 0.015), ((0.022, 0.014), 0.014)),
+            ((0.15, 0.90), ((-0.30, -0.22), (80.0, 95.0))),
+            ((-0.8, -0.6), ((-5.4, 1.0), (0.0, 0.0))),
+            ((0.020, 0.012), ((0.0003, 0.85), (0.0015, 0.0728))),
+        ),
+        # 3) Uniform-limit sphere cap, one-sided right interface mask, disabled sigma < 0 (smooth interior of sigma <= 0 guard)
+        (
+            _paraboloid_3x3(0.020, 0.020, 0.020, 0.020, -2.5, 0.0, -2.5, 0.0, 0.0),
+            ((0.020, 0.020), ((0.020, 0.020), 0.020)),
+            ((0.65, 0.35), ((0.20, 0.25), (102.0, 99.0))),
+            ((-0.5, -0.5), ((0.0, 0.0), (2.5, 1.0))),
+            ((0.020, 0.020), ((0.0004, 1.0), (0.002, -0.02))),
+        ),
+    ]
+    std37_tests = []
+    for idx35, (h_rows, sp_uv, f_a, f_b, f_c) in enumerate(std37_cases):
+        (r_m, r_0, r_p) = h_rows
+        ((hu_l, hu_r), ((hv_l, hv_r), d_min)) = sp_uv
+        ((a_l, a_r), ((vel_l, vel_r), (p_l, p_r))) = f_a
+        ((gz_l, gz_r), ((k_l, m_l), (k_r, m_r))) = f_b
+        ((d_l, d_r), ((area_f, open_vof), (dt_proj, sigma))) = f_c
+        k_hf = scsf.csf_stretched_hf_curv_3x3_py(
+            r_m[0], r_m[1], r_m[2],
+            r_0[0], r_0[1], r_0[2],
+            r_p[0], r_p[1], r_p[2],
+            hu_l, hu_r, hv_l, hv_r, d_min,
+        )
+        # Verify exact analytical quadratic curvature identity on Case 1
+        if idx35 == 0:
+            a_uu, b_uv, c_vv, d_u, e_v = -3.5, 1.4, -2.2, 0.35, -0.25
+            k_exact = -((a_uu * (1.0 + e_v * e_v) + c_vv * (1.0 + d_u * d_u) - 2.0 * d_u * e_v * b_uv) / ((1.0 + d_u * d_u + e_v * e_v) ** 1.5))
+            assert abs(k_hf - k_exact) < 1.0e-13, f"Exact stretched HF paraboloid mismatch: {k_hf} vs {k_exact}"
+        k_face = scsf.csf_stretched_face_curv_py(k_l, m_l, k_r, m_r, d_l, d_r)
+        q_csf = scsf.projected_stretched_face_flux_full_csf_py(
+            a_l, a_r, vel_l, vel_r, p_l, p_r, gz_l, gz_r,
+            k_l, m_l, k_r, m_r,
+            d_l, d_r, area_f, open_vof, dt_proj, d_min, sigma,
+        )
+        std37_tests.append({
+            "in": [
+                jpair(j_v3(r_m), jpair(j_v3(r_0), j_v3(r_p))),
+                jpair(jpair(hu_l, hu_r), jpair(jpair(hv_l, hv_r), d_min)),
+                jpair(jpair(a_l, a_r), jpair(jpair(vel_l, vel_r), jpair(p_l, p_r))),
+                jpair(jpair(gz_l, gz_r), jpair(jpair(k_l, m_l), jpair(k_r, m_r))),
+                jpair(jpair(d_l, d_r), jpair(jpair(area_f, open_vof), jpair(dt_proj, sigma))),
+            ],
+            "out": jpair(k_hf, jpair(k_face, q_csf)),
+        })
+
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2890,6 +2963,7 @@ def main():
         {"id": "std34_sdf_thin_helpers", "max_dispatches": 1, "max_w_dyn": 300.0, "tests": std34_tests},
         {"id": "std35_stokes2_wheeler", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std35_tests},
         {"id": "std36_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 18000.0, "tests": std36_tests},
+        {"id": "std37_stretched_csf_hf", "max_dispatches": 1, "max_w_dyn": 1300.0, "tests": std37_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

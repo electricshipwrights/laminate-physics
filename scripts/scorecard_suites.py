@@ -2196,6 +2196,7 @@ EXCLUDED: dict[str, str] = {
     "validate_transition_flatplate.py": "standalone zero-ULP, Newton 3rd law & Blasius-to-turbulent verification for wall transition",
     "validate_stretched_cavitation.py": "standalone 0-ULP, uniform-limit & 4:1 stretched-grid verification for Schnerr-Sauer cavitation",
     "validate_surface_tension.py": "standalone analytical & multi-step verification for balanced-force CSF surface tension",
+    "validate_stretched_surface_tension.py": "standalone C99 unit/physics verification suite for opt-in stretched-grid balanced-force CSF surface tension",
 }
 
 
