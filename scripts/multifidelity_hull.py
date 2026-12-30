@@ -461,7 +461,7 @@ static double now_ms(void) {{
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 16) {{
+        if (argc < 17) {{
             fprintf(stderr, "usage: %s in.bin brick.bin n_steps dof_mask mass I44 I55 omega_e fz_tare my_tare z_cg0_ref init_pitch_rad gamma ramp_steps sub_it trace.csv\\n", argv[0]);
             return 1;
         }}

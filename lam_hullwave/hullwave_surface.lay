@@ -1230,9 +1230,9 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   val rot = hwBodyToWorldRot(quat)
   val eY = rot.mulVec(Vec3(zeroT, oneT, zeroT)).toF64
   val cg64 = xG.toF64
-  val yBodyOff = pivot.y.toF64 - (cg64.x * eY.x + cg64.y * eY.y + cg64.z * eY.z)
+  val checkRollZ = eY.z.abs > 5.0e-4
+  val yBodyOff = pivot.y.toF64 - (cg64.x * eY.x + cg64.y * eY.y + select(checkRollZ, cg64.z * eY.z, 0.0))
   val hasDemi = demi64 > 1.0e-9
-  val checkRollZ = eY.z.abs > 1.0e-9
   val hiX = select(nx > 1, nx - 1, 0)
   val hiY = select(ny > 1, ny - 1, 0)
   val hiZ = select(nz > 1, nz - 1, 0)
@@ -1325,11 +1325,12 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val e2R = e2 * invR
       val gR = gB * rScale
       val zOff = -h64 - xb.z
-      val ybBody = xb.x * eY.x + xb.y * eY.y + xb.z * eY.z + yBodyOff
+      val ybBody = xb.x * eY.x + xb.y * eY.y + select(checkRollZ, xb.z * eY.z, 0.0) + yBodyOff
       val nbBodyY = e3.x * eY.x + e3.y * eY.y + e3.z * eY.z
       val checkOwn = nbBodyY.abs > 0.25
       val yCenter = if (hasDemi) { select(ybBody >= 0.0, demi64, -demi64) } else { 0.0 }
       val ybRel = ybBody - yCenter
+      val tolY = 1.0e-4 * dyLoc
       val ixC = if (tx > 0.5) { ix + 1 } else { ix }
       val iyC = if (ty > 0.5) { iy + 1 } else { iy }
       val izC = if (tz > 0.5) { iz + 1 } else { iz }
@@ -1357,12 +1358,15 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
               val yXY = yOffX + yVal * eY.y
               // Exact 6-DOF body-frame per-demihull centerplane guard:
               // `yBody(p) = eY . (p - xG) + pivot.y` (`eY = R * (0, 1, 0)`).
-              // When zero roll (`|eY.z| <= 1e-9`), `yBody` is constant along each `(ii, jj)` column,
-              // so `crossOwn` and `crossOpp` prune the entire column here; under nonzero roll
-              // (`checkRollZ`), the exact 3D plane test runs per node inside the `oz` loop below.
+              // For zero / sub-millidegree roll (`|eY.z| <= 5.0e-4`), `yBody` is treated as
+              // constant along each `(ii, jj)` column (with `z * eY.z` zeroed consistently in
+              // `yBodyOff` and `ybBody`), and `tolY = 1.0e-4 * dyLoc` prevents centerplane nodes
+              // (`y = 0`) from flipping asymmetrically across port/starboard under floating-point
+              // roll noise; under finite roll (`checkRollZ`), the exact 3D plane test runs per node
+              // inside the `oz` loop below.
               val rejectCol = if (!checkRollZ) {
                 val yRel = yXY - yCenter
-                val crossOwn = checkOwn && (ybRel * yRel < -1.0e-9) && (nbBodyY * yRel < -1.0e-9)
+                val crossOwn = checkOwn && (ybRel * yRel < -1.0e-9) && (nbBodyY * yRel < -tolY)
                 val crossOpp = hasDemi && (yCenter * (yXY + yCenter) < -1.0e-9)
                 crossOwn || crossOpp
               } else {
@@ -1395,7 +1399,7 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
                   val rejectNode = if (checkRollZ) {
                     val yNode = yOffXY + dzv * eY.z
                     val yRelN = yNode - yCenter
-                    val crossOwnN = checkOwn && (ybRel * yRelN < -1.0e-9) && (nbBodyY * yRelN < -1.0e-9)
+                    val crossOwnN = checkOwn && (ybRel * yRelN < -1.0e-9) && (nbBodyY * yRelN < -tolY)
                     val crossOppN = hasDemi && (yCenter * (yNode + yCenter) < -1.0e-9)
                     crossOwnN || crossOppN
                   } else {

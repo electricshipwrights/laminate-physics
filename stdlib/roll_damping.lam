@@ -332,3 +332,42 @@ def totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lp
   val bE2 = bE20 * ikedaEddySpeedFactor(uFwd, omega, lpp)
   (bF + bL + bBkLin + bBkLift, bE2 + bBkQuad)
 }
+
+// ===========================================================================
+// Sectional Vertical/Pitch Cross-Flow Eddy Damping (Faltinsen 1990; Ikeda bilge geometry)
+// ===========================================================================
+// Force-ownership contract: Wave-radiation heave/pitch damping (`B_33,W`, `B_55,W`) is
+// owned exclusively by 3D potential flow (`lam_hullwave`). This closure contributes ONLY
+// viscous bilge-corner & flat-bottom cross-flow eddy separation drag, vanishing smoothly
+// on slender parabolic sections (e.g. Wigley IV, sigma = 2/3) while damping resonant
+// heave/pitch overshoot on full-form bluff/bulbous ships (e.g. KCS, C_M = 0.985).
+
+// Sectional vertical cross-flow eddy drag coefficient `C_Dz(beam, draft, sigma) >= 0`.
+def heaveSectionEddyCd(beam, draft, sigma) = {
+  val valid = (beam > 0.0) && (draft > 0.0) && (sigma > 0.0)
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val f1 = ikedaF1(sigma)
+  val rOverD = (ikedaBilgeRadius(bSafe, dSafe, sigma) / dSafe).clamp(0.0, 1.0)
+  val sharp = (1.0 - 0.55 * rOverD).posPart
+  select(valid, (1.2 * f1 * sharp.sq).posPart, 0.0)
+}
+
+// Sectional linear (forward-speed cross-flow shedding) and quadratic (oscillatory eddy)
+// vertical damping coefficients per unit length `(b'_lin, b'_quad)` [N*s/m^2, N*s^2/m^3].
+def heaveSectionViscCoeffs(rho, beam, draft, sigma, uFwd, cSpeed) = {
+  val cd = heaveSectionEddyCd(beam, draft, sigma)
+  val qBase = 0.5 * rho * beam.posPart * cd
+  val bLinPerLen = qBase * cSpeed.posPart * uFwd.posPart
+  val bQuadPerLen = qBase
+  (bLinPerLen, bQuadPerLen)
+}
+
+// Time-domain sectional vertical force and pitch moment `(fz, my)` at station lever arm
+// `rX = x_station - x_cg` [m] for body vertical velocity `wBody` [m/s] and pitch rate `qBody` [rad/s]
+// (right-handed z-up: `w_loc = wBody - rX * qBody`, `my = -rX * fz`, strictly passive).
+def heavePitchSectionForceMoment(wBody, qBody, rX, bLin, bQuad) = {
+  val wLoc = wBody - rX * qBody
+  val fz = -(bLin * wLoc + bQuad * wLoc.abs * wLoc)
+  (fz, -rX * fz)
+}

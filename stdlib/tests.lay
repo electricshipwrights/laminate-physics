@@ -656,3 +656,12 @@ kernel def std39_vreman_aniso(
 ): (F64, F64) = {
   (vremanRatio(gradU), vremanAnisoNuSgs(gradU, dC, cVrem))
 }
+
+// `@grad` sectional vertical/pitch cross-flow eddy damping (`heaveSectionEddyCd`,
+// `heaveSectionViscCoeffs`, `heavePitchSectionForceMoment`).
+@grad
+kernel def std40_vertical_eddy_damping(
+  in40: (((F64, F64), (F64, F64)), ((F64, F64), ((F64, F64), (F64, F64)))),
+): ((F64, (F64, F64)), (F64, F64)) = {
+  evalStd40VerticalEddyDamping(in40)
+}

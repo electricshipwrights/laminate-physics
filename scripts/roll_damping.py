@@ -582,3 +582,193 @@ def kawahara_methodical_hull_sections(
             sig_s = min(max(area_s / (b_s * d), 0.1), 0.999)
             sections.append((b_s, d, sig_s, dx))
     return B, d, sections
+
+
+@dataclass(frozen=True)
+class VerticalForceLedger:
+    """Explicit force-ownership ledger ensuring heave/pitch wave-radiation and viscous
+    cross-flow eddy damping never have duplicate or missing owners."""
+    wave_radiation_owner: str = "potential_flow"      # "potential_flow" | "vof" | "empirical"
+    viscous_vertical_owner: str = "cross_flow_eddy"   # "none" | "cross_flow_eddy" | "vof"
+    include_wave_term: bool = False
+
+    def validate(self) -> None:
+        if self.wave_radiation_owner in ("potential_flow", "vof") and self.include_wave_term:
+            raise ValueError(
+                "VerticalForceLedger violation: empirical wave-radiation term cannot be enabled when "
+                f"{self.wave_radiation_owner!r} already owns heave/pitch wave radiation."
+            )
+        if self.wave_radiation_owner == "vof" and self.viscous_vertical_owner == "cross_flow_eddy":
+            raise ValueError(
+                "VerticalForceLedger violation: empirical vertical cross-flow eddy damping cannot "
+                "be layered on top of a viscous VOF solver (`lam_seakeeping`)."
+            )
+
+
+def heave_section_eddy_cd(beam: float, draft: float, sigma: float) -> float:
+    """Sectional vertical cross-flow eddy drag coefficient C_Dz(beam, draft, sigma) >= 0.
+    Mirrors `stdlib.roll_damping.heaveSectionEddyCd` identically."""
+    if beam <= 0.0 or draft <= 0.0 or sigma <= 0.0:
+        return 0.0
+    d_safe = max(draft, 1e-6)
+    b_safe = max(beam, 1e-6)
+    f1 = ikeda_f1(sigma)
+    r_over_d = min(max(ikeda_bilge_radius(b_safe, d_safe, sigma) / d_safe, 0.0), 1.0)
+    sharp = max(1.0 - 0.55 * r_over_d, 0.0)
+    return max(0.0, 1.2 * f1 * sharp * sharp)
+
+
+def heave_section_visc_coeffs(
+    rho: float,
+    beam: float,
+    draft: float,
+    sigma: float,
+    u_fwd: float,
+    c_speed: float = 0.70,
+) -> tuple[float, float]:
+    """Sectional linear & quadratic vertical cross-flow damping per unit length `(b'_lin, b'_quad)`."""
+    cd = heave_section_eddy_cd(beam, draft, sigma)
+    q_base = 0.5 * rho * max(beam, 0.0) * cd
+    return q_base * max(c_speed, 0.0) * max(u_fwd, 0.0), q_base
+
+
+def heave_pitch_section_force_moment(
+    w_body: float,
+    q_body: float,
+    r_x: float,
+    b_lin: float,
+    b_quad: float,
+) -> tuple[float, float]:
+    """Time-domain sectional vertical force and pitch moment `(fz, my)` at station lever arm `r_x`."""
+    w_loc = w_body - r_x * q_body
+    fz = -(b_lin * w_loc + b_quad * abs(w_loc) * w_loc)
+    return fz, -r_x * fz
+
+
+def extract_station_sections_from_tris(
+    tris: np.ndarray,
+    n_stations: int = 41,
+    z_wl: float = 0.0,
+) -> list[tuple[float, float, float, float, float]]:
+    """Extract immersed midpoint cross-sections `(x_m, beam_s, draft_s, sigma_s, dx_s)` directly
+    from a 3D triangulated hull (`(N, 3, 3)` or `(N, 13)` packed HullWave array)."""
+    pts = tris[:, :9].reshape(-1, 3, 3) if tris.ndim == 2 else tris
+    xs = pts[:, :, 0]
+    zs = pts[:, :, 2]
+    wet_mask = zs.min(axis=1) < z_wl
+    if not np.any(wet_mask):
+        return []
+    x_min = float(xs[wet_mask].min())
+    x_max = float(xs[wet_mask].max())
+    dx = (x_max - x_min) / n_stations
+    sections = []
+    for i in range(n_stations):
+        xm = x_min + (i + 0.5) * dx
+        in_x = (xs.min(axis=1) <= xm) & (xs.max(axis=1) >= xm) & wet_mask
+        if not np.any(in_x):
+            continue
+        sub = pts[in_x]
+        segs = []
+        for tri in sub:
+            hits = []
+            for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+                x0, x1 = tri[e0, 0], tri[e1, 0]
+                if (x0 - xm) * (x1 - xm) <= 0.0 and abs(x1 - x0) > 1e-12:
+                    t = (xm - x0) / (x1 - x0)
+                    y = tri[e0, 1] + t * (tri[e1, 1] - tri[e0, 1])
+                    z = tri[e0, 2] + t * (tri[e1, 2] - tri[e0, 2])
+                    # Keep signed y before selecting the longest intersection segment so
+                    # symmetric centerplane-spanning triangles (e.g. flat keel bottom) do not
+                    # collapse to zero length.
+                    hits.append((float(y), float(z)))
+            if len(hits) < 2:
+                continue
+            best_d2 = -1.0
+            p0, p1 = hits[0], hits[1]
+            for a_i in range(len(hits)):
+                for b_i in range(a_i + 1, len(hits)):
+                    d2 = (hits[a_i][0] - hits[b_i][0]) ** 2 + (hits[a_i][1] - hits[b_i][1]) ** 2
+                    if d2 > best_d2:
+                        best_d2 = d2
+                        p0, p1 = hits[a_i], hits[b_i]
+            if best_d2 <= 1e-24:
+                continue
+            y0, z0 = p0
+            y1, z1 = p1
+            if z0 > z_wl and z1 > z_wl:
+                continue
+            if z0 > z_wl:
+                s = (z_wl - z1) / max(z0 - z1, 1e-12)
+                y0, z0 = y1 + s * (y0 - y1), z_wl
+            elif z1 > z_wl:
+                s = (z_wl - z0) / max(z1 - z0, 1e-12)
+                y1, z1 = y0 + s * (y1 - y0), z_wl
+            segs.append((y0, z0, y1, z1))
+        if not segs:
+            continue
+        z_bot = min(min(s[1], s[3]) for s in segs)
+        d_s = z_wl - z_bot
+        if d_s <= 1e-6:
+            continue
+        n_z = 64
+        dz = d_s / n_z
+        z_mid = z_bot + (np.arange(n_z) + 0.5) * dz
+        y_env = np.zeros(n_z, dtype=np.float64)
+        for (y0, z0, y1, z1) in segs:
+            zlo, zhi = (z0, z1) if z0 <= z1 else (z1, z0)
+            if zhi - zlo <= 1e-12:
+                k = int(min(max(math.floor((z0 - z_bot) / dz), 0), n_z - 1))
+                y_env[k] = max(y_env[k], abs(y0), abs(y1))
+            else:
+                m = (z_mid >= zlo - 1e-9) & (z_mid <= zhi + 1e-9)
+                if np.any(m):
+                    t = (z_mid[m] - z0) / (z1 - z0)
+                    y_env[m] = np.maximum(y_env[m], np.abs(y0 + t * (y1 - y0)))
+        nz = np.nonzero(y_env > 0.0)[0]
+        if len(nz) < 1:
+            continue
+        if len(nz) < n_z:
+            # Bridge only interior seam gaps; leave regions above submerged bulbs or below keel at 0.
+            y_env = np.interp(np.arange(n_z), nz, y_env[nz], left=0.0, right=0.0)
+        b_s = 2.0 * float(y_env.max())
+        area_s = 2.0 * float(np.sum(y_env) * dz)
+        sig_s = min(max(area_s / max(b_s * d_s, 1e-12), 0.05), 0.999)
+        sections.append((xm, b_s, d_s, sig_s, dx))
+    return sections
+
+
+def hull_vertical_damping_stations(
+    rho: float,
+    station_sections: list[tuple[float, float, float, float, float]],
+    x_cg: float,
+    u_fwd: float,
+    c_speed: float = 0.70,
+    ledger: VerticalForceLedger | None = None,
+) -> tuple[np.ndarray, dict]:
+    """Assemble sectional `(r_x, b_lin_s, b_quad_s)` array for `MetalSurfaceCoupledSolver.set_vertical_damping`.
+    Validates `VerticalForceLedger` (excluding wave radiation `B_W`) and returns `(stations_Nx3, breakdown)`."""
+    if ledger is None:
+        ledger = VerticalForceLedger()
+    ledger.validate()
+    rows = []
+    b33_l = b55_l = b35_l = b33_q = b55_q = 0.0
+    for xm, b_s, d_s, sig_s, dx_s in station_sections:
+        bl_p, bq_p = heave_section_visc_coeffs(rho, b_s, d_s, sig_s, u_fwd, c_speed=c_speed)
+        bl = bl_p * dx_s
+        bq = bq_p * dx_s
+        rx = xm - x_cg
+        rows.append((rx, bl, bq))
+        b33_l += bl
+        b35_l += -rx * bl
+        b55_l += (rx * rx) * bl
+        b33_q += bq
+        b55_q += (abs(rx) ** 3) * bq
+    arr = np.asarray(rows, dtype=np.float64).reshape(-1, 3) if rows else np.zeros((0, 3), dtype=np.float64)
+    return arr, {
+        "n_stations": len(rows),
+        "B33_lin": b33_l,
+        "B35_lin": b35_l,
+        "B55_lin": b55_l,
+        "B33_quad": b33_q,
+        "B55_quad": b55_q,
+    }

@@ -2978,6 +2978,26 @@ def main():
         - 0.05 * 0.05 * vreman_ratio_py(std39_cases[1][0])
     ) < 1e-14
 
+    # --- std40_vertical_eddy_damping (@grad) ---
+    std40_cases = [
+        # (rho, beam, draft, sigma, u_fwd, c_speed, r_x, dx, w_body, q_body)
+        (1000.0, 1.019, 0.342, 0.96, 2.205, 1.0, 1.20, 0.18, 0.15, -0.04),     # KCS full bilge section
+        (1000.0, 0.300, 0.1875, 0.667, 1.085, 1.0, -0.80, 0.075, -0.08, 0.05), # Wigley slender parabolic
+        (1025.0, 20.0, 5.0, 0.985, 6.0, 1.0, -18.0, 2.5, 0.40, 0.03),          # full-scale container ship
+        (1000.0, 0.731, 0.342, 0.78, 2.205, 0.75, 2.20, 0.18, -0.12, -0.02),   # shoulder transition
+    ]
+    std40_tests = []
+    for rho_v, bm_v, dr_v, sig_v, u_v, cs_v, rx_v, dx_v, wb_v, qb_v in std40_cases:
+        cd_v = rd.heave_section_eddy_cd(bm_v, dr_v, sig_v)
+        bl_p, bq_p = rd.heave_section_visc_coeffs(rho_v, bm_v, dr_v, sig_v, u_v, c_speed=cs_v)
+        fz_v, my_v = rd.heave_pitch_section_force_moment(wb_v, qb_v, rx_v, bl_p * dx_v, bq_p * dx_v)
+        inp40 = jpair(
+            jpair(jpair(rho_v, bm_v), jpair(dr_v, sig_v)),
+            jpair(jpair(u_v, cs_v), jpair(jpair(rx_v, dx_v), jpair(wb_v, qb_v))),
+        )
+        out40 = jpair(jpair(cd_v, jpair(bl_p, bq_p)), jpair(fz_v, my_v))
+        std40_tests.append({"in": [inp40], "out": out40})
+
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -3057,6 +3077,7 @@ def main():
         {"id": "std37_stretched_csf_hf", "max_dispatches": 1, "max_w_dyn": 1300.0, "tests": std37_tests},
         {"id": "std38_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std38_tests},
         {"id": "std39_vreman_aniso", "max_dispatches": 1, "max_w_dyn": 1050.0, "tests": std39_tests},
+        {"id": "std40_vertical_eddy_damping", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std40_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

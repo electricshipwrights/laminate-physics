@@ -640,6 +640,79 @@ class TestRollDampingAndClosure(unittest.TestCase):
             s175 = json.load(fh)
         self.assertEqual(len(s175["logbook_sheets"]), 5)
 
+    def test_vertical_eddy_damping_and_ledger(self):
+        # 1. VerticalForceLedger rejects double-counting wave radiation or layering on VOF
+        rd.VerticalForceLedger("potential_flow", "cross_flow_eddy", include_wave_term=False).validate()
+        with self.assertRaises(ValueError):
+            rd.VerticalForceLedger("potential_flow", "cross_flow_eddy", include_wave_term=True).validate()
+        with self.assertRaises(ValueError):
+            rd.VerticalForceLedger("vof", "cross_flow_eddy", include_wave_term=False).validate()
+
+        # 2. Geometry selectivity: slender parabolic Wigley << full flat-bottom container midbody
+        cd_wigley = rd.heave_section_eddy_cd(0.30, 0.1875, 2.0 / 3.0)
+        cd_kcs_mid = rd.heave_section_eddy_cd(1.019, 0.342, 0.985)
+        self.assertGreater(cd_wigley, 0.0)
+        self.assertLess(cd_wigley, 0.12)
+        self.assertGreater(cd_kcs_mid, 0.70)
+        self.assertEqual(rd.heave_section_eddy_cd(0.0, 0.3, 0.9), 0.0)
+
+        # 3. Exact passivity (fz*w + my*q <= 0) and odd symmetry across all (w, q, r_x)
+        bl, bq = rd.heave_section_visc_coeffs(1000.0, 1.019, 0.342, 0.95, u_fwd=2.205, c_speed=1.0)
+        self.assertGreater(bl, 0.0)
+        self.assertGreater(bq, 0.0)
+        for rx in (-2.5, 0.0, 1.75):
+            for wb in (-0.4, 0.0, 0.3):
+                for qb in (-0.25, 0.0, 0.18):
+                    fz, my = rd.heave_pitch_section_force_moment(wb, qb, rx, bl * 0.2, bq * 0.2)
+                    self.assertLessEqual(fz * wb + my * qb, 1e-15)
+                    fz_n, my_n = rd.heave_pitch_section_force_moment(-wb, -qb, rx, bl * 0.2, bq * 0.2)
+                    self.assertAlmostEqual(fz_n, -fz, places=12)
+                    self.assertAlmostEqual(my_n, -my, places=12)
+
+        # 4. Box mesh section extraction, PSD 2x2 damping matrix, and exact |r_x|^3 B55_quad scaling
+        box = _make_box_tris(lx=4.0, ly=1.0, z_bot=-0.5, z_top=0.5)
+        secs = rd.extract_station_sections_from_tris(box, n_stations=16, z_wl=0.0)
+        self.assertEqual(len(secs), 16)
+        for _, bm, dr, sig, dx in secs:
+            self.assertAlmostEqual(bm, 1.0, delta=1e-4)
+            self.assertAlmostEqual(dr, 0.5, delta=1e-4)
+            self.assertGreater(sig, 0.99)
+            self.assertAlmostEqual(dx, 0.25, delta=1e-9)
+        stations, bd = rd.hull_vertical_damping_stations(1000.0, secs, x_cg=0.25, u_fwd=2.0)
+        self.assertEqual(stations.shape, (16, 3))
+        self.assertGreater(bd["B33_lin"], 0.0)
+        self.assertGreater(bd["B55_lin"], 0.0)
+        self.assertGreaterEqual(bd["B33_lin"] * bd["B55_lin"] - bd["B35_lin"] ** 2, 0.0)
+        # Pure pitch moment M_y = -(B55_lin * q + B55_quad * |q| * q) must match station sum identically
+        q_test = 0.35
+        my_sum = sum(
+            rd.heave_pitch_section_force_moment(0.0, q_test, float(r), float(b_l), float(b_q))[1]
+            for r, b_l, b_q in stations
+        )
+        my_expected = -(bd["B55_lin"] * q_test + bd["B55_quad"] * abs(q_test) * q_test)
+        self.assertAlmostEqual(my_sum, my_expected, places=10)
+
+        # 5. Centerplane-spanning flat-bottom plate & fully submerged bulb (no endpoint clamping above bulb)
+        # Flat bottom plate with vertices spanning y in [-0.5, +0.5] symmetrically (no side walls):
+        flat_plate = np.array([
+            [[-1.0, -0.5, -0.4], [1.0, -0.5, -0.4], [1.0, 0.5, -0.4]],
+            [[-1.0, -0.5, -0.4], [1.0, 0.5, -0.4], [-1.0, 0.5, -0.4]],
+        ], dtype=np.float64)
+        secs_plate = rd.extract_station_sections_from_tris(flat_plate, n_stations=4, z_wl=0.0)
+        self.assertEqual(len(secs_plate), 4)
+        for _, bm, dr, _, _ in secs_plate:
+            self.assertAlmostEqual(bm, 1.0, delta=1e-6)
+            self.assertAlmostEqual(dr, 0.4, delta=1e-6)
+
+        bulb = _make_box_tris(lx=2.0, ly=0.6, z_bot=-0.5, z_top=-0.25)
+        secs_bulb = rd.extract_station_sections_from_tris(bulb, n_stations=4, z_wl=0.0)
+        self.assertEqual(len(secs_bulb), 4)
+        for _, bm, dr, sig, _ in secs_bulb:
+            self.assertAlmostEqual(bm, 0.6, delta=1e-4)
+            self.assertAlmostEqual(dr, 0.5, delta=1e-4)
+            # Bulb occupies only [-0.5, -0.25] out of [-0.5, 0.0], so sigma ~ 0.50 (not 1.0!)
+            self.assertAlmostEqual(sig, 0.5, delta=0.04)
+
 
 if __name__ == "__main__":
     unittest.main()
