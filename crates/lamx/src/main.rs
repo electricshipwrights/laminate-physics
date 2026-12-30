@@ -3336,7 +3336,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 if tmode != TransomMode::Auto {
                     return Err("`--transom-mode` is only supported on the forward solver (omit `--grad`)".to_string());
                 }
-                if (form_factor - 1.0).abs() > 1.0e-12 {
+                if !form_factor.is_finite() || (form_factor - 1.0).abs() > 1.0e-12 {
                     return Err("`--form-factor` is only supported on the forward solver (omit `--grad`)".to_string());
                 }
             }

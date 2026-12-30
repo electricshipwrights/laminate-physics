@@ -3119,7 +3119,7 @@ pub fn run_workflow(
                     if *transom_mode != TransomMode::Auto {
                         return Err("`hullwave.steady` with `with_grad = true` does not support `transom_mode` (omit `with_grad` for the forward solver)".to_string());
                     }
-                    if (*form_factor_1pk - 1.0).abs() > 1.0e-12 {
+                    if !form_factor_1pk.is_finite() || (*form_factor_1pk - 1.0).abs() > 1.0e-12 {
                         return Err("`hullwave.steady` with `with_grad = true` does not support `form_factor_1pk` (omit `with_grad` for the forward solver)".to_string());
                     }
                     let solver = session.hullwave()?;

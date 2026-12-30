@@ -229,12 +229,16 @@ impl TankGridSpec {
         let l_hull = hm.length;
         let b_hull = hm.beam;
         let x_mid = 0.5 * (hm.x_min + hm.x_max);
-        let y_mid = if demihull_offset.abs() > 1.0e-9 {
+        let off = if demihull_offset.is_finite() {
+            demihull_offset.abs()
+        } else {
+            0.0
+        };
+        let y_mid = if off > 1.0e-9 {
             0.0
         } else {
             0.5 * (hm.y_min + hm.y_max)
         };
-        let off = demihull_offset.abs();
 
         let cpl = cells_per_len.clamp(6, 64);
         let x_core_half = 0.55 * l_hull;

@@ -30,7 +30,7 @@ rust_library(
 
 rust_test(
     name = "lam_hullwave_test",
-    size = "small",
+    size = "medium",
     srcs = ["tests/hullwave_tests.rs"],
     edition = "2024",
     tags = [

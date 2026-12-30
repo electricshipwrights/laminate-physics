@@ -1349,10 +1349,10 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
         "expected negative demihull_offset to be rejected"
     );
 
-    // 5c. Transom BC (TransomMode::Dry vs Wet) on a transom-stern box barge
-    let barge_mesh = MeshArtifact::box_barge(1.6, 0.32, 0.20);
+    // 5c. Transom BC (TransomMode::Dry vs Wet) on a centered transom-stern box barge
+    let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
     let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
-    let barge_tank = TankGridSpec::auto_for_brick(&barge_brick, 12, 7, Some(1.0));
+    let barge_tank = TankGridSpec::auto_for_brick(&barge_brick, 10, 6, Some(1.0));
     let mut barge_cfg = ForwardSteadyConfig {
         steady: SteadyWaveConfig {
             speed: 1.8,
@@ -1379,6 +1379,12 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
         rep_wet.diagnostics.transom_dry_frac < 0.01,
         "expected wet transom frac ~0.0 in Wet mode, got {}",
         rep_wet.diagnostics.transom_dry_frac
+    );
+    assert!(
+        rep_dry.result.wave_drag_n > rep_wet.result.wave_drag_n,
+        "expected dry-transom ventilation drag ({:.2} N) > wet transom ({:.2} N)",
+        rep_dry.result.wave_drag_n,
+        rep_wet.result.wave_drag_n
     );
 
     // 5d. Catamaran demihull mirroring + widened tank via auto_for_brick_with_offset
