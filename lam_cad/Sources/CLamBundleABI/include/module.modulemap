@@ -1,4 +1,0 @@
-module CLamBundleABI {
-    header "lam_bundle_abi.h"
-    export *
-}

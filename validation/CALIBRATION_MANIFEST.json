@@ -130,7 +130,7 @@
     {
       "id": "hullwave_transom_ventilation",
       "model": "HullWave wet-to-dry transom ventilation & separated base-suction model",
-      "files": ["lam_hullwave/hullwave_surface.lay", "lam_hullwave/hullwave_surface.guide.md", "lam_hullwave/hullwave_grad_2dof.guide.md", "scripts/validate_hullwave_surface.py"],
+      "files": ["lam_hullwave/hullwave_surface.lay", "scripts/validate_hullwave_surface.py"],
       "constants": {
         "FrT_wet_onset": 1.5,
         "FrT_dry_complete": 2.5,

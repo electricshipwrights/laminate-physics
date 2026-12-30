@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "build_sync_srcs",
-    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]) + glob(["*.guide.md", "*.guide.data.json"], allow_empty = True),
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
     visibility = ["//bazel:__pkg__"],
 )
 
@@ -158,7 +158,6 @@ lam_corpus(
     c_timeout = "eternal",
     grad_size = "enormous",
     grad_timeout = "eternal",
-    lamp_metallib = "off",
 )
 
 # Prebuilt C99 f64 kernel runners for Milestone 5 validation (`validate_hullwave_grad_test`)

@@ -3,7 +3,7 @@
 usage: gen_fixtures_3dm.py OUTDIR
 
 Every shape has a closed-form (or densely sampled) volume / area; the same numbers are what
-Tests/CadImportTests checks. They are also written to OUTDIR/expect.json for ad-hoc comparisons.
+`crates/lam-cad/tests/cad_import_tests.rs` checks. They are also written to OUTDIR/expect.json for ad-hoc comparisons.
 """
 import json, math, sys
 import numpy as np

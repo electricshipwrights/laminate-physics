@@ -542,8 +542,8 @@ if_connected = true
     assert!(wf_out.join("gz_opt.table.json").is_file());
 
     // 8. Pure-Rust CAD import (`cad.import` -> `sdf.bake` -> `sdf.inspect`) on STEP + Rhino 3DM fixtures!
-    let step_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/nsph.step");
-    let rhino_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/cylinder.3dm");
+    let step_fixture = PathBuf::from("lam_cad/fixtures/nsph.step");
+    let rhino_fixture = PathBuf::from("lam_cad/fixtures/cylinder.3dm");
     assert!(
         step_fixture.is_file(),
         "missing STEP fixture {}",

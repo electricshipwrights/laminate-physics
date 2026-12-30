@@ -13,7 +13,7 @@ Laminate Physics includes a Bazel 8 (Bzlmod) build and test graph designed to el
 
 [`.bazelrc`](../.bazelrc) configures three shared caches under `~/.cache/laminate-physics-bazel/`:
 
-1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (`lam_swift_compile`, prebuilt `lam_kernel` / `lam_pipeline` binaries) and test verdicts (`vm`, `c99`, `metal`, `grad`, `swift`, focused tests, validations).
+1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (prebuilt `lam_kernel` / `lam_pipeline` binaries, `lam_rust_codegen` / `rules_rust` crates) and test verdicts (`vm`, `c99`, `metal`, `grad`, `rust`, focused tests, validations).
 2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the SHA-256–pinned Laminate compiler source tarball (pinned in [`laminate.toml`](../laminate.toml)).
 3. **`lam-bin/`** — compiled pinned `lam` CLI binary keyed by `<os>-<arch>-<commit>` so new worktrees skip `go build`.
 
@@ -35,15 +35,14 @@ Keep it set for every command in that shell; changing it reruns the affected act
 
 Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` graph. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests`, leaving the rest of the repository cached. Archived solvers (`lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude`, plus `stdlib/panels.{lam,lay}`) live under `archive/` and are excluded via `.bazelignore`.
 
-Three fast repo-audit targets run under `--config=fast` / `--config=regression`:
+Two fast repo-audit targets run under `--config=fast` / `--config=regression`:
 - `//bazel:build_graph_sync_test` — verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
-- `//bazel:lamp_guides_test` — verifies that every bundle in `//:studio_lamps` ships a matching `<name>.guide.md` aligned with its `.lay` corpus.
 - `//bazel:verification_coverage_test` — audits the code-verification SQE coverage matrix and verification benchmark specs across corpora and crates.
 
 ## Common Commands
 
 ```bash
-# Fast regression-stability gate (VM checks + fast focused tests + build-graph/guide/coverage audits; no GPU)
+# Fast regression-stability gate (VM checks + fast focused tests + build-graph/coverage audits; no GPU)
 bazel test --config=fast //...
 bazel test --config=regression //...    # equivalent regression-stability CI tier (`fast,-slow,-metal`)
 
@@ -57,19 +56,16 @@ bazel test --config=primal //...
 # compile-only C99 on sdf_raymarch) + *_c_emu_test + C99-tagged focused & validation suites
 bazel test --config=c99 //...
 
-# All 27 active lam_corpus targets: Swift 6 Metal bindings codegen
-bazel test --config=swift //...
-
 # Exhaustive @grad central-FD + VJP parity (excludes slow seakeeping grad & revolve)
 bazel test --config=grad //...
 
 # Rust workspace crate tests & CPU e2e workflows (`rules_rust`, excludes Metal GPU tests)
 bazel test -c opt --config=rust //...
 
-# Live Apple Silicon Metal GPU checks (macOS only; includes Metal corpus, crate & `test_cad_import_lamp` tests)
+# Live Apple Silicon Metal GPU checks (macOS only; includes Metal corpus & crate tests)
 bazel test --config=metal //...
 
-# Focused Python tests (`scripts/test_*.py`; excludes slow `test_seakeeping_revolve_f32` and macOS-only `test_cad_import_lamp`)
+# Focused Python tests (`scripts/test_*.py`; excludes slow `test_seakeeping_revolve_f32`)
 bazel test --config=focused //...
 
 # Validation suites in `scripts/BUILD.bazel` (M1 hydro, H105 SDF oracle, reference bricks,
@@ -79,8 +75,7 @@ bazel test --config=validation //...
 # Fixture generator reproducibility (`scripts/check_fixtures.py`)
 bazel test --config=fixtures //...
 
-# Everything GitHub Actions CI runs (excludes macOS-only Metal, `//scripts:test_cad_import_lamp`,
-# and local-only `hullwave_grad_td_grad_test`)
+# Everything GitHub Actions CI runs (excludes macOS-only Metal and local-only `hullwave_grad_td_grad_test`)
 bazel test --config=ci //...
 
 # Fast CI subset
@@ -109,9 +104,8 @@ bazel build -c opt //:lamx_dist
 # Run all Rust unit & CPU e2e tests (use `--config=metal` on macOS for Metal GPU crate tests)
 bazel test -c opt --config=rust //...
 
-# Build all 25 Lam Studio `.lamp` plugins (macOS only, `manual`)
+# Build the Lam Studio `lamx view` SDF raymarch `.lamp` bundle (macOS only, `manual`)
 bazel build //:studio_lamps
-bazel test //bazel:lamp_guides_test
 ```
 
 ## Prebuilt Kernels, Pipelines, and Interactive Runs
@@ -121,8 +115,7 @@ Kernels and multi-stage pipelines declared with `lam_kernel` / `lam_pipeline` co
 Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` automatically receive `LAM_PREBUILT_MANIFEST`, which [`scripts/lam_sim.py`](../scripts/lam_sim.py) uses to stage prebuilt binaries instead of invoking `lam compile` + `clang` at runtime:
 
 ```bash
-# Build prebuilt kernels or Swift 6 bindings directly
-bazel build //lam_hydro:hydrostatics_swift
+# Build prebuilt kernels directly
 bazel build //lam_hydro:hydro_mesh_eq_2dof_f64
 
 # Run M1 validation interactively using cached prebuilt kernels

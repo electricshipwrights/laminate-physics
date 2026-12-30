@@ -2,7 +2,7 @@
 
 A collection of 3D marine hydrodynamics and CFD solvers written in [Laminate](https://github.com/electricshipwrights/laminate), ranging from fast hydrostatics and potential-flow panel methods to lattice Boltzmann turbulence, two-phase Volume-of-Fluid free-surface flow, and 6-DOF seakeeping.
 
-Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Swift 6 bindings.
+Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Rust bindings powering `lamx`.
 
 - **[Rust CLI (`lamx`) & TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — standalone cross-platform binary with 41 `workflow.toml` ops, headless rendering, a live remote HTML viewer (`lamx serve`), and native Rust validation runners
 - **[Unified hydrodynamic solver architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** ([`docs/hydro-architecture.html`](docs/hydro-architecture.html)) — shared `stdlib` layer across `lam_hullwave`, `lam_interfoam`, and `lam_seakeeping`, plus the HullWave→VOF warm-start bridge
@@ -20,7 +20,7 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 | Package | Modules | Description |
 |---|---|---|
 | [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}`, `hull_roll_opt.lay` | Watertight triangle-mesh hydrostatics, 1-DOF/2-DOF equilibrium, free-trim $GZ$ stability curves, and `@grad` roll-damping co-design. |
-| [`lam_cad/`](lam_cad/) | `cad_import.lamp` (Swift), `hull_cad.lay`, `prop_cad.lay` | STEP/IGES/3DM CAD importer (no Open CASCADE or openNURBS), variational B-spline hull CAD with direct GPU SDF baking, and 3D propeller blade CAD. |
+| [`lam_cad/`](lam_cad/) | `hull_cad.lay`, `prop_cad.lay` | Variational B-spline hull CAD with direct GPU SDF baking, 3D propeller blade CAD, and STEP/IGES/3DM golden fixtures for `crates/lam-cad`. |
 | [`lam_hullwave/`](lam_hullwave/) | `hullwave*`, `hullwave_grad*`, `prop_vlm_grad`, `self_propulsion` | 3D nonlinear potential flow, 6-DOF seakeeping, wet-to-dry transoms, catamaran tunnels, VLM foils and propellers, self-propulsion, and `@grad` shape optimization on SDF bricks. |
 
 ### Signed-distance geometry
@@ -30,6 +30,11 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 | [`lam_sdf_brick/`](lam_sdf_brick/) | `sdf_mesh_bake.lay`, `sdf_brick_test.lay`, `sdf_raymarch.{lam,lay}` | GPU mesh-to-SDF baker, two-level $C^1$ B-spline SDF brick library and `@grad` tests, and GPU raymarch renderers. |
 | [`lam_sdf_foil/`](lam_sdf_foil/) | `sdf_foil_test.lay` | Analytic 2D/3D H105 hydrofoil and strut SDFs, hybrid hull-plus-foil CSG, and `@grad` checks. |
 
+### CAD import
+
+| Package | Modules | Description |
+|---|---|---|
+| [`crates/lam-cad/`](crates/lam-cad/) | `lamx cad import` (Rust) | Pure-Rust reader that parses STEP (AP203/AP214/AP242), IGES 5.x, and Rhino 3DM (v2–v8) files with zero C++/Open CASCADE/openNURBS dependencies and outputs outward-oriented watertight `MeshTri[F32]` triangles ready for `lamx sdf bake` or `lamx hydro`. |
 ### Single-phase viscous flow (Lattice Boltzmann)
 
 | Package | Modules | Description |
@@ -90,7 +95,7 @@ bazel test --config=fast //...        # Fast VM checks + build-graph sync + fast
 bazel test --config=c99 //...         # VM + C99 parity + C99 focused & validation suites
 bazel test --config=metal //...       # Live Apple Silicon Metal GPU checks (macOS)
 bazel test --config=grad //...        # Exhaustive @grad FD + VJP parity
-bazel test --config=swift //...       # Swift 6 Metal bindings codegen (all 27 active Bazel corpora)
+bazel test --config=rust //...        # Unified Rust CLI, solver crates & native validation suites
 ```
 
 Or run `scripts/check_all.py` directly (checks **26 suites**: `stdlib/tests.lay`, 24 `lam_*` fixture suites, and compile-only verification for `lam_sdf_brick/sdf_raymarch.lay`; the 27th active Bazel `lam_corpus` is `lam_hydro/hull_roll_opt.lay`):
@@ -105,8 +110,8 @@ python3 scripts/check_all.py --backend both
 # Compare VM, C99, and Apple Metal GPU (macOS)
 python3 scripts/check_all.py --backend all
 
-# Finite-difference gradient checks (@grad) and Swift 6 Metal bindings compilation
-python3 scripts/check_all.py --backend c --grad --target-swift
+# Finite-difference gradient checks (@grad)
+python3 scripts/check_all.py --backend c --grad
 ```
 
 ### 3. Run the unified Rust CLI (`lamx`) & workflows
@@ -168,9 +173,6 @@ See [`validation/verification/README.md`](validation/verification/README.md) for
 ```bash
 # Static/dynamic op counts, GPU dispatches, and memory usage
 lam stats -corpus lam_hydro/hydrostatics.lay -problems lam_hydro/problems.json
-
-# Generate Swift 6 Metal bindings
-lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
 ```
 
 ## Validation and performance
