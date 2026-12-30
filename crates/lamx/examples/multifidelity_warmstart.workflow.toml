@@ -1,0 +1,51 @@
+# Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow + 3D/2D rendering.
+#
+# Run with:
+#   lamx --json run crates/lamx/examples/multifidelity_warmstart.workflow.toml --out-dir /tmp/mf_study
+
+name = "multifidelity_hullwave_to_vof"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 3.0
+beam = 0.6
+draft = 0.1875
+freeboard = 0.16
+bake_direct_sdf = true
+h_fine = 0.06
+sdf = "wigley_sdf"
+
+[[step]]
+op = "seakeeping.multifidelity"
+id = "mf_tank"
+brick = "$hull"
+speed = 1.4
+steps = 40
+free_2dof = true
+compare_cold = true
+capture_field = true
+vtr = "mf_final.vtr"
+out = "mf_history.table.json"
+csv = "mf_history.csv"
+
+[[step]]
+op = "render.sdf"
+id = "hero_3d"
+brick = "$hull"
+wave = "$mf_tank"
+width = 960
+height = 540
+ssaa = 2
+show_lines = true
+out = "mf_hull_waves.png"
+
+[[step]]
+op = "render.slice"
+id = "centerline_slice"
+field = "$mf_tank"
+scalar = "alpha"
+axis = "y"
+coord = 0.0
+out = "mf_centerline_alpha.png"

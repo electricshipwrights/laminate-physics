@@ -42,7 +42,9 @@ filegroup(
             "results/demo_propeller_grad_opt.json",
         ],
         allow_empty = True,
-    ),
+    ) + [
+        "//lam_les:tgv_dns_re1600_ref.json",
+    ],
 )
 
 filegroup(

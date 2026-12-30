@@ -1,5 +1,9 @@
 (() => {
   // 1. Render zero-dependency interactive SVG charts for this page's DATA
+  // Series tuple format (backward compatible):
+  //   [label, pts, colorIdx?, dashIdx?, isRef?, errSpec?]
+  // where pts are [x, y] or [x, y, yErr], and optional errSpec is:
+  //   { rel: 0.039 } (95% relative E1/UQ half-width), { abs: 0.05 }, or a number (relative).
   const DATA = window.VALIDATION_CHARTS || {};
   const C = ['var(--s0)', 'var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
   const DASH = ['', '6 4', '9 3 2 3'];
@@ -12,6 +16,33 @@
   };
   const fmt = (v) => (Math.abs(v) < 1e-10 ? '0' : +v.toFixed(Math.abs(v) < 1 ? 3 : Math.abs(v) < 10 ? 2 : 1));
   const isRef = (s) => Boolean(s[4]);
+  const errOf = (s, p) => {
+    if (p.length >= 3 && typeof p[2] === 'number' && Number.isFinite(p[2])) return Math.abs(p[2]);
+    const spec = s[5];
+    if (!spec) return 0;
+    if (typeof spec === 'number' && Number.isFinite(spec)) return Math.abs(p[1]) * Math.abs(spec);
+    if (typeof spec === 'object') {
+      if (typeof spec.abs === 'number' && Number.isFinite(spec.abs)) return Math.abs(spec.abs);
+      if (typeof spec.rel === 'number' && Number.isFinite(spec.rel)) return Math.abs(p[1]) * Math.abs(spec.rel);
+    }
+    return 0;
+  };
+  const hasErr = (s) => s[1].some((p) => errOf(s, p) > 0);
+  const errTagText = (s, ref) => {
+    if (!hasErr(s)) return '';
+    const spec = s[5];
+    const kind = ref ? 'E1' : 'UQ';
+    if (spec && typeof spec === 'object' && typeof spec.abs === 'number' && Number.isFinite(spec.abs) && spec.abs > 0) {
+      return `±${fmt(spec.abs)} ${kind}`;
+    }
+    if (spec && typeof spec === 'object' && typeof spec.rel === 'number' && Number.isFinite(spec.rel) && spec.rel > 0) {
+      return `±${+(spec.rel * 100).toFixed(1)}% ${kind}`;
+    }
+    if (typeof spec === 'number' && Number.isFinite(spec) && spec > 0) {
+      return `±${+(spec * 100).toFixed(1)}% ${kind}`;
+    }
+    return `±${kind}`;
+  };
 
   const refMarker = (cx, cy, col, dash, sz) => {
     const x = cx.toFixed(1), y = cy.toFixed(1);
@@ -45,11 +76,11 @@
     const svg = document.getElementById(id);
     if (!svg) continue;
     const tip = svg.nextElementSibling;
-    const all = d.s.flatMap((s) => s[1]);
-    const x0 = Math.min(...all.map((p) => p[0]));
-    const x1 = Math.max(...all.map((p) => p[0]));
-    const rawMin = Math.min(...all.map((p) => p[1]));
-    const rawMax = Math.max(...all.map((p) => p[1]));
+    const allPts = d.s.flatMap((s) => s[1].map((p) => ({ x: p[0], y: p[1], e: errOf(s, p) })));
+    const x0 = Math.min(...allPts.map((p) => p.x));
+    const x1 = Math.max(...allPts.map((p) => p.x));
+    const rawMin = Math.min(...allPts.map((p) => p.y - p.e));
+    const rawMax = Math.max(...allPts.map((p) => p.y + p.e));
     const y0 = rawMin < 0 ? rawMin * 1.08 : 0;
     const ym = Math.max(rawMax * 1.08, y0 + 1e-6);
     const step = nice(ym - y0, 5);
@@ -71,19 +102,26 @@
           const dash = s[3] || 0;
           const hasDot = Boolean(d.dot || s[1].length === 1);
           const tag = ref ? '<span class="k-tag">ref</span>' : '';
-          return `<span class="k-item${ref ? ' k-ref' : ''}">${swatchSvg(col, dash, ref, hasDot)}<span>${s[0]}</span>${tag}</span>`;
+          const eTxt = errTagText(s, ref);
+          const eTag = eTxt ? `<span class="k-tag" title="95% uncertainty bar">${eTxt}</span>` : '';
+          return `<span class="k-item${ref ? ' k-ref' : ''}">${swatchSvg(col, dash, ref, hasDot)}<span>${s[0]}</span>${tag}${eTag}</span>`;
         })
         .join('');
     }
     const tblEl = document.getElementById(id + 't');
     if (tblEl) {
       tblEl.innerHTML = d.s
-        .map(
-          (s) =>
-            `<table><thead><tr><th>${d.x}</th><th>${s[0]}</th></tr></thead><tbody>${s[1]
-              .map((p) => `<tr><td>${p[0]}</td><td>${p[1]}</td></tr>`)
-              .join('')}</tbody></table>`
-        )
+        .map((s) => {
+          const showErr = hasErr(s);
+          const colHdr = showErr ? `${s[0]} (${isRef(s) ? '±E1' : '±UQ'})` : s[0];
+          return `<table><thead><tr><th>${d.x}</th><th>${colHdr}</th></tr></thead><tbody>${s[1]
+            .map((p) => {
+              const e = errOf(s, p);
+              const val = showErr && e > 0 ? `${p[1]} ± ${fmt(e)}` : `${p[1]}`;
+              return `<tr><td>${p[0]}</td><td>${val}</td></tr>`;
+            })
+            .join('')}</tbody></table>`;
+        })
         .join('');
     }
 
@@ -104,8 +142,26 @@
       o += `<text x="${(l + W - r) / 2}" y="${H - 4}" text-anchor="middle" font-size="13" fill="var(--mut)">${d.x}</text>`;
 
       const pathD = (pts) => pts.map((p, k) => (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('');
+      const drawWhiskers = (s, col, opacity) => {
+        if (!hasErr(s)) return '';
+        let w = '';
+        const cap = 4;
+        for (const p of s[1]) {
+          const e = errOf(s, p);
+          if (e <= 0) continue;
+          const cx = X(p[0]);
+          const yHi = Y(p[1] + e);
+          const yLo = Y(p[1] - e);
+          if (Math.abs(yLo - yHi) < 1.5) continue;
+          const xs1 = (cx - cap).toFixed(1), xs2 = (cx + cap).toFixed(1), xcs = cx.toFixed(1);
+          w += `<line x1="${xcs}" x2="${xcs}" y1="${yHi.toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="${col}" stroke-width="1.4" stroke-opacity="${opacity}"/>`;
+          w += `<line x1="${xs1}" x2="${xs2}" y1="${yHi.toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="${col}" stroke-width="1.4" stroke-opacity="${opacity}"/>`;
+          w += `<line x1="${xs1}" x2="${xs2}" y1="${yLo.toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="${col}" stroke-width="1.4" stroke-opacity="${opacity}"/>`;
+        }
+        return w;
+      };
 
-      // Pass 1: Reference / tank / EFD curves (soft halo ribbon + bold high-contrast stroke + hollow markers)
+      // Pass 1: Reference / tank / EFD curves (soft halo ribbon + bold high-contrast stroke + E1 whiskers + hollow markers)
       // Drawn first so coincident solver dots sit cleanly inside the hollow reference ring ("bull's-eye")
       // while the wider bold stroke + halo remains unmistakably visible even under exact matches.
       for (const { s, i } of refs) {
@@ -118,17 +174,19 @@
           o += `<path d="${pd}" fill="none" stroke="${col}" stroke-width="8" stroke-opacity="0.15" stroke-linejoin="round" stroke-linecap="round"/>`;
           o += `<path d="${pd}" fill="none" stroke="${col}" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"${daAttr}/>`;
         }
+        o += drawWhiskers(s, col, '0.72');
         if (d.dot || s[1].length === 1) {
           o += s[1].map((p) => refMarker(X(p[0]), Y(p[1]), col, dash, s[1].length === 1 ? 6.2 : 5.6)).join('');
         }
       }
 
-      // Pass 2: Solver curves (crisp colored strokes + compact filled dots)
+      // Pass 2: Solver curves (optional UQ bands/whiskers + crisp colored strokes + compact filled dots)
       for (const { s, i } of solvers) {
         const col = C[s[2] ?? i];
         const dash = s[3] || 0;
         const da = DASH[dash];
         const daAttr = da ? ` stroke-dasharray="${da}"` : '';
+        o += drawWhiskers(s, col, '0.6');
         if (s[1].length > 1) {
           o += `<path d="${pathD(s[1])}" fill="none" stroke="${col}" stroke-width="1.8" stroke-linejoin="round"${daAttr}/>`;
         }
@@ -163,8 +221,10 @@
         const fmtRow = ({ s, i, ref }) => {
           const p = near(s[1], x);
           const col = C[s[2] ?? i];
+          const eVal = errOf(s, p);
+          const eTxt = eVal > 0 ? ` ± ${fmt(eVal)}` : '';
           const off = Math.abs(p[0] - x) > 0.03 * (x1 - x0 || 1) ? ` (at ${p[0]})` : '';
-          return `<div class="tip-row${ref ? ' is-ref' : ''}"><span class="tip-dot${ref ? ' is-ref' : ''}" style="background:${col};border-color:${col}"></span><span>${s[0]}: <b>${p[1]}</b>${off}</span></div>`;
+          return `<div class="tip-row${ref ? ' is-ref' : ''}"><span class="tip-dot${ref ? ' is-ref' : ''}" style="background:${col};border-color:${col}"></span><span>${s[0]}: <b>${p[1]}</b>${eTxt}${off}</span></div>`;
         };
         const sep = refs.length && solvers.length ? '<div class="tip-sep"></div>' : '';
         tip.innerHTML = `<div class="tip-hd">${d.x}: ${x}</div>${refs.map(fmtRow).join('')}${sep}${solvers.map(fmtRow).join('')}`;

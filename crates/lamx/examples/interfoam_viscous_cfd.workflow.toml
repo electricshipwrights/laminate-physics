@@ -1,0 +1,43 @@
+# Two-phase viscous CFD workflow replacing legacy single-purpose Python showcase drivers:
+#   1. MARIN SPHERIC Test 2 dam-break slamming with in-loop APNG, storyboard & snapshot capture
+#   2. 3D stretched-grid sharp-GCIBM k-omega SST AMC NACA 0009 hydrofoil polar (Re = 1e6)
+#
+# Run with:
+#   lamx --json run crates/lamx/examples/interfoam_viscous_cfd.workflow.toml --out-dir /tmp/if_cfd
+
+name = "interfoam_viscous_cfd_showcase"
+
+[[step]]
+op = "interfoam.dambreak"
+id = "marin"
+preset = "marin"
+dx = 0.05
+steps = 40
+frame_every = 4
+apng = "marin_dambreak.apng"
+storyboard = "marin_storyboard.png"
+snapshots_dir = "marin_snaps"
+vtr = "marin_final.vtr"
+out = "marin_dambreak.table.json"
+
+[[step]]
+op = "render.slice"
+id = "marin_centerline"
+field = "$marin"
+scalar = "alpha"
+axis = "y"
+coord = 0.5
+out = "marin_centerline_alpha.png"
+
+[[step]]
+op = "interfoam.foil_polar"
+id = "amc_polar"
+preset = "amc-naca0009"
+reynolds = 1000000.0
+alphas_deg = [0.0, 2.0, 4.0, 6.0]
+cells_per_chord = 24.0
+transits = 5.0
+stretched = true
+turbulence = "sst"
+out = "amc_naca0009_re1e6.table.json"
+csv = "amc_naca0009_re1e6.csv"

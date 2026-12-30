@@ -9,11 +9,13 @@ summary: Steady potential-flow wave drag, vertical force and pitch moment of an 
 Computes the steady inviscid force on a hull that moves at constant speed through calm water and
 returns it as one number, `J = Rx + wFz*Fz + wMy*My`: wave-making drag `Rx`, vertical force `Fz`
 and pitch moment `My`. The hull is a two-level SDF brick cut into a fixed sigma grid (a grid whose
-layers stretch between the flat bottom and the moving free surface), so nothing is meshed. Both
-kernels are `@grad`: `run_grad` returns the derivative of `J` with respect to every input,
-including every SDF value of the hull and its pose. The kernels return only `J`; no wave field
-comes back. In Lam Studio the gradient is complete only for the Laplace kernel at present (see
-Pitfalls).
+layers stretch between the flat bottom and the moving free surface), so nothing is meshed. The two
+objective kernels (`hw_grad_laplace_drag_f64` and `hw_grad_steady_wave_drag_f64`) are `@grad`:
+`run_grad` returns the derivative of `J` with respect to every input, including every SDF value of
+the hull and its pose. A third forward kernel, `hw_steady_wave_fields_f64`, runs the same steady
+solve and returns the converged wave-surface/potential fields `((uFilled, phi3D), Vec3(Rx, Fz, My))`
+for visualization and multi-fidelity VOF warm-starting. In Lam Studio the gradient is complete only
+for the Laplace kernel at present (see Pitfalls).
 
 The model is nonlinear potential flow: no friction, no separation, no breaking waves. The hull is
 held at the sinkage and trim you give it. Choosing between the three related bundles:
@@ -435,8 +437,10 @@ resolution:
   shows where the objective wants the hull thinner or fuller.
 - `out_eta3D` and `out_phiS3D` from the Laplace kernel are `N`-value fields in grid order:
   `open_view_field(buffer=..., dims=[NX, NY, NZ], layout='xyz')`.
-- The converged wave field is not returned by this bundle. `hw_foiling_steady_2dof_diag_f64` in
-  `hullwave_grad_foiling` returns it for the free-floating case.
+- The converged wave field and 3D velocity potential `(uFilled, phi3D)` plus `(Rx, Fz, My)` are
+  returned directly by `hw_steady_wave_fields_f64`. Extract the `eta` channel (every even index of
+  `uFilled`) to view the free surface with `open_view_field(..., dims=[NX, NY], layout='xyz',
+  mode='heightfield3d')`, or inspect `phi3D` with `dims=[NX, NY, NZ]`.
 
 ## Pitfalls
 

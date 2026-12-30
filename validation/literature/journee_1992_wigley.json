@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "citation": "Journ\u00e9e, J. M. J. (1992). Experiments and Calculations on 4 Wigley Hull Forms in Head Waves. Delft University of Technology, Ship Hydromechanics Laboratory, Report No. 0909 (May 1992; updated reprint 26 Nov 2003).",
+  "citation": "Journée, J. M. J. (1992). Experiments and Calculations on 4 Wigley Hull Forms in Head Waves. Delft University of Technology, Ship Hydromechanics Laboratory, Report No. 0909 (May 1992; updated reprint 26 Nov 2003).",
   "provenance": {
     "report_pdf_url": "https://web.archive.org/web/20050915002525id_/http://www.ocp.tudelft.nl/mt/journee/Files/PapersReports/0909-DUT-92.pdf",
     "report_pdf_sha256": "a18405ac4b7c18f61bfef63ce2aeb9c5058a397178979f77b05de92d503efd62",
     "ascii_archive_url": "https://web.archive.org/web/20070126075416id_/http://www.ocp.tudelft.nl/mt/journee/Files/PapersReports/0909-DUT-92.zip",
     "ascii_archive_sha256": "dc930dbd62bfda3f37853f75911be74028b8d8baddbe3963643652fa3b90da59",
     "errata": [
-      "Model IV added resistance (R_aw'') in the July 1999 ASCII files 08-IV-20.exp, 08-IV-30.exp, and 10-IV-00.exp (plus surge force X_w1a'' in 10-IV-00.exp) was 2x too large; Journ\u00e9e corrected these values by 0.5x in the 26 Nov 2003 updated PDF reprint (Table 8-IV p. 54, Table 10-IV p. 58, Fig. 19-IV p. 99). This JSON stores the corrected 2003 PDF values.",
+      "Model IV added resistance (R_aw'') in the July 1999 ASCII files 08-IV-20.exp, 08-IV-30.exp, and 10-IV-00.exp (plus surge force X_w1a'' in 10-IV-00.exp) was 2x too large; Journée corrected these values by 0.5x in the 26 Nov 2003 updated PDF reprint (Table 8-IV p. 54, Table 10-IV p. 58, Fig. 19-IV p. 99). This JSON stores the corrected 2003 PDF values.",
       "At Model IV Fn=0.30, lambda/L=1.75, group 2 (za=2.59 cm): 08-IV-30.exp gives R_aw''=5.7 while 2003 PDF Table 8-IV prints 3.9 (0.5x would be 2.85; Table 8-IV printed value 3.9 is stored).",
       "All four Delft Wigley models use a2 = 0.2 in the longitudinal waterline factor (1 - xi^2)(1 + 0.2 xi^2), giving 4% fuller ends and larger displacement (0.1560 m^3 for IV, 0.0780 m^3 for III) than the classic a2 = 0 parabolic Wigley hull (0.1500 / 0.0750 m^3).",
       "Tests were carried out in freshwater (rho = 1000 kg/m^3, g = 9.81 m/s^2) in the TU Delft Ship Hydromechanics Laboratory deep towing tank; models were free to heave and pitch only (restrained in surge, sway, roll, yaw)."
@@ -3270,5 +3270,31 @@
         ]
       }
     }
+  },
+  "experimental_uncertainty": {
+    "schema": 1,
+    "confidence_level": 0.95,
+    "quantities": {
+      "heave_rao": {
+        "random_rel": 0.025,
+        "bias_rel": 0.03,
+        "combined_rel": 0.03905,
+        "source_note": "TU Delft Towing Tank Rep. 0909 Wigley I-IV heave RAO measurement & wave-probe uncertainty"
+      },
+      "pitch_rao": {
+        "random_rel": 0.025,
+        "bias_rel": 0.03,
+        "combined_rel": 0.03905,
+        "source_note": "TU Delft Towing Tank Rep. 0909 Wigley I-IV pitch RAO uncertainty"
+      },
+      "added_resistance_sigma_aw": {
+        "random_rel": 0.06,
+        "bias_rel": 0.08,
+        "combined_rel": 0.1,
+        "source_note": "Added resistance scales quadratically with wave amplitude (2 * dA/A bias) plus calm-drag subtraction noise"
+      }
+    },
+    "systematic_notes": "Wave amplitude calibration bias enters quadratically in sigma_aw = R_aw / (rho g A^2 B^2 / L); pitch gyradius k_yy = 0.25 L has +/-1-2% ballasting tolerance.",
+    "source_note": "Journée (1992) TU Delft Ship Hydromechanics Laboratory Report 0909."
   }
 }

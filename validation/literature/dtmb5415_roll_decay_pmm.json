@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "citation": "Multi-facility DTMB 5415 / 5512 6-DOF roll decay and SIMMAN 2008 captive PMM maneuvering compilation: (1) Irvine, M., Longo, J., & Stern, F. (2004, 25th ONR Symp. / G2010 Case 3.6), tabulated in Bekhit, A. & Popescu, F. (2021), JMSE 9(4):452; (2) Begovic, E., Day, A. H., Incecik, A., & Mancini, S. (2018), Ocean Engineering 162:209-223; (3) Benedetti, L. et al. (2006), INSEAN Tech. Rep. 14/06 (SIMMAN 2008, Model C. 2340); (4) M\u00f8lgaard, A. (2000), DMI/FORCE Rep. 2000071-1 (SIMMAN 2008, MARIN 7967).",
+  "citation": "Multi-facility DTMB 5415 / 5512 6-DOF roll decay and SIMMAN 2008 captive PMM maneuvering compilation: (1) Irvine, M., Longo, J., & Stern, F. (2004, 25th ONR Symp. / G2010 Case 3.6), tabulated in Bekhit, A. & Popescu, F. (2021), JMSE 9(4):452; (2) Begovic, E., Day, A. H., Incecik, A., & Mancini, S. (2018), Ocean Engineering 162:209-223; (3) Benedetti, L. et al. (2006), INSEAN Tech. Rep. 14/06 (SIMMAN 2008, Model C. 2340); (4) Mølgaard, A. (2000), DMI/FORCE Rep. 2000071-1 (SIMMAN 2008, MARIN 7967).",
   "provenance": {
     "license": "Published factual towing-tank data from SIMMAN 2008 public reports and open-access articles (CC-BY-4.0 / Strathprints / SIMMAN)",
     "sources": {
@@ -3208,5 +3208,34 @@
         "hc_log_dec_mean": 0.3096
       }
     ]
+  },
+  "experimental_uncertainty": {
+    "schema": 1,
+    "confidence_level": 0.95,
+    "quantities": {
+      "roll_period_s": {
+        "random_abs": 0.0328,
+        "bias_abs": 0.01,
+        "combined_abs": 0.03429,
+        "units": "s",
+        "n_replicates": 12,
+        "source_note": "Expanded 95% (2-sigma = 2 * 0.0164 s) repeatability across 12 repeated IIHR 5512 BH conditions (139-run archive) plus timing/ballast bias"
+      },
+      "roll_damping_zeta": {
+        "random_rel": 0.035,
+        "bias_rel": 0.04,
+        "combined_rel": 0.05315,
+        "n_replicates": 12,
+        "source_note": "IIHR 5512 139-run archive (max repeat SD hc = 0.00495) & Strathclyde Begovic (2017) >=2% decay uncertainty"
+      },
+      "static_drift_force": {
+        "random_rel": 0.015,
+        "bias_rel": 0.025,
+        "combined_rel": 0.02915,
+        "source_note": "INSEAN C.2340 SIMMAN 2008 captive static-drift FX/FY/MZ balance & drift-angle alignment uncertainty"
+      }
+    },
+    "systematic_notes": "Roll damping is highly sensitive to initial heel release transients, KG/GM measurement, and bilge-keel edge radius.",
+    "source_note": "Irvine et al. (2004) IIHR 5512 139-run archive; Begovic et al. (2017); Stern et al. (2011) SIMMAN 2008."
   }
 }

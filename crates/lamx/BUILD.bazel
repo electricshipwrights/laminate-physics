@@ -74,11 +74,18 @@ lam_py_binary(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "examples",
+    srcs = glob(["examples/*.workflow.toml"]),
+    visibility = ["//visibility:public"],
+)
+
 rust_test(
     name = "e2e_slice_test",
     size = "medium",
     srcs = ["tests/e2e_slice.rs"],
     data = [
+        ":examples",
         ":lamx",
         ":lamx_dist",
         "//lam_cad:fixtures",
@@ -115,6 +122,7 @@ rust_test(
     size = "medium",
     srcs = ["tests/e2e_slice.rs"],
     data = [
+        ":examples",
         ":lamx",
         ":lamx_dist",
         "//lam_cad:fixtures",

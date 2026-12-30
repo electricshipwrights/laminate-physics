@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, hydrostatics, GZ stability, nonlinear cut-cell hull wave drag, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll co-design, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless CFD/wave PNG & ParaView .vtr rendering, and Lam Studio 3D/2D views via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, 11 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -15,6 +15,7 @@ bazel run -c opt //:install_lamx -- --install-skill agents
 
 # Check active GPU/CPU backend, validation data discovery, ffmpeg & Lam Studio
 lamx doctor
+lamx doctor --strict          # exits non-zero if validation data is missing
 lamx --json doctor
 
 # Print or install this embedded SKILL.md from any directory (no repo checkout needed)
@@ -28,6 +29,7 @@ lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir
 lamx list                     # Domains, commands, and active GPU/CPU backend
 lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
+lamx run study.workflow.toml --dry-run   # Validate TOML syntax & $step_id types without running kernels
 ```
 
 ## 2. Preferred: Single-Process `workflow.toml` Co-Design Pipeline
@@ -93,6 +95,9 @@ TOML
 
 ```bash
 lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
+lamx --json hydro eval /tmp/study/hull.stl --cg-z 0.0 --heel-deg 10.0
+lamx --json hydro gz /tmp/study/hull.stl --disp 0.22 --lcg 0.0 --kg -0.05 --csv /tmp/study/gz.csv
+lamx --json hydro opt /tmp/study/hull.stl --cg-z 0.0 --check-fd -o /tmp/study/hull_opt.stl
 lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
 lamx --json hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --check-fd -o /tmp/study/wigley_opt.sdf
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
@@ -111,6 +116,7 @@ lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coo
 lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
 lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
 lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --layout split --slice-field u_mag --apng /tmp/study/tow_vel.apng --storyboard /tmp/study/tow_vel_sb.png
+# 11 native Rust validation suites (10 scorecard + standalone hydro_m1): strip, self_propulsion, hullwave_grad, hullwave_vlm_grad, hull_cad, prop_cad, m1, hullwave_vlm, solution_verification, mms_consistency, hydro_m1
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast

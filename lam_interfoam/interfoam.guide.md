@@ -617,9 +617,10 @@ plugin, so build your own: each step's note gives the rule and one cell.
 - **Resolution on foils.** In the validation study an H105 foil with a strut needed about 48
   cells per chord; at 16 and 32 cells its lift-to-drag ratio was roughly 50 % and 20 % low. That
   was measured on one foil only.
-- **Forces are `x` and `z` only.** There is no side force and no moment output.
-- **SST returns two buffers.** Pass `"out": {"out_0": <grid>, "out_1": <kw>}`. A `kw` buffer that
-  is replaced by a fresh zero buffer restarts the turbulence model from the free-stream value.
+- **2- vs. 6-component forces.** `if6*_two_phase_forces` return `(Fx, Fz)` only; use
+  `if6_sdf{,_stretched}_forces_moments` for full 6-DOF `(Fx, Fy, Fz, Mx, My, Mz)`.
+- **SST returns two buffers.** Pass `"out": {"out_0": <grid>, "out_1": <kw>}`; passing a fresh
+  zero `kw` resets turbulence to free-stream.
 - **Cavitation kernels on a free surface.** They treat `alpha = 0` as vapour that condenses when
   the pressure is above vapour pressure, so the air above a free surface turns into water. Use
   them only for a fully submerged body with no air in the grid.
