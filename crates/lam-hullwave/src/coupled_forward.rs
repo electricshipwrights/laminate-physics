@@ -778,6 +778,7 @@ struct CoupledWorkspace<'a> {
     roll_damp_lin: f64,
     roll_damp_quad: f64,
     transom_mode: TransomMode,
+    has_transom: bool,
     fade_dur: f64,
     superpose_waves: bool,
     yaw180: bool,
@@ -1036,6 +1037,38 @@ impl<'a> CoupledWorkspace<'a> {
             }
         }
         let nt = surf_tris.len();
+        let has_transom = if nt > 0 {
+            let mut x_lo_all = f64::INFINITY;
+            let mut x_hi_all = f64::NEG_INFINITY;
+            let mut tr_v_area = 0.0f64;
+            let aft_sign = if cfg.yaw180 { 1.0 } else { -1.0 };
+            let z_shift = rigid.cg0[2] - rigid.pivot[2];
+            for t in &surf_tris {
+                for v in [t.v0, t.v1, t.v2] {
+                    x_lo_all = x_lo_all.min(v.x as f64);
+                    x_hi_all = x_hi_all.max(v.x as f64);
+                }
+                if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.50 {
+                    let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64) + z_shift;
+                    if z_min_t < -1.0e-4 {
+                        let ax = (t.v1.x - t.v0.x) as f64;
+                        let ay = (t.v1.y - t.v0.y) as f64;
+                        let az = (t.v1.z - t.v0.z) as f64;
+                        let bx = (t.v2.x - t.v0.x) as f64;
+                        let by = (t.v2.y - t.v0.y) as f64;
+                        let bz = (t.v2.z - t.v0.z) as f64;
+                        let cx = ay * bz - az * by;
+                        let cy = az * bx - ax * bz;
+                        let cz = ax * by - ay * bx;
+                        tr_v_area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+                    }
+                }
+            }
+            let l_all = (x_hi_all - x_lo_all).max(1.0e-3);
+            tr_v_area > 2.5e-4 * l_all * l_all
+        } else {
+            false
+        };
         let nt2 = nt
             .checked_mul(2)
             .ok_or_else(|| format!("surface mesh too large for WLS buffers (nt={nt})"))?;
@@ -1220,6 +1253,7 @@ impl<'a> CoupledWorkspace<'a> {
             roll_damp_lin: cfg.roll_damp_lin,
             roll_damp_quad: cfg.roll_damp_quad,
             transom_mode: cfg.transom_mode,
+            has_transom,
             fade_dur: cfg.t_fade,
             superpose_waves: cfg.superpose_waves,
             yaw180: cfg.yaw180,
@@ -1518,7 +1552,7 @@ impl<'a> CoupledWorkspace<'a> {
             for (pt, vel) in pts.iter().zip(vel_io.iter_mut()) {
                 let px = pt.x as f64;
                 let py = pt.y as f64;
-                let pz = pt.z as f64;
+                let pz = (pt.z as f64).min(0.0);
                 let th = kx * px + ky * py + ph_base;
                 let ekz = (w.k * pz).exp();
                 let e2kzh = (-2.0 * w.k * (pz + self.h_depth)).exp();
@@ -1920,10 +1954,15 @@ impl<'a> CoupledWorkspace<'a> {
         if self.has_vlm {
             let bpanels = self.bvlm_panels.as_ref().unwrap();
             let q_vlm = unyaw_quat(s.q, self.yaw180);
+            let vlm_pivot = if self.yaw180 {
+                [-self.pivot[0], -self.pivot[1], self.pivot[2]]
+            } else {
+                self.pivot
+            };
             let bwp = self
                 .solver
                 .vlm_k
-                .hw_vlm_transform_f32(bpanels, vlm_v3(s.x_g), vlm_v3(self.pivot), vlm_quat(q_vlm))
+                .hw_vlm_transform_f32(bpanels, vlm_v3(s.x_g), vlm_v3(vlm_pivot), vlm_quat(q_vlm))
                 .map_err(|e| e.to_string())?;
             let wp_vec = bwp.to_vec();
             let pts: Vec<vlm::Vec3> = wp_vec.iter().map(|p| p.xc).collect();
@@ -1965,7 +2004,7 @@ impl<'a> CoupledWorkspace<'a> {
             let bcut_vlm = rt.buffer_from_slice(&cut_vlm_vec).map_err(|e| e.to_string())?;
 
             let mut bgam_final = None;
-            for it in 0..self.vlm_iters {
+            for _it in 0..self.vlm_iters {
                 let bgam = self
                     .solver
                     .vlm_k
@@ -2042,25 +2081,25 @@ impl<'a> CoupledWorkspace<'a> {
                 self.phi_s_r_warm.copy_from_slice(&phi_s_r);
                 self.vlm_phi_valid = true;
 
-                if it + 1 < self.vlm_iters {
-                    let bphi_cur = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
-                    buext = self
-                        .solver
-                        .vlm_k
-                        .hw_vlm_interp_grid_vel_f32(
-                            &bpts,
-                            &bphi_cur,
-                            &bps_r,
-                            1,
-                            &beta,
-                            &self.bx,
-                            &self.by,
-                            &self.bsig,
-                            self.h_depth as f32,
-                            dims_vlm,
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
+                // Always refresh external grid velocity u_r after the phi_r solve so
+                // hw_vlm_forces_f32 uses converged u_r rather than stale (it - 1) velocity.
+                let bphi_cur = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
+                buext = self
+                    .solver
+                    .vlm_k
+                    .hw_vlm_interp_grid_vel_f32(
+                        &bpts,
+                        &bphi_cur,
+                        &bps_r,
+                        1,
+                        &beta,
+                        &self.bx,
+                        &self.by,
+                        &self.bsig,
+                        self.h_depth as f32,
+                        dims_vlm,
+                    )
+                    .map_err(|e| e.to_string())?;
                 bgam_final = Some(bgam);
             }
             let bgam = bgam_final.unwrap();
@@ -2196,10 +2235,12 @@ impl<'a> CoupledWorkspace<'a> {
         }
         if self.has_vlm {
             if let Some(bwp) = &bwpanels_vlm {
+                // High-frequency free-surface condition psi_j = 0 on z = 0 requires anti-image
+                // (imageMode = +1, zImg = 0.0), avoiding 15-40% added-mass overestimate near FS.
                 let am_vlm = self
                     .solver
                     .vlm_k
-                    .hw_vlm_modal_added_mass_f32(bwp, vlm_v3(s.x_g), self.rho as f32, 0, 0.0)
+                    .hw_vlm_modal_added_mass_f32(bwp, vlm_v3(s.x_g), self.rho as f32, 1, 0.0)
                     .map_err(|e| e.to_string())?
                     .to_vec();
                 for i in 0..6 {
@@ -2442,16 +2483,29 @@ impl<'a> CoupledWorkspace<'a> {
                 TransomMode::Dry => (1.0, 1.0),
                 TransomMode::Wet => (0.0, 0.0),
                 TransomMode::Auto => {
-                    let hyd = self
-                        .solver
-                        .surf_k
-                        .hw_surf_hydrostatics_f32(bwet, surf_v3(s.x_g), self.rho as f32, self.grav as f32)
-                        .map_err(|e| e.to_string())?;
-                    if hyd.transomDepth > 1.0e-6 {
-                        (
-                            transom_dry_frac_doctors(u_spd + s.v_g[0], hyd.transomDepth as f64, self.grav),
-                            1.0,
-                        )
+                    if self.has_transom {
+                        let hyd = self
+                            .solver
+                            .surf_k
+                            .hw_surf_hydrostatics_f32(
+                                bwet,
+                                surf_v3(s.x_g),
+                                self.rho as f32,
+                                self.grav as f32,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        if hyd.transomDepth > 1.0e-6 {
+                            (
+                                transom_dry_frac_doctors(
+                                    u_spd + s.v_g[0],
+                                    hyd.transomDepth as f64,
+                                    self.grav,
+                                ),
+                                1.0,
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        }
                     } else {
                         (0.0, 0.0)
                     }
@@ -2484,15 +2538,52 @@ impl<'a> CoupledWorkspace<'a> {
                 bwake_vlm.as_ref(),
             )?;
             let bwls = rt.buffer_from_slice(&wls_vec).map_err(|e| e.to_string())?;
+            // 2nd-order harmonic WLS reconstruction of psi0 (matching PR #299 validate_hullwave_surface.py)
+            let bp0q = self
+                .solver
+                .surf_k
+                .hw_surf_psi0_wls_queries_f32(
+                    bwet,
+                    &bwls,
+                    u_spd as f32,
+                    u_dot as f32,
+                    surf_v3(s.v_g),
+                    surf_v3(s.omega),
+                    surf_v3(s.x_g),
+                )
+                .map_err(|e| e.to_string())?;
+            let bwls_p0 = self
+                .solver
+                .surf_k
+                .hw_wls_eval_f32(
+                    &bp0q,
+                    &bpsi0,
+                    &bcut_surf,
+                    &beta,
+                    &bpsi0_dir,
+                    &self.bx,
+                    &self.by,
+                    &self.bsig,
+                    self.bshape_r_surf.as_ref().unwrap(),
+                    self.bshape_a_surf.as_ref().unwrap(),
+                    self.h_depth as f32,
+                    self.radius_factor as f32,
+                    surf_v3(s.x_g),
+                    surf_v3(self.pivot),
+                    surf_quat(s.q),
+                    self.demihull_offset.abs() as f32,
+                    dims_surf,
+                )
+                .map_err(|e| e.to_string())?;
             let sfb = self
                 .solver
                 .surf_k
-                .hw_surf_forces_f32(
+                .hw_surf_forces_wls_psi0_f32(
                     bwet,
                     &bwls,
+                    &bwls_p0,
                     &bpsi0,
                     &bpsi0_dir,
-                    1,
                     &bcut_surf,
                     &beta,
                     &self.bx,
@@ -2824,13 +2915,18 @@ impl<'a> CoupledWorkspace<'a> {
             let bpanels = self.bvlm_panels.as_ref().unwrap();
             let bte = self.bvlm_te_idx.as_ref().unwrap();
             let q_vlm = unyaw_quat(self.state.q, self.yaw180);
+            let vlm_pivot = if self.yaw180 {
+                [-self.pivot[0], -self.pivot[1], self.pivot[2]]
+            } else {
+                self.pivot
+            };
             let bwp = self
                 .solver
                 .vlm_k
                 .hw_vlm_transform_f32(
                     bpanels,
                     vlm_v3(self.state.x_g),
-                    vlm_v3(self.pivot),
+                    vlm_v3(vlm_pivot),
                     vlm_quat(q_vlm),
                 )
                 .map_err(|e| e.to_string())?;
