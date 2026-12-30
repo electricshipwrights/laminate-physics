@@ -48,7 +48,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 2
+SCHEMA = 3
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
 _ARROW_RE = re.compile(r"\s*(?:->|>>)\s*(\S.*?)\s+(PASSED|FAILED)\b(.*)")
@@ -603,6 +603,10 @@ def result_problem(suite: Suite, meta: dict) -> str:
 
 def score_suite(suite: Suite, ctx: Ctx) -> dict:
     entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "vv": suite.vv, "script": f"scripts/{suite.script}"}
+    if suite.val_tier:
+        entry["val_tier"] = suite.val_tier
+    if suite.applications:
+        entry["applications"] = list(suite.applications)
     run_path = f"{RUNS_DIR}/{suite.id}.json"
     if not os.path.isfile(_abs(run_path)):
         return {**entry, "run": {"status": "not_run"}, "status_lines": {}, "checks": []}
@@ -636,11 +640,26 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     bad_vv = sorted({c.vv_category for c in checks if c.vv_category not in reg.VV_KINDS})
     if bad_vv:
         errors.append(f"unknown vv category: {', '.join(bad_vv)}")
+    bad_tier = sorted({c.val_tier for c in checks if c.val_tier and c.val_tier not in reg.VAL_TIERS})
+    if bad_tier:
+        errors.append(f"unknown val_tier: {', '.join(bad_tier)}")
+    missing_tier = sorted({c.id for c in checks if c.vv_category == reg.VV_VALIDATION and not (c.val_tier or suite.val_tier)})
+    if missing_tier:
+        errors.append(f"missing val_tier on empirical validation checks: {', '.join(missing_tier[:5])}")
+    stray_tier = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.val_tier})
+    if stray_tier:
+        errors.append(f"val_tier set on non-empirical checks: {', '.join(stray_tier[:5])}")
     if errors:
         prev = entry.get("extract_error")
         joined = "; ".join(errors)
         entry["extract_error"] = f"{prev}; {joined}" if prev else joined
-    entry["checks"] = [c.to_json() for c in checks]
+    serialized: list[dict] = []
+    for c in checks:
+        d = c.to_json()
+        if d["vv"] == reg.VV_VALIDATION and not d.get("val_tier") and suite.val_tier:
+            d["val_tier"] = suite.val_tier
+        serialized.append(d)
+    entry["checks"] = serialized
     return entry
 
 
@@ -665,6 +684,7 @@ def summarize(suites: list[dict]) -> dict:
     vv_by_solver: dict[str, dict] = {}
     verif_by_solver: dict[str, dict] = {}
     val_by_solver: dict[str, dict] = {}
+    val_by_tier: dict[str, dict] = {t: {"met": 0, "total": 0} for t in reg.VAL_TIERS}
     for s in suites:
         for c in s["checks"]:
             if c["status"] == "info":
@@ -691,6 +711,10 @@ def summarize(suites: list[dict]) -> dict:
                 ecell = val_by_solver.setdefault(solver, {"met": 0, "total": 0})
                 ecell["total"] += 1
                 ecell["met"] += met
+                tier = c.get("val_tier") or s.get("val_tier", "")
+                if tier in val_by_tier:
+                    val_by_tier[tier]["total"] += 1
+                    val_by_tier[tier]["met"] += met
 
     totals = {ref: {"met": 0, "total": 0} for ref in reg.REF_KINDS}
     for cells in by_solver.values():
@@ -713,11 +737,15 @@ def summarize(suites: list[dict]) -> dict:
     runs = [s["run"]["status"] for s in suites]
     statuses = ("ok", "failed", "timeout", "skipped", "not_run")
     suites_by_vv = {vv: {st: 0 for st in statuses} for vv in reg.VV_KINDS}
+    suites_by_val_tier = {t: {st: 0 for st in statuses} for t in reg.VAL_TIERS}
     for s in suites:
         svv = s.get("vv", reg.VV_CODE)
         st = s["run"]["status"]
         if svv in suites_by_vv and st in suites_by_vv[svv]:
             suites_by_vv[svv][st] += 1
+        stier = s.get("val_tier", "")
+        if svv == reg.VV_VALIDATION and stier in suites_by_val_tier and st in suites_by_val_tier[stier]:
+            suites_by_val_tier[stier][st] += 1
 
     return {
         "targets": totals,
@@ -725,9 +753,10 @@ def summarize(suites: list[dict]) -> dict:
         "targets_by_vv": totals_by_vv,
         "targets_by_vv_and_solver": vv_by_solver,
         "verification": {"totals": verif_totals, "by_solver": verif_by_solver},
-        "validation": {"total": totals_by_vv[reg.VV_VALIDATION], "by_solver": val_by_solver},
+        "validation": {"total": totals_by_vv[reg.VV_VALIDATION], "by_solver": val_by_solver, "by_tier": val_by_tier},
         "suites": {st: runs.count(st) for st in statuses},
         "suites_by_vv": suites_by_vv,
+        "suites_by_val_tier": suites_by_val_tier,
     }
 
 
@@ -1018,6 +1047,17 @@ def render(card: dict) -> str:
         add(f"| {reg.SOLVER_TITLE[solver]} | {cell['met']} / {cell['total']} |")
     add(f"| **All empirical validation** | **{val['total']['met']} / {val['total']['total']}** |")
     add("")
+    by_tier = val.get("by_tier", {})
+    svt = summary.get("suites_by_val_tier", {})
+    add("#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))")
+    add("")
+    add("| Validation tier | Suites | Lab / EFD targets met |")
+    add("|---|---|---:|")
+    for tier in reg.VAL_TIERS:
+        tcell = by_tier.get(tier, {"met": 0, "total": 0})
+        t_suites = _format_run_counts(svt.get(tier, {}))
+        add(f"| {reg.VAL_TIER_LABEL[tier]} | {t_suites} | {tcell['met']} / {tcell['total']} |")
+    add("")
     add(f"Empirical validation suites: {_format_run_counts(sbv[reg.VV_VALIDATION])}.")
     add("")
     add(f"All suites combined: {_format_run_counts(summary['suites'])}.")
@@ -1172,6 +1212,16 @@ def registry_problems() -> list[str]:
             problems.append(f"suite {s.id} has unknown solver group {s.solver}")
         if s.vv not in reg.VV_KINDS:
             problems.append(f"suite {s.id} has unknown vv category {s.vv}")
+        if s.vv == reg.VV_VALIDATION:
+            if s.val_tier not in reg.VAL_TIERS:
+                problems.append(f"empirical validation suite {s.id} must declare val_tier in {reg.VAL_TIERS}")
+            if not s.applications:
+                problems.append(f"empirical validation suite {s.id} must declare at least one application pyramid in applications")
+        elif s.val_tier and s.val_tier not in reg.VAL_TIERS:
+            problems.append(f"suite {s.id} has unknown val_tier {s.val_tier}")
+        for app in s.applications:
+            if app not in reg.APP_PYRAMIDS:
+                problems.append(f"suite {s.id} has unknown application pyramid {app}")
         if s.test_role not in reg.ROLE_KINDS:
             problems.append(f"suite {s.id} has unknown test_role {s.test_role}")
         if s.extract and not s.raw_path:
@@ -1302,8 +1352,9 @@ def cmd_list(args) -> int:
         if s.rust_suite:
             needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
+        vtier = reg.VAL_TIER_SHORT.get(s.val_tier, "-")
         print(
-            f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {reg.ROLE_SHORT[s.test_role]:11s} {s.tier:5s} {scored:12s} "
+            f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {reg.ROLE_SHORT[s.test_role]:11s} {vtier:10s} {s.tier:5s} {scored:12s} "
             f"scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else "")
         )
     print(f"\n{len(shown)}/{len(reg.SUITES)} suites shown; {len(reg.EXCLUDED)} runners excluded:")

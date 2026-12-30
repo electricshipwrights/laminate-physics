@@ -42,6 +42,15 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |
 | **All empirical validation** | **199 / 356** |
 
+#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
+
+| Validation tier | Suites | Lab / EFD targets met |
+|---|---|---:|
+| 1. Unit problems | 2 ran clean | 1 / 37 |
+| 2. Benchmark cases | 11 ran clean | 196 / 315 |
+| 3. Subsystem cases | 3 ran clean | 2 / 4 |
+| 4. Complete system | none | 0 / 0 |
+
 Empirical validation suites: 16 ran clean.
 
 All suites combined: 41 ran clean, 1 failed.

@@ -1,5 +1,5 @@
 {
- "schema": 2,
+ "schema": 3,
  "summary": {
   "targets": {
    "efd": {
@@ -337,6 +337,24 @@
      "met": 35,
      "total": 68
     }
+   },
+   "by_tier": {
+    "unit": {
+     "met": 1,
+     "total": 37
+    },
+    "benchmark": {
+     "met": 196,
+     "total": 315
+    },
+    "subsystem": {
+     "met": 2,
+     "total": 4
+    },
+    "system": {
+     "met": 0,
+     "total": 0
+    }
    }
   },
   "suites": {
@@ -363,6 +381,36 @@
    },
    "empirical_validation": {
     "ok": 16,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   }
+  },
+  "suites_by_val_tier": {
+   "unit": {
+    "ok": 2,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "benchmark": {
+    "ok": 11,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "subsystem": {
+    "ok": 3,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "system": {
+    "ok": 0,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -403,6 +451,12 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_suite.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T15:29:23Z",
@@ -436,7 +490,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.s175.vol",
@@ -468,7 +523,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.vol",
@@ -484,7 +540,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb",
@@ -497,7 +554,8 @@
      "reference": -0.03664,
      "error": -0.000328367,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel10",
@@ -510,7 +568,8 @@
      "reference": -0.0368,
      "error": -0.000166913,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel20",
@@ -523,7 +582,8 @@
      "reference": -0.03696,
      "error": 2.35944e-06,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel30",
@@ -536,7 +596,8 @@
      "reference": -0.03712,
      "error": 0.000190392,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.vol",
@@ -552,7 +613,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb",
@@ -565,7 +627,8 @@
      "reference": -0.0368,
      "error": -1.71438e-05,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel10",
@@ -578,7 +641,8 @@
      "reference": -0.03696,
      "error": 0.000144031,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel20",
@@ -591,7 +655,8 @@
      "reference": -0.03712,
      "error": 0.000311254,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel30",
@@ -604,7 +669,8 @@
      "reference": -0.03744,
      "error": 0.000655138,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.vol",
@@ -620,7 +686,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb",
@@ -633,7 +700,8 @@
      "reference": 0.00016,
      "error": -0.000521685,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel10",
@@ -646,7 +714,8 @@
      "reference": 0.0,
      "error": -0.000359665,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel20",
@@ -659,7 +728,8 @@
      "reference": -0.00016,
      "error": -0.000191466,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel30",
@@ -672,7 +742,8 @@
      "reference": -0.00032,
      "error": -6.88678e-06,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.vol",
@@ -688,7 +759,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb",
@@ -701,7 +773,8 @@
      "reference": -0.07984,
      "error": -0.000220586,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel10",
@@ -714,7 +787,8 @@
      "reference": -0.08,
      "error": -5.96495e-05,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel20",
@@ -727,7 +801,8 @@
      "reference": -0.08032,
      "error": 0.000270966,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel30",
@@ -740,7 +815,8 @@
      "reference": -0.08032,
      "error": 0.000308025,
      "units": "m",
-     "solver": "hydro"
+     "solver": "hydro",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0250",
@@ -750,7 +826,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.883116,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0267",
@@ -760,7 +837,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.918135,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0289",
@@ -770,7 +848,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.906233,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0316",
@@ -780,7 +859,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.908081,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0354",
@@ -790,7 +870,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.90465,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0408",
@@ -800,7 +881,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.859638,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0250",
@@ -815,7 +897,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0250",
@@ -827,7 +910,8 @@
      "measured": -1.69052,
      "reference": -2.0885,
      "error": 0.397985,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0250",
@@ -840,7 +924,8 @@
      "reference": 0.087909,
      "error": -0.0141241,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0280",
@@ -855,7 +940,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0280",
@@ -867,7 +953,8 @@
      "measured": -2.30303,
      "reference": -2.7798,
      "error": 0.476768,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0280",
@@ -880,7 +967,8 @@
      "reference": 0.062156,
      "error": -0.0301871,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0316",
@@ -895,7 +983,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0316",
@@ -907,7 +996,8 @@
      "measured": -2.98447,
      "reference": -3.6083,
      "error": 0.623828,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0316",
@@ -920,7 +1010,8 @@
      "reference": 0.072881,
      "error": 0.0188699,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0340",
@@ -935,7 +1026,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0340",
@@ -947,7 +1039,8 @@
      "measured": -3.48803,
      "reference": -4.268,
      "error": 0.779966,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0340",
@@ -960,7 +1053,8 @@
      "reference": 0.08589,
      "error": 0.0115644,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0300",
@@ -972,7 +1066,8 @@
      "measured": 1.87493,
      "reference": 3.76,
      "error": -0.501347,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0350",
@@ -984,7 +1079,8 @@
      "measured": 7.16004,
      "reference": 7.16,
      "error": 5.53289e-06,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0400",
@@ -996,7 +1092,8 @@
      "measured": 20.6711,
      "reference": 20.11,
      "error": 0.0279004,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0450",
@@ -1008,7 +1105,8 @@
      "measured": 43.7349,
      "reference": 49.49,
      "error": -0.116288,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.jbc.profile_r",
@@ -1018,7 +1116,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.88599,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0140",
@@ -1034,7 +1133,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0140",
@@ -1047,7 +1147,8 @@
      "reference": -0.0056,
      "error": 0.000651409,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0210",
@@ -1063,7 +1164,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0210",
@@ -1076,7 +1178,8 @@
      "reference": -0.0015,
      "error": -0.00996922,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0250",
@@ -1092,7 +1195,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0250",
@@ -1105,7 +1209,8 @@
      "reference": 0.0112,
      "error": -0.0177136,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0290",
@@ -1121,7 +1226,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0290",
@@ -1134,7 +1240,8 @@
      "reference": 0.0375,
      "error": -0.045251,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0360",
@@ -1150,7 +1257,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0360",
@@ -1163,7 +1271,8 @@
      "reference": 0.096,
      "error": 0.0568204,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0430",
@@ -1179,7 +1288,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0430",
@@ -1192,7 +1302,8 @@
      "reference": 0.5182,
      "error": 0.416044,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0530",
@@ -1208,7 +1319,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0530",
@@ -1221,7 +1333,8 @@
      "reference": 1.0342,
      "error": 0.463641,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0620",
@@ -1237,7 +1350,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0620",
@@ -1250,7 +1364,8 @@
      "reference": 1.164,
      "error": 0.376112,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0720",
@@ -1266,7 +1381,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0720",
@@ -1279,7 +1395,8 @@
      "reference": 1.1605,
      "error": 0.354094,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0830",
@@ -1295,7 +1412,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.trim.fn0830",
@@ -1308,7 +1426,8 @@
      "reference": 1.1134,
      "error": 0.463818,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0280",
@@ -1323,7 +1442,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0410",
@@ -1338,7 +1458,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0300",
@@ -1353,7 +1474,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0300",
@@ -1366,7 +1488,8 @@
      "reference": 4.256,
      "error": 0.312581,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0300",
@@ -1379,7 +1502,8 @@
      "reference": 0.25,
      "error": 0.0453824,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0450",
@@ -1394,7 +1518,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0450",
@@ -1407,7 +1532,8 @@
      "reference": 10.004,
      "error": 0.500549,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0450",
@@ -1420,7 +1546,8 @@
      "reference": 1.918,
      "error": -0.488145,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0500",
@@ -1435,7 +1562,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0500",
@@ -1448,7 +1576,8 @@
      "reference": 9.128,
      "error": 1.65667,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0500",
@@ -1461,7 +1590,8 @@
      "reference": 2.497,
      "error": -0.565846,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0600",
@@ -1476,7 +1606,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0600",
@@ -1489,7 +1620,8 @@
      "reference": 4.394,
      "error": 1.04846,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0600",
@@ -1502,7 +1634,8 @@
      "reference": 2.969,
      "error": -0.564038,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0800",
@@ -1517,7 +1650,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0800",
@@ -1530,7 +1664,8 @@
      "reference": -3.504,
      "error": 2.57447,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0800",
@@ -1543,7 +1678,8 @@
      "reference": 2.223,
      "error": -0.184284,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0300",
@@ -1558,7 +1694,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0300",
@@ -1571,7 +1708,8 @@
      "reference": 3.749,
      "error": 0.418534,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0300",
@@ -1584,7 +1722,8 @@
      "reference": 0.2,
      "error": 0.111728,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0450",
@@ -1599,7 +1738,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0450",
@@ -1612,7 +1752,8 @@
      "reference": 9.261,
      "error": -0.868063,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0450",
@@ -1625,7 +1766,8 @@
      "reference": 2.009,
      "error": -0.745875,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0500",
@@ -1640,7 +1782,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0500",
@@ -1653,7 +1796,8 @@
      "reference": 7.887,
      "error": 0.905649,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0500",
@@ -1666,7 +1810,8 @@
      "reference": 2.521,
      "error": -1.07164,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0600",
@@ -1681,7 +1826,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0600",
@@ -1694,7 +1840,8 @@
      "reference": 4.106,
      "error": 1.01093,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0600",
@@ -1707,7 +1854,8 @@
      "reference": 2.532,
      "error": -0.724985,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0800",
@@ -1722,7 +1870,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0800",
@@ -1735,7 +1884,8 @@
      "reference": 0.774,
      "error": -0.110271,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0800",
@@ -1748,7 +1898,8 @@
      "reference": 2.235,
      "error": -0.485818,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0300",
@@ -1763,7 +1914,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0300",
@@ -1776,7 +1928,8 @@
      "reference": 3.175,
      "error": 0.826753,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0300",
@@ -1789,7 +1942,8 @@
      "reference": 0.144,
      "error": 0.177533,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0450",
@@ -1804,7 +1958,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0450",
@@ -1817,7 +1972,8 @@
      "reference": 8.552,
      "error": -0.895098,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0450",
@@ -1830,7 +1986,8 @@
      "reference": 1.535,
      "error": -0.472641,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0500",
@@ -1845,7 +2002,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0500",
@@ -1858,7 +2016,8 @@
      "reference": 7.64,
      "error": 0.770678,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0500",
@@ -1871,7 +2030,8 @@
      "reference": 1.805,
      "error": -0.555316,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0600",
@@ -1886,7 +2046,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0600",
@@ -1899,7 +2060,8 @@
      "reference": 4.491,
      "error": 1.1243,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0600",
@@ -1912,7 +2074,8 @@
      "reference": 1.925,
      "error": -0.15853,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0800",
@@ -1927,7 +2090,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0800",
@@ -1940,7 +2104,8 @@
      "reference": 0.645,
      "error": 1.30096,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0800",
@@ -1953,7 +2118,8 @@
      "reference": 1.998,
      "error": -0.236509,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0300",
@@ -1968,7 +2134,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0300",
@@ -1981,7 +2148,8 @@
      "reference": 3.331,
      "error": 0.529252,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0300",
@@ -1994,7 +2162,8 @@
      "reference": 0.226,
      "error": 0.0787246,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0450",
@@ -2009,7 +2178,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0450",
@@ -2022,7 +2192,8 @@
      "reference": 8.078,
      "error": -0.744745,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0450",
@@ -2035,7 +2206,8 @@
      "reference": 1.45,
      "error": -0.466086,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0500",
@@ -2050,7 +2222,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0500",
@@ -2063,7 +2236,8 @@
      "reference": 7.346,
      "error": 0.996397,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0500",
@@ -2076,7 +2250,8 @@
      "reference": 1.754,
      "error": -0.565395,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0600",
@@ -2091,7 +2266,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0600",
@@ -2104,7 +2280,8 @@
      "reference": 4.928,
      "error": 0.985702,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0600",
@@ -2117,7 +2294,8 @@
      "reference": 2.037,
      "error": -0.268895,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0800",
@@ -2132,7 +2310,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0800",
@@ -2145,7 +2324,8 @@
      "reference": 0.836,
      "error": 1.81154,
      "units": "% T",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0800",
@@ -2158,7 +2338,8 @@
      "reference": 2.185,
      "error": -0.359556,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -2853,6 +3034,11 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_surface.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T02:22:03Z",
@@ -2949,7 +3135,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.captive.cw.fn0316",
@@ -2964,7 +3151,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.captive.cw.fn0408",
@@ -2979,7 +3167,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley_iv.l1p25.heave",
@@ -3024,7 +3213,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0250",
@@ -3039,7 +3229,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0300",
@@ -3054,7 +3245,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.trim.fn0300",
@@ -3067,7 +3259,8 @@
      "reference": 0.107,
      "error": 0.193675,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0350",
@@ -3082,7 +3275,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0400",
@@ -3097,7 +3291,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0450",
@@ -3112,7 +3307,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.trim.fn0450",
@@ -3125,7 +3321,8 @@
      "reference": 0.989,
      "error": 0.0554917,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0500",
@@ -3140,7 +3337,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.trim.fn0500",
@@ -3153,7 +3351,8 @@
      "reference": 1.717,
      "error": -0.338224,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0600",
@@ -3168,7 +3367,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.trim.fn0600",
@@ -3181,7 +3381,8 @@
      "reference": 1.846,
      "error": -0.184832,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.ct.fn0800",
@@ -3196,7 +3397,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "npl4b.trim.fn0800",
@@ -3209,7 +3411,8 @@
      "reference": 1.883,
      "error": -0.0780971,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -3245,6 +3448,11 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_seakeeping.py",
+   "val_tier": "subsystem",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T17:05:13Z",
@@ -3271,6 +3479,10 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_cad_seakeeping.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T21:14:23Z",
@@ -3304,7 +3516,8 @@
      "units": "s",
      "target_source": "scorecard_targets.period_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c1.heave",
@@ -3319,7 +3532,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c1.pitch",
@@ -3334,7 +3548,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c1.dct",
@@ -3349,7 +3564,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.heave",
@@ -3364,7 +3580,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.pitch",
@@ -3379,7 +3596,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.dct",
@@ -3394,7 +3612,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.heave",
@@ -3409,7 +3628,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.pitch",
@@ -3424,7 +3644,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.dct",
@@ -3439,7 +3660,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.heave",
@@ -3454,7 +3676,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.pitch",
@@ -3469,7 +3692,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.dct",
@@ -3484,7 +3708,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.heave",
@@ -3499,7 +3724,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.pitch",
@@ -3514,7 +3740,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.dct",
@@ -3529,7 +3756,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -3539,6 +3767,10 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_foiling_efd.py",
+   "val_tier": "subsystem",
+   "applications": [
+    "foiling_multihull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T15:21:32Z",
@@ -3632,6 +3864,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -3645,7 +3878,8 @@
      "reference": -0.221075,
      "error": 0.278975,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullvane.fn0327.hv3.drt",
@@ -3658,7 +3892,8 @@
      "reference": 5.42449,
      "error": -4.35462,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0327.hv3.trim",
@@ -3671,7 +3906,8 @@
      "reference": 0.3391,
      "error": 0.699331,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0327.hv7.drt",
@@ -3684,7 +3920,8 @@
      "reference": 11.5836,
      "error": -9.37095,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0327.hv7.trim",
@@ -3697,7 +3934,8 @@
      "reference": 0.4229,
      "error": 1.13034,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0457.hv0.rt",
@@ -3713,6 +3951,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -3726,7 +3965,8 @@
      "reference": -1.41894,
      "error": 0.161748,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullvane.fn0457.hv3.drt",
@@ -3739,7 +3979,8 @@
      "reference": -7.80593,
      "error": -12.8736,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0457.hv3.trim",
@@ -3752,7 +3993,8 @@
      "reference": -0.0756447,
      "error": 1.5778,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0457.hv7.drt",
@@ -3765,7 +4007,8 @@
      "reference": -2.1427,
      "error": -18.3832,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0457.hv7.trim",
@@ -3778,7 +4021,8 @@
      "reference": 0.195978,
      "error": 1.9158,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0588.hv0.rt",
@@ -3794,6 +4038,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -3807,7 +4052,8 @@
      "reference": -2.58051,
      "error": 0.781784,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullvane.fn0588.hv3.drt",
@@ -3820,7 +4066,8 @@
      "reference": -1.11037,
      "error": -2.91272,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0588.hv3.trim",
@@ -3833,7 +4080,8 @@
      "reference": -1.04575,
      "error": 2.64535,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0588.hv7.drt",
@@ -3846,7 +4094,8 @@
      "reference": 3.93518,
      "error": -7.78692,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0588.hv7.trim",
@@ -3859,7 +4108,8 @@
      "reference": -0.625611,
      "error": 3.93963,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0718.hv0.rt",
@@ -3875,6 +4125,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -3888,7 +4139,8 @@
      "reference": -2.14871,
      "error": 0.477705,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullvane.fn0718.hv3.drt",
@@ -3901,7 +4153,8 @@
      "reference": 5.22211,
      "error": 5.73694,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0718.hv3.trim",
@@ -3914,7 +4167,8 @@
      "reference": -0.562616,
      "error": 1.32209,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0718.hv7.drt",
@@ -3927,7 +4181,8 @@
      "reference": 9.24886,
      "error": 7.5708,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0718.hv7.trim",
@@ -3940,7 +4195,8 @@
      "reference": 0.0944371,
      "error": 2.87543,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0784.hv0.rt",
@@ -3956,6 +4212,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -3969,7 +4226,8 @@
      "reference": -1.90358,
      "error": 0.262704,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullvane.fn0784.hv3.drt",
@@ -3982,7 +4240,8 @@
      "reference": 3.00728,
      "error": 10.3287,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0784.hv3.trim",
@@ -3995,7 +4254,8 @@
      "reference": -0.265,
      "error": 0.944087,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0784.hv7.drt",
@@ -4008,7 +4268,8 @@
      "reference": 14.3822,
      "error": 5.63613,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.fn0784.hv7.trim",
@@ -4021,7 +4282,8 @@
      "reference": 0.4333,
      "error": 2.57992,
      "units": "deg",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv1.drt",
@@ -4034,7 +4296,8 @@
      "reference": -7.79862,
      "error": -14.2613,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv2.drt",
@@ -4047,7 +4310,8 @@
      "reference": -7.08505,
      "error": -14.2656,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv3.drt",
@@ -4060,7 +4324,8 @@
      "reference": -7.80593,
      "error": -12.8736,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv4.drt",
@@ -4073,7 +4338,8 @@
      "reference": -6.58834,
      "error": -12.8631,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv5.drt",
@@ -4086,7 +4352,8 @@
      "reference": -3.27753,
      "error": -18.9688,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv6.drt",
@@ -4099,7 +4366,8 @@
      "reference": -3.65446,
      "error": -17.7168,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv7.drt",
@@ -4112,7 +4380,8 @@
      "reference": -2.1427,
      "error": -18.3832,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     },
     {
      "id": "hullvane.hump.hv8.drt",
@@ -4125,7 +4394,8 @@
      "reference": -2.24713,
      "error": -17.1063,
      "units": "% pts",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "subsystem"
     }
    ]
   },
@@ -4135,6 +4405,10 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_roll_damping_and_hulme.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T22:44:36Z",
@@ -4213,6 +4487,10 @@
    "solver": "prop",
    "vv": "empirical_validation",
    "script": "scripts/validate_self_propulsion.py",
+   "val_tier": "subsystem",
+   "applications": [
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T06:05:54Z",
@@ -4246,7 +4524,8 @@
      "units": "rps",
      "target_source": "scorecard_targets.force_rel",
      "solver": "prop",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "subsystem"
     },
     {
      "id": "jbc15a.kt",
@@ -4261,7 +4540,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.force_rel",
      "solver": "prop",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "subsystem"
     },
     {
      "id": "disk.thrust",
@@ -4295,6 +4575,10 @@
    "solver": "strip",
    "vv": "empirical_validation",
    "script": "scripts/validate_seakeeping_strip.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T23:51:17Z",
@@ -4327,7 +4611,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l0p75.pitch",
@@ -4342,7 +4627,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l0p75.sigma_aw",
@@ -4357,7 +4643,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p00.heave",
@@ -4372,7 +4659,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p00.pitch",
@@ -4387,7 +4675,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p00.sigma_aw",
@@ -4402,7 +4691,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p25.heave",
@@ -4417,7 +4707,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p25.pitch",
@@ -4432,7 +4723,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p25.sigma_aw",
@@ -4447,7 +4739,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p35.heave",
@@ -4462,7 +4755,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p35.pitch",
@@ -4477,7 +4771,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p35.sigma_aw",
@@ -4492,7 +4787,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p50.heave",
@@ -4507,7 +4803,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p50.pitch",
@@ -4522,7 +4819,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p50.sigma_aw",
@@ -4537,7 +4835,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p75.heave",
@@ -4552,7 +4851,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p75.pitch",
@@ -4567,7 +4867,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l1p75.sigma_aw",
@@ -4582,7 +4883,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l2p00.heave",
@@ -4597,7 +4899,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l2p00.pitch",
@@ -4612,7 +4915,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wigley.l2p00.sigma_aw",
@@ -4627,7 +4931,8 @@
      "target": 0.2,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p00.heave",
@@ -4642,7 +4947,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p00.pitch",
@@ -4657,7 +4963,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p20.heave",
@@ -4672,7 +4979,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p20.pitch",
@@ -4687,7 +4995,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p50.heave",
@@ -4702,7 +5011,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p50.pitch",
@@ -4717,7 +5027,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "limit.beam_heave",
@@ -5055,6 +5366,10 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/run_interfoam_les_validation.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:17:23Z",
@@ -5096,7 +5411,8 @@
      "measured": 0.13567,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.sa_marin_h4_rmse_mm",
@@ -5108,7 +5424,8 @@
      "measured": 5.9,
      "target": 4.9,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.sa_marin_h2_rmse_mm",
@@ -5120,7 +5437,8 @@
      "measured": 15.0,
      "target": 12.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_stokes_amplitude_loss",
@@ -5144,7 +5462,8 @@
      "measured": 0.0849472,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_marin_h4_rmse_mm",
@@ -5156,7 +5475,8 @@
      "measured": 5.5,
      "target": 4.9,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_marin_h2_rmse_mm",
@@ -5168,7 +5488,8 @@
      "measured": 16.1,
      "target": 12.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_plic_stokes_amplitude_loss",
@@ -5192,7 +5513,8 @@
      "measured": 0.111999,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_plic_marin_h4_rmse_mm",
@@ -5204,7 +5526,8 @@
      "measured": 5.6,
      "target": 4.9,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "interfoam.les_plic_marin_h2_rmse_mm",
@@ -5216,7 +5539,8 @@
      "measured": 14.4,
      "target": 12.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -5226,6 +5550,10 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/run_interfoam_dambreak.py",
+   "val_tier": "unit",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T23:57:45Z",
@@ -5318,6 +5646,12 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/validate_viscous_hydrofoil.py",
+   "val_tier": "unit",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T19:06:46Z",
@@ -5348,7 +5682,8 @@
      "reference": 0.0,
      "error": 0.0,
      "variant": "LES",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca0012.c48.a0.les.cd",
@@ -5364,6 +5699,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5380,6 +5716,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5396,6 +5733,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5412,6 +5750,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5428,6 +5767,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5441,7 +5781,8 @@
      "reference": 0.0,
      "error": 0.0,
      "variant": "SA",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca0012.c48.a0.sa.cd",
@@ -5457,6 +5798,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5473,6 +5815,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5489,6 +5832,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5505,6 +5849,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5521,6 +5866,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5534,7 +5880,8 @@
      "reference": 0.0,
      "error": 0.0,
      "variant": "SST",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca0012.c48.a0.sst.cd",
@@ -5550,6 +5897,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5566,6 +5914,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5582,6 +5931,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5598,6 +5948,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5614,6 +5965,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5627,7 +5979,8 @@
      "reference": 0.05,
      "error": 0.00391,
      "variant": "LES",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca2412.c48.a-2.les.cd",
@@ -5643,6 +5996,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5659,6 +6013,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5675,6 +6030,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5691,6 +6047,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5707,6 +6064,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5723,6 +6081,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5739,6 +6098,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5752,7 +6112,8 @@
      "reference": 0.05,
      "error": 0.00177,
      "variant": "SA",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca2412.c48.a-2.sa.cd",
@@ -5768,6 +6129,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5784,6 +6146,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5800,6 +6163,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5816,6 +6180,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5832,6 +6197,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5848,6 +6214,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5864,6 +6231,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5877,7 +6245,8 @@
      "reference": 0.05,
      "error": 0.00086,
      "variant": "SST",
-     "solver": "interfoam"
+     "solver": "interfoam",
+     "val_tier": "unit"
     },
     {
      "id": "naca2412.c48.a-2.sst.cd",
@@ -5893,6 +6262,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5909,6 +6279,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5925,6 +6296,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5941,6 +6313,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5957,6 +6330,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5973,6 +6347,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -5989,6 +6364,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -6034,6 +6410,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6049,6 +6426,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6064,6 +6442,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6079,6 +6458,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6094,6 +6474,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6109,6 +6490,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6124,6 +6506,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6139,6 +6522,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6154,6 +6538,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<="
     },
     {
@@ -6239,6 +6624,11 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/validate_kw_sst.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:41:18Z",
@@ -6339,7 +6729,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.fy.sa",
@@ -6356,7 +6747,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.mz.sa",
@@ -6373,7 +6765,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.fx.sst",
@@ -6390,7 +6783,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.fy.sst",
@@ -6407,7 +6801,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.mz.sst",
@@ -6424,7 +6819,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -6671,6 +7067,12 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_viscous.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T19:31:23Z",
@@ -6721,7 +7123,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -6738,7 +7141,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -6755,7 +7159,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -6772,7 +7177,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -6789,7 +7195,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -6806,7 +7213,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -6823,7 +7231,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -6840,7 +7249,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -6857,7 +7267,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_cb060.rest_buoyancy",
@@ -6887,7 +7298,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn028.rt.les",
@@ -6904,7 +7316,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn028.rt.sst",
@@ -6921,7 +7334,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn028.rt.sst_plic",
@@ -6938,7 +7352,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn0316.rt.sa",
@@ -6955,7 +7370,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn0316.rt.les",
@@ -6972,7 +7388,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn0316.rt.sst",
@@ -6989,7 +7406,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_fn0316.rt.sst_plic",
@@ -7006,7 +7424,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs_sysser01.rest_buoyancy",
@@ -7036,7 +7455,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.les",
@@ -7053,7 +7473,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst",
@@ -7070,7 +7491,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst_plic",
@@ -7087,7 +7509,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sa",
@@ -7104,7 +7527,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.les",
@@ -7121,7 +7545,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst",
@@ -7138,7 +7563,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst_plic",
@@ -7155,7 +7581,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kcs.rest_buoyancy",
@@ -7185,7 +7612,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kcs_fn0260.rt.les",
@@ -7202,7 +7630,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst",
@@ -7219,7 +7648,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst_plic",
@@ -7236,7 +7666,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dtc.rest_buoyancy",
@@ -7266,7 +7697,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dtc_fn0218.rt.les",
@@ -7283,7 +7715,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst",
@@ -7300,7 +7733,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst_plic",
@@ -7317,7 +7751,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kvlcc2.rest_buoyancy",
@@ -7347,7 +7782,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.les",
@@ -7364,7 +7800,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst",
@@ -7381,7 +7818,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst_plic",
@@ -7398,7 +7836,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sa",
@@ -7415,7 +7854,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.les",
@@ -7432,7 +7872,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst",
@@ -7449,7 +7890,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst_plic",
@@ -7466,7 +7908,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_5365.rest_buoyancy",
@@ -7496,7 +7939,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.les",
@@ -7513,7 +7957,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.sst",
@@ -7530,7 +7975,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.sst_plic",
@@ -7547,7 +7993,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sa",
@@ -7564,7 +8011,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.les",
@@ -7581,7 +8029,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sst",
@@ -7598,7 +8047,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sst_plic",
@@ -7615,7 +8065,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sa",
@@ -7632,7 +8083,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.les",
@@ -7649,7 +8101,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sst",
@@ -7666,7 +8119,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sst_plic",
@@ -7683,7 +8137,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sa",
@@ -7700,7 +8155,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.les",
@@ -7717,7 +8173,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sst",
@@ -7734,7 +8191,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sst_plic",
@@ -7751,7 +8209,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sa",
@@ -7768,7 +8227,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.les",
@@ -7785,7 +8245,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sst",
@@ -7802,7 +8263,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sst_plic",
@@ -7819,7 +8281,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sa",
@@ -7836,7 +8299,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.les",
@@ -7853,7 +8317,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sst",
@@ -7870,7 +8335,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sst_plic",
@@ -7887,7 +8353,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b.rest_buoyancy",
@@ -7917,7 +8384,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.les",
@@ -7934,7 +8402,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst",
@@ -7951,7 +8420,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst_plic",
@@ -7968,7 +8438,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sa",
@@ -7985,7 +8456,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.les",
@@ -8002,7 +8474,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst",
@@ -8019,7 +8492,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst_plic",
@@ -8036,7 +8510,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sa",
@@ -8053,7 +8528,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.les",
@@ -8070,7 +8546,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst",
@@ -8087,7 +8564,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst_plic",
@@ -8104,7 +8582,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sa",
@@ -8121,7 +8600,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.les",
@@ -8138,7 +8618,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst",
@@ -8155,7 +8636,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst_plic",
@@ -8172,7 +8654,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415.rest_buoyancy",
@@ -8202,7 +8685,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.les",
@@ -8219,7 +8703,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst",
@@ -8236,7 +8721,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst_plic",
@@ -8253,7 +8739,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sa",
@@ -8270,7 +8757,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.les",
@@ -8287,7 +8775,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst",
@@ -8304,7 +8793,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst_plic",
@@ -8321,7 +8811,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wadlin.cl_ratio.h2p00",
@@ -8381,7 +8872,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.heave",
@@ -8396,7 +8888,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.pitch",
@@ -8411,7 +8904,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c2.dct",
@@ -8426,7 +8920,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.heave",
@@ -8441,7 +8936,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.pitch",
@@ -8456,7 +8952,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c3.dct",
@@ -8471,7 +8968,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.heave",
@@ -8486,7 +8984,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.pitch",
@@ -8501,7 +9000,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c4.dct",
@@ -8516,7 +9016,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.heave",
@@ -8531,7 +9032,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.pitch",
@@ -8546,7 +9048,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c5.dct",
@@ -8561,7 +9064,8 @@
      "target": 0.2,
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p0.heave",
@@ -8576,7 +9080,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p0.pitch",
@@ -8591,7 +9096,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p2.heave",
@@ -8606,7 +9112,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p2.pitch",
@@ -8621,7 +9128,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p5.heave",
@@ -8636,7 +9144,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "s175.l1p5.pitch",
@@ -8651,7 +9160,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.calm.r_over_delta",
@@ -8666,7 +9176,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.calm.trim",
@@ -8679,7 +9190,8 @@
      "reference": 4.0,
      "error": -2.60647,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l2.heave",
@@ -8694,7 +9206,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l2.pitch",
@@ -8709,7 +9222,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l2.rw",
@@ -8724,7 +9238,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l3.heave",
@@ -8739,7 +9254,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l3.pitch",
@@ -8754,7 +9270,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l3.rw",
@@ -8769,7 +9286,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l4.heave",
@@ -8784,7 +9302,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l4.pitch",
@@ -8799,7 +9318,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "fridsma.l4.rw",
@@ -8814,7 +9334,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     }
    ]
   },
@@ -8824,6 +9345,12 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_pass2.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:33:11Z",
@@ -8856,7 +9383,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a4",
@@ -8871,7 +9399,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a6",
@@ -8886,7 +9415,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a8",
@@ -8901,7 +9431,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a10",
@@ -8916,7 +9447,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a12",
@@ -8931,7 +9463,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.cl.a14",
@@ -8946,7 +9479,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.span_r.alpha4",
@@ -8956,7 +9490,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.991482,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.span_r.alpha8",
@@ -8966,7 +9501,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.995151,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "mcalister.span_r.alpha12",
@@ -8976,7 +9512,8 @@
      "vv": "empirical_validation",
      "kind": "rel",
      "measured": 0.99415,
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cl.d5",
@@ -8991,7 +9528,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cd.d5",
@@ -9006,7 +9544,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cl.d10",
@@ -9021,7 +9560,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cd.d10",
@@ -9036,7 +9576,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cl.d15",
@@ -9051,7 +9592,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cd.d15",
@@ -9066,7 +9608,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cl.d20",
@@ -9081,7 +9624,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "molland.cd.d20",
@@ -9096,7 +9640,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "ladson.cl_slope",
@@ -9111,6 +9656,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "val_tier": "unit",
      "op": "<="
     },
     {
@@ -9141,7 +9687,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.les",
@@ -9158,7 +9705,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst",
@@ -9175,7 +9723,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst_plic",
@@ -9192,7 +9741,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sa",
@@ -9209,7 +9759,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.les",
@@ -9226,7 +9777,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst",
@@ -9243,7 +9795,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst_plic",
@@ -9260,7 +9813,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1.rest_buoyancy",
@@ -9290,7 +9844,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.les",
@@ -9307,7 +9862,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst",
@@ -9324,7 +9880,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst_plic",
@@ -9341,7 +9898,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sa",
@@ -9358,7 +9916,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.les",
@@ -9375,7 +9934,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst",
@@ -9392,7 +9952,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst_plic",
@@ -9409,7 +9970,8 @@
      "variant": "SST + PLIC",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0138.fx",
@@ -9425,7 +9987,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0138.fy",
@@ -9441,7 +10004,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0138.mz",
@@ -9457,7 +10021,8 @@
      "units": "N·m",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.fx",
@@ -9473,7 +10038,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.fy",
@@ -9489,7 +10055,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.mz",
@@ -9505,7 +10072,8 @@
      "units": "N·m",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.fx",
@@ -9521,7 +10089,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.fy",
@@ -9537,7 +10106,8 @@
      "units": "N",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.mz",
@@ -9553,7 +10123,8 @@
      "units": "N·m",
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.roll.period",
@@ -9569,7 +10140,8 @@
      "units": "s",
      "target_source": "scorecard_targets.period_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.roll.zeta",
@@ -9581,7 +10153,8 @@
      "measured": 0.0288565,
      "reference": 0.0528138,
      "error": -0.453618,
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "onrt.heave",
@@ -9596,6 +10169,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
+     "val_tier": "subsystem",
      "op": "<="
     },
     {
@@ -9611,6 +10185,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
+     "val_tier": "subsystem",
      "op": "<="
     },
     {
@@ -9626,7 +10201,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -9639,7 +10215,8 @@
      "reference": 2.02863,
      "error": 0.20026,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p68.r_over_w",
@@ -9654,7 +10231,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -9667,7 +10245,8 @@
      "reference": 3.43677,
      "error": -2.57723,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p08.r_over_w",
@@ -9682,7 +10261,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -9695,7 +10275,8 @@
      "reference": 3.93481,
      "error": -3.28312,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p50.r_over_w",
@@ -9710,7 +10291,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -9723,7 +10305,8 @@
      "reference": 6.7769,
      "error": -5.87494,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p73.r_over_w",
@@ -9738,7 +10321,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -9751,7 +10335,8 @@
      "reference": 6.53742,
      "error": -5.52843,
      "units": "deg",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "val_tier": "benchmark"
     },
     {
      "id": "usna_n15.fx",
@@ -9772,6 +10357,11 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_stretched_grid.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:25:22Z",
@@ -9822,7 +10412,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -9839,7 +10430,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -9856,7 +10448,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -9873,7 +10466,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -9890,7 +10484,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -9907,7 +10502,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -9924,7 +10520,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -9941,7 +10538,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -9958,7 +10556,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -9973,7 +10572,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -9999,7 +10599,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -10025,7 +10626,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -10051,7 +10653,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -10077,7 +10680,8 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -10098,6 +10702,10 @@
    "solver": "seakeeping",
    "vv": "empirical_validation",
    "script": "scripts/validate_seakeeping_journee.py",
+   "val_tier": "benchmark",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T00:55:37Z",
@@ -10127,7 +10735,8 @@
      "measured": 0.0459016,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_00",
@@ -10139,7 +10748,8 @@
      "measured": 0.0749275,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_00",
@@ -10151,7 +10761,8 @@
      "measured": 0.00421875,
      "target": 0.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_1_25",
@@ -10163,7 +10774,8 @@
      "measured": 0.00224719,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_25",
@@ -10175,7 +10787,8 @@
      "measured": 0.0388571,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_25",
@@ -10187,7 +10800,8 @@
      "measured": 0.0190167,
      "target": 0.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_1_50",
@@ -10199,7 +10813,8 @@
      "measured": 0.0206452,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_50",
@@ -10211,7 +10826,8 @@
      "measured": 0.0828179,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_50",
@@ -10223,7 +10839,8 @@
      "measured": 0.0717727,
      "target": 0.2,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_2_00",
@@ -10235,7 +10852,8 @@
      "measured": 0.020625,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_2_00",
@@ -10247,7 +10865,8 @@
      "measured": 0.10806,
      "target": 0.1,
      "target_source": "future_phase_gates",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     }
    ]
   },

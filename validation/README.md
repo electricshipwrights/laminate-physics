@@ -45,6 +45,14 @@ Every suite and check in `scripts/scorecard_suites.py` is classified into one of
 
 Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines measure **code stability** against recorded baselines; accuracy targets in [`baselines.json`](baselines.json) (`future_phase_gates`, `scorecard_targets`) are **qualification goals** for engineering accuracy and are tracked separately in [`SCORECARD.md`](SCORECARD.md).
 
+### Application-Driven 4-Tier Validation Hierarchies & PIRT Tables
+
+While the web hub organizes benchmarks by solver capability (6 rungs), **predictive confidence** for engineering applications requires an application-driven **4-tier Validation Hierarchy** (*1. Unit Problems → 2. Benchmark Cases → 3. Subsystem Cases → 4. Complete System*) paired with **Phenomena Identification and Ranking Tables (PIRT)** (Oberkampf & Trucano 2002, §2.4, §4.2, Figs. 4 & 8–9). See [`VV_HIERARCHY.md`](VV_HIERARCHY.md) for:
+
+- Three application-driven validation pyramids (**High-Speed Foiling / Semi-Foiling Multihull**, **Displacement / Planing Monohull**, and **Self-Propelled Marine Vessel**).
+- Complete mapping of all **36** literature datasets ([`literature/CATALOG.md`](literature/CATALOG.md)) and all **6 rungs** to tiers (`unit`, `benchmark`, `subsystem`, `system`), tagged directly in `scripts/scorecard_suites.py` and summarized by tier in [`SCORECARD.md`](SCORECARD.md).
+- Per-application PIRT tables ranking coupled physical phenomena by predictive importance vs. current validation coverage to prioritize high-leverage validation gaps.
+
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
 Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:
