@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Phase 1 (M1) Literature & Closed-Form Analytic Hydrodynamic Validation Suite
-for Laminate v2 (`lam_kochin`, `lam_ad`, `lam_hydro`, `lam_froude`).
+for Laminate v2 (`lam_hydro`, plus archived opt-in `lam_froude`, `lam_kochin`, `lam_ad`).
 
 Validates compiled Laminate v2 kernels (64-bit C99 oracle + live Apple Silicon
 Metal `df64`/`f32` GPU) against:
@@ -26,9 +26,10 @@ Metal `df64`/`f32` GPU) against:
            gradient check on Thin Wigley panel mesh
 
 Usage:
-  python3 scripts/run_validation.py                        # C99 + Metal parity (all suites)
-  python3 scripts/run_validation.py --backend c            # 64-bit C99 oracle only
-  python3 scripts/run_validation.py --only analytic,hydro  # Targeted subset
+  python3 scripts/run_validation.py                   # C99 + Metal parity (active hydro suite)
+  python3 scripts/run_validation.py --backend c       # 64-bit C99 oracle only
+  python3 scripts/run_validation.py --only hydro      # Targeted active subset
+  python3 scripts/run_validation.py --include-archived  # Also run archived analytic/kochin/ad suites
 """
 from __future__ import annotations
 
@@ -431,7 +432,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict, inc
     for h in [0.05, 0.25, 1.0, 15.0]:
         b_ex, c_ex = exact_square_bc(h)
         vals = [0.0, 0.0, h] + geom_flat + [1.0]
-        r_c, f_c = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="c")
+        r_c, f_c = cache.run("archive/lam_froude/froude.lay", "f7_quad_1img", vals, backend="c")
         require(f_c == 0, f"A2 f7_quad_1img C99 fault=0x{f_c:x}")
         e_b = rel_err(r_c[0], b_ex)
         e_c = rel_err(r_c[1], c_ex)
@@ -440,7 +441,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict, inc
         else:
             max_far_c = max(max_far_c, e_b, e_c)
         if "metal" in backends:
-            r_m, f_m = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="metal")
+            r_m, f_m = cache.run("archive/lam_froude/froude.lay", "f7_quad_1img", vals, backend="metal")
             require(f_m == 0, f"A2 f7_quad_1img Metal fault=0x{f_m:x}")
             max_par_a2 = max(max_par_a2, max_vec_rel_err(r_m, r_c, 1e-10))
 
@@ -472,20 +473,20 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict, inc
     for bk in backends:
         tol_a3 = 1e-11 if bk == "c" else 5e-6
         # (1) Exact on-axis analytic rigid-lid (+1) and zero-potential (-1) image superposition
-        r_gnd, f1 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
-        r_fs, f2 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_gnd, f1 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_fs, f2 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
         err_gnd = max_vec_rel_err(r_gnd, ex_gnd, 1e-10)
         err_fs = max_vec_rel_err(r_fs, ex_fs, 1e-10)
         # (2) Off-axis free-surface boundary conditions on z = 0: phi_fs(z=0) == 0 and d(phi_gnd)/dz|_{z=0} == 0
-        r_fs_surf, f3 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, 0.0] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_fs_surf, f3 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, 0.0] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
         dz_bc = 1e-4 if bk == "c" else 2e-3
-        r_gp, f4 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, +dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
-        r_gm, f5 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, -dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_gp, f4 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, +dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_gm, f5 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, -dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
         err_fs_bc = max(abs(r_fs_surf[0]), abs(r_fs_surf[1]))
         err_gnd_neumann = max(abs(r_gp[0] - r_gm[0]), abs(r_gp[1] - r_gm[1])) / (2.0 * dz_bc)
         # (3) y-symmetry plane check on y = 0: ySym=True doubles the contribution of an off-centerline panel
-        r_ys1, f6 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 1.0, 0.0, 0.0], backend=bk)
-        r_ys0, f7 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 0.0, 0.0, 0.0], backend=bk)
+        r_ys1, f6 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 1.0, 0.0, 0.0], backend=bk)
+        r_ys0, f7 = cache.run("archive/lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 0.0, 0.0, 0.0], backend=bk)
         err_ysym = max_vec_rel_err(r_ys1, [2.0 * r_ys0[0], 2.0 * r_ys0[1]], 1e-10)
         tol_neumann = 1e-8 if bk == "c" else 2e-4
         ok_a3 = (
@@ -515,11 +516,11 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict, inc
     ]
     for name, pt, qv, cent, nrm, ar, dg in extreme_cases:
         vals = pt + [c for p in qv for c in p] + cent + nrm + [ar, dg, 1.0]
-        rc, fc = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="c")
+        rc, fc = cache.run("archive/lam_froude/froude.lay", "f7_quad_1img", vals, backend="c")
         ok = (fc == 0 and all(math.isfinite(x) for x in rc))
         par_str = ""
         if "metal" in backends:
-            rm, fm = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="metal")
+            rm, fm = cache.run("archive/lam_froude/froude.lay", "f7_quad_1img", vals, backend="metal")
             par = max_vec_rel_err(rm, rc, 1e-8)
             ok = ok and (fm == 0) and (par < 5e-5)
             par_str = f", metal_vs_c={par:.3e}"
@@ -997,13 +998,13 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run Laminate v2 Phase 1 (M1) hydrodynamic validation suite.")
     ap.add_argument("--backend", default="both", choices=["c", "metal", "both"], help="Backends to execute (default: both)")
-    ap.add_argument("--only", default="analytic,hydro", help="Comma-separated suites: analytic,hydro (archived opt-in: kochin,ad)")
-    ap.add_argument("--include-archived", action="store_true", help="Also run archived kochin and ad suites")
+    ap.add_argument("--only", default="hydro", help="Comma-separated suites: hydro (archived opt-in: analytic,kochin,ad)")
+    ap.add_argument("--include-archived", action="store_true", help="Also run archived analytic (lam_froude), kochin, and ad suites")
     args = ap.parse_args()
 
     suites = {s.strip() for s in args.only.split(",") if s.strip()}
     if args.include_archived:
-        suites |= {"kochin", "ad"}
+        suites |= {"analytic", "kochin", "ad"}
     backends = ["c", "metal"] if args.backend == "both" else [args.backend]
     lam_bin = find_lam_bin(ROOT)
     baselines = json.load(open(os.path.join(VAL_DIR, "baselines.json")))

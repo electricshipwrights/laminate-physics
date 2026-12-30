@@ -151,14 +151,14 @@ bazel-bin/crates/lamx/lamx validate all
 Each runner can also be called on its own:
 
 ```bash
-# Active Phase 1 (M1) validation (`analytic,hydro` default) on both 64-bit C99 oracle and live Apple Silicon Metal GPU
+# Active Phase 1 (M1) validation (`hydro` default) on both 64-bit C99 oracle and live Apple Silicon Metal GPU
 python3 scripts/run_validation.py
 
 # 64-bit C99 oracle only (e.g., headless/Linux CI)
 python3 scripts/run_validation.py --backend c
 
-# Run targeted active subset (`analytic,hydro`); opt into archived `kochin,ad` via `--include-archived`
-python3 scripts/run_validation.py --only analytic,hydro
+# Run targeted active subset (`hydro`); opt into archived `analytic,kochin,ad` via `--include-archived`
+python3 scripts/run_validation.py --only hydro
 python3 scripts/run_validation.py --include-archived
 
 # Formal Code Verification (A2: MMS for `interfoam` & `hullwave` + BC/symmetry/domain/shift consistency, 40/40 targets)
@@ -204,13 +204,10 @@ python3 scripts/gen_validation_meshes.py
 
 ## Phase 1 (M1) Verification Scorecard (`scripts/run_validation.py`, `lamx validate run hydro_m1`)
 
-Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 defaults to `analytic,hydro` (following PR #256's replacement of legacy 8-vertex `m1_hull_hydro_bml` with exact closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` and archiving of `lam_kochin` and `lam_ad`; historical `A1`, `K1–K4`, and `AD1` results are preserved under **Archived Solvers** below):
+Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 defaults to `hydro` (following PR #256's replacement of legacy 8-vertex `m1_hull_hydro_bml` with exact closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` and archiving of `lam_kochin`, `lam_ad`, and `lam_froude`; historical `A1–A4`, `K1–K4`, and `AD1` results are preserved under **Archived Solvers** below):
 
 | ID | Benchmark | Reference Type | Kernels | Accuracy / Gate Check (C99) | Metal vs C99 Parity (G2) |
 |---|---|---|---|---|---|
-| **A2** | Single-panel exact Hess–Smith / Katz–Plotkin square $B, C$ | Independent exact | `f7_quad_1img` | Near-field `7.45e-14` (`< 1e-11`); far-field `1.11e-3` (`< 2e-3`, $O(a^2/h^2)$ blend) | `5.74e-7` (`f32`) |
-| **A3** | Method-of-Images analytic BCs (rigid lid, $\phi=0$ free surface, $y$-symmetry) | Independent exact | `f2_katz_plotkin_4img` | On-axis lid `1.91e-16`, FS `1.46e-15`; off-axis $\phi_{\text{fs}}(0)=3.47\text{e-}18$, $\partial_z\phi_{\text{lid}}(0)=1.73\text{e-}14$, $y$-sym `0.00` | `f32` (`< 5e-6`) |
-| **A4** | Extreme G2 geometries (near-waterline, `AR=50` foil, transom corner) | Numerical robustness | `f7_quad_1img` | `fault = 0x0`, finite outputs | `1.08e-7`–`2.41e-6` (`f32`) |
 | **H1** | Analytical Wigley closed-mesh `SE(3)` hydrostatics ($V, z_{CB}, A_{wp}, BM_T, BM_L$, `81×24` / `40×16` closed `MeshTri`) | Independent exact (smooth analytical) | `hydro_mesh_eval` (`lam_hydro/hydrostatics.lay`) | Within `0.06%` on $V$, `0.015%` on $z_{CB}$, `0.033%` on $BM_L$, `0.016%` on $A_{wp}$ vs exact smooth Wigley (zero 8-vertex truncation) | `< 1e-12` (`df64`) |
 | **H2** | Scribanti (1904) wall-sided box barge ($V, z_{CB}, BM_T, BM_L, GZ(5^\circ\text{–}25^\circ)$) | Independent exact | `hydro_mesh_eval`, `hydro_mesh_gz_curve` | `0.00` (`hydro_mesh_eval`); `2.4e-16` (`hydro_mesh_gz_curve` GZ, gate `< 1e-4`) | `< 1e-12` (`df64`) |
 | **H3** | Southampton NPL 10-model series (`3b`–`6c`) $C_B$ & slenderness | Independent literature (Report 71) | `hydro_mesh_eval` | `0.045%` ($C_B$, gate `< 4%`), `0.30%` ($L/\nabla^{1/3}$, gate `< 1.5%`) | `df64` |
@@ -273,12 +270,12 @@ Live Apple Silicon Metal GPU & `@grad` validation benchmarks recorded in `valida
 
 ## Archived Solvers
 
-Five superseded solvers live under `archive/`: **`lam_rankine`**, **`lam_wave_ib`**, **`lam_urans`**, **`lam_kochin`**, and **`lam_ad`** (see [`AGENTS.md`](../AGENTS.md)). Their runners still work as historical opt-in records, but they are not part of the active scorecard, and the historical tables below are not re-measured.
+Six archived solvers live under `archive/`: **`lam_rankine`**, **`lam_wave_ib`**, **`lam_urans`**, **`lam_kochin`**, **`lam_ad`**, and **`lam_froude`** (plus `archive/stdlib/panels.{lam,lay}`; see [`AGENTS.md`](../AGENTS.md)). Their runners still work as historical opt-in records, but they are not part of the active scorecard, and the historical tables below are not re-measured.
 
 ```bash
-# Archived Phase 1 thin-ship Kochin & Kochin AD suites (`A1`, `K1–K4`, `AD1`)
+# Archived Phase 1 Froude panel, thin-ship Kochin & Kochin AD suites (`A1–A4`, `K1–K4`, `AD1`)
 python3 scripts/run_validation.py --include-archived
-python3 scripts/run_validation.py --only kochin,ad
+python3 scripts/run_validation.py --only analytic,kochin,ad
 
 # Phase 2 (M2) free-surface Rankine BEM and coupled sinkage-trim equilibrium (`future_phase_gates.M2_rankine_fs`, `m2_regression_bounds`)
 # Exit codes: 2 on regression vs recorded baseline bounds, 1 on roadmap-gate gap only, 0 on all pass
@@ -294,11 +291,14 @@ python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-b
 python3 scripts/validate_hummingbird.py --include-archived
 ```
 
-### Archived Phase 1 Thin-Ship Kochin & Reverse-AD Record (`lam_kochin`, `lam_ad`)
+### Archived Phase 1 Froude Panel, Thin-Ship Kochin & Reverse-AD Record (`lam_froude`, `lam_kochin`, `lam_ad`)
 
 | ID | Benchmark | Reference Type | Archived Kernels | Historical Result (C99) | Metal vs C99 Parity |
 |---|---|---|---|---|---|
 | **A1** | Single-panel exact Kochin Fourier–Laplace integral | Independent exact | `k1_quad_gauss9`, `k3_kochin_spectrum` | `3.25e-8` (gate `< 1e-7`, 3×3 GL order) | `1.22e-13` (`df64`) |
+| **A2** | Single-panel exact Hess–Smith / Katz–Plotkin square $B, C$ | Independent exact | `f7_quad_1img` (`archive/lam_froude`) | Near-field `7.45e-14` (`< 1e-11`); far-field `1.11e-3` (`< 2e-3`, $O(a^2/h^2)$ blend) | `5.74e-7` (`f32`) |
+| **A3** | Method-of-Images analytic BCs (rigid lid, $\phi=0$ free surface, $y$-symmetry) | Independent exact | `f2_katz_plotkin_4img` (`archive/lam_froude`) | On-axis lid `1.91e-16`, FS `1.46e-15`; off-axis $\phi_{\text{fs}}(0)=3.47\text{e-}18$, $\partial_z\phi_{\text{lid}}(0)=1.73\text{e-}14$, $y$-sym `0.00` | `f32` (`< 5e-6`) |
+| **A4** | Extreme G2 geometries (near-waterline, `AR=50` foil, transom corner) | Numerical robustness | `f7_quad_1img` (`archive/lam_froude`) | `fault = 0x0`, finite outputs | `1.08e-7`–`2.41e-6` (`f32`) |
 | **K1** | Thin Wigley ($B/L=0.02$) vs exact Michell (1898) integral (6 $F_n$) | Independent exact | `k1_quad_gauss9`, `k4_wave_resistance` | **`0.380%`** max (`-0.380%` to `+0.040%`, gate `<= 0.60%`) | `3.49e-14` (`df64`) |
 | **K2** | Standard Wigley ($L=2.5\text{ m}$) vs Kajitani et al. (1983) / ITTC | Port-regression vs Chine + EFD trend | `k1_quad_gauss9`, `k4_wave_resistance` | `1.062%` max vs Chine baseline (`<= 2.0%`); thin-ship EFD ratio `0.91–1.48×` | `3.79e-14` (`df64`) |
 | **K3** | Wigley Catamaran interference $\tau$ (Insel & Molland 1992 geometry, 15 cases) | Port-regression vs Chine | `k1_quad_gauss9`, `k4_wave_resistance` | `0.043%` max vs Chine baseline (`<= 0.50%`, all 15 match to 3 decimals) | `1.12e-14` (`df64`) |

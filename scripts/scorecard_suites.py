@@ -175,7 +175,6 @@ def vv_for_ref(ref: str) -> str:
 _SHARED = ("stdlib", "scripts/lam_sim.py", "laminate.toml")
 SOLVER_SOURCES = {
     "hydro": ("lam_hydro",),
-    "froude": ("lam_froude",),
     "hullwave": ("lam_hullwave", "lam_sdf_brick"),
     "hw_ad": ("lam_hullwave", "lam_hydro"),
     "prop": ("lam_hullwave",),
@@ -189,7 +188,6 @@ SOLVER_SOURCES = {
 }
 SOLVER_TITLE = {
     "hydro": "`lam_hydro` — hydrostatics",
-    "froude": "`lam_froude` — panel influence kernels",
     "hullwave": "`lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils",
     "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag, 6-DOF seakeeping and foil design",
     "prop": "`lam_hullwave` propeller and self-propulsion",
@@ -1799,16 +1797,15 @@ def uq_ensemble(raw: dict, ctx: Ctx) -> Iterator[Check]:
 _HULL_BRICKS = ("series60_cb060", "dsyhs_sysser01", "kcs", "dtc", "kvlcc2", "fridsma_a")
 
 SUITES: tuple[Suite, ...] = (
-    # --- Rung 1: hydrostatics and panel kernels ---------------------------------------------
+    # --- Rung 1: hydrostatics ---------------------------------------------------------------
     Suite(
         "m1",
-        "M1 analytic panel and hydrostatics gates",
-        "froude",
+        "M1 closed-mesh SE(3) hydrostatics gates",
+        "hydro",
         "run_validation.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
         vv=VV_CODE,
-        extra_sources=("lam_hydro",),
         rust_suite="m1",
     ),
     Suite(

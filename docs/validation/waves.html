@@ -39,16 +39,6 @@
 <div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / @grad / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
 <figure><h4>Raymarched live GPU solve: DTMB 5415 warship nonlinear Kelvin wake at Fn = 0.41</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_hullwave_dtmb5415.mp4" type="video/mp4"></video><figcaption>Steady nonlinear free surface and dry raked transom from <code>hullwave</code> (clipped-surface WLS + active-set Anderson, −1.56 cm squat, −0.54° trim, 100% ventilated transom), raymarched directly from the two-level <a href="../sdf-brick.html">SDF brick</a> on Metal GPU (4× SSAA, Beer–Lambert ocean shading).</figcaption>
 </figure>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_froude/froude.lay">froude</a></h3><p>Panel influence kernels with free-surface images. It produces matrices, not forces (frozen strong-sense specs <code>A2</code>/<code>A3</code>/<code>A4</code> in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a>).</p>
-<div class="scroll"><table class="t">
-<thead>
-<tr><th>Checked against</th><th>V&amp;V</th><th>Result</th><th>Target</th><th>Verdict</th>
-</tr></thead>
-<tbody>
-<tr><td>Square panel potential (Hess–Smith and Katz–Plotkin, exact; spec <code>A2</code>)</td><td><span class="vv vv-code">Code Verif.</span></td><td>Within 7×10<sup>−14</sup> near the panel, 0.11% far away</td><td>10<sup>−11</sup> near, 0.2% far</td><td><span class="s pass">✓ Meets all 2</span></td>
-</tr>
-</tbody></table></div>
-</article>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_steady.lay">hullwave</a></h3><p>Nonlinear potential flow on a surface-following grid around an <a href="../sdf-brick.html">SDF brick</a> hull, with a direct steady solver (0.2–0.4 s per speed on GPU at 40 mm), two grid wall methods (cut cells and ghost rows), and a newer GPU waterline-clipped surface quadrature with degree-3 harmonic WLS and a dry-transom boundary condition (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_surface.lay"><code>hullwave_surface.lay</code></a>) for real CAD hulls.</p>
 <div class="scroll"><table class="t">
 <thead>

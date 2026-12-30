@@ -657,8 +657,8 @@
  "suites": [
   {
    "id": "m1",
-   "title": "M1 analytic panel and hydrostatics gates",
-   "solver": "froude",
+   "title": "M1 closed-mesh SE(3) hydrostatics gates",
+   "solver": "hydro",
    "vv": "code_verification",
    "script": "scripts/run_validation.py",
    "run": {

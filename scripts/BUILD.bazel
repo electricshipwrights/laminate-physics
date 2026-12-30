@@ -23,8 +23,6 @@ filegroup(
 
 _ALL_CORPORA_LIBS = [
     "//stdlib:tests_lib",
-    "//lam_froude:froude_lib",
-    "//lam_froude:froude_stage1_lib",
     "//lam_hydro:hydrostatics_lib",
     "//lam_hydro:hull_roll_opt_lib",
     "//lam_hullwave:hullwave_lib",
@@ -49,8 +47,6 @@ _ALL_CORPORA_LIBS = [
 
 _ALL_PROBLEMS = [
     "//stdlib:problems.json",
-    "//lam_froude:problems.json",
-    "//lam_froude:problems_stage1.json",
     "//lam_hydro:problems.json",
     "//lam_cad:problems_hull_cad.json",
     "//lam_hydro:problems_hull_roll_opt.json",
@@ -363,38 +359,11 @@ lam_py_test(
         "//validation:all_data",
     ],
     lam_deps = [
-        "//lam_froude:froude_lib",
         "//lam_hydro:hydrostatics_lib",
     ],
     prebuilt = [
-        "//lam_froude:f2_katz_plotkin_4img_f64",
-        "//lam_froude:f7_quad_1img_f64",
         "//lam_hydro:hydro_mesh_eval_f64",
         "//lam_hydro:hydro_mesh_gz_curve_f64",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["validation", "c99"],
-)
-
-lam_py_test(
-    name = "verify_stage1_g7_test",
-    script = "verify_stage1_g7.py",
-    script_args = ["--backend", "c"],
-    data = [":all_scripts"],
-    lam_deps = [
-        "//lam_froude:froude_lib",
-        "//lam_froude:froude_stage1_lib",
-    ],
-    prebuilt = [
-        "//lam_froude:body_primal_far_4img_g7",
-        "//lam_froude:body_primal_near_pairs_g7",
-        "//lam_froude:body_dual3_far_4img_g7",
-        "//lam_froude:body_dual3_near_pairs_g7",
-        "//lam_froude:wake_primal_4img_g7",
-        "//lam_froude:wake_dual3_4img_g7",
-        "//lam_froude:f8_quad_1img_jac_f64",
-        "//lam_froude:f9_wake_1img_jac_f64",
     ],
     size = "large",
     timeout = "long",
@@ -511,12 +480,9 @@ lam_py_binary(
         "//validation:all_data",
     ],
     lam_deps = [
-        "//lam_froude:froude_lib",
         "//lam_hydro:hydrostatics_lib",
     ],
     prebuilt = [
-        "//lam_froude:f2_katz_plotkin_4img_f64",
-        "//lam_froude:f7_quad_1img_f64",
         "//lam_hydro:hydro_mesh_eval_f64",
         "//lam_hydro:hydro_mesh_gz_curve_f64",
     ],

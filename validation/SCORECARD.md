@@ -206,7 +206,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ### m1
 
-M1 analytic panel and hydrostatics gates. *(Primary category: **Code verification**)*
+M1 closed-mesh SE(3) hydrostatics gates. *(Primary category: **Code verification**)*
 
 `python3 scripts/run_validation.py`
 

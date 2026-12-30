@@ -216,14 +216,6 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         ("scripts/run_validation.py", "scripts/validate_hull_cad.py"),
         ("lam_hydro/problems.json", "lam_cad/problems_hull_cad.json", "lam_hydro/problems_hull_roll_opt.json", "scripts/test_hydro_p1_9.py"),
     ),
-    PipelineCombo(
-        "froude_panel_bem",
-        "lam_froude",
-        "Hess-Smith / Katz-Plotkin 3D constant-source & doublet panel influence BEM with method of images",
-        ("f2_katz_plotkin_4img", "f7_quad_1img"),
-        ("scripts/run_validation.py",),
-        ("lam_froude/problems.json",),
-    ),
 )
 
 _REQUIRED_SPEC_FIELDS = (

@@ -168,8 +168,8 @@ pub const SUITES: &[SuiteInfo] = &[
     },
     SuiteInfo {
         id: "m1",
-        title: "M1 analytic panel (lam_froude) & mesh SE(3) hydrostatics (Wigley, Scribanti, NPL R71)",
-        solver: "froude",
+        title: "M1 mesh SE(3) hydrostatics (Wigley, Scribanti, Southampton NPL R71)",
+        solver: "hydro",
         tier: "fast",
         supports_gpu_bench: true,
         default_result_path: None,

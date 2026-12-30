@@ -45,8 +45,6 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json"),
     ("lam_hydro", "hydrostatics.lay", "problems.json"),
     ("lam_cad", "hull_cad.lay", "problems_hull_cad.json"),
-    ("lam_froude", "froude.lay", "problems.json"),
-    ("lam_froude", "froude_stage1.lay", "problems_stage1.json"),
     ("lam_les", "les.lay", "problems.json"),
     ("lam_vof", "vof3d.lay", "problems.json"),
     ("lam_interfoam", "interfoam.lay", "problems.json"),
@@ -373,16 +371,6 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
         failures.append(f"scripts/run_validation.py --backend c (exit {r_val.returncode})")
     print()
 
-    print("=== validation: scripts/verify_stage1_g7.py --backend c ===")
-    r_g7 = subprocess.run(
-        [sys.executable, os.path.join(ROOT, "scripts", "verify_stage1_g7.py"), "--backend", "c"],
-        cwd=ROOT,
-        env=env,
-    )
-    if r_g7.returncode != 0:
-        failures.append(f"scripts/verify_stage1_g7.py --backend c (exit {r_g7.returncode})")
-    print()
-
     test_scripts = sorted(
         os.path.relpath(p, ROOT).replace(os.sep, "/")
         for p in glob.glob(os.path.join(ROOT, "scripts", "test_*.py"))
@@ -450,7 +438,7 @@ def main() -> int:
         "--full",
         dest="validate",
         action="store_true",
-        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, run_validation.py, verify_stage1_g7.py, and focused physics/M2 regression tests",
+        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, run_validation.py, and focused physics/tooling tests",
     )
     args = ap.parse_args()
 

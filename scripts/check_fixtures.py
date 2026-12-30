@@ -35,12 +35,6 @@ SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
     ("scripts/gen_stdlib_problems.py", (), "stdlib/problems.json", 1e-12),
     ("scripts/gen_lam_hydro.py", (), "lam_hydro/problems.json", 1e-12),
     ("scripts/gen_hull_roll_opt.py", ("--gen-fixtures",), "lam_hydro/problems_hull_roll_opt.json", 1e-12),
-    # Finite-difference reference generators amplify 1-ULP cross-platform libm differences
-    # (macOS arm64 vs Linux x86_64) by ~1 / (2 * eps_fd):
-    #   - gen_froude_problems.py (eps=1e-6 -> ~1e-10)
-    #   - gen_froude_stage1_problems.py (central-FD Dual2 -> ~3e-11)
-    ("scripts/gen_froude_problems.py", (), "lam_froude/problems.json", 1e-9),
-    ("scripts/gen_froude_stage1_problems.py", (), "lam_froude/problems_stage1.json", 1e-9),
     ("scripts/gen_lam_les.py", (), "lam_les/problems.json", 1e-12),
     ("scripts/gen_lam_vof.py", (), "lam_vof/problems.json", 1e-12),
     ("scripts/gen_lam_interfoam.py", (), "lam_interfoam/problems.json", 1e-12),

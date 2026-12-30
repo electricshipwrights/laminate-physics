@@ -3,7 +3,6 @@ package stdlib.tests
 
 import stdlib.core.*
 import stdlib.vec.*
-import stdlib.panels.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
 import stdlib.lbm.*
@@ -47,18 +46,6 @@ kernel def std5_waves_stokes(
   in5: ((F64, (F64, F64)), ((F64, (F64, F64)), ((F64, F64), (F64, F64)))),
 ): ((((Complex[F64], Complex[F64]), Complex[F64])), (F64, (F64, Complex[F64]))) = {
   evalStd5(in5)
-}
-
-case class Std6PanelQuery(
-  geom:   PanelGeomTuple[F64],
-  active: Bool,
-)
-
-@grad
-kernel def std6_panels_bem(
-  in6: ((Quad[Vec3[F64]], (Arr[GaussPt[F64], 9], F64)), ((Vec3[F64], Std6PanelQuery), F64)),
-): (Arr[QuadSample[F64], 9], (Complex[F64], F64)) = {
-  evalStd6(in6)
 }
 
 @grad

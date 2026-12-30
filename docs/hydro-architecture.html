@@ -1232,7 +1232,7 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/249">#249</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/251">#251</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/253">#253</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/259">#259</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/260">#260</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Formal separation of Code/Solution Verification from Empirical Validation: MMS &amp; consistency suite, 3-grid Roache GCI (<code>E<sub>4</sub></code>), active kernel SQE coverage matrix, and Oberkampf &amp; Trucano 4-tier Validation Hierarchies &amp; PIRT tables (<code>validation/VV_HIERARCHY.md</code>)</td>
-            <td><code>bazel/check_verification_coverage.py</code> (283/285 active kernels, 59/61 <code>@grad</code> CI, 16 pipelines, 10 strong-sense specs); <code>validate_mms_and_consistency.py</code>; <code>validate_solution_verification.py</code></td>
+            <td><code>bazel/check_verification_coverage.py</code> (263/265 active kernels, 54/56 <code>@grad</code> CI, 15 pipelines, 7 strong-sense specs); <code>validate_mms_and_consistency.py</code>; <code>validate_solution_verification.py</code></td>
           </tr>
           <tr>
             <td><strong>Phase 6 (Catamaran)</strong></td>
@@ -1288,7 +1288,7 @@ lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
       </div>
       <div>
         <h3>Continuous V&amp;V Verification &amp; Hierarchy Gates</h3>
-        <pre><code># Active kernel SQE matrix (283/285 kernels, 59/61 @grad CI, 16 pipelines, 10 specs)
+        <pre><code># Active kernel SQE matrix (263/265 kernels, 54/56 @grad CI, 15 pipelines, 7 specs)
 python3 bazel/check_verification_coverage.py
 
 # Code &amp; solution verification (MMS, BC/symmetry consistency, 3-grid Roache GCI)

@@ -43,12 +43,6 @@ lam_library(
 )
 
 lam_library(
-    name = "panels",
-    srcs = ["panels.lam", "panels.lay"],
-    deps = [":core", ":vec"],
-)
-
-lam_library(
     name = "turbulence",
     srcs = ["turbulence.lam"],
     deps = [":core", ":vec"],
@@ -105,7 +99,6 @@ lam_corpus(
         ":core",
         ":cutcell",
         ":lbm",
-        ":panels",
         ":rigid6dof",
         ":roll_damping",
         ":rootfind",

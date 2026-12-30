@@ -15,7 +15,6 @@ rust_library(
         "//crates/lam-opt:lam_opt",
         "//crates/lam-sdf:lam_sdf",
         "//crates/lam-seakeeping:lam_seakeeping",
-        "//lam_froude:froude_rust",
         "//lam_hullwave:hullwave_rk4_rust",
         "//lam_hullwave:hullwave_rust",
         "//lam_hullwave:hullwave_surface_rust",
