@@ -369,6 +369,175 @@ kernel def if1_plic_advect[N](
 }
 
 // ============================================================================
+// Balanced-Force CSF Surface Tension Kernels (Francois et al. 2006 / Popinet 2009)
+// ============================================================================
+
+// Computes 3D Height-Function + twice-smoothed VOF curvature `Complex(kappa, validMask)` per cell.
+kernel def if0_csf_curvature[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  dx:   F32,
+): Buf[Complex[F32], N] = {
+  val (alpha, fluidMask) = grid.view.map { c =>
+    (c._1._1.re, isFluidOf(c._1._2.im))
+  }.toBufs
+  csfCurvField(alpha, fluidMask, dims, dx)
+}
+
+// Balanced-force CSF pressure-Poisson RHS (`sigma = 0` is 0-ULP identical to `if3_prgh_rhs_init`).
+kernel def if3_prgh_rhs_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt) { (s, ks) => if3PrghRhsCsfCell(s, ks, cfg, sigma) }.toBuf
+}
+
+// Balanced-force CSF velocity projection (`sigma = 0` is 0-ULP identical to `if5_vel_correct`).
+kernel def if5_vel_correct_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt) { (s, ks) => if5VelCorrectCsfCell(s, ks, cfg, sigma) }.toBuf
+}
+
+// Coupled CFL-adaptive Zalesak-MULES/CICSAM VOF + balanced-force CSF velocity correction.
+// Uses the exact same `(curv, sigma)` capillary face force as `if3_prgh_rhs_csf` so static
+// constant-curvature drops hold Young-Laplace equilibrium to machine precision with zero
+// spurious currents (`sigma = 0` is 0-ULP identical to `if5_vof_vel_step`).
+kernel def if5_vof_vel_step_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val kRx = curv.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val kRy = curv.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val kRz = curv.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0) = View.map(grid, cRx, cRy, cRz, curv, kRx, kRy, kRz) {
+    (cl, crx, cry, crz, kl, krx, kry, krz) =>
+      (
+        ifEastOpenAndPhiCsf(cl, crx, kl, krx, 0, cfg, sigma),
+        ifEastOpenAndPhiCsf(cl, cry, kl, kry, 1, cfg, sigma),
+        ifEastOpenAndPhiCsf(cl, crz, kl, krz, 2, cfg, sigma),
+        cl._1._1.re,
+      )
+  }.toBufs
+  val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
+  val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val div = cicsamMulesDivFrozenScaled(aCur, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
+    View.map(grid, aCur, div) { (c, a, dtot) =>
+      ifAlphaSubstep(a, c._1._2.re, c._1._2.im, dtot)
+    }.toBuf
+  }
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt, aNewBuf) { (s, ks, aNew) =>
+    if5VofVelCombineCsfCell(s, ks, aNew, cfg, sigma)
+  }.toBuf
+}
+
+// Consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) + balanced-force CSF
+// Rhie-Chow face flux (`sigma = 0` is 0-ULP identical to `if1_plic_advect`).
+kernel def if1_plic_advect_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val uCap = 2.5 * dx / dt.max(1e-12)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  val gPres = View.map(gSt, kSt) { (s, ks) => ifPresCorrCsfCell(s, ks, cfg, sigma) }.toBuf
+  val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val kRx = curv.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val kRy = curv.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val kRz = curv.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, v0) = View.map(
+    grid, cRx, cRy, cRz, gPres, gRx, gRy, gRz, curv, kRx, kRy, kRz,
+  ) {
+    (c, crx, cry, crz, gc, grx, gry, grz, kc, krx, kry, krz) =>
+      (
+        ifEastOpenAndPhiRcCsf(c, crx, gc, grx, kc, krx, 0, cfg, sigma),
+        ifEastOpenAndPhiRcCsf(c, cry, gc, gry, kc, kry, 1, cfg, sigma),
+        ifEastOpenAndPhiRcCsf(c, crz, gc, grz, kc, krz, 2, cfg, sigma),
+        c._1._1.re,
+        c._2._1,
+      )
+  }.toBufs
+
+  val maxPhi = vofMaxPhiFull3(opPhiFullX, opPhiFullY, opPhiFullZ)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxPhi)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opPhiX, opPhiY, opPhiZ) = vofScaleOpPhiSub3(opPhiFullX, opPhiFullY, opPhiFullZ, invN)
+
+  val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (st, _) =>
+    val (aIn, vIn) = st
+    val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(aIn, vIn, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val (a1, v1) = View.map(grid, a1Raw, v1Raw) { (c, a, v) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+    val (a2Raw, v2Raw) = plicMomWeymouthYueStepOpenZyx(a1, v1, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    View.map(grid, a2Raw, v2Raw, v2Zm) { (c, a, v, vzm) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+  }
+  View.map(grid, curv, aEnd, vEnd) { (c, kc, aNew, vNew) =>
+    val bc = c._1._2.im
+    val nuT = c._1._1.im
+    val pOld = c._2._2.x
+    if (bc <= -0.5) {
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
+    } else {
+      val aOld = c._1._1.re
+      val rhoOld = rhoOf(aOld)
+      val csfShift = if (sigma > 0.0 && kc.im > 0.5) sigma * kc.re * (aNew - aOld) else 0.0
+      val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re + csfShift
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
+    }
+  }.toBuf
+}
+
+// ============================================================================
 // SDF Cut-Cell + Shared Spalding (1961) Wall-Modelled interFoam Pipeline
 // ============================================================================
 
@@ -2154,6 +2323,59 @@ kernel def if2_sdf_mom_sst_predict[N](
   }.toBufs
 }
 
+// Opt-in wall-modeled intermittency (`aux_trans = Complex(gamma, theta^2)`) transition extension
+// for uniform-grid SDF `k-omega SST` (Issue #255). Reduces bit-identically (0-ULP) to
+// `if2_sdf_mom_sst_predict` when `tuInf <= 0.0`.
+kernel def if2_sdf_mom_sst_trans_predict[N](
+  grid:      Buf[IfSdfCell, N],
+  kw:        Buf[Complex[F32], N],
+  aux_trans: Buf[Complex[F32], N],
+  dims:      (I32, I32, I32),
+  cfg:       IfCfg,
+  tuInf:     F32,
+): (Buf[IfSdfCell, N], Buf[Complex[F32], N], Buf[Complex[F32], N]) = {
+  val dx = cfg._1.im
+  val gcibmView = ifSdfGcibmPrepView(grid, dims, dx, true)
+  val zeroGt = Complex(0.0, 0.0)
+  View.map(
+    0 until N,
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    aux_trans.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+    gcibmView,
+  ) { (idx, s1, kw1, gt1, n2, gcibm) =>
+    val c = s1.c
+    val (((nHat, (dArea, _)), (uRefSp, _)), _) = gcibm
+    val (gtUpWall, rUpWall) = if (tuInf > 0.0 && dArea > 0.0 && sdfIsFluid(c) && c._1._1._1.re >= 0.5) {
+      val (offUp, rUp) = ifSdfTransUpwindOff(uRefSp, nHat, dx, dx, dx, dx, dx, dx)
+      if (rUp > 0.0) {
+        val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, offUp)
+        val c110 = if (needXY) grid(idx110) else c
+        val c101 = if (needXZ) grid(idx101) else c
+        val c011 = if (needYZ) grid(idx011) else c
+        val c111 = if (needXYZ) grid(idx111) else c
+        val gt110 = if (needXY) aux_trans(idx110) else zeroGt
+        val gt101 = if (needXZ) aux_trans(idx101) else zeroGt
+        val gt011 = if (needYZ) aux_trans(idx011) else zeroGt
+        val gt111 = if (needXYZ) aux_trans(idx111) else zeroGt
+        val gtUp = ifSdfInterpGt8Cells(
+          c, s1.xm, s1.xp, s1.ym, s1.yp, s1.zm, s1.zp,
+          c110, c101, c011, c111,
+          gt1, gt110, gt101, gt011, gt111,
+          offUp,
+        )
+        (gtUp, rUp)
+      } else {
+        (zeroGt, 0.0)
+      }
+    } else {
+      (zeroGt, 0.0)
+    }
+    if2SdfMomSstTransCell(s1, kw1, gt1, gtUpWall, rUpWall, n2, gcibm, cfg, tuInf)
+  }.toBufs
+}
+
 kernel def if3_sdf_prgh_rhs_init[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2470,6 +2692,79 @@ kernel def if6_sdf_forces_moments[N](
       (zeroV3, false)
     }
     if6SdfWrenchCell(s, pos, ((nHat, dArea), probe), apC, apZ, cfg, xRef)
+  }.fold(zero8) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// Transition-consistent uniform-grid force diagnostic (`if6` counterpart to
+// `if2_sdf_mom_sst_trans_predict`, preserving exact Newton's 3rd law parity).
+// `transCfg = Complex(tuInf, shearOnly)` where `shearOnly > 0.5` returns wall-shear forces only
+// without mutating `p_rgh` (preserving exact `grad(p_rgh)` / `lambda_theta`).
+kernel def if6_sdf_two_phase_forces_trans[N](
+  grid:      Buf[IfSdfCell, N],
+  aux_trans: Buf[Complex[F32], N],
+  dims:      (I32, I32, I32),
+  cfg:       IfCfg,
+  transCfg:  Complex[F32],
+): IfDiag6 = {
+  val dx = cfg._1.im
+  val apBuf = if6SdfApBuf(grid, dims, dx)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phi2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  View.map(0 until N, grid.stencil6(dims, Halo.Periodic), aux_trans, phi2, apBuf, apZp) { (idx, s, gtVal, p2, apC, apZ) =>
+    val c = s.c
+    val (nHat, (dArea, anyCut)) = ifSdfGcibmGeom(s, p2, dx)
+    val probe = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, nHat)
+      val c110 = if (needXY) grid(idx110) else c
+      val c101 = if (needXZ) grid(idx101) else c
+      val c011 = if (needYZ) grid(idx011) else c
+      val c111 = if (needXYZ) grid(idx111) else c
+      ifSdfInterpFluid8Cells(s, c110, c101, c011, c111, nHat)
+    } else {
+      (zeroV3, false)
+    }
+    if6SdfForceTransCell(s, ((nHat, dArea), probe), apC, apZ, cfg, gtVal, transCfg)
+  }.fold(zero6) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// Transition-consistent uniform-grid 6-DOF force + moment wrench (`if6` counterpart to
+// `if2_sdf_mom_sst_trans_predict`, preserving exact Newton's 3rd law parity).
+kernel def if6_sdf_forces_moments_trans[N](
+  grid:       Buf[IfSdfCell, N],
+  aux_trans:  Buf[Complex[F32], N],
+  dims:       (I32, I32, I32),
+  cfg:        IfCfg,
+  gridOrigin: Vec3[F32],
+  xRef:       Vec3[F32],
+  transCfg:   Complex[F32],
+): IfWrench8 = {
+  val dx = cfg._1.im
+  val apBuf = if6SdfApBuf(grid, dims, dx)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phi2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  val pts = ifGridPtsView[N](dims, gridOrigin, dx)
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val zero8: IfWrench8 = (Complex(0.0, 0.0), (zeroV3, zeroV3))
+  View.map(0 until N, grid.stencil6(dims, Halo.Periodic), aux_trans, pts, phi2, apBuf, apZp) { (idx, s, gtVal, pos, p2, apC, apZ) =>
+    val c = s.c
+    val (nHat, (dArea, anyCut)) = ifSdfGcibmGeom(s, p2, dx)
+    val probe = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, nHat)
+      val c110 = if (needXY) grid(idx110) else c
+      val c101 = if (needXZ) grid(idx101) else c
+      val c011 = if (needYZ) grid(idx011) else c
+      val c111 = if (needXYZ) grid(idx111) else c
+      ifSdfInterpFluid8Cells(s, c110, c101, c011, c111, nHat)
+    } else {
+      (zeroV3, false)
+    }
+    if6SdfWrenchCellWithTrans(s, pos, ((nHat, dArea), probe), apC, apZ, cfg, xRef, gtVal, transCfg)
   }.fold(zero8) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
@@ -3643,6 +3938,65 @@ kernel def if2_sdf_stretched_mom_sst_predict[N](
   }.toBufs
 }
 
+// Opt-in wall-modeled intermittency (`aux_trans = Complex(gamma, theta^2)`) transition extension
+// for stretched-grid SDF `k-omega SST` (Issue #255). Reduces bit-identically (0-ULP) to
+// `if2_sdf_stretched_mom_sst_predict` when `tuInf <= 0.0`.
+kernel def if2_sdf_stretched_mom_sst_trans_predict[N](
+  grid:      Buf[IfSdfSCell, N],
+  kw:        Buf[Complex[F32], N],
+  aux_trans: Buf[Complex[F32], N],
+  dims:      (I32, I32, I32),
+  cfg:       IfCfg,
+  tuInf:     F32,
+): (Buf[IfSdfSCell, N], Buf[Complex[F32], N], Buf[Complex[F32], N]) = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
+  val zeroGt = Complex(0.0, 0.0)
+  View.map(
+    0 until N,
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    aux_trans.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+    gcibmView,
+  ) { (idx, s1, kw1, gt1, n2, gcibm) =>
+    val c = s1.c._1
+    val dC = s1.c._2
+    val (((nHat, (dArea, _)), (uRefSp, _)), _) = gcibm
+    val (gtUpWall, rUpWall) = if (tuInf > 0.0 && dArea > 0.0 && sdfIsFluid(c) && c._1._1._1.re >= 0.5) {
+      val distXm = cutFaceDist(s1.xm._2.x, dC.x)
+      val distXp = cutFaceDist(dC.x, s1.xp._2.x)
+      val distYm = cutFaceDist(s1.ym._2.y, dC.y)
+      val distYp = cutFaceDist(dC.y, s1.yp._2.y)
+      val distZm = cutFaceDist(s1.zm._2.z, dC.z)
+      val distZp = cutFaceDist(dC.z, s1.zp._2.z)
+      val (offUp, rUp) = ifSdfTransUpwindOff(uRefSp, nHat, distXm, distXp, distYm, distYp, distZm, distZp)
+      if (rUp > 0.0) {
+        val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, offUp)
+        val c110 = if (needXY) grid(idx110)._1 else c
+        val c101 = if (needXZ) grid(idx101)._1 else c
+        val c011 = if (needYZ) grid(idx011)._1 else c
+        val c111 = if (needXYZ) grid(idx111)._1 else c
+        val gt110 = if (needXY) aux_trans(idx110) else zeroGt
+        val gt101 = if (needXZ) aux_trans(idx101) else zeroGt
+        val gt011 = if (needYZ) aux_trans(idx011) else zeroGt
+        val gt111 = if (needXYZ) aux_trans(idx111) else zeroGt
+        val gtUp = ifSdfInterpGt8Cells(
+          c, s1.xm._1, s1.xp._1, s1.ym._1, s1.yp._1, s1.zm._1, s1.zp._1,
+          c110, c101, c011, c111,
+          gt1, gt110, gt101, gt011, gt111,
+          offUp,
+        )
+        (gtUp, rUp)
+      } else {
+        (zeroGt, 0.0)
+      }
+    } else {
+      (zeroGt, 0.0)
+    }
+    if2SdfStretchedMomSstTransCell(s1, kw1, gt1, gtUpWall, rUpWall, n2, gcibm, cfg, tuInf)
+  }.toBufs
+}
+
 // Viscous + Menter (2003) k-omega SST + GCIBM wall-shear predictor (NO velocity advection),
 // paired with start-of-step consistent mass-momentum PLIC in `if1_sdf_stretched_plic_advect`.
 kernel def if2_sdf_stretched_mom_sst_visc[N](
@@ -4260,6 +4614,435 @@ kernel def if6_sdf_stretched_forces_moments[N](
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
 }
+
+// Opt-in Townsend (1961) / Mellor (1966) / Stratford (1959) pressure-gradient-aware Spalding wall-law
+// k-omega SST momentum predictor on rectilinear stretched grids (`IfSdfSCell`).
+// Uses open-face hydrostatic-balanced `alphaP = apgScale * (grad(p) - rho*g) . tHat / rho` identically
+// with `if6_sdf_stretched_forces_moments_apg` (exact Newton's 3rd law). `apgScale <= 0.0` gives 0-ULP
+// parity with stock `if2_sdf_stretched_mom_sst_predict`.
+kernel def if2_sdf_stretched_mom_sst_apg_predict[N](
+  grid:     Buf[IfSdfSCell, N],
+  kw:       Buf[Complex[F32], N],
+  dims:     (I32, I32, I32),
+  cfg:      IfCfg,
+  apgScale: F32,
+): (Buf[IfSdfSCell, N], Buf[Complex[F32], N]) = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+    gcibmView,
+  ) { (s1, kw1, n2, gcibm) =>
+    if2SdfStretchedMomSstCellCore(s1, kw1, n2, gcibm, cfg, false, apgScale)
+  }.toBufs
+}
+
+// Opt-in 3D two-phase hydrodynamic wrench paired with `if2_sdf_stretched_mom_sst_apg_predict`
+// (exact Newton's 3rd law wall-shear parity; 0-ULP parity with stock `if6_sdf_stretched_forces_moments`
+// when `apgScale <= 0.0`).
+kernel def if6_sdf_stretched_forces_moments_apg[N](
+  grid:     Buf[IfSdfSCell, N],
+  pos:      Buf[Vec3[F32], N],
+  dims:     (I32, I32, I32),
+  cfg:      IfCfg,
+  xRef:     Vec3[F32],
+  apgScale: F32,
+): IfWrench8 = {
+  val _ = cfg
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val apBuf = if6SdfStretchedApBuf(grid, dims)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val zero8: IfWrench8 = (Complex(0.0, 0.0), (zeroV3, zeroV3))
+  View.map(0 until N, gSt, pos, phi2, apBuf, apZp) { (idx, s, pCell, p2, apC, apZ) =>
+    val c = s.c._1
+    val dC = s.c._2
+    val (nHat, (dArea, anyCut)) = ifSdfStretchedGcibmGeom(s, p2)
+    val wallInfo = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+      val dXm = cutFaceDist(s.xm._2.x, dC.x).max(1.0e-12)
+      val dXp = cutFaceDist(dC.x, s.xp._2.x).max(1.0e-12)
+      val dYm = cutFaceDist(s.ym._2.y, dC.y).max(1.0e-12)
+      val dYp = cutFaceDist(dC.y, s.yp._2.y).max(1.0e-12)
+      val dZm = cutFaceDist(s.zm._2.z, dC.z).max(1.0e-12)
+      val dZp = cutFaceDist(dC.z, s.zp._2.z).max(1.0e-12)
+      val dNorm = cutWallNormalWidth(nHat, dC).max(cutCellMinWidth(dC))
+      val px = nHat.x * dNorm
+      val py = nHat.y * dNorm
+      val pz = nHat.z * dNorm
+      val off = Vec3(
+        (px / select(px >= 0.0, dXp, dXm)).clamp(-1.0, 1.0),
+        (py / select(py >= 0.0, dYp, dYm)).clamp(-1.0, 1.0),
+        (pz / select(pz >= 0.0, dZp, dZm)).clamp(-1.0, 1.0),
+      )
+      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
+      val c110 = if (needXY) grid(idx110)._1 else c
+      val c101 = if (needXZ) grid(idx101)._1 else c
+      val c011 = if (needYZ) grid(idx011)._1 else c
+      val c111 = if (needXYZ) grid(idx111)._1 else c
+      val (uRef, hasNb) = ifSdfStretchedInterpFluid8Cells(s, c110, c101, c011, c111, off)
+      ((nHat, dArea), (uRef, hasNb))
+    } else {
+      ((zeroV3, 0.0), (zeroV3, false))
+    }
+    if6SdfStretchedWrenchCellCore(s, pCell, wallInfo, apC, apZ, xRef, apgScale)
+  }.fold(zero8) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// Transition-consistent stretched-grid force diagnostic (`if6` counterpart to
+// `if2_sdf_stretched_mom_sst_trans_predict`, preserving exact Newton's 3rd law parity).
+// `transCfg = Complex(tuInf, shearOnly)` where `shearOnly > 0.5` returns wall-shear forces only
+// without mutating `p_rgh` (preserving exact `grad(p_rgh)` / `lambda_theta`).
+kernel def if6_sdf_stretched_two_phase_forces_trans[N](
+  grid:      Buf[IfSdfSCell, N],
+  aux_trans: Buf[Complex[F32], N],
+  dims:      (I32, I32, I32),
+  cfg:       IfCfg,
+  transCfg:  Complex[F32],
+): IfDiag6 = {
+  val _ = cfg
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val apBuf = if6SdfStretchedApBuf(grid, dims)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  View.map(0 until N, gSt, aux_trans, phi2, apBuf, apZp) { (idx, s, gtVal, p2, apC, apZ) =>
+    val c = s.c._1
+    val dC = s.c._2
+    val (nHat, (dArea, anyCut)) = ifSdfStretchedGcibmGeom(s, p2)
+    val wallInfo = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+      val dXm = cutFaceDist(s.xm._2.x, dC.x).max(1.0e-12)
+      val dXp = cutFaceDist(dC.x, s.xp._2.x).max(1.0e-12)
+      val dYm = cutFaceDist(s.ym._2.y, dC.y).max(1.0e-12)
+      val dYp = cutFaceDist(dC.y, s.yp._2.y).max(1.0e-12)
+      val dZm = cutFaceDist(s.zm._2.z, dC.z).max(1.0e-12)
+      val dZp = cutFaceDist(dC.z, s.zp._2.z).max(1.0e-12)
+      val dNorm = cutWallNormalWidth(nHat, dC).max(cutCellMinWidth(dC))
+      val px = nHat.x * dNorm
+      val py = nHat.y * dNorm
+      val pz = nHat.z * dNorm
+      val off = Vec3(
+        (px / select(px >= 0.0, dXp, dXm)).clamp(-1.0, 1.0),
+        (py / select(py >= 0.0, dYp, dYm)).clamp(-1.0, 1.0),
+        (pz / select(pz >= 0.0, dZp, dZm)).clamp(-1.0, 1.0),
+      )
+      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
+      val c110 = if (needXY) grid(idx110)._1 else c
+      val c101 = if (needXZ) grid(idx101)._1 else c
+      val c011 = if (needYZ) grid(idx011)._1 else c
+      val c111 = if (needXYZ) grid(idx111)._1 else c
+      val (uRef, hasNb) = ifSdfStretchedInterpFluid8Cells(s, c110, c101, c011, c111, off)
+      ((nHat, dArea), (uRef, hasNb))
+    } else {
+      ((zeroV3, 0.0), (zeroV3, false))
+    }
+    if6SdfStretchedForceTransCell(s, wallInfo, apC, apZ, gtVal, transCfg)
+  }.fold(zero6) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// Transition-consistent stretched-grid 6-DOF force + moment wrench (`if6` counterpart to
+// `if2_sdf_stretched_mom_sst_trans_predict`, preserving exact Newton's 3rd law parity).
+kernel def if6_sdf_stretched_forces_moments_trans[N](
+  grid:      Buf[IfSdfSCell, N],
+  aux_trans: Buf[Complex[F32], N],
+  pos:       Buf[Vec3[F32], N],
+  dims:      (I32, I32, I32),
+  cfg:       IfCfg,
+  xRef:      Vec3[F32],
+  transCfg:  Complex[F32],
+): IfWrench8 = {
+  val _ = cfg
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val apBuf = if6SdfStretchedApBuf(grid, dims)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val zero8: IfWrench8 = (Complex(0.0, 0.0), (zeroV3, zeroV3))
+  View.map(0 until N, gSt, aux_trans, pos, phi2, apBuf, apZp) { (idx, s, gtVal, pCell, p2, apC, apZ) =>
+    val c = s.c._1
+    val dC = s.c._2
+    val (nHat, (dArea, anyCut)) = ifSdfStretchedGcibmGeom(s, p2)
+    val wallInfo = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+      val dXm = cutFaceDist(s.xm._2.x, dC.x).max(1.0e-12)
+      val dXp = cutFaceDist(dC.x, s.xp._2.x).max(1.0e-12)
+      val dYm = cutFaceDist(s.ym._2.y, dC.y).max(1.0e-12)
+      val dYp = cutFaceDist(dC.y, s.yp._2.y).max(1.0e-12)
+      val dZm = cutFaceDist(s.zm._2.z, dC.z).max(1.0e-12)
+      val dZp = cutFaceDist(dC.z, s.zp._2.z).max(1.0e-12)
+      val dNorm = cutWallNormalWidth(nHat, dC).max(cutCellMinWidth(dC))
+      val px = nHat.x * dNorm
+      val py = nHat.y * dNorm
+      val pz = nHat.z * dNorm
+      val off = Vec3(
+        (px / select(px >= 0.0, dXp, dXm)).clamp(-1.0, 1.0),
+        (py / select(py >= 0.0, dYp, dYm)).clamp(-1.0, 1.0),
+        (pz / select(pz >= 0.0, dZp, dZm)).clamp(-1.0, 1.0),
+      )
+      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
+      val c110 = if (needXY) grid(idx110)._1 else c
+      val c101 = if (needXZ) grid(idx101)._1 else c
+      val c011 = if (needYZ) grid(idx011)._1 else c
+      val c111 = if (needXYZ) grid(idx111)._1 else c
+      val (uRef, hasNb) = ifSdfStretchedInterpFluid8Cells(s, c110, c101, c011, c111, off)
+      ((nHat, dArea), (uRef, hasNb))
+    } else {
+      ((zeroV3, 0.0), (zeroV3, false))
+    }
+    if6SdfStretchedWrenchCellWithTrans(s, pCell, wallInfo, apC, apZ, xRef, gtVal, transCfg)
+  }.fold(zero8) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// ============================================================================
+// Rectilinear Stretched-Grid Schnerr-Sauer (2001) Cavitation + Reboud (1998) Damping
+// ============================================================================
+
+// Stretched-grid Menter (2003) k-omega SST + Reboud (1998) density-ratio eddy-viscosity damping
+// (`0-ULP` identical to `if2_sdf_stretched_mom_sst_predict` when `cV <= 0 && cC <= 0`).
+kernel def if2_sdf_stretched_mom_sst_cav_predict[N](
+  grid: Buf[IfSdfSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): (Buf[IfSdfSCell, N], Buf[Complex[F32], N]) = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+    gcibmView,
+  ) { (s1, kw1, n2, gcibm) =>
+    if2SdfStretchedMomSstCavCell(s1, kw1, n2, gcibm, cfg, cav)
+  }.toBufs
+}
+
+// Stretched-grid 5-level Exact-Galerkin MG pressure projection with implicit SPD Schnerr-Sauer
+// Robin cavitation coupling (`0-ULP` identical to `if4_sdf_stretched_prgh_mg` when disabled).
+kernel def if4_sdf_stretched_prgh_mg_cav[N, N1, N2, N3, N4](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[IfSdfSCell, N] = {
+  val dxRef = cfg._1.im
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val (active, betaX, betaY, betaZ, diagExtra, bCavBuf) = grid.stencil6(dims, Halo.Periodic).map { s =>
+    val c = s.c._1
+    val dC = s.c._2
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c)
+    val openC = c._2._2._2
+    val ax = dC.y * dC.z
+    val ay = dC.x * dC.z
+    val az = dC.x * dC.y
+    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
+    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
+    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
+    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
+    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
+    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
+    val bx = Complex(
+      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
+      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
+    )
+    val by = Complex(
+      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
+      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
+    )
+    val bz = Complex(
+      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
+      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
+    )
+    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, bFaceSum, cfg, cav)
+    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+  }.toBufs
+  val (b0, p0) = View.map(grid, active, bCavBuf) { (sc, ac, bCav) =>
+    val c = sc._1
+    ((-c._2._2._1.z + bCav) * ac, c._2._2._1.x * ac)
+  }.toBufs
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  View.map(grid, pSolved, active) { (sc, pSol, ac) =>
+    val c = sc._1
+    ((c._1, (c._2._1, (Vec3(pSol * ac, c._2._2._1.x, c._2._2._1.z), c._2._2._2))), sc._2)
+  }.toBuf
+}
+
+// Stretched-grid 8-level FV MG-PCG pressure projection with implicit SPD Schnerr-Sauer Robin
+// cavitation coupling (`0-ULP` identical to `if4_sdf_stretched_prgh_poisson_pcg` when disabled).
+kernel def if4_sdf_stretched_prgh_poisson_pcg_cav[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): Buf[IfSdfSCell, N] = {
+  val dxRef = cfg._1.im
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  val (active, betaX, betaY, betaZ, diagExtra, bCavBuf) = grid.stencil6(dims, Halo.Periodic).map { s =>
+    val c = s.c._1
+    val dC = s.c._2
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c)
+    val openC = c._2._2._2
+    val ax = dC.y * dC.z
+    val ay = dC.x * dC.z
+    val az = dC.x * dC.y
+    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
+    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
+    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
+    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
+    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
+    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
+    val bx = Complex(
+      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
+      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
+    )
+    val by = Complex(
+      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
+      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
+    )
+    val bz = Complex(
+      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
+      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
+    )
+    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
+    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, bFaceSum, cfg, cav)
+    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+  }.toBufs
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val (rhsRaw, pInit) = View.map(grid, bCavBuf) { (sc, bCav) =>
+    val c = sc._1
+    (-c._2._2._1.z + bCav, c._2._2._1.x)
+  }.toBufs
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  View.map(grid, pSolved) { (sc, pNext) =>
+    val c = sc._1
+    ((c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2))), sc._2)
+  }.toBuf
+}
+
+// Stretched-grid coupled conservative VOF (adaptive-CFL volumetric-flux Zalesak-MULES + 3D CICSAM)
+// + implicit bounded Schnerr-Sauer phase change + matched stretched velocity correction.
+kernel def if5_sdf_stretched_cav_vof_vel_step[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): Buf[IfSdfSCell, N] = {
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val useCav = cav._2._1.re > 0.0 || cav._2._1.im > 0.0
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opQX, opQY, opQZ, a0, volCell, dxyzBuf, bodyCut) = gSt.map { s =>
+    val cL = s.c._1
+    val dL = s.c._2
+    val actL = sdfActVof(cL)
+    val aL = cL._1._1._1.re
+    val gzL = cL._1._1._2.re
+    val vL = cL._2._1
+    val pL = cL._2._2._1.x
+    val opC = cL._2._2._2
+
+    val cX = s.xp._1
+    val opX = actL * sdfActVof(cX) * select(opC.x > 0.0, 1.0, 0.0)
+    val qX = if (opX > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cX._1._1._1.re, vL.x, cX._2._1.x, pL, cX._2._2._1.x, gzL, cX._1._1._2.re, dL.x, s.xp._2.x, dL.y * dL.z, opX, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cY = s.yp._1
+    val opY = actL * sdfActVof(cY) * select(opC.y > 0.0, 1.0, 0.0)
+    val qY = if (opY > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cY._1._1._1.re, vL.y, cY._2._1.y, pL, cY._2._2._1.x, gzL, cY._1._1._2.re, dL.y, s.yp._2.y, dL.x * dL.z, opY, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cZ = s.zp._1
+    val opZ = actL * sdfActVof(cZ) * select(opC.z > 0.0, 1.0, 0.0)
+    val qZ = if (opZ > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cZ._1._1._1.re, vL.z, cZ._2._1.z, pL, cZ._2._2._1.x, gzL, cZ._1._1._2.re, dL.z, s.zp._2.z, dL.x * dL.y, opZ, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, if (useCav) 1.0 else sdfStretchedBodyCutMask(s))
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
+  val nSub: I32 = vofAdaptiveSubcycles(maxCo)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val divQRaw = vofStretchedDivQSub(volCell, opQX, opQY, opQZ, dims, invN)
+  val aAdvBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val divV = cicsamStretchedMulesAdvDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volCell.view, bodyCut.view, divQRaw, opQX, opQY, opQZ, dims, wCic, invN)
+    View.map(aCur.stencil6(dims, Halo.Periodic), gSt, divV, volCell) { (aSt, s, dv, vc) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      val aC = aSt.c
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else aC
+      } else if (c._1._2.re <= 0.0) {
+        aC
+      } else {
+        val aRaw = (aC - dv / vc.max(1.0e-12)).clamp(0.0, 1.0)
+        if (bc > 0.0) lerp(aRaw, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc) else aRaw
+      }
+    }.toBuf
+  }
+  val aCavBuf = View.map(grid, aAdvBuf) { (sc, aAdv) =>
+    ifSdfCavAlphaPost(sc._1, aAdv, cfg, cav)
+  }.toBuf
+  View.map(aCavBuf.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+    val c = s.c._1
+    val aNew = if (c._1._1._2.im <= -0.5 || c._1._2.re > 0.0) {
+      aSt.c
+    } else {
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val wxm = sdfActVof(xm)
+      val wxp = sdfActVof(xp)
+      val wym = sdfActVof(ym)
+      val wyp = sdfActVof(yp)
+      val wXY = wxm + wxp + wym + wyp
+      if (wXY > 0.5) {
+        (wxm * aSt.xm + wxp * aSt.xp + wym * aSt.ym + wyp * aSt.yp) / wXY
+      } else {
+        aSt.c
+      }
+    }
+    if5SdfStretchedVofVelCombineCell(s, aNew, cfg)
+  }.toBuf
+}
+
 
 // ============================================================================
 // Opt-in Stretched-Grid Balanced-Force CSF Surface Tension Kernels (`sigma > 0`)

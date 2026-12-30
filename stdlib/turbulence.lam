@@ -259,6 +259,208 @@ def spaldingWallLawWith(uTan, yWall, nuMol, kappa, invE) = {
 
 def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
 
+// ============================================================================
+// Non-Equilibrium Analytical Pressure-Gradient Wall Law
+// (van Driest 1956; Townsend 1961; Mellor 1966; Stratford 1959; Cebeci-Smith)
+// ============================================================================
+// Integrates the exact inner-layer mixing-length momentum ODE
+//   `(nu + ell(eta)^2 * |du/deta|) * (du/deta) = tau(eta)/rho = uTau^2 + alphaP * eta`
+// in closed quadratic form
+//   `du/deta = 2 * tau / (nu + sqrt(nu^2 + 4 * ell(eta)^2 * tau_pos))`,
+//   `ell(eta) = kappa * eta * (1 - exp(-min(eta * sqrt(tau_pos) / (A+ * nu), 40)))`, `A+ = 26.0`,
+// via 6-point log-stretched Gauss-Legendre quadrature on `[0, y]`:
+//   - Viscous sublayer (`ell -> 0`): exact laminar Couette-Poiseuille `u = uTau^2*y/nu + 0.5*alphaP*y^2/nu`.
+//   - ZPG log layer (`alphaP = 0`): matches Spalding (`kappa = 0.41, E = 9.8`) within ~1% over `y+ in [1, 5000]`.
+//   - APG log layer (`alphaP > 0`): exact Townsend/Mellor slope `sqrt(uTau^2 + alphaP*eta)/(kappa*eta)`.
+//   - Stratford separation (`uTau -> 0+`): smooth continuous transition (`uSep(y)` strictly increasing
+//     in `y`, `du/duTau > 0` strictly everywhere -> zero jump discontinuity!) and bounded eddy viscosity
+//     `nu_t(y) = 0.5 * (sqrt(nu^2 + 4 * ell(y)^2 * tau_pos) - nu)` (no `1/u` divergence; zero in laminar FPG).
+//   - Smooth C-infinity `@grad` right through `alphaP = 0`; overflow-safe in F32 for all `y*`.
+
+def spaldingApgLRef(uPos, ySafe, nuSafe, alphaP) = {
+  val nuAp = nuSafe * alphaP.abs
+  val uP = if (nuAp > 1.0e-18) (nuAp.ln * (1.0 / 3.0)).exp else 0.0
+  val uVis = ((uPos * nuSafe) / ySafe).posPart.sqrt
+  val uLog = 0.05 * uPos
+  val uRef = uVis.max(uLog).max(uP).max(1.0e-12)
+  val yStarRef = (ySafe * uRef) / nuSafe
+  if (yStarRef > 1.0e-6) (1.0 + yStarRef * 0.125).ln else 0.0
+}
+
+def spaldingApgNodeGeom(t, w, ySafe, lRef, useLog, invELm1) = {
+  if (useLog) {
+    val eLt = (lRef * t).exp
+    Complex(ySafe * (eLt - 1.0) * invELm1, w * ySafe * (lRef * eLt) * invELm1)
+  } else {
+    Complex(ySafe * t, w * ySafe)
+  }
+}
+
+def spaldingApgQuadEval(g, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa) = {
+  val eta = g.re
+  val wdeta = g.im
+  val tau = ut2 + alphaP * eta
+  val tauMin = 0.05 * ut2
+  val inPos = tau >= tauMin
+  val tauPos = select(inPos, tau, tauMin)
+  val s = tauPos.posPart.sqrt
+  val dsDut = if (inPos) {
+    if (s > 1.0e-12) uTau / s else 0.0
+  } else {
+    0.22360679774997896 // sqrt(0.05)
+  }
+  val dtpDut = select(inPos, 2.0 * uTau, 0.10 * uTau)
+  val arg = ((eta * s) * invApNu).min(40.0)
+  val em = (-arg).exp
+  val ell = kappa * eta * (1.0 - em)
+  val dellDut = kappa * eta * em * (eta * invApNu) * dsDut
+  val q = (nu2 + 4.0 * ell.sq * tauPos).sqrt
+  val denom = nuSafe + q
+  val f = (2.0 * tau) / denom
+  val dqDut = (4.0 * ell * dellDut * tauPos + 2.0 * ell.sq * dtpDut) / q.max(1.0e-24)
+  val dfDut = (4.0 * uTau * denom - 2.0 * tau * dqDut) / denom.sq
+  Complex(wdeta * f, wdeta * dfDut)
+}
+
+def spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345) = {
+  val ut2 = uTau.sq
+  val (g0, (g1, g2)) = g012
+  val (g3, (g4, g5)) = g345
+  val n0 = spaldingApgQuadEval(g0, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n1 = spaldingApgQuadEval(g1, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n2 = spaldingApgQuadEval(g2, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n3 = spaldingApgQuadEval(g3, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n4 = spaldingApgQuadEval(g4, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n5 = spaldingApgQuadEval(g5, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  n0 + n1 + n2 + n3 + n4 + n5
+}
+
+def spaldingApgVelAndDeriv(uTau, ySafe, nuSafe, alphaP, lRef, kappa) = {
+  val useLog = lRef > 1.0e-4
+  val invELm1 = if (useLog) 1.0 / (lRef.exp - 1.0).max(1.0e-12) else 1.0
+  val invApNu = 1.0 / (26.0 * nuSafe).max(1.0e-24)
+  val nu2 = nuSafe.sq
+  val g012 = (
+    spaldingApgNodeGeom(0.033765242898423986, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+    (
+      spaldingApgNodeGeom(0.16939530676686774, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+      spaldingApgNodeGeom(0.38069040695840155, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+    ),
+  )
+  val g345 = (
+    spaldingApgNodeGeom(0.6193095930415985, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+    (
+      spaldingApgNodeGeom(0.8306046932331323, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+      spaldingApgNodeGeom(0.966234757101576, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+    ),
+  )
+  spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345)
+}
+
+def spaldingApgNuTAtY(uTau, ySafe, nuSafe, alphaP, kappa) = {
+  val ut2 = uTau.sq
+  val tauPos = (ut2 + alphaP * ySafe).max(0.05 * ut2)
+  val s = tauPos.posPart.sqrt
+  val arg = ((ySafe * s) / (26.0 * nuSafe).max(1.0e-24)).min(40.0)
+  val ell = kappa * ySafe * (1.0 - (-arg).exp)
+  val q = (nuSafe.sq + 4.0 * ell.sq * tauPos).sqrt
+  (0.5 * (q - nuSafe)).posPart
+}
+
+// Solves the monotone van Driest / Townsend / Mellor / Stratford pressure-gradient wall law
+// for `(Complex(uTau, nuTWall), Complex(yPlus, uPlus))`.
+def spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, kappa, invE) = {
+  val _ = invE
+  val uPos = uTan.posPart
+  if (uPos <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val ySafe = yWall.max(1.0e-12)
+    val nuSafe = nuMol.max(1.0e-12)
+    val lRef = spaldingApgLRef(uPos, ySafe, nuSafe, alphaP)
+    val useLog = lRef > 1.0e-4
+    val invELm1 = if (useLog) 1.0 / (lRef.exp - 1.0).max(1.0e-12) else 1.0
+    val invApNu = 1.0 / (26.0 * nuSafe).max(1.0e-24)
+    val nu2 = nuSafe.sq
+    // Hoist the 6 log-stretched Gauss-Legendre quadrature nodes `(eta_k, w_k*deta_k)` once!
+    val g012 = (
+      spaldingApgNodeGeom(0.033765242898423986, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+      (
+        spaldingApgNodeGeom(0.16939530676686774, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+        spaldingApgNodeGeom(0.38069040695840155, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+      ),
+    )
+    val g345 = (
+      spaldingApgNodeGeom(0.6193095930415985, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+      (
+        spaldingApgNodeGeom(0.8306046932331323, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+        spaldingApgNodeGeom(0.966234757101576, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+      ),
+    )
+
+    val uSep = if (alphaP > 0.0) {
+      spaldingApgVelAndDerivGeom(0.0, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345).re
+    } else {
+      0.0
+    }
+    if (alphaP > 0.0 && uPos <= uSep) {
+      // Incipient or full separation (`u(y) <= uSep(y)`): wall shear vanishes continuously while
+      // `nuTWall` stays bounded by Stratford mixing-length viscosity `<= kappa * y * sqrt(alphaP * y)`.
+      val nuTSep = spaldingApgNuTAtY(0.0, ySafe, nuSafe, alphaP, kappa)
+      (Complex(0.0, nuTSep), Complex(0.0, 0.0))
+    } else {
+      val uVis = ((uPos * nuSafe) / ySafe).posPart.sqrt
+      val uFpg = ((-alphaP).posPart * ySafe).sqrt
+      val hiStart = uVis.max(0.25 * uPos) + uFpg
+      val hiFin = (0 until 4).foldLeft((hiStart, false)) { (st, _) =>
+        val (hCur, ok) = st
+        if (ok) {
+          st
+        } else {
+          val uHi = spaldingApgVelAndDerivGeom(hCur, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345).re
+          if (uHi >= uPos) (hCur, true) else (2.0 * hCur, false)
+        }
+      }
+      val hi0 = hiFin._1
+      val uLog = 0.05 * uPos
+      val uInit = (uVis.min(uLog) + 0.7071067811865476 * uFpg).clamp(0.05 * hi0, 0.95 * hi0)
+      val tol = selectPrec(1.0e-6, 1.0e-11)
+      val fin = (0 until 12).foldLeft(((uInit, (0.0, hi0)), false)) { (st, _) =>
+        val ((ut, (lo, hi)), done) = st
+        if (done) {
+          st
+        } else {
+          val ud = spaldingApgVelAndDerivGeom(ut, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345)
+          val res = ud.re - uPos
+          if (res.abs <= tol * uPos.max(1.0e-12)) {
+            ((ut, (lo, hi)), true)
+          } else {
+            val loN = if (res < 0.0) ut else lo
+            val hiN = if (res > 0.0) ut else hi
+            val utMid = 0.5 * (loN + hiN)
+            val utNew = if (ud.im > 1.0e-12) {
+              val cand = ut - res / ud.im
+              if (cand >= loN && cand <= hiN) cand else utMid
+            } else {
+              utMid
+            }
+            val nowDone = (utNew - ut).abs <= tol * utNew.max(1.0e-12)
+            ((utNew, (loN, hiN)), nowDone)
+          }
+        }
+      }
+      val uTau = fin._1._1.posPart
+      val nuTWall = spaldingApgNuTAtY(uTau, ySafe, nuSafe, alphaP, kappa)
+      val yPlus = (ySafe * uTau) / nuSafe
+      val uPlus = if (uTau > 1.0e-12) uPos / uTau else 0.0
+      (Complex(uTau, nuTWall), Complex(yPlus, uPlus))
+    }
+  }
+}
+
+def spaldingApgWallLaw(uTan, yWall, nuMol, alphaP) =
+  spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, SpaldingKappa, SpaldingInvE)
+
 // Wall-modelled LBM helper (Malaspinas & Sagaut 2014 / Haussmann et al. 2019):
 // Given reference tangential speed `uTanRef` at outer probe distance `yRef > y1`, wall-adjacent distance `y1 > 0`,
 // and molecular viscosity `nuMol`, solves Spalding's law of the wall at `(uTanRef, yRef)` for friction velocity
@@ -399,23 +601,26 @@ def sstFreestreamInit(uRef, nuMol) = {
   Complex(kInf, wInf)
 }
 
-// Unconditionally positivity-preserving semi-implicit Menter (2003) k-omega SST cell update:
-//   - Patankar-linearized implicit destruction (`beta* omega k` and `beta omega^2`) + split cross-diffusion
-//   - Automatic wall-function boundary treatment (`hasWall > 0.5`) with sublayer-damped `k` blend
-//   - Larsen & Fuhrman (2018) irrotational wave-stability limiter (`lam2`) + Egorov (2004) free-surface damping
-//   - Explicit 3D diffusive CFL safety cap `nuCap`
+// Unconditionally positivity-preserving semi-implicit Menter (2003) k-omega SST cell update
+// with optional wall-modeled intermittency `gammaEff in [0, 1]` (Issue #255):
+//   - When `gammaEff >= 1.0`, every branch reduces bit-identically (0-ULP) to stock Menter (2003) SST.
+//   - When `gammaEff < 1.0`, scales near-wall TKE production `P_k`, equilibrium log-law `k_wall`,
+//     and wall eddy viscosity `nu_t_wall` by `gammaEff` so laminar zones do not prematurely generate
+//     turbulence.
 // Returns `(Complex(kNew, wNew), nuTNew)`.
-def sstStepCell(
+def sstStepCellWithGamma(
   kIn, wIn, yWall, gradU, gradAlphaSq,
   lapK, lapW, advK, advW, gradKDotGradW,
   nuMol, uTauWall, nuTWall, hasWall,
-  dx, dt, nuCap, lam2, fsDampCoeff,
+  dx, dt, nuCap, lam2, fsDampCoeff, gammaEff,
 ) = {
   val kMin = 1e-8
   val wMin = 1e-3
   val wMax = 1e6
   val kCur = kIn.max(kMin)
   val wCur = wIn.clamp(wMin, wMax)
+  val gEff = gammaEff.clamp(0.0, 1.0)
+  val useTrans = gEff < 1.0
   val s2 = strainS2(gradU)
   val om2 = vortOmega2(gradU)
   val sMag = (s2 + 1e-12).sqrt
@@ -440,7 +645,8 @@ def sstStepCell(
   val sFsW = aInt * beta * wFsTgt.sq
   val wDestRef = wCur.max(aInt * wFsTgt)
 
-  val pk = (nuTCur * s2).min(10.0 * SstBetaStar * kCur * wCur)
+  val pkRaw = (nuTCur * s2).min(10.0 * SstBetaStar * kCur * wCur)
+  val pk = select(useTrans, gEff * pkRaw, pkRaw)
   val wDenomRatio = wEff.max(sMag * f2 / SstA1)
   val pw = gamma * s2.min(10.0 * SstBetaStar * wCur * wDenomRatio)
 
@@ -459,9 +665,10 @@ def sstStepCell(
     val kwWall = sstAutoWallState(uTauWall, yW, nuPos)
     val wLog = uTauWall.posPart / (SstSqrtBetaStar * SstKappa * yW)
     val fLog = (wLog / kwWall.im.max(1e-12)).sq
-    // Blend log-law equilibrium `kWall` with transported `kFree` (`lerp(kFree, u_tau^2/sqrt(beta*), fLog)`):
-    // preserves freestream `k` at stagnation (`fLog -> 0`) and gives sublayer `k+ ~ (y+)^2` decay.
-    val kWallBlend = kFree * (1.0 - fLog) + kwWall.re
+    val kwRe = select(useTrans, gEff * kwWall.re, kwWall.re)
+    // Blend log-law equilibrium `kWall` with transported `kFree` (`lerp(kFree, gamma*u_tau^2/sqrt(beta*), fLog)`):
+    // preserves freestream `k` at stagnation (`fLog -> 0`) and suppresses laminar wall `k` when `gamma -> 0`.
+    val kWallBlend = kFree * (1.0 - fLog) + kwRe
     (kWallBlend.clamp(kMin, 100.0), kwWall.im.clamp(wMin, wMax))
   } else {
     (kFree, wFree)
@@ -470,10 +677,25 @@ def sstStepCell(
   val arg2New = (2.0 * kNew.max(1e-12).sqrt / (SstBetaStar * wNew.max(1e-6) * yW)).max(500.0 * nuPos / (yW.sq * wNew.max(1e-6))).min(10.0)
   val f2New = sstTanhPos(arg2New.sq)
   val evNew = sstEddyVisc(kNew, wNew, s2, om2, f2New, lam2)
+  // `nuTWall` passed by transitional callers (`transBlendWallState`) is already scaled by `gammaEff`;
+  // avoid double-multiplying by `gEff` here (stock `sstStepCell` passes `gammaEff = 1.0`).
   val nuTRaw = select(hasWall > 0.5, evNew.re.max(nuTWall), evNew.re)
   val nuTNew = nuTRaw.clamp(0.0, nuCap)
   (Complex(kNew, wNew), nuTNew)
 }
+
+// Stock Menter (2003) k-omega SST cell update (`gammaEff = 1.0`, bit-identical 0-ULP parity).
+def sstStepCell(
+  kIn, wIn, yWall, gradU, gradAlphaSq,
+  lapK, lapW, advK, advW, gradKDotGradW,
+  nuMol, uTauWall, nuTWall, hasWall,
+  dx, dt, nuCap, lam2, fsDampCoeff,
+) = sstStepCellWithGamma(
+  kIn, wIn, yWall, gradU, gradAlphaSq,
+  lapK, lapW, advK, advW, gradKDotGradW,
+  nuMol, uTauWall, nuTWall, hasWall,
+  dx, dt, nuCap, lam2, fsDampCoeff, 1.0,
+)
 
 // ============================================================================
 // Shared Stretched-Grid k-omega SST & Wall-Shear Cell Helpers
@@ -546,5 +768,112 @@ def spaldingWallFromRelVel(uRel, nHat, yRef, nuMol) = {
     (utNut, tHat)
   } else {
     (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  }
+}
+
+// ============================================================================
+// Wall-Modeled Laminar-to-Turbulent Transition Closure (Issue #255)
+// Compatible with y+ = 30..300 Cartesian GCIBM grids:
+//   - Thwaites (1949) / Cebeci & Bradshaw (1977) laminar momentum-thickness & shear correlation
+//   - Langtry & Menter (2009) AIAA J. 47(12) Eqs. (12)-(13) transition onset Re_theta_t(Tu, lambda)
+//   - Dhawan & Narasimha (1958) universal intermittency spot-growth rate + Mayle (1991)
+//     separated-flow LSB transition with Gaster/Mayle Re_theta_s = 125 short/long bubble regime
+// ============================================================================
+
+// Cebeci & Bradshaw (1977) C^1-smooth fit to Thwaites' (1949) laminar shear function `l(lambda_theta)`:
+//   - `l(0) = 0.220` (recovers Blasius `Cf = 0.656 / sqrt(Re_x)` within 1.2%)
+//   - `l(-0.090) = 0.0` (exact laminar separation criterion)
+//   - `l(0.100) = 0.359` (stagnation / favorable pressure gradient cap)
+def thwaitesShearL(lamTheta) = {
+  val lam = lamTheta.clamp(-0.090, 0.100)
+  if (lam >= 0.0) {
+    (0.220 + 1.570 * lam - 1.800 * lam.sq).posPart
+  } else {
+    (0.220 + 1.402 * lam + (0.018 * lam) / (lam + 0.107)).posPart
+  }
+}
+
+// Laminar friction velocity squared `u_tau_lam^2 = tau_lam / rho` from Thwaites' correlation,
+// naturally capped by `uTauTurbSq` near stagnation (`theta -> 0`).
+// Returns `Complex(uTauLamSq, lamRaw)`.
+def thwaitesLamUTauSq(uTan, thetaSq, dUeDs, nuMol, uTauTurbSq) = {
+  val nuSafe = nuMol.max(1.0e-12)
+  val thSqPos = thetaSq.posPart
+  val lamRaw = (thSqPos * dUeDs) / nuSafe
+  if (uTan <= 1.0e-6 || thSqPos <= 1.0e-16) {
+    Complex(uTauTurbSq, lamRaw)
+  } else {
+    val lVal = thwaitesShearL(lamRaw)
+    val uTauLamSqRaw = (nuSafe * uTan * lVal) / thSqPos.sqrt
+    Complex(uTauLamSqRaw.min(uTauTurbSq).posPart, lamRaw)
+  }
+}
+
+// Langtry & Menter (2009) AIAA J. 47(12) Eqs. (12)-(13) empirical transition onset momentum-thickness
+// Reynolds number `Re_theta_t(Tu_pct, lambda_theta)` where `tuPct` is freestream turbulence intensity
+// in percent (e.g. `0.5` for `Tu = 0.5%`, `3.0` for ERCOFTAC T3A).
+def transReThetaT(tuPct, lamTheta) = {
+  val tu = tuPct.clamp(0.027, 100.0)
+  val lam = lamTheta.clamp(-0.10, 0.10)
+  val re0 = if (tu <= 1.3) {
+    1173.51 - 589.428 * tu + 0.2196 / tu.sq
+  } else {
+    val dTu = (tu - 0.5658).max(1.0e-4)
+    331.50 / (dTu.lnPos * 0.671).exp
+  }
+  val fLam = if (lam <= 0.0) {
+    val tuRatio = (tu / 1.5).max(1.0e-6)
+    val damp = (-((tuRatio.lnPos * 1.5).exp).min(30.0)).exp
+    1.0 + (12.986 * lam + 123.66 * lam.sq + 405.689 * lam * lam.sq) * damp
+  } else {
+    val damp = (-(tu / 0.5).min(30.0)).exp
+    1.0 + 0.275 * (1.0 - (-35.0 * lam).exp) * damp
+  }
+  (re0 * fLam).max(20.0)
+}
+
+// Combined Dhawan & Narasimha (1958) natural/bypass intermittency spot-growth rate + Mayle (1991)
+// separated-flow LSB transition rate `S_gamma` [1/s] for `d(gamma)/dt + u_t . grad(gamma) = S_gamma * (1 - gamma)`.
+//   - Natural/bypass: `Re_lambda = 16.6 * Re_theta_t^1.5`, `xi_loc = 0.273 * sqrt(Re_theta_t) * (Re_theta/Re_theta_t - 1)_+`,
+//     `S_nat = 0.824 * (U_e / lambda) * xi_loc` -> integrates analytically to Dhawan-Narasimha `1 - exp(-0.412 * xi^2)`.
+//   - Separated LSB (`lamRaw < -0.090`): Mayle (1991) `Re_x,st = C_sep * Re_theta^0.7` with smooth
+//     Gaster/Mayle short-to-long bubble transition (`C_sep = 300` for `Re_theta >= 150`, `1000` for `Re_theta <= 100`).
+def transGammaRate(uTan, thetaSq, lamRaw, reThetaT, nuMol) = {
+  val nuSafe = nuMol.max(1.0e-12)
+  val th = thetaSq.posPart.sqrt
+  if (uTan <= 1.0e-6 || th <= 1.0e-8) {
+    0.0
+  } else {
+    val reTheta = (uTan * th) / nuSafe
+    val reT = reThetaT.max(20.0)
+    val sqrtReT = reT.sqrt
+    val excess = (reTheta / reT - 1.0).posPart
+    val xiLoc = (0.273 * sqrtReT * excess).min(12.0)
+    val reLam = 16.6 * reT * sqrtReT
+    val sNat = (0.824 * uTan.sq * xiLoc) / (nuSafe * reLam).max(1.0e-12)
+
+    val sepWeight = ((-0.090 - lamRaw) / 0.030).clamp(0.0, 1.0)
+    val sSep = if (sepWeight > 0.0) {
+      val sLong = ((150.0 - reTheta) / 50.0).clamp(0.0, 1.0)
+      val sLongSmooth = sLong * sLong * (3.0 - 2.0 * sLong)
+      val cSep = 300.0 + 700.0 * sLongSmooth
+      val reSep = cSep * ((reTheta.max(10.0).lnPos) * 0.7).exp
+      (sepWeight * uTan.sq) / (nuSafe * reSep).max(1.0e-12)
+    } else {
+      0.0
+    }
+    sNat + sSep
+  }
+}
+
+// Blends laminar and turbulent wall shear `tau_w = (1 - gamma) * tau_lam + gamma * tau_turb` and
+// wall eddy viscosity `nu_t_wall_eff = gamma * nu_t_wall_turb`. Bit-identical (0-ULP) when `gammaEff >= 1.0`.
+def transBlendWallState(uTauTurb, nuTWallTurb, uTauLamSq, gammaEff) = {
+  val g = gammaEff.clamp(0.0, 1.0)
+  if (g >= 1.0) {
+    Complex(uTauTurb, nuTWallTurb)
+  } else {
+    val uTauEffSq = (1.0 - g) * uTauLamSq.posPart + g * uTauTurb.sq
+    Complex(uTauEffSq.posPart.sqrt, g * nuTWallTurb)
   }
 }

@@ -34,6 +34,25 @@
       "informed_by_datasets": []
     },
     {
+      "id": "thwaites_langtry_menter_transition",
+      "model": "Wall-modeled intermittency (gamma - theta^2) laminar-to-turbulent transition extension for k-omega SST (Issue #255)",
+      "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_interfoam/interfoam.lay"],
+      "constants": {
+        "thwaites_c1": 0.45,
+        "thwaites_c2": 6.0,
+        "thwaites_lam_sep": -0.090,
+        "thwaites_l0": 0.220,
+        "dhawan_narasimha_re_lam_coeff": 16.6,
+        "mayle_c_sep_short": 300.0,
+        "mayle_c_sep_long": 1000.0,
+        "mayle_re_theta_s_band": [100.0, 150.0]
+      },
+      "origin": "published_literature",
+      "citation": "Thwaites (1949) Aeronaut. Q. 1:245-280; Cebeci & Bradshaw (1977); Langtry & Menter (2009) AIAA J. 47(12) Eqs. (12)-(13); Dhawan & Narasimha (1958) JFM 3:418-436; Mayle (1991) J. Turbomach. 113:509-536.",
+      "laminate_tuning": "None (exact published integral BL, onset correlation, and spot-growth constants; verified on Blasius/Schubauer-Klebanoff/T3A flat plates and checked against calibration_dev Zarruk 2014 AMC NACA 0009).",
+      "informed_by_datasets": ["zarruk_2014_amc_naca0009.json"]
+    },
+    {
       "id": "spalart_allmaras_1994",
       "model": "Spalart-Allmaras (1994) one-equation eddy-viscosity turbulence closure (attached-flow baseline)",
       "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam"],
@@ -95,16 +114,33 @@
       "informed_by_datasets": ["naca0012_ladson_tmr.json"]
     },
     {
+      "id": "van_driest_apg_wall_law",
+      "model": "Non-equilibrium analytical pressure-gradient wall law (van Driest mixing-length quadratic + Townsend/Mellor/Stratford asymptotes)",
+      "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_interfoam/interfoam.lay"],
+      "constants": {
+        "kappa": 0.41,
+        "van_driest_A_plus": 26.0,
+        "fpg_tau_pos_floor_frac": 0.05,
+        "gl_quadrature_nodes": 6
+      },
+      "origin": "published_literature",
+      "citation": "van Driest (1956) J. Aeronaut. Sci. 23:1007-1011; Stratford (1959) JFM 5:1-16; Townsend (1961) JFM 11:97-120; Mellor (1966) JFM 24:255-274; Cebeci & Smith (1974).",
+      "laminate_tuning": "None (exact published van Driest A+ = 26.0, kappa = 0.41; opt-in via apgScale > 0 with 0-ULP stock Spalding parity at apgScale = 0).",
+      "informed_by_datasets": []
+    },
+    {
       "id": "vreman_wale_sgs",
       "model": "Vreman (2004) & WALE (Nicoud & Ducros 1999) LES subgrid-scale closures",
       "files": ["stdlib/turbulence.lam", "lam_les/les.lam", "lam_interfoam/interfoam.lam"],
       "constants": {
         "c_vreman_tgv": 0.036,
         "c_wale_tgv": 0.105625,
-        "sigma_hrr": 0.98
+        "sigma_hrr": 0.98,
+        "hpf_lap_grad_denom_factor": 4.0,
+        "hpf_grad_eps": 1e-12
       },
       "origin": "published_literature",
-      "citation": "Vreman (2004), Phys. Fluids 16:3670-3681 (c = 2.5 C_S^2, C_S = 0.12 -> 0.036); Nicoud & Ducros (1999), Flow Turbul. Combust. 62:183-200 (C_w = 0.325 -> C_w^2 = 0.105625).",
+      "citation": "Vreman (2004), Phys. Fluids 16:3670-3681 (c = 2.5 C_S^2, C_S = 0.12 -> 0.036); Nicoud & Ducros (1999), Flow Turbul. Combust. 62:183-200 (C_w = 0.325 -> C_w^2 = 0.105625); local 6-neighbor spectral high-pass modulation |lapU|^2 / (4*|gradU|^2) saturating at axial k*dx = pi/2 (inspired by Stolz et al. 2005 HPF-SGS).",
       "laminate_tuning": "Standard published constants verified against 256^3 spectral DNS Taylor-Green vortex (Re=1600).",
       "informed_by_datasets": []
     },
