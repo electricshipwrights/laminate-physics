@@ -115,7 +115,7 @@ def csfFaceCurv(kL, mL, kR, mR) = {
 }
 
 // 2nd-order 3D Height-Function mean curvature (Cummins et al. 2005; Popinet 2009 Eq. 17)
-// from 9 transverse dimensionless 7-cell column sums `H(s1, s2) = sum_{sd=-3..+3} alpha`:
+// from 9 transverse dimensionless 9-cell column sums `H(s1, s2) = sum_{sd=-4..+4} alpha`:
 //   kappa = -(1/dx) * (H_uu*(1 + H_v^2) + H_vv*(1 + H_u^2) - 2*H_u*H_v*H_uv) / (1 + H_u^2 + H_v^2)^(3/2)
 // Sign convention: `kappa = +2/R > 0` for a spherical liquid drop (`alpha = 1` inside,
 // `p_liq - p_air = +2*sigma/R`), `kappa = -2/R < 0` for a spherical air bubble (`alpha = 0` inside).
@@ -142,7 +142,7 @@ def projectedFaceCourantFullCsf(aL, aR, velL, velR, pL, pR, gzL, gzR, kL, mL, kR
   val rhoR = rhoOf(aR)
   val betaF = invRhoAvg(rhoL, rhoR)
   val gzF = 0.5 * (gzL + gzR)
-  val csfDp = if (sigma != 0.0) {
+  val csfDp = if (sigma > 0.0) {
     sigma * csfFaceCurv(kL, mL, kR, mR) * (aR - aL)
   } else {
     0.0

@@ -15,7 +15,12 @@ Tests:
       `if2_mom_sa_predict -> if0_csf_curvature -> if3_prgh_rhs_csf -> if4_prgh_poisson_pcg -> if5_vof_vel_step_csf`:
       Laplace pressure jump dp = 2*sigma/R within 2% and tiny capillary number Ca = mu*U_max/sigma.
   T5: Prosperetti (1981) / Kelvin pure capillary standing wave (g = 0, omega^2 = sigma*k^3/(rho_l + rho_g)):
-      verifies analytical oscillation frequency within 5% and monotonic viscous damping.
+      verifies analytical oscillation frequency within 8% and bounded viscous damping (<= 1.02 * A(0)).
+  T6: Solid-wall contact-line & negative-sigma guard test: hemispherical drop resting on a solid floor
+      (bc = -1, alpha = 0) produces zero falsely tagged bulk wall cells; sigma < 0 is safely disabled.
+  T7: Thin quasi-2D slab (ny = 5, 6 < 9) guard test: verifies `dims >= 9` prevents periodic 9-cell HF
+      wraparound double-counting along thin axes.
+  T8: Full-pipeline 3D air bubble (kappa = -2/R, 833:1 density ratio) & `if1_plic_advect_csf` static drop.
 """
 from __future__ import annotations
 
@@ -78,11 +83,19 @@ class CsfKernelLib:
         self._compile_all()
 
     def _compile_all(self):
+        src_files = (
+            os.path.join(ROOT, "stdlib", "vof.lam"),
+            os.path.join(ROOT, "stdlib", "vof.lay"),
+            os.path.join(ROOT, "lam_interfoam", "interfoam.lam"),
+            os.path.join(ROOT, "lam_interfoam", "interfoam.lay"),
+        )
+        newest_src = max(os.path.getmtime(p) for p in src_files if os.path.isfile(p))
         for entry in self.KERNELS:
             kdir = os.path.join(self.build_dir, entry)
             so_path = os.path.join(kdir, f"lib{entry}.dylib")
             kc_path = os.path.join(kdir, "kernel.c")
-            if not os.path.isfile(so_path):
+            stale = (not os.path.isfile(so_path)) or (os.path.getmtime(so_path) < newest_src)
+            if stale:
                 os.makedirs(kdir, exist_ok=True)
                 subprocess.run(
                     [self.lam, "compile", "-corpus", self.corpus, "-entry", entry, "-out", kdir],
@@ -437,6 +450,134 @@ def test_t5_capillary_standing_wave(lib: CsfKernelLib):
     print("  -> PASS T5: Capillary standing wave matches Kelvin/Prosperetti dispersion relation!")
 
 
+def test_t6_wall_mask_and_neg_sigma(lib: CsfKernelLib):
+    print("\n=== T6: Solid-Wall Masking (Zero False Wall Tagging) & Negative-Sigma Guard ===")
+    dims = (24, 24, 24)
+    nx, ny, nz = dims
+    dx = 0.002
+    R = 6.0 * dx
+    # Hemispherical drop resting on solid floor z = 0 (bc = -1, alpha = 0)
+    center = (0.5 * nx * dx, 0.5 * ny * dx, 1.0 * dx)
+    alpha = make_sphere_alpha(dims, dx, R, center=center).reshape(dims)
+    bc = np.zeros(dims, dtype=np.float64)
+    bc[:, :, 0] = -1.0
+    alpha[:, :, 0] = 0.0
+    g = make_grid(dims, alpha.ravel(), bc_arr=bc.ravel())
+    curv = lib.curv(g, dims, dx).reshape(nx, ny, nz, 2)
+
+    # Pure-water cells on z = 1 well inside the drop footprint (r < R - 2*dx) must NOT be tagged as interface
+    xs = (np.arange(nx) + 0.5) * dx - center[0]
+    ys = (np.arange(ny) + 0.5) * dx - center[1]
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    r_xy = np.sqrt(X * X + Y * Y)
+    pure_floor = (r_xy < R - 2.0 * dx) & (alpha[:, :, 1] > 0.9999)
+    n_false = int(np.sum(curv[:, :, 1, 1][pure_floor] > 0.5))
+    max_k_floor = float(np.max(np.abs(curv[:, :, 1, 0][pure_floor])))
+    print(f"  Submerged pure-water floor cells: {int(np.sum(pure_floor))}, falsely tagged = {n_false}, max|kappa| = {max_k_floor:.3e}")
+    assert n_false == 0 and max_k_floor == 0.0, f"T6 failed: {n_false} wall-adjacent bulk water cells falsely tagged!"
+
+    # Negative sigma guard: must behave identically (0-ULP) to stock kernels
+    cfg = LamCfg(dt=1.0e-4, dx=dx, uInf=0.0, cAlpha=1.0, omegaJ=0.8, betaHb=0.2)
+    for s_name, c_name in [
+        ("if3_prgh_rhs_init", "if3_prgh_rhs_csf"),
+        ("if5_vel_correct", "if5_vel_correct_csf"),
+        ("if5_vof_vel_step", "if5_vof_vel_step_csf"),
+        ("if1_plic_advect", "if1_plic_advect_csf"),
+    ]:
+        out_s = lib.run_stock(s_name, g, dims, cfg)
+        out_n = lib.run_csf(c_name, g, curv.reshape(-1, 2), dims, cfg, -0.0728)
+        diff = float(np.max(np.abs(out_s - out_n)))
+        assert diff == 0.0, f"T6 negative-sigma guard failed for {c_name}: diff={diff}"
+    print("  -> PASS T6: Zero false wall-adjacent tagging & exact 0-ULP negative-sigma guard!")
+
+
+def test_t7_thin_slab_hf_guard(lib: CsfKernelLib):
+    print("\n=== T7: Thin Quasi-2D Slab (ny = 5, 6 < 9) Periodic HF Wraparound Guard ===")
+    dx = 0.05
+    R = 6.0 * dx
+    k_exact = 1.0 / R  # 2D cylinder along y -> mean curvature = 1/R
+    for ny in (5, 6):
+        dims = (24, ny, 24)
+        nx, _, nz = dims
+        xs = (np.arange(nx) + 0.5) * dx
+        zs = (np.arange(nz) + 0.5) * dx
+        cx, cz = 0.5 * nx * dx, 0.5 * nz * dx
+        # High-accuracy 2D circle volume fraction extruded uniformly in y
+        pts, wts = np.polynomial.legendre.leggauss(8)
+        pts = 0.5 * pts * dx
+        wts = 0.5 * wts
+        a2d = np.zeros((nx, nz), dtype=np.float64)
+        for ix in range(nx):
+            for iz in range(nz):
+                d = math.hypot(xs[ix] - cx, zs[iz] - cz)
+                if d < R - dx:
+                    a2d[ix, iz] = 1.0
+                elif d <= R + dx:
+                    s = 0.0
+                    for ox, wx in zip(pts, wts):
+                        for oz, wz in zip(pts, wts):
+                            if math.hypot(xs[ix] + ox - cx, zs[iz] + oz - cz) <= R:
+                                s += wx * wz
+                    a2d[ix, iz] = s
+        alpha = np.repeat(a2d[:, None, :], ny, axis=1).ravel()
+        g = make_grid(dims, alpha)
+        curv = lib.curv(g, dims, dx)
+        k_vals = curv[curv[:, 1] > 0.5, 0]
+        k_mean = float(np.mean(k_vals))
+        rel = abs(k_mean - k_exact) / k_exact
+        print(f"  24x{ny}x24 cylinder (exact 1/R={k_exact:.3f}): mean kappa={k_mean:.3f} (rel_err={rel*100:.2f}%)")
+        assert rel < 0.05, f"T7 failed on ny={ny}: k_mean={k_mean} vs exact {k_exact}"
+    print("  -> PASS T7: Thin-axis dims >= 9 guard prevents 9-cell HF periodic wraparound!")
+
+
+def test_t8_bubble_and_plic_static_drop(lib: CsfKernelLib):
+    print("\n=== T8: 3D Air Bubble (kappa < 0, 833:1) & PLIC-CSF Static Drop ===")
+    dims = (24, 24, 24)
+    dx = 0.001
+    R = 6.0 * dx
+    sigma = 0.0728
+    rho_l = 1000.0
+    dp_exact = 2.0 * sigma / R
+    dt_cap = math.sqrt(rho_l * (dx ** 3) / (2.0 * math.pi * sigma))
+    dt = 0.25 * dt_cap
+    cfg = LamCfg(dt=dt, dx=dx, uInf=0.0, cAlpha=1.0, omegaJ=0.8, betaHb=0.2)
+
+    # 8a: 3D air bubble in water (alpha = 0 inside, p_air - p_water = +2*sigma/R)
+    alpha_bub = make_sphere_alpha(dims, dx, R, invert=True)
+    gb = make_grid(dims, alpha_bub)
+    for _ in range(10):
+        g_star = lib.run_stock("if2_mom_sa_predict", gb, dims, cfg)
+        curv = lib.curv(g_star, dims, dx)
+        g_rhs = lib.run_csf("if3_prgh_rhs_csf", g_star, curv, dims, cfg, sigma)
+        g_p = lib.run_stock("if4_prgh_poisson_pcg", g_rhs, dims, cfg)
+        gb = lib.run_csf("if5_vof_vel_step_csf", g_p, curv, dims, cfg, sigma)
+    pb_in = float(np.mean(gb[gb[:, 0] < 0.001, 7]))
+    pb_out = float(np.mean(gb[gb[:, 0] > 0.999, 7]))
+    dp_bub = pb_in - pb_out
+    err_bub = abs(dp_bub - dp_exact) / dp_exact
+    print(f"  3D air bubble (10 steps): dp_bub = {dp_bub:.4f} Pa vs exact +{dp_exact:.4f} Pa (err={err_bub*100:.2f}%)")
+    assert err_bub < 0.05, f"T8a air bubble Laplace jump error {err_bub:.2%} exceeds 5%"
+
+    # 8b: 3D liquid drop through `if1_plic_advect_csf` pipeline
+    alpha_drop = make_sphere_alpha(dims, dx, R)
+    gd = make_grid(dims, alpha_drop)
+    for _ in range(10):
+        curv = lib.curv(gd, dims, dx)
+        g_adv = lib.run_csf("if1_plic_advect_csf", gd, curv, dims, cfg, sigma)
+        g_star = lib.run_stock("if2_mom_sa_visc", g_adv, dims, cfg)
+        curv2 = lib.curv(g_star, dims, dx)
+        g_rhs = lib.run_csf("if3_prgh_rhs_csf", g_star, curv2, dims, cfg, sigma)
+        g_p = lib.run_stock("if4_prgh_poisson_pcg", g_rhs, dims, cfg)
+        gd = lib.run_csf("if5_vel_correct_csf", g_p, curv2, dims, cfg, sigma)
+    pd_in = float(np.mean(gd[gd[:, 0] > 0.999, 7]))
+    pd_out = float(np.mean(gd[gd[:, 0] < 0.001, 7]))
+    dp_plic = pd_in - pd_out
+    err_plic = abs(dp_plic - dp_exact) / dp_exact
+    print(f"  3D PLIC-CSF drop (10 steps): dp_plic = {dp_plic:.4f} Pa vs exact +{dp_exact:.4f} Pa (err={err_plic*100:.2f}%)")
+    assert err_plic < 0.05, f"T8b PLIC-CSF drop Laplace jump error {err_plic:.2%} exceeds 5%"
+    print("  -> PASS T8: 3D air bubble & PLIC-CSF static drop preserve exact Young-Laplace jump!")
+
+
 def main():
     lib = CsfKernelLib()
     test_t1_zero_ulp_parity(lib)
@@ -444,6 +585,9 @@ def main():
     test_t3_height_function_convergence(lib)
     test_t4_static_drop_multistep(lib)
     test_t5_capillary_standing_wave(lib)
+    test_t6_wall_mask_and_neg_sigma(lib)
+    test_t7_thin_slab_hf_guard(lib)
+    test_t8_bubble_and_plic_static_drop(lib)
     print("\nALL BALANCED-FORCE CSF SURFACE TENSION VERIFICATION TESTS PASSED!")
 
 

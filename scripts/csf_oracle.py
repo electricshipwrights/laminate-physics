@@ -91,6 +91,8 @@ def _smooth_3d(f, fm, dims):
 
 
 def _col_sum9_axis(alpha, s3, dims, delta):
+    ax_len = dims[0] if delta[0] != 0 else (dims[1] if delta[1] != 0 else dims[2])
+    has_9 = ax_len >= 9
     m3 = (-3 * delta[0], -3 * delta[1], -3 * delta[2])
     p3 = (3 * delta[0], 3 * delta[1], 3 * delta[2])
     m4 = (-4 * delta[0], -4 * delta[1], -4 * delta[2])
@@ -105,9 +107,9 @@ def _col_sum9_axis(alpha, s3, dims, delta):
     for sc, sm3, sp3, am4, ap4 in zip(s3, s_m3, s_p3, a_m4, a_p4):
         h9 = sm3[0] + sc[0] + sp3[0]
         m9 = sm3[1] + sc[1] + sp3[1]
-        if m9 >= 8.5 and am4 >= one_m_eps and ap4 <= eps:
+        if has_9 and m9 >= 8.5 and am4 >= one_m_eps and ap4 <= eps:
             d = 1.0
-        elif m9 >= 8.5 and am4 <= eps and ap4 >= one_m_eps:
+        elif has_9 and m9 >= 8.5 and am4 <= eps and ap4 >= one_m_eps:
             d = -1.0
         else:
             d = 0.0
@@ -151,8 +153,14 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
     for i in range(len(alpha)):
         ac = alpha[i]
         mc = fm[i]
-        min_nb = min(ac, axm[i], axp[i], aym[i], ayp[i], azm[i], azp[i])
-        max_nb = max(ac, axm[i], axp[i], aym[i], ayp[i], azm[i], azp[i])
+        fxm = axm[i] if mxm[i] > 0.5 else ac
+        fxp = axp[i] if mxp[i] > 0.5 else ac
+        fym = aym[i] if mym[i] > 0.5 else ac
+        fyp = ayp[i] if myp[i] > 0.5 else ac
+        fzm = azm[i] if mzm[i] > 0.5 else ac
+        fzp = azp[i] if mzp[i] > 0.5 else ac
+        min_nb = min(ac, fxm, fxp, fym, fyp, fzm, fzp)
+        max_nb = max(ac, fxm, fxp, fym, fyp, fzm, fzp)
         is_frac = ac > eps_if and ac < one_m_if
         is_sharp = (ac >= one_m_if and min_nb <= eps_if) or (ac <= eps_if and max_nb >= one_m_if)
         if_tag.append(1.0 if (mc > 0.5 and (is_frac or is_sharp)) else 0.0)
@@ -262,7 +270,7 @@ def oracle_if3_prgh_rhs_csf(grid, curv, dims, cfg, sigma: float):
                 rho_p = rho_of(cp[0])
                 inv_rp = 2.0 / (rho_c + rho_p)
                 base_p = 0.5 * (vc + cp[4 + ax]) + dt_over_dx * inv_rp * (0.5 * (gz + cp[2])) * (rho_p - rho_c)
-                if sigma != 0.0:
+                if sigma > 0.0:
                     uf_e = base_p + dt_over_dx * inv_rp * sigma * csf_face_curv_py(k_c[0], k_c[1], kp[0], kp[1]) * (cp[0] - a_c)
                 else:
                     uf_e = base_p
@@ -272,7 +280,7 @@ def oracle_if3_prgh_rhs_csf(grid, curv, dims, cfg, sigma: float):
                 rho_m = rho_of(cm[0])
                 inv_rm = 2.0 / (rho_c + rho_m)
                 base_m = 0.5 * (cm[4 + ax] + vc) + dt_over_dx * inv_rm * (0.5 * (cm[2] + gz)) * (rho_c - rho_m)
-                if sigma != 0.0:
+                if sigma > 0.0:
                     uf_w = base_m + dt_over_dx * inv_rm * sigma * csf_face_curv_py(km[0], km[1], k_c[0], k_c[1]) * (a_c - cm[0])
                 else:
                     uf_w = base_m
@@ -319,13 +327,13 @@ def oracle_if5_vel_correct_csf(grid, curv, dims, cfg, sigma: float):
             op_m = not_solid_of(cm[3])
             if op_p > 0.5:
                 rho_p = rho_of(cp[0])
-                csf_p = sigma * csf_face_curv_py(k_c[0], k_c[1], kp[0], kp[1]) * (cp[0] - a_c) if sigma != 0.0 else 0.0
+                csf_p = sigma * csf_face_curv_py(k_c[0], k_c[1], kp[0], kp[1]) * (cp[0] - a_c) if sigma > 0.0 else 0.0
                 gp_p = (2.0 / (rho_c + rho_p)) * ((cp[7] - p_rgh) - 0.5 * (gz + cp[2]) * (rho_p - rho_c) - csf_p)
             else:
                 gp_p = 0.0
             if op_m > 0.5:
                 rho_m = rho_of(cm[0])
-                csf_m = sigma * csf_face_curv_py(km[0], km[1], k_c[0], k_c[1]) * (a_c - cm[0]) if sigma != 0.0 else 0.0
+                csf_m = sigma * csf_face_curv_py(km[0], km[1], k_c[0], k_c[1]) * (a_c - cm[0]) if sigma > 0.0 else 0.0
                 gp_m = (2.0 / (rho_c + rho_m)) * ((p_rgh - cm[7]) - 0.5 * (cm[2] + gz) * (rho_c - rho_m) - csf_m)
             else:
                 gp_m = 0.0
@@ -357,7 +365,7 @@ def oracle_if5_vof_vel_step_csf(grid, curv, dims, cfg, sigma: float, vof_adaptiv
                 rhoL, rhoR = rho_of(aL), rho_of(aR)
                 betaF = 2.0 / (rhoL + rhoR)
                 gzF = 0.5 * (cL[2] + cR[2])
-                csf_dp = sigma * csf_face_curv_py(kL[0], kL[1], kR[0], kR[1]) * (aR - aL) if sigma != 0.0 else 0.0
+                csf_dp = sigma * csf_face_curv_py(kL[0], kL[1], kR[0], kR[1]) * (aR - aL) if sigma > 0.0 else 0.0
                 dpBf = (cR[7] - cL[7]) - gzF * (rhoR - rhoL) - csf_dp
                 phiRaw = 0.5 * (cL[4 + ax] + cR[4 + ax]) - (dt / dx) * betaF * dpBf
                 phiFull = (dt / dx) * phiRaw
@@ -460,7 +468,7 @@ def oracle_if5_vof_vel_step_csf(grid, curv, dims, cfg, sigma: float, vof_adaptiv
         if bc <= -0.5:
             out.append((a_new, nu_t, gz, bc, u_n, v_n, w_n, 0.0, p_old, rhs))
         else:
-            csf_shift = sigma * kc[0] * (a_new - a_old) if (sigma != 0.0 and kc[1] > 0.5) else 0.0
+            csf_shift = sigma * kc[0] * (a_new - a_old) if (sigma > 0.0 and kc[1] > 0.5) else 0.0
             p_warm = p_old + (rho_of(a_new) - rho_of(a_old)) * gz + csf_shift
             out.append((a_new, nu_t, gz, bc, u_n, v_n, w_n, p_warm, p_old, rhs))
     return out
@@ -490,13 +498,13 @@ def oracle_if1_plic_advect_csf(grid, curv, dims, cfg, sigma: float, vof_adaptive
             op_p, op_m = not_solid_of(cp[3]), not_solid_of(cm[3])
             if op_p > 0.5:
                 rho_p = rho_of(cp[0])
-                csf_p = sigma * csf_face_curv_py(k_c[0], k_c[1], kp[0], kp[1]) * (cp[0] - a_c) if sigma != 0.0 else 0.0
+                csf_p = sigma * csf_face_curv_py(k_c[0], k_c[1], kp[0], kp[1]) * (cp[0] - a_c) if sigma > 0.0 else 0.0
                 gp_p = (2.0 / (rho_c + rho_p)) * ((cp[7] - p_c) - 0.5 * (gz + cp[2]) * (rho_p - rho_c) - csf_p)
             else:
                 gp_p = 0.0
             if op_m > 0.5:
                 rho_m = rho_of(cm[0])
-                csf_m = sigma * csf_face_curv_py(km[0], km[1], k_c[0], k_c[1]) * (a_c - cm[0]) if sigma != 0.0 else 0.0
+                csf_m = sigma * csf_face_curv_py(km[0], km[1], k_c[0], k_c[1]) * (a_c - cm[0]) if sigma > 0.0 else 0.0
                 gp_m = (2.0 / (rho_c + rho_m)) * ((p_c - cm[7]) - 0.5 * (cm[2] + gz) * (rho_c - rho_m) - csf_m)
             else:
                 gp_m = 0.0
@@ -519,7 +527,7 @@ def oracle_if1_plic_advect_csf(grid, curv, dims, cfg, sigma: float, vof_adaptive
                 rhoL, rhoR = rho_of(aL), rho_of(aR)
                 betaF = 2.0 / (rhoL + rhoR)
                 gzF = 0.5 * (cL[2] + cR[2])
-                csf_dp = sigma * csf_face_curv_py(kL[0], kL[1], kR[0], kR[1]) * (aR - aL) if sigma != 0.0 else 0.0
+                csf_dp = sigma * csf_face_curv_py(kL[0], kL[1], kR[0], kR[1]) * (aR - aL) if sigma > 0.0 else 0.0
                 uStarL = cL[4 + ax] + g_pres[i][ax]
                 uStarR = cR[4 + ax] + g_p1[ax][i][ax]
                 dpBf = (cR[7] - cL[7]) - gzF * (rhoR - rhoL) - csf_dp
@@ -571,7 +579,7 @@ def oracle_if1_plic_advect_csf(grid, curv, dims, cfg, sigma: float, vof_adaptive
         if bc <= -0.5:
             out.append((a_new, nu_t, gz, bc, v_new[0], v_new[1], v_new[2], 0.0, p_old, rhs))
         else:
-            csf_shift = sigma * kc[0] * (a_new - a_old) if (sigma != 0.0 and kc[1] > 0.5) else 0.0
+            csf_shift = sigma * kc[0] * (a_new - a_old) if (sigma > 0.0 and kc[1] > 0.5) else 0.0
             p_warm = p_old + (rho_of(a_new) - rho_of(a_old)) * gz + csf_shift
             out.append((a_new, nu_t, gz, bc, v_new[0], v_new[1], v_new[2], p_warm, p_old, rhs))
     return out

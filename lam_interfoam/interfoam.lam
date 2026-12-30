@@ -187,14 +187,14 @@ def ifAxisPresCorrCsf(rhoC, aC, gz, pRgh, kC, cm, km, cp, kp, dtInvDx, sigma) = 
   val opM = notSolidOf(cm._1._2.im)
   val gpP = if (opP > 0.5) {
     val rhoP = rhoOf(cp._1._1.re)
-    val csfP = if (sigma != 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
+    val csfP = if (sigma > 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
     invRhoAvg(rhoC, rhoP) * ((cp._2._2.x - pRgh) - 0.5 * (gz + cp._1._2.re) * (rhoP - rhoC) - csfP)
   } else {
     0.0
   }
   val gpM = if (opM > 0.5) {
     val rhoM = rhoOf(cm._1._1.re)
-    val csfM = if (sigma != 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
+    val csfM = if (sigma > 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
     invRhoAvg(rhoC, rhoM) * ((pRgh - cm._2._2.x) - 0.5 * (cm._1._2.re + gz) * (rhoC - rhoM) - csfM)
   } else {
     0.0
@@ -718,7 +718,7 @@ def if3AxisDivCsf(rhoC, aC, gz, vc, kC, cm, vm, km, cp, vp, kp, dtOverDx, sigma)
   val ufEast = if (cp._1._2.im > -0.5 || cp._1._2.im < -1.75) {
     val rhoP = rhoOf(cp._1._1.re)
     val baseP = 0.5 * (vc + vp) + dtOverDx * invRhoAvg(rhoC, rhoP) * (0.5 * (gz + cp._1._2.re)) * (rhoP - rhoC)
-    if (sigma != 0.0) {
+    if (sigma > 0.0) {
       baseP + dtOverDx * invRhoAvg(rhoC, rhoP) * sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC)
     } else {
       baseP
@@ -729,7 +729,7 @@ def if3AxisDivCsf(rhoC, aC, gz, vc, kC, cm, vm, km, cp, vp, kp, dtOverDx, sigma)
   val ufWest = if (cm._1._2.im > -0.5 || cm._1._2.im < -1.75) {
     val rhoM = rhoOf(cm._1._1.re)
     val baseM = 0.5 * (vm + vc) + dtOverDx * invRhoAvg(rhoC, rhoM) * (0.5 * (cm._1._2.re + gz)) * (rhoC - rhoM)
-    if (sigma != 0.0) {
+    if (sigma > 0.0) {
       baseM + dtOverDx * invRhoAvg(rhoC, rhoM) * sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re)
     } else {
       baseM
@@ -881,14 +881,14 @@ def if5AxisVelFluidCsf(rhoC, aC, gz, pRgh, sp, kC, cm, km, cp, kp, vsAx, targetA
   val opM = notSolidOf(cm._1._2.im)
   val gpP = if (opP > 0.5) {
     val rhoP = rhoOf(cp._1._1.re)
-    val csfP = if (sigma != 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
+    val csfP = if (sigma > 0.0) sigma * csfFaceCurv(kC.re, kC.im, kp.re, kp.im) * (cp._1._1.re - aC) else 0.0
     invRhoAvg(rhoC, rhoP) * ((cp._2._2.x - pRgh) - 0.5 * (gz + cp._1._2.re) * (rhoP - rhoC) - csfP)
   } else {
     0.0
   }
   val gpM = if (opM > 0.5) {
     val rhoM = rhoOf(cm._1._1.re)
-    val csfM = if (sigma != 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
+    val csfM = if (sigma > 0.0) sigma * csfFaceCurv(km.re, km.im, kC.re, kC.im) * (aC - cm._1._1.re) else 0.0
     invRhoAvg(rhoC, rhoM) * ((pRgh - cm._2._2.x) - 0.5 * (cm._1._2.re + gz) * (rhoC - rhoM) - csfM)
   } else {
     0.0
@@ -943,7 +943,7 @@ def if5VofVelCombineCsfCell(s, ks, aNew, cfg, sigma) = {
     val aOld = c._1._1.re
     val rhoOld = rhoOf(aOld)
     val vNew = if5VelCorrectFluidCsf(s, ks, rhoOld, cfg, sigma)
-    val csfShift = if (sigma != 0.0 && ks.c.im > 0.5) sigma * ks.c.re * (aNew - aOld) else 0.0
+    val csfShift = if (sigma > 0.0 && ks.c.im > 0.5) sigma * ks.c.re * (aNew - aOld) else 0.0
     val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re + csfShift
     ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
   }

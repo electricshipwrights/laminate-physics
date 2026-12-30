@@ -2256,13 +2256,17 @@ def csfCurvField[T: Float, N](
   val aSt = alpha.stencil6(dims, Halo.Periodic)
   val mSt = fluidMask.stencil6(dims, Halo.Periodic)
   val (s3x, s3y, s3z, ifTag, aSm1x) = View.map(aSt, mSt) { (a, m) =>
-    val minNb = a.c.min(a.xm.min(a.xp.min(a.ym.min(a.yp.min(a.zm.min(a.zp))))))
-    val maxNb = a.c.max(a.xm.max(a.xp.max(a.ym.max(a.yp.max(a.zm.max(a.zp))))))
+    val axm = select(m.xm > 0.5, a.xm, a.c)
+    val axp = select(m.xp > 0.5, a.xp, a.c)
+    val aym = select(m.ym > 0.5, a.ym, a.c)
+    val ayp = select(m.yp > 0.5, a.yp, a.c)
+    val azm = select(m.zm > 0.5, a.zm, a.c)
+    val azp = select(m.zp > 0.5, a.zp, a.c)
+    val minNb = a.c.min(axm.min(axp.min(aym.min(ayp.min(azm.min(azp))))))
+    val maxNb = a.c.max(axm.max(axp.max(aym.max(ayp.max(azm.max(azp))))))
     val isFrac = a.c > epsIf && a.c < oneMinusIf
     val isSharpStep = (a.c >= oneMinusIf && minNb <= epsIf) || (a.c <= epsIf && maxNb >= oneMinusIf)
     val isIf = if (m.c > 0.5 && (isFrac || isSharpStep)) { oneT } else { zeroT }
-    val axm = select(m.xm > 0.5, a.xm, a.c)
-    val axp = select(m.xp > 0.5, a.xp, a.c)
     (
       Complex(a.xm + a.c + a.xp, m.xm + m.c + m.xp),
       Complex(a.ym + a.c + a.yp, m.ym + m.c + m.yp),
@@ -2273,6 +2277,11 @@ def csfCurvField[T: Float, N](
   }.toBufs
 
   // Pass 2: Fused 9-cell Height-Function columns `(h9x, h9y, h9z)` in 1 dispatch.
+  // Axes with fewer than 9 cells cannot form a non-overlapping `[-4..+4]` column under
+  // `Halo.Periodic` (thin quasi-2D slabs), so their HF orientation flag is explicitly zeroed.
+  val hasX9 = dims._1 >= 9
+  val hasY9 = dims._2 >= 9
+  val hasZ9 = dims._3 >= 9
   val (h9x, h9y, h9z) = View.map(
     s3x, s3x.shift3d(dims, (-3, 0, 0), Halo.Periodic), s3x.shift3d(dims, (3, 0, 0), Halo.Periodic),
     alpha.shift3d(dims, (-4, 0, 0), Halo.Periodic), alpha.shift3d(dims, (4, 0, 0), Halo.Periodic),
@@ -2283,18 +2292,18 @@ def csfCurvField[T: Float, N](
   ) { (scx, sm3x, sp3x, am4x, ap4x, scy, sm3y, sp3y, am4y, ap4y, scz, sm3z, sp3z, am4z, ap4z) =>
     val hx = sm3x.re + scx.re + sp3x.re
     val mx = sm3x.im + scx.im + sp3x.im
-    val dxF = if (mx >= 8.5 && am4x >= oneMinusIf && ap4x <= epsIf) { oneT }
-      else if (mx >= 8.5 && am4x <= epsIf && ap4x >= oneMinusIf) { negOneT } else { zeroT }
+    val dxF = if (hasX9 && mx >= 8.5 && am4x >= oneMinusIf && ap4x <= epsIf) { oneT }
+      else if (hasX9 && mx >= 8.5 && am4x <= epsIf && ap4x >= oneMinusIf) { negOneT } else { zeroT }
 
     val hy = sm3y.re + scy.re + sp3y.re
     val my = sm3y.im + scy.im + sp3y.im
-    val dyF = if (my >= 8.5 && am4y >= oneMinusIf && ap4y <= epsIf) { oneT }
-      else if (my >= 8.5 && am4y <= epsIf && ap4y >= oneMinusIf) { negOneT } else { zeroT }
+    val dyF = if (hasY9 && my >= 8.5 && am4y >= oneMinusIf && ap4y <= epsIf) { oneT }
+      else if (hasY9 && my >= 8.5 && am4y <= epsIf && ap4y >= oneMinusIf) { negOneT } else { zeroT }
 
     val hz = sm3z.re + scz.re + sp3z.re
     val mz = sm3z.im + scz.im + sp3z.im
-    val dzF = if (mz >= 8.5 && am4z >= oneMinusIf && ap4z <= epsIf) { oneT }
-      else if (mz >= 8.5 && am4z <= epsIf && ap4z >= oneMinusIf) { negOneT } else { zeroT }
+    val dzF = if (hasZ9 && mz >= 8.5 && am4z >= oneMinusIf && ap4z <= epsIf) { oneT }
+      else if (hasZ9 && mz >= 8.5 && am4z <= epsIf && ap4z >= oneMinusIf) { negOneT } else { zeroT }
 
     (Complex(hx, dxF), Complex(hy, dyF), Complex(hz, dzF))
   }.toBufs

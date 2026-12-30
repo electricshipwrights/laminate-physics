@@ -530,7 +530,7 @@ kernel def if1_plic_advect_csf[N](
     } else {
       val aOld = c._1._1.re
       val rhoOld = rhoOf(aOld)
-      val csfShift = if (sigma != 0.0 && kc.im > 0.5) sigma * kc.re * (aNew - aOld) else 0.0
+      val csfShift = if (sigma > 0.0 && kc.im > 0.5) sigma * kc.re * (aNew - aOld) else 0.0
       val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re + csfShift
       ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
     }
