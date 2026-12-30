@@ -211,6 +211,22 @@
       "informed_by_datasets": ["dtmb5415_roll_decay_pmm.json"]
     },
     {
+      "id": "sectional_vertical_eddy_damping",
+      "model": "Opt-in sectional vertical/pitch cross-flow eddy damping (Faltinsen 1990 / Ikeda bilge geometry; B_W excluded)",
+      "files": ["stdlib/roll_damping.lam", "scripts/roll_damping.py", "scripts/validate_hullwave_surface.py"],
+      "constants": {
+        "formula_C_Dz": "1.2 * ikedaF1(sigma) * max(1.0 - 0.55 * r/D, 0.0)^2",
+        "C_Dz_prefactor": 1.2,
+        "bilge_radius_slope": 0.55,
+        "C_Dz_range": [0.0, 1.2],
+        "c_speed_default": 0.7
+      },
+      "origin": "published_with_laminate_tuning",
+      "citation": "Faltinsen (1990), Sea Loads on Ships and Offshore Structures (cross-flow drag); Ikeda, Himeno & Tanaka (1978) bilge-radius & ikedaF1(sigma) geometry.",
+      "laminate_tuning": "Opt-in viscous vertical/pitch cross-flow eddy separation model (default off in HullWave; enforced by VerticalForceLedger with wave radiation B_W excluded); never tuned against any blind_validation dataset.",
+      "informed_by_datasets": []
+    },
+    {
       "id": "schnerr_sauer_reboud_cavitation",
       "model": "Schnerr & Sauer (2001) cavitation mass transfer + Reboud (1998) eddy-viscosity density damping",
       "files": ["stdlib/vof.lam", "lam_interfoam/interfoam.lam"],

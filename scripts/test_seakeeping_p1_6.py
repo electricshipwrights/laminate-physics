@@ -921,6 +921,25 @@ def test_stretched_curved_bilge_keel_sealing(lam_bin, work_dir):
     assert crossings >= 12, f"Expected >=12 thin bilge-keel straddling crossings, got {crossings}"
     assert off_face_crossings >= 4, f"Expected >=4 off-face crossings, got {off_face_crossings}"
     assert leaks == 0, f"Detected {leaks} unsealed thin-sheet crossings across curved bilge keel!"
+
+    # Regression check (#213): smooth thick-hull crossings from fluid (`phi > 0`) into an active
+    # smooth cut-cell (`-0.45*dMin < phi_nb <= 0`) must NOT be falsely sealed to `open = 0.0`!
+    open_x = out0[..., 14]
+    smooth_crossings = 0
+    false_walls = 0
+    for ix in range(1, nx - 2):
+        for iy in range(1, ny - 1):
+            if abs(float(cy[iy])) > 0.08:
+                continue
+            for iz in range(1, nz - 1):
+                d_min = float(min(wx[ix + 1], wy[iy], wz[iz]))
+                if phi[ix, iy, iz] > 0.0 and -0.45 * d_min < phi[ix + 1, iy, iz] <= 0.0:
+                    smooth_crossings += 1
+                    if open_x[ix, iy, iz] <= 1e-4:
+                        false_walls += 1
+    print(f"  [smooth hull active cut-cell crossings] count={smooth_crossings}, false_walls={false_walls}")
+    assert smooth_crossings >= 4, f"Expected >=4 smooth-hull active cut-cell crossings, got {smooth_crossings}"
+    assert false_walls == 0, f"Detected {false_walls} false open=0 staircase walls on smooth hull!"
     print("  -> PASS\n")
 
 

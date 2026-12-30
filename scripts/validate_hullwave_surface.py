@@ -1535,6 +1535,9 @@ typedef struct {
     int32_t transom_auto;
     // Optional bare-hull viscous roll damping (Kato linear + Ikeda/Kawahara quadratic, B_W excluded)
     double roll_damp_lin, roll_damp_quad;
+    // Optional sectional viscous vertical/pitch cross-flow eddy damping (B_W excluded)
+    int32_t vert_damp_n;
+    double* vert_damp_st; // vert_damp_n * 3: [r_x, b_lin_s, b_quad_s] relative to CG
     // Optional prescribed harmonic translational motion (forced_dof in 0..2; -1 = disabled)
     int32_t forced_dof;
     double forced_amp, forced_omega, forced_ramp_t;
@@ -1934,7 +1937,7 @@ void* hw_sc_create(
 void hw_sc_destroy(void* ptr) {
     if (!ptr) return;
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
-    free(c->eta0); free(c->phiS0); free(c->phi_top4_save); free(c->vlm_qmap); free(c->wave_comps);
+    free(c->eta0); free(c->phiS0); free(c->phi_top4_save); free(c->vlm_qmap); free(c->wave_comps); free(c->vert_damp_st);
     free(c->vlm_gamma_prev); free(c->vlm_gamma_stage0);
     free(c->vlm_gam_it_prev); free(c->vlm_gam_r_prev);
     for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
@@ -2002,6 +2005,25 @@ void hw_sc_set_roll_damping(void* ptr, double b_lin, double b_quad) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
     c->roll_damp_lin = (b_lin > 0.0) ? b_lin : 0.0;
     c->roll_damp_quad = (b_quad > 0.0) ? b_quad : 0.0;
+}
+
+void hw_sc_set_vertical_damping(void* ptr, int32_t n_stations, const double* stations3) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    free(c->vert_damp_st);
+    c->vert_damp_st = NULL;
+    c->vert_damp_n = (n_stations > 0 && stations3 != NULL) ? n_stations : 0;
+    if (c->vert_damp_n <= 0) return;
+    size_t n3 = (size_t)c->vert_damp_n * 3u;
+    c->vert_damp_st = (double*)malloc(n3 * sizeof(double));
+    if (!c->vert_damp_st) {
+        c->vert_damp_n = 0;
+        return;
+    }
+    for (int32_t k = 0; k < c->vert_damp_n; k++) {
+        c->vert_damp_st[3*k + 0] = stations3[3*k + 0];
+        c->vert_damp_st[3*k + 1] = (stations3[3*k + 1] > 0.0) ? stations3[3*k + 1] : 0.0;
+        c->vert_damp_st[3*k + 2] = (stations3[3*k + 2] > 0.0) ? stations3[3*k + 2] : 0.0;
+    }
 }
 
 void hw_sc_set_forced_motion(void* ptr, int32_t dof, double amp, double omega, double ramp_t) {
@@ -3001,6 +3023,27 @@ static int sc_eval_stage(
         F0_all[5] += R_d[6] * m_visc_x;
     }
 
+    // 8d. Optional sectional viscous heave/pitch cross-flow eddy damping (strictly passive,
+    // acting purely on vertical heave Fz and pitch moment My with zero surge contamination:
+    // w_loc = vG_z - rx * omega_y, P = Fz * vG_z + My * omega_y <= 0).
+    if (c->vert_damp_n > 0 && c->vert_damp_st != NULL) {
+        double w_v = s.vG[2];
+        double q_v = s.omega[1];
+        int32_t ns = c->vert_damp_n;
+        double fz_v = 0.0, my_v = 0.0;
+        for (int32_t k = 0; k < ns; k++) {
+            double rx = c->vert_damp_st[3*k + 0];
+            double bl = c->vert_damp_st[3*k + 1];
+            double bq = c->vert_damp_st[3*k + 2];
+            double w_loc = w_v - rx * q_v;
+            double f_loc = -(bl * w_loc + bq * fabs(w_loc) * w_loc);
+            fz_v += f_loc;
+            my_v += -rx * f_loc;
+        }
+        F0_all[2] += fz_v;
+        F0_all[4] += my_v;
+    }
+
     double a_body[6], Q_body[6];
     sc_solve_body_accel(c, &s, Udot, forced_acc, A_mat, F0_all, a_body, Q_body);
     memcpy(c->last_A, A_mat, 36 * sizeof(double));
@@ -3311,6 +3354,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     ]
     lib.hw_sc_set_transom_bc.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_int32]
     lib.hw_sc_set_roll_damping.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+    lib.hw_sc_set_vertical_damping.argtypes = [ctypes.c_void_p, ctypes.c_int32, c_f64p]
     lib.hw_sc_set_forced_motion.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_double, ctypes.c_double, ctypes.c_double]
     lib.hw_sc_set_vlm_foil.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p,
@@ -4195,6 +4239,23 @@ class MetalSurfaceCoupledSolver:
         if b_lin < 0.0 or b_quad < 0.0:
             raise ValueError(f"Roll damping coefficients must be non-negative (got b_lin={b_lin}, b_quad={b_quad})")
         self.lib.hw_sc_set_roll_damping(self.ptr, float(b_lin), float(b_quad))
+
+    def set_vertical_damping(self, stations: np.ndarray | None = None, ledger=None):
+        """Apply sectional viscous heave/pitch cross-flow eddy damping (`Fz`, `My`, zero surge
+        contamination). `stations` is shape `(K, 3)` with columns `[r_x, b_lin_s, b_quad_s]`
+        relative to CG. Wave-radiation damping (`B_W`) must be excluded; pass a
+        `VerticalForceLedger` to enforce this."""
+        if ledger is not None:
+            ledger.validate()
+        if stations is None or len(stations) == 0:
+            self.lib.hw_sc_set_vertical_damping(self.ptr, 0, None)
+            return
+        arr = np.ascontiguousarray(stations, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] != 3:
+            raise ValueError(f"Vertical damping stations must have shape (K, 3), got {arr.shape}")
+        if np.any(arr[:, 1] < 0.0) or np.any(arr[:, 2] < 0.0):
+            raise ValueError("Vertical damping coefficients b_lin_s and b_quad_s must be non-negative")
+        self.lib.hw_sc_set_vertical_damping(self.ptr, len(arr), arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
 
     def set_forced_motion(self, dof: int, amp: float, omega: float, ramp_t: float = 0.0):
         """Prescribe harmonic translational oscillation `x_dof(t) = x0 + r(t) * amp * sin(omega * t)`
