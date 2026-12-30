@@ -127,8 +127,10 @@ impl SnapshotRecorder {
             frames: self.entries.clone(),
         };
         let body = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        fs::write(&tmp_path, body)
-            .map_err(|e| format!("failed writing {}: {e}", tmp_path.display()))?;
+        if let Err(e) = fs::write(&tmp_path, body) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed writing {}: {e}", tmp_path.display()));
+        }
         fs::rename(&tmp_path, &manifest_path).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
             format!(

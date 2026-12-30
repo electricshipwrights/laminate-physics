@@ -204,7 +204,10 @@
     plotSource: '__pose__',
     plotX: '',
     plotY: '',
+    plotReqId: 0,
     tableCache: {},
+    resizeTimer: null,
+    lastGallerySig: '',
     // Request gating (avoid pile-up on slow links)
     sdfInFlight: false,
     sdfDirty: false,
@@ -357,7 +360,10 @@
           hud.textContent = `az ${S.az.toFixed(0)}° · el ${S.el.toFixed(0)}° · dist ${S.dist.toFixed(2)} · ${S.sdfLatencyMs}ms${draft ? ' (draft)' : ''}`;
         }
       })
-      .catch(() => {})
+      .catch(err => {
+        const hud = $('sdfHud');
+        if (hud) hud.textContent = `3D render error: ${err?.message || err}`;
+      })
       .finally(() => {
         S.sdfInFlight = false;
         if (S.sdfDirty) {
@@ -423,7 +429,10 @@
           hud.textContent = `${S.sliceMeta.field} · ${S.sliceAxis}=${S.sliceMeta.coord}m · [${S.sliceMeta.min}, ${S.sliceMeta.max}]`;
         }
       })
-      .catch(() => {})
+      .catch(err => {
+        const hud = $('sliceHud');
+        if (hud) hud.textContent = `Slice render error: ${err?.message || err}`;
+      })
       .finally(() => {
         S.sliceInFlight = false;
         if (S.sliceDirty) { S.sliceDirty = false; requestSlice(); }
@@ -462,7 +471,10 @@
         const hud = $('waveHud');
         if (hud) hud.textContent = `eta(x, y) · min=${mn}m · max=${mx}m`;
       })
-      .catch(() => {})
+      .catch(err => {
+        const hud = $('waveHud');
+        if (hud) hud.textContent = `Wave render error: ${err?.message || err}`;
+      })
       .finally(() => {
         S.waveInFlight = false;
         if (S.waveDirty) { S.waveDirty = false; requestWave(); }
@@ -690,6 +702,7 @@
   }
 
   async function renderPlotView() {
+    const reqId = ++S.plotReqId;
     const st = S.state;
     const sources = [];
     if (st.pose_history) sources.push({ id: '__pose__', label: 'Live 2-DOF Pose (sequence)' });
@@ -704,9 +717,17 @@
       units = ['s', '-', 'm', 'deg'];
       rows = ph.t_s.map((t, i) => [t, ph.steps[i], ph.heave_m[i], ph.pitch_deg[i]]);
     } else if (S.plotSource) {
-      const res = await fetch(`/api/table?name=${encodeURIComponent(S.plotSource)}`);
-      if (res.ok) {
-        const tbl = await res.json();
+      let tbl = S.tableCache[S.plotSource];
+      if (!tbl) {
+        const res = await fetch(`/api/table?name=${encodeURIComponent(S.plotSource)}`);
+        if (reqId !== S.plotReqId || S.tab !== 'plots') return;
+        if (res.ok) {
+          tbl = await res.json();
+          if (reqId !== S.plotReqId || S.tab !== 'plots') return;
+          S.tableCache[S.plotSource] = tbl;
+        }
+      }
+      if (tbl) {
         plotTitle = tbl.title || S.plotSource;
         cols = tbl.columns || [];
         units = tbl.units || [];
@@ -714,6 +735,7 @@
         summary = tbl.summary || {};
       }
     }
+    if (reqId !== S.plotReqId || S.tab !== 'plots') return;
     if (!cols.includes(S.plotX)) S.plotX = cols[0] || '';
     if (!cols.includes(S.plotY)) S.plotY = cols[Math.min(2, cols.length - 1)] || cols[1] || cols[0] || '';
 
@@ -813,6 +835,8 @@
     } else if (S.tab === 'plots') {
       renderPlotView();
     } else if (S.tab === 'gallery') {
+      const sig = S.state.images.map(im => `${im.name}:${im.version}:${im.size_bytes}`).join('|');
+      S.lastGallerySig = sig;
       sb.innerHTML = `<div class="group"><h3>Static Images</h3><div style="color:var(--muted)">${S.state.images.length} PNG/APNG file(s) discovered. Updates live when overwritten.</div></div>`;
       vp.innerHTML = `<div class="gallery">${S.state.images.map(im =>
         `<div class="card"><img src="/raw/image?name=${encodeURIComponent(im.name)}&v=${im.version}" alt="${esc(im.name)}"><div class="cap mono"><span>${esc(im.name)}</span><span>${(im.size_bytes/1024).toFixed(0)} KB</span></div></div>`
@@ -827,11 +851,26 @@
     else if (S.tab === 'split') { requestSdf(false); requestSlice(); }
     else if (S.tab === 'wave') requestWave();
     else if (S.tab === 'plots') renderPlotView();
-    else if (S.tab === 'gallery') rebuildView();
+    else if (S.tab === 'gallery') {
+      const sig = S.state.images.map(im => `${im.name}:${im.version}:${im.size_bytes}`).join('|');
+      if (sig !== S.lastGallerySig) rebuildView();
+    }
+  }
+
+  function sidebarSignature(st) {
+    if (!st) return '';
+    const fi = st.latest_field_info;
+    return JSON.stringify({
+      scalars: fi?.scalars || [],
+      sfs: (st.standalone_fields || []).map(f => [f.name, f.scalars]),
+      sws: st.standalone_waves || [],
+      brick: st.brick_name || '',
+    });
   }
 
   function onStateUpdate(nextState) {
     const first = !S.state;
+    const prevSig = sidebarSignature(S.state);
     const prevTabValid = S.tab && (
       (S.tab === 'sdf' && nextState.has_brick) ||
       (S.tab === 'slice' && (nextState.frames.some(f => f.has_field) || nextState.standalone_fields.length > 0)) ||
@@ -841,9 +880,10 @@
       (S.tab === 'gallery' && nextState.images.length > 0)
     );
     const hadNoneBefore = S.state && !hasSdf() && !hasSlice() && !hasWave() && !hasPlots() && !hasImages();
+    S.tableCache = {};
     S.state = nextState;
-    if (first || !prevTabValid || hadNoneBefore) {
-      S.tab = pickDefaultTab();
+    if (first || !prevTabValid || hadNoneBefore || sidebarSignature(nextState) !== prevSig) {
+      if (first || !prevTabValid || hadNoneBefore) S.tab = pickDefaultTab();
       rebuildView();
     } else {
       refreshActiveFrame();
@@ -897,12 +937,18 @@
   });
 
   window.addEventListener('resize', () => {
-    if (S.tab === 'plots') renderPlotView();
+    clearTimeout(S.resizeTimer);
+    S.resizeTimer = setTimeout(() => {
+      if (S.tab === 'plots') renderPlotView();
+    }, 150);
   });
 
-  // Connect SSE
+  // Connect SSE with automatic reconnect if EventSource transitions to CLOSED.
+  let sseConn = null;
   function connect() {
+    if (sseConn) { try { sseConn.close(); } catch (_) {} }
     const es = new EventSource('/events');
+    sseConn = es;
     es.onopen = () => {
       $('connDot').classList.add('live');
       $('connText').textContent = 'Live';
@@ -913,6 +959,9 @@
     es.onerror = () => {
       $('connDot').classList.remove('live');
       $('connText').textContent = 'Reconnecting…';
+      if (es.readyState === EventSource.CLOSED) {
+        setTimeout(connect, 2000);
+      }
     };
   }
   connect();

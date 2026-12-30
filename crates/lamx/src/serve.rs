@@ -7,12 +7,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
@@ -66,6 +66,38 @@ lamx serve drag_polar.table.json --port 8080
 const SERVE_UI_HTML: &str = include_str!("serve_ui.html");
 const DEFAULT_PORT: u16 = 8765;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_ACTIVE_CONNS: usize = 64;
+const MAX_SSE_CONNS: usize = 16;
+
+struct AtomicCounterGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl<'a> AtomicCounterGuard<'a> {
+    fn try_acquire(counter: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Relaxed);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self { counter }),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for AtomicCounterGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ServeOptions {
@@ -294,12 +326,18 @@ struct SharedServer {
     workspace: RwLock<DiscoveredWorkspace>,
     engine: Mutex<RenderEngine>,
     gen_notify: (Mutex<u64>, Condvar),
+    active_conns: AtomicUsize,
+    active_sse: AtomicUsize,
     shutdown: AtomicBool,
 }
 
 impl SharedServer {
     fn refresh(&self) {
-        let prev_gen = *self.gen_notify.0.lock().unwrap();
+        let prev_gen = *self
+            .gen_notify
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let next = scan_workspace(
             &self.opts,
             &self.backend_name,
@@ -307,24 +345,29 @@ impl SharedServer {
             prev_gen + 1,
         );
         let changed = {
-            let cur = self.workspace.read().unwrap();
+            let cur = self.workspace.read().unwrap_or_else(|e| e.into_inner());
             cur.fingerprint != next.fingerprint
         };
         if changed {
             {
-                let mut cur = self.workspace.write().unwrap();
+                let mut cur = self.workspace.write().unwrap_or_else(|e| e.into_inner());
                 *cur = next;
             }
             let (lock, cvar) = &self.gen_notify;
-            let mut g = lock.lock().unwrap();
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             *g = prev_gen + 1;
             cvar.notify_all();
         }
     }
 
+    fn public_state_with_gen(&self) -> (u64, String) {
+        let ws = self.workspace.read().unwrap_or_else(|e| e.into_inner());
+        let json = serde_json::to_string(&ws.public).unwrap_or_else(|_| "{}".to_string());
+        (ws.public.generation, json)
+    }
+
     fn public_state_json(&self) -> String {
-        let ws = self.workspace.read().unwrap();
-        serde_json::to_string(&ws.public).unwrap_or_else(|_| "{}".to_string())
+        self.public_state_with_gen().1
     }
 }
 
@@ -366,11 +409,15 @@ impl ServeHandle {
         }
         let (_, cvar) = &self.shared.gen_notify;
         cvar.notify_all();
-        // Wake the accept loop by poking the bound socket.
-        let connect_addr = if self.addr.ip().is_unspecified() {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.addr.port())
-        } else {
-            self.addr
+        // Wake the accept loop by poking the bound socket (supporting both IPv4 and IPv6).
+        let connect_addr = match self.addr.ip() {
+            IpAddr::V4(v4) if v4.is_unspecified() => {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.addr.port())
+            }
+            IpAddr::V6(v6) if v6.is_unspecified() => {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), self.addr.port())
+            }
+            _ => self.addr,
         };
         let _ = TcpStream::connect_timeout(&connect_addr, Duration::from_millis(200));
         if let Some(h) = self.accept_thread.take() {
@@ -473,14 +520,14 @@ fn resolve_bind_addr(opts: &ServeOptions) -> Result<(SocketAddr, Option<Ipv4Addr
         return Ok((SocketAddr::new(IpAddr::V4(ts_ip), port), Some(ts_ip), ts_dns));
     }
     if let Some(ref raw) = opts.bind {
-        let addr: SocketAddr = if raw.contains(':') {
-            raw.parse()
-                .map_err(|e| format!("invalid `--bind` socket address `{raw}`: {e}"))?
-        } else {
-            let ip: IpAddr = raw
-                .parse()
-                .map_err(|e| format!("invalid `--bind` IP address `{raw}`: {e}"))?;
+        let addr: SocketAddr = if let Ok(sa) = raw.parse::<SocketAddr>() {
+            sa
+        } else if let Ok(ip) = raw.parse::<IpAddr>() {
             SocketAddr::new(ip, port)
+        } else {
+            return Err(format!(
+                "invalid `--bind` address `{raw}` (expected `IP:PORT`, `[IPv6]:PORT`, or bare `IP`)"
+            ));
         };
         let (ts_ip, ts_dns) = if addr.ip().is_unspecified() {
             (detect_tailscale_ipv4().ok(), detect_tailscale_dns_name())
@@ -531,6 +578,8 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
         workspace: RwLock::new(initial),
         engine: Mutex::new(RenderEngine::new(rt)),
         gen_notify: (Mutex::new(1u64), Condvar::new()),
+        active_conns: AtomicUsize::new(0),
+        active_sse: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
     });
 
@@ -557,15 +606,37 @@ pub fn start_server(mut opts: ServeOptions) -> Result<ServeHandle, String> {
         .spawn(move || {
             while !accept_shared.shutdown.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _peer)) => {
+                    Ok((mut stream, _peer)) => {
                         if accept_shared.shutdown.load(Ordering::Relaxed) {
                             break;
                         }
                         let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+                        if accept_shared.active_conns.load(Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
+                            send_json_error(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "too many concurrent connections",
+                                false,
+                            );
+                            continue;
+                        }
                         let conn_shared = Arc::clone(&accept_shared);
                         let _ = thread::Builder::new()
                             .name("lamx-serve-conn".to_string())
                             .spawn(move || {
+                                let Some(_guard) = AtomicCounterGuard::try_acquire(
+                                    &conn_shared.active_conns,
+                                    MAX_ACTIVE_CONNS,
+                                ) else {
+                                    send_json_error(
+                                        &mut stream,
+                                        "503 Service Unavailable",
+                                        "too many concurrent connections",
+                                        false,
+                                    );
+                                    return;
+                                };
                                 handle_connection(stream, &conn_shared);
                             });
                     }
@@ -752,11 +823,17 @@ fn scan_workspace(
             })
             .collect();
 
+        let has_manifest = frames.first().is_some_and(|f| f.from_manifest);
+        let is_uncommitted_seq_file = |name: &str| {
+            has_manifest && (name.starts_with("step_") || name.starts_with("frame_"))
+        };
+
         let mut dir_bricks: Vec<PathBuf> = Vec::new();
         if let Ok(rd) = fs::read_dir(root) {
             for ent in rd.flatten() {
                 let p = ent.path();
-                if !p.is_file() {
+                // Skip symlinks inside watched directories so links cannot escape `root`.
+                if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
                     continue;
                 }
                 let Some(name) = p.file_name().and_then(|n| n.to_str()).map(ToString::to_string)
@@ -768,9 +845,15 @@ fn scan_workspace(
                 }
                 if name.ends_with(".sdf.json") {
                     dir_bricks.push(p);
-                } else if name.ends_with(".field.json") && !seq_paths.contains(&p) {
+                } else if name.ends_with(".field.json")
+                    && !seq_paths.contains(&p)
+                    && !is_uncommitted_seq_file(&name)
+                {
                     standalone_fields.insert(name, p);
-                } else if name.ends_with(".wave.json") && !seq_paths.contains(&p) {
+                } else if name.ends_with(".wave.json")
+                    && !seq_paths.contains(&p)
+                    && !is_uncommitted_seq_file(&name)
+                {
                     standalone_waves.insert(name, p);
                 } else if name.ends_with(".table.json") {
                     tables.insert(name, p);
@@ -961,12 +1044,12 @@ struct HttpRequest {
     query: BTreeMap<String, String>,
 }
 
-fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str, plus_as_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'+' {
+        if plus_as_space && bytes[i] == b'+' {
             out.push(b' ');
             i += 1;
         } else if bytes[i] == b'%'
@@ -992,40 +1075,45 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, String> {
+enum ReadRequestError {
+    TooLarge,
+    Bad,
+}
+
+fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, ReadRequestError> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut reader = BufReader::new(stream);
+    // Cap total bytes read before buffering so a single line without `\n` cannot allocate unboundedly.
+    let limited = stream.take((MAX_HEADER_BYTES + 1) as u64);
+    let mut reader = BufReader::new(limited);
     let mut first_line = String::new();
     let n = reader
         .read_line(&mut first_line)
-        .map_err(|e| format!("read request line: {e}"))?;
+        .map_err(|_| ReadRequestError::Bad)?;
     if n == 0 {
-        return Err("empty request".to_string());
+        return Err(ReadRequestError::Bad);
     }
     let mut total = n;
+    if total > MAX_HEADER_BYTES {
+        return Err(ReadRequestError::TooLarge);
+    }
     // Drain headers up to empty line.
     loop {
         let mut line = String::new();
         let m = reader
             .read_line(&mut line)
-            .map_err(|e| format!("read header: {e}"))?;
+            .map_err(|_| ReadRequestError::Bad)?;
         total += m;
+        if total > MAX_HEADER_BYTES {
+            return Err(ReadRequestError::TooLarge);
+        }
         if m == 0 || line == "\r\n" || line == "\n" {
             break;
-        }
-        if total > MAX_HEADER_BYTES {
-            return Err("HTTP headers too large".to_string());
         }
     }
 
     let mut parts = first_line.split_whitespace();
-    let method = parts
-        .next()
-        .ok_or_else(|| "missing HTTP method".to_string())?
-        .to_string();
-    let target = parts
-        .next()
-        .ok_or_else(|| "missing HTTP target".to_string())?;
+    let method = parts.next().ok_or(ReadRequestError::Bad)?.to_string();
+    let target = parts.next().ok_or(ReadRequestError::Bad)?;
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
@@ -1037,17 +1125,21 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, String> {
                 continue;
             }
             let (k, v) = match pair.split_once('=') {
-                Some((k, v)) => (percent_decode(k), percent_decode(v)),
-                None => (percent_decode(pair), String::new()),
+                Some((k, v)) => (percent_decode(k, true), percent_decode(v, true)),
+                None => (percent_decode(pair, true), String::new()),
             };
             query.insert(k, v);
         }
     }
     Ok(HttpRequest {
         method,
-        path: percent_decode(raw_path),
+        path: percent_decode(raw_path, false),
         query,
     })
+}
+
+fn sanitize_header_value(v: &str) -> String {
+    v.chars().filter(|&c| c != '\r' && c != '\n').collect()
 }
 
 fn send_response(
@@ -1063,7 +1155,8 @@ fn send_response(
         body.len()
     );
     for (k, v) in extra_headers {
-        hdr.push_str(&format!("{k}: {v}\r\n"));
+        let clean = sanitize_header_value(v);
+        hdr.push_str(&format!("{k}: {clean}\r\n"));
     }
     hdr.push_str("\r\n");
     let _ = stream.write_all(hdr.as_bytes());
@@ -1086,9 +1179,19 @@ fn send_json_error(stream: &mut TcpStream, status: &str, msg: &str, head_only: b
 }
 
 fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let req = match read_http_request(&stream) {
         Ok(r) => r,
-        Err(_) => return,
+        Err(ReadRequestError::TooLarge) => {
+            send_json_error(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "HTTP headers exceed limit",
+                false,
+            );
+            return;
+        }
+        Err(ReadRequestError::Bad) => return,
     };
     let head_only = req.method == "HEAD";
     if req.method != "GET" && !head_only {
@@ -1124,7 +1227,18 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
             );
         }
         "/events" => {
-            handle_sse(&mut stream, shared);
+            if head_only {
+                send_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/event-stream; charset=utf-8",
+                    &[],
+                    &[],
+                    true,
+                );
+            } else {
+                handle_sse(&mut stream, shared);
+            }
         }
         "/api/table" => {
             handle_table(&mut stream, shared, &req.query, head_only);
@@ -1148,6 +1262,16 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
 }
 
 fn handle_sse(stream: &mut TcpStream, shared: &SharedServer) {
+    let Some(_sse_guard) = AtomicCounterGuard::try_acquire(&shared.active_sse, MAX_SSE_CONNS)
+    else {
+        send_json_error(
+            stream,
+            "503 Service Unavailable",
+            "too many concurrent SSE streams",
+            false,
+        );
+        return;
+    };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let hdr = concat!(
         "HTTP/1.1 200 OK\r\n",
@@ -1160,27 +1284,26 @@ fn handle_sse(stream: &mut TcpStream, shared: &SharedServer) {
         return;
     }
 
-    let mut last_gen = {
-        let g = *shared.gen_notify.0.lock().unwrap();
-        let data = shared.public_state_json();
-        if stream
-            .write_all(format!("event: state\ndata: {data}\n\n").as_bytes())
-            .is_err()
-            || stream.flush().is_err()
-        {
-            return;
-        }
-        g
-    };
+    // Read initial generation and JSON consistently under one workspace read lock.
+    let (mut last_gen, init_data) = shared.public_state_with_gen();
+    if stream
+        .write_all(format!("event: state\ndata: {init_data}\n\n").as_bytes())
+        .is_err()
+        || stream.flush().is_err()
+    {
+        return;
+    }
 
     let (lock, cvar) = &shared.gen_notify;
     while !shared.shutdown.load(Ordering::Relaxed) {
         let (cur_gen, timed_out) = {
-            let guard = lock.lock().unwrap();
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if *guard != last_gen {
                 (*guard, false)
             } else {
-                let (guard, res) = cvar.wait_timeout(guard, Duration::from_secs(15)).unwrap();
+                let (guard, res) = cvar
+                    .wait_timeout(guard, Duration::from_secs(15))
+                    .unwrap_or_else(|e| e.into_inner());
                 (*guard, res.timed_out())
             }
         };
@@ -1188,8 +1311,8 @@ fn handle_sse(stream: &mut TcpStream, shared: &SharedServer) {
             break;
         }
         if cur_gen != last_gen {
-            last_gen = cur_gen;
-            let data = shared.public_state_json();
+            let (new_gen, data) = shared.public_state_with_gen();
+            last_gen = new_gen.max(cur_gen);
             if stream
                 .write_all(format!("event: state\ndata: {data}\n\n").as_bytes())
                 .is_err()
@@ -1397,11 +1520,22 @@ fn handle_render_sdf(
         ..SdfRenderOptions::default()
     };
 
-    let res = {
-        let mut eng = shared.engine.lock().unwrap();
+    let rgb_res = {
+        let mut eng = match shared.engine.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                send_json_error(
+                    stream,
+                    "500 Internal Server Error",
+                    "render engine lock poisoned",
+                    head_only,
+                );
+                return;
+            }
+        };
         eng.render_sdf_rgb(&brick_path, wave_path.as_deref(), &opts)
-            .and_then(|rgb| encode_image(width, height, &rgb, fmt, quality))
     };
+    let res = rgb_res.and_then(|rgb| encode_image(width, height, &rgb, fmt, quality));
 
     match res {
         Ok((ct, bytes)) => send_response(stream, "200 OK", ct, &[], &bytes, head_only),
@@ -1462,8 +1596,19 @@ fn handle_render_slice(
     let show_solid = q_bool(query, "solid", true);
     let colorbar = q_bool(query, "cbar", true);
 
-    let res = {
-        let mut eng = shared.engine.lock().unwrap();
+    let slice_res = {
+        let mut eng = match shared.engine.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                send_json_error(
+                    stream,
+                    "500 Internal Server Error",
+                    "render engine lock poisoned",
+                    head_only,
+                );
+                return;
+            }
+        };
         eng.load_field_cached(&field_path).and_then(|vf| {
             let field_name = match req_field.as_deref() {
                 Some(f) if !f.is_empty() && vf.scalars.contains_key(f) => f.to_string(),
@@ -1487,11 +1632,13 @@ fn handle_render_slice(
                 show_solid,
                 colorbar,
             };
-            let (w, h, rgb, summary) = render_volume_slice_rgb(vf, &opts)?;
-            let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
-            Ok((ct, bytes, summary))
+            render_volume_slice_rgb(vf, &opts)
         })
     };
+    let res = slice_res.and_then(|(w, h, rgb, summary)| {
+        let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
+        Ok((ct, bytes, summary))
+    });
 
     match res {
         Ok((ct, bytes, summary)) => {
@@ -1556,14 +1703,26 @@ fn handle_render_wave(
         colorbar: q_bool(query, "cbar", true),
     };
 
-    let res = {
-        let mut eng = shared.engine.lock().unwrap();
-        eng.load_wave_cached(&wave_path).and_then(|wf| {
-            let (w, h, rgb, summary) = render_wave_field_rgb(&wf, &opts)?;
-            let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
-            Ok((ct, bytes, summary))
-        })
+    let wave_res = {
+        let mut eng = match shared.engine.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                send_json_error(
+                    stream,
+                    "500 Internal Server Error",
+                    "render engine lock poisoned",
+                    head_only,
+                );
+                return;
+            }
+        };
+        eng.load_wave_cached(&wave_path)
+            .and_then(|wf| render_wave_field_rgb(&wf, &opts))
     };
+    let res = wave_res.and_then(|(w, h, rgb, summary)| {
+        let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
+        Ok((ct, bytes, summary))
+    });
 
     match res {
         Ok((ct, bytes, summary)) => {

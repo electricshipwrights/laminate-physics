@@ -2282,6 +2282,20 @@ fn e2e_serve_html_sse_and_live_updates() {
     use std::process::Stdio;
     use std::time::Duration;
 
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
     let tmp = std::env::temp_dir().join(format!(
         "lamx_serve_e2e_{}_{}",
@@ -2293,6 +2307,7 @@ fn e2e_serve_html_sse_and_live_updates() {
     ));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
+    let _tmp_guard = TempDirGuard(tmp.clone());
 
     // 1. Create a tiny box SDF brick, a table artifact, a static PNG, and frame 0 of a sequence.
     let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
@@ -2368,24 +2383,26 @@ fn e2e_serve_html_sse_and_live_updates() {
     fs::write(tmp.join("sequence.json"), serde_json::to_string_pretty(&seq1).unwrap()).unwrap();
 
     // 2. Spawn `lamx --json serve` on an ephemeral loopback port.
-    let mut child = Command::new(&bin)
-        .args([
-            "--backend",
-            "cpu",
-            "--json",
-            "serve",
-            tmp.to_str().unwrap(),
-            "--bind",
-            "127.0.0.1:0",
-            "--poll-ms",
-            "100",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn lamx serve");
+    let mut child_guard = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "serve",
+                tmp.to_str().unwrap(),
+                "--bind",
+                "127.0.0.1:0",
+                "--poll-ms",
+                "100",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn lamx serve"),
+    );
 
-    let mut stdout_reader = BufReader::new(child.stdout.take().unwrap());
+    let mut stdout_reader = BufReader::new(child_guard.0.stdout.take().unwrap());
     let mut first_line = String::new();
     stdout_reader
         .read_line(&mut first_line)
@@ -2466,6 +2483,31 @@ fn e2e_serve_html_sse_and_live_updates() {
     let (st, _, _) = http_get("/raw/image?name=../../etc/passwd");
     assert_eq!(st, 404);
 
+    // HEAD /events must return headers promptly without streaming an infinite body.
+    {
+        let mut s = TcpStream::connect(&addr).expect("connect head events");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        write!(s, "HEAD /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        s.flush().unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "HEAD /events resp: {resp}");
+    }
+
+    // Oversized HTTP header must be rejected with 431 without unbounded allocation.
+    {
+        let mut s = TcpStream::connect(&addr).expect("connect oversized");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let big = "A".repeat(20 * 1024);
+        let _ = write!(s, "GET /{big} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let _ = s.flush();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 431"), "oversized header resp: {resp}");
+    }
+
     // 4. Verify live SSE pushes a new state when frame 2 lands on disk.
     let mut sse = TcpStream::connect(&addr).expect("connect sse");
     sse.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -2515,7 +2557,43 @@ fn e2e_serve_html_sse_and_live_updates() {
     assert!(guide_out.status.success());
     assert!(String::from_utf8_lossy(&guide_out.stdout).contains("--tailscale"));
 
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = fs::remove_dir_all(&tmp);
+    // 6. Verify bare IPv6 `--bind ::1 --port 0` parses cleanly without failing on colons.
+    let mut v6_guard = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "serve",
+                tmp.to_str().unwrap(),
+                "--bind",
+                "::1",
+                "--port",
+                "0",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ipv6 serve"),
+    );
+    let mut v6_out = BufReader::new(v6_guard.0.stdout.take().unwrap());
+    let mut v6_line = String::new();
+    let _ = v6_out.read_line(&mut v6_line);
+    if !v6_line.is_empty() {
+        let v6_boot: serde_json::Value = serde_json::from_str(&v6_line).expect("parse ipv6 boot");
+        assert!(
+            v6_boot["bind"].as_str().unwrap_or("").starts_with("[::1]:"),
+            "unexpected ipv6 bind: {v6_boot}"
+        );
+    } else {
+        // Only acceptable failure on hosts without IPv6 loopback is OS bind failure, never arg parse error.
+        let mut err_buf = String::new();
+        let _ = v6_guard.0.stderr.take().unwrap().read_to_string(&mut err_buf);
+        assert!(
+            !err_buf.contains("invalid `--bind`"),
+            "bare IPv6 address failed parsing: {err_buf}"
+        );
+    }
+    drop(v6_guard);
+    drop(child_guard);
 }

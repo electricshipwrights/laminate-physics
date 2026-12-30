@@ -498,7 +498,14 @@ impl SdfRenderSession {
             demihullOffset: opts.demihull_offset as f32,
         };
 
-        let n_pix = (opts.width as usize) * (opts.height as usize);
+        let n_pix = (opts.width as usize)
+            .checked_mul(opts.height as usize)
+            .ok_or_else(|| {
+                format!(
+                    "render dimensions overflow ({}x{})",
+                    opts.width, opts.height
+                )
+            })?;
         let kdims = rm::RenderTwoLevelSdfDims {
             P: self.pool_buf.len(),
             S: self.slots_buf.len(),
