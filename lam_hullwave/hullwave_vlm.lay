@@ -1322,7 +1322,7 @@ def hwVlmSolveWls4x4Grad(
 //     `hwVlmInterpGridVelCore` (exact sigma-chain-rule trilinear gradient).
 //   - Cut-cell fallback (any enclosing corner inactive `act <= 0.5`, or `phiSdf <= 0` on top):
 //     fits an anisotropically scaled 4x4 SPD linear WLS potential `phi_r(x) = c0 + g . (x - p)`
-//     in F64 over valid fluid nodes in the 3x3x3 cell neighborhood around the nearest grid node,
+//     in F64 over valid fluid nodes in the cell-centered 4x4x4 neighborhood `[ix-1..ix+2]`,
 //     preventing O(phi_r / dx) spikes from inactive hull cells where `phiR == 0`.
 def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
   pts:     Buf[Vec3[T], NP],
@@ -1398,15 +1398,16 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
     val c10 = (ix + 1) * nyz + iy * nz
     val c01 = ix * nyz + (iy + 1) * nz
     val c11 = (ix + 1) * nyz + (iy + 1) * nz
-    val topHi = (iz + 1 == hiZ) && (useTop != 0)
+    val isTopLayer = iz + 1 == hiZ
+    val topHi = isTopLayer && (useTop != 0)
     val ok000 = cutData(c00 + iz).act > 0.5
     val ok100 = cutData(c10 + iz).act > 0.5
     val ok010 = cutData(c01 + iz).act > 0.5
     val ok110 = cutData(c11 + iz).act > 0.5
-    val ok001 = if (topHi) { cutData(c00 + iz + 1).phiSdf > 0.0 } else { cutData(c00 + iz + 1).act > 0.5 }
-    val ok101 = if (topHi) { cutData(c10 + iz + 1).phiSdf > 0.0 } else { cutData(c10 + iz + 1).act > 0.5 }
-    val ok011 = if (topHi) { cutData(c01 + iz + 1).phiSdf > 0.0 } else { cutData(c01 + iz + 1).act > 0.5 }
-    val ok111 = if (topHi) { cutData(c11 + iz + 1).phiSdf > 0.0 } else { cutData(c11 + iz + 1).act > 0.5 }
+    val ok001 = if (isTopLayer) { cutData(c00 + iz + 1).phiSdf > 0.0 } else { cutData(c00 + iz + 1).act > 0.5 }
+    val ok101 = if (isTopLayer) { cutData(c10 + iz + 1).phiSdf > 0.0 } else { cutData(c10 + iz + 1).act > 0.5 }
+    val ok011 = if (isTopLayer) { cutData(c01 + iz + 1).phiSdf > 0.0 } else { cutData(c01 + iz + 1).act > 0.5 }
+    val ok111 = if (isTopLayer) { cutData(c11 + iz + 1).phiSdf > 0.0 } else { cutData(c11 + iz + 1).act > 0.5 }
     val allOk = ok000 && ok100 && ok010 && ok110 && ok001 && ok101 && ok011 && ok111
 
     if (allOk) {
@@ -1447,9 +1448,9 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
       val uy = dPhiDyS - sp1 * etaY * uz
       Vec3(ux.toF64, uy.toF64, uz.toF64)
     } else {
-      val cx = if (tx >= 0.5) { ix + 1 } else { ix }
-      val cy = if (ty >= 0.5) { iy + 1 } else { iy }
-      val cz = if (tz >= 0.5) { iz + 1 } else { iz }
+      // Cell-centered 4x4x4 neighborhood [ix-1..ix+2] x [iy-1..iy+2] x [iz-1..iz+2]:
+      // guarantees >= 2 active fluid planes along every axis even against thick planar
+      // hull walls or 3-wall concave corners regardless of whether (tx, ty, tz) < 0.5.
       val invHx = 1.0 / dx.toF64
       val invHy = 1.0 / dy.toF64
       val invHz = 1.0 / (ds.toF64 * dCol.toF64).max(1.0e-12)
@@ -1464,20 +1465,20 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
         (0.0, 0.0),
       )
       val ((a00, a01, a02, a03), (a11, a12, a13, a22), (a23, a33, b0, b1), (b2, b3)) =
-        (0 until 27).foldLeft(initA) { (acc, k) =>
-          val ox = (k / 9) - 1
-          val rem = k - (ox + 1) * 9
-          val oy = (rem / 3) - 1
-          val oz = (rem - (oy + 1) * 3) - 1
-          val jx = cx + ox
-          val jy = cy + oy
-          val jz = cz + oz
+        (0 until 64).foldLeft(initA) { (acc, k) =>
+          val ox = (k / 16) - 1
+          val rem = k - (ox + 1) * 16
+          val oy = (rem / 4) - 1
+          val oz = (rem - (oy + 1) * 4) - 1
+          val jx = ix + ox
+          val jy = iy + oy
+          val jz = iz + oz
           if (jx < 0 || jx > hiX || jy < 0 || jy > hiY || jz < 0 || jz > hiZ) {
             acc
           } else {
             val jIdx = jx * nyz + jy * nz + jz
-            val isTopJ = (jz == hiZ) && (useTop != 0)
-            val okJ = if (isTopJ) { cutData(jIdx).phiSdf > 0.0 } else { cutData(jIdx).act > 0.5 }
+            val isTopLayerJ = jz == hiZ
+            val okJ = if (isTopLayerJ) { cutData(jIdx).phiSdf > 0.0 } else { cutData(jIdx).act > 0.5 }
             if (!okJ) {
               acc
             } else {
@@ -1488,7 +1489,7 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
               val ry = (y(jy).toF64 - py0) * invHy
               val rz = (pzJ - pz0) * invHz
               val w = (-0.5 * (rx * rx + ry * ry + rz * rz)).exp
-              val phiJ = if (isTopJ) { phiTop(ijJ).toF64 } else { phiR(jIdx).toF64 }
+              val phiJ = if (isTopLayerJ && useTop != 0) { phiTop(ijJ).toF64 } else { phiR(jIdx).toF64 }
               val ((o00, o01, o02, o03), (o11, o12, o13, o22), (o23, o33, ob0, ob1), (ob2, ob3)) = acc
               (
                 (o00 + w, o01 + w * rx, o02 + w * ry, o03 + w * rz),
@@ -1548,7 +1549,7 @@ def hwVlmWakeStepCore[T: Float, NB, NW, NS](
 }
 
 // ============================================================================
-// Public Entry Kernels (F32 + F64 Pairs — 18 Kernels Total)
+// Public Entry Kernels (F32 + F64 Pairs — 22 Kernels Total)
 // ============================================================================
 
 kernel def hw_vlm_transform_f32[NB](

@@ -2,7 +2,7 @@
 """
 Deterministic fixture generator for `lam_hullwave/problems_vlm.json` (Issue #87 Milestone 7).
 
-Generates compact, physically valid golden fixtures covering all 18 entry kernels (F32 + F64)
+Generates compact, physically valid golden fixtures covering all 22 entry kernels (F32 + F64)
 in `lam_hullwave/hullwave_vlm.lay`:
   - hw_vlm_transform_{f32,f64}
   - hw_vlm_solve_gamma_{f32,f64}
@@ -10,8 +10,10 @@ in `lam_hullwave/hullwave_vlm.lay`:
   - hw_vlm_forces_{f32,f64}
   - hw_vlm_eval_fs_{f32,f64}
   - hw_vlm_eval_points_{f32,f64}
+  - hw_vlm_eval_points_grad_{f32,f64}
   - hw_vlm_cutcell_rhs_{f32,f64}
   - hw_vlm_interp_grid_vel_{f32,f64}
+  - hw_vlm_interp_grid_vel_cut_{f32,f64}
   - hw_vlm_wake_step_{f32,f64}
 
 Cross-validates against an independent NumPy F64 reference implementation:
@@ -704,7 +706,7 @@ def main():
         wpanels_far, gamma_lid, gamma_dot, wake_far, u_ext, xG_far, -1, 0.0,
     )
 
-    # Assemble problems_vlm.json for all 18 kernels (F32 + F64 pairs)
+    # Assemble problems_vlm.json for all 22 kernels (F32 + F64 pairs)
     # Conservative (~1.15x headroom) dynamic dispatch & W_dyn regression budgets
     perf_budgets = {
         "hw_vlm_transform_f32": (2, 160.0),
@@ -725,8 +727,8 @@ def main():
         "hw_vlm_cutcell_rhs_f64": (14, 1496.0),
         "hw_vlm_interp_grid_vel_f32": (2, 418.0),
         "hw_vlm_interp_grid_vel_f64": (2, 1253.0),
-        "hw_vlm_interp_grid_vel_cut_f32": (3, 4800.0),
-        "hw_vlm_interp_grid_vel_cut_f64": (2, 5600.0),
+        "hw_vlm_interp_grid_vel_cut_f32": (3, 8200.0),
+        "hw_vlm_interp_grid_vel_cut_f64": (2, 9000.0),
         "hw_vlm_wake_step_f32": (2, 28.0),
         "hw_vlm_wake_step_f64": (2, 85.0),
     }

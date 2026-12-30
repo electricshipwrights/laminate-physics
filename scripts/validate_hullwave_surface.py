@@ -939,7 +939,7 @@ int hw_ss_eval_and_precond(
     void* qp = (__bridge void*)g_queue;
     int rc = 0;
 
-    c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = xG[2];
+    c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = c->has_hull ? xG[2] : 1.0e6;
     c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
     c->brick_meta[30] = q[0]; c->brick_meta[31] = q[1]; c->brick_meta[32] = q[2]; c->brick_meta[33] = q[3];
     c->brick_meta[34] = c->wls_demi_off;
@@ -2161,10 +2161,10 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
 }
 
 // Dynamically consistent potential-split WLS evaluation (`phi_total = phi_r + phi_v`):
-// When `c->has_vlm`, evaluates `hw_vlm_eval_points_f32` at all active query points, subtracts
+// When `c->has_vlm`, evaluates `hw_vlm_eval_points_grad_f32` at all active query points, subtracts
 // `u_v . n` from each query's Neumann BC `gn` before fitting `phi_r` with `k_wls_run`, and adds
-// `(phi_v, u_v)` back into `(phiVal, gradPhi)` so hull Bernoulli pressure & `psi_0` m-terms see
-// the full foil-induced velocity field on the hull surface.
+// `(phi_v, u_v, H_v, H_v * n)` back into `(phiVal, gradPhi, hessDiag, hessOff, hessN)` so hull
+// Bernoulli pressure & `psi_0` m-terms see the full foil-induced velocity and gradient field.
 static int sc_wls_eval_split(
     HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out,
     const double xG[3], const double q[4]
