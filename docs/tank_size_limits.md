@@ -19,7 +19,7 @@ Runs where walls are part of the case (e.g., MARIN dam break, compact start-up r
 
 ## Rectilinear Stretched Grids (Open-Water Confinement Without Cell Inflation)
 
-On uniform Cartesian grids, meeting `W/L >= 1.0`, `h/L >= 0.45`, `blockage <= 1.5%`, and `Fn_h <= 0.55` simultaneously at hull-resolving `dx` often inflates domains to millions of cells. Production open-water VOF runs now use **rectilinear stretched grids** (`IfSdfSCell` 18-float in `lam_interfoam`, `SkSCell` 20-float in `lam_seakeeping`, constructed via [`scripts/stretched_grid.py`](../scripts/stretched_grid.py) in Python or `StretchedTankGrid::auto_for_brick` in [`crates/lam-seakeeping/src/stretched_tank.rs`](../crates/lam-seakeeping/src/stretched_tank.rs)), which concentrate fine cells around the hull and free surface while expanding smoothly (ratio `<= 1.15–1.16`) into deep, wide far-field boundaries:
+On uniform Cartesian grids, meeting all four open-water limits at hull-resolving spacing often inflates domains to millions of cells. Production VOF runs instead use **rectilinear stretched grids** (`IfSdfSCell` in `lam_interfoam`, `SkSCell` in `lam_seakeeping`, built via [`scripts/stretched_grid.py`](../scripts/stretched_grid.py) or `StretchedTankGrid::auto_for_brick` in [`crates/lam-seakeeping/src/stretched_tank.rs`](../crates/lam-seakeeping/src/stretched_tank.rs)), concentrating fine cells near the hull and free surface while expanding smoothly (ratio `<= 1.16`) into deep, wide boundaries:
 
 - **DARPA SUBOFF AFF-1 (`92×50×50 = 230k` cells):** Fewer cells than the uniform `230.4k` baseline while cutting blockage from `4.19%` to `1.60%` (`+0.9%..+7.6%` vs. DTMB EFD across all 3 speeds; `k-ω SST` `+6.3% / +0.9% / +4.9%`).
 - **Glasgow SWATH 1 & 3 (`96×66×36 = 228k` dual-focus stretched):** Clusters fine spacing on both demihulls (`dy_fine = 9.5 mm`, `dz_fine = 14 mm`) while stretching wide/deep to open water (`16/16` runs within `15%` of EFD across all 4 closures).
@@ -33,7 +33,7 @@ Because `check_tank_size` currently targets uniform-grid (`scalar dx`) states, s
 
 ## Empirical Basis (Apple M4 Max Metal GPU Sweeps)
 
-> **Historical solver note:** The uniform-grid confinement sweeps below were run with the earlier `if0_sdf_two_level_geom` + `if2_sdf_mom_sa_predict` + 12-sweep Jacobi Poisson + `if5_sdf_vof_vel_step` baseline (SA turbulence, 1× grids). Current production runs pair sync-free 5-level MG / 8-level FV MG-PCG (`if4_sdf_prgh_mg`, `if4_sdf_prgh_poisson_pcg`, `sk4_stretched_prgh_mg`) with sharp fluid-side GCIBM (`lam_interfoam`) or Stage-2 Hybrid (`lam_seakeeping`), Menter `k-ω SST`, and MYC-PLIC on rectilinear stretched grids; the geometric confinement thresholds (`W/L`, `h/L`, `blockage`, `Fn_h`) remain unchanged.
+> **Historical solver note:** The uniform-grid sweeps below were run with an earlier SA + Jacobi-12 baseline. Current production runs use multigrid/MG-PCG Poisson, `k-ω SST`, and MYC-PLIC on rectilinear stretched grids, while the geometric confinement thresholds (`W/L`, `h/L`, `blockage`, `Fn_h`) remain the same.
 
 ### 1. Standard Wigley Hull (`L = 2.5 m, B = 0.25 m, T = 0.156 m`, `dx = 4.2 cm`, settled `3.2–6.4 s` at `Fn = 0.25` and `2.4–4.8 s` at `Fn = 0.35`)
 

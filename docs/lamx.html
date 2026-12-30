@@ -338,7 +338,7 @@ footer.band {
 <header class="band">
   <div class="wrap">
     <h1><code>lamx</code> &amp; Single-Process Rust Workflows</h1>
-    <p class="lead">A cross-platform Rust CLI and declarative <code>workflow.toml</code> runner for Laminate Physics — driving CAD import, hydrostatics, nonlinear wave drag, hydrofoil &amp; propeller VLM, 6-DOF seakeeping, viscous CFD, headless 3D/2D rendering &amp; animation, and a live remote HTML/SSE viewer (<code>lamx serve</code> &amp; <code>--serve</code>) from one standalone binary backed by Apple Metal GPU and ISO C99 CPU kernels.</p>
+    <p class="lead">One standalone binary for all of Laminate Physics. Run individual solvers from the command line, chain multi-step <code>workflow.toml</code> pipelines in memory, render headless animations, or stream live simulations to your browser over Tailscale or SSH.</p>
     <nav class="links" aria-label="Sections">
       <a href="#overview">Overview</a>
       <a href="#architecture">Architecture</a>
@@ -458,10 +458,10 @@ footer.band {
   <div class="wrap two">
     <div>
       <h2>How <code>lamx run &lt;workflow.toml&gt;</code> Works</h2>
-      <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Any step can assign <code>id = "hull"</code>, and downstream steps reference its typed in-memory output with <code>"$hull"</code> — no temporary files required unless you ask for <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
-      <p>Multi-output steps expose all relevant views under the same <code>$id</code>: for example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code> (for <code>hydro.*</code>, <code>sdf.bake</code>, or <code>view.mesh</code>), a <code>StationsSpec</code> (for <code>seakeeping.{rao,irregular,strip_opt}</code>), a <code>VbsHullSpec</code>, and a direct analytical <code>SdfBrickArtifact</code> (for <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, and <code>interfoam.tank</code>).</p>
+      <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Assign <code>id = "hull"</code> to any step and downstream steps reference its in-memory output with <code>"$hull"</code> — no temporary files unless you explicitly ask for one.</p>
+      <p>Multi-output steps expose all of their views under the same <code>$id</code>. For example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> makes its mesh, hydrostatic stations, B-spline spec, and GPU <code>SDFBrick</code> immediately available to every downstream solver.</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.{sdf,sequence}</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>hullwave.seakeeping</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>MeshTri[F64] + SE(3)</code> mesh hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
+      <p>Heavy 3D grid and raymarch kernels default to <strong>Apple Metal GPU</strong> on macOS and fall back cleanly to multi-threaded C99 CPU on Linux. Smaller double-precision solvers — mesh hydrostatics, B-spline fits, steady HullWave, and VLM — run directly on CPU unless you pass <code>--backend metal</code>.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
@@ -498,31 +498,31 @@ TOML</code></pre>
 <section class="band alt" id="viz">
   <div class="wrap">
     <h2>Cross-Platform CFD Visualization, Sequences &amp; Irregular-Sea Animation</h2>
-    <p>The 3D flow solvers (<code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, and <code>interfoam.{dambreak,tank}</code>) emit canonical <code>VolumeFieldArtifact</code> (<code>&lt;stem&gt;.field.json</code> + <code>&lt;stem&gt;.field.bin</code> + ParaView XML <code>.vtr</code>), the two-phase VOF solvers (<code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{dambreak,tank}</code>) also emit oriented Surface Nets free-surface <code>.stl</code> meshes, and both VOF and steady potential solvers (<code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{dambreak,tank}</code>) emit <code>WaveFieldArtifact</code> (<code>&lt;stem&gt;.wave.json</code> + <code>&lt;stem&gt;.wave.bin</code>). The <code>lam-render</code> crate renders publication-grade PNGs, pure-Rust animated PNGs (APNG), split 3D/2D storyboards, and optional <code>ffmpeg</code> MP4 videos directly from <code>lamx</code> on both macOS Metal GPU and headless Linux CPU.</p>
+    <p>Every 3D solver emits canonical volume fields and optional ParaView <code>.vtr</code> exports, and free-surface solvers add wave heightfields and <code>.stl</code> surfaces. The built-in <code>lam-render</code> crate turns those outputs into stills, animations, and storyboards on both macOS Metal and headless Linux.</p>
     <div class="three" style="margin-top: 20px;">
       <div class="card">
         <div class="eyebrow">Headless 3D, 2D &amp; Re-Render</div>
         <h3><code>lamx render</code> (Zero External Deps)</h3>
-        <p><code>render sdf</code> raymarches format-v2 <code>SDFBrick</code> hulls with dynamic <code>WaveFieldArtifact</code> water surfaces (2&times;2 linear HDR SSAA, ACES tone mapping, Fresnel water, waterlines, cutaway/cutcell/zebra modes). <code>render slice</code>, <code>render wave</code>, and <code>render isosurface</code> emit 2D CFD slices (<code>alpha</code>, <code>u_mag</code>, <code>vorticity_mag</code>, <code>p_rgh</code>, <code>nu_t</code>, <code>phi</code>, <code>chi</code>, <code>bc</code>, <code>alpha_v</code>, plus <code>nu_sgs</code>/<code>rho</code> in LES), wake heatmaps, and free-surface <code>.stl</code> meshes. <code>render sequence</code> re-renders any saved <code>--snapshots-dir</code> into new angles, fields, APNGs, MP4s, or storyboards without re-running CFD.</p>
+        <p><code>render sdf</code> raymarches hulls and dynamic water surfaces with HDR supersampling and waterlines. <code>render slice</code>, <code>render wave</code>, and <code>render isosurface</code> generate 2D CFD slices, wake heatmaps, and free-surface meshes. <code>render sequence</code> re-renders any saved snapshots directory from new angles or fields without re-running CFD.</p>
       </div>
       <div class="card">
         <div class="eyebrow">In-Loop CFD Video</div>
         <h3>InterFoam &amp; JONSWAP Seakeeping</h3>
-        <p><code>seakeeping.tank</code> (regular or 32-component directional JONSWAP spectra, Stage-2 stretched hybrid, auto-mass free heave &amp; pitch) and <code>interfoam.tank</code> support tripod-locked in-loop streaming in <code>3d</code>, <code>slice</code>, or <code>split</code> (3D + 2D VOF) layout, while <code>interfoam.dambreak</code> streams 2D CFD slices — all to <code>--apng</code>, <code>--storyboard</code> (multi-frame PNG), <code>--frames-dir</code>, <code>--snapshots-dir</code>, or <code>--mp4</code> (via <code>ffmpeg</code>).</p>
+        <p><code>seakeeping.tank</code>, <code>interfoam.tank</code>, and <code>interfoam.dambreak</code> can stream 3D, 2D slice, or split views while they run — writing animated PNGs, multi-panel storyboards, MP4 videos (via <code>ffmpeg</code>), or reusable snapshot folders.</p>
       </div>
       <div class="card">
         <div class="eyebrow">Live Playback &amp; ParaView</div>
         <h3><code>lamx view</code> &amp; <code>.vtr</code> Export</h3>
-        <p>On macOS, <code>lamx view sdf hull.sdf --wave wake.wave.json</code> streams hulls and wave heightfields to <code>Lam Studio</code> over Unix sockets, and <code>lamx view play hull.sdf --waves-dir snaps/ --fps 15</code> plays back saved CFD wave sequences live with interactive orbiting. On any platform, ParaView XML RectilinearGrid <code>.vtr</code> and Surface Nets <code>.stl</code> exports open natively in ParaView or Blender.</p>
+        <p>On macOS, <code>lamx view</code> streams hulls, waves, and plots straight to <code>Lam Studio</code> over a Unix socket, including interactive sequence playback with <code>lamx view play</code>. On any platform, exported <code>.vtr</code> volumes and <code>.stl</code> free surfaces open directly in ParaView or Blender.</p>
       </div>
     </div>
 
     <div class="two" id="serve" style="margin-top: 32px; padding-top: 28px; border-top: 1px solid var(--line);">
       <div>
         <h3>Remote HTML + SSE Live Viewer (<code>lamx serve</code> &amp; <code>--serve</code>)</h3>
-        <p>Watch live unsteady CFD simulations, <code>@grad</code> hull optimizations, and finished artifacts from any browser over <strong>Tailscale</strong> (<code>--tailscale</code> / <code>--serve-tailscale</code>, binding directly to the host's Tailnet IPv4 and printing its MagicDNS URL) or an <strong>SSH port-forward</strong> (loopback <code>127.0.0.1:8765</code>) — zero external dependencies, pure Rust HTTP/1.1 + Server-Sent Events.</p>
-        <p><strong>Two modes:</strong> run standalone <code>lamx serve &lt;dir|artifact&gt;</code> on any snapshots directory, workflow output directory, single artifact (<code>.sdf</code>, <code>.field.json</code>, <code>.wave.json</code>, <code>.table.json</code>, <code>.png</code>), or pair of hulls (<code>--compare</code>); or attach <code>--serve</code> directly to <code>seakeeping tank</code>, <code>interfoam {tank,dambreak}</code>, <code>hullwave opt</code>, or <code>lamx run &lt;workflow.toml&gt;</code> to stream frames, bounded 16-frame 3D volume slices, forces, and live morphed bricks straight from memory with zero disk snapshot overhead (add <code>--serve-hold</code> to keep inspecting after completion).</p>
-        <p><strong>Interactive browser UI:</strong> cached GPU/CPU <code>SdfRenderSession</code> 3D orbit with progressive half-res JPEG drag and full-res settle, lookahead-prefetched timeline playback with FPS selector (<code>5..30 fps</code>), synchronized side-by-side <strong>Compare</strong> tab, <strong><code>@grad</code> adjoint sensitivity</strong> heatmap mode (<code>mode=adjoint</code> with gain slider), and a linked <strong>Plots</strong> tab displaying live <code>Fx</code>/<code>Fz</code>/<code>My</code>/<code>CFL</code> and heave/pitch telemetry where clicking any point jumps the 3D/slice/wave playhead.</p>
+        <p>Inspect finished artifacts or watch live simulations from any browser over <strong>Tailscale</strong> (<code>--tailscale</code>) or an <strong>SSH port-forward</strong> (default <code>127.0.0.1:8765</code>). The server is built into <code>lamx</code> using pure Rust HTTP and Server-Sent Events.</p>
+        <p>Run <code>lamx serve &lt;dir|artifact&gt;</code> standalone on any output folder, single artifact, or hull pair (<code>--compare</code>). Or pass <code>--serve</code> directly to <code>seakeeping tank</code>, <code>interfoam</code>, <code>hullwave opt</code>, or <code>lamx run</code> to stream frames, slices, forces, and morphed hulls straight from memory without writing disk snapshots (add <code>--serve-hold</code> to keep inspecting after completion).</p>
+        <p>The browser UI supports interactive 3D orbit (fast progressive drag with crisp settle), lookahead-prefetched playback with FPS control, synchronized side-by-side hull comparison, <code>@grad</code> adjoint sensitivity heatmaps, and live force/motion plots where clicking any point jumps the 3D playhead.</p>
       </div>
       <div>
         <h3>Tailscale, SSH &amp; In-Process Streaming</h3>
@@ -1052,7 +1052,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>lamx seakeeping tank</code></td>
             <td><span class="badge b-gpu">Metal / C99</span></td>
             <td><code>seakeeping.lay</code></td>
-            <td>Runs forward GPU 3D numerical wave-basin simulations (uniform or Stage-2 rectilinear <code>stretched</code> hybrid Spalding SST) with MYC-PLIC VOF, sharp GCIBM <code>SDFBrick</code>, 5-level MG / 8-level MG-PCG, regular or 32-component JONSWAP irregular seas, optional <code>warm_start</code> from <code>$hullwave</code>, auto-mass 2-DOF heave/pitch, ParaView <code>.vtr</code>/field/wave export, and in-loop APNG/MP4/storyboard/<code>snapshots_dir</code> capture.</td>
+            <td>Runs 3D two-phase numerical wave-basin simulations (uniform or stretched Stage-2 hybrid <code>k-&omega; SST</code> + MYC-PLIC) in regular or JONSWAP seas, with optional <code>$hullwave</code> warm-start, free heave/pitch, and live video or <code>--serve</code> streaming.</td>
           </tr>
           <tr data-dom="sea">
             <td><code>seakeeping.multifidelity</code></td>
@@ -1087,7 +1087,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>lamx interfoam tank</code></td>
             <td><span class="badge b-gpu">Metal / C99</span></td>
             <td><code>interfoam.lay</code></td>
-            <td>Runs sharp-GCIBM <code>SDFBrick</code> + 4-slot craft two-phase viscous towing tank on uniform or rectilinear stretched grids with Menter <code>k-&omega; SST</code>, MYC-PLIC, optional Schnerr–Sauer cavitation, and in-loop 3D/slice/split APNG/MP4/storyboard &amp; <code>snapshots_dir</code> capture.</td>
+            <td>Runs sharp-GCIBM two-phase viscous towing tanks on uniform or stretched grids with <code>k-&omega; SST</code>, MYC-PLIC, optional Schnerr&ndash;Sauer cavitation, and live video or <code>--serve</code> streaming.</td>
           </tr>
           <tr data-dom="cfd">
             <td><code>interfoam.foil_polar</code></td>
@@ -1108,7 +1108,7 @@ lamx validate all --tier fast --bench-gpu</code></pre>
             <td><code>lamx render slice</code></td>
             <td><span class="badge b-cpu">Pure Rust</span></td>
             <td><code>lam-render</code></td>
-            <td>Renders orthogonal 2D CFD slice PNGs (<code>alpha</code>, <code>u_mag</code>, <code>vorticity_mag</code>, <code>p_rgh</code>, <code>nu_t</code>, <code>phi</code>, <code>chi</code>, <code>bc</code>, <code>alpha_v</code>, plus <code>nu_sgs</code>/<code>rho</code> in LES) with <code>viridis</code>/<code>rdbu</code>/<code>water</code>/<code>turbo</code> colormaps and sharp SDF body overlays.</td>
+            <td>Renders orthogonal 2D CFD slice PNGs (volume fraction, velocity, vorticity, pressure, eddy viscosity, SDF) with selectable colormaps and sharp body overlays.</td>
           </tr>
           <tr data-dom="viz">
             <td><code>render.wave</code></td>
@@ -1169,8 +1169,12 @@ lamx validate all --tier fast --bench-gpu</code></pre>
   <div class="wrap two">
     <div>
       <h2>Native Rust Validation &amp; Scorecard Runners (<code>lamx validate</code>)</h2>
-      <p>Empirical and analytical validation suites in <code>crates/lam-validate</code> execute directly on compiled C99 and Apple Metal bindings in a single process — zero Python <code>ctypes</code>, zero <code>lam compile</code> subprocesses, and zero <code>clang</code> invocations — while emitting the exact JSON schemas and <code>[PASS]</code> / <code>[FAIL]</code> lines consumed by <code>scripts/scorecard.py</code>.</p>
-      <p>Available suites: <code>m1</code> (Wigley &amp; Scribanti SE(3) mesh hydrostatics, NPL 10-model series + Metal parity), <code>strip</code> (Journ&eacute;e 1992 Wigley IV, ITTC S-175 24-station MGF, 432-bin short-crested JONSWAP SS-6 &amp; 1,024-query Metal polar), <code>self_propulsion</code> (Tokyo 2015 JBC Case 1.5a, VP1304 vs <code>@grad</code> Opt-B, 202,752-cell actuator-disk conservation &amp; PI governor), <code>hullwave_vlm</code> (M7 7 benchmarks: thin-aerofoil, AR=8 wing, added mass, Wagner, Theodorsen, free surface, 6-DOF), <code>hullwave_grad</code> (0/2-DOF wave drag <code>@grad</code> vs FD &amp; SDF shape opt), <code>hullwave_vlm_grad</code> (Tests 1&ndash;7 including 54/80-coord FD vs VJP &amp; 35 kt 3-surface T-foil co-design), <code>hull_cad</code> &amp; <code>prop_cad</code> (watertight CAD + Metal GPU SDF bake), <code>solution_verification</code> (4-solver 3-grid Roache GCI <code>E4</code>, Roy mixed extrapolation &amp; iterative/temporal sensitivity), <code>mms_consistency</code> (5-suite InterFoam + HullWave MMS, symmetry, domain truncation &amp; 3-offset GCIBM shift invariance), and <code>hydro_m1</code>.</p>
+      <p>Eleven validation suites run natively in Rust on compiled C99 and Apple Metal bindings in a single process — no Python <code>ctypes</code> or compiler subprocesses — while emitting the exact JSON consumed by <code>scripts/scorecard.py</code>.</p>
+      <ul style="margin: 0 0 14px 18px; padding: 0; color: var(--mut); font-size: 15px;">
+        <li><strong>Hydrostatics &amp; CAD:</strong> <code>m1</code>, <code>hydro_m1</code>, <code>hull_cad</code>, <code>prop_cad</code></li>
+        <li><strong>Waves, foils &amp; propulsion:</strong> <code>hullwave_vlm</code>, <code>hullwave_grad</code>, <code>hullwave_vlm_grad</code>, <code>self_propulsion</code></li>
+        <li><strong>Seakeeping &amp; formal V&amp;V:</strong> <code>strip</code>, <code>solution_verification</code> (3-grid Roache GCI), <code>mms_consistency</code> (MMS &amp; symmetry)</li>
+      </ul>
     </div>
     <div>
       <h3>Running Suites &amp; Scorecard Integration</h3>
@@ -1318,7 +1322,7 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-artifacts</code> &amp; <code>lam-opt</code></td>
-                <td>Canonical serde + JSON-Schema artifacts (<code>.stl</code>, format-v2 <code>SDFBrick</code>, <code>VolumeFieldArtifact</code>, <code>WaveFieldArtifact</code>, ParaView <code>.vtr</code>, oriented Surface Nets <code>.stl</code>, pure-Rust PNG/APNG, tables) and projected L-BFGS-B + central-FD <code>@grad</code> verifier</td>
+                <td>Canonical JSON/binary artifacts (meshes, SDF bricks, fields, waves, tables, ParaView <code>.vtr</code>, PNG/APNG) and projected L-BFGS-B + FD <code>@grad</code> verifier</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-cad</code> &amp; <code>lam-sdf</code></td>
@@ -1342,15 +1346,15 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-render</code></td>
-                <td>Cross-platform GPU/CPU 3D SDF + wave-field raymarching (including cached stateful <code>SdfRenderSession</code> &amp; <code>@grad</code> adjoint mode), 2D CFD slices, wave heatmaps, offline sequence re-rendering, pure-Rust JPEG/PNG/APNG/storyboard &amp; <code>ffmpeg</code> MP4 video writer</td>
+                <td>Cross-platform GPU/CPU 3D SDF and wave raymarching (with cached <code>SdfRenderSession</code> &amp; <code>@grad</code> adjoint mode), 2D slices, wave maps, and JPEG/PNG/APNG/MP4 output</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-validate</code></td>
-                <td>Native Rust empirical, analytical &amp; V&amp;V validation suites (<code>m1</code>, <code>strip</code>, <code>self_propulsion</code>, <code>hullwave_vlm</code>, <code>hullwave_grad</code>, <code>hullwave_vlm_grad</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>solution_verification</code>, <code>mms_consistency</code>, <code>hydro_m1</code>) with 1-to-1 <code>scorecard.py</code> JSON parity and relocatable <code>share/lamx</code> discovery</td>
+                <td>11 native Rust validation suites with exact <code>scorecard.py</code> JSON parity and relocatable baseline discovery</td>
               </tr>
               <tr>
                 <td><code>//crates/lamx</code></td>
-                <td>Unified CLI binary, single-process <code>workflow.toml</code> runner with in-memory <code>$step_id</code> DAGs, embedded HTTP + SSE remote live viewer (<code>lamx serve</code> &amp; in-process <code>--serve</code> for Tailscale/SSH), embedded <code>SKILL.md</code> / guides / schemas, <code>lamx doctor</code>, distribution tarball, and Lam Studio socket client</td>
+                <td>Unified CLI binary, in-memory <code>workflow.toml</code> runner, remote HTTP/SSE live viewer (<code>lamx serve</code> &amp; <code>--serve</code>), embedded guides/skill, and Lam Studio client</td>
               </tr>
             </tbody>
           </table>

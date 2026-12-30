@@ -383,10 +383,10 @@
   <div class="wrap">
     <h1>Unified Hydrodynamic Solver Architecture</h1>
     <p class="lead">
-      How <code>lam_hullwave</code> (potential flow), <code>lam_interfoam</code> (stationary 2-phase VOF RANS), and
-      <code>lam_seakeeping</code> (6-DOF moving-hull VOF RANS) share one canonical curved-hull geometry, wave, rigid-body,
-      turbulence, and cut-cell <code>stdlib</code> layer — while keeping distinct PDE cores where the physics demands it
-      and bridging both fidelities via zero-translation field projection and VOF warm-starting.
+      <code>lam_hullwave</code> (potential flow), <code>lam_interfoam</code> (stationary two-phase VOF), and
+      <code>lam_seakeeping</code> (6-DOF moving-hull VOF) share one <code>stdlib</code> layer for hull geometry,
+      waves, rigid-body motion, turbulence, and cut cells. Each keeps its own PDE core where the physics differs,
+      connected by a zero-translation warm-start bridge.
     </p>
     <nav class="toc" aria-label="Architecture sections">
       <a href="#overview">1. System Topology</a>
@@ -407,11 +407,9 @@
     <div class="eyebrow">01 &middot; System Topology</div>
     <h2>Shared Infrastructure, Specialized PDE Cores, Multi-Fidelity Coupling</h2>
     <p>
-      The target domain is <strong>curved boat hulls</strong> (displacement, semi-displacement, transom-stern,
-      planing, and thin-bilge-keel/appendage craft) across calm resistance, static drift, 2-DOF/6-DOF planing,
-      and regular or irregular wave seakeeping. Rather than forcing potential flow and two-phase Navier&ndash;Stokes
-      into a single monolithic PDE kernel, the architecture unifies everything they share into Laminate&rsquo;s
-      <code>stdlib</code> and connects the two PDE cores through an exact frame-and-field bridge.
+      Rather than forcing potential flow and two-phase Navier&ndash;Stokes into one monolithic solver, Laminate
+      unifies everything curved hulls share into <code>stdlib</code> and connects the two PDE cores through an
+      exact frame-and-field bridge.
     </p>
 
     <div class="diagram-box">
@@ -518,35 +516,28 @@
 
     <div class="callout note">
       <strong>Why <code>lam_hullwave</code>&rsquo;s PDE core stays separate:</strong>
-      Its 15-point &sigma;-transformed Laplace operator (<code>x-&sigma;</code>/<code>y-&sigma;</code> cross derivatives,
-      non-periodic Dirichlet free-surface / Neumann bed BCs, <code>f64</code> support), RK4 free-surface <code>&eta;/&phi;_s</code>,
-      modal <code>&psi;&#8320;..&psi;&#8326;</code>, and harmonic WLS do not share linear algebra with 2-phase 833:1 air-water
-      VOF RANS. Sharing geometry, waves, and SE(3) kinematics while keeping the two PDE cores clean gives 100&times; faster
-      screening + exact <code>@grad</code> optimization on one side and full viscous free-surface fidelity on the other.
+      Its &sigma;-transformed Laplace solve and free-surface evolution use completely different linear algebra from
+      two-phase 833:1 air&ndash;water VOF. Sharing geometry, waves, and SE(3) kinematics while keeping the two PDE
+      cores independent gives fast screening and exact <code>@grad</code> optimization on one side, and full viscous
+      free-surface fidelity on the other.
     </div>
 
     <div class="grid-2" style="margin-top: 16px;">
       <div class="card vof">
-        <h3><code>lam_interfoam</code> Curvature Reconstruction &amp; 6-Component Wrench (PR #230)</h3>
+        <h3><code>lam_interfoam</code> Curvature Reconstruction &amp; 6-Component Wrench</h3>
         <p class="muted" style="margin-bottom:0;">
-          On fixed hulls and hydrofoils, <code>lam_interfoam</code> pairs sharp fluid-side GCIBM (<code>&phi; &gt; 0</code>)
-          and LE-clustered chord stretching with flow-parallel streamline-curvature wall-pressure reconstruction
-          (<code>pExtCurv</code> for <code>F<sub>x</sub></code> paired with Kutta&ndash;Joukowski-conserving
-          <code>pExtBase</code> for <code>F<sub>y</sub>, F<sub>z</sub></code>) and native 6-component force/moment
-          integration (<code>if6_sdf{,_stretched}_forces_moments</code>), closing the AMC NACA 0009 3D water-tunnel drag gap
-          (<code>8/9</code> targets on <code>s128</code>, <code>+0.7%/+8.9%/+12.7%/+9.6%</code> <code>C<sub>D</sub>+disk</code>)
-          and holding DARPA SUBOFF within <code>+0.9%..+7.6%</code>.
+          On fixed hulls and hydrofoils, <code>lam_interfoam</code> pairs sharp fluid-side GCIBM and leading-edge
+          stretching with flow-parallel streamline-curvature pressure reconstruction and native 6-component force
+          integration. That closes the cut-cell drag gap on the 3D AMC NACA 0009 foil (<code>8/9</code> targets met)
+          and keeps DARPA SUBOFF drag within <code>+0.9%..+7.6%</code> of tank data.
         </p>
       </div>
       <div class="card std">
-        <h3>Unified Field Visualization: <code>lam-render</code> &amp; Snapshot Sequences (PRs #233 / #235 / #254)</h3>
+        <h3>Unified Field Visualization (<code>lam-render</code> &amp; <code>lamx serve</code>)</h3>
         <p class="muted" style="margin-bottom:0;">
-          All three hydrodynamic solvers emit canonical typed field artifacts (<code>VolumeFieldArtifact</code>,
-          <code>WaveFieldArtifact</code>, and frame snapshot directories) consumed headlessly by the cross-platform
-          <code>crates/lam-render</code> crate — generating raymarched SDF + free-surface PNGs, planar CFD slices,
-          Surface Nets <code>&alpha; = 0.5</code> STL isosurfaces, ParaView <code>.vtr</code> volumes, APNG animations,
-          split 3D/2D storyboards (<code>lamx render sequence</code>), and interactive Lam Studio playback
-          (<code>lamx view play</code>).
+          All three solvers emit the same typed volume and wave artifacts. <code>lam-render</code> turns them into
+          raymarched stills, 2D slices, free-surface STLs, ParaView <code>.vtr</code> files, and animations, while
+          <code>lamx serve</code> and <code>lamx view</code> stream them interactively.
         </p>
       </div>
     </div>
@@ -1020,9 +1011,8 @@
           <span class="badge badge-ok">2.45&times; faster spin-up</span>
         </div>
         <p class="muted">
-          <code>lam_hullwave</code> solved in <strong>3.62 s</strong> (<code>heave = &minus;4.05 mm</code>, matching VOF
-          <code>&minus;4.10 mm</code> within <strong>0.05 mm</strong>) and projected onto <code>128&times;64&times;40</code> VOF in <strong>45.5 ms</strong>
-          with <code>dVol = &minus;0.000%</code>.
+          <code>lam_hullwave</code> solved in <strong>3.62 s</strong> (matching VOF heave within <strong>0.05 mm</strong>)
+          and projected onto the stretched VOF grid in <strong>45.5 ms</strong> with zero volume drift.
         </p>
         <div class="bar-group">
           <div class="bar-row">
@@ -1064,10 +1054,8 @@
           <span class="badge badge-ok">4.60&times; less overshoot</span>
         </div>
         <p class="muted">
-          <code>lam_hullwave</code> solved in <strong>4.32 s</strong> (<code>trim = +0.88&deg;</code> vs EFD
-          <code>+0.99&deg;</code>, <code>heave = &minus;3.55 mm</code>), while Stage-2 Hybrid VOF (<code>128&times;64&times;40</code>) captured full
-          transom separation (<code>trim = +1.042&deg;</code>, <code>R<sub>tot</sub> = 6.09 N</code> vs EFD <code>4.99 N</code>,
-          <code>dVol = +0.002%</code>).
+          <code>lam_hullwave</code> solved in <strong>4.32 s</strong> to seed trim and wake, while Stage-2 Hybrid VOF
+          resolved full viscous transom separation with minimal initial transient.
         </p>
         <div class="bar-group">
           <div class="bar-row">
@@ -1109,10 +1097,8 @@
           <span class="badge badge-ok">1.23&times; settling &middot; &minus;73% overshoot</span>
         </div>
         <p class="muted">
-          Phase 6 (<a href="https://github.com/electricshipwrights/laminate-physics/pull/262">PR #262</a>): zero-bake twin-demihull
-          <code>demihullOffset = s/2</code> with exact 6-DOF body-frame per-demihull WLS tunnel guard (<code>Test 8.10</code>)
-          projected onto a dual-focus stretched VOF grid (<code>128&times;72&times;40</code>, <code>Fn = 0.45</code>), matching cold
-          trim to <strong>0.017&deg;</strong> with <code>dVol = +0.004%</code>.
+          Zero-bake twin-demihull potential flow with a body-frame tunnel guard projected onto a dual-focus stretched
+          VOF grid, matching cold-start trim within <strong>0.017&deg;</strong>.
         </p>
         <div class="bar-group">
           <div class="bar-row">
