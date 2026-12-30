@@ -1076,134 +1076,6 @@ def _cross3_py(a, b):
     )
 
 
-def _spalding_yplus_deriv_py(u_plus, kappa, inv_e):
-    up = max(u_plus, 0.0)
-    ku = min(kappa * up, 25.0)
-    ku2 = ku * ku
-    ku3 = ku * ku2
-    if ku < 0.1:
-        ku4 = ku2 * ku2
-        exc = (ku4 / 24.0) * (1.0 + ku * (0.2 + ku / 30.0))
-        dexc = (ku3 / 6.0) * (1.0 + ku * (0.25 + ku * 0.05))
-    else:
-        eku = math.exp(ku)
-        poly2 = 1.0 + ku + 0.5 * ku2
-        exc = max(eku - (poly2 + ku3 / 6.0), 0.0)
-        dexc = max(eku - poly2, 0.0)
-    return up + inv_e * exc, 1.0 + kappa * inv_e * dexc
-
-
-def _spalding_uplus_deriv_py(yp_in, kappa, inv_e):
-    yp = max(yp_in, 0.0)
-    if yp <= 0.0:
-        return 0.0, 1.0
-    e_val = 1.0 / max(inv_e, 1.0e-12)
-    inv_k = 1.0 / max(kappa, 1.0e-12)
-    if yp <= 1.0 or (kappa * yp <= 4.0 and e_val >= 8.0):
-        u = yp
-    else:
-        u_log = max(inv_k * math.log(max(1.0 + e_val * yp, 1.0e-20)), 1.0)
-        u_lo, u_hi = min(yp, u_log), max(yp, u_log)
-        r2 = (u_lo / u_hi) ** 2
-        u = u_lo / math.sqrt(1.0 + r2)
-    for _ in range(8):
-        f_val, df_val = _spalding_yplus_deriv_py(u, kappa, inv_e)
-        step = (f_val - yp) / max(df_val, 1.0)
-        u = max(u - step, 0.0)
-    _, df_fin = _spalding_yplus_deriv_py(u, kappa, inv_e)
-    return u, max(df_fin, 1.0)
-
-
-def _spalding_apg_vel_deriv_py(u_tau, y_wall, nu_mol, alpha_p, u_p, kappa=0.41, inv_e=1.0 / 9.8):
-    y_safe = max(y_wall, 1.0e-12)
-    nu_safe = max(nu_mol, 1.0e-12)
-    y_plus = (y_safe * u_tau) / nu_safe
-    u_plus, dy_du = _spalding_uplus_deriv_py(y_plus, kappa, inv_e)
-    dy_du = max(dy_du, 1.0)
-    u_zpg = u_tau * u_plus
-    du_zpg = u_plus + y_plus / dy_du
-
-    inv_k = 1.0 / max(kappa, 1.0e-12)
-    y_star = (y_safe * (u_tau + u_p)) / nu_safe
-    r_y = y_star / 11.0
-    r_y2 = r_y * r_y
-    r_y4 = r_y2 * r_y2
-    den_w = 1.0 + r_y4
-    w_log = r_y4 / den_w
-    dw_log = (4.0 * r_y2 * r_y / (den_w * den_w)) * (y_safe / (11.0 * nu_safe))
-
-    du_visc = (0.5 * alpha_p * y_safe * y_safe) / nu_safe
-    if alpha_p >= 0.0:
-        tau_tot = math.sqrt(u_tau * u_tau + alpha_p * y_safe)
-        log_half = math.log(max(0.5 * (tau_tot / u_tau + 1.0), 1.0e-30)) if u_tau > 1.0e-12 else 0.0
-        du_log = (2.0 * inv_k) * (tau_tot - u_tau - u_tau * log_half)
-        d_du_log = -(2.0 * inv_k) * log_half
-    else:
-        u_eff = max(u_tau, 1.0e-12)
-        r_raw = (alpha_p * y_safe) / (u_eff * u_eff)
-        r_fpg = max(r_raw, -0.95)
-        s = math.sqrt(1.0 + r_fpg)
-        log_half = math.log(max(0.5 * (s + 1.0), 1.0e-30))
-        du_log = (2.0 * inv_k) * u_eff * ((s - 1.0) - log_half)
-        d_du_log = -(2.0 * inv_k) * log_half if r_raw > -0.95 else (2.0 * inv_k) * ((s - 1.0) - log_half)
-
-    diff_p = du_log - du_visc
-    u_tot = u_zpg + du_visc + w_log * diff_p
-    du_tot = du_zpg + w_log * d_du_log + dw_log * diff_p
-    return u_tot, du_tot
-
-
-def spalding_apg_wall_law_py(u_tan, y_wall, nu_mol, alpha_p, spalding_zpg_fn):
-    u_pos = max(u_tan, 0.0)
-    if u_pos <= 0.0:
-        return 0.0, 0.0
-    if alpha_p == 0.0:
-        return spalding_zpg_fn(u_pos, y_wall, nu_mol)
-    y_safe = max(y_wall, 1.0e-12)
-    nu_safe = max(nu_mol, 1.0e-12)
-    ut0, _ = spalding_zpg_fn(u_pos, y_safe, nu_safe)
-    nu_ap = nu_safe * abs(alpha_p)
-    u_p = math.exp(math.log(nu_ap) / 3.0) if nu_ap > 1.0e-18 else 0.0
-    u_sep = _spalding_apg_vel_deriv_py(0.0, y_safe, nu_safe, alpha_p, u_p)[0] if alpha_p > 0.0 else 0.0
-    if alpha_p > 0.0 and u_pos <= u_sep:
-        y_star0 = (y_safe * u_p) / nu_safe
-        ry04 = (y_star0 / 11.0) ** 4
-        w_log0 = ry04 / (1.0 + ry04)
-        nu_t_sep = max(((w_log0 * alpha_p * y_safe) * (y_safe / u_pos)) - nu_safe, 0.0)
-        return 0.0, nu_t_sep
-    if alpha_p > 0.0:
-        frac = clamp_py((u_pos - u_sep) / max(u_pos, 1.0e-12), 0.05, 0.99)
-        lo, hi, ut = 0.0, ut0, ut0 * math.sqrt(frac)
-    else:
-        u_fpg_scale = math.sqrt(ut0 * ut0 + (-alpha_p) * y_safe)
-        hi_fpg = max(ut0 + 2.0 * u_fpg_scale, 2.0 * ut0)
-        lo, hi, ut = ut0, hi_fpg, min(ut0 + 0.5 * u_fpg_scale, 0.5 * (ut0 + hi_fpg))
-    done = False
-    for _ in range(8):
-        if done:
-            continue
-        u_val, du_val = _spalding_apg_vel_deriv_py(ut, y_safe, nu_safe, alpha_p, u_p)
-        res = u_val - u_pos
-        if res < 0.0:
-            lo = ut
-        else:
-            hi = ut
-        ut_mid = 0.5 * (lo + hi)
-        if du_val > 1.0e-6:
-            cand = ut - res / du_val
-            ut_new = cand if (cand > lo and cand < hi) else ut_mid
-        else:
-            ut_new = ut_mid
-        done = abs(ut_new - ut) <= 1.0e-7 * max(ut_new, 1.0e-6)
-        ut = ut_new
-    ut = max(ut, 0.0)
-    y_star = (y_safe * (ut + u_p)) / nu_safe
-    ry4 = (y_star / 11.0) ** 4
-    w_log = ry4 / (1.0 + ry4)
-    nu_t = max(((ut * ut + w_log * max(alpha_p, 0.0) * y_safe) * y_safe) / u_pos - nu_safe, 0.0)
-    return ut, nu_t
-
-
 def _if_sdf_stretched_open_pgrad_axis_py(p_c, rho_c, gz_c, cm, op_m, d_m, cp, op_p, d_p, d_c):
     has_m = op_m > 0.0
     has_p = op_p > 0.0
@@ -1213,12 +1085,12 @@ def _if_sdf_stretched_open_pgrad_axis_py(p_c, rho_c, gz_c, cm, op_m, d_m, cp, op
     if has_p:
         rho_p = rho_of(cp[0])
         gz_f = cut_face_interp(gz_c, cp[2], d_c, d_p)
-        dp_p = ((cp[9] - p_c) - gz_f * (rho_p - rho_c)) / dist_p
+        dp_p = (2.0 / (rho_c + rho_p)) * ((cp[9] - p_c) - gz_f * (rho_p - rho_c)) / dist_p
     dp_m = 0.0
     if has_m:
         rho_m = rho_of(cm[0])
         gz_f = cut_face_interp(cm[2], gz_c, d_m, d_c)
-        dp_m = ((p_c - cm[9]) - gz_f * (rho_c - rho_m)) / dist_m
+        dp_m = (2.0 / (rho_c + rho_m)) * ((p_c - cm[9]) - gz_f * (rho_c - rho_m)) / dist_m
     if has_m and has_p:
         return (dp_m * dist_p + dp_p * dist_m) / (dist_m + dist_p)
     if has_p:
@@ -1238,26 +1110,25 @@ def _if_sdf_stretched_spalding_apg_probe_py(sc, scm1, scp1, phi_c, probe, n_hat,
     vn = u_ref[0] * n_hat[0] + u_ref[1] * n_hat[1] + u_ref[2] * n_hat[2]
     u_tan_vec = [u_ref[j] - vn * n_hat[j] for j in range(3)]
     u_tan_mag = math.sqrt(u_tan_vec[0] ** 2 + u_tan_vec[1] ** 2 + u_tan_vec[2] ** 2)
-    inv_ut = (1.0 / u_tan_mag) if u_tan_mag > 1.0e-6 else 0.0
-    t_hat = [v * inv_ut for v in u_tan_vec]
-    if u_tan_mag > 1.0e-6:
-        c, d_c = sc
-        p_c = c[9]
-        gz_c = c[2]
-        sdf_open_bin = helpers["sdf_face_open_bin_py"]
-        gp = [
-            _if_sdf_stretched_open_pgrad_axis_py(
-                p_c, rho_c, gz_c,
-                scm1[ax][0], sdf_open_bin(scm1[ax][0], scm1[ax][0][12 + ax]), scm1[ax][1][ax],
-                scp1[ax][0], sdf_open_bin(scp1[ax][0], c[12 + ax]), scp1[ax][1][ax],
-                d_c[ax],
-            )
-            for ax in range(3)
-        ]
-        alpha_p = apg_scale * (gp[0] * t_hat[0] + gp[1] * t_hat[1] + gp[2] * t_hat[2]) / rho_c
-        u_tau, nu_tw = spalding_apg_wall_law_py(u_tan_mag, y_ref, nu_mol, alpha_p, helpers["spalding_wall_law_py"])
-    else:
-        u_tau, nu_tw = helpers["spalding_wall_law_py"](u_tan_mag, y_ref, nu_mol)
+    if u_tan_mag <= 1.0e-6:
+        return 0.0, 0.0, [0.0, 0.0, 0.0]
+    t_hat = [v / u_tan_mag for v in u_tan_vec]
+    c, d_c = sc
+    p_c = c[9]
+    gz_c = c[2]
+    sdf_open_bin = helpers["sdf_face_open_bin_py"]
+    gp = [
+        _if_sdf_stretched_open_pgrad_axis_py(
+            p_c, rho_c, gz_c,
+            scm1[ax][0], sdf_open_bin(scm1[ax][0], scm1[ax][0][12 + ax]), scm1[ax][1][ax],
+            scp1[ax][0], sdf_open_bin(scp1[ax][0], c[12 + ax]), scp1[ax][1][ax],
+            d_c[ax],
+        )
+        for ax in range(3)
+    ]
+    alpha_p = apg_scale * (gp[0] * t_hat[0] + gp[1] * t_hat[1] + gp[2] * t_hat[2])
+    import apg_wall_oracle as awo
+    (u_tau, nu_tw), _ = awo.spalding_apg_wall_law_py(u_tan_mag, y_ref, nu_mol, alpha_p, tol=1.0e-6)
     return u_tau, nu_tw, t_hat
 
 
@@ -2426,10 +2297,13 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
             u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * d_wall)
+        _, has_nb_sp = u_ref
+        y_ref_sst = max((phi + d_norm) if has_nb_sp else max(phi, 1.0e-4 * d_norm), 1.0e-6)
+        u_tau_sst = max(u_tau, nu_tw / (0.41 * y_ref_sst)) if apg_scale > 0.0 else u_tau
         kw_st, nu_new = _sst_step_cell_py(
             k_c, w_c, y_wall, g_rows, grad_a_sq,
             lap_k, lap_w, adv_k, adv_w, gkw,
-            nu_mol, u_tau, nu_tw, has_wall,
+            nu_mol, u_tau_sst, nu_tw, has_wall,
             d_fs, dt, nu_cap, 0.05, 4.0,
         )
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st

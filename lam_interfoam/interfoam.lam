@@ -2886,17 +2886,20 @@ def ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, cm, opM, dM, cp, opP, dP, dC) = {
   val hasP = opP > 0.0
   val distM = cutFaceDist(dM, dC).max(1.0e-12)
   val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  // Face-wise density weighting `invRhoAvg(rhoC, rhoNb)` matches `if5SdfStretchedAxisVelFluid`,
+  // preventing air-side 417x amplification across 833:1 interfaces while remaining exact `dp/(rho*ds)`
+  // in single-phase regions and identically `0` at hydrostatic rest.
   val dpP = if (hasP) {
     val rhoP = rhoOf(cp._1._1._1.re)
     val gzF = cutFaceInterp(gzC, cp._1._1._2.re, dC, dP)
-    ((cp._2._2._1.x - pC) - gzF * (rhoP - rhoC)) / distP
+    invRhoAvg(rhoC, rhoP) * ((cp._2._2._1.x - pC) - gzF * (rhoP - rhoC)) / distP
   } else {
     0.0
   }
   val dpM = if (hasM) {
     val rhoM = rhoOf(cm._1._1._1.re)
     val gzF = cutFaceInterp(cm._1._1._2.re, gzC, dM, dC)
-    ((pC - cm._2._2._1.x) - gzF * (rhoC - rhoM)) / distM
+    invRhoAvg(rhoC, rhoM) * ((pC - cm._2._2._1.x) - gzF * (rhoC - rhoM)) / distM
   } else {
     0.0
   }
@@ -2911,39 +2914,43 @@ def ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, cm, opM, dM, cp, opP, dP, dC) = {
   }
 }
 
-// Shared open-face stretched tangential pressure gradient `alpha_p = (1/rho) * (grad p - rho g) . tHat`
+// Shared open-face stretched tangential pressure gradient `alpha_p = ((1/rho_f) * (grad p - rho g)) . tHat`
 // evaluated identically in `if2_sdf_stretched_mom_sst_apg_predict` and `if6_sdf_stretched_forces_moments_apg`
 // so wall-shear force integration obeys exact Newton's 3rd law (`F_craft_shear == -dP_fluid / dt`).
-// Reduces identically (0-ULP) to `ifSdfSpaldingFromProbe` when `apgScale <= 0.0` or at hydrostatic rest.
+// Reduces identically (0-ULP) to `ifSdfSpaldingFromProbe` when `apgScale <= 0.0`.
 def ifSdfStretchedSpaldingApgFromProbe(s, phiC, uRef, hasNb, nHat, dArea, dNorm, rhoC, nuMol, apgScale) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   if (dArea > 0.0) {
     val yRef = select(hasNb, phiC + dNorm, phiC.max(1e-4 * dNorm))
     val (uTanVec, uTanMag) = wallTanComponent(uRef, nHat)
-    val tHat = if (uTanMag > 1.0e-6) uTanVec * (1.0 / uTanMag) else zeroV3
-    val utNut = if (apgScale > 0.0 && uTanMag > 1.0e-6) {
-      val c = s.c._1
-      val dC = s.c._2
-      val pC = c._2._2._1.x
-      val gzC = c._1._1._2.re
-      val openC = c._2._2._2
-      val xm = s.xm._1
-      val xp = s.xp._1
-      val ym = s.ym._1
-      val yp = s.yp._1
-      val zm = s.zm._1
-      val zp = s.zp._1
-      val gpx = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, xm, sdfFaceOpenBin(xm, xm._2._2._2.x), s.xm._2.x, xp, sdfFaceOpenBin(xp, openC.x), s.xp._2.x, dC.x)
-      val gpy = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, ym, sdfFaceOpenBin(ym, ym._2._2._2.y), s.ym._2.y, yp, sdfFaceOpenBin(yp, openC.y), s.yp._2.y, dC.y)
-      val gpz = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, zm, sdfFaceOpenBin(zm, zm._2._2._2.z), s.zm._2.z, zp, sdfFaceOpenBin(zp, openC.z), s.zp._2.z, dC.z)
-      val alphaP = apgScale * Vec3(gpx, gpy, gpz).dot(tHat) / rhoC
-      val (utApg, _) = spaldingApgWallLaw(uTanMag, yRef, nuMol, alphaP)
-      utApg
+    if (uTanMag > 1.0e-6) {
+      val tHat = uTanVec * (1.0 / uTanMag)
+      val utNut = if (apgScale > 0.0) {
+        val c = s.c._1
+        val dC = s.c._2
+        val pC = c._2._2._1.x
+        val gzC = c._1._1._2.re
+        val openC = c._2._2._2
+        val xm = s.xm._1
+        val xp = s.xp._1
+        val ym = s.ym._1
+        val yp = s.yp._1
+        val zm = s.zm._1
+        val zp = s.zp._1
+        val gpx = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, xm, sdfFaceOpenBin(xm, xm._2._2._2.x), s.xm._2.x, xp, sdfFaceOpenBin(xp, openC.x), s.xp._2.x, dC.x)
+        val gpy = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, ym, sdfFaceOpenBin(ym, ym._2._2._2.y), s.ym._2.y, yp, sdfFaceOpenBin(yp, openC.y), s.yp._2.y, dC.y)
+        val gpz = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, zm, sdfFaceOpenBin(zm, zm._2._2._2.z), s.zm._2.z, zp, sdfFaceOpenBin(zp, openC.z), s.zp._2.z, dC.z)
+        val alphaP = apgScale * Vec3(gpx, gpy, gpz).dot(tHat)
+        val (utApg, _) = spaldingApgWallLaw(uTanMag, yRef, nuMol, alphaP)
+        utApg
+      } else {
+        val (utZpg, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
+        utZpg
+      }
+      (utNut, (dArea, (nHat, tHat)))
     } else {
-      val (utZpg, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
-      utZpg
+      (Complex(0.0, 0.0), (dArea, (nHat, zeroV3)))
     }
-    (utNut, (dArea, (nHat, tHat)))
   } else {
     (Complex(0.0, 0.0), (0.0, (zeroV3, zeroV3)))
   }
@@ -3239,10 +3246,19 @@ def if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, apgScale) = {
       }
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)
+      // For APG wall-function cells near separation (`uTau -> 0`), keep SST `omega_wall` driven
+      // by the non-equilibrium inner-layer mixing velocity scale `max(uTau, nuTWall / (kappa * yRef))`
+      // so `omega_wall` never collapses by 20x-100x to `wVis` while `tau_w = rho * uTau^2 -> 0`.
+      val yRefSst = select(hasNbSp, phi + dNorm, phi.max(1e-4 * dNorm)).max(1.0e-6)
+      val uTauSst = if (apgScale > 0.0) {
+        utNut.re.max(utNut.im / (SstKappa * yRefSst))
+      } else {
+        utNut.re
+      }
       val (kwStepped, nuNew) = sstStepCell(
         kC, wC, yWall, gradU, gradASq,
         lapSum.re, lapSum.im, advSum.re, advSum.im, gradKDotGradW,
-        nuMol, utNut.re, utNut.im, hasWall,
+        nuMol, uTauSst, utNut.im, hasWall,
         dFs, dt, nuCap, 0.05, 4.0,
       )
       val kwOut = if (bc > 0.0) {
