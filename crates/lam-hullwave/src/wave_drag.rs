@@ -51,7 +51,7 @@ impl Default for HullPoseSpec {
 }
 
 impl HullPoseSpec {
-    fn unit_quat(&self) -> (f64, f64, f64, f64) {
+    pub(crate) fn unit_quat(&self) -> (f64, f64, f64, f64) {
         let (st, ct) = (0.5 * self.trim_rad).sin_cos();
         let (sh, ch) = (0.5 * self.heel_rad).sin_cos();
         // q = q_trim(y) * q_heel(x)

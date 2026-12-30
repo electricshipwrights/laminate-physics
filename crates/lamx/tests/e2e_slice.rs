@@ -1765,6 +1765,7 @@ sdf = "wigley_mf"
 op = "hullwave.steady"
 id = "hw"
 brick = "$hull"
+mesh = "$hull"
 speed = 1.1
 cells_per_len = 8
 nz = 5
@@ -1831,6 +1832,13 @@ out = "mf.table.json"
     assert!(mf_out.join("hw_wave.png").is_file());
     assert!(mf_out.join("vof_warm.table.json").is_file());
     assert!(mf_out.join("mf.table.json").is_file());
+    assert!(
+        mf_steps[1]["result"]["diagnostics"]["used_surface_wls"]
+            .as_bool()
+            .unwrap_or(false),
+        "expected hullwave.steady with mesh=$hull to use M6 WLS surface quadrature: {}",
+        mf_steps[1]["result"]
+    );
     assert!(
         mf_steps[4]["result"]["cold_comparison"]["cold_settle_step"]
             .as_u64()

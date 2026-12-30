@@ -22,11 +22,12 @@ use lam_cfd::{
     SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
-    FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, HullPoseSpec,
-    HullWaveOptConfig, HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig,
-    PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver,
-    SteadyWaveConfig, SteadyWaveField, TankGridSpec, TdObjectiveWeights, TdRigidSpec,
-    TdSeakeepingConfig, TdWaveSpec, WavePolarConfig,
+    FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig,
+    ForwardSteadyConfig, HullPoseSpec, HullWaveOptConfig, HullwaveForwardSolver,
+    HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig, PropPolarConfig,
+    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig,
+    SteadyWaveField, TankGridSpec, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig,
+    TdWaveSpec, TransomMode,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
@@ -651,12 +652,14 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Solve nonlinear 3D cut-cell steady wave resistance (and optional 2-DOF sinkage+trim & `@grad` adjoint) on `$brick`.
+    /// Solve nonlinear 3D steady wave resistance (forward Metal/CPU 5-level GMG + optional M6 WLS & dry-transom BC; `with_grad = true` routes to `@grad` adjoint) on `$brick`.
     #[serde(rename = "hullwave.steady")]
     HullwaveSteady {
         #[serde(default)]
         id: Option<String>,
         brick: String,
+        #[serde(default)]
+        mesh: Option<String>,
         #[serde(default = "default_hw_speed")]
         speed: f64,
         #[serde(default)]
@@ -671,8 +674,14 @@ pub enum WorkflowStep {
         h_depth: Option<f64>,
         #[serde(default)]
         wetted_area_m2: Option<f64>,
+        #[serde(default = "default_hw_form_factor")]
+        form_factor_1pk: f64,
         #[serde(default)]
         waterline_length_m: Option<f64>,
+        #[serde(default)]
+        demihull_offset: f64,
+        #[serde(default)]
+        transom_mode: TransomMode,
         #[serde(default)]
         yaw180: bool,
         #[serde(default)]
@@ -681,12 +690,14 @@ pub enum WorkflowStep {
         with_grad: bool,
     },
 
-    /// Sweep steady nonlinear hull wave resistance (and optional ITTC-57 friction + 2-DOF squat/trim) across `speeds`; binds `TableArtifact`.
+    /// Sweep steady nonlinear hull wave resistance (forward Metal/CPU 5-level GMG + optional M6 WLS, ITTC-57 friction & 2-DOF squat/trim) across `speeds`; binds `TableArtifact`.
     #[serde(rename = "hullwave.polar")]
     HullwavePolar {
         #[serde(default)]
         id: Option<String>,
         brick: String,
+        #[serde(default)]
+        mesh: Option<String>,
         speeds: Vec<f64>,
         #[serde(default)]
         free_2dof: bool,
@@ -700,8 +711,16 @@ pub enum WorkflowStep {
         h_depth: Option<f64>,
         #[serde(default)]
         wetted_area_m2: Option<f64>,
+        #[serde(default = "default_hw_form_factor")]
+        form_factor_1pk: f64,
         #[serde(default)]
         waterline_length_m: Option<f64>,
+        #[serde(default)]
+        demihull_offset: f64,
+        #[serde(default)]
+        transom_mode: TransomMode,
+        #[serde(default)]
+        yaw180: bool,
         #[serde(default)]
         out: Option<PathBuf>,
         #[serde(default)]
@@ -1220,6 +1239,8 @@ pub enum WorkflowStep {
         #[serde(default)]
         id: Option<String>,
         brick: String,
+        #[serde(default)]
+        mesh: Option<String>,
         #[serde(default = "default_hw_speed")]
         speed: f64,
         #[serde(default = "default_tank_steps")]
@@ -1234,6 +1255,8 @@ pub enum WorkflowStep {
         hw_cells_per_len: usize,
         #[serde(default = "default_hw_nz")]
         hw_nz: usize,
+        #[serde(default)]
+        transom_mode: TransomMode,
         /// Rotate canonical bow-at-`-x` bricks 180 deg into HullWave so HullWave and VOF freestreams align (default `true`).
         #[serde(default = "default_true")]
         yaw180: bool,
@@ -1895,6 +1918,10 @@ fn default_hw_opt_iters() -> usize {
     12
 }
 
+fn default_hw_form_factor() -> f64 {
+    1.0
+}
+
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
 struct SolverSession {
     backend_pref: BackendArg,
@@ -1903,6 +1930,7 @@ struct SolverSession {
     hydro_solver: Option<HydrostaticsSolver>,
     vbs_solver: Option<VbsHullSolver>,
     sdf_baker: Option<MeshSdfBaker>,
+    hullwave_forward_solver: Option<HullwaveForwardSolver>,
     hullwave_solver: Option<HullwaveGradSolver>,
     hullwave_td_solver: Option<HullwaveTdSolver>,
     hullwave_td_f32_solver: Option<HullwaveTdSolver>,
@@ -1926,6 +1954,7 @@ impl SolverSession {
             hydro_solver: None,
             vbs_solver: None,
             sdf_baker: None,
+            hullwave_forward_solver: None,
             hullwave_solver: None,
             hullwave_td_solver: None,
             hullwave_td_f32_solver: None,
@@ -1979,6 +2008,14 @@ impl SolverSession {
             self.sdf_baker = Some(MeshSdfBaker::new(&rt)?);
         }
         Ok(self.sdf_baker.as_ref().unwrap())
+    }
+
+    fn hullwave_forward(&mut self) -> Result<&HullwaveForwardSolver, String> {
+        if self.hullwave_forward_solver.is_none() {
+            let rt = self.ensure_gpu_field_rt()?.clone();
+            self.hullwave_forward_solver = Some(HullwaveForwardSolver::new(&rt)?);
+        }
+        Ok(self.hullwave_forward_solver.as_ref().unwrap())
     }
 
     fn hullwave(&mut self) -> Result<&HullwaveGradSolver, String> {
@@ -2306,12 +2343,17 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                 }
             }
             WorkflowStep::SdfInspect { brick, .. }
-            | WorkflowStep::HullwaveSteady { brick, .. }
-            | WorkflowStep::HullwavePolar { brick, .. }
             | WorkflowStep::HullwaveOpt { brick, .. }
-            | WorkflowStep::HullwaveSeakeeping { brick, .. }
-            | WorkflowStep::SeakeepingMultifidelity { brick, .. } => {
+            | WorkflowStep::HullwaveSeakeeping { brick, .. } => {
                 check_ref(brick, "brick")?;
+            }
+            WorkflowStep::HullwaveSteady { brick, mesh, .. }
+            | WorkflowStep::HullwavePolar { brick, mesh, .. }
+            | WorkflowStep::SeakeepingMultifidelity { brick, mesh, .. } => {
+                check_ref(brick, "brick")?;
+                if let Some(m) = mesh {
+                    check_ref(m, "mesh")?;
+                }
             }
             WorkflowStep::RenderSdf { brick, wave, .. }
             | WorkflowStep::ViewSdf { brick, wave, .. } => {
@@ -3031,6 +3073,7 @@ pub fn run_workflow(
 
             WorkflowStep::HullwaveSteady {
                 brick,
+                mesh,
                 speed,
                 free_2dof,
                 mass_kg,
@@ -3038,36 +3081,44 @@ pub fn run_workflow(
                 nz,
                 h_depth,
                 wetted_area_m2,
+                form_factor_1pk,
                 waterline_length_m,
+                demihull_offset,
+                transom_mode,
                 yaw180,
                 wave_out,
                 with_grad,
                 ..
             } => {
                 let art = get_brick(brick, &slots)?;
+                let mesh_art = match mesh {
+                    Some(m) => Some(get_mesh(m, &slots)?),
+                    None => None,
+                };
                 let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
-                let cfg = SteadyWaveConfig {
+                let steady_cfg = SteadyWaveConfig {
                     speed: *speed,
                     free_2dof: *free_2dof,
                     mass_kg: *mass_kg,
                     wetted_area_m2: *wetted_area_m2,
                     waterline_length_m: *waterline_length_m,
                     pose: HullPoseSpec {
+                        demihull_offset: *demihull_offset,
                         yaw180: *yaw180,
                         ..HullPoseSpec::default()
                     },
                     ..SteadyWaveConfig::default()
                 };
-                let solver = session.hullwave()?;
                 slot.brick = Some(art.clone());
                 if *with_grad {
-                    let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
+                    let solver = session.hullwave()?;
+                    let g = solver.eval_steady_vjp(&tank, &art, &steady_cfg)?;
                     let need_wave = wave_out.is_some()
                         || step_id
                             .as_deref()
                             .is_some_and(|sid| needed_field_ids.contains(sid));
                     let wave_json = if need_wave {
-                        let (_, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                        let (_, field) = solver.eval_steady_with_fields(&tank, &art, &steady_cfg)?;
                         let wf = field.to_wave_field_artifact()?;
                         let wj = if let Some(wp) = wave_out {
                             Some(wf.write_laminate(&resolve_out(wp))?)
@@ -3091,7 +3142,15 @@ pub fn run_workflow(
                         "wave_json": wave_json,
                     })
                 } else {
-                    let (res, field) = solver.eval_steady_with_fields(&tank, &art, &cfg)?;
+                    let solver = session.hullwave_forward()?;
+                    let fwd_cfg = ForwardSteadyConfig {
+                        steady: steady_cfg,
+                        transom_mode: *transom_mode,
+                        form_factor_1pk: *form_factor_1pk,
+                        ..ForwardSteadyConfig::default()
+                    };
+                    let (rep, field) =
+                        solver.eval_steady_with_fields(&tank, &art, mesh_art.as_ref(), &fwd_cfg)?;
                     let wf = field.to_wave_field_artifact()?;
                     let wave_json = if let Some(wp) = wave_out {
                         Some(wf.write_laminate(&resolve_out(wp))?)
@@ -3100,7 +3159,7 @@ pub fn run_workflow(
                     };
                     slot.wave_field = Some(wf);
                     slot.steady_wave_field = Some(field);
-                    let mut v = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let mut v = serde_json::to_value(&rep).map_err(|e| e.to_string())?;
                     if let Some(wj) = wave_json
                         && let Some(obj) = v.as_object_mut()
                     {
@@ -3112,6 +3171,7 @@ pub fn run_workflow(
 
             WorkflowStep::HullwavePolar {
                 brick,
+                mesh,
                 speeds,
                 free_2dof,
                 mass_kg,
@@ -3119,25 +3179,44 @@ pub fn run_workflow(
                 nz,
                 h_depth,
                 wetted_area_m2,
+                form_factor_1pk,
                 waterline_length_m,
+                demihull_offset,
+                transom_mode,
+                yaw180,
                 out,
                 csv,
                 ..
             } => {
                 let art = get_brick(brick, &slots)?;
+                let mesh_art = match mesh {
+                    Some(m) => Some(get_mesh(m, &slots)?),
+                    None => None,
+                };
                 let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
-                let solver = session.hullwave()?;
+                let solver = session.hullwave_forward()?;
                 let (summary, table) = solver.sweep_speed_polar(
                     &tank,
                     &art,
-                    &WavePolarConfig {
+                    mesh_art.as_ref(),
+                    &ForwardPolarConfig {
                         speeds: speeds.clone(),
-                        base: SteadyWaveConfig {
-                            free_2dof: *free_2dof,
-                            mass_kg: *mass_kg,
-                            wetted_area_m2: *wetted_area_m2,
-                            waterline_length_m: *waterline_length_m,
-                            ..SteadyWaveConfig::default()
+                        base: ForwardSteadyConfig {
+                            steady: SteadyWaveConfig {
+                                free_2dof: *free_2dof,
+                                mass_kg: *mass_kg,
+                                wetted_area_m2: *wetted_area_m2,
+                                waterline_length_m: *waterline_length_m,
+                                pose: HullPoseSpec {
+                                    demihull_offset: *demihull_offset,
+                                    yaw180: *yaw180,
+                                    ..HullPoseSpec::default()
+                                },
+                                ..SteadyWaveConfig::default()
+                            },
+                            transom_mode: *transom_mode,
+                            form_factor_1pk: *form_factor_1pk,
+                            ..ForwardSteadyConfig::default()
                         },
                     },
                 )?;
@@ -4463,6 +4542,7 @@ pub fn run_workflow(
             WorkflowStep::SeakeepingMultifidelity {
                 id,
                 brick,
+                mesh,
                 speed,
                 steps,
                 dims,
@@ -4470,6 +4550,7 @@ pub fn run_workflow(
                 dt,
                 hw_cells_per_len,
                 hw_nz,
+                transom_mode,
                 yaw180,
                 free_2dof,
                 mass_kg,
@@ -4487,6 +4568,10 @@ pub fn run_workflow(
                 capture_field,
             } => {
                 let art = get_brick(brick, &slots)?;
+                let mesh_art = match mesh {
+                    Some(m) => Some(get_mesh(m, &slots)?),
+                    None => None,
+                };
                 slot.brick = Some(art.clone());
                 let want_field = *capture_field
                     || vtr.is_some()
@@ -4494,14 +4579,15 @@ pub fn run_workflow(
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let _ = session.hullwave()?;
+                let _ = session.hullwave_forward()?;
                 let _ = session.wave_tank()?;
-                let hw_solver = session.hullwave_solver.as_ref().unwrap();
+                let hw_solver = session.hullwave_forward_solver.as_ref().unwrap();
                 let vof_solver = session.wave_tank_solver.as_ref().unwrap();
                 let (mut summary_val, tbl, fields) = crate::run_multifidelity_pipeline(
                     hw_solver,
                     vof_solver,
                     &art,
+                    mesh_art.as_ref(),
                     crate::MultifidelityParams {
                         speed: *speed,
                         steps: *steps,
@@ -4510,6 +4596,7 @@ pub fn run_workflow(
                         dt: *dt,
                         hw_cells_per_len: *hw_cells_per_len,
                         hw_nz: *hw_nz,
+                        transom_mode: *transom_mode,
                         yaw180: *yaw180,
                         free_2dof: *free_2dof,
                         mass_kg: *mass_kg,

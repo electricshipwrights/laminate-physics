@@ -80,6 +80,7 @@ speed_mps = 1.2
 op = "hullwave.polar"
 id = "drag"
 brick = "$hull"
+mesh = "$hull"
 speeds = [1.2, 1.6, 2.0]
 free_2dof = true
 wetted_area_m2 = 3.1
@@ -102,7 +103,7 @@ lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
 lamx --json hydro eval /tmp/study/hull.stl --cg-z 0.0 --heel-deg 10.0
 lamx --json hydro gz /tmp/study/hull.stl --disp 0.22 --lcg 0.0 --kg -0.05 --csv /tmp/study/gz.csv
 lamx --json hydro opt /tmp/study/hull.stl --cg-z 0.0 --check-fd -o /tmp/study/hull_opt.stl
-lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
+lamx --json hullwave steady /tmp/study/wigley.sdf --mesh /tmp/study/hull.stl --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
 lamx --json hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --check-fd -o /tmp/study/wigley_opt.sdf
 lamx --json hullwave seakeeping /tmp/study/wigley.sdf --speed 1.08 --wave-amp 0.02 --wave-len 3.75 --steps 20 --grad
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
