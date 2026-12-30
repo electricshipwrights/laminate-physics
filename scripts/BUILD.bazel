@@ -27,6 +27,13 @@ filegroup(
 # ---------------------------------------------------------------------------
 
 lam_py_test(
+    name = "test_seakeeping_fsi_quadrature",
+    script = "test_seakeeping_fsi_quadrature.py",
+    data = [":all_scripts"],
+    size = "small",
+)
+
+lam_py_test(
     name = "test_hydro_p1_9",
     script = "test_hydro_p1_9.py",
     data = [":all_scripts"],
