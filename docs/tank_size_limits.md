@@ -2,7 +2,7 @@
 
 `check_wall_clearance` in [`scripts/lam_sim.py`](../scripts/lam_sim.py) catches bodies that touch a tank wall or sit within 3 grid cells of one, but a tank can still distort open-water resistance by `10–40%` even when every wall is dozens of cells away (Issue `#129`).
 
-`check_tank_size` in [`scripts/lam_sim.py`](../scripts/lam_sim.py) checks four hull-relative confinement metrics directly from an initialized `interfoam` (15-float) or `seakeeping` (17-float) state:
+`check_tank_size` in [`scripts/lam_sim.py`](../scripts/lam_sim.py) checks four hull-relative confinement metrics directly from an initialized **uniform-grid** (scalar `dx`) `interfoam` (15-float) or `seakeeping` (17-float) state:
 
 | Metric | Default Limit | Meaning |
 |---|---|---|
@@ -17,9 +17,23 @@ Runs where walls are part of the case (e.g., MARIN dam break, compact start-up r
 
 ---
 
+## Rectilinear Stretched Grids (Open-Water Confinement Without Cell Inflation)
+
+On uniform Cartesian grids, meeting `W/L >= 1.0`, `h/L >= 0.45`, `blockage <= 1.5%`, and `Fn_h <= 0.55` simultaneously at hull-resolving `dx` often inflates domains to millions of cells. Production open-water VOF runs now use **rectilinear stretched grids** (`IfSdfSCell` 18-float in `lam_interfoam`, `SkSCell` 20-float in `lam_seakeeping`, constructed via [`scripts/stretched_grid.py`](../scripts/stretched_grid.py) in Python or `StretchedTankGrid::auto_for_brick` in [`crates/lam-seakeeping/src/stretched_tank.rs`](../crates/lam-seakeeping/src/stretched_tank.rs)), which concentrate fine cells around the hull and free surface while expanding smoothly (ratio `<= 1.15–1.16`) into deep, wide far-field boundaries:
+
+- **DARPA SUBOFF AFF-1 (`92×50×50 = 230k` cells):** Fewer cells than the uniform `230.4k` baseline while cutting blockage from `4.19%` to `1.60%` (`+0.9%..+7.6%` vs. DTMB EFD across all 3 speeds; `k-ω SST` `+6.3% / +0.9% / +4.9%`).
+- **Glasgow SWATH 1 & 3 (`96×66×36 = 228k` dual-focus stretched):** Clusters fine spacing on both demihulls (`dy_fine = 9.5 mm`, `dz_fine = 14 mm`) while stretching wide/deep to open water (`16/16` runs within `15%` of EFD across all 4 closures).
+- **DTMB 5415 static drift (`120×48×36 = 207k` cells):** Identical cell count to uniform `144×48×30`, increasing water depth to `h = 4.02 m` (`T/dz = 7.1`) and raising SIMMAN 2008 targets met from `2/10` to `5/10`.
+- **DTMB Series 62 planing (`144×32×44 = 203k` cells):** Deepens water from `h = 0.49 m` (uniform) to `h = 6.01 m` at identical cell count, holding `Fn_h = 0.210..0.475 < 0.50` across all 5 speeds.
+- **6-hull & 12-case transom open-water stretched tank (`128×48×40 = 246k` cells):** Satisfies `W >= 1.5 L` and `Fn_h <= 0.48` at fixed `246k` cells (`42/48` wet-to-dry transom runs met, `11/12` speeds with `k-ω SST` / `SST+PLIC`).
+
+Because `check_tank_size` currently targets uniform-grid (`scalar dx`) states, stretched-grid drivers compute and report `W/L`, `h/L`, `blockage`, and `Fn_h` directly from the stretched face coordinate arrays `(fx, fy, fz)`.
+
+---
+
 ## Empirical Basis (Apple M4 Max Metal GPU Sweeps)
 
-All `interFoam` SDF sweeps below used `if0_sdf_two_level_geom` + `if2_sdf_mom_sa_predict` + 12 Poisson sweeps + `if5_sdf_vof_vel_step` (SA turbulence, 1× grids).
+> **Historical solver note:** The uniform-grid confinement sweeps below were run with the earlier `if0_sdf_two_level_geom` + `if2_sdf_mom_sa_predict` + 12-sweep Jacobi Poisson + `if5_sdf_vof_vel_step` baseline (SA turbulence, 1× grids). Current production runs pair sync-free 5-level MG / 8-level FV MG-PCG (`if4_sdf_prgh_mg`, `if4_sdf_prgh_poisson_pcg`, `sk4_stretched_prgh_mg`) with sharp fluid-side GCIBM (`lam_interfoam`) or Stage-2 Hybrid (`lam_seakeeping`), Menter `k-ω SST`, and MYC-PLIC on rectilinear stretched grids; the geometric confinement thresholds (`W/L`, `h/L`, `blockage`, `Fn_h`) remain unchanged.
 
 ### 1. Standard Wigley Hull (`L = 2.5 m, B = 0.25 m, T = 0.156 m`, `dx = 4.2 cm`, settled `3.2–6.4 s` at `Fn = 0.25` and `2.4–4.8 s` at `Fn = 0.35`)
 
@@ -69,3 +83,6 @@ All `interFoam` SDF sweeps below used `if0_sdf_two_level_geom` + `if2_sdf_mom_sa
 | `validate_hummingbird.py` HB-9 (`interfoam`, half-span foil) | `0.90 × 1.08 × 0.72 m`, `symmetry_wall="-y"` | **Opt-out** (single-phase isolated foil box; projected-foil blockage) |
 | `run_seakeeping_waves.py --calm-delft` (`delft553k`) | `8.0 × 4.8 × 1.8 m` (`h = 1.40 m`) | **PASS** (`W/L = 1.60, h/L = 0.47, blk = 1.1%, Fn_h = 0.29`) |
 | `run_seakeeping_waves.py` / `run_seakeeping_irregular.py` (`basin164k`) | `6.4 × 3.2 × 1.0 m` (`h = 0.55 m`) | **Opt-out** (shallow `0.55 m` 4-wall wave basin; see `--calm-delft` for open-water calm drag) |
+| `validate_stretched_grid.py` (SUBOFF `92×50×50`, Series 62 `144×32×44`, DTMB 5415 drift `120×48×36`) | Stretched open-water (`h = 4.0–6.0 m`, `blk ~ 1.6%` SUBOFF, `Fn_h < 0.50`) | **PASS** (rectilinear stretched open-water domains; confinement verified via `(fx, fy, fz)`) |
+| `validate_literature_viscous.py` (6-hull & 12-case transom `128×48×40`, SWATH `96×66×36`) | Stretched open-water (`W >= 1.5 L`, `Fn_h <= 0.48`) | **PASS** (rectilinear stretched / dual-focus open-water domains) |
+| `multifidelity_hull.py` (`wigley4`, `npl4b` `128×64×40`, `npl4b_cat` dual-focus `128×72×40`) | Stretched open-water (`W/L >= 1.5`, `h/L >= 0.5`, shared depth with `lam_hullwave`) | **PASS** (matched stretched VOF & `lam_hullwave` water depth `h`) |

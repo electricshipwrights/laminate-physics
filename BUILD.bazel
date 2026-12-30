@@ -26,7 +26,7 @@ alias(
     visibility = ["//visibility:public"],
 )
 
-# All 23 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
+# All 26 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
 # Build with: bazel build --repo_env=LAM_BIN=/path/to/lam //:studio_lamps
 # Every bundle listed here needs a sibling `<pkg>/<name>.guide.md`, which ships inside the plugin as `guide.md`
 # and is what Lam Studio's `describe_solver` shows to MCP agents (checked by `//bazel:lamp_guides_test`).
@@ -48,6 +48,8 @@ filegroup(
         "//lam_hullwave:hullwave_vlm_grad_lamp",
         "//lam_hullwave:hullwave_vlm_lamp",
         "//lam_hullwave:prop_vlm_grad_lamp",
+        "//lam_hullwave:self_propulsion_lamp",
+        "//lam_hydro:hull_roll_opt_lamp",
         "//lam_hydro:hydrostatics_lamp",
         "//lam_interfoam:interfoam_lamp",
         "//lam_les:les_lamp",
@@ -55,6 +57,7 @@ filegroup(
         "//lam_sdf_brick:sdf_raymarch_lamp",
         "//lam_seakeeping:seakeeping_fsi_grad_lamp",
         "//lam_seakeeping:seakeeping_lamp",
+        "//lam_seakeeping:seakeeping_strip_lamp",
         "//lam_vof:vof3d_lamp",
     ],
     tags = ["manual"],

@@ -21,8 +21,10 @@ related bundles:
 
 - `hullwave_grad`: bare hull, attitude fixed.
 - `hullwave_grad_2dof`: bare hull floating freely at a given mass.
-- `hullwave_grad_foiling` (this one): hull and foil. Also the only one of the three that returns
-  a force breakdown and the converged wave state (the diagnostic kernel).
+- `hullwave_grad_foiling` (this one): hull and foil. The diagnostic kernel
+  (`hw_foiling_steady_2dof_diag_f64`) is the only one of the three that returns the detailed
+  hull-vs-foil force breakdown alongside the converged wave state (while `hullwave_grad` and
+  `hullwave_grad_2dof` also provide forward wave-field kernels returning `(uFilled, phi3D)`).
 - A foil or a set of foils without a hull: `hullwave_vlm_grad`.
 
 ## Conventions
