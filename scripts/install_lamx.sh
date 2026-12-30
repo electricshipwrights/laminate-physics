@@ -159,7 +159,7 @@ if [ -n "$FROM_DIR" ]; then
     cp "$FROM_DIR/SHA256SUMS.txt" "$SUMS_FILE"
 else
     echo "Fetching lamx checksums (${PLATFORM})..."
-    curl -fsSL "${RELEASE_BASE_URL%/}/SHA256SUMS.txt" -o "$SUMS_FILE"
+    curl --proto '=https' --tlsv1.2 -fsSL "${RELEASE_BASE_URL%/}/SHA256SUMS.txt" -o "$SUMS_FILE"
 fi
 
 MATCH_LINE="$(awk -v suffix="-${PLATFORM}.tar.gz" '
@@ -206,7 +206,7 @@ if [ -n "$FROM_DIR" ]; then
     cp "$FROM_DIR/$TAR_NAME" "$TAR_PATH"
 else
     echo "Downloading ${TAR_NAME}..."
-    curl -fsSL "${RELEASE_BASE_URL%/}/${TAR_NAME}" -o "$TAR_PATH"
+    curl --proto '=https' --tlsv1.2 -fsSL "${RELEASE_BASE_URL%/}/${TAR_NAME}" -o "$TAR_PATH"
 fi
 
 ACTUAL_SHA="$(sha256_file "$TAR_PATH")"
@@ -215,11 +215,11 @@ if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
     exit 1
 fi
 
-# Validate archive entries BEFORE modifying $PREFIX.
-if tar -tvzf "$TAR_PATH" | awk '/^[lh]/ { exit 1 }'; then
+# Validate archive entries BEFORE modifying $PREFIX (allow only regular files and directories).
+if tar -tvzf "$TAR_PATH" | awk '!/^[-d]/ { exit 1 }'; then
     :
 else
-    echo "ERROR: Archive contains unsupported symlink or hardlink entries." >&2
+    echo "ERROR: Archive contains unsupported non-file/non-directory entries (e.g. symlinks, hardlinks, FIFOs, or devices)." >&2
     exit 1
 fi
 
@@ -255,6 +255,8 @@ if [ ! -f "$UNPACK_DIR/bin/lamx" ] || [ ! -f "$UNPACK_DIR/share/lamx/validation/
 fi
 
 mkdir -p "$PREFIX/bin" "$PREFIX/share/lamx"
+# Canonicalize PREFIX so relative --prefix paths still work after `cd /tmp`.
+PREFIX="$(cd "$PREFIX" && pwd)"
 
 # Replace validation data directory cleanly.
 TMP_VAL="$PREFIX/share/lamx/.validation.tmp.$$"

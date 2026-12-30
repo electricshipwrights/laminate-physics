@@ -80,8 +80,11 @@ jobs:
               "$LAMX_BIN" --json list >/dev/null
             env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
               "$LAMX_BIN" --json validate run hydro_m1
-            env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
-              "$LAMX_BIN" run "${GITHUB_WORKSPACE}/crates/lamx/examples/01_wigley_hydro_wave.workflow.toml" --dry-run
+            for wf in "${GITHUB_WORKSPACE}/crates/lamx/examples/"*.workflow.toml; do
+              test -f "$wf"
+              env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
+                "$LAMX_BIN" run "$wf" --dry-run
+            done
           )
           rm -f "${DIST_DIR}/SHA256SUMS.txt"
 
@@ -153,9 +156,12 @@ jobs:
           NEW_LIN="$(basename "$LIN_TAR")"
           if gh release view lamx-latest >/dev/null 2>&1; then
             # Upload new tarballs first so SHA256SUMS.txt never points at missing assets,
-            # then publish SHA256SUMS.txt + install.sh, and prune older tarballs last.
+            # then publish SHA256SUMS.txt + install.sh, advance the rolling tag ref, and
+            # prune older tarballs last.
             gh release upload lamx-latest "$MAC_TAR" "$LIN_TAR" --clobber
             gh release upload lamx-latest dist/SHA256SUMS.txt dist/install.sh --clobber
+            git tag -f lamx-latest "$GITHUB_SHA"
+            git push -f origin refs/tags/lamx-latest
             gh release edit lamx-latest \
               --title "lamx v${VERSION}" \
               --notes-file "$NOTES_FILE" \

@@ -1642,7 +1642,7 @@ tp_s = 1.5
 
     // Also verify the standalone shell release installer (`scripts/install_lamx.sh`)
     // against a local `SHA256SUMS.txt` + platform tarball, including tamper rejection.
-    let install_sh = std::env::var("LAMX_INSTALL_SH").expect("LAMX_INSTALL_SH env");
+    let install_sh = fs::canonicalize(std::env::var("LAMX_INSTALL_SH").expect("LAMX_INSTALL_SH env")).unwrap();
     let platform = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "darwin-arm64"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -1680,17 +1680,19 @@ tp_s = 1.5
         )
         .unwrap();
 
+        // Exercise relative `--prefix` resolution (so post-install `cd /tmp && lamx doctor --strict` works).
         let sh_prefix = tmp.join("sh_standalone_prefix");
         let sh_home = tmp.join("sh_fake_home");
         fs::create_dir_all(&sh_home).unwrap();
         let r_sh = Command::new("bash")
+            .current_dir(&tmp)
             .env("HOME", &sh_home)
             .args([
-                &install_sh,
+                install_sh.to_str().unwrap(),
                 "--from-dir",
                 local_rel.to_str().unwrap(),
                 "--prefix",
-                sh_prefix.to_str().unwrap(),
+                "./sh_standalone_prefix",
                 "--install-skill",
                 "claude",
             ])
@@ -1719,7 +1721,7 @@ tp_s = 1.5
         let r_bad = Command::new("bash")
             .env("HOME", &sh_home)
             .args([
-                &install_sh,
+                install_sh.to_str().unwrap(),
                 "--from-dir",
                 local_rel.to_str().unwrap(),
                 "--prefix",
