@@ -1329,7 +1329,7 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
-def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
+def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF, check_tol=2e-3):
     dx = cfg[1]
     omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -1373,7 +1373,7 @@ def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
             b0.append(0.0)
             p0.append(0.0)
     p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
-    assert norm1 < 2e-3 * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    assert norm1 < check_tol * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
     return [
         (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], p_sol[i] * active[i], c[11], c[13], c[14], c[15], c[16])
         for i, c in enumerate(grid)
@@ -2653,6 +2653,343 @@ if __name__ == "__main__":
                 "tests": wrap_sk_s_tests(so.oracle_sk6_stretched_forces_moments_hybrid, sg_a, sg_b, out_is_grid=False),
             },
         ])
+
+        # =====================================================================
+        # Chunked Forward 6-DOF Craft Seakeeping Kernel with Per-Step Trace (Issue #215)
+        # =====================================================================
+        from gen_sdf_foil_fixtures import pack_foil3d
+        from gen_two_level_sdf_fixtures import jint, rtuple
+        from gen_two_level_vof_seakeeping_fixtures import (
+            _encode_rigid6_cfg,
+            _encode_rigid6_state,
+            _quat_to_euler_zyx_py,
+            _rigid6_step_py,
+        )
+        from sdf_foil_py import Foil3D, eval_two_level_craft_py
+
+        def _wrap_phase_2pi_py(x):
+            inv_2pi = 1.0 / (2.0 * math.pi)
+            q = math.floor(x * inv_2pi)
+            return x - q * (2.0 * math.pi)
+
+        def _wave_ramp_py(t, t_ramp):
+            if t_ramp > 0.0 and t < t_ramp:
+                s = clamp_py(t / t_ramp, 0.0, 1.0)
+                return 0.5 * (1.0 - math.cos(math.pi * s))
+            return 1.0
+
+        def _sea_at_step_py(sea_base, u_inf, t, ramp):
+            if sea_base[0] <= 0.5:
+                return sea_base
+            comps = []
+            for a0, kx, ky, om0, eps0 in sea_base[1]:
+                om_e = om0 + kx * u_inf
+                comps.append((a0 * ramp, kx, ky, om0, _wrap_phase_2pi_py(eps0 + om_e * t)))
+            return (sea_base[0], comps)
+
+        def _cfg_at_step_py(cfg_base, rig_cur, t, ramp):
+            cfg_l = list(cfg_base)
+            u_inf = cfg_l[2]
+            om_e = cfg_l[9] + cfg_l[7] * u_inf
+            cfg_l[6] = cfg_l[6] * ramp
+            cfg_l[10] = _wrap_phase_2pi_py(cfg_l[10] + om_e * t)
+            cg, q, vel, omega = rig_cur[0], rig_cur[1], rig_cur[2], rig_cur[3]
+            cfg_l[18], cfg_l[19], cfg_l[20] = cg[0], cg[1], cg[2]
+            cfg_l[21], cfg_l[22], cfg_l[23], cfg_l[24] = q[0], q[1], q[2], q[3]
+            cfg_l[25], cfg_l[26], cfg_l[27] = vel[0], vel[1], vel[2]
+            cfg_l[28], cfg_l[29], cfg_l[30] = omega[0], omega[1], omega[2]
+            return tuple(cfg_l)
+
+        def _sk0_craft_py(grid_in, b32, foils4, demi32, cfg_cur):
+            dx_c = cfg_cur[1]
+            cg = (cfg_cur[18], cfg_cur[19], cfg_cur[20])
+            q = (cfg_cur[21], cfg_cur[22], cfg_cur[23], cfg_cur[24])
+            inv3 = 1.0 / 3.0
+            out = []
+            for c in grid_in:
+                alpha, nu_t, bc, _, _, x, y, z, u, v, w, pr, pp, rhs, _, _, _ = c
+                pos = (x, y, z)
+                phi_c, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pos, use_obb_skip=True)
+                is_fl = is_fluid_dom_of(bc)
+                if bc < -1.75 or phi_c >= 1.25 * dx_c:
+                    op = (1.0, 1.0, 1.0)
+                    chi_c = 0.0
+                elif phi_c <= -1.25 * dx_c:
+                    op = (0.0, 0.0, 0.0)
+                    chi_c = is_fl
+                else:
+                    acc = [0.0, 0.0, 0.0]
+                    for ax in range(3):
+                        for iu in range(-2, 3):
+                            for iv in range(-2, 3):
+                                u_s, v_s = iu * 0.2, iv * 0.2
+                                off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
+                                pt = (pos[0] + off[0] * dx_c, pos[1] + off[1] * dx_c, pos[2] + off[2] * dx_c)
+                                ph_s, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pt, use_obb_skip=True)
+                                acc[ax] += clamp_py(0.5 + ph_s * (5.0 / dx_c), 0.0, 1.0)
+                    op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+                    if is_fl <= 0.5:
+                        chi_c = 0.0
+                    else:
+                        c_sum = 0.0
+                        for ix_q in (0, -1, 1):
+                            for iz_q in (0, -1, 1):
+                                for iy_q in (0, -1, 1):
+                                    pt = (pos[0] + ix_q * inv3 * dx_c, pos[1] + iy_q * inv3 * dx_c, pos[2] + iz_q * inv3 * dx_c)
+                                    ph_q, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pt, use_obb_skip=True)
+                                    c_sum += clamp_py(0.5 - ph_q * (3.0 / dx_c), 0.0, 1.0)
+                        chi_c = (c_sum / 27.0) * is_fl
+                out.append((alpha, nu_t, bc, phi_c, chi_c, x, y, z, u, v, w, pr, pp, rhs, op[0], op[1], op[2]))
+            return out
+
+        def _unpack_w8(w8_j):
+            p1 = w8_j["pair"][0]["pair"]
+            p2 = w8_j["pair"][1]["pair"]
+            f = p2[0]["pair"]
+            fyz = f[1]["pair"]
+            m = p2[1]["pair"]
+            myz = m[1]["pair"]
+            return (float(p1[0]), float(p1[1]), (float(f[0]), float(fyz[0]), float(fyz[1])), (float(m[0]), float(myz[0]), float(myz[1])))
+
+        def _probes_and_walls_py(grid_cur, dims_cur, dx_c, w_h, p0_xy, p1_xy):
+            nx_c, ny_c, nz_c = dims_cur
+            nyz_c = ny_c * nz_c
+            s0 = s1 = 0.0
+            hit = 0
+            for idx, c in enumerate(grid_cur):
+                ix = idx // nyz_c
+                rem = idx - ix * nyz_c
+                iy = rem // nz_c
+                iz = rem - iy * nz_c
+                if 1 <= iz < nz_c - 1:
+                    if ix == p0_xy[0] and iy == p0_xy[1]:
+                        s0 += c[0] * dx_c
+                    if ix == p1_xy[0] and iy == p1_xy[1]:
+                        s1 += c[0] * dx_c
+                bc = c[2]
+                if -1.75 < bc <= -1.125 and c[3] < dx_c:
+                    if (
+                        (ix == 0 and nx_c > 1 and grid_cur[idx + nyz_c][2] > -1.125)
+                        or (ix == nx_c - 1 and nx_c > 1 and grid_cur[idx - nyz_c][2] > -1.125)
+                        or (iy == 0 and ny_c > 1 and grid_cur[idx + nz_c][2] > -1.125)
+                        or (iy == ny_c - 1 and ny_c > 1 and grid_cur[idx - nz_c][2] > -1.125)
+                        or (iz == 0 and nz_c > 1 and grid_cur[idx + 1][2] > -1.125)
+                        or (iz == nz_c - 1 and nz_c > 1 and grid_cur[idx - 1][2] > -1.125)
+                    ):
+                        hit = 1
+            eta0 = (s0 - w_h) if (0 <= p0_xy[0] < nx_c and 0 <= p0_xy[1] < ny_c) else 0.0
+            eta1 = (s1 - w_h) if (0 <= p1_xy[0] < nx_c and 0 <= p1_xy[1] < ny_c) else 0.0
+            return eta0, eta1, hit
+
+        def oracle_sk_evolve_craft_6dof_trace(
+            grid_in, kw_in, b32, foils4, demi32, dims_cur, cfg_base, sea_base,
+            rig_in, rigid_cfg, evolve_cfg, t_cur, steps_n, trace_len,
+        ):
+            t_ramp, t_free, k_munk, use_sst, n_poisson, p0_xy, p1_xy = evolve_cfg
+            dt_c = cfg_base[0]
+            dx_c = cfg_base[1]
+            u_inf = cfg_base[2]
+            w_h = cfg_base[11]
+            g_cur = list(grid_in)
+            kw_cur = list(kw_in)
+            rig_cur = rig_in
+            t_step = float(t_cur)
+            wall_hits = 0
+            trace = [0.0] * trace_len
+
+            for s_idx in range(steps_n):
+                ramp = _wave_ramp_py(t_step, t_ramp)
+                cfg_s = _cfg_at_step_py(cfg_base, rig_cur, t_step, ramp)
+                sea_s = _sea_at_step_py(sea_base, u_inf, t_step, ramp)
+                g0 = _sk0_craft_py(g_cur, b32, foils4, demi32, cfg_s)
+                if use_sst != 0:
+                    g2, kw_cur = oracle_sk2_mom_sst_predict(g0, kw_cur, dims_cur, cfg_s, sea_s)
+                else:
+                    g2 = oracle_sk2_mom_sa_predict(g0, dims_cur, cfg_s, sea_s)
+                g3 = oracle_sk3_prgh_rhs_init(g2, dims_cur, cfg_s, sea_s)
+                if n_poisson > 0:
+                    g4 = g3
+                    for _ in range(n_poisson):
+                        g4 = oracle_sk4_prgh_poisson(g4, dims_cur, cfg_s, sea_s)
+                else:
+                    g4 = oracle_sk4_prgh_mg(g3, dims_cur, cfg_s, sea_s, check_tol=0.05)
+                g5 = oracle_sk5_vof_vel_step(g4, dims_cur, cfg_s, sea_s)
+                w8_j = oracle_sk6_forces_moments(g5, dims_cur, cfg_s)
+                wv, ke, f_w, m_w = _unpack_w8(w8_j)
+                eta0, eta1, wh = _probes_and_walls_py(g5, dims_cur, dx_c, w_h, p0_xy, p1_xy)
+                wall_hits += wh
+                t_next = t_step + dt_c
+                is_free = (t_free >= 0.0) and ((t_step + 0.5 * dt_c) >= t_free)
+                if is_free:
+                    mz_eff = m_w[2]
+                    if k_munk > 0.0 and rigid_cfg[4] > 0.0:
+                        _, _, yaw_c = _quat_to_euler_zyx_py(rig_cur[1])
+                        mz_eff -= k_munk * yaw_c
+                    rig_next = _rigid6_step_py(rig_cur, f_w, (m_w[0], m_w[1], mz_eff), rigid_cfg, dt_c)
+                else:
+                    rig_next = rig_cur
+                rpy = _quat_to_euler_zyx_py(rig_next[1])
+                row = [
+                    t_next,
+                    rig_next[0][0], rig_next[0][1], rig_next[0][2],
+                    rpy[0], rpy[1], rpy[2],
+                    rig_next[2][0], rig_next[2][1], rig_next[2][2],
+                    rig_next[3][0], rig_next[3][1], rig_next[3][2],
+                    rig_next[4][0], rig_next[4][1], rig_next[4][2],
+                    rig_next[5][0], rig_next[5][1], rig_next[5][2],
+                    f_w[0], f_w[1], f_w[2],
+                    m_w[0], m_w[1], m_w[2],
+                    wv, ke, eta0, eta1,
+                ]
+                base = s_idx * 29
+                for ci, val in enumerate(row):
+                    if base + ci < trace_len:
+                        trace[base + ci] = float(val)
+                g_cur = g5
+                rig_cur = rig_next
+                t_step = t_next
+            return g_cur, kw_cur, rig_cur, t_step, wall_hits, trace
+
+        def _encode_evolve_cfg(ecfg):
+            t_ramp, t_free, k_munk, use_sst, n_poisson, p0_xy, p1_xy = ecfg
+            return rtuple(
+                float(t_ramp), float(t_free), float(k_munk), jint(use_sst), jint(n_poisson),
+                jpair(jint(p0_xy[0]), jint(p0_xy[1])),
+                jpair(jint(p1_xy[0]), jint(p1_xy[1])),
+            )
+
+        ev_brick = build_two_level_brick_py(
+            exact_fn=lambda x, y, z: analytic_wigley_phi_body(x, y, z, 0.36, 0.08, 0.05, 0.04, 0.0),
+            fine_dims=(8, 6, 6),
+            fine_origin=(-0.22, 0.0, -0.08),
+            fine_spacing=(0.44 / 7.0, 0.14 / 5.0, 0.18 / 5.0),
+            coarse_dims=(6, 4, 4),
+            coarse_origin=(-0.35, 0.0, -0.20),
+            coarse_spacing=(0.70 / 5.0, 0.24 / 3.0, 0.40 / 3.0),
+            block_size=4,
+            band=0.06,
+            sym_axis=1,
+            sym_value=0.0,
+        )
+        ev_b32 = dict(ev_brick)
+        ev_b32["pool_f64"] = ev_brick["pool_f32"].astype(np.float64)
+        ev_b32["coarse_f64"] = ev_brick["coarse_f32"].astype(np.float64)
+        ev_b32["fine_origin"] = tuple(float(np.float32(x)) for x in ev_brick["fine_origin"])
+        ev_b32["fine_spacing"] = tuple(float(np.float32(x)) for x in ev_brick["fine_spacing"])
+        ev_b32["coarse_origin"] = tuple(float(np.float32(x)) for x in ev_brick["coarse_origin"])
+        ev_b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in ev_brick["coarse_spacing"])
+        ev_b32["sym_value"] = float(np.float32(ev_brick["sym_value"]))
+
+        ev_wing = Foil3D(
+            section_kwargs=dict(thickness=0.14, camber=0.025),
+            span_min=0.0, span_max=0.10,
+            chord_root=0.10, chord_tip=0.08,
+            sweep_tip=0.02, dihedral_tip=0.01,
+            twist_root=math.radians(2.0), twist_tip=0.0,
+            tip_radius=0.002, cap_min=False,
+            mount_origin=(-0.04, 0.0, -0.09), mount_quat=(1.0, 0.0, 0.0, 0.0),
+            sym_axis=1, sym_value=0.0, demi_off=0.0,
+            csg_op=1, smooth_k=0.012, active=True,
+        )
+        ev_foils4 = [ev_wing, Foil3D(active=False), Foil3D(active=False), Foil3D(active=False)]
+        ev_pool_j = [float(x) for x in ev_brick["pool_f32"].tolist()]
+        ev_slots_j = [jint(x) for x in ev_brick["slots"].tolist()]
+        ev_coarse_j = [float(x) for x in ev_brick["coarse_f32"].tolist()]
+        ev_bdims_j = encode_two_level_dims(ev_b32)
+        ev_bgeom_j = encode_two_level_geom(ev_b32)
+        ev_foils_j = [pack_foil3d(f) for f in ev_foils4]
+        ev_dims = (4, 3, 4)
+        ev_nx, ev_ny, ev_nz = ev_dims
+
+        def _make_ev_grid(seed_offset, cfg_c):
+            r = random.Random(200 + seed_offset)
+            g = []
+            for ix in range(ev_nx):
+                x = (ix - 0.5 * (ev_nx - 1)) * dx
+                bc_x = 0.65 if ix == 0 else (-0.55 if ix == ev_nx - 1 else 0.0)
+                for iy in range(ev_ny):
+                    y = (iy - 0.5 * (ev_ny - 1)) * dx
+                    for iz in range(ev_nz):
+                        z = -0.16 + (iz + 0.5) * dx
+                        bc = -1.25 if iz == 0 else (-2.0 if iz == ev_nz - 1 else bc_x)
+                        fl = is_fluid_dom_of(bc)
+                        a0 = clamp_py(0.5 - z / dx + 0.12 * r.uniform(-1, 1), 0.0, 1.0) * fl
+                        nut0 = (1e-4 + 3e-4 * r.random()) * fl
+                        u0 = (cfg_c[2] + 0.15 * r.uniform(-1, 1)) * fl
+                        v0 = 0.10 * r.uniform(-1, 1) * fl
+                        w0 = 0.08 * r.uniform(-1, 1) * fl
+                        pr0 = 150.0 * r.uniform(-1, 1) * fl
+                        pp0 = (pr0 + 12.0 * r.uniform(-1, 1)) * fl
+                        rhs0 = 25.0 * r.uniform(-1, 1) * fl
+                        g.append((a0, nut0, bc, 10.0 * dx, 0.0, x, y, z, u0, v0, w0, pr0, pp0, rhs0, 1.0, 1.0, 1.0))
+            return g
+
+        ev_g_a = _make_ev_grid(1, cfg_a)
+        ev_g_b = _make_ev_grid(2, cfg_b)
+        ev_mg_shapes = cut_mg_coarse_shapes_j(ev_dims)
+
+        ev_rig_a = ((0.01, -0.005, 0.004), qa, (0.04, -0.01, 0.02), (0.03, -0.05, 0.02), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
+        ev_rcfg_a = (4.5, (0.06, 0.22, 0.24), 9.81, 0.75, 0.85, (0.2, 0.0, 0.1), (0.0, 0.02, 0.0), (0.35, 0.45, 0.14), (0.0, 0.0, 0.0), 63)
+        # t_free = 0.015 with t0 = 0.012, dt = 0.004: step 0 held (0.014 < 0.015), step 1 unlocked (0.018 >= 0.015)
+        ev_ecfg_a = (0.04, 0.015, 0.5, 0, 2, (1, 1), (2, 1))
+
+        ev_rig_b = ((-0.005, 0.0, -0.006), qb, (0.0, 0.0, -0.03), (0.0, 0.04, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
+        ev_rcfg_b = (4.5, (0.06, 0.22, 0.24), 9.81, 1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.35, 0.45, 0.14), (0.0, 0.0, 0.0), 20)
+        ev_ecfg_b = (0.0, 0.0, 0.0, 1, 0, (1, 2), (2, 0))
+
+        ev_kw_a = [(0.0, 0.0)] * len(ev_g_a)
+        ev_kw_b = [(0.008 + 0.002 * ((i * 5) % 4), 45.0 + 10.0 * ((i * 7) % 6)) for i in range(len(ev_g_b))]
+
+        ev_tests = []
+        for g_in, kw_in_c, cfg_c, sea_c, rig_c, rcfg_c, ecfg_c, t0_c, n_st in [
+            (ev_g_a, ev_kw_a, cfg_a, sea_a, ev_rig_a, ev_rcfg_a, ev_ecfg_a, 0.012, 2),
+            (ev_g_b, ev_kw_b, cfg_b, SEA_OFF, ev_rig_b, ev_rcfg_b, ev_ecfg_b, 0.0, 1),
+        ]:
+            t_len = n_st * 29
+            og, okw, orig, ot, owh, otr = oracle_sk_evolve_craft_6dof_trace(
+                g_in, kw_in_c, ev_b32, ev_foils4, 0.0, ev_dims, cfg_c, sea_c,
+                rig_c, rcfg_c, ecfg_c, t0_c, n_st, t_len,
+            )
+            ev_tests.append({
+                "in": [
+                    [j_cell(c) for c in g_in],
+                    [jpair(float(k), float(w)) for k, w in kw_in_c],
+                    ev_pool_j,
+                    ev_slots_j,
+                    ev_coarse_j,
+                    ev_bdims_j,
+                    ev_bgeom_j,
+                    ev_foils_j,
+                    0.0,
+                    j_dims(ev_dims),
+                    j_cfg(cfg_c),
+                    j_sea(sea_c),
+                    _encode_rigid6_state(rig_c),
+                    _encode_rigid6_cfg(rcfg_c),
+                    _encode_evolve_cfg(ecfg_c),
+                    float(t0_c),
+                    jint(n_st),
+                    *ev_mg_shapes,
+                    [0.0] * t_len,
+                ],
+                "out": rtuple(
+                    [j_cell(c) for c in og],
+                    [jpair(float(k), float(w)) for k, w in okw],
+                    _encode_rigid6_state(orig),
+                    float(ot),
+                    jint(owh),
+                    [float(x) for x in otr],
+                ),
+            })
+
+        problems.append({
+            "id": "sk_evolve_craft_6dof_trace_f32",
+            "tol": 5e-4,
+            "g3_budget": "F32 2-step coupled 6-DOF two-level craft VOF + SA/SST + Jacobi/5-level MG + semi-implicit rigid6dof + 29-col motion trace vs 64-bit Python oracle (~2e-4 rel on near-zero p_rgh = 1.46 Pa / 1820 Pa peak)",
+            "max_dispatches": 190,
+            "max_w_dyn": 2500.0,
+            "tests": ev_tests,
+        })
         default_out = os.path.join(sk_dir, "problems.json")
 
     out_path = pos_args[0] if pos_args else default_out
