@@ -1421,13 +1421,10 @@ def _sk_stretched_spalding_wall(sc, scm1, scp1, cfg, nu_mol, helpers):
 
 
 def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
-    dx_ref = max(cfg[1], 1.0e-6)
-    eps_sdf = cfg[17]
     cg = (cfg[18], cfg[19], cfg[20])
     quat = (cfg[21], cfg[22], cfg[23], cfg[24])
     rot_t = helpers["quat_to_rot_transpose"](quat)
     sample_brick = helpers["sample_two_level_brick_py"]
-    smoothstep = helpers["smoothstep_chi"]
     is_fluid_dom = helpers["is_fluid_dom_of"]
     rx = [rot_t[0][0], rot_t[1][0], rot_t[2][0]]
     ry = [rot_t[0][1], rot_t[1][1], rot_t[2][1]]

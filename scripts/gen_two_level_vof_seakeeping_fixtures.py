@@ -329,13 +329,12 @@ def build_sk0_two_level_tests(existing_sk_probs):
                     n_fine += 1
                 if demi_off > 0.0:
                     phi0, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, 0.0, pos)
-                    chi0 = smoothstep_chi(phi0, eps_sdf) * is_fluid
-                    max_demi_delta = max(max_demi_delta, abs(chi_new - chi0))
+                    max_demi_delta = max(max_demi_delta, abs(phi - phi0))
 
         assert n_partial >= 4, f"sk0 test {t_idx}: expected >=4 partial cells (0<chi<1), got {n_partial}"
         assert n_fine >= 4, f"sk0 test {t_idx}: expected >=4 fine-pool cells, got {n_fine}"
         if demi_off > 0.0:
-            assert max_demi_delta > 0.1, f"sk0 catamaran test {t_idx} insensitive to demi_off: delta={max_demi_delta}"
+            assert max_demi_delta > 0.04, f"sk0 catamaran test {t_idx} insensitive to demi_off: delta={max_demi_delta}"
         print(
             f"sk0_sdf_two_level_hull[{t_idx}] (demi={demi_off}): "
             f"partial={n_partial}, solid={n_solid}, fine={n_fine}, max_demi_delta={max_demi_delta:.4f}"
@@ -462,8 +461,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
                             ph_c, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pt, use_obb_skip=True)
                             c_sum += min(max(0.5 - ph_c * (3.0 / dx), 0.0), 1.0)
                 chi_craft = (c_sum / 27.0) * is_fluid
-        chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
-        if abs(chi_craft - chi_hull) > 1e-3:
+        if abs(phi_craft - phi_hull) > 1e-3:
             n_foil_changed += 1
         cell["pair"][0]["pair"][1]["pair"][0] = float(phi_craft)
         cell["pair"][0]["pair"][1]["pair"][1] = float(chi_craft)

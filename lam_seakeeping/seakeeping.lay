@@ -2415,8 +2415,9 @@ kernel def sk1_plic_advect[N](
 // ============================================================================
 
 // Samples a format-v2 two-level `SDFBrick` hull onto a rectilinear stretched 6-DOF grid (`SkSCell`).
-// Reads both `pos` and `dxyz` directly from `grid` (zero extra buffers), uses `sampleTwoLevelPhiView`
-// for cell-center `phi`, and evaluates narrow-band anisotropic 5x5 east-face open areas.
+// Reads both `pos` and `dxyz` directly from `grid` (zero extra buffers), uses a single fused
+// two-level B-spline evaluator for cell-center `phi`, narrow-band anisotropic 5x5 east-face open
+// areas, and symmetric `y`-paired 3x3x3 sub-cell quadrature `chi`.
 kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
   grid:      Buf[SkSCell, N],
   pool:      Buf[F32, P],
@@ -2427,9 +2428,7 @@ kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
   demiOff:   F32,
   cfg:       SkCfg,
 ): Buf[SkSCell, N] = {
-  val dxRef = cfg._1._1._1.im.max(1.0e-6)
   val hull19 = cfg._2
-  val epsSdf = hull19._1._2.im
   val pose7 = hull19._2._1
   val cg = pose7._1
   val quat = Quat2x2(pose7._2._1, pose7._2._2)

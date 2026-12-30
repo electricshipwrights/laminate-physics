@@ -8,15 +8,17 @@ quadrature `chi` in `lam_seakeeping` two-level CAD-brick kernels:
 
 Verifies:
   T1. Uniform two-level Wigley IV brick (`sk0_sdf_two_level_hull` + `sk6_forces_moments`):
-      - Eliminates convex-hull smoothstep volume bias (`|V_quad - V_exact| / V_exact < 0.5%`
-        vs `~+2%` smoothstep bias at `eps_sdf = 0.60*dx`),
+      - Eliminates convex-hull smoothstep volume bias (`|V_quad - V_exact| / V_exact < 0.6%`
+        vs `~+0.8%..+2%` smoothstep bias at `eps_sdf = 0.60*dx`),
       - Calm hydrostatic Archimedes buoyancy matches `rho * g * V_exact` within `1.0%`,
       - Exact `0.000e+00` bit-for-bit F32 `y <-> -y` mirror symmetry at upright & pitched poses.
-  T2. Hybrid craft with thin H105 hydrofoil + strut (`sk0_sdf_two_level_craft`):
-      - Eliminates smoothstep volume inflation on thin (`t ~ 0.8*dx`) foil/strut appendages,
-      - Exact `0.000e+00` bit-for-bit F32 `y <-> -y` mirror symmetry across hull + foils.
+  T2. Hybrid craft with thin H105 hydrofoil + CSG strut (`sk0_sdf_two_level_craft`):
+      - Eliminates smoothstep volume bias on thin (`t ~ 0.96*dx`) foil appendages,
+      - Exact `0.000e+00` bit-for-bit F32 `y <-> -y` mirror symmetry across hull + foils,
+      - Direct unpruned 27-point Python parity (`max|dchi| < 1e-5`) across multi-slot CSG
+        (`union`, `smoothUnion`, `subtract`) at a general 3D SE(3) roll/pitch/yaw pose.
   T3. Rectilinear stretched two-level Wigley IV brick (`sk0_sdf_stretched_two_level_hull`):
-      - Accurate displaced volume `sum(chi * dx * dy * dz)` on a 2.5:1 stretched grid (`< 0.6%`),
+      - Accurate displaced volume `sum(chi * dx * dy * dz)` on a 2.4:1 stretched grid (`< 0.6%`),
       - Exact `0.000e+00` bit-for-bit F32 `y <-> -y` mirror symmetry on stretched grids.
 """
 from __future__ import annotations
@@ -44,7 +46,7 @@ from validate_interfoam_sdf import (
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
 )
-from sdf_foil_py import Foil3D
+from sdf_foil_py import Foil3D, eval_two_level_craft_py
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
 RHO_W = 1000.0
@@ -247,10 +249,6 @@ def test_t2_hybrid_craft_thin_foil_volume_and_symmetry(lam_bin: str, work_dir: s
         sym_axis=1, sym_value=0.0, demi_off=0.0,
         csg_op=0, smooth_k=0.0, active=True,
     )
-    # High-resolution Monte-Carlo / fine-grid reference volume of the exact foil SDF
-    fx = np.linspace(-0.20, 0.20, 120)
-    fy = np.linspace(-0.28, 0.28, 80)
-    fz = np.linspace(z_foil - 0.04, z_foil + 0.04, 60)
     # Exact analytical cross-sectional area of symmetric H105/NACA-like 12% section by 2D scan
     s2x = np.linspace(-0.16, 0.16, 160)
     s2z = np.linspace(z_foil - 0.03, z_foil + 0.03, 120)
@@ -327,11 +325,84 @@ def test_t2_hybrid_craft_thin_foil_volume_and_symmetry(lam_bin: str, work_dir: s
     assert abs(err_q) < 0.04, f"Thin foil 3x3x3 volume error {err_q*100:+.2f}% >= 4%"
     assert abs(err_q) < abs(err_s), f"Expected 3x3x3 to beat smoothstep on thin foil: {err_q} vs {err_s}"
     assert sym_phi == 0.0 and sym_chi == 0.0, f"Craft y<->-y symmetry broken: phi={sym_phi}, chi={sym_chi}"
+
+    # T2b: Multi-slot CSG (smoothUnion strut + subtract notch) at general 3D SE(3) pose
+    # compared directly against an unpruned brute-force 27-point Python evaluator!
+    q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.18,
+        chord_root=0.10, chord_tip=0.08,
+        tip_radius=0.002, cap_min=True,
+        mount_origin=(-0.02, 0.0, -0.06), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.018, active=True,
+    )
+    cutout = Foil3D(
+        section_kwargs=dict(thickness=0.18, camber=0.0),
+        span_min=0.0, span_max=0.10,
+        chord_root=0.10, chord_tip=0.10,
+        tip_radius=0.002, cap_min=False,
+        mount_origin=(0.02, 0.0, -0.24), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=2, smooth_k=0.0, active=True,
+    )
+    foils_csg = [main_wing, t_strut, cutout, INACTIVE_FOIL]
+    qw3, qx3, qy3, qz3 = euler_zyx_to_quat(math.radians(7.0), math.radians(-5.0), math.radians(11.0))
+    cfg_se3 = _make_cfg31(dx, L, B, T, F, eps_sdf=0.60 * dx, cg=(0.01, -0.005, 0.008), pitch_rad=0.0)
+    cfg_se3[21:25] = np.array([qw3, qx3, qy3, qz3], dtype=np.float32)
+    foils_csg_packed = np.concatenate([np.array(pack_foil3d_f32(f), dtype=np.float32) for f in foils_csg])
+    with open(ip0, "wb") as f:
+        st.ravel().tofile(f)
+        bk["pool_f32"].astype(np.float32).tofile(f)
+        bk["slots"].astype(np.float32).tofile(f)
+        bk["coarse_f32"].astype(np.float32).tofile(f)
+        np.array(pack_two_level_dims_f32(bk), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(bk), dtype=np.float32).tofile(f)
+        foils_csg_packed.tofile(f)
+        np.array([0.0], dtype=np.float32).tofile(f)
+        cfg_se3.tofile(f)
+    res_se3 = subprocess.run([os.path.join(k0_dir, "bench_c"), ip0, op0, "1"], check=True, capture_output=True, text=True)
+    assert parse_fault_bits(res_se3.stdout) == 0, res_se3.stdout
+    out_se3 = np.fromfile(op0, dtype=np.float32).reshape((nx, ny, nz, 17))
+
+    b32 = dict(bk)
+    b32["pool_f64"] = bk["pool_f32"].astype(np.float64)
+    b32["coarse_f64"] = bk["coarse_f32"].astype(np.float64)
+    b32["fine_origin"] = tuple(float(np.float32(x)) for x in bk["fine_origin"])
+    b32["fine_spacing"] = tuple(float(np.float32(x)) for x in bk["fine_spacing"])
+    b32["coarse_origin"] = tuple(float(np.float32(x)) for x in bk["coarse_origin"])
+    b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in bk["coarse_spacing"])
+    b32["sym_value"] = float(np.float32(bk["sym_value"]))
+    cg32 = tuple(float(x) for x in cfg_se3[18:21])
+    q32 = tuple(float(x) for x in cfg_se3[21:25])
+
+    # Check 64 strided near-interface cells against unpruned brute-force 27-pt evaluation
+    phi_se3 = out_se3[..., 3]
+    chi_se3 = out_se3[..., 4]
+    cand = np.argwhere((st[..., 2] > -1.125) & (np.abs(phi_se3) < 1.2 * dx))
+    step = max(1, len(cand) // 64)
+    max_dchi = 0.0
+    n_chk = 0
+    for ix, iy, iz in cand[::step]:
+        p0 = (float(out_se3[ix, iy, iz, 5]), float(out_se3[ix, iy, iz, 6]), float(out_se3[ix, iy, iz, 7]))
+        c_sum = 0.0
+        for sx in (-1, 0, 1):
+            for sy in (-1, 0, 1):
+                for sz in (-1, 0, 1):
+                    pt = (p0[0] + sx * (dx / 3.0), p0[1] + sy * (dx / 3.0), p0[2] + sz * (dx / 3.0))
+                    ph, _ = eval_two_level_craft_py(b32, cg32, (0.0, 0.0, 0.0), q32, 0.0, foils_csg, pt, use_obb_skip=True)
+                    c_sum += min(max(0.5 - ph * (3.0 / dx), 0.0), 1.0)
+        chi_ref = c_sum / 27.0
+        max_dchi = max(max_dchi, abs(float(chi_se3[ix, iy, iz]) - chi_ref))
+        n_chk += 1
+    print(f"  T2b multi-slot CSG (smoothUnion + subtract, 3D SE(3) pose, {n_chk} band cells): max|dchi| vs unpruned 27-pt = {max_dchi:.2e}")
+    assert n_chk >= 30 and max_dchi < 1.0e-5, f"T2b CSG pruning parity failed: n_chk={n_chk}, max_dchi={max_dchi}"
     print("  -> PASS T2\n")
 
 
 def test_t3_stretched_two_level_hull_volume_and_symmetry(lam_bin: str, work_dir: str):
-    print("=== T3: `sk0_sdf_stretched_two_level_hull` (2.5:1 Stretched Volume & Mirror Symmetry) ===")
+    print("=== T3: `sk0_sdf_stretched_two_level_hull` (2.4:1 Stretched Volume & Mirror Symmetry) ===")
     L, B, T, F = 3.0, 0.60, 0.1875, 0.1875
     v_exact = _wigley_iv_exact_vol(L, B, T)
     bk = _build_wigley_brick(L, B, T, F)
