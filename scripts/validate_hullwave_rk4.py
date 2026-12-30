@@ -113,10 +113,12 @@ def build_hstencil(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             else:
                 pos[m] = x[j]
                 idx[i, m] = j
-        w = fornberg_weights(x[i], pos, 2)
+        w = fornberg_weights(x[i], pos, 4)
         d1[i, :] = w[:, 1]
         h = (x[1] - x[0]) if i == 0 else ((x[-1] - x[-2]) if i == n - 1 else 0.5 * (x[i + 1] - x[i - 1]))
-        d4[i, :] = l4 / h
+        # Exact non-uniform 4th-derivative weights scaled by h^3/12: reduces identically to
+        # [1,-4,6,-4,1]/(12*h) on uniform grids while annihilating degree 0..3 polynomials on stretched grids.
+        d4[i, :] = (w[:, 4] * (h ** 3) / 12.0) if n >= 3 else (l4 / h)
     return idx.ravel(), d1.ravel(), d4.ravel()
 
 
