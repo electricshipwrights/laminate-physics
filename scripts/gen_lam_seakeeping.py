@@ -466,13 +466,33 @@ def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, d
     return f_upw, a_anti
 
 
+def sample_hull_chi_py(x, y, z, bc, phi, cfg):
+    dx = cfg[1]
+    fl_dom = is_fluid_dom_of(bc)
+    if is_atm_of(bc) > 0.5 or phi >= 1.25 * dx:
+        return 0.0
+    if phi <= -1.25 * dx:
+        return fl_dom
+    inv3 = 1.0 / 3.0
+    acc = 0.0
+    for ix in range(3):
+        ox = (ix - 1) * inv3 * dx
+        for iz in range(3):
+            oz = (iz - 1) * inv3 * dx
+            s0 = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            sm = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y - inv3 * dx, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            sp = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y + inv3 * dx, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            acc += s0 + (sm + sp)
+    return (acc / 27.0) * fl_dom
+
+
 def oracle_sk0_sdf_hull(grid, dims, cfg):
     yp_grid = shift3d_grid(grid, dims, (0, 1, 0))
     out = []
     for c, c_yp in zip(grid, yp_grid):
         alpha, nu_t, bc, _, _, x, y, z, u, v, w, p_rgh, p_prev, rhs, _, _, _ = c
         phi = hull_sdf_phi_py(x, y, z, cfg)
-        chi_new = sk_smoothstep_chi(phi, cfg[17]) * is_fluid_dom_of(bc)
+        chi_new = sample_hull_chi_py(x, y, z, bc, phi, cfg)
         ox, oy, oz = sample_hull_open_py(x, y, z, c_yp[6], bc, phi, cfg)
         out.append((alpha, nu_t, bc, phi, chi_new, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
@@ -2137,7 +2157,7 @@ if __name__ == "__main__":
         {
             "id": "sk0_sdf_hull",
             "max_dispatches": 1,
-            "max_w_dyn": 11350.0,
+            "max_w_dyn": 16400.0,
             "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi),
         },
         {
@@ -2438,7 +2458,7 @@ if __name__ == "__main__":
             {
                 "id": "sk0_sdf_stretched_two_level_hull",
                 "max_dispatches": 3,
-                "max_w_dyn": 18900.0,
+                "max_w_dyn": 27500.0,
                 "tests": [
                     {
                         "in": [

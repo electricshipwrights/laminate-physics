@@ -27,6 +27,13 @@ filegroup(
 # ---------------------------------------------------------------------------
 
 lam_py_test(
+    name = "test_seakeeping_fsi_quadrature",
+    script = "test_seakeeping_fsi_quadrature.py",
+    data = [":all_scripts"],
+    size = "small",
+)
+
+lam_py_test(
     name = "test_hydro_p1_9",
     script = "test_hydro_p1_9.py",
     data = [":all_scripts"],
@@ -39,6 +46,15 @@ lam_py_test(
         "//lam_hydro:hydro_mesh_stability_f64",
     ],
     size = "medium",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_hullwave_steady_vlm",
+    script = "test_hullwave_steady_vlm.py",
+    script_args = ["--no-metal"],
+    data = [":all_scripts"],
+    size = "small",
     tags = ["focused", "c99"],
 )
 
@@ -144,6 +160,18 @@ lam_py_test(
 lam_py_test(
     name = "test_seakeeping_p1_6",
     script = "test_seakeeping_p1_6.py",
+    data = [":all_scripts"],
+    lam_deps = [
+        "//lam_seakeeping:seakeeping_lib",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_seakeeping_cad_chi_quadrature",
+    script = "test_seakeeping_cad_chi_quadrature.py",
     data = [":all_scripts"],
     lam_deps = [
         "//lam_seakeeping:seakeeping_lib",

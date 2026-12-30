@@ -213,30 +213,51 @@ impl TankGridSpec {
         nz: usize,
         h_depth: Option<f64>,
     ) -> Self {
+        Self::auto_for_brick_with_offset(brick, cells_per_len, nz, h_depth, 0.0)
+    }
+
+    /// Automatically sizes a fore-and-aft symmetric stretched sigma tank around `brick`, widening
+    /// the transverse fine core and tank walls to cover catamaran demihulls placed at `y = +-demihull_offset`.
+    pub fn auto_for_brick_with_offset(
+        brick: &SdfBrickArtifact,
+        cells_per_len: usize,
+        nz: usize,
+        h_depth: Option<f64>,
+        demihull_offset: f64,
+    ) -> Self {
         let hm = HullBrickMetrics::from_brick(brick);
         let l_hull = hm.length;
         let b_hull = hm.beam;
         let x_mid = 0.5 * (hm.x_min + hm.x_max);
-        let y_mid = 0.5 * (hm.y_min + hm.y_max);
+        let off = if demihull_offset.is_finite() {
+            demihull_offset.abs()
+        } else {
+            0.0
+        };
+        let y_mid = if off > 1.0e-9 {
+            0.0
+        } else {
+            0.5 * (hm.y_min + hm.y_max)
+        };
 
         let cpl = cells_per_len.clamp(6, 64);
         let x_core_half = 0.55 * l_hull;
         let delta_x = (2.0 * x_core_half) / (cpl as f64);
 
         let base_dy = delta_x.min(0.24 * b_hull);
+        let y_core_half = off + 0.575 * b_hull;
         // Odd count of transverse core intervals so nodes straddle y_mid symmetrically
-        let ny_core_raw = (((1.15 * b_hull) / base_dy).round() as usize).max(3);
+        let ny_core_raw = (((2.0 * y_core_half) / base_dy).round() as usize).max(3);
         let ny_core = if ny_core_raw % 2 == 0 {
             ny_core_raw + 1
         } else {
             ny_core_raw
         };
-        let y_core_half = 0.575 * b_hull;
         let delta_y = (2.0 * y_core_half) / (ny_core as f64);
 
         // Symmetric tank extent around `(x_mid, y_mid)` so symmetric hulls have zero rest drag/moment
         let x_tank_half = 1.45 * l_hull;
-        let y_tank_half = (0.5 * b_hull + 0.65 * l_hull).max(3.0 * delta_y);
+        let y_tank_half = (off + 0.5 * b_hull + 0.65 * l_hull).max(y_core_half + 3.0 * delta_y);
 
         let x = stretched_nodes(
             x_mid - x_tank_half,

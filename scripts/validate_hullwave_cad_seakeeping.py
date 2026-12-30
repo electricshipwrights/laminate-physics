@@ -246,11 +246,11 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
                 s.step(dt, t_now, U=u_now, Udot=udot_now, s_frame=s_now)
                 xG, q, _, _ = s.get_state()
                 _, pitch_rad, _ = quat_to_rpy(q)
-                _, f0, _, _ = s.get_diag()
+                f_tot = s.get_total_fluid_force()
                 ts[step] = t_now + dt
                 zs[step] = xG[2]
                 thetas[step] = pitch_rad
-                rxs[step] = -float(f0[0])
+                rxs[step] = -float(f_tot[0])
             el = time.perf_counter() - t0
             _, _, _, wls_st = s.get_diag()
         finally:
