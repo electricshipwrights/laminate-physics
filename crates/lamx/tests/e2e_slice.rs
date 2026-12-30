@@ -659,6 +659,7 @@ h_fine = 0.12
 op = "hullwave.polar"
 id = "drag"
 brick = "$hull"
+mesh = "$hull"
 speeds = [1.2, 1.6]
 free_2dof = true
 cells_per_len = 8
@@ -1765,6 +1766,7 @@ sdf = "wigley_mf"
 op = "hullwave.steady"
 id = "hw"
 brick = "$hull"
+mesh = "$hull"
 speed = 1.1
 cells_per_len = 8
 nz = 5
@@ -1797,6 +1799,7 @@ out = "hw_wave.png"
 op = "seakeeping.multifidelity"
 id = "mf"
 brick = "$hull"
+mesh = "$hull"
 speed = 1.1
 steps = 3
 dims = [20, 10, 12]
@@ -1831,6 +1834,13 @@ out = "mf.table.json"
     assert!(mf_out.join("hw_wave.png").is_file());
     assert!(mf_out.join("vof_warm.table.json").is_file());
     assert!(mf_out.join("mf.table.json").is_file());
+    assert!(
+        mf_steps[1]["result"]["diagnostics"]["used_surface_wls"]
+            .as_bool()
+            .unwrap_or(false),
+        "expected hullwave.steady with mesh=$hull to use M6 WLS surface quadrature: {}",
+        mf_steps[1]["result"]
+    );
     assert!(
         mf_steps[4]["result"]["cold_comparison"]["cold_settle_step"]
             .as_u64()

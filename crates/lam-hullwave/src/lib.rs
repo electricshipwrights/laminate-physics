@@ -7,11 +7,16 @@ pub mod grid;
 pub mod propeller;
 pub mod seakeeping_td;
 pub mod self_propulsion;
+pub mod steady_forward;
 pub mod wave_drag;
 
+pub use lam_gen_hullwave as hullwave_gen;
 pub use lam_gen_hullwave_grad as hullwave_grad_gen;
 pub use lam_gen_hullwave_grad_2dof as hullwave_grad_2dof_gen;
 pub use lam_gen_hullwave_grad_td as hullwave_grad_td_gen;
+pub use lam_gen_hullwave_rk4 as hullwave_rk4_gen;
+pub use lam_gen_hullwave_steady as hullwave_steady_gen;
+pub use lam_gen_hullwave_surface as hullwave_surface_gen;
 pub use lam_gen_hullwave_vlm_grad as hullwave_vlm_grad_gen;
 pub use lam_gen_prop_cad as prop_cad_gen;
 pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
@@ -34,28 +39,42 @@ pub use self_propulsion::{
     PropQuadraticCurve, SelfPropPointResult, SelfPropSpeedInput, SelfPropSummary,
     SelfPropulsionSolver,
 };
+pub use steady_forward::{
+    ForwardPolarConfig, ForwardSteadyConfig, ForwardSteadyDiagnostics, ForwardSteadyReport,
+    HullwaveForwardSolver, TransomMode, make_catamaran_surf_tris, pack_surf_tris_from_mesh,
+    transom_dry_frac_doctors,
+};
 pub use wave_drag::{
     HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,
     LaplaceForceResult, SteadyWaveConfig, SteadyWaveField, SteadyWaveGradResult, SteadyWaveResult,
     WavePolarConfig, WavePolarSummary, ittc57_friction_drag,
 };
 
-pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear Cut-Cell Hull Wave Drag & `@grad` Adjoint (`lamx hullwave`)
+pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear 3D Hull Wave Drag, M6 WLS & `@grad` Adjoint (`lamx hullwave`)
 
 Solves 3D nonlinear potential-flow free-surface wave resistance directly on a format-v2 two-level
-`SDFBrick` cut into a stretched sigma grid (`lam_hullwave/hullwave_grad{,_2dof}.lay`) — zero surface
-panel meshing required. Native Rust builds the Fornberg 5-point mirror-wall stencils and exact
-discrete FV Kelvin DtN preconditioner tables in-process, and automatically converts `f32` `SDFBrick`
-buffers to `f64`.
+`SDFBrick` cut into a stretched sigma grid.
+
+- **Forward steady & polar (`lamx hullwave steady` / `polar`):** Defaults to the fast Metal GPU / C99
+  5-level Geometric Multigrid (`hullwave.lay`, `hullwave_rk4.lay`, `hullwave_steady.lay`) solver with
+  outer/inner active-set preconditioned Anderson acceleration. Passing `--mesh <hull.stl|step|iges|3dm>`
+  enables M6 waterline-clipped degree-3 harmonic WLS surface quadrature (`hullwave_surface.lay`) and
+  Doctors (2003) wet-to-dry stern-transom ventilation (`--transom-mode auto|wet|dry`), plus optional
+  ITTC-78 form factor (`--form-factor`, multiplier `1 + k`, default `1.0`) and catamaran spacing (`--demihull-offset`).
+- **Differentiable `@grad` (`--grad`, `lamx hullwave opt`, `lamx hullwave seakeeping`):** Routes to
+  `hullwave_grad{,_2dof,_td}.lay` for reverse-mode sensitivities and L-BFGS-B SDF shape optimization.
 
 ## Commands
 
 ```bash
-# Calm-water steady wave drag + free 2-DOF sinkage & trim at 1.7 m/s (auto-resolves mass from rest buoyancy)
-lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --json
+# Forward Metal GPU 5-level GMG + M6 WLS steady wave drag & free 2-DOF sinkage/trim
+lamx hullwave steady hull.sdf --mesh hull.stl --speed 1.7 --free-2dof --json
 
-# Resistance polar across speeds (with optional ITTC-57 friction drag & effective power P_E)
-lamx hullwave polar hull.sdf --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 3.1 --length 4.0 -o drag_polar.table.json
+# Resistance polar across speeds (with M6 WLS, ITTC-57 friction, form factor & effective power P_E)
+lamx hullwave polar hull.sdf --mesh hull.stl --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 3.1 --form-factor 1.12 --length 4.0 -o drag_polar.table.json
+
+# Reverse-mode @grad steady sensitivities wrt CG, mass & SDFBrick nodes (`hullwave_grad{,_2dof}`)
+lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --grad --json
 
 # @grad L-BFGS-B hull SDF shape optimization (3 smooth C1 modes at fixed length & optional free 2-DOF)
 lamx hullwave opt hull.sdf --speed 1.7 --free-2dof --check-fd -o opt_hull.sdf

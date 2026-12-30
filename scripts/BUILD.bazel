@@ -50,6 +50,15 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_hullwave_steady_vlm",
+    script = "test_hullwave_steady_vlm.py",
+    script_args = ["--no-metal"],
+    data = [":all_scripts"],
+    size = "small",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
     name = "test_interfoam_p0_3",
     script = "test_interfoam_p0_3.py",
     data = [":all_scripts"],

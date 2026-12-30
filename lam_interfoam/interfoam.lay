@@ -369,6 +369,175 @@ kernel def if1_plic_advect[N](
 }
 
 // ============================================================================
+// Balanced-Force CSF Surface Tension Kernels (Francois et al. 2006 / Popinet 2009)
+// ============================================================================
+
+// Computes 3D Height-Function + twice-smoothed VOF curvature `Complex(kappa, validMask)` per cell.
+kernel def if0_csf_curvature[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  dx:   F32,
+): Buf[Complex[F32], N] = {
+  val (alpha, fluidMask) = grid.view.map { c =>
+    (c._1._1.re, isFluidOf(c._1._2.im))
+  }.toBufs
+  csfCurvField(alpha, fluidMask, dims, dx)
+}
+
+// Balanced-force CSF pressure-Poisson RHS (`sigma = 0` is 0-ULP identical to `if3_prgh_rhs_init`).
+kernel def if3_prgh_rhs_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt) { (s, ks) => if3PrghRhsCsfCell(s, ks, cfg, sigma) }.toBuf
+}
+
+// Balanced-force CSF velocity projection (`sigma = 0` is 0-ULP identical to `if5_vel_correct`).
+kernel def if5_vel_correct_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt) { (s, ks) => if5VelCorrectCsfCell(s, ks, cfg, sigma) }.toBuf
+}
+
+// Coupled CFL-adaptive Zalesak-MULES/CICSAM VOF + balanced-force CSF velocity correction.
+// Uses the exact same `(curv, sigma)` capillary face force as `if3_prgh_rhs_csf` so static
+// constant-curvature drops hold Young-Laplace equilibrium to machine precision with zero
+// spurious currents (`sigma = 0` is 0-ULP identical to `if5_vof_vel_step`).
+kernel def if5_vof_vel_step_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val kRx = curv.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val kRy = curv.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val kRz = curv.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0) = View.map(grid, cRx, cRy, cRz, curv, kRx, kRy, kRz) {
+    (cl, crx, cry, crz, kl, krx, kry, krz) =>
+      (
+        ifEastOpenAndPhiCsf(cl, crx, kl, krx, 0, cfg, sigma),
+        ifEastOpenAndPhiCsf(cl, cry, kl, kry, 1, cfg, sigma),
+        ifEastOpenAndPhiCsf(cl, crz, kl, krz, 2, cfg, sigma),
+        cl._1._1.re,
+      )
+  }.toBufs
+  val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
+  val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val div = cicsamMulesDivFrozenScaled(aCur, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
+    View.map(grid, aCur, div) { (c, a, dtot) =>
+      ifAlphaSubstep(a, c._1._2.re, c._1._2.im, dtot)
+    }.toBuf
+  }
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  View.map(gSt, kSt, aNewBuf) { (s, ks, aNew) =>
+    if5VofVelCombineCsfCell(s, ks, aNew, cfg, sigma)
+  }.toBuf
+}
+
+// Consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) + balanced-force CSF
+// Rhie-Chow face flux (`sigma = 0` is 0-ULP identical to `if1_plic_advect`).
+kernel def if1_plic_advect_csf[N](
+  grid:  Buf[IfCell, N],
+  curv:  Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   IfCfg,
+  sigma: F32,
+): Buf[IfCell, N] = {
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val uCap = 2.5 * dx / dt.max(1e-12)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val kSt = curv.stencil6(dims, Halo.Periodic)
+  val gPres = View.map(gSt, kSt) { (s, ks) => ifPresCorrCsfCell(s, ks, cfg, sigma) }.toBuf
+  val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val kRx = curv.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val kRy = curv.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val kRz = curv.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, v0) = View.map(
+    grid, cRx, cRy, cRz, gPres, gRx, gRy, gRz, curv, kRx, kRy, kRz,
+  ) {
+    (c, crx, cry, crz, gc, grx, gry, grz, kc, krx, kry, krz) =>
+      (
+        ifEastOpenAndPhiRcCsf(c, crx, gc, grx, kc, krx, 0, cfg, sigma),
+        ifEastOpenAndPhiRcCsf(c, cry, gc, gry, kc, kry, 1, cfg, sigma),
+        ifEastOpenAndPhiRcCsf(c, crz, gc, grz, kc, krz, 2, cfg, sigma),
+        c._1._1.re,
+        c._2._1,
+      )
+  }.toBufs
+
+  val maxPhi = vofMaxPhiFull3(opPhiFullX, opPhiFullY, opPhiFullZ)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxPhi)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opPhiX, opPhiY, opPhiZ) = vofScaleOpPhiSub3(opPhiFullX, opPhiFullY, opPhiFullZ, invN)
+
+  val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (st, _) =>
+    val (aIn, vIn) = st
+    val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(aIn, vIn, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val (a1, v1) = View.map(grid, a1Raw, v1Raw) { (c, a, v) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+    val (a2Raw, v2Raw) = plicMomWeymouthYueStepOpenZyx(a1, v1, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    View.map(grid, a2Raw, v2Raw, v2Zm) { (c, a, v, vzm) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+  }
+  View.map(grid, curv, aEnd, vEnd) { (c, kc, aNew, vNew) =>
+    val bc = c._1._2.im
+    val nuT = c._1._1.im
+    val pOld = c._2._2.x
+    if (bc <= -0.5) {
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
+    } else {
+      val aOld = c._1._1.re
+      val rhoOld = rhoOf(aOld)
+      val csfShift = if (sigma > 0.0 && kc.im > 0.5) sigma * kc.re * (aNew - aOld) else 0.0
+      val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re + csfShift
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
+    }
+  }.toBuf
+}
+
+// ============================================================================
 // SDF Cut-Cell + Shared Spalding (1961) Wall-Modelled interFoam Pipeline
 // ============================================================================
 
