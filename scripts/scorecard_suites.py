@@ -228,6 +228,8 @@ class Check:
     solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
     e4_gci: float | None = None  # deterministic Roache GCI bias bound (Oberkampf & Trucano §3.3.3 E4)
     e4_shift_spread: float | None = None  # deterministic grid-shift / phase-offset spread (E4)
+    e1_uncert: float | None = None  # 95% experimental uncertainty E1 (rel fraction when kind=="rel", abs otherwise)
+    uq_input_ci: float | None = None  # 95% half-width input-UQ LHS interval (rel fraction when kind=="rel", abs otherwise)
 
     @property
     def vv_category(self) -> str:
@@ -254,7 +256,7 @@ class Check:
             "vv": self.vv_category,
             "kind": self.kind,
         }
-        for key in ("measured", "reference", "error", "target", "e4_gci", "e4_shift_spread"):
+        for key in ("measured", "reference", "error", "target", "e4_gci", "e4_shift_spread", "e1_uncert", "uq_input_ci"):
             val = getattr(self, key)
             if val is not None:
                 d[key] = _round(val)
@@ -430,6 +432,100 @@ def _fn_tag(fn: float) -> str:
     return f"fn{fn:.3f}".replace(".", "")
 
 
+_E1_CACHE: dict[tuple[str, str], dict] = {}
+
+
+def validate_e1_block(data: dict, filename: str = "") -> list[str]:
+    """Validate optional top-level `experimental_uncertainty` block in a literature JSON (pure stdlib)."""
+    if "experimental_uncertainty" not in data:
+        return []
+    prefix = f"{filename}: " if filename else ""
+    eu = data["experimental_uncertainty"]
+    problems: list[str] = []
+    if not isinstance(eu, dict):
+        return [f"{prefix}experimental_uncertainty must be a JSON object"]
+    if eu.get("schema") != 1 or isinstance(eu.get("schema"), bool):
+        problems.append(f"{prefix}experimental_uncertainty.schema must be 1, got {eu.get('schema')!r}")
+    conf = eu.get("confidence_level")
+    if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not (0.5 <= float(conf) < 1.0):
+        problems.append(f"{prefix}experimental_uncertainty.confidence_level must be in [0.5, 1.0), got {conf!r}")
+    if not isinstance(eu.get("source_note"), str) or not eu["source_note"].strip():
+        problems.append(f"{prefix}experimental_uncertainty.source_note must be a non-empty string")
+    qs = eu.get("quantities")
+    if not isinstance(qs, dict) or not qs:
+        problems.append(f"{prefix}experimental_uncertainty.quantities must be a non-empty object")
+        return problems
+    for qname, q in qs.items():
+        if not isinstance(q, dict):
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} must be an object")
+            continue
+        has_rel = all(k in q for k in ("random_rel", "bias_rel", "combined_rel"))
+        has_abs = all(k in q for k in ("random_abs", "bias_abs", "combined_abs"))
+        if not (has_rel or has_abs):
+            problems.append(
+                f"{prefix}experimental_uncertainty.quantities.{qname} must specify either "
+                "(random_rel, bias_rel, combined_rel) or (random_abs, bias_abs, combined_abs)"
+            )
+            continue
+        for kind_keys in (("random_rel", "bias_rel", "combined_rel"), ("random_abs", "bias_abs", "combined_abs")):
+            if not all(k in q for k in kind_keys):
+                continue
+            r_v, b_v, c_v = (q[k] for k in kind_keys)
+            if not all(
+                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) >= 0.0
+                for v in (r_v, b_v, c_v)
+            ):
+                problems.append(f"{prefix}experimental_uncertainty.quantities.{qname} values must be finite >= 0")
+                continue
+            rss = math.hypot(float(r_v), float(b_v))
+            if abs(float(c_v) - rss) > max(1e-6, 0.05 * max(rss, 1e-12)):
+                problems.append(
+                    f"{prefix}experimental_uncertainty.quantities.{qname} combined ({c_v}) "
+                    f"inconsistent with hypot(random={r_v}, bias={b_v})={rss:.5g}"
+                )
+        n_rep = q.get("n_replicates")
+        if n_rep is not None and (isinstance(n_rep, bool) or not isinstance(n_rep, int) or n_rep < 1):
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.n_replicates must be int >= 1 or null")
+        if not isinstance(q.get("source_note"), str) or not q["source_note"].strip():
+            problems.append(f"{prefix}experimental_uncertainty.quantities.{qname}.source_note must be a non-empty string")
+    return problems
+
+
+def _e1_val(ctx: Ctx, lit_file: str, quantity: str, mode: str = "rel", ref: float | None = None) -> float | None:
+    """Read 95% combined experimental uncertainty E1 from `validation/literature/<lit_file>`.
+
+    When `mode` (`"rel"` or `"abs"`) differs from what the dataset stores, converts via `abs(ref)`
+    when `ref` is supplied (`combined_abs / abs(ref)` or `combined_rel * abs(ref)`).
+    """
+    key = (ctx.root, lit_file)
+    eu = _E1_CACHE.get(key)
+    if eu is None:
+        path = os.path.join(ctx.root, "validation", "literature", lit_file)
+        if not os.path.isfile(path):
+            _E1_CACHE[key] = {}
+            return None
+        with open(path, encoding="utf-8") as f:
+            eu = json.load(f).get("experimental_uncertainty") or {}
+        _E1_CACHE[key] = eu
+    q = (eu.get("quantities") or {}).get(quantity)
+    if not isinstance(q, dict):
+        return None
+    primary = "combined_rel" if mode == "rel" else "combined_abs"
+    val = q.get(primary)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    if ref is not None and math.isfinite(float(ref)):
+        if mode == "rel" and abs(float(ref)) > 1e-30:
+            alt = q.get("combined_abs")
+            if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+                return float(alt) / abs(float(ref))
+        elif mode == "abs":
+            alt = q.get("combined_rel")
+            if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+                return float(alt) * abs(float(ref))
+    return None
+
+
 def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
     t = ctx.targets
     suites = raw["suites"]
@@ -496,9 +592,10 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             tag = _fn_tag(fn)
             if row.get("Rt_rel_err") is not None:
                 yield rel(f"hullwave.athena.rt.{tag}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (wet-to-dry transom + ITTC-78 1+k, free sink and trim)", row["Rt_pred_N"], row["Rt_efd_N"],
-                          units="N", solver="hullwave", **res_t)
+                          units="N", solver="hullwave", e1_uncert=_e1_val(ctx, "athena_5365_compendium_2007.json", "RT"), **res_t)
             if row.get("trim_efd_deg") is not None:
-                yield absolute(f"hullwave.athena.trim.{tag}", f"R/V Athena 5365 trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+                yield absolute(f"hullwave.athena.trim.{tag}", f"R/V Athena 5365 trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave",
+                               e1_uncert=_e1_val(ctx, "athena_5365_compendium_2007.json", "trim_deg", mode="abs"))
         for row in hw.get("dtmb5415", []):
             fn = row["Fn"]
             tag = _fn_tag(fn)
@@ -512,13 +609,15 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
             yield rel(f"hullwave.npl4b_cat.{cfg}.ct.{tag}",
                       f"Southampton NPL 4b catamaran ({s_lbl}) C_T ×10³ at Fn = {fn:g} ({regime} transom + Insel–Molland 1+βk, free sink and trim)",
-                      row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
+                      row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "CT"), **res_t)
             yield absolute(f"hullwave.npl4b_cat.{cfg}.sink.{tag}",
                            f"Southampton NPL 4b catamaran ({s_lbl}) sinkage / T (%) at Fn = {fn:g}",
-                           row["sink_pct_T_pred"], row["sink_pct_T_efd"], units="% T", solver="hullwave")
+                           row["sink_pct_T_pred"], row["sink_pct_T_efd"], units="% T", solver="hullwave",
+                           e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "sinkage_pct_T", mode="abs", ref=row["sink_pct_T_efd"]))
             yield absolute(f"hullwave.npl4b_cat.{cfg}.trim.{tag}",
                            f"Southampton NPL 4b catamaran ({s_lbl}) trim at Fn = {fn:g}",
-                           row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+                           row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave",
+                           e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "trim_deg", mode="abs"))
 
 
 def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -536,10 +635,11 @@ def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
                   units="kg", ref=REF_ANALYTIC, solver="hullwave", target_source="validate_hullwave_surface.py test_6_3")
     wig = raw.get("test_6_4_wigley_kajitani")
     if wig:
+        e1_cw = _e1_val(ctx, "wigley_kajitani_extended.json", "Cw")
         for row in wig.get("captive", []):
             fn = row["Fn"]
             yield rel(f"wigley.captive.cw.{_fn_tag(fn)}", f"Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = {fn:g}",
-                      row["Cw_surf_e3"], row["Cw_efd_e3"], **res_t)
+                      row["Cw_surf_e3"], row["Cw_efd_e3"], e1_uncert=e1_cw, **res_t)
     raos = raw.get("test_6_5_wigley_iv_raos")
     if raos:
         rao_t = dict(target=t["motion_rao_rel"], ref=REF_CROSS, solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
@@ -552,27 +652,33 @@ def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
                       row["pitch_rao_surface"], row["pitch_rao_hw_ref"], **rao_t)
     npl = raw.get("test_6_7_npl4b")
     if npl:
+        e1_npl_ct = _e1_val(ctx, "southampton_npl_r71.json", "CT")
+        e1_npl_trim = _e1_val(ctx, "southampton_npl_r71.json", "trim_deg", mode="abs")
         for row in npl.get("free_2dof", []):
             fn = row["Fn"]
             tag = _fn_tag(fn)
             regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
             yield rel(f"npl4b.ct.{tag}", f"Southampton NPL 4b C_T ×10³ at Fn = {fn:g} ({regime} transom + ITTC-78 1+k, free sink and trim)",
-                      row["Ct_pred_e3"], row["Ct_efd_e3"], **res_t)
+                      row["Ct_pred_e3"], row["Ct_efd_e3"], e1_uncert=e1_npl_ct, **res_t)
             if row.get("trim_efd_deg") is not None:
-                yield absolute(f"npl4b.trim.{tag}", f"Southampton NPL 4b trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+                yield absolute(f"npl4b.trim.{tag}", f"Southampton NPL 4b trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave",
+                               e1_uncert=e1_npl_trim)
 
 
 def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
     s1 = ctx.gates["S1_seakeeping"]
     rao_t = dict(target=s1["wigley_journee_rao_rel"], solver="strip", target_source="future_phase_gates.S1_seakeeping.wigley_journee_rao_rel")
+    e1_jh = _e1_val(ctx, "journee_1992_wigley.json", "heave_rao")
+    e1_jp = _e1_val(ctx, "journee_1992_wigley.json", "pitch_rao")
+    e1_ja = _e1_val(ctx, "journee_1992_wigley.json", "added_resistance_sigma_aw")
     for row in raw["journee_wigley_iv_fn020"]["points"]:
         lam = row["lamL"]
         tag = f"l{lam:.2f}".replace(".", "p")
-        yield rel(f"wigley.{tag}.heave", f"Wigley IV heave RAO, Fn = 0.20, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], **rao_t)
-        yield rel(f"wigley.{tag}.pitch", f"Wigley IV pitch RAO, Fn = 0.20, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], **rao_t)
+        yield rel(f"wigley.{tag}.heave", f"Wigley IV heave RAO, Fn = 0.20, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], e1_uncert=e1_jh, **rao_t)
+        yield rel(f"wigley.{tag}.pitch", f"Wigley IV pitch RAO, Fn = 0.20, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], e1_uncert=e1_jp, **rao_t)
         if row.get("sigma_aw_efd"):
             yield rel(f"wigley.{tag}.sigma_aw", f"Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = {lam:g}", row["sigma_aw_stf"], row["sigma_aw_efd"],
-                      s1["wigley_journee_added_res_rel"], solver="strip", target_source="future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel")
+                      s1["wigley_journee_added_res_rel"], solver="strip", e1_uncert=e1_ja, target_source="future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel")
     for row in raw["s175_fn0275"]["points"]:
         lam = row["lamL"]
         tag = f"l{lam:.2f}".replace(".", "p")
@@ -588,8 +694,10 @@ def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
 def self_propulsion(raw: dict, ctx: Ctx) -> Iterator[Check]:
     jbc = raw["jbc_case_1_5a"]
     force_t = dict(target=ctx.targets["force_rel"], solver="prop", target_source="scorecard_targets.force_rel")
-    yield rel("jbc15a.n", "JBC Case 1.5a self-propulsion point: shaft speed", jbc["n_rps"], jbc["efd_n_rps"], units="rps", **force_t)
-    yield rel("jbc15a.kt", "JBC Case 1.5a self-propulsion point: K_T", jbc["KT"], jbc["efd_KT"], **force_t)
+    yield rel("jbc15a.n", "JBC Case 1.5a self-propulsion point: shaft speed", jbc["n_rps"], jbc["efd_n_rps"], units="rps",
+              e1_uncert=_e1_val(ctx, "t2015_jbc_wave_wake.json", "self_prop_n_rps"), **force_t)
+    yield rel("jbc15a.kt", "JBC Case 1.5a self-propulsion point: K_T", jbc["KT"], jbc["efd_KT"],
+              e1_uncert=_e1_val(ctx, "t2015_jbc_wave_wake.json", "self_prop_KT"), **force_t)
     disk = raw["actuator_disk_conservation"]
     yield bound("disk.thrust", "Actuator-disk body force integrates to the commanded thrust (relative error)", disk["thrust_rel_err"], "<=", 1e-6, ref=REF_ANALYTIC, solver="prop")
     yield bound("disk.torque", "Actuator-disk body force integrates to the commanded torque (relative error)", disk["torque_rel_err"], "<=", 1e-6, ref=REF_ANALYTIC, solver="prop")
@@ -600,16 +708,19 @@ def hullwave_cad_seakeeping(raw: dict, ctx: Ctx) -> Iterator[Check]:
     roll = raw.get("test_c2_dtmb5415_roll_decay")
     if roll:
         yield rel("dtmb5415.roll_period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_sim_s"], roll["T_phi_efd_s"], t["period_rel"], units="s", solver="hullwave",
-                  val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.period_rel")
+                  val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_s"]), target_source="scorecard_targets.period_rel")
     kcs = raw.get("test_c1_kcs_case_2_10")
     if kcs:
         rao_t = dict(target=t["motion_rao_rel"], solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
+        e1_kh = _e1_val(ctx, "t2015_kcs_seakeeping.json", "heave_rao")
+        e1_kp = _e1_val(ctx, "t2015_kcs_seakeeping.json", "pitch_rao")
+        e1_kd = _e1_val(ctx, "t2015_kcs_seakeeping.json", "added_resistance_dCT")
         for row in kcs["cases"]:
             case, lam = row["case"], row["lambda_over_Lpp"]
-            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave"], **rao_t)
-            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave"], e1_uncert=e1_kh, **rao_t)
+            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch"], e1_uncert=e1_kp, **rao_t)
             yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
-                      solver="hullwave", target_source="scorecard_targets.added_resistance_rel")
+                      solver="hullwave", e1_uncert=e1_kd, target_source="scorecard_targets.added_resistance_rel")
 
 
 _MODE_NAME = {"sa": "SA", "les": "LES", "sst": "SST"}
@@ -619,6 +730,8 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
     g = ctx.gates["U1_urans_foil"]
     src = "future_phase_gates.U1_urans_foil."
     for key, name in (("naca0012", "NACA 0012"), ("naca2412", "NACA 2412")):
+        e1_cl = _e1_val(ctx, "naca0012_ladson_tmr.json", "CL") if key == "naca0012" else None
+        e1_cd = _e1_val(ctx, "naca0012_ladson_tmr.json", "CD") if key == "naca0012" else None
         for grid, sec in sorted((raw.get(key) or {}).items()):
             if not isinstance(sec, dict) or "modes" not in sec:
                 continue
@@ -630,12 +743,12 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     tag = f"{key}.{grid}.a{a:g}.{mode}"
                     if abs(row["CL_efd"]) > 0.05:
                         yield rel(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], g["naca_cl_rel"], variant=variant,
-                                  solver="interfoam", val_tier=VAL_TIER_UNIT, target_source=src + "naca_cl_rel")
+                                  solver="interfoam", val_tier=VAL_TIER_UNIT, e1_uncert=e1_cl, target_source=src + "naca_cl_rel")
                     else:  # near-zero reference lift (e.g. symmetric section at 0° or cambered section near zero-lift angle): report absolute error
                         yield absolute(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], variant=variant, solver="interfoam",
                                        val_tier=VAL_TIER_UNIT)
                     yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
-                              solver="interfoam", val_tier=VAL_TIER_UNIT, target_source=src + "naca_cd_rel")
+                              solver="interfoam", val_tier=VAL_TIER_UNIT, e1_uncert=e1_cd, target_source=src + "naca_cd_rel")
                     if "CD_p" in row and "CD_v" in row:
                         yield info(f"{tag}.cd_p", f"{name} section pressure drag C_D,p at α = {a:g}°, {cells}", row["CD_p"],
                                    variant=variant, solver="interfoam", val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT)
@@ -651,11 +764,11 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
             tag = f"amc0009.{grid}.a{a:g}"
             head = f"AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = {a:g}°, {sec['c_mean_cells']:g} cells per mean chord:"
             yield rel(f"{tag}.cl", f"{head} C_L", row["CL"], row["CL_efd"], g["amc_naca0009_cl_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
-                      target_source=src + "amc_naca0009_cl_rel")
+                      e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CL", ref=row["CL_efd"]), target_source=src + "amc_naca0009_cl_rel")
             yield rel(f"{tag}.cm", f"{head} C_M", row["CM"], row["CM_efd"], g["amc_naca0009_cm_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
-                      target_source=src + "amc_naca0009_cm_rel")
+                      e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CM", ref=row["CM_efd"]), target_source=src + "amc_naca0009_cm_rel")
             yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
-                      val_tier=VAL_TIER_BENCHMARK, target_source="scorecard_targets.resistance_rel")
+                      val_tier=VAL_TIER_BENCHMARK, e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CD", ref=row["CD_efd"]), target_source="scorecard_targets.resistance_rel")
             if "CD_p" in row and "CD_v" in row:
                 yield info(f"{tag}.cd_p", f"{head} pressure drag C_D,p (bare foil)", row["CD_p"],
                            solver="interfoam", val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L2_COMPONENT)
@@ -686,7 +799,7 @@ def kw_sst(raw: dict, ctx: Ctx) -> Iterator[Check]:
     dt = res.get("dtmb5415")
     if dt:
         efd = dt["efd_insean_Fn0280_beta10"]
-        force_t = dict(target=t["force_rel"], solver="seakeeping", target_source="scorecard_targets.force_rel")
+        force_t = dict(target=t["force_rel"], solver="seakeeping", e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "static_drift_force"), target_source="scorecard_targets.force_rel")
         for mode, m in dt["models"].items():
             variant = _MODE_NAME.get(mode, mode)
             head = "DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN):"
@@ -855,6 +968,10 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
         "dtmb5415": "DTMB 5415",
     }
     seen_transom_bricks: set[str] = set()
+    e1_transom = {
+        "athena_5365": _e1_val(ctx, "athena_5365_compendium_2007.json", "RT"),
+        "npl4b": _e1_val(ctx, "southampton_npl_r71.json", "CT"),
+    }
     for label, row in (suites.get("wet_transom") or {}).items():
         brick = row["brick"]
         hname = transom_names.get(brick, brick)
@@ -866,7 +983,7 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
         regime = row.get("regime", "")
         reg_str = f" ({regime} transom)" if regime else ""
         yield from _per_closure(f"transom.{slug}.rt", f"{hname} Fn = {row['Fn']:.2f}{reg_str} total resistance", row, "R_{tag}_N",
-                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, **res_t)
+                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, e1_uncert=e1_transom.get(brick), **res_t)
 
     wad = suites.get("wadlin")
     if wad:
@@ -879,17 +996,21 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
     sk = suites.get("seakeeping")
     if sk:
         rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
+        e1_kcs_ct = _e1_val(ctx, "t2015_kcs_seakeeping.json", "CT")
+        e1_kcs_h = _e1_val(ctx, "t2015_kcs_seakeeping.json", "heave_rao")
+        e1_kcs_p = _e1_val(ctx, "t2015_kcs_seakeeping.json", "pitch_rao")
+        e1_kcs_d = _e1_val(ctx, "t2015_kcs_seakeeping.json", "added_resistance_dCT")
         kcs = sk["kcs_case_2_10"]
         if "CT_e3" in kcs[0]:
             yield rel("kcs210.c0.ct", "KCS Case 2.10 C0 calm C_T ×10³", kcs[0]["CT_e3"], kcs[0]["efd_CT_e3"], t["resistance_rel"], solver="seakeeping",
-                      target_source="scorecard_targets.resistance_rel")
+                      e1_uncert=e1_kcs_ct, target_source="scorecard_targets.resistance_rel")
         for row in kcs[1:]:
             case = row["tag"].split("_")[-1]
             lam = row["lam_over_L"]
-            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave_rao"], **rao_t)
-            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch_rao"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave_rao"], e1_uncert=e1_kcs_h, **rao_t)
+            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch_rao"], e1_uncert=e1_kcs_p, **rao_t)
             yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["pred_dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
-                      solver="seakeeping", target_source="scorecard_targets.added_resistance_rel")
+                      solver="seakeeping", e1_uncert=e1_kcs_d, target_source="scorecard_targets.added_resistance_rel")
         for row in sk["s175_head_waves"]:
             lam = row["lam_over_L"]
             tag = f"l{lam:.1f}".replace(".", "p")
@@ -954,7 +1075,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
 
     dr = suites.get("drift_roll")
     if dr:
-        force_t = dict(target=t["force_rel"], solver="seakeeping", val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.force_rel")
+        force_t = dict(target=t["force_rel"], solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "static_drift_force"), target_source="scorecard_targets.force_rel")
         for row in dr["dtmb5415_static_drift"]:
             fn = row["Fn"]
             tag = f"fn{fn:.3f}".replace(".", "")
@@ -964,12 +1085,15 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"simman.{tag}.mz", f"{head} yaw moment", row["MZ_body_Nm"], row["MZ_efd_Nm"], units="N·m", **force_t)
         roll = dr["dtmb5415_roll_decay"]
         yield rel("dtmb5415.roll.period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_pred_s"], roll["T_phi_efd_wet_scaled_s"], t["period_rel"], units="s",
-                  solver="seakeeping", val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.period_rel")
-        yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping", val_split=SPLIT_CALIBRATION)
+                  solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_wet_scaled_s"]), target_source="scorecard_targets.period_rel")
+        yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping", val_split=SPLIT_CALIBRATION,
+                   e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_damping_zeta"))
         onrt = dr["onrt_5613"]
         rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", val_tier=VAL_TIER_SUBSYSTEM, target_source="scorecard_targets.motion_rao_rel")
-        yield rel("onrt.heave", "ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_heave"], onrt["efd_heave_rao_rms"], **rao_t)
-        yield rel("onrt.pitch", "ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_pitch"], onrt["efd_pitch_rao_rms"], **rao_t)
+        yield rel("onrt.heave", "ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_heave"], onrt["efd_heave_rao_rms"],
+                  e1_uncert=_e1_val(ctx, "t2015_onrt_5613.json", "heave_rao"), **rao_t)
+        yield rel("onrt.pitch", "ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_pitch"], onrt["efd_pitch_rao_rms"],
+                  e1_uncert=_e1_val(ctx, "t2015_onrt_5613.json", "pitch_rao"), **rao_t)
 
     pl = suites.get("planing")
     if pl:
@@ -1540,6 +1664,136 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
         yield info("cons.if_shift.run_fx_spread", "interfoam 3-offset GCIBM sphere running drag shift spread", if3["run_fx_spread_rel"], ref=REF_ANALYTIC, solver="interfoam")
 
 
+def uq_ensemble(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """V&V [B4] (Issue #242): LHS input-UQ ensembles + `@grad` sensitivity ranking against E1."""
+    bms = raw.get("benchmarks") or {}
+    t = ctx.targets
+    s1 = ctx.gates["S1_seakeeping"]
+
+    jbc = bms.get("jbc_self_prop")
+    if jbc:
+        yield bound(
+            "jbc.grad_fd",
+            "JBC Case 1.5a self-propulsion @grad VJP vs central-FD sensitivity parity",
+            jbc["grad_vs_fd_max_rel_err"],
+            "<=",
+            1e-4,
+            ref=REF_ANALYTIC,
+            vv=VV_CODE,
+            solver="prop",
+            target_source="vv_uq_ensemble.py",
+        )
+        if jbc.get("gpu_vs_c99_max_diff") is not None:
+            yield bound(
+                "jbc.gpu_parity",
+                "JBC Case 1.5a LHS ensemble Metal GPU vs C99 parity",
+                jbc["gpu_vs_c99_max_diff"],
+                "<=",
+                1e-8,
+                ref=REF_ANALYTIC,
+                vv=VV_CODE,
+                solver="prop",
+                target_source="vv_uq_ensemble.py",
+            )
+        outs = jbc.get("outputs") or {}
+        for qk, label, units, mlevel in (
+            ("n_rps", "JBC Case 1.5a LHS ensemble mean shaft speed n_SP", "rps", MEAS_L1_GLOBAL),
+            ("kt", "JBC Case 1.5a LHS ensemble mean thrust coefficient K_T", "", MEAS_L2_COMPONENT),
+        ):
+            qo = outs.get(qk)
+            if not qo or "validation" not in qo:
+                continue
+            v = qo["validation"]
+            yield rel(
+                f"jbc.{qk}",
+                label,
+                v["ens_mean"],
+                v["efd"],
+                t["force_rel"],
+                units=units,
+                solver="prop",
+                val_tier=VAL_TIER_SUBSYSTEM,
+                val_split=SPLIT_BLIND,
+                measurement_level=mlevel,
+                e1_uncert=v.get("e1_rel"),
+                uq_input_ci=v.get("uq_input_rel"),
+                target_source="scorecard_targets.force_rel",
+            )
+            yield bound(
+                f"jbc.{qk}.uval_ratio",
+                f"JBC Case 1.5a {qk} standardized discrepancy |E| / U_val (ASME V&V 20)",
+                v["abs_err_over_u_val"],
+                "<=",
+                1.0,
+                ref=REF_EFD,
+                vv=VV_VALIDATION,
+                solver="prop",
+                val_tier=VAL_TIER_SUBSYSTEM,
+                val_split=SPLIT_BLIND,
+                measurement_level=mlevel,
+                target_source="ASME V&V 20 |E| <= U_val",
+            )
+
+    jr = bms.get("journee_strip")
+    if jr:
+        yield bound(
+            "journee.grad_fd",
+            "Journée Wigley IV strip-theory chained @grad VJP vs central-FD parity",
+            jr["grad_vs_fd_max_rel_err"],
+            "<=",
+            1e-4,
+            ref=REF_ANALYTIC,
+            vv=VV_CODE,
+            solver="strip",
+            target_source="vv_uq_ensemble.py",
+        )
+        if jr.get("gpu_vs_c99_max_diff") is not None:
+            yield bound(
+                "journee.gpu_parity",
+                "Journée Wigley IV LHS ensemble Metal GPU vs C99 parity",
+                jr["gpu_vs_c99_max_diff"],
+                "<=",
+                1e-8,
+                ref=REF_ANALYTIC,
+                vv=VV_CODE,
+                solver="strip",
+                target_source="vv_uq_ensemble.py",
+            )
+        outs = jr.get("outputs") or {}
+        for qk, label, tol, tsrc in (
+            ("heave_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean heave RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel"),
+            ("pitch_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean pitch RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel"),
+            ("sigma_aw", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean σ_aw", s1["wigley_journee_added_res_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel"),
+        ):
+            qo = outs.get(qk)
+            if not qo or "validation" not in qo:
+                continue
+            v = qo["validation"]
+            yield rel(
+                f"journee.{qk}",
+                label,
+                v["ens_mean"],
+                v["efd"],
+                tol,
+                solver="strip",
+                val_tier=VAL_TIER_BENCHMARK,
+                val_split=SPLIT_BLIND,
+                e1_uncert=v.get("e1_rel"),
+                uq_input_ci=v.get("uq_input_rel"),
+                target_source=tsrc,
+            )
+            yield info(
+                f"journee.{qk}.uval_ratio",
+                f"Journée Wigley IV {qk} standardized discrepancy |E| / U_val (model-form E2 diagnostic)",
+                v["abs_err_over_u_val"],
+                ref=REF_EFD,
+                vv=VV_VALIDATION,
+                solver="strip",
+                val_tier=VAL_TIER_BENCHMARK,
+                val_split=SPLIT_BLIND,
+            )
+
+
 # ---------------------------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------------------------
@@ -1913,6 +2167,24 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_SOLUTION,
         extract=solution_verification,
         rust_suite="solution_verification",
+    ),
+    # --- Experimental Uncertainty (E1) & Input UQ Ensembles (Oberkampf & Trucano §§4.4–4.7) -
+    Suite(
+        "uq_ensemble",
+        "Input UQ LHS ensembles & @grad sensitivity ranking against E1 (JBC self-propulsion, Journée Wigley IV strip)",
+        "multi",
+        "vv_uq_ensemble.py",
+        args=("--backend", "metal", "--samples", "64"),
+        no_metal_args=("--backend", "c", "--samples", "64"),
+        json_flag="--json-out",
+        tier="fast",
+        vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
+        val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
+        applications=(APP_MONOHULL, APP_PROPULSION),
+        extract=uq_ensemble,
+        extra_sources=("lam_hullwave/self_propulsion.lay", "lam_seakeeping/seakeeping_strip.lay"),
     ),
 )
 

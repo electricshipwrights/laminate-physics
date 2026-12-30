@@ -73,6 +73,18 @@ Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integratio
 | **L4** | `L4_wall_shear` | Local surface shear stress / skin-friction distributions $C_f(x)$ | DARPA SUBOFF Table 13 axial skin-friction taps `hp5–hp17` (`scripts/validate_local_fields.py`) |
 | **L5** | `L5_flow_field` | Local 3D flow-field velocity & stern wake distributions $(u, v, w)$ | Tokyo 2015 KCS Case 2.7 propeller-plane outer hull stern wake $u/U_0(y, z)$ (`scripts/validate_local_fields.py`) |
 
+### Experimental Uncertainty ($E_1$) & Input UQ Ensembles (`scripts/vv_uq_ensemble.py`)
+
+Following Oberkampf & Trucano (2002, §§2.2.3, 4.4–4.7) and ASME V&V 20-2009, comparing a single deterministic simulation value against a single point measurement without uncertainty intervals cannot distinguish genuine physical model error ($E_2$) from experimental scatter ($E_1$) or uncertain test inputs:
+
+- **Structured $E_1$ metadata:** Eleven flagship EFD datasets in `validation/literature/` (`t2015_kcs_seakeeping`, `t2015_jbc_wave_wake`, `t2015_onrt_5613`, `dtmb5415_roll_decay_pmm`, `journee_1992_wigley`, `southampton_npl_r71`, `zarruk_2014_amc_naca0009`, `naca0012_ladson_tmr`, `pptc_vp1304_propeller`, `athena_5365_compendium_2007`, `wigley_kajitani_extended`) include a schema-validated `experimental_uncertainty` block (`schema: 1`, `confidence_level: 0.95`, per-quantity `random_{rel,abs}`, `bias_{rel,abs}`, `combined_{rel,abs}`, `n_replicates`, `source_note`), audited on every PR by `python3 scripts/scorecard.py check` and `scripts/test_vv_uq_ensemble.py`.
+- **LHS + `@grad` input UQ runner:** [`scripts/vv_uq_ensemble.py`](../scripts/vv_uq_ensemble.py) (registered as scorecard suite `uq_ensemble`) propagates stratified Latin Hypercube Sampling (LHS) ensembles on Metal GPU / C99 and computes exact reverse-mode `@grad` sensitivity rankings (variance shares $S_i$ cross-checked against central FD and paired with nonlinear LHS Spearman $\rho_S$) on Tokyo 2015 JBC Case 1.5a self-propulsion (`lam_hullwave/self_propulsion.lay`) and Journée (1992) Wigley IV head waves (`lam_seakeeping/seakeeping_strip.lay`), reporting $U_{\text{val}} = \sqrt{U_{\text{input}}^2 + U_{E1}^2 + U_{E4}^2}$ alongside `E1 (±)` and `UQ (±)` columns in [`SCORECARD.md`](SCORECARD.md) and interactive error whiskers in [`docs/validation/validation-charts.js`](../docs/validation/validation-charts.js).
+
+```bash
+python3 scripts/vv_uq_ensemble.py --backend metal --samples 64   # Apple Silicon Metal GPU + @grad sensitivity ranking
+python3 scripts/vv_uq_ensemble.py --backend c --samples 64       # C99 fallback (Linux / headless CI)
+```
+
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
 Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:

@@ -48,7 +48,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 5
+SCHEMA = 6
 CALIBRATION_MANIFEST = "validation/CALIBRATION_MANIFEST.json"
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
@@ -925,21 +925,61 @@ def _e4_bound(c: dict) -> str:
     return "; ".join(parts)
 
 
+def _uncert_cell(c: dict, key: str) -> str:
+    """Format 95% experimental (E1) or input-UQ uncertainty matching the check's scale/units."""
+    val = c.get(key)
+    if val is None:
+        return ""
+    units = c.get("units", "")
+    if c["kind"] == "rel":
+        return f"±{_num(100 * val)}%"
+    if units == "%":
+        return f"±{_num(val)}%"
+    if units:
+        return f"±{_num(val)} {units}"
+    return f"±{_num(val)}"
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
     mixed_vv = len({_check_vv(c) for c in checks}) > 1
     plain = [c for c in checks if not c.get("variant")]
     if plain:
+        has_e1 = any(c.get("e1_uncert") is not None for c in plain)
+        has_uq = any(c.get("uq_input_ci") is not None for c in plain)
         has_e4 = any(c.get("e4_gci") is not None or c.get("e4_shift_spread") is not None for c in plain)
-        cols = ["Check"] + (["V&V"] if mixed_vv else []) + ["Measured", "Reference", "Error", "Target"] + (["E4 bound"] if has_e4 else []) + [""]
-        align = ["---"] + (["---"] if mixed_vv else []) + ["---:", "---:", "---:", "---:"] + (["---:"] if has_e4 else []) + ["---"]
+        cols = (
+            ["Check"]
+            + (["V&V"] if mixed_vv else [])
+            + ["Measured", "Reference"]
+            + (["E1 (±)"] if has_e1 else [])
+            + (["UQ (±)"] if has_uq else [])
+            + ["Error", "Target"]
+            + (["E4 bound"] if has_e4 else [])
+            + [""]
+        )
+        align = (
+            ["---"]
+            + (["---"] if mixed_vv else [])
+            + ["---:", "---:"]
+            + (["---:"] if has_e1 else [])
+            + (["---:"] if has_uq else [])
+            + ["---:", "---:"]
+            + (["---:"] if has_e4 else [])
+            + ["---"]
+        )
         out += ["| " + " | ".join(cols) + " |", "|" + "|".join(align) + "|"]
         for c in plain:
             units = f" {c['units']}" if c.get("units") else ""
             row = [_md_cell(c["label"])]
             if mixed_vv:
                 row.append(reg.VV_SHORT[_check_vv(c)])
-            row += [f"{_num(c.get('measured'))}{units}", _num(c.get("reference")), _err(c), _target(c)]
+            row += [f"{_num(c.get('measured'))}{units}", _num(c.get("reference"))]
+            if has_e1:
+                row.append(_uncert_cell(c, "e1_uncert"))
+            if has_uq:
+                row.append(_uncert_cell(c, "uq_input_ci"))
+            row += [_err(c), _target(c)]
             if has_e4:
                 row.append(_e4_bound(c))
             row.append(_MARK[c["status"]])
@@ -947,16 +987,15 @@ def _check_table(checks: list[dict]) -> list[str]:
     groups = _variant_groups(checks)
     if groups:
         variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))
+        has_e1_v = any(c.get("e1_uncert") is not None for g in groups for c in g)
         if out:
             out.append("")
         out.append("One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.")
         out.append("")
-        if mixed_vv:
-            out.append("| Case | V&V | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
-            out.append("|---|---|---:|---:|" + "---:|" * len(variants))
-        else:
-            out.append("| Case | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
-            out.append("|---|---:|---:|" + "---:|" * len(variants))
+        v_cols = ["Case"] + (["V&V"] if mixed_vv else []) + ["Reference"] + (["E1 (±)"] if has_e1_v else []) + ["Target"] + [_md_cell(v) for v in variants]
+        v_align = ["---"] + (["---"] if mixed_vv else []) + ["---:"] + (["---:"] if has_e1_v else []) + ["---:"] + ["---:"] * len(variants)
+        out.append("| " + " | ".join(v_cols) + " |")
+        out.append("|" + "|".join(v_align) + "|")
         for g in groups:
             by_variant = {c["variant"]: c for c in g}
             first = g[0]
@@ -974,11 +1013,16 @@ def _check_table(checks: list[dict]) -> list[str]:
                     text = f"{_num(c['measured'])} ({meta})" if meta else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
+            row = [_md_cell(label)]
             if mixed_vv:
-                vv_cell = reg.VV_SHORT[_check_vv(first)]
-                out.append(f"| {_md_cell(label)} | {vv_cell} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
-            else:
-                out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
+                row.append(reg.VV_SHORT[_check_vv(first)])
+            row.append(f"{_num(first.get('reference'))}{units}")
+            if has_e1_v:
+                e1_src = next((c for c in g if c.get("e1_uncert") is not None), first)
+                row.append(_uncert_cell(e1_src, "e1_uncert"))
+            row.append(_target(first))
+            row.extend(cells)
+            out.append("| " + " | ".join(row) + " |")
     return out
 
 
@@ -1297,8 +1341,9 @@ def registry_problems() -> list[str]:
     on_disk = {os.path.basename(p) for pat in ("validate_*.py", "run_*.py") for p in glob.glob(_abs(f"scripts/{pat}"))}
     for script in sorted(on_disk - registered - set(reg.EXCLUDED)):
         problems.append(f"scripts/{script} is neither a suite in scorecard_suites.SUITES nor listed in EXCLUDED")
-    for script in sorted((registered | set(reg.EXCLUDED)) - on_disk):
-        problems.append(f"scorecard_suites.py names scripts/{script}, which does not exist")
+    for script in sorted(registered | set(reg.EXCLUDED)):
+        if not os.path.isfile(_abs(f"scripts/{script}")):
+            problems.append(f"scorecard_suites.py names scripts/{script}, which does not exist")
     ids = [s.id for s in reg.SUITES]
     for dup in sorted({i for i in ids if ids.count(i) > 1}):
         problems.append(f"duplicate suite id {dup}")
@@ -1391,6 +1436,16 @@ def registry_problems() -> list[str]:
                                 )
             elif manifest is not None:
                 problems.append(f"{CALIBRATION_MANIFEST} root must be a JSON object")
+        # Validate any experimental_uncertainty (E1) blocks present in validation/literature/*.json (pure stdlib)
+        for fname in lit_files:
+            rel_lit = f"validation/literature/{fname}"
+            try:
+                lit_obj = _load(rel_lit)
+            except (OSError, ValueError) as e:
+                problems.append(f"{rel_lit} could not be parsed: {e}")
+                continue
+            if isinstance(lit_obj, dict) and "experimental_uncertainty" in lit_obj:
+                problems.extend(reg.validate_e1_block(lit_obj, rel_lit))
     return problems
 
 
