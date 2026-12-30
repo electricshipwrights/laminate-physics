@@ -2881,7 +2881,75 @@ def if6SdfStretchedPass1FromPWall(s, nEntry, pwSt) = {
   }
 }
 
-def if6SdfStretchedWrenchCell(s, pos, wallInfo, apC, apZp, xRef) = {
+def ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, cm, opM, dM, cp, opP, dP, dC) = {
+  val hasM = opM > 0.0
+  val hasP = opP > 0.0
+  val distM = cutFaceDist(dM, dC).max(1.0e-12)
+  val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  val dpP = if (hasP) {
+    val rhoP = rhoOf(cp._1._1._1.re)
+    val gzF = cutFaceInterp(gzC, cp._1._1._2.re, dC, dP)
+    ((cp._2._2._1.x - pC) - gzF * (rhoP - rhoC)) / distP
+  } else {
+    0.0
+  }
+  val dpM = if (hasM) {
+    val rhoM = rhoOf(cm._1._1._1.re)
+    val gzF = cutFaceInterp(cm._1._1._2.re, gzC, dM, dC)
+    ((pC - cm._2._2._1.x) - gzF * (rhoC - rhoM)) / distM
+  } else {
+    0.0
+  }
+  if (hasM && hasP) {
+    (dpM * distP + dpP * distM) / (distM + distP)
+  } else if (hasP) {
+    dpP
+  } else if (hasM) {
+    dpM
+  } else {
+    0.0
+  }
+}
+
+// Shared open-face stretched tangential pressure gradient `alpha_p = (1/rho) * (grad p - rho g) . tHat`
+// evaluated identically in `if2_sdf_stretched_mom_sst_apg_predict` and `if6_sdf_stretched_forces_moments_apg`
+// so wall-shear force integration obeys exact Newton's 3rd law (`F_craft_shear == -dP_fluid / dt`).
+// Reduces identically (0-ULP) to `ifSdfSpaldingFromProbe` when `apgScale <= 0.0` or at hydrostatic rest.
+def ifSdfStretchedSpaldingApgFromProbe(s, phiC, uRef, hasNb, nHat, dArea, dNorm, rhoC, nuMol, apgScale) = {
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  if (dArea > 0.0) {
+    val yRef = select(hasNb, phiC + dNorm, phiC.max(1e-4 * dNorm))
+    val (uTanVec, uTanMag) = wallTanComponent(uRef, nHat)
+    val tHat = if (uTanMag > 1.0e-6) uTanVec * (1.0 / uTanMag) else zeroV3
+    val utNut = if (apgScale > 0.0 && uTanMag > 1.0e-6) {
+      val c = s.c._1
+      val dC = s.c._2
+      val pC = c._2._2._1.x
+      val gzC = c._1._1._2.re
+      val openC = c._2._2._2
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val zm = s.zm._1
+      val zp = s.zp._1
+      val gpx = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, xm, sdfFaceOpenBin(xm, xm._2._2._2.x), s.xm._2.x, xp, sdfFaceOpenBin(xp, openC.x), s.xp._2.x, dC.x)
+      val gpy = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, ym, sdfFaceOpenBin(ym, ym._2._2._2.y), s.ym._2.y, yp, sdfFaceOpenBin(yp, openC.y), s.yp._2.y, dC.y)
+      val gpz = ifSdfStretchedOpenPGradAxis(pC, rhoC, gzC, zm, sdfFaceOpenBin(zm, zm._2._2._2.z), s.zm._2.z, zp, sdfFaceOpenBin(zp, openC.z), s.zp._2.z, dC.z)
+      val alphaP = apgScale * Vec3(gpx, gpy, gpz).dot(tHat) / rhoC
+      val (utApg, _) = spaldingApgWallLaw(uTanMag, yRef, nuMol, alphaP)
+      utApg
+    } else {
+      val (utZpg, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
+      utZpg
+    }
+    (utNut, (dArea, (nHat, tHat)))
+  } else {
+    (Complex(0.0, 0.0), (0.0, (zeroV3, zeroV3)))
+  }
+}
+
+def if6SdfStretchedWrenchCellCore(s, pos, wallInfo, apC, apZp, xRef, apgScale) = {
   val c = s.c._1
   val dC = s.c._2
   val bc = c._1._1._2.im
@@ -2985,7 +3053,11 @@ def if6SdfStretchedWrenchCell(s, pos, wallInfo, apC, apZp, xRef) = {
         val (dfShear, dmShear) = if (dArea > 0.0) {
           val nuMol = muOf(alpha) / rhoC
           val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
-          val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
+          val (utNut, (_, (_, tHat))) = if (apgScale > 0.0) {
+            ifSdfStretchedSpaldingApgFromProbe(s, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, apgScale)
+          } else {
+            ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
+          }
           val dfS = tHat * (rhoC * utNut.re.sq * dArea)
           val posSurf = pos - nHat * phi.min(dNorm)
           (dfS, (posSurf - xRef).cross(dfS))
@@ -2998,6 +3070,9 @@ def if6SdfStretchedWrenchCell(s, pos, wallInfo, apC, apZp, xRef) = {
     }
   }
 }
+
+def if6SdfStretchedWrenchCell(s, pos, wallInfo, apC, apZp, xRef) =
+  if6SdfStretchedWrenchCellCore(s, pos, wallInfo, apC, apZp, xRef, 0.0)
 
 // Stretched-grid fluid diagnostics + exact Discrete Divergence Theorem pressure force
 // (`areaX * dOpCraftX * (pExt - rhoEff * gz)` -> `Fx == 0` identically at rest on any stretched grid!)
@@ -3079,7 +3154,7 @@ def ifSdfStretchedViscAxis(
 // with sharp fluid-side virtual GCIBM, automatic wall-function blending, Larsen & Fuhrman (2018)
 // irrotational wave-stability limiter (`lam2 = 0.05`), and directional Egorov (2004) free-surface
 // turbulence damping (`dFs`). Reduces identically to `if2SdfMomSstCell` when `dxyz = (dx, dx, dx)`.
-def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
+def if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, apgScale) = {
   val c = s1.c._1
   val dC = s1.c._2
   val bc = c._1._1._2.im
@@ -3157,7 +3232,11 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
       val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
-      val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
+      val (utNut, (_, (_, tHat))) = if (apgScale > 0.0) {
+        ifSdfStretchedSpaldingApgFromProbe(s1, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, apgScale)
+      } else {
+        ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
+      }
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)
       val (kwStepped, nuNew) = sstStepCell(
@@ -3187,6 +3266,9 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
     }
   }
 }
+
+def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) =
+  if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, 0.0)
 
 // Viscous + Menter (2003) k-omega SST + GCIBM wall-shear predictor (NO velocity advection),
 // paired with start-of-step consistent mass-momentum PLIC in `if1_sdf_stretched_plic_advect`.

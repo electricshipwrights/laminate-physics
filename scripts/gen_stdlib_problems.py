@@ -2741,6 +2741,153 @@ def main():
             ),
         })
 
+    # --- std35_apg_wall_law (@grad) ---
+    def _spalding_yplus_deriv_py(u_plus, kappa, inv_e):
+        up = max(u_plus, 0.0)
+        ku = min(kappa * up, 25.0)
+        ku2 = ku * ku
+        ku3 = ku * ku2
+        if ku < 0.1:
+            ku4 = ku2 * ku2
+            exc = (ku4 / 24.0) * (1.0 + ku * (0.2 + ku / 30.0))
+            dexc = (ku3 / 6.0) * (1.0 + ku * (0.25 + ku * 0.05))
+        else:
+            eku = math.exp(ku)
+            poly2 = 1.0 + ku + 0.5 * ku2
+            exc = max(eku - (poly2 + ku3 / 6.0), 0.0)
+            dexc = max(eku - poly2, 0.0)
+        return up + inv_e * exc, 1.0 + kappa * inv_e * dexc, exc
+
+    def _spalding_uplus_deriv_py(yp_in, kappa, inv_e):
+        yp = max(yp_in, 0.0)
+        if yp <= 0.0:
+            return 0.0, 1.0
+        e_val = 1.0 / max(inv_e, 1e-12)
+        inv_k = 1.0 / max(kappa, 1e-12)
+        if yp <= 1.0 or (kappa * yp <= 4.0 and e_val >= 8.0):
+            u = yp
+        else:
+            u_log = max(inv_k * math.log(max(1.0 + e_val * yp, 1e-20)), 1.0)
+            u_lo, u_hi = min(yp, u_log), max(yp, u_log)
+            r2 = (u_lo / u_hi) ** 2
+            u = u_lo * (1.0 - 0.18 * r2 * r2)
+        dy_du = 1.0
+        for _ in range(6):
+            yp_c, dy_du, _ = _spalding_yplus_deriv_py(u, kappa, inv_e)
+            du = (yp_c - yp) / max(dy_du, 1e-12)
+            u_new = min(max(u - du, 0.0), 60.0)
+            if abs(du) <= 1e-6 * max(u_new, 1.0):
+                return u_new, dy_du
+            u = u_new
+        return u, dy_du
+
+    def _spalding_apg_vel_deriv_py(ut, y_safe, nu_safe, alpha_p, u_p, kappa, inv_e):
+        yp = y_safe * ut / nu_safe
+        u_plus, dy_du = _spalding_uplus_deriv_py(yp, kappa, inv_e)
+        dy_du = max(dy_du, 1.0)
+        u_zpg = ut * u_plus
+        du_zpg = u_plus + yp / dy_du
+        inv_k = 1.0 / max(kappa, 1e-12)
+        y_star = y_safe * (ut + u_p) / nu_safe
+        ry = y_star / 11.0
+        ry2 = ry * ry
+        ry4 = ry2 * ry2
+        den_w = 1.0 + ry4
+        w_log = ry4 / den_w
+        dw_log = (4.0 * ry2 * ry / (den_w * den_w)) * (y_safe / (11.0 * nu_safe))
+        du_visc = 0.5 * alpha_p * y_safe * y_safe / nu_safe
+        if alpha_p >= 0.0:
+            tau_tot = math.sqrt(ut * ut + alpha_p * y_safe)
+            log_half = math.log(max(0.5 * (tau_tot / ut + 1.0), 1e-20)) if ut > 1e-12 else 0.0
+            du_log = (2.0 * inv_k) * (tau_tot - ut - ut * log_half)
+            d_du_log = -(2.0 * inv_k) * log_half
+        else:
+            u_eff = max(ut, 1e-12)
+            r_raw = alpha_p * y_safe / (u_eff * u_eff)
+            r_fpg = max(r_raw, -0.95)
+            s = math.sqrt(1.0 + r_fpg)
+            log_half = math.log(max(0.5 * (s + 1.0), 1e-20))
+            du_log = (2.0 * inv_k) * u_eff * ((s - 1.0) - log_half)
+            d_du_log = -(2.0 * inv_k) * log_half if r_raw > -0.95 else (2.0 * inv_k) * ((s - 1.0) - log_half)
+        diff_p = du_log - du_visc
+        return u_zpg + du_visc + w_log * diff_p, du_zpg + w_log * d_du_log + dw_log * diff_p
+
+    def _spalding_apg_wall_law_py(u_tan, y_wall, nu_mol, alpha_p):
+        kappa, inv_e = 0.41, 1.0 / 9.8
+        u_pos = max(u_tan, 0.0)
+        if u_pos <= 0.0:
+            return (0.0, 0.0), (0.0, 0.0)
+        y_safe, nu_safe = max(y_wall, 1e-12), max(nu_mol, 1e-12)
+        rey = u_pos * y_safe / nu_safe
+        # ZPG baseline via exact spalding_wall_law_py
+        ut0, nut0 = gif.spalding_wall_law_py(u_pos, y_safe, nu_safe)
+        yp0 = y_safe * ut0 / nu_safe
+        up0 = u_pos / ut0 if ut0 > 1e-12 else 0.0
+        if alpha_p == 0.0:
+            return (ut0, nut0), (yp0, up0)
+        nu_ap = nu_safe * abs(alpha_p)
+        u_p = math.exp(math.log(nu_ap) / 3.0) if nu_ap > 1e-18 else 0.0
+        u_sep = _spalding_apg_vel_deriv_py(0.0, y_safe, nu_safe, alpha_p, u_p, kappa, inv_e)[0] if alpha_p > 0.0 else 0.0
+        if alpha_p > 0.0 and u_pos <= u_sep:
+            y_star0 = y_safe * u_p / nu_safe
+            ry04 = (y_star0 / 11.0) ** 4
+            w_log0 = ry04 / (1.0 + ry04)
+            nut_sep = max((w_log0 * alpha_p * y_safe) * (y_safe / u_pos) - nu_safe, 0.0)
+            return (0.0, nut_sep), (0.0, 0.0)
+        if alpha_p > 0.0:
+            frac = min(max((u_pos - u_sep) / max(u_pos, 1e-12), 0.05), 0.99)
+            lo, hi, ut = 0.0, ut0, ut0 * math.sqrt(frac)
+        else:
+            u_fpg = math.sqrt(ut0 * ut0 + (-alpha_p) * y_safe)
+            hi = max(ut0 + 2.0 * u_fpg, 2.0 * ut0)
+            lo = ut0
+            ut = min(ut0 + 0.5 * u_fpg, 0.5 * (lo + hi))
+        for _ in range(8):
+            u_val, du_val = _spalding_apg_vel_deriv_py(ut, y_safe, nu_safe, alpha_p, u_p, kappa, inv_e)
+            res = u_val - u_pos
+            if res < 0.0:
+                lo = ut
+            else:
+                hi = ut
+            mid = 0.5 * (lo + hi)
+            if du_val > 1e-6:
+                cand = ut - res / du_val
+                ut_new = cand if (lo < cand < hi) else mid
+            else:
+                ut_new = mid
+            if abs(ut_new - ut) <= 1.0e-7 * max(ut_new, 1.0e-6):
+                ut = ut_new
+                break
+            ut = ut_new
+        ut = max(ut, 0.0)
+        yp = y_safe * ut / nu_safe
+        y_star = y_safe * (ut + u_p) / nu_safe
+        ry4 = (y_star / 11.0) ** 4
+        w_log = ry4 / (1.0 + ry4)
+        nut = max(((ut * ut + w_log * max(alpha_p, 0.0) * y_safe) * y_safe) / u_pos - nu_safe, 0.0)
+        up = u_pos / ut if ut > 1e-12 else 0.0
+        return (ut, nut), (yp, up)
+
+    # Scaled with nu_mol >= 1e-4 (preserving the exact dimensionless y+ and p+ = nu*alphaP/uTau^3
+    # regimes) so G4 central-FD step h = 1e-7 has (h/nu_mol)^2 <= 1e-6 truncation error.
+    std35_cases = [
+        # Near-ZPG weak APG (y+ ~ 140, smooth off the alphaP==0 branch boundary for @grad FD)
+        (1.8, 0.20, 1.0e-4, 0.005),
+        # Moderate APG in log layer (y+ ~ 120, reduces uTau vs ZPG)
+        (1.8, 0.20, 1.0e-4, 0.025),
+        # Favorable PG in log layer (y+ ~ 160, increases uTau vs ZPG)
+        (1.8, 0.20, 1.0e-4, -0.020),
+        # Viscous-sublayer Couette-Poiseuille APG (y+ ~ 2.5)
+        (0.08, 0.004, 2.0e-4, 0.50),
+    ]
+    std35_tests = []
+    for u_t, y_w, nu_m, ap in std35_cases:
+        (ut, nut), (yp, up) = _spalding_apg_wall_law_py(u_t, y_w, nu_m, ap)
+        std35_tests.append({
+            "in": [jpair(jpair(u_t, y_w), jpair(nu_m, ap))],
+            "out": jpair(jpair(ut, nut), jpair(yp, up)),
+        })
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2814,6 +2961,7 @@ def main():
         {"id": "std32_stretched_plic_vof", "max_dispatches": 32, "max_w_dyn": 23500.0, "tests": std32_tests},
         {"id": "std33_hydro_shared", "max_dispatches": 1, "max_w_dyn": 2500.0, "tests": std33_tests},
         {"id": "std34_sdf_thin_helpers", "max_dispatches": 1, "max_w_dyn": 300.0, "tests": std34_tests},
+        {"id": "std35_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 8000.0, "tests": std35_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

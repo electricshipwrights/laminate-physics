@@ -259,6 +259,138 @@ def spaldingWallLawWith(uTan, yWall, nuMol, kappa, invE) = {
 
 def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
 
+// ============================================================================
+// Non-Equilibrium Analytical Pressure-Gradient Wall Law
+// (Townsend 1961; Mellor 1966; Stratford 1959; Shih et al. 1999 unified y*)
+// ============================================================================
+// Integrates inner-layer momentum balance `tau(y)/rho = uTau^2 + alphaP * y` where
+// `alphaP = (1/rho) * (grad p_rgh . tHat)` (`> 0` adverse PG, `< 0` favorable PG):
+//   - Viscous sublayer (`y* << 11`): exact Couette-Poiseuille `du_visc = 0.5 * alphaP * y^2 / nu`
+//   - Log/overlap layer (`y* >> 11`): exact Townsend/Mellor integral
+//       `du_log = (2/kappa) * [sqrt(uTau^2 + alphaP*y) - uTau - uTau*ln((sqrt(uTau^2 + alphaP*y) + uTau)/(2*uTau))]`
+//     which smoothly approaches Stratford's exact separation law `u = (2/kappa)*sqrt(alphaP*y)` as `uTau -> 0+`.
+//   - Blended by smooth unified `y* = y * (uTau + u_p) / nu`, `u_p = (nu * |alphaP|)^(1/3)` (Shih et al. 1999).
+// Returns `(uTot, duTot_duTau)` for exact bracketed Newton inversion.
+def spaldingApgVelAndDeriv(uTau, ySafe, nuSafe, alphaP, uP, kappa, invE) = {
+  val yPlus = (ySafe * uTau) / nuSafe
+  val ud = spaldingUPlusDerivWith(yPlus, kappa, invE)
+  val uPlus = ud.re
+  val dyDu = ud.im.max(1.0)
+  val uZpg = uTau * uPlus
+  val duZpg = uPlus + yPlus / dyDu
+
+  val invK = 1.0 / kappa.max(1.0e-12)
+  val yStar = (ySafe * (uTau + uP)) / nuSafe
+  val rY = yStar * (1.0 / 11.0)
+  val rY2 = rY.sq
+  val rY4 = rY2.sq
+  val denW = 1.0 + rY4
+  val wLog = rY4 / denW
+  val dwLog = (4.0 * rY2 * rY / denW.sq) * (ySafe / (11.0 * nuSafe))
+
+  val duVisc = (0.5 * alphaP * ySafe.sq) / nuSafe
+  val (duLog, dDuLog) = if (alphaP >= 0.0) {
+    val tauTot = (uTau.sq + alphaP * ySafe).sqrt
+    val logHalf = if (uTau > 1.0e-12) (0.5 * (tauTot / uTau + 1.0)).lnPos else 0.0
+    (
+      (2.0 * invK) * (tauTot - uTau - uTau * logHalf),
+      -(2.0 * invK) * logHalf,
+    )
+  } else {
+    val uEff = uTau.max(1.0e-12)
+    val rRaw = (alphaP * ySafe) / uEff.sq
+    val rFpg = rRaw.max(-0.95)
+    val s = (1.0 + rFpg).sqrt
+    val logHalf = (0.5 * (s + 1.0)).lnPos
+    (
+      (2.0 * invK) * uEff * ((s - 1.0) - logHalf),
+      if (rRaw > -0.95) -(2.0 * invK) * logHalf else (2.0 * invK) * ((s - 1.0) - logHalf),
+    )
+  }
+
+  val diffP = duLog - duVisc
+  val uTot = uZpg + duVisc + wLog * diffP
+  val duTot = duZpg + wLog * dDuLog + dwLog * diffP
+  Complex(uTot, duTot)
+}
+
+// Solves the analytical Townsend/Mellor/Stratford non-equilibrium pressure-gradient wall law
+// for `(Complex(uTau, nuTWall), Complex(yPlus, wLog))`.
+// Reduces bit-identically (0-ULP) to `spaldingWallLawWith` when `alphaP == 0.0` (zero pressure gradient).
+def spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, kappa, invE) = {
+  val uPos = uTan.posPart
+  if (uPos <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else if (alphaP == 0.0) {
+    spaldingWallLawWith(uPos, yWall, nuMol, kappa, invE)
+  } else {
+    val ySafe = yWall.max(1.0e-12)
+    val nuSafe = nuMol.max(1.0e-12)
+    val (utNut0, ypUp0) = spaldingWallLawWith(uPos, ySafe, nuSafe, kappa, invE)
+    val uTau0 = utNut0.re
+    val nuAp = nuSafe * alphaP.abs
+    val uP = if (nuAp > 1.0e-18) (nuAp.ln * (1.0 / 3.0)).exp else 0.0
+
+    val uSep = if (alphaP > 0.0) {
+      spaldingApgVelAndDeriv(0.0, ySafe, nuSafe, alphaP, uP, kappa, invE).re
+    } else {
+      0.0
+    }
+
+    if (alphaP > 0.0 && uPos <= uSep) {
+      // Incipient or full separation (`u(y) <= u_Stratford/Couette(tau_w = 0)`): wall shear vanishes
+      // smoothly while inner-layer turbulent eddy viscosity remains bounded by Stratford mixing.
+      val yStar0 = (ySafe * uP) / nuSafe
+      val rY0 = yStar0 * (1.0 / 11.0)
+      val rY04 = rY0.sq.sq
+      val wLog0 = rY04 / (1.0 + rY04)
+      val nuTSep = ((wLog0 * alphaP * ySafe) * (ySafe / uPos) - nuSafe).posPart
+      (Complex(0.0, nuTSep), Complex(0.0, 0.0))
+    } else {
+      val (lo0, hi0, uInit) = if (alphaP > 0.0) {
+        val frac = ((uPos - uSep) / uPos.max(1.0e-12)).clamp(0.05, 0.99)
+        (0.0, uTau0, uTau0 * frac.sqrt)
+      } else {
+        val uFpgScale = (uTau0.sq + (-alphaP) * ySafe).sqrt
+        val hiFpg = (uTau0 + 2.0 * uFpgScale).max(2.0 * uTau0)
+        (uTau0, hiFpg, (uTau0 + 0.5 * uFpgScale).min(0.5 * (uTau0 + hiFpg)))
+      }
+      val fin = (0 until 8).foldLeft(((uInit, (lo0, hi0)), false)) { (st, _) =>
+        val ((ut, (lo, hi)), done) = st
+        if (done) {
+          st
+        } else {
+          val ud = spaldingApgVelAndDeriv(ut, ySafe, nuSafe, alphaP, uP, kappa, invE)
+          val res = ud.re - uPos
+          val loN = if (res < 0.0) ut else lo
+          val hiN = if (res > 0.0) ut else hi
+          val utMid = 0.5 * (loN + hiN)
+          val utNew = if (ud.im > 1.0e-6) {
+            val cand = ut - res / ud.im
+            if (cand > loN && cand < hiN) cand else utMid
+          } else {
+            utMid
+          }
+          val nowDone = (utNew - ut).abs <= 1.0e-7 * utNew.max(1.0e-6)
+          ((utNew, (loN, hiN)), nowDone)
+        }
+      }
+      val uTau = fin._1._1.posPart
+      val yPlus = (ySafe * uTau) / nuSafe
+      val yStar = (ySafe * (uTau + uP)) / nuSafe
+      val rY = yStar * (1.0 / 11.0)
+      val rY4 = rY.sq.sq
+      val wLog = rY4 / (1.0 + rY4)
+      val nuTWall = (((uTau.sq + wLog * alphaP.posPart * ySafe) * ySafe) / uPos - nuSafe).posPart
+      val uPlus = if (uTau > 1.0e-12) uPos / uTau else 0.0
+      (Complex(uTau, nuTWall), Complex(yPlus, uPlus))
+    }
+  }
+}
+
+def spaldingApgWallLaw(uTan, yWall, nuMol, alphaP) =
+  spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, SpaldingKappa, SpaldingInvE)
+
 // Wall-modelled LBM helper (Malaspinas & Sagaut 2014 / Haussmann et al. 2019):
 // Given reference tangential speed `uTanRef` at outer probe distance `yRef > y1`, wall-adjacent distance `y1 > 0`,
 // and molecular viscosity `nuMol`, solves Spalding's law of the wall at `(uTanRef, yRef)` for friction velocity

@@ -4619,6 +4619,7 @@ def generate_problems():
         "if_sdf_interp_fluid8_py": if_sdf_interp_fluid8_py,
         "gcibm_ghost_vel_py": gcibm_ghost_vel_py,
         "if_sdf_spalding_from_probe_py": if_sdf_spalding_from_probe_py,
+        "spalding_wall_law_py": spalding_wall_law_py,
         "if_sdf_adv_face_py": sdf_quick_tvd_face_py,
         "spalding_axis_wall_stress_py": spalding_axis_wall_stress_py,
         "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
@@ -4896,6 +4897,61 @@ def generate_problems():
                 ]
             ],
         },
+        {
+            "id": "if2_sdf_stretched_mom_sst_apg_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Two-Phase Momentum + APG Wall-Law Menter k-omega SST Predictor",
+            "effect": "( SdfSGrid KwBuf Dims Cfg F32 -- (SdfSGrid, KwBuf) )",
+            "description": "Opt-in Townsend/Mellor/Stratford pressure-gradient-aware Spalding wall-law k-omega SST momentum predictor on rectilinear stretched grids (apgScale=0 gives 0-ULP stock parity; apgScale=1 enables open-face hydrostatic-balanced APG wall law).",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST + safeguarded Newton APG wall law across wall-adjacent and free-surface cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        float(apg_s),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c), kw_g, apg_s in [
+                    ((ss1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(ss1_grid), 0.0),
+                    ((ss2_grid, s2_dims, s2_cfg), _kw_s2, 1.0),
+                ]
+                for og, okw in [so.oracle_if2_sdf_stretched_mom_sst_apg_predict(g, kw_g, d, c, apg_s, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if6_sdf_stretched_forces_moments_apg",
+            "title": "Stretched-Grid SDF Cut-Cell APG Wall-Law 6-Component Force & Moment Wrench Reducer",
+            "effect": "( SdfSGrid Pos Dims Cfg XRef F32 -- Wrench8 )",
+            "description": "Opt-in 6-component wrench reducer paired with if2_sdf_stretched_mom_sst_apg_predict using the identical open-face hydrostatic-balanced APG wall law for exact Newton's 3rd law wall-shear parity.",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched APG wall-law Newton solve + parallel wrench reduction",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [j_vec3_s(p) for p in p_lst],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_vec3_s((0.05, -0.02, -0.04)),
+                        float(apg_s),
+                    ],
+                    "out": j_wrench8(
+                        so.oracle_if6_sdf_stretched_forces_moments_apg(g, p_lst, d, c, (0.05, -0.02, -0.04), apg_s, if_s_helpers)
+                    ),
+                }
+                for g, p_lst, d, c, apg_s in [
+                    (ss1_grid, ss1_pos, s1_dims, s1_cfg, 0.0),
+                    (ss2_grid, ss2_pos, s2_dims, s2_cfg, 1.0),
+                ]
+            ],
+        },
     ])
 
     perf_budgets = {
@@ -4951,6 +5007,8 @@ def generate_problems():
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
         "if6_sdf_stretched_two_phase_forces": (5, 510.0),
         "if6_sdf_stretched_forces_moments": (5, 520.0),
+        "if2_sdf_stretched_mom_sst_apg_predict": (2, 1800.0),
+        "if6_sdf_stretched_forces_moments_apg": (5, 1100.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
