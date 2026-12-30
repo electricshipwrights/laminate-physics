@@ -375,6 +375,7 @@ def run_suboff_local(lam_bin: str, work_dir: str) -> dict:
     cp_r = pearson_r(cp_pred_arr, cp_efd_arr)
 
     # L4: Table 13 bare-hull axial skin-friction taps hp5..hp17 via Spalding wall-law
+    # Note: cf_probe_d = 1.25 * dx = 6.875 cm sits in the high-Re log-law region (y+ ≈ 6550-8170 at Re_L = 1.2e7).
     cf_probe_d = 1.25 * dx
     cf_rows = []
     for tap in t13["skin_friction_Cf_taps_hp5_to_hp17"]:
@@ -792,16 +793,14 @@ def run_kcs_local(lam_bin: str, work_dir: str) -> dict:
     efd_path = os.path.join(SOURCES_DIR, "kcs", "U_prop_EFD.dat")
     efd_arr = _parse_kcs_u_prop_efd(efd_path)
     u_field = st[..., 6].astype(np.float64) / U
-    v_field = st[..., 7].astype(np.float64) / U
-    w_field = st[..., 8].astype(np.float64) / U
 
-    # Propeller hub center & radius in L_pp units (Tokyo 2015 KCS KP505: D_p/L_pp = 0.03435, z_hub/L_pp = -0.02913)
+    # Propeller hub center & radius in L_pp units (Tokyo 2015 KCS KP505: D_p/L_pp = 0.03435, z_hub/L_pp = -0.02913, hub ratio 0.18)
     z_hub_L = -0.02913
     r_prop_L = 0.03435 / 2.0
+    r_hub_L = 0.18 * r_prop_L
     r_L = np.hypot(efd_arr[:, 0], efd_arr[:, 1] - z_hub_L)
     outer_mask = r_L > (1.15 * r_prop_L)
     upper_mask = outer_mask & (efd_arr[:, 1] > -0.012)
-    disk_mask = r_L <= r_prop_L
 
     x_plane_c27 = 0.9911 * L
     u_pred_all = np.array([
@@ -817,11 +816,20 @@ def run_kcs_local(lam_bin: str, work_dir: str) -> dict:
     upper_mean_pred = float(np.mean(u_pred_all[upper_mask]))
     upper_mean_efd = float(np.mean(u_efd_all[upper_mask]))
 
-    # Bare-hull nominal wake fraction 1 - w_n at x/L_pp = 0.9825 inside the propeller disk
+    # Bare-hull nominal wake fraction 1 - w_n at x/L_pp = 0.9825 via equal-area polar annulus quadrature r in [0.18 Rp, Rp]
     x_plane_nom = 0.9825 * L
+    nr_ann, nt_ann = 12, 36
+    r_rings = np.sqrt(r_hub_L ** 2 + ((np.arange(nr_ann) + 0.5) / nr_ann) * (r_prop_L ** 2 - r_hub_L ** 2))
+    th_rings = (np.arange(nt_ann) + 0.5) * (2.0 * math.pi / nt_ann)
     u_nom_disk = np.array([
-        trilinear_sample(u_field, cx, cy, cz, x_plane_nom, yL * L, zL * L + z_shift)
-        for yL, zL in efd_arr[disk_mask, :2]
+        trilinear_sample(
+            u_field, cx, cy, cz,
+            x_plane_nom,
+            float(rr * math.sin(tt)) * L,
+            float(z_hub_L + rr * math.cos(tt)) * L + z_shift,
+        )
+        for rr in r_rings
+        for tt in th_rings
     ])
     one_minus_wn = float(np.mean(u_nom_disk))
     wn_nom = 1.0 - one_minus_wn
@@ -870,7 +878,8 @@ def run_kcs_local(lam_bin: str, work_dir: str) -> dict:
         },
         "wake_nominal_disk": {
             "x_over_Lpp": 0.9825,
-            "n_points": int(np.sum(disk_mask)),
+            "quadrature": "equal_area_annulus_r_0.18_to_1.0_Rp",
+            "n_points": int(u_nom_disk.size),
             "one_minus_wn_pred": round(one_minus_wn, 5),
             "wn_pred": round(wn_nom, 5),
             "one_minus_wn_ref": one_minus_wn_ref,

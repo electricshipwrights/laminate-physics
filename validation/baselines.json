@@ -536,6 +536,7 @@
     "surface_cp_rmse_max": 0.20,
     "surface_cp_corr_min": 0.85,
     "wall_shear_cf_rel": 0.25,
+    "wall_shear_cf_rmse_rel": 0.25,
     "wake_vel_rmse_max": 0.15,
     "wake_vel_corr_min": 0.70,
     "_rationales": {
@@ -552,6 +553,7 @@
       "surface_cp_rmse_max": "L3 local surface pressure coefficient Cp(x) RMSE against static pressure taps (DARPA SUBOFF Table 13, NASA TMR Ladson NACA 0012).",
       "surface_cp_corr_min": "L3 local surface pressure distribution Cp(x) spatial correlation r against static pressure taps.",
       "wall_shear_cf_rel": "L4 local skin-friction Cf(x) mean relative error against surface shear taps (DARPA SUBOFF Table 13 hp5-hp17).",
+      "wall_shear_cf_rmse_rel": "L4 local skin-friction Cf(x) normalized RMSE / mean EFD across taps (non-canceling complement to wall_shear_cf_rel).",
       "wake_vel_rmse_max": "L5 local stern wake axial velocity u/U0 RMSE across propeller plane against PIV measurements (Tokyo 2015 KCS Case 2.7 outer hull wake).",
       "wake_vel_corr_min": "L5 local stern wake axial velocity u/U0 spatial correlation r against PIV measurements."
     }

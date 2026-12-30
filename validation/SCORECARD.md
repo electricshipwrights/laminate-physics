@@ -38,16 +38,16 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  | 2 / 2 |
 | `lam_seakeeping` strip theory | 7 / 27 |  | 7 / 27 |
-| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 127 | 92 / 178 |
+| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 |
 | `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 |
-| **All empirical validation** | **88 / 171** | **128 / 205** | **216 / 376** |
+| **All empirical validation** | **88 / 171** | **128 / 206** | **216 / 377** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
 | Validation tier | Suites | Lab / EFD targets met |
 |---|---|---:|
 | 1. Unit problems | 2 ran clean | 3 / 41 |
-| 2. Benchmark cases | 12 ran clean | 211 / 331 |
+| 2. Benchmark cases | 12 ran clean | 211 / 332 |
 | 3. Subsystem cases | 3 ran clean | 2 / 4 |
 | 4. Complete system | none | 0 / 0 |
 
@@ -59,9 +59,9 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 55 / 69 | 12 / 19 | 7 / 7 |  |  |
 | `lam_hullwave` propeller and self-propulsion |  | 2 / 2 |  |  |  |
 | `lam_seakeeping` strip theory | 7 / 27 |  |  |  |  |
-| `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 5 / 15 | 1 / 1 | 2 / 3 |
+| `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 5 / 15 | 1 / 2 | 2 / 3 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |  |  |  |  |
-| **All empirical validation** | **183 / 284** | **18 / 66** | **12 / 22** | **1 / 1** | **2 / 3** |
+| **All empirical validation** | **183 / 284** | **18 / 66** | **12 / 22** | **1 / 2** | **2 / 3** |
 
 Empirical validation suites: 17 ran clean.
 
@@ -107,7 +107,7 @@ All suites combined: 43 ran clean.
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 2026-12-28 at `e16d838` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 2026-12-28 at `e16d838` |
 | [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 2026-12-28 at `e16d838` |
-| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 137 s | 1 / 0 | 7 / 10 | 2026-12-30 at `d3f1c61`+ |
+| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 2026-12-30 at `2c5ee60`+ |
 | [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 | 2026-12-28 at `7c46fb1` |
 | [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 2026-12-28 at `7c46fb1` |
@@ -135,7 +135,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-184 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+185 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | V&V | Check | Measured | Reference | Error | Target | × target |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -200,7 +200,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST + PLIC) | 27.55 | 18.11 | +52.1% | ±15% | 3.5 |
 | [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | -139.6 | -290.9 | -52.0% | ±15% | 3.5 |
 
-124 smaller misses are not listed here; each is marked in its suite's table below.
+125 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -1025,7 +1025,7 @@ Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag 
 | DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST) | 0.1862 |  |  | ≤ 0.2 | met |
 | DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST) | 0.9958 |  |  | ≥ 0.85 | met |
 | DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law) | 0.002736 | 0.002594 | +5.5% | ±25% | met |
-| DARPA SUBOFF AFF-1 local skin friction C_f(x/L) RMSE across taps hp5–hp17 (×10³) | 0.6673 |  |  |  | — |
+| DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17 | 0.2573 |  |  | ≤ 0.25 | **miss** |
 | DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v) | 0.8443 |  |  |  | — |
 | DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ | 2.94 | 2.858 | +2.9% |  | — |
 | 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.09485 |  |  | ≤ 0.2 | met |
@@ -1039,7 +1039,7 @@ Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag 
 | Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = 131, r > 1.15 R_p) | 0.09144 |  |  | ≤ 0.15 | met |
 | Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = 131) | 0.9499 |  |  | ≥ 0.7 | met |
 | Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = 46) | 0.7635 | 0.6307 | +21.1% | ±15% | **miss** |
-| Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825 | 0.8247 | 0.704 | +17.1% |  | — |
+| Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825 | 0.8255 | 0.704 | +17.3% |  | — |
 | Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T) | 1.292 |  |  |  | — |
 | Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T) | 2.864 | 2.77 | +3.4% |  | — |
 

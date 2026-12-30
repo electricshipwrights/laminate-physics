@@ -1,9 +1,9 @@
 {
  "suite": "local_fields",
- "started_utc": "2026-12-30T01:11:44Z",
- "git_sha": "d3f1c61d47053705295140fa01635ae531166770",
+ "started_utc": "2026-12-30T01:33:49Z",
+ "git_sha": "2c5ee6014f5e73648208d7439319347df7b35011",
  "sources_dirty": true,
- "sources_digest": "3772215cf4a399077e1f",
+ "sources_digest": "28d6ad2c63b8c3cb6b5e",
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
- "wall_s": 136.8,
+ "wall_s": 40.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -22,5 +22,5 @@
    "text": "local_fields suite completed cleanly (all outputs finite)"
   }
  ],
- "result_sha256": "b64f11c9df5ba6e2e532bd32cf6541ce18eb155b36d5deb8da5fcf89c1e5590f"
+ "result_sha256": "77e8a9e310977059a2ec6967757ad4c8791ac26887b9c53c95c737fdf4dba459"
 }

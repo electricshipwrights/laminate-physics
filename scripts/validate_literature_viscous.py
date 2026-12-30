@@ -99,7 +99,7 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
         parse_fault_bits(r_run.stdout, "spin-up")
         met = parse_pipe_metrics(r_run.stdout)
         append_tail(op, cur_in, dims, cfg)
-        fxs, d_last = [], None
+        fxs, fx_vs, d_last = [], [], None
         for _ in range(n_samples):
             r_chunk = subprocess.run([pipe, cur_in, cur_out, str(chunk), "--aux-in", aux_cur, "--aux-out", aux_nxt], capture_output=True, text=True, check=True)
             parse_fault_bits(r_chunk.stdout, "sample")
@@ -111,12 +111,13 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
             if not math.isfinite(d_last["fx"]):
                 raise RuntimeError(f"non-finite fx: {d_last['fx']}")
             fxs.append(d_last["fx"])
+            st_v = st_cur.reshape(dims + (15,)).copy()
+            st_v[..., 9] = 0.0
+            st_v[..., 2] = 0.0
+            d_visc = run_diag_metal(ddir, st_v, dims, cfg, is_sdf=True)
+            fx_vs.append(float(d_visc["fx"]))
             append_tail(cur_out, cur_in, dims, cfg)
-        st_v = st_cur.reshape(dims + (15,)).copy()
-        st_v[..., 9] = 0.0
-        st_v[..., 2] = 0.0
-        d_visc = run_diag_metal(ddir, st_v, dims, cfg, is_sdf=True)
-        fx_v = float(d_visc["fx"])
+        fx_v = float(np.mean(fx_vs))
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or "").strip().splitlines()[-1:] or [""]
         return {"error": f"pipeline exited {e.returncode}: {tail[0][:160]}"}
@@ -583,7 +584,7 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
                 parse_fault_bits(r_run.stdout, f"{label} {tag} spin-up")
                 met = parse_pipe_metrics(r_run.stdout)
                 st_cur = np.fromfile(op, dtype=np.float32)
-                fxs = []
+                fxs, fx_vs = [], []
                 for s_i in range(16):
                     with open(cur_in, "wb") as f:
                         st_cur.tofile(f)
@@ -602,13 +603,14 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
                     if not math.isfinite(d["fx"]):
                         raise RuntimeError(f"non-finite fx: {d['fx']}")
                     fxs.append(d["fx"])
+                    st_v = st_cur.reshape((nx, ny, nz, if_scell_floats)).copy()
+                    st_v[..., 9] = 0.0
+                    st_v[..., 2] = 0.0
+                    d_visc = _run_if6_s(st_v, cfg, f"{label}_{tag}_{s_i}_visc")
+                    fx_vs.append(float(d_visc["fx"]))
                 d_last = _run_if6_s(st_cur, cfg, f"{label}_{tag}_last")
-                st_v = st_cur.reshape((nx, ny, nz, if_scell_floats)).copy()
-                st_v[..., 9] = 0.0
-                st_v[..., 2] = 0.0
-                d_visc = _run_if6_s(st_v, cfg, f"{label}_{tag}_visc")
                 fx_mean = float(np.mean(fxs))
-                fx_v = float(d_visc["fx"])
+                fx_v = float(np.mean(fx_vs))
                 fx_p = fx_mean - fx_v
                 qS = 0.5 * 1000.0 * U * U * S_wet
                 dvol_pct = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)

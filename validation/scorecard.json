@@ -4,7 +4,7 @@
   "targets": {
    "efd": {
     "met": 216,
-    "total": 376
+    "total": 377
    },
    "analytic": {
     "met": 116,
@@ -51,7 +51,7 @@
     },
     "efd": {
      "met": 92,
-     "total": 178
+     "total": 179
     }
    },
    "seakeeping": {
@@ -112,7 +112,7 @@
    },
    "empirical_validation": {
     "met": 216,
-    "total": 376
+    "total": 377
    }
   },
   "targets_by_vv_and_solver": {
@@ -147,7 +147,7 @@
     },
     "empirical_validation": {
      "met": 92,
-     "total": 178
+     "total": 179
     },
     "solution_verification": {
      "met": 6,
@@ -310,7 +310,7 @@
   "validation": {
    "total": {
     "met": 216,
-    "total": 376
+    "total": 377
    },
    "by_solver": {
     "hydro": {
@@ -331,7 +331,7 @@
     },
     "interfoam": {
      "met": 92,
-     "total": 178
+     "total": 179
     },
     "seakeeping": {
      "met": 35,
@@ -345,7 +345,7 @@
     },
     "benchmark": {
      "met": 211,
-     "total": 331
+     "total": 332
     },
     "subsystem": {
      "met": 2,
@@ -363,7 +363,7 @@
     },
     "calibration_dev": {
      "met": 128,
-     "total": 205
+     "total": 206
     }
    },
    "by_solver_split": {
@@ -398,7 +398,7 @@
     "interfoam": {
      "calibration_dev": {
       "met": 61,
-      "total": 127
+      "total": 128
      },
      "blind_validation": {
       "met": 31,
@@ -431,7 +431,7 @@
     },
     "L4_wall_shear": {
      "met": 1,
-     "total": 1
+     "total": 2
     },
     "L5_flow_field": {
      "met": 2,
@@ -486,7 +486,7 @@
      },
      "L4_wall_shear": {
       "met": 1,
-      "total": 1
+      "total": 2
      },
      "L5_flow_field": {
       "met": 2,
@@ -12536,13 +12536,13 @@
    ],
    "run": {
     "status": "ok",
-    "started_utc": "2026-12-30T01:11:44Z",
-    "git_sha": "d3f1c61d47053705295140fa01635ae531166770",
+    "started_utc": "2026-12-30T01:33:49Z",
+    "git_sha": "2c5ee6014f5e73648208d7439319347df7b35011",
     "sources_dirty": true,
-    "sources_digest": "3772215cf4a399077e1f",
+    "sources_digest": "28d6ad2c63b8c3cb6b5e",
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
     "lam_bin_pinned": true,
-    "wall_s": 136.8,
+    "wall_s": 40.7,
     "exit_code": 0,
     "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
     "host": "Apple M4 Max"
@@ -12605,15 +12605,18 @@
     },
     {
      "id": "suboff.cf.rmse",
-     "label": "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) RMSE across taps hp5–hp17 (×10³)",
-     "status": "info",
+     "label": "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
+     "status": "miss",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 0.6673,
+     "kind": "bound",
+     "measured": 0.257257,
+     "target": 0.25,
+     "target_source": "scorecard_targets.wall_shear_cf_rmse_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "measurement_level": "L4_wall_shear",
+     "op": "<=",
      "val_tier": "benchmark"
     },
     {
@@ -12817,9 +12820,9 @@
      "ref": "efd",
      "vv": "empirical_validation",
      "kind": "rel",
-     "measured": 0.82471,
+     "measured": 0.82552,
      "reference": 0.704,
-     "error": 0.171463,
+     "error": 0.172614,
      "solver": "interfoam",
      "val_split": "blind_validation",
      "measurement_level": "L5_flow_field",

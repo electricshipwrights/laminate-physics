@@ -1051,13 +1051,16 @@ def local_fields(raw: dict, ctx: Ctx) -> Iterator[Check]:
             measurement_level=MEAS_L4_WALL_SHEAR,
             target_source="scorecard_targets.wall_shear_cf_rel",
         )
-        yield info(
+        yield bound(
             "suboff.cf.rmse",
-            "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) RMSE across taps hp5–hp17 (×10³)",
-            sub["cf_rmse"] * 1e3,
+            "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
+            sub["cf_rmse"] / sub["cf_mean_efd"],
+            "<=",
+            t["wall_shear_cf_rmse_rel"],
             solver="interfoam",
             val_split=SPLIT_CALIBRATION,
             measurement_level=MEAS_L4_WALL_SHEAR,
+            target_source="scorecard_targets.wall_shear_cf_rmse_rel",
         )
         dd = sub["drag_decomp"]
         yield info(

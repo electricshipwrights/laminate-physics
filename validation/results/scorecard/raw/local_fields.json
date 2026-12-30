@@ -6,7 +6,7 @@
    "L_m": 4.3561,
    "grid": "144x40x40",
    "dx_m": 0.055,
-   "wall_s": 5.31,
+   "wall_s": 5.16,
    "drag_decomp": {
     "R_total_N": 105.0547,
     "R_pressure_N": 23.4378,
@@ -116,7 +116,7 @@
      "ladson_key": "Re=3 million, alpha=.0083, fixed transition",
      "n_taps_all": 45,
      "n_taps_mid": 40,
-     "wall_s": 10.85,
+     "wall_s": 8.73,
      "CL": 0.0,
      "CL_efd": 0.0,
      "drag_decomp": {
@@ -409,7 +409,7 @@
      "ladson_key": "Re=3 million, alpha=10.0130, fixed transition",
      "n_taps_all": 45,
      "n_taps_mid": 40,
-     "wall_s": 10.41,
+     "wall_s": 8.86,
      "CL": 0.47404,
      "CL_efd": 1.078,
      "drag_decomp": {
@@ -704,7 +704,7 @@
    "U_m_s": 2.1966,
    "L_m": 7.2786,
    "grid": "128x48x40",
-   "wall_s": 13.85,
+   "wall_s": 11.69,
    "drag_decomp": {
     "R_total_N": 94.6158,
     "R_pressure_N": 29.41,
@@ -731,9 +731,10 @@
    },
    "wake_nominal_disk": {
     "x_over_Lpp": 0.9825,
-    "n_points": 148,
-    "one_minus_wn_pred": 0.82471,
-    "wn_pred": 0.17529,
+    "quadrature": "equal_area_annulus_r_0.18_to_1.0_Rp",
+    "n_points": 432,
+    "one_minus_wn_pred": 0.82552,
+    "wn_pred": 0.17448,
     "one_minus_wn_ref": 0.704
    }
   }
