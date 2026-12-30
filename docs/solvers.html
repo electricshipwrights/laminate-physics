@@ -58,7 +58,7 @@
 <header class="page-head">
   <div class="wrap">
     <h1>Solver capabilities</h1>
-    <p class="lead">A straightforward comparison of geometry inputs, degrees of freedom, physical regimes, force outputs, V&amp;V status, and Apple M4 Max runtimes across the eight active <code>lamx</code> modes. Symbols stay in 1-to-1 parity with <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/docs/SOLVERS.md"><code>docs/SOLVERS.md</code></a>.</p>
+    <p class="lead">A straightforward comparison of geometry inputs, degrees of freedom, physical regimes, force outputs, V&amp;V status, and Apple M4 Max runtimes across the seven active <code>lamx</code> modes. Symbols stay in 1-to-1 parity with <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/docs/SOLVERS.md"><code>docs/SOLVERS.md</code></a>.</p>
     <nav class="toc-links" aria-label="Sections">
       <a href="#geometry">1. Geometry</a>
       <a href="#dof">2. DOFs &amp; @grad</a>
@@ -115,15 +115,7 @@
           </tr>
           <tr class="tier-row"><td colspan="6">Tier 1 &middot; Potential Flow &amp; Strip Theory</td></tr>
           <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong><span class="sub"><code>lamx hullwave</code> &middot; <code>lam_hullwave</code></span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-          </tr>
-          <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong><span class="sub"><code>lamx hullwave opt|seakeeping</code>, <code>lamx foil</code> &middot; <code>hullwave_grad*</code>, <code>hullwave_vlm_grad</code></span></td>
+            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code> &middot; <code>lam_hullwave/hullwave*</code>, <code>hullwave_vlm_grad</code></span></td>
             <td class="ctr"><span class="sym sym-no">&middot;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
@@ -209,17 +201,7 @@
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
           </tr>
           <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong><span class="sub"><code>lamx hullwave</code></span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-          </tr>
-          <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong><span class="sub"><code>lamx hullwave opt|seakeeping</code>, <code>lamx foil</code></span></td>
+            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code></span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
@@ -320,20 +302,7 @@
             <td class="ctr"><span class="sym sym-no">&middot;</span></td>
           </tr>
           <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong><span class="sub"><code>lamx hullwave</code></span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-          </tr>
-          <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong><span class="sub"><code>lamx hullwave opt|seakeeping</code>, <code>lamx foil</code></span></td>
+            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code></span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
@@ -451,7 +420,7 @@
             <td class="ctr"><span class="sym sym-no">&middot;</span></td>
           </tr>
           <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong><span class="sub"><code>lamx hullwave</code></span></td>
+            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code></span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
@@ -461,18 +430,6 @@
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
             <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-          </tr>
-          <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong><span class="sub"><code>lamx hullwave opt|seakeeping</code>, <code>lamx foil</code></span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-            <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-            <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong><span class="sub"><code>lamx prop</code>, <code>lamx self-prop</code></span></td>
@@ -596,16 +553,10 @@
             <td><strong>Blind EFD 6/6</strong> (Mean V 0.970): NPL, Series 60, Fridsma A, DSYHS; exact Scribanti (<code>2.4e-16</code>), Wigley (<code>0.06%</code>), Hummingbird (<code>0.00%</code>).</td>
           </tr>
           <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong><span class="sub"><code>lamx hullwave</code></span></td>
+            <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code></span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td><strong>EFD 74/95</strong> (Blind 24/44, Cal 50/51, Mean V 0.804): NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, Wigley, Hulme (14/14).</td>
-          </tr>
-          <tr>
-            <td class="mode-cell"><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong><span class="sub"><code>lamx hullwave opt|seakeeping</code>, <code>lamx foil</code></span></td>
-            <td class="ctr"><span class="sym sym-no">&middot;</span></td>
-            <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td>Exhaustive <code>@grad</code> FD across steady, VLM, foiling &amp; 6-DOF TD (794/794 coords, <code>med_rel 2.1e-11</code>); closed-loop hull (&minus;17.8% R<sub>T</sub>) &amp; T-foil (&minus;22.7% drag) verified on GPU &amp; STEP.</td>
+            <td><strong>EFD 74/95</strong> (Blind 24/44, Cal 50/51, Mean V 0.804): NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, Wigley, Hulme (14/14); exhaustive <code>@grad</code> FD (794/794 coords, <code>med_rel 2.1e-11</code>), hull (&minus;17.8% R<sub>T</sub>) &amp; 3-surface T-foil (&minus;22.7% drag) opt.</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong><span class="sub"><code>lamx prop</code>, <code>lamx self-prop</code></span></td>
@@ -665,16 +616,10 @@
             <td>4,096-angle 2-DOF <code>GZ</code> sweep <em>(pre-#256 8-vertex polygon benchmark; current <code>MeshTri[F64] + SE(3)</code> runs on Metal <code>df64</code> and C99 <code>F64</code>)</em></td>
           </tr>
           <tr>
-            <td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>)</td>
+            <td><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td>
             <td class="num"><strong>~0.25 s</strong></td>
-            <td>Metal (<code>f32</code>/<code>df64</code>)</td>
-            <td>Direct steady nonlinear solve (180k nodes 40 mm: 0.19&ndash;0.38 s; DTMB 5415 4 s; KCS 905k 16 s; 6-DOF RK4 ~0.7&ndash;0.9 s/step)</td>
-          </tr>
-          <tr>
-            <td><strong>Potential Flow &mdash; Differentiable Hull &amp; Foil</strong> (<code>lamx hullwave opt</code>, <code>foil</code>)</td>
-            <td class="num"><strong>~2.8 s</strong></td>
-            <td>1c C99 (<code>F64</code>)</td>
-            <td>20.8k-cell Wigley <code>@grad</code> VJP (0.71 s primal / 2.80 s VJP 0-DOF; 0.46 s 2-DOF primal; 0.8 ms 3D VLM VJP)</td>
+            <td>Metal (<code>f32</code>/<code>df64</code>) &middot; 1c C99 (<code>F64</code> <code>@grad</code>)</td>
+            <td>Forward steady (180k nodes 40 mm: 0.19&ndash;0.38 s; DTMB 5415 4 s; KCS 905k 16 s; 6-DOF RK4 ~0.7&ndash;0.9 s/step); <code>@grad</code> VJP (20.8k Wigley 0.71 s primal / 2.80 s VJP 0-DOF; 0.46 s 2-DOF; 0.8 ms 3D VLM VJP)</td>
           </tr>
           <tr>
             <td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td>
