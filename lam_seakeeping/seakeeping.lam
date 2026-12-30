@@ -718,16 +718,20 @@ def sk1bUpdateCell(st, divTot, cfg, sea) = {
   (((Complex(aNew, c._1._1._1.im), c._1._1._2), c._1._2), c._2)
 }
 
-def sk2SaAxisStat(alpha, nuT, velC, cm, cp, va, opM, opP, inv2Dx) = {
-  val daM = (cm._1._1._1.re - alpha) * opM
-  val daP = (cp._1._1._1.re - alpha) * opP
-  val daSq = (daP - daM).sq
-  val dnuM = (cm._1._1._1.im - nuT) * opM
-  val dnuP = (cp._1._1._1.im - nuT) * opP
-  val lapNu = dnuP + dnuM
-  val advNu = va * select(va >= 0.0, -dnuM, dnuP)
+def sk2SaAxisStat(alpha, nuT, invRhoC, muEffC, velC, cm, cp, va, opM, opP, invDx, inv2Dx, invDx2) = {
+  val aM = lerp(alpha, cm._1._1._1.re, opM)
+  val aP = lerp(alpha, cp._1._1._1.re, opP)
+  val daSq = (aP - aM).sq
+  val nuM = lerp(nuT, cm._1._1._1.im, opM)
+  val nuP = lerp(nuT, cp._1._1._1.im, opP)
+  val muEffM = if (opM > 0.0) muOf(aM) + rhoOf(aM) * nuM else muEffC
+  val muEffP = if (opP > 0.0) muOf(aP) + rhoOf(aP) * nuP else muEffC
+  val diffNu = (harmMean(muEffC, muEffP) * (nuP - nuT) - harmMean(muEffM, muEffC) * (nuT - nuM)) * (invDx2 * invRhoC)
+  val aUpw = select(va >= 0.0, aM, aP)
+  val wAdvRho = (rhoOf(aUpw) * invRhoC).min(1.0)
+  val advNu = (va * invDx * wAdvRho) * select(va >= 0.0, nuT - nuM, nuP - nuT)
   val gVec = ((cp._2._2._1 - velC) * opP - (cm._2._2._1 - velC) * opM) * inv2Dx
-  (Vec3(daSq, lapNu, advNu), gVec)
+  (Vec3(daSq, diffNu, advNu), gVec)
 }
 
 def skTvdLwFaceScalar(qL, qR, dupPos, dupNeg, pos, wF) = {
@@ -848,25 +852,18 @@ def sk2MomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
       val opZm = aZm * zm1._2._2._2._2.z
       val opZp = aZp * openC.z
 
-      val (st0, g0) = sk2SaAxisStat(alpha, nuT, velC, xm1, xp1, velC.x, opXm, opXp, inv2Dx)
-      val (st1Ax, g1) = sk2SaAxisStat(alpha, nuT, velC, ym1, yp1, velC.y, opYm, opYp, inv2Dx)
-      val (st2, g2) = sk2SaAxisStat(alpha, nuT, velC, zm1, zp1, velC.z, opZm, opZp, inv2Dx)
+      val muEffSa = muMol + rhoC * nuT
+      val (st0, g0) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, xm1, xp1, velC.x, opXm, opXp, invDx, inv2Dx, invDx2)
+      val (st1Ax, g1) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, ym1, yp1, velC.y, opYm, opYp, invDx, inv2Dx, invDx2)
+      val (st2, g2) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, zm1, zp1, velC.z, opZm, opZp, invDx, inv2Dx, invDx2)
       val stSum = st0 + st1Ax + st2
       val gradU = Mat3(g0, g1, g2)
-      val s2 = strainS2(gradU)
-      val sMag = (s2 + 1e-12).sqrt
-      val nuVreman = dxSq * vremanRatio(gradU)
+      val dAlphaDz = (lerp(alpha, zp1._1._1._1.re, opZp) - lerp(alpha, zm1._1._1._1.re, opZm)) * inv2Dx
       // `stSum.x` holds `sum((aP - aM)^2)`: `(stSum.x * 0.25 * invDx^2) * (0.5 * dx^2) == stSum.x * 0.125`.
       val fsDamp = egorovFsDamp(stSum.x, 0.125)
-      // Explicit 3D diffusive-CFL cap `nuCap = max(0, 0.08 * dx^2 / dt - nuMol)` + SA transport floored by
-      // Vreman SGS (vanishes in irrotational potential flow / waves, damps 3D separated stern wakes) and
-      // Spalding (1961) wall-law eddy viscosity `utNut.im` at the hull skin.
       val nuCap = (0.08 * dxSq / dt - nuMol).posPart
       val (utNut, (dArea, (_, tHat))) = skSpaldingWall(st1, cfg, nuMol)
-      val nuDest = 0.0625 * nuT.sq * invDx2
-      val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * (stSum.y * invDx2) - stSum.z * invDx - nuDest)
-      val sgsFloor = (1e-6).max(nuVreman.max(utNut.im) * fsDamp).min(nuCap)
-      val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
+      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dxSq, dt, utNut.im, nuCap) * pore
 
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
       val velRhoC = velC * rhoC
@@ -1079,21 +1076,17 @@ def sk2MomSaViscCell(st1, cfg, sea) = {
       val opZm = skActP(zm1, negCut) * zm1._2._2._2._2.z
       val opZp = skActP(zp1, negCut) * openC.z
 
-      val (st0, g0) = sk2SaAxisStat(alpha, nuT, velC, xm1, xp1, velC.x, opXm, opXp, inv2Dx)
-      val (st1Ax, g1) = sk2SaAxisStat(alpha, nuT, velC, ym1, yp1, velC.y, opYm, opYp, inv2Dx)
-      val (st2, g2) = sk2SaAxisStat(alpha, nuT, velC, zm1, zp1, velC.z, opZm, opZp, inv2Dx)
+      val muEffSa = muMol + rhoC * nuT
+      val (st0, g0) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, xm1, xp1, velC.x, opXm, opXp, invDx, inv2Dx, invDx2)
+      val (st1Ax, g1) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, ym1, yp1, velC.y, opYm, opYp, invDx, inv2Dx, invDx2)
+      val (st2, g2) = sk2SaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, zm1, zp1, velC.z, opZm, opZp, invDx, inv2Dx, invDx2)
       val stSum = st0 + st1Ax + st2
       val gradU = Mat3(g0, g1, g2)
-      val s2 = strainS2(gradU)
-      val sMag = (s2 + 1e-12).sqrt
-      val nuVreman = dxSq * vremanRatio(gradU)
+      val dAlphaDz = (lerp(alpha, zp1._1._1._1.re, opZp) - lerp(alpha, zm1._1._1._1.re, opZm)) * inv2Dx
       val fsDamp = egorovFsDamp(stSum.x, 0.125)
       val nuCap = (0.08 * dxSq / dt - nuMol).posPart
       val (utNut, (dArea, (_, tHat))) = skSpaldingWall(st1, cfg, nuMol)
-      val nuDest = 0.0625 * nuT.sq * invDx2
-      val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * (stSum.y * invDx2) - stSum.z * invDx - nuDest)
-      val sgsFloor = (1e-6).max(nuVreman.max(utNut.im) * fsDamp).min(nuCap)
-      val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
+      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dxSq, dt, utNut.im, nuCap) * pore
 
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
       val (vfXm, dXm) = sk2ViscFace(velC, xm1, opXm, muC, dx)
@@ -1685,18 +1678,25 @@ def skStretchedSpaldingWall(st, cfg, nuMol) = {
   }
 }
 
-def sk2StretchedSaAxisStat(alpha, nuT, velC, cm, cp, va, opM, opP, dC, distM, distP) = {
+def sk2StretchedSaAxisStat(alpha, nuT, invRhoC, muEffC, velC, cm, cp, va, opM, opP, dC, distM, distP) = {
   val invSpan = 1.0 / (distM + distP).max(1.0e-12)
   val invDc = 1.0 / dC.max(1.0e-12)
-  val daM = (cm._1._1._1.re - alpha) * opM
-  val daP = (cp._1._1._1.re - alpha) * opP
-  val daSq = ((daP - daM) * invSpan).sq
-  val dnuM = (cm._1._1._1.im - nuT) * opM
-  val dnuP = (cp._1._1._1.im - nuT) * opP
-  val lapNu = (dnuP / distP.max(1.0e-12) + dnuM / distM.max(1.0e-12)) * invDc
-  val advNu = va * select(va >= 0.0, -dnuM / distM.max(1.0e-12), dnuP / distP.max(1.0e-12))
+  val aM = lerp(alpha, cm._1._1._1.re, opM)
+  val aP = lerp(alpha, cp._1._1._1.re, opP)
+  val daSq = ((aP - aM) * invSpan).sq
+  val nuM = lerp(nuT, cm._1._1._1.im, opM)
+  val nuP = lerp(nuT, cp._1._1._1.im, opP)
+  val muEffM = if (opM > 0.0) muOf(aM) + rhoOf(aM) * nuM else muEffC
+  val muEffP = if (opP > 0.0) muOf(aP) + rhoOf(aP) * nuP else muEffC
+  val diffNu = (
+    harmMean(muEffC, muEffP) * (nuP - nuT) / distP.max(1.0e-12)
+    - harmMean(muEffM, muEffC) * (nuT - nuM) / distM.max(1.0e-12)
+  ) * (invDc * invRhoC)
+  val aUpw = select(va >= 0.0, aM, aP)
+  val wAdvRho = (rhoOf(aUpw) * invRhoC).min(1.0)
+  val advNu = (va * wAdvRho) * select(va >= 0.0, (nuT - nuM) / distM.max(1.0e-12), (nuP - nuT) / distP.max(1.0e-12))
   val gVec = ((cp._2._2._1 - velC) * opP - (cm._2._2._1 - velC) * opM) * invSpan
-  (Vec3(daSq, lapNu, advNu), gVec)
+  (Vec3(daSq, diffNu, advNu), gVec)
 }
 
 def sk2StretchedMomFace(
@@ -1809,21 +1809,17 @@ def sk2StretchedMomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
       val distZm = cutFaceDist(st1.zm._2.z, dC.z)
       val distZp = cutFaceDist(dC.z, st1.zp._2.z)
 
-      val (st0, g0) = sk2StretchedSaAxisStat(alpha, nuT, velC, xm1, xp1, velC.x, opXm, opXp, dC.x, distXm, distXp)
-      val (st1Ax, g1) = sk2StretchedSaAxisStat(alpha, nuT, velC, ym1, yp1, velC.y, opYm, opYp, dC.y, distYm, distYp)
-      val (st2, g2) = sk2StretchedSaAxisStat(alpha, nuT, velC, zm1, zp1, velC.z, opZm, opZp, dC.z, distZm, distZp)
+      val muEffSa = muMol + rhoC * nuT
+      val (st0, g0) = sk2StretchedSaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, xm1, xp1, velC.x, opXm, opXp, dC.x, distXm, distXp)
+      val (st1Ax, g1) = sk2StretchedSaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, ym1, yp1, velC.y, opYm, opYp, dC.y, distYm, distYp)
+      val (st2, g2) = sk2StretchedSaAxisStat(alpha, nuT, invRhoC, muEffSa, velC, zm1, zp1, velC.z, opZm, opZp, dC.z, distZm, distZp)
       val stSum = st0 + st1Ax + st2
       val gradU = Mat3(g0, g1, g2)
-      val s2 = strainS2(gradU)
-      val sMag = (s2 + 1e-12).sqrt
-      val nuVreman = dVol2 * vremanRatio(gradU)
+      val dAlphaDz = (lerp(alpha, zp1._1._1._1.re, opZp) - lerp(alpha, zm1._1._1._1.re, opZm)) / (distZm + distZp).max(1.0e-12)
       val fsDamp = egorovFsDamp(stSum.x, 0.5 * dVol2)
       val nuCap = (0.08 * dMin2 / dt - nuMol).posPart
       val (utNut, (dArea, (_, tHat))) = skStretchedSpaldingWall(st1, cfg, nuMol)
-      val nuDest = 0.0625 * nuT.sq / dVol2.max(1.0e-12)
-      val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-      val sgsFloor = (1e-6).max(nuVreman.max(utNut.im) * fsDamp).min(nuCap)
-      val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
+      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dVol2, dt, utNut.im, nuCap) * pore
 
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dMin))
       val ((adv0, vf0), dv0) = sk2StretchedAxisMom(alpha, velC, xm2, xm1, xp1, xp2, 0, opXm, opXp, aXm, aXp, rhoC, muC, st1.xm._2.x, dC.x, st1.xp._2.x, dt)

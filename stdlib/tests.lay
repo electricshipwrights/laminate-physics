@@ -10,6 +10,7 @@ import stdlib.cutcell.*
 import stdlib.rigid6dof.*
 import stdlib.waves.*
 import stdlib.sdf_brick.*
+import stdlib.turbulence.*
 
 @grad
 kernel def std1_math_transcend(
@@ -565,4 +566,23 @@ kernel def std34_sdf_thin_helpers(
   val skip = sdfThinSheetCanSkip(phi, fcM, false, sDist, dN)
   val op = sdfThinSheetSealOpen(phi, fcM, rawOpen)
   ((idx1, w), ((inside, skip), (sOff, (sDist, op))))
+}
+
+// `@grad` Spalart-Allmaras (1994) + DES-97 (1997) + Miles-Howard / Devolder (2017) buoyancy-damped
+// vorticity production & positivity-preserving Patankar-implicit eddy-viscosity update
+// (`saBuoyVortMag`, `saDesStepCell`).
+@grad
+kernel def std35_sa_des_step(
+  gradU: Mat3[Vec3[F64]],
+  p1:    ((F64, F64), (F64, F64)),
+  p2:    ((F64, F64), (F64, F64)),
+  p3:    ((F64, F64), (F64, F64)),
+): (F64, F64) = {
+  val ((nuT, nuMol), (dAlphaDz, invRhoC)) = p1
+  val ((diffNu, advNu), (fsDamp, dVol2)) = p2
+  val ((dt, wallNuT), (nuCap, _)) = p3
+  (
+    saBuoyVortMag(gradU, dAlphaDz, invRhoC),
+    saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, diffNu, advNu, fsDamp, dVol2, dt, wallNuT, nuCap),
+  )
 }
