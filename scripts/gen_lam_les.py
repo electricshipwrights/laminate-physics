@@ -343,7 +343,7 @@ def blend_v3_py(ua, ub, rate):
 
 def stencil6_hpf_weight_py(uc, uxm, uxp, uym, uyp, uzm, uzp, grad_u):
     lap = [
-        (uxp[j] + uxm[j]) + (uyp[j] + uym[j]) + (uzp[j] + uzm[j]) - 6.0 * uc[j]
+        (uxp[j] - uc[j]) + (uxm[j] - uc[j]) + (uyp[j] - uc[j]) + (uym[j] - uc[j]) + (uzp[j] - uc[j]) + (uzm[j] - uc[j])
         for j in range(3)
     ]
     lap_sq = lap[0] * lap[0] + lap[1] * lap[1] + lap[2] * lap[2]
@@ -685,6 +685,30 @@ def generate_problems():
 
     assert sgs_t2[1] == 0.0, f"Expected exact zero SGS in pure planar shear, got {sgs_t2}"
     assert sgs_t4[1] == 0.0, f"Expected exact zero SGS in quiescent fluid, got {sgs_t4}"
+
+    # Verify spectral scale-selectivity properties of `stencil6_hpf_weight_py`:
+    #   1) Linear shear / uniform velocity -> exact 0.0
+    #   2) Smooth resolved 1D wave k*dx = pi/16 -> ~(k*dx)^2 / 4 = 0.00964 (strictly << 1)
+    #   3) Grid-cutoff 1D wave k*dx = pi/2 -> exact 1.0 saturation
+    #   4) Quiescent zero-velocity safety -> exact 0.0
+    z3 = [0.0, 0.0, 0.0]
+    w_lin = stencil6_hpf_weight_py([0.0625, 0.0, 0.0], [0.0625, 0.0, 0.0], [0.0625, 0.0, 0.0], [0.046875, 0.0, 0.0], [0.078125, 0.0, 0.0], [0.0625, 0.0, 0.0], [0.0625, 0.0, 0.0], [[0.0, 0.0, 0.0], [0.015625, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    assert w_lin == 0.0, f"Expected exact 0 HPF weight on linear shear, got {w_lin}"
+    assert stencil6_hpf_weight_py(z3, z3, z3, z3, z3, z3, z3, grad_zero) == 0.0
+    k_lo = math.pi / 16.0
+    u_lo_c = [0.08 * math.cos(0.3), 0.0, 0.0]
+    u_lo_p = [0.08 * math.cos(0.3 + k_lo), 0.0, 0.0]
+    u_lo_m = [0.08 * math.cos(0.3 - k_lo), 0.0, 0.0]
+    g_lo = [[0.5 * (u_lo_p[0] - u_lo_m[0]), 0.0, 0.0], z3, z3]
+    w_lo = stencil6_hpf_weight_py(u_lo_c, u_lo_m, u_lo_p, u_lo_c, u_lo_c, u_lo_c, u_lo_c, g_lo)
+    assert 0.005 < w_lo < 0.25, f"Expected small smooth-mode HPF weight, got {w_lo}"
+    k_hi = 0.5 * math.pi
+    u_hi_c = [0.08 * math.cos(0.3), 0.0, 0.0]
+    u_hi_p = [0.08 * math.cos(0.3 + k_hi), 0.0, 0.0]
+    u_hi_m = [0.08 * math.cos(0.3 - k_hi), 0.0, 0.0]
+    g_hi = [[0.5 * (u_hi_p[0] - u_hi_m[0]), 0.0, 0.0], z3, z3]
+    w_hi = stencil6_hpf_weight_py(u_hi_c, u_hi_m, u_hi_p, u_hi_c, u_hi_c, u_hi_c, u_hi_c, g_hi)
+    assert w_hi == 1.0, f"Expected grid-cutoff HPF weight saturation to 1.0, got {w_hi}"
 
     col_cfg_1 = (0.0001, (1.0, (0.07225, 0.0)))
     col_cfg_2 = (0.00015, (0.98, (0.07225, 0.0)))

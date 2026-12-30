@@ -9,7 +9,11 @@ import stdlib.turbulence.*
 def hrrCollideMomentsScaled(c19, rho, u, gradU, colCfg, sgsScale) = {
   val (nu0, (sigmaHrr, sgsWeights)) = colCfg
   val feq = d3q19Eq(rho, u)
-  val nuSgs = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im) * sgsScale
+  val nuSgs = if (sgsScale > 0.0) {
+    vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im) * sgsScale
+  } else {
+    0.0
+  }
   val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
 
   val nuTot = nu0 + nuSgs
@@ -73,11 +77,16 @@ def stencil6ToGradU(s) = {
   )
 }
 
-// Local high-pass spectral scale-selectivity factor (Stolz et al. 2005 equivalence):
-// On a 6-neighbor stencil, `|lapU|^2 / (4 * |gradU|^2) = (k*dx)^2 / 4` for resolved smooth
-// modes (`k*dx << 1`) and rises to `1` at the grid cutoff (`k*dx ~ pi/2`), suppressing spurious
-// static-SGS dissipation during resolved 3D laminar vortex stretching with zero extra dispatches.
+// Local high-pass spectral scale-selectivity modulation (inspired by Stolz et al. 2005 HPF-SGS,
+// using a zero-extra-dispatch local ratio rather than computing `nu_sgs(grad H(u))`):
+// On a 6-neighbor stencil, `|lapU|^2 / (4 * |gradU|^2) = (k*dx)^2 / 4` for single-mode resolved
+// waves (`k*dx << 1`), vanishes identically on uniform/linear shear and linear stagnation fields
+// (`lapU == 0`), and saturates at `1.0` for axial grid-cutoff modes (`k*dx >= pi/2`).
+// Note: unlike a filtered-gradient HPF closure, a strong superposed resolved linear shear `S`
+// increases `|gradU|^2` in the denominator and attenuates `hpfW` on superposed high-k fluctuations.
+// Uses `((nbr+ + nbr-) - 2*s.c)` per axis so constant velocity fields evaluate to exact IEEE-754 zero.
 def stencil6HpfWeight(s, gradU) = {
-  val lapU = (s.xp + s.xm) + (s.yp + s.ym) + (s.zp + s.zm) - s.c * 6.0
+  val twoC = s.c * 2.0
+  val lapU = ((s.xp + s.xm) - twoC) + ((s.yp + s.ym) - twoC) + ((s.zp + s.zm) - twoC)
   (lapU.normSq / (4.0 * gradU.normSq + 1.0e-12)).clamp(0.0, 1.0)
 }
