@@ -154,6 +154,7 @@ int main(int argc, char** argv) {{
         size_t bufBytes = (size_t){in_floats} * sizeof(float);
         id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufB = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> buf0 = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         float* bA = (float*)[bufA contents];
         float* bB = (float*)[bufB contents];
         FILE* fi = fopen(in_path, "rb");
@@ -173,6 +174,13 @@ int main(int argc, char** argv) {{
         double az_eff = 0.0, ax_eff = 0.0, ay_eff = 0.0;
         double z_lim = 0.45 * (double)tailA[15];
         if (z_lim < 0.25) z_lim = 0.25;
+        // Virtual added-mass weights for implicit fixed-point FSI sub-iterations:
+        // (M + A_virt) * a^(k+1) = F_net(a^k) + A_virt * a^k.
+        // At convergence a^(k+1) == a^k, A_virt cancels identically -> exact Newton's 2nd law
+        // with zero time lag and zero negative numerical damping (replaces causal gamma_r lag).
+        double av_z = 1.0 * mass_full;
+        double av_x = 0.25 * I44_full;
+        double av_y = 1.0 * I55_full;
 
         // Apply initial roll/yaw quaternion before step 0
         euler_zyx_to_quat(roll, pitch, yaw, tailA + 24);
@@ -189,58 +197,135 @@ int main(int argc, char** argv) {{
         for (int step = 0; step < steps; step++) {{
             double t_next = (step + 1) * dt;
             double ramp = (ramp_steps > 0 && step < ramp_steps) ? ((double)(step + 1) / (double)ramp_steps) : 1.0;
+            int use_implicit_fsi = (free_step >= 0 && step >= free_step && dof_mask != 0 && gamma_r <= 0.0);
+            int n_fsi = use_implicit_fsi ? 3 : 1;
 
-            id<MTLCommandBuffer> cmd = nil;
-            id<MTLComputeCommandEncoder> enc = nil;
-            id<MTLBuffer> src = bufA;
-            id<MTLBuffer> dst = bufB;
-            for (int d = 0; d < {n_disp}; d++) {{
-                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
-                id<MTLBuffer> tmp = src; src = dst; dst = tmp;
-            }}
-            if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
-            if (cmd != nil) {{
-                [cmd commit];
-                [cmd waitUntilCompleted];
-            }}
-            flt |= *(const uint32_t*)[fault_buf contents];
-            if (src != bufA) {{
-                id<MTLBuffer> tmp = bufA; bufA = bufB; bufB = tmp;
-                bA = (float*)[bufA contents]; bB = (float*)[bufB contents];
-                tailA = bA + {state_floats}; tailB = bB + {state_floats};
-            }}
-
+            double z0 = z_cg, r0 = roll, p0 = pitch;
+            double vz0 = vz, wx0 = wx, wy0 = wy;
+            double az_k = az_eff, ax_k = ax_eff, ay_k = ay_eff;
             float sk6[{SK6_OUT_FLOATS}] = {{0}};
-            lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
-            if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
+
+            if (use_implicit_fsi) {{
+                memcpy([buf0 contents], [bufA contents], bufBytes);
+            }}
+
+            for (int it = 0; it < n_fsi; it++) {{
+                if (use_implicit_fsi) {{
+                    if (it > 0) {{
+                        memcpy([bufA contents], [buf0 contents], bufBytes);
+                        bA = (float*)[bufA contents];
+                        tailA = bA + {state_floats};
+                        memcpy(tailB, tailA, {TAIL_FLOATS} * sizeof(float));
+                    }}
+                    double vz_t = (dof_mask & 4) ? (vz0 + dt * az_k) : 0.0;
+                    double z_t = (dof_mask & 4) ? (z0 + 0.5 * dt * (vz0 + vz_t)) : z0;
+                    if (z_t - z_cg0 > z_lim) {{ z_t = z_cg0 + z_lim; if (vz_t > 0) vz_t = 0; }}
+                    if (z_t - z_cg0 < -z_lim) {{ z_t = z_cg0 - z_lim; if (vz_t < 0) vz_t = 0; }}
+                    double wx_t = (dof_mask & 8) ? (wx0 + dt * ax_k) : 0.0;
+                    double r_t = (dof_mask & 8) ? (r0 + 0.5 * dt * (wx0 + wx_t)) : r0;
+                    if (r_t > 0.70) {{ r_t = 0.70; if (wx_t > 0) wx_t = 0; }}
+                    if (r_t < -0.70) {{ r_t = -0.70; if (wx_t < 0) wx_t = 0; }}
+                    double wy_t = (dof_mask & 16) ? (wy0 + dt * ay_k) : 0.0;
+                    double p_t = (dof_mask & 16) ? (p0 + 0.5 * dt * (wy0 + wy_t)) : p0;
+                    if (p_t > 0.65) {{ p_t = 0.65; if (wy_t > 0) wy_t = 0; }}
+                    if (p_t < -0.65) {{ p_t = -0.65; if (wy_t < 0) wy_t = 0; }}
+                    tailA[23] = (float)z_t;
+                    euler_zyx_to_quat(r_t, p_t, yaw, tailA + 24);
+                    tailA[30] = (float)vz_t;
+                    tailA[31] = (float)wx_t;
+                    tailA[32] = (float)wy_t;
+                    memcpy(tailB, tailA, 34 * sizeof(float));
+                }}
+
+                id<MTLCommandBuffer> cmd = nil;
+                id<MTLComputeCommandEncoder> enc = nil;
+                id<MTLBuffer> src = bufA;
+                id<MTLBuffer> dst = bufB;
+                for (int d = 0; d < {n_disp}; d++) {{
+                    kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                    id<MTLBuffer> tmp = src; src = dst; dst = tmp;
+                }}
+                if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
+                if (cmd != nil) {{
+                    [cmd commit];
+                    [cmd waitUntilCompleted];
+                }}
+                flt |= *(const uint32_t*)[fault_buf contents];
+                if (src != bufA) {{
+                    id<MTLBuffer> tmp = bufA; bufA = bufB; bufB = tmp;
+                    bA = (float*)[bufA contents]; bB = (float*)[bufB contents];
+                    tailA = bA + {state_floats}; tailB = bB + {state_floats};
+                }}
+
+                memset(sk6, 0, sizeof(sk6));
+                lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
+                if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
+
+                if (use_implicit_fsi) {{
+                    double az_n = (dof_mask & 4) ? (((double)sk6[4] - fz_tare + av_z * az_k) / (mass_full + av_z)) : 0.0;
+                    double ax_n = (dof_mask & 8) ? (((double)sk6[5] + av_x * ax_k) / (I44_full + av_x)) : 0.0;
+                    double ay_n = (dof_mask & 16) ? (((double)sk6[6] + av_y * ay_k) / (I55_full + av_y)) : 0.0;
+                    double dz_r = fabs(az_n - az_k) / (fabs(az_n) + 0.1);
+                    double dx_r = fabs(ax_n - ax_k) / (fabs(ax_n) + 0.1);
+                    double dy_r = fabs(ay_n - ay_k) / (fabs(ay_n) + 0.1);
+                    double rmax = fmax(dz_r, fmax(dx_r, dy_r));
+                    az_k = az_n; ax_k = ax_n; ay_k = ay_n;
+                    if (it >= 1 && rmax < 0.02) break;
+                }}
+            }}
 
             if (free_step >= 0 && step >= free_step) {{
-                if (dof_mask & 4) {{
-                    double az_raw = ((double)sk6[4] - fz_tare) / mass_full;
-                    az_eff = gamma_r * az_raw + (1.0 - gamma_r) * az_eff;
-                    double vz_new = vz + dt * az_eff;
-                    z_cg += 0.5 * dt * (vz + vz_new);
-                    vz = vz_new;
-                    if (z_cg - z_cg0 > z_lim) {{ z_cg = z_cg0 + z_lim; if (vz > 0) vz = 0; clamp_hits++; }}
-                    if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
-                }}
-                if (dof_mask & 8) {{
-                    double ax_raw = (double)sk6[5] / I44_full;
-                    ax_eff = gamma_r * ax_raw + (1.0 - gamma_r) * ax_eff;
-                    double wx_new = wx + dt * ax_eff;
-                    roll += 0.5 * dt * (wx + wx_new);
-                    wx = wx_new;
-                    if (roll > 0.70) {{ roll = 0.70; if (wx > 0) wx = 0; clamp_hits++; }}
-                    if (roll < -0.70) {{ roll = -0.70; if (wx < 0) wx = 0; clamp_hits++; }}
-                }}
-                if (dof_mask & 16) {{
-                    double al_raw = (double)sk6[6] / I55_full;
-                    ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
-                    double wy_new = wy + dt * ay_eff;
-                    pitch += 0.5 * dt * (wy + wy_new);
-                    wy = wy_new;
-                    if (pitch > 0.65) {{ pitch = 0.65; if (wy > 0) wy = 0; clamp_hits++; }}
-                    if (pitch < -0.65) {{ pitch = -0.65; if (wy < 0) wy = 0; clamp_hits++; }}
+                if (use_implicit_fsi) {{
+                    az_eff = az_k; ax_eff = ax_k; ay_eff = ay_k;
+                    if (dof_mask & 4) {{
+                        double vz_new = vz0 + dt * az_eff;
+                        z_cg = z0 + 0.5 * dt * (vz0 + vz_new);
+                        vz = vz_new;
+                        if (z_cg - z_cg0 > z_lim) {{ z_cg = z_cg0 + z_lim; if (vz > 0) vz = 0; clamp_hits++; }}
+                        if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
+                    }}
+                    if (dof_mask & 8) {{
+                        double wx_new = wx0 + dt * ax_eff;
+                        roll = r0 + 0.5 * dt * (wx0 + wx_new);
+                        wx = wx_new;
+                        if (roll > 0.70) {{ roll = 0.70; if (wx > 0) wx = 0; clamp_hits++; }}
+                        if (roll < -0.70) {{ roll = -0.70; if (wx < 0) wx = 0; clamp_hits++; }}
+                    }}
+                    if (dof_mask & 16) {{
+                        double wy_new = wy0 + dt * ay_eff;
+                        pitch = p0 + 0.5 * dt * (wy0 + wy_new);
+                        wy = wy_new;
+                        if (pitch > 0.65) {{ pitch = 0.65; if (wy > 0) wy = 0; clamp_hits++; }}
+                        if (pitch < -0.65) {{ pitch = -0.65; if (wy < 0) wy = 0; clamp_hits++; }}
+                    }}
+                }} else {{
+                    if (dof_mask & 4) {{
+                        double az_raw = ((double)sk6[4] - fz_tare) / mass_full;
+                        az_eff = gamma_r * az_raw + (1.0 - gamma_r) * az_eff;
+                        double vz_new = vz + dt * az_eff;
+                        z_cg += 0.5 * dt * (vz + vz_new);
+                        vz = vz_new;
+                        if (z_cg - z_cg0 > z_lim) {{ z_cg = z_cg0 + z_lim; if (vz > 0) vz = 0; clamp_hits++; }}
+                        if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
+                    }}
+                    if (dof_mask & 8) {{
+                        double ax_raw = (double)sk6[5] / I44_full;
+                        ax_eff = gamma_r * ax_raw + (1.0 - gamma_r) * ax_eff;
+                        double wx_new = wx + dt * ax_eff;
+                        roll += 0.5 * dt * (wx + wx_new);
+                        wx = wx_new;
+                        if (roll > 0.70) {{ roll = 0.70; if (wx > 0) wx = 0; clamp_hits++; }}
+                        if (roll < -0.70) {{ roll = -0.70; if (wx < 0) wx = 0; clamp_hits++; }}
+                    }}
+                    if (dof_mask & 16) {{
+                        double al_raw = (double)sk6[6] / I55_full;
+                        ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
+                        double wy_new = wy + dt * ay_eff;
+                        pitch += 0.5 * dt * (wy + wy_new);
+                        wy = wy_new;
+                        if (pitch > 0.65) {{ pitch = 0.65; if (wy > 0) wy = 0; clamp_hits++; }}
+                        if (pitch < -0.65) {{ pitch = -0.65; if (wy < 0) wy = 0; clamp_hits++; }}
+                    }}
                 }}
             }}
 
@@ -382,7 +467,7 @@ def run_sk_case(
         n_steps = n_steps_override if n_steps_override is not None else int(round(n_enc_periods * T_e / dt))
     n_steps = max(300, min(n_steps, 6000))
     if gamma_r is None:
-        gamma_r = 0.25 if mass_full < 20.0 else 1.0
+        gamma_r = 0.0  # implicit virtual added-mass FSI sub-iterations (zero lag / zero negative damping)
 
     def write_tank(path: str, w_a: float, u_val: float):
         ix = np.arange(nx, dtype=np.float64)[:, None, None]
@@ -1072,13 +1157,13 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     c0_o = run_sk_case(
         bdir_sk, bin_sk, 176, 32, 36, "onrt_calm", "onrt_5613",
         L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.25,
+        dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.0,
     )
     print(f"    Calm: Fx={c0_o['mean_fx_N']:.2f} N, heave={c0_o['mean_heave_mm']:+.2f} mm, pitch={c0_o['mean_pitch_deg']:+.2f} deg | {c0_o['stdout']}")
     cw_o = run_sk_case(
         bdir_sk, bin_sk, 176, 32, 36, "onrt_head000", "onrt_5613",
         L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=lam_L, amp_m=amp_o, n_enc_periods=5.0, gamma_r=0.25,
+        dof_mask=20, lam_over_L=lam_L, amp_m=amp_o, n_enc_periods=5.0, gamma_r=0.0,
     )
     st_h0 = onrt["wave_cases"]["head_000"]["steady_statistics"]
     efd_h_rao = math.sqrt(2.0) * st_h0["Z/zeta_a"]["std"]

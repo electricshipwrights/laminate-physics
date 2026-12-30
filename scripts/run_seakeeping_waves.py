@@ -806,13 +806,17 @@ def eval_hull_geom_6dof_np(
 
     phi = eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
     fl = (bc > -1.125).astype(np.float64)
-    if eps_sdf <= 1e-9:
-        chi = (phi < 0.0).astype(np.float64) * fl
-        op_bin = np.where((fl <= 0.5) | (phi > 0.0), 1.0, 0.0)
-        return phi, chi, np.stack([op_bin, op_bin, op_bin], axis=-1)
-
-    sig = np.clip(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
-    chi = (sig * sig * (3.0 - 2.0 * sig)) * fl
+    if eps_sdf <= 1e-4:
+        sig = np.clip(0.5 - phi / (2.0 * max(eps_sdf, 1e-9)), 0.0, 1.0)
+        chi = (sig * sig * (3.0 - 2.0 * sig)) * fl if eps_sdf > 1e-9 else (phi < 0.0).astype(np.float64) * fl
+        if eps_sdf <= 1e-9:
+            op_bin = np.where((fl <= 0.5) | (phi > 0.0), 1.0, 0.0)
+            return phi, chi, np.stack([op_bin, op_bin, op_bin], axis=-1)
+    else:
+        # Match `sk0SdfHullCellWithRot`: exact 3x3x3 sub-cell solid volume quadrature in the cut shell
+        # (`|phi| < 1.25 * dx`), eliminating the +1.8% convex-hull smoothstep buoyancy bias.
+        chi = np.zeros_like(phi, dtype=np.float64)
+        chi[(fl > 0.5) & (phi <= -1.25 * dx)] = 1.0
     open_xyz = np.ones(phi.shape + (3,), dtype=np.float64)
     open_xyz[(fl > 0.5) & (phi <= -1.25 * dx)] = 0.0
     shell = (fl > 0.5) & (np.abs(phi) < 1.25 * dx)
@@ -836,6 +840,21 @@ def eval_hull_geom_6dof_np(
             )
             acc[:, ax] += np.clip(0.5 + ph * (5.0 / dx), 0.0, 1.0)
         open_xyz[shell] = acc * 0.04
+        if eps_sdf > 1e-4:
+            acc_c = np.zeros(xb_s.shape[0], dtype=np.float64)
+            inv3 = 1.0 / 3.0
+            for ix in (-1, 0, 1):
+                for iy in (-1, 0, 1):
+                    for iz in (-1, 0, 1):
+                        ox, oy, oz = ix * inv3, iy * inv3, iz * inv3
+                        ph = eval_hull_phi_body_np(
+                            xb_s + sx[0] * ox + sy[0] * oy + sz[0] * oz,
+                            yb_s + sx[1] * ox + sy[1] * oy + sz[1] * oz,
+                            zb_s + sx[2] * ox + sy[2] * oy + sz[2] * oz,
+                            L_h, B_h, T_h, F_h, chine,
+                        )
+                        acc_c += np.clip(0.5 - ph * (3.0 / dx), 0.0, 1.0)
+            chi[shell] = acc_c * (1.0 / 27.0)
     return phi, chi, open_xyz
 
 
