@@ -586,18 +586,24 @@ void hw_ss_set_vlm_foil(
     c->bvlm_qpts = nil; c->bvlm_qfld = nil;
     c->vlm_qcap = 0;
 
-    c->has_vlm = (NB > 0 && NS > 0) ? 1 : 0;
-    c->NB = NB;
-    c->NS = NS;
+    c->has_vlm = (NB > 0 && NS > 0 && panels_f32 != NULL && te_idx != NULL) ? 1 : 0;
+    c->NB = c->has_vlm ? NB : 0;
+    c->NS = c->has_vlm ? NS : 0;
     c->vlm_nw_x = c->has_vlm ? 16 : 0;
-    c->NW = NS * c->vlm_nw_x;
+    c->NW = c->NS * c->vlm_nw_x;
     c->vlm_wake_len = (wake_len > 0.0) ? wake_len : 3.0;
     c->vlm_wake_eps = (wake_eps > 0.0) ? wake_eps : 1.0e-3;
-    c->vlm_iters = (vlm_iters > 0) ? vlm_iters : 2;
+    c->vlm_iters = (vlm_iters > 0) ? vlm_iters : 12;
     c->vlm_phi_valid = 0;
     memset(c->last_foil_F, 0, sizeof(c->last_foil_F));
     c->last_foil_upwash = 0.0;
     if (!c->has_vlm) return;
+    for (int32_t s = 0; s < NS; s++) {
+        if (te_idx[s] < 0 || te_idx[s] >= NB) {
+            c->has_vlm = 0; c->NB = 0; c->NS = 0; c->vlm_nw_x = 0; c->NW = 0;
+            return;
+        }
+    }
 
     c->vlm_te_idx = (int32_t*)malloc((size_t)NS * sizeof(int32_t));
     memcpy(c->vlm_te_idx, te_idx, (size_t)NS * sizeof(int32_t));
@@ -663,13 +669,13 @@ static double ss_interp_eta(const HwSurfSteadyCtx* c, double xq, double yq) {
     return (1.0 - tx) * ((1.0 - ty) * e00 + ty * e01) + tx * ((1.0 - ty) * e10 + ty * e11);
 }
 
-// Constant-sigma free-surface-conforming steady trailing vortex sheet:
+// Constant-depth-fraction free-surface-conforming steady trailing vortex sheet:
 // In steady potential flow the shed vortex sheet is a material stream surface that cannot
-// cross `z = eta(x, y)`. Mapping each TE vertex to its constant-sigma depth fraction
-// `sig_te = (z_te + h) / (h + eta(x_te, y_te))` keeps the trailing wake strictly submerged
-// under downstream stern wave troughs (eliminating unphysical wake-surface piercing
+// cross `z = eta(x, y)`. Mapping each TE vertex to its constant depth fraction
+// `zfrac = (z_te + h) / (h + eta(x_te, y_te))` in `[0, 1]` keeps the trailing wake strictly
+// submerged under downstream stern wave troughs (eliminating unphysical wake-surface piercing
 // singularities) while reducing identically to a horizontal horseshoe wake when `eta == 0`.
-static void ss_update_steady_wake(HwSurfSteadyCtx* c) {
+static void ss_update_steady_wake(HwSurfSteadyCtx* c, double c_foil) {
     const float* wp = (const float*)[c->bvlm_wpanels contents];
     const float* gam = (const float*)[c->bvlm_gamma contents];
     const float* x_arr = (const float*)[c->bx contents];
@@ -679,6 +685,7 @@ static void ss_update_steady_wake(HwSurfSteadyCtx* c) {
     int32_t nwx = c->vlm_nw_x;
     int32_t n_in = (nwx > 1) ? (nwx - 1) : 1;
     double x_outflow = (double)x_arr[0] - 0.10;
+    double wake_clear = 0.25 * c_foil;
     for (int32_t s = 0; s < c->NS; s++) {
         int32_t k = c->vlm_te_idx[s];
         const float* p2 = wp + 23 * k + 6;
@@ -689,12 +696,12 @@ static void ss_update_steady_wake(HwSurfSteadyCtx* c) {
         double eta2 = ss_interp_eta(c, x2, y2);
         double h3 = c->h + eta3; if (h3 < 1.0e-3) h3 = 1.0e-3;
         double h2 = c->h + eta2; if (h2 < 1.0e-3) h2 = 1.0e-3;
-        double sig3 = (z3 + c->h) / h3;
-        double sig2 = (z2 + c->h) / h2;
-        double smax3 = 1.0 - fmin(0.015, 0.25 * h3) / h3;
-        double smax2 = 1.0 - fmin(0.015, 0.25 * h2) / h2;
-        if (sig3 < 0.05) sig3 = 0.05; else if (sig3 > smax3) sig3 = smax3;
-        if (sig2 < 0.05) sig2 = 0.05; else if (sig2 > smax2) sig2 = smax2;
+        double zfrac3 = (z3 + c->h) / h3;
+        double zfrac2 = (z2 + c->h) / h2;
+        double zfmax3 = 1.0 - fmin(wake_clear, 0.25 * h3) / h3;
+        double zfmax2 = 1.0 - fmin(wake_clear, 0.25 * h2) / h2;
+        if (zfrac3 < 0.05) zfrac3 = 0.05; else if (zfrac3 > zfmax3) zfrac3 = zfmax3;
+        if (zfrac2 < 0.05) zfrac2 = 0.05; else if (zfrac2 > zfmax2) zfrac2 = zfmax2;
 
         double x3_dom = fmin(x_outflow, x3 - 0.25);
         double x2_dom = fmin(x_outflow, x2 - 0.25);
@@ -706,11 +713,12 @@ static void ss_update_steady_wake(HwSurfSteadyCtx* c) {
         for (int32_t m = 0; m < nwx; m++) {
             double xn3, zn3, xn2, zn2;
             if (m < n_in) {
-                double frac = (double)(m + 1) / (double)n_in;
+                double u = (double)(m + 1) / (double)n_in;
+                double frac = 0.5 * u + 0.5 * u * u; // clustered near-wake spacing behind TE
                 xn3 = x3 + frac * (x3_dom - x3);
                 xn2 = x2 + frac * (x2_dom - x2);
-                zn3 = -c->h + (c->h + ss_interp_eta(c, xn3, y3)) * sig3;
-                zn2 = -c->h + (c->h + ss_interp_eta(c, xn2, y2)) * sig2;
+                zn3 = -c->h + (c->h + ss_interp_eta(c, xn3, y3)) * zfrac3;
+                zn2 = -c->h + (c->h + ss_interp_eta(c, xn2, y2)) * zfrac2;
             } else {
                 xn3 = x3_far; zn3 = zp3;
                 xn2 = x2_far; zn2 = zp2;
@@ -744,31 +752,31 @@ static int ss_solve_gamma_steady(HwSurfSteadyCtx* c, const double xG[3], double 
     };
     float* gam = (float*)[c->bvlm_gamma contents];
     float* wk = (float*)[c->bvlm_wake contents];
+    float* prev_te = (float*)malloc((size_t)c->NS * sizeof(float));
+    if (!prev_te) return 3829;
+    int rc = 0;
     for (int sub = 0; sub < 12; sub++) {
-        float prev_max = 1.0f;
-        float prev_te[256];
-        int32_t n_chk = (c->NS <= 256) ? c->NS : 256;
-        for (int32_t s = 0; s < n_chk; s++) {
+        float prev_max = 1.0e-6f;
+        for (int32_t s = 0; s < c->NS; s++) {
             float g = gam[c->vlm_te_idx[s]];
             prev_te[s] = g;
             if (fabsf(g) > prev_max) prev_max = fabsf(g);
         }
-        int rc = k_vlm_gam_run(dp, qp, d_gam, b_gam, sc_gam, NULL);
-        if (rc) return rc;
+        rc = k_vlm_gam_run(dp, qp, d_gam, b_gam, sc_gam, NULL);
+        if (rc) break;
         float diff_max = 0.0f;
         for (int32_t s = 0; s < c->NS; s++) {
             float g_new = gam[c->vlm_te_idx[s]];
             for (int32_t m = 0; m < c->vlm_nw_x; m++) {
                 wk[14 * (s * c->vlm_nw_x + m) + 12] = g_new;
             }
-            if (s < n_chk) {
-                float d = fabsf(g_new - prev_te[s]);
-                if (d > diff_max) diff_max = d;
-            }
+            float d = fabsf(g_new - prev_te[s]);
+            if (d > diff_max) diff_max = d;
         }
         if (sub >= 1 && diff_max <= 1.0e-6f * prev_max) break;
     }
-    return 0;
+    free(prev_te);
+    return rc;
 }
 
 static int ss_run_pcg(HwSurfSteadyCtx* c, const double xG[3], double U, id<MTLBuffer> bphiS_top) {
@@ -1064,38 +1072,63 @@ int hw_ss_eval_and_precond(
                 if (vz > f_zmax) f_zmax = vz;
             }
         }
-        // Smooth sub-grid vortex-sheet clearance floor for `k_vlm_efs_run`: prevents a
-        // discontinuous `+/-Gamma` solid-angle branch-cut flip when a steep stern wave trough
-        // dips within 1 foil thickness of the zero-thickness bound VLM sheet (`eta <= z_foil`).
-        // Bit-exact `eta_eval == eta` whenever the foil is submerged by > 0.05 m.
+        // C^2-smooth, Froude-scale-invariant sub-chord vortex-sheet clearance regularization for
+        // `k_vlm_efs_run`: prevents a discontinuous `+/-Gamma` solid-angle branch-cut flip when a
+        // steep wave trough approaches or crosses the zero-thickness bound VLM sheet (`eta <= z_foil`).
+        // Scaled strictly to the foil's characteristic chord `c_foil = max(f_xmax - f_xmin, 1e-3)`
+        // (floor h0 = 0.25*c_foil, blend ceiling h1 = 2.5*h0 = 0.625*c_foil, horizontal quintic
+        // pad = 2.0*c_foil). Bit-exact `eta_eval == eta` whenever submerged > 0.625*c_foil or
+        // horizontally > 2*c_foil outside the foil footprint.
+        double c_foil = f_xmax - f_xmin;
+        if (c_foil < 1.0e-3) c_foil = 1.0e-3;
         {
             const float* x_v = (const float*)[c->bx contents];
             const float* y_v = (const float*)[c->by contents];
             const float* e_in = (const float*)[c->beta contents];
             float* e_ev = (float*)[c->bvlm_eta_eval contents];
-            double z_fl = f_zmax + 0.020;
-            double pad = 0.15;
+            double h0 = 0.25 * c_foil;
+            double h1 = 2.5 * h0;
+            double pad = 2.0 * c_foil;
             for (int32_t ix = 0; ix < c->Nx; ix++) {
                 double xi = (double)x_v[ix];
-                int in_x = (xi >= f_xmin - pad && xi <= f_xmax + pad);
+                double dx_out = 0.0;
+                if (xi < f_xmin) dx_out = f_xmin - xi;
+                else if (xi > f_xmax) dx_out = xi - f_xmax;
+                double wx = 0.0;
+                if (dx_out < pad) {
+                    double rx = dx_out / pad;
+                    wx = 1.0 - rx * rx * rx * (10.0 - 15.0 * rx + 6.0 * rx * rx);
+                }
                 for (int32_t iy = 0; iy < c->Ny; iy++) {
                     int32_t ij = ix * c->Ny + iy;
                     double ei = (double)e_in[ij];
-                    if (in_x && (double)y_v[iy] >= f_ymin - pad && (double)y_v[iy] <= f_ymax + pad) {
-                        double d = ei - z_fl;
-                        if (d < 0.030) {
-                            double w_s = 1.0 - (d > 0.0 ? d / 0.030 : 0.0);
-                            double e_soft = z_fl + 0.5 * (d + sqrt(d * d + 1.0e-4));
-                            ei = ei + w_s * (e_soft - ei);
+                    if (wx > 0.0) {
+                        double yi = (double)y_v[iy];
+                        double dy_out = 0.0;
+                        if (yi < f_ymin) dy_out = f_ymin - yi;
+                        else if (yi > f_ymax) dy_out = yi - f_ymax;
+                        if (dy_out < pad) {
+                            double d = ei - f_zmax;
+                            if (d < h1) {
+                                double ry = dy_out / pad;
+                                double wy = 1.0 - ry * ry * ry * (10.0 - 15.0 * ry + 6.0 * ry * ry);
+                                double f_d = h0;
+                                if (d > 0.0) {
+                                    double t = d / h1;
+                                    // Unique C^2 monotonic quintic joining (0, 0.4, 0, 0) to (1, 1, 1, 0)
+                                    f_d = h1 * (0.4 + t * t * t * (2.0 - 2.0 * t + 0.6 * t * t));
+                                }
+                                ei = ei + (wx * wy) * (f_d - d);
+                            }
                         }
                     }
                     e_ev[ij] = (float)ei;
                 }
             }
         }
-        ss_update_steady_wake(c);
+        ss_update_steady_wake(c, c_foil);
 
-        int32_t max_vlm_it = (c->vlm_iters > 2) ? c->vlm_iters : 12;
+        int32_t max_vlm_it = c->vlm_iters;
         float* g_in = (float*)malloc((size_t)c->NB * sizeof(float));
         float* r_prev = (float*)calloc((size_t)c->NB, sizeof(float));
         double omega_aitken = 0.65;
@@ -1192,7 +1225,8 @@ int hw_ss_eval_and_precond(
             if ((rc = ss_run_pcg(c, xG, U, c->bphiS_r))) { free(g_in); free(r_prev); return rc; }
             int was_valid = c->vlm_phi_valid;
             c->vlm_phi_valid = 1;
-            if (was_valid && r_inf <= 1.0e-5 * g_inf) break;
+            // Require `it >= 1` so warm-started calls always re-solve Gamma against the updated `phi_r`.
+            if (was_valid && it >= 1 && r_inf <= 1.0e-5 * g_inf) break;
         }
         free(g_in);
         free(r_prev);
@@ -1235,6 +1269,7 @@ int hw_ss_eval_and_precond(
             float pv = fs_vlm[4 * ij + 0];
             float wv = fs_vlm[4 * ij + 3];
             float dcol = (float)c->h + e_cur[ij];
+            if (dcol < 1.0e-6f) dcol = 1.0e-6f;
             int32_t base = ij * nz;
             for (int k = 1; k <= 4 && k < nz; k++) {
                 int32_t idx = base + (nz - 1 - k);
@@ -1434,8 +1469,10 @@ void hw_ss_get_fields(void* ptr, float* eta_out, float* phi_out) {
     HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
     if (eta_out) memcpy(eta_out, [c->beta contents], (size_t)c->NF * sizeof(float));
     if (phi_out) {
+        // When `has_vlm == 1`, `c->bphi` stores the smooth regular component `phi_r` everywhere
+        // including its top Dirichlet plane `bphiS_r = phiS - phi_v`, keeping `phi_out` continuous.
         memcpy(phi_out, [c->bphi contents], (size_t)c->N * sizeof(float));
-        const float* ps = (const float*)[c->bphiS contents];
+        const float* ps = (const float*)[(c->has_vlm ? c->bphiS_r : c->bphiS) contents];
         int32_t nzM1 = c->Nz - 1;
         for (int32_t ix = 0; ix < c->Nx; ix++) {
             for (int32_t iy = 0; iy < c->Ny; iy++) {
@@ -3278,6 +3315,8 @@ class MetalSurfaceSteadySolver:
         self.last_hyd = np.zeros(11, dtype=np.float64)
         self.last_wls_stats = np.zeros(3, dtype=np.int32)
         self.freeze_wp_mask = False
+        self._has_hull = bool(has_hull)
+        self._use_surface_forces = bool(use_surface_forces)
 
         A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_precond_data(x, y, sig, h, nu, U, upwind=upwind)
         self.sW = sW
@@ -3354,13 +3393,21 @@ class MetalSurfaceSteadySolver:
 
     def set_vlm_foil(
         self, panels_f32: np.ndarray | None, te_idx: np.ndarray | None,
-        wake_len: float = 3.0, wake_eps: float = 1e-3, vlm_iters: int = 2,
+        wake_len: float = 3.0, wake_eps: float = 1e-3, vlm_iters: int = 12,
     ):
         if panels_f32 is None or te_idx is None or len(panels_f32) == 0 or len(te_idx) == 0:
             self.lib.hw_ss_set_vlm_foil(
                 self.ptr, 0, None, 0, None, float(wake_len), float(wake_eps), int(vlm_iters),
             )
             return
+        if self._has_hull and not self._use_surface_forces:
+            import warnings
+            warnings.warn(
+                "VLM potential-split hull forces include u_v only in surface+WLS mode "
+                "(use_surface_forces=True); cut-cell k_frc_run evaluates phi_r only.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         pf = np.ascontiguousarray(panels_f32, dtype=np.float32)
         ti = np.ascontiguousarray(te_idx, dtype=np.int32)
         self.lib.hw_ss_set_vlm_foil(

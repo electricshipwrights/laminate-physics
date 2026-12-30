@@ -665,7 +665,6 @@ def solve_coupled_catamaran_2dof(
     vcg_tow_arm: float,
     s_wet_0: float = 1.920,
     k1_cat: float = 1.353,
-    vlm_lib: VlmKernelLib | None = None,
     hv_params: dict | None = None,
     nu_water: float = 1.09e-6,
     u_init: np.ndarray | None = None,
@@ -934,7 +933,7 @@ def solve_coupled_catamaran_2dof(
     }
 
 
-def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.CDLL) -> dict:
+def run_catamaran_hull_vane_2026_suite(metal_lib: ctypes.CDLL) -> dict:
     print("\n" + "=" * 78)
     print("SUITE B: CATAMARAN HULL VANE (2026, ZENODO 18459868) COUPLED M6 + M7 EFD")
     print("=" * 78)
@@ -1026,7 +1025,7 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         r_hv3 = solve_coupled_catamaran_2dof(
             sol_3, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
             s_wet_0=S_cat, k1_cat=k1_cat,
-            vlm_lib=vlm_lib, hv_params=hv_matrix["HV3"], u_init=r_hv0["u_sol"],
+            hv_params=hv_matrix["HV3"], u_init=r_hv0["u_sol"],
             max_outer=3, maxiter_inner=22, mixing=0.55 if fn < 0.65 else 0.45,
         )
         sol_3.close()
@@ -1040,7 +1039,7 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         r_hv7 = solve_coupled_catamaran_2dof(
             sol_7, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
             s_wet_0=S_cat, k1_cat=k1_cat,
-            vlm_lib=vlm_lib, hv_params=hv_matrix["HV7"], u_init=r_hv3["u_sol"],
+            hv_params=hv_matrix["HV7"], u_init=r_hv3["u_sol"],
             max_outer=3, maxiter_inner=26, mixing=0.50 if fn < 0.65 else 0.45,
         )
         sol_7.close()
@@ -1097,7 +1096,7 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
         rc = solve_coupled_catamaran_2dof(
             sol_c, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
             s_wet_0=S_cat, k1_cat=k1_cat,
-            vlm_lib=vlm_lib, hv_params=hvp, u_init=u_start,
+            hv_params=hvp, u_init=u_start,
             max_outer=3, maxiter_inner=22, mixing=0.55,
         )
         if hvp["alpha_deg"] < 1.0:
@@ -1138,7 +1137,7 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     assert all(d < 0.0 for d in drt_hv14), f"Expected wave-hump drag reduction (< 0%) for HV1-HV4, got {drt_hv14}"
     # 3. Speed-regime sign transitions & group ranking parity:
     #    - HV1-HV4 outperform over-trimmed high-AoA HV5-HV8 at the wave hump (Fn = 0.457)
-    #    - HV3 retains drag reduction (< 0%) and outperforms HV7 at the secondary hump (Fn = 0.588)
+    #    - HV3 stays near the resistance crossover (< +3%) and outperforms HV7 at the secondary hump (Fn = 0.588)
     #    - Both HV3 and HV7 incur foil drag penalty (> 0%) with HV7 > HV3 at high speed (Fn = 0.718, 0.784)
     assert float(np.mean(drt_hv14)) < float(np.mean(drt_hv58)), (
         f"Expected HV1-HV4 mean dRt% ({np.mean(drt_hv14):.2f}%) < HV5-HV8 ({np.mean(drt_hv58):.2f}%) at Fn=0.457"
@@ -1179,12 +1178,12 @@ def main() -> int:
     lam_bin = find_lam_bin(ROOT)
     out = {}
     with tempfile.TemporaryDirectory(prefix="val_hw_foiling_efd_") as td:
-        vlm_lib = VlmKernelLib(lam_bin, td)
         if "wadlin" in suites:
+            vlm_lib = VlmKernelLib(lam_bin, td)
             out["wadlin_1955"] = run_wadlin_1955_suite(vlm_lib)
         if "hullvane" in suites:
             metal_lib = build_metal_surface_lib(lam_bin, args.build_dir)
-            out["catamaran_hull_vane_2026"] = run_catamaran_hull_vane_2026_suite(vlm_lib, metal_lib)
+            out["catamaran_hull_vane_2026"] = run_catamaran_hull_vane_2026_suite(metal_lib)
 
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as f:
