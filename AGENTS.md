@@ -1,10 +1,10 @@
 # Laminate Physics — Contributor & Agent Guide
 
-This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and `.lamp` studio plugins, an 11-crate Rust runtime & unified `lamx` CLI (`crates/`), and ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
+This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and an 11-crate Rust runtime & unified `lamx` CLI (`crates/`), along with ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
 
 ## Preferred vs. Superseded Solvers & Internal Techniques
 
-New features, benchmarks, demos, and optimization workflows MUST build on the **Preferred** pipelines and kernels below. **Superseded** solvers live under `archive/` (excluded from Bazel via `.bazelignore` and from `//:studio_lamps`). **Superseded internal kernels** remain in active `.lay` files solely for golden parity oracles and legacy regression baselines—do not add new callers to them.
+New features, benchmarks, demos, and optimization workflows MUST build on the **Preferred** pipelines and kernels below. **Superseded** solvers live under `archive/` (excluded from Bazel via `.bazelignore`). **Superseded internal kernels** remain in active `.lay` files solely for golden parity oracles and legacy regression baselines—do not add new callers to them.
 
 ### Archived Solver Packages (`archive/`)
 
@@ -31,7 +31,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 ### Active Solver Selection Quick Map
 
 - **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 41 `workflow.toml` ops across 11 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 11 native Rust `lamx validate` suites)
-- **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `lam_cad` (`cad_import.lamp` native Swift STEP/IGES/3DM importer, `hull_cad.lay`, `prop_cad.lay`; `swift test --package-path lam_cad`)
+- **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `crates/lam-cad` (`lamx cad import` native Rust STEP/IGES/3DM importer; `bazel test //crates/lam-cad:lam_cad_test`) and `lam_cad` (`hull_cad.lay`, `prop_cad.lay`)
 - **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling,_td}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
@@ -45,8 +45,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 - **Build graph sync:** Run `python3 bazel/check_build_sync.py` (or `bazel test //bazel:build_graph_sync_test`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
 - **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `python3 bazel/check_verification_coverage.py` (enforces active kernel coverage, `@grad` CI coverage, and strong-sense specs).
 - **Automated V&V scorecard (PR #205):** Run `python3 scripts/scorecard.py check` to verify scorecard schema/staleness, and regenerate `validation/SCORECARD.md` via `python3 scripts/scorecard.py render` after recording new suite runs.
-- **Rust CLI & crates (`crates/`):** Run `bazel test -c opt --config=rust //...` after Rust changes, and keep `crates/lamx/SKILL.md` and `docs/lamx.html` synchronized whenever `lamx` CLI commands, flags, or `workflow.toml` ops change.
-- **Plugin guides:** Every bundle in `//:studio_lamps` ships its sibling `<pkg>/<name>.guide.md` inside the `.lamp` as `guide.md`; Lam Studio's `describe_solver` shows it to MCP agents, and it is the only documentation they get. Whenever you add, rename, or remove a kernel, or change a kernel's inputs, buffer layouts, units, or conventions, update the guide in the same change and run `python3 bazel/check_lamp_guides.py` (or `bazel test //bazel:lamp_guides_test`). After changing a worked example or the behaviour it checks, also execute it: `bazel build //:studio_lamps && python3 bazel/check_lamp_guides.py --run --lam-stage /path/to/lam-stage <bundle>`. Format reference: `lam_hydro/hydrostatics.guide.md`.
+- **Rust CLI & crates (`crates/`):** Run `bazel test -c opt --config=rust //...` after Rust changes, and keep `crates/lamx/SKILL.md`, `lamx guide`, and `docs/lamx.html` synchronized whenever `lamx` CLI commands, flags, or `workflow.toml` ops change.
 - **Metal shader snapshots:** Whenever any `.lam` or `.lay` file in a snapshotted corpus changes (including comments), regenerate with the CI-pinned `lam` compiler from `laminate.toml` (`python3 scripts/regen_metal_snapshots.py`) and verify `python3 scripts/regen_metal_snapshots.py --check`.
 - **Docs parity:** Keep `docs/SOLVERS.md` and `docs/solvers.html` in exact 1-to-1 symbol parity, keep the hub cards in `docs/validation.html` synchronized with the 6 rung pages in `docs/validation/*.html`, and keep `docs/hydro-architecture.html` synchronized whenever shared `stdlib` layers or multi-fidelity HullWave→VOF / Stage-2 hybrid pipelines change.
 - **Calibration vs. Blind Validation independence:** Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4), every empirical dataset in `validation/literature/` and every empirical suite in `scripts/scorecard_suites.py` is classified as `calibration_dev` or `blind_validation` in `validation/CALIBRATION_MANIFEST.json` / `.md` (audited by `python3 scripts/scorecard.py check`). **Never tune solver constants, closure switches, wall-function caps, GCIBM smoothing widths, transom thresholds, or grid placements against `blind_validation` benchmarks.** If a `blind_validation` case is ever used for parameter tuning, it MUST be permanently reclassified to `calibration_dev` in `validation/CALIBRATION_MANIFEST.json`, `validation/CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR.

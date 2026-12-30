@@ -4,12 +4,10 @@ Bazel test runner for Laminate corpora:
   - check:        `lam check -all -backend <backend> -corpus <lay> -problems <json>`
   - grad:         `lam check -all -grad -backend <backend>` + verifies all `@grad` kernels passed
   - compile_only: `lam stats` + per-kernel `lam compile` (for compiled backends)
-  - swift_verify: verifies a prebuilt `lam_swift_compile` directory emitted `.swift` outputs
 """
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import re
 import subprocess
@@ -118,10 +116,6 @@ def main() -> int:
     p_co.add_argument("--backend", default="vm")
     p_co.add_argument("--no-strict-perf", action="store_true", default=argparse.SUPPRESS)
 
-    p_sw = sub.add_parser("swift_verify")
-    p_sw.add_argument("--swift-dir", required=True)
-    p_sw.add_argument("--corpus", required=True)
-
     args = ap.parse_args()
     strict_perf = (not getattr(args, "no_strict_perf", False)) and _is_strict_perf_corpus(args.corpus)
 
@@ -204,17 +198,6 @@ def main() -> int:
                     )
                     if cp.returncode != 0:
                         return cp.returncode
-        return 0
-
-    if args.mode == "swift_verify":
-        if not os.path.isdir(args.swift_dir):
-            print(f"ERROR: Swift output dir missing for {args.corpus}: {args.swift_dir}", file=sys.stderr)
-            return 1
-        swift_files = sorted(glob.glob(os.path.join(args.swift_dir, "**", "*.swift"), recursive=True))
-        if not swift_files:
-            print(f"ERROR: No .swift files emitted for {args.corpus} in {args.swift_dir}", file=sys.stderr)
-            return 1
-        print(f"Verified Swift 6 codegen for {args.corpus}: {len(swift_files)} .swift file(s).")
         return 0
 
     return 2

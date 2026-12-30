@@ -51,9 +51,9 @@ jobs:
             exit 0
           fi
 
-          # Docs-only PRs (docs/** and *.md outside crates/) skip heavy C99/Rust/Swift/@grad jobs;
+          # Docs-only PRs (docs/** and *.md outside crates/) skip heavy C99/Rust/@grad jobs;
           # crates/** (including crates/lamx/SKILL.md, which is compile_data for lamx) always runs full CI.
-          # `build-audit` always runs to verify guides, build sync, coverage metadata, and scorecard consistency.
+          # `build-audit` always runs to verify build sync, coverage metadata, and scorecard consistency.
           changed_code=$(git diff --name-only "${PR_BASE_SHA}...HEAD" | awk '!/^(docs\/|.*\.md$)/ || /^crates\//' || true)
           if [ -n "${changed_code}" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -63,7 +63,7 @@ jobs:
           fi
 
   build-audit:
-    name: Build sync, guides, coverage, scorecard & @grad matrix audit
+    name: Build sync, coverage, scorecard & @grad matrix audit
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -76,9 +76,9 @@ jobs:
           upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: audit
 
-      - name: Verify Bazel build-graph sync, lamp guides, verification coverage, scorecard & @grad CI matrix
+      - name: Verify Bazel build-graph sync, verification coverage, scorecard & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test //bazel:verification_coverage_test //scripts:check_fixtures_registry_test
+          bazel test //bazel:build_graph_sync_test //bazel:verification_coverage_test //scripts:check_fixtures_registry_test
           python3 scripts/scorecard.py check
           # Informational: suites whose inputs changed since they were measured (re-measuring needs Apple Metal).
           python3 scripts/scorecard.py stale
@@ -132,24 +132,6 @@ jobs:
 
       - name: Run primal VM + C99 checks (${{ matrix.shard }})
         run: bazel test --test_tag_filters=c99,-focused,-validation,-c-emu,-metal ${{ matrix.targets }}
-
-  swift:
-    name: Swift 6 bindings codegen
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/setup-bazel
-        with:
-          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          upload-cache: ${{ needs.changes.outputs.upload_cache }}
-          cache-scope: swift
-
-      - name: Compile Swift 6 + Metal bindings for all active corpora
-        run: bazel test --config=swift //...
 
   rust:
     name: "Rust (${{ matrix.shard }})"
@@ -310,17 +292,3 @@ jobs:
 
       - name: Run all focused scripts/test_*.py suites
         run: bazel test --config=focused //...
-
-  cad-import:
-    name: CAD import plugin (Swift unit tests)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    # Pinned toolchain: the Swift 6.0 compiler fails on the test target ("circular reference").
-    container: swift:6.2-noble
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build and test the STEP / IGES / Rhino 3DM readers, tessellator and plugin ABI
-        run: swift test --package-path lam_cad

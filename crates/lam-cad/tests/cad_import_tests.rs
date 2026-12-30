@@ -21,8 +21,8 @@ use lam_cad::{
 
 fn fixture(name: &str) -> Vec<u8> {
     let candidates = [
-        PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures").join(name),
-        PathBuf::from("../../lam_cad/Tests/CadImportTests/Fixtures").join(name),
+        PathBuf::from("lam_cad/fixtures").join(name),
+        PathBuf::from("../../lam_cad/fixtures").join(name),
     ];
     for p in &candidates {
         if let Ok(bytes) = fs::read(p) {

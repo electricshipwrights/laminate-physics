@@ -1,5 +1,3 @@
 # Archived (superseded) solver packages are kept for historical reference only
-# and excluded from Bazel `//...`, CI, and `//:studio_lamps`.
+# and excluded from Bazel `//...` and CI.
 archive
-# SwiftPM build directory of the native CAD import plugin.
-lam_cad/.build

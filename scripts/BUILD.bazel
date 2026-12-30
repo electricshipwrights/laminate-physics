@@ -86,28 +86,6 @@ lam_py_test(
     tags = ["focused", "c99"],
 )
 
-# Native Swift plugin (macOS only): cad_import.lamp end to end through the .lamp ABI, and its
-# triangles into sdf_mesh_bake.lamp.
-lam_py_test(
-    name = "test_cad_import_lamp",
-    script = "test_cad_import_lamp.py",
-    script_args = [
-        "--cad-lamp=lam_cad/cad_import.lamp",
-        "--bake-lamp=lam_sdf_brick/sdf_mesh_bake.lamp",
-        "--fixtures=lam_cad/Tests/CadImportTests/Fixtures",
-    ],
-    data = [
-        ":all_scripts",
-        "//lam_cad:cad_import_lamp",
-        "//lam_cad:fixtures",
-        "//lam_sdf_brick:sdf_mesh_bake_lamp",
-    ],
-    needs_lam = False,
-    size = "small",
-    tags = ["local_only", "metal"],
-    target_compatible_with = ["@platforms//os:macos"],
-)
-
 lam_py_test(
     name = "test_p2_7_cache_and_wake",
     script = "test_p2_7_cache_and_wake.py",

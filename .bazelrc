@@ -1,6 +1,6 @@
 # Shared content-addressed caches across all git worktrees.
 # Each worktree keeps an isolated Bazel output base (no server lock contention)
-# while sharing compiled kernels, Swift bindings, and test results via disk cache.
+# while sharing compiled kernels and test results via disk cache.
 common --disk_cache=~/.cache/laminate-physics-bazel/disk-cache
 common --repository_cache=~/.cache/laminate-physics-bazel/repo-cache
 
@@ -14,7 +14,7 @@ test --build_tests_only
 #   bazel test --repo_env=LAM_BIN=/path/to/lam //...
 
 # Tag-based test presets
-# Fast regression-stability CI tier (golden fixtures, build/guide/coverage audits, focused unit tests; no GPU)
+# Fast regression-stability CI tier (golden fixtures, build/coverage audits, focused unit tests; no GPU)
 test:regression --test_tag_filters=fast,-slow,-metal
 test:fast --test_tag_filters=fast,-slow,-metal
 test:vm --test_tag_filters=vm
@@ -22,7 +22,6 @@ test:primal --test_tag_filters=primal,-metal
 test:c99 --test_tag_filters=c99
 test:metal --test_tag_filters=metal
 test:grad --test_tag_filters=grad,-slow
-test:swift --test_tag_filters=swift
 test:rust --test_tag_filters=rust,-metal
 test:focused --test_tag_filters=focused,-slow
 # Algorithm-verification & validation Bazel suites (C99 exact/analytic/oracle verification; see validation/verification/)

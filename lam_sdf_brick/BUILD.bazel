@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "build_sync_srcs",
-    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]) + glob(["*.guide.md", "*.guide.data.json"], allow_empty = True),
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
     visibility = ["//bazel:__pkg__"],
 )
 
@@ -31,6 +31,7 @@ lam_corpus(
         "//stdlib:vec",
     ],
     compile_only = True,
+    has_lamp = True,
 )
 
 lam_corpus(

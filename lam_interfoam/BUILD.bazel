@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "build_sync_srcs",
-    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]) + glob(["*.guide.md", "*.guide.data.json"], allow_empty = True),
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
     visibility = ["//bazel:__pkg__"],
 )
 
@@ -27,7 +27,6 @@ lam_corpus(
     vm_size = "medium",
     c_size = "large",
     c_timeout = "eternal",  # 650-725 s uncached on CI, too close to the 900 s "long" limit
-    lamp_metallib = "off",
 )
 
 # Prebuilt C99 pipelines & kernels for focused interFoam tests

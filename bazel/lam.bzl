@@ -71,70 +71,12 @@ lam_library = rule(
 )
 
 # ---------------------------------------------------------------------------
-# 2. lam_swift_compile (build action -> cached TreeArtifact)
-# ---------------------------------------------------------------------------
-
-def _lam_swift_compile_impl(ctx):
-    out_dir = ctx.actions.declare_directory(ctx.label.name + "_out")
-    lam_bin = ctx.executable._lam
-    corpus = ctx.file.corpus
-    inputs = depset(
-        direct = [ctx.file._laminate_toml, corpus],
-        transitive = [_collect_lam_srcs(ctx.attr.deps)],
-    )
-    ctx.actions.run(
-        executable = lam_bin,
-        arguments = ["compile", "-target", "swift", corpus.path, "-out", out_dir.path],
-        inputs = inputs,
-        outputs = [out_dir],
-        use_default_shell_env = True,
-        mnemonic = "LamSwiftCompile",
-        progress_message = "Compiling Swift 6 Metal bindings for %s" % corpus.short_path,
-    )
-    return [DefaultInfo(files = depset([out_dir]))]
-
-lam_swift_compile = rule(
-    implementation = _lam_swift_compile_impl,
-    attrs = {
-        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
-        "deps": attr.label_list(providers = [LamLibraryInfo]),
-        "_lam": attr.label(
-            default = Label("@lam_compiler//:lam"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
-        "_laminate_toml": attr.label(
-            default = Label("//:laminate.toml"),
-            allow_single_file = True,
-        ),
-        "_host_fingerprint": attr.label(
-            default = Label("@lam_host_toolchain//:fingerprint.txt"),
-            allow_single_file = True,
-        ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
-    },
-)
-
-# ---------------------------------------------------------------------------
-# 2b. lam_lamp_compile (build action -> cached .lamp plugin TreeArtifact)
+# 2. lam_lamp_compile (build action -> cached .lamp plugin TreeArtifact)
 # ---------------------------------------------------------------------------
 
 def _lam_lamp_compile_impl(ctx):
     bundle_name = ctx.attr.bundle_name or ctx.label.name
-    guide = ctx.file.guide
-
-    # The shipped bundle is always `<pkg>/<bundle>.lamp`. With a guide, kernels compile into a private tree and a
-    # second, cheap action adds `guide.md`, so editing the guide never recompiles the kernels.
-    if guide:
-        out_dir = ctx.actions.declare_directory("_%s_kernels/%s.lamp" % (ctx.label.name, bundle_name))
-    else:
-        out_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
+    out_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
     lam_bin = ctx.executable._lam
     corpus = ctx.file.corpus
     inputs = depset(
@@ -167,30 +109,13 @@ def _lam_lamp_compile_impl(ctx):
             ctx.attr.metallib,
         ),
     )
-    if not guide:
-        return [DefaultInfo(files = depset([out_dir]))]
-
-    bundle_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
-    ctx.actions.run_shell(
-        inputs = [out_dir, guide],
-        outputs = [bundle_dir],
-        arguments = [out_dir.path, guide.path, bundle_dir.path],
-        # -L: sandboxed inputs are symlinks, and the bundle must hold real files so it can be copied into Lam Studio.app.
-        command = 'set -eu; mkdir -p "$3"; cp -RL "$1"/. "$3"/; cp -fL "$2" "$3"/guide.md',
-        mnemonic = "LamLampGuide",
-        progress_message = "Adding guide.md to %s.lamp" % bundle_name,
-    )
-    return [DefaultInfo(files = depset([bundle_dir]))]
+    return [DefaultInfo(files = depset([out_dir]))]
 
 lam_lamp_compile = rule(
     implementation = _lam_lamp_compile_impl,
     attrs = {
         "bundle_name": attr.string(default = ""),
         "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
-        "guide": attr.label(
-            allow_single_file = [".md"],
-            doc = "Agent-facing guide, shipped in the bundle as `guide.md` and served by Lam Studio's `describe_solver`.",
-        ),
         "deps": attr.label_list(providers = [LamLibraryInfo]),
         "metallib": attr.string(default = "auto", values = ["auto", "require", "off"]),
         "gomemlimit": attr.string(default = "5GiB"),
@@ -212,7 +137,7 @@ lam_lamp_compile = rule(
 )
 
 # ---------------------------------------------------------------------------
-# 2c. lam_rust_codegen & lam_rust_native_lib (hermetic Rust + C99/Metal rules)
+# 2b. lam_rust_codegen & lam_rust_native_lib (hermetic Rust + C99/Metal rules)
 # ---------------------------------------------------------------------------
 
 LamRustGenInfo = provider(
@@ -830,53 +755,6 @@ lam_compile_only_test = rule(
     },
 )
 
-def _lam_swift_test_impl(ctx):
-    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
-    runner = ctx.file._runner
-    corpus = ctx.file.corpus
-    swift_files = ctx.files.swift_dir
-    if len(swift_files) != 1:
-        fail("swift_dir must produce exactly one output directory")
-    swift_dir = swift_files[0]
-
-    _write_runfiles_launcher(ctx, exe, [
-        'exec "$WS/{py}" {runner} swift_verify --swift-dir {sdir} --corpus {corpus}'.format(
-            py = ctx.executable._python3.short_path,
-            runner = _shell_quote(runner.short_path),
-            sdir = _shell_quote(swift_dir.short_path),
-            corpus = _shell_quote(corpus.short_path),
-        ),
-    ])
-
-    runfiles_depset = depset(direct = [ctx.file._host_fingerprint, ctx.executable._python3, runner, corpus, swift_dir])
-    return [DefaultInfo(
-        executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
-    )]
-
-lam_swift_test = rule(
-    implementation = _lam_swift_test_impl,
-    test = True,
-    attrs = {
-        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
-        "swift_dir": attr.label(mandatory = True),
-        "_runner": attr.label(
-            default = Label("//bazel:lam_test_runner.py"),
-            allow_single_file = True,
-        ),
-        "_host_fingerprint": attr.label(
-            default = Label("@lam_host_toolchain//:fingerprint.txt"),
-            allow_single_file = True,
-        ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
-    },
-)
-
 # ---------------------------------------------------------------------------
 # 5. lam_py_test & lam_py_binary (with automatic LAM_BIN & LAM_PREBUILT_MANIFEST)
 # ---------------------------------------------------------------------------
@@ -1024,13 +902,10 @@ def lam_corpus(
         grad_size = "large",
         c_timeout = "moderate",
         grad_timeout = "long",
+        has_lamp = False,
         lamp_metallib = "auto",
         extra_tags = []):
-    """Declares a Laminate corpus library and its VM, C99, Metal, @grad, Swift, and `.lamp` plugin targets.
-
-    A sibling `<lay stem>.guide.md` is picked up automatically and shipped inside the `.lamp` plugin as `guide.md`.
-    `bazel/check_lamp_guides.py` requires one for every bundle in `//:studio_lamps`.
-    """
+    """Declares a Laminate corpus library and its VM, C99, Metal, @grad, Rust, and optional `.lamp` targets."""
     srcs = [lay] + ([lam] if lam else [])
     lib_name = name + "_lib"
 
@@ -1123,35 +998,17 @@ def lam_corpus(
                 timeout = grad_timeout,
             )
 
-    lam_swift_compile(
-        name = name + "_swift",
-        corpus = lay,
-        deps = [":" + lib_name],
-        visibility = ["//visibility:public"],
-    )
-    lam_swift_test(
-        name = name + "_swift_test",
-        corpus = lay,
-        swift_dir = ":" + name + "_swift",
-        tags = ["swift"] + extra_tags,
-        size = "small",
-    )
-    lay_file = lay[1:] if lay.startswith(":") else lay
-    guides = [] if "//" in lay_file else native.glob(
-        [lay_file[:-len(".lay")] + ".guide.md"],
-        allow_empty = True,
-    )
-    lam_lamp_compile(
-        name = name + "_lamp",
-        bundle_name = name,
-        corpus = lay,
-        guide = guides[0] if guides else None,
-        deps = [":" + lib_name],
-        metallib = lamp_metallib,
-        tags = ["manual"] + extra_tags,
-        target_compatible_with = ["@platforms//os:macos"],
-        visibility = ["//visibility:public"],
-    )
+    if has_lamp:
+        lam_lamp_compile(
+            name = name + "_lamp",
+            bundle_name = name,
+            corpus = lay,
+            deps = [":" + lib_name],
+            metallib = lamp_metallib,
+            tags = ["manual"] + extra_tags,
+            target_compatible_with = ["@platforms//os:macos"],
+            visibility = ["//visibility:public"],
+        )
 
     rust_crate_stem = name.replace("-", "_")
     lam_rust_codegen(
