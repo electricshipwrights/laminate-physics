@@ -970,9 +970,9 @@ typedef struct {
     int32_t vlm_am_image_mode, vlm_enable_gammadot, vlm_has_gamma_prev, vlm_has_stage0;
     double vlm_wake_eps, vlm_t_prev, vlm_t_stage0;
     double vlm_vG_prev[3], vlm_omega_prev[3], vlm_vG_stage0[3], vlm_omega_stage0[3];
-    float *vlm_gamma_prev, *vlm_gamma_stage0;
+    float *vlm_gamma_prev, *vlm_gamma_stage0, *vlm_gam_it_prev, *vlm_gam_r_prev;
     id<MTLBuffer> bvlm_panels, bvlm_wpanels, bvlm_te_idx, bvlm_wake, bvlm_wake_tmp;
-    id<MTLBuffer> bvlm_wake_zero, bvlm_uext_zero, bvlm_gamma_acc;
+    id<MTLBuffer> bvlm_wake_zero, bvlm_uext_zero, bvlm_gamma_acc, bvlm_gamma_stage0_buf;
     id<MTLBuffer> bvlm_gamma, bvlm_gammadot, bvlm_uext, bvlm_pts, bvlm_am, bvlm_fs, bvlm_crhs, bphiS_r;
     id<MTLBuffer> bvlm_qpts, bvlm_qfld;
     int32_t *vlm_qmap;
@@ -1359,11 +1359,13 @@ void hw_sc_destroy(void* ptr) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
     free(c->eta0); free(c->phiS0); free(c->phi_top4_save); free(c->vlm_qmap); free(c->wave_comps);
     free(c->vlm_gamma_prev); free(c->vlm_gamma_stage0);
+    free(c->vlm_gam_it_prev); free(c->vlm_gam_r_prev);
     for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
     c->bwaves = nil; c->bitgt_out = nil;
     c->bvlm_panels = nil; c->bvlm_wpanels = nil; c->bvlm_te_idx = nil;
     c->bvlm_wake = nil; c->bvlm_wake_tmp = nil; c->bvlm_gamma = nil;
     c->bvlm_wake_zero = nil; c->bvlm_uext_zero = nil; c->bvlm_gamma_acc = nil;
+    c->bvlm_gamma_stage0_buf = nil;
     c->bvlm_gammadot = nil; c->bvlm_uext = nil; c->bvlm_pts = nil;
     c->bvlm_am = nil; c->bvlm_fs = nil; c->bvlm_crhs = nil; c->bphiS_r = nil;
     c->bvlm_qpts = nil; c->bvlm_qfld = nil;
@@ -1460,21 +1462,27 @@ void hw_sc_set_vlm_foil(
     c->vlm_has_gamma_prev = 0;
     c->vlm_has_stage0 = 0;
     c->vlm_wake_eps = (wake_eps > 0.0) ? wake_eps : 1e-3;
-    c->vlm_iters = (vlm_iters > 0) ? vlm_iters : 2;
+    c->vlm_iters = (vlm_iters > 0) ? vlm_iters : 6;
     free(c->vlm_gamma_prev); c->vlm_gamma_prev = NULL;
     free(c->vlm_gamma_stage0); c->vlm_gamma_stage0 = NULL;
+    free(c->vlm_gam_it_prev); c->vlm_gam_it_prev = NULL;
+    free(c->vlm_gam_r_prev); c->vlm_gam_r_prev = NULL;
     if (!c->has_vlm) return;
 
     c->vlm_gamma_prev   = (float*)calloc((size_t)NB, 4u);
     c->vlm_gamma_stage0 = (float*)calloc((size_t)NB, 4u);
+    c->vlm_gam_it_prev  = (float*)calloc((size_t)NB, 4u);
+    c->vlm_gam_r_prev   = (float*)calloc((size_t)NB, 4u);
     c->bvlm_panels    = mk_buf_copy(panels_f32, (size_t)NB * 24u * 4u);
     c->bvlm_wpanels   = mk_buf((size_t)NB * 23u * 4u);
     c->bvlm_te_idx    = mk_buf_copy(te_idx, (size_t)NS * 4u);
     c->bvlm_wake      = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake contents], 0, (size_t)c->NW * 14u * 4u);
     c->bvlm_wake_tmp  = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake_tmp contents], 0, (size_t)c->NW * 14u * 4u);
-    c->bvlm_wake_zero = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake_zero contents], 0, (size_t)c->NW * 14u * 4u);
+    // 1-ring zero buffer avoids O(NW^2) zero-wake dedup scan during g_acc evaluation
+    c->bvlm_wake_zero = mk_buf(14u * 4u);                 memset([c->bvlm_wake_zero contents], 0, 14u * 4u);
     c->bvlm_uext_zero = mk_buf((size_t)NB * 3u * 4u);     memset([c->bvlm_uext_zero contents], 0, (size_t)NB * 3u * 4u);
     c->bvlm_gamma_acc = mk_buf((size_t)NB * 4u);          memset([c->bvlm_gamma_acc contents], 0, (size_t)NB * 4u);
+    c->bvlm_gamma_stage0_buf = mk_buf((size_t)NB * 4u);   memset([c->bvlm_gamma_stage0_buf contents], 0, (size_t)NB * 4u);
     c->bvlm_gamma     = mk_buf((size_t)NB * 4u); memset([c->bvlm_gamma contents], 0, (size_t)NB * 4u);
     c->bvlm_gammadot  = mk_buf((size_t)NB * 4u); memset([c->bvlm_gammadot contents], 0, (size_t)NB * 4u);
     c->bvlm_uext      = mk_buf((size_t)NB * 3u * 4u); memset([c->bvlm_uext contents], 0, (size_t)NB * 3u * 4u);
@@ -1492,6 +1500,10 @@ void hw_sc_set_vlm_options(void* ptr, int32_t am_image_mode, int32_t enable_gamm
     c->vlm_enable_gammadot = enable_gammadot ? 1 : 0;
 }
 
+// Area-weighted bilinear free-surface elevation above a submerged VLM foil with local panel-scale
+// clearance guard checking all four vortex-ring corners `p0..p3` and collocation centers `xc`.
+// Assumes submerged foils (`max_z <= mean_eta`); if a panel broaches, clamps `z_img` slightly above
+// the highest corner so mirror images remain strictly non-singular.
 static double sc_vlm_mean_eta(const HwSurfCoupledCtx* c) {
     const float* xs = (const float*)[c->bx contents];
     const float* ys = (const float*)[c->by contents];
@@ -1499,33 +1511,58 @@ static double sc_vlm_mean_eta(const HwSurfCoupledCtx* c) {
     const float* pts = (const float*)[c->bvlm_pts contents];
     const float* wp = (const float*)[c->bvlm_wpanels contents];
     int32_t nx = c->Nx, ny = c->Ny;
-    double eta_sum = 0.0;
-    double max_z = -1e30;
+    double eta_wsum = 0.0;
+    double eta_usum = 0.0;
     double area_sum = 0.0;
+    double max_panel_area = 0.0;
+    double max_z = -1e30;
     for (int32_t k = 0; k < c->NB; k++) {
         double px = (double)pts[3*k + 0];
         double py = (double)pts[3*k + 1];
         double pz = (double)pts[3*k + 2];
         if (pz > max_z) max_z = pz;
-        area_sum += fabs((double)wp[23*k + 18]);
-        int32_t ix = 0;
-        while (ix + 1 < nx - 1 && (double)xs[ix + 1] < px) ix++;
-        int32_t iy = 0;
-        while (iy + 1 < ny - 1 && (double)ys[iy + 1] < py) iy++;
-        double dx = (double)xs[ix + 1] - (double)xs[ix];
-        double dy = (double)ys[iy + 1] - (double)ys[iy];
-        double tx = (dx > 1e-12) ? fmin(1.0, fmax(0.0, (px - (double)xs[ix]) / dx)) : 0.0;
-        double ty = (dy > 1e-12) ? fmin(1.0, fmax(0.0, (py - (double)ys[iy]) / dy)) : 0.0;
-        double e00 = (double)eta[ix * ny + iy];
-        double e10 = (double)eta[(ix + 1) * ny + iy];
-        double e01 = (double)eta[ix * ny + (iy + 1)];
-        double e11 = (double)eta[(ix + 1) * ny + (iy + 1)];
-        eta_sum += (1.0 - tx)*(1.0 - ty)*e00 + tx*(1.0 - ty)*e10 + (1.0 - tx)*ty*e01 + tx*ty*e11;
+        // Check all 4 vortex ring corners `p0..p3` (z components at offsets 2, 5, 8, 11)
+        for (int corner = 0; corner < 4; corner++) {
+            double cz = (double)wp[23*k + 3*corner + 2];
+            if (cz > max_z) max_z = cz;
+        }
+        double ak = fabs((double)wp[23*k + 18]);
+        if (ak > max_panel_area) max_panel_area = ak;
+        area_sum += ak;
+        double e_loc = 0.0;
+        if (nx >= 2 && ny >= 2) {
+            int32_t lo_x = 0, hi_x = nx - 2;
+            while (lo_x < hi_x) {
+                int32_t mid = (lo_x + hi_x + 1) >> 1;
+                if ((double)xs[mid] <= px) lo_x = mid;
+                else hi_x = mid - 1;
+            }
+            int32_t lo_y = 0, hi_y = ny - 2;
+            while (lo_y < hi_y) {
+                int32_t mid = (lo_y + hi_y + 1) >> 1;
+                if ((double)ys[mid] <= py) lo_y = mid;
+                else hi_y = mid - 1;
+            }
+            int32_t ix = lo_x, iy = lo_y;
+            double dx = (double)xs[ix + 1] - (double)xs[ix];
+            double dy = (double)ys[iy + 1] - (double)ys[iy];
+            double tx = (dx > 1e-12) ? fmin(1.0, fmax(0.0, (px - (double)xs[ix]) / dx)) : 0.0;
+            double ty = (dy > 1e-12) ? fmin(1.0, fmax(0.0, (py - (double)ys[iy]) / dy)) : 0.0;
+            double e00 = (double)eta[ix * ny + iy];
+            double e10 = (double)eta[(ix + 1) * ny + iy];
+            double e01 = (double)eta[ix * ny + (iy + 1)];
+            double e11 = (double)eta[(ix + 1) * ny + (iy + 1)];
+            e_loc = (1.0 - tx)*(1.0 - ty)*e00 + tx*(1.0 - ty)*e10 + (1.0 - tx)*ty*e01 + tx*ty*e11;
+        } else if (nx >= 1 && ny >= 1) {
+            e_loc = (double)eta[0];
+        }
+        eta_wsum += ak * e_loc;
+        eta_usum += e_loc;
     }
-    double mean_eta = (c->NB > 0) ? (eta_sum / (double)c->NB) : 0.0;
-    double l_est = sqrt(fmax(area_sum, 1e-8));
-    // Guard minimum clearance above highest panel so broaching panels cannot collide with mirror image
-    double z_min = max_z + 0.05 * l_est;
+    double mean_eta = (area_sum > 1e-12) ? (eta_wsum / area_sum) : ((c->NB > 0) ? (eta_usum / (double)c->NB) : 0.0);
+    // Local panel-size clearance (does not scale with sqrt(AR) on high-AR foils)
+    double h_panel = sqrt(fmax(max_panel_area, 1e-10));
+    double z_min = max_z + 0.05 * h_panel;
     return (mean_eta > z_min) ? mean_eta : z_min;
 }
 
@@ -1643,7 +1680,7 @@ void hw_sc_superpose_wave(void* ptr, double t, double s_frame) {
 
 static int sc_eval_stage(
     HwSurfCoupledCtx* c, const BodyState* st_in, double t, double U, double Udot, double s_frame,
-    int save_filled_y0,
+    int save_filled_y0, double vlm_stage_dt,
     float* k_eta_out, float* k_phiS_out, BodyState* k_body_out
 ) {
     void* dp = (__bridge void*)g_dev;
@@ -1755,6 +1792,7 @@ static int sc_eval_stage(
     }
 
     // 4. Velocity potential `phi` solve (or 2-way potential split `phi = phi_r + phi_v` when VLM foil enabled!)
+    id<MTLBuffer> vlm_wake_use = c->bvlm_wake;
     if (c->has_vlm) {
         int32_t d_xf[1] = { c->NB };
         double sc_xf[10] = {
@@ -1771,6 +1809,26 @@ static int sc_eval_stage(
             pts_v[3*k + 0] = wp_v[23*k + 12];
             pts_v[3*k + 1] = wp_v[23*k + 13];
             pts_v[3*k + 2] = wp_v[23*k + 14];
+        }
+
+        // For RK4 stages 2-4 (`vlm_stage_dt > 0`), advance a temporary scratch wake from the
+        // step-start `bvlm_wake` to `t0 + vlm_stage_dt` using Stage 1's `bvlm_gamma_stage0_buf`
+        // so the moving TE stays attached to the wake LE and wake-shedding `gammaDot_0` is
+        // captured consistently across all four RK4 stages.
+        if (vlm_stage_dt > 0.0 && c->vlm_has_stage0) {
+            int32_t d_wk[3] = { c->NB, c->NW, c->NS };
+            double sc_wk[9] = {
+                (double)c->vlm_head_row, (double)c->vlm_prev_row, (double)c->vlm_has_prev,
+                -U, 0.0, 0.0,
+                vlm_stage_dt, c->vlm_wake_eps, (double)c->NS
+            };
+            void* b_wk[5] = {
+                (__bridge void*)c->bvlm_wake, (__bridge void*)c->bvlm_wpanels,
+                (__bridge void*)c->bvlm_gamma_stage0_buf, (__bridge void*)c->bvlm_te_idx,
+                (__bridge void*)c->bvlm_wake_tmp
+            };
+            if ((rc = k_vlm_wk_run(dp, qp, d_wk, b_wk, sc_wk, NULL))) return 3805 + rc;
+            vlm_wake_use = c->bvlm_wake_tmp;
         }
 
         // Seed uExt from previously solved regular potential `phi_r` (which already contains
@@ -1790,7 +1848,11 @@ static int sc_eval_stage(
             sc_add_airy_vel_at_pts(c, t, s_frame, c->NB, pts_v, (float*)[c->bvlm_uext contents]);
         }
 
-        int32_t n_it = (c->vlm_iters > 0) ? c->vlm_iters : 2;
+        // Aitken-relaxed VLM <-> 3D sigma-grid `phi_r` fixed-point coupling: converges the
+        // free-surface reflection operator even at shallow submergence (`rho_img -> 1`) so
+        // `gam_cur` matches the `imageMode = +1` added-mass operator in `g_acc` / `A_foil`.
+        int32_t n_it = (c->vlm_iters > 8) ? c->vlm_iters : 8;
+        double omega_ait = 0.5;
         for (int32_t it = 0; it < n_it; it++) {
             int32_t d_gam[2] = { c->NB, c->NW };
             double sc_gam[11] = {
@@ -1800,15 +1862,58 @@ static int sc_eval_stage(
                 0.0, 0.0
             };
             void* b_gam[4] = {
-                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_wake,
+                (__bridge void*)c->bvlm_wpanels, (__bridge void*)vlm_wake_use,
                 (__bridge void*)c->bvlm_uext, (__bridge void*)c->bvlm_gamma
             };
             if ((rc = k_vlm_gam_run(dp, qp, d_gam, b_gam, sc_gam, NULL))) return 3820 + rc;
 
+            float* gam_p = (float*)[c->bvlm_gamma contents];
+            int converged = 0;
+            if (it > 0) {
+                double r_norm2 = 0.0, g_norm2 = 0.0, dr_norm2 = 0.0, rp_dot_dr = 0.0;
+                for (int32_t i = 0; i < c->NB; i++) {
+                    double g_raw = (double)gam_p[i];
+                    double g_old = (double)c->vlm_gam_it_prev[i];
+                    double r_k = g_raw - g_old;
+                    r_norm2 += r_k * r_k;
+                    g_norm2 += g_raw * g_raw;
+                    if (it >= 2) {
+                        double r_p = (double)c->vlm_gam_r_prev[i];
+                        double dr = r_k - r_p;
+                        dr_norm2 += dr * dr;
+                        rp_dot_dr += r_p * dr;
+                    }
+                }
+                double rel_r = sqrt(r_norm2) / fmax(sqrt(g_norm2), 1e-12);
+                if (rel_r < 1e-4) {
+                    converged = 1;
+                } else {
+                    if (it >= 2 && dr_norm2 > 1e-24) {
+                        double w_new = -omega_ait * rp_dot_dr / dr_norm2;
+                        if (w_new < 0.25) w_new = 0.25;
+                        if (w_new > 1.0) w_new = 1.0;
+                        omega_ait = w_new;
+                    } else {
+                        omega_ait = 0.5;
+                    }
+                    for (int32_t i = 0; i < c->NB; i++) {
+                        double g_old = (double)c->vlm_gam_it_prev[i];
+                        double r_k = (double)gam_p[i] - g_old;
+                        c->vlm_gam_r_prev[i] = (float)r_k;
+                        double g_mix = g_old + omega_ait * r_k;
+                        gam_p[i] = (float)g_mix;
+                        c->vlm_gam_it_prev[i] = (float)g_mix;
+                    }
+                }
+            } else {
+                memcpy(c->vlm_gam_it_prev, gam_p, (size_t)c->NB * 4u);
+            }
+            if (converged) break;
+
             int32_t d_efs[5] = { c->NB, c->NW, c->NF, c->Nx, c->Ny };
             double sc_efs[1] = { (double)c->Ny };
             void* b_efs[7] = {
-                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma, (__bridge void*)c->bvlm_wake,
+                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma, (__bridge void*)vlm_wake_use,
                 (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->beta, (__bridge void*)c->bvlm_fs
             };
             if ((rc = k_vlm_efs_run(dp, qp, d_efs, b_efs, sc_efs, NULL))) return 3830 + rc;
@@ -1850,7 +1955,7 @@ static int sc_eval_stage(
                 int32_t d_crhs[3] = { c->N, c->NB, c->NW };
                 void* b_crhs[5] = {
                     (__bridge void*)c->bcut, (__bridge void*)c->bvlm_wpanels,
-                    (__bridge void*)c->bvlm_gamma, (__bridge void*)c->bvlm_wake,
+                    (__bridge void*)c->bvlm_gamma, (__bridge void*)vlm_wake_use,
                     (__bridge void*)c->bvlm_crhs
                 };
                 if ((rc = k_vlm_crhs_run(dp, qp, d_crhs, b_crhs, NULL, NULL))) return 3840 + rc;
@@ -2212,7 +2317,7 @@ static int sc_eval_stage(
             double dOm[3] = { s.omega[0] - om_ref[0], s.omega[1] - om_ref[1], s.omega[2] - om_ref[2] };
             double dv_norm = fabs(dvG[0]) + fabs(dvG[1]) + fabs(dvG[2]) + fabs(dOm[0]) + fabs(dOm[1]) + fabs(dOm[2]);
             if (dv_norm > 1e-12) {
-                int32_t d_gacc[2] = { c->NB, c->NW };
+                int32_t d_gacc[2] = { c->NB, 1 };
                 double sc_gacc[11] = {
                     s.xG[0], s.xG[1], s.xG[2],
                     dvG[0], dvG[1], dvG[2],
@@ -2242,6 +2347,7 @@ static int sc_eval_stage(
             memcpy(c->vlm_vG_stage0, s.vG, 3 * sizeof(double));
             memcpy(c->vlm_omega_stage0, s.omega, 3 * sizeof(double));
             memcpy(c->vlm_gamma_stage0, gam_cur, (size_t)c->NB * 4u);
+            memcpy([c->bvlm_gamma_stage0_buf contents], gam_cur, (size_t)c->NB * 4u);
             c->vlm_has_stage0 = 1;
         }
 
@@ -2255,7 +2361,7 @@ static int sc_eval_stage(
         };
         void* b_vfrc[5] = {
             (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma,
-            (__bridge void*)c->bvlm_gammadot, (__bridge void*)c->bvlm_wake,
+            (__bridge void*)c->bvlm_gammadot, (__bridge void*)vlm_wake_use,
             (__bridge void*)c->bvlm_uext
         };
         if ((rc = k_vlm_frc_run(dp, qp, d_vfrc, b_vfrc, sc_vfrc, f_vlm))) return 7500 + rc;
@@ -2297,7 +2403,7 @@ int hw_sc_step(void* ptr, double dt, double t0, double U, double Udot, double s_
     BodyState kb[4], ys;
     int rc;
 
-    if ((rc = sc_eval_stage(c, &y0, t0, U, Udot, s_frame, 1, c->k_eta[0], c->k_phiS[0], &kb[0]))) return rc;
+    if ((rc = sc_eval_stage(c, &y0, t0, U, Udot, s_frame, 1, 0.0, c->k_eta[0], c->k_phiS[0], &kb[0]))) return rc;
 
     const double w_stage[3] = { 0.5, 0.5, 1.0 };
     const double t_off[3]   = { 0.5*dt, 0.5*dt, dt };
@@ -2316,7 +2422,7 @@ int hw_sc_step(void* ptr, double dt, double t0, double U, double Udot, double s_
         }
         for (int i = 0; i < 4; i++) ys.q[i] = y0.q[i] + w * kb[st - 1].q[i];
         quat_normalize(ys.q);
-        if ((rc = sc_eval_stage(c, &ys, t0 + t_off[st - 1], U, Udot, s_frame + U * t_off[st - 1], 0,
+        if ((rc = sc_eval_stage(c, &ys, t0 + t_off[st - 1], U, Udot, s_frame + U * t_off[st - 1], 0, t_off[st - 1],
                                 c->k_eta[st], c->k_phiS[st], &kb[st]))) return rc;
     }
 
