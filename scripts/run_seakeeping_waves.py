@@ -806,13 +806,19 @@ def eval_hull_geom_6dof_np(
 
     phi = eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
     fl = (bc > -1.125).astype(np.float64)
-    if eps_sdf <= 1e-9:
-        chi = (phi < 0.0).astype(np.float64) * fl
-        op_bin = np.where((fl <= 0.5) | (phi > 0.0), 1.0, 0.0)
-        return phi, chi, np.stack([op_bin, op_bin, op_bin], axis=-1)
-
-    sig = np.clip(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
-    chi = (sig * sig * (3.0 - 2.0 * sig)) * fl
+    # `eps_sdf <= 1e-4` selects the binary-voxel staircase comparison (`eval_sk6(1e-5)` in
+    # `benchmark_sdf_cutcell_vs_voxel`); standard cut-cell runs use `eps_sdf = 0.85 * dx`.
+    if eps_sdf <= 1e-4:
+        sig = np.clip(0.5 - phi / (2.0 * max(eps_sdf, 1e-9)), 0.0, 1.0)
+        chi = (sig * sig * (3.0 - 2.0 * sig)) * fl if eps_sdf > 1e-9 else (phi < 0.0).astype(np.float64) * fl
+        if eps_sdf <= 1e-9:
+            op_bin = np.where((fl <= 0.5) | (phi > 0.0), 1.0, 0.0)
+            return phi, chi, np.stack([op_bin, op_bin, op_bin], axis=-1)
+    else:
+        # Match `sk0SdfHullCellWithRot`: exact 3x3x3 sub-cell solid volume quadrature in the cut shell
+        # (`|phi| < 1.25 * dx`), eliminating the +1.8% convex-hull smoothstep buoyancy bias.
+        chi = np.zeros_like(phi, dtype=np.float64)
+        chi[(fl > 0.5) & (phi <= -1.25 * dx)] = 1.0
     open_xyz = np.ones(phi.shape + (3,), dtype=np.float64)
     open_xyz[(fl > 0.5) & (phi <= -1.25 * dx)] = 0.0
     shell = (fl > 0.5) & (np.abs(phi) < 1.25 * dx)
@@ -836,26 +842,37 @@ def eval_hull_geom_6dof_np(
             )
             acc[:, ax] += np.clip(0.5 + ph * (5.0 / dx), 0.0, 1.0)
         open_xyz[shell] = acc * 0.04
+        if eps_sdf > 1e-4:
+            # Mirror-paired iy summation (0, then (-1 + +1)) matching `sk0SdfHullCellWithRot`
+            # for bit-exact `0.000e+00` float64/float32 `y <-> -y` symmetry.
+            acc_c = np.zeros(xb_s.shape[0], dtype=np.float64)
+            inv3 = 1.0 / 3.0
+            for ix in (-1, 0, 1):
+                ox = ix * inv3
+                for iz in (-1, 0, 1):
+                    oz = iz * inv3
+                    ph0 = eval_hull_phi_body_np(
+                        xb_s + sx[0] * ox + sz[0] * oz,
+                        yb_s + sx[1] * ox + sz[1] * oz,
+                        zb_s + sx[2] * ox + sz[2] * oz,
+                        L_h, B_h, T_h, F_h, chine,
+                    )
+                    phm = eval_hull_phi_body_np(
+                        xb_s + sx[0] * ox - sy[0] * inv3 + sz[0] * oz,
+                        yb_s + sx[1] * ox - sy[1] * inv3 + sz[1] * oz,
+                        zb_s + sx[2] * ox - sy[2] * inv3 + sz[2] * oz,
+                        L_h, B_h, T_h, F_h, chine,
+                    )
+                    php = eval_hull_phi_body_np(
+                        xb_s + sx[0] * ox + sy[0] * inv3 + sz[0] * oz,
+                        yb_s + sx[1] * ox + sy[1] * inv3 + sz[1] * oz,
+                        zb_s + sx[2] * ox + sy[2] * inv3 + sz[2] * oz,
+                        L_h, B_h, T_h, F_h, chine,
+                    )
+                    acc_c += np.clip(0.5 - ph0 * (3.0 / dx), 0.0, 1.0)
+                    acc_c += np.clip(0.5 - phm * (3.0 / dx), 0.0, 1.0) + np.clip(0.5 - php * (3.0 / dx), 0.0, 1.0)
+            chi[shell] = acc_c * (1.0 / 27.0)
     return phi, chi, open_xyz
-
-
-def eval_hull_chi_6dof_np(
-    x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf,
-    x_cg=0.0, y_cg=0.0, z_cg=0.0, roll=0.0, pitch=0.0, yaw=0.0,
-):
-    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
-    r1, r2, r3 = oracle.quat_to_rot_transpose(qw, qx, qy, qz)
-    dx_r = x - x_cg
-    dy_r = y - y_cg
-    dz_r = z - z_cg
-    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
-    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
-    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
-    phi = eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
-    if eps_sdf <= 1e-9:
-        return (phi < 0.0).astype(np.float64)
-    sig = np.clip(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
-    return sig * sig * (3.0 - 2.0 * sig)
 
 
 def build_initial_tank_buffer(
