@@ -1619,7 +1619,6 @@ EXCLUDED: dict[str, str] = {
     "validate_wave_ib.py": "archived solver (archive/lam_wave_ib)",
     "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
     "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
-    "run_interfoam_hydrofoil.py": "throughput showcase with no reference data",
     "run_interfoam_ventilation.py": "throughput showcase with no reference data",
 }
 
