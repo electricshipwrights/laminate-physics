@@ -295,13 +295,29 @@ def test_s1_zero_ulp_parity(lib: StretchedCsfLib):
     cz, wz = make_graded_axis(dims[2], 0.64, 2.5)
     alpha = make_sphere_alpha_stretched(cx, wx, cy, wy, cz, wz, 0.18, (0.40, 0.36, 0.32))
     _, _, Z = np.meshgrid(cx, cy, cz, indexing="ij")
+    X, Y, _ = np.meshgrid(cx, cy, cz, indexing="ij")
+    # Exercise ALL boundary types in S1: solid floor (bc=-1), open atmosphere (bc=-2),
+    # inlet sponge (bc>0), and immersed SDF body (phi<=0) with closed cut faces!
+    bc = np.zeros(dims, dtype=np.float64)
+    bc[:, :, 0] = -1.0
+    bc[:, :, -1] = -2.0
+    bc[0, :, 1:-1] = 0.35
+    phi = np.sqrt((X - 0.56) ** 2 + (Y - 0.36) ** 2 + (Z - 0.24) ** 2) - 0.08
     rng = np.random.default_rng(2026)
     sgrid = pack_sgrid(
         dims, wx, wy, wz, alpha,
         gz_arr=(Z.ravel() - 0.32) * 9.81,
+        bc_arr=bc.ravel(),
+        phi_arr=phi.ravel(),
         vel_arr=0.25 * (rng.random((n, 3)) - 0.5),
         p_arr=60.0 * (rng.random(n) - 0.5),
     )
+    # Close faces touching solid interior so GCIBM cut-face paths are exercised in S1
+    phi3 = phi
+    for ax, d in enumerate(((1, 0, 0), (0, 1, 0), (0, 0, 1))):
+        phi_p = np.roll(phi3, -1, axis=ax)
+        op_ax = np.where((phi3 > 0.0) & (phi_p > 0.0), 1.0, 0.0)
+        sgrid[:, 12 + ax] = op_ax.ravel()
     sgrid[:, 1] = (1e-4 * rng.random(n)).astype(np.float64)
     curv = lib.curv(sgrid, dims)
     dx_ref = float(min(wx.min(), wy.min(), wz.min()))
@@ -656,6 +672,44 @@ def test_s5_stretched_capillary_wave(lib: StretchedCsfLib):
     print("  -> PASS S5: Vertically-stretched capillary standing wave matches Kelvin/Prosperetti dispersion!")
 
 
+def test_s6_metal_f32_scale_invariance():
+    print("\n=== S6: Live F32 Metal GPU Stretched Curvature & Scale Invariance (mm to m) ===")
+    from lam_sim import compile_kernel, parse_fault_bits
+    lam_bin = find_lam_bin(ROOT)
+    corpus = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
+    dims = (24, 24, 24)
+    n = dims[0] * dims[1] * dims[2]
+    with tempfile.TemporaryDirectory(prefix="lam_scsf_metal_") as wdir:
+        kdir = os.path.join(wdir, "if0_curv")
+        compile_kernel(
+            lam_bin, corpus, "if0_sdf_stretched_csf_curvature", kdir,
+            dims=f"N={n}", build_sim=False, build_metal=True,
+        )
+        bench = os.path.join(kdir, "bench_metal")
+        if not os.path.isfile(bench):
+            bench = os.path.join(kdir, "bench_c")
+        for L in (1.0, 0.0048):  # 1 m scale & 4.8 mm micro-drop (dx ~ 0.12 mm -> tests F32 h-scale stability!)
+            cx, wx = make_graded_axis(dims[0], L, 2.2)
+            cy, wy = make_graded_axis(dims[1], L, 1.8)
+            cz, wz = make_graded_axis(dims[2], L, 2.0)
+            R = 0.22 * L
+            k_exact = 2.0 / R
+            a = make_sphere_alpha_stretched(cx, wx, cy, wy, cz, wz, R, (0.53 * L, 0.47 * L, 0.52 * L))
+            g = pack_sgrid(dims, wx, wy, wz, a).astype(np.float32)
+            ip, op = os.path.join(kdir, "in.bin"), os.path.join(kdir, "out.bin")
+            with open(ip, "wb") as f:
+                g.ravel().tofile(f)
+                np.array(dims, dtype=np.float32).tofile(f)
+            res = subprocess.run([bench, ip, op, "1"], check=True, capture_output=True, text=True)
+            assert parse_fault_bits(res.stdout) == 0, res.stdout
+            curv = np.fromfile(op, dtype=np.float32).reshape(n, 2)
+            k_vals = curv[curv[:, 1] > 0.5, 0].astype(np.float64)
+            l2_rel = float(np.sqrt(np.mean(((k_vals - k_exact) / k_exact) ** 2)))
+            print(f"  F32 {os.path.basename(bench)} L={L:g} m (R={R*1e3:.3f} mm, exact k={k_exact:.2f}): mean={float(np.mean(k_vals)):.2f}, L2_rel={l2_rel*100:.2f}%")
+            assert l2_rel < 0.08, f"S6 F32 stretched HF L2 error {l2_rel:.3f} >= 8% at L={L}"
+    print("  -> PASS S6: Live F32 Metal GPU stretched curvature is scale-invariant from m down to sub-mm!")
+
+
 def main():
     lib = StretchedCsfLib()
     test_s1_zero_ulp_parity(lib)
@@ -663,6 +717,7 @@ def main():
     test_s3_balanced_force_stretched(lib)
     test_s4_wall_body_mask_and_thin_slab(lib)
     test_s5_stretched_capillary_wave(lib)
+    test_s6_metal_f32_scale_invariance()
     print("\nALL STRETCHED-GRID BALANCED-FORCE CSF SURFACE TENSION TESTS PASSED!")
 
 

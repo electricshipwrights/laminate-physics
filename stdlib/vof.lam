@@ -147,25 +147,28 @@ def csfStretchedHfCurvFrom3x3(hMm, hM0, hMp, h0m, h00, h0p, hPm, hP0, hPp, huL, 
   val hL = huL.max(1.0e-12)
   val hR = huR.max(1.0e-12)
   val hU = hL + hR
-  val invU = 1.0 / (hL * hR * hU)
-  val hL2 = hL.sq
-  val hR2 = hR.sq
+  val wuP = hL / hU
+  val wuM = hR / hU
 
   val kL = hvL.max(1.0e-12)
   val kR = hvR.max(1.0e-12)
   val hV = kL + kR
-  val invV = 1.0 / (kL * kR * hV)
-  val kL2 = kL.sq
-  val kR2 = kR.sq
+  val wvP = kL / hV
+  val wvM = kR / hV
 
-  val hu = (hL2 * (hP0 - h00) + hR2 * (h00 - hM0)) * invU
-  val hv = (kL2 * (h0p - h00) + kR2 * (h00 - h0m)) * invV
-  val huu = 2.0 * ((hP0 - h00) / hR - (h00 - hM0) / hL) / hU
-  val hvv = 2.0 * ((h0p - h00) / kR - (h00 - h0m) / kL) / hV
+  val duP = (hP0 - h00) / hR
+  val duM = (h00 - hM0) / hL
+  val hu = wuP * duP + wuM * duM
+  val huu = 2.0 * (duP - duM) / hU
 
-  val huP = (hL2 * (hPp - h0p) + hR2 * (h0p - hMp)) * invU
-  val huM = (hL2 * (hPm - h0m) + hR2 * (h0m - hMm)) * invU
-  val huv = (kL2 * (huP - hu) + kR2 * (hu - huM)) * invV
+  val dvP = (h0p - h00) / kR
+  val dvM = (h00 - h0m) / kL
+  val hv = wvP * dvP + wvM * dvM
+  val hvv = 2.0 * (dvP - dvM) / hV
+
+  val huP = wuP * ((hPp - h0p) / hR) + wuM * ((h0p - hMp) / hL)
+  val huM = wuP * ((hPm - h0m) / hR) + wuM * ((h0m - hMm) / hL)
+  val huv = wvP * ((huP - hu) / kR) + wvM * ((hu - huM) / kL)
 
   val g2 = 1.0 + hu.sq + hv.sq
   val invG = g2.rsqrt

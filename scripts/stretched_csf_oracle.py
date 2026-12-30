@@ -59,25 +59,28 @@ def csf_stretched_hf_curv_3x3_py(
     h_l = max(hu_l, 1.0e-12)
     h_r = max(hu_r, 1.0e-12)
     h_u = h_l + h_r
-    inv_u = 1.0 / (h_l * h_r * h_u)
-    h_l2 = h_l * h_l
-    h_r2 = h_r * h_r
+    wu_p = h_l / h_u
+    wu_m = h_r / h_u
 
     k_l = max(hv_l, 1.0e-12)
     k_r = max(hv_r, 1.0e-12)
     h_v = k_l + k_r
-    inv_v = 1.0 / (k_l * k_r * h_v)
-    k_l2 = k_l * k_l
-    k_r2 = k_r * k_r
+    wv_p = k_l / h_v
+    wv_m = k_r / h_v
 
-    hu = (h_l2 * (h_p0 - h_00) + h_r2 * (h_00 - h_m0)) * inv_u
-    hv = (k_l2 * (h_0p - h_00) + k_r2 * (h_00 - h_0m)) * inv_v
-    huu = 2.0 * ((h_p0 - h_00) / h_r - (h_00 - h_m0) / h_l) / h_u
-    hvv = 2.0 * ((h_0p - h_00) / k_r - (h_00 - h_0m) / k_l) / h_v
+    du_p = (h_p0 - h_00) / h_r
+    du_m = (h_00 - h_m0) / h_l
+    hu = wu_p * du_p + wu_m * du_m
+    huu = 2.0 * (du_p - du_m) / h_u
 
-    hu_p = (h_l2 * (h_pp - h_0p) + h_r2 * (h_0p - h_mp)) * inv_u
-    hu_m = (h_l2 * (h_pm - h_0m) + h_r2 * (h_0m - h_mm)) * inv_u
-    huv = (k_l2 * (hu_p - hu) + k_r2 * (hu - hu_m)) * inv_v
+    dv_p = (h_0p - h_00) / k_r
+    dv_m = (h_00 - h_0m) / k_l
+    hv = wv_p * dv_p + wv_m * dv_m
+    hvv = 2.0 * (dv_p - dv_m) / h_v
+
+    hu_p = wu_p * ((h_pp - h_0p) / h_r) + wu_m * ((h_0p - h_mp) / h_l)
+    hu_m = wu_p * ((h_pm - h_0m) / h_r) + wu_m * ((h_0m - h_mm) / h_l)
+    huv = wv_p * ((hu_p - hu) / k_r) + wv_m * ((hu - hu_m) / k_l)
 
     g2 = 1.0 + hu * hu + hv * hv
     inv_g = 1.0 / math.sqrt(g2)

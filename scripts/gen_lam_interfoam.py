@@ -4985,8 +4985,8 @@ def generate_problems():
             "title": "Stretched-Grid SDF Cut-Cell Coupled Balanced-Force CSF CICSAM/MULES VOF + Velocity Projection",
             "effect": "( SdfSGrid CurvBuf Dims Cfg Sigma -- SdfSGrid )",
             "description": "Opt-in coupled stretched-grid conservative CICSAM/MULES VOF + matched balanced-force CSF velocity correction & capillary warm-start; reduces bit-identically (0-ULP) to if5_sdf_stretched_vof_vel_step when sigma <= 0.",
-            "tol": 1e-5,
-            "g3_budget": "F32 stretched-cell volumetric CSF flux + hydrostatic & capillary warm-start shift",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched-cell volumetric CSF flux + ~10x cancellation in hydrostatic & capillary warm-start shift (pOld + dRho*gz + sigma*k*dAlpha)",
             "tests": make_stretched_csf_tc(scsf.oracle_if5_sdf_stretched_vof_vel_csf_step, scsf_step_cases),
         },
         {

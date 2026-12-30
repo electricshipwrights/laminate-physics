@@ -4269,6 +4269,9 @@ kernel def if6_sdf_stretched_forces_moments[N](
 // `Buf[Complex[F32], N]` (`re = kappa [1/m]`, `im = validMask in {0, 1}`).
 // Uses `sdfActP` as the fluid mask so open-atmosphere cells (`bc < -1.75`) are treated as
 // fluid air while solid bodies (`phi <= 0`) and solid tank walls are masked out.
+// Note: when `sigma > 0`, pair this curvature buffer with the post-Poisson coupled VOF+velocity
+// kernels (`if5_sdf_stretched_vof_vel_csf_step` or `if5_sdf_stretched_plic_vof_vel_csf_step`),
+// not the non-CSF start-of-step `if1_sdf_stretched_plic_advect`.
 kernel def if0_sdf_stretched_csf_curvature[N](
   grid: Buf[IfSdfSCell, N],
   dims: (I32, I32, I32),
@@ -4418,8 +4421,9 @@ kernel def if5_sdf_stretched_vof_vel_csf_step[N](
 }
 
 // Opt-in coupled stretched-grid Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) +
-// matched balanced-force CSF velocity correction (`sigma` in N/m). Reduces bit-identically
-// (0-ULP) to `if5_sdf_stretched_plic_vof_vel_step` when `sigma <= 0.0`.
+// matched balanced-force CSF velocity correction (`sigma` in N/m). Use this post-Poisson
+// coupled kernel (rather than non-CSF `if1_sdf_stretched_plic_advect`) whenever `sigma > 0`.
+// Reduces bit-identically (0-ULP) to `if5_sdf_stretched_plic_vof_vel_step` when `sigma <= 0.0`.
 kernel def if5_sdf_stretched_plic_vof_vel_csf_step[N](
   grid:  Buf[IfSdfSCell, N],
   curv:  Buf[Complex[F32], N],
