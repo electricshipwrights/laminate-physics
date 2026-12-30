@@ -53,6 +53,14 @@ While the web hub organizes benchmarks by solver capability (6 rungs), **predict
 - Complete mapping of all **36** literature datasets ([`literature/CATALOG.md`](literature/CATALOG.md)) and all **6 rungs** to tiers (`unit`, `benchmark`, `subsystem`, `system`), tagged directly in `scripts/scorecard_suites.py` and summarized by tier in [`SCORECARD.md`](SCORECARD.md).
 - Per-application PIRT tables ranking coupled physical phenomena by predictive importance vs. current validation coverage to prioritize high-leverage validation gaps.
 
+### Calibration vs. Blind Validation Independence
+
+Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calibration is not validation**: tuning closure constants, wall-function caps, GCIBM smoothing width ($\epsilon_{\text{sdf}}$), or transom ventilation thresholds against an experiment and reporting agreement on that same dataset overstates predictive confidence for unseen designs.
+
+- Every dataset in `validation/literature/` and every empirical suite/check in `scripts/scorecard_suites.py` is classified in [`CALIBRATION_MANIFEST.json`](CALIBRATION_MANIFEST.json) and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) as **`calibration_dev`** (used during solver/closure development) or **`blind_validation`** (frozen-parameter held-out benchmark).
+- **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR (audited by `python3 scripts/scorecard.py check`).
+- [`SCORECARD.md`](SCORECARD.md) reports `Blind validation (held-out)` separately from `Calibration / dev` per solver and overall, and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) maintains the provenance ledger of all empirically calibrated model constants across active `.lam`/`.lay` solvers.
+
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
 Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:
