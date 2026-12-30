@@ -6,15 +6,23 @@ summary: Steady wave drag of an SDF-brick hull floating freely at a given mass: 
 
 # Differentiable Hull Wave Drag with Free Sinkage and Trim (`hullwave_grad_2dof`)
 
-Computes the steady inviscid drag of a hull that moves at constant speed through calm water while
-free to rise, sink and pitch. One kernel iterates the wave pattern together with the sinkage and
-trim at which the water carries the hull's weight with no pitch moment, and returns
-`J = Rx + wZ*sinkage + wTh*trim`. The hull is a two-level SDF brick cut into a fixed sigma grid,
-exactly as in `hullwave_grad`. The kernel is `@grad`, but in Lam Studio its gradient is
-incomplete at present (see Pitfalls); the forward result, sinkage and trim are not affected.
+Computes the steady inviscid or transom+friction drag of a hull that moves at constant speed through
+calm water while free to rise, sink and pitch. The two `@grad` objective kernels
+(`hw_grad_steady_2dof_wave_drag_f64` and `hw_grad_steady_2dof_transom_drag_f64`) iterate the wave
+pattern together with the sinkage and trim at which the water carries the hull's weight with no
+pitch moment, and return `J = Rx + wZ*sinkage + wTh*trim`. A third forward kernel,
+`hw_steady_2dof_fields_f64`, runs the same coupled 2-DOF steady solve and returns
+`((uFilled, phi3D), Vec3(Rx, sinkage, trim))` — waterplane-filled `(eta, phiS/uFrame)`, 3D velocity
+potential `phi3D`, drag, sinkage, and trim — for wave visualization and multi-fidelity VOF
+warm-starting. The hull is a two-level SDF brick cut into a fixed sigma grid, exactly as in
+`hullwave_grad`. In Lam Studio the `@grad` steady gradient is incomplete at present (see Pitfalls);
+the forward results, wave fields, sinkage, and trim are not affected.
 
-The model is nonlinear potential flow: no friction, no separation, no breaking waves; heave and
-pitch only (no roll, sway or yaw). Choosing between the three related bundles:
+The underlying wave model is nonlinear potential flow (no flow separation or breaking waves; heave
+and pitch only, with no roll, sway or yaw): `hw_grad_steady_2dof_wave_drag_f64` and
+`hw_steady_2dof_fields_f64` compute inviscid wave drag only, while
+`hw_grad_steady_2dof_transom_drag_f64` adds ITTC-78 `(1+k)` skin friction and smooth wet-to-dry
+transom base drag. Choosing between the three related bundles:
 
 - `hullwave_grad`: attitude fixed. Buoyancy checks, quick drag numbers, cases with known attitude.
 - `hullwave_grad_2dof` (this one): the hull floats freely at a given mass. Use it whenever two
@@ -396,12 +404,15 @@ The checks are relations that hold regardless of resolution:
 
 ## Viewing results
 
-- The kernel returns one number. For a resistance curve, plot `J`, sinkage and trim against speed
-  with `open_view_plot`; during an optimization add a point per step with `append_plot_points`.
+- The `@grad` objective kernels return one scalar `J`. For a resistance curve, plot `J`, sinkage and
+  trim against speed with `open_view_plot`; during an optimization add a point per step with
+  `append_plot_points`.
 - To see the hull at its floating attitude, copy `pool` and `coarse` to `f32` buffers and render
   them with `sdf_raymarch`, using the pose `cg.z + s`, `quat = (cos(theta/2), 0, sin(theta/2), 0)`.
-- The wave field is not returned. `hw_foiling_steady_2dof_diag_f64` in `hullwave_grad_foiling`
-  returns the converged surface state.
+- For the converged wave elevation, 3D velocity potential, and `(Rx, sinkage, trim)` in a single call,
+  run `hw_steady_2dof_fields_f64`. Extract the `eta` entries (every even index of `uFilled`) to view
+  with `open_view_field(..., dims=[NX, NY], layout='xyz', mode='heightfield3d')`, or inspect `phi3D`
+  with `dims=[NX, NY, NZ]`.
 
 ## Pitfalls
 

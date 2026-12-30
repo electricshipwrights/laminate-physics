@@ -81,7 +81,7 @@ propellers use `prop_cad`.
 | `hull_vbs_constraint_proj_f64` | fit 3 | Returns the `N x NC` matrix of B-spline basis values at the constraint points. Call it twice: `weighted = 1` (`cProjW`, multiplied by `cW`) and `weighted = 0` (`cRaw`). |
 | `hull_vbs_system_axis_f64` | fit 4 | Combines bending, stretch, constraints, the centreplane pin, round bilge and fading chine into the `N x N` system matrix for one coordinate. Call it for `axis = 0, 1, 2`. |
 | `hull_vbs_solve_f64` | fit 5, `@grad` | Solves the three systems for the control net that best matches `targets`. Returns `N` control points. Its gradient gives the sensitivity of the net to every target. |
-| `hull_vbs_eval_f64` | evaluate, `@grad` | Surface point and both tangents at each `(qU, qV)`. Use it for section curves and for station polygons for `hydrostatics`. |
+| `hull_vbs_eval_f64` | evaluate, `@grad` | Surface point and both tangents at each `(qU, qV)`. Use it for section curves, lines plans, and station offsets. |
 | `hull_vbs_watertight_tris_f32` | tessellate (`f32`) | Samples the surface on `uGrid x vGrid` and returns a closed `MeshTri[F32]` triangle mesh of the whole hull: starboard skin, port mirror, deck, and optional flat end caps. This is the buffer to view, export and bake. |
 | `hull_vbs_watertight_tris_f64` | tessellate (`f64`) | Same closed outward-CCW tessellation in `f64` (`Buf[MeshTri[F64], NT]`, taking precomputed `uSpansG`, `vSpansG` like `hull_vbs_eval_f64`), ready to pass directly into `hydrostatics` (`hydro_mesh_*`) with zero `f32` rounding. |
 | `hull_vbs_sdf_bake_f64` | signed distance | Signed distance from each point in `pts` to the spline hull itself (no faceting error), with the normal and the closest `(u, v)`. Needs a coarse mesh from `hull_vbs_watertight_tris_f32` as `signTris` to decide inside from outside. |
@@ -357,5 +357,7 @@ Lagrange value `(9/16)^2`: `(0, -0.1755, 0.2633)`.
   spaced values are typical. Only the first 32 `seedV` values are used.
 - **Faceting.** `sdf_mesh_eval_f32` measures distance to the triangles, so a coarse mesh of a
   curved hull is off by the chord error. `hull_vbs_sdf_bake_f64` measures to the spline.
-- **Coarse station polygons.** The 8-vertex polygons that `hydrostatics` accepts under-fill a
-  round section. Compare hulls with the same polygon recipe.
+- **Hydrostatics mesh resolution.** `hydrostatics` (`hydro_mesh_*`) integrates closed `MeshTri[F64]`
+  meshes directly via the Divergence Theorem — use `hull_vbs_watertight_tris_f64` (Pipeline step 8)
+  with a fine enough `(uGrid, vGrid)` sampling (and `capDeck`/`capTransom`/`capBow` closed) so
+  chordal faceting error is negligible. Compare hulls with the same tessellation recipe.

@@ -1,15 +1,16 @@
 # 3D GPU Hybrid Regularized `D3Q19` LBM + Switchable Vreman (2004) & WALE (1999) Algebraic LES (`lam_les/`)
 
-> **Provenance & freshness note:** `tgv_validation_results.json` and `tandem_wake_results.json` were recorded on **`2026-12-13` under the archived Laminate v1 compiler/sources**, prior to the v2 rewrite (`2026-12-16`). Current Laminate v2 `96×48×48` timings are noted in Section 3A below.
+> **Provenance & freshness note:** `tgv_validation_results.json` and `tandem_wake_results.json` below were recorded on **`2026-12-13` under the archived Laminate v1 compiler/sources**, prior to the v2 rewrite (`2026-12-16`), the addition of the 4 SDF cut-cell kernels (`les0_sdf_two_level_{geom,craft_geom}`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`), and the archiving of `urans.{lam,lay}` to `archive/lam_urans/` (PR #201). Current Laminate v2 source counts, `lbm_sdf` cut-cell validation, and ASME V&V 20 A3 3-grid TGV solution verification are documented in Sections 1 and 4 below; current `96×48×48` timings are noted in Section 3A.
 
-## 1. Current Laminate v2 Source & Cost Ledger (`lam_les/les.{lam,lay}`)
+## 1. Current Laminate v2 Source & Verification Ledger (`lam_les/les.{lam,lay}`)
 
 | Metric | Value |
 |---|---|
-| Current Laminate v2 Source Size | **`110` non-blank, non-comment SLOC** (`126` total lines: `les.lam` `33` SLOC + `les.lay` `77` SLOC, importing `stdlib.{core,vec,lbm,turbulence,stencil3d}`) |
-| **Static & Dynamic Cost (`lam stats`, v2)** | `L_static = 842.9` (`L_compute = 753.0` + `L_plumbing = 89.9`), `W_dyn_total = 1,654.6` across `les1..les5` (`les4_d3q19_les_step`: `1` dispatch, `0` intermediates, `W_dyn = 668.5`; archived v1 `W_dyn = 623.69` / `1,618.92`) |
-| Memory Footprint per Step | `19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W, `0` local array spills |
-| Multi-Backend Verification (`lam_les/problems.json`) | **`5/5` entrypoints (`13/13` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
+| Current Laminate v2 Source Size | **`342` non-blank, non-comment SLOC** (`384` total lines: `les.lam` `56` SLOC / `71` lines + `les.lay` `286` SLOC / `313` lines, importing `stdlib.{core,vec,lbm,turbulence,stencil3d,sdf_brick,sdf_foil}`) |
+| Active Kernels (`9` entrypoints) | `5` uniform staircase kernels (`les1_d3q19_moments_eq`, `les2_vreman_wale_sgs`, `les3_hrr_d3q19_collide`, `les4_d3q19_les_step`, `les5_flow_diagnostics`) + `4` two-level SDF cut-cell + Spalding wall-model kernels (`les0_sdf_two_level_geom`, `les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`) |
+| Memory Footprint per Step | `19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W (uniform `les4`), `0` local array spills |
+| Multi-Backend Verification (`lam_les/problems.json`) | **`9/9` entrypoints (`19/19` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
+| Superseded URANS Comparison Baseline | `urans.{lam,lay}` referenced in the historical v1 TGV and tandem-wake tables below has been archived under [`archive/lam_urans/`](../archive/lam_urans/) (PR #201) |
 
 ### Key Algorithmic & `float32`-Stability Innovations
 1. **Scale-Normalized Vreman (2004) & WALE (1999) Tensor Invariants (`@les2_vreman_wale_sgs`, `0` PDE Transport, `0` Wall Distance $d_w$)**:
@@ -40,7 +41,7 @@
 
 - **Physical Takeaways & Caveats**:
   1. **No-SGS HRR Beats Both Explicit SGS Closures on Both Grids**: On wall-free periodic $Re = 1600$ TGV, `hrr_nosgs` (`C = 0`, where $\sigma_{\text{hrr}} = 0.98$ supplies mild numerical regularization) achieves the **lowest $E_k$ and $-\mathrm{d}E_k/\mathrm{d}t^*$ RMSE on both `64³` (`0.00379` vs. `0.00594–0.00648`) and `128³` (`0.00112` vs. `0.00167–0.00174`)**. Adding explicit `Vreman` or `WALE` subgrid viscosity slightly degrades TGV accuracy relative to `hrr_nosgs` on both meshes, though all three converge toward DNS on `128³`.
-  2. **The `"16.5×–17.1×"` Ratio Is Relative Only to the Archived Simplified SA-URANS Baseline (Unsuitable for TGV)**: Transported 1-equation `SA-URANS` (archived v1 `urans.lam`, which used strain-magnitude production $|S|$ rather than vorticity and a simplified `fw = 2r/sqrt(3+r^2)` surrogate with fixed macro length scale $d_w = L_{\text{ref}}$; current `urans.{lam,lay}` uses HRR collision with true SA 1992 vorticity production $|\Omega|$ and exact $f_w(r)$) is a wall-bounded RANS closure, not an appropriate model for periodic decaying TGV turbulence. Refining `64³ → 128³` leaves its premature eddy-viscosity spike ($t^* = 6.0\text{–}6.5$) unchanged (`0.02892 → 0.02858`), so the `4.5×–4.9×` (`64³`) and `16.5×–17.1×` (`128³`) headline ratios reflect how poorly that SA baseline fits TGV rather than SGS superiority over no-SGS HRR. Explicit `Vreman`/`WALE` SGS dissipation is targeted at higher-$Re$ ($Re = 10^5\text{–}10^6$) immersed-solid shear layers (Section 3).
+  2. **The `"16.5×–17.1×"` Ratio Is Relative Only to the Archived Simplified SA-URANS Baseline (Unsuitable for TGV)**: Transported 1-equation `SA-URANS` (archived under `archive/lam_urans/`, PR #201; the v1 baseline used strain-magnitude production $|S|$ rather than vorticity and a simplified `fw = 2r/sqrt(3+r^2)` surrogate with fixed macro length scale $d_w = L_{\text{ref}}$) is a wall-bounded RANS closure, not an appropriate model for periodic decaying TGV turbulence. Refining `64³ → 128³` leaves its premature eddy-viscosity spike ($t^* = 6.0\text{–}6.5$) unchanged (`0.02892 → 0.02858`), so the `4.5×–4.9×` (`64³`) and `16.5×–17.1×` (`128³`) headline ratios reflect how poorly that SA baseline fits TGV rather than SGS superiority over no-SGS HRR. Explicit `Vreman`/`WALE` SGS dissipation is targeted at higher-$Re$ ($Re = 10^5\text{–}10^6$) immersed-solid shear layers (Section 3).
 
 ---
 
@@ -83,3 +84,12 @@ All `144 × 48 × 48` wake and tandem runs use a gentler `WAKE_SPONGE_RATE = 0.0
 **Qualitative Takeaways & Scope Limits:**
 1. **Core Diffusion vs. SA-URANS**: Unclipped radial profiles confirm that `SA-URANS`'s `r_c / C = 0.256–0.324` (`5.6–7.1` cells) core bloat across $2.0\text{–}3.5\thinspace C$ is driven by `~480×` eddy-viscosity flooding inside rotational vortex cores. Under `Vreman-LES` and `WALE-LES` (`5.5×–6.4×` core $\nu_t/\nu_0$, `75×–88×` lower than SA), tracked vortex cores remain at or below the `2.0`-cell (`0.091 C`) grid resolution floor (`≥ 2.8×–3.6×` tighter than SA-URANS).
 2. **Inward Roll-Up & Under-Lifting Caveat**: Across tracked $2.0\text{–}3.5\thinspace C$ stations, trailing tip vortices contract inward to $2\lvert y_c - y_{\text{mid}}\rvert / b \approx 0.62\text{–}0.75$, producing `2.36°–2.49° ± 0.50°` aft-stabilizer mean downwash and `-28.8%` to `-33.1%` tandem stabilizer lift reduction (with `±0.086–0.093` unsteady RMS). However, because the coarse staircase main foil produces only `C_L ≈ 0.097–0.099` in LES (`0.25–0.30` in SA) for NACA 4415 at $\alpha = 8^\circ$, quantitative calibration of `Chine`'s wake model requires a finer/wall-modeled or immersed-boundary hydrofoil simulation that recovers physical foil lift.
+
+---
+
+## 4. Two-Level SDF Cut-Cell LBM (`lbm_sdf`) & ASME V&V 20 A3 3-Grid TGV Solution Verification
+
+- **Two-Level SDF Cut-Cell + Spalding Wall-Model Validation (`scripts/validate_lbm_sdf.py`)**: Exercises `les0_sdf_two_level_{geom,craft_geom}`, `les4_sdf_d3q19_les_step`, and `les5_sdf_diagnostics` on immersed spheres and the H105 hydrofoil. With passive `uTan1Target` tangential slip capping (PR #149), the earlier negative-drag anomaly on H105 is eliminated (`C_D: -0.0229 → +0.0225`, `L/D = 7.44`, passing all strict verification gates; full EFD foil drag calibration remains open).
+- **Formal 3-Grid Solution Verification (`scripts/validate_solution_verification.py`, PR #253, `4/4` MET)**: 3D Taylor–Green Vortex ($Re = 1600$, $t^* = 2.01$) across `16³ → 32³ → 64³` grids with Roache GCI uncertainty bounds ($E_4$):
+  - Kinetic energy $E_k(64^3) = 0.1236$ vs. spectral DNS `0.1239` (**`-0.2%`**, target `±2%`, GCI **`±0.409%`**), 3-grid observed convergence order **$\tilde{p} = 2.141$** (`≥ 1.5` MET).
+  - Resolved enstrophy $\mathcal{E}(64^3) = 0.5526$ vs. spectral DNS `0.5687` (**`-2.8%`**, target `±5%`, GCI **`±13.19%`**), 3-grid observed convergence order **$\tilde{p} = 1.347$** (`≥ 1.0` MET).
