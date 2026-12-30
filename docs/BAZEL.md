@@ -21,7 +21,7 @@ Each git worktree keeps its own Bazel output base (so concurrent worktrees never
 
 ### Host Toolchain Fingerprinting
 
-`@lam_host_toolchain//:fingerprint.txt` records the host OS / macOS SDK version, `clang --version`, `python3` version, and `numpy` version (watching the system version plist, SDK plist, `clang`, `python3`, and `numpy` files) and is wired as an input to every C99, Metal, and Python build/test action. Upgrading Xcode, macOS, `clang`, `python3`, or `numpy` automatically invalidates affected disk-cache entries without requiring a manual cache wipe.
+`@lam_host_toolchain//:fingerprint.txt` records the host OS/SDK, `clang`, `python3`, and `numpy` versions as an input to every C99, Metal, and Python action. Upgrading any of them automatically invalidates affected cache entries without a manual wipe.
 
 `.bazelrc` pins `PATH`, so an activated venv or conda environment is ignored. To choose the interpreter, set `PYTHON_BIN` (it needs `numpy` installed):
 
@@ -33,7 +33,7 @@ Keep it set for every command in that shell; changing it reruns the affected act
 
 ### Fine-Grained Dependency Graph
 
-Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_cad`, `lam_hydro`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Archived solvers `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, and `lam_froude` — plus `stdlib/panels.{lam,lay}` — live under `archive/` and are excluded via `.bazelignore`.)
+Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` graph. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests`, leaving the rest of the repository cached. Archived solvers (`lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude`, plus `stdlib/panels.{lam,lay}`) live under `archive/` and are excluded via `.bazelignore`.
 
 Three fast repo-audit targets run under `--config=fast` / `--config=regression`:
 - `//bazel:build_graph_sync_test` — verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.

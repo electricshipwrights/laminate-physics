@@ -4,11 +4,11 @@ A collection of 3D marine hydrodynamics and CFD solvers written in [Laminate](ht
 
 Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Swift 6 bindings.
 
-- **[Rust CLI (`lamx`) & TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — unified cross-platform Rust CLI (11 crates), 41 single-process `workflow.toml` ops, canonical artifacts, headless `lam-render` visualization (PNG, APNG, storyboards, `.vtr`, Surface Nets), live remote HTML/SSE viewer (`lamx serve` & `--serve` over Tailscale/SSH), and 11 native Rust validation runners (`lamx validate`)
-- **[Unified hydrodynamic solver architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** ([`docs/hydro-architecture.html`](docs/hydro-architecture.html)) — shared `stdlib` core across `lam_hullwave`, `lam_interfoam`, and `lam_seakeeping`, Stage-2 hybrid stretched VOF kernels, and zero-translation HullWave→VOF warm-start
+- **[Rust CLI (`lamx`) & TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — standalone cross-platform binary with 41 `workflow.toml` ops, headless rendering, a live remote HTML viewer (`lamx serve`), and native Rust validation runners
+- **[Unified hydrodynamic solver architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** ([`docs/hydro-architecture.html`](docs/hydro-architecture.html)) — shared `stdlib` layer across `lam_hullwave`, `lam_interfoam`, and `lam_seakeeping`, plus the HullWave→VOF warm-start bridge
 - **[Solver feature matrix](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry inputs, degrees of freedom, differentiability, validation status, and run times
-- **[Validation suite](validation/README.md)** ([web](https://electricshipwrights.github.io/laminate-physics/validation.html)) — ASME V&V 20 code/solution verification, 4-tier Validation Hierarchies & PIRT tables ([`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md)), and towing-tank / wind-tunnel benchmarks
-- **[Hummingbird OpenFOAM benchmark](https://electricshipwrights.github.io/laminate-physics/hummingbird.html)** ([data](validation/literature/hummingbird_openfoam.json), [runner](scripts/validate_hummingbird.py)) — open NACRA F18 catamaran calm-water, 2-DOF trim, head-wave seakeeping, and T-foil RANS cross-code dataset
+- **[Validation suite](validation/README.md)** ([web](https://electricshipwrights.github.io/laminate-physics/validation.html)) — verification checks, towing-tank and wind-tunnel benchmarks, and the automated V&V scorecard
+- **[Hummingbird OpenFOAM benchmark](https://electricshipwrights.github.io/laminate-physics/hummingbird.html)** ([data](validation/literature/hummingbird_openfoam.json), [runner](scripts/validate_hummingbird.py)) — NACRA F18 catamaran cross-code comparison against OpenFOAM v2512 and Ventus
 - **[SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html)** — interactive overview of the signed-distance hull format used by the 3D grid solvers
 
 ## Solvers
@@ -19,32 +19,32 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}`, `hull_roll_opt.lay` | Watertight triangle-mesh (`MeshTri[F64]`) + `SE(3)` hydrostatics (volume, $CB$, $S_{\text{wet}}$, $A_{\text{wp}}$, $BM_T$, $BM_L$), 1-DOF/2-DOF equilibrium (`Solver.converge`), free-trim $GZ$ stability curves, and `@grad` roll-damping co-design. |
-| [`lam_cad/`](lam_cad/) | `cad_import.lamp` (Swift), `hull_cad.lay`, `prop_cad.lay` | Pure-Swift STEP/IGES/3DM importer (`cad_scan`, `cad_tris`, `cad_faces` → outward `MeshTri[F32]` for `sdf_mesh_bake.lay`, no Open CASCADE / openNURBS), variational bicubic B-spline hull CAD + direct GPU Newton SDF baker (`f32`/`f64`), and watertight 3D propeller blade CAD. |
-| [`lam_hullwave/`](lam_hullwave/) | `hullwave*`, `hullwave_grad*`, `prop_vlm_grad`, `self_propulsion` | 3D nonlinear σ-grid potential flow, 6-DOF seakeeping, wet-to-dry transom BC, catamaran tunnel WLS, VLM hydrofoils & propellers, self-propulsion, and `@grad` shape co-design directly on two-level SDF bricks. |
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}`, `hull_roll_opt.lay` | Watertight triangle-mesh hydrostatics, 1-DOF/2-DOF equilibrium, free-trim $GZ$ stability curves, and `@grad` roll-damping co-design. |
+| [`lam_cad/`](lam_cad/) | `cad_import.lamp` (Swift), `hull_cad.lay`, `prop_cad.lay` | STEP/IGES/3DM CAD importer (no Open CASCADE or openNURBS), variational B-spline hull CAD with direct GPU SDF baking, and 3D propeller blade CAD. |
+| [`lam_hullwave/`](lam_hullwave/) | `hullwave*`, `hullwave_grad*`, `prop_vlm_grad`, `self_propulsion` | 3D nonlinear potential flow, 6-DOF seakeeping, wet-to-dry transoms, catamaran tunnels, VLM foils and propellers, self-propulsion, and `@grad` shape optimization on SDF bricks. |
 
 ### Signed-distance geometry
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_sdf_brick/`](lam_sdf_brick/) | `sdf_mesh_bake.lay`, `sdf_brick_test.lay`, `sdf_raymarch.{lam,lay}` | GPU watertight triangle-mesh SDF baker (`sdf_mesh_bake.lay`), verification and `@grad` tests for $C^1$ quadratic B-spline SDF bricks and two-level sparse-fine/coarse hull atlases, plus 3 GPU sphere-tracing / cut-cell / adjoint renderers. |
-| [`lam_sdf_foil/`](lam_sdf_foil/) | `sdf_foil_test.lay` | Analytic 2D/3D H105 hydrofoil section and finite-span planform SDFs, hybrid hull-brick + foil CSG composition, and `@grad` verification kernels. |
+| [`lam_sdf_brick/`](lam_sdf_brick/) | `sdf_mesh_bake.lay`, `sdf_brick_test.lay`, `sdf_raymarch.{lam,lay}` | GPU mesh-to-SDF baker, two-level $C^1$ B-spline SDF brick library and `@grad` tests, and GPU raymarch renderers. |
+| [`lam_sdf_foil/`](lam_sdf_foil/) | `sdf_foil_test.lay` | Analytic 2D/3D H105 hydrofoil and strut SDFs, hybrid hull-plus-foil CSG, and `@grad` checks. |
 
 ### Single-phase viscous flow (Lattice Boltzmann)
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_les/`](lam_les/) | `les` | 3D hybrid regularized `D3Q19` LBM with scale-normalized Vreman (2004) and WALE (1999) algebraic subgrid-scale LES closures. |
+| [`lam_les/`](lam_les/) | `les` | 3D regularized `D3Q19` lattice Boltzmann solver with Vreman and WALE subgrid-scale LES closures. |
 
-*(Archived solvers [`archive/lam_urans/`](archive/lam_urans/), [`archive/lam_wave_ib/`](archive/lam_wave_ib/), [`archive/lam_rankine/`](archive/lam_rankine/), [`archive/lam_kochin/`](archive/lam_kochin/), [`archive/lam_ad/`](archive/lam_ad/), and [`archive/lam_froude/`](archive/lam_froude/) — plus [`archive/stdlib/panels.{lam,lay}`](archive/stdlib/) — are preserved under [`archive/`](archive/README.md) and excluded from Bazel / `//:studio_lamps`; see [`AGENTS.md`](AGENTS.md) for preferred vs. superseded pipelines and kernels.)*
+*(Archived solvers — including `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude`, and `stdlib/panels.{lam,lay}` — live under [`archive/`](archive/README.md) and are excluded from Bazel and `//:studio_lamps`. See [`AGENTS.md`](AGENTS.md) for preferred vs. legacy solver routing.)*
 
 ### Two-phase free-surface flow and seakeeping
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_vof/`](lam_vof/) | `vof3d` | 3D Geometric VOF (27-point MYC-PLIC + Strang-symmetric Weymouth–Yue split, `0.41%` $128^3$ LeVeque $L_1$ error at `p = 2.03`, `1,074 MCUPS` on M4 Max), 2-pass Zalesak–MULES + Iso-Weller/CICSAM, and `@grad` differentiable two-level evolution. |
-| [`lam_interfoam/`](lam_interfoam/) | `interfoam` | 3D air–water (`833:1` density ratio) `interFoam`-style solver with 5-level sync-free MG & 8-level FV MG-PCG pressure projection, 3D Geometric MYC-PLIC or CICSAM–MULES VOF, optional Schnerr–Sauer (2001) + Reboud (1998) cavitation for submerged 2-phase liquid/vapor flows (`if2_sdf_mom_{les,sst}_cav_predict`, `if4_sdf_prgh_{mg,poisson_pcg}_cav`, `if5_sdf_cav_vof_vel_step`; do not enable on air–water free-surface meshes), switchable Menter `k-ω SST`, Vreman LES, or SA-URANS, and Spalding wall-law shear (voxel masks or SDF cut-cells). |
-| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping`, `seakeeping_fsi_grad`, `seakeeping_strip` | 3D two-phase 6-DOF vessel-in-waves seakeeping with smooth cut-cell apertures (analytic `SE(3)`, two-level SDF bricks, and H105 foils), stretched grids & Stage-2 hybrid `k-ω SST` + MYC-PLIC + MG-PCG, regular Stokes and JONSWAP irregular seas, differentiable in-kernel 6-DOF FSI rollouts (`seakeeping_fsi_grad.lay`, `@grad`), and fast 6-DOF frequency-domain STF strip theory (`seakeeping_strip.lay`, `@grad`). |
+| [`lam_vof/`](lam_vof/) | `vof3d` | Standalone 3D VOF advection benchmarks: 27-point Geometric MYC-PLIC (`0.41%` $128^3$ LeVeque error, `p = 2.03`), CICSAM–MULES, and `@grad` two-level evolution. |
+| [`lam_interfoam/`](lam_interfoam/) | `interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF solver with multigrid / MG-PCG pressure projection, MYC-PLIC, sharp GCIBM cut cells, `k-ω SST` / LES / SA turbulence, and optional Schnerr–Sauer cavitation for submerged flows. |
+| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping`, `seakeeping_strip` | 3D two-phase 6-DOF vessel-in-waves seakeeping on uniform or stretched grids (regular Stokes and JONSWAP irregular seas, Stage-2 hybrid `k-ω SST` + MYC-PLIC), plus fast `@grad` 6-DOF strip theory (`seakeeping_strip.lay`). |
 
 ## Shared standard library (`stdlib/`)
 
@@ -60,10 +60,10 @@ All packages import shared `.lam` and `.lay` modules via `import stdlib.<module>
 | [`stdlib/turbulence.lam`](stdlib/turbulence.lam) | Spalart–Allmaras damping/strain invariants and Vreman / WALE algebraic SGS closures |
 | [`stdlib/lbm.lam`](stdlib/lbm.lam), [`lbm.lay`](stdlib/lbm.lay) | `D3Q19` Hermite moments, equilibrium, regularized stress reconstruction, view-based streaming, bounce-back, and sponge relaxation |
 | [`stdlib/vof.lam`](stdlib/vof.lam), [`vof.lay`](stdlib/vof.lay) | `833:1` air–water mixture properties, 3D Geometric MYC-PLIC + Weymouth–Yue (uniform & stretched), projected CICSAM + Zalesak–MULES (solenoidal & non-solenoidal), and Schnerr–Sauer (2001) cavitation + Reboud (1998) damping |
-| [`stdlib/cutcell.lam`](stdlib/cutcell.lam), [`cutcell.lay`](stdlib/cutcell.lay) | Precision-polymorphic `[T: Float]` sharp fluid-side GCIBM & 3D cut-cell FVM/Poisson operators, unified stretched VOF + `k-ω SST` + GCIBM helpers (#227/#229), boundary and sponge tags, and matrix-free Exact-Galerkin multigrid V-cycle preconditioners |
-| [`stdlib/mesh.lay`](stdlib/mesh.lay) | Canonical watertight triangle-mesh (`MeshTri[F32]`/`MeshTri[F64]`) + `SE(3)` Divergence/Green's Theorem hydrostatics and GPU widening helpers (PR #256) |
-| [`stdlib/roll_damping.lam`](stdlib/roll_damping.lam) | `@grad`-differentiable Kato skin-friction, Ikeda (1977) sectional eddy, forward-speed hull lift, and bilge-keel roll-damping closures (PR #194) |
-| [`stdlib/sdf_brick.lam`](stdlib/sdf_brick.lam), [`sdf_brick.lay`](stdlib/sdf_brick.lay) | $C^1$ quadratic B-spline SDF bricks, two-level sparse-fine/coarse sampling, unified curved-hull SDF & `SE(3)` pose helpers (#227), smoothstep cut-cell weights, and analytical pullbacks |
+| [`stdlib/cutcell.lam`](stdlib/cutcell.lam), [`cutcell.lay`](stdlib/cutcell.lay) | Precision-polymorphic `[T: Float]` sharp fluid-side GCIBM & 3D cut-cell FVM/Poisson operators, unified stretched VOF + `k-ω SST` + GCIBM helpers, boundary and sponge tags, and matrix-free Exact-Galerkin multigrid V-cycle preconditioners |
+| [`stdlib/mesh.lay`](stdlib/mesh.lay) | Canonical watertight triangle-mesh (`MeshTri[F32]`/`MeshTri[F64]`) + `SE(3)` Divergence/Green's Theorem hydrostatics and GPU widening helpers |
+| [`stdlib/roll_damping.lam`](stdlib/roll_damping.lam) | `@grad`-differentiable Kato skin-friction, Ikeda (1977) sectional eddy, forward-speed hull lift, and bilge-keel roll-damping closures |
+| [`stdlib/sdf_brick.lam`](stdlib/sdf_brick.lam), [`sdf_brick.lay`](stdlib/sdf_brick.lay) | $C^1$ quadratic B-spline SDF bricks, two-level sparse-fine/coarse sampling, unified curved-hull SDF & `SE(3)` pose helpers, smoothstep cut-cell weights, and analytical pullbacks |
 | [`stdlib/sdf_foil.lam`](stdlib/sdf_foil.lam), [`sdf_foil.lay`](stdlib/sdf_foil.lay) | Analytic 2D/3D H105 hydrofoil SDFs and hybrid hull-brick + foil CSG composition |
 | [`stdlib/rigid6dof.lam`](stdlib/rigid6dof.lam), [`rigid6dof.lay`](stdlib/rigid6dof.lay) | `[T: Float]` 6-DOF symplectic Newton–Euler quaternion integrator with mooring springs and per-DOF masking (`@grad`) |
 | [`stdlib/tests.lam`](stdlib/tests.lam), [`tests.lay`](stdlib/tests.lay) | Unit and finite-difference gradient tests for the shared library |
@@ -111,7 +111,7 @@ python3 scripts/check_all.py --backend c --grad --target-swift
 
 ### 3. Run the unified Rust CLI (`lamx`) & workflows
 
-All preferred solvers, CAD import (STEP/IGES/3DM), SDF baking, `@grad` optimization loops (`hullwave.opt`, `seakeeping.fsi_opt`), multi-fidelity HullWave→VOF warm-start (`seakeeping.multifidelity`), headless CFD/wave rendering (`lam-render`: PNG, APNG, storyboards, `.vtr`, `render.sequence`, `view play`), a live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` for Tailscale/SSH with side-by-side compare & `@grad` adjoint mode), and 11 native Rust validation suites are packaged in one Bazel-built Rust binary (`//crates/lamx:lamx`, 11 workspace crates, 41 `workflow.toml` ops; see the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html)):
+The `lamx` binary (`//crates/lamx:lamx`) packages all active solvers, CAD import, SDF baking, `@grad` optimization, headless rendering, the live remote HTML viewer (`lamx serve` / `--serve`), and 11 native validation runners into a single executable. See the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html) for full recipes and all 41 `workflow.toml` ops:
 
 ```bash
 # Build or install standalone `lamx` onto $PATH (+ optional agent skill)
@@ -171,30 +171,30 @@ lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
 
 ## Validation and performance
 
-Full scorecards, reference citations, and caveats live in [`docs/SOLVERS.md`](docs/SOLVERS.md), [`validation/README.md`](validation/README.md), [`validation/verification/README.md`](validation/verification/README.md), and [`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md). The current measured state of every suite — separating **ASME V&V 20 code/solution verification** ($E_3, E_4$: Method of Manufactured Solutions, 3-grid Roache GCI uncertainty bounds, SQE kernel coverage across 263/265 active kernels & 7 strong-sense specs) from **empirical physical validation** ($E_1, E_2$, organized into 4-tier Validation Hierarchies & PIRT tables across 36 structured JSON datasets / 61 source archives) — is regenerated by `python3 scripts/scorecard.py all` in [`validation/SCORECARD.md`](validation/SCORECARD.md).
+Full scorecards, reference citations, and known limits live in [`docs/SOLVERS.md`](docs/SOLVERS.md), [`validation/README.md`](validation/README.md), and [`validation/SCORECARD.md`](validation/SCORECARD.md). Following ASME V&V 20, the scorecard separates code and solution verification (exact solutions, MMS, 3-grid Roache GCI bounds, and SQE kernel coverage) from physical towing-tank and wind-tunnel experiments across 36 archived datasets.
 
-**Validated against exact solutions, DNS, or lab data:**
-- **Hydrostatics (`lam_hydro`):** Matches exact Scribanti wall-sided formulas (`2.4e-16`), smooth Wigley analytical hydrostatics (`0.06%` $V$, `0.033%` $BM_L$), Southampton NPL 10-model hull tables (`0.045%` error in $C_B$, `0.30%` slenderness), and Hummingbird NACRA F18 (`0.00%` $V$/LCB) on closed `MeshTri[F64]` + `SE(3)` poses, plus `@grad` roll-damping co-design (`hull_roll_opt.lay`, VJP vs. FD `3.35e-10`).
-- **Nonlinear potential flow, wet-to-dry transom & catamaran tunnels (`lam_hullwave`):** Matches Kajitani Wigley (`6/6`), **wet-to-dry transom** hulls (#224: Southampton NPL 4b `9/9`, R/V Athena 5365 `10/10`, DTMB 5415 `2/2`, Series 60 `4/4`), **Southampton NPL 4b catamaran tunnel series** (`20/20` at `5.8%` MAPE across `s/L = 0.2–0.5`, extended to 6-DOF waves and dual-focus VOF warm-start in #226/#231/#252/#262: `1.23×` settling speedup, `-73%` heave overshoot), Hummingbird `HB-3b` (`3/3` vs. OpenFOAM), and Journée Wigley IV EFD (`5/6` wavelengths).
-- **Turbulence (`lam_les`):** Tracks `256³` spectral DNS kinetic-energy decay on the $Re = 1600$ 3D Taylor–Green Vortex (`0.0011–0.0017` RMSE; 3-grid solution verification $E_k$ observed order $\tilde{p} = 2.141$).
-- **Two-phase free surface, stretched hydrofoils & cavitation (`lam_interfoam`):** Matches the SPHERIC Test 2 / MARIN dam-break wave gauges (`H4`/`H2` `5.57`/`14.48 mm` RMSE & `0.393 kPa` plateau w/ consistent Geometric PLIC, `5.5–5.9`/`13.9–15.0 mm` w/ CICSAM; 25 ms-averaged `P1` peak `8.93` CICSAM-LES / `8.44` SA / `10.86` PLIC-LES vs. `9.76 kPa` lab average, raw PLIC `P1` `10.68 kPa` `+9.4%`), retains **`96.9%` (`3.15%` loss)** 3-period progressive Stokes wave amplitude with start-of-step consistent mass-momentum PLIC (`96.6%` / `3.38%` loss SA, `4.2×` less damping than CICSAM LES under matched Jacobi-16), and conserves volume within `4.3e-4` on MARIN 573k. On rectilinear stretched grids with sharp fluid-side GCIBM + `k-ω SST`, **flow-parallel curvature reconstruction & LE stretching (#230)** closes the hydrofoil cut-cell drag gap (**3D AMC NACA 0009** `8/9` `(C_L, C_M, C_D+disk)` targets met on `s128` `2.56M`, `C_D+disk` within `+0.7%..+12.7%`; 3D NACA 0012 Helmbold `AR=4/6` `+2.9%/+2.8%`; DARPA SUBOFF AFF-1 `+0.9%..+7.6%`; Glasgow SWATH 3 & 1 `16/16`; 12-case wet-to-dry transom ships `42/48`). Optional Schnerr–Sauer + Reboud cavitation validates on a submerged 2D NACA 0015 hydrofoil (`17/17` checks on Metal GPU + C99, cavity-core pressure pinned within `0.13%–1.35%` of `-σ`).
+**Validated highlights:**
+- **Hydrostatics (`lam_hydro`):** Exact Scribanti righting arms (`2.4e-16`), analytical Wigley within `0.06%`, Southampton NPL $C_B$ within `0.05%` (slenderness `0.30%`), and Hummingbird within `0.00%` on closed triangle meshes.
+- **Nonlinear potential flow (`lam_hullwave`):** Meets the 15% drag target across Kajitani Wigley (`6/6`), Southampton NPL 4b monohull (`9/9`) and catamaran tunnel series (`20/20`, `5.8%` MAPE), R/V Athena (`10/10`), Series 60 (`4/4`), DTMB 5415 (`2/2`), and Hummingbird `HB-3b` (`3/3` vs. OpenFOAM), plus `5/6` Journée Wigley IV wave-motion wavelengths.
+- **Turbulence (`lam_les`):** Tracks `256³` spectral DNS kinetic-energy decay on the $Re = 1600$ 3D Taylor–Green vortex (`0.0011–0.0017` RMSE, observed order $\tilde{p} = 2.14$).
+- **Two-phase free surface & viscous foils (`lam_interfoam`):** Matches MARIN dam-break wave gauges and slamming pressures, retains `96.9%` wave amplitude over 3 periods with Geometric MYC-PLIC, and hits target accuracy on stretched GCIBM grids across 3D AMC NACA 0009 (`8/9` lift/moment/drag with `k-ω SST`), DARPA SUBOFF (`9/9`, `+0.9%..+7.6%`), Glasgow SWATH (`16/16`), and wet-to-dry transom ships (`42/48` across SA/LES/SST/SST+PLIC). Optional Schnerr–Sauer cavitation passes `17/17` checks on a submerged 2D NACA 0015 hydrofoil.
 
 **Partial or still uncalibrated:**
-- `lam_les` severely under-predicts absolute hydrofoil lift on coarse staircase grids; the newer SDF cut-cell + Spalding wall-model kernels are not yet drag-calibrated against lab data.
-- `lam_seakeeping` matches Journée (1992) Table 8-IV Wigley IV EFD on 10/11 `--strict` targets at `dx = 3.75 cm`, analytic hydrostatics, 4/4 irregular JONSWAP `H_s` targets (`99.6%` retention with `k-ω SST`), and Stage-2 hybrid stretched HullWave→VOF warm-start (#229/#231/#252/#262), while broader hull/heading EFD remains in progress.
+- `lam_les` under-predicts absolute hydrofoil lift on coarse staircase grids; its SDF cut-cell kernels are not yet drag-calibrated against lab data.
+- `lam_seakeeping` meets `10/11` Journée Wigley IV targets at `dx = 3.75 cm`, preserves `99.6%` of 60 s irregular JONSWAP wave height with `k-ω SST`, and warm-starts cleanly from `lam_hullwave`, while broader hull and heading EFD coverage is ongoing.
 
-**Representative run times** (measured on `origin/main`, Apple M4 Max; see [`docs/SOLVERS.md`](docs/SOLVERS.md) §6 for details):
+**Representative run times** (Apple M4 Max; see [`docs/SOLVERS.md`](docs/SOLVERS.md) §6 for full workloads):
 
 | Solver | Wall time | Backend | Workload |
 |---|---:|---|---|
-| `lam_hydro` | `~6 ms` *(pre-#256)* | Metal (`df64`) | 4,096-angle 2-DOF $GZ$ curve *(measured on legacy station-polygon `g5_batch_2dof_eq`; replaced in PR #256 by closed-mesh `hydro_mesh_gz_curve` on `MeshTri[F64]`)* |
-| `lam_hullwave` | `~0.25 s` | Metal (`f32`/`df64`) | Direct steady nonlinear Wigley solve (`180k` nodes `40 mm`) |
-| `lam_les` | `~0.5 s` | Metal (`f32`) | 2,600-step tandem foil wake (`332k` cells, `1,906 MLUPS`) |
+| `lam_hydro` | `~6 ms` | Metal (`df64`) | 4,096-angle 2-DOF $GZ$ curve *(pre-#256 benchmark; current kernels use closed `MeshTri[F64]`)* |
+| `lam_hullwave` | `~0.25 s` | Metal (`f32`/`df64`) | Direct steady nonlinear Wigley solve (`180k` nodes) |
+| `lam_les` | `~0.5 s` | Metal (`f32`) | 2,600-step tandem foil wake (`332k` cells) |
 | `lam_interfoam` | `~3.3 s` | Metal (`f32`) | `1.11M`-cell breaking hydrofoil (480 steps) |
 | `lam_seakeeping` (`seakeeping_strip`) | `~2.9 ms` | Metal (`df64`) | 1,024-query 6-DOF RAO polar (`179.9×` GPU speedup) |
 | `lam_seakeeping` | `~46 s` | Metal (`f32`) | 60 s irregular sea (`12k` steps, `164k` 4-wall basin) |
-| `lam_seakeeping` (`@grad`) | `~15 s` | C99 (`F64`) | 8-iteration differentiable 3D shape optimization (`24×12×12`) |
+| `lam_hullwave` (`hullwave_grad*`) | `~2.8 s` | C99 (`F64`) | `20.8k`-cell Wigley `@grad` steady wave-drag VJP |
 
 ## License
 
-Laminate Physics source code, scripts, and documentation are available under the [MIT License](LICENSE). Third-party raw CAD models and experimental data archives preserved under [`validation/sources/`](validation/sources/LICENSE_AUDIT.md) are explicitly excluded from the MIT grant and remain governed by their respective upstream licenses (including `CC0-1.0`, `CC-BY-4.0`, `MIT`, US Government Public Domain, `CC-BY-NC-4.0` for `validation/sources/dsyhs/walker2024_dsyhs.zip`, and `GPL-3.0-or-later` for `validation/sources/dtc/DTC-scaled.stl.gz`); see [`validation/sources/LICENSE_AUDIT.md`](validation/sources/LICENSE_AUDIT.md) for the complete manifest.
+Laminate Physics source code, scripts, and documentation are MIT-licensed ([`LICENSE`](LICENSE)). Third-party CAD models and experimental datasets under [`validation/sources/`](validation/sources/LICENSE_AUDIT.md) remain under their original upstream licenses — see [`validation/sources/LICENSE_AUDIT.md`](validation/sources/LICENSE_AUDIT.md) for the full manifest.
