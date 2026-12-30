@@ -1,0 +1,66 @@
+# End-to-end vessel co-design workflow:
+# Roll-damping @grad co-design -> variational B-spline hull + direct SDF -> irregular-sea
+# strip-theory @grad beam optimization -> 2-DOF nonlinear wave polar -> ITTC-78 self-propulsion.
+#
+# Run with:
+#   lamx --json run crates/lamx/examples/vessel_codesign.workflow.toml --out-dir /tmp/vessel_codesign
+
+name = "vessel_seakeeping_propulsion_codesign"
+
+[[step]]
+op = "seakeeping.roll_opt"
+id = "roll_hull"
+preset = "wigley"
+length = 4.0
+beam = 0.8
+draft = 0.25
+zeta_target = 0.085
+u_fwd_mps = 1.2
+out = "01_roll_opt.vbs.json"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+vbs = "$roll_hull"
+bake_direct_sdf = true
+h_fine = 0.06
+stl = "02_hull.stl"
+
+[[step]]
+op = "seakeeping.strip_opt"
+id = "sea_hull"
+stations = "$hull"
+hs_m = 0.12
+tp_s = 1.5
+heading_deg = 135.0
+speed_mps = 1.2
+out = "03_seakeep_opt.stations.json"
+
+[[step]]
+op = "seakeeping.irregular"
+id = "sea_audit"
+stations = "$sea_hull"
+hs_m = 0.12
+tp_s = 1.5
+heading_deg = 135.0
+speed_mps = 1.2
+
+[[step]]
+op = "hullwave.polar"
+id = "drag_polar"
+brick = "$hull"
+speeds = [1.0, 1.3, 1.6, 1.9]
+free_2dof = true
+wetted_area_m2 = 3.10
+waterline_length_m = 4.0
+out = "05_drag_polar.table.json"
+
+[[step]]
+op = "self_prop.solve"
+id = "self_prop"
+polar = "$drag_polar"
+diam_m = 0.22
+wake_frac = 0.12
+thrust_ded = 0.08
+out = "06_self_prop.table.json"
+csv = "06_self_prop.csv"

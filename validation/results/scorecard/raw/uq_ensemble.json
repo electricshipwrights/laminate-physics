@@ -16,8 +16,8 @@
    "backend": "metal",
    "n_samples": 64,
    "seed": 2026,
-   "c99_ms": 0.0425,
-   "gpu_ms": 2.5549,
+   "c99_ms": 0.0402,
+   "gpu_ms": 2.6213,
    "gpu_vs_c99_max_diff": 5.293543381412746e-13,
    "grad_vs_fd_max_rel_err": 3.9824967444292704e-10,
    "inputs": [
@@ -342,8 +342,8 @@
    "backend": "metal",
    "n_samples": 64,
    "seed": 2026,
-   "c99_ms": 16.5928,
-   "gpu_ms": 365.6513,
+   "c99_ms": 16.1603,
+   "gpu_ms": 361.3655,
    "gpu_vs_c99_max_diff": 2.3283064365386963e-10,
    "grad_vs_fd_max_rel_err": 1.711748103061507e-09,
    "inputs": [

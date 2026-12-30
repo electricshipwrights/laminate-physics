@@ -74,11 +74,12 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["sdf_grid"].vv == reg.VV_SOLUTION
     assert reg.by_id()["journee"].vv == reg.VV_VALIDATION
     # Every empirical validation suite carries Oberkampf & Trucano 4-tier tags, application pyramid(s),
-    # and calibration_dev vs blind_validation split.
+    # calibration_dev vs blind_validation split, and measurement-specificity level (L1-L5).
     for suite in reg.SUITES:
         if suite.vv == reg.VV_VALIDATION:
             assert suite.val_tier in reg.VAL_TIERS, f"{suite.id}: invalid val_tier {suite.val_tier!r}"
             assert suite.val_split in reg.VAL_SPLITS, f"{suite.id}: invalid val_split {suite.val_split!r}"
+            assert suite.measurement_level in reg.MEAS_LEVELS, f"{suite.id}: invalid measurement_level {suite.measurement_level!r}"
             assert suite.applications and all(a in reg.APP_PYRAMIDS for a in suite.applications), f"{suite.id}: invalid applications {suite.applications!r}"
     assert reg.by_id()["interfoam_dambreak"].val_tier == reg.VAL_TIER_UNIT
     assert reg.by_id()["journee"].val_tier == reg.VAL_TIER_BENCHMARK
@@ -87,18 +88,27 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["u1_foil"].val_split == reg.SPLIT_CALIBRATION
     assert reg.by_id()["self_propulsion"].val_split == reg.SPLIT_BLIND
     assert reg.by_id()["hullwave_foiling_efd"].val_split == reg.SPLIT_BLIND
-    # Partition invariant on live scorecard: blind_validation + calibration_dev == total empirical validation (overall & per solver).
+    assert reg.by_id()["local_fields"].measurement_level == reg.MEAS_L3_SURFACE_WAVE
+    assert reg.by_id()["interfoam_les"].measurement_level == reg.MEAS_L3_SURFACE_WAVE
+    # Partition invariants on live scorecard: blind + calib == total AND L1..L5 == total (overall & per solver).
     if os.path.isfile(sc._abs(sc.BASELINES)):
         live = sc.build_scorecard()
         val = live["summary"]["validation"]
         by_sp = val["by_split"]
         assert by_sp[reg.SPLIT_BLIND]["total"] + by_sp[reg.SPLIT_CALIBRATION]["total"] == val["total"]["total"]
         assert by_sp[reg.SPLIT_BLIND]["met"] + by_sp[reg.SPLIT_CALIBRATION]["met"] == val["total"]["met"]
+        by_ml = val["by_measurement_level"]
+        assert sum(by_ml[m]["total"] for m in reg.MEAS_LEVELS) == val["total"]["total"]
+        assert sum(by_ml[m]["met"] for m in reg.MEAS_LEVELS) == val["total"]["met"]
         for solver, cell in val["by_solver"].items():
             scells = val["by_solver_split"].get(solver, {})
             tot_s = sum(scells.get(sp, {}).get("total", 0) for sp in reg.VAL_SPLITS)
             met_s = sum(scells.get(sp, {}).get("met", 0) for sp in reg.VAL_SPLITS)
             assert tot_s == cell["total"] and met_s == cell["met"], (solver, cell, scells)
+            mcells = val["by_solver_measurement_level"].get(solver, {})
+            tot_m = sum(mcells.get(m, {}).get("total", 0) for m in reg.MEAS_LEVELS)
+            met_m = sum(mcells.get(m, {}).get("met", 0) for m in reg.MEAS_LEVELS)
+            assert tot_m == cell["total"] and met_m == cell["met"], (solver, cell, mcells)
     # Test-role hygiene separates regression-stability suites from algorithm-verification and empirical-validation suites.
     assert reg.by_id()["high_speed_cfl"].test_role == reg.ROLE_REGRESSION
     assert reg.by_id()["mms_consistency"].test_role == reg.ROLE_ALGORITHM
@@ -183,20 +193,30 @@ def test_failed_closure_is_a_miss() -> None:
 
 
 def test_render_orders_gaps_and_is_stable() -> None:
-    def suite(sid, checks, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND):
+    def suite(sid, checks, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND, measurement_level=reg.MEAS_L1_GLOBAL):
         d = {"id": sid, "title": "T", "solver": "interfoam", "vv": vv, "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
              "status_lines": {"pass": 1, "fail": 0, "failing": []}, "checks": [c.to_json() for c in checks]}
         if vv == reg.VV_VALIDATION:
             d["val_tier"] = val_tier
             d["val_split"] = val_split
+            d["measurement_level"] = measurement_level
         return d
 
     suites = [
-        suite("one", [reg.rel("small", "small miss", 117.0, 100.0, 0.15, val_tier=reg.VAL_TIER_UNIT, val_split=reg.SPLIT_CALIBRATION), reg.rel("ok", "fine", 101.0, 100.0, 0.15)], val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND),
+        suite(
+            "one",
+            [
+                reg.rel("small", "small miss", 117.0, 100.0, 0.15, val_tier=reg.VAL_TIER_UNIT, val_split=reg.SPLIT_CALIBRATION, measurement_level=reg.MEAS_L3_SURFACE_WAVE),
+                reg.rel("ok", "fine", 101.0, 100.0, 0.15),
+            ],
+            val_tier=reg.VAL_TIER_BENCHMARK,
+            val_split=reg.SPLIT_BLIND,
+            measurement_level=reg.MEAS_L1_GLOBAL,
+        ),
         suite(
             "two",
             [
-                reg.rel("big", "big miss", 190.0, 100.0, 0.15, val_tier=reg.VAL_TIER_SUBSYSTEM, val_split=reg.SPLIT_BLIND),
+                reg.rel("big", "big miss", 190.0, 100.0, 0.15, val_tier=reg.VAL_TIER_SUBSYSTEM, val_split=reg.SPLIT_BLIND, measurement_level=reg.MEAS_L5_FLOW_FIELD),
                 reg.bound("b", "order", 0.5, ">=", 1.0, ref=reg.REF_ANALYTIC, vv=reg.VV_SOLUTION),
                 reg.rel("cc", "cross ok", 102.0, 100.0, 0.15, ref=reg.REF_CROSS),
                 reg.info("i", "note", 3.0),
@@ -228,12 +248,20 @@ def test_render_orders_gaps_and_is_stable() -> None:
         reg.SPLIT_BLIND: {"met": 1, "total": 2},
         reg.SPLIT_CALIBRATION: {"met": 0, "total": 1},
     }
+    assert card["summary"]["validation"]["by_measurement_level"] == {
+        reg.MEAS_L1_GLOBAL: {"met": 1, "total": 1},
+        reg.MEAS_L2_COMPONENT: {"met": 0, "total": 0},
+        reg.MEAS_L3_SURFACE_WAVE: {"met": 0, "total": 1},
+        reg.MEAS_L4_WALL_SHEAR: {"met": 0, "total": 0},
+        reg.MEAS_L5_FLOW_FIELD: {"met": 0, "total": 1},
+    }
     md = sc.render(card)
     assert md == sc.render(json.loads(json.dumps(card))), "render must be a pure function of the JSON"
     assert "### Verification (Code & Solution Verification" in md
     assert "### Empirical Validation (Physical Experiments" in md
     assert "| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |" in md
     assert "#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy" in md
+    assert "#### Empirical validation by measurement specificity" in md
     assert "| 4. Complete system | none | 0 / 0 |" in md
     gaps = md[md.index("## Missed targets"):md.index("## Results by suite")]
     assert gaps.index("big miss") < gaps.index("order") < gaps.index("small miss"), gaps
@@ -263,8 +291,8 @@ def test_render_orders_gaps_and_is_stable() -> None:
     bad_sum = sc.summarize([bad_suite])
     assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}
     try:
-        sc.render({"schema": 3, "summary": bad_sum, "suites": []})
-        raise AssertionError("expected ValueError for schema 3")
+        sc.render({"schema": 4, "summary": bad_sum, "suites": []})
+        raise AssertionError("expected ValueError for schema 4")
     except ValueError as e:
         assert "scorecard.py score" in str(e), e
     # Non-ok suites in suites_by_val_tier render cleanly (e.g. failed / skipped).
@@ -331,7 +359,7 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             f.write('laminate @ "' + "0" * 40 + '"\n')
         with open(os.path.join(tmp, "validation", "baselines.json"), "w") as f:
             json.dump({"future_phase_gates": {}, "scorecard_targets": {"resistance_rel": 0.15}}, f)
-        fake = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("0",), no_metal_args=("0",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND, applications=(reg.APP_MONOHULL,))
+        fake = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("0",), no_metal_args=("0",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND, measurement_level=reg.MEAS_L1_GLOBAL, applications=(reg.APP_MONOHULL,))
         try:
             sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [fake], {}
             assert not sc.registry_problems(), sc.registry_problems()
@@ -373,7 +401,7 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             assert "has changed since this suite was recorded" in err.getvalue(), err.getvalue()
 
             # Re-running records the new sources; a failing exit code is kept alongside the numbers.
-            failing = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("3",), no_metal_args=("3",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND, applications=(reg.APP_MONOHULL,))
+            failing = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("3",), no_metal_args=("3",), json_flag="--json-out", tier="fast", extract=_fake_extract, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND, measurement_level=reg.MEAS_L1_GLOBAL, applications=(reg.APP_MONOHULL,))
             reg.SUITES = [failing]
             meta = sc.run_suite(failing, lam_bin="unused", pinned=False, host={})
             assert meta["status"] == "failed" and meta["exit_code"] == 3 and meta["log_tail"], meta
@@ -393,22 +421,23 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             crashed_entry = sc._load(sc.SCORECARD_JSON)["suites"][0]
             assert crashed_entry["run"]["status"] == "failed" and "extract_error" not in crashed_entry and crashed_entry["checks"] == []
 
-            # Empirical validation check emitted by a non-VV_VALIDATION suite without val_tier/val_split (or with unknown/stray tags) must produce extract_error.
+            # Empirical validation check emitted by a non-VV_VALIDATION suite without val_tier/val_split/measurement_level (or with unknown/stray tags) must produce extract_error.
             sc._dump(f"{sc.RUNS_DIR}/fake.json", {"status": "ok", "exit_code": 0, "status_lines": []})
             sc._dump(fake.raw_path, {"drag_N": 100.0, "efd_N": 100.0})
             miss_suite = reg.Suite(
                 "fake", "Stand-in", "hydro", "validate_fake.py", json_flag="--json-out", tier="fast", no_metal_args=(),
                 vv=reg.VV_CODE,
                 extract=lambda _r, _c: [
-                    reg.rel("emp.missing", "Missing tier and split", 100.0, 100.0, 0.1),
-                    reg.rel("emp.bad", "Bad tier and split", 100.0, 100.0, 0.1, val_tier="bogus", val_split="bogus"),
-                    reg.rel("code.stray", "Stray tier and split", 100.0, 100.0, 0.1, ref=reg.REF_ANALYTIC, val_tier=reg.VAL_TIER_UNIT, val_split=reg.SPLIT_BLIND),
+                    reg.rel("emp.missing", "Missing tier, split, meas", 100.0, 100.0, 0.1),
+                    reg.rel("emp.bad", "Bad tier, split, meas", 100.0, 100.0, 0.1, val_tier="bogus", val_split="bogus", measurement_level="bogus"),
+                    reg.rel("code.stray", "Stray tier, split, meas", 100.0, 100.0, 0.1, ref=reg.REF_ANALYTIC, val_tier=reg.VAL_TIER_UNIT, val_split=reg.SPLIT_BLIND, measurement_level=reg.MEAS_L1_GLOBAL),
                 ],
             )
             err_entry = sc.score_suite(miss_suite, sc.make_ctx())
             ex_err = err_entry.get("extract_error", "")
             assert "missing val_tier" in ex_err and "unknown val_tier" in ex_err and "val_tier set on non-empirical" in ex_err, ex_err
             assert "missing val_split" in ex_err and "unknown val_split" in ex_err and "val_split set on non-empirical" in ex_err, ex_err
+            assert "missing measurement_level" in ex_err and "unknown measurement_level" in ex_err and "measurement_level set on non-empirical" in ex_err, ex_err
 
             # Calibration manifest audit: missing manifest, missing/duplicate/invalid entries, and blind provenance drift.
             lit_dir = os.path.join(tmp, "validation", "literature")
@@ -524,6 +553,7 @@ def test_rust_runner_integration() -> None:
             vv=reg.VV_VALIDATION,
             val_tier=reg.VAL_TIER_BENCHMARK,
             val_split=reg.SPLIT_BLIND,
+            measurement_level=reg.MEAS_L1_GLOBAL,
             applications=(reg.APP_MONOHULL,),
             rust_suite="fake_rust",
         )

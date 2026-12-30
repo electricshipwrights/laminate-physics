@@ -1,9 +1,9 @@
 {
  "suite": "uq_ensemble",
- "started_utc": "2026-12-30T01:27:58Z",
- "git_sha": "d3f1c61d47053705295140fa01635ae531166770",
+ "started_utc": "2026-12-30T01:48:42Z",
+ "git_sha": "72c47879dd716ecc09521293d27fa486af67273a",
  "sources_dirty": true,
- "sources_digest": "b9db9172a655e37b839f",
+ "sources_digest": "fe6398f467cc5fa038a6",
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/vv_uq_ensemble.py --backend metal --samples 64 --json-out validation/results/scorecard/raw/uq_ensemble.json",
- "wall_s": 13.3,
+ "wall_s": 13.9,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -54,5 +54,5 @@
    "text": "journee_strip.sigma_aw U_val finite & positive (|E|/U_val=3.81)"
   }
  ],
- "result_sha256": "a9c4886519a3315b635d418c17a10a1148a66c0ac8926fe572504ca675803dec"
+ "result_sha256": "ecee909e29076f19130b025c88f4e0e6b730445a5034582838d050dc50d796e4"
 }

@@ -1,10 +1,10 @@
 {
- "schema": 5,
+ "schema": 6,
  "summary": {
   "targets": {
    "efd": {
-    "met": 203,
-    "total": 363
+    "met": 220,
+    "total": 384
    },
    "analytic": {
     "met": 120,
@@ -28,8 +28,8 @@
    },
    "hullwave": {
     "efd": {
-     "met": 64,
-     "total": 85
+     "met": 74,
+     "total": 95
     },
     "cross-code": {
      "met": 6,
@@ -50,8 +50,8 @@
      "total": 6
     },
     "efd": {
-     "met": 85,
-     "total": 168
+     "met": 92,
+     "total": 179
     }
    },
    "seakeeping": {
@@ -111,8 +111,8 @@
     "total": 23
    },
    "empirical_validation": {
-    "met": 203,
-    "total": 363
+    "met": 220,
+    "total": 384
    }
   },
   "targets_by_vv_and_solver": {
@@ -128,8 +128,8 @@
    },
    "hullwave": {
     "empirical_validation": {
-     "met": 64,
-     "total": 85
+     "met": 74,
+     "total": 95
     },
     "code_verification": {
      "met": 26,
@@ -146,8 +146,8 @@
      "total": 65
     },
     "empirical_validation": {
-     "met": 85,
-     "total": 168
+     "met": 92,
+     "total": 179
     },
     "solution_verification": {
      "met": 6,
@@ -309,8 +309,8 @@
   },
   "validation": {
    "total": {
-    "met": 203,
-    "total": 363
+    "met": 220,
+    "total": 384
    },
    "by_solver": {
     "hydro": {
@@ -318,8 +318,8 @@
      "total": 6
     },
     "hullwave": {
-     "met": 64,
-     "total": 85
+     "met": 74,
+     "total": 95
     },
     "prop": {
      "met": 6,
@@ -330,8 +330,8 @@
      "total": 30
     },
     "interfoam": {
-     "met": 85,
-     "total": 168
+     "met": 92,
+     "total": 179
     },
     "seakeeping": {
      "met": 35,
@@ -340,12 +340,12 @@
    },
    "by_tier": {
     "unit": {
-     "met": 1,
-     "total": 37
+     "met": 3,
+     "total": 41
     },
     "benchmark": {
-     "met": 196,
-     "total": 318
+     "met": 211,
+     "total": 335
     },
     "subsystem": {
      "met": 6,
@@ -358,12 +358,12 @@
    },
    "by_split": {
     "blind_validation": {
-     "met": 86,
-     "total": 171
+     "met": 92,
+     "total": 178
     },
     "calibration_dev": {
-     "met": 117,
-     "total": 192
+     "met": 128,
+     "total": 206
     }
    },
    "by_solver_split": {
@@ -374,13 +374,13 @@
      }
     },
     "hullwave": {
-     "blind_validation": {
-      "met": 20,
-      "total": 40
-     },
      "calibration_dev": {
-      "met": 44,
-      "total": 45
+      "met": 50,
+      "total": 51
+     },
+     "blind_validation": {
+      "met": 24,
+      "total": 44
      }
     },
     "prop": {
@@ -397,12 +397,12 @@
     },
     "interfoam": {
      "calibration_dev": {
-      "met": 56,
-      "total": 120
+      "met": 61,
+      "total": 128
      },
      "blind_validation": {
-      "met": 29,
-      "total": 48
+      "met": 31,
+      "total": 51
      }
     },
     "seakeeping": {
@@ -415,10 +415,98 @@
       "total": 41
      }
     }
+   },
+   "by_measurement_level": {
+    "L1_global": {
+     "met": 185,
+     "total": 289
+    },
+    "L2_component": {
+     "met": 20,
+     "total": 68
+    },
+    "L3_surface_or_wave": {
+     "met": 12,
+     "total": 22
+    },
+    "L4_wall_shear": {
+     "met": 1,
+     "total": 2
+    },
+    "L5_flow_field": {
+     "met": 2,
+     "total": 3
+    }
+   },
+   "by_solver_measurement_level": {
+    "hydro": {
+     "L1_global": {
+      "met": 6,
+      "total": 6
+     }
+    },
+    "hullwave": {
+     "L3_surface_or_wave": {
+      "met": 7,
+      "total": 7
+     },
+     "L1_global": {
+      "met": 55,
+      "total": 69
+     },
+     "L2_component": {
+      "met": 12,
+      "total": 19
+     }
+    },
+    "prop": {
+     "L2_component": {
+      "met": 4,
+      "total": 4
+     },
+     "L1_global": {
+      "met": 2,
+      "total": 2
+     }
+    },
+    "strip": {
+     "L1_global": {
+      "met": 7,
+      "total": 30
+     }
+    },
+    "interfoam": {
+     "L3_surface_or_wave": {
+      "met": 5,
+      "total": 15
+     },
+     "L2_component": {
+      "met": 4,
+      "total": 45
+     },
+     "L1_global": {
+      "met": 80,
+      "total": 114
+     },
+     "L4_wall_shear": {
+      "met": 1,
+      "total": 2
+     },
+     "L5_flow_field": {
+      "met": 2,
+      "total": 3
+     }
+    },
+    "seakeeping": {
+     "L1_global": {
+      "met": 35,
+      "total": 68
+     }
+    }
    }
   },
   "suites": {
-   "ok": 43,
+   "ok": 44,
    "failed": 0,
    "timeout": 0,
    "skipped": 0,
@@ -440,7 +528,7 @@
     "not_run": 0
    },
    "empirical_validation": {
-    "ok": 17,
+    "ok": 18,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -456,7 +544,7 @@
     "not_run": 0
    },
    "benchmark": {
-    "ok": 12,
+    "ok": 13,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -513,6 +601,7 @@
    "script": "scripts/validate_literature_suite.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull",
@@ -553,7 +642,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.s175.vol",
@@ -587,7 +677,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.vol",
@@ -605,7 +696,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb",
@@ -620,7 +712,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel10",
@@ -635,7 +728,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel20",
@@ -650,7 +744,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel30",
@@ -665,7 +760,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.vol",
@@ -683,7 +779,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb",
@@ -698,7 +795,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel10",
@@ -713,7 +811,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel20",
@@ -728,7 +827,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel30",
@@ -743,7 +843,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.vol",
@@ -761,7 +862,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb",
@@ -776,7 +878,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel10",
@@ -791,7 +894,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel20",
@@ -806,7 +910,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel30",
@@ -821,7 +926,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.vol",
@@ -839,7 +945,8 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb",
@@ -854,7 +961,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel10",
@@ -869,7 +977,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel20",
@@ -884,7 +993,8 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel30",
@@ -899,78 +1009,103 @@
      "units": "m",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0250",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.883116,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0267",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.918135,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0289",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.906233,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0316",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.908081,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0354",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.90465,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0408",
      "label": "Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.859638,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
@@ -988,7 +1123,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.sink.fn0250",
@@ -1002,7 +1138,8 @@
      "error": 0.397985,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0250",
@@ -1017,7 +1154,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0280",
@@ -1034,7 +1172,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.sink.fn0280",
@@ -1048,7 +1187,8 @@
      "error": 0.476768,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0280",
@@ -1063,7 +1203,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0316",
@@ -1080,7 +1221,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.sink.fn0316",
@@ -1094,7 +1236,8 @@
      "error": 0.623828,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0316",
@@ -1109,7 +1252,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0340",
@@ -1126,7 +1270,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.sink.fn0340",
@@ -1140,7 +1285,8 @@
      "error": 0.779966,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0340",
@@ -1155,7 +1301,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0300",
@@ -1169,7 +1316,8 @@
      "error": -0.501347,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0350",
@@ -1183,7 +1331,8 @@
      "error": 5.53289e-06,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0400",
@@ -1197,7 +1346,8 @@
      "error": 0.0279004,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0450",
@@ -1211,18 +1361,23 @@
      "error": -0.116288,
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.jbc.profile_r",
      "label": "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.88599,
+     "target": 0.85,
+     "target_source": "scorecard_targets.wave_profile_corr_min",
      "solver": "hullwave",
      "val_split": "blind_validation",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
      "val_tier": "benchmark"
     },
     {
@@ -1242,7 +1397,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0140",
@@ -1258,7 +1414,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0210",
@@ -1277,7 +1434,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0210",
@@ -1293,7 +1451,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0250",
@@ -1312,7 +1471,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0250",
@@ -1328,7 +1488,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0290",
@@ -1347,7 +1508,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0290",
@@ -1363,7 +1525,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0360",
@@ -1382,7 +1545,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0360",
@@ -1398,7 +1562,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0430",
@@ -1417,7 +1582,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0430",
@@ -1433,7 +1599,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0530",
@@ -1452,7 +1619,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0530",
@@ -1468,7 +1636,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0620",
@@ -1487,7 +1656,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0620",
@@ -1503,7 +1673,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0720",
@@ -1522,7 +1693,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0720",
@@ -1538,7 +1710,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.rt.fn0830",
@@ -1557,7 +1730,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.athena.trim.fn0830",
@@ -1573,7 +1747,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0280",
@@ -1590,7 +1765,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0410",
@@ -1607,7 +1783,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0300",
@@ -1625,7 +1802,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0300",
@@ -1641,7 +1819,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0300",
@@ -1657,7 +1836,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0450",
@@ -1675,7 +1855,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0450",
@@ -1691,7 +1872,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0450",
@@ -1707,7 +1889,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0500",
@@ -1725,7 +1908,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0500",
@@ -1741,7 +1925,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0500",
@@ -1757,7 +1942,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0600",
@@ -1775,7 +1961,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0600",
@@ -1791,7 +1978,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0600",
@@ -1807,7 +1995,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0800",
@@ -1825,7 +2014,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0800",
@@ -1841,7 +2031,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0800",
@@ -1857,7 +2048,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0300",
@@ -1875,7 +2067,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0300",
@@ -1891,7 +2084,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0300",
@@ -1907,7 +2101,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0450",
@@ -1925,7 +2120,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0450",
@@ -1941,7 +2137,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0450",
@@ -1957,7 +2154,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0500",
@@ -1975,7 +2173,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0500",
@@ -1991,7 +2190,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0500",
@@ -2007,7 +2207,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0600",
@@ -2025,7 +2226,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0600",
@@ -2041,7 +2243,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0600",
@@ -2057,7 +2260,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0800",
@@ -2075,7 +2279,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0800",
@@ -2091,7 +2296,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0800",
@@ -2107,7 +2313,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0300",
@@ -2125,7 +2332,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0300",
@@ -2141,7 +2349,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0300",
@@ -2157,7 +2366,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0450",
@@ -2175,7 +2385,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0450",
@@ -2191,7 +2402,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0450",
@@ -2207,7 +2419,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0500",
@@ -2225,7 +2438,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0500",
@@ -2241,7 +2455,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0500",
@@ -2257,7 +2472,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0600",
@@ -2275,7 +2491,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0600",
@@ -2291,7 +2508,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0600",
@@ -2307,7 +2525,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0800",
@@ -2325,7 +2544,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0800",
@@ -2341,7 +2561,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0800",
@@ -2357,7 +2578,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0300",
@@ -2375,7 +2597,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0300",
@@ -2391,7 +2614,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0300",
@@ -2407,7 +2631,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0450",
@@ -2425,7 +2650,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0450",
@@ -2441,7 +2667,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0450",
@@ -2457,7 +2684,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0500",
@@ -2475,7 +2703,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0500",
@@ -2491,7 +2720,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0500",
@@ -2507,7 +2737,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0600",
@@ -2525,7 +2756,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0600",
@@ -2541,7 +2773,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0600",
@@ -2557,7 +2790,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0800",
@@ -2575,7 +2809,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0800",
@@ -2591,7 +2826,8 @@
      "units": "% T",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0800",
@@ -2607,7 +2843,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -3304,6 +3541,7 @@
    "script": "scripts/validate_hullwave_surface.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull"
@@ -3407,7 +3645,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.captive.cw.fn0316",
@@ -3425,7 +3664,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.captive.cw.fn0408",
@@ -3443,7 +3683,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley_iv.l1p25.heave",
@@ -3491,7 +3732,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0250",
@@ -3509,7 +3751,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0300",
@@ -3527,7 +3770,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.trim.fn0300",
@@ -3543,7 +3787,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0350",
@@ -3561,7 +3806,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0400",
@@ -3579,7 +3825,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0450",
@@ -3597,7 +3844,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.trim.fn0450",
@@ -3613,7 +3861,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0500",
@@ -3631,7 +3880,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.trim.fn0500",
@@ -3647,7 +3897,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0600",
@@ -3665,7 +3916,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.trim.fn0600",
@@ -3681,7 +3933,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.ct.fn0800",
@@ -3699,7 +3952,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "npl4b.trim.fn0800",
@@ -3715,7 +3969,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -3753,6 +4008,7 @@
    "script": "scripts/validate_hullwave_seakeeping.py",
    "val_tier": "subsystem",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull"
@@ -3785,6 +4041,7 @@
    "script": "scripts/validate_hullwave_cad_seakeeping.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -3824,7 +4081,8 @@
      "solver": "hullwave",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c1.heave",
@@ -3842,7 +4100,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c1.pitch",
@@ -3860,7 +4119,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c1.dct",
@@ -3878,7 +4138,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.heave",
@@ -3896,7 +4157,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.pitch",
@@ -3914,7 +4176,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.dct",
@@ -3932,7 +4195,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.heave",
@@ -3950,7 +4214,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.pitch",
@@ -3968,7 +4233,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.dct",
@@ -3986,7 +4252,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.heave",
@@ -4004,7 +4271,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.pitch",
@@ -4022,7 +4290,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.dct",
@@ -4040,7 +4309,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.heave",
@@ -4058,7 +4328,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.pitch",
@@ -4076,7 +4347,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.dct",
@@ -4094,7 +4366,8 @@
      "solver": "hullwave",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -4106,6 +4379,7 @@
    "script": "scripts/validate_hullwave_foiling_efd.py",
    "val_tier": "subsystem",
    "val_split": "blind_validation",
+   "measurement_level": "L2_component",
    "applications": [
     "foiling_multihull"
    ],
@@ -4203,6 +4477,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4219,6 +4494,7 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "val_split": "blind_validation"
     },
     {
@@ -4234,7 +4510,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv3.trim",
@@ -4249,7 +4526,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv7.drt",
@@ -4264,7 +4542,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv7.trim",
@@ -4279,7 +4558,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv0.rt",
@@ -4296,6 +4576,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4312,6 +4593,7 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "val_split": "blind_validation"
     },
     {
@@ -4327,7 +4609,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv3.trim",
@@ -4342,7 +4625,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv7.drt",
@@ -4357,7 +4641,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv7.trim",
@@ -4372,7 +4657,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv0.rt",
@@ -4389,6 +4675,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4405,6 +4692,7 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "val_split": "blind_validation"
     },
     {
@@ -4420,7 +4708,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv3.trim",
@@ -4435,7 +4724,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv7.drt",
@@ -4450,7 +4740,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv7.trim",
@@ -4465,7 +4756,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv0.rt",
@@ -4482,6 +4774,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4498,6 +4791,7 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "val_split": "blind_validation"
     },
     {
@@ -4513,7 +4807,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv3.trim",
@@ -4528,7 +4823,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv7.drt",
@@ -4543,7 +4839,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv7.trim",
@@ -4558,7 +4855,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv0.rt",
@@ -4575,6 +4873,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4591,6 +4890,7 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "benchmark",
+     "measurement_level": "L1_global",
      "val_split": "blind_validation"
     },
     {
@@ -4606,7 +4906,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv3.trim",
@@ -4621,7 +4922,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv7.drt",
@@ -4636,7 +4938,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv7.trim",
@@ -4651,7 +4954,8 @@
      "units": "deg",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv1.drt",
@@ -4666,7 +4970,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv2.drt",
@@ -4681,7 +4986,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv3.drt",
@@ -4696,7 +5002,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv4.drt",
@@ -4711,7 +5018,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv5.drt",
@@ -4726,7 +5034,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv6.drt",
@@ -4741,7 +5050,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv7.drt",
@@ -4756,7 +5066,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv8.drt",
@@ -4771,7 +5082,8 @@
      "units": "% pts",
      "solver": "hullwave",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     }
    ]
   },
@@ -4783,6 +5095,7 @@
    "script": "scripts/validate_roll_damping_and_hulme.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -4866,6 +5179,7 @@
    "script": "scripts/validate_self_propulsion.py",
    "val_tier": "subsystem",
    "val_split": "blind_validation",
+   "measurement_level": "L2_component",
    "applications": [
     "self_propelled_vessel"
    ],
@@ -4905,7 +5219,8 @@
      "solver": "prop",
      "op": "<=",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "jbc15a.kt",
@@ -4923,7 +5238,8 @@
      "solver": "prop",
      "op": "<=",
      "val_tier": "subsystem",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component"
     },
     {
      "id": "disk.thrust",
@@ -4959,6 +5275,7 @@
    "script": "scripts/validate_seakeeping_strip.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -4997,7 +5314,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l0p75.pitch",
@@ -5015,7 +5333,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l0p75.sigma_aw",
@@ -5033,7 +5352,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p00.heave",
@@ -5051,7 +5371,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p00.pitch",
@@ -5069,7 +5390,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p00.sigma_aw",
@@ -5087,7 +5409,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p25.heave",
@@ -5105,7 +5428,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p25.pitch",
@@ -5123,7 +5447,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p25.sigma_aw",
@@ -5141,7 +5466,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p35.heave",
@@ -5159,7 +5485,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p35.pitch",
@@ -5177,7 +5504,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p35.sigma_aw",
@@ -5195,7 +5523,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p50.heave",
@@ -5213,7 +5542,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p50.pitch",
@@ -5231,7 +5561,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p50.sigma_aw",
@@ -5249,7 +5580,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p75.heave",
@@ -5267,7 +5599,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p75.pitch",
@@ -5285,7 +5618,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l1p75.sigma_aw",
@@ -5303,7 +5637,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l2p00.heave",
@@ -5321,7 +5656,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l2p00.pitch",
@@ -5339,7 +5675,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wigley.l2p00.sigma_aw",
@@ -5357,7 +5694,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p00.heave",
@@ -5374,7 +5712,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p00.pitch",
@@ -5391,7 +5730,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p20.heave",
@@ -5408,7 +5748,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p20.pitch",
@@ -5425,7 +5766,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p50.heave",
@@ -5442,7 +5784,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p50.pitch",
@@ -5459,7 +5802,8 @@
      "solver": "strip",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "limit.beam_heave",
@@ -5799,6 +6143,7 @@
    "script": "scripts/run_interfoam_les_validation.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L3_surface_or_wave",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -5845,7 +6190,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.sa_marin_h4_rmse_mm",
@@ -5859,7 +6205,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.sa_marin_h2_rmse_mm",
@@ -5873,7 +6220,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_stokes_amplitude_loss",
@@ -5899,7 +6247,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_marin_h4_rmse_mm",
@@ -5913,7 +6262,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_marin_h2_rmse_mm",
@@ -5927,7 +6277,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_plic_stokes_amplitude_loss",
@@ -5953,7 +6304,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_plic_marin_h4_rmse_mm",
@@ -5967,7 +6319,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     },
     {
      "id": "interfoam.les_plic_marin_h2_rmse_mm",
@@ -5981,7 +6334,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave"
     }
    ]
   },
@@ -5993,6 +6347,7 @@
    "script": "scripts/run_interfoam_dambreak.py",
    "val_tier": "unit",
    "val_split": "blind_validation",
+   "measurement_level": "L3_surface_or_wave",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -6076,6 +6431,7 @@
    "script": "scripts/validate_viscous_hydrofoil.py",
    "val_tier": "unit",
    "val_split": "calibration_dev",
+   "measurement_level": "L2_component",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull",
@@ -6113,7 +6469,8 @@
      "variant": "LES",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.les.cd",
@@ -6132,6 +6489,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a0.les.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00263,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a0.les.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00674,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6151,7 +6537,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a4.les.cd",
@@ -6170,6 +6557,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a4.les.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.02059,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a4.les.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00646,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6189,7 +6605,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a8.les.cd",
@@ -6208,6 +6625,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a8.les.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.05249,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a8.les.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00622,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6223,7 +6669,8 @@
      "variant": "SA",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.sa.cd",
@@ -6242,6 +6689,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a0.sa.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00281,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a0.sa.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00675,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6261,7 +6737,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a4.sa.cd",
@@ -6280,6 +6757,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a4.sa.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.02137,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a4.sa.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00648,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6299,7 +6805,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a8.sa.cd",
@@ -6318,6 +6825,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a8.sa.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.05541,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a8.sa.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00627,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6333,7 +6869,8 @@
      "variant": "SST",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.sst.cd",
@@ -6352,6 +6889,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a0.sst.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00241,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a0.sst.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00677,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6371,7 +6937,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a4.sst.cd",
@@ -6390,6 +6957,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a4.sst.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.0207,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a4.sst.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 4°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00652,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6409,7 +7005,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a8.sst.cd",
@@ -6428,6 +7025,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.c48.a8.sst.cd_p",
+     "label": "NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.05398,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca0012.c48.a8.sst.cd_v",
+     "label": "NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.0063,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6443,7 +7069,8 @@
      "variant": "LES",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.les.cd",
@@ -6461,6 +7088,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a-2.les.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01039,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a-2.les.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00662,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6479,7 +7135,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a0.les.cd",
@@ -6497,6 +7154,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a0.les.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00467,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a0.les.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00674,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6515,7 +7201,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a2.les.cd",
@@ -6533,6 +7220,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a2.les.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01315,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a2.les.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00681,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6551,7 +7267,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a5.les.cd",
@@ -6569,6 +7286,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a5.les.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01845,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a5.les.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00643,
+     "variant": "LES",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6584,7 +7330,8 @@
      "variant": "SA",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.sa.cd",
@@ -6602,6 +7349,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a-2.sa.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01058,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a-2.sa.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00664,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6620,7 +7396,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a0.sa.cd",
@@ -6638,6 +7415,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a0.sa.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.0048,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a0.sa.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00674,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6656,7 +7462,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a2.sa.cd",
@@ -6674,6 +7481,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a2.sa.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01335,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a2.sa.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.0068,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6692,7 +7528,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a5.sa.cd",
@@ -6710,6 +7547,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a5.sa.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01915,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a5.sa.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00644,
+     "variant": "SA",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6725,7 +7591,8 @@
      "variant": "SST",
      "solver": "interfoam",
      "val_tier": "unit",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.sst.cd",
@@ -6743,6 +7610,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a-2.sst.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.0102,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a-2.sst.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00667,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6761,7 +7657,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a0.sst.cd",
@@ -6779,6 +7676,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a0.sst.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00444,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a0.sst.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 0°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00677,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6797,7 +7723,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a2.sst.cd",
@@ -6815,6 +7742,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a2.sst.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01298,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a2.sst.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 2°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00682,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6833,7 +7789,8 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a5.sst.cd",
@@ -6851,6 +7808,35 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca2412.c48.a5.sst.cd_p",
+     "label": "NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01867,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "naca2412.c48.a5.sst.cd_v",
+     "label": "NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00647,
+     "variant": "SST",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6899,7 +7885,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a2.cm",
@@ -6917,7 +7904,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a2.cd",
@@ -6935,6 +7923,33 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "amc0009.s90.a2.cd_p",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: pressure drag C_D,p (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00706,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "amc0009.s90.a2.cd_v",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00863,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -6953,7 +7968,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a4.cm",
@@ -6971,7 +7987,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a4.cd",
@@ -6989,6 +8006,33 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "amc0009.s90.a4.cd_p",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: pressure drag C_D,p (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.01608,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "amc0009.s90.a4.cd_v",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00854,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -7007,7 +8051,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a6.cm",
@@ -7025,7 +8070,8 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
     },
     {
      "id": "amc0009.s90.a6.cd",
@@ -7043,6 +8089,33 @@
      "solver": "interfoam",
      "val_tier": "benchmark",
      "op": "<=",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "amc0009.s90.a6.cd_p",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: pressure drag C_D,p (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.03144,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
+     "val_split": "calibration_dev"
+    },
+    {
+     "id": "amc0009.s90.a6.cd_v",
+     "label": "AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00836,
+     "solver": "interfoam",
+     "val_tier": "benchmark",
+     "measurement_level": "L2_component",
      "val_split": "calibration_dev"
     },
     {
@@ -7130,6 +8203,7 @@
    "script": "scripts/validate_kw_sst.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull"
@@ -7237,7 +8311,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.fy.sa",
@@ -7257,7 +8332,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.mz.sa",
@@ -7277,7 +8353,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.fx.sst",
@@ -7297,7 +8374,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.fy.sst",
@@ -7317,7 +8395,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.mz.sst",
@@ -7337,7 +8416,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -7586,6 +8666,7 @@
    "script": "scripts/validate_literature_viscous.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull",
@@ -7643,7 +8724,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -7662,7 +8744,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -7681,7 +8764,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -7700,7 +8784,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -7719,7 +8804,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -7738,7 +8824,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -7757,7 +8844,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -7776,7 +8864,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -7795,7 +8884,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_cb060.rest_buoyancy",
@@ -7827,7 +8917,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn028.rt.les",
@@ -7846,7 +8937,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn028.rt.sst",
@@ -7865,7 +8957,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn028.rt.sst_plic",
@@ -7884,7 +8977,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn0316.rt.sa",
@@ -7903,7 +8997,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn0316.rt.les",
@@ -7922,7 +9017,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn0316.rt.sst",
@@ -7941,7 +9037,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.series60_fn0316.rt.sst_plic",
@@ -7960,7 +9057,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs_sysser01.rest_buoyancy",
@@ -7992,7 +9090,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.les",
@@ -8011,7 +9110,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst",
@@ -8030,7 +9130,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst_plic",
@@ -8049,7 +9150,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sa",
@@ -8068,7 +9170,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.les",
@@ -8087,7 +9190,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst",
@@ -8106,7 +9210,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst_plic",
@@ -8125,7 +9230,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kcs.rest_buoyancy",
@@ -8157,7 +9263,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kcs_fn0260.rt.les",
@@ -8176,7 +9283,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst",
@@ -8195,7 +9303,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst_plic",
@@ -8214,7 +9323,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dtc.rest_buoyancy",
@@ -8246,7 +9356,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dtc_fn0218.rt.les",
@@ -8265,7 +9376,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst",
@@ -8284,7 +9396,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst_plic",
@@ -8303,7 +9416,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kvlcc2.rest_buoyancy",
@@ -8335,7 +9449,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.les",
@@ -8354,7 +9469,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst",
@@ -8373,7 +9489,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst_plic",
@@ -8392,7 +9509,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sa",
@@ -8411,7 +9529,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.les",
@@ -8430,7 +9549,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst",
@@ -8449,7 +9569,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst_plic",
@@ -8468,7 +9589,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_5365.rest_buoyancy",
@@ -8501,7 +9623,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn025.rt.les",
@@ -8521,7 +9644,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn025.rt.sst",
@@ -8541,7 +9665,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn025.rt.sst_plic",
@@ -8561,7 +9686,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn029.rt.sa",
@@ -8581,7 +9707,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn029.rt.les",
@@ -8601,7 +9728,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn029.rt.sst",
@@ -8621,7 +9749,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn029.rt.sst_plic",
@@ -8641,7 +9770,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn036.rt.sa",
@@ -8661,7 +9791,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn036.rt.les",
@@ -8681,7 +9812,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn036.rt.sst",
@@ -8701,7 +9833,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn036.rt.sst_plic",
@@ -8721,7 +9854,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn043.rt.sa",
@@ -8741,7 +9875,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn043.rt.les",
@@ -8761,7 +9896,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn043.rt.sst",
@@ -8781,7 +9917,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn043.rt.sst_plic",
@@ -8801,7 +9938,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn062.rt.sa",
@@ -8821,7 +9959,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn062.rt.les",
@@ -8841,7 +9980,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn062.rt.sst",
@@ -8861,7 +10001,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn062.rt.sst_plic",
@@ -8881,7 +10022,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn072.rt.sa",
@@ -8901,7 +10043,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn072.rt.les",
@@ -8921,7 +10064,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn072.rt.sst",
@@ -8941,7 +10085,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.athena_fn072.rt.sst_plic",
@@ -8961,7 +10106,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b.rest_buoyancy",
@@ -8994,7 +10140,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn030.rt.les",
@@ -9014,7 +10161,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst",
@@ -9034,7 +10182,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst_plic",
@@ -9054,7 +10203,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn045.rt.sa",
@@ -9074,7 +10224,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn045.rt.les",
@@ -9094,7 +10245,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst",
@@ -9114,7 +10266,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst_plic",
@@ -9134,7 +10287,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn060.rt.sa",
@@ -9154,7 +10308,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn060.rt.les",
@@ -9174,7 +10329,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst",
@@ -9194,7 +10350,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst_plic",
@@ -9214,7 +10371,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn080.rt.sa",
@@ -9234,7 +10392,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn080.rt.les",
@@ -9254,7 +10413,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst",
@@ -9274,7 +10434,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst_plic",
@@ -9294,7 +10455,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415.rest_buoyancy",
@@ -9326,7 +10488,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.les",
@@ -9345,7 +10508,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst",
@@ -9364,7 +10528,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst_plic",
@@ -9383,7 +10548,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sa",
@@ -9402,7 +10568,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.les",
@@ -9421,7 +10588,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst",
@@ -9440,7 +10608,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst_plic",
@@ -9459,7 +10628,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "wadlin.cl_ratio.h2p00",
@@ -9522,7 +10692,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.heave",
@@ -9540,7 +10711,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.pitch",
@@ -9558,7 +10730,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c2.dct",
@@ -9576,7 +10749,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.heave",
@@ -9594,7 +10768,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.pitch",
@@ -9612,7 +10787,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c3.dct",
@@ -9630,7 +10806,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.heave",
@@ -9648,7 +10825,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.pitch",
@@ -9666,7 +10844,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c4.dct",
@@ -9684,7 +10863,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.heave",
@@ -9702,7 +10882,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.pitch",
@@ -9720,7 +10901,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "kcs210.c5.dct",
@@ -9738,7 +10920,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p0.heave",
@@ -9755,7 +10938,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p0.pitch",
@@ -9772,7 +10956,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p2.heave",
@@ -9789,7 +10974,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p2.pitch",
@@ -9806,7 +10992,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p5.heave",
@@ -9823,7 +11010,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "s175.l1p5.pitch",
@@ -9840,7 +11028,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.calm.r_over_delta",
@@ -9857,7 +11046,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.calm.trim",
@@ -9872,7 +11062,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l2.heave",
@@ -9889,7 +11080,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l2.pitch",
@@ -9906,7 +11098,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l2.rw",
@@ -9923,7 +11116,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l3.heave",
@@ -9940,7 +11134,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l3.pitch",
@@ -9957,7 +11152,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l3.rw",
@@ -9974,7 +11170,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l4.heave",
@@ -9991,7 +11188,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l4.pitch",
@@ -10008,7 +11206,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l4.rw",
@@ -10025,7 +11224,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -10037,6 +11237,7 @@
    "script": "scripts/validate_literature_pass2.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "foiling_multihull",
     "displacement_planing_monohull",
@@ -10074,6 +11275,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10091,6 +11293,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10108,6 +11311,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10125,6 +11329,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10142,6 +11347,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10159,6 +11365,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10176,6 +11383,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10183,36 +11391,48 @@
     {
      "id": "mcalister.span_r.alpha4",
      "label": "NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 4°",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.991482,
+     "target": 0.9,
+     "target_source": "scorecard_targets.spanwise_cl_corr_min",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
+     "op": ">=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
      "id": "mcalister.span_r.alpha8",
      "label": "NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 8°",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.995151,
+     "target": 0.9,
+     "target_source": "scorecard_targets.spanwise_cl_corr_min",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
+     "op": ">=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
      "id": "mcalister.span_r.alpha12",
      "label": "NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 12°",
-     "status": "info",
+     "status": "met",
      "ref": "efd",
      "vv": "empirical_validation",
-     "kind": "rel",
+     "kind": "bound",
      "measured": 0.99415,
+     "target": 0.9,
+     "target_source": "scorecard_targets.spanwise_cl_corr_min",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
+     "op": ">=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
@@ -10229,6 +11449,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10246,6 +11467,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10263,6 +11485,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10280,6 +11503,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10297,6 +11521,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10314,6 +11539,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10331,6 +11557,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10348,6 +11575,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation"
@@ -10366,6 +11594,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "val_tier": "unit",
+     "measurement_level": "L2_component",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -10399,7 +11628,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.les",
@@ -10418,7 +11648,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst",
@@ -10437,7 +11668,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst_plic",
@@ -10456,7 +11688,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sa",
@@ -10475,7 +11708,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.les",
@@ -10494,7 +11728,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst",
@@ -10513,7 +11748,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst_plic",
@@ -10532,7 +11768,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1.rest_buoyancy",
@@ -10564,7 +11801,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.les",
@@ -10583,7 +11821,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst",
@@ -10602,7 +11841,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst_plic",
@@ -10621,7 +11861,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sa",
@@ -10640,7 +11881,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.les",
@@ -10659,7 +11901,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst",
@@ -10678,7 +11921,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst_plic",
@@ -10697,7 +11941,8 @@
      "solver": "interfoam",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0138.fx",
@@ -10716,7 +11961,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0138.fy",
@@ -10735,7 +11981,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0138.mz",
@@ -10754,7 +12001,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0280.fx",
@@ -10773,7 +12021,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0280.fy",
@@ -10792,7 +12041,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0280.mz",
@@ -10811,7 +12061,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0410.fx",
@@ -10830,7 +12081,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0410.fy",
@@ -10849,7 +12101,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "simman.fn0410.mz",
@@ -10868,7 +12121,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.roll.period",
@@ -10887,7 +12141,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "dtmb5415.roll.zeta",
@@ -10902,7 +12157,8 @@
      "e1_uncert": 0.05315,
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "onrt.heave",
@@ -10920,7 +12176,8 @@
      "solver": "seakeeping",
      "val_tier": "subsystem",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "onrt.pitch",
@@ -10938,7 +12195,8 @@
      "solver": "seakeeping",
      "val_tier": "subsystem",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -10955,7 +12213,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -10970,7 +12229,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p68.r_over_w",
@@ -10987,7 +12247,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -11002,7 +12263,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p08.r_over_w",
@@ -11019,7 +12281,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -11034,7 +12297,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p50.r_over_w",
@@ -11051,7 +12315,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -11066,7 +12331,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p73.r_over_w",
@@ -11083,7 +12349,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -11098,7 +12365,8 @@
      "units": "deg",
      "solver": "seakeeping",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "usna_n15.fx",
@@ -11121,6 +12389,7 @@
    "script": "scripts/validate_stretched_grid.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull",
     "self_propelled_vessel"
@@ -11177,7 +12446,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -11196,7 +12466,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -11215,7 +12486,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -11234,7 +12506,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -11253,7 +12526,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -11272,7 +12546,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -11291,7 +12566,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -11310,7 +12586,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -11329,7 +12606,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -11346,7 +12624,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -11374,7 +12653,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -11402,7 +12682,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -11430,7 +12711,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -11458,7 +12740,8 @@
      "solver": "seakeeping",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -11474,6 +12757,344 @@
    ]
   },
   {
+   "id": "local_fields",
+   "title": "Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits",
+   "solver": "interfoam",
+   "vv": "empirical_validation",
+   "script": "scripts/validate_local_fields.py",
+   "val_tier": "benchmark",
+   "val_split": "blind_validation",
+   "measurement_level": "L3_surface_or_wave",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
+   "run": {
+    "status": "ok",
+    "started_utc": "2026-12-30T01:33:49Z",
+    "git_sha": "2c5ee6014f5e73648208d7439319347df7b35011",
+    "sources_dirty": true,
+    "sources_digest": "28d6ad2c63b8c3cb6b5e",
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+    "lam_bin_pinned": true,
+    "wall_s": 40.7,
+    "exit_code": 0,
+    "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
+    "host": "Apple M4 Max"
+   },
+   "status_lines": {
+    "pass": 1,
+    "fail": 0,
+    "failing": []
+   },
+   "checks": [
+    {
+     "id": "suboff.cp.rmse",
+     "label": "DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.18617,
+     "target": 0.2,
+     "target_source": "scorecard_targets.surface_cp_rmse_max",
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": "<=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "suboff.cp.r",
+     "label": "DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.99581,
+     "target": 0.85,
+     "target_source": "scorecard_targets.surface_cp_corr_min",
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "suboff.cf.mean",
+     "label": "DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.002736,
+     "reference": 0.0025939,
+     "error": 0.0547824,
+     "target": 0.25,
+     "target_source": "scorecard_targets.wall_shear_cf_rel",
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L4_wall_shear",
+     "op": "<=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "suboff.cf.rmse",
+     "label": "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
+     "status": "miss",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.257257,
+     "target": 0.25,
+     "target_source": "scorecard_targets.wall_shear_cf_rmse_rel",
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L4_wall_shear",
+     "op": "<=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "suboff.drag.ct_p",
+     "label": "DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.8443,
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "suboff.drag.ct_v",
+     "label": "DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 2.9402,
+     "reference": 2.8579,
+     "error": 0.0287974,
+     "solver": "interfoam",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "naca0012.alpha0.cp.rmse",
+     "label": "2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.09485,
+     "target": 0.2,
+     "target_source": "scorecard_targets.surface_cp_rmse_max",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": "<="
+    },
+    {
+     "id": "naca0012.alpha0.cp.r",
+     "label": "2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.93875,
+     "target": 0.85,
+     "target_source": "scorecard_targets.surface_cp_corr_min",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">="
+    },
+    {
+     "id": "naca0012.alpha0.cd_p",
+     "label": "2D NACA 0012 pressure drag C_D,p at α = 0° (32% of total C_D)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00321,
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.alpha0.cd_v",
+     "label": "2D NACA 0012 viscous friction drag C_D,v at α = 0° (68% of total C_D)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00677,
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.alpha10.cp.rmse",
+     "label": "2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST)",
+     "status": "miss",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.71418,
+     "target": 0.2,
+     "target_source": "scorecard_targets.surface_cp_rmse_max",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": "<="
+    },
+    {
+     "id": "naca0012.alpha10.cp.r",
+     "label": "2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST)",
+     "status": "miss",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.80669,
+     "target": 0.85,
+     "target_source": "scorecard_targets.surface_cp_corr_min",
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L3_surface_or_wave",
+     "op": ">="
+    },
+    {
+     "id": "naca0012.alpha10.cd_p",
+     "label": "2D NACA 0012 pressure drag C_D,p at α = 10° (92% of total C_D)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.04891,
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "naca0012.alpha10.cd_v",
+     "label": "2D NACA 0012 viscous friction drag C_D,v at α = 10° (8% of total C_D)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.00442,
+     "solver": "interfoam",
+     "val_tier": "unit",
+     "val_split": "calibration_dev",
+     "measurement_level": "L2_component"
+    },
+    {
+     "id": "kcs.wake.outer_rmse",
+     "label": "Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = 131, r > 1.15 R_p)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.09144,
+     "target": 0.15,
+     "target_source": "scorecard_targets.wake_vel_rmse_max",
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L5_flow_field",
+     "op": "<=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "kcs.wake.outer_r",
+     "label": "Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = 131)",
+     "status": "met",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "bound",
+     "measured": 0.94986,
+     "target": 0.7,
+     "target_source": "scorecard_targets.wake_vel_corr_min",
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L5_flow_field",
+     "op": ">=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "kcs.wake.upper_mean",
+     "label": "Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = 46)",
+     "status": "miss",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.76352,
+     "reference": 0.63067,
+     "error": 0.210649,
+     "target": 0.15,
+     "target_source": "scorecard_targets.force_rel",
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L5_flow_field",
+     "op": "<=",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "kcs.wake.disk_1_minus_wn",
+     "label": "Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 0.82552,
+     "reference": 0.704,
+     "error": 0.172614,
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L5_flow_field",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "kcs.drag.ct_p",
+     "label": "Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 1.2916,
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component",
+     "val_tier": "benchmark"
+    },
+    {
+     "id": "kcs.drag.ct_v",
+     "label": "Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T)",
+     "status": "info",
+     "ref": "efd",
+     "vv": "empirical_validation",
+     "kind": "rel",
+     "measured": 2.8637,
+     "reference": 2.7696,
+     "error": 0.033976,
+     "solver": "interfoam",
+     "val_split": "blind_validation",
+     "measurement_level": "L2_component",
+     "val_tier": "benchmark"
+    }
+   ]
+  },
+  {
    "id": "journee",
    "title": "Journée 1992 Wigley IV head waves, deep water, dx = 3.75 cm",
    "solver": "seakeeping",
@@ -11481,6 +13102,7 @@
    "script": "scripts/validate_seakeeping_journee.py",
    "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull"
    ],
@@ -11515,7 +13137,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_00",
@@ -11529,7 +13152,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_00",
@@ -11543,7 +13167,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_1_25",
@@ -11557,7 +13182,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_25",
@@ -11571,7 +13197,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_25",
@@ -11585,7 +13212,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_1_50",
@@ -11599,7 +13227,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_1_50",
@@ -11613,7 +13242,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.added_res_sigma_aw_vs_journée_iv_efd_lambda_l_1_50",
@@ -11627,7 +13257,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.heave_rao_vs_journée_iv_efd_lambda_l_2_00",
@@ -11641,7 +13272,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao_vs_journée_iv_efd_lambda_l_2_00",
@@ -11655,7 +13287,8 @@
      "target_source": "future_phase_gates",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "measurement_level": "L1_global"
     }
    ]
   },
@@ -12857,19 +14490,20 @@
    "script": "scripts/vv_uq_ensemble.py",
    "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "measurement_level": "L1_global",
    "applications": [
     "displacement_planing_monohull",
     "self_propelled_vessel"
    ],
    "run": {
     "status": "ok",
-    "started_utc": "2026-12-30T01:27:58Z",
-    "git_sha": "d3f1c61d47053705295140fa01635ae531166770",
+    "started_utc": "2026-12-30T01:48:42Z",
+    "git_sha": "72c47879dd716ecc09521293d27fa486af67273a",
     "sources_dirty": true,
-    "sources_digest": "b9db9172a655e37b839f",
+    "sources_digest": "fe6398f467cc5fa038a6",
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
     "lam_bin_pinned": true,
-    "wall_s": 13.3,
+    "wall_s": 13.9,
     "exit_code": 0,
     "command": "python3 scripts/vv_uq_ensemble.py --backend metal --samples 64 --json-out validation/results/scorecard/raw/uq_ensemble.json",
     "host": "Apple M4 Max"
@@ -12924,6 +14558,7 @@
      "solver": "prop",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
+     "measurement_level": "L1_global",
      "op": "<="
     },
     {
@@ -12939,6 +14574,7 @@
      "solver": "prop",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
+     "measurement_level": "L1_global",
      "op": "<="
     },
     {
@@ -12958,6 +14594,7 @@
      "solver": "prop",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
+     "measurement_level": "L2_component",
      "op": "<="
     },
     {
@@ -12973,6 +14610,7 @@
      "solver": "prop",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
+     "measurement_level": "L2_component",
      "op": "<="
     },
     {
@@ -13018,7 +14656,8 @@
      "solver": "strip",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.heave_rao.uval_ratio",
@@ -13030,7 +14669,8 @@
      "measured": 2.29095,
      "solver": "strip",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao",
@@ -13049,7 +14689,8 @@
      "solver": "strip",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.pitch_rao.uval_ratio",
@@ -13061,7 +14702,8 @@
      "measured": 8.75207,
      "solver": "strip",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.sigma_aw",
@@ -13080,7 +14722,8 @@
      "solver": "strip",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "measurement_level": "L1_global"
     },
     {
      "id": "journee.sigma_aw.uval_ratio",
@@ -13092,7 +14735,8 @@
      "measured": 3.80958,
      "solver": "strip",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "measurement_level": "L1_global"
     }
    ]
   }

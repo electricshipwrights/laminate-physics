@@ -48,7 +48,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 5
+SCHEMA = 6
 CALIBRATION_MANIFEST = "validation/CALIBRATION_MANIFEST.json"
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
@@ -169,7 +169,8 @@ def script_closure(script: str) -> list[str]:
 
 _SOLVER_EXTS = (".lam", ".lay")
 _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
-    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src"),
+    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src", "crates/lam-artifacts/src"),
+    "froude": ("crates/lam-hydro/src", "crates/lam-artifacts/src"),
     "hullwave": ("crates/lam-hullwave/src",),
     "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-opt/src"),
     "prop": ("crates/lam-hullwave/src", "crates/lam-opt/src"),
@@ -179,6 +180,15 @@ _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
     "seakeeping": ("crates/lam-seakeeping/src",),
     "sk_ad": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
+    "multi": ("crates/lam-cfd/src", "crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-seakeeping/src"),
+}
+_RUST_VALIDATE_EXTRA: dict[str, tuple[str, ...]] = {
+    "m1": ("crates/lam-validate/src/hydro_m1.rs",),
+    "solution_verification": ("crates/lam-validate/src/vv_convergence.rs",),
+    "mms_consistency": (
+        "crates/lam-validate/src/vv_convergence.rs",
+        "crates/lam-validate/src/solution_verification.rs",
+    ),
 }
 
 
@@ -190,6 +200,7 @@ def rust_source_files(suite: Suite) -> list[str]:
     for candidate in (
         "crates/lam-validate/src/lib.rs",
         f"crates/lam-validate/src/{suite.rust_suite}.rs",
+        *_RUST_VALIDATE_EXTRA.get(suite.rust_suite, ()),
         "crates/lamx/src/main.rs",
     ):
         if os.path.isfile(_abs(candidate)):
@@ -374,7 +385,10 @@ def suite_command(suite: Suite, runner: str = "python", lamx_bin: str | None = N
         if not lamx_bin:
             return None
         cmd = [lamx_bin, "validate", "run", suite.rust_suite]
-        if _has_metal() and "--bench-gpu" in suite.args:
+        if _has_metal() and (
+            "--bench-gpu" in suite.args
+            or (suite.no_metal_args is not None and suite.no_metal_args != suite.args)
+        ):
             cmd.append("--bench-gpu")
         if suite.raw_path:
             cmd += ["--json-out", suite.raw_path]
@@ -608,6 +622,8 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
         entry["val_tier"] = suite.val_tier
     if suite.val_split:
         entry["val_split"] = suite.val_split
+    if suite.measurement_level:
+        entry["measurement_level"] = suite.measurement_level
     if suite.applications:
         entry["applications"] = list(suite.applications)
     run_path = f"{RUNS_DIR}/{suite.id}.json"
@@ -661,6 +677,15 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     stray_split = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.val_split})
     if stray_split:
         errors.append(f"val_split set on non-empirical checks: {', '.join(stray_split[:5])}")
+    bad_meas = sorted({c.measurement_level for c in checks if c.measurement_level and c.measurement_level not in reg.MEAS_LEVELS})
+    if bad_meas:
+        errors.append(f"unknown measurement_level: {', '.join(bad_meas)}")
+    missing_meas = sorted({c.id for c in checks if c.vv_category == reg.VV_VALIDATION and not (c.measurement_level or suite.measurement_level)})
+    if missing_meas:
+        errors.append(f"missing measurement_level on empirical validation checks: {', '.join(missing_meas[:5])}")
+    stray_meas = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.measurement_level})
+    if stray_meas:
+        errors.append(f"measurement_level set on non-empirical checks: {', '.join(stray_meas[:5])}")
     if errors:
         prev = entry.get("extract_error")
         joined = "; ".join(errors)
@@ -672,6 +697,8 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
             d["val_tier"] = suite.val_tier
         if d["vv"] == reg.VV_VALIDATION and not d.get("val_split") and suite.val_split:
             d["val_split"] = suite.val_split
+        if d["vv"] == reg.VV_VALIDATION and not d.get("measurement_level") and suite.measurement_level:
+            d["measurement_level"] = suite.measurement_level
         serialized.append(d)
     entry["checks"] = serialized
     return entry
@@ -701,6 +728,8 @@ def summarize(suites: list[dict]) -> dict:
     val_by_tier: dict[str, dict] = {t: {"met": 0, "total": 0} for t in reg.VAL_TIERS}
     val_by_split: dict[str, dict] = {sp: {"met": 0, "total": 0} for sp in reg.VAL_SPLITS}
     val_by_solver_split: dict[str, dict] = {}
+    val_by_meas: dict[str, dict] = {m: {"met": 0, "total": 0} for m in reg.MEAS_LEVELS}
+    val_by_solver_meas: dict[str, dict] = {}
     for s in suites:
         for c in s["checks"]:
             if c["status"] == "info":
@@ -738,6 +767,13 @@ def summarize(suites: list[dict]) -> dict:
                     scell = val_by_solver_split.setdefault(solver, {}).setdefault(split, {"met": 0, "total": 0})
                     scell["total"] += 1
                     scell["met"] += met
+                mlevel = c.get("measurement_level") or s.get("measurement_level", "")
+                if mlevel in val_by_meas:
+                    val_by_meas[mlevel]["total"] += 1
+                    val_by_meas[mlevel]["met"] += met
+                    mcell = val_by_solver_meas.setdefault(solver, {}).setdefault(mlevel, {"met": 0, "total": 0})
+                    mcell["total"] += 1
+                    mcell["met"] += met
 
     totals = {ref: {"met": 0, "total": 0} for ref in reg.REF_KINDS}
     for cells in by_solver.values():
@@ -782,6 +818,8 @@ def summarize(suites: list[dict]) -> dict:
             "by_tier": val_by_tier,
             "by_split": val_by_split,
             "by_solver_split": val_by_solver_split,
+            "by_measurement_level": val_by_meas,
+            "by_solver_measurement_level": val_by_solver_meas,
         },
         "suites": {st: runs.count(st) for st in statuses},
         "suites_by_vv": suites_by_vv,
@@ -1145,6 +1183,20 @@ def render(card: dict) -> str:
         t_suites = _format_run_counts(svt.get(tier, {}))
         add(f"| {reg.VAL_TIER_LABEL[tier]} | {t_suites} | {tcell['met']} / {tcell['total']} |")
     add("")
+    by_meas = val.get("by_measurement_level", {})
+    by_sm = val.get("by_solver_measurement_level", {})
+    add("#### Empirical validation by measurement specificity (Oberkampf & Trucano §4.3 Guideline 5)")
+    add("")
+    add("| Solver | " + " | ".join(reg.MEAS_LEVEL_SHORT[m] for m in reg.MEAS_LEVELS) + " |")
+    add("|---|" + "---:|" * len(reg.MEAS_LEVELS))
+    for solver in reg.SOLVER_TITLE:
+        mcells = by_sm.get(solver)
+        if not mcells or solver == "multi":
+            continue
+        row = [f"{mcells[m]['met']} / {mcells[m]['total']}" if m in mcells else "" for m in reg.MEAS_LEVELS]
+        add(f"| {reg.SOLVER_TITLE[solver]} | " + " | ".join(row) + " |")
+    add("| **All empirical validation** | " + " | ".join(f"**{by_meas.get(m, {'met': 0, 'total': 0})['met']} / {by_meas.get(m, {'met': 0, 'total': 0})['total']}**" for m in reg.MEAS_LEVELS) + " |")
+    add("")
     add(f"Empirical validation suites: {_format_run_counts(sbv[reg.VV_VALIDATION])}.")
     add("")
     add(f"All suites combined: {_format_run_counts(summary['suites'])}.")
@@ -1305,6 +1357,8 @@ def registry_problems() -> list[str]:
                 problems.append(f"empirical validation suite {s.id} must declare val_tier in {reg.VAL_TIERS}")
             if s.val_split not in reg.VAL_SPLITS:
                 problems.append(f"empirical validation suite {s.id} must declare val_split in {reg.VAL_SPLITS}")
+            if s.measurement_level not in reg.MEAS_LEVELS:
+                problems.append(f"empirical validation suite {s.id} must declare measurement_level in {reg.MEAS_LEVELS}")
             if not s.applications:
                 problems.append(f"empirical validation suite {s.id} must declare at least one application pyramid in applications")
         else:
@@ -1312,6 +1366,8 @@ def registry_problems() -> list[str]:
                 problems.append(f"suite {s.id} has unknown val_tier {s.val_tier}")
             if s.val_split and s.val_split not in reg.VAL_SPLITS:
                 problems.append(f"suite {s.id} has unknown val_split {s.val_split}")
+            if s.measurement_level and s.measurement_level not in reg.MEAS_LEVELS:
+                problems.append(f"suite {s.id} has unknown measurement_level {s.measurement_level}")
         for app in s.applications:
             if app not in reg.APP_PYRAMIDS:
                 problems.append(f"suite {s.id} has unknown application pyramid {app}")
