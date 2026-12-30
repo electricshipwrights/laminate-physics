@@ -101,10 +101,12 @@
       "constants": {
         "c_vreman_tgv": 0.036,
         "c_wale_tgv": 0.105625,
-        "sigma_hrr": 0.98
+        "sigma_hrr": 0.98,
+        "hpf_lap_grad_denom_factor": 4.0,
+        "hpf_grad_eps": 1e-12
       },
       "origin": "published_literature",
-      "citation": "Vreman (2004), Phys. Fluids 16:3670-3681 (c = 2.5 C_S^2, C_S = 0.12 -> 0.036); Nicoud & Ducros (1999), Flow Turbul. Combust. 62:183-200 (C_w = 0.325 -> C_w^2 = 0.105625).",
+      "citation": "Vreman (2004), Phys. Fluids 16:3670-3681 (c = 2.5 C_S^2, C_S = 0.12 -> 0.036); Nicoud & Ducros (1999), Flow Turbul. Combust. 62:183-200 (C_w = 0.325 -> C_w^2 = 0.105625); local 6-neighbor spectral high-pass modulation |lapU|^2 / (4*|gradU|^2) saturating at axial k*dx = pi/2 (inspired by Stolz et al. 2005 HPF-SGS).",
       "laminate_tuning": "Standard published constants verified against 256^3 spectral DNS Taylor-Green vortex (Re=1600).",
       "informed_by_datasets": []
     },

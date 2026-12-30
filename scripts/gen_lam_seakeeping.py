@@ -466,13 +466,33 @@ def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, d
     return f_upw, a_anti
 
 
+def sample_hull_chi_py(x, y, z, bc, phi, cfg):
+    dx = cfg[1]
+    fl_dom = is_fluid_dom_of(bc)
+    if is_atm_of(bc) > 0.5 or phi >= 1.25 * dx:
+        return 0.0
+    if phi <= -1.25 * dx:
+        return fl_dom
+    inv3 = 1.0 / 3.0
+    acc = 0.0
+    for ix in range(3):
+        ox = (ix - 1) * inv3 * dx
+        for iz in range(3):
+            oz = (iz - 1) * inv3 * dx
+            s0 = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            sm = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y - inv3 * dx, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            sp = clamp_py(0.5 - hull_sdf_phi_py(x + ox, y + inv3 * dx, z + oz, cfg) * (3.0 / dx), 0.0, 1.0)
+            acc += s0 + (sm + sp)
+    return (acc / 27.0) * fl_dom
+
+
 def oracle_sk0_sdf_hull(grid, dims, cfg):
     yp_grid = shift3d_grid(grid, dims, (0, 1, 0))
     out = []
     for c, c_yp in zip(grid, yp_grid):
         alpha, nu_t, bc, _, _, x, y, z, u, v, w, p_rgh, p_prev, rhs, _, _, _ = c
         phi = hull_sdf_phi_py(x, y, z, cfg)
-        chi_new = sk_smoothstep_chi(phi, cfg[17]) * is_fluid_dom_of(bc)
+        chi_new = sample_hull_chi_py(x, y, z, bc, phi, cfg)
         ox, oy, oz = sample_hull_open_py(x, y, z, c_yp[6], bc, phi, cfg)
         out.append((alpha, nu_t, bc, phi, chi_new, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
@@ -2137,7 +2157,7 @@ if __name__ == "__main__":
         {
             "id": "sk0_sdf_hull",
             "max_dispatches": 1,
-            "max_w_dyn": 11350.0,
+            "max_w_dyn": 16400.0,
             "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi),
         },
         {
@@ -2438,7 +2458,7 @@ if __name__ == "__main__":
             {
                 "id": "sk0_sdf_stretched_two_level_hull",
                 "max_dispatches": 3,
-                "max_w_dyn": 18900.0,
+                "max_w_dyn": 27500.0,
                 "tests": [
                     {
                         "in": [
@@ -2682,19 +2702,21 @@ if __name__ == "__main__":
 
         def _sk0_craft_py(grid_in, b32, foils4, demi32, cfg_cur):
             dx_c = cfg_cur[1]
-            eps_sdf = cfg_cur[17]
             cg = (cfg_cur[18], cfg_cur[19], cfg_cur[20])
             q = (cfg_cur[21], cfg_cur[22], cfg_cur[23], cfg_cur[24])
+            inv3 = 1.0 / 3.0
             out = []
             for c in grid_in:
                 alpha, nu_t, bc, _, _, x, y, z, u, v, w, pr, pp, rhs, _, _, _ = c
                 pos = (x, y, z)
                 phi_c, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pos, use_obb_skip=True)
-                chi_c = sk_smoothstep_chi(phi_c, eps_sdf) * is_fluid_dom_of(bc)
+                is_fl = is_fluid_dom_of(bc)
                 if bc < -1.75 or phi_c >= 1.25 * dx_c:
                     op = (1.0, 1.0, 1.0)
+                    chi_c = 0.0
                 elif phi_c <= -1.25 * dx_c:
                     op = (0.0, 0.0, 0.0)
+                    chi_c = is_fl
                 else:
                     acc = [0.0, 0.0, 0.0]
                     for ax in range(3):
@@ -2706,6 +2728,17 @@ if __name__ == "__main__":
                                 ph_s, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pt, use_obb_skip=True)
                                 acc[ax] += clamp_py(0.5 + ph_s * (5.0 / dx_c), 0.0, 1.0)
                     op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+                    if is_fl <= 0.5:
+                        chi_c = 0.0
+                    else:
+                        c_sum = 0.0
+                        for ix_q in (0, -1, 1):
+                            for iz_q in (0, -1, 1):
+                                for iy_q in (0, -1, 1):
+                                    pt = (pos[0] + ix_q * inv3 * dx_c, pos[1] + iy_q * inv3 * dx_c, pos[2] + iz_q * inv3 * dx_c)
+                                    ph_q, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pt, use_obb_skip=True)
+                                    c_sum += clamp_py(0.5 - ph_q * (3.0 / dx_c), 0.0, 1.0)
+                        chi_c = (c_sum / 27.0) * is_fl
                 out.append((alpha, nu_t, bc, phi_c, chi_c, x, y, z, u, v, w, pr, pp, rhs, op[0], op[1], op[2]))
             return out
 
