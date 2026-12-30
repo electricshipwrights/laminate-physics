@@ -61,6 +61,18 @@ Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calib
 - **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR (audited by `python3 scripts/scorecard.py check`).
 - [`SCORECARD.md`](SCORECARD.md) reports `Blind validation (held-out)` separately from `Calibration / dev` per solver and overall, and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) maintains the provenance ledger of all empirically calibrated model constants across active `.lam`/`.lay` solvers.
 
+### Measurement Specificity Ladder (`L1`–`L5`) & Local Surface / Flow-Field Validation
+
+Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integration is a strong smoothing operator: global force agreement ($C_T, C_L, C_D$) can mask compensating local errors (e.g., over-predicted pressure/form drag canceling under-predicted skin friction). Every empirical validation check in `scripts/scorecard_suites.py` is tagged with its measurement specificity level and summarized per solver in [`SCORECARD.md`](SCORECARD.md):
+
+| Level | Tag | Response Quantities | Examples in `SCORECARD.md` |
+|---|---|---|---|
+| **L1** | `L1_global` | Globally integrated forces, moments, hydrostatics & 6-DOF RAOs | Hull $C_T$, sinkage/trim, heave/pitch RAOs, roll period |
+| **L2** | `L2_component` | Component / appendage forces, spanwise section loads & pressure-vs-friction drag splits | Foil/rudder polars, JBC propeller $K_T$, McAlister spanwise $c_l(y/s)$, $C_{D,p}$ vs. $C_{D,v}$ splits |
+| **L3** | `L3_surface_or_wave` | Local surface pressure $C_p(x)$, hull wave profiles $\zeta(x)$, wave probes (`H1–H4`) & impact pressure gauges (`P1–P8`) | Kajitani Wigley & JBC Case 1.3a wave profiles, SUBOFF Table 13 $C_p$, NASA TMR Ladson NACA 0012 $C_p$, MARIN SPHERIC `H2/H4/P1` |
+| **L4** | `L4_wall_shear` | Local surface shear stress / skin-friction distributions $C_f(x)$ | DARPA SUBOFF Table 13 axial skin-friction taps `hp5–hp17` (`scripts/validate_local_fields.py`) |
+| **L5** | `L5_flow_field` | Local 3D flow-field velocity & stern wake distributions $(u, v, w)$ | Tokyo 2015 KCS Case 2.7 propeller-plane outer hull stern wake $u/U_0(y, z)$ (`scripts/validate_local_fields.py`) |
+
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
 Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:

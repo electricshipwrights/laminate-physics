@@ -417,19 +417,20 @@
     ]
   },
   "case_2_7_propeller_plane_wake": {
-    "n_points": 933,
+    "n_points": 333,
     "y_over_Lpp_range": [
       -0.0247,
-      332.0
+      0.0192
     ],
     "z_over_Lpp_range": [
       -0.0495,
-      331.0
+      -0.0055
     ],
     "u_over_U0_range": [
       0.3102,
-      333.0
+      1.1747
     ],
-    "mean_u_over_U0": 108.211
+    "mean_u_over_U0": 0.88849,
+    "note": "Powered-propeller Case 2.7 PIV map at x/Lpp = 0.9911 (333 nodal vertices in U_prop_EFD.dat; outer hull stern wake r > 1.15 Rp has 131 points with u/U0 in [0.310, 0.934], mean 0.798)"
   }
 }

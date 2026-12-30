@@ -112,12 +112,25 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
                 raise RuntimeError(f"non-finite fx: {d_last['fx']}")
             fxs.append(d_last["fx"])
             append_tail(cur_out, cur_in, dims, cfg)
+        st_v = st_cur.reshape(dims + (15,)).copy()
+        st_v[..., 9] = 0.0
+        st_v[..., 2] = 0.0
+        d_visc = run_diag_metal(ddir, st_v, dims, cfg, is_sdf=True)
+        fx_v = float(d_visc["fx"])
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or "").strip().splitlines()[-1:] or [""]
         return {"error": f"pipeline exited {e.returncode}: {tail[0][:160]}"}
     except RuntimeError as e:
         return {"error": str(e).splitlines()[0][:160]}
-    return {"fx": float(np.mean(fxs)), "mcups": met["mcups"], "ms_per_step": met["ms_per_step"], "diag": d_last}
+    fx_mean = float(np.mean(fxs))
+    return {
+        "fx": fx_mean,
+        "fx_v": fx_v,
+        "fx_p": fx_mean - fx_v,
+        "mcups": met["mcups"],
+        "ms_per_step": met["ms_per_step"],
+        "diag": d_last,
+    }
 
 
 def load_lit(name: str) -> dict:
@@ -298,11 +311,18 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
                 parts.append(f"{tag}=FAILED ({run['error']})")
                 continue
             fx_mean = run["fx"]
+            fx_p = run["fx_p"]
+            fx_v = run["fx_v"]
+            qS = 0.5 * 1000.0 * U * U * S_ref
             res_speed[f"R_{tag}_N"] = fx_mean
-            res_speed[f"CT_{tag}_e3"] = fx_mean / (0.5 * 1000.0 * U * U * S_ref) * 1e3
+            res_speed[f"R_p_{tag}_N"] = fx_p
+            res_speed[f"R_v_{tag}_N"] = fx_v
+            res_speed[f"CT_{tag}_e3"] = fx_mean / qS * 1e3
+            res_speed[f"CT_p_{tag}_e3"] = fx_p / qS * 1e3
+            res_speed[f"CT_v_{tag}_e3"] = fx_v / qS * 1e3
             res_speed[f"rel_{tag}"] = (fx_mean - r_efd) / r_efd
             res_speed[f"mcups_{tag}"] = run["mcups"]
-            parts.append(f"{tag}={fx_mean:6.1f} N ({res_speed[f'rel_{tag}']:+.1%}, {run['mcups']:.0f} MCUPS)")
+            parts.append(f"{tag}={fx_mean:6.1f} N [p={fx_p:5.1f}+v={fx_v:5.1f}] ({res_speed[f'rel_{tag}']:+.1%}, {run['mcups']:.0f} MCUPS)")
         print(f"  V={pt['speed_kn']:5.2f} kt (U={U:.2f} m/s, EFD={r_efd:6.1f} N, CT={res_speed['CT_efd_e3']:.3f}e-3): " + " | ".join(parts), flush=True)
         rows.append(res_speed)
     return {"rest_buoy_N": d_rest["fz"], "rest_buoy_exact_N": exact_buoy, "rest_fx_N": d_rest["fx"], "speeds": rows}
@@ -583,14 +603,25 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
                         raise RuntimeError(f"non-finite fx: {d['fx']}")
                     fxs.append(d["fx"])
                 d_last = _run_if6_s(st_cur, cfg, f"{label}_{tag}_last")
+                st_v = st_cur.reshape((nx, ny, nz, if_scell_floats)).copy()
+                st_v[..., 9] = 0.0
+                st_v[..., 2] = 0.0
+                d_visc = _run_if6_s(st_v, cfg, f"{label}_{tag}_visc")
                 fx_mean = float(np.mean(fxs))
+                fx_v = float(d_visc["fx"])
+                fx_p = fx_mean - fx_v
+                qS = 0.5 * 1000.0 * U * U * S_wet
                 dvol_pct = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
                 row_out[f"R_{tag}_N"] = fx_mean
-                row_out[f"CT_{tag}_e3"] = fx_mean / (0.5 * 1000.0 * U * U * S_wet) * 1e3
+                row_out[f"R_p_{tag}_N"] = fx_p
+                row_out[f"R_v_{tag}_N"] = fx_v
+                row_out[f"CT_{tag}_e3"] = fx_mean / qS * 1e3
+                row_out[f"CT_p_{tag}_e3"] = fx_p / qS * 1e3
+                row_out[f"CT_v_{tag}_e3"] = fx_v / qS * 1e3
                 row_out[f"rel_{tag}"] = (fx_mean - r_efd) / r_efd
                 row_out[f"dvol_{tag}_pct"] = dvol_pct
                 row_out[f"mcups_{tag}"] = met["mcups"]
-                parts.append(f"{tag}={fx_mean:6.1f} ({row_out[f'rel_{tag}']:+.1%})")
+                parts.append(f"{tag}={fx_mean:6.1f} [p={fx_p:5.1f}+v={fx_v:5.1f}] ({row_out[f'rel_{tag}']:+.1%})")
             except subprocess.CalledProcessError as e:
                 tail = (e.stderr or e.stdout or "").strip().splitlines()[-1:] or [""]
                 row_out[f"error_{tag}"] = f"pipeline exited {e.returncode}: {tail[0][:160]}"

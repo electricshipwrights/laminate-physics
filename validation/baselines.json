@@ -531,6 +531,13 @@
     "period_rel": 0.05,
     "hydrostatics_rel": 0.05,
     "rest_buoyancy_rel": 0.01,
+    "wave_profile_corr_min": 0.85,
+    "spanwise_cl_corr_min": 0.90,
+    "surface_cp_rmse_max": 0.20,
+    "surface_cp_corr_min": 0.85,
+    "wall_shear_cf_rel": 0.25,
+    "wake_vel_rmse_max": 0.15,
+    "wake_vel_corr_min": 0.70,
     "_rationales": {
       "resistance_rel": "Calm-water resistance or drag vs towing tank. Same 15% as K2_kochin_efd.wigley_kajitani_cw_rel and U1_urans_foil.naca_cd_rel, and the figure validation/LITERATURE_VALIDATION_REPORT.md has used informally for hull drag.",
       "force_rel": "Side force, yaw moment and other steady forces vs captive-model data; held to the resistance target.",
@@ -539,7 +546,14 @@
       "added_resistance_rel": "Added resistance in waves vs towing tank. Same 20% as S1_seakeeping.wigley_journee_added_res_rel.",
       "period_rel": "Natural periods vs tank or analytic values. Same 5% as S1_seakeeping.roll_period_rel.",
       "hydrostatics_rel": "Displaced volume and centroids from station polygons vs published hull tables. Same 5% as hummingbird_openfoam_bounds.hydro.vol_rel_max; 8-vertex sections alone cost 2-4.5%.",
-      "rest_buoyancy_rel": "Still-water buoyancy of an SDF body on the solver grid vs its exact displacement. Same 1% as S1_seakeeping.buoyancy_rel."
+      "rest_buoyancy_rel": "Still-water buoyancy of an SDF body on the solver grid vs its exact displacement. Same 1% as S1_seakeeping.buoyancy_rel.",
+      "wave_profile_corr_min": "L3 hull-side free-surface wave profile spatial correlation r against towing-tank profiles (Kajitani 1983 Wigley, Tokyo 2015 JBC Case 1.3a).",
+      "spanwise_cl_corr_min": "L2 spanwise section lift distribution c_l(y/s) correlation r against wind-tunnel pressure-tap sections (McAlister & Takahashi 1991 NASA TP-3151).",
+      "surface_cp_rmse_max": "L3 local surface pressure coefficient Cp(x) RMSE against static pressure taps (DARPA SUBOFF Table 13, NASA TMR Ladson NACA 0012).",
+      "surface_cp_corr_min": "L3 local surface pressure distribution Cp(x) spatial correlation r against static pressure taps.",
+      "wall_shear_cf_rel": "L4 local skin-friction Cf(x) mean relative error against surface shear taps (DARPA SUBOFF Table 13 hp5-hp17).",
+      "wake_vel_rmse_max": "L5 local stern wake axial velocity u/U0 RMSE across propeller plane against PIV measurements (Tokyo 2015 KCS Case 2.7 outer hull wake).",
+      "wake_vel_corr_min": "L5 local stern wake axial velocity u/U0 spatial correlation r against PIV measurements."
     }
   }
 }

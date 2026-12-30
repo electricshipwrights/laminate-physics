@@ -1,0 +1,26 @@
+{
+ "suite": "local_fields",
+ "started_utc": "2026-12-30T01:11:44Z",
+ "git_sha": "d3f1c61d47053705295140fa01635ae531166770",
+ "sources_dirty": true,
+ "sources_digest": "3772215cf4a399077e1f",
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
+ "wall_s": 136.8,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "local_fields suite completed cleanly (all outputs finite)"
+  }
+ ],
+ "result_sha256": "b64f11c9df5ba6e2e532bd32cf6541ce18eb155b36d5deb8da5fcf89c1e5590f"
+}
