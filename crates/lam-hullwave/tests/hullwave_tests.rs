@@ -2009,7 +2009,8 @@ fn forward_steady_vlm_potential_split_hull_foil_and_2dof() {
         rep_2dof.diagnostics
     );
 
-    // 4. yaw180=true symmetry with nonzero pivot on symmetric box barge + VLM foil
+    // 4. yaw180=true symmetry with nonzero pivot + trim/heel on symmetric box barge + VLM foil,
+    //    plus friction opt-out (Some(0.0)) and cut-cell+foil guard checks
     let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
     let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
     let b_tank = TankGridSpec::auto_for_brick(&barge_brick, 8, 5, Some(1.0));
@@ -2017,8 +2018,11 @@ fn forward_steady_vlm_potential_split_hull_foil_and_2dof() {
     let cfg_ny = ForwardSteadyConfig {
         steady: SteadyWaveConfig {
             speed: 1.5,
+            wetted_area_m2: Some(0.0),
             pose: HullPoseSpec {
                 pivot: [0.20, 0.06, 0.0],
+                trim_rad: 0.025,
+                heel_rad: -0.018,
                 yaw180: false,
                 ..HullPoseSpec::default()
             },
@@ -2031,20 +2035,53 @@ fn forward_steady_vlm_potential_split_hull_foil_and_2dof() {
     cfg_y180.steady.pose.pivot = [-0.20, -0.06, 0.0];
     cfg_y180.steady.pose.yaw180 = true;
 
+    // Cut-cell-only solves (mesh: None or use_surface_forces: false) with a foil must be rejected
+    assert!(
+        fwd.eval_steady_with_foil(&b_tank, &barge_brick, None, Some(&b_foil), &cfg_ny)
+            .is_err(),
+        "expected Err when mesh is None with foil"
+    );
+    let mut cfg_nof = cfg_ny.clone();
+    cfg_nof.use_surface_forces = false;
+    assert!(
+        fwd.eval_steady_with_foil(
+            &b_tank,
+            &barge_brick,
+            Some(&barge_mesh),
+            Some(&b_foil),
+            &cfg_nof,
+        )
+        .is_err(),
+        "expected Err when use_surface_forces=false with foil"
+    );
+
     let rep_ny = fwd
         .eval_steady_with_foil(&b_tank, &barge_brick, Some(&barge_mesh), Some(&b_foil), &cfg_ny)
         .expect("steady vlm yaw180=false");
     let rep_y180 = fwd
         .eval_steady_with_foil(&b_tank, &barge_brick, Some(&barge_mesh), Some(&b_foil), &cfg_y180)
         .expect("steady vlm yaw180=true");
+    assert_eq!(
+        rep_ny.result.friction_drag_n, 0.0,
+        "wetted_area_m2: Some(0.0) must disable ITTC-57 friction"
+    );
     let ff_ny = rep_ny.diagnostics.foil_force_n.expect("ff_ny");
     let ff_y180 = rep_y180.diagnostics.foil_force_n.expect("ff_y180");
+    let fm_ny = rep_ny.diagnostics.foil_moment_nm.expect("fm_ny");
+    let fm_y180 = rep_y180.diagnostics.foil_moment_nm.expect("fm_y180");
     let lift_rel = (ff_ny[2] - ff_y180[2]).abs() / ff_ny[2].abs().max(1.0);
+    let mx_rel = (fm_ny[0] - fm_y180[0]).abs() / fm_ny[0].abs().max(1.0);
+    let my_foil_rel = (fm_ny[1] - fm_y180[1]).abs() / fm_ny[1].abs().max(1.0);
+    let my_tot_rel =
+        (rep_ny.result.my_nm - rep_y180.result.my_nm).abs() / rep_ny.result.my_nm.abs().max(1.0);
     assert!(
-        lift_rel < 5.0e-3,
-        "steady VLM yaw180 pivot lift mismatch: ny={:.3} vs y180={:.3} ({:.3}%)",
-        ff_ny[2],
-        ff_y180[2],
-        lift_rel * 100.0
+        fm_ny[0].abs() > 0.2 && fm_ny[1].abs() > 0.5,
+        "expected nonzero foil Mx/My from shifted pivot: fm_ny={fm_ny:?}"
+    );
+    assert!(
+        lift_rel < 5.0e-3 && mx_rel < 1.0e-2 && my_foil_rel < 1.0e-2 && my_tot_rel < 1.0e-2,
+        "steady VLM yaw180 pivot/attitude mismatch: ff={ff_ny:?} vs {ff_y180:?}, fm={fm_ny:?} vs {fm_y180:?}, my_tot={:.3} vs {:.3}",
+        rep_ny.result.my_nm,
+        rep_y180.result.my_nm,
     );
 }

@@ -225,8 +225,8 @@ pub fn transom_dry_frac_doctors(u: f64, transom_depth: f64, grav: f64) -> f64 {
 /// triangles with automatic deck (`flags & 1`) and stern-transom (`flags & 2`) tagging.
 ///
 /// When `yaw180` is `false`, HullWave's native `+x = bow` frame is assumed (transom at `x_min` with
-/// `n_x < -0.85`). When `yaw180` is `true`, canonical `-x = bow` bricks/meshes are assumed (transom
-/// at `x_max` with `n_x > +0.85`, which rotates to `-x` under `q_yaw180`).
+/// `n_x < -0.50`). When `yaw180` is `true`, canonical `-x = bow` bricks/meshes are assumed (transom
+/// at `x_max` with `n_x > +0.50`, which rotates to `-x` under `q_yaw180`).
 pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::HwSurfTri_lay_F32> {
     if mesh.tris.is_empty() {
         return Vec::new();
@@ -435,6 +435,20 @@ impl HullwaveForwardSolver {
     /// VLM hydrofoil coupling (`phi = phi_r + phi_v` + constant-depth-fraction free-surface-conforming
     /// steady wake sheet + Aitken inner VLM/grid fixed point), returning both report diagnostics and
     /// the converged 3D [`SteadyWaveField`].
+    ///
+    /// Notes:
+    /// - When `foil.is_some()`, M6 clipped-surface split WLS is required (`mesh.is_some()` and
+    ///   `cfg.use_surface_forces == true`) so hull Bernoulli pressure includes the VLM perturbation
+    ///   velocity `u_v`; cut-cell-only solves with a foil are rejected.
+    /// - The inner VLM/grid coupling iteration cap is floored at `12` (`f.vlm_iters.max(12)`) so
+    ///   unsteady defaults (e.g. `CoupledVlmFoilSpec::rectangular_wing`'s `vlm_iters = 2`) still
+    ///   converge the steady fixed point.
+    /// - When `cfg.steady.wetted_area_m2` is `None`, ITTC-57 friction automatically uses the live
+    ///   clipped-surface wetted area `last_hyd.wettedArea` when a mesh is provided; pass `Some(0.0)`
+    ///   to explicitly disable friction drag.
+    /// - When `foil.is_some()`, `SteadyWaveField.phi_s` stores total surface potential `phi_r + phi_v`,
+    ///   while `SteadyWaveField.phi_3d` stores the smooth regular potential `phi_r` (so
+    ///   `phi_3d[:, :, nz - 1] == phi_s_r != phi_s`).
     pub fn eval_steady_with_foil_and_fields(
         &self,
         tank: &TankGridSpec,
@@ -447,6 +461,12 @@ impl HullwaveForwardSolver {
         validate_forward_cfg(cfg, brick)?;
         if let Some(f) = foil {
             f.validate()?;
+            if mesh.is_none() || !cfg.use_surface_forces {
+                return Err(
+                    "coupled hull+foil steady solves require a surface mesh with use_surface_forces=true (M6 split WLS) so hull Bernoulli pressure includes the VLM perturbation velocity u_v"
+                        .to_string(),
+                );
+            }
         }
 
         let hm = HullBrickMetrics::from_brick(brick);
@@ -919,7 +939,7 @@ impl HullwaveForwardSolver {
         let my_nm = final_eval.moment[1];
         let sw_eff = match cfg.steady.wetted_area_m2 {
             Some(sw) if sw > 0.0 => Some(sw),
-            _ if ws.nt > 0 && ws.last_hyd.wettedArea > 0.0 => {
+            None if ws.nt > 0 && ws.last_hyd.wettedArea > 0.0 => {
                 Some(ws.last_hyd.wettedArea as f64)
             }
             _ => None,
@@ -1190,6 +1210,11 @@ fn validate_forward_cfg(
             "mixing must be in (0, 1.5], got {}",
             cfg.mixing
         ));
+    }
+    if let Some(sw) = cfg.steady.wetted_area_m2 {
+        if !sw.is_finite() || sw < 0.0 {
+            return Err(format!("wetted_area_m2 must be finite and >= 0, got {sw}"));
+        }
     }
     if !cfg.form_factor_1pk.is_finite() || cfg.form_factor_1pk <= 0.0 {
         return Err(format!(
@@ -1513,10 +1538,10 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             if nt > 0 {
                 let mut x_lo_all = f64::INFINITY;
                 let mut x_hi_all = f64::NEG_INFINITY;
-                let mut tx_extreme = if cfg.steady.pose.yaw180 {
-                    f64::NEG_INFINITY
-                } else {
+                let mut tx_fwd = if cfg.steady.pose.yaw180 {
                     f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
                 };
                 let mut tz_min = f64::INFINITY;
                 let mut tr_v_area = 0.0f64;
@@ -1546,10 +1571,13 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                             for v in [t.v0, t.v1, t.v2] {
                                 let vx = v.x as f64;
                                 let vz = v.z as f64;
+                                // Track the forward-most submerged transom vertex so raked
+                                // transoms spanning > 2.5*dx_brick stay detached across their
+                                // full axial face (identical to aft-most on vertical transoms).
                                 if cfg.steady.pose.yaw180 {
-                                    tx_extreme = tx_extreme.max(vx);
+                                    tx_fwd = tx_fwd.min(vx);
                                 } else {
-                                    tx_extreme = tx_extreme.min(vx);
+                                    tx_fwd = tx_fwd.max(vx);
                                 }
                                 tz_min = tz_min.min(vz);
                             }
@@ -1559,9 +1587,9 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 let l_all = (x_hi_all - x_lo_all).max(1.0e-3);
                 let has_tr = tr_v_area > 2.5e-4 * l_all * l_all;
                 let tx_bound = if cfg.steady.pose.yaw180 {
-                    tx_extreme - 2.5 * m.spacing[0]
+                    tx_fwd - 2.5 * m.spacing[0]
                 } else {
-                    tx_extreme + 2.5 * m.spacing[0]
+                    tx_fwd + 2.5 * m.spacing[0]
                 };
                 let tz_bound = tz_min - 2.0 * m.spacing[2];
                 let r_len = nt2
@@ -1768,6 +1796,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
     fn reset_warm(&mut self) {
         self.phi_warm.fill(0.0);
         self.phi_s_r_warm.fill(0.0);
+        self.vlm_gamma.fill(0.0);
         self.vlm_phi_valid = false;
     }
 
