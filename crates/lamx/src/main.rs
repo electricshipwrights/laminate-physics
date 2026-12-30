@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use lam_artifacts::{
     MeshArtifact, SdfBrickArtifact, SdfBrickMeta, StationsSpec, TableArtifact, VbsHullSpec,
     VolumeFieldArtifact, VolumeFieldMeta, WaveFieldArtifact, WaveFieldMeta,
@@ -59,7 +59,7 @@ use sequence::{
     SequenceManifest, SnapshotRecorder, discover_sequence_frames, has_air_water_interface,
     render_frame_rgb, render_snapshot_sequence,
 };
-use serve::{SERVE_GUIDE_MD, ServeOptions, run_serve};
+use serve::{LiveFrameInput, LiveServeConfig, LiveServeSession, SERVE_GUIDE_MD, ServeOptions, run_serve};
 use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
 
@@ -75,6 +75,60 @@ enum SkillTarget {
     Gemini,
     /// Install into all three skill directories (`agents`, `claude`, `gemini`).
     All,
+}
+
+#[derive(Args, Clone, Debug, Default)]
+struct LiveServeArgs {
+    /// Start an in-process HTTP + SSE HTML visual viewer streaming live frames & telemetry from memory.
+    #[arg(long)]
+    serve: bool,
+    /// Bind address for `--serve` (`IP:PORT` or `IP`; implies `--serve`).
+    #[arg(long)]
+    serve_bind: Option<String>,
+    /// Port for `--serve` (default `8765`; implies `--serve`).
+    #[arg(long)]
+    serve_port: Option<u16>,
+    /// Bind `--serve` directly to this host's Tailscale IPv4 address (implies `--serve`).
+    #[arg(long)]
+    serve_tailscale: bool,
+    /// Keep the `--serve` HTTP viewer alive after the run finishes until Ctrl-C (implies `--serve`).
+    #[arg(long)]
+    serve_hold: bool,
+    /// JPEG quality for streamed `--serve` frames (`20..=98`).
+    #[arg(long, default_value_t = 82)]
+    serve_quality: u8,
+}
+
+impl LiveServeArgs {
+    fn enabled(&self) -> bool {
+        self.serve
+            || self.serve_bind.is_some()
+            || self.serve_port.is_some()
+            || self.serve_tailscale
+            || self.serve_hold
+    }
+
+    fn maybe_start(
+        &self,
+        title: impl Into<String>,
+        backend: BackendArg,
+        json_mode: bool,
+    ) -> Result<Option<LiveServeSession>, String> {
+        if !self.enabled() {
+            return Ok(None);
+        }
+        LiveServeSession::start(LiveServeConfig {
+            bind: self.serve_bind.clone(),
+            port: self.serve_port,
+            tailscale: self.serve_tailscale,
+            quality: self.serve_quality,
+            title: title.into(),
+            backend: backend.resolve(true),
+            hold: self.serve_hold,
+            json_mode,
+        })
+        .map(Some)
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -164,6 +218,8 @@ enum TopCmd {
         /// Validate TOML syntax and `$step_id` references without running kernels.
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        live_serve: LiveServeArgs,
     },
     /// Pure-Rust STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), and Rhino 3DM (`.3dm`) CAD importer & tessellator.
     Cad {
@@ -253,6 +309,12 @@ enum TopCmd {
         /// Explicit `.sdf` brick for 3D hull + wave raymarching (auto-discovered if omitted).
         #[arg(long)]
         brick: Option<PathBuf>,
+        /// Second `.sdf` brick for synchronized side-by-side 3D hull comparison (`Compare` tab).
+        #[arg(long)]
+        compare: Option<PathBuf>,
+        /// Optional `@grad` adjoint JSON file (`{"d_pool": [...], "d_coarse": [...]}`) enabling `mode=adjoint`.
+        #[arg(long)]
+        adjoint: Option<PathBuf>,
         /// Directory polling interval in milliseconds for live-run updates (`100..=10000`).
         #[arg(long, default_value_t = 500)]
         poll_ms: u64,
@@ -586,6 +648,8 @@ enum HullwaveCmd {
         /// Optional base path to write the optimized format-v2 `SDFBrick`.
         #[arg(short, long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        live_serve: LiveServeArgs,
     },
     /// Run differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping (`hullwave_grad_td`).
     Seakeeping {
@@ -1096,6 +1160,8 @@ enum SeakeepingCmd {
         /// Save per-frame `.field.json` / `.wave.json` + `sequence.json` snapshots for offline `lamx render sequence` or `lamx view play`.
         #[arg(long)]
         snapshots_dir: Option<PathBuf>,
+        #[command(flatten)]
+        live_serve: LiveServeArgs,
     },
     /// Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow (replaces `scripts/multifidelity_hull.py`).
     Multifidelity {
@@ -1265,6 +1331,8 @@ enum InterfoamCmd {
         /// Save per-frame `.field.json` / `.wave.json` + `sequence.json` snapshots for offline re-rendering.
         #[arg(long)]
         snapshots_dir: Option<PathBuf>,
+        #[command(flatten)]
+        live_serve: LiveServeArgs,
     },
     /// Run sharp-GCIBM SDF two-phase viscous towing tank (`if0_sdf_*` + `k-omega SST` + 5-level MG + MYC-PLIC).
     Tank {
@@ -1348,6 +1416,8 @@ enum InterfoamCmd {
         /// Save per-frame `.field.json` / `.wave.json` + `sequence.json` snapshots for offline re-rendering.
         #[arg(long)]
         snapshots_dir: Option<PathBuf>,
+        #[command(flatten)]
+        live_serve: LiveServeArgs,
     },
     /// Sweep 3D water-tunnel viscous hydrofoil angle-of-attack polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014).
     #[command(name = "foil-polar")]
@@ -1906,7 +1976,26 @@ fn run(cli: Cli) -> Result<(), String> {
             workflow,
             out_dir,
             dry_run,
-        } => run_workflow(&workflow, cli.backend, out_dir.as_deref(), dry_run, json_mode),
+            live_serve,
+        } => {
+            let live = if dry_run {
+                None
+            } else {
+                live_serve.maybe_start(
+                    format!("workflow · {}", workflow.display()),
+                    cli.backend,
+                    json_mode,
+                )?
+            };
+            run_workflow(
+                &workflow,
+                cli.backend,
+                out_dir.as_deref(),
+                dry_run,
+                json_mode,
+                live,
+            )
+        }
         TopCmd::Cad { cmd } => run_cad(json_mode, cmd),
         TopCmd::Hull { cmd } => run_hull(cli.backend, json_mode, cmd),
         TopCmd::Sdf { cmd } => run_sdf(cli.backend, json_mode, cmd),
@@ -1927,6 +2016,8 @@ fn run(cli: Cli) -> Result<(), String> {
             port,
             tailscale,
             brick,
+            compare,
+            adjoint,
             poll_ms,
             quality,
             title,
@@ -1937,6 +2028,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 port,
                 tailscale,
                 brick,
+                compare,
+                adjoint,
                 poll_ms,
                 quality,
                 title,
@@ -3348,6 +3441,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             max_iters,
             check_fd,
             out,
+            live_serve,
         } => {
             let art = SdfBrickArtifact::read_laminate(&brick)?;
             let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
@@ -3370,12 +3464,85 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             };
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullwaveGradSolver::new(&rt)?;
-            let (opt_brick, report) = solver.optimize_hull_shape(&tank, &art, &opt_cfg)?;
+            let live = live_serve.maybe_start(
+                format!("hullwave opt @ U={speed:.2} m/s"),
+                backend,
+                json_mode,
+            )?;
+            let opt_res = if let Some(ref ls) = live {
+                ls.set_status("running", "HullWave @grad optimization", 0, None);
+                ls.set_brick("baseline", art.clone(), None);
+                let mut hist_rows: Vec<Vec<f64>> = Vec::new();
+                solver.optimize_hull_shape_with_progress(&tank, &art, &opt_cfg, |prog| {
+                    if prog.eval_idx == 0 {
+                        ls.set_brick(
+                            "baseline",
+                            prog.brick.clone(),
+                            Some((prog.d_pool.clone(), prog.d_coarse.clone())),
+                        );
+                    }
+                    ls.set_brick(
+                        "optimized",
+                        prog.brick,
+                        Some((prog.d_pool, prog.d_coarse)),
+                    );
+                    hist_rows.push(vec![
+                        prog.eval_idx as f64,
+                        prog.objective,
+                        prog.wave_drag_n,
+                        prog.total_drag_n,
+                        prog.sinkage_m,
+                        prog.trim_deg,
+                    ]);
+                    ls.set_table(
+                        "hullwave_opt.table.json",
+                        TableArtifact {
+                            title: format!("@grad HullWave Optimization (U={speed:.2} m/s)"),
+                            columns: vec![
+                                "eval".to_string(),
+                                "objective".to_string(),
+                                "wave_drag_n".to_string(),
+                                "total_drag_n".to_string(),
+                                "sinkage_m".to_string(),
+                                "trim_deg".to_string(),
+                            ],
+                            units: vec![
+                                "-".to_string(),
+                                "N".to_string(),
+                                "N".to_string(),
+                                "N".to_string(),
+                                "m".to_string(),
+                                "deg".to_string(),
+                            ],
+                            rows: hist_rows.clone(),
+                            summary: std::collections::BTreeMap::new(),
+                        },
+                    );
+                    ls.set_status(
+                        "running",
+                        format!("Eval {} · Rw={:.3} N", prog.eval_idx, prog.wave_drag_n),
+                        prog.eval_idx,
+                        None,
+                    );
+                    Ok(())
+                })
+            } else {
+                solver.optimize_hull_shape(&tank, &art, &opt_cfg)
+            };
+            let (opt_brick, report) = match opt_res {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(ls) = live {
+                        ls.finish_err(&e);
+                    }
+                    return Err(e);
+                }
+            };
             let brick_json = match &out {
                 Some(p) => Some(opt_brick.write_laminate(p)?),
                 None => None,
             };
-            if json_mode {
+            let out_res = if json_mode {
                 emit_json(&json!({
                     "report": report,
                     "optimized_brick": brick_json,
@@ -3394,7 +3561,14 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     report.mode_coeffs_m[2]
                 );
                 Ok(())
+            };
+            if let Some(ls) = live {
+                ls.finish(format!(
+                    "HullWave opt complete ({:+.2}% Rw)",
+                    report.wave_drag_reduction_pct
+                ));
             }
+            out_res
         }
     }
 }
@@ -4289,6 +4463,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             storyboard,
             frames_dir,
             snapshots_dir,
+            live_serve,
         } => {
             let (hull_kind, brick_for_render, l_ref) = if let Some(bp) = &brick {
                 let art = SdfBrickArtifact::read_laminate(bp)?;
@@ -4344,8 +4519,25 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 frames_dir,
                 ..VideoOutputConfig::default()
             };
+            let live = live_serve.maybe_start(
+                format!("seakeeping tank ({steps} steps, U={speed:.2} m/s)"),
+                backend,
+                json_mode,
+            )?;
+            if let Some(ref ls) = live {
+                ls.set_status("running", "Seakeeping Wave Tank", 0, Some(steps));
+                if let Some(ref b) = brick_for_render {
+                    let bname = brick
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("hull.sdf")
+                        .to_string();
+                    ls.set_brick(bname, b.clone(), None);
+                }
+            }
             let want_video = vid_cfg.any_enabled();
-            let want_frames = want_video || snapshots_dir.is_some();
+            let want_frames = want_video || snapshots_dir.is_some() || live.is_some();
             let parsed_layout: FrameLayout = layout.parse()?;
             if want_video
                 && brick_for_render.is_none()
@@ -4366,7 +4558,8 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
 
-            let (res, tbl, exports, video_summary, snap_summary) = if stretched {
+            let tank_run_res = (|| -> Result<_, String> {
+                let (res, tbl, exports, video_summary, snap_summary) = if stretched {
                 let brick_art = brick_for_render.as_ref().ok_or_else(|| {
                     "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`".to_string()
                 })?;
@@ -4438,15 +4631,34 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                         frame_every,
                         |snap| {
                             if let Some(rec) = recorder.as_mut() {
-                                rec.record(
+                                rec.record_with_telemetry(
                                     snap.step,
                                     snap.t_s,
                                     0.0,
                                     snap.cg,
                                     snap.pitch_rad,
+                                    Some(snap.fx_n),
+                                    Some(snap.fz_n),
+                                    Some(snap.my_nm),
+                                    Some(snap.max_co),
                                     &snap.field,
                                     Some(&snap.wave),
                                 )?;
+                            }
+                            if let Some(ref ls) = live {
+                                ls.push_frame(LiveFrameInput {
+                                    step: snap.step,
+                                    t_s: snap.t_s,
+                                    z_ref: 0.0,
+                                    cg: snap.cg,
+                                    pitch_rad: snap.pitch_rad,
+                                    fx_n: Some(snap.fx_n),
+                                    fz_n: Some(snap.fz_n),
+                                    my_nm: Some(snap.my_nm),
+                                    max_co: Some(snap.max_co),
+                                    field: Some(snap.field.clone()),
+                                    wave: Some(snap.wave.clone()),
+                                });
                             }
                             if let Some(wr) = writer.as_mut() {
                                 let (w, h, rgb) = render_tank_frame(
@@ -4553,15 +4765,34 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     frame_every,
                     |snap| {
                         if let Some(rec) = recorder.as_mut() {
-                            rec.record(
+                            rec.record_with_telemetry(
                                 snap.step,
                                 snap.t_s,
                                 0.0,
                                 snap.cg,
                                 snap.pitch_rad,
+                                Some(snap.fx_n),
+                                Some(snap.fz_n),
+                                Some(snap.my_nm),
+                                Some(snap.max_co),
                                 &snap.field,
                                 Some(&snap.wave),
                             )?;
+                        }
+                        if let Some(ref ls) = live {
+                            ls.push_frame(LiveFrameInput {
+                                step: snap.step,
+                                t_s: snap.t_s,
+                                z_ref: 0.0,
+                                cg: snap.cg,
+                                pitch_rad: snap.pitch_rad,
+                                fx_n: Some(snap.fx_n),
+                                fz_n: Some(snap.fz_n),
+                                my_nm: Some(snap.my_nm),
+                                max_co: Some(snap.max_co),
+                                field: Some(snap.field.clone()),
+                                wave: Some(snap.wave.clone()),
+                            });
                         }
                         if let Some(wr) = writer.as_mut() {
                             let (w, h, rgb) = render_tank_frame(
@@ -4615,13 +4846,27 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
                 (res, tbl, None, None, None)
             };
+                Ok((res, tbl, exports, video_summary, snap_summary))
+            })();
+            let (res, tbl, exports, video_summary, snap_summary) = match tank_run_res {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(ls) = live {
+                        ls.finish_err(&e);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(p) = &out {
                 tbl.save_json(p)?;
             }
             if let Some(p) = &csv {
                 tbl.save_csv(p)?;
             }
-            if json_mode {
+            if let Some(ref ls) = live {
+                ls.set_table("seakeeping_tank.table.json", tbl.clone());
+            }
+            let out_res = if json_mode {
                 emit_json(&json!({
                     "result": res,
                     "table_json": out,
@@ -4654,7 +4899,11 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     );
                 }
                 Ok(())
+            };
+            if let Some(ls) = live {
+                ls.finish(format!("Seakeeping tank complete ({} steps)", res.steps));
             }
+            out_res
         }
 
         SeakeepingCmd::Multifidelity {
@@ -5111,6 +5360,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             storyboard,
             frames_dir,
             snapshots_dir,
+            live_serve,
         } => {
             let p = match preset.to_ascii_lowercase().as_str() {
                 "marin" => DambreakPreset::Marin,
@@ -5136,11 +5386,20 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 frames_dir,
                 ..VideoOutputConfig::default()
             };
+            let live = live_serve.maybe_start(
+                format!("interfoam dambreak ({preset}, {steps} steps)"),
+                backend,
+                json_mode,
+            )?;
+            if let Some(ref ls) = live {
+                ls.set_status("running", format!("InterFoam dambreak ({preset})"), 0, Some(steps));
+            }
             let want_video = vid_cfg.any_enabled();
-            let want_frames = want_video || snapshots_dir.is_some();
+            let want_frames = want_video || snapshots_dir.is_some() || live.is_some();
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
-            let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
+            let dambreak_res = (|| -> Result<_, String> {
+                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
                 let slice_opts = SliceRenderOptions {
                     field: slice_field,
                     axis: slice_axis.parse::<SliceAxis>()?,
@@ -5169,6 +5428,21 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                             &snap.field,
                             snap.wave.as_ref(),
                         )?;
+                    }
+                    if let Some(ref ls) = live {
+                        ls.push_frame(LiveFrameInput {
+                            step: snap.step,
+                            t_s: snap.t_s,
+                            z_ref: snap.z_ref,
+                            cg: [0.0; 3],
+                            pitch_rad: 0.0,
+                            fx_n: None,
+                            fz_n: None,
+                            my_nm: None,
+                            max_co: None,
+                            field: Some(snap.field.clone()),
+                            wave: snap.wave.clone(),
+                        });
                     }
                     if let Some(wr) = writer.as_mut() {
                         let (w, h, rgb) = render_frame_rgb(
@@ -5224,13 +5498,27 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 let (s, t) = solver.run_dambreak(&cfg)?;
                 (s, t, None, None, None)
             };
+                Ok((summary, tbl, exports, video_summary, snap_summary))
+            })();
+            let (summary, tbl, exports, video_summary, snap_summary) = match dambreak_res {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(ls) = live {
+                        ls.finish_err(&e);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(path) = &out {
                 tbl.save_json(path)?;
             }
             if let Some(path) = &csv {
                 tbl.save_csv(path)?;
             }
-            if json_mode {
+            if let Some(ref ls) = live {
+                ls.set_table("dambreak.table.json", tbl.clone());
+            }
+            let out_res = if json_mode {
                 emit_json(&json!({
                     "summary": summary,
                     "table_json": out,
@@ -5263,7 +5551,11 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     );
                 }
                 Ok(())
+            };
+            if let Some(ls) = live {
+                ls.finish(format!("InterFoam dambreak complete ({} steps)", summary.steps));
             }
+            out_res
         }
         InterfoamCmd::Tank {
             brick,
@@ -5300,6 +5592,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             storyboard,
             frames_dir,
             snapshots_dir,
+            live_serve,
         } => {
             let turb = parse_if_turb(&turbulence)?;
             if !dx.is_finite() || dx <= 0.0 {
@@ -5432,8 +5725,25 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 frames_dir,
                 ..VideoOutputConfig::default()
             };
+            let live = live_serve.maybe_start(
+                format!("interfoam tank ({steps} steps, U={speed:.2} m/s)"),
+                backend,
+                json_mode,
+            )?;
+            if let Some(ref ls) = live {
+                ls.set_status("running", "InterFoam SDF Towing Tank", 0, Some(steps));
+                if let Some(ref b) = brick_for_render {
+                    let bname = brick
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("hull.sdf")
+                        .to_string();
+                    ls.set_brick(bname, b.clone(), None);
+                }
+            }
             let want_video = vid_cfg.any_enabled();
-            let want_frames = want_video || snapshots_dir.is_some();
+            let want_frames = want_video || snapshots_dir.is_some() || live.is_some();
             let eff_layout = match layout.as_deref() {
                 Some(s) => s.parse::<FrameLayout>()?,
                 None => {
@@ -5454,7 +5764,8 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             }
             let want_field =
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
-            let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
+            let if_tank_res = (|| -> Result<_, String> {
+                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
                 let need_3d = want_video
                     && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
                     && brick_for_render.is_some();
@@ -5503,6 +5814,21 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                                 &snap.field,
                                 snap.wave.as_ref(),
                             )?;
+                        }
+                        if let Some(ref ls) = live {
+                            ls.push_frame(LiveFrameInput {
+                                step: snap.step,
+                                t_s: snap.t_s,
+                                z_ref: snap.z_ref,
+                                cg: cfg.pose.cg,
+                                pitch_rad: 0.0,
+                                fx_n: None,
+                                fz_n: None,
+                                my_nm: None,
+                                max_co: None,
+                                field: Some(snap.field.clone()),
+                                wave: snap.wave.clone(),
+                            });
                         }
                         if let Some(wr) = writer.as_mut() {
                             let (w, h, rgb) = render_frame_rgb(
@@ -5558,13 +5884,27 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 let (s, t) = solver.run_sdf_towing_tank(&body, &cfg)?;
                 (s, t, None, None, None)
             };
+                Ok((summary, tbl, exports, video_summary, snap_summary))
+            })();
+            let (summary, tbl, exports, video_summary, snap_summary) = match if_tank_res {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(ls) = live {
+                        ls.finish_err(&e);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(path) = &out {
                 tbl.save_json(path)?;
             }
             if let Some(path) = &csv {
                 tbl.save_csv(path)?;
             }
-            if json_mode {
+            if let Some(ref ls) = live {
+                ls.set_table("interfoam_tank.table.json", tbl.clone());
+            }
+            let out_res = if json_mode {
                 emit_json(&json!({
                     "summary": summary,
                     "table_json": out,
@@ -5597,7 +5937,11 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     );
                 }
                 Ok(())
+            };
+            if let Some(ls) = live {
+                ls.finish(format!("InterFoam tank complete ({} steps)", summary.steps));
             }
+            out_res
         }
         InterfoamCmd::FoilPolar {
             preset,

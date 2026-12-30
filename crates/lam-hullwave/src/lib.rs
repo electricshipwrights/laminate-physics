@@ -35,9 +35,9 @@ pub use self_propulsion::{
     SelfPropulsionSolver,
 };
 pub use wave_drag::{
-    HullPoseSpec, HullWaveOptConfig, HullWaveOptReport, HullwaveGradSolver, LaplaceForceResult,
-    SteadyWaveConfig, SteadyWaveField, SteadyWaveGradResult, SteadyWaveResult, WavePolarConfig,
-    WavePolarSummary, ittc57_friction_drag,
+    HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,
+    LaplaceForceResult, SteadyWaveConfig, SteadyWaveField, SteadyWaveGradResult, SteadyWaveResult,
+    WavePolarConfig, WavePolarSummary, ittc57_friction_drag,
 };
 
 pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear Cut-Cell Hull Wave Drag & `@grad` Adjoint (`lamx hullwave`)

@@ -2596,6 +2596,270 @@ fn e2e_serve_html_sse_and_live_updates() {
 }
 
 #[test]
+fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!(
+        "lamx_serve_v2_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let _tmp_guard = TempDirGuard(tmp.clone());
+
+    let http_get = |addr: &str, path: &str| -> (u16, String, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).expect("connect http");
+        s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        s.flush().unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let split = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("http header sep");
+        let hdr = String::from_utf8_lossy(&buf[..split]).into_owned();
+        let status: u16 = hdr
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, hdr, buf[split + 4..].to_vec())
+    };
+
+    // 1. Bake two bricks + standalone adjoint JSON + force telemetry manifest for standalone Compare & Adjoint.
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let baker = lam_sdf::MeshSdfBaker::new(&rt).expect("sdf baker");
+    let (brick_a, _) = baker
+        .bake_mesh(
+            &lam_artifacts::MeshArtifact::unit_box(2.0, 0.44, 0.28),
+            &lam_sdf::SdfBakeConfig {
+                resolution: 24,
+                sym_axis: 1,
+                ..lam_sdf::SdfBakeConfig::default()
+            },
+        )
+        .expect("bake brick A");
+    let (brick_b, _) = baker
+        .bake_mesh(
+            &lam_artifacts::MeshArtifact::unit_box(2.0, 0.56, 0.28),
+            &lam_sdf::SdfBakeConfig {
+                resolution: 24,
+                sym_axis: 1,
+                ..lam_sdf::SdfBakeConfig::default()
+            },
+        )
+        .expect("bake brick B");
+    let path_a = tmp.join("baseline.sdf");
+    let path_b = tmp.join("optimized.sdf");
+    brick_a.write_laminate(&path_a).unwrap();
+    brick_b.write_laminate(&path_b).unwrap();
+
+    let adj_path = tmp.join("grad.adjoint.json");
+    let d_pool: Vec<f32> = (0..brick_a.pool.len())
+        .map(|i| if i % 2 == 0 { 0.35 } else { -0.15 })
+        .collect();
+    let d_coarse: Vec<f32> = (0..brick_a.coarse.len())
+        .map(|i| if i % 3 == 0 { 0.25 } else { -0.10 })
+        .collect();
+    let adj_json = serde_json::json!({
+        "d_pool": d_pool,
+        "d_coarse": d_coarse,
+    });
+    fs::write(&adj_path, serde_json::to_string(&adj_json).unwrap()).unwrap();
+
+    let seq_dir = tmp.join("snaps");
+    fs::create_dir_all(&seq_dir).unwrap();
+    let seq = serde_json::json!({
+        "version": 1,
+        "frames": [
+            {"step": 1, "t_s": 0.1, "z_ref": 0.0, "cg": [0.0, 0.0, 0.01], "pitch_rad": 0.01, "fx_n": 12.5, "fz_n": 240.0, "my_nm": 1.2, "max_co": 0.05},
+            {"step": 2, "t_s": 0.2, "z_ref": 0.0, "cg": [0.0, 0.0, -0.02], "pitch_rad": -0.02, "fx_n": 18.2, "fz_n": 255.0, "my_nm": -0.8, "max_co": 0.06}
+        ]
+    });
+    fs::write(seq_dir.join("sequence.json"), serde_json::to_string_pretty(&seq).unwrap()).unwrap();
+
+    let mut srv = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "serve",
+                seq_dir.to_str().unwrap(),
+                "--brick",
+                path_a.to_str().unwrap(),
+                "--compare",
+                path_b.to_str().unwrap(),
+                "--adjoint",
+                adj_path.to_str().unwrap(),
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn standalone compare serve"),
+    );
+    let mut srv_out = BufReader::new(srv.0.stdout.take().unwrap());
+    let mut boot_line = String::new();
+    srv_out.read_line(&mut boot_line).unwrap();
+    let boot: serde_json::Value = serde_json::from_str(&boot_line).unwrap();
+    let addr = boot["bind"].as_str().unwrap().to_string();
+
+    let (st, _, body) = http_get(&addr, "/api/state");
+    assert_eq!(st, 200);
+    let state: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(state["bricks"].as_array().unwrap().len(), 2);
+    assert_eq!(state["has_adjoint"], serde_json::json!(true));
+    assert_eq!(state["telemetry_history"]["has_forces"], serde_json::json!(true));
+    assert_eq!(state["telemetry_history"]["fx_n"][0], serde_json::json!(12.5));
+
+    let (st, hdr, jpg_a) = http_get(&addr, "/render/sdf?brick=baseline.sdf.json&w=160&h=100");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&jpg_a[..2], &[0xFF, 0xD8]);
+
+    let (st, _, jpg_b) = http_get(&addr, "/render/sdf?brick=optimized.sdf.json&w=160&h=100");
+    assert_eq!(st, 200);
+    assert_ne!(jpg_a, jpg_b, "compare bricks should render distinct images");
+
+    let (st, hdr, jpg_adj_lo) = http_get(
+        &addr,
+        "/render/sdf?brick=baseline.sdf.json&mode=adjoint&adj_scale=0.25&w=160&h=100",
+    );
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&jpg_adj_lo[..2], &[0xFF, 0xD8]);
+    assert_ne!(jpg_adj_lo, jpg_a, "adjoint render should visibly differ from shaded mode");
+
+    let (st, _, jpg_adj_hi) = http_get(
+        &addr,
+        "/render/sdf?brick=baseline.sdf.json&mode=adjoint&adj_scale=4.0&w=160&h=100",
+    );
+    assert_eq!(st, 200);
+    assert_ne!(
+        jpg_adj_lo, jpg_adj_hi,
+        "adjoint gain slider (0.25x vs 4.0x) must visibly change sensitivity contrast"
+    );
+
+    // Unknown ?brick= must return 404 rather than silently falling back.
+    let (st, _, _) = http_get(&addr, "/render/sdf?brick=does_not_exist.sdf.json&w=160&h=100");
+    assert_eq!(st, 404);
+
+    drop(srv);
+
+    // 2. In-process `--serve` on `lamx seakeeping tank` (zero disk snapshots, live in-memory frames + forces).
+    let mut live_tank = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "seakeeping",
+                "tank",
+                "--length",
+                "2.0",
+                "--beam",
+                "0.4",
+                "--draft",
+                "0.125",
+                "--dx",
+                "0.25",
+                "--steps",
+                "4",
+                "--frame-every",
+                "2",
+                "--serve",
+                "--serve-port",
+                "0",
+                "--serve-hold",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn live seakeeping tank"),
+    );
+
+    let mut stderr_reader = BufReader::new(live_tank.0.stderr.take().unwrap());
+    let mut live_line = String::new();
+    stderr_reader.read_line(&mut live_line).expect("read live_serve json on stderr");
+    let live_info: serde_json::Value =
+        serde_json::from_str(&live_line).expect("parse live_serve stderr json");
+    let live_addr = live_info["live_serve_bind"].as_str().unwrap().to_string();
+
+    // Poll `/api/state` until the 4-step run marks itself complete while held open.
+    let mut final_state = serde_json::Value::Null;
+    for _ in 0..80 {
+        if let Ok(Some(exit_st)) = live_tank.0.try_wait() {
+            panic!("live_tank exited prematurely with {exit_st}");
+        }
+        let (st, _, body) = http_get(&live_addr, "/api/state");
+        assert_eq!(st, 200);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if v["run_status"]["status"] == serde_json::json!("complete") {
+            final_state = v;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        final_state["run_status"]["status"],
+        serde_json::json!("complete"),
+        "expected live seakeeping tank to complete: {final_state}"
+    );
+    assert!(
+        final_state["frames"].as_array().unwrap().len() >= 2,
+        "expected in-memory streamed frames"
+    );
+    assert_eq!(
+        final_state["telemetry_history"]["has_forces"],
+        serde_json::json!(true)
+    );
+    let (st, hdr, slice_jpg) = http_get(&live_addr, "/render/slice?field=alpha&axis=y&w=200");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&slice_jpg[..2], &[0xFF, 0xD8]);
+
+    let (st, hdr, wave_jpg) = http_get(&live_addr, "/render/wave?w=200");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&wave_jpg[..2], &[0xFF, 0xD8]);
+
+    drop(live_tank);
+}
+
+#[test]
 fn all_example_workflows_pass_dry_run() {
     let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
     let examples_dir = std::path::Path::new("crates/lamx/examples");

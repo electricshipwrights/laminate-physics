@@ -1728,6 +1728,10 @@ impl SeakeepingWaveTankSolver {
                     cg,
                     pitch_rad,
                     heave_m,
+                    fx_n: force[0],
+                    fz_n: force[2],
+                    my_nm: moment[1],
+                    max_co: est_co,
                     field: vf,
                     wave: wf,
                 })?;

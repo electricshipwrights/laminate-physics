@@ -355,4 +355,24 @@ fn sdf_render_session_and_jpeg_encoding() {
     assert!(wsum.max_abs_eta_m > 0.01);
     let wjpg = encode_rgb_jpeg(ww, wh, &wrgb, 82).expect("encode wave jpeg");
     assert_eq!(&wjpg[..2], &[0xFF, 0xD8]);
+
+    // Update @grad adjoint sensitivity buffers in-place on the cached session and render Adjoint mode.
+    let bad_err = session.set_adjoint(&renderer, Some((&[0.1_f32; 3], &[0.1_f32; 2])));
+    assert!(bad_err.is_err(), "mismatched adjoint buffer lengths must be rejected");
+
+    let d_pool = vec![0.5_f32; brick.pool.len()];
+    let d_coarse = vec![-0.25_f32; brick.coarse.len()];
+    session
+        .set_adjoint(&renderer, Some((&d_pool, &d_coarse)))
+        .expect("set adjoint on session");
+    let adj_opts = SdfRenderOptions {
+        mode: SdfRenderMode::Adjoint,
+        adj_scale: 2.0,
+        ..opts
+    };
+    let adj_rgb = session
+        .render_rgb(&renderer, &adj_opts)
+        .expect("render adjoint mode");
+    assert_eq!(adj_rgb.len(), (adj_opts.width as usize) * (adj_opts.height as usize) * 3);
+    assert_ne!(adj_rgb, wave_rgb, "adjoint heatmap mode should differ from shaded mode");
 }

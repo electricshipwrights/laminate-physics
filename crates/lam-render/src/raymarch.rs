@@ -210,6 +210,7 @@ pub struct SdfRenderSummary {
 /// avoiding redundant host-to-device uploads during interactive camera orbiting or live streaming.
 pub struct SdfRenderSession {
     meta: SdfBrickMeta,
+    has_fine_pool: bool,
     pool_buf: Buffer<f32>,
     slots_buf: Buffer<i32>,
     coarse_buf: Buffer<f32>,
@@ -238,10 +239,11 @@ impl SdfRenderSession {
     ) -> Result<Self, String> {
         brick.validate()?;
         let rt = renderer.runtime();
-        let pool_slice = if brick.pool.is_empty() {
-            &[0.0f32; 1][..]
-        } else {
+        let has_fine_pool = !brick.pool.is_empty();
+        let pool_slice = if has_fine_pool {
             brick.pool.as_slice()
+        } else {
+            &[0.0f32; 1][..]
         };
         let slots_slice = if brick.slots.is_empty() {
             &[-1i32; 1][..]
@@ -253,7 +255,32 @@ impl SdfRenderSession {
         let coarse_buf = rt.buffer_from_slice(&brick.coarse).map_err(|e| e.to_string())?;
 
         let (d_pool_slice, d_coarse_slice) = match adjoint {
-            Some((dp, dc)) if !dp.is_empty() && !dc.is_empty() => (dp, dc),
+            Some((dp, dc)) if !dc.is_empty() => {
+                if dc.len() != coarse_buf.len() {
+                    return Err(format!(
+                        "adjoint d_coarse length {} does not match brick coarse length {}",
+                        dc.len(),
+                        coarse_buf.len()
+                    ));
+                }
+                if has_fine_pool {
+                    if dp.len() != pool_buf.len() {
+                        return Err(format!(
+                            "adjoint d_pool length {} does not match brick pool length {}",
+                            dp.len(),
+                            pool_buf.len()
+                        ));
+                    }
+                    (dp, dc)
+                } else if dp.is_empty() || dp.len() == 1 {
+                    (if dp.is_empty() { &[0.0f32; 1][..] } else { dp }, dc)
+                } else {
+                    return Err(format!(
+                        "adjoint d_pool length {} is invalid for coarse-only brick",
+                        dp.len()
+                    ));
+                }
+            }
             _ => (&[0.0f32; 1][..], &[0.0f32; 1][..]),
         };
         let d_pool_buf = rt.buffer_from_slice(d_pool_slice).map_err(|e| e.to_string())?;
@@ -262,6 +289,7 @@ impl SdfRenderSession {
 
         Ok(Self {
             meta: brick.meta.clone(),
+            has_fine_pool,
             pool_buf,
             slots_buf,
             coarse_buf,
@@ -278,6 +306,55 @@ impl SdfRenderSession {
 
     pub fn has_wave(&self) -> bool {
         self.wave_state.is_some()
+    }
+
+    /// Returns `true` iff `(d_pool_len, d_coarse_len)` matches this session's brick buffer sizes.
+    pub fn adjoint_matches(&self, d_pool_len: usize, d_coarse_len: usize) -> bool {
+        if d_coarse_len != self.coarse_buf.len() {
+            return false;
+        }
+        if self.has_fine_pool {
+            d_pool_len == self.pool_buf.len()
+        } else {
+            d_pool_len == 0 || d_pool_len == 1
+        }
+    }
+
+    /// Updates (or clears) the `@grad` adjoint sensitivity buffers (`d_pool`, `d_coarse`) on the
+    /// cached device session without re-uploading the SDF brick. Validates exact buffer lengths
+    /// against this brick so mismatched buffers cannot silently corrupt raymarch gradients.
+    pub fn set_adjoint(
+        &mut self,
+        renderer: &SdfRaymarchRenderer,
+        adjoint: Option<(&[f32], &[f32])>,
+    ) -> Result<(), String> {
+        let rt = renderer.runtime();
+        let (dp, dc) = match adjoint {
+            Some((p, c)) if !c.is_empty() => {
+                if !self.adjoint_matches(p.len(), c.len()) {
+                    return Err(format!(
+                        "adjoint buffer lengths (d_pool={}, d_coarse={}) do not match brick (pool={}, coarse={}, has_fine_pool={})",
+                        p.len(),
+                        c.len(),
+                        self.pool_buf.len(),
+                        self.coarse_buf.len(),
+                        self.has_fine_pool
+                    ));
+                }
+                let p_eff = if self.has_fine_pool {
+                    p
+                } else if p.is_empty() {
+                    &[0.0f32; 1][..]
+                } else {
+                    p
+                };
+                (p_eff, c)
+            }
+            _ => (&[0.0f32; 1][..], &[0.0f32; 1][..]),
+        };
+        self.d_pool_buf = rt.buffer_from_slice(dp).map_err(|e| e.to_string())?;
+        self.d_coarse_buf = rt.buffer_from_slice(dc).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Uploads (or clears) the dynamic wave elevation field `eta(x, y)` on the device.
