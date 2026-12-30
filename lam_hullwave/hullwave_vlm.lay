@@ -12,9 +12,11 @@
 //                                            unsteady `-rho * gammaDot * A * n` added-mass wrench
 //   5. `hw_vlm_eval_fs_{f32,f64}`          : Exact solid-angle `phi_v` + Biot-Savart `u_v` on `NF` FS nodes
 //   6. `hw_vlm_eval_points_{f32,f64}`      : Exact `(phi_v, u_v)` at arbitrary 3D query points
+//   6b. `hw_vlm_eval_points_grad_{f32,f64}`: Exact `(phi_v, u_v, H_v = grad u_v)` for split WLS
 //   7. `hw_vlm_cutcell_rhs_{f32,f64}`      : Sparse hull-only `+hullS . u_v(hullXB)` Neumann RHS coupling
 //                                            (matches `A = -lap` convention `b_hull = -(v_body - u_v) . hullS`)
 //   8. `hw_vlm_interp_grid_vel_{f32,f64}`  : Exact sigma-chain-rule trilinear `u_r = grad(phi_r)` at points
+//   8b. `hw_vlm_interp_grid_vel_cut_{f32,f64}`: Cut-cell-masked `u_r = grad(phi_r)` (4x4 linear WLS fallback)
 //   9. `hw_vlm_wake_step_{f32,f64}`        : C0-connected O(1)-memory circular-buffer wake advance + shed
 //
 // Winding & sign conventions (right-handed CCW viewed from `+n` side):
@@ -127,6 +129,14 @@ case class HwVlmField[T: Float](
   vel: Vec3[T],
 )
 
+// Potential + velocity + symmetric traceless velocity gradient `H_v = grad(u_v)` sample (10 scalars).
+case class HwVlmFieldGrad[T: Float](
+  phi:      T,
+  vel:      Vec3[T],
+  hessDiag: Vec3[T], // (H_xx, H_yy, H_zz), symmetric traceless (H_xx + H_yy + H_zz == 0)
+  hessOff:  Vec3[T], // (H_xy, H_xz, H_yz)
+)
+
 // 6-DOF hydrodynamic foil wrench breakdown (12 scalars).
 case class HwVlmForceOut[T: Float](
   force:     Vec3[T], // Total force = circForce + amForce [N]
@@ -236,6 +246,69 @@ def hwVlmSegVelOpt[T: Float](
   e:     HwVlmEdge[T],
 ): Vec3[T] = {
   hwVlmSegVelWithCross(s1, invR1, s2, invR2, r1.cross(r2), e)
+}
+
+// Exact analytic Biot-Savart segment velocity AND symmetric traceless velocity gradient
+// `0.5 * (J + J^T)` where `J = d(u_seg)/dp = S [d]_x + c (x) grad(S)`.
+// Since `[d]_x` is purely skew-symmetric and `c . grad(S) == 0` identically (even with finite
+// core `eps2 > 0`), the symmetric gradient of each directed segment is identically
+// `0.5 * (c (x) grad(S) + grad(S) (x) c)`, summing to the exact potential Hessian `H_v` over
+// every closed vortex ring.
+def hwVlmSegVelGradWithCross[T: Float](
+  r1:    Vec3[T],
+  s1:    T,
+  invR1: T,
+  r2:    Vec3[T],
+  s2:    T,
+  invR2: T,
+  cr:    Vec3[T],
+  e:     HwVlmEdge[T],
+): (Vec3[T], (Vec3[T], Vec3[T])) = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val twoT: T = 2.0
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val crSq = cr.normSq
+  if (crSq <= 1.0e-11 * (s1 * s2)) {
+    (zV, (zV, zV))
+  } else {
+    val denom = crSq + e.eps2
+    if (denom <= 1.0e-24) {
+      (zV, (zV, zV))
+    } else {
+      val invD = 1.0 / denom
+      val dotTerm2 = (s1 - s2) * (invR1 - invR2) + e.r0Sq * (invR1 + invR2)
+      val scale = (e.g8pi * dotTerm2) * invD
+      val vel = cr * scale
+      val d = r1 - r2
+      val dDotR1 = halfT * (s1 - s2 + e.r0Sq)
+      val dDotR2 = halfT * (s1 - s2 - e.r0Sq)
+      val i1_3 = invR1 * invR1 * invR1
+      val i2_3 = invR2 * invR2 * invR2
+      val gradN = d * (invR1 - invR2) - r1 * (dDotR1 * i1_3) + r2 * (dDotR2 * i2_3)
+      val gradD = cr.cross(d) * twoT
+      val gradS = (gradN * (twoT * e.g8pi) - gradD * scale) * invD
+      val hDiag = Vec3(cr.x * gradS.x, cr.y * gradS.y, cr.z * gradS.z)
+      val hOff = Vec3(
+        halfT * (cr.x * gradS.y + cr.y * gradS.x),
+        halfT * (cr.x * gradS.z + cr.z * gradS.x),
+        halfT * (cr.y * gradS.z + cr.z * gradS.y),
+      )
+      (vel, (hDiag, hOff))
+    }
+  }
+}
+
+def hwVlmSegVelGradOpt[T: Float](
+  r1:    Vec3[T],
+  s1:    T,
+  invR1: T,
+  r2:    Vec3[T],
+  s2:    T,
+  invR2: T,
+  e:     HwVlmEdge[T],
+): (Vec3[T], (Vec3[T], Vec3[T])) = {
+  hwVlmSegVelGradWithCross(r1, s1, invR1, r2, s2, invR2, r1.cross(r2), e)
 }
 
 // Scalar normal projection `(u_seg . n) * (8*pi)` of a unit-circulation segment for AIC assembly.
@@ -579,6 +652,60 @@ def hwVlmDedupRingField[T: Float](
     val u23 = if (dr.e23.g8pi != zeroT) { hwVlmSegVelWithCross(s2, i2, s3, i3, c23, dr.e23) } else { zV }
     val u30 = if (dr.e30.g8pi != zeroT) { hwVlmSegVelOpt(d3, s3, i3, d0, s0, i0, dr.e30) } else { zV }
     HwVlmField(phi, u01 + u12 + u23 + u30)
+  }
+}
+
+// Combined `(phi_v, u_v, H_v)` from one deduplicated vortex ring `dr` at query point `q`.
+def hwVlmDedupRingFieldGrad[T: Float](q: Vec3[T], dr: HwVlmDedupRing[T]): HwVlmFieldGrad[T] = {
+  val zeroT: T = 0.0
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zVG = (zV, (zV, zV))
+  val d0 = q - dr.p0
+  val d1 = q - dr.p1
+  val d2 = q - dr.p2
+  val d3 = q - dr.p3
+  val s0 = d0.normSq
+  val s1 = d1.normSq
+  val s2 = d2.normSq
+  val s3 = d3.normSq
+  if (s0 <= 1.0e-24 || s1 <= 1.0e-24 || s2 <= 1.0e-24 || s3 <= 1.0e-24) {
+    val i0 = if (s0 > 1.0e-24) { 1.0 / s0.sqrt } else { zeroT }
+    val i1 = if (s1 > 1.0e-24) { 1.0 / s1.sqrt } else { zeroT }
+    val i2 = if (s2 > 1.0e-24) { 1.0 / s2.sqrt } else { zeroT }
+    val i3 = if (s3 > 1.0e-24) { 1.0 / s3.sqrt } else { zeroT }
+    val (u01, (hd01, ho01)) = if (dr.e01.g8pi != zeroT && i0 > zeroT && i1 > zeroT) { hwVlmSegVelGradOpt(d0, s0, i0, d1, s1, i1, dr.e01) } else { zVG }
+    val (u12, (hd12, ho12)) = if (dr.e12.g8pi != zeroT && i1 > zeroT && i2 > zeroT) { hwVlmSegVelGradOpt(d1, s1, i1, d2, s2, i2, dr.e12) } else { zVG }
+    val (u23, (hd23, ho23)) = if (dr.e23.g8pi != zeroT && i2 > zeroT && i3 > zeroT) { hwVlmSegVelGradOpt(d2, s2, i2, d3, s3, i3, dr.e23) } else { zVG }
+    val (u30, (hd30, ho30)) = if (dr.e30.g8pi != zeroT && i3 > zeroT && i0 > zeroT) { hwVlmSegVelGradOpt(d3, s3, i3, d0, s0, i0, dr.e30) } else { zVG }
+    HwVlmFieldGrad(zeroT, u01 + u12 + u23 + u30, hd01 + hd12 + hd23 + hd30, ho01 + ho12 + ho23 + ho30)
+  } else {
+    val l0 = s0.sqrt
+    val l1 = s1.sqrt
+    val l2 = s2.sqrt
+    val l3 = s3.sqrt
+    val i0 = 1.0 / l0
+    val i1 = 1.0 / l1
+    val i2 = 1.0 / l2
+    val i3 = 1.0 / l3
+    val c12 = d1.cross(d2)
+    val c23 = d2.cross(d3)
+    val d02 = d0.dot(d2)
+    val num1 = -(d0.dot(c12))
+    val den1 = l0 * l1 * l2 + d0.dot(d1) * l2 + d1.dot(d2) * l0 + d02 * l1
+    val num2 = -(d0.dot(c23))
+    val den2 = l0 * l2 * l3 + d02 * l3 + d2.dot(d3) * l0 + d3.dot(d0) * l2
+    val denFloor: T = selectPrec(1.0e-6, 1.0e-12)
+    val sumHalf = if (den1 > denFloor && den2 > denFloor && den1 * den2 < 1.0e24) {
+      (num1 * den2 + num2 * den1).atan2(den1 * den2 - num1 * num2)
+    } else {
+      num1.atan2(den1) + num2.atan2(den2)
+    }
+    val phi = (0.15915494309189535 * sumHalf) * dr.gamma
+    val (u01, (hd01, ho01)) = if (dr.e01.g8pi != zeroT) { hwVlmSegVelGradOpt(d0, s0, i0, d1, s1, i1, dr.e01) } else { zVG }
+    val (u12, (hd12, ho12)) = if (dr.e12.g8pi != zeroT) { hwVlmSegVelGradWithCross(d1, s1, i1, d2, s2, i2, c12, dr.e12) } else { zVG }
+    val (u23, (hd23, ho23)) = if (dr.e23.g8pi != zeroT) { hwVlmSegVelGradWithCross(d2, s2, i2, d3, s3, i3, c23, dr.e23) } else { zVG }
+    val (u30, (hd30, ho30)) = if (dr.e30.g8pi != zeroT) { hwVlmSegVelGradOpt(d3, s3, i3, d0, s0, i0, dr.e30) } else { zVG }
+    HwVlmFieldGrad(phi, u01 + u12 + u23 + u30, hd01 + hd12 + hd23 + hd30, ho01 + ho12 + ho23 + ho30)
   }
 }
 
@@ -949,6 +1076,48 @@ def hwVlmEvalPointsCore[T: Float, NB, NW, NP](
   hwVlmEvalPtsFromRings(pts, bRings, wake)
 }
 
+def hwVlmEvalPointsGradCore[T: Float, NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[T], NB],
+  gamma:   Buf[T, NB],
+  wake:    Buf[HwVlmRing[T], NW],
+  pts:     Buf[Vec3[T], NP],
+): Buf[HwVlmFieldGrad[T], NP] = {
+  val zeroT: T = 0.0
+  val thirdT: T = 1.0 / 3.0
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroAcc = ((zeroT, zV), (zV, zV))
+  val bRings = hwVlmPackBoundRings(wPanels, gamma)
+  val useDedup = pts.size >= 8
+  val bDedup = if (useDedup) { hwVlmDedupRings(bRings) } else { hwVlmPrepRingsNoDedup(bRings) }
+  val wDedup = if (useDedup) { hwVlmDedupRings(wake) } else { hwVlmPrepRingsNoDedup(wake) }
+  val fBound = pts.reduce2d(bDedup, zeroAcc) { (q, br) =>
+    if (br.gamma != zeroT) {
+      val fj = hwVlmDedupRingFieldGrad(q, br)
+      ((fj.phi, fj.vel), (fj.hessDiag, fj.hessOff))
+    } else {
+      zeroAcc
+    }
+  }
+  val fWake = pts.reduce2d(wDedup, zeroAcc) { (q, wk) =>
+    if (wk.gamma != zeroT) {
+      val fk = hwVlmDedupRingFieldGrad(q, wk)
+      ((fk.phi, fk.vel), (fk.hessDiag, fk.hessOff))
+    } else {
+      zeroAcc
+    }
+  }
+  fBound.view.zip(fWake.view).map { (fb, fw) =>
+    val hdRaw = fb._2._1 + fw._2._1
+    val tr3 = (hdRaw.x + hdRaw.y + hdRaw.z) * thirdT
+    HwVlmFieldGrad(
+      fb._1._1 + fw._1._1,
+      fb._1._2 + fw._1._2,
+      Vec3(hdRaw.x - tr3, hdRaw.y - tr3, hdRaw.z - tr3),
+      fb._2._2 + fw._2._2,
+    )
+  }.toBuf
+}
+
 // ============================================================================
 // 7. Sparse Hull-Only Cut-Cell Neumann Coupling RHS (`+hullS . u_v(hullXB)`)
 //    Matches `hullwave.lay`/`hullwave_coupled.lay` SPD operator `A = -lap` where
@@ -1099,6 +1268,239 @@ def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
     val ux = dPhiDxS - sp1 * etaX * uz
     val uy = dPhiDyS - sp1 * etaY * uz
     Vec3(ux, uy, uz)
+  }.toBuf
+}
+
+// 4x4 SPD Crout LDL^T linear WLS potential gradient solver in F64 (`basis = [1, rx, ry, rz]`).
+// Returns `(c1 * invHx, c2 * invHy, c3 * invHz)` where `(rx, ry, rz)` are scaled by `(invHx, invHy, invHz)`.
+def hwVlmSolveWls4x4Grad(
+  a00: F64, a01: F64, a02: F64, a03: F64,
+  a11: F64, a12: F64, a13: F64,
+  a22: F64, a23: F64, a33: F64,
+  b0: F64, b1: F64, b2: F64, b3: F64,
+  invHx: F64, invHy: F64, invHz: F64,
+): Vec3[F64] = {
+  val d0 = a00
+  if (d0 <= 1.0e-12) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val pivFloor = 1.0e-12 * d0
+    val l10 = a01 / d0
+    val l20 = a02 / d0
+    val l30 = a03 / d0
+    val d1 = a11 - d0 * l10 * l10
+    if (d1 <= pivFloor) {
+      Vec3(0.0, 0.0, 0.0)
+    } else {
+      val l21 = (a12 - d0 * l20 * l10) / d1
+      val l31 = (a13 - d0 * l30 * l10) / d1
+      val d2 = a22 - d0 * l20 * l20 - d1 * l21 * l21
+      if (d2 <= pivFloor) {
+        Vec3(0.0, 0.0, 0.0)
+      } else {
+        val l32 = (a23 - d0 * l30 * l20 - d1 * l31 * l21) / d2
+        val d3 = a33 - d0 * l30 * l30 - d1 * l31 * l31 - d2 * l32 * l32
+        if (d3 <= pivFloor) {
+          Vec3(0.0, 0.0, 0.0)
+        } else {
+          val y0 = b0
+          val y1 = b1 - l10 * y0
+          val y2 = b2 - l20 * y0 - l21 * y1
+          val y3 = b3 - l30 * y0 - l31 * y1 - l32 * y2
+          val c3 = y3 / d3
+          val c2 = y2 / d2 - l32 * c3
+          val c1 = y1 / d1 - l21 * c2 - l31 * c3
+          Vec3(c1 * invHx, c2 * invHy, c3 * invHz)
+        }
+      }
+    }
+  }
+}
+
+// Cut-cell-masked sigma-grid velocity `u_r = grad(phi_r)` at points:
+//   - Fast path (all 8 enclosing cell corners valid fluid nodes): bit-identical to
+//     `hwVlmInterpGridVelCore` (exact sigma-chain-rule trilinear gradient).
+//   - Cut-cell fallback (any enclosing corner inactive `act <= 0.5`, or `phiSdf <= 0` on top):
+//     fits an anisotropically scaled 4x4 SPD linear WLS potential `phi_r(x) = c0 + g . (x - p)`
+//     in F64 over valid fluid nodes in the 3x3x3 cell neighborhood around the nearest grid node,
+//     preventing O(phi_r / dx) spikes from inactive hull cells where `phiR == 0`.
+def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
+  pts:     Buf[Vec3[T], NP],
+  phiR:    Buf[T, N],
+  phiTop:  Buf[T, NF],
+  useTop:  I32,
+  cutData: Buf[HwCutCellData[T], N],
+  eta:     Buf[T, NF],
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  sig:     Buf[T, NZ],
+  h:       T,
+  dims:    (I32, I32, I32),
+): Buf[Vec3[F64], NP] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val hiX = nx - 1
+  val hiY = ny - 1
+  val hiZ = nz - 1
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+
+  pts.view.map { p =>
+    val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val ix = hwVlmClampI32(loX, 0, nx - 2)
+    val iy = hwVlmClampI32(loY, 0, ny - 2)
+    val dx = (x(ix + 1) - x(ix)).max(1.0e-12)
+    val dy = (y(iy + 1) - y(iy)).max(1.0e-12)
+    val tx = ((p.x - x(ix)) / dx).clamp(zeroT, oneT)
+    val ty = ((p.y - y(iy)) / dy).clamp(zeroT, oneT)
+
+    val ij00 = ix * ny + iy
+    val ij10 = (ix + 1) * ny + iy
+    val ij01 = ix * ny + (iy + 1)
+    val ij11 = (ix + 1) * ny + (iy + 1)
+    val e00 = eta(ij00)
+    val e10 = eta(ij10)
+    val e01 = eta(ij01)
+    val e11 = eta(ij11)
+    val ex0 = e00 + tx * (e10 - e00)
+    val ex1 = e01 + tx * (e11 - e01)
+    val etaP = ex0 + ty * (ex1 - ex0)
+    val etaX = ((oneT - ty) * (e10 - e00) + ty * (e11 - e01)) / dx
+    val etaY = ((oneT - tx) * (e01 - e00) + tx * (e11 - e10)) / dy
+
+    val dCol = (etaP + h).max(1.0e-6)
+    val sigP = ((p.z + h) / dCol - oneT).clamp(sig(0), sig(hiZ))
+    val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (sig(mid) <= sigP) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val iz = hwVlmClampI32(loZ, 0, nz - 2)
+    val ds = (sig(iz + 1) - sig(iz)).max(1.0e-12)
+    val tz = ((sigP - sig(iz)) / ds).clamp(zeroT, oneT)
+
+    val c00 = ix * nyz + iy * nz
+    val c10 = (ix + 1) * nyz + iy * nz
+    val c01 = ix * nyz + (iy + 1) * nz
+    val c11 = (ix + 1) * nyz + (iy + 1) * nz
+    val topHi = (iz + 1 == hiZ) && (useTop != 0)
+    val ok000 = cutData(c00 + iz).act > 0.5
+    val ok100 = cutData(c10 + iz).act > 0.5
+    val ok010 = cutData(c01 + iz).act > 0.5
+    val ok110 = cutData(c11 + iz).act > 0.5
+    val ok001 = if (topHi) { cutData(c00 + iz + 1).phiSdf > 0.0 } else { cutData(c00 + iz + 1).act > 0.5 }
+    val ok101 = if (topHi) { cutData(c10 + iz + 1).phiSdf > 0.0 } else { cutData(c10 + iz + 1).act > 0.5 }
+    val ok011 = if (topHi) { cutData(c01 + iz + 1).phiSdf > 0.0 } else { cutData(c01 + iz + 1).act > 0.5 }
+    val ok111 = if (topHi) { cutData(c11 + iz + 1).phiSdf > 0.0 } else { cutData(c11 + iz + 1).act > 0.5 }
+    val allOk = ok000 && ok100 && ok010 && ok110 && ok001 && ok101 && ok011 && ok111
+
+    if (allOk) {
+      val f000 = phiR(c00 + iz)
+      val f100 = phiR(c10 + iz)
+      val f010 = phiR(c01 + iz)
+      val f110 = phiR(c11 + iz)
+      val f001 = if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) }
+      val f101 = if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) }
+      val f011 = if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) }
+      val f111 = if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) }
+
+      val omx = oneT - tx
+      val omy = oneT - ty
+      val omz = oneT - tz
+      val dPhiDxS = (
+        omy * omz * (f100 - f000) +
+        ty  * omz * (f110 - f010) +
+        omy * tz  * (f101 - f001) +
+        ty  * tz  * (f111 - f011)
+      ) / dx
+      val dPhiDyS = (
+        omx * omz * (f010 - f000) +
+        tx  * omz * (f110 - f100) +
+        omx * tz  * (f011 - f001) +
+        tx  * tz  * (f111 - f101)
+      ) / dy
+      val dPhiDs = (
+        omx * omy * (f001 - f000) +
+        tx  * omy * (f101 - f100) +
+        omx * ty  * (f011 - f010) +
+        tx  * ty  * (f111 - f110)
+      ) / ds
+
+      val uz = dPhiDs / dCol
+      val sp1 = sigP + oneT
+      val ux = dPhiDxS - sp1 * etaX * uz
+      val uy = dPhiDyS - sp1 * etaY * uz
+      Vec3(ux.toF64, uy.toF64, uz.toF64)
+    } else {
+      val cx = if (tx >= 0.5) { ix + 1 } else { ix }
+      val cy = if (ty >= 0.5) { iy + 1 } else { iy }
+      val cz = if (tz >= 0.5) { iz + 1 } else { iz }
+      val invHx = 1.0 / dx.toF64
+      val invHy = 1.0 / dy.toF64
+      val invHz = 1.0 / (ds.toF64 * dCol.toF64).max(1.0e-12)
+      val px0 = p.x.toF64
+      val py0 = p.y.toF64
+      val pz0 = p.z.toF64
+      val h64 = h.toF64
+      val initA = (
+        (0.0, 0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 0.0),
+        (0.0, 0.0),
+      )
+      val ((a00, a01, a02, a03), (a11, a12, a13, a22), (a23, a33, b0, b1), (b2, b3)) =
+        (0 until 27).foldLeft(initA) { (acc, k) =>
+          val ox = (k / 9) - 1
+          val rem = k - (ox + 1) * 9
+          val oy = (rem / 3) - 1
+          val oz = (rem - (oy + 1) * 3) - 1
+          val jx = cx + ox
+          val jy = cy + oy
+          val jz = cz + oz
+          if (jx < 0 || jx > hiX || jy < 0 || jy > hiY || jz < 0 || jz > hiZ) {
+            acc
+          } else {
+            val jIdx = jx * nyz + jy * nz + jz
+            val isTopJ = (jz == hiZ) && (useTop != 0)
+            val okJ = if (isTopJ) { cutData(jIdx).phiSdf > 0.0 } else { cutData(jIdx).act > 0.5 }
+            if (!okJ) {
+              acc
+            } else {
+              val ijJ = jx * ny + jy
+              val etaJ = eta(ijJ).toF64
+              val pzJ = (sig(jz).toF64 + 1.0) * (etaJ + h64) - h64
+              val rx = (x(jx).toF64 - px0) * invHx
+              val ry = (y(jy).toF64 - py0) * invHy
+              val rz = (pzJ - pz0) * invHz
+              val w = (-0.5 * (rx * rx + ry * ry + rz * rz)).exp
+              val phiJ = if (isTopJ) { phiTop(ijJ).toF64 } else { phiR(jIdx).toF64 }
+              val ((o00, o01, o02, o03), (o11, o12, o13, o22), (o23, o33, ob0, ob1), (ob2, ob3)) = acc
+              (
+                (o00 + w, o01 + w * rx, o02 + w * ry, o03 + w * rz),
+                (o11 + w * rx * rx, o12 + w * rx * ry, o13 + w * rx * rz, o22 + w * ry * ry),
+                (o23 + w * ry * rz, o33 + w * rz * rz, ob0 + w * phiJ, ob1 + w * rx * phiJ),
+                (ob2 + w * ry * phiJ, ob3 + w * rz * phiJ),
+              )
+            }
+          }
+        }
+      hwVlmSolveWls4x4Grad(a00, a01, a02, a03, a11, a12, a13, a22, a23, a33, b0, b1, b2, b3, invHx, invHy, invHz)
+    }
   }.toBuf
 }
 
@@ -1320,6 +1722,24 @@ kernel def hw_vlm_eval_points_f64[NB, NW, NP](
   hwVlmEvalPointsCore[F64, NB, NW, NP](wPanels, gamma, wake, pts)
 }
 
+kernel def hw_vlm_eval_points_grad_f32[NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[F32], NB],
+  gamma:   Buf[F32, NB],
+  wake:    Buf[HwVlmRing[F32], NW],
+  pts:     Buf[Vec3[F32], NP],
+): Buf[HwVlmFieldGrad[F32], NP] = {
+  hwVlmEvalPointsGradCore[F32, NB, NW, NP](wPanels, gamma, wake, pts)
+}
+
+kernel def hw_vlm_eval_points_grad_f64[NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[F64], NB],
+  gamma:   Buf[F64, NB],
+  wake:    Buf[HwVlmRing[F64], NW],
+  pts:     Buf[Vec3[F64], NP],
+): Buf[HwVlmFieldGrad[F64], NP] = {
+  hwVlmEvalPointsGradCore[F64, NB, NW, NP](wPanels, gamma, wake, pts)
+}
+
 kernel def hw_vlm_cutcell_rhs_f32[N, NB, NW](
   cutData: Buf[HwCutCellData[F32], N],
   wPanels: Buf[HwVlmWorldPanel[F32], NB],
@@ -1366,6 +1786,40 @@ kernel def hw_vlm_interp_grid_vel_f64[NP, N, NX, NY, NZ, NF](
   dims:   (I32, I32, I32),
 ): Buf[Vec3[F64], NP] = {
   hwVlmInterpGridVelCore[F64, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, eta, x, y, sig, h, dims)
+}
+
+kernel def hw_vlm_interp_grid_vel_cut_f32[NP, N, NX, NY, NZ, NF](
+  pts:     Buf[Vec3[F32], NP],
+  phiR:    Buf[F32, N],
+  phiTop:  Buf[F32, NF],
+  useTop:  I32,
+  cutData: Buf[HwCutCellData[F32], N],
+  eta:     Buf[F32, NF],
+  x:       Buf[F32, NX],
+  y:       Buf[F32, NY],
+  sig:     Buf[F32, NZ],
+  h:       F32,
+  dims:    (I32, I32, I32),
+): Buf[Vec3[F32], NP] = {
+  hwVlmInterpGridVelCutCore[F32, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, cutData, eta, x, y, sig, h, dims).view.map { v =>
+    Vec3(v.x.toF32, v.y.toF32, v.z.toF32)
+  }.toBuf
+}
+
+kernel def hw_vlm_interp_grid_vel_cut_f64[NP, N, NX, NY, NZ, NF](
+  pts:     Buf[Vec3[F64], NP],
+  phiR:    Buf[F64, N],
+  phiTop:  Buf[F64, NF],
+  useTop:  I32,
+  cutData: Buf[HwCutCellData[F64], N],
+  eta:     Buf[F64, NF],
+  x:       Buf[F64, NX],
+  y:       Buf[F64, NY],
+  sig:     Buf[F64, NZ],
+  h:       F64,
+  dims:    (I32, I32, I32),
+): Buf[Vec3[F64], NP] = {
+  hwVlmInterpGridVelCutCore[F64, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, cutData, eta, x, y, sig, h, dims)
 }
 
 kernel def hw_vlm_wake_step_f32[NB, NW, NS](
