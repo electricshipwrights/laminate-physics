@@ -475,8 +475,9 @@ def sstStepCellWithGamma(
   val arg2New = (2.0 * kNew.max(1e-12).sqrt / (SstBetaStar * wNew.max(1e-6) * yW)).max(500.0 * nuPos / (yW.sq * wNew.max(1e-6))).min(10.0)
   val f2New = sstTanhPos(arg2New.sq)
   val evNew = sstEddyVisc(kNew, wNew, s2, om2, f2New, lam2)
-  val nuTWallEff = select(useTrans, gEff * nuTWall, nuTWall)
-  val nuTRaw = select(hasWall > 0.5, evNew.re.max(nuTWallEff), evNew.re)
+  // `nuTWall` passed by transitional callers (`transBlendWallState`) is already scaled by `gammaEff`;
+  // avoid double-multiplying by `gEff` here (stock `sstStepCell` passes `gammaEff = 1.0`).
+  val nuTRaw = select(hasWall > 0.5, evNew.re.max(nuTWall), evNew.re)
   val nuTNew = nuTRaw.clamp(0.0, nuCap)
   (Complex(kNew, wNew), nuTNew)
 }
@@ -597,8 +598,7 @@ def thwaitesLamUTauSq(uTan, thetaSq, dUeDs, nuMol, uTauTurbSq) = {
   val nuSafe = nuMol.max(1.0e-12)
   val thSqPos = thetaSq.posPart
   val lamRaw = (thSqPos * dUeDs) / nuSafe
-  val uTol = selectPrec(1.0e-6, 1.0e-8)
-  if (uTan <= uTol || thSqPos <= 1.0e-16) {
+  if (uTan <= 1.0e-6 || thSqPos <= 1.0e-16) {
     Complex(uTauTurbSq, lamRaw)
   } else {
     val lVal = thwaitesShearL(lamRaw)

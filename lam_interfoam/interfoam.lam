@@ -12,7 +12,7 @@ def isFluidOf(bc) = select(bc > -0.5, 1.0, 0.0)
 def notSolidOf(bc) = select(bc > -0.5 || bc < -1.75, 1.0, 0.0)
 def spongeOf(bc) = bc.max(0.0)
 
-def axisComp(v, ax) = if (ax == 0) v.x else if (ax == 1) v.y else v.z
+def axisComp(v, ax) = select(ax == 0, v.x, select(ax == 1, v.y, v.z))
 
 def axisTan(v, ax) = Vec3(
   select(ax == 0, 0.0, v.x),
@@ -2035,10 +2035,12 @@ def if6SdfPass1FromPWall(s, nEntry, pwSt) = {
   }
 }
 
-def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, tuInf) = {
+def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, transCfg) = {
   val c = s.c
   val bc = c._1._1._2.im
   val zeroV = Vec3(0.0, 0.0, 0.0)
+  val tuInf = transCfg.re
+  val shearOnly = transCfg.im > 0.5
   if (bc <= -0.5 && bc >= -1.75) {
     (Complex(0.0, 0.0), (zeroV, zeroV))
   } else {
@@ -2059,7 +2061,7 @@ def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, tuI
       val opTankZp = notSolidOf(zp._1._1._2.im)
       val opZp = opTankZp * c._2._2._2.z
       val opBlockZp = opTankZp - opZp
-      val fzIface = if (opBlockZp != 0.0) {
+      val fzIface = if (opBlockZp != 0.0 && !shearOnly) {
         area * opBlockZp * (0.5 * (gz + zp._1._1._2.re)) * (rhoOf(aEffZp) - rhoOf(aEffC))
       } else {
         0.0
@@ -2126,9 +2128,9 @@ def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, tuI
       }
 
       val fzPresTot = fzDyn + fzIface + fzBuoy + fzContact
-      val dfPres = Vec3(fxPres, fyPres, fzPresTot)
+      val dfPres = if (shearOnly) zeroV else Vec3(fxPres, fyPres, fzPresTot)
       val dfPresBase = Vec3(fxPresBase, fyPres, fzPresTot)
-      val hasPresBase = dfPresBase.x != 0.0 || dfPresBase.y != 0.0 || dfPresBase.z != 0.0
+      val hasPresBase = !shearOnly && (dfPresBase.x != 0.0 || dfPresBase.y != 0.0 || dfPresBase.z != 0.0)
       val dmPres = if (hasPresBase) (pos - xRef).cross(dfPresBase) else zeroV
 
       if (phi <= 0.0) {
@@ -2147,7 +2149,9 @@ def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, tuI
           val nuMol = muOf(alpha) / rhoC
           val (utNut, tHat) = ifSdfTransWallUTauCore(
             c, xm, xp, ym, yp, zm, zp,
-            dx, dx, dx, dx, dx, dx, dx,
+            dx, dx, dx, dx, dx, dx,
+            dx, dx, dx, dx, dx, dx,
+            Vec3(dx, dx, dx), dx,
             phi, uRefSp, hasNbSp, nHat, dArea, dx, rhoC, nuMol, gtVal, tuInf,
           )
           val dfS = tHat * (rhoC * utNut.re.sq * dArea)
@@ -2164,11 +2168,11 @@ def if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, gtVal, tuI
 }
 
 def if6SdfWrenchCell(s, pos, wallInfo, apC, apZp, cfg, xRef) =
-  if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, Complex(1.0, 0.0), 0.0)
+  if6SdfWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, cfg, xRef, Complex(1.0, 0.0), Complex(0.0, 0.0))
 
-def if6SdfForceTransCell(s, wallInfo, apC, apZp, cfg, gtVal, tuInf) = {
+def if6SdfForceTransCell(s, wallInfo, apC, apZp, cfg, gtVal, transCfg) = {
   val zeroV = Vec3(0.0, 0.0, 0.0)
-  val (wk, (f, _)) = if6SdfWrenchCellWithTrans(s, zeroV, wallInfo, apC, apZp, cfg, zeroV, gtVal, tuInf)
+  val (wk, (f, _)) = if6SdfWrenchCellWithTrans(s, zeroV, wallInfo, apC, apZp, cfg, zeroV, gtVal, transCfg)
   val c = s.c
   val dx = cfg._1.im
   val mom = if (sdfIsFluid(c)) {
@@ -2903,11 +2907,13 @@ def if6SdfStretchedPass1FromPWall(s, nEntry, pwSt) = {
   }
 }
 
-def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal, tuInf) = {
+def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal, transCfg) = {
   val c = s.c._1
   val dC = s.c._2
   val bc = c._1._1._2.im
   val zeroV = Vec3(0.0, 0.0, 0.0)
+  val tuInf = transCfg.re
+  val shearOnly = transCfg.im > 0.5
   if (bc <= -0.5 && bc >= -1.75) {
     (Complex(0.0, 0.0), (zeroV, zeroV))
   } else {
@@ -2932,7 +2938,7 @@ def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal,
       val opTankZp = notSolidOf(zp._1._1._2.im)
       val opZp = opTankZp * c._2._2._2.z
       val opBlockZp = opTankZp - opZp
-      val fzIface = if (opBlockZp != 0.0) areaZ * opBlockZp * gzfZp * (rhoOf(aEffZp) - rhoOf(aEffC)) else 0.0
+      val fzIface = if (opBlockZp != 0.0 && !shearOnly) areaZ * opBlockZp * gzfZp * (rhoOf(aEffZp) - rhoOf(aEffC)) else 0.0
       val dfP = Vec3(0.0, 0.0, fzIface)
       val dmP = if (fzIface != 0.0) (pos - xRef).cross(dfP) else zeroV
       (Complex(0.0, 0.0), (dfP, dmP))
@@ -2940,7 +2946,7 @@ def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal,
       val phi = c._1._2.re
       val chi = c._1._2.im
       val openC = c._2._2._2
-      val dMin = cutCellMinWidth(dC)
+      val dMin = cutCellMinWidth(dC).max(1.0e-6)
 
       val nsXm = notSolidOf(xm._1._1._2.im)
       val nsXp = notSolidOf(xp._1._1._2.im)
@@ -2987,9 +2993,9 @@ def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal,
       }
 
       val fzPresTot = fzDyn + fzIface + fzBuoy + fzContact
-      val dfPres = Vec3(fxPres, fyPres, fzPresTot)
+      val dfPres = if (shearOnly) zeroV else Vec3(fxPres, fyPres, fzPresTot)
       val dfPresBase = Vec3(fxPresBase, fyPres, fzPresTot)
-      val hasPresBase = dfPresBase.x != 0.0 || dfPresBase.y != 0.0 || dfPresBase.z != 0.0
+      val hasPresBase = !shearOnly && (dfPresBase.x != 0.0 || dfPresBase.y != 0.0 || dfPresBase.z != 0.0)
       val dmPres = if (hasPresBase) (pos - xRef).cross(dfPresBase) else zeroV
 
       if (phi <= 0.0) {
@@ -3010,10 +3016,11 @@ def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal,
           val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
           val (utNut, tHat) = ifSdfTransWallUTauCore(
             c, xm, xp, ym, yp, zm, zp,
+            s.xm._2.x, s.xp._2.x, s.ym._2.y, s.yp._2.y, s.zm._2.z, s.zp._2.z,
             cutFaceDist(s.xm._2.x, dC.x), cutFaceDist(dC.x, s.xp._2.x),
             cutFaceDist(s.ym._2.y, dC.y), cutFaceDist(dC.y, s.yp._2.y),
             cutFaceDist(s.zm._2.z, dC.z), cutFaceDist(dC.z, s.zp._2.z),
-            dWall, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, gtVal, tuInf,
+            dC, dWall, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, gtVal, tuInf,
           )
           val dfS = tHat * (rhoC * utNut.re.sq * dArea)
           val posSurf = pos - nHat * phi.min(dNorm)
@@ -3029,11 +3036,11 @@ def if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, gtVal,
 }
 
 def if6SdfStretchedWrenchCell(s, pos, wallInfo, apC, apZp, xRef) =
-  if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, Complex(1.0, 0.0), 0.0)
+  if6SdfStretchedWrenchCellWithTrans(s, pos, wallInfo, apC, apZp, xRef, Complex(1.0, 0.0), Complex(0.0, 0.0))
 
-def if6SdfStretchedForceTransCell(s, wallInfo, apC, apZp, gtVal, tuInf) = {
+def if6SdfStretchedForceTransCell(s, wallInfo, apC, apZp, gtVal, transCfg) = {
   val zeroV = Vec3(0.0, 0.0, 0.0)
-  val (wk, (f, _)) = if6SdfStretchedWrenchCellWithTrans(s, zeroV, wallInfo, apC, apZp, zeroV, gtVal, tuInf)
+  val (wk, (f, _)) = if6SdfStretchedWrenchCellWithTrans(s, zeroV, wallInfo, apC, apZp, zeroV, gtVal, transCfg)
   val c = s.c._1
   val dC = s.c._2
   val mom = if (sdfIsFluid(c)) {
@@ -3390,49 +3397,184 @@ def ifSdfStretchedPresCorrCell(s, cfg) = {
 //   - Shared by uniform (`IfSdfCell`) and stretched (`IfSdfSCell`) SST & if6 kernels.
 //   - Exact 0-ULP bypass when `tuInf <= 0.0` (fully turbulent stock Menter 2003 SST).
 //   - Exact Newton's 3rd law parity between `if2` and `if6` via shared `ifSdfTransWallUTauCore`.
+//   - Open-face thin-foil sealing (`sdfFaceOpenBin`) and hydrostatic-balanced `grad(p_rgh) - gz_f grad(rho)`.
+//   - Connectivity-masked 8-cell fluid octant upwind along `-tHat` for inclined/curved surfaces.
 // ============================================================================
 
-def ifSdfWallGradPAxis(pC, cM, cP, distM, distP) = {
-  val fM = sdfIsFluid(cM)
-  val fP = sdfIsFluid(cP)
+def ifSdfWallGradPAxis(pC, rhoC, gzC, dC, cM, opM, dM, distM, cP, opP, dP, distP) = {
+  val fM = opM > 0.0
+  val fP = opP > 0.0
   val pM = cM._2._2._1.x
   val pP = cP._2._2._1.x
-  val dM = distM.max(1.0e-12)
-  val dP = distP.max(1.0e-12)
+  val rhoM = rhoOf(cM._1._1._1.re)
+  val rhoP = rhoOf(cP._1._1._1.re)
+  val gzfM = cutFaceInterp(cM._1._1._2.re, gzC, dM, dC)
+  val gzfP = cutFaceInterp(gzC, cP._1._1._2.re, dC, dP)
+  val dpM = (pC - pM) - gzfM * (rhoC - rhoM)
+  val dpP = (pP - pC) - gzfP * (rhoP - rhoC)
+  val dmS = distM.max(1.0e-12)
+  val dpS = distP.max(1.0e-12)
   if (fM && fP) {
-    (pP - pM) / (dM + dP)
+    (dpM + dpP) / (dmS + dpS)
   } else if (fP) {
-    (pP - pC) / dP
+    dpP / dpS
   } else if (fM) {
-    (pC - pM) / dM
+    dpM / dmS
   } else {
     0.0
   }
 }
 
-def ifSdfWallGradPCore(c, xm, xp, ym, yp, zm, zp, distXm, distXp, distYm, distYp, distZm, distZp) = {
+def ifSdfWallGradPCore(
+  c, xm, xp, ym, yp, zm, zp,
+  dXm, dXp, dYm, dYp, dZm, dZp,
+  distXm, distXp, distYm, distYp, distZm, distZp,
+  dC, rhoC,
+) = {
   val pC = c._2._2._1.x
+  val gzC = c._1._1._2.re
+  val openC = c._2._2._2
+  val opXm = sdfFaceOpenBin(xm, xm._2._2._2.x)
+  val opXp = sdfFaceOpenBin(xp, openC.x)
+  val opYm = sdfFaceOpenBin(ym, ym._2._2._2.y)
+  val opYp = sdfFaceOpenBin(yp, openC.y)
+  val opZm = sdfFaceOpenBin(zm, zm._2._2._2.z)
+  val opZp = sdfFaceOpenBin(zp, openC.z)
   Vec3(
-    ifSdfWallGradPAxis(pC, xm, xp, distXm, distXp),
-    ifSdfWallGradPAxis(pC, ym, yp, distYm, distYp),
-    ifSdfWallGradPAxis(pC, zm, zp, distZm, distZp),
+    ifSdfWallGradPAxis(pC, rhoC, gzC, dC.x, xm, opXm, dXm, distXm, xp, opXp, dXp, distXp),
+    ifSdfWallGradPAxis(pC, rhoC, gzC, dC.y, ym, opYm, dYm, distYm, yp, opYp, dYp, distYp),
+    ifSdfWallGradPAxis(pC, rhoC, gzC, dC.z, zm, opZm, dZm, distZm, zp, opZp, dZp, distZp),
   )
 }
 
+// Upstream surface-tangent octant offset `offUp in [-1, 1]^3` (`max(|ox|, |oy|, |oz|) == 1`)
+// and advection rate `rUp = |u_tan| / ds_up` along `-tHat`.
+def ifSdfTransUpwindOff(uRefSp, nHat, distXm, distXp, distYm, distYp, distZm, distZp) = {
+  val (uTanVec, uTanMag) = wallTanComponentUnit(uRefSp, nHat)
+  if (uTanMag <= 1.0e-6) {
+    (Vec3(0.0, 0.0, 0.0), 0.0)
+  } else {
+    val invU = 1.0 / uTanMag
+    val tx = uTanVec.x * invU
+    val ty = uTanVec.y * invU
+    val tz = uTanVec.z * invU
+    val dUpX = select(tx >= 0.0, distXm, distXp).max(1.0e-12)
+    val dUpY = select(ty >= 0.0, distYm, distYp).max(1.0e-12)
+    val dUpZ = select(tz >= 0.0, distZm, distZp).max(1.0e-12)
+    val invDsUp = (tx.abs / dUpX).max(ty.abs / dUpY).max(tz.abs / dUpZ)
+    if (invDsUp <= 1.0e-12) {
+      (Vec3(0.0, 0.0, 0.0), 0.0)
+    } else {
+      val dsUp = 1.0 / invDsUp
+      val offUp = Vec3(
+        (-dsUp * tx / dUpX).clamp(-1.0, 1.0),
+        (-dsUp * ty / dUpY).clamp(-1.0, 1.0),
+        (-dsUp * tz / dUpZ).clamp(-1.0, 1.0),
+      )
+      (offUp, uTanMag * invDsUp)
+    }
+  }
+}
+
+// Connectivity-masked 2x2x2 upstream octant interpolation of `Complex(gamma, theta^2)` along `-tHat`:
+//   - Only averages fluid cells reachable through open faces (exact thin-foil sealing, zero solid sink).
+//   - At inclined/curved upward and downward staircase steps, picks up the diagonal upstream wall cell
+//     at exact surface arc-length `ds_up = dx / cos(beta)` with zero staircase reset.
+//   - Returns `Complex(0.0, 0.0)` only at a true stagnation nose with zero open upstream neighbors.
+def ifSdfInterpGt8Cells(
+  c, xm, xp, ym, yp, zm, zp,
+  c110, c101, c011, c111,
+  gt1, gt110, gt101, gt011, gt111,
+  off,
+) = {
+  val openC = c._2._2._2
+  val sxPos = off.x >= 0.0
+  val syPos = off.y >= 0.0
+  val szPos = off.z >= 0.0
+
+  val c100 = if (sxPos) xp else xm
+  val c010 = if (syPos) yp else ym
+  val c001 = if (szPos) zp else zm
+  val gt100 = if (sxPos) gt1.xp else gt1.xm
+  val gt010 = if (syPos) gt1.yp else gt1.ym
+  val gt001 = if (szPos) gt1.zp else gt1.zm
+
+  val ok100 = if (sxPos) (sdfIsFluid(xp) && openC.x > 0.0) else (sdfIsFluid(xm) && xm._2._2._2.x > 0.0)
+  val ok010 = if (syPos) (sdfIsFluid(yp) && openC.y > 0.0) else (sdfIsFluid(ym) && ym._2._2._2.y > 0.0)
+  val ok001 = if (szPos) (sdfIsFluid(zp) && openC.z > 0.0) else (sdfIsFluid(zm) && zm._2._2._2.z > 0.0)
+
+  val needXY = off.x != 0.0 && off.y != 0.0
+  val needXZ = off.x != 0.0 && off.z != 0.0
+  val needYZ = off.y != 0.0 && off.z != 0.0
+  val needXYZ = needXY && off.z != 0.0
+
+  val op100_110 = if (syPos) c100._2._2._2.y > 0.0 else c110._2._2._2.y > 0.0
+  val op010_110 = if (sxPos) c010._2._2._2.x > 0.0 else c110._2._2._2.x > 0.0
+  val ok110 = needXY && sdfIsFluid(c110) && ((ok100 && op100_110) || (ok010 && op010_110))
+
+  val op100_101 = if (szPos) c100._2._2._2.z > 0.0 else c101._2._2._2.z > 0.0
+  val op001_101 = if (sxPos) c001._2._2._2.x > 0.0 else c101._2._2._2.x > 0.0
+  val ok101 = needXZ && sdfIsFluid(c101) && ((ok100 && op100_101) || (ok001 && op001_101))
+
+  val op010_011 = if (szPos) c010._2._2._2.z > 0.0 else c011._2._2._2.z > 0.0
+  val op001_011 = if (syPos) c001._2._2._2.y > 0.0 else c011._2._2._2.y > 0.0
+  val ok011 = needYZ && sdfIsFluid(c011) && ((ok010 && op010_011) || (ok001 && op001_011))
+
+  val op110_111 = if (szPos) c110._2._2._2.z > 0.0 else c111._2._2._2.z > 0.0
+  val op101_111 = if (syPos) c101._2._2._2.y > 0.0 else c111._2._2._2.y > 0.0
+  val op011_111 = if (sxPos) c011._2._2._2.x > 0.0 else c111._2._2._2.x > 0.0
+  val ok111 = needXYZ && sdfIsFluid(c111) && ((ok110 && op110_111) || (ok101 && op101_111) || (ok011 && op011_111))
+
+  val ax = off.x.abs.min(1.0)
+  val ay = off.y.abs.min(1.0)
+  val az = off.z.abs.min(1.0)
+  val mx = 1.0 - ax
+  val my = 1.0 - ay
+  val mz = 1.0 - az
+  val w100 = select(ok100, ax * my * mz, 0.0)
+  val w010 = select(ok010, mx * ay * mz, 0.0)
+  val w001 = select(ok001, mx * my * az, 0.0)
+  val w110 = select(ok110, ax * ay * mz, 0.0)
+  val w101 = select(ok101, ax * my * az, 0.0)
+  val w011 = select(ok011, mx * ay * az, 0.0)
+  val w111 = select(ok111, ax * ay * az, 0.0)
+  val wSum = w100 + w010 + w001 + w110 + w101 + w011 + w111
+  if (wSum > 1.0e-12) {
+    val invW = 1.0 / wSum
+    val gSum = w100 * gt100.re.clamp(0.0, 1.0) + w010 * gt010.re.clamp(0.0, 1.0) + w001 * gt001.re.clamp(0.0, 1.0) +
+      w110 * gt110.re.clamp(0.0, 1.0) + w101 * gt101.re.clamp(0.0, 1.0) + w011 * gt011.re.clamp(0.0, 1.0) +
+      w111 * gt111.re.clamp(0.0, 1.0)
+    val thSum = w100 * gt100.im.clamp(0.0, 1.0e-2) + w010 * gt010.im.clamp(0.0, 1.0e-2) + w001 * gt001.im.clamp(0.0, 1.0e-2) +
+      w110 * gt110.im.clamp(0.0, 1.0e-2) + w101 * gt101.im.clamp(0.0, 1.0e-2) + w011 * gt011.im.clamp(0.0, 1.0e-2) +
+      w111 * gt111.im.clamp(0.0, 1.0e-2)
+    Complex(gSum * invW, thSum * invW)
+  } else {
+    Complex(0.0, 0.0)
+  }
+}
+
 // Shared wall-shear evaluation for `if2` and `if6`:
-//   - `tuInf <= 0.0`: 0-ULP identical to `ifSdfSpaldingFromProbe`.
-//   - `tuInf > 0.0`: blends Thwaites (1949) laminar shear with Spalding turbulent shear via `gtVal.re = gamma`.
+//   - `tuInf <= 0.0` or air-side (`alpha < 0.5`): 0-ULP identical to `ifSdfSpaldingFromProbe`.
+//   - `tuInf > 0.0` on liquid wall cells (`alpha >= 0.5`): blends Thwaites (1949) laminar shear
+//     with Spalding turbulent shear via `gtVal.re = gamma`.
 def ifSdfTransWallUTauCore(
   c, xm, xp, ym, yp, zm, zp,
+  dXm, dXp, dYm, dYp, dZm, dZp,
   distXm, distXp, distYm, distYp, distZm, distZp,
-  dWall, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, gtVal, tuInf,
+  dC, dWall, phi, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, gtVal, tuInf,
 ) = {
   val (utNutTurb, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
-  if (tuInf <= 0.0 || dArea <= 0.0) {
+  val alpha = c._1._1._1.re
+  if (tuInf <= 0.0 || dArea <= 0.0 || alpha < 0.5) {
     (utNutTurb, tHat)
   } else {
     val (_, uTanMag) = wallTanComponentUnit(uRefSp, nHat)
-    val gradP = ifSdfWallGradPCore(c, xm, xp, ym, yp, zm, zp, distXm, distXp, distYm, distYp, distZm, distZp)
+    val gradP = ifSdfWallGradPCore(
+      c, xm, xp, ym, yp, zm, zp,
+      dXm, dXp, dYm, dYp, dZm, dZp,
+      distXm, distXp, distYm, distYp, distZm, distZp,
+      dC, rhoC,
+    )
     val dCap = 2.0 * uTanMag / dWall.max(1.0e-6)
     val dUeDs = (-(tHat.dot(gradP)) / (rhoC * uTanMag.max(0.05))).clamp(-dCap, dCap)
     val lamTau = thwaitesLamUTauSq(uTanMag, gtVal.im, dUeDs, nuMol, utNutTurb.re.sq)
@@ -3443,111 +3585,139 @@ def ifSdfTransWallUTauCore(
 
 // Unconditionally positive, bounded Patankar-implicit update of `(gamma, theta^2)` on active fluid
 // cells (`phi > 0`):
-//   - Wall cells (`dArea > 0`): solves Thwaites (1949) momentum-thickness PDE along `uTanVec` +
-//     Langtry-Menter (2009) onset `Re_theta_t(Tu, lambda)` + Dhawan-Narasimha (1958) / Mayle (1991)
-//     intermittency rate.
-//   - Near-wall halo (`dArea == 0 && phi <= 2.5 * dMin`): copies `(gamma, theta^2)` from the
-//     nearest wall-ward fluid neighbor (`phi_nb < phi_C`) so oblique/curved Cartesian staircases
-//     never reset `theta^2 -> 0`.
-//   - Outer fluid (`phi > 2.5 * dMin`): passive upwind advection with `gammaSst = 1.0`.
+//   - Liquid wall cells (`dArea > 0 && alpha >= 0.5`): solves Thwaites (1949) momentum-thickness PDE
+//     using connectivity-masked upstream surface-tangent octant state `(gtUpWall, rUpWall)` along
+//     `-tHat` + Langtry-Menter (2009) onset `Re_theta_t(Tu, lambda)` + Dhawan-Narasimha (1958) /
+//     Mayle (1991) intermittency rate.
+//   - Air-side wall cells (`dArea > 0 && alpha < 0.5`): bypassed to turbulent `(gamma = 1, theta^2 = 0)`.
+//   - Near-wall halo (`dArea == 0 && phi <= 2.5 * dWallHalo`): copies `(gamma, theta^2)` from the
+//     nearest wall-ward open-face fluid neighbor (`op > 0 && phi_nb < phi_C`).
+//   - Outer fluid (`phi > 2.5 * dWallHalo`): open-face passive upwind advection with `gammaSst = 1.0`.
 // Returns `(gtOut, (gammaSst, (utNutEff, tHat)))`.
 def ifSdfTransStepCore(
   c, xm, xp, ym, yp, zm, zp, gt1,
+  gtUpWall, rUpWall,
+  dXm, dXp, dYm, dYp, dZm, dZp,
   distXm, distXp, distYm, distYp, distZm, distZp,
-  dMin, dWall, phi, bc, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, dt, tuInf,
+  dC, dMin, dWall, phi, bc, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, dt, tuInf,
 ) = {
   if (tuInf <= 0.0) {
     val (utNutTurb, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
     (Complex(1.0, 0.0), (1.0, (utNutTurb, tHat)))
   } else {
     val (utNutTurb, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
-    val zeroGt = Complex(0.0, 0.0)
+    val alpha = c._1._1._1.re
+    val openC = c._2._2._2
+    val opXm = sdfFaceOpenBin(xm, xm._2._2._2.x)
+    val opXp = sdfFaceOpenBin(xp, openC.x)
+    val opYm = sdfFaceOpenBin(ym, ym._2._2._2.y)
+    val opYp = sdfFaceOpenBin(yp, openC.y)
+    val opZm = sdfFaceOpenBin(zm, zm._2._2._2.z)
+    val opZp = sdfFaceOpenBin(zp, openC.z)
+
     val gOld = gt1.c.re.clamp(0.0, 1.0)
     val thOld = gt1.c.im.clamp(0.0, 1.0e-2)
-    val gtXm = if (sdfIsFluid(xm)) gt1.xm else zeroGt
-    val gtXp = if (sdfIsFluid(xp)) gt1.xp else zeroGt
-    val gtYm = if (sdfIsFluid(ym)) gt1.ym else zeroGt
-    val gtYp = if (sdfIsFluid(yp)) gt1.yp else zeroGt
-    val gtZm = if (sdfIsFluid(zm)) gt1.zm else zeroGt
-    val gtZp = if (sdfIsFluid(zp)) gt1.zp else zeroGt
+    val spKeep = (1.0 - bc).posPart
 
     if (dArea > 0.0) {
-      val (uTanVec, uTanMag) = wallTanComponentUnit(uRefSp, nHat)
-      val gradP = ifSdfWallGradPCore(c, xm, xp, ym, yp, zm, zp, distXm, distXp, distYm, distYp, distZm, distZp)
-      val dCap = 2.0 * uTanMag / dWall.max(1.0e-6)
-      val dUeDs = (-(tHat.dot(gradP)) / (rhoC * uTanMag.max(0.05))).clamp(-dCap, dCap)
-
-      val rX = uTanVec.x.abs / select(uTanVec.x >= 0.0, distXm, distXp).max(1.0e-12)
-      val rY = uTanVec.y.abs / select(uTanVec.y >= 0.0, distYm, distYp).max(1.0e-12)
-      val rZ = uTanVec.z.abs / select(uTanVec.z >= 0.0, distZm, distZp).max(1.0e-12)
-      val gtUpX = if (uTanVec.x >= 0.0) gtXm else gtXp
-      val gtUpY = if (uTanVec.y >= 0.0) gtYm else gtYp
-      val gtUpZ = if (uTanVec.z >= 0.0) gtZm else gtZp
-      val rSum = rX + rY + rZ
-      val thAdvIn = rX * gtUpX.im.clamp(0.0, 1.0e-2) + rY * gtUpY.im.clamp(0.0, 1.0e-2) + rZ * gtUpZ.im.clamp(0.0, 1.0e-2)
-      val gAdvIn = rX * gtUpX.re.clamp(0.0, 1.0) + rY * gtUpY.re.clamp(0.0, 1.0) + rZ * gtUpZ.re.clamp(0.0, 1.0)
-
-      val thNum = thOld + dt * (thAdvIn + 0.45 * nuMol + 6.0 * thOld * (-dUeDs).posPart)
-      val thDen = 1.0 + dt * (rSum + 6.0 * dUeDs.posPart)
-      val thetaSqStep = (thNum / thDen.max(1.0)).clamp(0.0, 1.0e-2)
-
-      val lamRaw = (thetaSqStep * dUeDs) / nuMol.max(1.0e-12)
-      val reT = transReThetaT(tuInf, lamRaw)
-      val sGam = transGammaRate(uTanMag, thetaSqStep, lamRaw, reT, nuMol)
-      val gNum = gOld + dt * (gAdvIn + sGam)
-      val gDen = 1.0 + dt * (rSum + sGam)
-      val gammaStep = (gNum / gDen.max(1.0)).clamp(0.0, 1.0)
-
-      val gtOut = if (bc > 0.0) {
-        Complex(gammaStep * (1.0 - bc), thetaSqStep * (1.0 - bc))
+      if (alpha < 0.5) {
+        (Complex(1.0, 0.0), (1.0, (utNutTurb, tHat)))
       } else {
-        Complex(gammaStep, thetaSqStep)
+        val (_, uTanMag) = wallTanComponentUnit(uRefSp, nHat)
+        val gradP = ifSdfWallGradPCore(
+          c, xm, xp, ym, yp, zm, zp,
+          dXm, dXp, dYm, dYp, dZm, dZp,
+          distXm, distXp, distYm, distYp, distZm, distZp,
+          dC, rhoC,
+        )
+        val dCap = 2.0 * uTanMag / dWall.max(1.0e-6)
+        val dUeDs = (-(tHat.dot(gradP)) / (rhoC * uTanMag.max(0.05))).clamp(-dCap, dCap)
+
+        val rUp = rUpWall.posPart
+        val thAdvIn = rUp * gtUpWall.im.clamp(0.0, 1.0e-2)
+        val gAdvIn = rUp * gtUpWall.re.clamp(0.0, 1.0)
+
+        val thNum = thOld + dt * (thAdvIn + 0.45 * nuMol + 6.0 * thOld * (-dUeDs).posPart)
+        val thDen = 1.0 + dt * (rUp + 6.0 * dUeDs.posPart)
+        val thetaSqStep = (thNum / thDen.max(1.0)).clamp(0.0, 1.0e-2)
+
+        val lamRaw = (thetaSqStep * dUeDs) / nuMol.max(1.0e-12)
+        val reT = transReThetaT(tuInf, lamRaw)
+        val sGam = transGammaRate(uTanMag, thetaSqStep, lamRaw, reT, nuMol)
+        val gNum = gOld + dt * (gAdvIn + sGam)
+        val gDen = 1.0 + dt * (rUp + sGam)
+        val gammaStep = (gNum / gDen.max(1.0)).clamp(0.0, 1.0)
+
+        val gtOut = if (bc > 0.0) {
+          Complex(gammaStep * spKeep, thetaSqStep * spKeep)
+        } else {
+          Complex(gammaStep, thetaSqStep)
+        }
+        val lamTau = thwaitesLamUTauSq(uTanMag, gtOut.im, dUeDs, nuMol, utNutTurb.re.sq)
+        val utNutEff = transBlendWallState(utNutTurb.re, utNutTurb.im, lamTau.re, gtOut.re)
+        (gtOut, (gtOut.re, (utNutEff, tHat)))
       }
-      val lamTau = thwaitesLamUTauSq(uTanMag, gtOut.im, dUeDs, nuMol, utNutTurb.re.sq)
-      val utNutEff = transBlendWallState(utNutTurb.re, utNutTurb.im, lamTau.re, gtOut.re)
-      (gtOut, (gtOut.re, (utNutEff, tHat)))
-    } else if (phi <= 2.5 * dMin) {
-      val bigPhi = 1.0e9
-      val pXm = select(sdfIsFluid(xm) && xm._1._2.re < phi, xm._1._2.re, bigPhi)
-      val pXp = select(sdfIsFluid(xp) && xp._1._2.re < phi, xp._1._2.re, bigPhi)
-      val pYm = select(sdfIsFluid(ym) && ym._1._2.re < phi, ym._1._2.re, bigPhi)
-      val pYp = select(sdfIsFluid(yp) && yp._1._2.re < phi, yp._1._2.re, bigPhi)
-      val pZm = select(sdfIsFluid(zm) && zm._1._2.re < phi, zm._1._2.re, bigPhi)
-      val pZp = select(sdfIsFluid(zp) && zp._1._2.re < phi, zp._1._2.re, bigPhi)
-      val b0p = select(pXm <= pXp, pXm, pXp)
-      val b0g = if (pXm <= pXp) gtXm else gtXp
-      val b1p = select(pYm <= pYp, pYm, pYp)
-      val b1g = if (pYm <= pYp) gtYm else gtYp
-      val b2p = select(pZm <= pZp, pZm, pZp)
-      val b2g = if (pZm <= pZp) gtZm else gtZp
-      val b01p = select(b0p <= b1p, b0p, b1p)
-      val b01g = if (b0p <= b1p) b0g else b1g
-      val bestP = select(b01p <= b2p, b01p, b2p)
-      val bestG = if (b01p <= b2p) b01g else b2g
-      val gtStep = if (bestP < 0.5 * bigPhi) Complex(bestG.re.clamp(0.0, 1.0), bestG.im.clamp(0.0, 1.0e-2)) else Complex(gOld, thOld)
-      val gtOut = if (bc > 0.0) Complex(gtStep.re * (1.0 - bc), gtStep.im * (1.0 - bc)) else gtStep
-      (gtOut, (gtOut.re, (utNutTurb, tHat)))
     } else {
-      val velC = c._2._1
-      val rX = velC.x.abs / select(velC.x >= 0.0, distXm, distXp).max(1.0e-12)
-      val rY = velC.y.abs / select(velC.y >= 0.0, distYm, distYp).max(1.0e-12)
-      val rZ = velC.z.abs / select(velC.z >= 0.0, distZm, distZp).max(1.0e-12)
-      val gtUpX = if (velC.x >= 0.0) gtXm else gtXp
-      val gtUpY = if (velC.y >= 0.0) gtYm else gtYp
-      val gtUpZ = if (velC.z >= 0.0) gtZm else gtZp
-      val rSum = rX + rY + rZ
-      val thAdvIn = rX * gtUpX.im.clamp(0.0, 1.0e-2) + rY * gtUpY.im.clamp(0.0, 1.0e-2) + rZ * gtUpZ.im.clamp(0.0, 1.0e-2)
-      val gAdvIn = rX * gtUpX.re.clamp(0.0, 1.0) + rY * gtUpY.re.clamp(0.0, 1.0) + rZ * gtUpZ.re.clamp(0.0, 1.0)
-      val invDen = 1.0 / (1.0 + dt * rSum).max(1.0)
-      val gStep = ((gOld + dt * gAdvIn) * invDen).clamp(0.0, 1.0)
-      val thStep = ((thOld + dt * thAdvIn) * invDen).clamp(0.0, 1.0e-2)
-      val gtOut = if (bc > 0.0) Complex(gStep * (1.0 - bc), thStep * (1.0 - bc)) else Complex(gStep, thStep)
-      (gtOut, (1.0, (utNutTurb, tHat)))
+      val zeroGt = Complex(0.0, 0.0)
+      val gtXm = if (opXm > 0.0) gt1.xm else zeroGt
+      val gtXp = if (opXp > 0.0) gt1.xp else zeroGt
+      val gtYm = if (opYm > 0.0) gt1.ym else zeroGt
+      val gtYp = if (opYp > 0.0) gt1.yp else zeroGt
+      val gtZm = if (opZm > 0.0) gt1.zm else zeroGt
+      val gtZp = if (opZp > 0.0) gt1.zp else zeroGt
+
+      val gxPhi = (xp._1._2.re - xm._1._2.re) / (distXm + distXp).max(1.0e-12)
+      val gyPhi = (yp._1._2.re - ym._1._2.re) / (distYm + distYp).max(1.0e-12)
+      val gzPhi = (zp._1._2.re - zm._1._2.re) / (distZm + distZp).max(1.0e-12)
+      val invGPhi = (gxPhi.sq + gyPhi.sq + gzPhi.sq + 1.0e-12).rsqrt
+      val dWallHalo = sstStretchedWallCellWidth(Vec3(gxPhi * invGPhi, gyPhi * invGPhi, gzPhi * invGPhi), dC, dMin)
+
+      if (phi <= 2.5 * dWallHalo) {
+        val bigPhi = 1.0e9
+        val pXm = select(opXm > 0.0 && xm._1._2.re < phi, xm._1._2.re, bigPhi)
+        val pXp = select(opXp > 0.0 && xp._1._2.re < phi, xp._1._2.re, bigPhi)
+        val pYm = select(opYm > 0.0 && ym._1._2.re < phi, ym._1._2.re, bigPhi)
+        val pYp = select(opYp > 0.0 && yp._1._2.re < phi, yp._1._2.re, bigPhi)
+        val pZm = select(opZm > 0.0 && zm._1._2.re < phi, zm._1._2.re, bigPhi)
+        val pZp = select(opZp > 0.0 && zp._1._2.re < phi, zp._1._2.re, bigPhi)
+        val b0p = select(pXm <= pXp, pXm, pXp)
+        val b0g = if (pXm <= pXp) gtXm else gtXp
+        val b1p = select(pYm <= pYp, pYm, pYp)
+        val b1g = if (pYm <= pYp) gtYm else gtYp
+        val b2p = select(pZm <= pZp, pZm, pZp)
+        val b2g = if (pZm <= pZp) gtZm else gtZp
+        val b01p = select(b0p <= b1p, b0p, b1p)
+        val b01g = if (b0p <= b1p) b0g else b1g
+        val bestP = select(b01p <= b2p, b01p, b2p)
+        val bestG = if (b01p <= b2p) b01g else b2g
+        val gtStep = if (bestP < 0.5 * bigPhi) Complex(bestG.re.clamp(0.0, 1.0), bestG.im.clamp(0.0, 1.0e-2)) else Complex(gOld, thOld)
+        val gtOut = if (bc > 0.0) Complex(gtStep.re * spKeep, gtStep.im * spKeep) else gtStep
+        (gtOut, (gtOut.re, (utNutTurb, tHat)))
+      } else {
+        val velC = c._2._1
+        val opUpX = select(velC.x >= 0.0, opXm, opXp)
+        val opUpY = select(velC.y >= 0.0, opYm, opYp)
+        val opUpZ = select(velC.z >= 0.0, opZm, opZp)
+        val rX = select(opUpX > 0.0, velC.x.abs / select(velC.x >= 0.0, distXm, distXp).max(1.0e-12), 0.0)
+        val rY = select(opUpY > 0.0, velC.y.abs / select(velC.y >= 0.0, distYm, distYp).max(1.0e-12), 0.0)
+        val rZ = select(opUpZ > 0.0, velC.z.abs / select(velC.z >= 0.0, distZm, distZp).max(1.0e-12), 0.0)
+        val gtUpX = if (velC.x >= 0.0) gtXm else gtXp
+        val gtUpY = if (velC.y >= 0.0) gtYm else gtYp
+        val gtUpZ = if (velC.z >= 0.0) gtZm else gtZp
+        val rSum = rX + rY + rZ
+        val thAdvIn = rX * gtUpX.im.clamp(0.0, 1.0e-2) + rY * gtUpY.im.clamp(0.0, 1.0e-2) + rZ * gtUpZ.im.clamp(0.0, 1.0e-2)
+        val gAdvIn = rX * gtUpX.re.clamp(0.0, 1.0) + rY * gtUpY.re.clamp(0.0, 1.0) + rZ * gtUpZ.re.clamp(0.0, 1.0)
+        val invDen = 1.0 / (1.0 + dt * rSum).max(1.0)
+        val gStep = ((gOld + dt * gAdvIn) * invDen).clamp(0.0, 1.0)
+        val thStep = ((thOld + dt * thAdvIn) * invDen).clamp(0.0, 1.0e-2)
+        val gtOut = if (bc > 0.0) Complex(gStep * spKeep, thStep * spKeep) else Complex(gStep, thStep)
+        (gtOut, (1.0, (utNutTurb, tHat)))
+      }
     }
   }
 }
 
-def if2SdfMomSstTransCell(s1, kw1, gt1, nbr6_2, gcibm, cfg, tuInf) = {
+def if2SdfMomSstTransCell(s1, kw1, gt1, gtUpWall, rUpWall, nbr6_2, gcibm, cfg, tuInf) = {
   val c = s1.c
   val bc = c._1._1._2.im
   val zeroKw = Complex(0.0, 0.0)
@@ -3619,8 +3789,10 @@ def if2SdfMomSstTransCell(s1, kw1, gt1, nbr6_2, gcibm, cfg, tuInf) = {
 
       val (gtOut, (gammaSst, (utNut, tHat))) = ifSdfTransStepCore(
         c, xm1, xp1, ym1, yp1, zm1, zp1, gt1,
+        gtUpWall, rUpWall,
         dx, dx, dx, dx, dx, dx,
-        dx, dx, phi, bc, uRefSp, hasNbSp, nHat, dArea, dx, rhoC, nuMol, dt, tuInf,
+        dx, dx, dx, dx, dx, dx,
+        Vec3(dx, dx, dx), dx, dx, phi, bc, uRefSp, hasNbSp, nHat, dArea, dx, rhoC, nuMol, dt, tuInf,
       )
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dx)
@@ -3652,7 +3824,7 @@ def if2SdfMomSstTransCell(s1, kw1, gt1, nbr6_2, gcibm, cfg, tuInf) = {
   }
 }
 
-def if2SdfStretchedMomSstTransCell(s1, kw1, gt1, nbr6_2, gcibm, cfg, tuInf) = {
+def if2SdfStretchedMomSstTransCell(s1, kw1, gt1, gtUpWall, rUpWall, nbr6_2, gcibm, cfg, tuInf) = {
   val c = s1.c._1
   val dC = s1.c._2
   val bc = c._1._1._2.im
@@ -3733,8 +3905,10 @@ def if2SdfStretchedMomSstTransCell(s1, kw1, gt1, nbr6_2, gcibm, cfg, tuInf) = {
       val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (gtOut, (gammaSst, (utNut, tHat))) = ifSdfTransStepCore(
         c, xm1, xp1, ym1, yp1, zm1, zp1, gt1,
+        gtUpWall, rUpWall,
+        s1.xm._2.x, s1.xp._2.x, s1.ym._2.y, s1.yp._2.y, s1.zm._2.z, s1.zp._2.z,
         distXm, distXp, distYm, distYp, distZm, distZp,
-        dMin, dWall, phi, bc, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, dt, tuInf,
+        dC, dMin, dWall, phi, bc, uRefSp, hasNbSp, nHat, dArea, dNorm, rhoC, nuMol, dt, tuInf,
       )
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)

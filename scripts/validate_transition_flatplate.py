@@ -192,10 +192,26 @@ def test_t1_t2_parity_and_newton3(lam_bin: str, work_dir: str, backend: str):
     diff_kw = float(np.max(np.abs(kw_s2 - kw_t2)))
 
     out_s6 = _run_bench(os.path.join(k_stock_if6, exe_sfx), [st.ravel(), tail], os.path.join(work_dir, "t1_s6.bin"))
-    out_t6 = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st.ravel(), gt_seed_flat.ravel(), tail, np.array([0.0], dtype=np.float32)], os.path.join(work_dir, "t1_t6.bin"))
+    out_t6 = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st.ravel(), gt_seed_flat.ravel(), tail, np.array([0.0, 0.0], dtype=np.float32)], os.path.join(work_dir, "t1_t6.bin"))
     diff_f6 = float(np.max(np.abs(out_s6 - out_t6)))
-    print(f"  [T1] gamma==1 (tuInf=0) parity vs stock: max|dState|={diff_st:.3e}, max|dKw|={diff_kw:.3e}, max|dIf6|={diff_f6:.3e}")
-    assert diff_st == 0.0 and diff_kw == 0.0 and diff_f6 == 0.0, f"T1 0-ULP parity failed: {diff_st}, {diff_kw}, {diff_f6}"
+    print(f"  [T1] stretched gamma==1 (tuInf=0) parity vs stock: max|dState|={diff_st:.3e}, max|dKw|={diff_kw:.3e}, max|dIf6|={diff_f6:.3e}")
+    assert diff_st == 0.0 and diff_kw == 0.0 and diff_f6 == 0.0, f"T1 stretched 0-ULP parity failed: {diff_st}, {diff_kw}, {diff_f6}"
+
+    # T1b: uniform-grid counterpart 0-ULP parity
+    k_u_s2 = compile_kernel(lam_bin, IF_CORPUS, "if2_sdf_mom_sst_predict", os.path.join(work_dir, "k_u_stock_if2"), dims=f"N={n_cells}", build_sim=False, build_metal=want_metal)
+    k_u_t2 = compile_kernel(lam_bin, IF_CORPUS, "if2_sdf_mom_sst_trans_predict", os.path.join(work_dir, "k_u_trans_if2"), dims=f"N={n_cells}", build_sim=False, build_metal=want_metal)
+    k_u_s6 = compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", os.path.join(work_dir, "k_u_stock_if6"), dims=f"N={n_cells}", build_sim=False, build_metal=want_metal)
+    k_u_t6 = compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces_trans", os.path.join(work_dir, "k_u_trans_if6"), dims=f"N={n_cells}", build_sim=False, build_metal=want_metal)
+    st_u = np.ascontiguousarray(st[..., :15])
+    out_us2 = _run_bench(os.path.join(k_u_s2, exe_sfx), [st_u.ravel(), kw0.ravel(), tail], os.path.join(work_dir, "t1_us2.bin"))
+    out_ut2 = _run_bench(os.path.join(k_u_t2, exe_sfx), [st_u.ravel(), kw0.ravel(), gt_seed_flat.ravel(), tail, np.array([0.0], dtype=np.float32)], os.path.join(work_dir, "t1_ut2.bin"))
+    out_us6 = _run_bench(os.path.join(k_u_s6, exe_sfx), [st_u.ravel(), tail], os.path.join(work_dir, "t1_us6.bin"))
+    out_ut6 = _run_bench(os.path.join(k_u_t6, exe_sfx), [st_u.ravel(), gt_seed_flat.ravel(), tail, np.array([0.0, 0.0], dtype=np.float32)], os.path.join(work_dir, "t1_ut6.bin"))
+    u_dst = float(np.max(np.abs(out_us2[: n_cells * 15] - out_ut2[: n_cells * 15])))
+    u_dkw = float(np.max(np.abs(out_us2[n_cells * 15 : n_cells * 17] - out_ut2[n_cells * 15 : n_cells * 17])))
+    u_df6 = float(np.max(np.abs(out_us6 - out_ut6)))
+    print(f"  [T1b] uniform gamma==1 (tuInf=0) parity vs stock: max|dState|={u_dst:.3e}, max|dKw|={u_dkw:.3e}, max|dIf6|={u_df6:.3e}")
+    assert u_dst == 0.0 and u_dkw == 0.0 and u_df6 == 0.0, f"T1b uniform 0-ULP parity failed: {u_dst}, {u_dkw}, {u_df6}"
 
     # T2: Newton's 3rd law parity with active transition (`tuInf = 0.5%`, spatially varying gamma in (0, 1))
     # Infinite periodic flat bottom wall (`iz = 0` solid, `iz = nz-1` open-atm `bc = -2`, uniform `u = U`)
@@ -218,7 +234,7 @@ def test_t1_t2_parity_and_newton3(lam_bin: str, work_dir: str, backend: str):
     out_n2 = _run_bench(os.path.join(k_trans_if2, exe_sfx), [st_n3.ravel(), kw0.ravel(), gt_seed_flat.ravel(), tail, np.array([0.5], dtype=np.float32)], os.path.join(work_dir, "t2_if2.bin"))
     st_after = out_n2[: n_cells * 18].reshape(nx, ny, nz, 18)
     gt_after = out_n2[n_cells * 20 : n_cells * 22].reshape(n_cells, 2)
-    out_n6 = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st_n3.ravel(), gt_after.ravel(), tail, np.array([0.5], dtype=np.float32)], os.path.join(work_dir, "t2_if6.bin"))
+    out_n6 = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st_n3.ravel(), gt_after.ravel(), tail, np.array([0.5, 0.0], dtype=np.float32)], os.path.join(work_dir, "t2_if6.bin"))
     fx_if6 = float(out_n6[4])
 
     # Compute exact fluid momentum loss `-dP_x / dt` over active fluid cells
@@ -229,15 +245,27 @@ def test_t1_t2_parity_and_newton3(lam_bin: str, work_dir: str, backend: str):
     print(f"  [T2] Newton 3rd law (tuInf=0.5%, mixed gamma): F_if2={fx_if2:.6f} N, F_if6={fx_if6:.6f} N, rel_err={rel_err:.3e}")
     assert fx_if6 > 0.0 and rel_err <= 1e-5, f"T2 Newton's 3rd law failed: rel_err={rel_err}"
 
+    # T2b: Shear-only diagnostic (`transCfg.im = 1.0`) under non-zero favorable/adverse `grad(p_rgh)`
+    # verifies `shear_only=True` keeps true `lambda_theta != 0` rather than zeroing `p_rgh`!
+    st_pg = st_n3.copy()
+    p_x = (3000.0 * np.sin(2.0 * np.pi * cx / (cx[-1] - cx[0]))).astype(np.float32)
+    st_pg[..., 9] = p_x[:, None, None]
+    out_sh = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st_pg.ravel(), gt_after.ravel(), tail, np.array([0.5, 1.0], dtype=np.float32)], os.path.join(work_dir, "t2b_sh.bin"))
+    out_tot_pg = _run_bench(os.path.join(k_trans_if6, exe_sfx), [st_pg.ravel(), gt_after.ravel(), tail, np.array([0.5, 0.0], dtype=np.float32)], os.path.join(work_dir, "t2b_tot.bin"))
+    # Flat horizontal bottom wall has dOpCraftX == 0, so Fx_pres == 0 identically -> Fx_tot == Fx_shear with grad(p_rgh) active!
+    sh_diff = abs(float(out_sh[4]) - float(out_tot_pg[4])) / max(abs(float(out_tot_pg[4])), 1e-12)
+    print(f"  [T2b] Shear-only parity under grad(p_rgh)!=0: F_sh={float(out_sh[4]):.6f} N, F_tot={float(out_tot_pg[4]):.6f} N, rel_err={sh_diff:.3e}")
+    assert sh_diff <= 1e-6, f"T2b shear-only grad(p_rgh) parity failed: {sh_diff}"
+
     # T4: C99 vs Metal single-step parity check when Metal enabled
     if want_metal:
         out_c2 = _run_bench(os.path.join(k_trans_if2, "bench_c"), [st_n3.ravel(), kw0.ravel(), gt_seed_flat.ravel(), tail, np.array([0.5], dtype=np.float32)], os.path.join(work_dir, "t4_c2.bin"))
-        out_c6 = _run_bench(os.path.join(k_trans_if6, "bench_c"), [st_n3.ravel(), gt_after.ravel(), tail, np.array([0.5], dtype=np.float32)], os.path.join(work_dir, "t4_c6.bin"))
+        out_c6 = _run_bench(os.path.join(k_trans_if6, "bench_c"), [st_n3.ravel(), gt_after.ravel(), tail, np.array([0.5, 0.0], dtype=np.float32)], os.path.join(work_dir, "t4_c6.bin"))
         d_cm2 = float(np.max(np.abs(out_n2 - out_c2))) / max(float(np.max(np.abs(out_c2))), 1.0)
         d_cm6 = float(np.max(np.abs(out_n6 - out_c6))) / max(float(np.max(np.abs(out_c6))), 1.0)
         print(f"  [T4] C99 vs Metal parity: if2_rel={d_cm2:.3e}, if6_rel={d_cm6:.3e}")
         assert d_cm2 <= 1e-4 and d_cm6 <= 1e-4, f"T4 Metal/C99 parity failed: {d_cm2}, {d_cm6}"
-    print("  -> T1, T2, T4 PASSED")
+    print("  -> T1, T1b, T2, T2b, T4 PASSED")
 
 
 def test_t3_flat_plate_transition(lam_bin: str, work_dir: str, backend: str):
@@ -343,6 +371,114 @@ def test_t3_flat_plate_transition(lam_bin: str, work_dir: str, backend: str):
     print("\n  -> T3 PASSED across all y+ in [30, 250]!")
 
 
+def test_t3b_tilted_plate_invariance(lam_bin: str, work_dir: str, backend: str):
+    """Verify zero staircase sink / reset on upward (+6 deg) and downward (-6 deg) inclined walls.
+
+    Steps the compiled `if2_sdf_stretched_mom_sst_trans_predict` kernel on an exact uniform
+    tangential flow parallel to a flat plate tilted by `beta in {0, +6, -6} deg` (spanning
+    multiple Cartesian staircase steps) and checks Blasius `Re_theta(s)` and T3A `gamma(s)`
+    match analytical Blasius & grid-aligned `beta = 0` without stalling or collapsing.
+    """
+    print("\n=== T3b: Tilted Flat-Plate Staircase Invariance (beta = 0, +6, -6 deg, Tu = 3.0% T3A) ===")
+    nx, ny, nz = 120, 2, 32
+    n_cells = nx * ny * nz
+    dx = dz = 0.001  # 1 mm isotropic grid: 120 mm plate rises/falls ~12.6 cells at ±6 deg
+    U = 10.0
+    nu = 1.0e-6
+    dt = 0.40 * dx / U
+    want_metal = backend != "c"
+    exe_sfx = "bench_c" if backend == "c" else "bench_metal"
+    k_trans = compile_kernel(
+        lam_bin, IF_CORPUS, "if2_sdf_stretched_mom_sst_trans_predict",
+        os.path.join(work_dir, f"k_tilt_if2_{nx}x{ny}x{nz}"),
+        dims=f"N={n_cells}", build_sim=False, build_metal=want_metal,
+    )
+    exe = os.path.join(k_trans, exe_sfx)
+
+    xs = (np.arange(nx, dtype=np.float64) + 0.5) * dx
+    zs = (np.arange(nz, dtype=np.float64) + 0.5) * dz
+    X2, Z2 = np.meshgrid(xs, zs, indexing="ij")
+    tail = np.array([nx, ny, nz, dt, dx, U, 0.0, 0.78, 0.58], dtype=np.float32)
+    kw0 = np.zeros((n_cells, 2), dtype=np.float32)
+
+    for beta_deg in (0.0, 6.0, -6.0):
+        b = math.radians(beta_deg)
+        cb, sb = math.cos(b), math.sin(b)
+        z0 = 0.016 if beta_deg <= 0.0 else 0.004
+        # Exact signed distance to plane `z = z0 + (x - x_le) * tan(beta)` with outward normal `(-sb, 0, cb)`
+        x_le = 0.010
+        phi2 = -(X2 - x_le) * sb + (Z2 - z0) * cb
+        phi3 = np.broadcast_to(phi2[:, None, :], (nx, ny, nz)).astype(np.float32)
+
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        bc[:6, :, :] = 1.0  # crisp zero-(gamma, theta^2) inlet reset upstream of x_le
+        bc[-4:, :, :] = 0.5
+        bc[:, :, 0] = -1.0
+        bc[:, :, -1] = -1.0
+        fl = ((bc > -0.5) & (phi3 > 0.0)).astype(np.float32)
+        solid = (phi3 <= 0.0) | (bc <= -0.5)
+        ops3 = np.ones((nx, ny, nz, 3), dtype=np.float32)
+        for ax in range(3):
+            sp = np.roll(solid, -1, axis=ax)
+            ops3[..., ax] = np.where(solid | sp, 0.0, 1.0).astype(np.float32)
+
+        st0 = np.zeros((nx, ny, nz, 18), dtype=np.float32)
+        st0[..., 0] = fl
+        st0[..., 1] = 1.0e-5 * fl
+        st0[..., 2] = -1.0e-3
+        st0[..., 3] = bc
+        st0[..., 4] = phi3
+        st0[..., 6] = float(U * cb) * fl
+        st0[..., 8] = float(U * sb) * fl
+        st0[..., 12:15] = ops3
+        st0[..., 15:18] = dx
+
+        gt_cur = np.zeros((n_cells, 2), dtype=np.float32)
+        # Advance 360 steps (1.44 plate transits at fixed kinematic field `st0` so only (gamma, theta^2) evolves)
+        in_p = os.path.join(work_dir, f"tilt_in_{beta_deg:+.0f}.bin")
+        out_p = os.path.join(work_dir, f"tilt_out_{beta_deg:+.0f}.bin")
+        st_bytes = st0.ravel().tobytes()
+        kw_bytes = kw0.ravel().tobytes()
+        tail_bytes = tail.tobytes()
+        tu_bytes = np.array([3.0], dtype=np.float32).tobytes()
+        for _ in range(360):
+            with open(in_p, "wb") as f:
+                f.write(st_bytes)
+                f.write(kw_bytes)
+                f.write(gt_cur.ravel().tobytes())
+                f.write(tail_bytes)
+                f.write(tu_bytes)
+            subprocess.run([exe, in_p, out_p, "1"], check=True, capture_output=True)
+            out_arr = np.fromfile(out_p, dtype=np.float32)
+            gt_cur = out_arr[n_cells * 20 : n_cells * 22].reshape(n_cells, 2)
+
+        gt3 = gt_cur.reshape(nx, ny, nz, 2)
+        # Sample first fluid cell above wall at s = 0.05 m and s = 0.09 m downstream of inlet reset (x = 0.006 m)
+        x_start = 6.0 * dx
+        recs = {}
+        for s_tgt in (0.05, 0.09):
+            x_tgt = x_start + s_tgt * cb
+            i_c = int(np.argmin(np.abs(xs - x_tgt)))
+            fl_k = np.where((phi3[i_c, 0, :] > 0.0) & (bc[i_c, 0, :] > -0.5))[0]
+            k_w = int(fl_k[0])
+            th = math.sqrt(max(float(gt3[i_c, 0, k_w, 1]), 0.0))
+            re_th = U * th / nu
+            gam = float(gt3[i_c, 0, k_w, 0])
+            re_th_blas = 0.664 * math.sqrt(U * s_tgt / nu)
+            recs[s_tgt] = (re_th, re_th_blas, gam)
+        r5, b5, g5 = recs[0.05]
+        r9, b9, g9 = recs[0.09]
+        print(
+            f"  [beta={beta_deg:+4.1f} deg] s=0.05m: Re_th={r5:5.1f} (Blas {b5:5.1f}), g={g5:.3f} | "
+            f"s=0.09m: Re_th={r9:5.1f} (Blas {b9:5.1f}), g={g9:.3f}"
+        )
+        # Verify Blasius Re_theta tracks analytical within 12% and T3A reaches full transition (gamma > 0.95)
+        assert abs(r5 - b5) / b5 < 0.12, f"beta={beta_deg} Re_theta(0.05) drift: {r5} vs {b5}"
+        assert abs(r9 - b9) / b9 < 0.12, f"beta={beta_deg} Re_theta(0.09) drift: {r9} vs {b9}"
+        assert g5 > 0.95 and g9 > 0.99, f"beta={beta_deg} failed T3A transition: g5={g5}, g9={g9}"
+    print("  -> T3b PASSED (zero staircase sink/reset on ±6 deg inclined walls!)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--backend", choices=("c", "metal"), default="c", help="compute backend (default c for fast CPU verification)")
@@ -352,6 +488,7 @@ def main() -> int:
     os.makedirs(work_dir, exist_ok=True)
     test_t1_t2_parity_and_newton3(lam_bin, work_dir, args.backend)
     test_t3_flat_plate_transition(lam_bin, work_dir, args.backend)
+    test_t3b_tilted_plate_invariance(lam_bin, work_dir, args.backend)
     print("\nALL TRANSITION FLAT-PLATE VERIFICATION TESTS PASSED!")
     return 0
 

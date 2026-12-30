@@ -34,6 +34,25 @@
       "informed_by_datasets": []
     },
     {
+      "id": "thwaites_langtry_menter_transition",
+      "model": "Wall-modeled intermittency (gamma - theta^2) laminar-to-turbulent transition extension for k-omega SST (Issue #255)",
+      "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_interfoam/interfoam.lay"],
+      "constants": {
+        "thwaites_c1": 0.45,
+        "thwaites_c2": 6.0,
+        "thwaites_lam_sep": -0.090,
+        "thwaites_l0": 0.220,
+        "dhawan_narasimha_re_lam_coeff": 16.6,
+        "mayle_c_sep_short": 300.0,
+        "mayle_c_sep_long": 1000.0,
+        "mayle_re_theta_s_band": [100.0, 150.0]
+      },
+      "origin": "published_literature",
+      "citation": "Thwaites (1949) Aeronaut. Q. 1:245-280; Cebeci & Bradshaw (1977); Langtry & Menter (2009) AIAA J. 47(12) Eqs. (12)-(13); Dhawan & Narasimha (1958) JFM 3:418-436; Mayle (1991) J. Turbomach. 113:509-536.",
+      "laminate_tuning": "None (exact published integral BL, onset correlation, and spot-growth constants; verified on Blasius/Schubauer-Klebanoff/T3A flat plates and checked against calibration_dev Zarruk 2014 AMC NACA 0009).",
+      "informed_by_datasets": ["zarruk_2014_amc_naca0009.json"]
+    },
+    {
       "id": "spalart_allmaras_1994",
       "model": "Spalart-Allmaras (1994) one-equation eddy-viscosity turbulence closure (attached-flow baseline)",
       "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam"],

@@ -489,13 +489,14 @@ def _run_if6_diag_trans(
     tail9: np.ndarray,
     tu_pct: float,
     n_cells: int,
+    shear_only: bool = False,
 ) -> tuple[float, float, float]:
     in_d, out_d = os.path.join(ddir, "din.bin"), os.path.join(ddir, "dout.bin")
     with open(in_d, "wb") as f:
         st.astype(np.float32, copy=False).tofile(f)
         gt.astype(np.float32, copy=False).tofile(f)
         tail9.astype(np.float32, copy=False).tofile(f)
-        np.array([tu_pct], dtype=np.float32).tofile(f)
+        np.array([tu_pct, 1.0 if shear_only else 0.0], dtype=np.float32).tofile(f)
     subprocess.run([os.path.join(ddir, "bench_metal"), in_d, out_d, "1", f"N={n_cells}"], check=True, capture_output=True)
     with open(out_d, "rb") as f:
         vol, _, _, _, fx, fz = struct.unpack("<6f", f.read(24))
@@ -521,13 +522,12 @@ def _run_if6_stretched_wrench_trans(
         pos.astype(np.float32, copy=False).tofile(f)
         tail9.astype(np.float32, copy=False).tofile(f)
         np.array(xref, dtype=np.float32).tofile(f)
-        np.array([tu_pct], dtype=np.float32).tofile(f)
+        np.array([tu_pct, 0.0], dtype=np.float32).tofile(f)
     subprocess.run([os.path.join(wdir, "bench_metal"), in_w, out_w, "1", f"N={n_cells}"], check=True, capture_output=True)
     with open(out_w, "rb") as f:
         _, _, fx, _, fz, _, my, _ = struct.unpack("<8f", f.read(32))
-    st_v = st.reshape(dims + (18,)).copy()
-    st_v[..., 9] = 0.0
-    _, fx_v, fz_v = _run_if6_diag_trans(ddir, st_v, gt, tail9, tu_pct, n_cells)
+    # Extract viscous wall shear without mutating `p_rgh`, preserving true `grad(p_rgh)` / `lambda_theta`.
+    _, fx_v, fz_v = _run_if6_diag_trans(ddir, st, gt, tail9, tu_pct, n_cells, shear_only=True)
     return float(fx), float(fz), float(my), float(fx_v), float(fz_v)
 
 
@@ -1494,8 +1494,9 @@ def _run_amc_naca0009_stretched_grid(
 
     efd = {float(r["alpha_deg"]): r for r in amc["force_coefficients_plot_read"][rey_key]}
     d_cd_disk = float(amc["fairing_disk_friction_dCD_per_brador"].get(rey_key, 0.0))
+    trans_tag = f", trans Tu={trans_tu:g}%" if use_trans else ""
     print(
-        f"\n=== U1-5: 3D AMC NACA 0009 Hydrofoil vs Zarruk et al. (2014) (stretched {mode.upper()}, Re={rey:.1e}, "
+        f"\n=== U1-5: 3D AMC NACA 0009 Hydrofoil vs Zarruk et al. (2014) (stretched {mode.upper()}{trans_tag}, Re={rey:.1e}, "
         f"c_mean/dz={c_mean / dz_fine:.1f}, c_mean/dx_LE={c_mean / dx_min:.1f}, {nx}x{ny}x{nz}={n_cells / 1e6:.2f}M, "
         f"{n_steps} steps, mean of {len(z_offsets)} vertical grid offset(s)) ===",
         flush=True,
@@ -2120,10 +2121,24 @@ def main() -> int:
     modes = ("les", "sa", "sst") if args.mode == "all" else (("les", "sa") if args.mode == "both" else (args.mode,))
     mode_3d = ("les" if args.uniform else "sst") if args.mode in ("both", "all") else args.mode
 
+    if args.trans_tu > 0.0:
+        if args.uniform or mode_3d != "sst" or suites != {"amc0009"}:
+            raise SystemExit(
+                "--trans-tu > 0 is currently supported only for stretched-grid SST on `--only amc0009` "
+                f"(got suites={sorted(suites)}, mode_3d={mode_3d!r}, uniform={args.uniform})."
+            )
+
     print(f"Using lam CLI: {lam_bin}")
     print(f"Cache dir:     {work_root}")
 
-    results: dict = {"suites": sorted(suites), "modes": list(modes), "mode_3d": mode_3d, "uniform": bool(args.uniform), "fine": bool(args.fine)}
+    results: dict = {
+        "suites": sorted(suites),
+        "modes": list(modes),
+        "mode_3d": mode_3d,
+        "uniform": bool(args.uniform),
+        "fine": bool(args.fine),
+        "trans_tu": float(args.trans_tu),
+    }
     if "naca0012" in suites:
         results["naca0012"] = run_naca0012(lam_bin, work_root, lit, ladson, modes, args.fine, uniform=args.uniform)
     if "naca2412" in suites:
