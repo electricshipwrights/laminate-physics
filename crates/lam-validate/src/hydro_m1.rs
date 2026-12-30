@@ -3,7 +3,7 @@
 
 use lam_artifacts::MeshArtifact;
 use lam_hydro::{EquilibriumConfig, HydrostaticsSolver, RigidPose};
-use lam_rt::Runtime;
+use lam_rt::{Backend, Runtime};
 use serde_json::{Value, json};
 
 use crate::{CheckLine, ValidateOptions, load_json, max_or_nan};
@@ -11,6 +11,13 @@ use crate::{CheckLine, ValidateOptions, load_json, max_or_nan};
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
     let rt = Runtime::new(opts.backend).map_err(|e| e.to_string())?;
     let solver = HydrostaticsSolver::new(&rt)?;
+    let gpu_solver = if opts.bench_gpu {
+        let g_rt = Runtime::new(Backend::Metal).map_err(|e| e.to_string())?;
+        let gs = HydrostaticsSolver::new(&g_rt)?;
+        Some((g_rt, gs))
+    } else {
+        None
+    };
     let backend_name = rt.backend().to_string();
     let baselines = load_json(&opts.repo_root, "validation/baselines.json")?;
     let b_w = &baselines["m1_baselines"]["wigley_hydrostatics"];
@@ -36,15 +43,36 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let awp_grad = res_w.waterplane_area_grad_z.unwrap_or(0.0);
     let eawp_w = (res_w.waterplane_area - awp_exact).abs() / awp_exact;
     let eawp_g = (awp_grad - res_w.waterplane_area).abs() / res_w.waterplane_area;
+    let mut h1_gpu_par = 0.0_f64;
+    if let Some((_, ref gs)) = gpu_solver {
+        let rg = gs.eval_tris_f64(&wigley_tris, &RigidPose::identity(), true)?;
+        let g_awp = rg.waterplane_area_grad_z.unwrap_or(f64::NAN);
+        h1_gpu_par = max_or_nan(
+            max_or_nan(
+                (rg.volume - res_w.volume).abs() / v_exact,
+                (rg.cb[2] - res_w.cb[2]).abs() / zcb_exact.abs(),
+            ),
+            max_or_nan(
+                (rg.bm_l - res_w.bm_l).abs() / bml_exact,
+                (g_awp - awp_grad).abs() / awp_exact,
+            ),
+        );
+    }
     let h1_ok = ev_w < 1.0e-3
         && ez_w < 1.0e-3
         && eb_w < 1.0e-3
         && eawp_w < 1.0e-3
         && eawp_g < 1.0e-8
         && res_w.cb[0].abs() < 1.0e-12
-        && res_w.cb[1].abs() < 1.0e-12;
+        && res_w.cb[1].abs() < 1.0e-12
+        && (!opts.bench_gpu || (h1_gpu_par.is_finite() && h1_gpu_par < 1.0e-5));
     let h1_msg = format!(
-        "H1 Wigley smooth mesh hydrostatics + @grad Awp (81x24): V_err={ev_w:.2e}, zCB_err={ez_w:.2e}, BML_err={eb_w:.2e}, Awp_err={eawp_w:.2e}, grad_err={eawp_g:.2e}"
+        "H1 Wigley smooth mesh hydrostatics + @grad Awp (81x24): V_err={ev_w:.2e}, zCB_err={ez_w:.2e}, BML_err={eb_w:.2e}, Awp_err={eawp_w:.2e}, grad_err={eawp_g:.2e}{}",
+        if opts.bench_gpu {
+            format!(", metal_parity={h1_gpu_par:.2e}")
+        } else {
+            String::new()
+        }
     );
     checks.push(if h1_ok { CheckLine::pass(h1_msg) } else { CheckLine::fail(h1_msg) });
 
@@ -65,29 +93,55 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             (res_b.bm_l - bml_sc).abs() / bml_sc,
         ),
     );
-    let h2a_ok = h2a_err.is_finite() && h2a_err < 1.0e-12;
-    let h2a_msg = format!("H2a Scribanti Box Barge M1 mesh hydrostatics (V, CB, BM_T, BM_L): max_rel_err={h2a_err:.2e} (<1e-12)");
+    let mut h2a_gpu_par = 0.0_f64;
+    if let Some((_, ref gs)) = gpu_solver {
+        let rg = gs.eval_tris_f64(&box_tris, &RigidPose::identity(), true)?;
+        h2a_gpu_par = max_or_nan(
+            max_or_nan(
+                (rg.volume - res_b.volume).abs() / v_sc,
+                (rg.cb[2] - res_b.cb[2]).abs() / zcb_sc.abs(),
+            ),
+            max_or_nan(
+                (rg.bm_t - res_b.bm_t).abs() / bmt_sc,
+                (rg.bm_l - res_b.bm_l).abs() / bml_sc,
+            ),
+        );
+    }
+    let h2a_ok = h2a_err.is_finite()
+        && h2a_err < 1.0e-12
+        && (!opts.bench_gpu || (h2a_gpu_par.is_finite() && h2a_gpu_par < 1.0e-5));
+    let h2a_msg = format!(
+        "H2a Scribanti Box Barge M1 mesh hydrostatics (V, CB, BM_T, BM_L): max_rel_err={h2a_err:.2e} (<1e-12){}",
+        if opts.bench_gpu {
+            format!(", metal_parity={h2a_gpu_par:.2e}")
+        } else {
+            String::new()
+        }
+    );
     checks.push(if h2a_ok { CheckLine::pass(h2a_msg) } else { CheckLine::fail(h2a_msg) });
 
     let gm0_sc = b_sc["GM0_exact_m"].as_f64().unwrap();
     let mut max_gz_rel = 0.0_f64;
+    let mut h2b_gpu_par = 0.0_f64;
     let mut gz_rows = Vec::new();
     for heel_deg in [5.0_f64, 10.0, 15.0, 20.0, 25.0] {
         let phi = heel_deg.to_radians();
         let gz_exact = phi.sin() * (gm0_sc + 0.5 * bmt_sc * phi.tan().powi(2));
-        let eq = solver.solve_equilibrium_2dof_tris_f64(
-            &box_tris,
-            &EquilibriumConfig {
-                heel_deg,
-                lcg: 0.0,
-                tcg: 0.0,
-                kg: 0.0,
-                target_vol: v_sc,
-                ext_pitch_moment_vol: 0.0,
-                cg_z0: None,
-                pitch_deg0: 0.0,
-            },
-        )?;
+        let eq_cfg = EquilibriumConfig {
+            heel_deg,
+            lcg: 0.0,
+            tcg: 0.0,
+            kg: 0.0,
+            target_vol: v_sc,
+            ext_pitch_moment_vol: 0.0,
+            cg_z0: None,
+            pitch_deg0: 0.0,
+        };
+        let eq = solver.solve_equilibrium_2dof_tris_f64(&box_tris, &eq_cfg)?;
+        if let Some((_, ref gs)) = gpu_solver {
+            let eq_g = gs.solve_equilibrium_2dof_tris_f64(&box_tris, &eq_cfg)?;
+            h2b_gpu_par = max_or_nan(h2b_gpu_par, (eq_g.gz - eq.gz).abs() / gz_exact);
+        }
         let rel = (eq.gz - gz_exact).abs() / gz_exact;
         max_gz_rel = max_or_nan(max_gz_rel, rel);
         gz_rows.push(json!({
@@ -97,9 +151,16 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "rel_err": rel,
         }));
     }
-    let h2b_ok = max_gz_rel.is_finite() && max_gz_rel < scribanti_tol;
+    let h2b_ok = max_gz_rel.is_finite()
+        && max_gz_rel < scribanti_tol
+        && (!opts.bench_gpu || (h2b_gpu_par.is_finite() && h2b_gpu_par < 1.0e-5));
     let h2b_msg = format!(
-        "H2b Scribanti wall-sided GZ (5-25 deg): max_rel_err={max_gz_rel:.2e} (<{scribanti_tol:.1e})"
+        "H2b Scribanti wall-sided GZ (5-25 deg): max_rel_err={max_gz_rel:.2e} (<{scribanti_tol:.1e}){}",
+        if opts.bench_gpu {
+            format!(", metal_parity={h2b_gpu_par:.2e}")
+        } else {
+            String::new()
+        }
     );
     checks.push(if h2b_ok { CheckLine::pass(h2b_msg) } else { CheckLine::fail(h2b_msg) });
 

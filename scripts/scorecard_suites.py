@@ -1551,7 +1551,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_CODE,
     ),
     Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c"), vv=VV_CODE),
-    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", vv=VV_CODE, extra_sources=("lam_vof",), rust_suite="seakeeping_fsi"),
+    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", vv=VV_CODE, extra_sources=("lam_vof",)),
     Suite(
         "mms_consistency",
         "Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave",

@@ -16,7 +16,6 @@ rust_library(
         "//crates/lam-seakeeping:lam_seakeeping",
         "//lam_froude:froude_rust",
         "//lam_hullwave:hullwave_vlm_rust",
-        "//lam_vof:vof3d_rust",
         "@crates//:schemars",
         "@crates//:serde",
         "@crates//:serde_json",

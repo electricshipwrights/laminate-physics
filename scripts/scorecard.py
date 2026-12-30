@@ -168,8 +168,8 @@ def script_closure(script: str) -> list[str]:
 
 _SOLVER_EXTS = (".lam", ".lay")
 _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
-    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src"),
-    "froude": ("crates/lam-hydro/src",),
+    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src", "crates/lam-artifacts/src"),
+    "froude": ("crates/lam-hydro/src", "crates/lam-artifacts/src"),
     "hullwave": ("crates/lam-hullwave/src",),
     "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-opt/src"),
     "prop": ("crates/lam-hullwave/src", "crates/lam-opt/src"),
@@ -378,7 +378,10 @@ def suite_command(suite: Suite, runner: str = "python", lamx_bin: str | None = N
         if not lamx_bin:
             return None
         cmd = [lamx_bin, "validate", "run", suite.rust_suite]
-        if _has_metal() and "--bench-gpu" in suite.args:
+        if _has_metal() and (
+            "--bench-gpu" in suite.args
+            or (suite.no_metal_args is not None and suite.no_metal_args != suite.args)
+        ):
             cmd.append("--bench-gpu")
         if suite.raw_path:
             cmd += ["--json-out", suite.raw_path]

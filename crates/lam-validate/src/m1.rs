@@ -183,6 +183,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             max_par_a2 = max_or_nan(max_par_a2, max_or_nan(pb, pc));
         }
     }
+    // Note: `//lam_froude:froude_rust` exposes native F32 bindings (`f7_quad_1img`, `f2_katz_plotkin_4img`),
+    // so A2/A3 CPU gates use the F32 precision floor (`2e-6` near, `2e-3` far, `5e-6` images, `2e-4` FD).
     let a2_ok = max_near.is_finite()
         && max_far.is_finite()
         && max_near < 2.0e-6
@@ -309,6 +311,35 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         rel_err(r_ys1.re as f64, 2.0 * (r_ys0.re as f64), 1.0e-10),
         rel_err(r_ys1.im as f64, 2.0 * (r_ys0.im as f64), 1.0e-10),
     );
+    let mut max_par_a3 = 0.0_f64;
+    if let Some((_, ref fg)) = froude_gpu {
+        let a3_probes = [
+            (v3([0.0, 0.0, -0.4]), WeightedPanelGeom { geom: sub_geom, imgW: 1.0 }, flags_z, r_gnd),
+            (v3([0.0, 0.0, -0.4]), WeightedPanelGeom { geom: sub_geom, imgW: -1.0 }, flags_z, r_fs),
+            (v3([0.6, 0.3, 0.0]), WeightedPanelGeom { geom: sub_geom, imgW: -1.0 }, flags_z, r_fs_z0),
+            (v3([0.6, 0.3, dz_bc]), WeightedPanelGeom { geom: sub_geom, imgW: 1.0 }, flags_z, r_gp),
+            (v3([0.6, 0.3, -dz_bc]), WeightedPanelGeom { geom: sub_geom, imgW: 1.0 }, flags_z, r_gm),
+            (
+                v3([0.6, 0.0, -0.4]),
+                WeightedPanelGeom { geom: y_geom, imgW: 0.0 },
+                BodyImageFlags {
+                    actPrimary: LamBool::TRUE,
+                    ySym: LamBool::TRUE,
+                    hasZ: LamBool::FALSE,
+                    twoSurfZ: 0.0,
+                },
+                r_ys1,
+            ),
+        ];
+        for (pt, wpg, fl, r_cpu) in a3_probes {
+            let rm = fg
+                .f2_katz_plotkin_4img(pt, wpg, fl)
+                .map_err(|e| e.to_string())?;
+            let pb = rel_err(rm.re as f64, r_cpu.re as f64, 1.0e-6);
+            let pc = rel_err(rm.im as f64, r_cpu.im as f64, 1.0e-6);
+            max_par_a3 = max_or_nan(max_par_a3, max_or_nan(pb, pc));
+        }
+    }
     let a3_ok = err_gnd.is_finite()
         && err_fs.is_finite()
         && err_fs_bc.is_finite()
@@ -318,9 +349,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         && err_fs < 5.0e-6
         && err_fs_bc < 5.0e-6
         && err_gnd_neumann < 2.0e-4
-        && err_ysym < 5.0e-6;
+        && err_ysym < 5.0e-6
+        && (!opts.bench_gpu || (max_par_a3.is_finite() && max_par_a3 < 5.0e-6));
     let a3_msg = format!(
-        "A3 Method-of-Images BCs (f2_katz_plotkin_4img): gnd={err_gnd:.2e}, fs={err_fs:.2e}, fs_z0={err_fs_bc:.2e}, lid_dz={err_gnd_neumann:.2e}, ySym={err_ysym:.2e}"
+        "A3 Method-of-Images BCs (f2_katz_plotkin_4img): gnd={err_gnd:.2e}, fs={err_fs:.2e}, fs_z0={err_fs_bc:.2e}, lid_dz={err_gnd_neumann:.2e}, ySym={err_ysym:.2e}{}",
+        if opts.bench_gpu {
+            format!(", metal_parity={max_par_a3:.2e}")
+        } else {
+            String::new()
+        }
     );
     checks.push(if a3_ok { CheckLine::pass(a3_msg) } else { CheckLine::fail(a3_msg) });
 

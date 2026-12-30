@@ -11,7 +11,6 @@ pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
 pub mod m1;
 pub mod prop_cad;
-pub mod seakeeping_fsi;
 pub mod self_propulsion;
 pub mod strip;
 
@@ -46,7 +45,6 @@ lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
-lamx validate run seakeeping_fsi
 lamx validate run hydro_m1
 
 # Run all fast Rust validation suites in a single process
@@ -180,19 +178,11 @@ pub const SUITES: &[SuiteInfo] = &[
         default_result_path: None,
     },
     SuiteInfo {
-        id: "seakeeping_fsi",
-        title: "Differentiable finite-Re two-phase FSI: freestream, sphere U^2, Wigley, waves, H105 T-foil, VOF compression",
-        solver: "sk_ad",
-        tier: "fast",
-        supports_gpu_bench: false,
-        default_result_path: None,
-    },
-    SuiteInfo {
         id: "hydro_m1",
         title: "M1 analytic hydrostatics & Scribanti box-barge GZ gates",
         solver: "hydro",
         tier: "fast",
-        supports_gpu_bench: false,
+        supports_gpu_bench: true,
         default_result_path: None,
     },
 ];
@@ -357,7 +347,6 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "hull_cad" => hull_cad::run(opts)?,
         "prop_cad" => prop_cad::run(opts)?,
         "m1" => m1::run(opts)?,
-        "seakeeping_fsi" => seakeeping_fsi::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
         _ => unreachable!(),
     };
