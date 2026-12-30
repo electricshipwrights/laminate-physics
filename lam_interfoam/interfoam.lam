@@ -197,32 +197,29 @@ def ifSaAxisStat(alpha, nuT, rhoC, muEffC, velC, cm, cp, opM, opP, va, invDx, in
 
   val nuM = select(opM > 0.5, cm._1._1.im, nuT)
   val nuP = select(opP > 0.5, cp._1._1.im, nuT)
-  // Favre-averaged Patankar harmonic dynamic-viscosity diffusion `(1/rho_c) * div((mu + rho*nu_t) grad(nu_t))`:
-  // reduces identically to `(nu_mol + nu_t) * lap(nu_t)` in single-phase regions while preventing
-  // high-kinematic-viscosity air-phase `nu_t` from diffusing across the 833:1 air-water interface.
+  // M-matrix Patankar-implicit Favre harmonic dynamic-viscosity diffusion + density-ratio upwind advection:
+  // `transPos = sum(g_f * nu_nbr) + a_upw * nu_upw >= 0`, `transDiag = sum(g_f) + a_upw >= 0`.
   val muEffM = if (opM > 0.5) muOf(aM) + rhoOf(aM) * nuM else muEffC
   val muEffP = if (opP > 0.5) muOf(aP) + rhoOf(aP) * nuP else muEffC
-  val diffNu = (harmMean(muEffC, muEffP) * (nuP - nuT) - harmMean(muEffM, muEffC) * (nuT - nuM)) * (invDx2 / rhoC)
+  val gM = select(opM > 0.5, SaInvSigma * harmMean(muEffM, muEffC) * (invDx2 / rhoC), 0.0)
+  val gP = select(opP > 0.5, SaInvSigma * harmMean(muEffC, muEffP) * (invDx2 / rhoC), 0.0)
   val vaInvDx = va * invDx
   val aUpw = select(va >= 0.0, aM, aP)
   val rhoUpw = rhoOf(aUpw)
   val wAdvRho = (rhoUpw / rhoC).min(1.0)
-  val dnuUpw = select(va >= 0.0, nuT - nuM, nuP - nuT)
-  val advNu = dnuUpw * (vaInvDx * wAdvRho)
+  val aRate = select(va >= 0.0, opM, opP) * (va.abs * invDx * wAdvRho)
+  val nuUpw = select(va >= 0.0, nuM, nuP)
+  val transPos = gM * nuM + gP * nuP + aRate * nuUpw
+  val transDiag = gM + gP + aRate
 
   // Wall-function boundary treatment: `spaldingAxisWallStress` models the subgrid wall-layer
   // shear at y_w = 0.5*dx, so wall faces use zero-gradient velocity ghosts here instead of
   // laminar `-velC` reflection (which would inject an unphysical u/dx strain spike into SA).
-  // Across sharp air-water density jumps (`|a_nbr - alpha| -> 1`), the free surface is a
-  // shear-free tangential slip interface; weighting the turbulence velocity gradient by
-  // `(1 - |a_nbr - alpha|)^2` leaves all single-phase boundary layers/wakes exact (`w = 1`)
-  // while preventing the 833:1 air-water orbital velocity slip from injecting spurious
-  // vorticity into Spalart-Allmaras production.
   val vM = v3Select(opM > 0.5, cm._2._1, velC)
   val vP = v3Select(opP > 0.5, cp._2._1, velC)
   val gVec = (vP - vM) * inv2Dx
   val advQ = v3Select(va >= 0.0, velC - vM, vP - velC) * vaInvDx
-  ((Vec3(daSq, diffNu, advNu), gVec), advQ)
+  ((Vec3(daSq, transPos, transDiag), gVec), advQ)
 }
 
 def ifSaAxisVisc(velC, cm, cp, opM, opP, ax, rhoC, nuMol, muC, dx, invDx) = {
@@ -294,7 +291,7 @@ def if2MomSaCell(s, cfg) = {
     val dAlphaDz = (aZpB - aZmB) * inv2Dx
     val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
     val nuCap = (0.08 * dx2 / dt - nuMol).posPart
-    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dt, 0.0, nuCap)
+    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, 0.0, nuCap)
 
     val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
     val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
@@ -576,7 +573,7 @@ def if2MomSaViscCell(s, cfg) = {
     val dAlphaDz = (aZpB - aZmB) * inv2Dx
     val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
     val nuCap = (0.08 * dx2 / dt - nuMol).posPart
-    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dt, 0.0, nuCap)
+    val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, 0.0, nuCap)
 
     val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
     val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
@@ -1200,17 +1197,19 @@ def ifSdfSaAxisStat(alpha, nuT, invRhoC, muEffC, velC, cm, cp, uMEff, uPEff, opM
   val nuP = lerp(nuT, cp._1._1._1.im, opP)
   val muEffM = if (opM > 0.0) muOf(aM) + rhoOf(aM) * nuM else muEffC
   val muEffP = if (opP > 0.0) muOf(aP) + rhoOf(aP) * nuP else muEffC
-  val diffNu = (harmMean(muEffC, muEffP) * (nuP - nuT) - harmMean(muEffM, muEffC) * (nuT - nuM)) * (invDx2 * invRhoC)
-  val vaInvDx = va * invDx
+  val gM = opM * SaInvSigma * harmMean(muEffM, muEffC) * (invDx2 * invRhoC)
+  val gP = opP * SaInvSigma * harmMean(muEffC, muEffP) * (invDx2 * invRhoC)
   val aUpw = select(va >= 0.0, aM, aP)
   val wAdvRho = (rhoOf(aUpw) * invRhoC).min(1.0)
-  val dnuUpw = select(va >= 0.0, nuT - nuM, nuP - nuT)
-  val advNu = dnuUpw * (vaInvDx * wAdvRho)
+  val aRate = select(va >= 0.0, opM, opP) * (va.abs * invDx * wAdvRho)
+  val nuUpw = select(va >= 0.0, nuM, nuP)
+  val transPos = gM * nuM + gP * nuP + aRate * nuUpw
+  val transDiag = gM + gP + aRate
 
   val vM = v3Select(opM > 0.0 || cutM, uMEff, velC)
   val vP = v3Select(opP > 0.0 || cutP, uPEff, velC)
   val gVec = (vP - vM) * inv2Dx
-  (Vec3(daSq, diffNu, advNu), gVec)
+  (Vec3(daSq, transPos, transDiag), gVec)
 }
 
 def ifSdfLesGradAxis(alpha, velC, cm1, cp1, uMEff, uPEff, opM1, opP1, cutM1, cutP1, inv2Dx) = {
@@ -1357,7 +1356,7 @@ def if2SdfMomSaCell(s1, nbr6_2, gcibm, cfg) = {
       val wQuick = egorovFsDamp(stSum.x, 4.0 * dx2) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dx, nuMol)
-      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dt, utNut.im, nuCap)
+      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dx2, dx2, dt, utNut.im, nuCap)
 
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dx))
       val ((adv0, vd0), (wf0, dv0)) = ifSdfMomAxis(velC, uInf, xm2, xm1, xp1, xp2, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, dx, dtOverDx, invDx, wQuick)
@@ -2347,18 +2346,19 @@ def ifSdfStretchedSaAxisStat(alpha, nuT, invRhoC, muEffC, velC, cm, cp, uMEff, u
   val nuP = lerp(nuT, cp._1._1._1.im, opP)
   val muEffM = if (opM > 0.0) muOf(aM) + rhoOf(aM) * nuM else muEffC
   val muEffP = if (opP > 0.0) muOf(aP) + rhoOf(aP) * nuP else muEffC
-  val diffNu = (
-    harmMean(muEffC, muEffP) * (nuP - nuT) / distP.max(1.0e-12)
-    - harmMean(muEffM, muEffC) * (nuT - nuM) / distM.max(1.0e-12)
-  ) * (invDc * invRhoC)
+  val gM = opM * SaInvSigma * harmMean(muEffM, muEffC) * (invDc * invRhoC / distM.max(1.0e-12))
+  val gP = opP * SaInvSigma * harmMean(muEffC, muEffP) * (invDc * invRhoC / distP.max(1.0e-12))
   val aUpw = select(va >= 0.0, aM, aP)
   val wAdvRho = (rhoOf(aUpw) * invRhoC).min(1.0)
-  val advNu = select(va >= 0.0, (nuT - nuM) / distM.max(1.0e-12), (nuP - nuT) / distP.max(1.0e-12)) * (va * wAdvRho)
+  val aRate = select(va >= 0.0, opM / distM.max(1.0e-12), opP / distP.max(1.0e-12)) * (va.abs * wAdvRho)
+  val nuUpw = select(va >= 0.0, nuM, nuP)
+  val transPos = gM * nuM + gP * nuP + aRate * nuUpw
+  val transDiag = gM + gP + aRate
 
   val vM = v3Select(opM > 0.0 || cutM, uMEff, velC)
   val vP = v3Select(opP > 0.0 || cutP, uPEff, velC)
   val gVec = (vP - vM) * invSpan
-  (Vec3(daSq, diffNu, advNu), gVec)
+  (Vec3(daSq, transPos, transDiag), gVec)
 }
 
 def ifSdfStretchedLesGradAxis(alpha, velC, cm1, cp1, uMEff, uPEff, opM1, opP1, cutM1, cutP1, distM, distP) = {
@@ -2526,7 +2526,8 @@ def if2SdfStretchedMomSaCell(s1, nbr6_2, gcibm, cfg) = {
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
-      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dVol2, dt, utNut.im, nuCap)
+      val dDes2 = dC.x.max(dC.y.max(dC.z)).sq
+      val nuNew = saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, stSum.y, stSum.z, fsDamp, dDes2, dVol2, dt, utNut.im, nuCap)
 
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dMin))
       val ((adv0, vd0), (wf0, dv0)) = ifSdfStretchedMomAxis(velC, uInf, xm2s._1, xm1, xp1, xp2s._1, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, s1.xm._2.x, dC.x, s1.xp._2.x, dt, wQuick)

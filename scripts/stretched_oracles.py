@@ -625,7 +625,7 @@ def oracle_if2_sdf_stretched_mom_sa_predict(sgrid, dims, cfg, helpers):
             sgrid, dims, idx, sc, scm1, scp1, phi2_m, phi2_p, True, helpers,
         )
 
-        da_sq = diff_nu = adv_nu = d_alpha_dz = 0.0
+        da_sq = trans_pos = trans_diag = d_alpha_dz = 0.0
         mu_eff_sa = mu_mol + rho_c * nu_t
         g_rows = []
         for ax in range(3):
@@ -650,11 +650,15 @@ def oracle_if2_sdf_stretched_mom_sa_predict(sgrid, dims, cfg, helpers):
             mu_eff_p = (mu_of(a_p) + rho_of(a_p) * nu_p) if op_p > 0.0 else mu_eff_sa
             hm_p = (2.0 * mu_eff_sa * mu_eff_p) / (mu_eff_sa + mu_eff_p + 1.0e-12)
             hm_m = (2.0 * mu_eff_m * mu_eff_sa) / (mu_eff_m + mu_eff_sa + 1.0e-12)
-            diff_nu += (hm_p * (nu_p - nu_t) / dist_p - hm_m * (nu_t - nu_m) / dist_m) * (inv_dc * inv_rho_c)
+            g_m = op_m * 1.5 * hm_m * (inv_dc * inv_rho_c / dist_m)
+            g_p = op_p * 1.5 * hm_p * (inv_dc * inv_rho_c / dist_p)
             va = vel_c[ax]
             a_upw = a_m if va >= 0.0 else a_p
             w_adv_rho = min(rho_of(a_upw) * inv_rho_c, 1.0)
-            adv_nu += ((nu_t - nu_m) / dist_m if va >= 0.0 else (nu_p - nu_t) / dist_p) * (va * w_adv_rho)
+            a_rate = (op_m / dist_m if va >= 0.0 else op_p / dist_p) * (abs(va) * w_adv_rho)
+            nu_upw = nu_m if va >= 0.0 else nu_p
+            trans_pos += g_m * nu_m + g_p * nu_p + a_rate * nu_upw
+            trans_diag += g_m + g_p + a_rate
             v_m = u_m_eff[ax] if (op_m > 0.0 or cut_m) else vel_c
             v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_span for j in range(3)])
@@ -671,12 +675,14 @@ def oracle_if2_sdf_stretched_mom_sa_predict(sgrid, dims, cfg, helpers):
 
         d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
         u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
-        chi_sa = max(0.0, nu_t) / max(nu_mol, 1.0e-12)
+        d_des2 = max(d_c) ** 2
+        nu_p_c = max(0.0, nu_t)
+        chi_sa = nu_p_c / max(nu_mol, 1.0e-12)
         ft2 = 1.2 * math.exp(-0.5 * min(chi_sa * chi_sa, 50.0))
         prod_rate = 0.1355 * (1.0 - ft2) * om_mag * fs_damp
-        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_vol2, 1.0e-12)) * max(0.0, nu_t)
-        nu_raw = (nu_t + dt * (max(0.0, prod_rate) * nu_t + 1.5 * diff_nu - adv_nu)) / (
-            1.0 + dt * (max(0.0, -prod_rate) + dest_rate)
+        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_des2, 1.0e-12)) * nu_p_c
+        nu_raw = (nu_p_c + dt * (max(0.0, prod_rate) * nu_p_c + max(0.0, trans_pos))) / (
+            1.0 + dt * (max(0.0, -prod_rate) + dest_rate + max(0.0, trans_diag))
         )
         s2_v = (
             2.0 * (g_rows[0][0] ** 2 + g_rows[1][1] ** 2 + g_rows[2][2] ** 2)
@@ -1583,7 +1589,7 @@ def oracle_sk2_stretched_mom_sa_predict(sgrid, dims, cfg, sea, helpers):
         op_m = [am[ax] * scm1[ax][0][14 + ax] for ax in range(3)]
         op_p = [ap[ax] * c[14 + ax] for ax in range(3)]
 
-        da_sq = diff_nu = adv_nu = d_alpha_dz = 0.0
+        da_sq = trans_pos = trans_diag = d_alpha_dz = 0.0
         mu_eff_sa = mu_mol + rho_c * nu_t
         g_rows = []
         for ax in range(3):
@@ -1592,23 +1598,27 @@ def oracle_sk2_stretched_mom_sa_predict(sgrid, dims, cfg, sea, helpers):
             dist_p = max(cut_face_dist(d_c[ax], scp1[ax][1][ax]), 1.0e-12)
             inv_span = 1.0 / max(dist_m + dist_p, 1.0e-12)
             inv_dc = 1.0 / max(d_c[ax], 1.0e-12)
-            a_m = lerp_py(alpha, cm1[0], op_m[ax])
-            a_p = lerp_py(alpha, cp1[0], op_p[ax])
+            a_nbr_m, a_nbr_p = cm1[0], cp1[0]
+            a_m = lerp_py(alpha, a_nbr_m, op_m[ax])
+            a_p = lerp_py(alpha, a_nbr_p, op_p[ax])
             da_d = (a_p - a_m) * inv_span
             da_sq += da_d * da_d
             if ax == 2:
                 d_alpha_dz = da_d
-            nu_m = lerp_py(nu_t, cm1[1], op_m[ax])
-            nu_p = lerp_py(nu_t, cp1[1], op_p[ax])
-            mu_eff_m = (mu_of(a_m) + rho_of(a_m) * nu_m) if op_m[ax] > 0.0 else mu_eff_sa
-            mu_eff_p = (mu_of(a_p) + rho_of(a_p) * nu_p) if op_p[ax] > 0.0 else mu_eff_sa
+            nu_nbr_m, nu_nbr_p = cm1[1], cp1[1]
+            mu_eff_m = (mu_of(a_nbr_m) + rho_of(a_nbr_m) * nu_nbr_m) if op_m[ax] > 0.0 else mu_eff_sa
+            mu_eff_p = (mu_of(a_nbr_p) + rho_of(a_nbr_p) * nu_nbr_p) if op_p[ax] > 0.0 else mu_eff_sa
             hm_p = (2.0 * mu_eff_sa * mu_eff_p) / (mu_eff_sa + mu_eff_p + 1.0e-12)
             hm_m = (2.0 * mu_eff_m * mu_eff_sa) / (mu_eff_m + mu_eff_sa + 1.0e-12)
-            diff_nu += (hm_p * (nu_p - nu_t) / dist_p - hm_m * (nu_t - nu_m) / dist_m) * (inv_dc * inv_rho_c)
+            g_m = op_m[ax] * 1.5 * hm_m * (inv_dc * inv_rho_c / dist_m)
+            g_p = op_p[ax] * 1.5 * hm_p * (inv_dc * inv_rho_c / dist_p)
             va = vel_c[ax]
             a_upw = a_m if va >= 0.0 else a_p
             w_adv_rho = min(rho_of(a_upw) * inv_rho_c, 1.0)
-            adv_nu += (va * w_adv_rho) * ((nu_t - nu_m) / dist_m if va >= 0.0 else (nu_p - nu_t) / dist_p)
+            a_rate = (op_m[ax] / dist_m if va >= 0.0 else op_p[ax] / dist_p) * (abs(va) * w_adv_rho)
+            nu_upw = nu_nbr_m if va >= 0.0 else nu_nbr_p
+            trans_pos += g_m * nu_nbr_m + g_p * nu_nbr_p + a_rate * nu_upw
+            trans_diag += g_m + g_p + a_rate
             g_rows.append([((cp1[8 + j] - vel_c[j]) * op_p[ax] - (cm1[8 + j] - vel_c[j]) * op_m[ax]) * inv_span for j in range(3)])
 
         w1 = (g_rows[1][0] - g_rows[0][1]) ** 2
@@ -1628,12 +1638,14 @@ def oracle_sk2_stretched_mom_sa_predict(sgrid, dims, cfg, sea, helpers):
         fs_damp = 1.0 / (1.0 + 0.5 * d_vol2 * da_sq)
         nu_cap = max(0.0, 0.08 * (d_min * d_min) / dt - nu_mol)
         u_tau, nu_tw, d_area, _, t_hat = _sk_stretched_spalding_wall(sc, scm1, scp1, cfg, nu_mol, helpers)
-        chi_sa = max(0.0, nu_t) / max(nu_mol, 1.0e-12)
+        d_des2 = max(d_c) ** 2
+        nu_p_c = max(0.0, nu_t)
+        chi_sa = nu_p_c / max(nu_mol, 1.0e-12)
         ft2 = 1.2 * math.exp(-0.5 * min(chi_sa * chi_sa, 50.0))
         prod_rate = 0.1355 * (1.0 - ft2) * om_mag * fs_damp
-        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_vol2, 1.0e-12)) * max(0.0, nu_t)
-        nu_raw = (nu_t + dt * (max(0.0, prod_rate) * nu_t + 1.5 * diff_nu - adv_nu)) / (
-            1.0 + dt * (max(0.0, -prod_rate) + dest_rate)
+        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_des2, 1.0e-12)) * nu_p_c
+        nu_raw = (nu_p_c + dt * (max(0.0, prod_rate) * nu_p_c + max(0.0, trans_pos))) / (
+            1.0 + dt * (max(0.0, -prod_rate) + dest_rate + max(0.0, trans_diag))
         )
         sgs_floor = min(max(1.0e-6, max(nu_vreman, nu_tw) * fs_damp), nu_cap)
         nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * pore

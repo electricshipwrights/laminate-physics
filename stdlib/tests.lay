@@ -568,8 +568,8 @@ kernel def std34_sdf_thin_helpers(
   ((idx1, w), ((inside, skip), (sOff, (sDist, op))))
 }
 
-// `@grad` Spalart-Allmaras (1994) + DES-97 (1997) + Miles-Howard / Devolder (2017) buoyancy-damped
-// vorticity production & positivity-preserving Patankar-implicit eddy-viscosity update
+// `@grad` Spalart-Allmaras (1994) + DES-97 (1997) + Devolder (2017) buoyancy-damped
+// vorticity production & unconditionally positive M-matrix Patankar-implicit eddy-viscosity update
 // (`saBuoyVortMag`, `saDesStepCell`).
 @grad
 kernel def std35_sa_des_step(
@@ -579,10 +579,10 @@ kernel def std35_sa_des_step(
   p3:    ((F64, F64), (F64, F64)),
 ): (F64, F64) = {
   val ((nuT, nuMol), (dAlphaDz, invRhoC)) = p1
-  val ((diffNu, advNu), (fsDamp, dVol2)) = p2
-  val ((dt, wallNuT), (nuCap, _)) = p3
+  val ((transPos, transDiag), (fsDamp, dVol2)) = p2
+  val ((dt, wallNuT), (nuCap, dDes2)) = p3
   (
     saBuoyVortMag(gradU, dAlphaDz, invRhoC),
-    saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, diffNu, advNu, fsDamp, dVol2, dt, wallNuT, nuCap),
+    saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsDamp, dDes2, dVol2, dt, wallNuT, nuCap),
   )
 }

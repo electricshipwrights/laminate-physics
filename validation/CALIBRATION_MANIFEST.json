@@ -35,20 +35,25 @@
     },
     {
       "id": "spalart_allmaras_1994",
-      "model": "Spalart-Allmaras (1994) one-equation eddy-viscosity turbulence closure (attached-flow baseline)",
+      "model": "Spalart-Allmaras (1994) + DES-97 (1997) + Devolder (2017) buoyancy-damped one-equation eddy-viscosity turbulence closure",
       "files": ["stdlib/turbulence.lam", "lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam"],
       "constants": {
         "cb1": 0.1355,
         "cb2": 0.622,
         "sigma": 0.6666666667,
         "kappa": 0.41,
+        "cw1": 3.2391,
         "cw2": 0.3,
         "cw3": 2.0,
-        "cv1": 7.1
+        "cv1": 7.1,
+        "ct3": 1.2,
+        "ct4": 0.5,
+        "C_DES": 0.65,
+        "sigma_t": 0.85
       },
       "origin": "published_literature",
-      "citation": "Spalart & Allmaras (1994), A One-Equation Turbulence Model for Aerodynamic Flows, La Recherche Aerospatiale 1:5-21.",
-      "laminate_tuning": "Exact published SA constants with Egorov free-surface damping (0.5 * dx^2 in interfoam.lam, 0.125 index-space in uniform seakeeping.lam).",
+      "citation": "Spalart & Allmaras (1994), A One-Equation Turbulence Model for Aerodynamic Flows, La Recherche Aerospatiale 1:5-21; Spalart, Jou, Strelets & Allmaras (1997), First AFOSR International Conference on DNS/LES; Devolder, Rauwoens & Troch (2017), Coastal Engineering 125.",
+      "laminate_tuning": "Exact published SA-94 / DES-97 / Devolder-2017 literature constants with Egorov free-surface damping (0.5 * dx^2 in interfoam.lam, 0.125 index-space in uniform seakeeping.lam).",
       "informed_by_datasets": ["journee_1992_wigley.json", "hummingbird_openfoam.json"]
     },
     {

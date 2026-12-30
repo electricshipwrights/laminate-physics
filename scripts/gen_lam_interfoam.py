@@ -367,7 +367,7 @@ def vreman_ratio_if_py(du_d):
     return math.sqrt(bb / aa + 1e-24) * 0.07225
 
 
-def sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, inv_rho_c, diff_nu, adv_nu, fs_damp, d_vol2, dt, wall_nu_t, nu_cap):
+def sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, inv_rho_c, trans_pos, trans_diag, fs_damp, d_des2, d_vol2, dt, wall_nu_t, nu_cap):
     w1 = (du_d[1][0] - du_d[0][1]) ** 2
     w2 = (du_d[2][0] - du_d[0][2]) ** 2
     w3 = (du_d[2][1] - du_d[1][2]) ** 2
@@ -375,12 +375,13 @@ def sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, inv_rho_c, diff_nu, adv_
     n2_buoy = (9.81 * 998.8 * inv_rho_c) * max(0.0, -d_alpha_dz)
     om2_eff = max(0.0, om2 - n2_buoy / 0.85)
     om_mag = math.sqrt(om2_eff + 1e-12)
-    chi = max(0.0, nu_t) / max(nu_mol, 1e-12)
+    nu_p = max(0.0, nu_t)
+    chi = nu_p / max(nu_mol, 1e-12)
     ft2 = 1.2 * math.exp(-0.5 * min(chi * chi, 50.0))
     prod_rate = 0.1355 * (1.0 - ft2) * om_mag * fs_damp
-    dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_vol2, 1e-12)) * max(0.0, nu_t)
-    nu_raw = (nu_t + dt * (max(0.0, prod_rate) * nu_t + 1.5 * diff_nu - adv_nu)) / (
-        1.0 + dt * (max(0.0, -prod_rate) + dest_rate)
+    dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_des2, 1e-12)) * nu_p
+    nu_raw = (nu_p + dt * (max(0.0, prod_rate) * nu_p + max(0.0, trans_pos))) / (
+        1.0 + dt * (max(0.0, -prod_rate) + dest_rate + max(0.0, trans_diag))
     )
     s2_v = (
         2.0 * (du_d[0][0] ** 2 + du_d[1][1] ** 2 + du_d[2][2] ** 2)
@@ -434,11 +435,11 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         wall_m = [ns_c - op_m[ax] for ax in range(3)]
         wall_p = [ns_c - op_p[ax] for ax in range(3)]
 
-        # Central velocity gradients & Favre-averaged Patankar harmonic SA diffusion/advection
+        # Central velocity gradients & M-matrix Patankar-implicit Favre SA diffusion/advection
         du_d = []  # du_d[ax] = (du/dx_ax, dv/dx_ax, dw/dx_ax)
         grad_a_sq = 0.0
-        diff_nu = 0.0
-        adv_nu = 0.0
+        trans_pos = 0.0
+        trans_diag = 0.0
         d_alpha_dz = 0.0
         mu_eff_sa = mu_of(alpha) + rho_c * nu_t
         for ax in range(3):
@@ -453,12 +454,15 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             nu_p = cp[ax][1] if op_p[ax] > 0.5 else nu_t
             mu_eff_m = (mu_of(a_m) + rho_of(a_m) * nu_m) if op_m[ax] > 0.5 else mu_eff_sa
             mu_eff_p = (mu_of(a_p) + rho_of(a_p) * nu_p) if op_p[ax] > 0.5 else mu_eff_sa
-            diff_nu += (harm_mean_py(mu_eff_sa, mu_eff_p) * (nu_p - nu_t) - harm_mean_py(mu_eff_m, mu_eff_sa) * (nu_t - nu_m)) * (inv_dx2 / rho_c)
+            g_m = (1.5 * harm_mean_py(mu_eff_m, mu_eff_sa) * (inv_dx2 / rho_c)) if op_m[ax] > 0.5 else 0.0
+            g_p = (1.5 * harm_mean_py(mu_eff_sa, mu_eff_p) * (inv_dx2 / rho_c)) if op_p[ax] > 0.5 else 0.0
             va = vel_c[ax]
             a_upw = a_m if va >= 0.0 else a_p
             w_adv_rho = min(rho_of(a_upw) / rho_c, 1.0)
-            dnu_upw = (nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)
-            adv_nu += dnu_upw * (va * inv_dx * w_adv_rho)
+            a_rate = (op_m[ax] if va >= 0.0 else op_p[ax]) * (abs(va) * inv_dx * w_adv_rho)
+            nu_upw = nu_m if va >= 0.0 else nu_p
+            trans_pos += g_m * nu_m + g_p * nu_p + a_rate * nu_upw
+            trans_diag += g_m + g_p + a_rate
 
             vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
             vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
@@ -472,7 +476,7 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
-        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, diff_nu, adv_nu, fs_damp, dx * dx, dt, 0.0, nu_cap) * fl
+        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, 0.0, nu_cap) * fl
 
         # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + Spalding wall shear + upwind advection
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
@@ -539,7 +543,7 @@ def oracle_if2_mom_sa_visc(grid, dims, cfg):
         wall_m = [ns_c - op_m[ax] for ax in range(3)]
         wall_p = [ns_c - op_p[ax] for ax in range(3)]
         du_d = []
-        grad_a_sq = diff_nu = adv_nu = d_alpha_dz = 0.0
+        grad_a_sq = trans_pos = trans_diag = d_alpha_dz = 0.0
         mu_eff_sa = mu_of(alpha) + rho_c * nu_t
         for ax in range(3):
             a_m = cm[ax][0] if op_m[ax] > 0.5 else alpha
@@ -552,19 +556,22 @@ def oracle_if2_mom_sa_visc(grid, dims, cfg):
             nu_p = cp[ax][1] if op_p[ax] > 0.5 else nu_t
             mu_eff_m = (mu_of(a_m) + rho_of(a_m) * nu_m) if op_m[ax] > 0.5 else mu_eff_sa
             mu_eff_p = (mu_of(a_p) + rho_of(a_p) * nu_p) if op_p[ax] > 0.5 else mu_eff_sa
-            diff_nu += (harm_mean_py(mu_eff_sa, mu_eff_p) * (nu_p - nu_t) - harm_mean_py(mu_eff_m, mu_eff_sa) * (nu_t - nu_m)) * (inv_dx2 / rho_c)
+            g_m = (1.5 * harm_mean_py(mu_eff_m, mu_eff_sa) * (inv_dx2 / rho_c)) if op_m[ax] > 0.5 else 0.0
+            g_p = (1.5 * harm_mean_py(mu_eff_sa, mu_eff_p) * (inv_dx2 / rho_c)) if op_p[ax] > 0.5 else 0.0
             va = vel_c[ax]
             a_upw = a_m if va >= 0.0 else a_p
             w_adv_rho = min(rho_of(a_upw) / rho_c, 1.0)
-            dnu_upw = (nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)
-            adv_nu += dnu_upw * (va * inv_dx * w_adv_rho)
+            a_rate = (op_m[ax] if va >= 0.0 else op_p[ax]) * (abs(va) * inv_dx * w_adv_rho)
+            nu_upw = nu_m if va >= 0.0 else nu_p
+            trans_pos += g_m * nu_m + g_p * nu_p + a_rate * nu_upw
+            trans_diag += g_m + g_p + a_rate
             vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
             vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
             du_d.append(tuple(((vp_vec[ci] if op_p[ax] > 0.5 else vel_c[ci]) - (vm_vec[ci] if op_m[ax] > 0.5 else vel_c[ci])) * inv_2dx for ci in range(3)))
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
-        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, diff_nu, adv_nu, fs_damp, dx * dx, dt, 0.0, nu_cap) * fl
+        nu_new = sa_des_step_cell_py(nu_t, nu_mol, du_d, d_alpha_dz, 1.0 / rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, 0.0, nu_cap) * fl
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * (cm[ax][1] + vof_air_stab_nu_py(cm[ax][0], (cm[ax][4], cm[ax][5], cm[ax][6]), dx))) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * (cp[ax][1] + vof_air_stab_nu_py(cp[ax][0], (cp[ax][4], cp[ax][5], cp[ax][6]), dx))) for ax in range(3)]
@@ -2362,7 +2369,7 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         phi2_p = [cp2[ax][4] for ax in range(3)]
         n_hat, d_area, u_m_eff, u_p_eff, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
 
-        da_sq = diff_nu = adv_nu = d_alpha_dz = 0.0
+        da_sq = trans_pos = trans_diag = d_alpha_dz = 0.0
         inv_rho_c = 1.0 / rho_c
         mu_eff_sa = mu_of(alpha) + rho_c * nu_t
         g_rows = []
@@ -2381,11 +2388,15 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
             nu_p = lerp_py(nu_t, cp1[ax][1], op_p)
             mu_eff_m = (mu_of(a_m) + rho_of(a_m) * nu_m) if op_m > 0.0 else mu_eff_sa
             mu_eff_p = (mu_of(a_p) + rho_of(a_p) * nu_p) if op_p > 0.0 else mu_eff_sa
-            diff_nu += (harm_mean_py(mu_eff_sa, mu_eff_p) * (nu_p - nu_t) - harm_mean_py(mu_eff_m, mu_eff_sa) * (nu_t - nu_m)) * (inv_dx2 * inv_rho_c)
+            g_m = op_m * 1.5 * harm_mean_py(mu_eff_m, mu_eff_sa) * (inv_dx2 * inv_rho_c)
+            g_p = op_p * 1.5 * harm_mean_py(mu_eff_sa, mu_eff_p) * (inv_dx2 * inv_rho_c)
             va = vel_c[ax]
             a_upw = a_m if va >= 0.0 else a_p
             w_adv_rho = min(rho_of(a_upw) * inv_rho_c, 1.0)
-            adv_nu += ((nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)) * (va * inv_dx * w_adv_rho)
+            a_rate = (op_m if va >= 0.0 else op_p) * (abs(va) * inv_dx * w_adv_rho)
+            nu_upw = nu_m if va >= 0.0 else nu_p
+            trans_pos += g_m * nu_m + g_p * nu_p + a_rate * nu_upw
+            trans_diag += g_m + g_p + a_rate
             v_m = u_m_eff[ax] if (op_m > 0.0 or cut_m) else vel_c
             v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
@@ -2396,7 +2407,7 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
 
         u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
-        nu_new = sa_des_step_cell_py(nu_t, nu_mol, g_rows, d_alpha_dz, inv_rho_c, diff_nu, adv_nu, fs_damp, dx * dx, dt, nu_t_wall, nu_cap)
+        nu_new = sa_des_step_cell_py(nu_t, nu_mol, g_rows, d_alpha_dz, inv_rho_c, trans_pos, trans_diag, fs_damp, dx * dx, dx * dx, dt, nu_t_wall, nu_cap)
 
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
         adv_tot, vd_tot, wf_tot, diag_muf = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
