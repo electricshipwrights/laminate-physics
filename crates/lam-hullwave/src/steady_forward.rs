@@ -683,6 +683,30 @@ impl HullwaveForwardSolver {
                 best_conv = Some((outer, rms_outer, u.clone()));
                 break;
             }
+            // Refresh attitude Jacobian C_inv after live waterplane mask & transom dry_frac
+            // update (and after convergence check), then re-precondition the 2-DOF update f.
+            if free_2dof && outer > 0 {
+                let phi_s_cur: Vec<f64> = u[nf..2 * nf].iter().map(|&v| v * u_spd).collect();
+                let z_cur = u[2 * nf];
+                let th_cur = u[2 * nf + 1] / l_th;
+                c_inv = compute_attitude_c_inv(
+                    &mut ws,
+                    &u[..nf],
+                    &phi_s_cur,
+                    z_cur,
+                    th_cur,
+                    dz_top,
+                    rho_g,
+                    a_wp,
+                    i_l,
+                    l_th,
+                    true,
+                )?;
+                let rb0 = r[2 * nf];
+                let rb1 = r[2 * nf + 1];
+                f[2 * nf] = -(c_inv[0][0] * rb0 + c_inv[0][1] * rb1);
+                f[2 * nf + 1] = -(c_inv[1][0] * rb0 + c_inv[1][1] * rb1);
+            }
 
             // Inner Anderson with frozen waterplane active set
             let mut best = (rms_outer, u.clone());

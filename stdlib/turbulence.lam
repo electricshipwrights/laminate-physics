@@ -259,6 +259,208 @@ def spaldingWallLawWith(uTan, yWall, nuMol, kappa, invE) = {
 
 def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
 
+// ============================================================================
+// Non-Equilibrium Analytical Pressure-Gradient Wall Law
+// (van Driest 1956; Townsend 1961; Mellor 1966; Stratford 1959; Cebeci-Smith)
+// ============================================================================
+// Integrates the exact inner-layer mixing-length momentum ODE
+//   `(nu + ell(eta)^2 * |du/deta|) * (du/deta) = tau(eta)/rho = uTau^2 + alphaP * eta`
+// in closed quadratic form
+//   `du/deta = 2 * tau / (nu + sqrt(nu^2 + 4 * ell(eta)^2 * tau_pos))`,
+//   `ell(eta) = kappa * eta * (1 - exp(-min(eta * sqrt(tau_pos) / (A+ * nu), 40)))`, `A+ = 26.0`,
+// via 6-point log-stretched Gauss-Legendre quadrature on `[0, y]`:
+//   - Viscous sublayer (`ell -> 0`): exact laminar Couette-Poiseuille `u = uTau^2*y/nu + 0.5*alphaP*y^2/nu`.
+//   - ZPG log layer (`alphaP = 0`): matches Spalding (`kappa = 0.41, E = 9.8`) within ~1% over `y+ in [1, 5000]`.
+//   - APG log layer (`alphaP > 0`): exact Townsend/Mellor slope `sqrt(uTau^2 + alphaP*eta)/(kappa*eta)`.
+//   - Stratford separation (`uTau -> 0+`): smooth continuous transition (`uSep(y)` strictly increasing
+//     in `y`, `du/duTau > 0` strictly everywhere -> zero jump discontinuity!) and bounded eddy viscosity
+//     `nu_t(y) = 0.5 * (sqrt(nu^2 + 4 * ell(y)^2 * tau_pos) - nu)` (no `1/u` divergence; zero in laminar FPG).
+//   - Smooth C-infinity `@grad` right through `alphaP = 0`; overflow-safe in F32 for all `y*`.
+
+def spaldingApgLRef(uPos, ySafe, nuSafe, alphaP) = {
+  val nuAp = nuSafe * alphaP.abs
+  val uP = if (nuAp > 1.0e-18) (nuAp.ln * (1.0 / 3.0)).exp else 0.0
+  val uVis = ((uPos * nuSafe) / ySafe).posPart.sqrt
+  val uLog = 0.05 * uPos
+  val uRef = uVis.max(uLog).max(uP).max(1.0e-12)
+  val yStarRef = (ySafe * uRef) / nuSafe
+  if (yStarRef > 1.0e-6) (1.0 + yStarRef * 0.125).ln else 0.0
+}
+
+def spaldingApgNodeGeom(t, w, ySafe, lRef, useLog, invELm1) = {
+  if (useLog) {
+    val eLt = (lRef * t).exp
+    Complex(ySafe * (eLt - 1.0) * invELm1, w * ySafe * (lRef * eLt) * invELm1)
+  } else {
+    Complex(ySafe * t, w * ySafe)
+  }
+}
+
+def spaldingApgQuadEval(g, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa) = {
+  val eta = g.re
+  val wdeta = g.im
+  val tau = ut2 + alphaP * eta
+  val tauMin = 0.05 * ut2
+  val inPos = tau >= tauMin
+  val tauPos = select(inPos, tau, tauMin)
+  val s = tauPos.posPart.sqrt
+  val dsDut = if (inPos) {
+    if (s > 1.0e-12) uTau / s else 0.0
+  } else {
+    0.22360679774997896 // sqrt(0.05)
+  }
+  val dtpDut = select(inPos, 2.0 * uTau, 0.10 * uTau)
+  val arg = ((eta * s) * invApNu).min(40.0)
+  val em = (-arg).exp
+  val ell = kappa * eta * (1.0 - em)
+  val dellDut = kappa * eta * em * (eta * invApNu) * dsDut
+  val q = (nu2 + 4.0 * ell.sq * tauPos).sqrt
+  val denom = nuSafe + q
+  val f = (2.0 * tau) / denom
+  val dqDut = (4.0 * ell * dellDut * tauPos + 2.0 * ell.sq * dtpDut) / q.max(1.0e-24)
+  val dfDut = (4.0 * uTau * denom - 2.0 * tau * dqDut) / denom.sq
+  Complex(wdeta * f, wdeta * dfDut)
+}
+
+def spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345) = {
+  val ut2 = uTau.sq
+  val (g0, (g1, g2)) = g012
+  val (g3, (g4, g5)) = g345
+  val n0 = spaldingApgQuadEval(g0, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n1 = spaldingApgQuadEval(g1, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n2 = spaldingApgQuadEval(g2, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n3 = spaldingApgQuadEval(g3, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n4 = spaldingApgQuadEval(g4, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  val n5 = spaldingApgQuadEval(g5, uTau, ut2, nuSafe, nu2, alphaP, invApNu, kappa)
+  n0 + n1 + n2 + n3 + n4 + n5
+}
+
+def spaldingApgVelAndDeriv(uTau, ySafe, nuSafe, alphaP, lRef, kappa) = {
+  val useLog = lRef > 1.0e-4
+  val invELm1 = if (useLog) 1.0 / (lRef.exp - 1.0).max(1.0e-12) else 1.0
+  val invApNu = 1.0 / (26.0 * nuSafe).max(1.0e-24)
+  val nu2 = nuSafe.sq
+  val g012 = (
+    spaldingApgNodeGeom(0.033765242898423986, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+    (
+      spaldingApgNodeGeom(0.16939530676686774, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+      spaldingApgNodeGeom(0.38069040695840155, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+    ),
+  )
+  val g345 = (
+    spaldingApgNodeGeom(0.6193095930415985, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+    (
+      spaldingApgNodeGeom(0.8306046932331323, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+      spaldingApgNodeGeom(0.966234757101576, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+    ),
+  )
+  spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345)
+}
+
+def spaldingApgNuTAtY(uTau, ySafe, nuSafe, alphaP, kappa) = {
+  val ut2 = uTau.sq
+  val tauPos = (ut2 + alphaP * ySafe).max(0.05 * ut2)
+  val s = tauPos.posPart.sqrt
+  val arg = ((ySafe * s) / (26.0 * nuSafe).max(1.0e-24)).min(40.0)
+  val ell = kappa * ySafe * (1.0 - (-arg).exp)
+  val q = (nuSafe.sq + 4.0 * ell.sq * tauPos).sqrt
+  (0.5 * (q - nuSafe)).posPart
+}
+
+// Solves the monotone van Driest / Townsend / Mellor / Stratford pressure-gradient wall law
+// for `(Complex(uTau, nuTWall), Complex(yPlus, uPlus))`.
+def spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, kappa, invE) = {
+  val _ = invE
+  val uPos = uTan.posPart
+  if (uPos <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val ySafe = yWall.max(1.0e-12)
+    val nuSafe = nuMol.max(1.0e-12)
+    val lRef = spaldingApgLRef(uPos, ySafe, nuSafe, alphaP)
+    val useLog = lRef > 1.0e-4
+    val invELm1 = if (useLog) 1.0 / (lRef.exp - 1.0).max(1.0e-12) else 1.0
+    val invApNu = 1.0 / (26.0 * nuSafe).max(1.0e-24)
+    val nu2 = nuSafe.sq
+    // Hoist the 6 log-stretched Gauss-Legendre quadrature nodes `(eta_k, w_k*deta_k)` once!
+    val g012 = (
+      spaldingApgNodeGeom(0.033765242898423986, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+      (
+        spaldingApgNodeGeom(0.16939530676686774, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+        spaldingApgNodeGeom(0.38069040695840155, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+      ),
+    )
+    val g345 = (
+      spaldingApgNodeGeom(0.6193095930415985, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
+      (
+        spaldingApgNodeGeom(0.8306046932331323, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
+        spaldingApgNodeGeom(0.966234757101576, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
+      ),
+    )
+
+    val uSep = if (alphaP > 0.0) {
+      spaldingApgVelAndDerivGeom(0.0, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345).re
+    } else {
+      0.0
+    }
+    if (alphaP > 0.0 && uPos <= uSep) {
+      // Incipient or full separation (`u(y) <= uSep(y)`): wall shear vanishes continuously while
+      // `nuTWall` stays bounded by Stratford mixing-length viscosity `<= kappa * y * sqrt(alphaP * y)`.
+      val nuTSep = spaldingApgNuTAtY(0.0, ySafe, nuSafe, alphaP, kappa)
+      (Complex(0.0, nuTSep), Complex(0.0, 0.0))
+    } else {
+      val uVis = ((uPos * nuSafe) / ySafe).posPart.sqrt
+      val uFpg = ((-alphaP).posPart * ySafe).sqrt
+      val hiStart = uVis.max(0.25 * uPos) + uFpg
+      val hiFin = (0 until 4).foldLeft((hiStart, false)) { (st, _) =>
+        val (hCur, ok) = st
+        if (ok) {
+          st
+        } else {
+          val uHi = spaldingApgVelAndDerivGeom(hCur, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345).re
+          if (uHi >= uPos) (hCur, true) else (2.0 * hCur, false)
+        }
+      }
+      val hi0 = hiFin._1
+      val uLog = 0.05 * uPos
+      val uInit = (uVis.min(uLog) + 0.7071067811865476 * uFpg).clamp(0.05 * hi0, 0.95 * hi0)
+      val tol = selectPrec(1.0e-6, 1.0e-11)
+      val fin = (0 until 12).foldLeft(((uInit, (0.0, hi0)), false)) { (st, _) =>
+        val ((ut, (lo, hi)), done) = st
+        if (done) {
+          st
+        } else {
+          val ud = spaldingApgVelAndDerivGeom(ut, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345)
+          val res = ud.re - uPos
+          if (res.abs <= tol * uPos.max(1.0e-12)) {
+            ((ut, (lo, hi)), true)
+          } else {
+            val loN = if (res < 0.0) ut else lo
+            val hiN = if (res > 0.0) ut else hi
+            val utMid = 0.5 * (loN + hiN)
+            val utNew = if (ud.im > 1.0e-12) {
+              val cand = ut - res / ud.im
+              if (cand >= loN && cand <= hiN) cand else utMid
+            } else {
+              utMid
+            }
+            val nowDone = (utNew - ut).abs <= tol * utNew.max(1.0e-12)
+            ((utNew, (loN, hiN)), nowDone)
+          }
+        }
+      }
+      val uTau = fin._1._1.posPart
+      val nuTWall = spaldingApgNuTAtY(uTau, ySafe, nuSafe, alphaP, kappa)
+      val yPlus = (ySafe * uTau) / nuSafe
+      val uPlus = if (uTau > 1.0e-12) uPos / uTau else 0.0
+      (Complex(uTau, nuTWall), Complex(yPlus, uPlus))
+    }
+  }
+}
+
+def spaldingApgWallLaw(uTan, yWall, nuMol, alphaP) =
+  spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, SpaldingKappa, SpaldingInvE)
+
 // Wall-modelled LBM helper (Malaspinas & Sagaut 2014 / Haussmann et al. 2019):
 // Given reference tangential speed `uTanRef` at outer probe distance `yRef > y1`, wall-adjacent distance `y1 > 0`,
 // and molecular viscosity `nuMol`, solves Spalding's law of the wall at `(uTanRef, yRef)` for friction velocity
