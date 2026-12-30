@@ -4,7 +4,7 @@ A collection of 3D marine hydrodynamics and CFD solvers written in [Laminate](ht
 
 Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Swift 6 bindings.
 
-- **[Rust CLI (`lamx`) & TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — unified cross-platform Rust CLI (11 crates), 41 single-process `workflow.toml` ops, canonical artifacts, headless `lam-render` visualization (PNG, APNG, storyboards, `.vtr`, Surface Nets), and 11 native Rust validation runners (`lamx validate`)
+- **[Rust CLI (`lamx`) & TOML workflows](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([CLI crate](crates/lamx/)) — unified cross-platform Rust CLI (11 crates), 41 single-process `workflow.toml` ops, canonical artifacts, headless `lam-render` visualization (PNG, APNG, storyboards, `.vtr`, Surface Nets), live remote HTML/SSE viewer (`lamx serve` & `--serve` over Tailscale/SSH), and 11 native Rust validation runners (`lamx validate`)
 - **[Unified hydrodynamic solver architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** ([`docs/hydro-architecture.html`](docs/hydro-architecture.html)) — shared `stdlib` core across `lam_hullwave`, `lam_interfoam`, and `lam_seakeeping`, Stage-2 hybrid stretched VOF kernels, and zero-translation HullWave→VOF warm-start
 - **[Solver feature matrix](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry inputs, degrees of freedom, differentiability, validation status, and run times
 - **[Validation suite](validation/README.md)** ([web](https://electricshipwrights.github.io/laminate-physics/validation.html)) — ASME V&V 20 code/solution verification, 4-tier Validation Hierarchies & PIRT tables ([`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md)), and towing-tank / wind-tunnel benchmarks
@@ -113,7 +113,7 @@ python3 scripts/check_all.py --backend c --grad --target-swift
 
 ### 3. Run the unified Rust CLI (`lamx`) & workflows
 
-All preferred solvers, CAD import (STEP/IGES/3DM), SDF baking, `@grad` optimization loops (`hullwave.opt`, `seakeeping.fsi_opt`), multi-fidelity HullWave→VOF warm-start (`seakeeping.multifidelity`), headless CFD/wave rendering (`lam-render`: PNG, APNG, storyboards, `.vtr`, `render.sequence`, `view play`), and 11 native Rust validation suites are packaged in one Bazel-built Rust binary (`//crates/lamx:lamx`, 11 workspace crates, 41 `workflow.toml` ops; see the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html)):
+All preferred solvers, CAD import (STEP/IGES/3DM), SDF baking, `@grad` optimization loops (`hullwave.opt`, `seakeeping.fsi_opt`), multi-fidelity HullWave→VOF warm-start (`seakeeping.multifidelity`), headless CFD/wave rendering (`lam-render`: PNG, APNG, storyboards, `.vtr`, `render.sequence`, `view play`), a live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` for Tailscale/SSH with side-by-side compare & `@grad` adjoint mode), and 11 native Rust validation suites are packaged in one Bazel-built Rust binary (`//crates/lamx:lamx`, 11 workspace crates, 41 `workflow.toml` ops; see the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html)):
 
 ```bash
 # Build or install standalone `lamx` onto $PATH (+ optional agent skill)
@@ -129,8 +129,9 @@ lamx skill
 # Run native Rust validation suites (7 suites, live Metal GPU parity)
 lamx validate all --tier fast --bench-gpu
 
-# Render CFD / free-surface visualizations and preview snapshot sequences
+# Render CFD / free-surface visualizations, serve live runs over Tailscale/SSH, or preview in Lam Studio
 lamx render --help
+lamx serve --help
 lamx view play --help
 
 # Run the full Rust crate test suite

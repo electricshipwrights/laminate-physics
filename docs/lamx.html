@@ -338,12 +338,13 @@ footer.band {
 <header class="band">
   <div class="wrap">
     <h1><code>lamx</code> &amp; Single-Process Rust Workflows</h1>
-    <p class="lead">A cross-platform Rust CLI and declarative <code>workflow.toml</code> runner for Laminate Physics — driving CAD import, hydrostatics, nonlinear wave drag, hydrofoil &amp; propeller VLM, 6-DOF seakeeping, viscous CFD, and headless 3D/2D visualization &amp; irregular-sea animation from one standalone binary backed by Apple Metal GPU and ISO C99 CPU kernels.</p>
+    <p class="lead">A cross-platform Rust CLI and declarative <code>workflow.toml</code> runner for Laminate Physics — driving CAD import, hydrostatics, nonlinear wave drag, hydrofoil &amp; propeller VLM, 6-DOF seakeeping, viscous CFD, headless 3D/2D rendering &amp; animation, and a live remote HTML/SSE viewer (<code>lamx serve</code> &amp; <code>--serve</code>) from one standalone binary backed by Apple Metal GPU and ISO C99 CPU kernels.</p>
     <nav class="links" aria-label="Sections">
       <a href="#overview">Overview</a>
       <a href="#architecture">Architecture</a>
       <a href="#workflows">How workflows run</a>
       <a href="#viz">Visualization &amp; video</a>
+      <a href="#serve">Remote live viewer</a>
       <a href="#recipes">End-to-end recipes</a>
       <a href="#ops">All 41 workflow ops</a>
       <a href="#validate">Validation runners</a>
@@ -432,20 +433,20 @@ footer.band {
         <text x="578" y="190" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-seakeeping &amp; lam-cfd</text>
         <text x="578" y="207" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Strip RAO, JONSWAP, LES, InterFoam</text>
         <text x="578" y="228" fill="#6ee7b7" font-family="monospace" font-size="12.5">lam-render &amp; lam-validate</text>
-        <text x="578" y="245" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Raymarch/APNG/slices &amp; scorecards</text>
+        <text x="578" y="245" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Raymarch/JPEG/APNG &amp; scorecards</text>
 
         <line x1="810" y1="150" x2="854" y2="150" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
 
         <rect x="858" y="22" width="210" height="256" rx="12" fill="#0b1320" stroke="#0284c7" stroke-width="2"/>
-        <text x="874" y="50" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="700">4. lamx CLI &amp; STUDIO</text>
+        <text x="874" y="50" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="700">4. lamx CLI &amp; VIEWERS</text>
         <text x="874" y="78" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx run workflow.toml</text>
-        <text x="874" y="95" fill="#94a3b8" font-family="sans-serif" font-size="11.5">In-memory $step_id runner</text>
+        <text x="874" y="95" fill="#94a3b8" font-family="sans-serif" font-size="11.5">In-memory $step_id + --serve</text>
         <text x="874" y="120" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx render | &lt;domain&gt;</text>
         <text x="874" y="137" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Headless PNG/APNG/VTR + CLI</text>
         <text x="874" y="162" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx guide | schema</text>
         <text x="874" y="179" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Self-describing JSON Schemas</text>
-        <text x="874" y="204" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx skill | doctor</text>
-        <text x="874" y="221" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Embedded SKILL.md &amp; diagnostics</text>
+        <text x="874" y="204" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx serve | --serve</text>
+        <text x="874" y="221" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Remote HTML/SSE (Tailscale/SSH)</text>
         <text x="874" y="246" fill="#f8fafc" font-family="monospace" font-size="12.5">lamx view &lt;mesh|sdf|plot&gt;</text>
         <text x="874" y="263" fill="#94a3b8" font-family="sans-serif" font-size="11.5">Optional Unix socket to Studio</text>
       </svg>
@@ -467,7 +468,7 @@ footer.band {
       <pre><code># 1. Diagnose backend, $PATH install &amp; discover capabilities
 lamx doctor
 lamx list
-lamx guide workflow        # or: cad | hull | sdf | hydro | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | view
+lamx guide workflow        # or: cad | hull | sdf | hydro | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | serve | view
 lamx schema workflow       # emits JSON Schema for workflow.toml
 
 # 2. Validate syntax + $step_id types in &lt;5 ms (no kernel runs)
@@ -513,6 +514,37 @@ TOML</code></pre>
         <div class="eyebrow">Live Playback &amp; ParaView</div>
         <h3><code>lamx view</code> &amp; <code>.vtr</code> Export</h3>
         <p>On macOS, <code>lamx view sdf hull.sdf --wave wake.wave.json</code> streams hulls and wave heightfields to <code>Lam Studio</code> over Unix sockets, and <code>lamx view play hull.sdf --waves-dir snaps/ --fps 15</code> plays back saved CFD wave sequences live with interactive orbiting. On any platform, ParaView XML RectilinearGrid <code>.vtr</code> and Surface Nets <code>.stl</code> exports open natively in ParaView or Blender.</p>
+      </div>
+    </div>
+
+    <div class="two" id="serve" style="margin-top: 32px; padding-top: 28px; border-top: 1px solid var(--line);">
+      <div>
+        <h3>Remote HTML + SSE Live Viewer (<code>lamx serve</code> &amp; <code>--serve</code>)</h3>
+        <p>Watch live unsteady CFD simulations, <code>@grad</code> hull optimizations, and finished artifacts from any browser over <strong>Tailscale</strong> (<code>--tailscale</code> / <code>--serve-tailscale</code>, binding directly to the host's Tailnet IPv4 and printing its MagicDNS URL) or an <strong>SSH port-forward</strong> (loopback <code>127.0.0.1:8765</code>) — zero external dependencies, pure Rust HTTP/1.1 + Server-Sent Events.</p>
+        <p><strong>Two modes:</strong> run standalone <code>lamx serve &lt;dir|artifact&gt;</code> on any snapshots directory, workflow output directory, single artifact (<code>.sdf</code>, <code>.field.json</code>, <code>.wave.json</code>, <code>.table.json</code>, <code>.png</code>), or pair of hulls (<code>--compare</code>); or attach <code>--serve</code> directly to <code>seakeeping tank</code>, <code>interfoam {tank,dambreak}</code>, <code>hullwave opt</code>, or <code>lamx run &lt;workflow.toml&gt;</code> to stream frames, bounded 16-frame 3D volume slices, forces, and live morphed bricks straight from memory with zero disk snapshot overhead (add <code>--serve-hold</code> to keep inspecting after completion).</p>
+        <p><strong>Interactive browser UI:</strong> cached GPU/CPU <code>SdfRenderSession</code> 3D orbit with progressive half-res JPEG drag and full-res settle, lookahead-prefetched timeline playback with FPS selector (<code>5..30 fps</code>), synchronized side-by-side <strong>Compare</strong> tab, <strong><code>@grad</code> adjoint sensitivity</strong> heatmap mode (<code>mode=adjoint</code> with gain slider), and a linked <strong>Plots</strong> tab displaying live <code>Fx</code>/<code>Fz</code>/<code>My</code>/<code>CFL</code> and heave/pitch telemetry where clicking any point jumps the 3D/slice/wave playhead.</p>
+      </div>
+      <div>
+        <h3>Tailscale, SSH &amp; In-Process Streaming</h3>
+        <pre><code># 1. Standalone viewer over SSH tunnel (binds 127.0.0.1:8765)
+lamx serve /tmp/study/snaps --brick /tmp/study/wigley.sdf
+# On laptop: ssh -L 8765:localhost:8765 remote-host  -&gt;  http://localhost:8765
+
+# 2. Standalone viewer bound directly to Tailscale + side-by-side hull compare
+lamx serve /tmp/study/snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
+lamx serve baseline.sdf --compare optimized.sdf --tailscale
+
+# 3. In-process live CFD streaming (zero disk snapshots; keep open on finish)
+lamx seakeeping tank --brick wigley.sdf --stretched --free-heave-pitch \
+  --steps 400 --frame-every 4 --serve --serve-tailscale --serve-hold
+
+# 4. Live @grad hull optimization (baseline vs optimized + adjoint heatmap + drag plot)
+lamx hullwave opt wigley.sdf --speed 1.8 --free-2dof --max-iters 12 \
+  --serve --serve-tailscale --serve-hold
+
+# 5. Live multi-step workflow.toml streaming + built-in CLI guide
+lamx run study.workflow.toml --serve --serve-tailscale --serve-hold
+lamx guide serve</code></pre>
       </div>
     </div>
   </div>
@@ -800,6 +832,13 @@ lamx --json render slice marin.field.json --field alpha --axis y --coord 0.0 -o 
 lamx --json render sequence tow_snaps --brick hull_sdf --layout split --slice-field u_mag --apng tow_vel.apng --storyboard tow_vel_sb.png
 lamx view sdf hull_sdf --wave hw_wake.wave.json --mode shaded --show-lines
 lamx view play hull_sdf --waves-dir tow_snaps --fps 15 --loops 2 --show-lines
+
+# Remote HTML + SSE live viewer (Tailscale / SSH tunnel, side-by-side compare &amp; in-process --serve)
+lamx serve tow_snaps --brick hull_sdf --tailscale --port 8765
+lamx serve hull_sdf --compare opt_sdf --tailscale
+lamx seakeeping tank --brick hull_sdf --stretched --free-heave-pitch --steps 200 --frame-every 4 --serve --serve-tailscale --serve-hold
+lamx hullwave opt hull_sdf --speed 1.8 --free-2dof --serve --serve-tailscale --serve-hold
+lamx run study.workflow.toml --serve --serve-tailscale --serve-hold
 
 # Native Rust validation &amp; scorecard suites (CPU + live Metal GPU parity)
 lamx validate list
@@ -1177,7 +1216,7 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><strong>SdfBrickArtifact (v2)</strong></td>
             <td><code>&lt;stem&gt;.{json,blocks.bin,pool.bin,coarse.bin}</code></td>
             <td><code>lamx schema sdf-meta</code></td>
-            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>view.{sdf,play}</code></td>
+            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>serve</code>, <code>view.{sdf,play}</code></td>
           </tr>
           <tr>
             <td><strong>VbsHullSpec</strong></td>
@@ -1201,25 +1240,25 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><strong>TableArtifact</strong></td>
             <td><code>.table.json</code> + optional <code>.csv</code></td>
             <td><code>lamx schema table</code></td>
-            <td>All polar &amp; time-series solvers &rarr; <code>self_prop.solve</code>, <code>view.plot</code>, notebooks &amp; validation scripts</td>
+            <td>All polar &amp; time-series solvers &rarr; <code>self_prop.solve</code>, <code>serve</code>, <code>view.plot</code>, notebooks &amp; validation scripts</td>
           </tr>
           <tr>
             <td><strong>VolumeFieldArtifact</strong></td>
             <td><code>&lt;stem&gt;.field.json</code> + <code>&lt;stem&gt;.field.bin</code> + optional ParaView <code>.vtr</code></td>
             <td><code>lamx schema volume-field-meta</code></td>
-            <td><code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, <code>interfoam.{dambreak,tank}</code> &rarr; <code>render.{slice,isosurface,sequence}</code>, ParaView</td>
+            <td><code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, <code>interfoam.{dambreak,tank}</code> &rarr; <code>render.{slice,isosurface,sequence}</code>, <code>serve</code>, ParaView</td>
           </tr>
           <tr>
             <td><strong>WaveFieldArtifact</strong></td>
             <td><code>&lt;stem&gt;.wave.json</code> + <code>&lt;stem&gt;.wave.bin</code></td>
             <td><code>lamx schema wave-field-meta</code></td>
-            <td><code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{tank,dambreak}</code> &rarr; <code>render.{sdf,wave,sequence}</code>, <code>view.{sdf,play}</code></td>
+            <td><code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{tank,dambreak}</code> &rarr; <code>render.{sdf,wave,sequence}</code>, <code>serve</code>, <code>view.{sdf,play}</code></td>
           </tr>
           <tr>
             <td><strong>SequenceManifest</strong></td>
             <td><code>&lt;dir&gt;/sequence.json</code> + per-frame <code>*.{field,wave}.{json,bin}</code></td>
             <td><code>lamx schema sequence-manifest</code></td>
-            <td><code>seakeeping.tank</code>, <code>interfoam.{dambreak,tank}</code> (<code>--snapshots-dir</code>) &rarr; <code>render.sequence</code>, <code>view.play</code></td>
+            <td><code>seakeeping.tank</code>, <code>interfoam.{dambreak,tank}</code> (<code>--snapshots-dir</code>) &rarr; <code>render.sequence</code>, <code>serve</code>, <code>view.play</code></td>
           </tr>
         </tbody>
       </table>
@@ -1303,7 +1342,7 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-render</code></td>
-                <td>Cross-platform GPU/CPU 3D SDF + wave-field raymarching, 2D CFD slices, wave heatmaps, offline sequence re-rendering, pure-Rust APNG/storyboard &amp; <code>ffmpeg</code> MP4 video writer</td>
+                <td>Cross-platform GPU/CPU 3D SDF + wave-field raymarching (including cached stateful <code>SdfRenderSession</code> &amp; <code>@grad</code> adjoint mode), 2D CFD slices, wave heatmaps, offline sequence re-rendering, pure-Rust JPEG/PNG/APNG/storyboard &amp; <code>ffmpeg</code> MP4 video writer</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-validate</code></td>
@@ -1311,7 +1350,7 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lamx</code></td>
-                <td>Unified CLI binary, single-process <code>workflow.toml</code> runner with in-memory <code>$step_id</code> DAGs, embedded <code>SKILL.md</code> / guides / schemas, <code>lamx doctor</code>, distribution tarball, and Lam Studio socket client</td>
+                <td>Unified CLI binary, single-process <code>workflow.toml</code> runner with in-memory <code>$step_id</code> DAGs, embedded HTTP + SSE remote live viewer (<code>lamx serve</code> &amp; in-process <code>--serve</code> for Tailscale/SSH), embedded <code>SKILL.md</code> / guides / schemas, <code>lamx doctor</code>, distribution tarball, and Lam Studio socket client</td>
               </tr>
             </tbody>
           </table>

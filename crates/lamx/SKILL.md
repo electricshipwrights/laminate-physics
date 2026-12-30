@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, 11 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` over Tailscale/SSH), 11 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -27,7 +27,7 @@ lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir
 
 ```bash
 lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | view | all)
+lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | serve | view | all)
 lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
 lamx run study.workflow.toml --dry-run   # Validate TOML syntax & $step_id types without running kernels
 ```
@@ -123,7 +123,9 @@ lamx validate all --tier fast
 lamx serve /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
 lamx serve /tmp/study/baseline.sdf --compare /tmp/study/opt.sdf --tailscale
 lamx seakeeping tank --brick /tmp/study/wigley.sdf --stretched --free-heave-pitch --steps 200 --frame-every 4 --serve --serve-tailscale --serve-hold
+lamx interfoam tank --brick /tmp/study/wigley.sdf --speed 1.25 --dx 0.08 --steps 40 --stretched --frame-every 2 --serve --serve-tailscale --serve-hold
 lamx hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --serve --serve-tailscale --serve-hold
+lamx run /tmp/study/study.workflow.toml --serve --serve-tailscale --serve-hold
 lamx view status
 lamx view sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --mode shaded --show-lines
 lamx view play /tmp/study/wigley.sdf --waves-dir /tmp/study/tow_snaps --fps 15 --loops 2 --show-lines
