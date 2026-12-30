@@ -642,11 +642,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         .zip(w_irreg.iter())
         .map(|(r, &we)| r.omegaE.powi(4) * r.zBowRao * r.zBowRao * we)
         .sum();
+    let norm_aw_ref = (ves_s175.rho * ves_s175.g * ves_s175.beamB * ves_s175.beamB
+        / ves_s175.lengthL.max(1.0e-4))
+        .max(1.0e-12);
     let raw_x_ref: f64 = raos_ir
         .iter()
-        .zip(q_irreg.iter())
         .zip(w_irreg.iter())
-        .map(|((r, q), &we)| 2.0 * r.rawPerA2 * (PI - q.betaRad).cos() * we)
+        .map(|(r, &we)| 2.0 * r.sigmaAwX * norm_aw_ref * we)
         .sum();
     let m0_rel_ref: f64 = raos_ir
         .iter()
