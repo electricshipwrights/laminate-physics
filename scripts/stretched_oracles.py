@@ -1481,13 +1481,10 @@ def _sk_stretched_spalding_wall(sc, scm1, scp1, cfg, nu_mol, helpers):
 
 
 def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
-    dx_ref = max(cfg[1], 1.0e-6)
-    eps_sdf = cfg[17]
     cg = (cfg[18], cfg[19], cfg[20])
     quat = (cfg[21], cfg[22], cfg[23], cfg[24])
     rot_t = helpers["quat_to_rot_transpose"](quat)
     sample_brick = helpers["sample_two_level_brick_py"]
-    smoothstep = helpers["smoothstep_chi"]
     is_fluid_dom = helpers["is_fluid_dom_of"]
     rx = [rot_t[0][0], rot_t[1][0], rot_t[2][0]]
     ry = [rot_t[0][1], rot_t[1][1], rot_t[2][1]]
@@ -1499,15 +1496,17 @@ def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
     for c, d_c in sgrid:
         pos = (c[5], c[6], c[7])
         phi = sample_brick(bk, cg, (0.0, 0.0, 0.0), rot_t, demi_off, pos)[0]
+        fl_dom = is_fluid_dom(c[2])
         d_min = max(min(d_c), 1.0e-6)
         d_max = max(d_c)
-        eps_loc = eps_sdf * (d_min / dx_ref)
-        chi_new = smoothstep(phi, eps_loc) * is_fluid_dom(c[2])
+        inv_d3 = 3.0 / d_min
         band_out = 1.65 * d_max
         if phi >= band_out:
             op = (1.0, 1.0, 1.0)
+            chi_new = 0.0
         elif phi <= -band_out:
             op = (0.0, 0.0, 0.0)
+            chi_new = fl_dom
         else:
             dp_w = (pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2])
             b_center = [rot_t[r][0] * dp_w[0] + rot_t[r][1] * dp_w[1] + rot_t[r][2] * dp_w[2] for r in range(3)]
@@ -1556,6 +1555,22 @@ def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
                                 fc_min = ps
                     op_v[ax] = 0.0 if (phi > 0.0 and fc_min <= 0.0) else (s_acc * 0.04)
             op = tuple(op_v)
+            if fl_dom <= 0.5:
+                chi_new = 0.0
+            else:
+                inv3 = 1.0 / 3.0
+                c_sum = 0.0
+                for ix in (0, -1, 1):
+                    for iz in (0, -1, 1):
+                        for iy in (0, -1, 1):
+                            b_raw = (
+                                b_center[0] + ix * inv3 * steps[0][0] + iy * inv3 * steps[1][0] + iz * inv3 * steps[2][0],
+                                b_center[1] + ix * inv3 * steps[0][1] + iy * inv3 * steps[1][1] + iz * inv3 * steps[2][1],
+                                b_center[2] + ix * inv3 * steps[0][2] + iy * inv3 * steps[1][2] + iz * inv3 * steps[2][2],
+                            )
+                            ph = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_raw)[0]
+                            c_sum += clamp_py(0.5 - ph * inv_d3, 0.0, 1.0)
+                chi_new = (c_sum / 27.0) * fl_dom
         c_new = (c[0], c[1], c[2], phi, chi_new, *c[5:14], *op)
         out.append((c_new, d_c))
     return out

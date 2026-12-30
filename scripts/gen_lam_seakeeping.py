@@ -2458,7 +2458,7 @@ if __name__ == "__main__":
             {
                 "id": "sk0_sdf_stretched_two_level_hull",
                 "max_dispatches": 3,
-                "max_w_dyn": 18900.0,
+                "max_w_dyn": 27500.0,
                 "tests": [
                     {
                         "in": [
