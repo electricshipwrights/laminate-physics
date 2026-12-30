@@ -367,11 +367,15 @@ def hwTdFsNodeRhs[T: Float](
 
 // Evaluates `(ratesFilled, wFs)` where `ratesFilled = (dEta/dt, dPhiS/dt)` is smoothly extended
 // across the hull waterplane via `hwgFillFromMaskShift3D` and `psi0D = dPhiS/dt - w * dEta/dt`.
+// Smoothly masks inactive interior hull cells in the vertical `dphi/dsig` stencil (falling back
+// from 5-pt to 3-pt to 2-pt over bulbs/overhangs/shallow keels while remaining `@grad`-smooth).
 def hwTdFsRhs[T: Float, N, NF](
   uFilled: Buf[Complex[T], NF],
   uTarget: Buf[Complex[T], NF],
   sMask:   Buf[T, NF],
   fsGrid:  Buf[HwgFsCell[T], NF],
+  grid:    Buf[HwgGridCell[T], N],
+  actBuf:  Buf[T, N],
   phi:     Buf[T, N],
   wSig:    (T, T, T, T, T),
   phys:    HwTdPhysCfg[T],
@@ -379,15 +383,40 @@ def hwTdFsRhs[T: Float, N, NF](
 ): (Buf[Complex[T], NF], Buf[T, NF]) = {
   val (nx, ny, nz) = dims
   val dimsFs = (nx, ny, 1)
+  val oneT: T = 1.0
+  val eps12: T = selectPrec(1.0e-6, 1.0e-12)
   val (wSig0, wSig1, wSig2, wSig3, wSig4) = wSig
 
   val dPhiTop = View.map(0 until NF, uFilled) { (ij, uf) =>
     val col = ij * nz
-    wSig0 * uf.im +
-      wSig1 * phi(col + nz - 2) +
-      wSig2 * phi(col + nz - 3) +
-      wSig3 * phi(col + nz - 4) +
-      wSig4 * phi(col + nz - 5)
+    val p0 = uf.im
+    val p1 = phi(col + nz - 2)
+    val p2 = phi(col + nz - 3)
+    val p3 = phi(col + nz - 4)
+    val p4 = phi(col + nz - 5)
+    val a1 = actBuf(col + nz - 2)
+    val a2 = actBuf(col + nz - 3)
+    val a3 = actBuf(col + nz - 4)
+    val a4 = actBuf(col + nz - 5)
+    val a12 = a1 * a2
+    val a34 = a3 * a4
+    val w5 = a12 * a34
+    val w3 = a12 * (oneT - a34)
+    val w2 = a1 * (oneT - a2)
+
+    val dp5 = wSig0 * p0 + wSig1 * p1 + wSig2 * p2 + wSig3 * p3 + wSig4 * p4
+    val s0 = grid(col + nz - 1).pos.z
+    val s1 = grid(col + nz - 2).pos.z
+    val s2 = grid(col + nz - 3).pos.z
+    val d1 = (s0 - s1).max(eps12)
+    val d2 = (s0 - s2).max(eps12)
+    val dd = (d2 - d1).max(eps12)
+    val invD1 = oneT / d1
+    val invD2 = oneT / d2
+    val invDd = oneT / dd
+    val dp3 = p0 * (invD1 + invD2) - p1 * (d2 * invD1 * invDd) + p2 * (d1 * invD2 * invDd)
+    val dp2 = (p0 - p1) * invD1
+    w5 * dp5 + w3 * dp3 + w2 * dp2
   }
 
   val uXm2 = uFilled.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
@@ -639,19 +668,31 @@ def hwTdPsi0Rhs[T: Float, N](
   val zV = Vec3(zeroT, zeroT, zeroT)
   val isMov = moving != 0
 
-  val (phiFull, ozpRaw) = View.map(grid, phi, phiS3D, cd, eta3D) { (g, p, pS, c, ec) =>
-    val pf = g.bMask.x * pS + (oneT - g.bMask.x) * p
-    val dCol0 = (ec + h).max(eps6)
-    val fzFullP = (g.wCell.x * g.wCell.y / (dCol0 * g.dPlus.z.max(eps12))).max(eps12)
-    val ozp = ((c.cz.im + c.dex) / fzFullP).clamp(zeroT, oneT)
-    (pf, ozp)
-  }.toBufs
-  val ozmTop = ozpRaw.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val pSt = phiFull.stencil6(dims, Halo.Zero)
   val eXm = eta3D.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val eXp = eta3D.shift3d(dims, (1, 0, 0), Halo.Zero)
   val eYm = eta3D.shift3d(dims, (0, -1, 0), Halo.Zero)
   val eYp = eta3D.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val (phiFull, ozpRaw) = View.map(grid, phi, phiS3D, cd, eta3D, eXm, eXp, eYm, eYp) {
+    (g, p, pS, c, ec, exm0, exp0, eym0, eyp0) =>
+      val pf = g.bMask.x * pS + (oneT - g.bMask.x) * p
+      val dCol0 = (ec + h).max(eps6)
+      val invD0 = oneT / dCol0
+      val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
+      val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
+      val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
+      val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
+      val etaX = (exp - exm) / g.dSpan.x.max(eps12)
+      val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
+      val spP1 = g.sMid.im + oneT
+      val sxp = -spP1 * etaX * invD0
+      val syp = -spP1 * etaY * invD0
+      val gssP = dCol0 * (sxp * sxp + syp * syp + invD0 * invD0)
+      val fzFullP = (g.wCell.x * g.wCell.y * gssP / g.dPlus.z.max(eps12)).max(eps12)
+      val ozp = ((c.cz.im + c.dex) / fzFullP).clamp(zeroT, oneT)
+      (pf, ozp)
+  }.toBufs
+  val ozmTop = ozpRaw.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val pSt = phiFull.stencil6(dims, Halo.Zero)
   val uBody = Vec3(uFrame + vG.x, vG.y, vG.z)
 
   val gradPhi = View.map(grid, cd, pSt, eta3D, ozpRaw, ozmTop, eXm, eXp, eYm, eYp) {
@@ -714,22 +755,34 @@ def hwTdForcesWrench[T: Float, N](
   val zV = Vec3(zeroT, zeroT, zeroT)
   val zW = HwTdWrench(zV, zV)
 
-  val (phiFull, ozpRaw) = View.map(grid, phi, phiS3D, cd, eta3D) { (g, p, pS, c, ec) =>
-    val pf = g.bMask.x * pS + (oneT - g.bMask.x) * p
-    val dCol0 = (ec + h).max(eps6)
-    val fzFullP = (g.wCell.x * g.wCell.y / (dCol0 * g.dPlus.z.max(eps12))).max(eps12)
-    val ozp = ((c.cz.im + c.dex) / fzFullP).clamp(zeroT, oneT)
-    (pf, ozp)
+  val eXm = eta3D.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val eXp = eta3D.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val eYm = eta3D.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val eYp = eta3D.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val (phiFull, ozpRaw) = View.map(grid, phi, phiS3D, cd, eta3D, eXm, eXp, eYm, eYp) {
+    (g, p, pS, c, ec, exm0, exp0, eym0, eyp0) =>
+      val pf = g.bMask.x * pS + (oneT - g.bMask.x) * p
+      val dCol0 = (ec + h).max(eps6)
+      val invD0 = oneT / dCol0
+      val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
+      val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
+      val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
+      val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
+      val etaX = (exp - exm) / g.dSpan.x.max(eps12)
+      val etaY = (eyp - eym) / g.dSpan.y.max(eps12)
+      val spP1 = g.sMid.im + oneT
+      val sxp = -spP1 * etaX * invD0
+      val syp = -spP1 * etaY * invD0
+      val gssP = dCol0 * (sxp * sxp + syp * syp + invD0 * invD0)
+      val fzFullP = (g.wCell.x * g.wCell.y * gssP / g.dPlus.z.max(eps12)).max(eps12)
+      val ozp = ((c.cz.im + c.dex) / fzFullP).clamp(zeroT, oneT)
+      (pf, ozp)
   }.toBufs
   val ozmTop = ozpRaw.shift3d(dims, (0, 0, -1), Halo.Zero)
   val psi0Zm = psi0.shift3d(dims, (0, 0, -1), Halo.Zero)
   val actZm = cd.view.map { c => c.act }.shift3d(dims, (0, 0, -1), Halo.Zero)
 
   val pSt = phiFull.stencil6(dims, Halo.Zero)
-  val eXm = eta3D.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val eXp = eta3D.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val eYm = eta3D.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val eYp = eta3D.shift3d(dims, (0, 1, 0), Halo.Zero)
 
   View.map(grid, cd, pSt, eta3D, ozpRaw, ozmTop, eXm, eXp, eYm, eYp, psi0, psi0D3D, psi0Zm, actZm) {
     (g, c, ps, ec, ozp, ozmTopV, exm0, exp0, eym0, eyp0, p0C, p0D, p0Zm, aZm) =>
@@ -1118,7 +1171,7 @@ def hwTdFinishStage[T: Float, N, NF](
   aCols:    Arr[HwTdWrench[T], 6],
 ): (Buf[Complex[T], NF], Vec3[T], Vec3[T], HwTdWrench[T]) = {
   val (_, _, nz) = dims
-  val (ratesFilled, wFs) = hwTdFsRhs(uFilled, uTarget, sMask, fsGrid, phi, wSig, phys, dims)
+  val (ratesFilled, wFs) = hwTdFsRhs(uFilled, uTarget, sMask, fsGrid, grid, actBuf, phi, wSig, phys, dims)
 
   val psi0D3D = (0 until N).map { idx =>
     val ij = idx / nz

@@ -113,6 +113,10 @@ extern int k_wls_init(void*);
 extern int k_wls_run(void*, void*, const int32_t*, void**, const double*, double*);
 extern int k_sfrc_init(void*);
 extern int k_sfrc_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sp0q_init(void*);
+extern int k_sp0q_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sfrcw_init(void*);
+extern int k_sfrcw_run(void*, void*, const int32_t*, void**, const double*, double*);
 extern int k_smw_init(void*);
 extern int k_smw_run(void*, void*, const int32_t*, void**, const double*, double*);
 extern int k_smq_init(void*);
@@ -176,6 +180,8 @@ int hw_surf_init(void) {
         if ((rc = k_cq_init(dp)))    return 1800 + rc;
         if ((rc = k_wls_init(dp)))   return 1900 + rc;
         if ((rc = k_sfrc_init(dp)))  return 2000 + rc;
+        if ((rc = k_sp0q_init(dp)))  return 2020 + rc;
+        if ((rc = k_sfrcw_init(dp))) return 2040 + rc;
         if ((rc = k_smw_init(dp)))   return 2100 + rc;
         if ((rc = k_smq_init(dp)))   return 2150 + rc;
         if ((rc = k_smww_init(dp)))  return 2180 + rc;
@@ -353,7 +359,7 @@ typedef struct {
     id<MTLBuffer> brhs, bsol_tmp, bphi, bzeroN, bzeroNF;
     id<MTLBuffer> bfs_out, bres_c, bzero_c, bd_raw, bd_out;
     id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
 
     double last_cut_forces[10];
     double last_surf_forces[10];
@@ -467,6 +473,8 @@ void* hw_ss_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
+        c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
         c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
         c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
@@ -522,7 +530,7 @@ void hw_ss_destroy(void* ptr) {
     c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bzeroN = nil; c->bzeroNF = nil;
     c->bfs_out = nil; c->bres_c = nil; c->bzero_c = nil; c->bd_raw = nil; c->bd_out = nil;
     c->baMat = nil; c->bkInv = nil; c->bvy = nil; c->bvyInv = nil; c->bnuM = nil;
-    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
+    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil; c->bp0q = nil; c->bwls_p0 = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
     free(c);
 }
@@ -983,7 +991,7 @@ typedef struct {
     id<MTLBuffer> beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
     id<MTLBuffer> brhs, bsol_tmp, bphi, bpsi0, bpsi[6], bfs_out, bpsi0_dir, bzeroNF;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
     id<MTLBuffer> bhull_idx, bcell_to_hull, bcq, bcwls;
 
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
@@ -1330,6 +1338,8 @@ void* hw_sc_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
+        c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
     }
     int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;
@@ -1373,7 +1383,7 @@ void hw_sc_destroy(void* ptr) {
     c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bpsi0 = nil;
     for (int j = 0; j < 6; j++) c->bpsi[j] = nil;
     c->bfs_out = nil; c->bpsi0_dir = nil; c->bzeroNF = nil;
-    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
+    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil; c->bp0q = nil; c->bwls_p0 = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
     c->bhull_idx = nil; c->bcell_to_hull = nil; c->bcq = nil; c->bcwls = nil;
     free(c);
@@ -2087,18 +2097,48 @@ static int sc_eval_stage(
 
             if ((rc = sc_wls_eval_split(c, c->NT2, c->bsq, c->bwls, s.xG, s.q))) return 7020 + rc;
 
+            // 8a. 2nd-order degree-3 harmonic WLS reconstruction of unsteady `psi0` on `wetTris`
+            //     using exact kinematic Neumann BC `d(psi0)/dn = q_0` (HullWave eq. 8.6) and free-surface
+            //     Dirichlet `bpsi0_dir`, eliminating O(dx) fluid-offset phase/amplitude bias at the waterline.
+            int32_t d_p0q[1] = { c->NT2 };
+            double sc_p0q[11] = {
+                U, Udot,
+                s.vG[0], s.vG[1], s.vG[2],
+                s.omega[0], s.omega[1], s.omega[2],
+                s.xG[0], s.xG[1], s.xG[2]
+            };
+            void* b_p0q[3] = { (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bp0q };
+            if ((rc = k_sp0q_run(dp, qp, d_p0q, b_p0q, sc_p0q, NULL))) return 7022 + rc;
+
+            int32_t d_wls_p0[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+            double sc_wls_p0[16] = {
+                c->h, c->radiusFactor,
+                s.xG[0], s.xG[1], s.xG[2],
+                c->pivot[0], c->pivot[1], c->pivot[2],
+                s.q[0], s.q[1], s.q[2], s.q[3],
+                c->wls_demi_off,
+                (double)c->Nx, (double)c->Ny, (double)c->Nz
+            };
+            void* b_wls_p0[11] = {
+                (__bridge void*)c->bp0q, (__bridge void*)c->bpsi0, (__bridge void*)c->bcut,
+                (__bridge void*)c->beta, (__bridge void*)c->bpsi0_dir, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
+                (__bridge void*)c->bshape_a, (__bridge void*)c->bwls_p0
+            };
+            if ((rc = k_wls_run(dp, qp, d_wls_p0, b_wls_p0, sc_wls_p0, NULL))) return 7025 + rc;
+
             int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_sfrc[13] = {
-                1.0, c->h, c->rho, c->grav, U, dry_f, sep_f,
+            double sc_sfrc[12] = {
+                c->h, c->rho, c->grav, U, dry_f, sep_f,
                 s.xG[0], s.xG[1], s.xG[2],
                 (double)c->Nx, (double)c->Ny, (double)c->Nz
             };
-            void* b_sfrc[9] = {
-                (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bpsi0,
-                (__bridge void*)c->bpsi0_dir, (__bridge void*)c->bcut, (__bridge void*)c->beta,
-                (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
+            void* b_sfrc[10] = {
+                (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bwls_p0,
+                (__bridge void*)c->bpsi0, (__bridge void*)c->bpsi0_dir, (__bridge void*)c->bcut,
+                (__bridge void*)c->beta, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
             };
-            if ((rc = k_sfrc_run(dp, qp, d_sfrc, b_sfrc, sc_sfrc, F0_all))) return 7030 + rc;
+            if ((rc = k_sfrcw_run(dp, qp, d_sfrc, b_sfrc, sc_sfrc, F0_all))) return 7030 + rc;
 
             const float* wt_p = (const float*)[c->bwet contents];
             const float* wl_p = (const float*)[c->bwls contents];
@@ -2341,6 +2381,8 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
             (m6_lay, "hw_cutcell_wls_queries_f32", "k_cq"),
             (m6_lay, "hw_wls_eval_f32", "k_wls"),
             (m6_lay, "hw_surf_forces_f32", "k_sfrc"),
+            (m6_lay, "hw_surf_psi0_wls_queries_f32", "k_sp0q"),
+            (m6_lay, "hw_surf_forces_wls_psi0_f32", "k_sfrcw"),
             (m6_lay, "hw_surf_modal_wrench_f32", "k_smw"),
             (m6_lay, "hw_surf_modal_wls_queries_f32", "k_smq"),
             (m6_lay, "hw_surf_modal_wrench_wls_f32", "k_smww"),
@@ -3376,6 +3418,11 @@ class MetalSurfaceCoupledSolver:
             st.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         return A.reshape(6, 6), F0, acc, st
+
+    def get_total_fluid_force(self) -> np.ndarray:
+        """Return total hydrodynamic fluid wrench `F_fluid = F0 - A @ accel` (6,)."""
+        A, F0, acc, _ = self.get_diag()
+        return F0 - A @ acc
 
     def close(self):
         if self.ptr:

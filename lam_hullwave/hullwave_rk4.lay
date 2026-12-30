@@ -135,23 +135,25 @@ def hwExtendLayerPass[T: Float, NX, NY, NF](
   }.unzipToBuf
 }
 
-// Fixed-mask layer pass (does not re-emit `layerBuf`, used by `hw_fs_rhs` for rate extension).
-def hwExtendLayerPassFixed[T: Float, NX, NY, NF](
+// Fixed-mask 3-channel layer pass (extends `(dEta/dt, dPhiS/dt, w)` onto `TOP_E` so
+// Eulerian time-derivative `psi0_D = dPhiS/dt - w * dEta/dt` remains exact on overhangs/waterlines).
+def hwExtendLayerPassFixed3[T: Float, NX, NY, NF](
   fA:          Buf[T, NF],
   fB:          Buf[T, NF],
+  fC:          Buf[T, NF],
   layerBuf:    Buf[I32, NF],
   nhBuf:       Buf[Complex[T], NF],
   x:           Buf[T, NX],
   y:           Buf[T, NY],
   dims2:       (I32, I32),
   targetLayer: I32,
-): (Buf[T, NF], Buf[T, NF]) = {
+): (Buf[T, NF], Buf[T, NF], Buf[T, NF]) = {
   val (nx, ny) = dims2
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val epsW: T = 0.01
   val prevLayer = targetLayer - 1
-  View.map(0 until NF, fA, fB, layerBuf, nhBuf) { (idx, aC, bC, curL, nh) =>
+  View.map(0 until NF, fA, fB, fC, layerBuf, nhBuf) { (idx, aC, bC, cC, curL, nh) =>
     if (curL == targetLayer) {
       val ix = idx / ny
       val iy = idx - ix * ny
@@ -159,7 +161,7 @@ def hwExtendLayerPassFixed[T: Float, NX, NY, NF](
       val yp = y(iy)
       val hasNh = (nh.re * nh.re + nh.im * nh.im) > 0.25
 
-      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (stX, a) =>
+      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT, zeroT)) { (stX, a) =>
         val di = a - 1
         val qx = ix + di
         if (qx >= 0 && qx < nx) {
@@ -180,7 +182,7 @@ def hwExtendLayerPassFixed[T: Float, NX, NY, NF](
                 } else {
                   oneT
                 }
-                (st._1 + w * fA(qi), st._2 + w * fB(qi), st._3 + w)
+                (st._1 + w * fA(qi), st._2 + w * fB(qi), st._3 + w * fC(qi), st._4 + w)
               } else {
                 st
               }
@@ -193,14 +195,14 @@ def hwExtendLayerPassFixed[T: Float, NX, NY, NF](
         }
       }
 
-      if (acc._3 > zeroT) {
-        val invW = oneT / acc._3
-        (acc._1 * invW, acc._2 * invW)
+      if (acc._4 > zeroT) {
+        val invW = oneT / acc._4
+        (acc._1 * invW, acc._2 * invW, acc._3 * invW)
       } else {
-        (aC, bC)
+        (aC, bC, cC)
       }
     } else {
-      (aC, bC)
+      (aC, bC, cC)
     }
   }.unzipToBuf
 }
@@ -534,21 +536,21 @@ def hwFsRhsCore[T: Float, N, NX, NY, NZ, NF, NX5, NY5](
       }
   }.unzipToBuf
 
-  // Pass 2..4: Extend stage derivatives (dEta, dPhiS) layer-by-layer onto E (layers 1..3), leaving W at 0,
-  // fusing layer 3 extension with final Vec3 output packing.
+  // Pass 2..4: Extend stage derivatives AND vertical velocity `(dEta, dPhiS, w)` layer-by-layer
+  // onto E (layers 1..3), leaving W at 0, fusing layer 3 extension with final Vec3 output packing.
   val dims2 = (nx, ny)
-  val (de2, dp2) = Solver.loop((dEta0, dPhi0), 2) { (st, k) =>
-    hwExtendLayerPassFixed(st._1, st._2, layerBuf, nhBuf, x, y, dims2, k + 1)
+  val (de2, dp2, w2) = Solver.loop((dEta0, dPhi0, wBuf), 2) { (st, k) =>
+    hwExtendLayerPassFixed3(st._1, st._2, st._3, layerBuf, nhBuf, x, y, dims2, k + 1)
   }
   val epsW: T = 0.01
-  View.map(0 until NF, de2, dp2, wBuf, layerBuf, nhBuf) { (idx, deC, dpC, wC, lyr, nh) =>
+  View.map(0 until NF, de2, dp2, w2, layerBuf, nhBuf) { (idx, deC, dpC, wC, lyr, nh) =>
     if (lyr == 3) {
       val ix = idx / ny
       val iy = idx - ix * ny
       val xp = x(ix)
       val yp = y(iy)
       val hasNh = (nh.re * nh.re + nh.im * nh.im) > 0.25
-      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (stX, a) =>
+      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT, zeroT)) { (stX, a) =>
         val di = a - 1
         val qx = ix + di
         if (qx >= 0 && qx < nx) {
@@ -569,7 +571,7 @@ def hwFsRhsCore[T: Float, N, NX, NY, NZ, NF, NX5, NY5](
                 } else {
                   oneT
                 }
-                (st._1 + w * de2(qi), st._2 + w * dp2(qi), st._3 + w)
+                (st._1 + w * de2(qi), st._2 + w * dp2(qi), st._3 + w * w2(qi), st._4 + w)
               } else {
                 st
               }
@@ -581,9 +583,9 @@ def hwFsRhsCore[T: Float, N, NX, NY, NZ, NF, NX5, NY5](
           stX
         }
       }
-      if (acc._3 > zeroT) {
-        val invW = oneT / acc._3
-        Vec3(acc._1 * invW, acc._2 * invW, wC)
+      if (acc._4 > zeroT) {
+        val invW = oneT / acc._4
+        Vec3(acc._1 * invW, acc._2 * invW, acc._3 * invW)
       } else {
         Vec3(deC, dpC, wC)
       }
