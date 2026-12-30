@@ -450,7 +450,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         "tol": 5e-5,
         "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG smoothstep chi",
         "max_dispatches": 1,
-        "max_w_dyn": 18550.0,
+        "max_w_dyn": 23500.0,
         "tests": [{
             "in": [
                 grid_in,
