@@ -233,14 +233,14 @@ def les2_vreman_wale_sgs_py(grad_u, sgs_weights):
     return (nu_vreman_unit, nu_wale_unit), nu_sgs
 
 
-def les3_hrr_collide_py(c19, grad_u, col_cfg, nu_wall_floor=0.0):
+def les3_hrr_collide_py(c19, grad_u, col_cfg, nu_wall_floor=0.0, sgs_scale=1.0):
     """
     col_cfg = (nu0, (sigma_hrr, (c_vreman, c_wale)))
     """
     nu0, (sigma_hrr, sgs_weights) = col_cfg
     (rho, _), eq19 = les1_moments_eq_py(c19)
     _, nu_sgs_raw = les2_vreman_wale_sgs_py(grad_u, sgs_weights)
-    nu_sgs = max(nu_sgs_raw, nu_wall_floor)
+    nu_sgs = max(nu_sgs_raw * sgs_scale, nu_wall_floor)
 
     _, ax6, ed12 = c19
     _, eq_ax6, eq_ed12 = eq19
@@ -341,6 +341,17 @@ def blend_v3_py(ua, ub, rate):
     return [om * a + rate * b for a, b in zip(ua, ub)]
 
 
+def stencil6_hpf_weight_py(uc, uxm, uxp, uym, uyp, uzm, uzp, grad_u):
+    lap = [
+        (uxp[j] + uxm[j]) + (uyp[j] + uym[j]) + (uzp[j] + uzm[j]) - 6.0 * uc[j]
+        for j in range(3)
+    ]
+    lap_sq = lap[0] * lap[0] + lap[1] * lap[1] + lap[2] * lap[2]
+    grad_sq = sum(grad_u[r][c] * grad_u[r][c] for r in range(3) for c in range(3))
+    w = lap_sq / (4.0 * grad_sq + 1.0e-12)
+    return max(0.0, min(1.0, w))
+
+
 def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate):
     c19_grid = [s[0] for s in state_grid]
     u_grid = [s[1] for s in state_grid]
@@ -384,8 +395,9 @@ def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate
             [0.5 * (uyp[i][j] - uym[i][j]) for j in range(3)],
             [0.5 * (uzp[i][j] - uzm[i][j]) for j in range(3)],
         ]
+        hpf_w = stencil6_hpf_weight_py(u_grid[i], uxm[i], uxp[i], uym[i], uyp[i], uzm[i], uzp[i], grad_u)
         (_, u_loc), _ = les1_moments_eq_py(f_str)
-        (_, nu_sgs), f_col = les3_hrr_collide_py(f_str, grad_u, col_cfg)
+        (_, nu_sgs), f_col = les3_hrr_collide_py(f_str, grad_u, col_cfg, sgs_scale=hpf_w)
 
         bc = bc_grid[i]
         if bc == 1:
@@ -548,8 +560,9 @@ def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, spong
                 [0.5 * (uyp[i][j] - uym[i][j]) for j in range(3)],
                 [0.5 * (uzp[i][j] - uzm[i][j]) for j in range(3)],
             ]
+            hpf_w = stencil6_hpf_weight_py(u_grid[i], uxm[i], uxp[i], uym[i], uyp[i], uzm[i], uzp[i], grad_u)
             (_, u_loc), _ = les1_moments_eq_py(f_str)
-            (_, nu_sgs), f_col = les3_hrr_collide_py(f_str, grad_u, col_cfg)
+            (_, nu_sgs), f_col = les3_hrr_collide_py(f_str, grad_u, col_cfg, sgs_scale=hpf_w)
 
         if bc in (2, 4):
             f_next = blend_cell19_py(f_col, eq_inf, sponge_rate)

@@ -6,10 +6,10 @@ import stdlib.vec.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
-def hrrCollideMoments(c19, rho, u, gradU, colCfg) = {
+def hrrCollideMomentsScaled(c19, rho, u, gradU, colCfg, sgsScale) = {
   val (nu0, (sigmaHrr, sgsWeights)) = colCfg
   val feq = d3q19Eq(rho, u)
-  val nuSgs = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im)
+  val nuSgs = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im) * sgsScale
   val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
 
   val nuTot = nu0 + nuSgs
@@ -28,6 +28,9 @@ def hrrCollideMoments(c19, rho, u, gradU, colCfg) = {
   val fCol = reconstructCol19(feq, piDiag, piOff, omega)
   (Complex(omega, nuSgs), fCol)
 }
+
+def hrrCollideMoments(c19, rho, u, gradU, colCfg) =
+  hrrCollideMomentsScaled(c19, rho, u, gradU, colCfg, 1.0)
 
 def hrrCollide(c19, gradU, colCfg) = {
   val (rho, u) = d3q19Moments(c19)
@@ -68,4 +71,13 @@ def stencil6ToGradU(s) = {
     (s.yp - s.ym) * 0.5,
     (s.zp - s.zm) * 0.5,
   )
+}
+
+// Local high-pass spectral scale-selectivity factor (Stolz et al. 2005 equivalence):
+// On a 6-neighbor stencil, `|lapU|^2 / (4 * |gradU|^2) = (k*dx)^2 / 4` for resolved smooth
+// modes (`k*dx << 1`) and rises to `1` at the grid cutoff (`k*dx ~ pi/2`), suppressing spurious
+// static-SGS dissipation during resolved 3D laminar vortex stretching with zero extra dispatches.
+def stencil6HpfWeight(s, gradU) = {
+  val lapU = (s.xp + s.xm) + (s.yp + s.ym) + (s.zp + s.zm) - s.c * 6.0
+  (lapU.normSq / (4.0 * gradU.normSq + 1.0e-12)).clamp(0.0, 1.0)
 }
