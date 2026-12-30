@@ -149,6 +149,18 @@ def harmonic_fit(t: np.ndarray, y: np.ndarray, omega_e: float):
     return float(c[0]), float(math.hypot(c[1], c[2])), float(math.atan2(-c[2], c[1]))
 
 
+def harmonic_dc_fit(t: np.ndarray, y: np.ndarray, omega_e: float) -> float:
+    """2-harmonic least-squares DC extraction `[1, cos(w*t), sin(w*t), cos(2*w*t), sin(2*w*t)]`.
+    Eliminates 1st/2nd-harmonic spectral leakage on non-integer-period discrete step windows."""
+    M = np.column_stack([
+        np.ones_like(t),
+        np.cos(omega_e * t), np.sin(omega_e * t),
+        np.cos(2.0 * omega_e * t), np.sin(2.0 * omega_e * t),
+    ])
+    c, *_ = np.linalg.lstsq(M, y, rcond=None)
+    return float(c[0])
+
+
 # ============================================================================
 # Test C1: Tokyo 2015 KCS Case 2.10 Real CAD Hull Head-Wave RAO & Added Resistance
 # ============================================================================
@@ -208,8 +220,9 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
         omega = math.sqrt(GRAV * k_w * math.tanh(k_w * h_tank))
         omega_e = omega + k_w * U
         Te = 2.0 * math.pi / omega_e
-        # Run t_ramp + 4.5 Te at full speed U (1.5 Te wave fade + 2.5 Te settle + 2.0 Te harmonic fit)
-        t_end = t_ramp + 4.5 * Te
+        # Run max(t_ramp, 1.5 Te) + 4.5 Te so EVERY wavelength gets a full 2.5 Te free-motion
+        # settling after both speed ramp and transparent-hull wave fade-in, plus 2.0 Te harmonic fit
+        t_end = max(t_ramp, 1.5 * Te) + 4.5 * Te
         dt = min(dt_base, Te / 34.0)
         t_calm_max = max(t_calm_max, t_end)
         case_specs.append((c, lam_L, lam, k_w, amp, ak_sim, omega, omega_e, Te, dt, t_end))
@@ -293,7 +306,7 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
         rx_rel = r["rx"][mw] - np.interp(tw, c0["t"], c0["rx"])
         _, z_amp, _ = harmonic_fit(tw, z_rel, omega_e)
         _, th_amp, _ = harmonic_fit(tw, th_rel, omega_e)
-        r_aw = float(np.mean(rx_rel))
+        r_aw = harmonic_dc_fit(tw, rx_rel, omega_e)
         sigma_aw = r_aw / (RHO * GRAV * amp * amp * Bwl * Bwl / Lpp)
         # Quadratic transfer scaling to EFD wave steepness Ak_efd for direct dCT comparison
         ak_efd = float(c["Ak"])

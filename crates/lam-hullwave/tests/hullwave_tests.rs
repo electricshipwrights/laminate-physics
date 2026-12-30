@@ -2085,3 +2085,74 @@ fn forward_steady_vlm_potential_split_hull_foil_and_2dof() {
         rep_y180.result.my_nm,
     );
 }
+
+#[test]
+fn build_hstencil_d4_matches_uniform_and_annihilates_cubics_on_stretched_grid() {
+    use lam_hullwave::grid::{build_hstencil, stretched_nodes};
+
+    // 1. Uniform grid: exact parity with [1, -4, 6, -4, 1] / (12 * h)
+    let h = 0.25;
+    let xu: Vec<f64> = (0..9).map(|i| (i as f64) * h).collect();
+    let (_, _, d4u) = build_hstencil(&xu);
+    let expected = [
+        1.0 / (12.0 * h),
+        -4.0 / (12.0 * h),
+        6.0 / (12.0 * h),
+        -4.0 / (12.0 * h),
+        1.0 / (12.0 * h),
+    ];
+    for (i, row) in d4u.iter().enumerate() {
+        for m in 0..5 {
+            assert!(
+                (row[m] - expected[m]).abs() < 1e-11,
+                "uniform d4 mismatch at i={i}, m={m}: got {}, expected {}",
+                row[m],
+                expected[m]
+            );
+        }
+    }
+
+    // 2. Stretched grid: exact annihilation of polynomials of degree 0..3 and exact 2*h^3 on degree 4
+    let xs = stretched_nodes(-4.0, 4.0, 0.1, (-0.5, 0.5), 1.18);
+    let n = xs.len();
+    let (_, _, d4s) = build_hstencil(&xs);
+    for i in 0..n {
+        let mut pos = [0.0f64; 5];
+        for (m, off) in [-2isize, -1, 0, 1, 2].into_iter().enumerate() {
+            let j = (i as isize) + off;
+            if j < 0 {
+                let jm = ((-j) as usize).min(n - 1);
+                pos[m] = 2.0 * xs[0] - xs[jm];
+            } else if j >= n as isize {
+                let jm = (2 * (n as isize - 1) - j).max(0) as usize;
+                pos[m] = 2.0 * xs[n - 1] - xs[jm];
+            } else {
+                pos[m] = xs[j as usize];
+            }
+        }
+        let h_loc = if i == 0 {
+            xs[1] - xs[0]
+        } else if i + 1 == n {
+            xs[n - 1] - xs[n - 2]
+        } else {
+            0.5 * (xs[i + 1] - xs[i - 1])
+        };
+        for deg in 0..=3i32 {
+            let s: f64 = (0..5)
+                .map(|m| d4s[i][m] * (pos[m] - xs[i]).powi(deg))
+                .sum();
+            assert!(
+                s.abs() < 1e-9 * h_loc.powi(deg - 1).max(1.0),
+                "stretched d4 failed degree-{deg} annihilation at i={i}: {s}"
+            );
+        }
+        let s4: f64 = (0..5)
+            .map(|m| d4s[i][m] * (pos[m] - xs[i]).powi(4))
+            .sum();
+        let target4 = 2.0 * h_loc.powi(3);
+        assert!(
+            (s4 - target4).abs() < 1e-9 * target4,
+            "stretched d4 failed degree-4 scaling at i={i}: got {s4}, expected {target4}"
+        );
+    }
+}
