@@ -305,7 +305,49 @@ def test_t1_chunking_equivalence(runner: KernelRunner) -> None:
         assert float(np.max(np.abs(tr_1[:, 27:29]))) > 1.0e-5, f"{label}: expected nonzero surface probes"
         # Verify tFree held motion at steps 0 and 1 (tStep = 0, dt < 2*dt)
         assert float(np.max(np.abs(tr_1[:2, 1:4]))) == 0.0, f"{label}: motion occurred before tFree!"
-    print("  -> T1 PASSED (bit-exact 0.000e+00 chunking across SA+Jacobi and SST+MG)")
+
+    # T1c: Following seas (`kx < 0`, `omE < 0` -> negative phases into `skWrapPhase2Pi`),
+    # `tFree = -1.0` (permanently restrained despite `dofMask = 63`), and OOB disabled probes `(-1, -1)` / `(999, 999)`.
+    cfg_fol = cfg.copy()
+    cfg_fol[7] = -abs(float(cfg[7])) * 2.5   # kx < 0 with |kx| * uInf > om0 -> omE < 0
+    cfg_fol[9] = 0.4                         # om0 small so omE = om0 + kx*uInf < 0
+    sea_fol = sea.copy()
+    for i in range(8):
+        o = 1 + 5 * i
+        sea_fol[o + 1] = -abs(float(sea_fol[o + 1])) * 3.0  # following component kx < 0
+        sea_fol[o + 3] = 0.3 + 0.1 * i                      # om0 < |kx|*uInf -> omE < 0
+    ecfg_fol = np.array([
+        4.0 * dt,   # tRamp
+        -1.0,       # tFree < 0 -> restrained for full chunk even though dofMask = 63
+        0.35,       # kMunk
+        0.0,        # useSst = 0 (SA)
+        6.0,        # nPoisson = 6
+        -1.0, -1.0, # probe0XY OOB -> disabled (0.0)
+        999.0, 999.0,  # probe1XY OOB -> disabled (0.0)
+    ], dtype=np.float32)
+    g_1f, kw_1f, rig_1f, t_1f, wh_1f, tr_1f, _, gpu1f = run_chunk(
+        runner, grid0, kw0, brick, foils4, 0.0, dims, cfg_fol, sea_fol, rig0, rigid_cfg, ecfg_fol, 0.0, 6,
+    )
+    g_cf, kw_cf, rig_cf, t_cf = grid0.copy(), kw0.copy(), rig0.copy(), 0.0
+    wh_cf = 0
+    tr_fparts = []
+    for _ in range(3):
+        g_cf, kw_cf, rig_cf, t_cf, wh_i, tr_i, _, _ = run_chunk(
+            runner, g_cf, kw_cf, brick, foils4, 0.0, dims, cfg_fol, sea_fol, rig_cf, rigid_cfg, ecfg_fol, t_cf, 2,
+        )
+        wh_cf += wh_i
+        tr_fparts.append(tr_i)
+    tr_cf = np.vstack(tr_fparts)
+    dg_f = float(np.max(np.abs(g_1f - g_cf)))
+    dtr_f = float(np.max(np.abs(tr_1f - tr_cf)))
+    print(
+        f"  [{'Following+Restr':14s}] max|dg|={dg_f:.3e}, max|dtrace|={dtr_f:.3e}, "
+        f"max|pos|={float(np.max(np.abs(tr_1f[:, 1:7]))):.3e}, max|oobProbe|={float(np.max(np.abs(tr_1f[:, 27:29]))):.3e} ({gpu1f:.1f} ms)"
+    )
+    assert dg_f == 0.0 and dtr_f == 0.0 and wh_1f == wh_cf, f"Following+Restr chunking mismatch: dg={dg_f}, dtr={dtr_f}"
+    assert float(np.max(np.abs(tr_1f[:, 1:7]))) == 0.0, "tFree < 0 allowed rigid-body motion!"
+    assert float(np.max(np.abs(tr_1f[:, 27:29]))) == 0.0, "OOB probes returned non-zero!"
+    print("  -> T1 PASSED (bit-exact 0.000e+00 chunking across SA+Jacobi, SST+MG, and following/restrained/OOB)")
 
 
 def test_t2_metal_host_parity(runner: KernelRunner, lam_bin: str, work_dir: str) -> None:
@@ -359,13 +401,21 @@ def test_t2_metal_host_parity(runner: KernelRunner, lam_bin: str, work_dir: str)
     u_inf = float(cfg[2])
     om_e = om0_p + kx_p * u_inf
 
-    for tag, dof_mask, tol_f, tol_pos in [
-        ("restrained_dof0", 0, 2.0e-4, 1.0e-6),
-        ("free_heave_pitch_dof20", 20, 2.0e-2, 2.0e-4),
+    for tag, dof_mask, om_moor, k_munk, yaw0, tol_f, tol_pos in [
+        ("restrained_dof0", 0, 0.0, 0.0, 0.0, 2.0e-4, 1.0e-6),
+        ("free_heave_pitch_dof20", 20, 0.0, 0.0, 0.0, 2.0e-2, 2.0e-4),
+        ("free_moor_munk_dof63", 63, 0.75, 0.35, 0.05, 2.0e-2, 2.0e-4),
     ]:
         # Reference Metal host input file: state (17*N) + dims(3) + cfg(31) + sea(161)
-        tail = np.concatenate([np.array(dims, dtype=np.float32), cfg, sea])
-        # Host uses initial t=0 wave amplitude=0 when ramp_steps=0? No, ramp_steps=0 keeps full amp at t=0.
+        cfg_t2 = cfg.copy()
+        rig_t2 = rig0.copy()
+        if yaw0 != 0.0:
+            qw0, qz0 = math.cos(0.5 * yaw0), math.sin(0.5 * yaw0)
+            cfg_t2[21] = qw0
+            cfg_t2[24] = qz0
+            rig_t2[3] = qw0
+            rig_t2[6] = qz0
+        tail = np.concatenate([np.array(dims, dtype=np.float32), cfg_t2, sea])
         in_bin = os.path.join(host_dir, f"in_{tag}.bin")
         out_bin = os.path.join(host_dir, f"out_{tag}.bin")
         tr_csv = os.path.join(host_dir, f"trace_{tag}.csv")
@@ -378,9 +428,10 @@ def test_t2_metal_host_parity(runner: KernelRunner, lam_bin: str, work_dir: str)
             bin_path, "unused.metal", in_bin, out_bin,
             str(n_steps), str(dof_mask),
             f"{mass:.8g}", f"{I44:.8g}", f"{I55:.8g}", f"{I66:.8g}",
-            f"{om_e:.10g}", "0.0", "1.0",
+            f"{om_e:.10g}", f"{om_moor:.8g}", "1.0",
             "0.0", f"{fz_tare:.10g}", "0.0",
             "0", "0", tr_csv, "0.0", craft_bin,
+            "0.0", "1.0", "1", "1", f"{k_munk:.8g}",
         ], check=True, capture_output=True, text=True)
 
         with open(tr_csv, encoding="utf-8") as f:
@@ -389,16 +440,17 @@ def test_t2_metal_host_parity(runner: KernelRunner, lam_bin: str, work_dir: str)
 
         rcfg_t2 = rigid_cfg.copy()
         rcfg_t2[5] = 1.0          # gammaRelax = 1.0
-        rcfg_t2[6] = 0.0          # omegaMoor = 0.0
+        rcfg_t2[6] = om_moor
         rcfg_t2[19] = float(dof_mask)
-        ecfg_t2 = np.array([0.0, 0.0, 0.0, 0.0, 18.0, 5.0, 5.0, 12.0, 5.0], dtype=np.float32)
+        ecfg_t2 = np.array([0.0, 0.0, k_munk, 0.0, 18.0, 5.0, 5.0, 12.0, 5.0], dtype=np.float32)
         _, _, _, _, _, tr_k, _, gpu_ms = run_chunk(
-            runner, grid0, kw0, brick, foils4, 0.0, dims, cfg, sea, rig0, rcfg_t2, ecfg_t2, 0.0, n_steps,
+            runner, grid0, kw0, brick, foils4, 0.0, dims, cfg_t2, sea, rig_t2, rcfg_t2, ecfg_t2, 0.0, n_steps,
         )
 
         max_f_rel = 0.0
         max_eta_err = 0.0
         max_z_err = 0.0
+        max_yaw_err = 0.0
         for s_i, r in enumerate(rows):
             f_ref = np.array([float(r["fx"]), float(r["fy"]), float(r["fz"])])
             f_got = tr_k[s_i, 19:22]
@@ -408,13 +460,16 @@ def test_t2_metal_host_parity(runner: KernelRunner, lam_bin: str, work_dir: str)
             e_got = tr_k[s_i, 27:29]
             max_eta_err = max(max_eta_err, float(np.max(np.abs(e_got - e_ref))))
             max_z_err = max(max_z_err, abs(float(tr_k[s_i, 3]) - float(r["z_cg"])))
+            yaw_ref = float(r["yaw"])
+            max_yaw_err = max(max_yaw_err, abs(float(tr_k[s_i, 6]) - yaw_ref))
         print(
             f"  [{tag:24s}] max_F_rel={max_f_rel:.3e} (tol {tol_f:.1e}), "
-            f"max|deta|={max_eta_err:.3e}, max|dz|={max_z_err:.3e} ({gpu_ms:.1f} ms)"
+            f"max|deta|={max_eta_err:.3e}, max|dz|={max_z_err:.3e}, max|dyaw|={max_yaw_err:.3e} ({gpu_ms:.1f} ms)"
         )
         assert max_f_rel <= tol_f, f"{tag}: force mismatch {max_f_rel} > {tol_f}"
         assert max_eta_err <= 2.0e-4, f"{tag}: eta probe mismatch {max_eta_err}"
         assert max_z_err <= tol_pos, f"{tag}: z_cg mismatch {max_z_err} > {tol_pos}"
+        assert max_yaw_err <= 2.0e-3, f"{tag}: yaw mismatch {max_yaw_err}"
     print("  -> T2 PASSED (matches make_fsi_host_metal_src(..., craft=True) on Metal GPU)")
 
 

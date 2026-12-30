@@ -423,9 +423,9 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
         if abs(chi_craft - chi_hull) > 1e-3:
             n_foil_changed += 1
-        if bc < -1.75 or phi_craft >= 1.05 * dx:
+        if bc < -1.75 or phi_craft >= 1.25 * dx:
             op = (1.0, 1.0, 1.0)
-        elif phi_craft <= -1.05 * dx:
+        elif phi_craft <= -1.25 * dx:
             op = (0.0, 0.0, 0.0)
         else:
             acc = [0.0, 0.0, 0.0]
@@ -450,7 +450,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         "tol": 5e-5,
         "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG smoothstep chi",
         "max_dispatches": 1,
-        "max_w_dyn": 23500.0,
+        "max_w_dyn": 21500.0,
         "tests": [{
             "in": [
                 grid_in,

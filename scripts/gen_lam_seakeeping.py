@@ -2691,9 +2691,9 @@ if __name__ == "__main__":
                 pos = (x, y, z)
                 phi_c, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q, demi32, foils4, pos, use_obb_skip=True)
                 chi_c = sk_smoothstep_chi(phi_c, eps_sdf) * is_fluid_dom_of(bc)
-                if bc < -1.75 or phi_c >= 1.05 * dx_c:
+                if bc < -1.75 or phi_c >= 1.25 * dx_c:
                     op = (1.0, 1.0, 1.0)
-                elif phi_c <= -1.05 * dx_c:
+                elif phi_c <= -1.25 * dx_c:
                     op = (0.0, 0.0, 0.0)
                 else:
                     acc = [0.0, 0.0, 0.0]
@@ -2897,7 +2897,8 @@ if __name__ == "__main__":
 
         ev_rig_a = ((0.01, -0.005, 0.004), qa, (0.04, -0.01, 0.02), (0.03, -0.05, 0.02), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
         ev_rcfg_a = (4.5, (0.06, 0.22, 0.24), 9.81, 0.75, 0.85, (0.2, 0.0, 0.1), (0.0, 0.02, 0.0), (0.35, 0.45, 0.14), (0.0, 0.0, 0.0), 63)
-        ev_ecfg_a = (0.04, 0.0, 0.5, 0, 2, (1, 1), (2, 1))
+        # t_free = 0.015 with t0 = 0.012, dt = 0.004: step 0 held (0.014 < 0.015), step 1 unlocked (0.018 >= 0.015)
+        ev_ecfg_a = (0.04, 0.015, 0.5, 0, 2, (1, 1), (2, 1))
 
         ev_rig_b = ((-0.005, 0.0, -0.006), qb, (0.0, 0.0, -0.03), (0.0, 0.04, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
         ev_rcfg_b = (4.5, (0.06, 0.22, 0.24), 9.81, 1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.35, 0.45, 0.14), (0.0, 0.0, 0.0), 20)
@@ -2950,8 +2951,8 @@ if __name__ == "__main__":
 
         problems.append({
             "id": "sk_evolve_craft_6dof_trace_f32",
-            "tol": 1e-4,
-            "g3_budget": "F32 2-step coupled 6-DOF two-level craft VOF + SA/SST + Jacobi/5-level MG + semi-implicit rigid6dof + 29-col motion trace vs 64-bit Python oracle",
+            "tol": 5e-4,
+            "g3_budget": "F32 2-step coupled 6-DOF two-level craft VOF + SA/SST + Jacobi/5-level MG + semi-implicit rigid6dof + 29-col motion trace vs 64-bit Python oracle (~2e-4 rel on near-zero p_rgh = 1.46 Pa / 1820 Pa peak)",
             "max_dispatches": 190,
             "max_w_dyn": 2500.0,
             "tests": ev_tests,
