@@ -967,8 +967,12 @@ typedef struct {
     // Optional live M7 VLM submerged lifting foil + circular-buffer wake (potential split phi = phi_r + phi_v)
     int32_t has_vlm, NB, NS, n_wake_rows, NW;
     int32_t vlm_head_row, vlm_prev_row, vlm_has_prev, vlm_iters, vlm_phi_valid, vlm_qcap;
-    double vlm_wake_eps;
+    int32_t vlm_am_image_mode, vlm_enable_gammadot, vlm_has_gamma_prev, vlm_has_stage0;
+    double vlm_wake_eps, vlm_t_prev, vlm_t_stage0;
+    double vlm_vG_prev[3], vlm_omega_prev[3], vlm_vG_stage0[3], vlm_omega_stage0[3];
+    float *vlm_gamma_prev, *vlm_gamma_stage0;
     id<MTLBuffer> bvlm_panels, bvlm_wpanels, bvlm_te_idx, bvlm_wake, bvlm_wake_tmp;
+    id<MTLBuffer> bvlm_wake_zero, bvlm_uext_zero, bvlm_gamma_acc;
     id<MTLBuffer> bvlm_gamma, bvlm_gammadot, bvlm_uext, bvlm_pts, bvlm_am, bvlm_fs, bvlm_crhs, bphiS_r;
     id<MTLBuffer> bvlm_qpts, bvlm_qfld;
     int32_t *vlm_qmap;
@@ -1354,10 +1358,12 @@ void hw_sc_destroy(void* ptr) {
     if (!ptr) return;
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
     free(c->eta0); free(c->phiS0); free(c->phi_top4_save); free(c->vlm_qmap); free(c->wave_comps);
+    free(c->vlm_gamma_prev); free(c->vlm_gamma_stage0);
     for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
     c->bwaves = nil; c->bitgt_out = nil;
     c->bvlm_panels = nil; c->bvlm_wpanels = nil; c->bvlm_te_idx = nil;
     c->bvlm_wake = nil; c->bvlm_wake_tmp = nil; c->bvlm_gamma = nil;
+    c->bvlm_wake_zero = nil; c->bvlm_uext_zero = nil; c->bvlm_gamma_acc = nil;
     c->bvlm_gammadot = nil; c->bvlm_uext = nil; c->bvlm_pts = nil;
     c->bvlm_am = nil; c->bvlm_fs = nil; c->bvlm_crhs = nil; c->bphiS_r = nil;
     c->bvlm_qpts = nil; c->bvlm_qfld = nil;
@@ -1449,24 +1455,78 @@ void hw_sc_set_vlm_foil(
     c->vlm_prev_row = 0;
     c->vlm_has_prev = 0;
     c->vlm_phi_valid = 0;
+    c->vlm_am_image_mode = 1;    // Free-surface impulsive modal BC (psi_k = 0 on z = eta)
+    c->vlm_enable_gammadot = 1;  // Acceleration-split unsteady circulatory gammaDot_0
+    c->vlm_has_gamma_prev = 0;
+    c->vlm_has_stage0 = 0;
     c->vlm_wake_eps = (wake_eps > 0.0) ? wake_eps : 1e-3;
     c->vlm_iters = (vlm_iters > 0) ? vlm_iters : 2;
+    free(c->vlm_gamma_prev); c->vlm_gamma_prev = NULL;
+    free(c->vlm_gamma_stage0); c->vlm_gamma_stage0 = NULL;
     if (!c->has_vlm) return;
 
-    c->bvlm_panels   = mk_buf_copy(panels_f32, (size_t)NB * 24u * 4u);
-    c->bvlm_wpanels  = mk_buf((size_t)NB * 23u * 4u);
-    c->bvlm_te_idx   = mk_buf_copy(te_idx, (size_t)NS * 4u);
-    c->bvlm_wake     = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake contents], 0, (size_t)c->NW * 14u * 4u);
-    c->bvlm_wake_tmp = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake_tmp contents], 0, (size_t)c->NW * 14u * 4u);
-    c->bvlm_gamma    = mk_buf((size_t)NB * 4u); memset([c->bvlm_gamma contents], 0, (size_t)NB * 4u);
-    c->bvlm_gammadot = mk_buf((size_t)NB * 4u); memset([c->bvlm_gammadot contents], 0, (size_t)NB * 4u);
-    c->bvlm_uext     = mk_buf((size_t)NB * 3u * 4u); memset([c->bvlm_uext contents], 0, (size_t)NB * 3u * 4u);
-    c->bvlm_pts      = mk_buf((size_t)NB * 3u * 4u);
-    c->bvlm_am       = mk_buf(36u * 4u); memset([c->bvlm_am contents], 0, 36u * 4u);
-    c->bvlm_fs       = mk_buf((size_t)c->NF * 4u * 4u); memset([c->bvlm_fs contents], 0, (size_t)c->NF * 4u * 4u);
-    c->bvlm_crhs     = mk_buf((size_t)c->N * 4u); memset([c->bvlm_crhs contents], 0, (size_t)c->N * 4u);
-    c->bphiS_r       = mk_buf((size_t)c->NF * 4u); memset([c->bphiS_r contents], 0, (size_t)c->NF * 4u);
+    c->vlm_gamma_prev   = (float*)calloc((size_t)NB, 4u);
+    c->vlm_gamma_stage0 = (float*)calloc((size_t)NB, 4u);
+    c->bvlm_panels    = mk_buf_copy(panels_f32, (size_t)NB * 24u * 4u);
+    c->bvlm_wpanels   = mk_buf((size_t)NB * 23u * 4u);
+    c->bvlm_te_idx    = mk_buf_copy(te_idx, (size_t)NS * 4u);
+    c->bvlm_wake      = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake contents], 0, (size_t)c->NW * 14u * 4u);
+    c->bvlm_wake_tmp  = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake_tmp contents], 0, (size_t)c->NW * 14u * 4u);
+    c->bvlm_wake_zero = mk_buf((size_t)c->NW * 14u * 4u); memset([c->bvlm_wake_zero contents], 0, (size_t)c->NW * 14u * 4u);
+    c->bvlm_uext_zero = mk_buf((size_t)NB * 3u * 4u);     memset([c->bvlm_uext_zero contents], 0, (size_t)NB * 3u * 4u);
+    c->bvlm_gamma_acc = mk_buf((size_t)NB * 4u);          memset([c->bvlm_gamma_acc contents], 0, (size_t)NB * 4u);
+    c->bvlm_gamma     = mk_buf((size_t)NB * 4u); memset([c->bvlm_gamma contents], 0, (size_t)NB * 4u);
+    c->bvlm_gammadot  = mk_buf((size_t)NB * 4u); memset([c->bvlm_gammadot contents], 0, (size_t)NB * 4u);
+    c->bvlm_uext      = mk_buf((size_t)NB * 3u * 4u); memset([c->bvlm_uext contents], 0, (size_t)NB * 3u * 4u);
+    c->bvlm_pts       = mk_buf((size_t)NB * 3u * 4u);
+    c->bvlm_am        = mk_buf(36u * 4u); memset([c->bvlm_am contents], 0, 36u * 4u);
+    c->bvlm_fs        = mk_buf((size_t)c->NF * 4u * 4u); memset([c->bvlm_fs contents], 0, (size_t)c->NF * 4u * 4u);
+    c->bvlm_crhs      = mk_buf((size_t)c->N * 4u); memset([c->bvlm_crhs contents], 0, (size_t)c->N * 4u);
+    c->bphiS_r        = mk_buf((size_t)c->NF * 4u); memset([c->bphiS_r contents], 0, (size_t)c->NF * 4u);
     if (!c->phi_top4_save) c->phi_top4_save = (float*)calloc((size_t)c->NF * 4u, 4u);
+}
+
+void hw_sc_set_vlm_options(void* ptr, int32_t am_image_mode, int32_t enable_gammadot) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    c->vlm_am_image_mode = am_image_mode;
+    c->vlm_enable_gammadot = enable_gammadot ? 1 : 0;
+}
+
+static double sc_vlm_mean_eta(const HwSurfCoupledCtx* c) {
+    const float* xs = (const float*)[c->bx contents];
+    const float* ys = (const float*)[c->by contents];
+    const float* eta = (const float*)[c->beta contents];
+    const float* pts = (const float*)[c->bvlm_pts contents];
+    const float* wp = (const float*)[c->bvlm_wpanels contents];
+    int32_t nx = c->Nx, ny = c->Ny;
+    double eta_sum = 0.0;
+    double max_z = -1e30;
+    double area_sum = 0.0;
+    for (int32_t k = 0; k < c->NB; k++) {
+        double px = (double)pts[3*k + 0];
+        double py = (double)pts[3*k + 1];
+        double pz = (double)pts[3*k + 2];
+        if (pz > max_z) max_z = pz;
+        area_sum += fabs((double)wp[23*k + 18]);
+        int32_t ix = 0;
+        while (ix + 1 < nx - 1 && (double)xs[ix + 1] < px) ix++;
+        int32_t iy = 0;
+        while (iy + 1 < ny - 1 && (double)ys[iy + 1] < py) iy++;
+        double dx = (double)xs[ix + 1] - (double)xs[ix];
+        double dy = (double)ys[iy + 1] - (double)ys[iy];
+        double tx = (dx > 1e-12) ? fmin(1.0, fmax(0.0, (px - (double)xs[ix]) / dx)) : 0.0;
+        double ty = (dy > 1e-12) ? fmin(1.0, fmax(0.0, (py - (double)ys[iy]) / dy)) : 0.0;
+        double e00 = (double)eta[ix * ny + iy];
+        double e10 = (double)eta[(ix + 1) * ny + iy];
+        double e01 = (double)eta[ix * ny + (iy + 1)];
+        double e11 = (double)eta[(ix + 1) * ny + (iy + 1)];
+        eta_sum += (1.0 - tx)*(1.0 - ty)*e00 + tx*(1.0 - ty)*e10 + (1.0 - tx)*ty*e01 + tx*ty*e11;
+    }
+    double mean_eta = (c->NB > 0) ? (eta_sum / (double)c->NB) : 0.0;
+    double l_est = sqrt(fmax(area_sum, 1e-8));
+    // Guard minimum clearance above highest panel so broaching panels cannot collide with mirror image
+    double z_min = max_z + 0.05 * l_est;
+    return (mean_eta > z_min) ? mean_eta : z_min;
 }
 
 void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const double* xG, const double* q, const double* vG, const double* omega) {
@@ -1482,6 +1542,8 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
     memset([c->bpsi0 contents], 0, (size_t)c->N * 4u);
     for (int j = 0; j < 6; j++) memset([c->bpsi[j] contents], 0, (size_t)c->N * 4u);
     c->vlm_phi_valid = 0;
+    c->vlm_has_gamma_prev = 0;
+    c->vlm_has_stage0 = 0;
 }
 
 // Dynamically consistent potential-split WLS evaluation (`phi_total = phi_r + phi_v`):
@@ -1905,9 +1967,11 @@ static int sc_eval_stage(
             for (int i = 0; i < 6; i++) A_mat[i * 6 + j] = col_j[i];
         }
     }
+    double vlm_z_img = 0.0;
     if (c->has_vlm) {
+        vlm_z_img = sc_vlm_mean_eta(c);
         int32_t d_am[1] = { c->NB };
-        double sc_am[6] = { s.xG[0], s.xG[1], s.xG[2], c->rho, 0.0, 0.0 };
+        double sc_am[6] = { s.xG[0], s.xG[1], s.xG[2], c->rho, (double)c->vlm_am_image_mode, vlm_z_img };
         void* b_am[2] = { (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_am };
         if ((rc = k_vlm_am_run(dp, qp, d_am, b_am, sc_am, NULL))) return 4500 + rc;
         const float* af = (const float*)[c->bvlm_am contents];
@@ -2130,8 +2194,57 @@ static int sc_eval_stage(
         }
     }
 
-    // 8b. VLM foil circulatory force + moment (added mass A_foil is carried implicitly on LHS!)
+    // 8b. VLM foil circulatory + acceleration-split unsteady gammaDot_0 force & moment
+    //     (rigid-body acceleration added mass `A_foil @ acc` is carried implicitly on LHS!)
     if (c->has_vlm) {
+        const float* gam_cur = (const float*)[c->bvlm_gamma contents];
+        float* gdot_out = (float*)[c->bvlm_gammadot contents];
+        // Reference state: Stage 1 (save_filled_y0) diffs against previous step; Stages 2-4 diff against Stage 1
+        int has_ref = save_filled_y0 ? c->vlm_has_gamma_prev : c->vlm_has_stage0;
+        double t_ref = save_filled_y0 ? c->vlm_t_prev : c->vlm_t_stage0;
+        const double* vG_ref = save_filled_y0 ? c->vlm_vG_prev : c->vlm_vG_stage0;
+        const double* om_ref = save_filled_y0 ? c->vlm_omega_prev : c->vlm_omega_stage0;
+        const float* gam_ref = save_filled_y0 ? c->vlm_gamma_prev : c->vlm_gamma_stage0;
+        double dt_g = t - t_ref;
+
+        if (c->vlm_enable_gammadot && has_ref && dt_g > 1e-9) {
+            double dvG[3] = { s.vG[0] - vG_ref[0], s.vG[1] - vG_ref[1], s.vG[2] - vG_ref[2] };
+            double dOm[3] = { s.omega[0] - om_ref[0], s.omega[1] - om_ref[1], s.omega[2] - om_ref[2] };
+            double dv_norm = fabs(dvG[0]) + fabs(dvG[1]) + fabs(dvG[2]) + fabs(dOm[0]) + fabs(dOm[1]) + fabs(dOm[2]);
+            if (dv_norm > 1e-12) {
+                int32_t d_gacc[2] = { c->NB, c->NW };
+                double sc_gacc[11] = {
+                    s.xG[0], s.xG[1], s.xG[2],
+                    dvG[0], dvG[1], dvG[2],
+                    dOm[0], dOm[1], dOm[2],
+                    (double)c->vlm_am_image_mode, vlm_z_img
+                };
+                void* b_gacc[4] = {
+                    (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_wake_zero,
+                    (__bridge void*)c->bvlm_uext_zero, (__bridge void*)c->bvlm_gamma_acc
+                };
+                if ((rc = k_vlm_gam_run(dp, qp, d_gacc, b_gacc, sc_gacc, NULL))) return 7450 + rc;
+                const float* g_acc = (const float*)[c->bvlm_gamma_acc contents];
+                for (int32_t i = 0; i < c->NB; i++) {
+                    gdot_out[i] = (float)(((double)gam_cur[i] - (double)gam_ref[i] - (double)g_acc[i]) / dt_g);
+                }
+            } else {
+                for (int32_t i = 0; i < c->NB; i++) {
+                    gdot_out[i] = (float)(((double)gam_cur[i] - (double)gam_ref[i]) / dt_g);
+                }
+            }
+        } else {
+            memset(gdot_out, 0, (size_t)c->NB * 4u);
+        }
+
+        if (save_filled_y0) {
+            c->vlm_t_stage0 = t;
+            memcpy(c->vlm_vG_stage0, s.vG, 3 * sizeof(double));
+            memcpy(c->vlm_omega_stage0, s.omega, 3 * sizeof(double));
+            memcpy(c->vlm_gamma_stage0, gam_cur, (size_t)c->NB * 4u);
+            c->vlm_has_stage0 = 1;
+        }
+
         double f_vlm[12] = {0};
         int32_t d_vfrc[2] = { c->NB, c->NW };
         double sc_vfrc[12] = {
@@ -2253,6 +2366,13 @@ int hw_sc_step(void* ptr, double dt, double t0, double U, double Udot, double s_
         c->vlm_prev_row = c->vlm_head_row;
         c->vlm_head_row = (c->vlm_head_row + 1) % c->n_wake_rows;
         c->vlm_has_prev = 1;
+        if (c->vlm_has_stage0) {
+            c->vlm_t_prev = c->vlm_t_stage0;
+            memcpy(c->vlm_vG_prev, c->vlm_vG_stage0, 3 * sizeof(double));
+            memcpy(c->vlm_omega_prev, c->vlm_omega_stage0, 3 * sizeof(double));
+            memcpy(c->vlm_gamma_prev, c->vlm_gamma_stage0, (size_t)c->NB * 4u);
+            c->vlm_has_gamma_prev = 1;
+        }
     }
     c->n_steps += 1;
     return 0;
@@ -2463,6 +2583,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p,
         ctypes.c_int32, ctypes.c_double, ctypes.c_int32,
     ]
+    lib.hw_sc_set_vlm_options.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
     lib.hw_sc_set_state.argtypes = [ctypes.c_void_p, c_f32p, c_f32p, c_f64p, c_f64p, c_f64p, c_f64p]
     lib.hw_sc_superpose_wave.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
     lib.hw_sc_step.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
@@ -3324,6 +3445,9 @@ class MetalSurfaceCoupledSolver:
             len(ti), ti.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             int(n_wake_rows), float(wake_eps), int(vlm_iters),
         )
+
+    def set_vlm_options(self, am_image_mode: int = 1, enable_gammadot: int = 1):
+        self.lib.hw_sc_set_vlm_options(self.ptr, int(am_image_mode), int(enable_gammadot))
 
     def get_vlm_diag(self):
         fa = np.zeros(36, dtype=np.float64)
