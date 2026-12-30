@@ -1130,6 +1130,70 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
 // 3. GPU Fixed-Window 15x15 Normal-Frame Degree-3 Harmonic WLS (F64 / df64)
 // ============================================================================
 
+// Graceful degree-1 (3x3 SPD Crout LDL^T on `{1, x', y'}`) -> degree-0 (Neumann-extrapolated
+// weighted mean `r000 / m000`) harmonic fallback invoked ONLY when the 15x15 degree-3 WLS stencil
+// has `< 17` valid fluid nodes or fails conditioning/finiteness checks. Preserves `ok = 0` so
+// downstream callers still know degree-3 Hessians are unavailable, while avoiding zeroed tangential
+// velocity in Bernoulli pressure and dropped near-waterline triangles in `hwSurfModalWrenchWlsCore`.
+def hwWlsDeg1Fallback(
+  mom:  HwWlsMom15,
+  e1:   Vec3[F64],
+  e2:   Vec3[F64],
+  e3:   Vec3[F64],
+  invR: F64,
+  gB:   F64,
+): HwWlsResult[F64] = {
+  val zV64 = Vec3(0.0, 0.0, 0.0)
+  val a00 = mom.m03.m000
+  val a01 = mom.m03.m100
+  val a02 = mom.m03.m010
+  val a11 = mom.m03.m200
+  val a12 = mom.m03.m110
+  val a22 = mom.m03.m020
+  val b0 = mom.r03.r000
+  val b1 = mom.r03.r100
+  val b2 = mom.r03.r010
+  val phi0 = if (a00 > 1.0e-24) {
+    val p0 = b0 / a00
+    if (p0 == p0) { p0 } else { 0.0 }
+  } else {
+    0.0
+  }
+  val fb0 = HwWlsResult(phi0, e3 * gB, zV64, zV64, zV64, 0)
+  if (mom.r03.cnt >= 4 && a00 > 1.0e-24) {
+    val l10 = a01 / a00
+    val l20 = a02 / a00
+    val d1 = a11 - l10 * l10 * a00
+    if (d1 > 1.0e-24) {
+      val l21 = (a12 - l20 * l10 * a00) / d1
+      val d2 = a22 - l20 * l20 * a00 - l21 * l21 * d1
+      val maxP1 = a00.max(d1.max(d2))
+      val minP1 = a00.min(d1.min(d2))
+      if (minP1 > 1.0e-10 * maxP1) {
+        val y0 = b0
+        val y1 = b1 - l10 * y0
+        val y2 = b2 - l20 * y0 - l21 * y1
+        val c2 = y2 / d2
+        val c1 = y1 / d1 - l21 * c2
+        val c0 = y0 / a00 - l10 * c1 - l20 * c2
+        val g1 = e1 * (c1 * invR) + e2 * (c2 * invR) + e3 * gB
+        val ok1 = (c0 == c0) && (g1.x == g1.x) && (g1.y == g1.y) && (g1.z == g1.z)
+        if (ok1) {
+          HwWlsResult(c0, g1, zV64, zV64, zV64, 0)
+        } else {
+          fb0
+        }
+      } else {
+        fb0
+      }
+    } else {
+      fb0
+    }
+  } else {
+    fb0
+  }
+}
+
 // Single-dispatch fused degree-3 harmonic WLS evaluation (`0 until NQ`, 0 B intermediate scratch):
 //   - Localizes `(ixC, iyC, izC)`, continuous spacings, ellipsoidal radii, and normal ONB once
 //   - Nested 3-level `(ox, oy, oz)` box traversal with collapsed scalar guards (only 3 phi-merges
@@ -1406,13 +1470,13 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
           if (finiteOk) {
             HwWlsResult(sol.c0, gWorld, hnWorld, hDiag, hOff, 1)
           } else {
-            HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
+            hwWlsDeg1Fallback(mom, e1, e2, e3, invR, gB)
           }
         } else {
-          HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
+          hwWlsDeg1Fallback(mom, e1, e2, e3, invR, gB)
         }
       } else {
-        HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
+        hwWlsDeg1Fallback(mom, e1, e2, e3, invR, gB)
       }
     }
   }
@@ -1666,7 +1730,7 @@ def hwSurfModalWrenchWlsCore[T: Float, NT2](
   val zeroW = HwWrench(zV, zV)
 
   val contribs = View.map(wetTris, wlsPsiJ) { (wt, wr) =>
-    if (wt.area > zeroT && wr.ok != 0) {
+    if (wt.area > zeroT) {
       val d0 = wt.p0 - wt.xc
       val d1 = wt.p1 - wt.xc
       val d2 = -(d0 + d1)

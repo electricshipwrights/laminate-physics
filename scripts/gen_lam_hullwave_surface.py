@@ -562,14 +562,72 @@ def main():
                 assert abs(wls_6[qi_c, 0] - pv_c) < tol_c and float(np.linalg.norm(wls_6[qi_c, 1:4] - gv_c)) < tol_c, (
                     f"6-DOF catamaran WLS {dtype} q={qi_c} mismatch: got phi={wls_6[qi_c, 0]} vs {pv_c}"
                 )
-            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery + 6-DOF body-frame catamaran demihullOffset={demi_off_cat} guard verified")
+            # Sparse-stencil graceful fallback verification (`cnt < 17` -> degree-1 3x3 WLS, `cnt < 4` -> deg-0 Neumann mean):
+            lin_c0 = 0.42
+            lin_g = np.array([1.15, -0.80, 0.65], dtype=np.float64)
+            phi_lin = np.zeros((Nx, Ny, Nz), dtype=np.float64)
+            phiS_lin = np.zeros((Nx, Ny), dtype=np.float64)
+            for i_l in range(Nx):
+                for j_l in range(Ny):
+                    eij_l = float(eta[i_l, j_l])
+                    phiS_lin[i_l, j_l] = lin_c0 + lin_g[0] * x[i_l] + lin_g[1] * y[j_l] + lin_g[2] * eij_l
+                    for k_l in range(Nz):
+                        pz_l = -h_depth + (float(sig[k_l]) + 1.0) * (eij_l + h_depth)
+                        phi_lin[i_l, j_l, k_l] = lin_c0 + lin_g[0] * x[i_l] + lin_g[1] * y[j_l] + lin_g[2] * pz_l
+            cut_sp = cut_data.copy()
+            cut_sp[:, :, :, 9] = 0.0   # deactivate all interior nodes (`act`)
+            cut_sp[:, :, :, 10] = -1.0 # exclude top nodes unless explicitly enabled (`phiSdf`)
+            # Query 0: 8 non-coplanar nodes in fluid half-space (4 <= cnt < 17 -> exact degree-1 recovery!)
+            q_sp = np.zeros((NQ, 8), dtype=np.float64)
+            p_sp0 = np.array([float(x[3]), float(y[2]), -0.40], dtype=np.float64)
+            n_sp0 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            for ii in (2, 3, 4):
+                for kk in (2, 3, 4):
+                    if not (ii == 4 and kk == 4):  # 8 nodes strictly on y > p_sp0[1]
+                        cut_sp[ii, 3, kk, 9] = 1.0
+                        cut_sp[ii, 3, kk, 10] = 0.1
+            q_sp[0, 0:3] = p_sp0; q_sp[0, 3:6] = n_sp0; q_sp[0, 6] = float(np.dot(lin_g, n_sp0)); q_sp[0, 7] = 1.0
+            # Query 1: 2 nodes only (`cnt = 2 < 4` -> degree-0 Neumann-extrapolated mean; exact for constant + gB*dn!)
+            p_sp1 = np.array([float(x[5]), float(y[5]), -0.35], dtype=np.float64)
+            n_sp1 = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            cut_sp[5, 5, 1, 9] = 1.0; cut_sp[5, 5, 1, 10] = 0.1
+            cut_sp[5, 5, 2, 9] = 1.0; cut_sp[5, 5, 2, 10] = 0.1
+            q_sp[1, 0:3] = p_sp1; q_sp[1, 3:6] = n_sp1; q_sp[1, 6] = float(np.dot(lin_g, n_sp1)); q_sp[1, 7] = 1.0
+            # Query 2: 0 fluid nodes (`cnt = 0` -> phiVal = 0, grad = gB * nB)
+            p_sp2 = np.array([float(x[0]), float(y[0]), -0.35], dtype=np.float64)
+            n_sp2 = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+            q_sp[2, 0:3] = p_sp2; q_sp[2, 3:6] = n_sp2; q_sp[2, 6] = float(np.dot(lin_g, n_sp2)); q_sp[2, 7] = 1.0
+            wls_sp_out, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [q_sp.ravel(), phi_lin.ravel(), cut_sp.ravel(), eta.ravel(), phiS_lin.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, 2.2, xG_id, piv_id, q_id, 0.0, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls_sp = wls_sp_out.reshape(NQ, 14)
+            tol_sp = 2e-4 if as_f32 else 1e-11
+            p_ex0 = lin_c0 + float(np.dot(lin_g, p_sp0))
+            assert round(wls_sp[0, 13]) == 0, f"Expected ok=0 on sparse deg-1 fallback, got {wls_sp[0, 13]}"
+            assert abs(wls_sp[0, 0] - p_ex0) < tol_sp and float(np.linalg.norm(wls_sp[0, 1:4] - lin_g)) < tol_sp, (
+                f"Sparse deg-1 WLS {dtype} mismatch: phi={wls_sp[0, 0]} vs {p_ex0}, grad={wls_sp[0, 1:4]} vs {lin_g}"
+            )
+            p_ex1 = lin_c0 + float(np.dot(lin_g, p_sp1))
+            assert round(wls_sp[1, 13]) == 0 and abs(wls_sp[1, 0] - p_ex1) < tol_sp, (
+                f"Sparse deg-0 WLS {dtype} mismatch: phi={wls_sp[1, 0]} vs {p_ex1}"
+            )
+            assert round(wls_sp[2, 13]) == 0 and abs(wls_sp[2, 0]) < 1e-12, (
+                f"Empty stencil WLS {dtype} expected phi=0, got {wls_sp[2, 0]}"
+            )
+            print(f"  [hw_wls_eval_{dtype}] exact deg-3 + 6-DOF cat guard + sparse deg-1/deg-0 fallback verified")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
             j_wr = [encode_wls_result(row, as_f32) for row in wls]
             j_wq_cat = [encode_wls_query(row, as_f32) for row in cat_queries]
             j_wr_cat = [encode_wls_result(row, as_f32) for row in wls_cat]
             j_wq_6 = [encode_wls_query(row, as_f32) for row in q_6_arr]
             j_wr_6 = [encode_wls_result(row, as_f32) for row in wls_6]
+            j_wq_sp = [encode_wls_query(row, as_f32) for row in q_sp]
+            j_wr_sp = [encode_wls_result(row, as_f32) for row in wls_sp]
             j_cut_cat = [encode_cutcell_data(row, as_f32) for row in cut_cat.reshape(N, 20)]
+            j_cut_sp = [encode_cutcell_data(row, as_f32) for row in cut_sp.reshape(N, 20)]
             problems.append({
                 "id": f"hw_wls_eval_{dtype}",
                 "tol": 2e-4 if as_f32 else 1e-10,
@@ -600,8 +658,17 @@ def main():
                                jflt(demi_off_cat, as_f32), j_dims3],
                         "out": j_wr_6,
                     },
+                    {
+                        "in": [j_wq_sp, encode_float_buf(phi_lin, as_f32), j_cut_sp, j_eta,
+                               encode_float_buf(phiS_lin, as_f32), j_x, j_y, j_sig,
+                               encode_int_buf(row_shape), encode_int_buf(aug_shape),
+                               jflt(h_depth, as_f32), jflt(2.2, as_f32),
+                               jvec3(xG_id, as_f32), jvec3(piv_id, as_f32), jquat(q_id, as_f32),
+                               jflt(0.0, as_f32), j_dims3],
+                        "out": j_wr_sp,
+                    },
                 ],
-                "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + 6-DOF body-frame catamaran tunnel guard)",
+                "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + 6-DOF body-frame catamaran tunnel guard + sparse deg-1/deg-0 fallback)",
             })
 
             # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
@@ -689,18 +756,37 @@ def main():
                 f"{dtype.upper()} GPU modal WLS query builder (mode 4 pitch)",
             )
 
-            # 9. hw_surf_modal_wrench_wls
+            # 9. hw_surf_modal_wrench_wls (including ok=0 deg-1 fallback triangle integration!)
             mww_out, _, _, _ = runner.run(
                 f"hw_surf_modal_wrench_wls_{dtype}",
                 [wet.ravel(), wls_surf.ravel(), RHO, xG],
                 dict(NT2=NT2),
             )
-            add_prob(
-                f"hw_surf_modal_wrench_wls_{dtype}", 5e-4 if as_f32 else 1e-10,
-                [j_wet, j_wls_surf, jflt(RHO, as_f32), jvec3(xG, as_f32)],
-                encode_wrench(mww_out, as_f32),
-                f"{dtype.upper()} clipped-surface WLS-extrapolated modal added-mass wrench",
+            wls_surf_fb = wls_surf.copy()
+            wls_surf_fb[:, 13] = 0.0  # mark all ok=0 with valid fallback phiVal/gradPhi
+            mww_fb_out, _, _, _ = runner.run(
+                f"hw_surf_modal_wrench_wls_{dtype}",
+                [wet.ravel(), wls_surf_fb.ravel(), RHO, xG],
+                dict(NT2=NT2),
             )
+            assert float(np.max(np.abs(mww_fb_out - mww_out))) < (1e-5 if as_f32 else 1e-12), (
+                f"hw_surf_modal_wrench_wls {dtype} dropped ok=0 fallback triangles!"
+            )
+            problems.append({
+                "id": f"hw_surf_modal_wrench_wls_{dtype}",
+                "tol": 5e-4 if as_f32 else 1e-10,
+                "tests": [
+                    {
+                        "in": [j_wet, j_wls_surf, jflt(RHO, as_f32), jvec3(xG, as_f32)],
+                        "out": encode_wrench(mww_out, as_f32),
+                    },
+                    {
+                        "in": [j_wet, [encode_wls_result(row, as_f32) for row in wls_surf_fb], jflt(RHO, as_f32), jvec3(xG, as_f32)],
+                        "out": encode_wrench(mww_fb_out, as_f32),
+                    },
+                ],
+                "g3_budget": f"{dtype.upper()} clipped-surface WLS-extrapolated modal added-mass wrench (with ok=0 fallback retention)",
+            })
 
             # 10. hw_surf_psi0_wls_queries + hw_surf_forces_wls_psi0
             p0q_out, _, _, _ = runner.run(
