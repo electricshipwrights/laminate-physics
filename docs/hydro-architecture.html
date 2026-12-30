@@ -109,12 +109,12 @@
   .site-switch a:hover { color: #ffffff; }
   .site-switch a.active { background: var(--accent); color: #ffffff; }
 
-  /* Hero */
+  /* Header */
   .hero {
-    background: linear-gradient(155deg, #07101f 0%, #0c2340 55%, #0a3652 100%);
-    color: #f8fafc;
-    padding: clamp(28px, 4vw, 48px) max(4vw, 16px) clamp(24px, 3vw, 38px);
-    border-bottom: 1px solid #1e3a5f;
+    background: var(--bg);
+    color: var(--ink);
+    padding: clamp(24px, 3.6vw, 40px) max(4vw, 16px) clamp(18px, 2.4vw, 28px);
+    border-bottom: 1px solid var(--border);
   }
   .wrap { max-width: 1280px; margin: 0 auto; }
   .hero h1 {
@@ -125,7 +125,7 @@
   }
   .hero .lead {
     margin: 0;
-    color: #cbd5e1;
+    color: var(--ink-muted);
     max-width: 78ch;
     font-size: 0.98rem;
   }
@@ -133,40 +133,18 @@
     display: flex;
     flex-wrap: wrap;
     gap: 10px 18px;
-    margin-top: 20px;
+    margin-top: 18px;
     padding-top: 14px;
-    border-top: 1px solid rgba(148, 163, 184, 0.22);
+    border-top: 1px solid var(--border);
     font-size: 0.86rem;
   }
   .toc a {
-    color: #e2e8f0;
+    color: var(--link);
     text-decoration: none;
-    border-bottom: 1px solid rgba(125, 211, 252, 0.35);
+    border-bottom: 1px solid var(--border-strong);
     padding-bottom: 2px;
   }
-  .toc a:hover { color: #ffffff; border-color: #7dd3fc; }
-
-  .kpi-row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 12px;
-    margin-top: 22px;
-  }
-  .kpi {
-    background: rgba(15, 23, 42, 0.56);
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    border-radius: 10px;
-    padding: 12px 15px;
-  }
-  .kpi b {
-    display: block;
-    font-size: 1.38rem;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-    color: #ffffff;
-    font-variant-numeric: tabular-nums;
-  }
-  .kpi span { font-size: 0.8rem; color: #94a3b8; }
+  .toc a:hover { border-color: var(--accent); }
 
   /* Bands & layout */
   .band {
@@ -410,24 +388,6 @@
       turbulence, and cut-cell <code>stdlib</code> layer — while keeping distinct PDE cores where the physics demands it
       and bridging both fidelities via zero-translation field projection and VOF warm-starting.
     </p>
-    <div class="kpi-row">
-      <div class="kpi">
-        <b>PR #225 &ndash; #262</b>
-        <span>6 architecture phases + Rust <code>lamx</code> &amp; V&amp;V gates merged into <code>main</code></span>
-      </div>
-      <div class="kpi">
-        <b>6 Shared Modules</b>
-        <span><code>sdf_brick</code>, <code>waves</code>, <code>rigid6dof</code>, <code>turbulence</code>, <code>vof</code>, <code>cutcell</code></span>
-      </div>
-      <div class="kpi">
-        <b>&minus;22 to &minus;37 pp</b>
-        <span>Stage-2 Hybrid drag error cut across drift, waves &amp; planing at 1 fused dispatch</span>
-      </div>
-      <div class="kpi">
-        <b>2.45&times; Spin-Up</b>
-        <span>HullWave &rarr; VOF warm-start speedup (monohull &amp; catamaran) with 4.6&ndash;5.7&times; lower heave overshoot</span>
-      </div>
-    </div>
     <nav class="toc" aria-label="Architecture sections">
       <a href="#overview">1. System Topology</a>
       <a href="#guardrails">2. Empirical Guardrails</a>
