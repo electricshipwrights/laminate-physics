@@ -159,11 +159,14 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             print(f"FAIL  Unknown --only fixture target(s): {unknown}", file=sys.stderr)
             return 2
+        if not selected:
+            print("FAIL  --only specified no fixture targets.", file=sys.stderr)
+            return 2
 
     env = os.environ.copy()
     try:
         env["LAM_BIN"] = find_lam_bin(ROOT)
-    except FileNotFoundError:
+    except (FileNotFoundError, RuntimeError):
         # Pure-Python fixture generators do not need the `lam` binary (e.g., Bazel `needs_lam = False`).
         pass
 

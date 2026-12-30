@@ -24,10 +24,9 @@ jobs:
       upload_cache: ${{ steps.filter.outputs.upload_cache }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
-          # On push/workflow_dispatch we always run full CI, so shallow checkout suffices.
-          # On pull_request we diff against base SHA to skip heavy builds on docs-only PRs.
 
       - name: Classify changes
         id: filter
@@ -52,9 +51,10 @@ jobs:
             exit 0
           fi
 
-          # Docs-only PRs (docs/**, *.md, validation/SCORECARD.md, archive/README.md) skip heavy C99/Rust/grad jobs;
-          # `build-audit` still runs to verify guides, build sync, coverage metadata, and scorecard consistency.
-          changed_code=$(git diff --name-only "${PR_BASE_SHA}...HEAD" | grep -vE '^(docs/|.*\.md$|validation/SCORECARD\.md$)' || true)
+          # Docs-only PRs (docs/** and *.md outside crates/) skip heavy C99/Rust/Swift/@grad jobs;
+          # crates/** (including crates/lamx/SKILL.md, which is compile_data for lamx) always runs full CI.
+          # `build-audit` always runs to verify guides, build sync, coverage metadata, and scorecard consistency.
+          changed_code=$(git diff --name-only "${PR_BASE_SHA}...HEAD" | awk '!/^(docs\/|.*\.md$)/ || /^crates\//' || true)
           if [ -n "${changed_code}" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
@@ -276,7 +276,7 @@ jobs:
       matrix:
         include:
           - shard: core
-            targets: "-- //scripts/... -//scripts:validate_hullwave_grad_test -//scripts:validate_hullwave_vlm_test -//scripts:validate_hullwave_vlm_grad_test -//scripts:validate_hullwave_wadlin_efd_test -//scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //... -//scripts:validate_hullwave_grad_test -//scripts:validate_hullwave_vlm_test -//scripts:validate_hullwave_vlm_grad_test -//scripts:validate_hullwave_wadlin_efd_test -//scripts:demo_cad_foiling_codesign_step_test"
           - shard: hullwave
             targets: "-- //scripts:validate_hullwave_grad_test //scripts:validate_hullwave_vlm_test //scripts:validate_hullwave_vlm_grad_test //scripts:validate_hullwave_wadlin_efd_test //scripts:demo_cad_foiling_codesign_step_test"
     steps:
