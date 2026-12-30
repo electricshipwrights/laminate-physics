@@ -359,7 +359,7 @@ typedef struct {
     id<MTLBuffer> brhs, bsol_tmp, bphi, bzeroN, bzeroNF;
     id<MTLBuffer> bfs_out, bres_c, bzero_c, bd_raw, bd_out;
     id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
 
     double last_cut_forces[10];
     double last_surf_forces[10];
@@ -1545,7 +1545,7 @@ typedef struct {
     id<MTLBuffer> beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
     id<MTLBuffer> brhs, bsol_tmp, bphi, bpsi0, bpsi[6], bfs_out, bpsi0_dir, bzeroNF;
-    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bp0q, bwls_p0, bshape_nt2, bshape_r, bshape_a;
     id<MTLBuffer> bhull_idx, bcell_to_hull, bcq, bcwls;
 
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
