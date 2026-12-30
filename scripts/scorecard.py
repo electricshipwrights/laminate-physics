@@ -180,9 +180,15 @@ _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
     "seakeeping": ("crates/lam-seakeeping/src",),
     "sk_ad": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
+    "multi": ("crates/lam-cfd/src", "crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-seakeeping/src"),
 }
 _RUST_VALIDATE_EXTRA: dict[str, tuple[str, ...]] = {
     "m1": ("crates/lam-validate/src/hydro_m1.rs",),
+    "solution_verification": ("crates/lam-validate/src/vv_convergence.rs",),
+    "mms_consistency": (
+        "crates/lam-validate/src/vv_convergence.rs",
+        "crates/lam-validate/src/solution_verification.rs",
+    ),
 }
 
 

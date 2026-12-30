@@ -25,4 +25,7 @@ lam_corpus(
     has_grad = False,
 )
 
-exports_files(["problems.json"])
+exports_files([
+    "problems.json",
+    "tgv_dns_re1600_ref.json",
+])

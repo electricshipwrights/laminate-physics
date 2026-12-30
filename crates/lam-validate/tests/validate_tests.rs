@@ -197,7 +197,7 @@ fn validate_hull_cad_prop_cad_and_hullwave_grad() {
 #[test]
 fn validate_m1_and_hullwave_vlm() {
     let root = resolve_repo_root(None).expect("resolve repo root");
-    assert!(list_suites().len() >= 9);
+    assert!(list_suites().len() >= 11);
     let has_metal = run_metal_benches();
 
     for suite_id in ["m1", "hullwave_vlm"] {
@@ -217,5 +217,80 @@ fn validate_m1_and_hullwave_vlm() {
             "suite {suite_id} failed checks: {:#?}",
             out.checks
         );
+    }
+}
+
+#[test]
+fn vv_convergence_math_matches_roache_and_roy() {
+    use lam_validate::vv_convergence::analyze_3grid;
+    // Exact 2nd-order sequence: u(h) = 1.0 + 2.0 * h^2 at h = 0.025, 0.05, 0.10
+    let c = analyze_3grid(
+        [0.10, 0.05, 0.025],
+        [1.02, 1.005, 1.00125],
+        2.0,
+        None,
+        false,
+        0.25,
+    )
+    .expect("analyze_3grid");
+    assert_eq!(c.classification, "monotone_convergent");
+    assert!((c.p_observed.unwrap() - 2.0).abs() < 1.0e-10);
+    assert!(c.in_asymptotic_range);
+    assert!((c.u_ext_richardson - 1.0).abs() < 1.0e-12);
+    assert_eq!(c.fs_used, 1.25);
+
+    // Mixed 1st + 2nd order sequence: u(h) = 3.0 + 0.5*h - 4.0*h^2
+    let u = |h: f64| 3.0 + 0.5 * h - 4.0 * h * h;
+    let cm = analyze_3grid([0.025, 0.05, 0.10], [u(0.025), u(0.05), u(0.10)], 2.0, None, true, 0.25)
+        .expect("analyze_3grid mixed");
+    assert!((cm.u_ext_mixed - 3.0).abs() < 1.0e-10);
+    assert!((cm.g1_mixed - 0.5).abs() < 1.0e-10);
+    assert!((cm.g2_mixed - (-4.0)).abs() < 1.0e-10);
+}
+
+#[test]
+fn validate_solution_verification_and_mms_consistency() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    assert!(list_suites().len() >= 11);
+
+    for suite_id in ["solution_verification", "mms_consistency"] {
+        let out = run_suite(
+            suite_id,
+            &ValidateOptions {
+                repo_root: root.clone(),
+                backend: Backend::Cpu,
+                bench_gpu: false,
+                json_out: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("suite {suite_id} errored: {e}"));
+        assert!(
+            out.passed,
+            "suite {suite_id} failed checks: {:#?}",
+            out.checks
+        );
+        if suite_id == "solution_verification" {
+            for k in ["hullwave", "les", "interfoam", "seakeeping"] {
+                assert!(
+                    out.json_result["solvers"][k]["passed"].as_bool() == Some(true),
+                    "expected solvers.{k}.passed == true"
+                );
+            }
+        }
+        if suite_id == "mms_consistency" {
+            for k in [
+                "interfoam_proj",
+                "interfoam_mom",
+                "hullwave_laplace",
+                "hullwave_fs_wls",
+                "consistency",
+            ] {
+                assert!(
+                    out.json_result["suites"][k].is_object(),
+                    "expected suites.{k} object"
+                );
+            }
+            assert_eq!(out.json_result["all_pass"].as_bool(), Some(true));
+        }
     }
 }

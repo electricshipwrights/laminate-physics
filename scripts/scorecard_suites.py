@@ -1597,6 +1597,7 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         vv=VV_CODE,
         extract=mms_consistency,
+        rust_suite="mms_consistency",
     ),
     # --- Formal Solution Verification (Oberkampf & Trucano 2002 §3.3.3) --------------------
     Suite(
@@ -1610,6 +1611,7 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         vv=VV_SOLUTION,
         extract=solution_verification,
+        rust_suite="solution_verification",
     ),
 )
 
