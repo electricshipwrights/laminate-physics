@@ -183,3 +183,8 @@ def evalStd26CavSchnerrSauer(in26) = {
   val fReb = cavReboudFactor(alphaL, rhoL, rhoV)
   ((rB, fReb), ((km, lams), aNext))
 }
+
+def evalStd35ApgWallLaw(in35) = {
+  val ((uTan, yWall), (nuMol, alphaP)) = in35
+  spaldingApgWallLaw(uTan, yWall, nuMol, alphaP)
+}

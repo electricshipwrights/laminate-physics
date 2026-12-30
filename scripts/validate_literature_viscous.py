@@ -837,26 +837,72 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
 
     c = 0.2032  # 8.0 in chord
     half_span = 0.4064  # AR = 4 (32 in span)
-    U = 3.0
+    # Wadlin (1955) Langley Tank 1 supercritical biplane regime: U = 30 fps = 9.144 m/s
+    # (inside speed_range_fps = [5, 45]; Fn_c = 6.48 >> 1 suppresses gravity-wave depression so
+    # free-surface lift loss matches the phi=0 biplane anti-image asymptote, and Fn_h = 2.18 >> 1
+    # avoids the Fn_h ~ 1.0 transcritical standing-wave trough of the legacy U=3 m/s, H=0.94 m box).
+    U = 9.144
     aoa_deg = 4.0
-    dx = 0.020  # 10.2 cells/chord
-    dims = (96, 60, 64)
-    nx, ny, nz = dims
+    # Stretched 3D grid (112x64x128, multiples of 16 for 5-level MG):
+    # - Interior fluid depth H = -fz[1] = 1.632 m (k = 0 is solid floor) -> Fn_h = U/sqrt(g*H) = 2.29
+    #   (supercritical, cleanly clear of the Fn_h ~ 1.0 transcritical standing-wave trough).
+    # - Fine core dx = dz = c/24 = 8.47 mm (~3 cells across thickness, 14 cells to FS at h/c=0.59)
+    #   covering all test depths [-0.76, +0.06] m, wide spanwise domain W >= 2.2 m (> 2.7*span).
+    dx_fine = c / 24.0
+    dz_fine = c / 24.0
+    dy_fine = 0.024
+    nx, ny, nz = 112, 64, 128
+    dims = (nx, ny, nz)
     n_cells = nx * ny * nz
-    dt = 0.25 * dx / U
-    eps = 0.65 * dx
-    cfg = (dt, dx, U, 1.0, 0.78, 0.58)
-    origin = (-0.50, -0.5 * ny * dx, -0.96)  # z in [-0.96, +0.32], free surface at z = 0.0
+    cx, wx, _ = make_stretched_axis(nx, -0.10, 0.26, dx_fine, lo_target=-1.10, hi_target=2.00, n_lo=26, max_ratio=1.15)
+    cy, wy, _ = make_stretched_axis(ny, -0.46, 0.46, dy_fine, lo_target=-1.15, hi_target=1.15, max_ratio=1.15, snap_face=0.0)
+    cz, wz, fz = make_stretched_axis(nz, -0.76, 0.06, dz_fine, lo_target=-2.25, hi_target=0.55, n_lo=18, max_ratio=1.18, snap_face=0.0)
+    pos_3d, dxyz_3d = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
+    h_tank = float(-fz[1])
+    fnh_tank = U / math.sqrt(G * h_tank)
+    dt = 0.28 * dz_fine / U
+    n_steps = int(round(7.0 * c / (U * dt)))
+    cfg = (dt, dz_fine, U, 0.65, 0.78, 0.58)
+    print(
+        f"  Stretched 3D tank {nx}x{ny}x{nz}: H={h_tank:.2f} m (Fn_h={fnh_tank:.3f}, {'supercritical' if fnh_tank > 1.0 else 'subcritical'}), "
+        f"dx=dz={dz_fine*1e3:.2f} mm (c/dz=24), W={float(cy[-1]-cy[0]+wy[-1]):.2f} m, steps={n_steps}"
+    )
 
-    wdir = os.path.join(work_dir, "wadlin_naca1232")
-    gdir = os.path.join(wdir, "if0")
-    ddir = os.path.join(wdir, "if6")
-    pdir = os.path.join(wdir, "pipe_les")
+    wdir = os.path.join(work_dir, f"wadlin_naca1232_s_{nx}x{ny}x{nz}")
+    gdir = os.path.join(wdir, "if0_s")
+    ddir = os.path.join(wdir, "if6_s")
+    pdir = os.path.join(wdir, "pipe_sst_plic_s")
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
-    compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", gdir, dims=f"N={n_cells},P={fp},S={fs},C={fc}", build_sim=False)
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
-    compile_pipeline(lam_bin, IF_CORPUS, SCHED_SDF_LES, n_cells, pdir)
+    compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_craft_geom", gdir, dims=f"N={n_cells},P={fp},S={fs},C={fc}", build_sim=False)
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
+    sched_w = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
+    compile_pipeline(lam_bin, IF_CORPUS, sched_w, n_cells, pdir)
+
+    bc_c = np.zeros(dims, dtype=np.float32)
+    sp_in, sp_out = 16, 20
+    bc_c[:sp_in, :, :] = (((sp_in - np.arange(sp_in)) / float(sp_in)) ** 2 * 0.65)[:, None, None]
+    bc_c[nx - sp_out :, :, :] = (((np.arange(sp_out) + 1) / float(sp_out)) ** 2 * 0.65)[:, None, None]
+    bc_c[0, :, :] = 1.0
+    bc_c[-1, :, :] = 1.0
+    bc_c[:, 0, :] = -1.0
+    bc_c[:, -1, :] = -1.0
+    bc_c[:, :, 0] = -1.0
+    bc_c[:, 1:-1, -1] = -2.0
+    fl_c = bc_c > -0.5
+    z_c = pos_3d[..., 2].astype(np.float64)
+    dz_c = dxyz_3d[..., 2].astype(np.float64)
+    alpha_c = np.clip(0.5 - z_c / np.maximum(dz_c, 1e-6), 0.0, 1.0).astype(np.float32)
+    base_st = np.zeros(dims + (18,), dtype=np.float32)
+    base_st[..., 0] = np.where(fl_c, alpha_c, 0.0)
+    base_st[..., 1] = np.where(fl_c, 1e-5, 0.0)
+    base_st[..., 2] = (G * z_c).astype(np.float32)
+    base_st[..., 3] = bc_c
+    base_st[..., 4] = 1.0
+    base_st[..., 6] = np.where(fl_c | (bc_c < -1.75), U, 0.0)
+    base_st[..., 12:15] = 1.0
+    base_st[..., 15:18] = dxyz_3d
+    tail_arr = np.array([float(nx), float(ny), float(nz), *[float(v) for v in cfg]], dtype=np.float32)
 
     pose = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
     planform_area = 2.0 * half_span * c
@@ -865,7 +911,7 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
     cl_deep = None
     # Submergence sweep bracketed by Wadlin (1955) AR=4 test depths (deep 3.50..shallow 0.59)
     for h_over_c in [3.50, 2.00, 1.00, float(ar4_depths[0])]:
-        z_c = -h_over_c * c
+        z_c_foil = -h_over_c * c
         foil = Foil3D(
             section_kwargs=dict(thickness=t_ratio, xThickness=x_t, camber=camber, xCamber=x_c),
             span_min=0.0, span_max=half_span,
@@ -874,38 +920,62 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
             twist_root=math.radians(aoa_deg), twist_tip=math.radians(aoa_deg),
             d_thickness_tip=0.0, d_camber_tip=0.0,
             tip_radius=0.005, cap_min=False,
-            mount_origin=(-0.25 * c, 0.0, z_c),
+            mount_origin=(-0.25 * c, 0.0, z_c_foil),
             mount_quat=(1.0, 0.0, 0.0, 0.0),
             sym_axis=1, sym_value=0.0, demi_off=0.0,
             csg_op=0, smooth_k=0.0, active=True,
         )
         foils = [foil, INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL]
-        base_st = build_base_tank_sdf(dims, origin, dx, z_ref=0.0, u_inf=U)
-        arr_in = np.concatenate([
-            base_st.reshape(-1),
-            far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
-            np.array(pack_two_level_dims_f32(far_hull), dtype=np.float32),
-            np.array(pack_two_level_geom_f32(far_hull), dtype=np.float32),
-            np.array(pack_pose_f32(*pose), dtype=np.float32),
-            *[np.array(pack_foil3d_f32(f), dtype=np.float32) for f in foils],
-            np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
-        ])
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
-        arr_in.tofile(in_b)
+        with open(in_b, "wb") as f:
+            base_st.ravel().tofile(f)
+            pos_3d.ravel().tofile(f)
+            far_hull["pool_f32"].tofile(f)
+            far_hull["slots"].astype(np.float32).tofile(f)
+            far_hull["coarse_f32"].tofile(f)
+            np.array(pack_two_level_dims_f32(far_hull), dtype=np.float32).tofile(f)
+            np.array(pack_two_level_geom_f32(far_hull), dtype=np.float32).tofile(f)
+            np.array(pack_pose_f32(*pose), dtype=np.float32).tofile(f)
+            for fl_i in foils:
+                np.array(pack_foil3d_f32(fl_i), dtype=np.float32).tofile(f)
+            np.array([float(nx), float(ny), float(nz), 0.65], dtype=np.float32).tofile(f)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+        st0 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,))
+        solid = st0[..., 4] <= 0.0
+        st0[..., 6][solid] = 0.0
+        st0[..., 7][solid] = 0.0
+        st0[..., 8][solid] = 0.0
 
         # Rest buoyancy tare (subtract Archimedes buoyancy of submerged foil to isolate dynamic lift!)
         st_rest = st0.copy(); st_rest[..., 6:9] = 0.0
-        d_rest = run_diag_metal(ddir, st_rest, dims, cfg, is_sdf=True)
+        d_in, d_out = os.path.join(ddir, "in.bin"), os.path.join(ddir, "out.bin")
+        with open(d_in, "wb") as f:
+            st_rest.ravel().tofile(f)
+            tail_arr.tofile(f)
+        subprocess.run([os.path.join(ddir, "bench_metal"), d_in, d_out, "1", f"N={n_cells}"], capture_output=True, text=True, check=True)
+        fz_rest = float(np.fromfile(d_out, dtype=np.float32)[5])
 
         ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-        pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
-        r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, "300"], capture_output=True, text=True, check=True)
+        with open(ip, "wb") as f:
+            st0.ravel().tofile(f)
+            tail_arr.tofile(f)
+        r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)], capture_output=True, text=True, check=True)
+        flt = parse_fault_bits(r_run.stdout + "\n" + r_run.stderr)
+        if flt:
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} pipe fault=0x{flt:x}")
         met = parse_pipe_metrics(r_run.stdout)
-        d = run_diag_metal(ddir, np.fromfile(op, dtype=np.float32), dims, cfg, is_sdf=True)
-        lift_dyn = d["fz"] - d_rest["fz"]
-        drag_dyn = d["fx"]
+        st_out = np.fromfile(op, dtype=np.float32)
+        if not np.all(np.isfinite(st_out)):
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} produced non-finite state")
+        with open(d_in, "wb") as f:
+            st_out.tofile(f)
+            tail_arr.tofile(f)
+        subprocess.run([os.path.join(ddir, "bench_metal"), d_in, d_out, "1", f"N={n_cells}"], capture_output=True, text=True, check=True)
+        diag_v = np.fromfile(d_out, dtype=np.float32)
+        lift_dyn = float(diag_v[5]) - fz_rest
+        drag_dyn = float(diag_v[4])
+        if not (math.isfinite(lift_dyn) and math.isfinite(drag_dyn)):
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} produced non-finite forces")
         cl = lift_dyn / q_s
         cd = drag_dyn / q_s
         if cl_deep is None:
@@ -915,7 +985,7 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
         biplane_ratio = (1.0 + 16.0 * h_over_c**2) / (2.0 + 16.0 * h_over_c**2)
         rows.append({"h_over_c": h_over_c, "CL": cl, "CD": cd, "CL_ratio": ratio, "biplane_theory_ratio": biplane_ratio, "mcups": met["mcups"]})
         print(f"  h/c={h_over_c:4.2f}: CL={cl:.3f} (CL/CL_deep={ratio:.3f}, Wadlin/biplane ~{biplane_ratio:.3f}) | CD={cd:.4f} | L/D={cl/max(cd,1e-6):.1f} ({met['mcups']:.0f} MCUPS)")
-    return {"chord_m": c, "AR": 4.0, "aoa_deg": aoa_deg, "U_m_s": U, "depths": rows}
+    return {"chord_m": c, "AR": 4.0, "aoa_deg": aoa_deg, "U_m_s": U, "Fn_h": round(fnh_tank, 3), "grid": f"{nx}x{ny}x{nz}", "depths": rows}
 
 
 # =============================================================================

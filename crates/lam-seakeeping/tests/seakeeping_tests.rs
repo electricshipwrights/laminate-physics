@@ -165,7 +165,8 @@ fn strip_rao_limits_jonswap_grad_fd_and_lbfgs_opt() {
             },
         )
         .expect("strip opt");
-    assert!(rep.fd_check.unwrap().max_rel_err < 1.0e-5);
+    let fd_opt = rep.fd_check.unwrap();
+    assert!(fd_opt.max_rel_err < 1.0e-5, "opt fd_check failed: {fd_opt:?}");
     assert!((rep.final_volume_m3 - rep.conserved_volume_m3).abs() < 1.0e-12);
     assert!(
         rep.final_objective < rep.initial_objective,

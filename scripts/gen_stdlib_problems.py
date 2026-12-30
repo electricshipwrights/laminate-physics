@@ -2741,8 +2741,155 @@ def main():
             ),
         })
 
-    # 35. std35_sa_des_step: Spalart-Allmaras (1994) vorticity + DES-97 + Devolder (2017) buoyancy + M-matrix transport
-    def _eval_std35_py(gu, nu_t, nu_mol, da_dz, inv_rho, trans_pos, trans_diag, fs_damp, ddes2, dvol2, dt, wall_nut, nu_cap):
+    # --- std35_stokes2_wheeler (@grad) ---
+    def _eval_std35(wave_p, wave_ang):
+        (amp, k), ((w_om, depth), (grav, z_pt)) = wave_p
+        psi, cos_b, sin_b = wave_ang
+        c1, s1 = math.cos(psi), math.sin(psi)
+        c2, s2 = 2.0 * c1 * c1 - 1.0, 2.0 * s1 * c1
+        kh = max(k * depth, 0.0)
+        e = math.exp(-2.0 * kh)
+        om_e = max(1.0 - e, 0.35)
+        om_e2 = om_e * om_e
+        c_eta2 = (1.0 + e) * (1.0 + e * (4.0 + e)) / (2.0 * om_e * om_e2)
+        c_phi2 = 3.0 * e * (1.0 + e * e) / (om_e2 * om_e2)
+        a2 = amp * amp
+        amp_phi1 = grav * amp / max(w_om, 1.0e-12)
+        eta = amp * c1 + c_eta2 * k * a2 * c2
+        phi_s = amp_phi1 * s1 + w_om * a2 * (0.5 + c_phi2) * s2
+        h_pos = max(depth, 1.0e-6)
+        denom = max(h_pos + eta, 0.1 * h_pos)
+        zp = min(max((z_pt - eta) * h_pos / denom, -h_pos), 0.0)
+        ekz = math.exp(k * zp)
+        e2kzh = math.exp(-2.0 * k * max(zp + depth, 0.0))
+        c1_scale = (amp_phi1 * k) / (1.0 + e)
+        uh1 = c1_scale * ekz * (1.0 + e2kzh) * c1
+        uz1 = c1_scale * ekz * (1.0 - e2kzh) * s1
+        c2_scale = 6.0 * k * w_om * a2 * e / (om_e2 * om_e2)
+        uh2 = c2_scale * (ekz * ekz) * (1.0 + e2kzh * e2kzh) * c2
+        uz2 = c2_scale * (ekz * ekz) * (1.0 - e2kzh * e2kzh) * s2
+        uh, uz = uh1 + uh2, uz1 + uz2
+        return zp, (eta, phi_s), (uh * cos_b, uh * sin_b, uz)
+
+    std35_cases = [
+        # Deep-water oblique wave, sub-surface point
+        (((0.08, 1.8), ((math.sqrt(9.81 * 1.8 * math.tanh(1.8 * 6.0)), 6.0), (9.81, -0.35))), (0.55, math.cos(0.4), math.sin(0.4))),
+        # Intermediate-depth steep wave (`kh = 1.2`), point inside crest (`z = +0.02 < eta`)
+        (((0.09, 1.2), ((math.sqrt(9.81 * 1.2 * math.tanh(1.2)), 1.0), (9.81, 0.02))), (0.20, -1.0, 0.0)),
+        # Intermediate-depth trough (`z = -0.55`)
+        (((0.06, 1.5), ((math.sqrt(9.81 * 1.5 * math.tanh(1.5 * 0.9)), 0.9), (9.81, -0.55))), (2.35, 0.6, -0.8)),
+    ]
+    std35_tests = []
+    for wave_p, wave_ang in std35_cases:
+        zp, fs, v_orb = _eval_std35(wave_p, wave_ang)
+        jwp = jpair(jpair(wave_p[0][0], wave_p[0][1]), jpair(jpair(wave_p[1][0][0], wave_p[1][0][1]), jpair(wave_p[1][1][0], wave_p[1][1][1])))
+        std35_tests.append({
+            "in": [jwp, j_v3(wave_ang)],
+            "out": jpair(zp, jpair(jpair(fs[0], fs[1]), j_v3(v_orb))),
+        })
+
+    # --- std36_apg_wall_law (@grad) ---
+    import apg_wall_oracle as awo
+
+    # Scaled with nu_mol >= 1e-4 (preserving the exact dimensionless y+ and p+ = nu*alphaP/uTau^3
+    # regimes) so G4 central-FD step h = 1e-7 has (h/nu_mol)^2 <= 1e-6 truncation error.
+    # Covers exact ZPG (`alphaP == 0.0` — smooth C-infinity @grad right through zero!),
+    # moderate APG, strong FPG, viscous-sublayer Couette-Poiseuille, and strict Stratford separation.
+    std36_cases = [
+        # Exact ZPG (`alphaP == 0.0`, smooth non-zero @grad d(uTau)/d(alphaP) < 0!)
+        (1.8, 0.20, 1.0e-4, 0.0),
+        # Moderate APG in log layer (reduces uTau vs ZPG)
+        (1.8, 0.20, 1.0e-4, 0.025),
+        # Favorable PG in log layer (increases uTau vs ZPG)
+        (1.8, 0.20, 1.0e-4, -0.020),
+        # Viscous-sublayer Couette-Poiseuille APG (y+ ~ 2.5)
+        (0.08, 0.004, 2.0e-4, 0.50),
+        # Strictly separated Stratford branch (`uTan < uSep`: uTau == 0, smooth bounded nuT > 0)
+        (0.40, 0.20, 1.0e-4, 0.50),
+    ]
+    std36_tests = []
+    for u_t, y_w, nu_m, ap in std36_cases:
+        (ut, nut), (yp, up) = awo.spalding_apg_wall_law_py(u_t, y_w, nu_m, ap, tol=1.0e-11)
+        std36_tests.append({
+            "in": [jpair(jpair(u_t, y_w), jpair(nu_m, ap))],
+            "out": jpair(jpair(ut, nut), jpair(yp, up)),
+        })
+
+    # --- std37_stretched_csf_hf (@grad): non-uniform 3x3 HF curvature + stretched CSF face flux ---
+    import stretched_csf_oracle as scsf
+
+    def _paraboloid_3x3(hu_l, hu_r, hv_l, hv_r, a_uu, b_uv, c_vv, d_u, e_v):
+        us = (-hu_l, 0.0, hu_r)
+        vs = (-hv_l, 0.0, hv_r)
+        rows = []
+        for u in us:
+            rows.append(tuple(0.5 * a_uu * u * u + b_uv * u * v + 0.5 * c_vv * v * v + d_u * u + e_v * v for v in vs))
+        return tuple(rows)
+
+    std37_cases = [
+        # 1) Anisotropic stretched tilted paraboloid (huL!=huR, hvL!=hvR, nonzero H_uv), active sigma > 0, both masked
+        (
+            _paraboloid_3x3(0.018, 0.026, 0.012, 0.019, -3.5, 1.4, -2.2, 0.35, -0.25),
+            ((0.018, 0.026), ((0.012, 0.019), 0.012)),
+            ((0.82, 0.18), ((0.45, 0.38), (125.0, 108.0))),
+            ((-1.2, -1.0), ((4.2, 1.0), (3.6, 1.0))),
+            ((0.016, 0.024), ((0.0004, 1.0), (0.002, 0.0728))),
+        ),
+        # 2) Concave-up bubble cap (kappa < 0), one-sided left interface mask, active sigma
+        (
+            _paraboloid_3x3(0.025, 0.015, 0.022, 0.014, 4.0, -0.9, 3.0, -0.18, 0.22),
+            ((0.025, 0.015), ((0.022, 0.014), 0.014)),
+            ((0.15, 0.90), ((-0.30, -0.22), (80.0, 95.0))),
+            ((-0.8, -0.6), ((-5.4, 1.0), (0.0, 0.0))),
+            ((0.020, 0.012), ((0.0003, 0.85), (0.0015, 0.0728))),
+        ),
+        # 3) Uniform-limit sphere cap, one-sided right interface mask, disabled sigma < 0 (smooth interior of sigma <= 0 guard)
+        (
+            _paraboloid_3x3(0.020, 0.020, 0.020, 0.020, -2.5, 0.0, -2.5, 0.0, 0.0),
+            ((0.020, 0.020), ((0.020, 0.020), 0.020)),
+            ((0.65, 0.35), ((0.20, 0.25), (102.0, 99.0))),
+            ((-0.5, -0.5), ((0.0, 0.0), (2.5, 1.0))),
+            ((0.020, 0.020), ((0.0004, 1.0), (0.002, -0.02))),
+        ),
+    ]
+    std37_tests = []
+    for idx35, (h_rows, sp_uv, f_a, f_b, f_c) in enumerate(std37_cases):
+        (r_m, r_0, r_p) = h_rows
+        ((hu_l, hu_r), ((hv_l, hv_r), d_min)) = sp_uv
+        ((a_l, a_r), ((vel_l, vel_r), (p_l, p_r))) = f_a
+        ((gz_l, gz_r), ((k_l, m_l), (k_r, m_r))) = f_b
+        ((d_l, d_r), ((area_f, open_vof), (dt_proj, sigma))) = f_c
+        k_hf = scsf.csf_stretched_hf_curv_3x3_py(
+            r_m[0], r_m[1], r_m[2],
+            r_0[0], r_0[1], r_0[2],
+            r_p[0], r_p[1], r_p[2],
+            hu_l, hu_r, hv_l, hv_r, d_min,
+        )
+        # Verify exact analytical quadratic curvature identity on Case 1
+        if idx35 == 0:
+            a_uu, b_uv, c_vv, d_u, e_v = -3.5, 1.4, -2.2, 0.35, -0.25
+            k_exact = -((a_uu * (1.0 + e_v * e_v) + c_vv * (1.0 + d_u * d_u) - 2.0 * d_u * e_v * b_uv) / ((1.0 + d_u * d_u + e_v * e_v) ** 1.5))
+            assert abs(k_hf - k_exact) < 1.0e-13, f"Exact stretched HF paraboloid mismatch: {k_hf} vs {k_exact}"
+        k_face = scsf.csf_stretched_face_curv_py(k_l, m_l, k_r, m_r, d_l, d_r)
+        q_csf = scsf.projected_stretched_face_flux_full_csf_py(
+            a_l, a_r, vel_l, vel_r, p_l, p_r, gz_l, gz_r,
+            k_l, m_l, k_r, m_r,
+            d_l, d_r, area_f, open_vof, dt_proj, d_min, sigma,
+        )
+        std37_tests.append({
+            "in": [
+                jpair(j_v3(r_m), jpair(j_v3(r_0), j_v3(r_p))),
+                jpair(jpair(hu_l, hu_r), jpair(jpair(hv_l, hv_r), d_min)),
+                jpair(jpair(a_l, a_r), jpair(jpair(vel_l, vel_r), jpair(p_l, p_r))),
+                jpair(jpair(gz_l, gz_r), jpair(jpair(k_l, m_l), jpair(k_r, m_r))),
+                jpair(jpair(d_l, d_r), jpair(jpair(area_f, open_vof), jpair(dt_proj, sigma))),
+            ],
+            "out": jpair(k_hf, jpair(k_face, q_csf)),
+        })
+
+
+    # 38. std38_sa_des_step: Spalart-Allmaras (1994) vorticity + DES-97 + Devolder (2017) buoyancy + M-matrix transport
+    def _eval_std38_py(gu, nu_t, nu_mol, da_dz, inv_rho, trans_pos, trans_diag, fs_damp, ddes2, dvol2, dt, wall_nut, nu_cap):
         w1 = (gu[1][0] - gu[0][1]) ** 2
         w2 = (gu[2][0] - gu[0][2]) ** 2
         w3 = (gu[2][1] - gu[1][2]) ** 2
@@ -2770,7 +2917,7 @@ def main():
         nu_new = min(max(nu_raw, sgs_fl), nu_cap)
         return om_mag, nu_new
 
-    std35_cases = [
+    std38_cases = [
         # 1. Single-phase turbulent shear + anisotropic stretched cell (dDes2 = 1.6e-3 > dVol2 = 4e-4) + M-matrix transport
         (((0.0, 25.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 2e-4, 1e-6, 0.5, 1e-3, 1.5e-2, 50.0, 1.0, 1.6e-3, 4e-4, 1e-3, 0.0, 0.03),
         # 2. Pure irrotational gravity wave (symmetric gradU => vortOmega2 == 0, strain > 0 => zero production & zero Vreman floor!)
@@ -2784,10 +2931,10 @@ def main():
         # 6. Wall-adjacent boundary layer cell where Spalding wallNuT dominates both nuRaw and nuVreman
         (((0.2, 6.0, -0.4), (0.1, -0.1, 0.5), (0.3, -0.2, -0.1)), 6e-6, 1.5e-5, 0.5, 1.0 / 1.2, 3.0e-5, 5.0, 0.90, 4e-4, 4e-4, 1e-3, 5.0e-5, 0.03),
     ]
-    std35_tests = []
-    for idx35, c35 in enumerate(std35_cases):
+    std38_tests = []
+    for idx35, c35 in enumerate(std38_cases):
         gu, nu_t, nu_mol, da_dz, inv_rho, t_pos, t_diag, fs_damp, ddes2, dvol2, dt, wall_nut, nu_cap = c35
-        om_o, nu_o = _eval_std35_py(*c35)
+        om_o, nu_o = _eval_std38_py(*c35)
         if idx35 == 1:
             assert om_o < 2e-6 and nu_o < nu_t, f"Irrotational wave must decay, got om={om_o}, nu={nu_o}"
         if idx35 == 2:
@@ -2798,7 +2945,7 @@ def main():
             assert 1e-6 < nu_o < nu_t, f"Laminar air ft2>1 sink must actively decay nu_t, got nu_o={nu_o} vs nu_t={nu_t}"
         if idx35 == 5:
             assert abs(nu_o - wall_nut * fs_damp) < 1e-12, f"Wall floor must dominate Case 6, got {nu_o} vs {wall_nut * fs_damp}"
-        std35_tests.append({
+        std38_tests.append({
             "in": [
                 j_m3(gu),
                 jpair(jpair(nu_t, nu_mol), jpair(da_dz, inv_rho)),
@@ -2807,6 +2954,7 @@ def main():
             ],
             "out": jpair(om_o, nu_o),
         })
+
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -2881,7 +3029,10 @@ def main():
         {"id": "std32_stretched_plic_vof", "max_dispatches": 32, "max_w_dyn": 23500.0, "tests": std32_tests},
         {"id": "std33_hydro_shared", "max_dispatches": 1, "max_w_dyn": 2500.0, "tests": std33_tests},
         {"id": "std34_sdf_thin_helpers", "max_dispatches": 1, "max_w_dyn": 300.0, "tests": std34_tests},
-        {"id": "std35_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std35_tests},
+        {"id": "std35_stokes2_wheeler", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std35_tests},
+        {"id": "std36_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 18000.0, "tests": std36_tests},
+        {"id": "std37_stretched_csf_hf", "max_dispatches": 1, "max_w_dyn": 1300.0, "tests": std37_tests},
+        {"id": "std38_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std38_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

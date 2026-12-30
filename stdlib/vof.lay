@@ -2168,3 +2168,485 @@ def plicStretchedMomWeymouthYueStepVolFracMaskZyx[T: Float, N](
   val (ay, vy) = plicStretchedMomAxisSweepVolFracCore(az, vz, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 1, uCapScale, false, false)
   plicStretchedMomAxisSweepVolFracCore(ay, vy, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 0, uCapScale, false, true)
 }
+
+// ============================================================================
+// Balanced-Force CSF Surface Tension: 3D Height-Function + Smoothed-VOF Curvature
+// ============================================================================
+
+// Solid-masked 1D `(0.25, 0.5, 0.25)` binomial smoothing pass (enforces 90 deg neutral
+// contact angle `d(alpha)/dn = 0` at solid faces where `fm <= 0.5`).
+def csfSmooth1d[T: Float, N](
+  f:     Buf[T, N],
+  fm:    Buf[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): Buf[T, N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val fM = f.shift3d(dims, neg1, Halo.Periodic)
+  val fP = f.shift3d(dims, delta, Halo.Periodic)
+  val mM = fm.shift3d(dims, neg1, Halo.Periodic)
+  val mP = fm.shift3d(dims, delta, Halo.Periodic)
+  View.map(f, fM, fP, mM, mP) { (fc, am, ap, mm, mp) =>
+    val vM = select(mm > 0.5, am, fc)
+    val vP = select(mp > 0.5, ap, fc)
+    0.25 * vM + 0.5 * fc + 0.25 * vP
+  }.toBuf
+}
+
+def csfSmooth3d[T: Float, N](
+  f:    Buf[T, N],
+  fm:   Buf[T, N],
+  dims: (I32, I32, I32),
+): Buf[T, N] = {
+  val fx = csfSmooth1d(f, fm, dims, (1, 0, 0))
+  val fy = csfSmooth1d(fx, fm, dims, (0, 1, 0))
+  csfSmooth1d(fy, fm, dims, (0, 0, 1))
+}
+
+// Evaluates 2nd-order 3D Height-Function curvature view from a 3x3 transverse stencil of 9-cell
+// column sums `h9 = Complex(H, dir)` in plane `(d1, d2)`. Returns `Complex(kappa, 1.0)` when all
+// 9 columns are valid with identical phase orientation (`|sum(dir)| >= 8.5`), else `Complex(0, 0)`.
+def csfHfCurvAxisView[T: Float, N](
+  h9:   Buf[Complex[T], N],
+  dims: (I32, I32, I32),
+  d1:   (I32, I32, I32),
+  d2:   (I32, I32, I32),
+  dx:   T,
+): View[Complex[T], N] = {
+  val mm = h9.shift3d(dims, (-d1._1 - d2._1, -d1._2 - d2._2, -d1._3 - d2._3), Halo.Periodic)
+  val m0 = h9.shift3d(dims, (-d1._1, -d1._2, -d1._3), Halo.Periodic)
+  val mp = h9.shift3d(dims, (-d1._1 + d2._1, -d1._2 + d2._2, -d1._3 + d2._3), Halo.Periodic)
+  val zM = h9.shift3d(dims, (-d2._1, -d2._2, -d2._3), Halo.Periodic)
+  val zP = h9.shift3d(dims, (d2._1, d2._2, d2._3), Halo.Periodic)
+  val pm = h9.shift3d(dims, (d1._1 - d2._1, d1._2 - d2._2, d1._3 - d2._3), Halo.Periodic)
+  val p0 = h9.shift3d(dims, (d1._1, d1._2, d1._3), Halo.Periodic)
+  val pp = h9.shift3d(dims, (d1._1 + d2._1, d1._2 + d2._2, d1._3 + d2._3), Halo.Periodic)
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  View.map(h9, mm, m0, mp, zM, zP, pm, p0, pp) { (h00, hmm, hm0, hmp, h0m, h0p, hpm, hp0, hpp) =>
+    val dirSum = hmm.im + hm0.im + hmp.im + h0m.im + h00.im + h0p.im + hpm.im + hp0.im + hpp.im
+    if (dirSum.abs >= 8.5) {
+      Complex(csfHfCurvFrom3x3(hmm.re, hm0.re, hmp.re, h0m.re, h00.re, h0p.re, hpm.re, hp0.re, hpp.re, dx), oneT)
+    } else {
+      Complex(zeroT, zeroT)
+    }
+  }
+}
+
+// 3D Height-Function + twice-smoothed VOF CSF curvature field `Buf[Complex[T], N]` returning
+// `Complex(kappa, validMask)` per cell (`validMask = 1` on fluid interface cells and sharp-jump
+// neighbors, `0` in pure bulk or solid). Uses 9-cell 3x3 Height Function along the dominant
+// normal axis (falling back to secondary valid HF axis at 45 deg, 1-cell grazing neighbor fill,
+// then `-div(n_hat)` of twice-smoothed VOF for under-resolved filaments/near-wall cells).
+// Fuses `(h9x, h9y, h9z, aSm1x)` and `(hfX, hfY, hfZ)` into single multi-output `.toBufs` passes
+// to minimize GPU dispatches and DRAM reads.
+def csfCurvField[T: Float, N](
+  alpha:     Buf[T, N],
+  fluidMask: Buf[T, N],
+  dims:      (I32, I32, I32),
+  dx:        T,
+): Buf[Complex[T], N] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val negOneT: T = -1.0
+  val epsIf: T = 1.0e-4
+  val oneMinusIf: T = oneT - epsIf
+
+  // Pass 1: 3-cell sums along X, Y, Z + sharp-jump interface tag + first X binomial smooth in 1 dispatch.
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val mSt = fluidMask.stencil6(dims, Halo.Periodic)
+  val (s3x, s3y, s3z, ifTag, aSm1x) = View.map(aSt, mSt) { (a, m) =>
+    val axm = select(m.xm > 0.5, a.xm, a.c)
+    val axp = select(m.xp > 0.5, a.xp, a.c)
+    val aym = select(m.ym > 0.5, a.ym, a.c)
+    val ayp = select(m.yp > 0.5, a.yp, a.c)
+    val azm = select(m.zm > 0.5, a.zm, a.c)
+    val azp = select(m.zp > 0.5, a.zp, a.c)
+    val minNb = a.c.min(axm.min(axp.min(aym.min(ayp.min(azm.min(azp))))))
+    val maxNb = a.c.max(axm.max(axp.max(aym.max(ayp.max(azm.max(azp))))))
+    val isFrac = a.c > epsIf && a.c < oneMinusIf
+    val isSharpStep = (a.c >= oneMinusIf && minNb <= epsIf) || (a.c <= epsIf && maxNb >= oneMinusIf)
+    val isIf = if (m.c > 0.5 && (isFrac || isSharpStep)) { oneT } else { zeroT }
+    (
+      Complex(a.xm + a.c + a.xp, m.xm + m.c + m.xp),
+      Complex(a.ym + a.c + a.yp, m.ym + m.c + m.yp),
+      Complex(a.zm + a.c + a.zp, m.zm + m.c + m.zp),
+      isIf,
+      0.25 * axm + 0.5 * a.c + 0.25 * axp,
+    )
+  }.toBufs
+
+  // Pass 2: Fused 9-cell Height-Function columns `(h9x, h9y, h9z)` in 1 dispatch.
+  // Axes with fewer than 9 cells cannot form a non-overlapping `[-4..+4]` column under
+  // `Halo.Periodic` (thin quasi-2D slabs), so their HF orientation flag is explicitly zeroed.
+  val hasX9 = dims._1 >= 9
+  val hasY9 = dims._2 >= 9
+  val hasZ9 = dims._3 >= 9
+  val (h9x, h9y, h9z) = View.map(
+    s3x, s3x.shift3d(dims, (-3, 0, 0), Halo.Periodic), s3x.shift3d(dims, (3, 0, 0), Halo.Periodic),
+    alpha.shift3d(dims, (-4, 0, 0), Halo.Periodic), alpha.shift3d(dims, (4, 0, 0), Halo.Periodic),
+    s3y, s3y.shift3d(dims, (0, -3, 0), Halo.Periodic), s3y.shift3d(dims, (0, 3, 0), Halo.Periodic),
+    alpha.shift3d(dims, (0, -4, 0), Halo.Periodic), alpha.shift3d(dims, (0, 4, 0), Halo.Periodic),
+    s3z, s3z.shift3d(dims, (0, 0, -3), Halo.Periodic), s3z.shift3d(dims, (0, 0, 3), Halo.Periodic),
+    alpha.shift3d(dims, (0, 0, -4), Halo.Periodic), alpha.shift3d(dims, (0, 0, 4), Halo.Periodic),
+  ) { (scx, sm3x, sp3x, am4x, ap4x, scy, sm3y, sp3y, am4y, ap4y, scz, sm3z, sp3z, am4z, ap4z) =>
+    val hx = sm3x.re + scx.re + sp3x.re
+    val mx = sm3x.im + scx.im + sp3x.im
+    val dxF = if (hasX9 && mx >= 8.5 && am4x >= oneMinusIf && ap4x <= epsIf) { oneT }
+      else if (hasX9 && mx >= 8.5 && am4x <= epsIf && ap4x >= oneMinusIf) { negOneT } else { zeroT }
+
+    val hy = sm3y.re + scy.re + sp3y.re
+    val my = sm3y.im + scy.im + sp3y.im
+    val dyF = if (hasY9 && my >= 8.5 && am4y >= oneMinusIf && ap4y <= epsIf) { oneT }
+      else if (hasY9 && my >= 8.5 && am4y <= epsIf && ap4y >= oneMinusIf) { negOneT } else { zeroT }
+
+    val hz = sm3z.re + scz.re + sp3z.re
+    val mz = sm3z.im + scz.im + sp3z.im
+    val dzF = if (hasZ9 && mz >= 8.5 && am4z >= oneMinusIf && ap4z <= epsIf) { oneT }
+      else if (hasZ9 && mz >= 8.5 && am4z <= epsIf && ap4z >= oneMinusIf) { negOneT } else { zeroT }
+
+    (Complex(hx, dxF), Complex(hy, dyF), Complex(hz, dzF))
+  }.toBufs
+
+  // Pass 3: Twice-smoothed VOF normal `nHat = grad(aSm)/|grad(aSm)|` (reusing `aSm1x` from Pass 1).
+  val aSm1y = csfSmooth1d(aSm1x, fluidMask, dims, (0, 1, 0))
+  val aSm1 = csfSmooth1d(aSm1y, fluidMask, dims, (0, 0, 1))
+  val aSm2 = csfSmooth3d(aSm1, fluidMask, dims)
+  val smSt = aSm2.stencil6(dims, Halo.Periodic)
+  val epsGrad: T = selectPrec(1.0e-12, 1.0e-24)
+  val nHatBuf = View.map(smSt, mSt) { (a, m) =>
+    val axm = select(m.xm > 0.5, a.xm, a.c)
+    val axp = select(m.xp > 0.5, a.xp, a.c)
+    val aym = select(m.ym > 0.5, a.ym, a.c)
+    val ayp = select(m.yp > 0.5, a.yp, a.c)
+    val azm = select(m.zm > 0.5, a.zm, a.c)
+    val azp = select(m.zp > 0.5, a.zp, a.c)
+    val gx = 0.5 * (axp - axm)
+    val gy = 0.5 * (ayp - aym)
+    val gz = 0.5 * (azp - azm)
+    val gSq = gx.sq + gy.sq + gz.sq
+    if (gSq > epsGrad) {
+      val invG = gSq.rsqrt
+      Vec3(gx * invG, gy * invG, gz * invG)
+    } else {
+      Vec3(zeroT, zeroT, zeroT)
+    }
+  }.toBuf
+
+  // Pass 4: 3x3 transverse Height-Function curvatures fused directly with dominant-axis selection.
+  val hfX = csfHfCurvAxisView(h9x, dims, (0, 1, 0), (0, 0, 1), dx)
+  val hfY = csfHfCurvAxisView(h9y, dims, (1, 0, 0), (0, 0, 1), dx)
+  val hfZ = csfHfCurvAxisView(h9z, dims, (1, 0, 0), (0, 1, 0), dx)
+  val hfBest = View.map(nHatBuf, hfX, hfY, hfZ, ifTag) { (nc, kx, ky, kz, tag) =>
+    if (tag <= 0.5) {
+      Complex(zeroT, zeroT)
+    } else {
+      val ax = nc.x.abs
+      val ay = nc.y.abs
+      val az = nc.z.abs
+      val wx = select(kx.im > 0.5, ax + 1.0e-6, negOneT)
+      val wy = select(ky.im > 0.5, ay + 1.0e-6, negOneT)
+      val wz = select(kz.im > 0.5, az + 1.0e-6, negOneT)
+      if (wx > zeroT && wx >= wy && wx >= wz) {
+        Complex(kx.re, oneT)
+      } else if (wy > zeroT && wy >= wz) {
+        Complex(ky.re, oneT)
+      } else if (wz > zeroT) {
+        Complex(kz.re, oneT)
+      } else {
+        Complex(zeroT, zeroT)
+      }
+    }
+  }.toBuf
+
+  val invDx = oneT / dx.max(1.0e-12)
+  val kMax = 2.0 * invDx
+  val nSt = nHatBuf.stencil6(dims, Halo.Periodic)
+  val hfSt = hfBest.stencil6(dims, Halo.Periodic)
+  View.map(nSt, mSt, hfSt, ifTag) { (n, m, h, tag) =>
+    if (tag <= 0.5) {
+      Complex(zeroT, zeroT)
+    } else if (h.c.im > 0.5) {
+      Complex(h.c.re, oneT)
+    } else {
+      val nbCnt = h.xm.im + h.xp.im + h.ym.im + h.yp.im + h.zm.im + h.zp.im
+      if (nbCnt > 0.5) {
+        val nbSum = h.xm.re * h.xm.im + h.xp.re * h.xp.im + h.ym.re * h.ym.im +
+                    h.yp.re * h.yp.im + h.zm.re * h.zm.im + h.zp.re * h.zp.im
+        Complex(nbSum / nbCnt, oneT)
+      } else {
+        val divN = 0.5 * (
+          (select(m.xp > 0.5, n.xp.x, n.c.x) - select(m.xm > 0.5, n.xm.x, n.c.x)) +
+          (select(m.yp > 0.5, n.yp.y, n.c.y) - select(m.ym > 0.5, n.ym.y, n.c.y)) +
+          (select(m.zp > 0.5, n.zp.z, n.c.z) - select(m.zm > 0.5, n.zm.z, n.c.z))
+        ) * invDx
+        val kCsf = (-divN).clamp(-kMax, kMax)
+        Complex(kCsf, oneT)
+      }
+    }
+  }.toBuf
+}
+
+
+// ============================================================================
+// Rectilinear Stretched-Grid Balanced-Force CSF Surface Tension:
+// Non-Uniform 9-Cell 3D Height-Function + Stretched Smoothed-VOF Curvature
+// ============================================================================
+
+// Solid-masked 1D `(0.25, 0.5, 0.25)` binomial smoothing pass (enforces 90 deg neutral
+// contact angle `d(alpha)/dn = 0` at solid faces where `fm <= 0.5`).
+def csfStretchedSmooth1d[T: Float, N](
+  f:     Buf[T, N],
+  fm:    Buf[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): Buf[T, N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val fM = f.shift3d(dims, neg1, Halo.Periodic)
+  val fP = f.shift3d(dims, delta, Halo.Periodic)
+  val mM = fm.shift3d(dims, neg1, Halo.Periodic)
+  val mP = fm.shift3d(dims, delta, Halo.Periodic)
+  View.map(f, fM, fP, mM, mP) { (fc, am, ap, mm, mp) =>
+    val vM = select(mm > 0.5, am, fc)
+    val vP = select(mp > 0.5, ap, fc)
+    0.25 * vM + 0.5 * fc + 0.25 * vP
+  }.toBuf
+}
+
+def csfStretchedSmooth3d[T: Float, N](
+  f:    Buf[T, N],
+  fm:   Buf[T, N],
+  dims: (I32, I32, I32),
+): Buf[T, N] = {
+  val fx = csfStretchedSmooth1d(f, fm, dims, (1, 0, 0))
+  val fy = csfStretchedSmooth1d(fx, fm, dims, (0, 1, 0))
+  csfStretchedSmooth1d(fy, fm, dims, (0, 0, 1))
+}
+
+def csfStretchedVecComp[T: Float](v: Vec3[T], ax: I32): T =
+  select(ax == 0, v.x, select(ax == 1, v.y, v.z))
+
+// Evaluates 2nd-order non-uniform 3D Height-Function curvature view from a 3x3 transverse stencil
+// of physical 9-cell column heights `h9 = Complex(H_phys [m], dir)` in transverse plane `(d1, d2)`
+// with local cell dimensions `dxyz`. Returns `Complex(kappa, validFlag)`.
+def csfStretchedHfCurvAxisView[T: Float, N](
+  h9:   Buf[Complex[T], N],
+  dxyz: Buf[Vec3[T], N],
+  dims: (I32, I32, I32),
+  d1:   (I32, I32, I32),
+  d2:   (I32, I32, I32),
+  axU:  I32,
+  axV:  I32,
+): View[Complex[T], N] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val halfT: T = 0.5
+  val sMm = h9.shift3d(dims, (-d1._1 - d2._1, -d1._2 - d2._2, -d1._3 - d2._3), Halo.Periodic)
+  val sM0 = h9.shift3d(dims, (-d1._1, -d1._2, -d1._3), Halo.Periodic)
+  val sMp = h9.shift3d(dims, (-d1._1 + d2._1, -d1._2 + d2._2, -d1._3 + d2._3), Halo.Periodic)
+  val s0m = h9.shift3d(dims, (-d2._1, -d2._2, -d2._3), Halo.Periodic)
+  val s0p = h9.shift3d(dims, (d2._1, d2._2, d2._3), Halo.Periodic)
+  val sPm = h9.shift3d(dims, (d1._1 - d2._1, d1._2 - d2._2, d1._3 - d2._3), Halo.Periodic)
+  val sP0 = h9.shift3d(dims, (d1._1, d1._2, d1._3), Halo.Periodic)
+  val sPp = h9.shift3d(dims, (d1._1 + d2._1, d1._2 + d2._2, d1._3 + d2._3), Halo.Periodic)
+
+  val dUm = dxyz.shift3d(dims, (-d1._1, -d1._2, -d1._3), Halo.Periodic)
+  val dUp = dxyz.shift3d(dims, (d1._1, d1._2, d1._3), Halo.Periodic)
+  val dVm = dxyz.shift3d(dims, (-d2._1, -d2._2, -d2._3), Halo.Periodic)
+  val dVp = dxyz.shift3d(dims, (d2._1, d2._2, d2._3), Halo.Periodic)
+
+  View.map(h9, sMm, sM0, sMp, s0m, s0p, sPm, sP0, sPp, dxyz, dUm, dUp, dVm, dVp) {
+    (c00, cMm, cM0, cMp, c0m, c0p, cPm, cP0, cPp, dC, dum, dup, dvm, dvp) =>
+      val dir = c00.im
+      val ok = dir.abs > halfT
+        && cMm.im * dir > halfT && cM0.im * dir > halfT && cMp.im * dir > halfT
+        && c0m.im * dir > halfT && c0p.im * dir > halfT
+        && cPm.im * dir > halfT && cP0.im * dir > halfT && cPp.im * dir > halfT
+      if (ok) {
+        val du0 = csfStretchedVecComp(dC, axU)
+        val dv0 = csfStretchedVecComp(dC, axV)
+        val huL = halfT * (csfStretchedVecComp(dum, axU) + du0)
+        val huR = halfT * (du0 + csfStretchedVecComp(dup, axU))
+        val hvL = halfT * (csfStretchedVecComp(dvm, axV) + dv0)
+        val hvR = halfT * (dv0 + csfStretchedVecComp(dvp, axV))
+        val dMin = dC.x.min(dC.y.min(dC.z))
+        val k = csfStretchedHfCurvFrom3x3(
+          cMm.re, cM0.re, cMp.re, c0m.re, c00.re, c0p.re, cPm.re, cP0.re, cPp.re,
+          huL, huR, hvL, hvR, dMin,
+        )
+        Complex(k, oneT)
+      } else {
+        Complex(zeroT, zeroT)
+      }
+  }
+}
+
+// Rectilinear stretched-grid 3D Height-Function + stretched smoothed-VOF curvature field
+// `Buf[Complex[T], N]` (`re = kappa [1/m]`, `im = validMask in {0, 1}`):
+//   - Physical column heights `H_a(u, v) = sum_{k=-4..+4} alpha_k * d_a(k)` [m] eliminate column
+//     stretching bias along the principal axis `a`.
+//   - Non-uniform 3-point Lagrange 1st/2nd derivatives + exact 2nd-order tensor-product cross
+//     derivative `H_uv` maintain exact 2nd-order curvature convergence on arbitrarily stretched grids.
+//   - Solid-neighbor masking (`fluidMask > 0.5`) prevents submerged solid cells from triggering
+//     false interface tags or polluting smoothed VOF normals / HF columns.
+//   - Dimension guard (`dims >= 9`) prevents periodic wraparound self-overlap in thin quasi-2D slabs.
+def csfStretchedCurvature3d[T: Float, N](
+  alpha:     Buf[T, N],
+  dxyz:      Buf[Vec3[T], N],
+  fluidMask: Buf[T, N],
+  dims:      (I32, I32, I32),
+): Buf[Complex[T], N] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val negOneT: T = -1.0
+  val halfT: T = 0.5
+  val epsIf: T = 1.0e-4
+  val oneMinusIf: T = 1.0 - epsIf
+
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val mSt = fluidMask.stencil6(dims, Halo.Periodic)
+  val dSt = dxyz.stencil6(dims, Halo.Periodic)
+
+  // Pass 1: Fused 3-cell physical height sums `(s3x, s3y, s3z)` + solid-masked `ifTag` + `aSm1x`.
+  val (s3x, s3y, s3z, ifTag, aSm1x) = View.map(aSt, mSt, dSt) { (a, m, d) =>
+    val sx = Complex(a.xm * d.xm.x + a.c * d.c.x + a.xp * d.xp.x, m.xm + m.c + m.xp)
+    val sy = Complex(a.ym * d.ym.y + a.c * d.c.y + a.yp * d.yp.y, m.ym + m.c + m.yp)
+    val sz = Complex(a.zm * d.zm.z + a.c * d.c.z + a.zp * d.zp.z, m.zm + m.c + m.zp)
+    val axm = select(m.xm > halfT, a.xm, a.c)
+    val axp = select(m.xp > halfT, a.xp, a.c)
+    val aym = select(m.ym > halfT, a.ym, a.c)
+    val ayp = select(m.yp > halfT, a.yp, a.c)
+    val azm = select(m.zm > halfT, a.zm, a.c)
+    val azp = select(m.zp > halfT, a.zp, a.c)
+    val dMax = (axm - a.c).abs.max((axp - a.c).abs)
+      .max((aym - a.c).abs.max((ayp - a.c).abs))
+      .max((azm - a.c).abs.max((azp - a.c).abs))
+    val isIf = m.c > halfT && ((a.c > epsIf && a.c < oneMinusIf) || dMax > 1.0e-2)
+    val smX = 0.25 * axm + 0.5 * a.c + 0.25 * axp
+    (sx, sy, sz, select(isIf, oneT, zeroT), smX)
+  }.toBufs
+
+  // Pass 2: Fused 9-cell physical height sums `(h9x, h9y, h9z)` with `dims >= 9` wraparound guard.
+  val hasX9 = dims._1 >= 9
+  val hasY9 = dims._2 >= 9
+  val hasZ9 = dims._3 >= 9
+  val (h9x, h9y, h9z) = View.map(
+    s3x, s3x.shift3d(dims, (-3, 0, 0), Halo.Periodic), s3x.shift3d(dims, (3, 0, 0), Halo.Periodic),
+    alpha.shift3d(dims, (-4, 0, 0), Halo.Periodic), alpha.shift3d(dims, (4, 0, 0), Halo.Periodic),
+    s3y, s3y.shift3d(dims, (0, -3, 0), Halo.Periodic), s3y.shift3d(dims, (0, 3, 0), Halo.Periodic),
+    alpha.shift3d(dims, (0, -4, 0), Halo.Periodic), alpha.shift3d(dims, (0, 4, 0), Halo.Periodic),
+    s3z, s3z.shift3d(dims, (0, 0, -3), Halo.Periodic), s3z.shift3d(dims, (0, 0, 3), Halo.Periodic),
+    alpha.shift3d(dims, (0, 0, -4), Halo.Periodic), alpha.shift3d(dims, (0, 0, 4), Halo.Periodic),
+  ) { (scx, sm3x, sp3x, am4x, ap4x, scy, sm3y, sp3y, am4y, ap4y, scz, sm3z, sp3z, am4z, ap4z) =>
+    val hx = sm3x.re + scx.re + sp3x.re
+    val mx = sm3x.im + scx.im + sp3x.im
+    val dxF = if (hasX9 && mx >= 8.5 && am4x >= oneMinusIf && ap4x <= epsIf) { oneT }
+      else if (hasX9 && mx >= 8.5 && am4x <= epsIf && ap4x >= oneMinusIf) { negOneT } else { zeroT }
+
+    val hy = sm3y.re + scy.re + sp3y.re
+    val my = sm3y.im + scy.im + sp3y.im
+    val dyF = if (hasY9 && my >= 8.5 && am4y >= oneMinusIf && ap4y <= epsIf) { oneT }
+      else if (hasY9 && my >= 8.5 && am4y <= epsIf && ap4y >= oneMinusIf) { negOneT } else { zeroT }
+
+    val hz = sm3z.re + scz.re + sp3z.re
+    val mz = sm3z.im + scz.im + sp3z.im
+    val dzF = if (hasZ9 && mz >= 8.5 && am4z >= oneMinusIf && ap4z <= epsIf) { oneT }
+      else if (hasZ9 && mz >= 8.5 && am4z <= epsIf && ap4z >= oneMinusIf) { negOneT } else { zeroT }
+
+    (Complex(hx, dxF), Complex(hy, dyF), Complex(hz, dzF))
+  }.toBufs
+
+  // Pass 3: Twice-smoothed VOF physical normal `nHat = grad_phys(aSm)/|grad_phys(aSm)|`.
+  val aSm1y = csfStretchedSmooth1d(aSm1x, fluidMask, dims, (0, 1, 0))
+  val aSm1 = csfStretchedSmooth1d(aSm1y, fluidMask, dims, (0, 0, 1))
+  val aSm2 = csfStretchedSmooth3d(aSm1, fluidMask, dims)
+  val smSt = aSm2.stencil6(dims, Halo.Periodic)
+  val epsGrad: T = selectPrec(1.0e-12, 1.0e-24)
+  val nHatBuf = View.map(smSt, mSt, dSt) { (a, m, d) =>
+    val hasXm = m.xm > halfT
+    val hasXp = m.xp > halfT
+    val hasYm = m.ym > halfT
+    val hasYp = m.yp > halfT
+    val hasZm = m.zm > halfT
+    val hasZp = m.zp > halfT
+    val axm = select(hasXm, a.xm, a.c)
+    val axp = select(hasXp, a.xp, a.c)
+    val aym = select(hasYm, a.ym, a.c)
+    val ayp = select(hasYp, a.yp, a.c)
+    val azm = select(hasZm, a.zm, a.c)
+    val azp = select(hasZp, a.zp, a.c)
+    val spanX = (select(hasXm, halfT * (d.xm.x + d.c.x), zeroT) + select(hasXp, halfT * (d.c.x + d.xp.x), zeroT)).max(1.0e-12)
+    val spanY = (select(hasYm, halfT * (d.ym.y + d.c.y), zeroT) + select(hasYp, halfT * (d.c.y + d.yp.y), zeroT)).max(1.0e-12)
+    val spanZ = (select(hasZm, halfT * (d.zm.z + d.c.z), zeroT) + select(hasZp, halfT * (d.c.z + d.zp.z), zeroT)).max(1.0e-12)
+    val gx = (axp - axm) / spanX
+    val gy = (ayp - aym) / spanY
+    val gz = (azp - azm) / spanZ
+    val gSq = gx.sq + gy.sq + gz.sq
+    if (gSq > epsGrad) {
+      val invG = gSq.rsqrt
+      Vec3(gx * invG, gy * invG, gz * invG)
+    } else {
+      Vec3(zeroT, zeroT, zeroT)
+    }
+  }.toBuf
+
+  // Pass 4: 3x3 transverse non-uniform HF curvatures fused with dominant-axis selection.
+  val hfX = csfStretchedHfCurvAxisView(h9x, dxyz, dims, (0, 1, 0), (0, 0, 1), 1, 2)
+  val hfY = csfStretchedHfCurvAxisView(h9y, dxyz, dims, (1, 0, 0), (0, 0, 1), 0, 2)
+  val hfZ = csfStretchedHfCurvAxisView(h9z, dxyz, dims, (1, 0, 0), (0, 1, 0), 0, 1)
+  val hfBest = View.map(nHatBuf, hfX, hfY, hfZ, ifTag) { (nc, kx, ky, kz, tag) =>
+    if (tag <= halfT) {
+      Complex(zeroT, zeroT)
+    } else {
+      val ax = nc.x.abs
+      val ay = nc.y.abs
+      val az = nc.z.abs
+      val wx = select(kx.im > halfT, ax + 1.0e-6, negOneT)
+      val wy = select(ky.im > halfT, ay + 1.0e-6, negOneT)
+      val wz = select(kz.im > halfT, az + 1.0e-6, negOneT)
+      if (wx > zeroT && wx >= wy && wx >= wz) {
+        Complex(kx.re, oneT)
+      } else if (wy > zeroT && wy >= wz) {
+        Complex(ky.re, oneT)
+      } else if (wz > zeroT) {
+        Complex(kz.re, oneT)
+      } else {
+        Complex(zeroT, zeroT)
+      }
+    }
+  }.toBuf
+
+  val nSt = nHatBuf.stencil6(dims, Halo.Periodic)
+  val hfSt = hfBest.stencil6(dims, Halo.Periodic)
+  View.map(nSt, mSt, dSt, hfSt, ifTag) { (n, m, d, h, tag) =>
+    if (tag <= halfT) {
+      Complex(zeroT, zeroT)
+    } else if (h.c.im > halfT) {
+      Complex(h.c.re, oneT)
+    } else {
+      val nbCnt = h.xm.im + h.xp.im + h.ym.im + h.yp.im + h.zm.im + h.zp.im
+      if (nbCnt > halfT) {
+        val nbSum = h.xm.re * h.xm.im + h.xp.re * h.xp.im + h.ym.re * h.ym.im +
+                    h.yp.re * h.yp.im + h.zm.re * h.zm.im + h.zp.re * h.zp.im
+        Complex(nbSum / nbCnt, oneT)
+      } else {
+        val hasXm = m.xm > halfT
+        val hasXp = m.xp > halfT
+        val hasYm = m.ym > halfT
+        val hasYp = m.yp > halfT
+        val hasZm = m.zm > halfT
+        val hasZp = m.zp > halfT
+        val spanX = (select(hasXm, halfT * (d.xm.x + d.c.x), zeroT) + select(hasXp, halfT * (d.c.x + d.xp.x), zeroT)).max(1.0e-12)
+        val spanY = (select(hasYm, halfT * (d.ym.y + d.c.y), zeroT) + select(hasYp, halfT * (d.c.y + d.yp.y), zeroT)).max(1.0e-12)
+        val spanZ = (select(hasZm, halfT * (d.zm.z + d.c.z), zeroT) + select(hasZp, halfT * (d.c.z + d.zp.z), zeroT)).max(1.0e-12)
+        val divN = (select(hasXp, n.xp.x, n.c.x) - select(hasXm, n.xm.x, n.c.x)) / spanX +
+                   (select(hasYp, n.yp.y, n.c.y) - select(hasYm, n.ym.y, n.c.y)) / spanY +
+                   (select(hasZp, n.zp.z, n.c.z) - select(hasZm, n.zm.z, n.c.z)) / spanZ
+        val dMin = d.c.x.min(d.c.y.min(d.c.z)).max(1.0e-12)
+        val kMax = 2.0 / dMin
+        val kCsf = (-divN).clamp(-kMax, kMax)
+        Complex(kCsf, oneT)
+      }
+    }
+  }.toBuf
+}
