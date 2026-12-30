@@ -1068,10 +1068,11 @@ def main() -> None:
         raos_irreg, ir_ms = clib.rao_6dof(sta_s175, hyd_s175, ves_s175, q_irreg)
         resp_s175 = clib.spectral_response(raos_irreg, q_irreg, w_irreg, ves_s175)
 
-        # Independent Python spectral parity check (including longitudinal cos(pi - beta) R_aw_x projection)
+        # Independent Python spectral parity check (using exact longitudinal sigmaAwX * norm_aw, no lateral leak)
         m0_h_py = sum((r.heaveRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
         m4_bow_py = sum((r.omegaE ** 4) * (r.zBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
-        raw_x_py = sum(2.0 * r.rawPerA2 * math.cos(math.pi - q.betaRad) * float(we) for r, q, we in zip(raos_irreg, q_irreg, w_irreg))
+        norm_aw_py = max(ves_s175.rho * ves_s175.g * ves_s175.beamB * ves_s175.beamB / max(ves_s175.lengthL, 1e-4), 1e-12)
+        raw_x_py = sum(2.0 * r.sigmaAwX * norm_aw_py * float(we) for r, we in zip(raos_irreg, w_irreg))
         m0_rel_py = sum((r.zRelBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
         m2_rel_py = sum((r.vRelBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
         pslam_py = math.exp(-(ves_s175.zBowDraft ** 2) / (2.0 * m0_rel_py) - (ves_s175.vSlamCrit ** 2) / (2.0 * m2_rel_py))

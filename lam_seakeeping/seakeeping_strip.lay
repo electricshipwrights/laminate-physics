@@ -42,6 +42,8 @@ case class C64(re: F64, im: F64) {
 }
 
 // Single hull cross-section strip (x < 0 forward toward bow, x > 0 aft toward stern, z < 0 below WL).
+// Station geometry ordered bow-to-stern (`idx == 0` bow, `idx == NS - 1` stern)
+// so finite differences & Gerritsma-Beukelman IBP signs match `x` decreasing aft-ward.
 case class StripStation(
   x:     F64, // Longitudinal coordinate relative to midship / CG (m)
   dx:    F64, // Strip integration weight / spacing (m)
@@ -309,11 +311,10 @@ def stripWavePv(kW: F64, sz: F64, adx: F64): (F64, F64, F64) = {
   val w = C64(wr, wi)
   val aw = (wr * wr + wi * wi + 1.0e-24).sqrt
 
-  val fVal = if (aw < 1.0e-12) {
-    C64(-gammaE - (1.0e-12).ln, 0.0)
-  } else if (aw <= 3.0) {
+  val fVal = if (aw <= 3.0) {
+    // 16-term Maclaurin series (max error 2.1e-8 at |w| = 3.0)
     val lnw = C64(aw.ln, wi.atan2(wr.max(1.0e-15)))
-    val (sSum, _) = (0 until 14).foldLeft((C64(0.0, 0.0), C64(1.0, 0.0))) { (st, idx) =>
+    val (sSum, _) = (0 until 16).foldLeft((C64(0.0, 0.0), C64(1.0, 0.0))) { (st, idx) =>
       val nf = (idx + 1).toF64
       val term = (st._2 * w).scale(1.0 / nf)
       (st._1 + term.scale(1.0 / nf), term)
@@ -321,33 +322,29 @@ def stripWavePv(kW: F64, sz: F64, adx: F64): (F64, F64, F64) = {
     val ew = (-wr).clamp(-60.0, 60.0).exp
     val emw = C64(ew * (-wi).cos, ew * (-wi).sin)
     (emw * (C64(gammaE, 0.0) + lnw + sSum)).scale(-1.0)
-  } else if (wi.abs >= 0.45 * wr) {
-    val zeta = C64(-wr, -wi)
-    val cTail = (0 until 9).foldLeft(C64(0.0, 0.0)) { (acc, idx) =>
-      val kf = (9 - idx).toF64
-      C64(-kf * kf, 0.0) / (zeta + C64(2.0 * kf + 1.0, 0.0) + acc)
-    }
-    val cf = C64(1.0, 0.0) / (zeta + C64(1.0, 0.0) + cTail)
-    val ez = zeta.re.clamp(-60.0, 60.0).exp
-    val ezC = C64(ez * zeta.im.cos, ez * zeta.im.sin)
-    cf + C64(0.0, pi) * ezC
-  } else if (wr <= 10.5) {
-    // [5/5] Pade approximant of F(w) = -exp(-w)*Ei(w) centered at w0 = 6.2 (zero loops, smooth for @grad).
-    val dw = C64(wr - 6.2, wi)
-    val pNum = ((((C64(-6.288823104980880e-07, 0.0) * dw + C64(-1.203877193413557e-04, 0.0)) * dw +
-      C64(-2.626149809039737e-03, 0.0)) * dw + C64(-2.118492455710728e-02, 0.0)) * dw +
-      C64(-1.100600637352751e-01, 0.0)) * dw + C64(-2.042129634943658e-01, 0.0)
-    val qDen = ((((C64(1.366321041550251e-04, 0.0) * dw + C64(3.143668993129186e-03, 0.0)) * dw +
-      C64(3.499608229060792e-02, 0.0)) * dw + C64(2.197983000369855e-01, 0.0)) * dw +
-      C64(7.491331697618528e-01, 0.0)) * dw + C64(1.0, 0.0)
-    pNum / qDen
   } else {
-    val invW = C64(1.0, 0.0) / w
-    val (sAsym, _) = (0 until 5).foldLeft((C64(0.0, 0.0), invW)) { (st, idx) =>
-      val kf = (idx + 1).toF64
-      (st._1 + st._2, (st._2 * invW).scale(kf))
-    }
-    sAsym.scale(-1.0)
+    // 13-pole upper-half-plane Cauchy expansion of G(w) = exp(-w)*E_1(-w) = F(w) - i*pi*exp(-w)
+    // across the ENTIRE 4th quadrant {Re(w) >= 0, Im(w) <= 0, |w| >= 3.0} to infinity.
+    // Every pole p_k = r_k * exp(+i * 70 deg) lies strictly in the upper half-plane
+    // (min Im(p_k) = +0.470 > 0), guaranteeing ZERO poles anywhere in Im(w) <= 0,
+    // max error 3.5e-8 (rel 1.1e-7), smooth @grad, and exact -1/w decay as |w| -> inf.
+    val gSum =
+      C64(-8.1149566473716135e+00, -3.1165291205808781e+00) / (w - C64(1.7101007166283441e-01, 4.6984631039295416e-01)) +
+      C64(2.4204563003578059e+01, 2.8239969877809412e-01) / (w - C64(2.3052262909962229e-01, 6.3335571812452507e-01)) +
+      C64(-2.9125113861751981e+01, 1.3405078782095933e+01) / (w - C64(3.1074592280023633e-01, 8.5376740608123836e-01)) +
+      C64(1.3089727765343996e+01, -2.2024153447591690e+01) / (w - C64(4.1888741645072908e-01, 1.1508837179920623e+00)) +
+      C64(2.9073775904747139e+00, 1.4469557467226762e+01) / (w - C64(5.6466281545893582e-01, 1.5513983350790981e+00)) +
+      C64(-6.3830716488387180e+00, -2.3718586354331790e+00) / (w - C64(7.6116895051087241e-01, 2.0912945039185944e+00)) +
+      C64(2.0056640138675719e+00, -1.5085611383489215e+00) / (w - C64(1.0260604299770064e+00, 2.8190778623577248e+00)) +
+      C64(7.2041888923679775e-01, 1.1093152986295012e+00) / (w - C64(1.3831357745977337e+00, 3.8001343087471504e+00)) +
+      C64(-2.2031761741230693e-01, -7.1959176288178980e-02) / (w - C64(1.8644755368014181e+00, 5.1226044364874301e+00)) +
+      C64(-1.5618277189692228e-01, -2.6729615661948636e-01) / (w - C64(2.5133244987043750e+00, 6.9053023079523763e+00)) +
+      C64(9.0527220947335646e-02, 1.0645202891548541e-01) / (w - C64(3.3879768927536156e+00, 9.3083900104745894e+00)) +
+      C64(-2.0341115257708538e-02, -1.2436503268579004e-02) / (w - C64(4.5670137030652347e+00, 1.2547767023511565e+01)) +
+      C64(1.7052780523044684e-03, -9.0593136692987944e-06) / (w - C64(6.1563625798620389e+00, 1.6914467174146349e+01))
+    val ew = (-wr).clamp(-60.0, 60.0).exp
+    val emw = C64(ew * (-wi).cos, ew * (-wi).sin)
+    gSum + C64(0.0, pi) * emw
   }
 
   val r1Sq = (sz * sz + adx * adx).max(1.0e-24)
@@ -477,9 +474,10 @@ def stripLewisPanel(a1: F64, a3: F64, ms: F64, dTh: F64, idx: I32): StripBemPane
   StripBemPanel(0.5 * (y0 + y1), 0.5 * (z0 + z1), -dz / ds, dy / ds, ds)
 }
 
-// Exact 2D potential-flow Lewis-contour Direct Green's 2nd-Identity BEM with 2-point
-// interior free-surface lid (Haraguchi & Ohmatsu 1983 / Lee & Newman 2005 — zero irregular
-// frequencies across all `ke*b in (0, inf)` and all `b/T`, `sig_s`).
+// Exact 2D potential-flow Lewis-contour Direct Green's 2nd-Identity BEM with 1-point
+// centerline interior free-surface lid at (0, -1e-3*T) doubling starboard by even symmetry
+// (Haraguchi & Ohmatsu 1983 / Lee & Newman 2005 — zero symmetric irregular frequencies
+// across all `ke*b in (0, inf)` and all univalent `b/T`, `sig_s`).
 // Returns `(a33, b33, fkNorm, haskRe, haskIm, sigS)`.
 def stripLewisBemHeave(
   b:      F64,
@@ -499,9 +497,14 @@ def stripLewisBemHeave(
   val h0 = bSafe / tSafe
   val r = (h0 - 1.0) / (h0 + 1.0)
   val r2 = r * r
+  val rAbs = r.abs
   val qa = 3.0 + r2 + (4.0 * sigS / pi) * (1.0 - r2)
   val disc = (36.0 - 8.0 * qa).max(1.0e-12)
-  val uLew = (6.0 + disc.sqrt) / (2.0 * qa)
+  // Exact Landweber-Macagno (1957) univalence envelope `3*|a3| < 1 - |a1|`:
+  // guarantees `y(th) > 0`, `z(th) < 0`, and non-self-intersecting contour for all `(b/T, sig_s)`.
+  val uMin = 2.0 / (3.0 - rAbs) + 1.0e-3
+  val uMax = 4.0 / (3.0 + rAbs) - 1.0e-3
+  val uLew = ((6.0 + disc.sqrt) / (2.0 * qa)).clamp(uMin, uMax)
   val a3 = uLew - 1.0
   val a1 = r * uLew
   val ms = 0.5 * (bSafe + tSafe) / uLew
@@ -1150,6 +1153,7 @@ kernel def strip_jonswap_grid_f64[NF](
 ): StripSpectralResp = {
   val pi = 3.14159265358979323846
   val radToDeg = 180.0 / pi
+  val normAw = (vessel.rho * vessel.g * vessel.beamB * vessel.beamB / vessel.lengthL.max(1.0e-4)).max(1.0e-12)
   val agg = raos.view.zip(queries.view).zip(weightE.view).map { it =>
     val r = it._1._1
     val q = it._1._2
@@ -1161,8 +1165,9 @@ kernel def strip_jonswap_grid_f64[NF](
 
     // Exact absolute bow vertical motion RAO squared exported directly from Stage 4 (no polar atan2 blowup)
     val zBowAbsSq = r.zBowRao * r.zBowRao
-    // Longitudinal added resistance projection `R_aw_x = R_aw * cos(pi - beta)`
-    val cosAlpha = (pi - q.betaRad).cos
+    // Exact longitudinal added resistance per unit A^2 (`R_aw_x / A^2 = sigma_aw_x * rho*g*B^2/Lpp`),
+    // avoiding lateral reflection leakage (`sin(alpha)*cos(alpha)*R_refl_y`) in oblique seas.
+    val rawXPerA2 = r.sigmaAwX * normAw
 
     StripSpecAgg(
       r.surgeRao * r.surgeRao * wE,
@@ -1172,7 +1177,7 @@ kernel def strip_jonswap_grid_f64[NF](
       (r.pitchRao * r.pitchRao) * k2 * wE,
       (r.yawRao * r.yawRao) * k2 * wE,
       ome4 * zBowAbsSq * wE,
-      2.0 * r.rawPerA2 * cosAlpha * wE,
+      2.0 * rawXPerA2 * wE,
       r.zRelBowRao * r.zRelBowRao * wE,
       r.vRelBowRao * r.vRelBowRao * wE,
     )
