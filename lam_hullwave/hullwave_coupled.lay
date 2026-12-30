@@ -143,6 +143,7 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val waveKxCosB = waveK * cosB
   val waveKySinB = waveK * sinB
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
+  val ((_, c1Scale), (aEta2, (_, c2Scale))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
   val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
 
@@ -731,6 +732,122 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
 }
 
 // ============================================================================
+// 5b. 2nd-Order Finite-Depth Stokes + Wheeler-Stretched Regular Wave Kernels
+// ============================================================================
+
+def hwStokes2WaveTargetCore[T: Float, NX, NY, NF](
+  x:         Buf[T, NX],
+  y:         Buf[T, NY],
+  fsShape:   Buf[I32, NF],
+  waveAmp:   T,
+  waveK:     T,
+  waveOmega: T,
+  waveBeta:  T,
+  wavePhase: T,
+  tWave:     T,
+  sFrame:    T,
+  hDepth:    T,
+  grav:      T,
+  dims:      (I32, I32),
+): Buf[Complex[T], NF] = {
+  val (_, ny) = dims
+  val zeroT: T = 0.0
+  val cosB = waveBeta.cos
+  val sinB = waveBeta.sin
+  val kx = waveK * cosB
+  val ky = waveK * sinB
+  val phBase = kx * sFrame - waveOmega * tWave + wavePhase
+  val hasWave = waveAmp > zeroT
+  val ((ampPhi1, _), (aEta2, (aPhiS2, _))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
+  View.map(0 until NF, fsShape) { (ij, _) =>
+    if (hasWave) {
+      val ix = ij / ny
+      val iy = ij - ix * ny
+      waveStokes2FreeSurfPre(waveAmp, ampPhi1, aEta2, aPhiS2, kx * x(ix) + ky * y(iy) + phBase)
+    } else {
+      Complex(zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+def hwCutCellStokes2WaveRhsCore[T: Float, N, NF](
+  cutData:   Buf[HwCutCellData[T], N],
+  phiD:      Buf[T, NF],
+  uBody:     Vec3[T],
+  omega:     Vec3[T],
+  xG:        Vec3[T],
+  waveAmp:   T,
+  waveK:     T,
+  waveOmega: T,
+  waveBeta:  T,
+  wavePhase: T,
+  waveFade:  T,
+  tWave:     T,
+  sFrame:    T,
+  hDepth:    T,
+  grav:      T,
+  dims:      (I32, I32, I32),
+  useCross:  I32,
+): Buf[T, N] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val zeroT: T = 0.0
+  val twoT: T = 2.0
+  val cosB = waveBeta.cos
+  val sinB = waveBeta.sin
+  val hasWave = waveFade > zeroT && waveAmp > zeroT
+  val waveKxCosB = waveK * cosB
+  val waveKySinB = waveK * sinB
+  val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
+  val ((_, c1Scale), (aEta2, (_, c2Scale))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+
+  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
+    if (cd.act > 0.5) {
+      val iz = idx % nz
+      val bDir = if (iz + 2 == nz) {
+        val ix = idx / nyz
+        val iy = (idx - ix * nyz) / nz
+        val ij = ix * ny + iy
+        val base = cd.dex * phiD(ij)
+        val crossLift = if (useCross != 0) {
+          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
+          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
+          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
+          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
+          (xP - xM) + (yP - yM)
+        } else {
+          zeroT
+        }
+        base + crossLift
+      } else {
+        zeroT
+      }
+
+      val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
+      val bHull = if (hasHull) {
+        val p = cd.hullXB
+        val v0 = rigidPointVel(p, xG, uBody, omega)
+        val vTot = if (hasWave) {
+          val theta = waveKxCosB * p.x + waveKySinB * p.y + wavePhaseBase
+          v0 + waveStokes2OrbitalVelPre(waveAmp, waveK, hDepth, c1Scale, aEta2, c2Scale, p.z, cosB, sinB, theta) * waveFade
+        } else {
+          v0
+        }
+        -(vTot.x * cd.hullS.x + vTot.y * cd.hullS.y + vTot.z * cd.hullS.z)
+      } else {
+        zeroT
+      }
+
+      bDir + bHull
+    } else {
+      zeroT
+    }
+  }.toBuf
+}
+
+// ============================================================================
 // Public Entry Kernels (F32 for Apple Metal GPU + F64 for high-precision tests)
 // ============================================================================
 
@@ -935,5 +1052,97 @@ kernel def hw1_cutcell_irreg_wave_rhs_f64[N, NF, NW](
   hwCutCellIrregWaveRhsCore[F64, N, NF, NW](
     cutData, phiD, waves, uBody, omega, xG,
     waveFade, tWave, sFrame, hDepth, grav, dims, useCross,
+  )
+}
+
+kernel def hw_stokes2_wave_target_f32[NX, NY, NF](
+  x:         Buf[F32, NX],
+  y:         Buf[F32, NY],
+  fsShape:   Buf[I32, NF],
+  waveAmp:   F32,
+  waveK:     F32,
+  waveOmega: F32,
+  waveBeta:  F32,
+  wavePhase: F32,
+  tWave:     F32,
+  sFrame:    F32,
+  hDepth:    F32,
+  grav:      F32,
+  dims:      (I32, I32),
+): Buf[Complex[F32], NF] = {
+  hwStokes2WaveTargetCore[F32, NX, NY, NF](
+    x, y, fsShape, waveAmp, waveK, waveOmega, waveBeta, wavePhase, tWave, sFrame, hDepth, grav, dims,
+  )
+}
+
+kernel def hw_stokes2_wave_target_f64[NX, NY, NF](
+  x:         Buf[F64, NX],
+  y:         Buf[F64, NY],
+  fsShape:   Buf[I32, NF],
+  waveAmp:   F64,
+  waveK:     F64,
+  waveOmega: F64,
+  waveBeta:  F64,
+  wavePhase: F64,
+  tWave:     F64,
+  sFrame:    F64,
+  hDepth:    F64,
+  grav:      F64,
+  dims:      (I32, I32),
+): Buf[Complex[F64], NF] = {
+  hwStokes2WaveTargetCore[F64, NX, NY, NF](
+    x, y, fsShape, waveAmp, waveK, waveOmega, waveBeta, wavePhase, tWave, sFrame, hDepth, grav, dims,
+  )
+}
+
+kernel def hw1_cutcell_stokes2_wave_rhs_f32[N, NF](
+  cutData:   Buf[HwCutCellData[F32], N],
+  phiD:      Buf[F32, NF],
+  uBody:     Vec3[F32],
+  omega:     Vec3[F32],
+  xG:        Vec3[F32],
+  waveAmp:   F32,
+  waveK:     F32,
+  waveOmega: F32,
+  waveBeta:  F32,
+  wavePhase: F32,
+  waveFade:  F32,
+  tWave:     F32,
+  sFrame:    F32,
+  hDepth:    F32,
+  grav:      F32,
+  dims:      (I32, I32, I32),
+  useCross:  I32,
+): Buf[F32, N] = {
+  hwCutCellStokes2WaveRhsCore[F32, N, NF](
+    cutData, phiD, uBody, omega, xG,
+    waveAmp, waveK, waveOmega, waveBeta, wavePhase, waveFade, tWave, sFrame, hDepth, grav,
+    dims, useCross,
+  )
+}
+
+kernel def hw1_cutcell_stokes2_wave_rhs_f64[N, NF](
+  cutData:   Buf[HwCutCellData[F64], N],
+  phiD:      Buf[F64, NF],
+  uBody:     Vec3[F64],
+  omega:     Vec3[F64],
+  xG:        Vec3[F64],
+  waveAmp:   F64,
+  waveK:     F64,
+  waveOmega: F64,
+  waveBeta:  F64,
+  wavePhase: F64,
+  waveFade:  F64,
+  tWave:     F64,
+  sFrame:    F64,
+  hDepth:    F64,
+  grav:      F64,
+  dims:      (I32, I32, I32),
+  useCross:  I32,
+): Buf[F64, N] = {
+  hwCutCellStokes2WaveRhsCore[F64, N, NF](
+    cutData, phiD, uBody, omega, xG,
+    waveAmp, waveK, waveOmega, waveBeta, wavePhase, waveFade, tWave, sFrame, hDepth, grav,
+    dims, useCross,
   )
 }
