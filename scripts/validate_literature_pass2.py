@@ -141,6 +141,7 @@ int main(int argc, char** argv) {{
         int ramp_steps = atoi(argv[13]);
         int free_step = atoi(argv[14]);
         const char* trace_path = argv[15];
+        int fsi_iters = (argc >= 17) ? atoi(argv[16]) : 0;
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
@@ -154,7 +155,9 @@ int main(int argc, char** argv) {{
         size_t bufBytes = (size_t){in_floats} * sizeof(float);
         id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufB = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> buf0 = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> buf0 = (fsi_iters > 1 && dof_mask != 0 && free_step >= 0)
+            ? [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared]
+            : nil;
         float* bA = (float*)[bufA contents];
         float* bB = (float*)[bufB contents];
         FILE* fi = fopen(in_path, "rb");
@@ -167,20 +170,26 @@ int main(int argc, char** argv) {{
         float* tailB = bB + {state_floats};
         double dt = (double)tailA[3];
         double w_amp_target = (double)tailA[9];
+        double L_hull = (double)tailA[15];
+        double B_hull = (double)tailA[16];
         double z_cg = (double)tailA[23];
         double z_cg0 = z_cg;
         double roll = init_roll_rad, pitch = 0.0, yaw = init_yaw_rad;
         double vz = 0.0, wx = 0.0, wy = 0.0;
         double az_eff = 0.0, ax_eff = 0.0, ay_eff = 0.0;
-        double z_lim = 0.45 * (double)tailA[15];
+        double z_lim = 0.45 * L_hull;
         if (z_lim < 0.25) z_lim = 0.25;
-        // Virtual added-mass weights for implicit fixed-point FSI sub-iterations:
-        // (M + A_virt) * a^(k+1) = F_net(a^k) + A_virt * a^k.
-        // At convergence a^(k+1) == a^k, A_virt cancels identically -> exact Newton's 2nd law
-        // with zero time lag and zero negative numerical damping (replaces causal gamma_r lag).
-        double av_z = 1.0 * mass_full;
+        // Geometry-based strip-theory virtual added-mass preconditioner for implicit fixed-point
+        // FSI sub-iterations: (M + A_virt) * a^(k+1) = F_net(a^k) + A_virt * a^k.
+        // Uses semi-circular 2D strip added mass (pi/8)*rho*B^2*L (heave) and (pi/96)*rho*B^2*L^3
+        // (pitch) floored at M / I55, covering both slender displacement hulls and wide B/T planing
+        // hulls (stable for A_true < M + 2*A_virt). At convergence a^(k+1) == a^k, A_virt cancels
+        // identically -> exact Newton's 2nd law with zero causal lag and zero negative damping.
+        double av_z_strip = (M_PI / 8.0) * 1000.0 * B_hull * B_hull * L_hull;
+        double av_y_strip = (M_PI / 96.0) * 1000.0 * B_hull * B_hull * L_hull * L_hull * L_hull;
+        double av_z = fmax(mass_full, av_z_strip);
         double av_x = 0.25 * I44_full;
-        double av_y = 1.0 * I55_full;
+        double av_y = fmax(I55_full, av_y_strip);
 
         // Apply initial roll/yaw quaternion before step 0
         euler_zyx_to_quat(roll, pitch, yaw, tailA + 24);
@@ -193,17 +202,24 @@ int main(int argc, char** argv) {{
         clock_gettime(CLOCK_MONOTONIC, &t0);
         uint32_t flt = 0u;
         int clamp_hits = 0;
+        long fsi_steps = 0;
+        long fsi_total_iters = 0;
+        long fsi_unconverged = 0;
+        double fsi_max_resid = 0.0;
 
         for (int step = 0; step < steps; step++) {{
             double t_next = (step + 1) * dt;
             double ramp = (ramp_steps > 0 && step < ramp_steps) ? ((double)(step + 1) / (double)ramp_steps) : 1.0;
-            int use_implicit_fsi = (free_step >= 0 && step >= free_step && dof_mask != 0 && gamma_r <= 0.0);
-            int n_fsi = use_implicit_fsi ? 3 : 1;
+            int use_implicit_fsi = (free_step >= 0 && step >= free_step && dof_mask != 0 && fsi_iters > 1);
+            int n_fsi = use_implicit_fsi ? fsi_iters : 1;
 
             double z0 = z_cg, r0 = roll, p0 = pitch;
             double vz0 = vz, wx0 = wx, wy0 = wy;
             double az_k = az_eff, ax_k = ax_eff, ay_k = ay_eff;
             float sk6[{SK6_OUT_FLOATS}] = {{0}};
+            int iters_used = 0;
+            double last_rmax = 0.0;
+            int converged = 0;
 
             if (use_implicit_fsi) {{
                 memcpy([buf0 contents], [bufA contents], bufBytes);
@@ -269,9 +285,17 @@ int main(int argc, char** argv) {{
                     double dx_r = fabs(ax_n - ax_k) / (fabs(ax_n) + 0.1);
                     double dy_r = fabs(ay_n - ay_k) / (fabs(ay_n) + 0.1);
                     double rmax = fmax(dz_r, fmax(dx_r, dy_r));
+                    iters_used = it + 1;
+                    last_rmax = rmax;
                     az_k = az_n; ax_k = ax_n; ay_k = ay_n;
-                    if (it >= 1 && rmax < 0.02) break;
+                    if (it >= 1 && rmax < 0.02) {{ converged = 1; break; }}
                 }}
+            }}
+            if (use_implicit_fsi) {{
+                fsi_steps++;
+                fsi_total_iters += iters_used;
+                if (last_rmax > fsi_max_resid) fsi_max_resid = last_rmax;
+                if (!converged) fsi_unconverged++;
             }}
 
             if (free_step >= 0 && step >= free_step) {{
@@ -348,8 +372,10 @@ int main(int argc, char** argv) {{
         clock_gettime(CLOCK_MONOTONIC, &t1);
         fclose(ft);
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-        printf("steps=%d wall_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d fault=0x%x\\n",
-            steps, wall_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits, flt);
+        double fsi_avg = (fsi_steps > 0) ? ((double)fsi_total_iters / (double)fsi_steps) : 1.0;
+        printf("steps=%d wall_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d fsi_avg_iters=%.2f fsi_max_resid=%.4f fsi_unconverged=%ld fault=0x%x\\n",
+            steps, wall_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits,
+            fsi_avg, fsi_max_resid, fsi_unconverged, flt);
         return 0;
     }}
 }}
@@ -434,7 +460,8 @@ def run_sk_case(
     dx_override: float | None = None,
     n_steps_override: int | None = None,
     n_enc_periods: float = 5.0,
-    gamma_r: float | None = None,
+    gamma_r: float = 1.0,
+    fsi_iters: int = 6,
     free_step: int = 20,
 ) -> dict:
     import irregular_sea
@@ -466,8 +493,6 @@ def run_sk_case(
         T_e = 2.0 * math.pi / w_ome
         n_steps = n_steps_override if n_steps_override is not None else int(round(n_enc_periods * T_e / dt))
     n_steps = max(300, min(n_steps, 6000))
-    if gamma_r is None:
-        gamma_r = 0.0  # implicit virtual added-mass FSI sub-iterations (zero lag / zero negative damping)
 
     def write_tank(path: str, w_a: float, u_val: float):
         ix = np.arange(nx, dtype=np.float64)[:, None, None]
@@ -524,7 +549,7 @@ def run_sk_case(
     tr_cal = os.path.join(bdir, f"cal_{tag}.csv")
     write_tank(in_cal, 0.0, 0.0)
     subprocess.run(
-        [host_bin, in_cal, craft_path, "2", "0", str(mass_full), str(I44), str(I55), "0", "0", "0", "0", "1.0", "0", "-1", tr_cal],
+        [host_bin, in_cal, craft_path, "2", "0", str(mass_full), str(I44), str(I55), "0", "0", "0", "0", "1.0", "0", "-1", tr_cal, "0"],
         capture_output=True, text=True, check=True,
     )
     with open(tr_cal, encoding="utf-8") as fc:
@@ -536,7 +561,7 @@ def run_sk_case(
     r_sim = subprocess.run(
         [host_bin, in_run, craft_path, str(n_steps), str(dof_mask), str(mass_full), str(I44), str(I55),
          str(w_ome), str(fz_tare), str(math.radians(init_roll_deg)), str(math.radians(init_yaw_deg)),
-         str(gamma_r), "0", str(free_step if dof_mask != 0 else -1), tr_run],
+         str(gamma_r), "0", str(free_step if dof_mask != 0 else -1), tr_run, str(fsi_iters if dof_mask != 0 else 0)],
         capture_output=True, text=True, check=True,
     )
     with open(tr_run, encoding="utf-8") as fr_csv:
@@ -1157,13 +1182,13 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     c0_o = run_sk_case(
         bdir_sk, bin_sk, 176, 32, 36, "onrt_calm", "onrt_5613",
         L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.0,
+        dof_mask=20, lam_over_L=None, amp_m=0.0,
     )
     print(f"    Calm: Fx={c0_o['mean_fx_N']:.2f} N, heave={c0_o['mean_heave_mm']:+.2f} mm, pitch={c0_o['mean_pitch_deg']:+.2f} deg | {c0_o['stdout']}")
     cw_o = run_sk_case(
         bdir_sk, bin_sk, 176, 32, 36, "onrt_head000", "onrt_5613",
         L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=lam_L, amp_m=amp_o, n_enc_periods=5.0, gamma_r=0.0,
+        dof_mask=20, lam_over_L=lam_L, amp_m=amp_o, n_enc_periods=5.0,
     )
     st_h0 = onrt["wave_cases"]["head_000"]["steady_statistics"]
     efd_h_rao = math.sqrt(2.0) * st_h0["Z/zeta_a"]["std"]
@@ -1208,7 +1233,7 @@ def run_planing_suite(lam_bin: str, work_dir: str) -> dict:
         res = run_sk_case(
             bdir_sk, bin_sk, 176, 32, 36, f"s62_fn{fn_v:.2f}", "dtmb_series62_4667",
             Lp, Bp, 0.045, 0.09, lcg_from_bow, vcg_s62, mass, 0.35 * Bp, 0.25 * Lp, U,
-            dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.25,
+            dof_mask=20, lam_over_L=None, amp_m=0.0,
         )
         r_over_w = res["mean_fx_N"] / W
         cb_ref = cb_map.get(round(fn_v, 2))
@@ -1236,7 +1261,7 @@ def run_planing_suite(lam_bin: str, work_dir: str) -> dict:
     r_n15 = run_sk_case(
         bdir_sk, bin_sk, 176, 32, 36, "usna_n15_fr4", "usna_n15",
         L_n15, B_n15, T_n15, 0.12, 0.62 * L_n15, 0.02, m_n15, 0.35 * B_n15, 0.25 * L_n15, U_n15,
-        dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.25,
+        dof_mask=20, lam_over_L=None, amp_m=0.0,
     )
     print(
         f"    Calm Fr_nabla=4.0: Fx={r_n15['mean_fx_N']:.2f} N (R/W={r_n15['mean_fx_N']/W_n15:.3f}) | "

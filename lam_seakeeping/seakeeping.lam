@@ -5,7 +5,8 @@
 // Cell Layout (17 floats):
 //   SkCell = (((Complex(alpha, nuT), bc), Complex(phi, chi)), (pos, (vel, (Vec3(pRgh, pPrev, rhs), open))))
 //   - `phi`:  signed distance to craft surface in meters (> 0 fluid, <= 0 solid)
-//   - `chi`:  smooth cut-cell solid volume fraction in [0, 1] (`sdfSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)`)
+//   - `chi`:  smooth cut-cell solid volume fraction in [0, 1] (3x3x3 sub-cell solid volume quadrature
+//             in `sk0_sdf_hull`; `skSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)` in brick/stretched variants)
 //   - `open`: 5x5 sampled open-area fractions of the cell's east faces in x, y and z (set each step by `sk0*`).
 //     Tank-wall cells store them too, so `sk6` knows which part of a wall face the craft covers.
 package cfd.seakeeping
@@ -465,8 +466,8 @@ def sk0SdfHullCellWithRot(c, yNext, cfg, rotT) = {
   } else {
     // Single-loop symmetric y-paired 5x5 east-face integration (n=0..74) + 3x3x3 sub-cell solid
     // volume quadrature (n=75..101): keeps only 1 inlined `hullSdfPhiBody` copy (~1k Metal lines),
-    // eliminates +1.8% convex-hull smoothstep volume bias (down to ~0.12% on Wigley IV), and
-    // guarantees exact `0.000e+00` bit-for-bit `y <-> -y` mirror symmetry across ox, oy, oz, and chi.
+    // eliminates +1.8% convex-hull smoothstep volume bias (down to +0.21% geometric volume / +0.36% sk6
+    // buoyancy on Wigley IV), and guarantees exact `0.000e+00` bit-for-bit `y <-> -y` mirror symmetry
     val yFace = select(yNext > pos.y, 0.5 * (pos.y + yNext), pos.y + 0.5 * dx)
     val inv3 = 1.0 / 3.0
     val (sumOpen, (sumChi, _)) = (0 until 102).foldLeft((Vec3(0.0, 0.0, 0.0), (0.0, 0.0))) { (st, n) =>
