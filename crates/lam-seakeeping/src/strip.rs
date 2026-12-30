@@ -1211,7 +1211,9 @@ impl StripSeakeepingSolver {
         let (init_obj, init_grad, init_resp) = eval_obj_and_grad(&x0)?;
 
         let fd_check = if cfg.check_fd {
-            let fd = verify_central_fd(&x0, &init_grad, 1.0e-6, |s_pert| -> Result<f64, String> {
+            // Optimal central-FD step O(eps_mach^(1/3)) ~ 5e-6 avoids f64 roundoff noise (~1e-9 at 1e-6)
+            // dominating near-zero bow/stern station gradients while keeping O(h^2) truncation < 1e-10.
+            let fd = verify_central_fd(&x0, &init_grad, 5.0e-6, |s_pert| -> Result<f64, String> {
                 Ok(eval_obj_and_grad(s_pert)?.0)
             })?;
             Some(fd)
