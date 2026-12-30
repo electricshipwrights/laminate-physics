@@ -265,3 +265,94 @@ fn video_sequence_apng_storyboard_and_split_stacking() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sdf_render_session_and_jpeg_encoding() {
+    use lam_render::{encode_rgb_jpeg, render_wave_field_rgb};
+
+    let rt = test_runtime();
+    let baker = MeshSdfBaker::new(&rt).expect("init baker");
+    let mesh = MeshArtifact::unit_box(2.4, 0.5, 0.34);
+    let (brick, _) = baker
+        .bake_mesh(
+            &mesh,
+            &SdfBakeConfig {
+                resolution: 32,
+                sym_axis: 1,
+                ..SdfBakeConfig::default()
+            },
+        )
+        .expect("bake box sdf");
+
+    let renderer = SdfRaymarchRenderer::new(&rt).expect("init raymarcher");
+    let opts = SdfRenderOptions {
+        width: 192,
+        height: 128,
+        mode: SdfRenderMode::Shaded,
+        show_water: true,
+        show_lines: true,
+        ssaa: 1,
+        ..SdfRenderOptions::default()
+    };
+
+    let direct_rgb = renderer
+        .render_rgb(&brick, None, None, &opts)
+        .expect("direct render_rgb");
+    let mut session = renderer
+        .create_session(&brick, None)
+        .expect("create cached session");
+    let session_rgb = session
+        .render_rgb(&renderer, &opts)
+        .expect("session render_rgb");
+    assert_eq!(direct_rgb, session_rgb, "cached session must match one-shot render");
+
+    let jpg = encode_rgb_jpeg(opts.width, opts.height, &session_rgb, 80).expect("encode jpeg");
+    assert!(jpg.len() > 256, "JPEG should be non-trivial");
+    assert_eq!(&jpg[..2], &[0xFF, 0xD8], "JPEG SOI marker");
+    assert_eq!(&jpg[jpg.len() - 2..], &[0xFF, 0xD9], "JPEG EOI marker");
+    assert!(
+        jpg.len() < session_rgb.len() / 4,
+        "JPEG should compress significantly (jpg={} raw={})",
+        jpg.len(),
+        session_rgb.len()
+    );
+
+    // Swap a wave field onto the cached session and verify wave heatmap RGB encoding too.
+    let (nx, ny) = (24, 16);
+    let mut eta = vec![0.0_f32; nx * ny];
+    for ix in 0..nx {
+        for iy in 0..ny {
+            eta[ix * ny + iy] = 0.04 * ((ix as f32) * 0.4).sin() * ((iy as f32) * 0.3).cos();
+        }
+    }
+    let wf = WaveFieldArtifact {
+        name: "test_wave".to_string(),
+        nx,
+        ny,
+        origin: [-2.5, 0.0],
+        spacing: [0.25, 0.15],
+        sym_y: true,
+        eta,
+    };
+    session
+        .set_wave(&renderer, Some(&wf))
+        .expect("attach wave to session");
+    assert!(session.has_wave());
+    let wave_rgb = session
+        .render_rgb(&renderer, &opts)
+        .expect("render with wave");
+    assert_ne!(wave_rgb, session_rgb, "wave field should visibly affect rendered frame");
+
+    let (ww, wh, wrgb, wsum) = render_wave_field_rgb(
+        &wf,
+        &WaveRenderOptions {
+            width: 240,
+            ..WaveRenderOptions::default()
+        },
+    )
+    .expect("render_wave_field_rgb");
+    assert_eq!(wrgb.len(), (ww as usize) * (wh as usize) * 3);
+    assert!(wsum.max_abs_eta_m > 0.01);
+    let wjpg = encode_rgb_jpeg(ww, wh, &wrgb, 82).expect("encode wave jpeg");
+    assert_eq!(&wjpg[..2], &[0xFF, 0xD8]);
+}

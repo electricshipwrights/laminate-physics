@@ -466,12 +466,12 @@ pub fn render_volume_slice_png(
     Ok(summary)
 }
 
-/// Renders a top-down 2D heatmap PNG of a [`WaveFieldArtifact`] (`eta(x, y)` in meters).
-pub fn render_wave_field_png(
+/// Renders a top-down 2D heatmap of a [`WaveFieldArtifact`] (`eta(x, y)` in meters) into an
+/// in-memory row-major 8-bit sRGB buffer `(width, height, rgb, summary)`.
+pub fn render_wave_field_rgb(
     wave: &WaveFieldArtifact,
     opts: &WaveRenderOptions,
-    out_png: &Path,
-) -> Result<WaveRenderSummary, String> {
+) -> Result<(u32, u32, Vec<u8>, WaveRenderSummary), String> {
     wave.validate()?;
     if opts.height == Some(0) {
         return Err("wave render `height` must be > 0".to_string());
@@ -564,8 +564,7 @@ pub fn render_wave_field_png(
         draw_colorbar(&mut rgb, total_w, total_h, pad + plot_w + 10, pad, 16, plot_h, cmap);
     }
 
-    write_rgb_png(out_png, total_w, total_h, &rgb)?;
-    Ok(WaveRenderSummary {
+    let summary = WaveRenderSummary {
         nx: wave.nx,
         ny: wave.ny,
         width: total_w,
@@ -573,8 +572,21 @@ pub fn render_wave_field_png(
         min_eta_m: min_eta,
         max_eta_m: max_eta,
         max_abs_eta_m: max_abs_eta,
-        output_path: out_png.display().to_string(),
-    })
+        output_path: String::new(),
+    };
+    Ok((total_w, total_h, rgb, summary))
+}
+
+/// Renders a top-down 2D heatmap PNG of a [`WaveFieldArtifact`] (`eta(x, y)` in meters).
+pub fn render_wave_field_png(
+    wave: &WaveFieldArtifact,
+    opts: &WaveRenderOptions,
+    out_png: &Path,
+) -> Result<WaveRenderSummary, String> {
+    let (total_w, total_h, rgb, mut summary) = render_wave_field_rgb(wave, opts)?;
+    write_rgb_png(out_png, total_w, total_h, &rgb)?;
+    summary.output_path = out_png.display().to_string();
+    Ok(summary)
 }
 
 fn draw_colorbar(

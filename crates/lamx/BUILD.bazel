@@ -11,11 +11,13 @@ rust_binary(
     srcs = [
         "src/main.rs",
         "src/sequence.rs",
+        "src/serve.rs",
         "src/stage_client.rs",
         "src/workflow.rs",
     ],
     compile_data = [
         "SKILL.md",
+        "src/serve_ui.html",
     ],
     data = [
         "//validation:validate_data",

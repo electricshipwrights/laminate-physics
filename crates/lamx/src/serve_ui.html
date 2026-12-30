@@ -1,0 +1,971 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lamx serve</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111a2e;
+    --panel2: #17233b;
+    --border: #243352;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent2: #22d3ee;
+    --live: #10b981;
+    --warn: #f59e0b;
+    --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-size: 13px;
+  }
+  .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: #f8fafc; }
+  .brand span { color: var(--accent); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px; background: var(--panel2);
+    border: 1px solid var(--border); color: var(--muted); font-size: 12px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .dot.live { background: var(--live); box-shadow: 0 0 8px var(--live); }
+  .tabs { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+  .tab {
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    padding: 5px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500;
+  }
+  .tab:hover { color: var(--text); background: var(--panel2); }
+  .tab.active { color: #0b1120; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  .tab:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  .timeline {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 7px 14px; background: #0e1628; border-bottom: 1px solid var(--border);
+  }
+  .timeline.hidden { display: none; }
+  .btn {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.active { background: rgba(56, 189, 248, 0.18); border-color: var(--accent); color: var(--accent); }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  select {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 4px 8px; border-radius: 6px; font-size: 12px;
+  }
+  .scrub { flex: 1; min-width: 140px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+
+  .main { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+  .viewport {
+    flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    position: relative; background: #070c17;
+  }
+  .sidebar {
+    width: 280px; background: var(--panel); border-left: 1px solid var(--border);
+    padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  }
+  @media (max-width: 860px) {
+    .main { flex-direction: column; }
+    .sidebar { width: 100%; max-height: 36vh; border-left: none; border-top: 1px solid var(--border); }
+  }
+  .group {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .group h3 {
+    margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row label { color: var(--muted); font-size: 12px; }
+  .presets { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+
+  .stage {
+    flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    position: relative; overflow: hidden; user-select: none;
+  }
+  .stage.split { flex-direction: column; gap: 6px; padding: 8px; }
+  .stage img {
+    max-width: 100%; max-height: 100%; object-fit: contain; display: block;
+    border-radius: 4px; background: #0a1020;
+  }
+  .stage.split .pane {
+    flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center;
+    position: relative;
+  }
+  .stage.orbit { cursor: grab; touch-action: none; }
+  .stage.orbit:active { cursor: grabbing; }
+
+  .hud {
+    position: absolute; left: 10px; bottom: 10px;
+    background: rgba(11, 17, 32, 0.82); border: 1px solid var(--border);
+    padding: 5px 9px; border-radius: 6px; color: var(--muted); pointer-events: none;
+  }
+  .empty {
+    color: var(--muted); text-align: center; padding: 32px; max-width: 460px; line-height: 1.6;
+  }
+  .plot-wrap {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px; gap: 8px;
+  }
+  .plot-canvas-box { flex: 1; min-height: 220px; position: relative; }
+  canvas.plot {
+    width: 100%; height: 100%; display: block; background: #0d1526;
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .summary-grid {
+    display: flex; flex-wrap: wrap; gap: 8px;
+  }
+  .metric {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px; font-size: 12px;
+  }
+  .metric b { color: var(--accent); margin-right: 4px; }
+
+  .gallery {
+    flex: 1; overflow-y: auto; padding: 14px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px;
+    align-content: start;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .card img { width: 100%; height: auto; display: block; background: #060a14; }
+  .card .cap { padding: 7px 10px; display: flex; justify-content: space-between; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span>lamx</span> serve · <span id="title" style="color:#f8fafc">loading…</span></div>
+    <div class="pill"><span id="connDot" class="dot"></span><span id="connText">Connecting</span></div>
+    <div class="pill mono" id="backendBadge">—</div>
+    <div class="tabs" id="tabs">
+      <button class="tab" data-tab="sdf">3D SDF</button>
+      <button class="tab" data-tab="slice">2D Slice</button>
+      <button class="tab" data-tab="split">Split</button>
+      <button class="tab" data-tab="wave">Wave Map</button>
+      <button class="tab" data-tab="plots">Plots</button>
+      <button class="tab" data-tab="gallery">Images</button>
+    </div>
+  </header>
+
+  <div class="timeline hidden" id="timeline">
+    <button class="btn" id="playBtn">Play</button>
+    <button class="btn active" id="followBtn">Follow Latest</button>
+    <input class="scrub" id="frameSlider" type="range" min="0" max="0" value="0">
+    <span class="mono" id="frameLabel">step 0 · t=0.000s</span>
+  </div>
+
+  <div class="main">
+    <div class="viewport" id="viewport"></div>
+    <aside class="sidebar" id="sidebar"></aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  const S = {
+    state: null,
+    tab: null,
+    frameIdx: 0,
+    followLatest: true,
+    playing: false,
+    playTimer: null,
+    // 3D camera
+    az: -130, el: 22, dist: 1.55,
+    mode: 'shaded', water: true, lines: false, floor: false, waveAmp: 1.0,
+    standaloneWave: '',
+    // 2D slice
+    sliceSource: '',
+    sliceField: '',
+    sliceAxis: 'y',
+    sliceCoord: null,
+    sliceCmap: 'auto',
+    sliceFs: true,
+    sliceSolid: true,
+    sliceMeta: { min: '', max: '', coord: '', field: '' },
+    // Wave map
+    waveSource: '',
+    waveCmap: 'rdbu',
+    waveMirror: true,
+    // Plots
+    plotSource: '__pose__',
+    plotX: '',
+    plotY: '',
+    plotReqId: 0,
+    tableCache: {},
+    resizeTimer: null,
+    lastGallerySig: '',
+    // Request gating (avoid pile-up on slow links)
+    sdfInFlight: false,
+    sdfDirty: false,
+    sdfDraft: false,
+    sdfSettleTimer: null,
+    sdfLatencyMs: 0,
+    sliceInFlight: false,
+    sliceDirty: false,
+    waveInFlight: false,
+    waveDirty: false,
+    blobUrls: {},
+  };
+
+  const $ = id => document.getElementById(id);
+  const vp = $('viewport');
+  const sb = $('sidebar');
+
+  function setBlobImg(imgEl, key, blob) {
+    if (!imgEl) return;
+    const prev = S.blobUrls[key];
+    const url = URL.createObjectURL(blob);
+    S.blobUrls[key] = url;
+    imgEl.src = url;
+    if (prev) setTimeout(() => URL.revokeObjectURL(prev), 1000);
+  }
+
+  function hasFrames() { return S.state && S.state.frames.length > 0; }
+  function hasSdf() { return S.state && S.state.has_brick; }
+  function hasSlice() {
+    if (!S.state) return false;
+    return S.state.frames.some(f => f.has_field) || S.state.standalone_fields.length > 0;
+  }
+  function hasWave() {
+    if (!S.state) return false;
+    return S.state.frames.some(f => f.has_wave) || S.state.standalone_waves.length > 0;
+  }
+  function hasPlots() {
+    if (!S.state) return false;
+    return Boolean(S.state.pose_history) || S.state.tables.length > 0;
+  }
+  function hasImages() { return S.state && S.state.images.length > 0; }
+
+  function pickDefaultTab() {
+    if (hasSdf() && hasSlice() && hasFrames()) return 'split';
+    if (hasSdf()) return 'sdf';
+    if (hasSlice()) return 'slice';
+    if (hasWave()) return 'wave';
+    if (hasPlots()) return 'plots';
+    if (hasImages()) return 'gallery';
+    return 'sdf';
+  }
+
+  function currentFieldInfo() {
+    if (!S.state) return null;
+    if (S.sliceSource) {
+      return S.state.standalone_fields.find(f => f.name === S.sliceSource) || null;
+    }
+    return S.state.latest_field_info || S.state.standalone_fields[0] || null;
+  }
+
+  function axisIndex(ax) { return ax === 'x' ? 0 : ax === 'y' ? 1 : 2; }
+
+  function updateHeaderAndTimeline() {
+    const st = S.state;
+    if (!st) return;
+    $('title').textContent = st.title;
+    document.title = `lamx serve · ${st.title}`;
+    $('backendBadge').textContent = `${st.backend} · ${st.device_name}`;
+
+    const availability = {
+      sdf: hasSdf(),
+      slice: hasSlice(),
+      split: hasSdf() && hasSlice(),
+      wave: hasWave(),
+      plots: hasPlots(),
+      gallery: hasImages(),
+    };
+    document.querySelectorAll('.tab').forEach(btn => {
+      const t = btn.dataset.tab;
+      btn.disabled = !availability[t];
+      btn.classList.toggle('active', S.tab === t);
+    });
+
+    const tl = $('timeline');
+    if (st.frames.length > 0) {
+      tl.classList.remove('hidden');
+      const sl = $('frameSlider');
+      sl.max = String(Math.max(0, st.frames.length - 1));
+      if (S.followLatest) S.frameIdx = st.frames.length - 1;
+      S.frameIdx = Math.min(S.frameIdx, st.frames.length - 1);
+      sl.value = String(S.frameIdx);
+      const f = st.frames[S.frameIdx];
+      $('frameLabel').textContent =
+        `frame ${S.frameIdx + 1}/${st.frames.length} · step ${f.step} · t=${f.t_s.toFixed(3)}s · heave=${(f.cg[2]*1000).toFixed(1)}mm · trim=${f.pitch_deg.toFixed(2)}°`;
+      $('followBtn').classList.toggle('active', S.followLatest);
+      $('playBtn').textContent = S.playing ? 'Pause' : 'Play';
+    } else {
+      tl.classList.add('hidden');
+    }
+  }
+
+  function buildSdfUrl(draft, fmt) {
+    const stage = $('sdfStage') || vp;
+    const rect = stage.getBoundingClientRect();
+    const baseW = Math.max(320, Math.min(1400, Math.round(rect.width || 960)));
+    const baseH = Math.max(240, Math.min(900, Math.round(rect.height || 540)));
+    const scale = draft ? 0.52 : 1.0;
+    const w = Math.max(192, Math.round(baseW * scale));
+    const h = Math.max(128, Math.round(baseH * scale));
+    const q = draft ? 68 : Math.min(92, (S.state?.default_quality || 82) + 4);
+    const p = new URLSearchParams({
+      az: S.az.toFixed(2),
+      el: S.el.toFixed(2),
+      dist: S.dist.toFixed(3),
+      mode: S.mode,
+      water: S.water ? '1' : '0',
+      lines: S.lines ? '1' : '0',
+      floor: S.floor ? '1' : '0',
+      wave_amp: S.waveAmp.toFixed(2),
+      w: String(w),
+      h: String(h),
+      q: String(q),
+      fmt: fmt || 'jpg',
+    });
+    if (hasFrames()) {
+      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+    }
+    if (S.standaloneWave) p.set('wave', S.standaloneWave);
+    return `/render/sdf?${p.toString()}`;
+  }
+
+  function requestSdf(draft = false) {
+    if (!hasSdf() || (S.tab !== 'sdf' && S.tab !== 'split')) return;
+    if (S.sdfInFlight) {
+      S.sdfDirty = true;
+      S.sdfDraft = draft;
+      return;
+    }
+    S.sdfInFlight = true;
+    S.sdfDirty = false;
+    const t0 = performance.now();
+    const url = buildSdfUrl(draft, 'jpg');
+    fetch(url)
+      .then(r => { if (!r.ok) throw new Error(r.statusText); return r.blob(); })
+      .then(blob => {
+        S.sdfLatencyMs = Math.round(performance.now() - t0);
+        setBlobImg($('sdfImg'), 'sdf', blob);
+        const hud = $('sdfHud');
+        if (hud) {
+          hud.textContent = `az ${S.az.toFixed(0)}° · el ${S.el.toFixed(0)}° · dist ${S.dist.toFixed(2)} · ${S.sdfLatencyMs}ms${draft ? ' (draft)' : ''}`;
+        }
+      })
+      .catch(err => {
+        const hud = $('sdfHud');
+        if (hud) hud.textContent = `3D render error: ${err?.message || err}`;
+      })
+      .finally(() => {
+        S.sdfInFlight = false;
+        if (S.sdfDirty) {
+          const nextDraft = S.sdfDraft;
+          S.sdfDirty = false;
+          requestSdf(nextDraft);
+        }
+      });
+  }
+
+  function scheduleSdfSettle() {
+    clearTimeout(S.sdfSettleTimer);
+    S.sdfSettleTimer = setTimeout(() => requestSdf(false), 140);
+  }
+
+  function buildSliceUrl(fmt) {
+    const info = currentFieldInfo();
+    if (!S.sliceField && info && info.scalars.length) {
+      S.sliceField = info.scalars.includes('alpha') ? 'alpha' : info.scalars[0];
+    }
+    const p = new URLSearchParams({
+      field: S.sliceField || 'alpha',
+      axis: S.sliceAxis,
+      cmap: S.sliceCmap,
+      fs: S.sliceFs ? '1' : '0',
+      solid: S.sliceSolid ? '1' : '0',
+      cbar: '1',
+      w: S.tab === 'split' ? '920' : '1080',
+      q: String(S.state?.default_quality || 84),
+      fmt: fmt || 'jpg',
+    });
+    if (S.sliceCoord !== null && Number.isFinite(S.sliceCoord)) {
+      p.set('coord', S.sliceCoord.toFixed(4));
+    }
+    if (S.sliceSource) {
+      p.set('source', S.sliceSource);
+    } else if (hasFrames()) {
+      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+    }
+    return `/render/slice?${p.toString()}`;
+  }
+
+  function requestSlice() {
+    if (!hasSlice() || (S.tab !== 'slice' && S.tab !== 'split')) return;
+    if (S.sliceInFlight) { S.sliceDirty = true; return; }
+    S.sliceInFlight = true;
+    S.sliceDirty = false;
+    fetch(buildSliceUrl('jpg'))
+      .then(async r => {
+        if (!r.ok) throw new Error(r.statusText);
+        S.sliceMeta = {
+          field: r.headers.get('X-Lamx-Field') || S.sliceField,
+          min: r.headers.get('X-Lamx-Min') || '',
+          max: r.headers.get('X-Lamx-Max') || '',
+          coord: r.headers.get('X-Lamx-Coord') || '',
+        };
+        return r.blob();
+      })
+      .then(blob => {
+        setBlobImg($('sliceImg'), 'slice', blob);
+        const hud = $('sliceHud');
+        if (hud) {
+          hud.textContent = `${S.sliceMeta.field} · ${S.sliceAxis}=${S.sliceMeta.coord}m · [${S.sliceMeta.min}, ${S.sliceMeta.max}]`;
+        }
+      })
+      .catch(err => {
+        const hud = $('sliceHud');
+        if (hud) hud.textContent = `Slice render error: ${err?.message || err}`;
+      })
+      .finally(() => {
+        S.sliceInFlight = false;
+        if (S.sliceDirty) { S.sliceDirty = false; requestSlice(); }
+      });
+  }
+
+  function buildWaveUrl(fmt) {
+    const p = new URLSearchParams({
+      cmap: S.waveCmap,
+      mirror: S.waveMirror ? '1' : '0',
+      cbar: '1',
+      w: '1080',
+      q: String(S.state?.default_quality || 84),
+      fmt: fmt || 'jpg',
+    });
+    if (S.waveSource) {
+      p.set('source', S.waveSource);
+    } else if (hasFrames()) {
+      p.set('frame', S.followLatest ? 'latest' : String(S.frameIdx));
+    }
+    return `/render/wave?${p.toString()}`;
+  }
+
+  function requestWave() {
+    if (!hasWave() || S.tab !== 'wave') return;
+    if (S.waveInFlight) { S.waveDirty = true; return; }
+    S.waveInFlight = true;
+    S.waveDirty = false;
+    fetch(buildWaveUrl('jpg'))
+      .then(async r => {
+        if (!r.ok) throw new Error(r.statusText);
+        const mn = r.headers.get('X-Lamx-Min') || '';
+        const mx = r.headers.get('X-Lamx-Max') || '';
+        const blob = await r.blob();
+        setBlobImg($('waveImg'), 'wave', blob);
+        const hud = $('waveHud');
+        if (hud) hud.textContent = `eta(x, y) · min=${mn}m · max=${mx}m`;
+      })
+      .catch(err => {
+        const hud = $('waveHud');
+        if (hud) hud.textContent = `Wave render error: ${err?.message || err}`;
+      })
+      .finally(() => {
+        S.waveInFlight = false;
+        if (S.waveDirty) { S.waveDirty = false; requestWave(); }
+      });
+  }
+
+  function attachOrbitHandlers(stageEl) {
+    let dragging = false, lx = 0, ly = 0;
+    stageEl.addEventListener('pointerdown', e => {
+      dragging = true; lx = e.clientX; ly = e.clientY;
+      stageEl.setPointerCapture(e.pointerId);
+    });
+    stageEl.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const dx = e.clientX - lx, dy = e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      S.az = ((S.az - dx * 0.45 + 180) % 360 + 360) % 360 - 180;
+      S.el = Math.max(-85, Math.min(85, S.el + dy * 0.35));
+      requestSdf(true);
+      scheduleSdfSettle();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      scheduleSdfSettle();
+    };
+    stageEl.addEventListener('pointerup', endDrag);
+    stageEl.addEventListener('pointercancel', endDrag);
+    stageEl.addEventListener('wheel', e => {
+      e.preventDefault();
+      S.dist = Math.max(0.45, Math.min(6.0, S.dist * Math.exp(e.deltaY * 0.0012)));
+      requestSdf(true);
+      scheduleSdfSettle();
+    }, { passive: false });
+    stageEl.addEventListener('dblclick', () => {
+      S.az = -130; S.el = 22; S.dist = 1.55;
+      requestSdf(false);
+    });
+  }
+
+  function renderSdfControls() {
+    const waves = S.state?.standalone_waves || [];
+    const waveOpts = [`<option value="">Auto (frame/first)</option>`, `<option value="none">None (flat water)</option>`]
+      .concat(waves.map(w => `<option value="${esc(w)}" ${S.standaloneWave===w?'selected':''}>${esc(w)}</option>`))
+      .join('');
+    return `
+      <div class="group">
+        <h3>3D SDF Camera &amp; Style</h3>
+        <div class="row"><label>Mode</label>
+          <select id="ctlMode">
+            ${['shaded','cutcell','cutaway','zebra','diag'].map(m => `<option value="${m}" ${S.mode===m?'selected':''}>${m}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row"><label>Water</label><input id="ctlWater" type="checkbox" ${S.water?'checked':''}></div>
+        <div class="row"><label>Waterlines</label><input id="ctlLines" type="checkbox" ${S.lines?'checked':''}></div>
+        <div class="row"><label>Wave Amp <span class="mono" id="lblAmp">${S.waveAmp.toFixed(1)}×</span></label>
+          <input id="ctlAmp" type="range" min="0" max="5" step="0.1" value="${S.waveAmp}" style="width:110px">
+        </div>
+        ${waves.length ? `<div class="row"><label>Wave</label><select id="ctlWaveSrc">${waveOpts}</select></div>` : ''}
+        <div class="presets">
+          <button class="btn" data-cam="-130,22,1.55">3/4 Bow</button>
+          <button class="btn" data-cam="-90,4,1.6">Profile</button>
+          <button class="btn" data-cam="-90,82,1.8">Plan</button>
+          <button class="btn" data-cam="145,20,1.55">Stern</button>
+        </div>
+        <a class="btn" id="dlSdf" style="text-align:center;text-decoration:none" download="lamx_sdf.png" href="#">Download PNG</a>
+      </div>`;
+  }
+
+  function bindSdfControls() {
+    const m = $('ctlMode'); if (m) m.onchange = () => { S.mode = m.value; requestSdf(false); };
+    const w = $('ctlWater'); if (w) w.onchange = () => { S.water = w.checked; requestSdf(false); };
+    const l = $('ctlLines'); if (l) l.onchange = () => { S.lines = l.checked; requestSdf(false); };
+    const a = $('ctlAmp'); if (a) a.oninput = () => {
+      S.waveAmp = parseFloat(a.value); $('lblAmp').textContent = `${S.waveAmp.toFixed(1)}×`;
+      requestSdf(true); scheduleSdfSettle();
+    };
+    const ws = $('ctlWaveSrc'); if (ws) ws.onchange = () => { S.standaloneWave = ws.value; requestSdf(false); };
+    document.querySelectorAll('[data-cam]').forEach(btn => {
+      btn.onclick = () => {
+        const [az, el, d] = btn.dataset.cam.split(',').map(Number);
+        S.az = az; S.el = el; S.dist = d;
+        requestSdf(false);
+      };
+    });
+    const dl = $('dlSdf');
+    if (dl) dl.onclick = () => { dl.href = buildSdfUrl(false, 'png'); };
+  }
+
+  function renderSliceControls() {
+    const info = currentFieldInfo();
+    const scalars = info ? info.scalars : ['alpha'];
+    if (!S.sliceField || !scalars.includes(S.sliceField)) {
+      S.sliceField = scalars.includes('alpha') ? 'alpha' : (scalars[0] || 'alpha');
+    }
+    const ai = axisIndex(S.sliceAxis);
+    const lo = info ? info.domain_min[ai] : -1;
+    const hi = info ? info.domain_max[ai] : 1;
+    const cur = (S.sliceCoord !== null && S.sliceCoord >= lo && S.sliceCoord <= hi) ? S.sliceCoord : 0.5 * (lo + hi);
+    const sfs = S.state?.standalone_fields || [];
+    const srcHtml = sfs.length ? `
+      <div class="row"><label>Volume</label>
+        <select id="ctlSliceSrc">
+          ${hasFrames() ? `<option value="" ${!S.sliceSource?'selected':''}>Sequence frame</option>` : ''}
+          ${sfs.map(f => `<option value="${esc(f.name)}" ${S.sliceSource===f.name?'selected':''}>${esc(f.name)}</option>`).join('')}
+        </select>
+      </div>` : '';
+    return `
+      <div class="group">
+        <h3>2D CFD Slice</h3>
+        ${srcHtml}
+        <div class="row"><label>Scalar</label>
+          <select id="ctlField">
+            ${scalars.map(s => `<option value="${esc(s)}" ${S.sliceField===s?'selected':''}>${esc(s)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row"><label>Axis</label>
+          <select id="ctlAxis">
+            ${['x','y','z'].map(ax => `<option value="${ax}" ${S.sliceAxis===ax?'selected':''}>${ax.toUpperCase()}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row"><label>Coord <span class="mono" id="lblCoord">${cur.toFixed(3)}m</span></label></div>
+        <input id="ctlCoord" type="range" min="${lo}" max="${hi}" step="${Math.max(1e-4, (hi-lo)/200)}" value="${cur}">
+        <div class="row"><label>Colormap</label>
+          <select id="ctlCmap">
+            ${['auto','water','viridis','rdbu','turbo'].map(c => `<option value="${c}" ${S.sliceCmap===c?'selected':''}>${c}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row"><label>Free Surface α=0.5</label><input id="ctlFs" type="checkbox" ${S.sliceFs?'checked':''}></div>
+        <div class="row"><label>Solid Mask</label><input id="ctlSolid" type="checkbox" ${S.sliceSolid?'checked':''}></div>
+        <a class="btn" id="dlSlice" style="text-align:center;text-decoration:none" download="lamx_slice.png" href="#">Download PNG</a>
+      </div>`;
+  }
+
+  function bindSliceControls() {
+    const src = $('ctlSliceSrc');
+    if (src) src.onchange = () => { S.sliceSource = src.value; S.sliceCoord = null; rebuildView(); };
+    const f = $('ctlField'); if (f) f.onchange = () => { S.sliceField = f.value; requestSlice(); };
+    const ax = $('ctlAxis');
+    if (ax) ax.onchange = () => { S.sliceAxis = ax.value; S.sliceCoord = null; rebuildView(); };
+    const c = $('ctlCoord');
+    if (c) c.oninput = () => {
+      S.sliceCoord = parseFloat(c.value);
+      $('lblCoord').textContent = `${S.sliceCoord.toFixed(3)}m`;
+      requestSlice();
+    };
+    const cm = $('ctlCmap'); if (cm) cm.onchange = () => { S.sliceCmap = cm.value; requestSlice(); };
+    const fs = $('ctlFs'); if (fs) fs.onchange = () => { S.sliceFs = fs.checked; requestSlice(); };
+    const so = $('ctlSolid'); if (so) so.onchange = () => { S.sliceSolid = so.checked; requestSlice(); };
+    const dl = $('dlSlice'); if (dl) dl.onclick = () => { dl.href = buildSliceUrl('png'); };
+  }
+
+  function drawLinePlot(canvas, title, xs, ys, xLabel, yLabel) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(300, Math.round(rect.width));
+    const h = Math.max(200, Math.round(rect.height));
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#0d1526'; ctx.fillRect(0, 0, w, h);
+
+    const pad = { l: 64, r: 22, t: 30, b: 42 };
+    const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+    const pts = [];
+    for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
+      if (Number.isFinite(xs[i]) && Number.isFinite(ys[i])) pts.push([xs[i], ys[i]]);
+    }
+    ctx.fillStyle = '#e2e8f0'; ctx.font = '600 13px sans-serif';
+    ctx.fillText(title, pad.l, 19);
+    if (pts.length === 0) {
+      ctx.fillStyle = '#94a3b8'; ctx.fillText('No finite data points yet', pad.l, pad.t + 30);
+      return;
+    }
+    let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+    for (const [x, y] of pts) {
+      if (x < xmin) xmin = x; if (x > xmax) xmax = x;
+      if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+    }
+    if (xmax === xmin) { xmin -= 1; xmax += 1; }
+    if (ymax === ymin) { ymin -= 1; ymax += 1; }
+    const ypad = (ymax - ymin) * 0.08;
+    ymin -= ypad; ymax += ypad;
+
+    const sx = x => pad.l + ((x - xmin) / (xmax - xmin)) * pw;
+    const sy = y => pad.t + (1 - (y - ymin) / (ymax - ymin)) * ph;
+
+    // Grid
+    ctx.strokeStyle = '#1e2c48'; ctx.lineWidth = 1;
+    ctx.fillStyle = '#94a3b8'; ctx.font = '11px monospace';
+    for (let i = 0; i <= 4; i++) {
+      const gy = pad.t + (i / 4) * ph;
+      const val = ymax - (i / 4) * (ymax - ymin);
+      ctx.beginPath(); ctx.moveTo(pad.l, gy); ctx.lineTo(w - pad.r, gy); ctx.stroke();
+      ctx.fillText(val.toPrecision(4), 6, gy + 4);
+    }
+    for (let i = 0; i <= 5; i++) {
+      const gx = pad.l + (i / 5) * pw;
+      const val = xmin + (i / 5) * (xmax - xmin);
+      ctx.beginPath(); ctx.moveTo(gx, pad.t); ctx.lineTo(gx, h - pad.b); ctx.stroke();
+      ctx.fillText(val.toPrecision(4), gx - 16, h - pad.b + 16);
+    }
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '12px sans-serif';
+    ctx.fillText(xLabel, pad.l + pw / 2 - 20, h - 8);
+    ctx.save();
+    ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText(yLabel, -24, 0);
+    ctx.restore();
+
+    // Curve
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => {
+      const px = sx(x), py = sy(y);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+
+    ctx.fillStyle = '#22d3ee';
+    if (pts.length <= 200) {
+      for (const [x, y] of pts) {
+        ctx.beginPath(); ctx.arc(sx(x), sy(y), 2.8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  async function renderPlotView() {
+    const reqId = ++S.plotReqId;
+    const st = S.state;
+    const sources = [];
+    if (st.pose_history) sources.push({ id: '__pose__', label: 'Live 2-DOF Pose (sequence)' });
+    for (const t of st.tables) sources.push({ id: t.name, label: `${t.title || t.name} (${t.row_count} rows)` });
+    if (!sources.some(s => s.id === S.plotSource)) S.plotSource = sources[0]?.id || '';
+
+    let cols = [], units = [], rows = [], summary = {}, plotTitle = '';
+    if (S.plotSource === '__pose__' && st.pose_history) {
+      const ph = st.pose_history;
+      plotTitle = '2-DOF Hull Pose History';
+      cols = ['t_s', 'step', 'heave_m', 'pitch_deg'];
+      units = ['s', '-', 'm', 'deg'];
+      rows = ph.t_s.map((t, i) => [t, ph.steps[i], ph.heave_m[i], ph.pitch_deg[i]]);
+    } else if (S.plotSource) {
+      let tbl = S.tableCache[S.plotSource];
+      if (!tbl) {
+        const res = await fetch(`/api/table?name=${encodeURIComponent(S.plotSource)}`);
+        if (reqId !== S.plotReqId || S.tab !== 'plots') return;
+        if (res.ok) {
+          tbl = await res.json();
+          if (reqId !== S.plotReqId || S.tab !== 'plots') return;
+          S.tableCache[S.plotSource] = tbl;
+        }
+      }
+      if (tbl) {
+        plotTitle = tbl.title || S.plotSource;
+        cols = tbl.columns || [];
+        units = tbl.units || [];
+        rows = tbl.rows || [];
+        summary = tbl.summary || {};
+      }
+    }
+    if (reqId !== S.plotReqId || S.tab !== 'plots') return;
+    if (!cols.includes(S.plotX)) S.plotX = cols[0] || '';
+    if (!cols.includes(S.plotY)) S.plotY = cols[Math.min(2, cols.length - 1)] || cols[1] || cols[0] || '';
+
+    sb.innerHTML = `
+      <div class="group">
+        <h3>Plot Series</h3>
+        <div class="row"><label>Source</label>
+          <select id="ctlPlotSrc">
+            ${sources.map(s => `<option value="${esc(s.id)}" ${S.plotSource===s.id?'selected':''}>${esc(s.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row"><label>X Axis</label>
+          <select id="ctlPlotX">${cols.map(c => `<option value="${esc(c)}" ${S.plotX===c?'selected':''}>${esc(c)}</option>`).join('')}</select>
+        </div>
+        <div class="row"><label>Y Axis</label>
+          <select id="ctlPlotY">${cols.map(c => `<option value="${esc(c)}" ${S.plotY===c?'selected':''}>${esc(c)}</option>`).join('')}</select>
+        </div>
+      </div>`;
+
+    const summaryHtml = Object.entries(summary).map(([k, v]) =>
+      `<div class="metric"><b>${esc(k)}</b><span class="mono">${Number(v).toPrecision(5)}</span></div>`
+    ).join('');
+    vp.innerHTML = `
+      <div class="plot-wrap">
+        ${summaryHtml ? `<div class="summary-grid">${summaryHtml}</div>` : ''}
+        <div class="plot-canvas-box"><canvas id="plotCanvas" class="plot"></canvas></div>
+      </div>`;
+
+    const xi = cols.indexOf(S.plotX), yi = cols.indexOf(S.plotY);
+    const xs = rows.map(r => r[xi]), ys = rows.map(r => r[yi]);
+    const xl = units[xi] ? `${S.plotX} [${units[xi]}]` : S.plotX;
+    const yl = units[yi] ? `${S.plotY} [${units[yi]}]` : S.plotY;
+    drawLinePlot($('plotCanvas'), `${plotTitle}: ${S.plotY} vs ${S.plotX}`, xs, ys, xl, yl);
+
+    $('ctlPlotSrc').onchange = e => { S.plotSource = e.target.value; S.plotX = ''; S.plotY = ''; renderPlotView(); };
+    $('ctlPlotX').onchange = e => { S.plotX = e.target.value; renderPlotView(); };
+    $('ctlPlotY').onchange = e => { S.plotY = e.target.value; renderPlotView(); };
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function rebuildView() {
+    updateHeaderAndTimeline();
+    if (!S.state) return;
+
+    if (S.tab === 'sdf') {
+      if (!hasSdf()) {
+        vp.innerHTML = `<div class="empty">Waiting for artifacts in <span class="mono">${esc(S.state.root)}</span>…<br>Pass <span class="mono">--brick hull.sdf</span> for 3D hull + wave rendering, or switch tabs when snapshots appear.</div>`;
+        sb.innerHTML = '';
+        return;
+      }
+      vp.innerHTML = `<div class="stage orbit" id="sdfStage"><img id="sdfImg" alt="3D SDF"><div class="hud mono" id="sdfHud">Drag to orbit · Scroll to zoom · Double-click to reset</div></div>`;
+      sb.innerHTML = renderSdfControls();
+      attachOrbitHandlers($('sdfStage'));
+      bindSdfControls();
+      requestSdf(false);
+    } else if (S.tab === 'slice') {
+      vp.innerHTML = `<div class="stage"><img id="sliceImg" alt="2D CFD Slice"><div class="hud mono" id="sliceHud">Loading slice…</div></div>`;
+      sb.innerHTML = renderSliceControls();
+      bindSliceControls();
+      requestSlice();
+    } else if (S.tab === 'split') {
+      vp.innerHTML = `
+        <div class="stage split">
+          <div class="pane orbit" id="sdfStage"><img id="sdfImg" alt="3D SDF"><div class="hud mono" id="sdfHud">Drag to orbit · Scroll to zoom</div></div>
+          <div class="pane"><img id="sliceImg" alt="2D Slice"><div class="hud mono" id="sliceHud">Loading slice…</div></div>
+        </div>`;
+      sb.innerHTML = renderSdfControls() + renderSliceControls();
+      attachOrbitHandlers($('sdfStage'));
+      bindSdfControls();
+      bindSliceControls();
+      requestSdf(false);
+      requestSlice();
+    } else if (S.tab === 'wave') {
+      const waves = S.state.standalone_waves || [];
+      vp.innerHTML = `<div class="stage"><img id="waveImg" alt="Wave Map"><div class="hud mono" id="waveHud">Loading wave map…</div></div>`;
+      sb.innerHTML = `
+        <div class="group">
+          <h3>2D Wave Elevation η(x, y)</h3>
+          ${waves.length ? `<div class="row"><label>Source</label><select id="ctlWaveMapSrc">
+            ${hasFrames() ? `<option value="" ${!S.waveSource?'selected':''}>Sequence frame</option>` : ''}
+            ${waves.map(w => `<option value="${esc(w)}" ${S.waveSource===w?'selected':''}>${esc(w)}</option>`).join('')}
+          </select></div>` : ''}
+          <div class="row"><label>Colormap</label><select id="ctlWaveCmap">
+            ${['rdbu','viridis','turbo','water'].map(c => `<option value="${c}" ${S.waveCmap===c?'selected':''}>${c}</option>`).join('')}
+          </select></div>
+          <div class="row"><label>Mirror Y</label><input id="ctlWaveMirror" type="checkbox" ${S.waveMirror?'checked':''}></div>
+          <a class="btn" id="dlWave" style="text-align:center;text-decoration:none" download="lamx_wave.png" href="#">Download PNG</a>
+        </div>`;
+      const s = $('ctlWaveMapSrc'); if (s) s.onchange = () => { S.waveSource = s.value; requestWave(); };
+      $('ctlWaveCmap').onchange = e => { S.waveCmap = e.target.value; requestWave(); };
+      $('ctlWaveMirror').onchange = e => { S.waveMirror = e.target.checked; requestWave(); };
+      $('dlWave').onclick = e => { e.target.href = buildWaveUrl('png'); };
+      requestWave();
+    } else if (S.tab === 'plots') {
+      renderPlotView();
+    } else if (S.tab === 'gallery') {
+      const sig = S.state.images.map(im => `${im.name}:${im.version}:${im.size_bytes}`).join('|');
+      S.lastGallerySig = sig;
+      sb.innerHTML = `<div class="group"><h3>Static Images</h3><div style="color:var(--muted)">${S.state.images.length} PNG/APNG file(s) discovered. Updates live when overwritten.</div></div>`;
+      vp.innerHTML = `<div class="gallery">${S.state.images.map(im =>
+        `<div class="card"><img src="/raw/image?name=${encodeURIComponent(im.name)}&v=${im.version}" alt="${esc(im.name)}"><div class="cap mono"><span>${esc(im.name)}</span><span>${(im.size_bytes/1024).toFixed(0)} KB</span></div></div>`
+      ).join('')}</div>`;
+    }
+  }
+
+  function refreshActiveFrame() {
+    updateHeaderAndTimeline();
+    if (S.tab === 'sdf') requestSdf(false);
+    else if (S.tab === 'slice') requestSlice();
+    else if (S.tab === 'split') { requestSdf(false); requestSlice(); }
+    else if (S.tab === 'wave') requestWave();
+    else if (S.tab === 'plots') renderPlotView();
+    else if (S.tab === 'gallery') {
+      const sig = S.state.images.map(im => `${im.name}:${im.version}:${im.size_bytes}`).join('|');
+      if (sig !== S.lastGallerySig) rebuildView();
+    }
+  }
+
+  function sidebarSignature(st) {
+    if (!st) return '';
+    const fi = st.latest_field_info;
+    return JSON.stringify({
+      scalars: fi?.scalars || [],
+      sfs: (st.standalone_fields || []).map(f => [f.name, f.scalars]),
+      sws: st.standalone_waves || [],
+      brick: st.brick_name || '',
+    });
+  }
+
+  function onStateUpdate(nextState) {
+    const first = !S.state;
+    const prevSig = sidebarSignature(S.state);
+    const prevTabValid = S.tab && (
+      (S.tab === 'sdf' && nextState.has_brick) ||
+      (S.tab === 'slice' && (nextState.frames.some(f => f.has_field) || nextState.standalone_fields.length > 0)) ||
+      (S.tab === 'split' && nextState.has_brick && (nextState.frames.some(f => f.has_field) || nextState.standalone_fields.length > 0)) ||
+      (S.tab === 'wave' && (nextState.frames.some(f => f.has_wave) || nextState.standalone_waves.length > 0)) ||
+      (S.tab === 'plots' && (Boolean(nextState.pose_history) || nextState.tables.length > 0)) ||
+      (S.tab === 'gallery' && nextState.images.length > 0)
+    );
+    const hadNoneBefore = S.state && !hasSdf() && !hasSlice() && !hasWave() && !hasPlots() && !hasImages();
+    S.tableCache = {};
+    S.state = nextState;
+    if (first || !prevTabValid || hadNoneBefore || sidebarSignature(nextState) !== prevSig) {
+      if (first || !prevTabValid || hadNoneBefore) S.tab = pickDefaultTab();
+      rebuildView();
+    } else {
+      refreshActiveFrame();
+    }
+  }
+
+  // Tabs & timeline listeners
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.onclick = () => {
+      if (btn.disabled) return;
+      S.tab = btn.dataset.tab;
+      rebuildView();
+    };
+  });
+  $('frameSlider').oninput = e => {
+    S.followLatest = false;
+    S.frameIdx = parseInt(e.target.value, 10) || 0;
+    refreshActiveFrame();
+  };
+  $('followBtn').onclick = () => {
+    S.followLatest = !S.followLatest;
+    if (S.followLatest && hasFrames()) {
+      S.playing = false; clearInterval(S.playTimer);
+      S.frameIdx = S.state.frames.length - 1;
+    }
+    refreshActiveFrame();
+  };
+  $('playBtn').onclick = () => {
+    if (!hasFrames()) return;
+    S.playing = !S.playing;
+    clearInterval(S.playTimer);
+    if (S.playing) {
+      S.followLatest = false;
+      S.playTimer = setInterval(() => {
+        if (!hasFrames()) return;
+        S.frameIdx = (S.frameIdx + 1) % S.state.frames.length;
+        refreshActiveFrame();
+      }, 220);
+    }
+    updateHeaderAndTimeline();
+  };
+
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.key === ' ') { e.preventDefault(); $('playBtn').click(); }
+    else if (e.key === 'ArrowRight' && hasFrames()) {
+      S.followLatest = false; S.frameIdx = Math.min(S.state.frames.length - 1, S.frameIdx + 1); refreshActiveFrame();
+    } else if (e.key === 'ArrowLeft' && hasFrames()) {
+      S.followLatest = false; S.frameIdx = Math.max(0, S.frameIdx - 1); refreshActiveFrame();
+    } else if (e.key.toLowerCase() === 'l') { $('followBtn').click(); }
+  });
+
+  window.addEventListener('resize', () => {
+    clearTimeout(S.resizeTimer);
+    S.resizeTimer = setTimeout(() => {
+      if (S.tab === 'plots') renderPlotView();
+    }, 150);
+  });
+
+  // Connect SSE with automatic reconnect if EventSource transitions to CLOSED.
+  let sseConn = null;
+  function connect() {
+    if (sseConn) { try { sseConn.close(); } catch (_) {} }
+    const es = new EventSource('/events');
+    sseConn = es;
+    es.onopen = () => {
+      $('connDot').classList.add('live');
+      $('connText').textContent = 'Live';
+    };
+    es.addEventListener('state', ev => {
+      try { onStateUpdate(JSON.parse(ev.data)); } catch (_) {}
+    });
+    es.onerror = () => {
+      $('connDot').classList.remove('live');
+      $('connText').textContent = 'Reconnecting…';
+      if (es.readyState === EventSource.CLOSED) {
+        setTimeout(connect, 2000);
+      }
+    };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

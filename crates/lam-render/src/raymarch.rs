@@ -5,9 +5,9 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use lam_artifacts::{SdfBrickArtifact, WaveFieldArtifact, write_rgb_png};
+use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, WaveFieldArtifact, write_rgb_png};
 use lam_gen_sdf_raymarch as rm;
-use lam_rt::{LamBool, Runtime};
+use lam_rt::{Buffer, LamBool, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -205,43 +205,39 @@ pub struct SdfRenderSummary {
     pub output_path: String,
 }
 
-/// GPU/CPU raymarcher backed by `lam_sdf_brick/sdf_raymarch.lay`.
-pub struct SdfRaymarchRenderer {
-    kernels: rm::SdfRaymarchKernels,
+/// Stateful GPU/CPU raymarching session that uploads an [`SdfBrickArtifact`] (and optional
+/// adjoint buffers) once and caches the active [`WaveFieldArtifact`] GPU buffer across frames,
+/// avoiding redundant host-to-device uploads during interactive camera orbiting or live streaming.
+pub struct SdfRenderSession {
+    meta: SdfBrickMeta,
+    pool_buf: Buffer<f32>,
+    slots_buf: Buffer<i32>,
+    coarse_buf: Buffer<f32>,
+    d_pool_buf: Buffer<f32>,
+    d_coarse_buf: Buffer<f32>,
+    wave_buf: Buffer<f32>,
+    wave_state: Option<CachedWaveState>,
 }
 
-impl SdfRaymarchRenderer {
-    pub fn new(rt: &Runtime) -> Result<Self, String> {
-        let kernels = rm::SdfRaymarchKernels::new(rt).map_err(|e| e.to_string())?;
-        Ok(Self { kernels })
-    }
+struct CachedWaveState {
+    nx: i32,
+    ny: i32,
+    origin: [f32; 2],
+    spacing: [f32; 2],
+    max_abs_eta: f32,
+    sym_y: bool,
+}
 
-    pub fn runtime(&self) -> &Runtime {
-        self.kernels.runtime()
-    }
-
-    /// Renders a two-level `SDFBrick` (with optional dynamic `WaveFieldArtifact` and optional
-    /// `@grad` adjoint sensitivity buffers) into tightly packed row-major 8-bit sRGB bytes.
-    pub fn render_rgb(
-        &self,
+impl SdfRenderSession {
+    /// Uploads a validated two-level `SDFBrick` (and optional adjoint sensitivity buffers) onto
+    /// the renderer's active device (Metal GPU or C99 CPU).
+    pub fn new(
+        renderer: &SdfRaymarchRenderer,
         brick: &SdfBrickArtifact,
-        wave: Option<&WaveFieldArtifact>,
         adjoint: Option<(&[f32], &[f32])>,
-        opts: &SdfRenderOptions,
-    ) -> Result<Vec<u8>, String> {
-        if opts.width == 0 || opts.height == 0 {
-            return Err(format!(
-                "render dimensions must be > 0 (got {}x{})",
-                opts.width, opts.height
-            ));
-        }
+    ) -> Result<Self, String> {
         brick.validate()?;
-        if let Some(w) = wave {
-            w.validate()?;
-        }
-
-        let rt = self.runtime();
-        let m = &brick.meta;
+        let rt = renderer.runtime();
         let pool_slice = if brick.pool.is_empty() {
             &[0.0f32; 1][..]
         } else {
@@ -262,44 +258,103 @@ impl SdfRaymarchRenderer {
         };
         let d_pool_buf = rt.buffer_from_slice(d_pool_slice).map_err(|e| e.to_string())?;
         let d_coarse_buf = rt.buffer_from_slice(d_coarse_slice).map_err(|e| e.to_string())?;
+        let wave_buf = rt.alloc_zeroed::<f32>(1).map_err(|e| e.to_string())?;
 
-        let (wave_buf, wcfg) = match wave {
+        Ok(Self {
+            meta: brick.meta.clone(),
+            pool_buf,
+            slots_buf,
+            coarse_buf,
+            d_pool_buf,
+            d_coarse_buf,
+            wave_buf,
+            wave_state: None,
+        })
+    }
+
+    pub fn brick_meta(&self) -> &SdfBrickMeta {
+        &self.meta
+    }
+
+    pub fn has_wave(&self) -> bool {
+        self.wave_state.is_some()
+    }
+
+    /// Uploads (or clears) the dynamic wave elevation field `eta(x, y)` on the device.
+    pub fn set_wave(
+        &mut self,
+        renderer: &SdfRaymarchRenderer,
+        wave: Option<&WaveFieldArtifact>,
+    ) -> Result<(), String> {
+        let rt = renderer.runtime();
+        match wave {
             Some(w) => {
-                let buf = rt.buffer_from_slice(&w.eta).map_err(|e| e.to_string())?;
+                w.validate()?;
+                self.wave_buf = rt.buffer_from_slice(&w.eta).map_err(|e| e.to_string())?;
+                self.wave_state = Some(CachedWaveState {
+                    nx: w.nx as i32,
+                    ny: w.ny as i32,
+                    origin: [w.origin[0] as f32, w.origin[1] as f32],
+                    spacing: [w.spacing[0] as f32, w.spacing[1] as f32],
+                    max_abs_eta: w.max_abs_eta(),
+                    sym_y: w.sym_y,
+                });
+            }
+            None => {
+                if self.wave_state.is_some() {
+                    self.wave_buf = rt.alloc_zeroed::<f32>(1).map_err(|e| e.to_string())?;
+                    self.wave_state = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Renders the cached SDF brick + active wave field into tightly packed row-major 8-bit sRGB bytes.
+    pub fn render_rgb(
+        &self,
+        renderer: &SdfRaymarchRenderer,
+        opts: &SdfRenderOptions,
+    ) -> Result<Vec<u8>, String> {
+        if opts.width == 0 || opts.height == 0 {
+            return Err(format!(
+                "render dimensions must be > 0 (got {}x{})",
+                opts.width, opts.height
+            ));
+        }
+
+        let m = &self.meta;
+        let wcfg = match &self.wave_state {
+            Some(ws) => {
                 let ref_amp = opts
                     .wave_max_amp_ref
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .unwrap_or(0.0) as f32;
-                let cfg = rm::WaveFieldCfg {
-                    nx: w.nx as i32,
-                    ny: w.ny as i32,
-                    originX: w.origin[0] as f32,
-                    originY: w.origin[1] as f32,
-                    dx: w.spacing[0] as f32,
-                    dy: w.spacing[1] as f32,
-                    maxAmp: w.max_abs_eta().max(ref_amp).max(1.0e-5),
+                rm::WaveFieldCfg {
+                    nx: ws.nx,
+                    ny: ws.ny,
+                    originX: ws.origin[0],
+                    originY: ws.origin[1],
+                    dx: ws.spacing[0],
+                    dy: ws.spacing[1],
+                    maxAmp: ws.max_abs_eta.max(ref_amp).max(1.0e-5),
                     ampScale: opts.wave_amp_scale as f32,
-                    symY: LamBool::from(w.sym_y),
+                    symY: LamBool::from(ws.sym_y),
                     active: LamBool::from(true),
-                };
-                (buf, cfg)
+                }
             }
-            None => {
-                let buf = rt.alloc_zeroed::<f32>(1).map_err(|e| e.to_string())?;
-                let cfg = rm::WaveFieldCfg {
-                    nx: 1,
-                    ny: 1,
-                    originX: 0.0,
-                    originY: 0.0,
-                    dx: 1.0,
-                    dy: 1.0,
-                    maxAmp: 0.0,
-                    ampScale: 1.0,
-                    symY: LamBool::from(false),
-                    active: LamBool::from(false),
-                };
-                (buf, cfg)
-            }
+            None => rm::WaveFieldCfg {
+                nx: 1,
+                ny: 1,
+                originX: 0.0,
+                originY: 0.0,
+                dx: 1.0,
+                dy: 1.0,
+                maxAmp: 0.0,
+                ampScale: 1.0,
+                symY: LamBool::from(false),
+                active: LamBool::from(false),
+            },
         };
 
         let qn = (opts.quat[0] * opts.quat[0]
@@ -443,14 +498,21 @@ impl SdfRaymarchRenderer {
             demihullOffset: opts.demihull_offset as f32,
         };
 
-        let n_pix = (opts.width as usize) * (opts.height as usize);
+        let n_pix = (opts.width as usize)
+            .checked_mul(opts.height as usize)
+            .ok_or_else(|| {
+                format!(
+                    "render dimensions overflow ({}x{})",
+                    opts.width, opts.height
+                )
+            })?;
         let kdims = rm::RenderTwoLevelSdfDims {
-            P: pool_buf.len(),
-            S: slots_buf.len(),
-            C: coarse_buf.len(),
-            DP: d_pool_buf.len(),
-            DC: d_coarse_buf.len(),
-            W: wave_buf.len(),
+            P: self.pool_buf.len(),
+            S: self.slots_buf.len(),
+            C: self.coarse_buf.len(),
+            DP: self.d_pool_buf.len(),
+            DC: self.d_coarse_buf.len(),
+            W: self.wave_buf.len(),
             N: n_pix,
         };
 
@@ -517,16 +579,16 @@ impl SdfRaymarchRenderer {
                 outputLinear: LamBool::from(use_linear),
             };
 
-            let out = self
+            let out = renderer
                 .kernels
                 .render_two_level_sdf(
                     kdims,
-                    &pool_buf,
-                    &slots_buf,
-                    &coarse_buf,
-                    &d_pool_buf,
-                    &d_coarse_buf,
-                    &wave_buf,
+                    &self.pool_buf,
+                    &self.slots_buf,
+                    &self.coarse_buf,
+                    &self.d_pool_buf,
+                    &self.d_coarse_buf,
+                    &self.wave_buf,
                     bdims,
                     bgeom,
                     pose,
@@ -556,6 +618,46 @@ impl SdfRaymarchRenderer {
             }
         }
         Ok(rgb)
+    }
+}
+
+/// GPU/CPU raymarcher backed by `lam_sdf_brick/sdf_raymarch.lay`.
+pub struct SdfRaymarchRenderer {
+    kernels: rm::SdfRaymarchKernels,
+}
+
+impl SdfRaymarchRenderer {
+    pub fn new(rt: &Runtime) -> Result<Self, String> {
+        let kernels = rm::SdfRaymarchKernels::new(rt).map_err(|e| e.to_string())?;
+        Ok(Self { kernels })
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        self.kernels.runtime()
+    }
+
+    /// Creates a cached [`SdfRenderSession`] keeping the brick (and optional adjoint buffers)
+    /// resident on the active device across repeated renders.
+    pub fn create_session(
+        &self,
+        brick: &SdfBrickArtifact,
+        adjoint: Option<(&[f32], &[f32])>,
+    ) -> Result<SdfRenderSession, String> {
+        SdfRenderSession::new(self, brick, adjoint)
+    }
+
+    /// Renders a two-level `SDFBrick` (with optional dynamic `WaveFieldArtifact` and optional
+    /// `@grad` adjoint sensitivity buffers) into tightly packed row-major 8-bit sRGB bytes.
+    pub fn render_rgb(
+        &self,
+        brick: &SdfBrickArtifact,
+        wave: Option<&WaveFieldArtifact>,
+        adjoint: Option<(&[f32], &[f32])>,
+        opts: &SdfRenderOptions,
+    ) -> Result<Vec<u8>, String> {
+        let mut session = SdfRenderSession::new(self, brick, adjoint)?;
+        session.set_wave(self, wave)?;
+        session.render_rgb(self, opts)
     }
 
     /// Renders a two-level `SDFBrick` (and optional wave field) directly to an RGB PNG file.

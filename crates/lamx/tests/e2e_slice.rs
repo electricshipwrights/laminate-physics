@@ -2273,6 +2273,329 @@ with_grad = true
 }
 
 #[test]
+fn e2e_serve_html_sse_and_live_updates() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!(
+        "lamx_serve_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let _tmp_guard = TempDirGuard(tmp.clone());
+
+    // 1. Create a tiny box SDF brick, a table artifact, a static PNG, and frame 0 of a sequence.
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let baker = lam_sdf::MeshSdfBaker::new(&rt).expect("sdf baker");
+    let mesh = lam_artifacts::MeshArtifact::unit_box(2.4, 0.5, 0.34);
+    let (brick, _) = baker
+        .bake_mesh(
+            &mesh,
+            &lam_sdf::SdfBakeConfig {
+                resolution: 28,
+                sym_axis: 1,
+                ..lam_sdf::SdfBakeConfig::default()
+            },
+        )
+        .expect("bake hull");
+    let brick_path = tmp.join("wigley.sdf");
+    brick.write_laminate(&brick_path).expect("save brick");
+
+    let table = lam_artifacts::TableArtifact {
+        title: "Drag Polar".to_string(),
+        columns: vec!["speed_mps".to_string(), "drag_n".to_string()],
+        units: vec!["m/s".to_string(), "N".to_string()],
+        rows: vec![vec![1.0, 4.2], vec![1.5, 9.8], vec![2.0, 18.5]],
+        summary: std::collections::BTreeMap::from([("max_drag_n".to_string(), 18.5)]),
+    };
+    table.save_json(&tmp.join("drag.table.json")).unwrap();
+    lam_artifacts::write_rgb_png(&tmp.join("preview.png"), 8, 8, &vec![64u8; 8 * 8 * 3]).unwrap();
+
+    let make_frame_artifacts = |step: usize, phase: f64| {
+        let (nx, ny, nz) = (12, 8, 8);
+        let xs: Vec<f64> = (0..nx).map(|i| -2.5 + 5.0 * (i as f64) / ((nx - 1) as f64)).collect();
+        let ys: Vec<f64> = (0..ny).map(|j| -1.0 + 2.0 * (j as f64) / ((ny - 1) as f64)).collect();
+        let zs: Vec<f64> = (0..nz).map(|k| -0.6 + 1.2 * (k as f64) / ((nz - 1) as f64)).collect();
+        let mut alpha = vec![0.0_f32; nx * ny * nz];
+        let mut u_mag = vec![0.0_f32; nx * ny * nz];
+        for ix in 0..nx {
+            for iy in 0..ny {
+                let eta = 0.05 * (xs[ix] * 1.2 + phase).sin();
+                for iz in 0..nz {
+                    let idx = ix * ny * nz + iy * nz + iz;
+                    alpha[idx] = if zs[iz] < eta { 1.0 } else { 0.0 };
+                    u_mag[idx] = (1.0 + 0.2 * (zs[iz] as f32).abs()).max(0.0);
+                }
+            }
+        }
+        let mut scalars = std::collections::BTreeMap::new();
+        scalars.insert("alpha".to_string(), alpha);
+        scalars.insert("u_mag".to_string(), u_mag);
+        let vf = lam_artifacts::VolumeFieldArtifact {
+            name: format!("step_{step:05}"),
+            xs,
+            ys,
+            zs,
+            scalars,
+            vectors: std::collections::BTreeMap::new(),
+        };
+        let wf = vf.extract_wave_field(0.0, false).expect("extract wave");
+        let base = tmp.join(format!("step_{step:05}"));
+        vf.write_laminate(&base).expect("write field");
+        wf.write_laminate(&base).expect("write wave");
+    };
+
+    make_frame_artifacts(1, 0.0);
+    let seq1 = serde_json::json!({
+        "version": 1,
+        "frames": [{
+            "step": 1, "t_s": 0.1, "z_ref": 0.0,
+            "cg": [0.0, 0.0, 0.01], "pitch_rad": 0.01,
+            "field_json": "step_00001.field.json",
+            "wave_json": "step_00001.wave.json"
+        }]
+    });
+    fs::write(tmp.join("sequence.json"), serde_json::to_string_pretty(&seq1).unwrap()).unwrap();
+
+    // 2. Spawn `lamx --json serve` on an ephemeral loopback port.
+    let mut child_guard = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "serve",
+                tmp.to_str().unwrap(),
+                "--bind",
+                "127.0.0.1:0",
+                "--poll-ms",
+                "100",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn lamx serve"),
+    );
+
+    let mut stdout_reader = BufReader::new(child_guard.0.stdout.take().unwrap());
+    let mut first_line = String::new();
+    stdout_reader
+        .read_line(&mut first_line)
+        .expect("read startup json line");
+    let boot: serde_json::Value =
+        serde_json::from_str(&first_line).expect("parse startup json");
+    let addr = boot["bind"].as_str().expect("bind addr").to_string();
+
+    let http_get = |path: &str| -> (u16, String, Vec<u8>) {
+        let mut s = TcpStream::connect(&addr).expect("connect http");
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        s.flush().unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let split = buf.windows(4).position(|w| w == b"\r\n\r\n").expect("http header sep");
+        let hdr = String::from_utf8_lossy(&buf[..split]).into_owned();
+        let status: u16 = hdr
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, hdr, buf[split + 4..].to_vec())
+    };
+
+    // 3. Verify HTML, state, 3D SDF JPEG/PNG, 2D slice, wave map, table, raw image, and traversal rejection.
+    let (st, hdr, body) = http_get("/");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("text/html"));
+    assert!(String::from_utf8_lossy(&body).contains("EventSource('/events')"));
+
+    let (st, _, body) = http_get("/api/state");
+    assert_eq!(st, 200);
+    let state: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(state["has_brick"], serde_json::json!(true));
+    assert_eq!(state["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(state["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(state["images"].as_array().unwrap().len(), 1);
+
+    let (st, hdr, body) = http_get("/render/sdf?w=192&h=128&az=-125&el=24&fmt=jpg");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&body[..2], &[0xFF, 0xD8]);
+    assert_eq!(&body[body.len() - 2..], &[0xFF, 0xD9]);
+
+    let (st, hdr, body) = http_get("/render/sdf?w=160&h=100&fmt=png");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/png"));
+    assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
+
+    let (st, hdr, body) = http_get("/render/slice?field=alpha&axis=y&w=240");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert!(hdr.contains("X-Lamx-Field: alpha"));
+    assert!(hdr.contains("X-Lamx-Min:"));
+    assert_eq!(&body[..2], &[0xFF, 0xD8]);
+
+    let (st, hdr, body) = http_get("/render/wave?w=240");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/jpeg"));
+    assert_eq!(&body[..2], &[0xFF, 0xD8]);
+
+    let (st, _, body) = http_get("/api/table?name=drag.table.json");
+    assert_eq!(st, 200);
+    let tbl: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(tbl["rows"].as_array().unwrap().len(), 3);
+
+    let (st, hdr, body) = http_get("/raw/image?name=preview.png");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("image/png"));
+    assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Path traversal must be rejected via allowlist lookup.
+    let (st, _, _) = http_get("/raw/image?name=../../etc/passwd");
+    assert_eq!(st, 404);
+
+    // HEAD /events must return headers promptly without streaming an infinite body.
+    {
+        let mut s = TcpStream::connect(&addr).expect("connect head events");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        write!(s, "HEAD /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        s.flush().unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "HEAD /events resp: {resp}");
+    }
+
+    // Oversized HTTP header must be rejected with 431 without unbounded allocation.
+    {
+        let mut s = TcpStream::connect(&addr).expect("connect oversized");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let big = "A".repeat(20 * 1024);
+        let _ = write!(s, "GET /{big} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let _ = s.flush();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 431"), "oversized header resp: {resp}");
+    }
+
+    // 4. Verify live SSE pushes a new state when frame 2 lands on disk.
+    let mut sse = TcpStream::connect(&addr).expect("connect sse");
+    sse.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(sse, "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    sse.flush().unwrap();
+    let mut sse_reader = BufReader::new(sse);
+    let read_sse_state = |r: &mut BufReader<TcpStream>| -> serde_json::Value {
+        loop {
+            let mut line = String::new();
+            let n = r.read_line(&mut line).expect("read sse line");
+            assert!(n > 0, "unexpected EOF on SSE stream");
+            if let Some(rest) = line.strip_prefix("data: ") {
+                return serde_json::from_str(rest.trim()).expect("parse sse json");
+            }
+        }
+    };
+    let s1 = read_sse_state(&mut sse_reader);
+    assert_eq!(s1["frames"].as_array().unwrap().len(), 1);
+
+    make_frame_artifacts(2, 1.0);
+    let seq2 = serde_json::json!({
+        "version": 1,
+        "frames": [
+            {
+                "step": 1, "t_s": 0.1, "z_ref": 0.0,
+                "cg": [0.0, 0.0, 0.01], "pitch_rad": 0.01,
+                "field_json": "step_00001.field.json",
+                "wave_json": "step_00001.wave.json"
+            },
+            {
+                "step": 2, "t_s": 0.2, "z_ref": 0.0,
+                "cg": [0.0, 0.0, 0.025], "pitch_rad": 0.03,
+                "field_json": "step_00002.field.json",
+                "wave_json": "step_00002.wave.json"
+            }
+        ]
+    });
+    fs::write(tmp.join(".sequence.json.tmp"), serde_json::to_string_pretty(&seq2).unwrap()).unwrap();
+    fs::rename(tmp.join(".sequence.json.tmp"), tmp.join("sequence.json")).unwrap();
+
+    let s2 = read_sse_state(&mut sse_reader);
+    assert_eq!(s2["frames"].as_array().unwrap().len(), 2);
+    assert!(s2["pose_history"].is_object());
+
+    // 5. Also verify `lamx guide serve` prints the guide cleanly.
+    let guide_out = Command::new(&bin).args(["guide", "serve"]).output().unwrap();
+    assert!(guide_out.status.success());
+    assert!(String::from_utf8_lossy(&guide_out.stdout).contains("--tailscale"));
+
+    // 6. Verify bare IPv6 `--bind ::1 --port 0` parses cleanly without failing on colons.
+    let mut v6_guard = ChildGuard(
+        Command::new(&bin)
+            .args([
+                "--backend",
+                "cpu",
+                "--json",
+                "serve",
+                tmp.to_str().unwrap(),
+                "--bind",
+                "::1",
+                "--port",
+                "0",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ipv6 serve"),
+    );
+    let mut v6_out = BufReader::new(v6_guard.0.stdout.take().unwrap());
+    let mut v6_line = String::new();
+    let _ = v6_out.read_line(&mut v6_line);
+    if !v6_line.is_empty() {
+        let v6_boot: serde_json::Value = serde_json::from_str(&v6_line).expect("parse ipv6 boot");
+        assert!(
+            v6_boot["bind"].as_str().unwrap_or("").starts_with("[::1]:"),
+            "unexpected ipv6 bind: {v6_boot}"
+        );
+    } else {
+        // Only acceptable failure on hosts without IPv6 loopback is OS bind failure, never arg parse error.
+        let mut err_buf = String::new();
+        let _ = v6_guard.0.stderr.take().unwrap().read_to_string(&mut err_buf);
+        assert!(
+            !err_buf.contains("invalid `--bind`"),
+            "bare IPv6 address failed parsing: {err_buf}"
+        );
+    }
+    drop(v6_guard);
+    drop(child_guard);
+}
+
+#[test]
 fn all_example_workflows_pass_dry_run() {
     let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
     let examples_dir = std::path::Path::new("crates/lamx/examples");

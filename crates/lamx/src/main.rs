@@ -1,4 +1,5 @@
 mod sequence;
+mod serve;
 mod stage_client;
 mod workflow;
 
@@ -58,6 +59,7 @@ use sequence::{
     SequenceManifest, SnapshotRecorder, discover_sequence_frames, has_air_water_interface,
     render_frame_rgb, render_snapshot_sequence,
 };
+use serve::{SERVE_GUIDE_MD, ServeOptions, run_serve};
 use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
 
@@ -142,7 +144,7 @@ enum TopCmd {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
-    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `view`, or `all`).
+    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `serve`, `view`, or `all`).
     Guide {
         #[arg(default_value = "all")]
         domain: String,
@@ -233,6 +235,33 @@ enum TopCmd {
     Artifact {
         #[command(subcommand)]
         cmd: ArtifactCmd,
+    },
+    /// Start a live remote HTTP + SSE HTML visual viewer (Tailscale & SSH friendly) for a directory or artifact.
+    Serve {
+        /// Directory (e.g. `--snapshots-dir` or study output dir) or single artifact (`.sdf`, `.field.json`, `.wave.json`, `.table.json`, `.png`).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Explicit bind address (`IP:PORT` or `IP`, default `127.0.0.1:8765`).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Port to listen on (default `8765`; useful with `--tailscale` or loopback).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Bind directly to the host's Tailscale IPv4 address (`tailscale ip -4`) and print MagicDNS URL.
+        #[arg(long)]
+        tailscale: bool,
+        /// Explicit `.sdf` brick for 3D hull + wave raymarching (auto-discovered if omitted).
+        #[arg(long)]
+        brick: Option<PathBuf>,
+        /// Directory polling interval in milliseconds for live-run updates (`100..=10000`).
+        #[arg(long, default_value_t = 500)]
+        poll_ms: u64,
+        /// Default JPEG quality for streamed frames (`20..=98`).
+        #[arg(long, default_value_t = 82)]
+        quality: u8,
+        /// Optional custom title shown in the browser UI.
+        #[arg(long)]
+        title: Option<String>,
     },
     /// Open or capture 3D/2D views in a running `Lam Studio` (`lam-stage`) instance via Unix socket.
     View {
@@ -1699,6 +1728,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "interfoam", "commands": ["dambreak", "tank", "foil-polar"], "summary": "Two-phase VOF free-surface & viscous GCIBM Navier-Stokes (k-omega SST / LES / MYC-PLIC / AMC foil polars)"}),
                 json!({"domain": "validate", "commands": ["list", "run", "all"], "summary": "Native Rust empirical & analytical validation runners (scorecard JSON + Metal parity)"}),
                 json!({"domain": "render", "commands": ["sdf", "slice", "wave", "isosurface", "sequence"], "summary": "Headless cross-platform GPU/CPU 3D SDF+wave raymarching, 2D CFD slices, wave heatmaps, Surface Nets STL & snapshot-sequence animations"}),
+                json!({"domain": "serve", "commands": ["<dir|artifact>", "--tailscale", "--port", "--brick"], "summary": "Live remote HTML + SSE visual server for interactive 3D SDF orbit, 2D CFD slices, wave maps & plots over Tailscale or SSH"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "play", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows & live wave playback"}),
                 json!({"domain": "skill", "commands": ["--install", "--target", "--dir"], "summary": "Print or install the embedded laminate-physics-cli agent SKILL.md"}),
@@ -1757,13 +1787,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 "interfoam" | "vof" | "cfd" => INTERFOAM_GUIDE_MD.to_string(),
                 "validate" | "scorecard" => VALIDATE_GUIDE_MD.to_string(),
                 "render" | "viz" | "slice" | "wave" => RENDER_GUIDE_MD.to_string(),
+                "serve" | "web" | "remote" | "tailscale" => SERVE_GUIDE_MD.to_string(),
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VALIDATE_GUIDE_MD}\n---\n\n{RENDER_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{SEAKEEPING_GUIDE_MD}\n---\n\n{LES_GUIDE_MD}\n---\n\n{INTERFOAM_GUIDE_MD}\n---\n\n{VALIDATE_GUIDE_MD}\n---\n\n{RENDER_GUIDE_MD}\n---\n\n{SERVE_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `seakeeping`, `les`, `interfoam`, `validate`, `render`, `serve`, `view`, or `all`)"
                     ));
                 }
             };
@@ -1890,6 +1921,29 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Validate { cmd } => run_validate(cli.backend, json_mode, cmd),
         TopCmd::Render { cmd } => run_render(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
+        TopCmd::Serve {
+            path,
+            bind,
+            port,
+            tailscale,
+            brick,
+            poll_ms,
+            quality,
+            title,
+        } => run_serve(
+            ServeOptions {
+                path,
+                bind,
+                port,
+                tailscale,
+                brick,
+                poll_ms,
+                quality,
+                title,
+                backend: cli.backend.resolve(true),
+            },
+            json_mode,
+        ),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
     }
 }
