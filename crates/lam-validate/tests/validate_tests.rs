@@ -193,3 +193,29 @@ fn validate_hull_cad_prop_cad_and_hullwave_grad() {
         );
     }
 }
+
+#[test]
+fn validate_m1_and_hullwave_vlm() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    assert!(list_suites().len() >= 9);
+    let has_metal = run_metal_benches();
+
+    for suite_id in ["m1", "hullwave_vlm"] {
+        let bench_gpu = has_metal && suite_id == "m1";
+        let out = run_suite(
+            suite_id,
+            &ValidateOptions {
+                repo_root: root.clone(),
+                backend: Backend::Cpu,
+                bench_gpu,
+                json_out: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("suite {suite_id} errored: {e}"));
+        assert!(
+            out.passed,
+            "suite {suite_id} failed checks: {:#?}",
+            out.checks
+        );
+    }
+}

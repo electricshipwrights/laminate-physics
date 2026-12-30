@@ -1286,6 +1286,7 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         vv=VV_CODE,
         extra_sources=("lam_hydro",),
+        rust_suite="m1",
     ),
     Suite(
         "lit_potential",
@@ -1329,7 +1330,7 @@ SUITES: tuple[Suite, ...] = (
         val_split=SPLIT_CALIBRATION,
         applications=(APP_FOILING, APP_MONOHULL),
     ),
-    Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE),
+    Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm"),
     Suite(
         "hullwave_seakeeping",
         "M8 seakeeping: GZ, roll decay, oblique and irregular seas",

@@ -6,8 +6,10 @@
 
 pub mod hull_cad;
 pub mod hullwave_grad;
+pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
+pub mod m1;
 pub mod prop_cad;
 pub mod self_propulsion;
 pub mod strip;
@@ -38,9 +40,11 @@ lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/strip.json
 lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
 lamx validate run hullwave_grad
+lamx validate run hullwave_vlm
 lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
+lamx validate run m1 --bench-gpu
 lamx validate run hydro_m1
 
 # Run all fast Rust validation suites in a single process
@@ -158,11 +162,27 @@ pub const SUITES: &[SuiteInfo] = &[
         default_result_path: None,
     },
     SuiteInfo {
+        id: "m1",
+        title: "M1 analytic panel (lam_froude) & mesh SE(3) hydrostatics (Wigley, Scribanti, NPL R71)",
+        solver: "froude",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hullwave_vlm",
+        title: "M7 vortex-lattice foils: thin-aerofoil, elliptic wing, added mass, Wagner, Theodorsen, free surface, 6-DOF",
+        solver: "hullwave",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
         id: "hydro_m1",
         title: "M1 analytic hydrostatics & Scribanti box-barge GZ gates",
         solver: "hydro",
         tier: "fast",
-        supports_gpu_bench: false,
+        supports_gpu_bench: true,
         default_result_path: None,
     },
 ];
@@ -322,9 +342,11 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "strip" => strip::run(opts)?,
         "self_propulsion" => self_propulsion::run(opts)?,
         "hullwave_grad" => hullwave_grad::run(opts)?,
+        "hullwave_vlm" => hullwave_vlm::run(opts)?,
         "hullwave_vlm_grad" => hullwave_vlm_grad::run(opts)?,
         "hull_cad" => hull_cad::run(opts)?,
         "prop_cad" => prop_cad::run(opts)?,
+        "m1" => m1::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
         _ => unreachable!(),
     };
