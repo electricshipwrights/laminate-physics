@@ -505,25 +505,25 @@
     }
    },
    "v_metric": {
-    "mean": 0.761105,
-    "n": 475,
+    "mean": 0.784415,
+    "n": 406,
     "by_split": {
      "blind_validation": {
-      "mean": 0.72713,
-      "n": 239
+      "mean": 0.799512,
+      "n": 176
      },
      "calibration_dev": {
-      "mean": 0.795511,
-      "n": 236
+      "mean": 0.772863,
+      "n": 230
      }
     },
     "by_solver": {
      "hydro": {
-      "mean": 0.991546,
-      "n": 22,
+      "mean": 0.969627,
+      "n": 6,
       "blind": {
-       "mean": 0.991546,
-       "n": 22
+       "mean": 0.969627,
+       "n": 6
       },
       "calibration": {
        "mean": null,
@@ -531,14 +531,14 @@
       }
      },
      "hullwave": {
-      "mean": 0.725785,
-      "n": 185,
+      "mean": 0.804376,
+      "n": 144,
       "blind": {
-       "mean": 0.570822,
-       "n": 85
+       "mean": 0.774284,
+       "n": 44
       },
       "calibration": {
-       "mean": 0.857504,
+       "mean": 0.817616,
        "n": 100
       }
      },
@@ -567,23 +567,23 @@
       }
      },
      "interfoam": {
-      "mean": 0.779702,
-      "n": 170,
+      "mean": 0.771682,
+      "n": 164,
       "blind": {
        "mean": 0.840098,
        "n": 51
       },
       "calibration": {
-       "mean": 0.753818,
-       "n": 119
+       "mean": 0.740804,
+       "n": 113
       }
      },
      "seakeeping": {
-      "mean": 0.730657,
-      "n": 64,
+      "mean": 0.761029,
+      "n": 58,
       "blind": {
-       "mean": 0.733534,
-       "n": 47
+       "mean": 0.776921,
+       "n": 41
       },
       "calibration": {
        "mean": 0.722701,
@@ -805,8 +805,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999672
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel10",
@@ -822,8 +821,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999833
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel20",
@@ -839,8 +837,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999998
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel30",
@@ -856,8 +853,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.99981
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.vol",
@@ -893,8 +889,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999983
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel10",
@@ -910,8 +905,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999856
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel20",
@@ -927,8 +921,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999689
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel30",
@@ -944,8 +937,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999345
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.vol",
@@ -981,8 +973,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999478
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel10",
@@ -998,8 +989,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.99964
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel20",
@@ -1015,8 +1005,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999809
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel30",
@@ -1032,8 +1021,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999993
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.vol",
@@ -1069,8 +1057,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999779
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel10",
@@ -1086,8 +1073,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.99994
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel20",
@@ -1103,8 +1089,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999729
+     "measurement_level": "L1_global"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel30",
@@ -1120,8 +1105,7 @@
      "solver": "hydro",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.999692
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0250",
@@ -1251,8 +1235,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.811713
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0250",
@@ -1268,8 +1251,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.985877
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0280",
@@ -1303,8 +1285,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.830151
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0280",
@@ -1320,8 +1301,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.969822
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0316",
@@ -1355,8 +1335,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.828815
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0316",
@@ -1372,8 +1351,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.981132
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.ct.fn0340",
@@ -1407,8 +1385,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.81926
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.series60.trim.fn0340",
@@ -1424,8 +1401,7 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global",
-     "v_metric": 0.988436
+     "measurement_level": "L1_global"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0300",
@@ -1544,7 +1520,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.999349
+     "v_metric": 0.990967
     },
     {
      "id": "hullwave.athena.rt.fn0210",
@@ -1583,7 +1559,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.990031
+     "v_metric": 0.862624
     },
     {
      "id": "hullwave.athena.rt.fn0250",
@@ -1622,7 +1598,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.982288
+     "v_metric": 0.759178
     },
     {
      "id": "hullwave.athena.rt.fn0290",
@@ -1661,7 +1637,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.95478
+     "v_metric": 0.443653
     },
     {
      "id": "hullwave.athena.rt.fn0360",
@@ -1700,7 +1676,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.943241
+     "v_metric": 0.468754
     },
     {
      "id": "hullwave.athena.rt.fn0430",
@@ -1739,7 +1715,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.606408
+     "v_metric": 0.334365
     },
     {
      "id": "hullwave.athena.rt.fn0530",
@@ -1989,7 +1965,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.954649
+     "v_metric": 0.820438
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0450",
@@ -2269,7 +2245,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.888735
+     "v_metric": 0.493032
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0450",
@@ -2475,7 +2451,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.890174
+     "v_metric": 0.858487
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0800",
@@ -2549,7 +2525,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.824309
+     "v_metric": 0.156591
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0450",
@@ -2755,7 +2731,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.13803
+     "v_metric": 0.0347914
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0800",
@@ -2829,7 +2805,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.921438
+     "v_metric": 0.665098
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0450",
@@ -3035,7 +3011,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.0520119
+     "v_metric": 0.0258948
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0800",
@@ -3057,12 +3033,14 @@
     }
    ],
    "validation_metrics": {
-    "n_v": 121,
-    "v_mean": 0.880327,
-    "v_min": 0.0520119,
-    "n_emp_v": 120,
-    "v_emp_mean": 0.879525,
-    "v_emp_min": 0.0520119,
+    "n_v": 97,
+    "v_mean": 0.825531,
+    "v_min": 0.0258948,
+    "n_emp_v": 96,
+    "v_emp_mean": 0.823958,
+    "v_emp_min": 0.0258948,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.976565,
     "e1_max_rel": 0.01921
    }
   },
@@ -3176,8 +3154,7 @@
      "reference": 1.3602,
      "error": -0.199213,
      "units": "deg",
-     "solver": "hullwave",
-     "v_metric": 0.85458
+     "solver": "hullwave"
     },
     {
      "id": "hb3b.w6_lcg2589.rt",
@@ -3207,8 +3184,7 @@
      "reference": 0.1709,
      "error": -0.216967,
      "units": "deg",
-     "solver": "hullwave",
-     "v_metric": 0.786375
+     "solver": "hullwave"
     },
     {
      "id": "hb3b.w6_fwd_t400.rt",
@@ -3238,8 +3214,7 @@
      "reference": 0.1868,
      "error": -0.244608,
      "units": "deg",
-     "solver": "hullwave",
-     "v_metric": 0.760157
+     "solver": "hullwave"
     },
     {
      "id": "hb5.rest_buoyancy",
@@ -3305,8 +3280,7 @@
      "reference": 1.3602,
      "error": -0.114825,
      "units": "deg",
-     "solver": "seakeeping",
-     "v_metric": 0.915782
+     "solver": "seakeeping"
     },
     {
      "id": "hb7.heave_rao",
@@ -3681,9 +3655,11 @@
     }
    ],
    "validation_metrics": {
-    "n_v": 34,
-    "v_mean": 0.878211,
-    "v_min": 0.626452
+    "n_v": 30,
+    "v_mean": 0.884742,
+    "v_min": 0.626452,
+    "n_verif_v": 30,
+    "v_verif_mean": 0.884742
    }
   },
   {
@@ -4058,7 +4034,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.808711
+     "v_metric": 0.0521634
     },
     {
      "id": "npl4b.ct.fn0350",
@@ -4136,7 +4112,7 @@
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
      "measurement_level": "L1_global",
-     "v_metric": 0.944565
+     "v_metric": 0.94395
     },
     {
      "id": "npl4b.ct.fn0500",
@@ -4255,11 +4231,13 @@
    ],
    "validation_metrics": {
     "n_v": 23,
-    "v_mean": 0.921805,
-    "v_min": 0.674384,
+    "v_mean": 0.888884,
+    "v_min": 0.0521634,
     "n_emp_v": 17,
-    "v_emp_mean": 0.904083,
-    "v_emp_min": 0.674384,
+    "v_emp_mean": 0.859544,
+    "v_emp_min": 0.0521634,
+    "n_verif_v": 6,
+    "v_verif_mean": 0.972015,
     "e1_max_rel": 0.05
    }
   },
@@ -4814,8 +4792,7 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
-     "val_split": "blind_validation",
-     "v_metric": 0.728044
+     "val_split": "blind_validation"
     },
     {
      "id": "hullvane.fn0327.hv3.drt",
@@ -4831,8 +4808,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.334417
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv3.trim",
@@ -4848,8 +4824,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.396057
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv7.drt",
@@ -4865,8 +4840,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.33097
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0327.hv7.trim",
@@ -4882,8 +4856,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.188864
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv0.rt",
@@ -4919,8 +4892,7 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
-     "val_split": "blind_validation",
-     "v_metric": 0.886499
+     "val_split": "blind_validation"
     },
     {
      "id": "hullvane.fn0457.hv3.drt",
@@ -4936,8 +4908,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0712512
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv3.trim",
@@ -4953,8 +4924,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0817424
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv7.drt",
@@ -4970,8 +4940,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 7.06333e-08
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0457.hv7.trim",
@@ -4987,8 +4956,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0424301
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv0.rt",
@@ -5024,8 +4992,7 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
-     "val_split": "blind_validation",
-     "v_metric": 0.705984
+     "val_split": "blind_validation"
     },
     {
      "id": "hullvane.fn0588.hv3.drt",
@@ -5041,8 +5008,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0104778
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv3.trim",
@@ -5058,8 +5024,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0126206
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv7.drt",
@@ -5075,8 +5040,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0375015
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0588.hv7.trim",
@@ -5092,8 +5056,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.00075674
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv0.rt",
@@ -5129,8 +5092,7 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
-     "val_split": "blind_validation",
-     "v_metric": 0.78127
+     "val_split": "blind_validation"
     },
     {
      "id": "hullvane.fn0718.hv3.drt",
@@ -5146,8 +5108,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.200009
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv3.trim",
@@ -5163,8 +5124,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.132697
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv7.drt",
@@ -5180,8 +5140,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.325712
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0718.hv7.trim",
@@ -5197,8 +5156,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.00633993
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv0.rt",
@@ -5234,8 +5192,7 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
-     "val_split": "blind_validation",
-     "v_metric": 0.862864
+     "val_split": "blind_validation"
     },
     {
      "id": "hullvane.fn0784.hv3.drt",
@@ -5251,8 +5208,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0020766
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv3.trim",
@@ -5268,8 +5224,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.262906
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv7.drt",
@@ -5285,8 +5240,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.627018
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.fn0784.hv7.trim",
@@ -5302,8 +5256,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0114197
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv1.drt",
@@ -5319,8 +5272,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0503017
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv2.drt",
@@ -5336,8 +5288,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0350324
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv3.drt",
@@ -5353,8 +5304,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0712512
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv4.drt",
@@ -5370,8 +5320,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.0394941
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv5.drt",
@@ -5387,8 +5336,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 1.8795e-05
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv6.drt",
@@ -5404,8 +5352,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 0.000123052
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv7.drt",
@@ -5421,8 +5368,7 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 7.06333e-08
+     "measurement_level": "L2_component"
     },
     {
      "id": "hullvane.hump.hv8.drt",
@@ -5438,17 +5384,18 @@
      "solver": "hullwave",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component",
-     "v_metric": 4.88526e-07
+     "measurement_level": "L2_component"
     }
    ],
    "validation_metrics": {
-    "n_v": 42,
-    "v_mean": 0.37085,
-    "v_min": 7.06333e-08,
-    "n_emp_v": 38,
-    "v_emp_mean": 0.307167,
-    "v_emp_min": 7.06333e-08
+    "n_v": 9,
+    "v_mean": 0.926615,
+    "v_min": 0.835184,
+    "n_emp_v": 5,
+    "v_emp_mean": 0.887241,
+    "v_emp_min": 0.835184,
+    "n_verif_v": 4,
+    "v_verif_mean": 0.975833
    }
   },
   {
@@ -6263,6 +6210,8 @@
     "n_emp_v": 27,
     "v_emp_mean": 0.743052,
     "v_emp_min": 0.342158,
+    "n_verif_v": 3,
+    "v_verif_mean": 0.998603,
     "e1_max_rel": 0.1
    }
   },
@@ -6884,8 +6833,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 1.0
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.les.cd",
@@ -7090,8 +7038,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 1.0
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.sa.cd",
@@ -7296,8 +7243,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 1.0
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca0012.c48.a0.sst.cd",
@@ -7502,8 +7448,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 0.99609
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.les.cd",
@@ -7771,8 +7716,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 0.99823
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.sa.cd",
@@ -8040,8 +7984,7 @@
      "solver": "interfoam",
      "val_tier": "unit",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component",
-     "v_metric": 0.99914
+     "measurement_level": "L2_component"
     },
     {
      "id": "naca2412.c48.a-2.sst.cd",
@@ -8667,12 +8610,14 @@
     }
    ],
    "validation_metrics": {
-    "n_v": 58,
-    "v_mean": 0.610036,
+    "n_v": 52,
+    "v_mean": 0.565166,
     "v_min": 7.37484e-06,
-    "n_emp_v": 51,
-    "v_emp_mean": 0.56436,
+    "n_emp_v": 45,
+    "v_emp_mean": 0.50642,
     "v_emp_min": 7.37484e-06,
+    "n_verif_v": 7,
+    "v_verif_mean": 0.942815,
     "e1_max_rel": 0.110054
    }
   },
@@ -8918,6 +8863,8 @@
     "n_emp_v": 6,
     "v_emp_mean": 0.665138,
     "v_emp_min": 0.440333,
+    "n_verif_v": 4,
+    "v_verif_mean": 0.991202,
     "e1_max_rel": 0.02915
    }
   },
@@ -9140,7 +9087,9 @@
    "validation_metrics": {
     "n_v": 6,
     "v_mean": 0.999396,
-    "v_min": 0.998833
+    "v_min": 0.998833,
+    "n_verif_v": 6,
+    "v_verif_mean": 0.999396
    }
   },
   {
@@ -11695,8 +11644,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.427242
+     "measurement_level": "L1_global"
     },
     {
      "id": "fridsma.l2.heave",
@@ -11871,12 +11819,14 @@
     }
    ],
    "validation_metrics": {
-    "n_v": 131,
-    "v_mean": 0.850585,
+    "n_v": 130,
+    "v_mean": 0.853842,
     "v_min": 0.0479498,
-    "n_emp_v": 119,
-    "v_emp_mean": 0.84194,
+    "n_emp_v": 118,
+    "v_emp_mean": 0.845455,
     "v_emp_min": 0.0479498,
+    "n_verif_v": 12,
+    "v_verif_mean": 0.936316,
     "e1_max_rel": 0.0781
    }
   },
@@ -12929,8 +12879,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.901603
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv1p68.r_over_w",
@@ -12965,8 +12914,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.364911
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p08.r_over_w",
@@ -13001,8 +12949,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.31718
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p50.r_over_w",
@@ -13037,8 +12984,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.300201
+     "measurement_level": "L1_global"
     },
     {
      "id": "series62.fnv2p73.r_over_w",
@@ -13073,8 +13019,7 @@
      "solver": "seakeeping",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global",
-     "v_metric": 0.311205
+     "measurement_level": "L1_global"
     },
     {
      "id": "usna_n15.fx",
@@ -13089,12 +13034,14 @@
     }
    ],
    "validation_metrics": {
-    "n_v": 57,
-    "v_mean": 0.809423,
+    "n_v": 52,
+    "v_mean": 0.845039,
     "v_min": 0.238452,
-    "n_emp_v": 55,
-    "v_emp_mean": 0.802883,
+    "n_emp_v": 50,
+    "v_emp_mean": 0.83927,
     "v_emp_min": 0.238452,
+    "n_verif_v": 2,
+    "v_verif_mean": 0.989264,
     "e1_max_rel": 0.05315
    }
   },
@@ -13493,7 +13440,9 @@
     "v_min": 0.684347,
     "n_emp_v": 14,
     "v_emp_mean": 0.869746,
-    "v_emp_min": 0.684347
+    "v_emp_min": 0.684347,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.999548
    }
   },
   {
@@ -14261,7 +14210,9 @@
    "validation_metrics": {
     "n_v": 1,
     "v_mean": 0.965614,
-    "v_min": 0.965614
+    "v_min": 0.965614,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.965614
    }
   },
   {
@@ -14341,7 +14292,9 @@
    "validation_metrics": {
     "n_v": 3,
     "v_mean": 0.961819,
-    "v_min": 0.957026
+    "v_min": 0.957026,
+    "n_verif_v": 3,
+    "v_verif_mean": 0.961819
    }
   },
   {
@@ -15257,6 +15210,8 @@
     "n_v": 5,
     "v_mean": 0.984075,
     "v_min": 0.966261,
+    "n_verif_v": 5,
+    "v_verif_mean": 0.984075,
     "e4_max_rel": 0.131871
    }
   },

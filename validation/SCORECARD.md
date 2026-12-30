@@ -30,17 +30,17 @@ Verification suites — Code verification: 24 ran clean; Solution verification: 
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
-Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** (used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)).
+Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** (used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)). `Mean V (n)` averages continuous Eq. (16) $V$ across all measured-vs-reference empirical checks with a physical scale (excluding bound-only diagnostics and unscaled absolute `info` rows; multi-variant closures contribute one row per pipeline).
 
-| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V |
+| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V (n) |
 |---|---:|---:|---:|---:|
-| `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 | 0.992 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 | 0.726 |
-| `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 | 0.996 |
-| `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 | 0.738 |
-| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 | 0.780 |
-| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 | 0.731 |
-| **All empirical validation** | **92 / 178** | **128 / 206** | **220 / 384** | **0.761** |
+| `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 | 0.970 (6) |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 | 0.804 (144) |
+| `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 | 0.996 (4) |
+| `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 | 0.738 (30) |
+| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 | 0.772 (164) |
+| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 | 0.761 (58) |
+| **All empirical validation** | **92 / 178** | **128 / 206** | **220 / 384** | **0.784 (406)** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
@@ -69,27 +69,27 @@ All suites combined: 44 ran clean.
 
 ## Suites
 
-`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. `scorecard.py stale` compares content, not commits, so it stays correct either way. `Regression log pass / fail` reflects runner stability checks; `Targets met` reflects accuracy goals.
+`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. `scorecard.py stale` compares content, not commits, so it stays correct either way. `Regression log pass / fail` reflects runner stability checks; `Qualification gates` reflects binary accuracy goals; `Mean V` reports the empirical-only continuous metric for empirical validation suites and the verification metric for verification suites.
 
 | Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |
 |---|---|---|---|---:|---:|---:|---:|---|
 | [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 0.880 | 2026-12-29 at `e45f4db` |
-| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 0.878 | 2026-12-29 at `fff40db` |
+| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 0.824 | 2026-12-29 at `e45f4db` |
+| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 0.885 | 2026-12-29 at `fff40db` |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_steady](#hullwave_steady) | Code verif. | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 0.922 | 2026-12-29 at `750d0f4` |
+| [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 0.860 | 2026-12-29 at `750d0f4` |
 | [hullwave_vlm](#hullwave_vlm) | Code verif. | `scripts/validate_hullwave_vlm.py` | ran | 12 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.371 | 2026-12-29 at `e45f4db` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
-| [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.769 | 2026-12-27 at `7c46fb1` |
+| [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | Code verif. | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
@@ -100,13 +100,13 @@ All suites combined: 44 ran clean.
 | [interfoam_dambreak](#interfoam_dambreak) | Empirical val. | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  |  | 2026-12-28 at `e16d838` |
 | [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
-| [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.610 | 2026-12-28 at `e16d838` |
-| [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 0.796 | 2026-12-28 at `e16d838` |
+| [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
+| [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 0.665 | 2026-12-28 at `e16d838` |
 | [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 0.999 | 2026-12-28 at `7c46fb1` |
 | [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  |  | 2026-12-28 at `e16d838` |
-| [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.851 | 2026-12-28 at `e16d838` |
-| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.809 | 2026-12-28 at `e16d838` |
-| [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 0.878 | 2026-12-28 at `e16d838` |
+| [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.845 | 2026-12-28 at `e16d838` |
+| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.839 | 2026-12-28 at `e16d838` |
+| [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 0.870 | 2026-12-28 at `e16d838` |
 | [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 0.901 | 2026-12-30 at `2c5ee60`+ |
 | [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 |  | 2026-12-28 at `7c46fb1` |
 | [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 |  | 2026-12-28 at `7c46fb1` |
@@ -217,7 +217,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 3
 
 Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121) · E1 max ±1.921%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.824** (min 0.026, n = 96) · V_verif = 0.977 (n = 1) · E1 max ±1.921%.
 
 `python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json`
 
@@ -227,25 +227,25 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | ITTC S-175 displaced volume (reference: Capytaine mesh) | Code verif. | 2.341e+04 m³ | 2.397e+04 |  | -2.3% | 0.977 | ±5% | met |
 | Fridsma model A displaced volume at C_Δ = 0.608 | Empirical val. | 0.00694 m³ | 0.007263 |  | -4.4% | 0.956 | ±5% | met |
 | DSYHS Sysser 01 canoe-body volume | Empirical val. | 0.03678 m³ | 0.03761 |  | -2.2% | 0.978 | ±5% | met |
-| DSYHS Sysser 01 upright LCB | Empirical val. | -0.03697 m | -0.03664 |  | -0.000328 | 1.000 |  | — |
-| DSYHS Sysser 01 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03697 m | -0.0368 |  | -0.000167 | 1.000 |  | — |
-| DSYHS Sysser 01 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03696 m | -0.03696 |  | +2.36e-06 | 1.000 |  | — |
-| DSYHS Sysser 01 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03693 m | -0.03712 |  | +0.00019 | 1.000 |  | — |
+| DSYHS Sysser 01 upright LCB | Empirical val. | -0.03697 m | -0.03664 |  | -0.000328 |  |  | — |
+| DSYHS Sysser 01 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03697 m | -0.0368 |  | -0.000167 |  |  | — |
+| DSYHS Sysser 01 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03696 m | -0.03696 |  | +2.36e-06 |  |  | — |
+| DSYHS Sysser 01 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03693 m | -0.03712 |  | +0.00019 |  |  | — |
 | DSYHS Sysser 16 canoe-body volume | Empirical val. | 0.04862 m³ | 0.05009 |  | -2.9% | 0.971 | ±5% | met |
-| DSYHS Sysser 16 upright LCB | Empirical val. | -0.03682 m | -0.0368 |  | -1.71e-05 | 1.000 |  | — |
-| DSYHS Sysser 16 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03682 m | -0.03696 |  | +0.000144 | 1.000 |  | — |
-| DSYHS Sysser 16 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03681 m | -0.03712 |  | +0.000311 | 1.000 |  | — |
-| DSYHS Sysser 16 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03678 m | -0.03744 |  | +0.000655 | 0.999 |  | — |
+| DSYHS Sysser 16 upright LCB | Empirical val. | -0.03682 m | -0.0368 |  | -1.71e-05 |  |  | — |
+| DSYHS Sysser 16 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03682 m | -0.03696 |  | +0.000144 |  |  | — |
+| DSYHS Sysser 16 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03681 m | -0.03712 |  | +0.000311 |  |  | — |
+| DSYHS Sysser 16 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03678 m | -0.03744 |  | +0.000655 |  |  | — |
 | DSYHS Sysser 19 canoe-body volume | Empirical val. | 0.03641 m³ | 0.03757 |  | -3.1% | 0.969 | ±5% | met |
-| DSYHS Sysser 19 upright LCB | Empirical val. | -0.000362 m | 0.00016 |  | -0.000522 | 0.999 |  | — |
-| DSYHS Sysser 19 LCB at 10° heel, free to trim and sink | Empirical val. | -0.00036 m | 0 |  | -0.00036 | 1.000 |  | — |
-| DSYHS Sysser 19 LCB at 20° heel, free to trim and sink | Empirical val. | -0.000351 m | -0.00016 |  | -0.000191 | 1.000 |  | — |
-| DSYHS Sysser 19 LCB at 30° heel, free to trim and sink | Empirical val. | -0.000327 m | -0.00032 |  | -6.89e-06 | 1.000 |  | — |
+| DSYHS Sysser 19 upright LCB | Empirical val. | -0.000362 m | 0.00016 |  | -0.000522 |  |  | — |
+| DSYHS Sysser 19 LCB at 10° heel, free to trim and sink | Empirical val. | -0.00036 m | 0 |  | -0.00036 |  |  | — |
+| DSYHS Sysser 19 LCB at 20° heel, free to trim and sink | Empirical val. | -0.000351 m | -0.00016 |  | -0.000191 |  |  | — |
+| DSYHS Sysser 19 LCB at 30° heel, free to trim and sink | Empirical val. | -0.000327 m | -0.00032 |  | -6.89e-06 |  |  | — |
 | DSYHS Sysser 20 canoe-body volume | Empirical val. | 0.03643 m³ | 0.03756 |  | -3.0% | 0.970 | ±5% | met |
-| DSYHS Sysser 20 upright LCB | Empirical val. | -0.08006 m | -0.07984 |  | -0.000221 | 1.000 |  | — |
-| DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 |  | -5.96e-05 | 1.000 |  | — |
-| DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 |  | +0.000271 | 1.000 |  | — |
-| DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 |  | +0.000308 | 1.000 |  | — |
+| DSYHS Sysser 20 upright LCB | Empirical val. | -0.08006 m | -0.07984 |  | -0.000221 |  |  | — |
+| DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 |  | -5.96e-05 |  |  | — |
+| DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 |  | +0.000271 |  |  | — |
+| DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 |  | +0.000308 |  |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  |  |  | ≥ 0.85 | met |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  |  |  | ≥ 0.85 | met |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  |  |  | ≥ 0.85 | met |
@@ -253,34 +253,34 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | Empirical val. | 0.9046 |  |  |  |  | ≥ 0.85 | met |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | Empirical val. | 0.8596 |  |  |  |  | ≥ 0.85 | met |
 | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 3.759 | 3.4 |  | +10.6% | 0.895 | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | Empirical val. | -1.691 | -2.088 |  | +0.398 | 0.812 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.25 | Empirical val. | 0.07378 deg | 0.08791 |  | -0.0141 | 0.986 |  | — |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | Empirical val. | -1.691 | -2.088 |  | +0.398 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.25 | Empirical val. | 0.07378 deg | 0.08791 |  | -0.0141 |  |  | — |
 | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.546 | 4.248 |  | +7.0% | 0.930 | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | Empirical val. | -2.303 | -2.78 |  | +0.477 | 0.830 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.28 | Empirical val. | 0.03197 deg | 0.06216 |  | -0.0302 | 0.970 |  | — |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | Empirical val. | -2.303 | -2.78 |  | +0.477 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.28 | Empirical val. | 0.03197 deg | 0.06216 |  | -0.0302 |  |  | — |
 | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.316 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.63 | 4.863 |  | -4.8% | 0.952 | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | Empirical val. | -2.984 | -3.608 |  | +0.624 | 0.829 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.316 | Empirical val. | 0.09175 deg | 0.07288 |  | +0.0189 | 0.981 |  | — |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | Empirical val. | -2.984 | -3.608 |  | +0.624 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.316 | Empirical val. | 0.09175 deg | 0.07288 |  | +0.0189 |  |  | — |
 | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.733 | 4.963 |  | -4.6% | 0.954 | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.34 | Empirical val. | -3.488 | -4.268 |  | +0.78 | 0.819 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.34 | Empirical val. | 0.09745 deg | 0.08589 |  | +0.0116 | 0.988 |  | — |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.34 | Empirical val. | -3.488 | -4.268 |  | +0.78 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.34 | Empirical val. | 0.09745 deg | 0.08589 |  | +0.0116 |  |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | Empirical val. | 1.875 | 3.76 |  | -50.1% | 0.537 |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 7.16 | 7.16 |  | +0.0% | 1.000 |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 20.67 | 20.11 |  | +2.8% | 0.972 |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 43.73 | 49.49 |  | -11.6% | 0.884 |  | — |
 | JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | Empirical val. | 0.886 |  |  |  |  | ≥ 0.85 | met |
 | R/V Athena 5365 total resistance at Fn = 0.14 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 13.79 N | 12.72 | ±1.82% | +8.4% | 0.916 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.14 | Empirical val. | -0.004949 deg | -0.0056 | ±0.07211 deg | +0.000651 | 0.999 |  | — |
+| R/V Athena 5365 trim at Fn = 0.14 | Empirical val. | -0.004949 deg | -0.0056 | ±0.07211 deg | +0.000651 | 0.991 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.21 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 31.89 N | 30.91 | ±1.82% | +3.1% | 0.969 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.21 | Empirical val. | -0.01147 deg | -0.0015 | ±0.07211 deg | -0.00997 | 0.990 |  | — |
+| R/V Athena 5365 trim at Fn = 0.21 | Empirical val. | -0.01147 deg | -0.0015 | ±0.07211 deg | -0.00997 | 0.863 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.25 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 43.08 N | 43.66 | ±1.82% | -1.3% | 0.987 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.25 | Empirical val. | -0.006514 deg | 0.0112 | ±0.07211 deg | -0.0177 | 0.982 |  | — |
+| R/V Athena 5365 trim at Fn = 0.25 | Empirical val. | -0.006514 deg | 0.0112 | ±0.07211 deg | -0.0177 | 0.759 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.29 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 54.11 N | 57.94 | ±1.82% | -6.6% | 0.934 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.29 | Empirical val. | -0.007751 deg | 0.0375 | ±0.07211 deg | -0.0453 | 0.955 |  | — |
+| R/V Athena 5365 trim at Fn = 0.29 | Empirical val. | -0.007751 deg | 0.0375 | ±0.07211 deg | -0.0453 | 0.444 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.36 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 85.11 N | 85.63 | ±1.82% | -0.6% | 0.994 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.36 | Empirical val. | 0.1528 deg | 0.096 | ±0.07211 deg | +0.0568 | 0.943 |  | — |
+| R/V Athena 5365 trim at Fn = 0.36 | Empirical val. | 0.1528 deg | 0.096 | ±0.07211 deg | +0.0568 | 0.469 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.43 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 146.8 N | 136.2 | ±1.82% | +7.8% | 0.922 | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.43 | Empirical val. | 0.9342 deg | 0.5182 | ±0.07211 deg | +0.416 | 0.606 |  | — |
+| R/V Athena 5365 trim at Fn = 0.43 | Empirical val. | 0.9342 deg | 0.5182 | ±0.07211 deg | +0.416 | 0.334 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.53 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 210.4 N | 200 | ±1.82% | +5.2% | 0.948 | ±15% | met |
 | R/V Athena 5365 trim at Fn = 0.53 | Empirical val. | 1.498 deg | 1.034 | ±0.07211 deg | +0.464 | 0.579 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.62 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 249.3 N | 245.5 | ±1.82% | +1.5% | 0.985 | ±15% | met |
@@ -293,7 +293,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 6.584 | 6.48 |  | +1.6% | 0.984 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.549 | 8.519 | ±1.921% | +12.1% | 0.880 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.569 % T | 4.256 | ±0.1064 % T | +0.313 | 0.927 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | Empirical val. | 0.2954 deg | 0.25 | ±0.09434 deg | +0.0454 | 0.955 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | Empirical val. | 0.2954 deg | 0.25 | ±0.09434 deg | +0.0454 | 0.820 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.47 | 11.63 | ±1.921% | -1.4% | 0.986 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | Empirical val. | 10.5 % T | 10 | ±0.2501 % T | +0.501 | 0.950 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.45 | Empirical val. | 1.43 deg | 1.918 | ±0.09434 deg | -0.488 | 0.751 |  | — |
@@ -308,7 +308,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.8 | Empirical val. | 2.039 deg | 2.223 | ±0.09434 deg | -0.184 | 0.917 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.096 | 8.321 | ±1.921% | +9.3% | 0.907 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.168 % T | 3.749 | ±0.09373 % T | +0.419 | 0.889 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | Empirical val. | 0.3117 deg | 0.2 | ±0.09434 deg | +0.112 | 0.889 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | Empirical val. | 0.3117 deg | 0.2 | ±0.09434 deg | +0.112 | 0.493 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.52 | 11.65 | ±1.921% | -9.7% | 0.903 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | Empirical val. | 8.393 % T | 9.261 | ±0.2315 % T | -0.868 | 0.907 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.45 | Empirical val. | 1.263 deg | 2.009 | ±0.09434 deg | -0.746 | 0.645 |  | — |
@@ -319,11 +319,11 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.117 % T | 4.106 | ±0.1027 % T | +1.01 | 0.759 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.6 | Empirical val. | 1.807 deg | 2.532 | ±0.09434 deg | -0.725 | 0.721 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.033 | 6.797 | ±1.921% | +3.5% | 0.965 | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 | ±0.01935 % T | -0.11 | 0.890 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 | ±0.01935 % T | -0.11 | 0.858 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.8 | Empirical val. | 1.749 deg | 2.235 | ±0.09434 deg | -0.486 | 0.786 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.911 | 8.357 | ±1.921% | +6.6% | 0.934 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.002 % T | 3.175 | ±0.07938 % T | +0.827 | 0.745 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | Empirical val. | 0.3215 deg | 0.144 | ±0.09434 deg | +0.178 | 0.824 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | Empirical val. | 0.3215 deg | 0.144 | ±0.09434 deg | +0.178 | 0.157 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.992 | 10.96 | ±1.921% | -8.8% | 0.912 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.657 % T | 8.552 | ±0.2138 % T | -0.895 | 0.896 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.45 | Empirical val. | 1.062 deg | 1.535 | ±0.09434 deg | -0.473 | 0.701 |  | — |
@@ -334,11 +334,11 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.615 % T | 4.491 | ±0.1123 % T | +1.12 | 0.755 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.6 | Empirical val. | 1.766 deg | 1.925 | ±0.09434 deg | -0.159 | 0.918 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.899 | 6.911 | ±1.921% | -0.2% | 0.998 | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 | ±0.01613 % T | +1.3 | 0.138 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 | ±0.01613 % T | +1.3 | 0.035 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.8 | Empirical val. | 1.761 deg | 1.998 | ±0.09434 deg | -0.237 | 0.882 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.778 | 8.11 | ±1.921% | +8.2% | 0.918 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | Empirical val. | 3.86 % T | 3.331 | ±0.08328 % T | +0.529 | 0.842 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | Empirical val. | 0.3047 deg | 0.226 | ±0.09434 deg | +0.0787 | 0.921 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | Empirical val. | 0.3047 deg | 0.226 | ±0.09434 deg | +0.0787 | 0.665 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.745 | 10.62 | ±1.921% | -8.2% | 0.918 | ±15% | met |
 | Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.333 % T | 8.078 | ±0.2019 % T | -0.745 | 0.908 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.45 | Empirical val. | 0.9839 deg | 1.45 | ±0.09434 deg | -0.466 | 0.689 |  | — |
@@ -349,14 +349,14 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.880** (min 0.052, n = 121
 | Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.914 % T | 4.928 | ±0.1232 % T | +0.986 | 0.803 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.6 | Empirical val. | 1.768 deg | 2.037 | ±0.09434 deg | -0.269 | 0.869 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.875 | 6.992 | ±1.921% | -1.7% | 0.983 | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 | ±0.0209 % T | +1.81 | 0.052 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 | ±0.0209 % T | +1.81 | 0.026 |  | — |
 | Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.8 | Empirical val. | 1.825 deg | 2.185 | ±0.09434 deg | -0.36 | 0.837 |  | — |
 
 ### hummingbird
 
 Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification). *(Primary category: **Code verification**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.878** (min 0.626, n = 34).
+Validation metric & error tuple `(E4, E1, V)`: V = **0.885** (min 0.626, n = 30).
 
 `python3 scripts/validate_hummingbird.py --all --backend metal --json-out validation/results/scorecard/raw/hummingbird.json`
 
@@ -367,13 +367,13 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.878** (min 0.626, n = 34)
 | HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh | 0.5072 m³ | 0.5072 | -0.0% | 1.000 | ±5% | met |
 | HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat) | 434.5 N | 374.8 | +15.9% | 0.842 |  | — |
 | HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_free` | 428 N | 395.5 | +8.2% | 0.918 | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_free` | 1.161 deg | 1.36 | -0.199 | 0.855 |  | — |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_free` | 1.161 deg | 1.36 | -0.199 |  |  | — |
 | HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_lcg2589` | 435.6 N | 412.1 | +5.7% | 0.943 | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_lcg2589` | -0.04607 deg | 0.1709 | -0.217 | 0.786 |  | — |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_lcg2589` | -0.04607 deg | 0.1709 | -0.217 |  |  | — |
 | HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_fwd_T400` | 437.1 N | 410.2 | +6.6% | 0.935 | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_fwd_T400` | -0.05781 deg | 0.1868 | -0.245 | 0.760 |  | — |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_fwd_T400` | -0.05781 deg | 0.1868 | -0.245 |  |  | — |
 | HB-5 demihull rest buoyancy on the 8 cm grid | 2503 N | 2488 | +0.6% | 0.994 | ±1% | met |
-| HB-7 calm free-running trim at 6 m/s | 1.245 deg | 1.36 | -0.115 | 0.916 |  | — |
+| HB-7 calm free-running trim at 6 m/s | 1.245 deg | 1.36 | -0.115 |  |  | — |
 | HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): heave RAO | 1.066 | 1.128 | -5.5% | 0.946 | ±10% | met |
 | HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): pitch RAO | 0.8268 | 0.8197 | +0.9% | 0.991 | ±10% | met |
 | HB-7 bare hull in head waves: added resistance | 248.8 N | 316.2 | -21.3% | 0.790 | ±20% | **miss** |
@@ -438,7 +438,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 M6 clipped-surface quadrature, WLS and wet-to-dry transom. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.922** (min 0.674, n = 23) · E1 max ±5%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.860** (min 0.052, n = 17) · V_verif = 0.972 (n = 6) · E1 max ±5%.
 
 `python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json`
 
@@ -456,11 +456,11 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.922** (min 0.674, n = 23)
 | Southampton NPL 4b C_T ×10³ at Fn = 0.2 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.588 | 7.193 | ±1.921% | +5.5% | 0.945 | ±15% | met |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.25 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.478 | 6.998 | ±1.921% | +6.9% | 0.931 | ±15% | met |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.3 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.505 | 7.74 | ±1.921% | -3.0% | 0.970 | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.3 | Empirical val. | 0.3007 deg | 0.107 | ±0.09434 deg | +0.194 | 0.809 |  | — |
+| Southampton NPL 4b trim at Fn = 0.3 | Empirical val. | 0.3007 deg | 0.107 | ±0.09434 deg | +0.194 | 0.052 |  | — |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.35 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.966 | 7.814 | ±1.921% | +2.0% | 0.980 | ±15% | met |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.4 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.616 | 8.348 | ±1.921% | +3.2% | 0.968 | ±15% | met |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.45 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.639 | 9.28 | ±1.921% | -6.9% | 0.931 | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.45 | Empirical val. | 1.044 deg | 0.989 | ±0.09434 deg | +0.0555 | 0.945 |  | — |
+| Southampton NPL 4b trim at Fn = 0.45 | Empirical val. | 1.044 deg | 0.989 | ±0.09434 deg | +0.0555 | 0.944 |  | — |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.5 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.586 | 9.187 | ±1.921% | -6.5% | 0.935 | ±15% | met |
 | Southampton NPL 4b trim at Fn = 0.5 | Empirical val. | 1.379 deg | 1.717 | ±0.09434 deg | -0.338 | 0.806 |  | — |
 | Southampton NPL 4b C_T ×10³ at Fn = 0.6 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.544 | 7.942 | ±1.921% | -5.0% | 0.950 | ±15% | met |
@@ -488,7 +488,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 9
 
 M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.563** (min 0.000, n = 16) · E1 max ±7.81%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.563** (min 0.000, n = 16) · E1 max ±7.81%.
 
 `python3 scripts/validate_hullwave_cad_seakeeping.py`
 
@@ -515,7 +515,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.563** (min 0.000, n = 16)
 
 Wadlin 1955 submerged foil and 2026 catamaran Hull Vane. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.371** (min 0.000, n = 42).
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.887** (min 0.835, n = 5) · V_verif = 0.976 (n = 4).
 
 `python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
 
@@ -526,43 +526,43 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.371** (min 0.000, n = 42)
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | Code verif. | 0.9072 | 0.9444 | -3.9% | 0.961 | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | Code verif. | 0.8355 | 0.8679 | -3.7% | 0.963 | ±10% | met |
 | Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | Empirical val. | 18.18 N | 21.81 | -16.6% | 0.835 | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.0579 deg | -0.2211 | +0.279 | 0.728 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 1.07 % pts | 5.424 | -4.35 | 0.334 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 1.038 deg | 0.3391 | +0.699 | 0.396 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 2.213 % pts | 11.58 | -9.37 | 0.331 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.553 deg | 0.4229 | +1.13 | 0.189 |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.0579 deg | -0.2211 | +0.279 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 1.07 % pts | 5.424 | -4.35 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 1.038 deg | 0.3391 | +0.699 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 2.213 % pts | 11.58 | -9.37 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.553 deg | 0.4229 | +1.13 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | Empirical val. | 45.33 N | 52.47 | -13.6% | 0.865 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.257 deg | -1.419 | +0.162 | 0.886 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 | 0.071 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.502 deg | -0.07564 | +1.58 | 0.082 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 | 0.000 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.112 deg | 0.196 | +1.92 | 0.042 |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.257 deg | -1.419 | +0.162 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.502 deg | -0.07564 | +1.58 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.112 deg | 0.196 | +1.92 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 65.91 N | 77.74 | -15.2% | 0.849 | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.799 deg | -2.581 | +0.782 | 0.706 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -4.023 % pts | -1.11 | -2.91 | 0.010 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.6 deg | -1.046 | +2.65 | 0.013 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -3.852 % pts | 3.935 | -7.79 | 0.038 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 3.314 deg | -0.6256 | +3.94 | 0.001 |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.799 deg | -2.581 | +0.782 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -4.023 % pts | -1.11 | -2.91 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.6 deg | -1.046 | +2.65 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -3.852 % pts | 3.935 | -7.79 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 3.314 deg | -0.6256 | +3.94 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 79.59 N | 84.83 | -6.2% | 0.938 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.671 deg | -2.149 | +0.478 | 0.781 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 10.96 % pts | 5.222 | +5.74 | 0.200 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 0.7595 deg | -0.5626 | +1.32 | 0.133 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 16.82 % pts | 9.249 | +7.57 | 0.326 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.97 deg | 0.09444 | +2.88 | 0.006 |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.671 deg | -2.149 | +0.478 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 10.96 % pts | 5.222 | +5.74 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 0.7595 deg | -0.5626 | +1.32 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 16.82 % pts | 9.249 | +7.57 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.97 deg | 0.09444 | +2.88 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | Empirical val. | 88.26 N | 93.02 | -5.1% | 0.949 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.641 deg | -1.904 | +0.263 | 0.863 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 13.34 % pts | 3.007 | +10.3 | 0.002 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 0.6791 deg | -0.265 | +0.944 | 0.263 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 20.02 % pts | 14.38 | +5.64 | 0.627 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.013 deg | 0.4333 | +2.58 | 0.011 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -22.06 % pts | -7.799 | -14.3 | 0.050 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -21.35 % pts | -7.085 | -14.3 | 0.035 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 | 0.071 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -19.45 % pts | -6.588 | -12.9 | 0.039 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -22.25 % pts | -3.278 | -19 | 0.000 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -21.37 % pts | -3.654 | -17.7 | 0.000 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 | 0.000 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -19.35 % pts | -2.247 | -17.1 | 0.000 |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.641 deg | -1.904 | +0.263 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 13.34 % pts | 3.007 | +10.3 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 0.6791 deg | -0.265 | +0.944 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 20.02 % pts | 14.38 | +5.64 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.013 deg | 0.4333 | +2.58 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -22.06 % pts | -7.799 | -14.3 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -21.35 % pts | -7.085 | -14.3 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -19.45 % pts | -6.588 | -12.9 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -22.25 % pts | -3.278 | -19 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -21.37 % pts | -3.654 | -17.7 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -19.35 % pts | -2.247 | -17.1 |  |  | — |
 
 ### roll_hulme
 
@@ -592,7 +592,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 7
 
 JBC Case 1.5a self-propulsion point and actuator disk. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.996** (min 0.995, n = 2) · E1 max ±1.803%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.996** (min 0.995, n = 2) · E1 max ±1.803%.
 
 `python3 scripts/validate_self_propulsion.py --bench-gpu`
 
@@ -607,7 +607,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.996** (min 0.995, n = 2) 
 
 6-DOF strip theory vs Journée Wigley IV and ITTC S-175. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.769** (min 0.342, n = 30) · E1 max ±10%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.743** (min 0.342, n = 27) · V_verif = 0.999 (n = 3) · E1 max ±10%.
 
 `python3 scripts/validate_seakeeping_strip.py --bench-gpu`
 
@@ -753,7 +753,7 @@ No structured results yet; this suite is tracked by its exit code only.
 
 U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.610** (min 0.000, n = 58) · E1 max ±11.01%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.506** (min 0.000, n = 45) · V_verif = 0.943 (n = 7) · E1 max ±11.01%.
 
 `python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json`
 
@@ -786,7 +786,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 | Case | V&V | Reference | E1 (±) | Target | LES | SA | SST |
 |---|---|---:|---:|---:|---:|---:|---:|
-| NACA 0012 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0 |  |  | 0 (+0, V=1.000) | 0 (+0, V=1.000) | 0 (+0, V=1.000) |
+| NACA 0012 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0 |  |  | 0 (+0) | 0 (+0) | 0 (+0) |
 | NACA 0012 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 | ±2.5% | ±15% | **0.00937 (+51.1%, V=0.529)** | **0.00956 (+54.2%, V=0.506)** | **0.00918 (+48.1%, V=0.553)** |
 | NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00263 | 0.00281 | 0.00241 |
 | NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00674 | 0.00675 | 0.00677 |
@@ -798,7 +798,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 | NACA 0012 section C_D at α = 8°, 48 cells per chord | Empirical val. | 0.0085 | ±2.5% | ±15% | **0.05871 (+590.7%, V=0.000)** | **0.06167 (+625.5%, V=0.000)** | **0.06028 (+609.2%, V=0.000)** |
 | NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord | Empirical val. |  |  |  | 0.05249 | 0.05541 | 0.05398 |
 | NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord | Empirical val. |  |  |  | 0.00622 | 0.00627 | 0.0063 |
-| NACA 2412 section C_L at α = -2°, 48 cells per chord | Empirical val. | 0.05 |  |  | 0.05391 (+0.00391, V=0.996) | 0.05177 (+0.00177, V=0.998) | 0.05086 (+0.00086, V=0.999) |
+| NACA 2412 section C_L at α = -2°, 48 cells per chord | Empirical val. | 0.05 |  |  | 0.05391 (+0.00391) | 0.05177 (+0.00177) | 0.05086 (+0.00086) |
 | NACA 2412 section C_D at α = -2°, 48 cells per chord | Empirical val. | 0.006 |  | ±15% | **0.01701 (+183.5%, V=0.050)** | **0.01722 (+187.0%, V=0.046)** | **0.01687 (+181.2%, V=0.052)** |
 | NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord | Empirical val. |  |  |  | 0.01039 | 0.01058 | 0.0102 |
 | NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord | Empirical val. |  |  |  | 0.00662 | 0.00664 | 0.00667 |
@@ -819,7 +819,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.796** (min 0.440, n = 10) · E1 max ±2.915%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.665** (min 0.440, n = 6) · V_verif = 0.991 (n = 4) · E1 max ±2.915%.
 
 `python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json`
 
@@ -869,7 +869,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.851** (min 0.048, n = 131) · E1 max ±7.81%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.845** (min 0.048, n = 118) · V_verif = 0.936 (n = 12) · E1 max ±7.81%.
 
 `python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json`
 
@@ -907,7 +907,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.851** (min 0.048, n = 131
 | ITTC S-175 heave RAO, λ/L = 1.5 | Empirical val. | 1.58 | 1.1 |  | +43.6% | 0.590 | ±10% | **miss** |
 | ITTC S-175 pitch RAO, λ/L = 1.5 | Empirical val. | 1.357 | 1.15 |  | +18.0% | 0.822 | ±10% | **miss** |
 | Fridsma A smooth-water R/Δ, V/√L = 4, free to trim | Empirical val. | 0.179 | 0.158 |  | +13.3% | 0.868 | ±15% | met |
-| Fridsma A smooth-water trim | Empirical val. | 1.394 deg | 4 |  | -2.61 | 0.427 |  | — |
+| Fridsma A smooth-water trim | Empirical val. | 1.394 deg | 4 |  | -2.61 |  |  | — |
 | Fridsma A heave RAO, λ/L = 2 | Empirical val. | 0.7818 | 0.84 |  | -6.9% | 0.931 | ±10% | met |
 | Fridsma A pitch RAO, λ/L = 2 | Empirical val. | 0.7737 | 0.79 |  | -2.1% | 0.979 | ±10% | met |
 | Fridsma A resistance in waves R_w/Δ, λ/L = 2 | Empirical val. | 0.1781 | 0.184 |  | -3.2% | 0.968 | ±15% | met |
@@ -950,7 +950,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.809** (min 0.238, n = 57) · E1 max ±5.315%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.839** (min 0.238, n = 50) · V_verif = 0.989 (n = 2) · E1 max ±5.315%.
 
 `python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json`
 
@@ -991,15 +991,15 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.809** (min 0.238, n = 57)
 | ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.262 | 0.6309 | ±4.301% | +100.0% | 0.238 | ±10% | **miss** |
 | ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.157 | 0.6961 | ±4.301% | +66.3% | 0.420 | ±10% | **miss** |
 | DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1026 | 0.074 |  | +38.7% | 0.631 | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): trim | Empirical val. | 2.229 deg | 2.029 |  | +0.2 | 0.902 |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): trim | Empirical val. | 2.229 deg | 2.029 |  | +0.2 |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09878 | 0.108 |  | -8.5% | 0.915 | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): trim | Empirical val. | 0.8595 deg | 3.437 |  | -2.58 | 0.365 |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): trim | Empirical val. | 0.8595 deg | 3.437 |  | -2.58 |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.12 | 0.12 |  | +0.0% | 1.000 | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): trim | Empirical val. | 0.6517 deg | 3.935 |  | -3.28 | 0.317 |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): trim | Empirical val. | 0.6517 deg | 3.935 |  | -3.28 |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1518 | 0.132 |  | +15.02% | 0.851 | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): trim | Empirical val. | 0.902 deg | 6.777 |  | -5.87 | 0.300 |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): trim | Empirical val. | 0.902 deg | 6.777 |  | -5.87 |  |  | — |
 | DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.166 | 0.136 |  | +22.0% | 0.783 | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): trim | Empirical val. | 1.009 deg | 6.537 |  | -5.53 | 0.311 |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): trim | Empirical val. | 1.009 deg | 6.537 |  | -5.53 |  |  | — |
 | USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet) | Code verif. | 43.2 N |  |  |  |  |  | — |
 
 One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
@@ -1015,7 +1015,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep water. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.878** (min 0.684, n = 15).
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.870** (min 0.684, n = 14) · V_verif = 1.000 (n = 1).
 
 `python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json`
 
@@ -1045,7 +1045,7 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits. *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.901** (min 0.792, n = 5).
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.901** (min 0.792, n = 5).
 
 `python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json`
 
@@ -1241,7 +1241,7 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.984** (min 0.966, n = 5) 
 
 Input UQ LHS ensembles & @grad sensitivity ranking against E1 (JBC self-propulsion, Journée Wigley IV strip). *(Primary category: **Empirical validation**)*
 
-Validation metric & error tuple `(E4, E1, V)`: V = **0.815** (min 0.543, n = 5) · E1 max ±10%.
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.815** (min 0.543, n = 5) · E1 max ±10%.
 
 `python3 scripts/vv_uq_ensemble.py --backend metal --samples 64 --json-out validation/results/scorecard/raw/uq_ensemble.json`
 

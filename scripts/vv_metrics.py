@@ -143,10 +143,10 @@ def _betainc(a: float, b: float, x: float) -> float:
 
 def student_t_cdf(t: float, df: int | float) -> float:
     """Cumulative distribution function of Student's t distribution with `df` degrees of freedom."""
-    if math.isinf(df):
+    if isinstance(df, bool) or not isinstance(df, (int, float)) or math.isnan(df) or df <= 0:
+        raise ValueError(f"df must be > 0 (or +inf), got {df!r}")
+    if math.isinf(df) or df >= 1.0e7:
         return 0.5 * (1.0 + math.erf(t / math.sqrt(2.0)))
-    if df <= 0:
-        raise ValueError(f"df must be > 0, got {df}")
     x = df / (df + t * t)
     ib = _betainc(0.5 * df, 0.5, x)
     return 1.0 - 0.5 * ib if t >= 0.0 else 0.5 * ib
@@ -156,15 +156,17 @@ def student_t_ppf(p: float, df: int | float | None) -> float:
     """Inverse Student-t CDF (quantile) for probability p in (0, 1) and degrees of freedom df.
 
     Passing `df=None` or `df=math.inf` returns the standard normal quantile z_p.
-    Uses exact closed forms for df = 1 and df = 2, and bracketed bisection/Newton for df >= 3
-    (accuracy < 1e-10).
+    Uses exact closed forms for df = 1 and df = 2, normal limit for df >= 1e7, and bracketed
+    bisection for all other positive df (accuracy < 1e-10).
     """
     if not (0.0 < p < 1.0):
         raise ValueError(f"p must lie in (0, 1), got {p}")
-    if df is None or math.isinf(df):
+    if df is None:
         return _norm_ppf(p)
-    if df <= 0:
-        raise ValueError(f"df must be > 0, got {df}")
+    if isinstance(df, bool) or not isinstance(df, (int, float)) or math.isnan(df) or df <= 0:
+        raise ValueError(f"df must be > 0 (or +inf / None), got {df!r}")
+    if math.isinf(df) or df >= 1.0e7:
+        return _norm_ppf(p)
     if p == 0.5:
         return 0.0
     if p < 0.5:
@@ -393,12 +395,18 @@ def metric_student_t(
     sc = _resolve_scales(yr, scales, scale_mode)
     terms: list[float] = []
     for a, b, sig, bi, nr, s in zip(ys, yr, stds, biases, n_reps, sc):
-        if nr is None or (isinstance(nr, float) and math.isinf(nr)):
+        if nr is None:
+            if sig > 0.0:
+                raise ValueError("n_replicates is required when std_exp > 0 (pass math.inf for asymptotic N -> inf)")
+            ci_rand = 0.0
+        elif isinstance(nr, float) and math.isinf(nr):
+            if nr < 0.0:
+                raise ValueError(f"n_replicates must be >= 2 or +inf, got {nr!r}")
             ci_rand = 0.0
         else:
-            if isinstance(nr, bool) or nr < 2:
-                raise ValueError(f"n_replicates must be >= 2 (or inf/None), got {nr!r}")
-            t_crit = student_t_ppf(p_tail, int(nr) - 1)
+            if isinstance(nr, bool) or not isinstance(nr, int) or nr < 2:
+                raise ValueError(f"n_replicates must be an integer >= 2 (or +inf), got {nr!r}")
+            t_crit = student_t_ppf(p_tail, nr - 1)
             ci_rand = t_crit * sig / math.sqrt(float(nr))
         u_exp = math.hypot(ci_rand, bi)
         terms.append(math.tanh((abs(a - b) + u_exp) / s))
@@ -491,7 +499,7 @@ def dft_amplitude_spectrum(
     centered = [v - mean_x for v in xs]
 
     if window == "hann":
-        w = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n - 1))) for i in range(n)]
+        w = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / n)) for i in range(n)]
         coherent_gain = sum(w) / n
         power_norm = sum(wi * wi for wi in w) / n
     elif window == "rect":
@@ -561,21 +569,24 @@ def spectral_validation_metric(
     ar_band = [amp_r[i] for i in idxs]
     ps_band = [psd_s[i] for i in idxs]
     pr_band = [psd_r[i] for i in idxs]
+    df = freqs[1] - freqs[0]
 
-    # Phase-invariant curve-integrated amplitude-spectrum metric (Eq. 18, max-abs guarded scale)
-    v_amp = metric_curve(f_band, as_band, ar_band, scale_mode="max_abs")
+    # Phase-invariant, sampling-rate-invariant spectral L1 amplitude metric (unaffected by empty Nyquist bins)
+    amp_l1_err = sum(abs(a - b) for a, b in zip(as_band, ar_band))
+    amp_l1_ref = sum(abs(b) for b in ar_band)
+    v_amp = max(0.0, min(1.0, 1.0 - math.tanh(amp_l1_err / safe_scale(amp_l1_ref))))
 
-    # Spectral zeroth moment m0 = integral S(f) df (total AC modal variance)
-    m0_sim = _trapz(f_band, ps_band)
-    m0_ref = _trapz(f_band, pr_band)
-    v_energy = 1.0 - math.tanh(abs(m0_sim - m0_ref) / safe_scale(m0_ref))
+    # Spectral zeroth moment m0 = sum_k S(f_k) * df (exact discrete Parseval conservation at all bins incl. k=1)
+    m0_sim = sum(ps_band) * df
+    m0_ref = sum(pr_band) * df
+    v_energy = max(0.0, min(1.0, 1.0 - math.tanh(abs(m0_sim - m0_ref) / safe_scale(m0_ref))))
 
     # Dominant frequency agreement (peak of amplitude spectrum)
     idx_ps = max(range(len(as_band)), key=lambda i: as_band[i])
     idx_pr = max(range(len(ar_band)), key=lambda i: ar_band[i])
     f_peak_sim = f_band[idx_ps]
     f_peak_ref = f_band[idx_pr]
-    v_freq = 1.0 - math.tanh(abs(f_peak_sim - f_peak_ref) / safe_scale(f_peak_ref))
+    v_freq = max(0.0, min(1.0, 1.0 - math.tanh(abs(f_peak_sim - f_peak_ref) / safe_scale(f_peak_ref))))
 
     v_spectral = max(0.0, min(1.0, 0.5 * v_amp + 0.3 * v_energy + 0.2 * v_freq))
     return {
@@ -594,28 +605,38 @@ def rao_curve_validation_metric(
     x_axis: Sequence[float],
     rao_sim: Sequence[float],
     rao_ref: Sequence[float],
-    e1_rel: float | None = None,
-    n_replicates: int | None = None,
+    *,
+    random_rel: float | None = None,
+    bias_rel: float | None = None,
+    n_replicates: int | float | None = None,
     confidence: float = 0.95,
 ) -> dict[str, float]:
-    """Frequency-domain RAO transfer-function curve validation metric (Eq. 18 & optional Eq. 22)."""
+    """Frequency-domain RAO transfer-function curve validation metric (Eq. 18 & optional Eq. 22).
+
+    Separates `random_rel` (1-sigma relative repeatability SD, shrunk by Student-t / sqrt(N))
+    from `bias_rel` (relative systematic bias, never shrunk by N) to match the
+    `experimental_uncertainty` schema.
+    """
     v_eq18 = metric_curve(x_axis, rao_sim, rao_ref, scale_mode="pointwise_guarded")
     out: dict[str, float] = {"v_eq18": v_eq18}
-    if e1_rel is not None and e1_rel >= 0.0:
-        if n_replicates is not None and n_replicates >= 2:
-            # Convert 95% relative E1 back to approx 1-sigma SD for finite-sample Student-t Eq. 22
-            z95 = _norm_ppf(0.5 * (1.0 + confidence))
-            std_exp = [abs(float(r)) * float(e1_rel) / z95 for r in rao_ref]
-            out["v_eq22"] = metric_student_t(
-                rao_sim, rao_ref, std_exp=std_exp, n_replicates=n_replicates,
-                confidence=confidence, x=x_axis,
-            )
-        else:
-            bias_exp = [abs(float(r)) * float(e1_rel) for r in rao_ref]
-            out["v_eq22"] = metric_student_t(
-                rao_sim, rao_ref, std_exp=0.0, n_replicates=None,
-                confidence=confidence, bias_exp=bias_exp, x=x_axis,
-            )
+    if random_rel is not None or bias_rel is not None:
+        r_rel = 0.0 if random_rel is None else float(random_rel)
+        b_rel = 0.0 if bias_rel is None else float(bias_rel)
+        if not (math.isfinite(r_rel) and r_rel >= 0.0):
+            raise ValueError(f"random_rel must be finite >= 0, got {random_rel!r}")
+        if not (math.isfinite(b_rel) and b_rel >= 0.0):
+            raise ValueError(f"bias_rel must be finite >= 0, got {bias_rel!r}")
+        std_exp = [abs(float(r)) * r_rel for r in rao_ref]
+        bias_exp = [abs(float(r)) * b_rel for r in rao_ref]
+        out["v_eq22"] = metric_student_t(
+            rao_sim,
+            rao_ref,
+            std_exp=std_exp,
+            n_replicates=n_replicates,
+            confidence=confidence,
+            bias_exp=bias_exp,
+            x=x_axis,
+        )
     return out
 
 
@@ -626,9 +647,13 @@ def rao_curve_validation_metric(
 def check_validation_metric(check: dict[str, Any]) -> float | None:
     """Compute scalar Oberkampf & Trucano Eq. (16) continuous metric V in [0, 1] for one scorecard check.
 
-    Defined for checks with a measured-vs-reference discrepancy (`kind` in `{"rel", "abs"}`
-    with a finite `error`). Bound-only diagnostics (`kind == "bound"` without a reference)
-    return `None`.
+    Defined for:
+      - `kind == "rel"` with a finite signed relative `error`: `1 - tanh(|error|)`.
+      - `kind == "abs"` with a finite `error` AND an explicit physical characteristic scale
+        (`target` or `e1_uncert` > 0): `1 - tanh(|error| / max(|reference|, scale))`.
+        Unscaled `abs` `info` checks without a characteristic scale return `None` so an
+        arbitrary unit-dependent floor cannot inflate small-magnitude checks toward 1.0.
+      - Bound-only diagnostics (`kind == "bound"`) return `None`.
     """
     kind = check.get("kind")
     err = check.get("error")
@@ -640,8 +665,13 @@ def check_validation_metric(check: dict[str, Any]) -> float | None:
         ref = check.get("reference")
         ref_abs = abs(float(ref)) if isinstance(ref, (int, float)) and not isinstance(ref, bool) and math.isfinite(ref) else 0.0
         target = check.get("target")
-        tgt_abs = abs(float(target)) if isinstance(target, (int, float)) and not isinstance(target, bool) and math.isfinite(target) else 0.0
-        scale = max(ref_abs, tgt_abs, 1.0)
+        tgt_abs = abs(float(target)) if isinstance(target, (int, float)) and not isinstance(target, bool) and math.isfinite(target) and target > 0 else 0.0
+        e1 = check.get("e1_uncert")
+        e1_abs = abs(float(e1)) if isinstance(e1, (int, float)) and not isinstance(e1, bool) and math.isfinite(e1) and e1 > 0 else 0.0
+        phys_scale = max(tgt_abs, e1_abs)
+        if phys_scale <= 0.0:
+            return None
+        scale = max(ref_abs, phys_scale)
         return max(0.0, min(1.0, 1.0 - math.tanh(abs(float(err)) / scale)))
     return None
 
@@ -656,6 +686,7 @@ def suite_validation_summary(checks: Sequence[dict[str, Any]]) -> dict[str, Any]
     """Aggregate continuous V and 3-part (E4, E1, V) error/uncertainty summary for a suite."""
     all_v: list[float] = []
     emp_v: list[float] = []
+    verif_v: list[float] = []
     e1_rels: list[float] = []
     e4_rels: list[float] = []
 
@@ -663,17 +694,19 @@ def suite_validation_summary(checks: Sequence[dict[str, Any]]) -> dict[str, Any]
         vm = c.get("v_metric")
         if vm is None:
             vm = check_validation_metric(c)
-        if isinstance(vm, (int, float)) and math.isfinite(vm):
+        if isinstance(vm, (int, float)) and not isinstance(vm, bool) and math.isfinite(vm):
             all_v.append(float(vm))
             if c.get("vv") == "empirical_validation":
                 emp_v.append(float(vm))
+            else:
+                verif_v.append(float(vm))
         if c.get("kind") == "rel":
             e1 = c.get("e1_uncert")
-            if isinstance(e1, (int, float)) and math.isfinite(e1):
+            if isinstance(e1, (int, float)) and not isinstance(e1, bool) and math.isfinite(e1):
                 e1_rels.append(abs(float(e1)))
             for k in ("e4_gci", "e4_shift_spread"):
                 e4 = c.get(k)
-                if isinstance(e4, (int, float)) and math.isfinite(e4):
+                if isinstance(e4, (int, float)) and not isinstance(e4, bool) and math.isfinite(e4):
                     e4_rels.append(abs(float(e4)))
 
     out: dict[str, Any] = {"n_v": len(all_v)}
@@ -684,6 +717,9 @@ def suite_validation_summary(checks: Sequence[dict[str, Any]]) -> dict[str, Any]
         out["n_emp_v"] = len(emp_v)
         out["v_emp_mean"] = _round6(sum(emp_v) / len(emp_v))
         out["v_emp_min"] = _round6(min(emp_v))
+    if verif_v:
+        out["n_verif_v"] = len(verif_v)
+        out["v_verif_mean"] = _round6(sum(verif_v) / len(verif_v))
     if e1_rels:
         out["e1_max_rel"] = _round6(max(e1_rels))
     if e4_rels:

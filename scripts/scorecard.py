@@ -27,6 +27,7 @@ import datetime as dt
 import glob
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -749,7 +750,7 @@ def summarize(suites: list[dict]) -> dict:
                 vm = c.get("v_metric")
                 if vm is None:
                     vm = vvm.check_validation_metric(c)
-                if isinstance(vm, (int, float)):
+                if isinstance(vm, (int, float)) and not isinstance(vm, bool) and math.isfinite(vm):
                     val_v_all.append(float(vm))
                     val_v_by_solver.setdefault(solver, []).append(float(vm))
                     split_v = c.get("val_split") or s.get("val_split", "")
@@ -1210,7 +1211,9 @@ def render(card: dict) -> str:
     add(
         "Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, "
         "separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** "
-        "(used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md))."
+        "(used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)). "
+        "`Mean V (n)` averages continuous Eq. (16) $V$ across all measured-vs-reference empirical checks with a physical scale "
+        "(excluding bound-only diagnostics and unscaled absolute `info` rows; multi-variant closures contribute one row per pipeline)."
     )
     add("")
     val = summary["validation"]
@@ -1218,7 +1221,7 @@ def render(card: dict) -> str:
     by_sp = val.get("by_split", {})
     v_meta = val.get("v_metric", {})
     v_by_solver = v_meta.get("by_solver", {})
-    add("| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V |")
+    add("| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V (n) |")
     add("|---|---:|---:|---:|---:|")
     for solver in reg.SOLVER_TITLE:
         cell = val["by_solver"].get(solver)
@@ -1227,13 +1230,14 @@ def render(card: dict) -> str:
         scells = by_ss.get(solver, {})
         b_str = f"{scells[reg.SPLIT_BLIND]['met']} / {scells[reg.SPLIT_BLIND]['total']}" if reg.SPLIT_BLIND in scells else ""
         c_str = f"{scells[reg.SPLIT_CALIBRATION]['met']} / {scells[reg.SPLIT_CALIBRATION]['total']}" if reg.SPLIT_CALIBRATION in scells else ""
-        vs_mean = (v_by_solver.get(solver) or {}).get("mean")
-        v_str = f"{vs_mean:.3f}" if vs_mean is not None else ""
+        vs_info = v_by_solver.get(solver) or {}
+        vs_mean = vs_info.get("mean")
+        v_str = f"{vs_mean:.3f} ({vs_info['n']})" if vs_mean is not None else ""
         add(f"| {reg.SOLVER_TITLE[solver]} | {b_str} | {c_str} | {cell['met']} / {cell['total']} | {v_str} |")
     bt = by_sp.get(reg.SPLIT_BLIND, {"met": 0, "total": 0})
     ct = by_sp.get(reg.SPLIT_CALIBRATION, {"met": 0, "total": 0})
     v_all_mean = v_meta.get("mean")
-    v_all_str = f"**{v_all_mean:.3f}**" if v_all_mean is not None else ""
+    v_all_str = f"**{v_all_mean:.3f} ({v_meta['n']})**" if v_all_mean is not None else ""
     add(
         f"| **All empirical validation** | **{bt['met']} / {bt['total']}** | **{ct['met']} / {ct['total']}** | "
         f"**{val['total']['met']} / {val['total']['total']}** | {v_all_str} |"
@@ -1275,7 +1279,8 @@ def render(card: dict) -> str:
     add(
         "`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. "
         "`scorecard.py stale` compares content, not commits, so it stays correct either way. "
-        "`Regression log pass / fail` reflects runner stability checks; `Targets met` reflects accuracy goals."
+        "`Regression log pass / fail` reflects runner stability checks; `Qualification gates` reflects binary accuracy goals; "
+        "`Mean V` reports the empirical-only continuous metric for empirical validation suites and the verification metric for verification suites."
     )
     add("")
     add("| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |")
@@ -1291,7 +1296,8 @@ def render(card: dict) -> str:
         lines = s.get("status_lines") or {}
         line_cell = f"{lines.get('pass', 0)} / {lines.get('fail', 0)}" if lines.get("pass") or lines.get("fail") else ""
         vv_cell = reg.VV_SHORT.get(s.get("vv", reg.VV_CODE), "")
-        vm_s = (s.get("validation_metrics") or {}).get("v_mean")
+        vm_d = s.get("validation_metrics") or {}
+        vm_s = vm_d.get("v_emp_mean") if s.get("vv") == reg.VV_VALIDATION and vm_d.get("v_emp_mean") is not None else vm_d.get("v_mean")
         v_cell = f"{vm_s:.3f}" if vm_s is not None else ""
         add(f"| [{s['id']}](#{s['id']}) | {vv_cell} | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {v_cell} | {when} |")
     add("")
@@ -1357,7 +1363,12 @@ def render(card: dict) -> str:
         add("")
         vm = s.get("validation_metrics") or {}
         if vm.get("v_mean") is not None:
-            tuple_parts = [f"V = **{vm['v_mean']:.3f}** (min {vm['v_min']:.3f}, n = {vm['n_v']})"]
+            if s.get("vv") == reg.VV_VALIDATION and vm.get("v_emp_mean") is not None:
+                tuple_parts = [f"V_emp = **{vm['v_emp_mean']:.3f}** (min {vm['v_emp_min']:.3f}, n = {vm['n_emp_v']})"]
+                if vm.get("v_verif_mean") is not None:
+                    tuple_parts.append(f"V_verif = {vm['v_verif_mean']:.3f} (n = {vm['n_verif_v']})")
+            else:
+                tuple_parts = [f"V = **{vm['v_mean']:.3f}** (min {vm['v_min']:.3f}, n = {vm['n_v']})"]
             if vm.get("e1_max_rel") is not None:
                 tuple_parts.append(f"E1 max ±{_num(100 * vm['e1_max_rel'])}%")
             if vm.get("e4_max_rel") is not None:
@@ -1639,8 +1650,11 @@ def cmd_diff(args) -> int:
         if o and o["run"]["status"] != n["run"]["status"]:
             print(f"  suite {sid}: {o['run']['status']} -> {n['run']['status']}")
         if o and not args.flips_only:
-            vo_s = (o.get("validation_metrics") or vvm.suite_validation_summary(o.get("checks") or [])).get("v_mean")
-            vn_s = (n.get("validation_metrics") or vvm.suite_validation_summary(n.get("checks") or [])).get("v_mean")
+            om = o.get("validation_metrics") or vvm.suite_validation_summary(o.get("checks") or [])
+            nm = n.get("validation_metrics") or vvm.suite_validation_summary(n.get("checks") or [])
+            is_emp = n.get("vv") == reg.VV_VALIDATION
+            vo_s = om.get("v_emp_mean") if is_emp and om.get("v_emp_mean") is not None else om.get("v_mean")
+            vn_s = nm.get("v_emp_mean") if is_emp and nm.get("v_emp_mean") is not None else nm.get("v_mean")
             if vo_s is not None and vn_s is not None and abs(vn_s - vo_s) >= min_v_move:
                 print(f"  suite {sid} V: {vo_s:.3f} -> {vn_s:.3f} ({vn_s - vo_s:+.3f})")
     return 0
