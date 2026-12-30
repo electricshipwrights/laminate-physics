@@ -1,18 +1,18 @@
 {
- "schema": 3,
+ "schema": 4,
  "summary": {
   "targets": {
    "efd": {
     "met": 199,
-    "total": 372
+    "total": 356
    },
    "analytic": {
     "met": 116,
     "total": 126
    },
    "cross-code": {
-    "met": 29,
-    "total": 43
+    "met": 28,
+    "total": 42
    }
   },
   "targets_by_solver": {
@@ -24,16 +24,6 @@
     "cross-code": {
      "met": 3,
      "total": 3
-    }
-   },
-   "kochin": {
-    "efd": {
-     "met": 0,
-     "total": 16
-    },
-    "cross-code": {
-     "met": 1,
-     "total": 1
     }
    },
    "hullwave": {
@@ -113,8 +103,8 @@
   },
   "targets_by_vv": {
    "code_verification": {
-    "met": 122,
-    "total": 146
+    "met": 121,
+    "total": 145
    },
    "solution_verification": {
     "met": 23,
@@ -122,7 +112,7 @@
    },
    "empirical_validation": {
     "met": 199,
-    "total": 372
+    "total": 356
    }
   },
   "targets_by_vv_and_solver": {
@@ -134,16 +124,6 @@
     "code_verification": {
      "met": 3,
      "total": 3
-    }
-   },
-   "kochin": {
-    "empirical_validation": {
-     "met": 0,
-     "total": 16
-    },
-    "code_verification": {
-     "met": 1,
-     "total": 1
     }
    },
    "hullwave": {
@@ -236,8 +216,8 @@
      "total": 103
     },
     "code_cross": {
-     "met": 29,
-     "total": 43
+     "met": 28,
+     "total": 42
     },
     "solution": {
      "met": 23,
@@ -249,12 +229,6 @@
      "code_cross": {
       "met": 3,
       "total": 3
-     }
-    },
-    "kochin": {
-     "code_cross": {
-      "met": 1,
-      "total": 1
      }
     },
     "hullwave": {
@@ -336,16 +310,12 @@
   "validation": {
    "total": {
     "met": 199,
-    "total": 372
+    "total": 356
    },
    "by_solver": {
     "hydro": {
      "met": 6,
      "total": 6
-    },
-    "kochin": {
-     "met": 0,
-     "total": 16
     },
     "hullwave": {
      "met": 64,
@@ -368,14 +338,32 @@
      "total": 68
     }
    },
+   "by_tier": {
+    "unit": {
+     "met": 1,
+     "total": 37
+    },
+    "benchmark": {
+     "met": 196,
+     "total": 315
+    },
+    "subsystem": {
+     "met": 2,
+     "total": 4
+    },
+    "system": {
+     "met": 0,
+     "total": 0
+    }
+   },
    "by_split": {
     "blind_validation": {
      "met": 82,
-     "total": 170
+     "total": 164
     },
     "calibration_dev": {
      "met": 117,
-     "total": 202
+     "total": 192
     }
    },
    "by_solver_split": {
@@ -383,16 +371,6 @@
      "blind_validation": {
       "met": 6,
       "total": 6
-     }
-    },
-    "kochin": {
-     "blind_validation": {
-      "met": 0,
-      "total": 6
-     },
-     "calibration_dev": {
-      "met": 0,
-      "total": 10
      }
     },
     "hullwave": {
@@ -440,7 +418,7 @@
    }
   },
   "suites": {
-   "ok": 42,
+   "ok": 41,
    "failed": 1,
    "timeout": 0,
    "skipped": 0,
@@ -448,7 +426,7 @@
   },
   "suites_by_vv": {
    "code_verification": {
-    "ok": 25,
+    "ok": 24,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -468,13 +446,43 @@
     "skipped": 0,
     "not_run": 0
    }
+  },
+  "suites_by_val_tier": {
+   "unit": {
+    "ok": 2,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "benchmark": {
+    "ok": 11,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "subsystem": {
+    "ok": 3,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   },
+   "system": {
+    "ok": 0,
+    "failed": 0,
+    "timeout": 0,
+    "skipped": 0,
+    "not_run": 0
+   }
   }
  },
  "suites": [
   {
    "id": "m1",
-   "title": "M1 analytic, hydrostatics, Kochin and AD gates",
-   "solver": "kochin",
+   "title": "M1 analytic panel and hydrostatics gates",
+   "solver": "froude",
    "vv": "code_verification",
    "script": "scripts/run_validation.py",
    "run": {
@@ -498,38 +506,18 @@
    "checks": []
   },
   {
-   "id": "kelvin_wake",
-   "title": "Kelvin wake elevation vs stationary phase and Green's function",
-   "solver": "kochin",
-   "vv": "code_verification",
-   "script": "scripts/validate_kelvin_wake.py",
-   "run": {
-    "status": "ok",
-    "started_utc": "2026-12-27T16:26:08Z",
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
-    "sources_dirty": false,
-    "sources_digest": "22527d00d754417e0013",
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "lam_bin_pinned": true,
-    "wall_s": 9.1,
-    "exit_code": 0,
-    "command": "python3 scripts/validate_kelvin_wake.py",
-    "host": "Apple M4 Max"
-   },
-   "status_lines": {
-    "pass": 6,
-    "fail": 0,
-    "failing": []
-   },
-   "checks": []
-  },
-  {
    "id": "lit_potential",
-   "title": "Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks",
+   "title": "Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks",
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_suite.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T15:29:23Z",
@@ -564,7 +552,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.s175.vol",
@@ -597,7 +586,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.vol",
@@ -614,7 +604,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb",
@@ -628,7 +619,8 @@
      "error": -0.000328367,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel10",
@@ -642,7 +634,8 @@
      "error": -0.000166913,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel20",
@@ -656,7 +649,8 @@
      "error": 2.35944e-06,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs01.lcb_heel30",
@@ -670,7 +664,8 @@
      "error": 0.000190392,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.vol",
@@ -687,7 +682,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb",
@@ -701,7 +697,8 @@
      "error": -1.71438e-05,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel10",
@@ -715,7 +712,8 @@
      "error": 0.000144031,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel20",
@@ -729,7 +727,8 @@
      "error": 0.000311254,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs16.lcb_heel30",
@@ -743,7 +742,8 @@
      "error": 0.000655138,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.vol",
@@ -760,7 +760,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb",
@@ -774,7 +775,8 @@
      "error": -0.000521685,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel10",
@@ -788,7 +790,8 @@
      "error": -0.000359665,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel20",
@@ -802,7 +805,8 @@
      "error": -0.000191466,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs19.lcb_heel30",
@@ -816,7 +820,8 @@
      "error": -6.88678e-06,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.vol",
@@ -833,7 +838,8 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb",
@@ -847,7 +853,8 @@
      "error": -0.000220586,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel10",
@@ -861,7 +868,8 @@
      "error": -5.96495e-05,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel20",
@@ -875,7 +883,8 @@
      "error": 0.000270966,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hydro.dsyhs20.lcb_heel30",
@@ -889,403 +898,8 @@
      "error": 0.000308025,
      "units": "m",
      "solver": "hydro",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.series60.ct.fn0220",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.22 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.42409,
-     "reference": 3.367,
-     "error": 0.610956,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
      "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0250",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 6.09442,
-     "reference": 3.4,
-     "error": 0.792475,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0280",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 10.146,
-     "reference": 4.2481,
-     "error": 1.38835,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0300",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.3 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 9.30186,
-     "reference": 4.7948,
-     "error": 0.93999,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0320",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.32 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.00822,
-     "reference": 4.86227,
-     "error": 0.647011,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.series60.ct.fn0340",
-     "label": "Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.56111,
-     "reference": 4.963,
-     "error": 0.724987,
-     "target": 0.15,
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "blind_validation",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0140",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.14 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 8.21125,
-     "reference": 12.722,
-     "error": -0.354563,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0210",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.21 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 17.2834,
-     "reference": 30.915,
-     "error": -0.440937,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0250",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 23.7776,
-     "reference": 43.659,
-     "error": -0.455378,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0290",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.29 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 31.4183,
-     "reference": 57.938,
-     "error": -0.457726,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0360",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.36 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 49.2553,
-     "reference": 85.628,
-     "error": -0.424775,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0430",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.43 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 91.278,
-     "reference": 136.16,
-     "error": -0.329627,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0530",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.53 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 149.85,
-     "reference": 200.037,
-     "error": -0.250889,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0620",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.62 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 192.143,
-     "reference": 245.542,
-     "error": -0.217475,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0720",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.72 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 233.984,
-     "reference": 296.518,
-     "error": -0.210896,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.athena.rt.fn0830",
-     "label": "R/V Athena 5365 total resistance at Fn = 0.83 (thin-ship C_W + ITTC-57 C_F)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 284.099,
-     "reference": 366.2,
-     "error": -0.224197,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "val_split": "calibration_dev",
-     "op": "<="
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0250",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.25805,
-     "reference": 1.82,
-     "error": 1.88904,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0300",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 13.7043,
-     "reference": 3.76,
-     "error": 2.64477,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0350",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 25.2491,
-     "reference": 7.16,
-     "error": 2.52641,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0400",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 66.0129,
-     "reference": 20.11,
-     "error": 2.28259,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs01.rw.fn0450",
-     "label": "DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 97.2033,
-     "reference": 49.49,
-     "error": 0.964101,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0250",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 5.06214,
-     "reference": 1.43,
-     "error": 2.53996,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0300",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 12.4323,
-     "reference": 2.73,
-     "error": 3.55396,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0350",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 36.473,
-     "reference": 7.19,
-     "error": 4.07274,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0400",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 91.2694,
-     "reference": 25.18,
-     "error": 2.62468,
-     "solver": "kochin",
-     "val_split": "blind_validation"
-    },
-    {
-     "id": "kochin.dsyhs16.rw.fn0450",
-     "label": "DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45",
-     "status": "info",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "rel",
-     "measured": 128.769,
-     "reference": 62.42,
-     "error": 1.06295,
-     "solver": "kochin",
-     "val_split": "blind_validation"
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0250",
@@ -1296,7 +910,8 @@
      "kind": "rel",
      "measured": 0.883116,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0267",
@@ -1307,7 +922,8 @@
      "kind": "rel",
      "measured": 0.918135,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0289",
@@ -1318,7 +934,8 @@
      "kind": "rel",
      "measured": 0.906233,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0316",
@@ -1329,7 +946,8 @@
      "kind": "rel",
      "measured": 0.908081,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0354",
@@ -1340,7 +958,8 @@
      "kind": "rel",
      "measured": 0.90465,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.wigley.profile_r.fn0408",
@@ -1351,7 +970,8 @@
      "kind": "rel",
      "measured": 0.859638,
      "solver": "hullwave",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0250",
@@ -1367,7 +987,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0250",
@@ -1380,7 +1001,8 @@
      "reference": -2.0885,
      "error": 0.397985,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0250",
@@ -1394,7 +1016,8 @@
      "error": -0.0141241,
      "units": "deg",
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0280",
@@ -1410,7 +1033,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0280",
@@ -1423,7 +1047,8 @@
      "reference": -2.7798,
      "error": 0.476768,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0280",
@@ -1437,7 +1062,8 @@
      "error": -0.0301871,
      "units": "deg",
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0316",
@@ -1453,7 +1079,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0316",
@@ -1466,7 +1093,8 @@
      "reference": -3.6083,
      "error": 0.623828,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0316",
@@ -1480,7 +1108,8 @@
      "error": 0.0188699,
      "units": "deg",
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.ct.fn0340",
@@ -1496,7 +1125,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "val_split": "blind_validation",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.sink.fn0340",
@@ -1509,7 +1139,8 @@
      "reference": -4.268,
      "error": 0.779966,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.series60.trim.fn0340",
@@ -1523,7 +1154,8 @@
      "error": 0.0115644,
      "units": "deg",
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0300",
@@ -1536,7 +1168,8 @@
      "reference": 3.76,
      "error": -0.501347,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0350",
@@ -1549,7 +1182,8 @@
      "reference": 7.16,
      "error": 5.53289e-06,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0400",
@@ -1562,7 +1196,8 @@
      "reference": 20.11,
      "error": 0.0279004,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0450",
@@ -1575,7 +1210,8 @@
      "reference": 49.49,
      "error": -0.116288,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.jbc.profile_r",
@@ -1586,7 +1222,8 @@
      "kind": "rel",
      "measured": 0.88599,
      "solver": "hullwave",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "val_tier": "benchmark"
     },
     {
      "id": "hullwave.athena.rt.fn0140",
@@ -1603,6 +1240,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1617,6 +1255,7 @@
      "error": 0.000651409,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1634,6 +1273,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1648,6 +1288,7 @@
      "error": -0.00996922,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1665,6 +1306,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1679,6 +1321,7 @@
      "error": -0.0177136,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1696,6 +1339,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1710,6 +1354,7 @@
      "error": -0.045251,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1727,6 +1372,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1741,6 +1387,7 @@
      "error": 0.0568204,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1758,6 +1405,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1772,6 +1420,7 @@
      "error": 0.416044,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1789,6 +1438,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1803,6 +1453,7 @@
      "error": 0.463641,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1820,6 +1471,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1834,6 +1486,7 @@
      "error": 0.376112,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1851,6 +1504,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1865,6 +1519,7 @@
      "error": 0.354094,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1882,6 +1537,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1896,6 +1552,7 @@
      "error": 0.463818,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1912,6 +1569,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1928,6 +1586,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1944,6 +1603,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1958,6 +1618,7 @@
      "error": 0.312581,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1972,6 +1633,7 @@
      "error": 0.0453824,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -1988,6 +1650,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2002,6 +1665,7 @@
      "error": 0.500549,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2016,6 +1680,7 @@
      "error": -0.488145,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2032,6 +1697,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2046,6 +1712,7 @@
      "error": 1.65667,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2060,6 +1727,7 @@
      "error": -0.565846,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2076,6 +1744,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2090,6 +1759,7 @@
      "error": 1.04846,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2104,6 +1774,7 @@
      "error": -0.564038,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2120,6 +1791,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2134,6 +1806,7 @@
      "error": 2.57447,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2148,6 +1821,7 @@
      "error": -0.184284,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2164,6 +1838,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2178,6 +1853,7 @@
      "error": 0.418534,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2192,6 +1868,7 @@
      "error": 0.111728,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2208,6 +1885,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2222,6 +1900,7 @@
      "error": -0.868063,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2236,6 +1915,7 @@
      "error": -0.745875,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2252,6 +1932,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2266,6 +1947,7 @@
      "error": 0.905649,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2280,6 +1962,7 @@
      "error": -1.07164,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2296,6 +1979,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2310,6 +1994,7 @@
      "error": 1.01093,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2324,6 +2009,7 @@
      "error": -0.724985,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2340,6 +2026,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2354,6 +2041,7 @@
      "error": -0.110271,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2368,6 +2056,7 @@
      "error": -0.485818,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2384,6 +2073,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2398,6 +2088,7 @@
      "error": 0.826753,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2412,6 +2103,7 @@
      "error": 0.177533,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2428,6 +2120,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2442,6 +2135,7 @@
      "error": -0.895098,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2456,6 +2150,7 @@
      "error": -0.472641,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2472,6 +2167,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2486,6 +2182,7 @@
      "error": 0.770678,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2500,6 +2197,7 @@
      "error": -0.555316,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2516,6 +2214,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2530,6 +2229,7 @@
      "error": 1.1243,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2544,6 +2244,7 @@
      "error": -0.15853,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2560,6 +2261,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2574,6 +2276,7 @@
      "error": 1.30096,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2588,6 +2291,7 @@
      "error": -0.236509,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2604,6 +2308,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2618,6 +2323,7 @@
      "error": 0.529252,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2632,6 +2338,7 @@
      "error": 0.0787246,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2648,6 +2355,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2662,6 +2370,7 @@
      "error": -0.744745,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2676,6 +2385,7 @@
      "error": -0.466086,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2692,6 +2402,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2706,6 +2417,7 @@
      "error": 0.996397,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2720,6 +2432,7 @@
      "error": -0.565395,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2736,6 +2449,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2750,6 +2464,7 @@
      "error": 0.985702,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2764,6 +2479,7 @@
      "error": -0.268895,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2780,6 +2496,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2794,6 +2511,7 @@
      "error": 1.81154,
      "units": "% T",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -2808,6 +2526,7 @@
      "error": -0.359556,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     }
    ]
@@ -2862,35 +2581,6 @@
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
      "op": "<="
-    },
-    {
-     "id": "hb2.rt",
-     "label": "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)",
-     "status": "met",
-     "ref": "cross-code",
-     "vv": "code_verification",
-     "kind": "rel",
-     "measured": 390.265,
-     "reference": 374.792,
-     "error": 0.0412838,
-     "target": 0.15,
-     "units": "N",
-     "target_source": "scorecard_targets.resistance_rel",
-     "solver": "kochin",
-     "op": "<="
-    },
-    {
-     "id": "hb2.rw",
-     "label": "HB-2 catamaran wave resistance vs OpenFOAM pressure drag",
-     "status": "info",
-     "ref": "cross-code",
-     "vv": "code_verification",
-     "kind": "rel",
-     "measured": 116.469,
-     "reference": 145.509,
-     "error": -0.199577,
-     "units": "N",
-     "solver": "kochin"
     },
     {
      "id": "hb3b.vol",
@@ -3532,7 +3222,12 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_surface.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T02:22:03Z",
@@ -3630,6 +3325,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3646,6 +3342,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3662,6 +3359,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3708,6 +3406,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3724,6 +3423,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3740,6 +3440,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3754,6 +3455,7 @@
      "error": 0.193675,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3770,6 +3472,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3786,6 +3489,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3802,6 +3506,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3816,6 +3521,7 @@
      "error": 0.0554917,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3832,6 +3538,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3846,6 +3553,7 @@
      "error": -0.338224,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3862,6 +3570,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3876,6 +3585,7 @@
      "error": -0.184832,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3892,6 +3602,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -3906,6 +3617,7 @@
      "error": -0.0780971,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     }
    ]
@@ -3942,7 +3654,12 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_seakeeping.py",
+   "val_tier": "subsystem",
    "val_split": "calibration_dev",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T17:05:13Z",
@@ -3969,7 +3686,11 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_cad_seakeeping.py",
+   "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T21:14:23Z",
@@ -4004,7 +3725,8 @@
      "target_source": "scorecard_targets.period_rel",
      "solver": "hullwave",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "kcs210.c1.heave",
@@ -4020,6 +3742,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4036,6 +3759,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4052,6 +3776,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4068,6 +3793,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4084,6 +3810,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4100,6 +3827,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4116,6 +3844,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4132,6 +3861,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4148,6 +3878,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4164,6 +3895,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4180,6 +3912,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4196,6 +3929,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4212,6 +3946,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4228,6 +3963,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4244,6 +3980,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     }
    ]
@@ -4254,7 +3991,11 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_hullwave_foiling_efd.py",
+   "val_tier": "subsystem",
    "val_split": "blind_validation",
+   "applications": [
+    "foiling_multihull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T15:21:32Z",
@@ -4348,6 +4089,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4363,6 +4105,7 @@
      "error": 0.278975,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4377,6 +4120,7 @@
      "error": -4.35462,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4391,6 +4135,7 @@
      "error": 0.699331,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4405,6 +4150,7 @@
      "error": -9.37095,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4419,6 +4165,7 @@
      "error": 1.13034,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4435,6 +4182,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4450,6 +4198,7 @@
      "error": 0.161748,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4464,6 +4213,7 @@
      "error": -12.8736,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4478,6 +4228,7 @@
      "error": 1.5778,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4492,6 +4243,7 @@
      "error": -18.3832,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4506,6 +4258,7 @@
      "error": 1.9158,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4522,6 +4275,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4537,6 +4291,7 @@
      "error": 0.781784,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4551,6 +4306,7 @@
      "error": -2.91272,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4565,6 +4321,7 @@
      "error": 2.64535,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4579,6 +4336,7 @@
      "error": -7.78692,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4593,6 +4351,7 @@
      "error": 3.93963,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4609,6 +4368,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4624,6 +4384,7 @@
      "error": 0.477705,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4638,6 +4399,7 @@
      "error": 5.73694,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4652,6 +4414,7 @@
      "error": 1.32209,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4666,6 +4429,7 @@
      "error": 7.5708,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4680,6 +4444,7 @@
      "error": 2.87543,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4696,6 +4461,7 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -4711,6 +4477,7 @@
      "error": 0.262704,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -4725,6 +4492,7 @@
      "error": 10.3287,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4739,6 +4507,7 @@
      "error": 0.944087,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4753,6 +4522,7 @@
      "error": 5.63613,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4767,6 +4537,7 @@
      "error": 2.57992,
      "units": "deg",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4781,6 +4552,7 @@
      "error": -14.2613,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4795,6 +4567,7 @@
      "error": -14.2656,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4809,6 +4582,7 @@
      "error": -12.8736,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4823,6 +4597,7 @@
      "error": -12.8631,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4837,6 +4612,7 @@
      "error": -18.9688,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4851,6 +4627,7 @@
      "error": -17.7168,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4865,6 +4642,7 @@
      "error": -18.3832,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -4879,6 +4657,7 @@
      "error": -17.1063,
      "units": "% pts",
      "solver": "hullwave",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     }
    ]
@@ -4889,7 +4668,11 @@
    "solver": "hullwave",
    "vv": "empirical_validation",
    "script": "scripts/validate_roll_damping_and_hulme.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T22:44:36Z",
@@ -4968,7 +4751,11 @@
    "solver": "prop",
    "vv": "empirical_validation",
    "script": "scripts/validate_self_propulsion.py",
+   "val_tier": "subsystem",
    "val_split": "blind_validation",
+   "applications": [
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-29T06:05:54Z",
@@ -5003,6 +4790,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "prop",
      "op": "<=",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -5019,6 +4807,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "prop",
      "op": "<=",
+     "val_tier": "subsystem",
      "val_split": "blind_validation"
     },
     {
@@ -5053,7 +4842,11 @@
    "solver": "strip",
    "vv": "empirical_validation",
    "script": "scripts/validate_seakeeping_strip.py",
+   "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T23:51:17Z",
@@ -5087,6 +4880,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5103,6 +4897,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5119,6 +4914,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5135,6 +4931,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5151,6 +4948,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5167,6 +4965,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5183,6 +4982,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5199,6 +4999,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5215,6 +5016,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5231,6 +5033,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5247,6 +5050,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5263,6 +5067,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5279,6 +5084,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5295,6 +5101,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5311,6 +5118,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5327,6 +5135,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5343,6 +5152,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5359,6 +5169,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5375,6 +5186,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5391,6 +5203,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5407,6 +5220,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5423,6 +5237,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5439,6 +5254,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5455,6 +5271,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5471,6 +5288,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5487,6 +5305,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5503,6 +5322,7 @@
      "target_source": "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel",
      "solver": "strip",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -5841,7 +5661,11 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/run_interfoam_les_validation.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:17:23Z",
@@ -5884,6 +5708,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5897,6 +5722,7 @@
      "target": 4.9,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5910,6 +5736,7 @@
      "target": 12.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5935,6 +5762,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5948,6 +5776,7 @@
      "target": 4.9,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5961,6 +5790,7 @@
      "target": 12.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5986,6 +5816,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -5999,6 +5830,7 @@
      "target": 4.9,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -6012,6 +5844,7 @@
      "target": 12.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     }
    ]
@@ -6022,7 +5855,11 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/run_interfoam_dambreak.py",
+   "val_tier": "unit",
    "val_split": "blind_validation",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-27T23:57:45Z",
@@ -6115,7 +5952,13 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/validate_viscous_hydrofoil.py",
+   "val_tier": "unit",
    "val_split": "calibration_dev",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T19:06:46Z",
@@ -6147,6 +5990,7 @@
      "error": 0.0,
      "variant": "LES",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6163,6 +6007,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6180,6 +6025,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6197,6 +6043,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6214,6 +6061,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6231,6 +6079,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6246,6 +6095,7 @@
      "error": 0.0,
      "variant": "SA",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6262,6 +6112,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6279,6 +6130,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6296,6 +6148,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6313,6 +6166,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6330,6 +6184,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6345,6 +6200,7 @@
      "error": 0.0,
      "variant": "SST",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6361,6 +6217,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6378,6 +6235,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6395,6 +6253,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6412,6 +6271,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6429,6 +6289,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6444,6 +6305,7 @@
      "error": 0.00391,
      "variant": "LES",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6460,6 +6322,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6477,6 +6340,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6494,6 +6358,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6511,6 +6376,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6528,6 +6394,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6545,6 +6412,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6562,6 +6430,7 @@
      "variant": "LES",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6577,6 +6446,7 @@
      "error": 0.00177,
      "variant": "SA",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6593,6 +6463,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6610,6 +6481,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6627,6 +6499,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6644,6 +6517,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6661,6 +6535,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6678,6 +6553,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6695,6 +6571,7 @@
      "variant": "SA",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6710,6 +6587,7 @@
      "error": 0.00086,
      "variant": "SST",
      "solver": "interfoam",
+     "val_tier": "unit",
      "val_split": "calibration_dev"
     },
     {
@@ -6726,6 +6604,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6743,6 +6622,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6760,6 +6640,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6777,6 +6658,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6794,6 +6676,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6811,6 +6694,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cl_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6828,6 +6712,7 @@
      "variant": "SST",
      "target_source": "future_phase_gates.U1_urans_foil.naca_cd_rel",
      "solver": "interfoam",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6874,6 +6759,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6890,6 +6776,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6906,6 +6793,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6922,6 +6810,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6938,6 +6827,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6954,6 +6844,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6970,6 +6861,7 @@
      "target": 0.06,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cl_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -6986,6 +6878,7 @@
      "target": 0.04,
      "target_source": "future_phase_gates.U1_urans_foil.amc_naca0009_cm_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -7002,6 +6895,7 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
+     "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev"
     },
@@ -7088,7 +6982,12 @@
    "solver": "interfoam",
    "vv": "empirical_validation",
    "script": "scripts/validate_kw_sst.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:41:18Z",
@@ -7190,6 +7089,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -7208,6 +7108,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -7226,6 +7127,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -7244,6 +7146,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -7262,6 +7165,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -7280,6 +7184,7 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     }
    ]
@@ -7527,7 +7432,13 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_viscous.py",
+   "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T19:31:23Z",
@@ -7579,7 +7490,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -7597,7 +7509,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -7615,7 +7528,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -7633,7 +7547,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -7651,7 +7566,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -7669,7 +7585,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -7687,7 +7604,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -7705,7 +7623,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -7723,7 +7642,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "hulls.series60_cb060.rest_buoyancy",
@@ -7754,6 +7674,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7772,6 +7693,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7790,6 +7712,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7808,6 +7731,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7826,6 +7750,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7844,6 +7769,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7862,6 +7788,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7880,6 +7807,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7911,6 +7839,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7929,6 +7858,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7947,6 +7877,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7965,6 +7896,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -7983,6 +7915,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8001,6 +7934,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8019,6 +7953,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8037,6 +7972,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8068,6 +8004,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8086,6 +8023,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8104,6 +8042,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8122,6 +8061,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8153,6 +8093,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8171,6 +8112,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8189,6 +8131,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8207,6 +8150,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8238,6 +8182,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8256,6 +8201,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8274,6 +8220,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8292,6 +8239,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8310,6 +8258,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8328,6 +8277,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8346,6 +8296,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8364,6 +8315,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -8395,7 +8347,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.les",
@@ -8413,7 +8366,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.sst",
@@ -8431,7 +8385,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn025.rt.sst_plic",
@@ -8449,7 +8404,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sa",
@@ -8467,7 +8423,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.les",
@@ -8485,7 +8442,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sst",
@@ -8503,7 +8461,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn029.rt.sst_plic",
@@ -8521,7 +8480,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sa",
@@ -8539,7 +8499,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.les",
@@ -8557,7 +8518,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sst",
@@ -8575,7 +8537,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn036.rt.sst_plic",
@@ -8593,7 +8556,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sa",
@@ -8611,7 +8575,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.les",
@@ -8629,7 +8594,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sst",
@@ -8647,7 +8613,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn043.rt.sst_plic",
@@ -8665,7 +8632,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sa",
@@ -8683,7 +8651,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.les",
@@ -8701,7 +8670,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sst",
@@ -8719,7 +8689,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn062.rt.sst_plic",
@@ -8737,7 +8708,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sa",
@@ -8755,7 +8727,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.les",
@@ -8773,7 +8746,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sst",
@@ -8791,7 +8765,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.athena_fn072.rt.sst_plic",
@@ -8809,7 +8784,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b.rest_buoyancy",
@@ -8840,7 +8816,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.les",
@@ -8858,7 +8835,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst",
@@ -8876,7 +8854,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn030.rt.sst_plic",
@@ -8894,7 +8873,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sa",
@@ -8912,7 +8892,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.les",
@@ -8930,7 +8911,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst",
@@ -8948,7 +8930,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn045.rt.sst_plic",
@@ -8966,7 +8949,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sa",
@@ -8984,7 +8968,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.les",
@@ -9002,7 +8987,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst",
@@ -9020,7 +9006,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn060.rt.sst_plic",
@@ -9038,7 +9025,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sa",
@@ -9056,7 +9044,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.les",
@@ -9074,7 +9063,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst",
@@ -9092,7 +9082,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.npl4b_fn080.rt.sst_plic",
@@ -9110,7 +9101,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415.rest_buoyancy",
@@ -9141,7 +9133,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.les",
@@ -9159,7 +9152,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst",
@@ -9177,7 +9171,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst_plic",
@@ -9195,7 +9190,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sa",
@@ -9213,7 +9209,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.les",
@@ -9231,7 +9228,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst",
@@ -9249,7 +9247,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst_plic",
@@ -9267,7 +9266,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "wadlin.cl_ratio.h2p00",
@@ -9328,6 +9328,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9344,6 +9345,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9360,6 +9362,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9376,6 +9379,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9392,6 +9396,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9408,6 +9413,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9424,6 +9430,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9440,6 +9447,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9456,6 +9464,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9472,6 +9481,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9488,6 +9498,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9504,6 +9515,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9520,6 +9532,7 @@
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9536,6 +9549,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9552,6 +9566,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9568,6 +9583,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9584,6 +9600,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9600,6 +9617,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9616,6 +9634,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9632,6 +9651,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9646,6 +9666,7 @@
      "error": -2.60647,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9662,6 +9683,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9678,6 +9700,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9694,6 +9717,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9710,6 +9734,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9726,6 +9751,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9742,6 +9768,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9758,6 +9785,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9774,6 +9802,7 @@
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9790,6 +9819,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     }
    ]
@@ -9800,7 +9830,13 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_literature_pass2.py",
+   "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "applications": [
+    "foiling_multihull",
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:33:11Z",
@@ -9834,6 +9870,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9850,6 +9887,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9866,6 +9904,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9882,6 +9921,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9898,6 +9938,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9914,6 +9955,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9930,6 +9972,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9941,6 +9984,7 @@
      "kind": "rel",
      "measured": 0.991482,
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9952,6 +9996,7 @@
      "kind": "rel",
      "measured": 0.995151,
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9963,6 +10008,7 @@
      "kind": "rel",
      "measured": 0.99415,
      "solver": "hullwave",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9979,6 +10025,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -9995,6 +10042,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10011,6 +10059,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10027,6 +10076,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10043,6 +10093,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10059,6 +10110,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10075,6 +10127,7 @@
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10091,6 +10144,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10106,6 +10160,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
+     "val_tier": "unit",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -10138,6 +10193,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10156,6 +10212,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10174,6 +10231,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10192,6 +10250,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10210,6 +10269,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10228,6 +10288,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10246,6 +10307,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10264,6 +10326,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10295,6 +10358,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10313,6 +10377,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10331,6 +10396,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10349,6 +10415,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10367,6 +10434,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10385,6 +10453,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10403,6 +10472,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10421,6 +10491,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10438,7 +10509,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0138.fy",
@@ -10455,7 +10527,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0138.mz",
@@ -10472,7 +10545,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.fx",
@@ -10489,7 +10563,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.fy",
@@ -10506,7 +10581,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0280.mz",
@@ -10523,7 +10599,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.fx",
@@ -10540,7 +10617,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.fy",
@@ -10557,7 +10635,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "simman.fn0410.mz",
@@ -10574,7 +10653,8 @@
      "target_source": "scorecard_targets.force_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.roll.period",
@@ -10591,7 +10671,8 @@
      "target_source": "scorecard_targets.period_rel",
      "solver": "seakeeping",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "dtmb5415.roll.zeta",
@@ -10604,7 +10685,8 @@
      "reference": 0.0528138,
      "error": -0.453618,
      "solver": "seakeeping",
-     "val_split": "calibration_dev"
+     "val_split": "calibration_dev",
+     "val_tier": "benchmark"
     },
     {
      "id": "onrt.heave",
@@ -10619,6 +10701,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
+     "val_tier": "subsystem",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -10635,6 +10718,7 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
+     "val_tier": "subsystem",
      "op": "<=",
      "val_split": "blind_validation"
     },
@@ -10652,6 +10736,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10666,6 +10751,7 @@
      "error": 0.20026,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10682,6 +10768,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10696,6 +10783,7 @@
      "error": -2.57723,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10712,6 +10800,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10726,6 +10815,7 @@
      "error": -3.28312,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10742,6 +10832,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10756,6 +10847,7 @@
      "error": -5.87494,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10772,6 +10864,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10786,6 +10879,7 @@
      "error": -5.52843,
      "units": "deg",
      "solver": "seakeeping",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -10807,7 +10901,12 @@
    "solver": "multi",
    "vv": "empirical_validation",
    "script": "scripts/validate_stretched_grid.py",
+   "val_tier": "benchmark",
    "val_split": "blind_validation",
+   "applications": [
+    "displacement_planing_monohull",
+    "self_propelled_vessel"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T18:25:22Z",
@@ -10859,7 +10958,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -10877,7 +10977,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -10895,7 +10996,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -10913,7 +11015,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -10931,7 +11034,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -10949,7 +11053,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -10967,7 +11072,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -10985,7 +11091,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -11003,7 +11110,8 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
      "val_split": "calibration_dev",
-     "op": "<="
+     "op": "<=",
+     "val_tier": "benchmark"
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -11019,6 +11127,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -11046,6 +11155,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -11073,6 +11183,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -11100,6 +11211,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -11127,6 +11239,7 @@
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "seakeeping",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "blind_validation"
     },
     {
@@ -11148,7 +11261,11 @@
    "solver": "seakeeping",
    "vv": "empirical_validation",
    "script": "scripts/validate_seakeeping_journee.py",
+   "val_tier": "benchmark",
    "val_split": "calibration_dev",
+   "applications": [
+    "displacement_planing_monohull"
+   ],
    "run": {
     "status": "ok",
     "started_utc": "2026-12-28T00:55:37Z",
@@ -11179,6 +11296,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11192,6 +11310,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11205,6 +11324,7 @@
      "target": 0.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11218,6 +11338,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11231,6 +11352,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11244,6 +11366,7 @@
      "target": 0.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11257,6 +11380,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11270,6 +11394,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11283,6 +11408,7 @@
      "target": 0.2,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11296,6 +11422,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     },
     {
@@ -11309,6 +11436,7 @@
      "target": 0.1,
      "target_source": "future_phase_gates",
      "op": "<=",
+     "val_tier": "benchmark",
      "val_split": "calibration_dev"
     }
    ]

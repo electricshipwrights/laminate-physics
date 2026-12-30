@@ -17,7 +17,6 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | Solver | Analytic / DNS (Code) | Cross-code (Code) | Convergence (Solution) |
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics |  | 3 / 3 |  |
-| `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels |  | 1 / 1 |  |
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 20 | 6 / 6 | 6 / 6 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  |  |
 | `lam_seakeeping` strip theory | 3 / 3 |  |  |
@@ -25,9 +24,9 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_les` — single-phase LBM | 4 / 6 |  | 4 / 4 |
 | `lam_interfoam` — two-phase viscous | 52 / 59 | 6 / 6 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
-| **All verification** | **93 / 103** | **29 / 43** | **23 / 23** |
+| **All verification** | **93 / 103** | **28 / 42** | **23 / 23** |
 
-Verification suites — Code verification: 25 ran clean; Solution verification: 1 ran clean, 1 failed.
+Verification suites — Code verification: 24 ran clean; Solution verification: 1 ran clean, 1 failed.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -36,17 +35,25 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 |
-| `lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels | 0 / 6 | 0 / 10 | 0 / 16 |
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 40 | 44 / 45 | 64 / 85 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  | 2 / 2 |
 | `lam_seakeeping` strip theory | 7 / 27 |  | 7 / 27 |
 | `lam_interfoam` — two-phase viscous | 29 / 48 | 56 / 120 | 85 / 168 |
 | `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 |
-| **All empirical validation** | **82 / 170** | **117 / 202** | **199 / 372** |
+| **All empirical validation** | **82 / 164** | **117 / 192** | **199 / 356** |
+
+#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
+
+| Validation tier | Suites | Lab / EFD targets met |
+|---|---|---:|
+| 1. Unit problems | 2 ran clean | 1 / 37 |
+| 2. Benchmark cases | 11 ran clean | 196 / 315 |
+| 3. Subsystem cases | 3 ran clean | 2 / 4 |
+| 4. Complete system | none | 0 / 0 |
 
 Empirical validation suites: 16 ran clean.
 
-All suites combined: 42 ran clean, 1 failed.
+All suites combined: 41 ran clean, 1 failed.
 
 ## Suites
 
@@ -55,9 +62,8 @@ All suites combined: 42 ran clean, 1 failed.
 | Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Targets met | Measured at |
 |---|---|---|---|---:|---:|---:|---|
 | [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [kelvin_wake](#kelvin_wake) | Code verif. | `scripts/validate_kelvin_wake.py` | ran | 9 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 43 / 59 | 2026-12-29 at `e45f4db` |
-| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 18 / 31 | 2026-12-29 at `fff40db` |
+| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 43 / 43 | 2026-12-29 at `e45f4db` |
+| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 2026-12-29 at `fff40db` |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  | 2026-12-29 at `fff40db` |
@@ -116,7 +122,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-197 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+181 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | V&V | Check | Measured | Reference | Error | Target | × target |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -140,12 +146,10 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_D at α = -2°, 48 cells per chord (SST) | 0.01687 | 0.006 | +181.2% | ±15% | 12.1 |
 | [lit_pass2](#lit_pass2) | Empirical val. | ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | 1.262 | 0.6309 | +100.0% | ±10% | 10.0 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KCS Case 2.10 C2 added resistance ΔC_T ×10³ | -0.6706 | 0.786 | -185.3% | ±20% | 9.3 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (thin-ship C_W + ITTC-57 C_F) | 10.15 | 4.248 | +138.8% | ±15% | 9.3 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 8°, 48 cells per chord (LES) | 0.673 | 0.86 | -21.7% | ±3% | 7.2 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | 1.495 | 0.8742 | +71.1% | ±10% | 7.1 |
 | [strip](#strip) | Empirical val. | Wigley IV heave RAO, Fn = 0.20, λ/L = 0.75 | 0.0498 | 0.17 | -70.7% | ±10% | 7.1 |
 | [lit_pass2](#lit_pass2) | Empirical val. | ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | 1.157 | 0.6961 | +66.3% | ±10% | 6.6 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.3 (thin-ship C_W + ITTC-57 C_F) | 9.302 | 4.795 | +94.0% | ±15% | 6.3 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 8°, 48 cells per chord (SST) | 0.7044 | 0.86 | -18.1% | ±3% | 6.0 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 8°, 48 cells per chord (SA) | 0.7068 | 0.86 | -17.8% | ±3% | 5.9 |
 | [u1_foil](#u1_foil) | Empirical val. | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | 0.0414 | 0.02216 | +86.8% | ±15% | 5.8 |
@@ -157,21 +161,17 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [strip](#strip) | Empirical val. | Wigley IV pitch RAO, Fn = 0.20, λ/L = 0.75 | 0.0587 | 0.1275 | -54.0% | ±10% | 5.4 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_D at α = 0°, 48 cells per chord (SST) | 0.01121 | 0.0062 | +80.8% | ±15% | 5.4 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 2°, 48 cells per chord (SA) | 0.3776 | 0.45 | -16.1% | ±3% | 5.4 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F) | 6.094 | 3.4 | +79.2% | ±15% | 5.3 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 2°, 48 cells per chord (LES) | 0.3787 | 0.45 | -15.8% | ±3% | 5.3 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 2°, 48 cells per chord (SST) | 0.379 | 0.45 | -15.8% | ±3% | 5.3 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 0.04115 | 1.596 | -97.4% | ±20% | 4.9 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (thin-ship C_W + ITTC-57 C_F) | 8.561 | 4.963 | +72.5% | ±15% | 4.8 |
 | [lit_viscous](#lit_viscous) | Code verif. | Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 0.59 (LES, dx = 20 mm) | 0.4509 | 0.8679 | -48.1% | ±10% | 4.8 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | +45.2% | ±10% | 4.5 |
 | [u1_foil](#u1_foil) | Empirical val. | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | 0.0173 | 0.01041 | +66.2% | ±15% | 4.4 |
 | [lit_viscous](#lit_viscous) | Empirical val. | ITTC S-175 heave RAO, λ/L = 1.5 | 1.58 | 1.1 | +43.6% | ±10% | 4.4 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.32 (thin-ship C_W + ITTC-57 C_F) | 8.008 | 4.862 | +64.7% | ±15% | 4.3 |
 | [kw_sst](#kw_sst) | Empirical val. | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SA) | -107 | -290.9 | -63.2% | ±15% | 4.2 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (LES) | 29.5 | 18.11 | +62.9% | ±15% | 4.2 |
 | [kw_sst](#kw_sst) | Empirical val. | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SST) | -108.7 | -290.9 | -62.6% | ±15% | 4.2 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | 1.362 | 0.9645 | +41.2% | ±10% | 4.1 |
-| [lit_potential](#lit_potential) | Empirical val. | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.22 (thin-ship C_W + ITTC-57 C_F) | 5.424 | 3.367 | +61.1% | ±15% | 4.1 |
 | [strip](#strip) | Empirical val. | Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | 0.633 | 3 | -78.9% | ±20% | 3.9 |
 | [hummingbird](#hummingbird) | Code verif. | HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 | 3.29 | +39.3% | ±10% | 3.9 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 2.844 | 1.596 | +78.2% | ±20% | 3.9 |
@@ -180,30 +180,28 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | -338.3 | -216.9 | +56.0% | ±15% | 3.7 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | -74.3% | ±20% | 3.7 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST) | 28.19 | 18.11 | +55.7% | ±15% | 3.7 |
+| [strip](#strip) | Empirical val. | Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.25 | 0.8892 | 1.4 | -36.5% | ±10% | 3.6 |
+| [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_D at α = 0°, 48 cells per chord (SA) | 0.00956 | 0.0062 | +54.2% | ±15% | 3.6 |
+| [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 4°, 48 cells per chord (LES) | 0.3845 | 0.43 | -10.6% | ±3% | 3.5 |
+| [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST + PLIC) | 27.55 | 18.11 | +52.1% | ±15% | 3.5 |
+| [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | -139.6 | -290.9 | -52.0% | ±15% | 3.5 |
+| [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 0°, 48 cells per chord (SA) | 0.2154 | 0.24 | -10.2% | ±3% | 3.4 |
 
-137 smaller misses are not listed here; each is marked in its suite's table below.
+121 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
 ### m1
 
-M1 analytic, hydrostatics, Kochin and AD gates. *(Primary category: **Code verification**)*
+M1 analytic panel and hydrostatics gates. *(Primary category: **Code verification**)*
 
 `python3 scripts/run_validation.py`
 
 No structured results yet; this suite is tracked by its exit code and its log: 31 checks passed, 0 failed.
 
-### kelvin_wake
-
-Kelvin wake elevation vs stationary phase and Green's function. *(Primary category: **Code verification**)*
-
-`python3 scripts/validate_kelvin_wake.py`
-
-No structured results yet; this suite is tracked by its exit code and its log: 6 checks passed, 0 failed.
-
 ### lit_potential
 
-Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks. *(Primary category: **Empirical validation**)*
+Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(Primary category: **Empirical validation**)*
 
 `python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json`
 
@@ -232,32 +230,6 @@ Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towin
 | DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 | -5.96e-05 |  | — |
 | DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 | +0.000271 |  | — |
 | DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 | +0.000308 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.22 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 5.424 | 3.367 | +61.1% | ±15% | **miss** |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 6.094 | 3.4 | +79.2% | ±15% | **miss** |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 10.15 | 4.248 | +138.8% | ±15% | **miss** |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.3 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 9.302 | 4.795 | +94.0% | ±15% | **miss** |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.32 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 8.008 | 4.862 | +64.7% | ±15% | **miss** |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 8.561 | 4.963 | +72.5% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.14 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 8.211 N | 12.72 | -35.5% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.21 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 17.28 N | 30.91 | -44.1% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.25 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 23.78 N | 43.66 | -45.5% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.29 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 31.42 N | 57.94 | -45.8% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.36 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 49.26 N | 85.63 | -42.5% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.43 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 91.28 N | 136.2 | -33.0% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.53 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 149.8 N | 200 | -25.1% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.62 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 192.1 N | 245.5 | -21.7% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.72 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 234 N | 296.5 | -21.1% | ±15% | **miss** |
-| R/V Athena 5365 total resistance at Fn = 0.83 (thin-ship C_W + ITTC-57 C_F) | Empirical val. | 284.1 N | 366.2 | -22.4% | ±15% | **miss** |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25 | Empirical val. | 5.258 | 1.82 | +188.9% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | Empirical val. | 13.7 | 3.76 | +264.5% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 25.25 | 7.16 | +252.6% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 66.01 | 20.11 | +228.3% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 97.2 | 49.49 | +96.4% |  | — |
-| DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.25 | Empirical val. | 5.062 | 1.43 | +254.0% |  | — |
-| DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | Empirical val. | 12.43 | 2.73 | +355.4% |  | — |
-| DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 36.47 | 7.19 | +407.3% |  | — |
-| DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 91.27 | 25.18 | +262.5% |  | — |
-| DSYHS Sysser 16 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 128.8 | 62.42 | +106.3% |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  |  | — |
 | Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  |  | — |
@@ -374,8 +346,6 @@ Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification). *(Primary c
 |---|---:|---:|---:|---:|---|
 | HB-1 demihull displaced volume, relative error vs OpenFOAM mesh | 0.03651 |  |  | ≤ 0.05 | met |
 | HB-1 LCB, relative error vs OpenFOAM mesh | 0.000165 |  |  | ≤ 0.05 | met |
-| HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction) | 390.3 N | 374.8 | +4.1% | ±15% | met |
-| HB-2 catamaran wave resistance vs OpenFOAM pressure drag | 116.5 N | 145.5 | -20.0% |  | — |
 | HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh | 0.5072 m³ | 0.5072 | -0.0% | ±5% | met |
 | HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat) | 434.5 N | 374.8 | +15.9% |  | — |
 | HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_free` | 428 N | 395.5 | +8.2% | ±15% | met |

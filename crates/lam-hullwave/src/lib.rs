@@ -29,8 +29,9 @@ pub use self_propulsion::{
     SelfPropulsionSolver,
 };
 pub use wave_drag::{
-    HullPoseSpec, HullwaveGradSolver, LaplaceForceResult, SteadyWaveConfig, SteadyWaveGradResult,
-    SteadyWaveResult, WavePolarConfig, WavePolarSummary,
+    HullPoseSpec, HullWaveOptConfig, HullWaveOptReport, HullwaveGradSolver, LaplaceForceResult,
+    SteadyWaveConfig, SteadyWaveField, SteadyWaveGradResult, SteadyWaveResult, WavePolarConfig,
+    WavePolarSummary, ittc57_friction_drag,
 };
 
 pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear Cut-Cell Hull Wave Drag & `@grad` Adjoint (`lamx hullwave`)
@@ -49,6 +50,9 @@ lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --json
 
 # Resistance polar across speeds (with optional ITTC-57 friction drag & effective power P_E)
 lamx hullwave polar hull.sdf --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 3.1 --length 4.0 -o drag_polar.table.json
+
+# @grad L-BFGS-B hull SDF shape optimization (3 smooth C1 modes at fixed length & optional free 2-DOF)
+lamx hullwave opt hull.sdf --speed 1.7 --free-2dof --check-fd -o opt_hull.sdf
 ```
 "#;
 
@@ -77,7 +81,7 @@ pub const PROP_GUIDE_MD: &str = r#"# Differentiable Propeller VLM & Watertight B
 Computes open-water thrust `KT`, torque `10KQ`, and efficiency `eta_O` of a `Z`-bladed marine
 propeller (`lam_hullwave/prop_vlm_grad.lay`), optimizes radial blade pitch & camber via `@grad`
 L-BFGS-B at target thrust, fits quadratic `SpPropCurve` coefficients for self-propulsion, and wraps
-watertight 5-face `.stl` solid blades (`lam_hullwave/prop_cad.lay`).
+watertight 5-face `.stl` solid blades (`lam_cad/prop_cad.lay`).
 
 ## Commands
 

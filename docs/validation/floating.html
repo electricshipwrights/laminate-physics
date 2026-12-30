@@ -35,7 +35,7 @@
 </nav>
 <main>
 <section class="rung-body" id="rung1">
-<div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 1 of 6</div><h1>Rung 1: Floating and tipping</h1><p class="q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p><p>This is geometry plus Archimedes. The hull is sliced into sections, each section is clipped at the waterline, and a root finder balances buoyancy against weight.</p>
+<div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 1 of 6</div><h1>Rung 1: Floating and tipping</h1><p class="q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p><p>This is geometry plus Archimedes. Any closed triangle mesh is transformed by a rigid <code>SE(3)</code> pose, clipped branchlessly at the still-water plane <code>z = 0</code> via the 3D Divergence and 2D Green's theorems, and balanced against weight by a damped Newton root finder.</p>
 <figure><h4>Raymarched free-trim hydrostatic heel sweep: Delft Sysser 01 sailing yacht (±40° heel)</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_hydro_heel.mp4" type="video/mp4"></video><figcaption>Zero-speed Archimedes equilibrium sweep from 0° to ±40° heel on the baked DSYHS Sysser 01 yacht <a href="../sdf-brick.html">SDF brick</a> (L<sub>wl</sub> = 1.60 m, conserving displaced volume and LCB at every angle), raymarched on Metal GPU (4× SSAA, stationary channel buoys and headland for zero-speed reference).</figcaption>
 </figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hydro/hydrostatics.lay">hydro</a></h3><p>Hydrostatics, trim equilibrium and righting-arm curves.</p>
@@ -44,15 +44,15 @@
 <tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
 </tr></thead>
 <tbody>
-<tr><td>Box barge righting arm at 5–25° heel (Scribanti 1904, exact)</td><td>Agrees to rounding error (4×10<sup>−16</sup>)</td><td>0.01%</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Box barge righting arm at 5–25° heel (Scribanti 1904, exact)</td><td>Agrees to rounding error (2.4×10<sup>−16</sup>); exact V, CB, BM<sub>T</sub>, BM<sub>L</sub> (0.00)</td><td>0.01%</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Wigley hull volume and stability (exact for the sliced shape)</td><td>Within 0.01%. Slicing into 7-point sections itself loses 2.8% of the smooth hull’s volume.</td><td>0.2%</td><td><span class="s pass">✓ Meets target</span></td>
+<tr><td>Smooth Wigley hull volume, CB, A<sub>wp</sub>, BM<sub>T</sub> &amp; BM<sub>L</sub> (exact analytical)</td><td>Within 0.06% on V, 0.015% on z<sub>CB</sub>, 0.033% on BM<sub>L</sub>, 0.016% on A<sub>wp</sub> (81×24 mesh; zero 8-vertex truncation)</td><td>0.1%</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Ten Southampton NPL hulls, published form data (Molland et al. 1994)</td><td>Block coefficient within 2.0%, slenderness within 1.0%</td><td>4% and 1.5%</td><td><span class="s pass">✓ Meets all 2</span></td>
+<tr><td>Ten Southampton NPL hulls, published form data (Molland et al. 1994)</td><td>Block coefficient within 0.045%, slenderness within 0.30%</td><td>4% and 1.5%</td><td><span class="s pass">✓ Meets all 2</span></td>
 </tr>
 <tr><td>R/V Athena model block coefficient (Jenkins 1984)</td><td>Within 3.0%</td><td>3.5%</td><td><span class="s pass">✓ Meets target</span></td>
 </tr>
-<tr><td>Series 60, ITTC S-175, Fridsma Model A &amp; DSYHS Sysser 01/16/19/20 (upright &amp; 30° heel)</td><td>8-vertex slice volume within 2.2%–3.1% on six merchant/yacht hulls and 4.45% on hard-chine Fridsma A (baked brick +0.01%). DSYHS LCB within 0.0–0.6 mm; S-175 LCB within 0.07% L<sub>pp</sub>; 30° heeled equilibrium conserves volume to 1.9×10<sup>−16</sup>.</td><td>4% vol (8-vtx), 1% LCB *</td><td><span class="s part">◐ Meets 6 of 7</span></td>
+<tr><td>Series 60, ITTC S-175, Fridsma Model A &amp; DSYHS Sysser 01/16/19/20 (upright &amp; 30° heel)</td><td>Closed-mesh volume within 0.01% (Fridsma A), 0.04% (S-175 vs Capytaine), 0.02%–0.93% (DSYHS 01/16/19/20), and 1.11% (Series 60); Hummingbird demihull within 0.00% V/LCB &amp; 0.01% BM<sub>L</sub>; 30° heeled equilibrium conserves volume to 1.9×10<sup>−16</sup>.</td><td>2% vol, 1% LCB *</td><td><span class="s pass">✓ Meets all 7</span></td>
 </tr>
 </tbody></table></div>
 </article>
@@ -60,7 +60,7 @@
 <details><summary>Data table</summary><div class="scroll" id="gzt"></div>
 </details>
 </figure>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hydro/hull_cad.lay">hull_cad</a> (<code>.lamp</code> variational B-spline CAD, direct GPU Newton SDF &amp; AP214 STEP)</h3><p>Pure-<code>.lay</code> variational bicubic B-spline hull parameterization (matching <code>network-surface</code>), direct GPU 2&times;2 safeguarded Newton B-spline SDF baker (zero mesh tessellation), exact Envelope-Theorem pullback <code>dL/d&phi; &rarr; dL/dP &rarr; dL/d&theta;</code>, and zero-tessellation ISO 10303-21 AP214 NURBS STEP export.</p>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_cad/hull_cad.lay">hull_cad</a> (<code>.lamp</code> variational B-spline CAD, direct GPU Newton SDF &amp; AP214 STEP)</h3><p>Pure-<code>.lay</code> variational bicubic B-spline hull parameterization (matching <code>network-surface</code>), direct GPU 2&times;2 safeguarded Newton B-spline SDF baker (zero mesh tessellation), exact Envelope-Theorem pullback <code>dL/d&phi; &rarr; dL/dP &rarr; dL/d&theta;</code>, and zero-tessellation ISO 10303-21 AP214 NURBS STEP export.</p>
 <div class="scroll"><table class="t">
 <thead>
 <tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>

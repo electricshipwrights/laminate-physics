@@ -14,6 +14,8 @@ test --build_tests_only
 #   bazel test --repo_env=LAM_BIN=/path/to/lam //...
 
 # Tag-based test presets
+# Fast regression-stability CI tier (golden fixtures, build/guide/coverage audits, focused unit tests; no GPU)
+test:regression --test_tag_filters=fast,-slow,-metal
 test:fast --test_tag_filters=fast,-slow,-metal
 test:vm --test_tag_filters=vm
 test:primal --test_tag_filters=primal,-metal
@@ -23,6 +25,7 @@ test:grad --test_tag_filters=grad,-slow
 test:swift --test_tag_filters=swift
 test:rust --test_tag_filters=rust,-metal
 test:focused --test_tag_filters=focused,-slow
+# Algorithm-verification & validation Bazel suites (C99 exact/analytic/oracle verification; see validation/verification/)
 test:validation --test_tag_filters=validation,-slow
 test:fixtures --test_tag_filters=fixtures
 test:ci --test_tag_filters=-metal,-local_only

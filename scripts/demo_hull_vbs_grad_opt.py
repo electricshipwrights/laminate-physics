@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Closed-Loop End-to-End Differentiable Variational B-Spline Hull Optimization
-(`lam_hydro/hull_cad.lay` -> `lam_hullwave/hullwave_grad_2dof.lay`, `@grad` + Envelope Theorem)
+(`lam_cad/hull_cad.lay` -> `lam_hullwave/hullwave_grad_2dof.lay`, `@grad` + Envelope Theorem)
 ==============================================================================================
 
 Connects the variational bicubic B-spline hull CAD engine (`hull_cad.lay`) directly to the
@@ -85,7 +85,7 @@ from validate_hullwave_grad import (  # noqa: E402
 from validate_hullwave_m1 import KernelRunner  # noqa: E402
 from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff  # noqa: E402
 
-HULL_LAY = os.path.join(ROOT, "lam_hydro", "hull_cad.lay")
+HULL_LAY = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
 GRAD_2DOF_LAY = os.path.join(ROOT, "lam_hullwave", "hullwave_grad_2dof.lay")
 RESULTS_OUT = os.path.join(ROOT, "validation", "results", "demo_hull_vbs_grad_opt.json")
 SVG_OUT = os.path.join(ROOT, "docs", "hull_vbs_grad_opt.svg")

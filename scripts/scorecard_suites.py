@@ -64,6 +64,45 @@ VV_SHORT = {
     VV_VALIDATION: "Empirical val.",
 }
 
+# Oberkampf & Trucano (2002, §2.4, §4.2, Figs. 4 & 8-9) 4-tier Validation Hierarchy:
+#   1. unit:      Single element of physics, simple geometry, tight E1 (e.g., 2D airfoil polars,
+#                 free dam-break column, wedge drop slamming).
+#   2. benchmark: 2-3 coupled physics on specially fabricated non-operational hardware (e.g.,
+#                 DARPA SUBOFF, towing-tank hull resistance, 3D AMC foil, MARIN dam break,
+#                 Journée Wigley IV head waves, DTMB 5512 roll decay/drift, PPTC VP1304).
+#   3. subsystem: Operational component/subsystem with >=3 coupled physics (e.g., JBC FPP
+#                 self-propulsion, catamaran + stern Hull Vane/T-foil, ONRT 5613 free-running).
+#   4. system:    Full-scale or operational craft under realistic sea conditions (explicitly
+#                 tracked even at 0/0 to expose full-scale sea-trial coverage gaps).
+VAL_TIER_UNIT = "unit"
+VAL_TIER_BENCHMARK = "benchmark"
+VAL_TIER_SUBSYSTEM = "subsystem"
+VAL_TIER_SYSTEM = "system"
+VAL_TIERS = (VAL_TIER_UNIT, VAL_TIER_BENCHMARK, VAL_TIER_SUBSYSTEM, VAL_TIER_SYSTEM)
+VAL_TIER_LABEL = {
+    VAL_TIER_UNIT: "1. Unit problems",
+    VAL_TIER_BENCHMARK: "2. Benchmark cases",
+    VAL_TIER_SUBSYSTEM: "3. Subsystem cases",
+    VAL_TIER_SYSTEM: "4. Complete system",
+}
+VAL_TIER_SHORT = {
+    VAL_TIER_UNIT: "Unit",
+    VAL_TIER_BENCHMARK: "Benchmark",
+    VAL_TIER_SUBSYSTEM: "Subsystem",
+    VAL_TIER_SYSTEM: "System",
+}
+
+# Application-driven Validation Pyramids (see validation/VV_HIERARCHY.md).
+APP_FOILING = "foiling_multihull"
+APP_MONOHULL = "displacement_planing_monohull"
+APP_PROPULSION = "self_propelled_vessel"
+APP_PYRAMIDS = (APP_FOILING, APP_MONOHULL, APP_PROPULSION)
+APP_LABEL = {
+    APP_FOILING: "High-speed foiling / semi-foiling multihull",
+    APP_MONOHULL: "Displacement / planing monohull in calm water and seaways",
+    APP_PROPULSION: "Self-propelled marine vessel",
+}
+
 # Calibration vs. Validation independence split (Oberkampf & Trucano 2002 §4.1.2, §4.3 Guideline 4):
 #   - blind_validation: Frozen-parameter held-out EFD benchmark (never tuned against).
 #   - calibration_dev:  Used during model development, closure selection, or parameter tuning.
@@ -80,6 +119,18 @@ VAL_SPLIT_SHORT = {
     SPLIT_CALIBRATION: "Calib/dev",
 }
 
+# Test-purpose roles separating fast regression-stability checks from algorithm-verification
+# accuracy/order checks and empirical validation (Oberkampf & Trucano 2002 §3.4.1-3.4.3).
+ROLE_REGRESSION = "regression_stability"
+ROLE_ALGORITHM = "algorithm_verification"
+ROLE_VALIDATION = "empirical_validation"
+ROLE_KINDS = (ROLE_REGRESSION, ROLE_ALGORITHM, ROLE_VALIDATION)
+ROLE_SHORT = {
+    ROLE_REGRESSION: "Regression",
+    ROLE_ALGORITHM: "Algorithm",
+    ROLE_VALIDATION: "Empirical",
+}
+
 
 def vv_for_ref(ref: str) -> str:
     """Default V&V category implied by a check's reference type."""
@@ -89,7 +140,7 @@ def vv_for_ref(ref: str) -> str:
 _SHARED = ("stdlib", "scripts/lam_sim.py", "laminate.toml")
 SOLVER_SOURCES = {
     "hydro": ("lam_hydro",),
-    "kochin": ("lam_kochin", "lam_ad", "lam_froude"),
+    "froude": ("lam_froude",),
     "hullwave": ("lam_hullwave", "lam_sdf_brick"),
     "hw_ad": ("lam_hullwave", "lam_hydro"),
     "prop": ("lam_hullwave",),
@@ -99,12 +150,12 @@ SOLVER_SOURCES = {
     "interfoam": ("lam_interfoam", "lam_sdf_brick", "lam_sdf_foil"),
     "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
     "sk_ad": ("lam_seakeeping",),
-    "geometry": ("lam_hydro", "lam_hullwave", "lam_sdf_brick"),
-    "multi": ("lam_hydro", "lam_kochin", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
+    "geometry": ("lam_cad", "lam_sdf_brick"),
+    "multi": ("lam_hydro", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
 }
 SOLVER_TITLE = {
     "hydro": "`lam_hydro` — hydrostatics",
-    "kochin": "`lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels",
+    "froude": "`lam_froude` — panel influence kernels",
     "hullwave": "`lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils",
     "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag and foil design",
     "prop": "`lam_hullwave` propeller and self-propulsion",
@@ -134,6 +185,7 @@ class Check:
     target: float | None = None
     ref: str = REF_EFD
     vv: str = ""  # optional explicit override: code_verification | solution_verification | empirical_validation
+    val_tier: str = ""  # optional Oberkampf & Trucano 4-tier validation tag: unit | benchmark | subsystem | system
     val_split: str = ""  # calibration_dev | blind_validation (for VV_VALIDATION checks)
     variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
     target_source: str = ""
@@ -170,7 +222,7 @@ class Check:
             val = getattr(self, key)
             if val is not None:
                 d[key] = _round(val)
-        for key in ("units", "variant", "target_source", "solver", "val_split"):
+        for key in ("units", "variant", "target_source", "solver", "val_tier", "val_split"):
             if getattr(self, key):
                 d[key] = getattr(self, key)
         if self.target is not None:
@@ -240,10 +292,19 @@ class Suite:
     timeout_s: int = 3 * 3600
     extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
     vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
+    val_tier: str = ""  # primary validation hierarchy tier for VV_VALIDATION suites: unit | benchmark | subsystem | system
     val_split: str = ""  # calibration_dev | blind_validation (required for VV_VALIDATION suites)
+    applications: tuple[str, ...] = field(default=())  # application pyramid(s) from APP_PYRAMIDS
+    role: str = ""  # test purpose: regression_stability | algorithm_verification | empirical_validation (default from vv)
     notes: str = ""
     extra_sources: tuple[str, ...] = field(default=())
     rust_suite: str = ""  # optional native Rust suite id executed via `lamx validate run <rust_suite>`
+
+    @property
+    def test_role(self) -> str:
+        if self.role:
+            return self.role
+        return ROLE_VALIDATION if self.vv == VV_VALIDATION else ROLE_ALGORITHM
 
     @property
     def raw_path(self) -> str:
@@ -352,25 +413,6 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     continue  # same as the upright row above
                 yield absolute(f"hydro.dsyhs{sid}.lcb_heel{h['heel_deg']:g}", f"DSYHS Sysser {sid} LCB at {h['heel_deg']:g}° heel, free to trim and sink",
                                h["lcb_dsyhs_m"], h["lcb_ref_m"], units="m", solver="hydro", val_split=SPLIT_BLIND)
-
-    ko = suites.get("kochin")
-    if ko:
-        for row in ko["series60_cb060"]:
-            fn = row["Fn"]
-            yield rel(f"kochin.series60.ct.{_fn_tag(fn)}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Ct_est_e3"], row["Ct_efd_e3"],
-                      solver="kochin", val_split=SPLIT_BLIND, **res_t)
-        for row in ko["athena_5365_2007"]:
-            if row.get("Rt_rel_err") is None:
-                continue
-            fn = row["Fn"]
-            yield rel(f"kochin.athena.rt.{_fn_tag(fn)}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Rt_est_N"], row["Rt_efd_N"],
-                      units="N", solver="kochin", val_split=SPLIT_CALIBRATION, **res_t)
-        for bname, rows in ko["dsyhs"].items():
-            sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
-            for row in rows:
-                fn = row["Fn"]
-                yield info(f"kochin.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
-                           row["Rw_over_W_kochin_e3"], row["Rr_over_W_efd_e3"], solver="kochin", val_split=SPLIT_BLIND)
 
     hw = suites.get("hullwave")
     if hw:
@@ -532,11 +574,12 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     tag = f"{key}.{grid}.a{a:g}.{mode}"
                     if abs(row["CL_efd"]) > 0.05:
                         yield rel(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], g["naca_cl_rel"], variant=variant,
-                                  solver="interfoam", target_source=src + "naca_cl_rel")
+                                  solver="interfoam", val_tier=VAL_TIER_UNIT, target_source=src + "naca_cl_rel")
                     else:  # near-zero reference lift (e.g. symmetric section at 0° or cambered section near zero-lift angle): report absolute error
-                        yield absolute(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], variant=variant, solver="interfoam")
+                        yield absolute(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], variant=variant, solver="interfoam",
+                                       val_tier=VAL_TIER_UNIT)
                     yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
-                              solver="interfoam", target_source=src + "naca_cd_rel")
+                              solver="interfoam", val_tier=VAL_TIER_UNIT, target_source=src + "naca_cd_rel")
     for w in (raw.get("helmbold") or {}).get("wings", []):
         ar = w["AR"]
         yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
@@ -546,10 +589,12 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
             a = row["alpha_deg"]
             tag = f"amc0009.{grid}.a{a:g}"
             head = f"AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = {a:g}°, {sec['c_mean_cells']:g} cells per mean chord:"
-            yield rel(f"{tag}.cl", f"{head} C_L", row["CL"], row["CL_efd"], g["amc_naca0009_cl_rel"], solver="interfoam", target_source=src + "amc_naca0009_cl_rel")
-            yield rel(f"{tag}.cm", f"{head} C_M", row["CM"], row["CM_efd"], g["amc_naca0009_cm_rel"], solver="interfoam", target_source=src + "amc_naca0009_cm_rel")
+            yield rel(f"{tag}.cl", f"{head} C_L", row["CL"], row["CL_efd"], g["amc_naca0009_cl_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
+                      target_source=src + "amc_naca0009_cl_rel")
+            yield rel(f"{tag}.cm", f"{head} C_M", row["CM"], row["CM_efd"], g["amc_naca0009_cm_rel"], solver="interfoam", val_tier=VAL_TIER_BENCHMARK,
+                      target_source=src + "amc_naca0009_cm_rel")
             yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
-                      target_source="scorecard_targets.resistance_rel")
+                      val_tier=VAL_TIER_BENCHMARK, target_source="scorecard_targets.resistance_rel")
     for row in ((raw.get("freesurface") or {}).get("depths") or [])[1:]:  # the first depth (h/c = 2.5) is the deep reference the ratio is formed against
         h = row["h_over_c"]
         yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
@@ -596,11 +641,6 @@ def hummingbird(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     target_source="scorecard_targets.hydrostatics_rel", **cross)
         yield bound("hb1.lcb", "HB-1 LCB, relative error vs OpenFOAM mesh", hy["err_lcb_rel"], "<=", t["hydrostatics_rel"], solver="hydro",
                     target_source="scorecard_targets.hydrostatics_rel", **cross)
-    ko = suites.get("kochin")
-    if ko:
-        yield rel("hb2.rt", "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)", ko["Rt_est_N"], ko["of_w6_m2_Fx_total_N"], t["resistance_rel"],
-                  units="N", solver="kochin", target_source="scorecard_targets.resistance_rel", **cross)
-        yield info("hb2.rw", "HB-2 catamaran wave resistance vs OpenFOAM pressure drag", ko["Rw_cat_N"], ko["of_w6_m2_Fx_pressure_N"], units="N", solver="kochin", **cross)
     hw = suites.get("hullwave")
     if hw:
         yield rel("hb3b.vol", "HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh", hw["V_cat_m3"], hw["of_V_cat_m3"], t["hydrostatics_rel"],
@@ -685,16 +725,18 @@ def hullwave_foiling_efd(raw: dict, ctx: Ctx) -> Iterator[Check]:
         fn = row["Fn"]
         tag, at = f"hullvane.{_fn_tag(fn)}", f"Catamaran with Hull Vane, Fn = {fn:.3f}"
         yield rel(f"{tag}.hv0.rt", f"{at}: bare hull (HV0) total resistance", row["HV0_Rt_pred_N"], row["HV0_Rt_efd_N"], t["resistance_rel"], units="N", solver="hullwave",
-                  target_source="scorecard_targets.resistance_rel")
-        yield absolute(f"{tag}.hv0.trim", f"{at}: bare hull (HV0) trim", row["HV0_trim_pred_deg"], row["HV0_trim_efd_deg"], units="deg", solver="hullwave")
+                  val_tier=VAL_TIER_BENCHMARK, target_source="scorecard_targets.resistance_rel")
+        yield absolute(f"{tag}.hv0.trim", f"{at}: bare hull (HV0) trim", row["HV0_trim_pred_deg"], row["HV0_trim_efd_deg"], units="deg", solver="hullwave",
+                       val_tier=VAL_TIER_BENCHMARK)
         for cfg in ("HV3", "HV7"):
             yield absolute(f"{tag}.{cfg.lower()}.drt", f"{at}: {cfg} change in resistance vs bare hull", row[f"{cfg}_dRt_pred_pct"], row[f"{cfg}_dRt_efd_pct"], units="% pts",
-                           solver="hullwave")
-            yield absolute(f"{tag}.{cfg.lower()}.trim", f"{at}: {cfg} trim", row[f"{cfg}_trim_pred_deg"], row[f"{cfg}_trim_efd_deg"], units="deg", solver="hullwave")
+                           solver="hullwave", val_tier=VAL_TIER_SUBSYSTEM)
+            yield absolute(f"{tag}.{cfg.lower()}.trim", f"{at}: {cfg} trim", row[f"{cfg}_trim_pred_deg"], row[f"{cfg}_trim_efd_deg"], units="deg", solver="hullwave",
+                           val_tier=VAL_TIER_SUBSYSTEM)
     for row in cat.get("hump_matrix", []):
         cfg = row["config"]
         yield absolute(f"hullvane.hump.{cfg.lower()}.drt", f"Catamaran with Hull Vane at the wave hump (Fn = 0.457): {cfg} change in resistance vs bare hull", row["dRt_pred_pct"],
-                       row["dRt_efd_pct"], units="% pts", solver="hullwave")
+                       row["dRt_efd_pct"], units="% pts", solver="hullwave", val_tier=VAL_TIER_SUBSYSTEM)
 
 
 def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -809,7 +851,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"molland.cd.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_D at δ = {d:g}°", row["CD_est"], row["CD_efd"], t["resistance_rel"], solver="hullwave",
                       target_source="scorecard_targets.resistance_rel")
         lad = vlm["ladson_naca0012_slope"]
-        yield rel("ladson.cl_slope", "Ladson NACA 0012 lift slope per degree (AR 40 lattice)", lad["vlm_ar40_per_deg"], lad["ladson_per_deg"], **lift_t)
+        yield rel("ladson.cl_slope", "Ladson NACA 0012 lift slope per degree (AR 40 lattice)", lad["vlm_ar40_per_deg"], lad["ladson_per_deg"], val_tier=VAL_TIER_UNIT, **lift_t)
 
     seen_hulls: set[str] = set()
     for key, row in ((suites.get("swath") or {}).get("interfoam") or {}).items():
@@ -838,7 +880,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
                   solver="seakeeping", val_split=SPLIT_CALIBRATION, target_source="scorecard_targets.period_rel")
         yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping", val_split=SPLIT_CALIBRATION)
         onrt = dr["onrt_5613"]
-        rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
+        rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", val_tier=VAL_TIER_SUBSYSTEM, target_source="scorecard_targets.motion_rao_rel")
         yield rel("onrt.heave", "ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_heave"], onrt["efd_heave_rao_rms"], **rao_t)
         yield rel("onrt.pitch", "ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_pitch"], onrt["efd_pitch_rao_rms"], **rao_t)
 
@@ -1234,11 +1276,11 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
 _HULL_BRICKS = ("series60_cb060", "dsyhs_sysser01", "kcs", "dtc", "kvlcc2", "fridsma_a")
 
 SUITES: tuple[Suite, ...] = (
-    # --- Rung 1: hydrostatics, thin-ship, panel kernels -------------------------------------
+    # --- Rung 1: hydrostatics and panel kernels ---------------------------------------------
     Suite(
         "m1",
-        "M1 analytic, hydrostatics, Kochin and AD gates",
-        "kochin",
+        "M1 analytic panel and hydrostatics gates",
+        "froude",
         "run_validation.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
@@ -1246,25 +1288,18 @@ SUITES: tuple[Suite, ...] = (
         extra_sources=("lam_hydro",),
     ),
     Suite(
-        "kelvin_wake",
-        "Kelvin wake elevation vs stationary phase and Green's function",
-        "kochin",
-        "validate_kelvin_wake.py",
-        no_metal_args=("--backend", "c"),
-        tier="fast",
-        vv=VV_CODE,
-    ),
-    Suite(
         "lit_potential",
-        "Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks",
+        "Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks",
         "multi",
         "validate_literature_suite.py",
-        args=("--only", "hydro,kochin,hullwave", "--backend", "metal"),
+        args=("--only", "hydro,hullwave", "--backend", "metal"),
         json_flag="--json-out",
         bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "dtmb5415", "wigley_kajitani", "npl4b"),
         extract=lit_potential,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
         "hummingbird",
@@ -1290,10 +1325,22 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=hullwave_surface,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_FOILING, APP_MONOHULL),
     ),
     Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE),
-    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600, vv=VV_VALIDATION, val_split=SPLIT_CALIBRATION),
+    Suite(
+        "hullwave_seakeeping",
+        "M8 seakeeping: GZ, roll decay, oblique and irregular seas",
+        "hullwave",
+        "validate_hullwave_seakeeping.py",
+        timeout_s=6 * 3600,
+        vv=VV_VALIDATION,
+        val_tier=VAL_TIER_SUBSYSTEM,
+        val_split=SPLIT_CALIBRATION,
+        applications=(APP_FOILING, APP_MONOHULL),
+    ),
     Suite(
         "hullwave_cad_seakeeping",
         "M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique",
@@ -1303,7 +1350,9 @@ SUITES: tuple[Suite, ...] = (
         bricks=("kcs", "dtmb5415"),
         extract=hullwave_cad_seakeeping,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        applications=(APP_MONOHULL,),
     ),
     Suite(
         "hullwave_foiling_efd",
@@ -1313,10 +1362,21 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=hullwave_foiling_efd,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_SUBSYSTEM,
         val_split=SPLIT_BLIND,
+        applications=(APP_FOILING,),
     ),
-    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py", vv=VV_VALIDATION, val_split=SPLIT_CALIBRATION),
-    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE),
+    Suite(
+        "roll_hulme",
+        "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance",
+        "hullwave",
+        "validate_roll_damping_and_hulme.py",
+        vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
+        val_split=SPLIT_CALIBRATION,
+        applications=(APP_MONOHULL,),
+    ),
+    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_grad"),
     Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
     Suite(
@@ -1330,7 +1390,9 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         extract=self_propulsion,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_SUBSYSTEM,
         val_split=SPLIT_BLIND,
+        applications=(APP_PROPULSION,),
         rust_suite="self_propulsion",
     ),
     Suite(
@@ -1344,11 +1406,13 @@ SUITES: tuple[Suite, ...] = (
         tier="fast",
         extract=strip,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        applications=(APP_MONOHULL,),
         rust_suite="strip",
     ),
-    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
-    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
+    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE, rust_suite="hull_cad"),
+    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE, rust_suite="prop_cad"),
     # --- Rung 3: single-phase and advection testbeds ----------------------------------------
     Suite(
         "vof_swirl",
@@ -1380,9 +1444,21 @@ SUITES: tuple[Suite, ...] = (
         result_path="lam_interfoam/les_validation_results.json",
         extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_MONOHULL,),
     ),
-    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json", vv=VV_VALIDATION, val_split=SPLIT_BLIND),
+    Suite(
+        "interfoam_dambreak",
+        "Dam break with column vs Martin and Moyce",
+        "interfoam",
+        "run_interfoam_dambreak.py",
+        result_path="lam_interfoam/dambreak_results.json",
+        vv=VV_VALIDATION,
+        val_tier=VAL_TIER_UNIT,
+        val_split=SPLIT_BLIND,
+        applications=(APP_MONOHULL,),
+    ),
     Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",), vv=VV_CODE),
     Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), vv=VV_SOLUTION, extra_sources=("lam_les",)),
     Suite(
@@ -1394,7 +1470,9 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=u1_foil,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_UNIT,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
         "kw_sst",
@@ -1405,7 +1483,9 @@ SUITES: tuple[Suite, ...] = (
         bricks=("hummingbird", "dtmb5415"),
         extract=kw_sst,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_FOILING, APP_MONOHULL),
         extra_sources=("lam_seakeeping",),
     ),
     Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation, vv=VV_CODE),
@@ -1416,6 +1496,7 @@ SUITES: tuple[Suite, ...] = (
         "validate_high_speed_cfl.py",
         bricks=("hummingbird", "usna_n15"),
         vv=VV_CODE,
+        role=ROLE_REGRESSION,
         extra_sources=("lam_seakeeping",),
     ),
     Suite(
@@ -1428,7 +1509,9 @@ SUITES: tuple[Suite, ...] = (
         bricks=(*_HULL_BRICKS, "athena_5365", "npl4b", "dtmb5415", "s175"),
         extract=lit_viscous,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
         "lit_pass2",
@@ -1439,7 +1522,9 @@ SUITES: tuple[Suite, ...] = (
         bricks=("glasgow_swath1", "glasgow_swath3", "dtmb5415", "onrt_5613", "dtmb_series62_4667", "usna_n15"),
         extract=lit_pass2,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
         "stretched_grid",
@@ -1450,7 +1535,9 @@ SUITES: tuple[Suite, ...] = (
         bricks=("dtmb_series62_4667",),
         extract=stretched_grid,
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        applications=(APP_MONOHULL, APP_PROPULSION),
     ),
     # --- Rung 5: two-phase 6-DOF ------------------------------------------------------------
     Suite(
@@ -1462,7 +1549,9 @@ SUITES: tuple[Suite, ...] = (
         result_path="lam_seakeeping/journee_efd_results.json",
         extract=_legacy("journee_efd", lambda _l: REF_EFD, "journee"),
         vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        applications=(APP_MONOHULL,),
     ),
     Suite(
         "seakeeping_waves",
@@ -1525,6 +1614,7 @@ SUITES: tuple[Suite, ...] = (
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.
 EXCLUDED: dict[str, str] = {
+    "validate_kelvin_wake.py": "archived solver (archive/lam_kochin)",
     "validate_rankine_m2.py": "archived solver (archive/lam_rankine)",
     "validate_wave_ib.py": "archived solver (archive/lam_wave_ib)",
     "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",

@@ -638,3 +638,49 @@ fn self_propulsion_equilibrium_disk_conservation_and_grad_fd() {
         "torque conservation: {integrated_torque} vs {torque_cmd}"
     );
 }
+
+#[test]
+fn steady_wave_fields_stitch_dirichlet_top_plane_0dof_and_2dof() {
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = HullwaveGradSolver::new(&rt).expect("HullwaveGradSolver");
+    let brick = build_guide_half_ellipsoid_brick();
+    let tank = TankGridSpec::auto_for_brick(&brick, 8, 5, Some(2.5));
+    let nx = tank.x.len();
+    let ny = tank.y.len();
+    let nz = tank.sig.len();
+
+    for free_2dof in [false, true] {
+        let cfg = SteadyWaveConfig {
+            speed: 1.5,
+            free_2dof,
+            pose: HullPoseSpec {
+                yaw180: true,
+                ..HullPoseSpec::default()
+            },
+            ..SteadyWaveConfig::default()
+        };
+        let (_res, field) = solver
+            .eval_steady_with_fields(&tank, &brick, &cfg)
+            .expect("eval_steady_with_fields");
+        assert_eq!(field.phi_s.len(), nx * ny);
+        assert_eq!(field.phi_3d.len(), nx * ny * nz);
+        let mut max_top_phi = 0.0f64;
+        let mut max_diff = 0.0f64;
+        for ix in 0..nx {
+            for iy in 0..ny {
+                let p_s = field.phi_s[ix * ny + iy];
+                let p_top = field.phi_3d[(ix * ny + iy) * nz + (nz - 1)];
+                max_top_phi = max_top_phi.max(p_top.abs());
+                max_diff = max_diff.max((p_top - p_s).abs());
+            }
+        }
+        assert!(
+            max_top_phi > 1.0e-4,
+            "free_2dof={free_2dof}: top plane phi[:, :, nz-1] must be non-zero Dirichlet phiS (got {max_top_phi})"
+        );
+        assert!(
+            max_diff < 1.0e-12,
+            "free_2dof={free_2dof}: phi_3d[:, :, nz-1] must match phi_s (max_diff={max_diff})"
+        );
+    }
+}

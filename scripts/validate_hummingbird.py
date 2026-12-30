@@ -4,7 +4,7 @@ Hummingbird (NACRA F18 Catamaran) OpenFOAM v2512 Cross-Code Validation Suite.
 
 Validates compiled Laminate v2 solvers against the open Hummingbird OpenFOAM v2512
 benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
-  [hydro]     HB-1. `lam_hydro` (`m1_hull_hydro_bml`): displacement, LCB, VCB, BM_L vs
+  [hydro]     HB-1. `lam_hydro` (`hydro_mesh_eval`): displacement, LCB, VCB, BM_L vs
                     STEP CAD & OpenFOAM mass (520.2 kg, rho = 1025 kg/m^3).
   [kochin]    HB-2. `lam_kochin` (`k1_quad_gauss9`, `k4_wave_resistance`): catamaran wave
                     resistance R_W, interference tau, & ITTC-57 total drag estimate at
@@ -114,62 +114,31 @@ def load_hb_bounds() -> dict:
 
 
 # =============================================================================
-# HB-1: Hydrostatics (`lam_hydro/hydrostatics.lay`: m1_hull_hydro_bml)
+# HB-1: Hydrostatics (`lam_hydro/hydrostatics.lay`: hydro_mesh_eval)
 # =============================================================================
 
 def run_hydro(cache: KernelCache, hb: dict, bounds: dict, backend: str) -> tuple[dict, list[str]]:
-    print("=== HB-1: Hummingbird Demihull Hydrostatics (`m1_hull_hydro_bml`) ===")
+    import gen_lam_hydro as h_ref
+
+    print("=== HB-1: Hummingbird Demihull Mesh Hydrostatics (`hydro_mesh_eval`) ===")
     xs = hb["stations_m"]
     zs = hb["levels_m"]
     grid = hb["half_breadths_m"]
     p = hb["particulars"]
     rho = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
 
-    # Build 7-vertex symmetric wetted cross-section polygons (keel + 2 intermediate + WL stbd/port)
-    # matching the H1/H3 polygon convention in run_validation.py.
-    z_arr = np.asarray(zs, dtype=np.float64)
-    S = len(xs)
-    hull_flat: list[float] = []
-    for i, x in enumerate(xs):
-        row = np.asarray(grid[i], dtype=np.float64)
-        # Find submerged keel z (lowest z <= 0 with y > 1e-5)
-        wet_mask = (z_arr <= 1e-9) & (row > 1e-5)
-        if not np.any(wet_mask):
-            poly = [(0.0, -1e-4), (1e-5, -5e-5), (1e-5, 1e-5), (-1e-5, 1e-5), (-1e-5, -5e-5)]
-        else:
-            zk = float(z_arr[wet_mask][0])
-            if zk >= -1e-4:
-                zk = -1e-4
-            # 8-vertex symmetric CCW section (4 levels per side, clustered near bilge turn for U-sections)
-            z0 = zk + 0.04 * (0.0 - zk)
-            z1 = zk + 0.22 * (0.0 - zk)
-            z2 = zk + 0.55 * (0.0 - zk)
-            y0 = float(np.interp(z0, z_arr, row))
-            y1 = float(np.interp(z1, z_arr, row))
-            y2 = float(np.interp(z2, z_arr, row))
-            y_wl = float(np.interp(0.0, z_arr, row))
-            poly = [
-                (y0, z0),
-                (y1, z1),
-                (y2, z2),
-                (y_wl, 1e-5),
-                (-y_wl, 1e-5),
-                (-y2, z2),
-                (-y1, z1),
-                (-y0, z0),
-            ]
-        hull_flat.append(float(x))
-        hull_flat.extend(pad_poly8(poly))
+    tris = h_ref.offset_table_to_closed_tris(xs, zs, grid, z_cap=None)
+    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
 
     out, flt = cache.run(
         "lam_hydro/hydrostatics.lay",
-        "m1_hull_hydro_bml",
-        hull_flat + [0.0, 0.0],
-        dims={"S": S},
+        "hydro_mesh_eval",
+        h_ref.flatten_tris(tris) + id_pose,
+        dims={"NT": len(tris)},
         backend=backend,
     )
-    require(flt == 0, f"HB-1 m1_hull_hydro_bml fault=0x{flt:x}")
-    vol_demi, lcb, cby, vcb, bml = out
+    require(flt == 0, f"HB-1 hydro_mesh_eval fault=0x{flt:x}")
+    vol_demi, lcb, cby, vcb, swet, awp, cfx, cfy, bmt, bml, _ = out
     mass_boat = 2.0 * vol_demi * rho
 
     ref_vol = float(p["volume_demihull_m3"])
@@ -876,8 +845,12 @@ def run_trim2dof(
     vcg = float(p["VCG_m"])
     cases = hb["calm_water_openfoam"]["bare_hull_free_2dof"]
 
-    hull_flat, n_st = _pack_hummingbird_freeboard_stations(hb, n_st=41)
-    out_h, flt_h = hcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hull_flat + [0.0, 0.0], dims={"S": n_st}, backend=backend)
+    import gen_lam_hydro as h_ref
+
+    hb_tris = h_ref.offset_table_to_closed_tris(st, lv, grid, z_cap=None)
+    hb_tris_flat = h_ref.flatten_tris(hb_tris)
+    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+    out_h, flt_h = hcache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", hb_tris_flat + id_pose, dims={"NT": len(hb_tris)}, backend=backend)
     require(flt_h == 0, f"HB-6 static hydrostatics fault=0x{flt_h:x}")
     vol_demi_h, xcb_h = float(out_h[0]), float(out_h[1])
 
@@ -889,17 +862,20 @@ def run_trim2dof(
         target_vol_demi = vol_demi_h - (0.5 * fz_dyn_full) / (rho * g)
         lcg_h = lcg + (xcb_h - lcb_ref)
         my_ext_vol = 0.5 * (my_dyn_full + m_ext_full) / (rho * g)
+        pose0 = h_ref.flatten_pose((lcg_h, 0.0, vcg), (lcg_h, 0.0, vcg), (1.0, 0.0, 0.0, 0.0))
         eq_h, flt_eq = hcache.run(
             "lam_hydro/hydrostatics.lay",
-            "m2_hull_equilibrium",
-            hull_flat + [0.0, lcg_h, vcg, target_vol_demi, my_ext_vol, 0.0, 0.0],
-            dims={"S": n_st},
+            "hydro_mesh_eq_2dof",
+            hb_tris_flat + pose0 + [target_vol_demi, my_ext_vol],
+            dims={"NT": len(hb_tris)},
             backend=backend,
         )
-        require(flt_eq == 0, f"HB-6 m2_hull_equilibrium fault=0x{flt_eq:x}")
-        zwl, theta = float(eq_h[0]), float(eq_h[1])
-        sink_lcg = (zwl - lcg_h * math.sin(theta)) / math.cos(theta)
-        return sink_lcg, -theta  # (sink +down [m], trim +bow-up [rad])
+        require(flt_eq == 0, f"HB-6 hydro_mesh_eq_2dof fault=0x{flt_eq:x}")
+        # cg.z changed by dz = eq_h[2] - vcg (+up -> sink +down = -dz)
+        dz = float(eq_h[2]) - vcg
+        qw, qx, qy, qz = eq_h[6:10]
+        theta = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
+        return -dz, theta  # (sink +down [m], trim +bow-up [rad]; quatPitchY has +theta = bow-up)
 
     b = bounds.get("trim2dof", {})
     rk_tol = float(b.get("rankine_pitch_err_deg_max", 0.50))
@@ -2363,23 +2339,23 @@ def main() -> int:
     ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
     ap.add_argument(
         "--only",
-        default="hydro,kochin",
-        help="Comma-separated suites to run: hydro,kochin,hullwave,interfoam,seakeeping,parametric,foil_polar (archived opt-in: rankine,wave_ib,trim2dof)",
+        default="hydro",
+        help="Comma-separated suites to run: hydro,hullwave,interfoam,seakeeping,parametric,foil_polar (archived opt-in: kochin,rankine,wave_ib,trim2dof)",
     )
     ap.add_argument("--foil-res", choices=["8mm", "5mm", "3.5mm"], default="8mm", help="HB-9a single-phase SDF grid preset (default: 8mm)")
     ap.add_argument("--foil-z-shift", type=float, default=0.0, help="HB-9a vertical grid origin shift in cells (default: 0.0; e.g. 0.25, 0.50, 0.75)")
-    ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,kochin,hullwave,interfoam,seakeeping,parametric,foil_polar)")
-    ap.add_argument("--include-archived", action="store_true", help="Also run archived solver suites (rankine,wave_ib,trim2dof) when using --all or default --only")
+    ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,hullwave,interfoam,seakeeping,parametric,foil_polar)")
+    ap.add_argument("--include-archived", action="store_true", help="Also run archived solver suites (kochin,rankine,wave_ib,trim2dof) when using --all or default --only")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
     only = (
-        {"hydro", "kochin", "hullwave", "interfoam", "seakeeping", "parametric", "foil_polar"}
+        {"hydro", "hullwave", "interfoam", "seakeeping", "parametric", "foil_polar"}
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
     if args.include_archived:
-        only |= {"rankine", "wave_ib", "trim2dof"}
+        only |= {"kochin", "rankine", "wave_ib", "trim2dof"}
     hb = load_hummingbird_data()
     bounds = load_hb_bounds()
     lam_bin = find_lam_bin(ROOT)

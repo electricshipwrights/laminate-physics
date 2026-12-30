@@ -48,7 +48,7 @@ from lam_sim import compile_kernel
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MESH_DIR = os.path.join(ROOT, "validation", "meshes")
-KOCHIN_LAY = os.path.join(ROOT, "lam_kochin", "kochin.lay")
+KOCHIN_LAY = os.path.join(ROOT, "archive", "lam_kochin", "kochin.lay")
 
 
 def write_f64(path: str, vals: list[float]) -> None:

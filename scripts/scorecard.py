@@ -48,7 +48,7 @@ LOGS_DIR = f"{SC_DIR}/logs"  # not committed
 SCORECARD_JSON = "validation/scorecard.json"
 SCORECARD_MD = "validation/SCORECARD.md"
 BASELINES = "validation/baselines.json"
-SCHEMA = 3
+SCHEMA = 4
 CALIBRATION_MANIFEST = "validation/CALIBRATION_MANIFEST.json"
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
@@ -169,15 +169,15 @@ def script_closure(script: str) -> list[str]:
 
 _SOLVER_EXTS = (".lam", ".lay")
 _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
-    "hydro": ("crates/lam-hydro/src",),
+    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src"),
     "hullwave": ("crates/lam-hullwave/src",),
-    "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src"),
-    "prop": ("crates/lam-hullwave/src",),
-    "strip": ("crates/lam-seakeeping/src",),
+    "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-opt/src"),
+    "prop": ("crates/lam-hullwave/src", "crates/lam-opt/src"),
+    "strip": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "les": ("crates/lam-cfd/src",),
     "interfoam": ("crates/lam-cfd/src",),
     "seakeeping": ("crates/lam-seakeeping/src",),
-    "sk_ad": ("crates/lam-seakeeping/src",),
+    "sk_ad": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
 }
 
@@ -604,8 +604,12 @@ def result_problem(suite: Suite, meta: dict) -> str:
 
 def score_suite(suite: Suite, ctx: Ctx) -> dict:
     entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "vv": suite.vv, "script": f"scripts/{suite.script}"}
+    if suite.val_tier:
+        entry["val_tier"] = suite.val_tier
     if suite.val_split:
         entry["val_split"] = suite.val_split
+    if suite.applications:
+        entry["applications"] = list(suite.applications)
     run_path = f"{RUNS_DIR}/{suite.id}.json"
     if not os.path.isfile(_abs(run_path)):
         return {**entry, "run": {"status": "not_run"}, "status_lines": {}, "checks": []}
@@ -639,6 +643,15 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     bad_vv = sorted({c.vv_category for c in checks if c.vv_category not in reg.VV_KINDS})
     if bad_vv:
         errors.append(f"unknown vv category: {', '.join(bad_vv)}")
+    bad_tier = sorted({c.val_tier for c in checks if c.val_tier and c.val_tier not in reg.VAL_TIERS})
+    if bad_tier:
+        errors.append(f"unknown val_tier: {', '.join(bad_tier)}")
+    missing_tier = sorted({c.id for c in checks if c.vv_category == reg.VV_VALIDATION and not (c.val_tier or suite.val_tier)})
+    if missing_tier:
+        errors.append(f"missing val_tier on empirical validation checks: {', '.join(missing_tier[:5])}")
+    stray_tier = sorted({c.id for c in checks if c.vv_category != reg.VV_VALIDATION and c.val_tier})
+    if stray_tier:
+        errors.append(f"val_tier set on non-empirical checks: {', '.join(stray_tier[:5])}")
     bad_split = sorted({c.val_split for c in checks if c.val_split and c.val_split not in reg.VAL_SPLITS})
     if bad_split:
         errors.append(f"unknown val_split: {', '.join(bad_split)}")
@@ -655,6 +668,8 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     serialized: list[dict] = []
     for c in checks:
         d = c.to_json()
+        if d["vv"] == reg.VV_VALIDATION and not d.get("val_tier") and suite.val_tier:
+            d["val_tier"] = suite.val_tier
         if d["vv"] == reg.VV_VALIDATION and not d.get("val_split") and suite.val_split:
             d["val_split"] = suite.val_split
         serialized.append(d)
@@ -683,6 +698,7 @@ def summarize(suites: list[dict]) -> dict:
     vv_by_solver: dict[str, dict] = {}
     verif_by_solver: dict[str, dict] = {}
     val_by_solver: dict[str, dict] = {}
+    val_by_tier: dict[str, dict] = {t: {"met": 0, "total": 0} for t in reg.VAL_TIERS}
     val_by_split: dict[str, dict] = {sp: {"met": 0, "total": 0} for sp in reg.VAL_SPLITS}
     val_by_solver_split: dict[str, dict] = {}
     for s in suites:
@@ -711,6 +727,10 @@ def summarize(suites: list[dict]) -> dict:
                 ecell = val_by_solver.setdefault(solver, {"met": 0, "total": 0})
                 ecell["total"] += 1
                 ecell["met"] += met
+                tier = c.get("val_tier") or s.get("val_tier", "")
+                if tier in val_by_tier:
+                    val_by_tier[tier]["total"] += 1
+                    val_by_tier[tier]["met"] += met
                 split = c.get("val_split") or s.get("val_split", "")
                 if split in val_by_split:
                     val_by_split[split]["total"] += 1
@@ -740,11 +760,15 @@ def summarize(suites: list[dict]) -> dict:
     runs = [s["run"]["status"] for s in suites]
     statuses = ("ok", "failed", "timeout", "skipped", "not_run")
     suites_by_vv = {vv: {st: 0 for st in statuses} for vv in reg.VV_KINDS}
+    suites_by_val_tier = {t: {st: 0 for st in statuses} for t in reg.VAL_TIERS}
     for s in suites:
         svv = s.get("vv", reg.VV_CODE)
         st = s["run"]["status"]
         if svv in suites_by_vv and st in suites_by_vv[svv]:
             suites_by_vv[svv][st] += 1
+        stier = s.get("val_tier", "")
+        if svv == reg.VV_VALIDATION and stier in suites_by_val_tier and st in suites_by_val_tier[stier]:
+            suites_by_val_tier[stier][st] += 1
 
     return {
         "targets": totals,
@@ -755,11 +779,13 @@ def summarize(suites: list[dict]) -> dict:
         "validation": {
             "total": totals_by_vv[reg.VV_VALIDATION],
             "by_solver": val_by_solver,
+            "by_tier": val_by_tier,
             "by_split": val_by_split,
             "by_solver_split": val_by_solver_split,
         },
         "suites": {st: runs.count(st) for st in statuses},
         "suites_by_vv": suites_by_vv,
+        "suites_by_val_tier": suites_by_val_tier,
     }
 
 
@@ -1064,6 +1090,17 @@ def render(card: dict) -> str:
         f"**{val['total']['met']} / {val['total']['total']}** |"
     )
     add("")
+    by_tier = val.get("by_tier", {})
+    svt = summary.get("suites_by_val_tier", {})
+    add("#### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))")
+    add("")
+    add("| Validation tier | Suites | Lab / EFD targets met |")
+    add("|---|---|---:|")
+    for tier in reg.VAL_TIERS:
+        tcell = by_tier.get(tier, {"met": 0, "total": 0})
+        t_suites = _format_run_counts(svt.get(tier, {}))
+        add(f"| {reg.VAL_TIER_LABEL[tier]} | {t_suites} | {tcell['met']} / {tcell['total']} |")
+    add("")
     add(f"Empirical validation suites: {_format_run_counts(sbv[reg.VV_VALIDATION])}.")
     add("")
     add(f"All suites combined: {_format_run_counts(summary['suites'])}.")
@@ -1219,10 +1256,22 @@ def registry_problems() -> list[str]:
         if s.vv not in reg.VV_KINDS:
             problems.append(f"suite {s.id} has unknown vv category {s.vv}")
         if s.vv == reg.VV_VALIDATION:
+            if s.val_tier not in reg.VAL_TIERS:
+                problems.append(f"empirical validation suite {s.id} must declare val_tier in {reg.VAL_TIERS}")
             if s.val_split not in reg.VAL_SPLITS:
                 problems.append(f"empirical validation suite {s.id} must declare val_split in {reg.VAL_SPLITS}")
-        elif s.val_split and s.val_split not in reg.VAL_SPLITS:
-            problems.append(f"suite {s.id} has unknown val_split {s.val_split}")
+            if not s.applications:
+                problems.append(f"empirical validation suite {s.id} must declare at least one application pyramid in applications")
+        else:
+            if s.val_tier and s.val_tier not in reg.VAL_TIERS:
+                problems.append(f"suite {s.id} has unknown val_tier {s.val_tier}")
+            if s.val_split and s.val_split not in reg.VAL_SPLITS:
+                problems.append(f"suite {s.id} has unknown val_split {s.val_split}")
+        for app in s.applications:
+            if app not in reg.APP_PYRAMIDS:
+                problems.append(f"suite {s.id} has unknown application pyramid {app}")
+        if s.test_role not in reg.ROLE_KINDS:
+            problems.append(f"suite {s.id} has unknown test_role {s.test_role}")
         if s.extract and not s.raw_path:
             problems.append(f"suite {s.id} has an extractor but no result file")
     manifest_path = _abs(CALIBRATION_MANIFEST)
@@ -1396,8 +1445,14 @@ def cmd_diff(args) -> int:
     return 0
 
 
-def cmd_list(_args) -> int:
-    for s in reg.SUITES:
+def cmd_list(args) -> int:
+    vv_filter = getattr(args, "vv", "")
+    role_filter = getattr(args, "role", "")
+    shown = [
+        s for s in reg.SUITES
+        if (not vv_filter or s.vv == vv_filter) and (not role_filter or s.test_role == role_filter)
+    ]
+    for s in shown:
         needs = []
         if s.no_metal_args is None:
             needs.append("Metal")
@@ -1406,9 +1461,13 @@ def cmd_list(_args) -> int:
         if s.rust_suite:
             needs.append(f"lamx validate {s.rust_suite}")
         scored = "scored" if s.extract else "status only"
+        vtier = reg.VAL_TIER_SHORT.get(s.val_tier, "-")
         vsplit = reg.VAL_SPLIT_SHORT.get(s.val_split, "-")
-        print(f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {vsplit:10s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
-    print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
+        print(
+            f"{s.id:24s} {reg.VV_SHORT[s.vv]:16s} {reg.ROLE_SHORT[s.test_role]:11s} {vtier:10s} {vsplit:10s} {s.tier:5s} {scored:12s} "
+            f"scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else "")
+        )
+    print(f"\n{len(shown)}/{len(reg.SUITES)} suites shown; {len(reg.EXCLUDED)} runners excluded:")
     for script, why in reg.EXCLUDED.items():
         print(f"  scripts/{script}: {why}")
     return 0
@@ -1454,7 +1513,9 @@ def main() -> int:
     p.add_argument("new", nargs="?", default="")
     p.add_argument("--min-move", type=float, default=0.05, help="report checks whose error moved by more than this fraction")
     p.add_argument("--flips-only", action="store_true")
-    sub.add_parser("list", help="list registered suites")
+    p_list = sub.add_parser("list", help="list registered suites")
+    p_list.add_argument("--vv", choices=reg.VV_KINDS, default="", help="filter by V&V category")
+    p_list.add_argument("--role", choices=reg.ROLE_KINDS, default="", help="filter by test purpose (regression_stability, algorithm_verification, empirical_validation)")
     sub.add_parser("files", help="list the files a refreshed scorecard consists of, to stage after a run")
     sub.add_parser("rescan", help="re-read verdict lines from the logs kept under validation/results/scorecard/logs/")
     args = ap.parse_args()

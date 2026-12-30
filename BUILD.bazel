@@ -2,6 +2,7 @@ exports_files([
     "BUILD.bazel",
     "laminate.toml",
     "requirements.txt",
+    ".github/workflows/ci.yml",
 ])
 
 # Convenience aliases for the unified cross-platform Rust CLI (`lamx`).
@@ -25,15 +26,16 @@ alias(
     visibility = ["//visibility:public"],
 )
 
-# All 25 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
+# All 23 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
 # Build with: bazel build --repo_env=LAM_BIN=/path/to/lam //:studio_lamps
 # Every bundle listed here needs a sibling `<pkg>/<name>.guide.md`, which ships inside the plugin as `guide.md`
 # and is what Lam Studio's `describe_solver` shows to MCP agents (checked by `//bazel:lamp_guides_test`).
 filegroup(
     name = "studio_lamps",
     srcs = [
-        "//lam_ad:kochin_ad_lamp",
         "//lam_cad:cad_import_lamp",
+        "//lam_cad:hull_cad_lamp",
+        "//lam_cad:prop_cad_lamp",
         "//lam_froude:froude_lamp",
         "//lam_hullwave:hullwave_coupled_lamp",
         "//lam_hullwave:hullwave_grad_2dof_lamp",
@@ -45,12 +47,9 @@ filegroup(
         "//lam_hullwave:hullwave_surface_lamp",
         "//lam_hullwave:hullwave_vlm_grad_lamp",
         "//lam_hullwave:hullwave_vlm_lamp",
-        "//lam_hullwave:prop_cad_lamp",
         "//lam_hullwave:prop_vlm_grad_lamp",
-        "//lam_hydro:hull_cad_lamp",
         "//lam_hydro:hydrostatics_lamp",
         "//lam_interfoam:interfoam_lamp",
-        "//lam_kochin:kochin_lamp",
         "//lam_les:les_lamp",
         "//lam_sdf_brick:sdf_mesh_bake_lamp",
         "//lam_sdf_brick:sdf_raymarch_lamp",

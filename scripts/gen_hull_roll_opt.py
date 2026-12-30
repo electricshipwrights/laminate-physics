@@ -127,8 +127,8 @@ def _cubic_basis_deriv_at(u: float, knots: np.ndarray, span: int) -> tuple[np.nd
 def build_variational_hull_problem() -> dict:
     """Build a thin-plate-fair 4x4 clamped bicubic B-spline round-bilge hull (`L=4m, B~1.4m, T~0.5m`)
     reusing the exact verified `K_bend`, `K_stretch`, `C_proj`, and SPD system matrices from
-    `lam_hydro/problems_hull_cad.json` so it requires zero external dependencies."""
-    cad_path = os.path.join(ROOT, "lam_hydro", "problems_hull_cad.json")
+    `lam_cad/problems_hull_cad.json` so it requires zero external dependencies."""
+    cad_path = os.path.join(ROOT, "lam_cad", "problems_hull_cad.json")
     with open(cad_path, encoding="utf-8") as fh:
         cad_probs = {p["id"]: p for p in json.load(fh)}
 

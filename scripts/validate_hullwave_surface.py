@@ -299,7 +299,14 @@ int hw_surf_unit_wls(
         id<MTLBuffer> bres  = mk_buf((size_t)NQ * 14 * sizeof(float));
 
         int32_t dims[8] = { NQ, NQ * 15, NQ * 240, N, Nx, Ny, Nz, NF };
-        double sc[6] = { h, radiusFactor, 0.0, (double)Nx, (double)Ny, (double)Nz };
+        double sc[16] = {
+            h, radiusFactor,
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0,
+            0.0,
+            (double)Nx, (double)Ny, (double)Nz
+        };
         void* bufs[11] = {
             (__bridge void*)bq, (__bridge void*)bphi, (__bridge void*)bcut,
             (__bridge void*)beta, (__bridge void*)bphiS, (__bridge void*)bx,
@@ -798,7 +805,14 @@ int hw_ss_eval_and_precond(
             if ((rc = k_sq_run(dp, qp, d_sq, b_sq, sc_sq, NULL))) return 6300 + rc;
 
             int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+            double sc_wls[16] = {
+                c->h, c->radiusFactor,
+                xG[0], xG[1], xG[2],
+                c->pivot[0], c->pivot[1], c->pivot[2],
+                q[0], q[1], q[2], q[3],
+                c->wls_demi_off,
+                (double)c->Nx, (double)c->Ny, (double)c->Nz
+            };
             void* b_wls[11] = {
                 (__bridge void*)c->bsq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
                 (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx,
@@ -895,6 +909,22 @@ void hw_ss_get_timing(void* ptr, double* out6) {
     HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
     out6[0] = c->t_asm_ms; out6[1] = c->t_sol_ms; out6[2] = c->t_surf_ms;
     out6[3] = c->t_kelv_ms; out6[4] = (double)c->n_evals; out6[5] = (double)c->n_noconverge;
+}
+
+void hw_ss_get_fields(void* ptr, float* eta_out, float* phi_out) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    if (eta_out) memcpy(eta_out, [c->beta contents], (size_t)c->NF * sizeof(float));
+    if (phi_out) {
+        memcpy(phi_out, [c->bphi contents], (size_t)c->N * sizeof(float));
+        const float* ps = (const float*)[c->bphiS contents];
+        int32_t nzM1 = c->Nz - 1;
+        for (int32_t ix = 0; ix < c->Nx; ix++) {
+            for (int32_t iy = 0; iy < c->Ny; iy++) {
+                int32_t ij = ix * c->Ny + iy;
+                phi_out[ij * c->Nz + nzM1] = ps[ij];
+            }
+        }
+    }
 }
 
 // =========================================================================
@@ -1459,7 +1489,10 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
 // `u_v . n` from each query's Neumann BC `gn` before fitting `phi_r` with `k_wls_run`, and adds
 // `(phi_v, u_v)` back into `(phiVal, gradPhi)` so hull Bernoulli pressure & `psi_0` m-terms see
 // the full foil-induced velocity field on the hull surface.
-static int sc_wls_eval_split(HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out) {
+static int sc_wls_eval_split(
+    HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out,
+    const double xG[3], const double q[4]
+) {
     void* dp = (__bridge void*)g_dev;
     void* qp = (__bridge void*)g_queue;
     int rc = 0;
@@ -1502,7 +1535,14 @@ static int sc_wls_eval_split(HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, 
     }
 
     int32_t d_wls[8] = { nq, nq * 15, nq * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-    double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+    double sc_wls[16] = {
+        c->h, c->radiusFactor,
+        xG[0], xG[1], xG[2],
+        c->pivot[0], c->pivot[1], c->pivot[2],
+        q[0], q[1], q[2], q[3],
+        c->wls_demi_off,
+        (double)c->Nx, (double)c->Ny, (double)c->Nz
+    };
     void* b_wls[11] = {
         (__bridge void*)bq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
         (__bridge void*)c->beta, (__bridge void*)(c->has_vlm ? c->bphiS_r : c->bphiS), (__bridge void*)c->bx,
@@ -1836,7 +1876,14 @@ static int sc_eval_stage(
                 if ((rc = k_smq_run(dp, qp, d_smq, b_smq, sc_smq, NULL))) return 4400 + j*10 + rc;
 
                 int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-                double sc_wls[6] = { c->h, c->radiusFactor, c->wls_demi_off, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+                double sc_wls[16] = {
+                    c->h, c->radiusFactor,
+                    s.xG[0], s.xG[1], s.xG[2],
+                    c->pivot[0], c->pivot[1], c->pivot[2],
+                    s.q[0], s.q[1], s.q[2], s.q[3],
+                    c->wls_demi_off,
+                    (double)c->Nx, (double)c->Ny, (double)c->Nz
+                };
                 void* b_wls[11] = {
                     (__bridge void*)c->bsq, (__bridge void*)c->bpsi[j], (__bridge void*)c->bcut,
                     (__bridge void*)c->beta, (__bridge void*)c->bzeroNF, (__bridge void*)c->bx,
@@ -1955,7 +2002,7 @@ static int sc_eval_stage(
             void* b_cq[3] = { (__bridge void*)c->bhull_idx, (__bridge void*)c->bcut, (__bridge void*)c->bcq };
             if ((rc = k_cq_run(dp, qp, d_cq, b_cq, sc_cq, NULL))) return 6010 + rc;
 
-            if ((rc = sc_wls_eval_split(c, nh_run, c->bcq, c->bcwls))) return 6020 + rc;
+            if ((rc = sc_wls_eval_split(c, nh_run, c->bcq, c->bcwls, s.xG, s.q))) return 6020 + rc;
 
             const float* cwl_p = (const float*)[c->bcwls contents];
             int32_t nh_ok = 0;
@@ -2038,7 +2085,7 @@ static int sc_eval_stage(
             void* b_sq[2] = { (__bridge void*)c->bwet, (__bridge void*)c->bsq };
             if ((rc = k_sq_run(dp, qp, d_sq, b_sq, sc_sq, NULL))) return 7010 + rc;
 
-            if ((rc = sc_wls_eval_split(c, c->NT2, c->bsq, c->bwls))) return 7020 + rc;
+            if ((rc = sc_wls_eval_split(c, c->NT2, c->bsq, c->bwls, s.xG, s.q))) return 7020 + rc;
 
             int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
             double sc_sfrc[13] = {
@@ -2385,6 +2432,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     ]
     lib.hw_ss_eval_and_precond.restype = ctypes.c_int
     lib.hw_ss_get_timing.argtypes = [ctypes.c_void_p, c_f64p]
+    lib.hw_ss_get_fields.argtypes = [ctypes.c_void_p, c_f32p, c_f32p]
 
     lib.hw_sc_create.argtypes = [
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
@@ -2825,6 +2873,20 @@ class MetalSurfaceSteadySolver:
         self.lib.hw_ss_get_timing(self.ptr, tm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
         return tm
 
+    def get_fields(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return converged `(eta[Nx, Ny], phi[Nx, Ny, Nz])` with top-plane `phi[:, :, -1] = phiS`."""
+        eta = np.empty(self.NF, dtype=np.float32)
+        phi = np.empty(self.Nx * self.Ny * self.Nz, dtype=np.float32)
+        self.lib.hw_ss_get_fields(
+            self.ptr,
+            eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            phi.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return (
+            eta.reshape((self.Nx, self.Ny)).astype(np.float64),
+            phi.reshape((self.Nx, self.Ny, self.Nz)).astype(np.float64),
+        )
+
     def close(self):
         if self.ptr:
             self.lib.hw_ss_destroy(self.ptr)
@@ -3121,11 +3183,10 @@ def solve_steady_active_set_anderson(
 class MetalSurfaceCoupledSolver:
     """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes.
 
-    Note: when `demihull_offset > 0` for a symmetric catamaran, `hw_wls_eval_*` evaluates the
-    per-demihull centerplane guard against world-frame `y = +-demihull_offset` (without rotating
-    by `(xG, pivot, quat)`). That is exact for straight-ahead 2-DOF heave+pitch (`xG.y = 0`, zero
-    roll/yaw); for wide catamarans undergoing large sway, yaw, or roll, the demihull centerplanes
-    shift in world `y` and `crossOwn` may drop valid same-side nodes near thin bow/stern ends.
+    When `demihull_offset > 0` for a symmetric catamaran, `hw_wls_eval_*` evaluates the
+    per-demihull centerplane guard (`crossOwn` and `crossOpp`) in the exact 6-DOF body frame
+    `y_body(p) = (R * e_y) . (p - xG) + pivot.y = +-demihull_offset`, remaining exact under
+    arbitrary heave, pitch, sway, roll, and yaw motion.
     """
     def __init__(
         self, lib: ctypes.CDLL,

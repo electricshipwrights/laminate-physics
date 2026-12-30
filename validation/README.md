@@ -45,6 +45,14 @@ Every suite and check in `scripts/scorecard_suites.py` is classified into one of
 
 Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines measure **code stability** against recorded baselines; accuracy targets in [`baselines.json`](baselines.json) (`future_phase_gates`, `scorecard_targets`) are **qualification goals** for engineering accuracy and are tracked separately in [`SCORECARD.md`](SCORECARD.md).
 
+### Application-Driven 4-Tier Validation Hierarchies & PIRT Tables
+
+While the web hub organizes benchmarks by solver capability (6 rungs), **predictive confidence** for engineering applications requires an application-driven **4-tier Validation Hierarchy** (*1. Unit Problems → 2. Benchmark Cases → 3. Subsystem Cases → 4. Complete System*) paired with **Phenomena Identification and Ranking Tables (PIRT)** (Oberkampf & Trucano 2002, §2.4, §4.2, Figs. 4 & 8–9). See [`VV_HIERARCHY.md`](VV_HIERARCHY.md) for:
+
+- Three application-driven validation pyramids (**High-Speed Foiling / Semi-Foiling Multihull**, **Displacement / Planing Monohull**, and **Self-Propelled Marine Vessel**).
+- Complete mapping of all **36** literature datasets ([`literature/CATALOG.md`](literature/CATALOG.md)) and all **6 rungs** to tiers (`unit`, `benchmark`, `subsystem`, `system`), tagged directly in `scripts/scorecard_suites.py` and summarized by tier in [`SCORECARD.md`](SCORECARD.md).
+- Per-application PIRT tables ranking coupled physical phenomena by predictive importance vs. current validation coverage to prioritize high-leverage validation gaps.
+
 ### Calibration vs. Blind Validation Independence
 
 Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calibration is not validation**: tuning closure constants, wall-function caps, GCIBM smoothing width ($\epsilon_{\text{sdf}}$), or transom ventilation thresholds against an experiment and reporting agreement on that same dataset overstates predictive confidence for unseen designs.
@@ -52,6 +60,23 @@ Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calib
 - Every dataset in `validation/literature/` and every empirical suite/check in `scripts/scorecard_suites.py` is classified in [`CALIBRATION_MANIFEST.json`](CALIBRATION_MANIFEST.json) and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) as **`calibration_dev`** (used during solver/closure development) or **`blind_validation`** (frozen-parameter held-out benchmark).
 - **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR (audited by `python3 scripts/scorecard.py check`).
 - [`SCORECARD.md`](SCORECARD.md) reports `Blind validation (held-out)` separately from `Calibration / dev` per solver and overall, and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) maintains the provenance ledger of all empirically calibrated model constants across active `.lam`/`.lay` solvers.
+
+### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
+
+Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates **three distinct test roles** so fast regression checks are never mistaken for formal algorithm verification or empirical validation:
+
+| Test Role | Purpose | Primary Mechanisms | Command |
+|---|---|---|---|
+| **Regression Stability** (`regression_stability`) | Detect unintended numerical drift, NaN/fault regressions, build/guide desync, or C99/VM/Metal parity breaks quickly on every PR | Golden `problems*.json` fixtures, `bazel/check_*` SQE audits, `scripts/test_*.py` unit tests, `@grad` FD/VJP parity, stability suites (`high_speed_cfl`) | `bazel test --config=regression //...` and `bazel test //bazel:verification_coverage_test` |
+| **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `python3 scripts/scorecard.py list --role algorithm_verification` |
+| **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `python3 scripts/scorecard.py list --role empirical_validation` |
+
+Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`bazel/check_verification_coverage.py`](../bazel/check_verification_coverage.py):
+
+```bash
+python3 bazel/check_verification_coverage.py --report   # full active-kernel, @grad, pipeline & spec coverage matrix
+bazel test //bazel:verification_coverage_test           # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
+```
 
 ---
 
