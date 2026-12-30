@@ -11,24 +11,77 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel `main` runs so cache-warming uploads to BuildBuddy / Actions cache always finish.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check-primal:
-    name: Primal checks (VM + C99, 16 corpora)
+  changes:
+    name: Detect changed areas
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      upload_cache: ${{ steps.filter.outputs.upload_cache }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Classify changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_NAME_FULL}" = "refs/heads/main" ] || \
+             { [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_HEAD_REPO}" = "${THIS_REPO}" ]; }; then
+            echo "upload_cache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "upload_cache=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "${EVENT_NAME}" != "pull_request" ] || [ -z "${PR_BASE_SHA}" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Docs-only PRs (docs/** and *.md outside crates/) skip heavy C99/Rust/Swift/@grad jobs;
+          # crates/** (including crates/lamx/SKILL.md, which is compile_data for lamx) always runs full CI.
+          # `build-audit` always runs to verify guides, build sync, coverage metadata, and scorecard consistency.
+          changed_code=$(git diff --name-only "${PR_BASE_SHA}...HEAD" | awk '!/^(docs\/|.*\.md$)/ || /^crates\//' || true)
+          if [ -n "${changed_code}" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs-only PR detected; skipping heavy build/simulation jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-audit:
+    name: Build sync, guides, coverage, scorecard & @grad matrix audit
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          cache-scope: primal
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
+          cache-scope: audit
 
-      - name: Verify Bazel build-graph sync, lamp guides, verification coverage & @grad CI matrix
+      - name: Verify Bazel build-graph sync, lamp guides, verification coverage, scorecard & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test //bazel:verification_coverage_test
+          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test //bazel:verification_coverage_test //scripts:check_fixtures_registry_test
+          python3 scripts/scorecard.py check
+          # Informational: suites whose inputs changed since they were measured (re-measuring needs Apple Metal).
+          python3 scripts/scorecard.py stale
           python3 - <<'PY'
           import re, subprocess, sys
           detected = sorted(
@@ -50,11 +103,40 @@ jobs:
           print(f"ci.yml grad matrix matches all {len(detected)} CI Bazel @grad targets.")
           PY
 
-      - name: Run primal VM + C99 checks across all 16 corpora
-        run: bazel test --test_tag_filters=c99,-focused,-validation,-c-emu,-metal //...
+  check-primal:
+    name: "Primal checks (${{ matrix.shard }})"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            targets: "-- //... -//lam_interfoam/... -//lam_seakeeping/... -//lam_hullwave/..."
+          - shard: vof-cfd
+            targets: "-- //lam_interfoam/... //lam_seakeeping/..."
+          - shard: hullwave
+            targets: "-- //lam_hullwave/... -//lam_hullwave:hullwave_grad_td_c_test"
+          - shard: hullwave-td
+            targets: "-- //lam_hullwave:hullwave_grad_td_c_test"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
+          cache-scope: primal-${{ matrix.shard }}
+
+      - name: Run primal VM + C99 checks (${{ matrix.shard }})
+        run: bazel test --test_tag_filters=c99,-focused,-validation,-c-emu,-metal ${{ matrix.targets }}
 
   swift:
-    name: Swift 6 bindings codegen (16 corpora)
+    name: Swift 6 bindings codegen
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -63,28 +145,42 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: swift
 
-      - name: Compile Swift 6 + Metal bindings for all 16 corpora
+      - name: Compile Swift 6 + Metal bindings for all active corpora
         run: bazel test --config=swift //...
 
   rust:
-    name: Rust CLI, workflow runner & solver crates (rules_rust + C99)
+    name: "Rust (${{ matrix.shard }})"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core-crates
+            targets: "-- //crates/... -//crates/lam-hullwave/... -//crates/lam-validate/... -//crates/lamx/..."
+          - shard: hullwave-cli
+            targets: "-- //crates/lam-hullwave/... //crates/lam-validate/... //crates/lamx/..."
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          cache-scope: rust
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
+          cache-scope: rust-${{ matrix.shard }}
 
-      - name: Build lamx and run Rust solver & workflow.toml E2E tests
-        run: bazel test --compilation_mode=opt --config=rust //...
+      - name: Build and test Rust crates (${{ matrix.shard }})
+        run: bazel test --compilation_mode=opt --config=rust ${{ matrix.targets }}
 
   check-seakeeping-c-emu:
-    name: Seakeeping primal checks (emulated F32)
+    name: Seakeeping & TD primal checks (emulated F32)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -93,14 +189,17 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: seakeeping-c-emu
 
       # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
-      - name: Run seakeeping primal checks in emulated F32 (c-emu)
+      - name: Run seakeeping & hullwave_grad_td primal checks in emulated F32 (c-emu)
         run: bazel test //lam_seakeeping:seakeeping_c_emu_test //lam_hullwave:hullwave_grad_td_c_emu_test
 
   grad:
     name: "@grad (${{ matrix.name }})"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -141,6 +240,7 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: grad-${{ matrix.name }}
 
       - name: Run exhaustive @grad FD + VJP parity check
@@ -148,6 +248,8 @@ jobs:
 
   fixtures:
     name: Fixture generator reproducibility
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -156,30 +258,44 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: fixtures
           install-python-deps: "true"
 
-      - name: Verify fixture generators match checked-in problems.json
+      - name: Verify fixture generators match checked-in problems.json (parallel per-corpus)
         run: bazel test --config=fixtures //...
 
   validation:
-    name: Python SDF oracles, reference bricks & C99 validation
+    name: "C99 validation (${{ matrix.shard }})"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            targets: "-- //... -//scripts:validate_hullwave_grad_test -//scripts:validate_hullwave_vlm_test -//scripts:validate_hullwave_vlm_grad_test -//scripts:validate_hullwave_wadlin_efd_test -//scripts:demo_cad_foiling_codesign_step_test"
+          - shard: hullwave
+            targets: "-- //scripts:validate_hullwave_grad_test //scripts:validate_hullwave_vlm_test //scripts:validate_hullwave_vlm_grad_test //scripts:validate_hullwave_wadlin_efd_test //scripts:demo_cad_foiling_codesign_step_test"
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          cache-scope: validation
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
+          cache-scope: validation-${{ matrix.shard }}
           install-python-deps: "true"
 
-      - name: Run H105 SDF oracle, reference bricks & M1 validation suites
-        run: bazel test --config=validation //...
+      - name: Run validation suites (${{ matrix.shard }})
+        run: bazel test --config=validation ${{ matrix.targets }}
 
   focused-tests:
     name: Focused physics & tooling tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -188,20 +304,17 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: focused
           install-python-deps: "true"
-
-      - name: Verify the validation scorecard matches its recorded runs
-        run: |
-          python3 scripts/scorecard.py check
-          # Informational: suites whose inputs changed since they were measured (re-measuring needs Apple Metal).
-          python3 scripts/scorecard.py stale
 
       - name: Run all focused scripts/test_*.py suites
         run: bazel test --config=focused //...
 
   cad-import:
     name: CAD import plugin (Swift unit tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Pinned toolchain: the Swift 6.0 compiler fails on the test target ("circular reference").
     container: swift:6.2-noble

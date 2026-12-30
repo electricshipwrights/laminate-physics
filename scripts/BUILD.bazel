@@ -21,54 +21,6 @@ filegroup(
     visibility = ["//bazel:__pkg__"],
 )
 
-_ALL_CORPORA_LIBS = [
-    "//stdlib:tests_lib",
-    "//lam_hydro:hydrostatics_lib",
-    "//lam_hydro:hull_roll_opt_lib",
-    "//lam_hullwave:hullwave_lib",
-    "//lam_hullwave:hullwave_rk4_lib",
-    "//lam_hullwave:hullwave_coupled_lib",
-    "//lam_hullwave:hullwave_steady_lib",
-    "//lam_hullwave:hullwave_grad_lib",
-    "//lam_hullwave:hullwave_grad_2dof_lib",
-    "//lam_hullwave:hullwave_grad_foiling_lib",
-    "//lam_hullwave:hullwave_grad_td_lib",
-    "//lam_hullwave:hullwave_surface_lib",
-    "//lam_hullwave:hullwave_vlm_lib",
-    "//lam_hullwave:hullwave_vlm_grad_lib",
-    "//lam_interfoam:interfoam_lib",
-    "//lam_les:les_lib",
-    "//lam_sdf_brick:sdf_brick_test_lib",
-    "//lam_sdf_brick:sdf_raymarch_lib",
-    "//lam_sdf_foil:sdf_foil_test_lib",
-    "//lam_seakeeping:seakeeping_lib",
-    "//lam_vof:vof3d_lib",
-]
-
-_ALL_PROBLEMS = [
-    "//stdlib:problems.json",
-    "//lam_hydro:problems.json",
-    "//lam_cad:problems_hull_cad.json",
-    "//lam_hydro:problems_hull_roll_opt.json",
-    "//lam_hullwave:problems.json",
-    "//lam_hullwave:problems_rk4.json",
-    "//lam_hullwave:problems_coupled.json",
-    "//lam_hullwave:problems_steady.json",
-    "//lam_hullwave:problems_grad.json",
-    "//lam_hullwave:problems_grad_2dof.json",
-    "//lam_hullwave:problems_grad_foiling.json",
-    "//lam_hullwave:problems_grad_td.json",
-    "//lam_hullwave:problems_surface.json",
-    "//lam_hullwave:problems_vlm.json",
-    "//lam_hullwave:problems_vlm_grad.json",
-    "//lam_interfoam:problems.json",
-    "//lam_les:problems.json",
-    "//lam_sdf_brick:problems.json",
-    "//lam_sdf_foil:problems.json",
-    "//lam_seakeeping:problems.json",
-    "//lam_vof:problems.json",
-]
-
 # ---------------------------------------------------------------------------
 # Focused Python tests (`scripts/test_*.py`)
 # ---------------------------------------------------------------------------
@@ -298,18 +250,63 @@ lam_py_test(
 # Fixture reproducibility & Validation suites
 # ---------------------------------------------------------------------------
 
+# Per-corpus fixture reproducibility targets so Bazel runs generators in parallel and
+# caches each generator independently instead of invalidating all 19 on any unrelated edit.
+# (name, fixture_rel, data_labels, lam_deps, needs_lam, size, timeout)
+_FIXTURE_CHECKS = [
+    ("stdlib", "stdlib/problems.json", ["//stdlib:problems.json"], [], False, "small", "short"),
+    ("lam_hydro", "lam_hydro/problems.json", ["//lam_hydro:problems.json"], [], False, "small", "short"),
+    ("lam_hydro_hull_roll_opt", "lam_hydro/problems_hull_roll_opt.json", ["//lam_hydro:problems_hull_roll_opt.json", "//lam_cad:problems_hull_cad.json"], [], False, "small", "short"),
+    ("lam_les", "lam_les/problems.json", ["//lam_les:problems.json"], [], False, "small", "short"),
+    ("lam_vof", "lam_vof/problems.json", ["//lam_vof:problems.json"], [], False, "small", "short"),
+    ("lam_interfoam", "lam_interfoam/problems.json", ["//lam_interfoam:problems.json"], [], False, "medium", "moderate"),
+    ("lam_seakeeping", "lam_seakeeping/problems.json", ["//lam_seakeeping:problems.json"], [], False, "medium", "moderate"),
+    ("lam_sdf_foil", "lam_sdf_foil/problems.json", ["//lam_sdf_foil:problems.json", "//lam_sdf_foil:h105_section_ref.json"], [], False, "small", "short"),
+    ("lam_hullwave", "lam_hullwave/problems.json", ["//lam_hullwave:problems.json", "//validation:all_data"], ["//lam_hullwave:hullwave_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_rk4", "lam_hullwave/problems_rk4.json", ["//lam_hullwave:problems_rk4.json", "//validation:all_data"], ["//lam_hullwave:hullwave_lib", "//lam_hullwave:hullwave_rk4_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_coupled", "lam_hullwave/problems_coupled.json", ["//lam_hullwave:problems_coupled.json", "//validation:all_data"], ["//lam_hullwave:hullwave_lib", "//lam_hullwave:hullwave_rk4_lib", "//lam_hullwave:hullwave_coupled_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_steady", "lam_hullwave/problems_steady.json", ["//lam_hullwave:problems_steady.json", "//validation:all_data"], ["//lam_hullwave:hullwave_rk4_lib", "//lam_hullwave:hullwave_steady_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_grad", "lam_hullwave/problems_grad.json", ["//lam_hullwave:problems_grad.json", "//validation:all_data"], ["//lam_hullwave:hullwave_grad_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_grad_2dof", "lam_hullwave/problems_grad_2dof.json", ["//lam_hullwave:problems_grad_2dof.json", "//validation:all_data"], ["//lam_hullwave:hullwave_grad_lib", "//lam_hullwave:hullwave_grad_2dof_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_grad_foiling", "lam_hullwave/problems_grad_foiling.json", ["//lam_hullwave:problems_grad_foiling.json", "//validation:all_data"], ["//lam_hullwave:hullwave_grad_lib", "//lam_hullwave:hullwave_grad_foiling_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_grad_td", "lam_hullwave/problems_grad_td.json", ["//lam_hullwave:problems_grad_td.json", "//validation:all_data"], ["//lam_hullwave:hullwave_grad_td_lib"], True, "large", "long"),
+    ("lam_hullwave_surface", "lam_hullwave/problems_surface.json", ["//lam_hullwave:problems_surface.json", "//validation:all_data"], ["//lam_hullwave:hullwave_surface_lib"], True, "medium", "moderate"),
+    ("lam_hullwave_vlm", "lam_hullwave/problems_vlm.json", ["//lam_hullwave:problems_vlm.json"], [], False, "small", "short"),
+    ("lam_hullwave_vlm_grad", "lam_hullwave/problems_vlm_grad.json", ["//lam_hullwave:problems_vlm_grad.json"], [], False, "small", "short"),
+]
+
+[
+    lam_py_test(
+        name = "check_fixture_" + slug,
+        script = "check_fixtures.py",
+        script_args = ["--only", fix_rel],
+        data = [":all_scripts"] + data_labels,
+        lam_deps = lam_deps,
+        needs_lam = needs_lam,
+        size = size,
+        timeout = timeout,
+        tags = ["fixtures"],
+    )
+    for slug, fix_rel, data_labels, lam_deps, needs_lam, size, timeout in _FIXTURE_CHECKS
+]
+
 lam_py_test(
-    name = "check_fixtures_test",
+    name = "check_fixtures_registry_test",
     script = "check_fixtures.py",
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-        "//lam_sdf_foil:h105_section_ref.json",
-    ] + _ALL_PROBLEMS,
-    lam_deps = _ALL_CORPORA_LIBS,
-    size = "large",
-    timeout = "long",
+    script_args = [
+        "--verify-registered",
+        ",".join([fix_rel for _, fix_rel, _, _, _, _, _ in _FIXTURE_CHECKS]),
+    ],
+    data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "fixtures"],
+)
+
+test_suite(
+    name = "check_fixtures_test",
     tags = ["fixtures"],
+    tests = [":check_fixtures_registry_test"] + [":check_fixture_" + slug for slug, _, _, _, _, _, _ in _FIXTURE_CHECKS],
 )
 
 lam_py_test(

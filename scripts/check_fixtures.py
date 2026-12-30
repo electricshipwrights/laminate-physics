@@ -10,10 +10,13 @@ and numerically against the checked-in fixture with a tight relative/absolute to
 catching formula drift, missing problems, or truncated fixtures).
 
 Usage:
-  python3 scripts/check_fixtures.py
+  python3 scripts/check_fixtures.py                                  # Check all 19 generators
+  python3 scripts/check_fixtures.py --only stdlib/problems.json      # Check one or more fixtures
+  python3 scripts/check_fixtures.py --verify-registered <a,b,...>    # Verify Bazel target list matches SAFE_GENERATORS
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import math
@@ -112,15 +115,65 @@ def stage_scratch_repo(dst: str) -> None:
             shutil.copytree(path, os.path.join(dst, os.path.basename(path)))
 
 
-def main() -> int:
-    lam_bin = find_lam_bin(ROOT)
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Verify deterministic fixture generators reproduce checked-in JSONs.")
+    ap.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="Restrict to specific fixture path(s) (comma-separated or repeated, e.g. stdlib/problems.json).",
+    )
+    ap.add_argument(
+        "--verify-registered",
+        default="",
+        help="Comma-separated list of fixture paths registered in scripts/BUILD.bazel; exit non-zero on drift.",
+    )
+    args = ap.parse_args(argv)
+
+    if args.verify_registered:
+        expected = sorted(fix_rel for _, _, fix_rel, _ in SAFE_GENERATORS)
+        registered = sorted(x.strip() for x in args.verify_registered.split(",") if x.strip())
+        if expected != registered:
+            missing = sorted(set(expected) - set(registered))
+            extra = sorted(set(registered) - set(expected))
+            print("FAIL  scripts/BUILD.bazel per-fixture targets out of sync with SAFE_GENERATORS:", file=sys.stderr)
+            if missing:
+                print(f"  missing in BUILD.bazel: {missing}", file=sys.stderr)
+            if extra:
+                print(f"  extra in BUILD.bazel:   {extra}", file=sys.stderr)
+            return 1
+        print(f"PASS  scripts/BUILD.bazel registers all {len(expected)} SAFE_GENERATORS fixtures.")
+        return 0
+
+    selected = SAFE_GENERATORS
+    if args.only:
+        wanted: set[str] = set()
+        for item in args.only:
+            for part in item.split(","):
+                part = part.strip()
+                if part:
+                    wanted.add(part)
+        selected = [g for g in SAFE_GENERATORS if g[2] in wanted or g[0] in wanted]
+        matched_keys = {g[2] for g in selected} | {g[0] for g in selected}
+        unknown = sorted(wanted - matched_keys)
+        if unknown:
+            print(f"FAIL  Unknown --only fixture target(s): {unknown}", file=sys.stderr)
+            return 2
+        if not selected:
+            print("FAIL  --only specified no fixture targets.", file=sys.stderr)
+            return 2
+
     env = os.environ.copy()
-    env["LAM_BIN"] = lam_bin
+    try:
+        env["LAM_BIN"] = find_lam_bin(ROOT)
+    except (FileNotFoundError, RuntimeError):
+        # Pure-Python fixture generators do not need the `lam` binary (e.g., Bazel `needs_lam = False`).
+        pass
 
     failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="lam_fixture_check_") as scratch:
         stage_scratch_repo(scratch)
-        for gen_rel, gen_args, fix_rel, tol in SAFE_GENERATORS:
+        for gen_rel, gen_args, fix_rel, tol in selected:
             orig_path = os.path.join(ROOT, fix_rel)
             regen_path = os.path.join(scratch, fix_rel)
             with open(orig_path, encoding="utf-8") as f:
@@ -153,12 +206,12 @@ def main() -> int:
                 print(f"PASS  {label:46s} -> {fix_rel:32s} (max_rel={max_rel:.2e}, tol={tol:.0e})")
 
     if failures:
-        print(f"\nFAILED {len(failures)}/{len(SAFE_GENERATORS)} fixture generator checks:")
+        print(f"\nFAILED {len(failures)}/{len(selected)} fixture generator checks:")
         for f in failures:
             print(f"  - {f}")
         return 1
 
-    print(f"\nAll {len(SAFE_GENERATORS)} deterministic fixture generators match checked-in fixtures.")
+    print(f"\nAll {len(selected)} deterministic fixture generator(s) match checked-in fixtures.")
     return 0
 
 

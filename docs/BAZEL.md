@@ -147,12 +147,13 @@ Create an untracked `.bazelrc.user` in the workspace root (automatically loaded 
 # Optional: enable BuildBuddy remote cache & BES UI
 build --config=buildbuddy
 build:buildbuddy --remote_header=x-buildbuddy-api-key=<YOUR_BUILDBUDDY_API_KEY>
+build:buildbuddy --bes_header=x-buildbuddy-api-key=<YOUR_BUILDBUDDY_API_KEY>
 
 # Optional: custom local disk cache or concurrency
 # common --disk_cache=/Volumes/FastSSD/bazel-cache
 # build --jobs=12
 ```
 
-In GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), setting the `BUILDBUDDY_API_KEY` repository secret automatically enables `--config=buildbuddy` across all CI jobs while falling back to `actions/cache` + `--disk_cache` on forks or when the secret is unset.
+In GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), setting the `BUILDBUDDY_API_KEY` repository secret automatically enables `--config=buildbuddy` (with `--remote_download_outputs=toplevel` to avoid downloading intermediate build trees on cache hits) across all CI jobs while falling back to `actions/cache` + `--disk_cache` on forks or when the secret is unset.
 
-Only CI runs on `main` upload results; PR runs and local builds read from the remote cache without writing to it. This is a default, not access control: a branch in this repository can edit the workflow. To enforce it, use a read-only BuildBuddy key for PRs. Metal test results are never shared remotely, because the cache key doesn't identify the GPU.
+CI runs on `main` and same-repo (non-fork) PRs upload results so the first PR warms the remote cache for subsequent rebases and merges (`main` runs are never cancelled on concurrent merges); fork PRs and local builds remain read-only by default. To enforce stricter isolation on untrusted branches, use a read-only BuildBuddy key. Metal test results are never shared remotely, because the cache key doesn't identify the GPU.
