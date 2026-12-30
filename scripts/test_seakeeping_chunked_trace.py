@@ -498,13 +498,25 @@ def test_t3_wall_and_limit_hits(runner: KernelRunner) -> None:
 
 
 def test_t4_lamp_bundle_export(lam_bin: str, work_dir: str) -> None:
-    print("=== T4: `.lamp` Plugin Bundle Export Check ===")
+    print("=== T4: `.lamp` / C-ABI Bundle Export Check ===")
     out_dir = os.path.join(work_dir, "seakeeping_lamp")
-    subprocess.run([
-        lam_bin, "compile", "-target", "lamp", "-metallib", "off",
-        "-corpus", SK_CORPUS, "-entry", "sk_evolve_craft_6dof_trace_f32",
-        "-out", out_dir,
-    ], check=True, capture_output=True, text=True)
+    if sys.platform == "darwin":
+        cmd = [
+            lam_bin, "compile", "-target", "lamp", "-metallib", "off",
+            "-corpus", SK_CORPUS, "-entry", "sk_evolve_craft_6dof_trace_f32",
+            "-out", out_dir,
+        ]
+    else:
+        # On non-macOS hosts (e.g., Linux CI), `-target lamp` cannot link ObjC/Metal dylibs;
+        # `-target web` exercises the exact same bundle manifest, Metal shader, and C99 ABI emission.
+        cmd = [
+            lam_bin, "compile", "-target", "web",
+            "-corpus", SK_CORPUS, "-entry", "sk_evolve_craft_6dof_trace_f32",
+            "-out", out_dir,
+        ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Bundle export failed ({res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
     manifest_p = os.path.join(out_dir, "manifest.json")
     assert os.path.isfile(manifest_p), "manifest.json missing"
     assert os.path.isfile(os.path.join(out_dir, "kernels.metal")), "kernels.metal missing"
