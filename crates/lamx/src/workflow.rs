@@ -22,12 +22,12 @@ use lam_cfd::{
     SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
-    FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig,
-    ForwardSteadyConfig, HullPoseSpec, HullWaveOptConfig, HullwaveForwardSolver,
-    HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig, PropPolarConfig,
-    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig,
-    SteadyWaveField, TankGridSpec, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig,
-    TdWaveSpec, TransomMode,
+    CoupledSeakeepingConfig, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver,
+    FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig, HullPoseSpec, HullWaveOptConfig,
+    HullwaveCoupledSolver, HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver,
+    PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
+    SelfPropulsionSolver, SteadyWaveConfig, SteadyWaveField, TankGridSpec, TdObjectiveWeights,
+    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
@@ -1096,12 +1096,14 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Run differentiable 3D cut-cell time-domain 6-DOF potential-flow seakeeping (`hullwave_grad_td`).
+    /// Run 3D time-domain 6-DOF potential-flow seakeeping (forward Metal/CPU 5-level GMG + RK4 + optional M6 WLS & dry-transom BC; `with_grad = true` routes to Revolve `@grad` in `hullwave_grad_td`).
     #[serde(rename = "hullwave.seakeeping")]
     HullwaveSeakeeping {
         #[serde(default)]
         id: Option<String>,
         brick: String,
+        #[serde(default)]
+        mesh: Option<String>,
         #[serde(default)]
         speed: f64,
         #[serde(default)]
@@ -1130,6 +1132,16 @@ pub enum WorkflowStep {
         t_fade: f64,
         #[serde(default)]
         omega_moor: f64,
+        #[serde(default)]
+        demihull_offset: f64,
+        #[serde(default)]
+        transom_mode: TransomMode,
+        #[serde(default)]
+        roll_damp_lin: f64,
+        #[serde(default)]
+        roll_damp_quad: f64,
+        #[serde(default)]
+        yaw180: bool,
         #[serde(default)]
         use_f32: bool,
         #[serde(default)]
@@ -1931,6 +1943,7 @@ struct SolverSession {
     vbs_solver: Option<VbsHullSolver>,
     sdf_baker: Option<MeshSdfBaker>,
     hullwave_forward_solver: Option<HullwaveForwardSolver>,
+    hullwave_coupled_solver: Option<HullwaveCoupledSolver>,
     hullwave_solver: Option<HullwaveGradSolver>,
     hullwave_td_solver: Option<HullwaveTdSolver>,
     hullwave_td_f32_solver: Option<HullwaveTdSolver>,
@@ -1955,6 +1968,7 @@ impl SolverSession {
             vbs_solver: None,
             sdf_baker: None,
             hullwave_forward_solver: None,
+            hullwave_coupled_solver: None,
             hullwave_solver: None,
             hullwave_td_solver: None,
             hullwave_td_f32_solver: None,
@@ -2016,6 +2030,14 @@ impl SolverSession {
             self.hullwave_forward_solver = Some(HullwaveForwardSolver::new(&rt)?);
         }
         Ok(self.hullwave_forward_solver.as_ref().unwrap())
+    }
+
+    fn hullwave_coupled(&mut self) -> Result<&HullwaveCoupledSolver, String> {
+        if self.hullwave_coupled_solver.is_none() {
+            let rt = self.ensure_gpu_field_rt()?.clone();
+            self.hullwave_coupled_solver = Some(HullwaveCoupledSolver::new(&rt)?);
+        }
+        Ok(self.hullwave_coupled_solver.as_ref().unwrap())
     }
 
     fn hullwave(&mut self) -> Result<&HullwaveGradSolver, String> {
@@ -2204,9 +2226,9 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             table: true,
             ..Default::default()
         },
-        WorkflowStep::HullwaveSeakeeping { out, csv, .. } => ProducedKinds {
+        WorkflowStep::HullwaveSeakeeping { with_grad, .. } => ProducedKinds {
             brick: true,
-            table: out.is_some() || csv.is_some(),
+            table: !*with_grad,
             ..Default::default()
         },
         WorkflowStep::SeakeepingTank { brick, .. }
@@ -2343,12 +2365,86 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                 }
             }
             WorkflowStep::SdfInspect { brick, .. }
-            | WorkflowStep::HullwaveOpt { brick, .. }
-            | WorkflowStep::HullwaveSeakeeping { brick, .. } => {
+            | WorkflowStep::HullwaveOpt { brick, .. } => {
                 check_ref(brick, "brick")?;
             }
-            WorkflowStep::HullwaveSteady { brick, mesh, .. }
-            | WorkflowStep::HullwavePolar { brick, mesh, .. }
+            WorkflowStep::HullwaveSteady {
+                brick,
+                mesh,
+                transom_mode,
+                form_factor_1pk,
+                with_grad,
+                ..
+            } => {
+                check_ref(brick, "brick")?;
+                if *with_grad {
+                    if mesh.is_some() {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.steady`): `with_grad = true` does not support `mesh` M6 surface WLS"
+                        ));
+                    }
+                    if *transom_mode != TransomMode::Auto {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.steady`): `with_grad = true` does not support `transom_mode`"
+                        ));
+                    }
+                    if !form_factor_1pk.is_finite() || (*form_factor_1pk - 1.0).abs() > 1.0e-12 {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.steady`): `with_grad = true` does not support `form_factor_1pk`"
+                        ));
+                    }
+                } else if let Some(m) = mesh {
+                    check_ref(m, "mesh")?;
+                }
+            }
+            WorkflowStep::HullwaveSeakeeping {
+                brick,
+                mesh,
+                transom_mode,
+                roll_damp_lin,
+                roll_damp_quad,
+                yaw180,
+                with_grad,
+                out,
+                csv,
+                ..
+            } => {
+                check_ref(brick, "brick")?;
+                if *with_grad {
+                    if out.is_some() || csv.is_some() {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.seakeeping`): `out`/`csv` timeseries export is incompatible with `with_grad = true`"
+                        ));
+                    }
+                    if mesh.is_some() {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.seakeeping`): `with_grad = true` does not support `mesh` M6 surface WLS"
+                        ));
+                    }
+                    if *transom_mode != TransomMode::Auto {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.seakeeping`): `with_grad = true` does not support `transom_mode`"
+                        ));
+                    }
+                    if !roll_damp_lin.is_finite()
+                        || !roll_damp_quad.is_finite()
+                        || *roll_damp_lin != 0.0
+                        || *roll_damp_quad != 0.0
+                    {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.seakeeping`): `with_grad = true` does not support `roll_damp_lin`/`roll_damp_quad`"
+                        ));
+                    }
+                    if *yaw180 {
+                        return Err(format!(
+                            "step #{idx} (`hullwave.seakeeping`): `with_grad = true` does not support `yaw180`"
+                        ));
+                    }
+                } else if let Some(m) = mesh {
+                    check_ref(m, "mesh")?;
+                }
+            }
+            WorkflowStep::HullwavePolar { brick, mesh, .. }
             | WorkflowStep::SeakeepingMultifidelity { brick, mesh, .. } => {
                 check_ref(brick, "brick")?;
                 if let Some(m) = mesh {
@@ -4011,6 +4107,7 @@ pub fn run_workflow(
 
             WorkflowStep::HullwaveSeakeeping {
                 brick,
+                mesh,
                 speed,
                 wave_amp_m,
                 wavelength_m,
@@ -4025,27 +4122,74 @@ pub fn run_workflow(
                 dt,
                 t_fade,
                 omega_moor,
+                demihull_offset,
+                transom_mode,
+                roll_damp_lin,
+                roll_damp_quad,
+                yaw180,
                 use_f32,
                 with_grad,
                 out,
                 csv,
                 ..
             } => {
-                if (out.is_some() || csv.is_some()) && *with_grad {
-                    return Err(
-                        "`out`/`csv` timeseries export uses step-by-step rollout and is incompatible with `with_grad = true`"
-                            .to_string(),
-                    );
+                if !wave_amp_m.is_finite() || *wave_amp_m < 0.0 {
+                    return Err(format!(
+                        "`hullwave.seakeeping`: `wave_amp_m` must be non-negative and finite, got {wave_amp_m}"
+                    ));
+                }
+                if *with_grad {
+                    if out.is_some() || csv.is_some() {
+                        return Err(
+                            "`out`/`csv` timeseries export uses step-by-step rollout and is incompatible with `with_grad = true`"
+                                .to_string(),
+                        );
+                    }
+                    if mesh.is_some() {
+                        return Err(
+                            "`hullwave.seakeeping` with `with_grad = true` does not support `mesh` M6 surface WLS (omit `with_grad` for the forward coupled solver)"
+                                .to_string(),
+                        );
+                    }
+                    if *transom_mode != TransomMode::Auto {
+                        return Err(
+                            "`hullwave.seakeeping` with `with_grad = true` does not support `transom_mode` (omit `with_grad` for the forward coupled solver)"
+                                .to_string(),
+                        );
+                    }
+                    if !roll_damp_lin.is_finite()
+                        || !roll_damp_quad.is_finite()
+                        || *roll_damp_lin != 0.0
+                        || *roll_damp_quad != 0.0
+                    {
+                        return Err(
+                            "`hullwave.seakeeping` with `with_grad = true` does not support `roll_damp_lin`/`roll_damp_quad` (omit `with_grad` for the forward coupled solver)"
+                                .to_string(),
+                        );
+                    }
+                    if *yaw180 {
+                        return Err(
+                            "`hullwave.seakeeping` with `with_grad = true` does not support `yaw180` (omit `with_grad` for the forward coupled solver)"
+                                .to_string(),
+                        );
+                    }
                 }
                 let art = get_brick(brick, &slots)?;
-                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let tank = TankGridSpec::auto_for_brick_with_offset(
+                    &art,
+                    *cells_per_len,
+                    *nz,
+                    *h_depth,
+                    *demihull_offset,
+                );
                 let rigid = TdRigidSpec {
                     mass_kg: mass_kg.unwrap_or(0.0),
                     omega_moor: *omega_moor,
                     dof_mask: *dof_mask,
+                    demihull_offset: *demihull_offset,
                     ..TdRigidSpec::default()
                 };
-                let waves = if wave_amp_m.abs() > 0.0 {
+                let waves = if *wave_amp_m > 0.0 {
                     vec![TdWaveSpec {
                         amp_m: *wave_amp_m,
                         wavelength_m: *wavelength_m,
@@ -4055,19 +4199,54 @@ pub fn run_workflow(
                 } else {
                     Vec::new()
                 };
-                let cfg = TdSeakeepingConfig {
-                    speed: *speed,
-                    t_fade: *t_fade,
-                    dt: *dt,
-                    steps: *steps,
-                    avg_start_step: *avg_start_step,
-                    use_f32: *use_f32,
-                    ..TdSeakeepingConfig::default()
-                };
-                let solver = session.hullwave_td(*use_f32)?;
                 slot.brick = Some(art.clone());
-                if out.is_some() || csv.is_some() {
-                    let (res, table) = solver.rollout_timeseries(&tank, &art, &rigid, &waves, &cfg)?;
+                if *with_grad {
+                    let td_cfg = TdSeakeepingConfig {
+                        speed: *speed,
+                        t_fade: *t_fade,
+                        dt: *dt,
+                        steps: *steps,
+                        avg_start_step: *avg_start_step,
+                        use_f32: *use_f32,
+                        ..TdSeakeepingConfig::default()
+                    };
+                    let solver = session.hullwave_td(*use_f32)?;
+                    let g = solver.eval_evolve_grad(
+                        &tank,
+                        &art,
+                        &rigid,
+                        &waves,
+                        &td_cfg,
+                        &TdObjectiveWeights::default(),
+                    )?;
+                    serde_json::to_value(&g).map_err(|e| e.to_string())?
+                } else {
+                    let mesh_art = match mesh {
+                        Some(m) => Some(get_mesh(m, &slots)?),
+                        None => None,
+                    };
+                    let solver = session.hullwave_coupled()?;
+                    let cpl_cfg = CoupledSeakeepingConfig {
+                        speed: *speed,
+                        t_fade: *t_fade,
+                        dt: *dt,
+                        steps: *steps,
+                        avg_start_step: *avg_start_step,
+                        transom_mode: *transom_mode,
+                        roll_damp_lin: *roll_damp_lin,
+                        roll_damp_quad: *roll_damp_quad,
+                        yaw180: *yaw180,
+                        ..CoupledSeakeepingConfig::default()
+                    };
+                    let (rep, table) = solver.rollout(
+                        &tank,
+                        &art,
+                        mesh_art.as_ref(),
+                        None,
+                        &rigid,
+                        &waves,
+                        &cpl_cfg,
+                    )?;
                     let json_out = if let Some(p) = out {
                         let dst = resolve_out(p);
                         table.save_json(&dst)?;
@@ -4083,24 +4262,15 @@ pub fn run_workflow(
                         None
                     };
                     slot.table = Some(table);
-                    json!({
-                        "result": res,
-                        "timeseries_json": json_out,
-                        "csv": csv_out,
-                    })
-                } else if *with_grad {
-                    let g = solver.eval_evolve_grad(
-                        &tank,
-                        &art,
-                        &rigid,
-                        &waves,
-                        &cfg,
-                        &TdObjectiveWeights::default(),
-                    )?;
-                    serde_json::to_value(&g).map_err(|e| e.to_string())?
-                } else {
-                    let res = solver.eval_evolve(&tank, &art, &rigid, &waves, &cfg)?;
-                    serde_json::to_value(&res).map_err(|e| e.to_string())?
+                    if out.is_some() || csv.is_some() {
+                        json!({
+                            "result": rep,
+                            "timeseries_json": json_out,
+                            "csv": csv_out,
+                        })
+                    } else {
+                        serde_json::to_value(&rep).map_err(|e| e.to_string())?
+                    }
                 }
             }
 

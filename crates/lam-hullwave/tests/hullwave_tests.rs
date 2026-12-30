@@ -12,8 +12,9 @@
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
 use lam_hullwave::{
-    FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig,
-    ForwardSteadyConfig, HullPoseSpec, HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver,
+    CoupledSeakeepingConfig, CoupledVlmFoilSpec, FoilFlowConfig, FoilOptConfig, FoilSystemSpec,
+    FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig, HullPoseSpec,
+    HullwaveCoupledSolver, HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver,
     PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
     SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec, TdObjectiveWeights,
     TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode, hullwave_vlm_grad_gen as vg,
@@ -1452,6 +1453,293 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
             rep_gpu.result.wave_drag_n,
             rep_wls.result.wave_drag_n,
             rel_diff * 100.0
+        );
+    }
+}
+
+#[test]
+fn hullwave_forward_coupled_6dof_wls_vlm_and_metal_parity() {
+    let (l, b, t, fb) = (2.0, 0.2, 0.125, 0.125);
+    let wigley_mesh = build_wigley_mesh(l, b, t, fb, 24, 10);
+    let wigley_brick = build_wigley_brick(l, b, t, fb);
+    let tank = TankGridSpec::auto_for_brick(&wigley_brick, 10, 6, Some(1.0));
+
+    let rt_cpu = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let cpl_cpu = HullwaveCoupledSolver::new(&rt_cpu).expect("coupled cpu solver");
+
+    let rigid = TdRigidSpec {
+        dof_mask: 20,          // heave + pitch
+        vel0: [0.5, 0.0, 0.0], // surge is locked -> must be zeroed and stay 0
+        ..TdRigidSpec::default()
+    };
+    let waves = vec![TdWaveSpec {
+        amp_m: 0.02,
+        wavelength_m: 3.0,
+        heading_deg: 180.0,
+        phase_rad: 0.0,
+    }];
+    let cfg = CoupledSeakeepingConfig {
+        speed: 1.0,
+        dt: 0.02,
+        steps: 3,
+        avg_start_step: 0,
+        t_fade: 0.0,
+        transom_mode: TransomMode::Auto,
+        ..CoupledSeakeepingConfig::default()
+    };
+
+    // 1. Forward 6-DOF RK4 with M6 WLS surface quadrature
+    let (rep_wls, tbl_wls) = cpl_cpu
+        .rollout(
+            &tank,
+            &wigley_brick,
+            Some(&wigley_mesh),
+            None,
+            &rigid,
+            &waves,
+            &cfg,
+        )
+        .expect("coupled WLS rollout");
+    assert!(rep_wls.diagnostics.used_surface_wls);
+    assert!(!rep_wls.diagnostics.has_vlm);
+    assert_eq!(tbl_wls.rows.len(), 3);
+    assert_eq!(tbl_wls.columns.len(), 13);
+    assert_eq!(tbl_wls.summary.get("speed_mps"), Some(&1.0));
+    assert_eq!(tbl_wls.summary.get("dof_mask"), Some(&20.0));
+    assert_eq!(rep_wls.result.final_vel[0], 0.0, "locked surge vel must be zeroed");
+    assert_eq!(rep_wls.result.final_cg[0], 0.0, "locked surge position must not drift");
+    assert_eq!(rep_wls.diagnostics.last_added_mass_diag[0], 0.0);
+    assert!(
+        rep_wls.diagnostics.last_added_mass_diag[2] > 5.0
+            && rep_wls.diagnostics.last_added_mass_diag[4] > 0.5,
+        "expected positive heave/pitch added mass A33/A55, got {:?}",
+        rep_wls.diagnostics.last_added_mass_diag
+    );
+    assert!(rep_wls.result.rms_heave_m.is_finite() && rep_wls.result.rms_pitch_deg.is_finite());
+
+    // 2. Multi-step M7 VLM submerged lifting hydrofoil (alpha = +4 deg) in calm water (also testing yaw180)
+    //    4 steps exercises circular wake stepping (vlm_has_prev = 1) and verifies no FD gammaDot blowup.
+    let foil = CoupledVlmFoilSpec::rectangular_wing(0.6, 0.12, 0.0, -0.35, 4.0, 2, 4, 8);
+    let calm_cfg = CoupledSeakeepingConfig {
+        speed: 1.5,
+        dt: 0.02,
+        steps: 4,
+        avg_start_step: 0,
+        t_fade: 0.0,
+        transom_mode: TransomMode::Auto,
+        yaw180: true,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let (rep_bare_calm, _) = cpl_cpu
+        .rollout(
+            &tank,
+            &wigley_brick,
+            Some(&wigley_mesh),
+            None,
+            &rigid,
+            &[],
+            &calm_cfg,
+        )
+        .expect("coupled bare calm rollout");
+    let (rep_vlm, _) = cpl_cpu
+        .rollout(
+            &tank,
+            &wigley_brick,
+            Some(&wigley_mesh),
+            Some(&foil),
+            &rigid,
+            &[],
+            &calm_cfg,
+        )
+        .expect("coupled WLS + VLM rollout");
+    assert!(rep_vlm.diagnostics.has_vlm);
+    let foil_f = rep_vlm
+        .diagnostics
+        .last_foil_force_n
+        .expect("foil force present");
+    assert!(
+        foil_f[2] > 2.0 && foil_f[2] < 200.0 && foil_f[2].is_finite(),
+        "expected steady upward VLM foil lift at +4 deg AoA (with yaw180 unyawed), got {foil_f:?}"
+    );
+    assert_eq!(rep_vlm.diagnostics.last_added_mass_diag[0], 0.0);
+    assert!(
+        rep_vlm.diagnostics.last_added_mass_diag[2] > rep_bare_calm.diagnostics.last_added_mass_diag[2],
+        "expected foil added mass to increase total heave A33: vlm={:.3} vs bare={:.3}",
+        rep_vlm.diagnostics.last_added_mass_diag[2],
+        rep_bare_calm.diagnostics.last_added_mass_diag[2]
+    );
+
+    // 3. Cut-cell (mesh = None) + irregular 2-wave spectrum + roll damping + f_tare sign parity
+    let irreg_waves = vec![
+        TdWaveSpec {
+            amp_m: 0.012,
+            wavelength_m: 2.5,
+            heading_deg: 180.0,
+            phase_rad: 0.0,
+        },
+        TdWaveSpec {
+            amp_m: 0.008,
+            wavelength_m: 3.8,
+            heading_deg: 135.0,
+            phase_rad: 1.1,
+        },
+    ];
+    let roll_rigid = TdRigidSpec {
+        dof_mask: 8, // roll only
+        omega0: [0.6, 0.0, 0.0],
+        ..TdRigidSpec::default()
+    };
+    let roll_cfg_undamped = CoupledSeakeepingConfig {
+        speed: 0.5,
+        dt: 0.02,
+        steps: 2,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let mut roll_cfg_damped = roll_cfg_undamped.clone();
+    roll_cfg_damped.roll_damp_lin = 4.0;
+    roll_cfg_damped.roll_damp_quad = 2.0;
+    let (rep_roll0, _) = cpl_cpu
+        .rollout(&tank, &wigley_brick, None, None, &roll_rigid, &irreg_waves, &roll_cfg_undamped)
+        .expect("cut-cell irregular roll undamped");
+    let (rep_roll1, _) = cpl_cpu
+        .rollout(&tank, &wigley_brick, None, None, &roll_rigid, &irreg_waves, &roll_cfg_damped)
+        .expect("cut-cell irregular roll damped");
+    assert!(!rep_roll0.diagnostics.used_surface_wls);
+    assert!(
+        rep_roll1.result.final_omega[0].abs() < rep_roll0.result.final_omega[0].abs(),
+        "expected roll damping to reduce roll rate: damped={:.4} vs undamped={:.4}",
+        rep_roll1.result.final_omega[0],
+        rep_roll0.result.final_omega[0]
+    );
+
+    // f_tare sign: positive f_tare.z subtracts from RHS (pushes hull downward), matching hullwave_grad_td
+    let tare_rigid0 = TdRigidSpec {
+        dof_mask: 4, // heave only
+        ..TdRigidSpec::default()
+    };
+    let mut tare_rigid1 = tare_rigid0.clone();
+    tare_rigid1.f_tare = [0.0, 0.0, 50.0];
+    let tare_cfg = CoupledSeakeepingConfig {
+        speed: 0.0,
+        dt: 0.02,
+        steps: 1,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let (rep_t0, _) = cpl_cpu
+        .rollout(&tank, &wigley_brick, Some(&wigley_mesh), None, &tare_rigid0, &[], &tare_cfg)
+        .expect("zero tare heave");
+    let (rep_t1, _) = cpl_cpu
+        .rollout(&tank, &wigley_brick, Some(&wigley_mesh), None, &tare_rigid1, &[], &tare_cfg)
+        .expect("positive tare heave");
+    assert!(
+        rep_t1.result.final_vel[2] < rep_t0.result.final_vel[2] - 0.01,
+        "positive f_tare.z must subtract from RHS and push hull down: vz1={:.4} vs vz0={:.4}",
+        rep_t1.result.final_vel[2],
+        rep_t0.result.final_vel[2]
+    );
+    // Reported hydrodynamic Fz must NOT have f_tare subtracted/added onto it (only hydrostatic/added-mass shift)
+    assert!(
+        (rep_t1.result.mean_force_n[2] - rep_t0.result.mean_force_n[2]).abs() < 40.0,
+        "reported Fz should be pure hydrodynamic without raw f_tare offset: fz1={:.2}, fz0={:.2}",
+        rep_t1.result.mean_force_n[2],
+        rep_t0.result.mean_force_n[2]
+    );
+
+    // 4. Dry-transom BC on centered box barge + catamaran demihull mirroring
+    let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
+    let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
+    let barge_tank = TankGridSpec::auto_for_brick(&barge_brick, 8, 5, Some(1.0));
+    let mut barge_cfg = CoupledSeakeepingConfig {
+        speed: 1.8,
+        dt: 0.02,
+        steps: 1,
+        transom_mode: TransomMode::Dry,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let (rep_bdry, _) = cpl_cpu
+        .rollout(&barge_tank, &barge_brick, Some(&barge_mesh), None, &tare_rigid0, &[], &barge_cfg)
+        .expect("coupled barge dry transom");
+    assert!(rep_bdry.diagnostics.last_dry_frac > 0.99);
+    barge_cfg.transom_mode = TransomMode::Wet;
+    let (rep_bwet, _) = cpl_cpu
+        .rollout(&barge_tank, &barge_brick, Some(&barge_mesh), None, &tare_rigid0, &[], &barge_cfg)
+        .expect("coupled barge wet transom");
+    assert!(rep_bwet.diagnostics.last_dry_frac < 0.01);
+
+    let cat_off = 0.25;
+    let cat_tank = TankGridSpec::auto_for_brick_with_offset(&wigley_brick, 8, 5, Some(1.0), cat_off);
+    let cat_rigid = TdRigidSpec {
+        dof_mask: 20,
+        demihull_offset: cat_off,
+        ..TdRigidSpec::default()
+    };
+    let (rep_cat, _) = cpl_cpu
+        .rollout(&cat_tank, &wigley_brick, Some(&wigley_mesh), None, &cat_rigid, &[], &tare_cfg)
+        .expect("coupled catamaran");
+    assert!(
+        (rep_cat.result.mass_kg / rep_t0.result.mass_kg - 2.0).abs() < 0.15,
+        "expected catamaran auto-mass ~2x monohull: {:.3} vs {:.3}",
+        rep_cat.result.mass_kg,
+        rep_t0.result.mass_kg
+    );
+
+    // 5. Validation guards reject bad config, wave, rigid, and VLM foil inputs
+    let mut bad_cfg = cfg.clone();
+    bad_cfg.roll_damp_lin = -1.0;
+    assert!(cpl_cpu
+        .rollout(&tank, &wigley_brick, None, None, &rigid, &waves, &bad_cfg)
+        .is_err());
+    let mut bad_rigid = rigid.clone();
+    bad_rigid.demihull_offset = -0.2;
+    assert!(cpl_cpu
+        .rollout(&tank, &wigley_brick, None, None, &bad_rigid, &waves, &cfg)
+        .is_err());
+    let bad_wave = vec![TdWaveSpec {
+        amp_m: -0.02,
+        wavelength_m: 3.0,
+        heading_deg: 180.0,
+        phase_rad: 0.0,
+    }];
+    assert!(cpl_cpu
+        .rollout(&tank, &wigley_brick, None, None, &rigid, &bad_wave, &cfg)
+        .is_err());
+    let bad_foil = CoupledVlmFoilSpec {
+        panels: Vec::new(),
+        te_idx_map: Vec::new(),
+        n_span: 0,
+        n_wake_rows: 4,
+        wake_eps: 1e-3,
+        vlm_iters: 1,
+    };
+    assert!(cpl_cpu
+        .rollout(&tank, &wigley_brick, None, Some(&bad_foil), &rigid, &[], &cfg)
+        .is_err());
+    let bad_wing = CoupledVlmFoilSpec::rectangular_wing(-0.5, 0.12, 0.0, -0.35, 4.0, 2, 4, 8);
+    assert!(bad_wing.validate().is_err());
+
+    // 6. Live Apple Metal GPU vs CPU parity
+    let rt_auto = Runtime::new(Backend::Auto).expect("auto runtime");
+    if rt_auto.backend() != rt_cpu.backend() {
+        let cpl_gpu = HullwaveCoupledSolver::new(&rt_auto).expect("coupled gpu solver");
+        let (rep_gpu, _) = cpl_gpu
+            .rollout(
+                &tank,
+                &wigley_brick,
+                Some(&wigley_mesh),
+                None,
+                &rigid,
+                &waves,
+                &cfg,
+            )
+            .expect("coupled gpu rollout");
+        let fz_diff = (rep_gpu.result.mean_force_n[2] - rep_wls.result.mean_force_n[2]).abs()
+            / rep_wls.result.mean_force_n[2].abs().max(1.0);
+        assert!(
+            fz_diff < 0.02,
+            "Metal vs CPU coupled 6-DOF mean Fz mismatch: gpu={:.3} N vs cpu={:.3} N ({:.2}%)",
+            rep_gpu.result.mean_force_n[2],
+            rep_wls.result.mean_force_n[2],
+            fz_diff * 100.0
         );
     }
 }
