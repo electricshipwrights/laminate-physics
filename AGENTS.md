@@ -29,7 +29,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ### Active Solver Selection Quick Map
 
-- **Unified CLI, declarative workflows, headless rendering & fast native validation:** `crates/lamx/` (`lamx`, 41 `workflow.toml` ops across 11 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, and 11 native Rust `lamx validate` suites)
+- **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 41 `workflow.toml` ops across 11 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 11 native Rust `lamx validate` suites)
 - **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `lam_cad` (`cad_import.lamp` native Swift STEP/IGES/3DM importer, `hull_cad.lay`, `prop_cad.lay`; `swift test --package-path lam_cad`)
 - **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling,_td}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
