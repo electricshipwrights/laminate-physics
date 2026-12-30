@@ -566,3 +566,34 @@ kernel def std34_sdf_thin_helpers(
   val op = sdfThinSheetSealOpen(phi, fcM, rawOpen)
   ((idx1, w), ((inside, skip), (sOff, (sDist, op))))
 }
+
+// `@grad` verification of stretched-grid Balanced-Force CSF surface tension & 2nd-order
+// non-uniform 3D Height-Function curvature (`csfStretchedFaceCurv`, `csfStretchedHfCurvFrom3x3`,
+// `projectedStretchedFaceFluxFullCsf`).
+@grad
+kernel def std35_stretched_csf_hf(
+  hRows:  (Vec3[F64], (Vec3[F64], Vec3[F64])),
+  spUV:   ((F64, F64), ((F64, F64), F64)),
+  faceA:  ((F64, F64), ((F64, F64), (F64, F64))),
+  faceB:  ((F64, F64), ((F64, F64), (F64, F64))),
+  faceC:  ((F64, F64), ((F64, F64), (F64, F64))),
+): (F64, (F64, F64)) = {
+  val (rM, (r0, rP)) = hRows
+  val ((huL, huR), ((hvL, hvR), dMin)) = spUV
+  val kHf = csfStretchedHfCurvFrom3x3(
+    rM.x, rM.y, rM.z,
+    r0.x, r0.y, r0.z,
+    rP.x, rP.y, rP.z,
+    huL, huR, hvL, hvR, dMin,
+  )
+  val ((aL, aR), ((velL, velR), (pL, pR))) = faceA
+  val ((gzL, gzR), ((kL, mL), (kR, mR))) = faceB
+  val ((dL, dR), ((areaF, openVof), (dtProj, sigma))) = faceC
+  val kFace = csfStretchedFaceCurv(kL, mL, kR, mR, dL, dR)
+  val qCsf = projectedStretchedFaceFluxFullCsf(
+    aL, aR, velL, velR, pL, pR, gzL, gzR,
+    kL, mL, kR, mR,
+    dL, dR, areaF, openVof, dtProj, dMin, sigma,
+  )
+  (kHf, (kFace, qCsf))
+}

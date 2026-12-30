@@ -4898,6 +4898,108 @@ def generate_problems():
         },
     ])
 
+    # =========================================================================
+    # Opt-in Stretched-Grid Balanced-Force CSF Surface Tension Milestones
+    # =========================================================================
+    import stretched_csf_oracle as scsf
+
+    ss1_curv = scsf.oracle_if0_sdf_stretched_csf_curvature(ss1_grid, s1_dims, if_s_helpers)
+    ss2_curv = scsf.oracle_if0_sdf_stretched_csf_curvature(ss2_grid, s2_dims, if_s_helpers)
+    ss1_raw_curv = scsf.oracle_if0_sdf_stretched_csf_curvature(ss1_raw, s1_dims, if_s_helpers)
+    ss2_raw_curv = scsf.oracle_if0_sdf_stretched_csf_curvature(ss2_raw, s2_dims, if_s_helpers)
+
+    # Verify exact sigma = 0.0 parity against stock stretched kernels
+    _s_rhs_off = scsf.oracle_if3_sdf_stretched_prgh_rhs_csf_init(ss1_raw, ss1_raw_curv, s1_dims, s1_cfg, 0.0, if_s_helpers)
+    assert max(abs(a[0][j] - b[0][j]) for a, b in zip(_s_rhs_off, ss1_rhs) for j in range(15)) < 1e-14
+    _s_vel_off = scsf.oracle_if5_sdf_stretched_vel_csf_correct(ss1_grid, ss1_curv, s1_dims, s1_cfg, 0.0, if_s_helpers)
+    _s_vel_ref = so.oracle_if5_sdf_stretched_vel_correct(ss1_grid, s1_dims, s1_cfg, if_s_helpers)
+    assert max(abs(a[0][j] - b[0][j]) for a, b in zip(_s_vel_off, _s_vel_ref) for j in range(15)) < 1e-14
+    _s_vof_off = scsf.oracle_if5_sdf_stretched_vof_vel_csf_step(ss1_grid, ss1_curv, s1_dims, s1_cfg, 0.0, if_s_helpers)
+    _s_vof_ref = so.oracle_if5_sdf_stretched_vof_vel_step(ss1_grid, s1_dims, s1_cfg, if_s_helpers)
+    assert max(abs(a[0][j] - b[0][j]) for a, b in zip(_s_vof_off, _s_vof_ref) for j in range(15)) < 1e-14
+    _s_plic_off = scsf.oracle_if5_sdf_stretched_plic_vof_vel_csf_step(ss1_grid, ss1_curv, s1_dims, s1_cfg, 0.0, if_s_helpers)
+    _s_plic_ref = so.oracle_if5_sdf_stretched_plic_vof_vel_step(ss1_grid, s1_dims, s1_cfg, if_s_helpers)
+    assert max(abs(a[0][j] - b[0][j]) for a, b in zip(_s_plic_off, _s_plic_ref) for j in range(15)) < 1e-14
+
+    def make_stretched_csf_tc(fn, cases):
+        tcs = []
+        for g, k, d, c, sig in cases:
+            res = fn(g, k, d, c, sig, if_s_helpers)
+            tcs.append({
+                "in": [
+                    [j_sdf_scell(sc) for sc in g],
+                    [jpair(float(kv[0]), float(kv[1])) for kv in k],
+                    j_dims(d),
+                    j_cfg(c),
+                    float(sig),
+                ],
+                "out": [j_sdf_scell(sc) for sc in res],
+            })
+        return tcs
+
+    scsf_rhs_cases = [
+        (ss1_raw, ss1_raw_curv, s1_dims, s1_cfg, 0.0728),
+        (ss2_raw, ss2_raw_curv, s2_dims, s2_cfg, 0.0728),
+        (ss1_raw, ss1_raw_curv, s1_dims, s1_cfg, 0.0),
+    ]
+    scsf_step_cases = [
+        (ss1_grid, ss1_curv, s1_dims, s1_cfg, 0.0728),
+        (ss2_grid, ss2_curv, s2_dims, s2_cfg, 0.0728),
+        (ss1_grid, ss1_curv, s1_dims, s1_cfg, 0.0),
+    ]
+
+    problems.extend([
+        {
+            "id": "if0_sdf_stretched_csf_curvature",
+            "title": "Stretched-Grid 3D Height-Function + Smoothed-VOF Interface Curvature Field",
+            "effect": "( SdfSGrid Dims -- CurvBuf )",
+            "description": "Computes physical-metric 9-cell Height-Function curvature (exact 2nd-order non-uniform Lagrange derivatives + H_uv) with stretched smoothed-VOF fallback, solid masking (sdfActP), and dims>=9 wraparound guard.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched smoothed-VOF normal gradient normalization & 2nd-order Lagrange HF curvature vs 64-bit oracle",
+            "tests": [
+                {
+                    "in": [[j_sdf_scell(sc) for sc in g], j_dims(d)],
+                    "out": [jpair(float(kv[0]), float(kv[1])) for kv in k],
+                }
+                for g, d, k in [(ss1_grid, s1_dims, ss1_curv), (ss2_grid, s2_dims, ss2_curv)]
+            ],
+        },
+        {
+            "id": "if3_sdf_stretched_prgh_rhs_csf_init",
+            "title": "Stretched-Grid SDF Cut-Cell Balanced-Force CSF + Buoyancy Poisson RHS Assembly",
+            "effect": "( SdfSGrid CurvBuf Dims Cfg Sigma -- SdfSGrid )",
+            "description": "Opt-in stretched-grid balanced-force CSF pressure-Poisson RHS with exact distance-weighted face curvature; reduces bit-identically (0-ULP) to if3_sdf_stretched_prgh_rhs_init when sigma <= 0.",
+            "tol": 5e-6,
+            "g3_budget": "F32 stretched-cell area-weighted divergence and balanced-force buoyancy + CSF capillary pressure scaling",
+            "tests": make_stretched_csf_tc(scsf.oracle_if3_sdf_stretched_prgh_rhs_csf_init, scsf_rhs_cases),
+        },
+        {
+            "id": "if5_sdf_stretched_vel_csf_correct",
+            "title": "Stretched-Grid SDF Cut-Cell Balanced-Force CSF Velocity Reconstruction & Sponge Projection",
+            "effect": "( SdfSGrid CurvBuf Dims Cfg Sigma -- SdfSGrid )",
+            "description": "Opt-in stretched-grid balanced-force CSF velocity correction matching if3_sdf_stretched_prgh_rhs_csf_init face-for-face; reduces bit-identically (0-ULP) to if5_sdf_stretched_vel_correct when sigma <= 0.",
+            "tests": make_stretched_csf_tc(scsf.oracle_if5_sdf_stretched_vel_csf_correct, scsf_step_cases),
+        },
+        {
+            "id": "if5_sdf_stretched_vof_vel_csf_step",
+            "title": "Stretched-Grid SDF Cut-Cell Coupled Balanced-Force CSF CICSAM/MULES VOF + Velocity Projection",
+            "effect": "( SdfSGrid CurvBuf Dims Cfg Sigma -- SdfSGrid )",
+            "description": "Opt-in coupled stretched-grid conservative CICSAM/MULES VOF + matched balanced-force CSF velocity correction & capillary warm-start; reduces bit-identically (0-ULP) to if5_sdf_stretched_vof_vel_step when sigma <= 0.",
+            "tol": 1e-5,
+            "g3_budget": "F32 stretched-cell volumetric CSF flux + hydrostatic & capillary warm-start shift",
+            "tests": make_stretched_csf_tc(scsf.oracle_if5_sdf_stretched_vof_vel_csf_step, scsf_step_cases),
+        },
+        {
+            "id": "if5_sdf_stretched_plic_vof_vel_csf_step",
+            "title": "Stretched-Grid SDF Cut-Cell Coupled Balanced-Force CSF MYC-PLIC VOF + Velocity Projection",
+            "effect": "( SdfSGrid CurvBuf Dims Cfg Sigma -- SdfSGrid )",
+            "description": "Opt-in coupled stretched-grid physical-metric MYC-PLIC + Weymouth-Yue VOF + matched balanced-force CSF velocity correction & capillary warm-start; reduces bit-identically (0-ULP) to if5_sdf_stretched_plic_vof_vel_step when sigma <= 0.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched cut-cell PLIC slab plane inversion + hydrostatic & capillary warm-start shift",
+            "tests": make_stretched_csf_tc(scsf.oracle_if5_sdf_stretched_plic_vof_vel_csf_step, scsf_step_cases),
+        },
+    ])
+
     perf_budgets = {
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
@@ -4951,6 +5053,11 @@ def generate_problems():
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
         "if6_sdf_stretched_two_phase_forces": (5, 510.0),
         "if6_sdf_stretched_forces_moments": (5, 520.0),
+        "if0_sdf_stretched_csf_curvature": (12, 700.0),
+        "if3_sdf_stretched_prgh_rhs_csf_init": (2, 420.0),
+        "if5_sdf_stretched_vel_csf_correct": (2, 160.0),
+        "if5_sdf_stretched_vof_vel_csf_step": (32, 1800.0),
+        "if5_sdf_stretched_plic_vof_vel_csf_step": (110, 5400.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]

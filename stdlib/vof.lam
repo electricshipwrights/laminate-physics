@@ -124,6 +124,84 @@ def projectedStretchedFaceFluxFull(aL, aR, velL, velR, pL, pR, gzL, gzR, dL, dR,
   (dtProj * areaF / dxRef3) * uProj
 }
 
+// Interface-masked stretched-grid face curvature interpolation (Francois et al. 2006; Popinet 2009):
+// uses exact linear distance weighting `(dR * kL + dL * kR) / (dL + dR)` when both adjacent cells
+// carry valid interface curvature, or inherits the single interface side across a sharp bulk/interface
+// boundary so `sum_f sigma * kappa_f * (aR - aL)` sums to the exact Young-Laplace pressure jump.
+def csfStretchedFaceCurv(kL, mL, kR, mR, dL, dR) = {
+  val hasL = mL > 0.5
+  val hasR = mR > 0.5
+  val kLin = (dR * kL + dL * kR) / (dL + dR).max(1.0e-12)
+  select(hasL && hasR, kLin, select(hasL, kL, select(hasR, kR, 0.0)))
+}
+
+// 2nd-order non-uniform 3D Height-Function mean curvature (Cummins et al. 2005; Popinet 2009)
+// from 9 physical-height column sums `H(u, v) = sum_{k=-4..+4} alpha(u, v, k) * d_axis(k)` [m]
+// and exact transverse center-to-center spacings `(huL, huR)` and `(hvL, hvR)` [m]:
+//   - Exact 2nd-order 3-point Lagrange non-uniform derivatives `H_u, H_v, H_uu, H_vv`
+//   - Exact 2nd-order tensor-product Lagrange mixed derivative `H_uv`
+//   - Reduces identically to uniform central differences when `huL == huR == hvL == hvR == dx`.
+// Sign convention: `kappa = +2/R > 0` for a spherical liquid drop (`alpha = 1` inside,
+// `p_liq - p_air = +2*sigma/R`), `kappa = -2/R < 0` for a spherical air bubble (`alpha = 0` inside).
+def csfStretchedHfCurvFrom3x3(hMm, hM0, hMp, h0m, h00, h0p, hPm, hP0, hPp, huL, huR, hvL, hvR, dMin) = {
+  val hL = huL.max(1.0e-12)
+  val hR = huR.max(1.0e-12)
+  val hU = hL + hR
+  val invU = 1.0 / (hL * hR * hU)
+  val hL2 = hL.sq
+  val hR2 = hR.sq
+
+  val kL = hvL.max(1.0e-12)
+  val kR = hvR.max(1.0e-12)
+  val hV = kL + kR
+  val invV = 1.0 / (kL * kR * hV)
+  val kL2 = kL.sq
+  val kR2 = kR.sq
+
+  val hu = (hL2 * (hP0 - h00) + hR2 * (h00 - hM0)) * invU
+  val hv = (kL2 * (h0p - h00) + kR2 * (h00 - h0m)) * invV
+  val huu = 2.0 * ((hP0 - h00) / hR - (h00 - hM0) / hL) / hU
+  val hvv = 2.0 * ((h0p - h00) / kR - (h00 - h0m) / kL) / hV
+
+  val huP = (hL2 * (hPp - h0p) + hR2 * (h0p - hMp)) * invU
+  val huM = (hL2 * (hPm - h0m) + hR2 * (h0m - hMm)) * invU
+  val huv = (kL2 * (huP - hu) + kR2 * (hu - huM)) * invV
+
+  val g2 = 1.0 + hu.sq + hv.sq
+  val invG = g2.rsqrt
+  val invG3 = invG * (invG * invG)
+  val num = huu * (1.0 + hv.sq) + hvv * (1.0 + hu.sq) - 2.0 * hu * hv * huv
+  val kMax = 2.0 / dMin.max(1.0e-12)
+  (-(num * invG3)).clamp(-kMax, kMax)
+}
+
+// Rectilinear stretched-grid unclipped full-step balanced-force volumetric face flux with exact
+// Francois et al. (2006) CSF capillary pressure jump:
+//   dp_bf = (pR - pL) - gz_f * (rhoR - rhoL) - sigma * kappa_f * (aR - aL)
+// Reduces bit-identically (0-ULP) to `projectedStretchedFaceFluxFull` when `sigma <= 0.0`.
+def projectedStretchedFaceFluxFullCsf(
+  aL, aR, velL, velR, pL, pR, gzL, gzR,
+  kL, mL, kR, mR,
+  dL, dR, areaF, openVof, dtProj, dxRef, sigma,
+) = {
+  val dSum = (dL + dR).max(1.0e-12)
+  val distF = 0.5 * dSum
+  val rhoL = rhoOf(aL)
+  val rhoR = rhoOf(aR)
+  val betaF = invRhoAvg(rhoL, rhoR)
+  val gzF = (dR * gzL + dL * gzR) / dSum
+  val uF = (dR * velL + dL * velR) / dSum
+  val dpBase = (pR - pL) - gzF * (rhoR - rhoL)
+  val dpBf = if (sigma > 0.0) {
+    dpBase - sigma * csfStretchedFaceCurv(kL, mL, kR, mR, dL, dR) * (aR - aL)
+  } else {
+    dpBase
+  }
+  val uProj = (uF - (dtProj / distF) * betaF * dpBf) * openVof
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  (dtProj * areaF / dxRef3) * uProj
+}
+
 // Rectilinear stretched-grid conservative volumetric 3D isotropic CICSAM / Van Leer TVD face flux
 // `(fUpw_vol, aAnti_vol)` in dimensionless `V / dxRef^3` units:
 //   - Uses physical-metric interface orientation `daPhysSq = ((aR - aL) / distF)^2` against

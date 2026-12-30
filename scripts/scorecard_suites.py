@@ -2190,6 +2190,7 @@ EXCLUDED: dict[str, str] = {
     "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
     "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
     "run_interfoam_ventilation.py": "throughput showcase with no reference data",
+    "validate_stretched_surface_tension.py": "standalone C99 unit/physics verification suite for opt-in stretched-grid balanced-force CSF surface tension",
 }
 
 
