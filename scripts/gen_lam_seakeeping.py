@@ -1409,8 +1409,9 @@ def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
             dp_m = (p_rgh - cm[ax][11]) - gzf_m * (rho_c - rho_of(cm[ax][0]))
             gp_p = bp * (dp_p / dx)
             gp_m = bm * (dp_m / dx)
-            wt = max(op_p + op_m, 1.0)
-            vel_corr.append(clamp_py(vel_s[ax] - dt * (gp_p + gp_m) / wt, -u_cap, u_cap))
+            op_sum = op_p + op_m
+            delta = (dt * (gp_p + gp_m) / op_sum) if op_sum > 1e-6 else 0.0
+            vel_corr.append(clamp_py(vel_s[ax] - delta, -u_cap, u_cap))
         u_out, v_out, w_out = apply_vel_bc_py(vel_corr, phi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_t, bc, phi, chi, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
@@ -1638,7 +1639,7 @@ def oracle_sk1_plic_advect(grid, dims, cfg, sea=SEA_OFF):
                 gp_m = 0.0
             op_sum = op_p + op_m
             raw = dt_over_dx * (gp_p + gp_m)
-            delta = raw * 0.5 if op_sum == 2.0 else (raw if op_sum <= 1.0 else raw / op_sum)
+            delta = raw * 0.5 if op_sum == 2.0 else (raw / op_sum if op_sum > 1e-6 else 0.0)
             gp_vec.append(delta)
         g_pres.append((gp_vec[0], gp_vec[1], gp_vec[2]))
     g_p1 = [shift3d_grid(g_pres, dims, d) for d in axes]
