@@ -10,7 +10,11 @@ Prefer **`lamx --json run <workflow.toml>`** (or `lamx --json run - <<'TOML'`) f
 ## 0. Install & Diagnostics
 
 ```bash
-# Install standalone `lamx` + validation data onto `$PATH` (~/.local/bin/lamx)
+# Install prebuilt standalone `lamx` + validation data (macOS arm64 & Linux x86_64)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash -s -- --install-skill agents
+
+# Or build & install standalone `lamx` from source via Bazel (~/.local/bin/lamx)
 bazel run -c opt //:install_lamx -- --install-skill agents
 
 # Check active GPU/CPU backend, validation data discovery, ffmpeg & Lam Studio

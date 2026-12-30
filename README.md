@@ -116,8 +116,12 @@ python3 scripts/check_all.py --backend c --grad --target-swift
 All preferred solvers, CAD import (STEP/IGES/3DM), SDF baking, `@grad` optimization loops (`hullwave.opt`, `seakeeping.fsi_opt`), multi-fidelity HullWave→VOF warm-start (`seakeeping.multifidelity`), headless CFD/wave rendering (`lam-render`: PNG, APNG, storyboards, `.vtr`, `render.sequence`, `view play`), and 11 native Rust validation suites are packaged in one Bazel-built Rust binary (`//crates/lamx:lamx`, 11 workspace crates, 41 `workflow.toml` ops; see the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html)):
 
 ```bash
-# Build or install standalone `lamx` onto $PATH (+ optional agent skill)
-bazel build --compilation_mode=opt //crates/lamx:lamx
+# Install prebuilt standalone `lamx` + validation data (macOS arm64 & Linux x86_64)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
+# Optional: also install the embedded agent SKILL.md (agents | claude | gemini | all)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash -s -- --install-skill agents
+
+# Or build & install from source via Bazel
 bazel run -c opt //:install_lamx -- --install-skill agents
 
 # Check environment, list ops/guides, and view embedded skill instructions
@@ -126,7 +130,7 @@ lamx list
 lamx guide workflow
 lamx skill
 
-# Run native Rust validation suites (7 suites, live Metal GPU parity)
+# Run native Rust validation suites (11 suites, live Metal GPU parity)
 lamx validate all --tier fast --bench-gpu
 
 # Render CFD / free-surface visualizations and preview snapshot sequences

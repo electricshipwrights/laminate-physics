@@ -1235,7 +1235,12 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
     <div class="two" style="margin-top: 18px;">
       <div>
         <h3>Install onto <code>$PATH</code>, Build &amp; Test</h3>
-        <pre><code># Build &amp; install standalone lamx + validation data to ~/.local/bin/lamx
+        <pre><code># Install prebuilt standalone lamx + validation data (macOS arm64 &amp; Linux x86_64)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
+# Optional: also install the embedded agent SKILL.md (agents | claude | gemini | all)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash -s -- --install-skill agents
+
+# Or build &amp; install from source via Bazel (to ~/.local/bin/lamx)
 bazel run -c opt //:install_lamx -- --install-skill agents
 
 # Or build a deterministic relocatable tarball (bin/lamx + share/lamx/)
