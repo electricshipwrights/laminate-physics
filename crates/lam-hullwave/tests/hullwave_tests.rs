@@ -1120,6 +1120,81 @@ fn build_wigley_brick(l: f64, b: f64, t: f64, freeboard: f64) -> SdfBrickArtifac
     }
 }
 
+fn build_box_brick(l: f64, b: f64, t: f64, freeboard: f64) -> SdfBrickArtifact {
+    let (cnx, cny, cnz) = (25usize, 11usize, 11usize);
+    let ox = -0.5 * l - 0.15;
+    let oy = 0.0;
+    let oz = -t - 0.12;
+    let dx = (l + 0.30) / (cnx - 1) as f64;
+    let dy = (0.5 * b + 0.12) / (cny - 1) as f64;
+    let dz = (t + freeboard + 0.24) / (cnz - 1) as f64;
+    let mut raw = vec![0.0f32; cnx * cny * cnz];
+    for i in 0..cnx {
+        let x = ox + (i as f64) * dx;
+        for j in 0..cny {
+            let y = oy + (j as f64) * dy;
+            for k in 0..cnz {
+                let z = oz + (k as f64) * dz;
+                let phi = (x.abs() - 0.5 * l)
+                    .max(y.abs() - 0.5 * b)
+                    .max(-t - z)
+                    .max(z - freeboard);
+                raw[(i * cny + j) * cnz + k] = phi as f32;
+            }
+        }
+    }
+    let (px, py, pz) = (cnx + 2, cny + 2, cnz + 2);
+    let mut pad = vec![0.0f32; px * py * pz];
+    let idx = |ix: usize, iy: usize, iz: usize| (ix * py + iy) * pz + iz;
+    for i in 0..cnx {
+        for j in 0..cny {
+            for k in 0..cnz {
+                pad[idx(i + 1, j + 1, k + 1)] = raw[(i * cny + j) * cnz + k];
+            }
+        }
+    }
+    for i in 1..=cnx {
+        for j in 1..=cny {
+            pad[idx(i, j, 0)] = 2.0 * pad[idx(i, j, 1)] - pad[idx(i, j, 2)];
+            pad[idx(i, j, cnz + 1)] = 2.0 * pad[idx(i, j, cnz)] - pad[idx(i, j, cnz - 1)];
+        }
+    }
+    for i in 1..=cnx {
+        for k in 0..pz {
+            pad[idx(i, 0, k)] = pad[idx(i, 2, k)];
+            pad[idx(i, cny + 1, k)] = 2.0 * pad[idx(i, cny, k)] - pad[idx(i, cny - 1, k)];
+        }
+    }
+    for j in 0..py {
+        for k in 0..pz {
+            pad[idx(0, j, k)] = 2.0 * pad[idx(1, j, k)] - pad[idx(2, j, k)];
+            pad[idx(cnx + 1, j, k)] = 2.0 * pad[idx(cnx, j, k)] - pad[idx(cnx - 1, j, k)];
+        }
+    }
+    SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [cnx, cny, cnz],
+            origin: [ox, oy, oz],
+            spacing: [dx, dy, dz],
+            block_size: 4,
+            block_dims: [cnx.div_ceil(4), cny.div_ceil(4), cnz.div_ceil(4)],
+            active_blocks: 0,
+            sym_axis: 1,
+            sym_value: 0.0,
+            band: 0.0,
+            coarse: SdfCoarseMeta {
+                dims: [cnx, cny, cnz],
+                origin: [ox, oy, oz],
+                spacing: [dx, dy, dz],
+            },
+        },
+        slots: vec![-1; cnx.div_ceil(4) * cny.div_ceil(4) * cnz.div_ceil(4)],
+        pool: vec![0.0; 216],
+        coarse: pad,
+    }
+}
+
 #[test]
 fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
     // 1. Unit checks on Doctors (2003) transom ventilation & mesh tagging helpers
@@ -1204,7 +1279,7 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
     );
     assert!(rep_wls.result.friction_drag_n > 0.5, "expected positive ITTC-57 friction drag");
 
-    // 5. Free 2-DOF equilibrium balances vertical force & produces finite sinkage + trim
+    // 5. Free 2-DOF equilibrium balances vertical force & pitch moment, using pure U=0 hydrostatic mass
     let cfg_2dof = ForwardSteadyConfig {
         steady: SteadyWaveConfig {
             free_2dof: true,
@@ -1215,6 +1290,19 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
     let rep_2dof = fwd_cpu
         .eval_steady(&tank, &wigley_brick, Some(&wigley_mesh), &cfg_2dof)
         .expect("forward 2dof steady");
+    assert!(
+        rep_2dof.diagnostics.converged,
+        "expected converged 2-DOF forward solve: {:?}",
+        rep_2dof.diagnostics
+    );
+    let expected_mass_kg = fz_surf / 9.81;
+    let mass_rel_err = (rep_2dof.result.mass_kg - expected_mass_kg).abs() / expected_mass_kg;
+    assert!(
+        mass_rel_err < 1.0e-4,
+        "auto-resolved 2-DOF mass_kg must match pure U=0 hydrostatics: got {:.4} kg vs {:.4} kg",
+        rep_2dof.result.mass_kg,
+        expected_mass_kg
+    );
     let weight_n = rep_2dof.result.mass_kg * 9.81;
     let fz_imb = (rep_2dof.result.fz_n - weight_n).abs() / weight_n;
     assert!(
@@ -1224,7 +1312,107 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
         rep_2dof.result.fz_n,
         weight_n
     );
+    let my_imb = rep_2dof.result.my_nm.abs() / (weight_n * l);
+    assert!(
+        my_imb < 0.02,
+        "2-DOF pitch moment imbalance {:.4} (My={:.3} N*m)",
+        my_imb,
+        rep_2dof.result.my_nm
+    );
     assert!(rep_2dof.result.sinkage_m.is_finite() && rep_2dof.result.trim_deg.is_finite());
+
+    // 5b. Input validation rejects degenerate 2-DOF zero-speed and negative demihull_offset
+    let bad_zero_2dof = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: 0.0,
+            free_2dof: true,
+            ..cfg_0dof.steady.clone()
+        },
+        ..cfg_0dof.clone()
+    };
+    assert!(
+        fwd_cpu.eval_steady(&tank, &wigley_brick, None, &bad_zero_2dof).is_err(),
+        "expected free_2dof at speed=0 to be rejected"
+    );
+    let bad_cat = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            pose: HullPoseSpec {
+                demihull_offset: -0.1,
+                ..HullPoseSpec::default()
+            },
+            ..cfg_0dof.steady.clone()
+        },
+        ..cfg_0dof.clone()
+    };
+    assert!(
+        fwd_cpu.eval_steady(&tank, &wigley_brick, None, &bad_cat).is_err(),
+        "expected negative demihull_offset to be rejected"
+    );
+
+    // 5c. Transom BC (TransomMode::Dry vs Wet) on a transom-stern box barge
+    let barge_mesh = MeshArtifact::box_barge(1.6, 0.32, 0.20);
+    let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
+    let barge_tank = TankGridSpec::auto_for_brick(&barge_brick, 12, 7, Some(1.0));
+    let mut barge_cfg = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: 1.8,
+            free_2dof: false,
+            waterline_length_m: Some(1.6),
+            ..SteadyWaveConfig::default()
+        },
+        transom_mode: TransomMode::Dry,
+        ..ForwardSteadyConfig::default()
+    };
+    let rep_dry = fwd_cpu
+        .eval_steady(&barge_tank, &barge_brick, Some(&barge_mesh), &barge_cfg)
+        .expect("barge dry transom");
+    assert!(
+        rep_dry.diagnostics.transom_dry_frac > 0.99,
+        "expected dry transom frac ~1.0 in Dry mode, got {}",
+        rep_dry.diagnostics.transom_dry_frac
+    );
+    barge_cfg.transom_mode = TransomMode::Wet;
+    let rep_wet = fwd_cpu
+        .eval_steady(&barge_tank, &barge_brick, Some(&barge_mesh), &barge_cfg)
+        .expect("barge wet transom");
+    assert!(
+        rep_wet.diagnostics.transom_dry_frac < 0.01,
+        "expected wet transom frac ~0.0 in Wet mode, got {}",
+        rep_wet.diagnostics.transom_dry_frac
+    );
+
+    // 5d. Catamaran demihull mirroring + widened tank via auto_for_brick_with_offset
+    let cat_off = 0.25;
+    let cat_tank = TankGridSpec::auto_for_brick_with_offset(&wigley_brick, 12, 7, Some(1.2), cat_off);
+    assert!(
+        cat_tank.y.last().copied().unwrap_or(0.0) > tank.y.last().copied().unwrap_or(0.0),
+        "expected widened catamaran y tank half-width"
+    );
+    let cat_cfg = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            pose: HullPoseSpec {
+                demihull_offset: cat_off,
+                ..HullPoseSpec::default()
+            },
+            ..cfg_0dof.steady.clone()
+        },
+        ..cfg_0dof.clone()
+    };
+    let rep_cat = fwd_cpu
+        .eval_steady(&cat_tank, &wigley_brick, Some(&wigley_mesh), &cat_cfg)
+        .expect("catamaran forward steady");
+    assert!(rep_cat.diagnostics.used_surface_wls);
+    assert!(
+        rep_cat.result.wave_drag_n > 0.4 && rep_cat.result.wave_drag_n.is_finite(),
+        "expected positive catamaran wave drag, got {}",
+        rep_cat.result.wave_drag_n
+    );
+    let cat_fz_ratio = rep_cat.result.fz_n / fz_surf;
+    assert!(
+        (cat_fz_ratio - 2.0).abs() < 0.25,
+        "expected catamaran vertical force ~2x monohull ({:.2}x)",
+        cat_fz_ratio
+    );
 
     // 6. Multi-speed resistance polar produces canonical 8-column TableArtifact
     let (pol_sum, pol_tbl) = fwd_cpu

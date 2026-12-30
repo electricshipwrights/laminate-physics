@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, TableArtifact};
-use lam_rt::{Buffer, Runtime};
+use lam_rt::{Buffer, FaultBits, LamError, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -237,8 +237,14 @@ pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::
     }
     let l_all = (x_hi - x_lo).max(1.0e-3);
     let h_all = (z_hi - z_lo).max(1.0e-3);
-    let x_tol = 0.015 * l_all;
-    let z_tol = 0.02 * h_all;
+    // Match `make_offset_hull_tris` (0.08*L and |n_x| > 0.50 -> 60 deg) so raked transoms
+    // (e.g. DTMB 5415) receive `flags & 2`, and curved-sheer decks above mid-depth receive `flags & 1`.
+    let x_tol = 0.08 * l_all;
+    let z_deck_min = if z_lo < 0.0 && z_hi > 0.0 {
+        0.0
+    } else {
+        z_lo + 0.5 * h_all
+    };
     let aft_sign = if yaw180 { 1.0 } else { -1.0 };
 
     let mut out = Vec::with_capacity(mesh.tris.len());
@@ -266,7 +272,7 @@ pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::
         let xc = (v0[0] + v1[0] + v2[0]) / 3.0;
         let zc = (v0[2] + v1[2] + v2[2]) / 3.0;
         let mut flags = 0i32;
-        if nz > 0.85 && zc >= z_hi - z_tol {
+        if nz > 0.85 && zc >= z_deck_min {
             flags |= 1; // deck
         }
         let near_aft = if yaw180 {
@@ -274,7 +280,7 @@ pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::
         } else {
             xc <= x_lo + x_tol
         };
-        if nx * aft_sign > 0.85 && near_aft {
+        if nx * aft_sign > 0.50 && near_aft {
             flags |= 2; // transom
         }
         out.push(surf::HwSurfTri_lay_F32 {
@@ -386,6 +392,7 @@ impl HullwaveForwardSolver {
             },
             ..ForwardSteadyConfig::default()
         };
+        validate_forward_cfg(&cfg, brick)?;
         let mut ws = ForwardSteadyWorkspace::new(self, tank, brick, mesh, &cfg, 0.0)?;
         let nf = ws.nf;
         let z0 = vec![0.0f64; nf];
@@ -409,12 +416,25 @@ impl HullwaveForwardSolver {
         cfg: &ForwardSteadyConfig,
     ) -> Result<(ForwardSteadyReport, SteadyWaveField), String> {
         tank.validate()?;
-        validate_forward_cfg(cfg)?;
+        validate_forward_cfg(cfg, brick)?;
 
         let hm = HullBrickMetrics::from_brick(brick);
+        let cat_mult = if cfg.steady.pose.demihull_offset > 1.0e-9 {
+            2.0
+        } else {
+            1.0
+        };
         let l_wl = cfg.steady.waterline_length_m.unwrap_or(hm.length).max(1.0e-3);
-        let a_wp = cfg.steady.a_wp.unwrap_or(hm.a_wp).max(1.0e-4);
-        let i_l = cfg.steady.i_l.unwrap_or(hm.i_l).max(1.0e-6);
+        let a_wp = cfg
+            .steady
+            .a_wp
+            .unwrap_or(hm.a_wp * cat_mult)
+            .max(1.0e-4);
+        let i_l = cfg
+            .steady
+            .i_l
+            .unwrap_or(hm.i_l * cat_mult)
+            .max(1.0e-6);
 
         let mut ws = ForwardSteadyWorkspace::new(self, tank, brick, mesh, cfg, cfg.steady.speed)?;
         let nf = ws.nf;
@@ -426,7 +446,7 @@ impl HullwaveForwardSolver {
         let nb = if free_2dof { 2 } else { 0 };
         let l_th = if free_2dof { (i_l / a_wp).sqrt() } else { 1.0 };
 
-        // Initial calm-water probe to obtain rest buoyancy (if mass unspecified) & transom depth
+        // Initial flat-water probe to obtain calm-water hydrostatic buoyancy (U = 0) & transom depth
         let z_0 = vec![0.0f64; nf];
         let probe0 = ws.eval_and_precond(&z_0, &z_0, 0.0, 0.0, true, false, false)?;
         let mass_kg = match cfg.steady.mass_kg {
@@ -437,7 +457,13 @@ impl HullwaveForwardSolver {
                 m
             }
             None => {
-                let fz0 = probe0.force[2];
+                // Always resolve rest displacement from pure hydrostatic buoyancy (`Fz_hydro`, U = 0),
+                // never from the speed-U double-body total force (which includes Bernoulli squat suction).
+                let fz0 = if ws.use_surface_forces && ws.nt > 0 {
+                    ws.last_hyd.force.z as f64
+                } else {
+                    ws.last_cut_fz_hydro
+                };
                 if fz0 <= 1.0e-9 {
                     return Err(format!(
                         "auto-resolved calm-water buoyancy Fz={fz0:.3} N is non-positive; verify hull waterline or pass mass_kg"
@@ -602,6 +628,7 @@ impl HullwaveForwardSolver {
                 &phi_s_ref,
                 0.0,
                 0.0,
+                dz_top,
                 rho_g,
                 a_wp,
                 i_l,
@@ -639,6 +666,11 @@ impl HullwaveForwardSolver {
                 }
             }
             let rms_outer = l2_norm(&r) / area_sqrt;
+            if !rms_outer.is_finite() {
+                return Err(format!(
+                    "non-finite outer steady residual at pass {outer} (rms={rms_outer})"
+                ));
+            }
             live_rms = rms_outer;
             let rms0_val = *rms0.get_or_insert(rms_outer);
             if rms_outer < best_any.0 {
@@ -761,14 +793,15 @@ impl HullwaveForwardSolver {
                 };
                 f = f_next;
                 let rms = l2_norm(&r_next) / area_sqrt;
-                if rms < best.0 {
+                if rms.is_finite() && rms < best.0 {
                     best = (rms, u.clone());
                 }
-                if rms > 8.0 * best.0 {
+                if !rms.is_finite() || rms > 8.0 * best.0 {
                     u = best.1.clone();
                     beta = (beta * 0.5).max(0.15);
                     x_hist.clear();
                     f_hist.clear();
+                    ws.reset_warm();
                     let (_, fb, _) = eval_u(&mut ws, &u, &c_inv, true, false)?;
                     f = fb;
                     fresh = true;
@@ -916,10 +949,15 @@ impl HullwaveForwardSolver {
         }
         let mut step_cfg = cfg.base.clone();
         if step_cfg.steady.free_2dof && step_cfg.steady.mass_kg.is_none() {
+            let buoy_mesh = if step_cfg.use_surface_forces {
+                mesh
+            } else {
+                None
+            };
             let (fz0, _) = self.calm_water_buoyancy(
                 tank,
                 brick,
-                mesh,
+                buoy_mesh,
                 step_cfg.steady.rho,
                 step_cfg.steady.grav,
                 step_cfg.steady.pose,
@@ -1001,10 +1039,25 @@ impl HullwaveForwardSolver {
     }
 }
 
-fn validate_forward_cfg(cfg: &ForwardSteadyConfig) -> Result<(), String> {
+fn validate_forward_cfg(
+    cfg: &ForwardSteadyConfig,
+    brick: &SdfBrickArtifact,
+) -> Result<(), String> {
     if !cfg.steady.speed.is_finite() || cfg.steady.speed < 0.0 {
         return Err(format!(
             "speed must be finite and >= 0, got {}",
+            cfg.steady.speed
+        ));
+    }
+    if cfg.steady.free_2dof && cfg.steady.speed <= 1.0e-6 {
+        return Err(format!(
+            "forward steady free_2dof requires positive forward speed > 1e-6 m/s (got {}); use `lamx hydro eq` for zero-speed hydrostatic 2-DOF equilibrium",
+            cfg.steady.speed
+        ));
+    }
+    if cfg.steady.speed > 0.0 && cfg.steady.speed <= 1.0e-6 {
+        return Err(format!(
+            "non-zero speed must be > 1e-6 m/s (got {})",
             cfg.steady.speed
         ));
     }
@@ -1013,6 +1066,48 @@ fn validate_forward_cfg(cfg: &ForwardSteadyConfig) -> Result<(), String> {
     }
     if !cfg.steady.grav.is_finite() || cfg.steady.grav <= 0.0 {
         return Err(format!("grav must be positive, got {}", cfg.steady.grav));
+    }
+    if !cfg.steady.nu_m2_s.is_finite() || cfg.steady.nu_m2_s <= 0.0 {
+        return Err(format!(
+            "nu_m2_s must be positive, got {}",
+            cfg.steady.nu_m2_s
+        ));
+    }
+    if !cfg.steady.pose.demihull_offset.is_finite() || cfg.steady.pose.demihull_offset < 0.0 {
+        return Err(format!(
+            "demihull_offset must be finite and >= 0, got {}",
+            cfg.steady.pose.demihull_offset
+        ));
+    }
+    if cfg.steady.pose.demihull_offset > 1.0e-9 && brick.meta.sym_axis != 1 {
+        return Err(format!(
+            "demihull_offset > 0 requires a y-symmetric half-hull SDFBrick (sym_axis == 1, got {})",
+            brick.meta.sym_axis
+        ));
+    }
+    if !cfg.rtol.is_finite() || cfg.rtol <= 0.0 {
+        return Err(format!("rtol must be positive, got {}", cfg.rtol));
+    }
+    if cfg.max_pcg_it <= 0 {
+        return Err(format!(
+            "max_pcg_it must be positive, got {}",
+            cfg.max_pcg_it
+        ));
+    }
+    if !cfg.radius_factor.is_finite() || cfg.radius_factor <= 0.0 {
+        return Err(format!(
+            "radius_factor must be positive, got {}",
+            cfg.radius_factor
+        ));
+    }
+    if !cfg.tol.is_finite() || cfg.tol < 0.0 {
+        return Err(format!("tol must be finite and >= 0, got {}", cfg.tol));
+    }
+    if !cfg.rel_tol.is_finite() || cfg.rel_tol < 0.0 {
+        return Err(format!(
+            "rel_tol must be finite and >= 0, got {}",
+            cfg.rel_tol
+        ));
     }
     if !cfg.mixing.is_finite() || cfg.mixing <= 0.0 || cfg.mixing > 1.5 {
         return Err(format!(
@@ -1124,6 +1219,7 @@ struct ForwardSteadyWorkspace<'a> {
 
     // Last diagnostics
     last_cut_force: [f64; 3],
+    last_cut_fz_hydro: f64,
     last_surf_force: [f64; 3],
     last_hyd: surf::HwHydrostatics_lay_F32,
     last_n_wet: usize,
@@ -1300,18 +1396,20 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let mut surf_tris = mesh
             .map(|m_art| pack_surf_tris_from_mesh(m_art, cfg.steady.pose.yaw180))
             .unwrap_or_default();
-        if !surf_tris.is_empty() && cfg.steady.pose.demihull_offset.abs() > 1.0e-9 {
-            // Only mirror if the mesh appears to be a single centered demihull
+        if !surf_tris.is_empty() && cfg.steady.pose.demihull_offset > 1.0e-9 {
+            // Mirror a single centered demihull to `y = +-demihull_offset` (even at tight s/B_demi >= 1.0).
             let y_max = surf_tris
                 .iter()
                 .flat_map(|t| [t.v0.y.abs(), t.v1.y.abs(), t.v2.y.abs()])
                 .fold(0.0f32, f32::max) as f64;
-            if y_max < 0.85 * cfg.steady.pose.demihull_offset.abs() {
+            if y_max <= 1.01 * cfg.steady.pose.demihull_offset {
                 surf_tris = make_catamaran_surf_tris(&surf_tris, cfg.steady.pose.demihull_offset);
             }
         }
         let nt = surf_tris.len();
-        let nt2 = 2 * nt;
+        let nt2 = nt
+            .checked_mul(2)
+            .ok_or_else(|| format!("surface triangle count overflow: nt={nt}"))?;
         let (btris, bshape_nt2, bshape_r, bshape_a, has_transom, transom_x_bound, transom_z_min) =
             if nt > 0 {
                 let mut x_lo_all = f64::INFINITY;
@@ -1324,6 +1422,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 let mut tz_min = f64::INFINITY;
                 let mut tr_v_area = 0.0f64;
                 let aft_sign = if cfg.steady.pose.yaw180 { 1.0 } else { -1.0 };
+                let z_shift = cfg.steady.pose.cg[2] - cfg.steady.pose.pivot[2];
 
                 for t in &surf_tris {
                     for v in [t.v0, t.v1, t.v2] {
@@ -1331,8 +1430,9 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                         x_lo_all = x_lo_all.min(vx);
                         x_hi_all = x_hi_all.max(vx);
                     }
-                    if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.85 {
-                        let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64);
+                    if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.50 {
+                        let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64)
+                            + z_shift;
                         if z_min_t < -1.0e-4 {
                             let ax = (t.v1.x - t.v0.x) as f64;
                             let ay = (t.v1.y - t.v0.y) as f64;
@@ -1365,11 +1465,17 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     tx_extreme + 2.5 * m.spacing[0]
                 };
                 let tz_bound = tz_min - 2.0 * m.spacing[2];
+                let r_len = nt2
+                    .checked_mul(15)
+                    .ok_or_else(|| format!("WLS row buffer overflow for nt2={nt2}"))?;
+                let a_len = nt2
+                    .checked_mul(240)
+                    .ok_or_else(|| format!("WLS aug buffer overflow for nt2={nt2}"))?;
                 (
                     Some(rt.buffer_from_slice(&surf_tris).map_err(|e| e.to_string())?),
                     Some(rt.alloc_zeroed::<i32>(nt2).map_err(|e| e.to_string())?),
-                    Some(rt.alloc_zeroed::<i32>(nt2 * 15).map_err(|e| e.to_string())?),
-                    Some(rt.alloc_zeroed::<i32>(nt2 * 240).map_err(|e| e.to_string())?),
+                    Some(rt.alloc_zeroed::<i32>(r_len).map_err(|e| e.to_string())?),
+                    Some(rt.alloc_zeroed::<i32>(a_len).map_err(|e| e.to_string())?),
                     has_tr,
                     tx_bound,
                     tz_bound,
@@ -1465,6 +1571,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             transom_x_bound,
             transom_z_min,
             last_cut_force: [0.0; 3],
+            last_cut_fz_hydro: 0.0,
             last_surf_force: [0.0; 3],
             last_hyd: surf::HwHydrostatics_lay_F32 {
                 force: surf::Vec3 {
@@ -1853,16 +1960,18 @@ impl<'a> ForwardSteadyWorkspace<'a> {
 
         let bsol = match sol_res {
             Ok(b) => b,
-            Err(_) => {
+            Err(LamError::KernelFault { .. }) => {
                 self.pcg_fallbacks += 1;
                 let brhs_fb = self
                     .solver
                     .rk4_k
                     .hw1_cutcell_rhs_f32(&bcut_rk4, &bphi_s, u_body, omega_zero, xg_rk4, dims_rk4, 0)
                     .map_err(|e| e.to_string())?;
-                self.solver
-                    .hw_k
-                    .hw1_cutcell_solve_f32(
+                let fallback_tols = [rtol_f32, rtol_f32.max(2.0e-5), rtol_f32.max(1.0e-4)];
+                let mut solved = None;
+                let mut last_err = String::new();
+                for &ftol in &fallback_tols {
+                    match self.solver.hw_k.hw1_cutcell_solve_f32(
                         &bop,
                         &mgs[0],
                         &mgs[1],
@@ -1872,11 +1981,29 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                         &self.bzero_n,
                         hw_dims_tup(self.nx, self.ny, self.nz),
                         0,
-                        rtol_f32,
+                        ftol,
                         self.max_pcg_it * 3,
-                    )
-                    .map_err(|e| format!("hw1_cutcell_solve_f32 failed after 7-pt fallback: {e}"))?
+                    ) {
+                        Ok(b) => {
+                            solved = Some(b);
+                            break;
+                        }
+                        Err(LamError::KernelFault { bits, .. })
+                            if bits.0 == FaultBits::NOCONVERGE =>
+                        {
+                            last_err = format!("hw1_cutcell_solve_f32 NOCONVERGE at rtol={ftol:e}");
+                            continue;
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "hw1_cutcell_solve_f32 failed on 7-pt fallback: {e}"
+                            ));
+                        }
+                    }
+                }
+                solved.ok_or(last_err)?
             }
+            Err(e) => return Err(format!("hw1_cutcell_solve_f32 failed: {e}")),
         };
 
         let mut sol_vec = bsol.to_vec();
@@ -1986,6 +2113,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 cut_fb.force.y as f64,
                 cut_fb.force.z as f64,
             ];
+            self.last_cut_fz_hydro = cut_fb.fzHydro as f64;
             let cut_moment = [
                 cut_fb.moment.x as f64,
                 cut_fb.moment.y as f64,
@@ -2220,13 +2348,14 @@ fn compute_attitude_c_inv(
     phi_s_ref: &[f64],
     z_ref: f64,
     th_ref: f64,
+    dz_top: f64,
     rho_g: f64,
     a_wp: f64,
     i_l: f64,
     l_th: f64,
     freeze_mask: bool,
 ) -> Result<[[f64; 2]; 2], String> {
-    let dz = 0.0015;
+    let dz = 0.0015f64.max(0.01 * dz_top);
     let dth = 0.0015;
     let f_zp = ws.eval_and_precond(eta_ref, phi_s_ref, z_ref + dz, th_ref, true, false, freeze_mask)?;
     let f_zm = ws.eval_and_precond(eta_ref, phi_s_ref, z_ref - dz, th_ref, true, false, freeze_mask)?;
@@ -2298,9 +2427,19 @@ fn anderson_step(
         }
     }
     let trace: f64 = (0..m).map(|i| g[i * m + i]).sum();
-    let reg = 1.0e-10 * (trace / (m as f64)).max(1.0e-30);
+    let scale = trace / (m as f64);
+    if !scale.is_finite() || scale <= 1.0e-30 {
+        return None;
+    }
+    let inv_scale = 1.0 / scale;
+    for v in &mut g {
+        *v *= inv_scale;
+    }
+    for v in &mut rhs {
+        *v *= inv_scale;
+    }
     for i in 0..m {
-        g[i * m + i] += reg;
+        g[i * m + i] += 1.0e-10;
     }
     let g_inv = invert_dense(&g, m).ok()?;
     let mut gamma = vec![0.0f64; m];

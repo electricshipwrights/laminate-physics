@@ -674,7 +674,7 @@ pub enum WorkflowStep {
         h_depth: Option<f64>,
         #[serde(default)]
         wetted_area_m2: Option<f64>,
-        #[serde(default = "default_hw_form_factor")]
+        #[serde(default = "default_hw_form_factor", alias = "form_factor")]
         form_factor_1pk: f64,
         #[serde(default)]
         waterline_length_m: Option<f64>,
@@ -711,7 +711,7 @@ pub enum WorkflowStep {
         h_depth: Option<f64>,
         #[serde(default)]
         wetted_area_m2: Option<f64>,
-        #[serde(default = "default_hw_form_factor")]
+        #[serde(default = "default_hw_form_factor", alias = "form_factor")]
         form_factor_1pk: f64,
         #[serde(default)]
         waterline_length_m: Option<f64>,
@@ -3091,11 +3091,13 @@ pub fn run_workflow(
                 ..
             } => {
                 let art = get_brick(brick, &slots)?;
-                let mesh_art = match mesh {
-                    Some(m) => Some(get_mesh(m, &slots)?),
-                    None => None,
-                };
-                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let tank = TankGridSpec::auto_for_brick_with_offset(
+                    &art,
+                    *cells_per_len,
+                    *nz,
+                    *h_depth,
+                    *demihull_offset,
+                );
                 let steady_cfg = SteadyWaveConfig {
                     speed: *speed,
                     free_2dof: *free_2dof,
@@ -3111,6 +3113,15 @@ pub fn run_workflow(
                 };
                 slot.brick = Some(art.clone());
                 if *with_grad {
+                    if mesh.is_some() {
+                        return Err("`hullwave.steady` with `with_grad = true` does not support `mesh` M6 surface WLS (omit `with_grad` for the forward solver)".to_string());
+                    }
+                    if *transom_mode != TransomMode::Auto {
+                        return Err("`hullwave.steady` with `with_grad = true` does not support `transom_mode` (omit `with_grad` for the forward solver)".to_string());
+                    }
+                    if (*form_factor_1pk - 1.0).abs() > 1.0e-12 {
+                        return Err("`hullwave.steady` with `with_grad = true` does not support `form_factor_1pk` (omit `with_grad` for the forward solver)".to_string());
+                    }
                     let solver = session.hullwave()?;
                     let g = solver.eval_steady_vjp(&tank, &art, &steady_cfg)?;
                     let need_wave = wave_out.is_some()
@@ -3142,6 +3153,10 @@ pub fn run_workflow(
                         "wave_json": wave_json,
                     })
                 } else {
+                    let mesh_art = match mesh {
+                        Some(m) => Some(get_mesh(m, &slots)?),
+                        None => None,
+                    };
                     let solver = session.hullwave_forward()?;
                     let fwd_cfg = ForwardSteadyConfig {
                         steady: steady_cfg,
@@ -3193,7 +3208,13 @@ pub fn run_workflow(
                     Some(m) => Some(get_mesh(m, &slots)?),
                     None => None,
                 };
-                let tank = TankGridSpec::auto_for_brick(&art, *cells_per_len, *nz, *h_depth);
+                let tank = TankGridSpec::auto_for_brick_with_offset(
+                    &art,
+                    *cells_per_len,
+                    *nz,
+                    *h_depth,
+                    *demihull_offset,
+                );
                 let solver = session.hullwave_forward()?;
                 let (summary, table) = solver.sweep_speed_polar(
                     &tank,

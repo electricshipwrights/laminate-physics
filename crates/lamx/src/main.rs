@@ -607,6 +607,7 @@ enum HullwaveCmd {
     },
     /// Sweep steady wave resistance (5-level GMG + optional M6 WLS, ITTC-57 friction & 2-DOF squat/trim) across speeds.
     Polar {
+        /// Input format-v2 `SDFBrick` base or `.json` path.
         brick: PathBuf,
         /// Optional hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 waterline-clipped harmonic WLS & dry-transom BC.
         #[arg(long)]
@@ -614,30 +615,43 @@ enum HullwaveCmd {
         /// Comma-separated forward speeds [m/s] (e.g. `1.0,1.4,1.8,2.2`).
         #[arg(long, default_value = "1.0,1.4,1.8,2.2")]
         speeds: String,
+        /// Solve free 2-DOF dynamic sinkage and trim equilibrium at each speed.
         #[arg(long)]
         free_2dof: bool,
+        /// Optional vessel mass [kg] for free 2-DOF equilibrium (defaults to calm-water hydrostatic displacement).
         #[arg(long)]
         mass: Option<f64>,
+        /// Horizontal grid resolution in cells per hull length (default `10`).
         #[arg(long, default_value_t = 10)]
         cells_per_len: usize,
+        /// Vertical grid cells in the water column (default `6`).
         #[arg(long, default_value_t = 6)]
         nz: usize,
+        /// Optional tank depth [m].
         #[arg(long)]
         depth: Option<f64>,
+        /// Optional wetted area [m^2] for ITTC-57 friction drag estimate.
         #[arg(long)]
         wetted_area: Option<f64>,
+        /// Optional ITTC-78 viscous form factor `1 + k` applied to friction drag (default `1.0`).
         #[arg(long, default_value_t = 1.0)]
         form_factor: f64,
+        /// Optional waterline length [m] for Froude & Reynolds numbers.
         #[arg(long)]
         length: Option<f64>,
+        /// Catamaran demihull half-spacing `s/2` [m] (`0.0` for monohull).
         #[arg(long, default_value_t = 0.0)]
         demihull_offset: f64,
+        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when `--mesh` includes a transom).
         #[arg(long, default_value = "auto")]
         transom_mode: String,
+        /// Rotate brick 180 deg about `+z` so canonical `forward = -x` bricks advance along `+x`.
         #[arg(long)]
         yaw180: bool,
+        /// Optional output path for canonical `TableArtifact` JSON.
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Optional output path for CSV table.
         #[arg(long)]
         csv: Option<PathBuf>,
     },
@@ -1818,7 +1832,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
                 json!({"domain": "hydro", "commands": ["preset", "eval", "eq", "gz", "opt"], "summary": "Watertight mesh SE(3) hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
-                json!({"domain": "hullwave", "commands": ["steady", "polar", "opt", "seakeeping"], "summary": "Nonlinear 3D cut-cell potential-flow wave resistance, 2-DOF squat/trim, @grad shape opt & 6-DOF time-domain @grad seakeeping"}),
+                json!({"domain": "hullwave", "commands": ["steady", "polar", "opt", "seakeeping"], "summary": "Forward Metal/CPU 5-level GMG + M6 WLS & dry-transom steady wave drag/polars, 2-DOF squat/trim, @grad shape opt & 6-DOF time-domain seakeeping"}),
                 json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
                 json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
                 json!({"domain": "self-prop", "commands": ["solve"], "summary": "ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
@@ -1965,7 +1979,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydro-gz" => serde_json::to_value(schema_for!(GzSweepConfig)),
                 "hydro-opt" => serde_json::to_value(schema_for!(HydroOptConfig)),
                 "tank-grid" => serde_json::to_value(schema_for!(TankGridSpec)),
-                "hullwave-steady" => serde_json::to_value(schema_for!(SteadyWaveConfig)),
+                "hullwave-steady" => serde_json::to_value(schema_for!(ForwardSteadyConfig)),
                 "hullwave-opt" => serde_json::to_value(schema_for!(HullWaveOptConfig)),
                 "hullwave-seakeeping" => serde_json::to_value(schema_for!(TdSeakeepingConfig)),
                 "foil-wing" => serde_json::to_value(schema_for!(FoilWingSpec)),
@@ -3314,8 +3328,26 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             wave_out,
             grad,
         } => {
+            let tmode: TransomMode = transom_mode.parse()?;
+            if grad {
+                if mesh.is_some() {
+                    return Err("`--mesh` M6 surface WLS is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+                if tmode != TransomMode::Auto {
+                    return Err("`--transom-mode` is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+                if (form_factor - 1.0).abs() > 1.0e-12 {
+                    return Err("`--form-factor` is only supported on the forward solver (omit `--grad`)".to_string());
+                }
+            }
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let tank = TankGridSpec::auto_for_brick_with_offset(
+                &art,
+                cells_per_len,
+                nz,
+                depth,
+                demihull_offset,
+            );
             let steady_cfg = SteadyWaveConfig {
                 speed,
                 free_2dof,
@@ -3367,7 +3399,6 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     Ok(())
                 }
             } else {
-                let tmode: TransomMode = transom_mode.parse()?;
                 let mesh_art = match &mesh {
                     Some(mp) => Some(load_mesh_or_cad(mp)?),
                     None => None,
@@ -3453,7 +3484,13 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
             let solver = HullwaveForwardSolver::new(&rt)?;
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let tank = TankGridSpec::auto_for_brick_with_offset(
+                &art,
+                cells_per_len,
+                nz,
+                depth,
+                demihull_offset,
+            );
             let spd_vec = parse_csv_f64(&speeds)?;
             let (summary, table) = solver.sweep_speed_polar(
                 &tank,

@@ -60,7 +60,7 @@ Solves 3D nonlinear potential-flow free-surface wave resistance directly on a fo
   outer/inner active-set preconditioned Anderson acceleration. Passing `--mesh <hull.stl|step|iges|3dm>`
   enables M6 waterline-clipped degree-3 harmonic WLS surface quadrature (`hullwave_surface.lay`) and
   Doctors (2003) wet-to-dry stern-transom ventilation (`--transom-mode auto|wet|dry`), plus optional
-  ITTC-78 form factor (`--form-factor`) and catamaran spacing (`--demihull-offset`).
+  ITTC-78 form factor (`--form-factor`, multiplier `1 + k`, default `1.0`) and catamaran spacing (`--demihull-offset`).
 - **Differentiable `@grad` (`--grad`, `lamx hullwave opt`, `lamx hullwave seakeeping`):** Routes to
   `hullwave_grad{,_2dof,_td}.lay` for reverse-mode sensitivities and L-BFGS-B SDF shape optimization.
 

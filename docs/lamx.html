@@ -461,7 +461,7 @@ footer.band {
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Assign <code>id = "hull"</code> to any step and downstream steps reference its in-memory output with <code>"$hull"</code> — no temporary files unless you explicitly ask for one.</p>
       <p>Multi-output steps expose all of their views under the same <code>$id</code>. For example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> makes its mesh, hydrostatic stations, B-spline spec, and GPU <code>SDFBrick</code> immediately available to every downstream solver.</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>Heavy 3D grid and raymarch kernels default to <strong>Apple Metal GPU</strong> on macOS and fall back cleanly to multi-threaded C99 CPU on Linux. Smaller double-precision solvers — mesh hydrostatics, B-spline fits, steady HullWave, and VLM — run directly on CPU unless you pass <code>--backend metal</code>.</p>
+      <p>Heavy 3D grid, forward steady HullWave, and raymarch kernels default to <strong>Apple Metal GPU</strong> on macOS and fall back cleanly to multi-threaded C99 CPU on Linux. Smaller double-precision and <code>@grad</code> solvers — mesh hydrostatics, B-spline fits, <code>@grad</code> HullWave, and VLM — run directly on CPU unless you pass <code>--backend metal</code>.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
@@ -1340,7 +1340,7 @@ bazel test --compilation_mode=opt \
               </tr>
               <tr>
                 <td><code>//crates/lam-hullwave</code></td>
-                <td>Nonlinear cut-cell wave drag &amp; <code>@grad</code> SDF shape optimization (0/2-DOF), Revolve <code>@grad</code> 6-DOF time-domain seakeeping (<code>hullwave_grad_td</code>), lifting-line hydrofoil VLM <code>@grad</code>, propeller VLM &amp; watertight blade CAD, and ITTC-78 self-propulsion</td>
+                <td>Forward Metal/CPU 5-level GMG + M6 WLS &amp; dry-transom steady wave drag and polars (0/2-DOF), <code>@grad</code> SDF shape optimization, Revolve <code>@grad</code> 6-DOF time-domain seakeeping (<code>hullwave_grad_td</code>), lifting-line hydrofoil VLM <code>@grad</code>, propeller VLM &amp; watertight blade CAD, and ITTC-78 self-propulsion</td>
               </tr>
               <tr>
                 <td><code>//crates/lam-seakeeping</code></td>
