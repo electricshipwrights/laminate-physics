@@ -475,14 +475,22 @@ def test_t3_stretched_two_level_hull_volume_and_symmetry(lam_bin: str, work_dir:
     err_smooth = (v_smooth - v_exact) / v_exact
     sym_chi = float(np.max(np.abs(out0[..., 4] - out0[:, ::-1, :, 4])))
     sym_phi = float(np.max(np.abs(out0[..., 3] - out0[:, ::-1, :, 3])))
+    sym_open_x = float(np.max(np.abs(out0[..., 14] - out0[:, ::-1, :, 14])))
+    # Face j+1/2 mirrors to face (ny-2-j)+1/2 under y -> -y (j = 0..ny-2)
+    sym_open_y = float(np.max(np.abs(out0[:, :-1, :, 15] - out0[:, -2::-1, :, 15])))
+    sym_open_z = float(np.max(np.abs(out0[..., 16] - out0[:, ::-1, :, 16])))
 
     print(
         f"  Stretched Wigley IV ({nx}x{ny}x{nz}, dx/dz={0.06/0.025:.1f}:1): V_exact={v_exact:.6f} m^3 | "
         f"V_quad={v_quad:.6f} ({err_quad*100:+.2f}%) vs V_smooth={v_smooth:.6f} ({err_smooth*100:+.2f}%) | "
-        f"y<->-y sym={sym_chi:.2e}"
+        f"y<->-y sym chi={sym_chi:.2e} open=({sym_open_x:.2e},{sym_open_y:.2e},{sym_open_z:.2e})"
     )
     assert abs(err_quad) < 0.006, f"Stretched 3x3x3 volume error {err_quad*100:+.2f}% >= 0.6%"
     assert sym_phi == 0.0 and sym_chi == 0.0, f"Stretched y<->-y symmetry broken: phi={sym_phi}, chi={sym_chi}"
+    # F32 5x5 sub-face accumulation gives ~3e-6 ULP rounding on symmetric stretched y-faces (vs 1.000 with thin-sheet seal)
+    assert max(sym_open_x, sym_open_y, sym_open_z) < 1e-5, (
+        f"Stretched y<->-y face-aperture symmetry broken: open=({sym_open_x},{sym_open_y},{sym_open_z})"
+    )
     print("  -> PASS T3\n")
 
 

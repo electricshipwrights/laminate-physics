@@ -1660,19 +1660,27 @@ def oracle_sk0_sdf_stretched_two_level_hull(sgrid, bk, demi_off, cfg, helpers):
                             ph = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_raw)[0]
                             s_acc += clamp_py(0.5 + ph * inv_d5, 0.0, 1.0)
                     fc_min = p_fc
-                    if phi > 0.0 and fc_min > 0.0:
-                        for seg_off in (-0.33333334, -0.16666667, 0.16666667, 0.33333334):
-                            if fc_min <= 0.0 or fc_min > 1.45 * abs(seg_off) * d_c[ax]:
-                                continue
-                            b_seg = (
-                                b_fc[0] + seg_off * steps[ax][0],
-                                b_fc[1] + seg_off * steps[ax][1],
-                                b_fc[2] + seg_off * steps[ax][2],
-                            )
-                            ps = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_seg)[0]
-                            if ps < fc_min:
-                                fc_min = ps
-                    op_v[ax] = 0.0 if (phi > 0.0 and fc_min <= 0.0) else (s_acc * 0.04)
+                    phi_r = -1.0
+                    if phi > 0.0 and fc_min <= 1.45 * 0.33333334 * d_c[ax]:
+                        b_r = (
+                            b_fc[0] + 0.5 * steps[ax][0],
+                            b_fc[1] + 0.5 * steps[ax][1],
+                            b_fc[2] + 0.5 * steps[ax][2],
+                        )
+                        phi_r = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_r)[0]
+                        if phi_r > 0.0 and fc_min > 0.0:
+                            for seg_off in (-0.33333334, -0.16666667, 0.16666667, 0.33333334):
+                                if fc_min <= 0.0 or fc_min > 1.45 * abs(seg_off) * d_c[ax]:
+                                    continue
+                                b_seg = (
+                                    b_fc[0] + seg_off * steps[ax][0],
+                                    b_fc[1] + seg_off * steps[ax][1],
+                                    b_fc[2] + seg_off * steps[ax][2],
+                                )
+                                ps = sample_brick(bk, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ident, demi_off, b_seg)[0]
+                                if ps < fc_min:
+                                    fc_min = ps
+                    op_v[ax] = 0.0 if (phi > 0.0 and phi_r > 0.0 and fc_min <= 0.0) else (s_acc * 0.04)
             op = tuple(op_v)
             if fl_dom <= 0.5:
                 chi_new = 0.0
