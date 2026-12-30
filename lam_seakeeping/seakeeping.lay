@@ -6,6 +6,7 @@ import stdlib.vec.*
 import stdlib.vof.*
 import stdlib.waves.*
 import stdlib.cutcell.*
+import stdlib.rigid6dof.*
 import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
 
@@ -1096,7 +1097,7 @@ kernel def sk0_sdf_two_level_hull[N, P, S, C](
 // uniform-section Dual1 warm-started foil precomp, scalar-only `SkF4`/`SkB4` fold state,
 // cell/face/blade per-foil 1-Lipschitz lower-bound propagation, face-center early-out,
 // 4-blade pinwheel pruning, and narrow-band `skCsgCanSkipSample`.
-kernel def sk0_sdf_two_level_craft[N, P, S, C](
+def sk0SdfTwoLevelCraftPass[N, P, S, C](
   grid:      Buf[SkCell, N],
   pool:      Buf[F32, P],
   slots:     Buf[I32, S],
@@ -1138,18 +1139,6 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
   val stepX = craftRotT.mulVec(Vec3(dx, 0.0, 0.0))
   val stepY = craftRotT.mulVec(Vec3(0.0, dx, 0.0))
   val stepZ = craftRotT.mulVec(Vec3(0.0, 0.0, dx))
-  val cellBand = 1.05 * dx
-  val cellBandIn = 0.91 * dx
-  val chiBandOut = 1.03 * dx
-  val faceBandIn = 0.70 * dx
-  val faceBandOut = 0.935 * dx
-  val epsFaceIn = 0.71 * dx
-  val epsFaceOut = 0.945 * dx
-  val epsSample = 0.105 * dx
-  val epsChiSample = 0.175 * dx
-  val lipInDx = 1.05 * dx
-  val lipOutDx = 1.45 * dx
-  val foilLipHalfDx = 0.525 * dx
 
   val mRots = Arr(
     foils(0).mountQuat.toRotTranspose,
@@ -1163,6 +1152,31 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
     foilBoxSpecOf(foils(2)),
     foilBoxSpecOf(foils(3)),
   )
+  // Exact per-foil geometric Lipschitz bound (mirrors `lam_interfoam/interfoam.lay:1400-1466`)
+  // so tapered/swept/dihedral H105 foils (`|grad phi| > 1.05`) are conservative at both cell and
+  // face quadrature levels while preserving tight early-out bounds on low-sweep foils.
+  val lFoil: F32 = (0 until 4).foldLeft(1.05) { (lAcc, j) =>
+    if (foils(j).active) {
+      val sinMaxJ = (1.0 - boxes(j)._2._1.sq).posPart.sqrt
+      lAcc.max((1.03 * (1.0 + sinMaxJ).sqrt).max(1.05))
+    } else {
+      lAcc
+    }
+  }
+  val lHull: F32 = lFoil.max(1.45)
+  val lipInDx = lFoil * dx
+  val lipOutDx = lHull * dx
+  val foilLipHalfDx = 0.5 * lipInDx
+  val cellBandIn = (lFoil * 0.755 + 0.115) * dx
+  val cellBand = (lHull * 0.755 + 0.125) * dx
+  val chiBandOut = (lHull * 0.5773503 + 0.193) * dx
+  val faceBandIn = (lFoil * 0.5656854 + 0.106) * dx
+  val faceBandOut = (lHull * 0.5656854 + 0.115) * dx
+  val epsFaceIn = faceBandIn + 0.01 * dx
+  val epsFaceOut = faceBandOut + 0.01 * dx
+  val epsSample = 0.105 * dx
+  val epsChiSample = 0.175 * dx
+
   val foilPre = Arr(
     skFoilPrecompOf(foils(0)),
     skFoilPrecompOf(foils(1)),
@@ -1183,8 +1197,8 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
     || (foils(2).active && foils(2).csgOp >= 4)
     || (foils(3).active && foils(3).csgOp >= 4)
   val cellFoilThresh: SkF4 = (
-    Complex(0.90 * dx + k1u + k2u + k3u + k0u, 0.90 * dx + k2u + k3u + k1u),
-    Complex(0.90 * dx + k3u + k2u, 0.90 * dx + k3u),
+    Complex(cellBandIn + k1u + k2u + k3u + k0u, cellBandIn + k2u + k3u + k1u),
+    Complex(cellBandIn + k3u + k2u, cellBandIn + k3u),
   )
   val zeroLb4: SkF4 = (Complex(0.0, 0.0), Complex(0.0, 0.0))
   val phiModeEps: F32 = 1.0e30
@@ -1327,8 +1341,8 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
       val k3c = select(fn3, k3u, 0.0)
       val remKCell: SkF4 = (Complex(k1c + k2c + k3c, k2c + k3c), Complex(k3c, 0.0))
       val faceFoilThreshCell: SkF4 = (
-        Complex(0.70 * dx + k1c + k2c + k3c + k0c, 0.70 * dx + k2c + k3c + k1c),
-        Complex(0.70 * dx + k3c + k2c, 0.70 * dx + k3c),
+        Complex(faceBandIn + k1c + k2c + k3c + k0c, faceBandIn + k2c + k3c + k1c),
+        Complex(faceBandIn + k3c + k2c, faceBandIn + k3c),
       )
       val hullFarCell = !hasIntersect && (phiHullC > 1.45 * dx + k0c + k1c + k2c + k3c)
       (0 until 4).foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (accAll, ax) =>
@@ -1595,6 +1609,19 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
     ((c._1._1, Complex(phi, chiNew)), (pos, (c._2._2._1, (c._2._2._2._1, openNew))))
   }
 }
+
+kernel def sk0_sdf_two_level_craft[N, P, S, C](
+  grid:      Buf[SkCell, N],
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  foils:     Arr[SdfFoil3D[F32], 4],
+  demiOff:   F32,
+  cfg:       SkCfg,
+): Buf[SkCell, N] =
+  sk0SdfTwoLevelCraftPass(grid, pool, slots, coarse, brickDims, brickGeom, foils, demiOff, cfg)
 
 type SkB3 = (Bool, (Bool, Bool))
 type SkF4 = (Complex[F32], Complex[F32])
@@ -2006,7 +2033,7 @@ kernel def sk1b_cicsam_advance[N](
 // NOTE / PREFER: single-equation SA surrogate predictor (faster attached-flow baseline, zero aux buffer).
 // For long irregular wave trains or separating flows, prefer Menter (2003) `k-omega SST` with
 // Larsen-Fuhrman wave limiter & Egorov free-surface damping (`sk2_mom_sst_predict`).
-kernel def sk2_mom_sa_predict[N](
+def sk2MomSaPass[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
@@ -2026,9 +2053,17 @@ kernel def sk2_mom_sa_predict[N](
   }.toBuf
 }
 
+kernel def sk2_mom_sa_predict[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkCell, N] =
+  sk2MomSaPass(grid, dims, cfg, sea)
+
 // Menter (2003) k-omega SST momentum predictor with persistent auxiliary `(k, omega)` buffer
 // (auto-initialized to `sstFreestreamInit` on zero entries; zero ABI change to `SkCell`).
-kernel def sk2_mom_sst_predict[N](
+def sk2MomSstPass[N](
   grid: Buf[SkCell, N],
   kw:   Buf[Complex[F32], N],
   dims: (I32, I32, I32),
@@ -2050,6 +2085,15 @@ kernel def sk2_mom_sst_predict[N](
   }.toBufs
 }
 
+kernel def sk2_mom_sst_predict[N](
+  grid: Buf[SkCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkCell, N], Buf[Complex[F32], N]) =
+  sk2MomSstPass(grid, kw, dims, cfg, sea)
+
 kernel def sk2_mom_sa_visc[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
@@ -2058,7 +2102,7 @@ kernel def sk2_mom_sa_visc[N](
 ): Buf[SkCell, N] =
   grid.stencil6(dims, Halo.Periodic).map { s1 => sk2MomSaViscCell(s1, cfg, sea) }.toBuf
 
-kernel def sk3_prgh_rhs_init[N](
+def sk3PrghRhsPass[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
@@ -2066,15 +2110,31 @@ kernel def sk3_prgh_rhs_init[N](
 ): Buf[SkCell, N] =
   grid.stencil6(dims, Halo.Periodic).map { st => sk3PrghRhsCell(st, cfg, sea) }.toBuf
 
+kernel def sk3_prgh_rhs_init[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkCell, N] =
+  sk3PrghRhsPass(grid, dims, cfg, sea)
+
 // LEGACY / PREFER: Heavy-Ball Jacobi variable-density Poisson sweep (kept as parity oracle).
 // For new work, prefer `sk4_prgh_mg` (5-level Exact-Galerkin MG) or `sk4_prgh_poisson_pcg` (8-level FV MG-PCG).
-kernel def sk4_prgh_poisson[N](
+def sk4PrghPoissonPass[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
   sea:  SkSea,
 ): Buf[SkCell, N] =
   grid.stencil6(dims, Halo.Periodic).map { st => sk4PrghPoissonCell(st, cfg, sea) }.toBuf
+
+kernel def sk4_prgh_poisson[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkCell, N] =
+  sk4PrghPoissonPass(grid, dims, cfg, sea)
 
 // Unified 8-level FV-scaled MG-preconditioned `Solver.pcg` pressure projection for forward seakeeping.
 // Solves the exact same variable-density cut-cell `p_rgh` elliptic system as `sk4_prgh_poisson`
@@ -2139,7 +2199,7 @@ kernel def sk4_prgh_poisson_pcg[N](
 // Sync-free right-sized 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` + L4 SSOR) pressure projection
 // for 6-DOF `lam_seakeeping`: folds inhomogeneous wave-maker/beach Robin penalties into the SPD operator
 // with zero host reductions and zero CPU-GPU command-buffer waits.
-kernel def sk4_prgh_mg[N, N1, N2, N3, N4](
+def sk4PrghMgPass[N, N1, N2, N3, N4](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
@@ -2201,6 +2261,18 @@ kernel def sk4_prgh_mg[N, N1, N2, N3, N4](
     (c._1, (pos, (c._2._2._1, (Vec3(pSol * ac, pOld, rhs), c._2._2._2._2))))
   }.toBuf
 }
+
+kernel def sk4_prgh_mg[N, N1, N2, N3, N4](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[SkCell, N] =
+  sk4PrghMgPass(grid, dims, cfg, sea, s1, s2, s3, s4)
 
 kernel def sk5_vel_correct[N](
   grid: Buf[SkCell, N],
@@ -2283,7 +2355,7 @@ kernel def sk6_cfl_diag[N](
 // (`skBodyCutMask` + `vofBulkPhaseRamp7`) so moving-hull piston displacement stays exact while
 // interior free-surface wave cells conserve water mass without spurious dilatation drain, corrects
 // velocity `u* -> u^{n+1}`, and shifts `p_rgh` continuously across the density change.
-kernel def sk5_vof_vel_step[N](
+def sk5VofVelStepPass[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
@@ -2319,6 +2391,14 @@ kernel def sk5_vof_vel_step[N](
     sk5VofVelCombineCell(st, aNew, cfg, sea)
   }.toBuf
 }
+
+kernel def sk5_vof_vel_step[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkCell, N] =
+  sk5VofVelStepPass(grid, dims, cfg, sea)
 
 // Start-of-step 6-DOF Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) CFL-adaptive
 // (`nPairs = 1..8`, `2..16` subcycles) advance + consistent conservative mass-momentum transport
@@ -3117,5 +3197,330 @@ kernel def sk6_stretched_forces_moments_hybrid[N](
     sk6StretchedForceHybridCell(st, wallInfo, aeC, aeZp, cfg)
   }.fold(zeroW) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}
+
+// ============================================================================
+// Chunked Forward 6-DOF Craft Seakeeping Kernel with Per-Step Motion Traces (Issue #215)
+// ============================================================================
+// Runs `steps` coupled 6-DOF fluid-structure interaction steps on a uniform grid around a
+// two-level SDF brick craft (hull + up to 4 analytic H105 foils) with in-kernel wave phase
+// advancement, start-up cosine ramp, SA or Menter k-omega SST turbulence, 5-level Exact-Galerkin
+// MG or Heavy-Ball Jacobi pressure projection, `stdlib.rigid6dof` semi-implicit Newton-Euler
+// dynamics, wall-contact detection, surface-elevation probes, and a flat `steps x 29` F32 trace.
+
+case class SkEvolveCfg(
+  tRamp:    F32,
+  tFree:    F32,
+  kMunk:    F32,
+  useSst:   I32,
+  nPoisson: I32,
+  probe0XY: (I32, I32),
+  probe1XY: (I32, I32),
+)
+
+// Three-part Cody-Waite range reduction into `[0, 2*pi)` (up to a tiny `+-eps` overhang near exact
+// integer multiples of `2*pi`, harmless for `cos`/`sin`) preserving F32 phase accuracy over long
+// irregular-sea runs: `twoPiHi = 6.28125f (0x40c90000)` and `twoPiMid = 0.0019350052f (0x3afda000)`
+// each carry 12 trailing zero mantissa bits so `q * twoPiHi` and `q * twoPiMid` are exact in F32
+// for all `|q| <= 4096` (~4096 wave periods).
+def skWrapPhase2Pi(x: F32): F32 = {
+  val invTwoPi: F32 = 0.15915494
+  val twoPiHi: F32 = 6.28125
+  val twoPiMid: F32 = 0.0019350052
+  val twoPiLo: F32 = 3.019916e-7
+  val q: F32 = (x * invTwoPi).floorI32 * 1.0
+  ((x - q * twoPiHi) - q * twoPiMid) - q * twoPiLo
+}
+
+def skWaveRamp(t: F32, tRamp: F32): F32 = {
+  val piF: F32 = 3.1415927
+  if (tRamp > 0.0 && t < tRamp) {
+    val s = (t / tRamp).clamp(0.0, 1.0)
+    0.5 * (1.0 - (piF * s).cos)
+  } else {
+    1.0
+  }
+}
+
+def skAdvanceWaveComp(wc: SkWaveComp, uInf: F32, t: F32, ramp: F32): SkWaveComp = {
+  val amp0 = wc._1._1
+  val kxy = wc._1._2
+  val om0 = wc._2.re
+  val eps0 = wc._2.im
+  val omE = om0 + kxy.re * uInf
+  val ph = skWrapPhase2Pi(eps0 + omE * t)
+  ((amp0 * ramp, kxy), Complex(om0, ph))
+}
+
+def skSeaAtStep(sea: SkSea, uInf: F32, t: F32, ramp: F32): SkSea = {
+  if (sea._1 <= 0.5) {
+    sea
+  } else {
+    val comps = sea._2
+    (
+      sea._1,
+      Arr(
+        skAdvanceWaveComp(comps(0), uInf, t, ramp),
+        skAdvanceWaveComp(comps(1), uInf, t, ramp),
+        skAdvanceWaveComp(comps(2), uInf, t, ramp),
+        skAdvanceWaveComp(comps(3), uInf, t, ramp),
+        skAdvanceWaveComp(comps(4), uInf, t, ramp),
+        skAdvanceWaveComp(comps(5), uInf, t, ramp),
+        skAdvanceWaveComp(comps(6), uInf, t, ramp),
+        skAdvanceWaveComp(comps(7), uInf, t, ramp),
+        skAdvanceWaveComp(comps(8), uInf, t, ramp),
+        skAdvanceWaveComp(comps(9), uInf, t, ramp),
+        skAdvanceWaveComp(comps(10), uInf, t, ramp),
+        skAdvanceWaveComp(comps(11), uInf, t, ramp),
+        skAdvanceWaveComp(comps(12), uInf, t, ramp),
+        skAdvanceWaveComp(comps(13), uInf, t, ramp),
+        skAdvanceWaveComp(comps(14), uInf, t, ramp),
+        skAdvanceWaveComp(comps(15), uInf, t, ramp),
+        skAdvanceWaveComp(comps(16), uInf, t, ramp),
+        skAdvanceWaveComp(comps(17), uInf, t, ramp),
+        skAdvanceWaveComp(comps(18), uInf, t, ramp),
+        skAdvanceWaveComp(comps(19), uInf, t, ramp),
+        skAdvanceWaveComp(comps(20), uInf, t, ramp),
+        skAdvanceWaveComp(comps(21), uInf, t, ramp),
+        skAdvanceWaveComp(comps(22), uInf, t, ramp),
+        skAdvanceWaveComp(comps(23), uInf, t, ramp),
+        skAdvanceWaveComp(comps(24), uInf, t, ramp),
+        skAdvanceWaveComp(comps(25), uInf, t, ramp),
+        skAdvanceWaveComp(comps(26), uInf, t, ramp),
+        skAdvanceWaveComp(comps(27), uInf, t, ramp),
+        skAdvanceWaveComp(comps(28), uInf, t, ramp),
+        skAdvanceWaveComp(comps(29), uInf, t, ramp),
+        skAdvanceWaveComp(comps(30), uInf, t, ramp),
+        skAdvanceWaveComp(comps(31), uInf, t, ramp),
+      ),
+    )
+  }
+}
+
+def skCfgAtStep(cfg: SkCfg, rig: Rigid6State[F32], t: F32, ramp: F32): SkCfg = {
+  val sim6 = cfg._1._1
+  val uInf = sim6._2._1.re
+  val wave6 = cfg._1._2
+  val amp0 = wave6._1._1._1
+  val kxy = wave6._1._1._2
+  val om0 = wave6._1._2.re
+  val ph0 = wave6._1._2.im
+  val wH = wave6._2
+  val omE = om0 + kxy.re * uInf
+  val waveNext: SkWave6 = (((amp0 * ramp, kxy), Complex(om0, skWrapPhase2Pi(ph0 + omE * t))), wH)
+  val geom6 = cfg._2._1
+  val pose7: SkPose7 = (rig.cg, (rig.quat.wx, rig.quat.yz))
+  val vel6: SkVel6 = (rig.vel, rig.omega)
+  ((sim6, waveNext), (geom6, (pose7, vel6)))
+}
+
+// Fused `sk6` 6-DOF wrench + 2 surface-elevation probes + tank-wall proximity check in a single
+// reduction pass (zero extra full-grid GPU dispatches).
+def sk6ForcesMomentsProbesAndWalls[N](
+  grid:     Buf[SkCell, N],
+  dims:     (I32, I32, I32),
+  cfg:      SkCfg,
+  probe0XY: (I32, I32),
+  probe1XY: (I32, I32),
+): (SkWrench8, Vec3[F32]) = {
+  val dx = cfg._1._1._1.im
+  val wH = cfg._1._2._2
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val aEffBuf = gSt.map { st => sk6AlphaEffCell(st, dx) }.toBuf
+  val aEffZp = aEffBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val wBuf = View.map(gSt, aEffBuf, aEffZp) { (st, aeC, aeZp) =>
+    sk6ForceCell(st, aeC, aeZp, cfg)
+  }.toBuf
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val (p0x, p0y) = probe0XY
+  val (p1x, p1y) = probe1XY
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  val zero8: SkWrench8 = (Complex(0.0, 0.0), (zeroV, zeroV))
+  val (wrench, rawDiag) = View.map(0 until N, grid, wBuf) { (idx, c, a) =>
+    val ix = idx / nyz
+    val rem = idx - ix * nyz
+    val iy = rem / nz
+    val iz = rem - iy * nz
+    val mIdx = (ix * ny + (ny - 1 - iy)) * nz + iz
+    val b = wBuf(mIdx)
+    val s1 = Complex(0.5 * (a._1.re + b._1.re), 0.5 * (a._1.im + b._1.im))
+    val wPair: SkWrench8 = (s1, ((a._2._1 + b._2._1) * 0.5, (a._2._2 + b._2._2) * 0.5))
+
+    val isIntZ = iz >= 1 && iz < nz - 1
+    val aDx = c._1._1._1.re * dx
+    val e0 = select(isIntZ && ix == p0x && iy == p0y, aDx, 0.0)
+    val e1 = select(isIntZ && ix == p1x && iy == p1y, aDx, 0.0)
+
+    val bc = c._1._1._2
+    val isWallNear = bc > -1.75 && bc <= -1.125 && c._1._2.re < dx
+    val hit = if (isWallNear) {
+      val iXm = select(ix == 0 && nx > 1, idx + nyz, idx)
+      val iXp = select(ix == nx - 1 && nx > 1, idx - nyz, idx)
+      val iYm = select(iy == 0 && ny > 1, idx + nz, idx)
+      val iYp = select(iy == ny - 1 && ny > 1, idx - nz, idx)
+      val iZm = select(iz == 0 && nz > 1, idx + 1, idx)
+      val iZp = select(iz == nz - 1 && nz > 1, idx - 1, idx)
+      val hXm = ix == 0 && nx > 1 && grid(iXm)._1._1._2 > -1.125
+      val hXp = ix == nx - 1 && nx > 1 && grid(iXp)._1._1._2 > -1.125
+      val hYm = iy == 0 && ny > 1 && grid(iYm)._1._1._2 > -1.125
+      val hYp = iy == ny - 1 && ny > 1 && grid(iYp)._1._1._2 > -1.125
+      val hZm = iz == 0 && nz > 1 && grid(iZm)._1._1._2 > -1.125
+      val hZp = iz == nz - 1 && nz > 1 && grid(iZp)._1._1._2 > -1.125
+      select(hXm || hXp || hYm || hYp || hZm || hZp, 1.0, 0.0)
+    } else {
+      0.0
+    }
+    (wPair, Vec3(e0, e1, hit))
+  }.fold((zero8, zeroV)) { (x, y) =>
+    val wa = x._1
+    val wb = y._1
+    val da = x._2
+    val db = y._2
+    (
+      (wa._1 + wb._1, (wa._2._1 + wb._2._1, wa._2._2 + wb._2._2)),
+      Vec3(da.x + db.x, da.y + db.y, da.z.max(db.z)),
+    )
+  }
+  val etaP0 = select(p0x >= 0 && p0x < nx && p0y >= 0 && p0y < ny, rawDiag.x - wH, 0.0)
+  val etaP1 = select(p1x >= 0 && p1x < nx && p1y >= 0 && p1y < ny, rawDiag.y - wH, 0.0)
+  (wrench, Vec3(etaP0, etaP1, rawDiag.z))
+}
+
+// Flat 29-column per-step trace row layout:
+//   0: t [s]
+//   1..3: cg.x, cg.y, cg.z [m]
+//   4..6: roll, pitch, yaw [rad] (ZYX Euler)
+//   7..9: vel.x, vel.y, vel.z [m/s]
+//   10..12: omega.x, omega.y, omega.z [rad/s]
+//   13..15: accEff.x, accEff.y, accEff.z [m/s^2]
+//   16..18: alphaBEff.x, alphaBEff.y, alphaBEff.z [rad/s^2]
+//   19..21: fx, fy, fz [N]
+//   22..24: mx, my, mz [N*m]
+//   25: waterVol [m^3]
+//   26: mixKe [J]
+//   27: etaP0 [m]
+//   28: etaP1 [m]
+def skTraceRowCol(
+  col:    I32,
+  tNext:  F32,
+  rig:    Rigid6State[F32],
+  rpy:    Vec3[F32],
+  wrench: SkWrench8,
+  etaP0:  F32,
+  etaP1:  F32,
+): F32 = {
+  val f = wrench._2._1
+  val m = wrench._2._2
+  val row = Arr(
+    tNext,
+    rig.cg.x, rig.cg.y, rig.cg.z,
+    rpy.x, rpy.y, rpy.z,
+    rig.vel.x, rig.vel.y, rig.vel.z,
+    rig.omega.x, rig.omega.y, rig.omega.z,
+    rig.accEff.x, rig.accEff.y, rig.accEff.z,
+    rig.alphaBEff.x, rig.alphaBEff.y, rig.alphaBEff.z,
+    f.x, f.y, f.z,
+    m.x, m.y, m.z,
+    wrench._1.re, wrench._1.im,
+    etaP0, etaP1,
+  )
+  row(col)
+}
+
+// Forward-only chunked 6-DOF craft seakeeping kernel with per-step motion traces (`steps x 29` F32).
+// State in -> state out (`grid, kw, rig, tCur`) so any run can be split across arbitrary chunk
+// sizes with bit-identical evolution (`N` steps in 1 call == `N` steps across multiple chunks).
+// `traceIn` (length `T >= steps * 29`) sizes the output trace buffer (existing entries outside
+// `[0, steps * 29)` are preserved). `cfg` and `sea` carry the unmodified base wave target
+// amplitudes and `t = 0` phases; wave ramps and encounter phases `(omega0 + kx * uInf) * t`
+// are computed inside the loop from `tCur`.
+// Set `evolveCfg.nPoisson <= 0` for sync-free 5-level Exact-Galerkin MG (`s1..s4`), or `> 0` for
+// `nPoisson` Heavy-Ball Jacobi sweeps (matching the standalone `sk4_prgh_poisson` schedule).
+kernel def sk_evolve_craft_6dof_trace_f32[N, P, S, C, N1, N2, N3, N4, T](
+  grid:      Buf[SkCell, N],
+  kw:        Buf[Complex[F32], N],
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  foils:     Arr[SdfFoil3D[F32], 4],
+  demiOff:   F32,
+  dims:      (I32, I32, I32),
+  cfg:       SkCfg,
+  sea:       SkSea,
+  rig:       Rigid6State[F32],
+  rigidCfg:  Rigid6Cfg[F32],
+  evolveCfg: SkEvolveCfg,
+  tCur:      F32,
+  steps:     I32,
+  s1:        Buf[I32, N1],
+  s2:        Buf[I32, N2],
+  s3:        Buf[I32, N3],
+  s4:        Buf[I32, N4],
+  traceIn:   Buf[F32, T],
+): (Buf[SkCell, N], Buf[Complex[F32], N], Rigid6State[F32], F32, I32, Buf[F32, T]) = {
+  val dt = cfg._1._1._1.re
+  val uInf = cfg._1._1._2._1.re
+  val initSt = (grid, kw, rig, tCur, 0, traceIn)
+
+  Solver.loop(initSt, steps) { (st, stepIdx) =>
+    val (gCur, kwCur, rigCur, tStep, wallHitsCur, traceCur) = st
+    val ramp = skWaveRamp(tStep, evolveCfg.tRamp)
+    val cfgStep = skCfgAtStep(cfg, rigCur, tStep, ramp)
+    val seaStep = skSeaAtStep(sea, uInf, tStep, ramp)
+
+    val g0 = sk0SdfTwoLevelCraftPass(
+      gCur, pool, slots, coarse, brickDims, brickGeom, foils, demiOff, cfgStep,
+    )
+    val (g2, kwNext) = if (evolveCfg.useSst != 0) {
+      sk2MomSstPass(g0, kwCur, dims, cfgStep, seaStep)
+    } else {
+      (sk2MomSaPass(g0, dims, cfgStep, seaStep), kwCur)
+    }
+    val g3 = sk3PrghRhsPass(g2, dims, cfgStep, seaStep)
+    val g4 = if (evolveCfg.nPoisson > 0) {
+      Solver.loop(g3, evolveCfg.nPoisson) { (gP, _) =>
+        sk4PrghPoissonPass(gP, dims, cfgStep, seaStep)
+      }
+    } else {
+      sk4PrghMgPass(g3, dims, cfgStep, seaStep, s1, s2, s3, s4)
+    }
+    val g5 = sk5VofVelStepPass(g4, dims, cfgStep, seaStep)
+
+    val (wrench, diag3) = sk6ForcesMomentsProbesAndWalls(
+      g5, dims, cfgStep, evolveCfg.probe0XY, evolveCfg.probe1XY,
+    )
+    val etaP0 = diag3.x
+    val etaP1 = diag3.y
+    val wallHitStep = select(diag3.z > 0.5, 1, 0)
+
+    val tNext = tStep + dt
+    val isFree = evolveCfg.tFree >= 0.0 && (tStep + 0.5 * dt) >= evolveCfg.tFree
+    val rigNext = if (isFree) {
+      val fW = wrench._2._1
+      val mW = wrench._2._2
+      val mZCorr = if (evolveCfg.kMunk > 0.0 && rigidCfg.omegaMoor > 0.0) {
+        mW.z - evolveCfg.kMunk * quatYaw(rigCur.quat)
+      } else {
+        mW.z
+      }
+      rigid6Step(rigCur, fW, Vec3(mW.x, mW.y, mZCorr), rigidCfg, dt)
+    } else {
+      rigCur
+    }
+    val rpyNext = quatToEulerZyx(rigNext.quat)
+    val base = stepIdx * 29
+    val traceNext = View.map(0 until T, traceCur) { (idx, prev) =>
+      val col = idx - base
+      if (col >= 0 && col < 29) {
+        skTraceRowCol(col, tNext, rigNext, rpyNext, wrench, etaP0, etaP1)
+      } else {
+        prev
+      }
+    }.toBuf
+    (g5, kwNext, rigNext, tNext, wallHitsCur + wallHitStep, traceNext)
   }
 }

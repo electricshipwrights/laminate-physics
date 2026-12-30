@@ -431,10 +431,10 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         phi_craft, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pos, use_obb_skip=True)
         phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), quat_to_rot_transpose(q32), demi32, pos)
         is_fluid = 1.0 if bc > -1.125 else 0.0
-        if bc < -1.75 or phi_craft >= 1.05 * dx:
+        if bc < -1.75 or phi_craft >= 1.25 * dx:
             op = (1.0, 1.0, 1.0)
             chi_craft = 0.0
-        elif phi_craft <= -1.05 * dx:
+        elif phi_craft <= -1.25 * dx:
             op = (0.0, 0.0, 0.0)
             chi_craft = is_fluid
         else:
@@ -474,7 +474,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         "tol": 5e-5,
         "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG 3x3x3 cell-volume chi",
         "max_dispatches": 1,
-        "max_w_dyn": 28000.0,
+        "max_w_dyn": 34000.0,
         "tests": [{
             "in": [
                 grid_in,
