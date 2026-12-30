@@ -93,6 +93,8 @@ TOML
 
 ```bash
 lamx --json cad import hull.step -o /tmp/study/hull.stl --metres --mirror-y
+lamx --json hydro eval /tmp/study/hull.stl --cg-z 0.0 --heel-deg 10.0 --grad
+lamx --json hydro gz /tmp/study/hull.stl --disp 0.22 --lcg 0.0 --kg -0.05 --csv /tmp/study/gz.csv
 lamx --json hullwave steady /tmp/study/wigley.sdf --speed 1.7 --free-2dof --wave-out /tmp/study/hw_wake
 lamx --json hullwave opt /tmp/study/wigley.sdf --speed 1.7 --free-2dof --check-fd -o /tmp/study/wigley_opt.sdf
 lamx --json seakeeping rao --preset journee-iv --speed 1.085 --headings 90,135,180
