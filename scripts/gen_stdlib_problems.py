@@ -2888,6 +2888,74 @@ def main():
         })
 
 
+    # 38. std38_sa_des_step: Spalart-Allmaras (1994) vorticity + DES-97 + Devolder (2017) buoyancy + M-matrix transport
+    def _eval_std38_py(gu, nu_t, nu_mol, da_dz, inv_rho, trans_pos, trans_diag, fs_damp, ddes2, dvol2, dt, wall_nut, nu_cap):
+        w1 = (gu[1][0] - gu[0][1]) ** 2
+        w2 = (gu[2][0] - gu[0][2]) ** 2
+        w3 = (gu[2][1] - gu[1][2]) ** 2
+        om2 = w1 + w2 + w3
+        n2_buoy = (9.81 * 998.8 * inv_rho) * max(0.0, -da_dz)
+        om2_eff = max(0.0, om2 - n2_buoy / 0.85)
+        om_mag = math.sqrt(om2_eff + 1e-12)
+        nu_p = max(0.0, nu_t)
+        chi = nu_p / max(nu_mol, 1e-12)
+        ft2 = 1.2 * math.exp(-0.5 * min(chi * chi, 50.0))
+        prod_rate = 0.1355 * (1.0 - ft2) * om_mag * fs_damp
+        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(ddes2, 1e-12)) * nu_p
+        nu_raw = (nu_p + dt * (max(0.0, prod_rate) * nu_p + max(0.0, trans_pos))) / (
+            1.0 + dt * (max(0.0, -prod_rate) + dest_rate + max(0.0, trans_diag))
+        )
+        s2_v = (
+            2.0 * (gu[0][0] ** 2 + gu[1][1] ** 2 + gu[2][2] ** 2)
+            + (gu[1][0] + gu[0][1]) ** 2
+            + (gu[2][0] + gu[0][2]) ** 2
+            + (gu[2][1] + gu[1][2]) ** 2
+        )
+        f_rot = min(1.0, om2_eff / (s2_v + 1e-12))
+        nu_vr = dvol2 * vreman_ratio_py(gu) * f_rot
+        sgs_fl = min(max(1e-6, max(nu_vr, wall_nut) * fs_damp), nu_cap)
+        nu_new = min(max(nu_raw, sgs_fl), nu_cap)
+        return om_mag, nu_new
+
+    std38_cases = [
+        # 1. Single-phase turbulent shear + anisotropic stretched cell (dDes2 = 1.6e-3 > dVol2 = 4e-4) + M-matrix transport
+        (((0.0, 25.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 2e-4, 1e-6, 0.5, 1e-3, 1.5e-2, 50.0, 1.0, 1.6e-3, 4e-4, 1e-3, 0.0, 0.03),
+        # 2. Pure irrotational gravity wave (symmetric gradU => vortOmega2 == 0, strain > 0 => zero production & zero Vreman floor!)
+        (((2.5, 0.0, 1.8), (0.0, 0.0, 0.0), (1.8, 0.0, -2.5)), 2e-5, 1e-6, 0.5, 1e-3, 1.0e-4, 5.0, 1.0, 4e-4, 4e-4, 1e-3, 0.0, 0.03),
+        # 3. Stably stratified air-water free surface (dAlphaDz < 0, Ri_g >> 0.85 => Devolder buoyancy kills om_mag!)
+        (((0.0, 0.0, 4.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 2e-5, 2e-6, -20.0, 2e-3, 1.0e-4, 5.0, 0.88, 4e-4, 4e-4, 1e-3, 0.0, 0.03),
+        # 4. Overturning breaking wave crest (dAlphaDz > 0 => zero buoyancy suppression, full shear production)
+        (((0.5, 1.0, 12.0), (-0.5, 0.2, 1.5), (1.0, -0.8, -0.7)), 1e-4, 2e-6, +15.0, 2e-3, 5.0e-4, 5.0, 0.80, 4e-4, 4e-4, 1e-3, 0.0, 0.03),
+        # 5. Low-Re_t rank-1 laminar air shear (chi = 0.4 < 0.604 => ft2 > 1 relaminarization sink active, nuVreman = 0, wallNuT = 0)
+        (((0.0, 15.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 6e-6, 1.5e-5, 0.5, 1.0 / 1.2, 3.0e-5, 5.0, 1.0, 4e-4, 4e-4, 5e-3, 0.0, 0.03),
+        # 6. Wall-adjacent boundary layer cell where Spalding wallNuT dominates both nuRaw and nuVreman
+        (((0.2, 6.0, -0.4), (0.1, -0.1, 0.5), (0.3, -0.2, -0.1)), 6e-6, 1.5e-5, 0.5, 1.0 / 1.2, 3.0e-5, 5.0, 0.90, 4e-4, 4e-4, 1e-3, 5.0e-5, 0.03),
+    ]
+    std38_tests = []
+    for idx35, c35 in enumerate(std38_cases):
+        gu, nu_t, nu_mol, da_dz, inv_rho, t_pos, t_diag, fs_damp, ddes2, dvol2, dt, wall_nut, nu_cap = c35
+        om_o, nu_o = _eval_std38_py(*c35)
+        if idx35 == 1:
+            assert om_o < 2e-6 and nu_o < nu_t, f"Irrotational wave must decay, got om={om_o}, nu={nu_o}"
+        if idx35 == 2:
+            assert om_o < 2e-6, f"Stably stratified interface must suppress vorticity, got {om_o}"
+        if idx35 == 3:
+            assert om_o > 10.0, f"Overturning crest must keep full vorticity, got {om_o}"
+        if idx35 == 4:
+            assert 1e-6 < nu_o < nu_t, f"Laminar air ft2>1 sink must actively decay nu_t, got nu_o={nu_o} vs nu_t={nu_t}"
+        if idx35 == 5:
+            assert abs(nu_o - wall_nut * fs_damp) < 1e-12, f"Wall floor must dominate Case 6, got {nu_o} vs {wall_nut * fs_damp}"
+        std38_tests.append({
+            "in": [
+                j_m3(gu),
+                jpair(jpair(nu_t, nu_mol), jpair(da_dz, inv_rho)),
+                jpair(jpair(t_pos, t_diag), jpair(fs_damp, dvol2)),
+                jpair(jpair(dt, wall_nut), jpair(nu_cap, ddes2)),
+            ],
+            "out": jpair(om_o, nu_o),
+        })
+
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2964,6 +3032,7 @@ def main():
         {"id": "std35_stokes2_wheeler", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std35_tests},
         {"id": "std36_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 18000.0, "tests": std36_tests},
         {"id": "std37_stretched_csf_hf", "max_dispatches": 1, "max_w_dyn": 1300.0, "tests": std37_tests},
+        {"id": "std38_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std38_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

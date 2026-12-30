@@ -10,6 +10,7 @@ import stdlib.cutcell.*
 import stdlib.rigid6dof.*
 import stdlib.waves.*
 import stdlib.sdf_brick.*
+import stdlib.turbulence.*
 
 @grad
 kernel def std1_math_transcend(
@@ -622,4 +623,24 @@ kernel def std37_stretched_csf_hf(
     dL, dR, areaF, openVof, dtProj, dMin, sigma,
   )
   (kHf, (kFace, qCsf))
+}
+
+
+// `@grad` Spalart-Allmaras (1994) + DES-97 (1997) + Devolder (2017) buoyancy-damped
+// vorticity production & unconditionally positive M-matrix Patankar-implicit eddy-viscosity update
+// (`saBuoyVortMag`, `saDesStepCell`).
+@grad
+kernel def std38_sa_des_step(
+  gradU: Mat3[Vec3[F64]],
+  p1:    ((F64, F64), (F64, F64)),
+  p2:    ((F64, F64), (F64, F64)),
+  p3:    ((F64, F64), (F64, F64)),
+): (F64, F64) = {
+  val ((nuT, nuMol), (dAlphaDz, invRhoC)) = p1
+  val ((transPos, transDiag), (fsDamp, dVol2)) = p2
+  val ((dt, wallNuT), (nuCap, dDes2)) = p3
+  (
+    saBuoyVortMag(gradU, dAlphaDz, invRhoC),
+    saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsDamp, dDes2, dVol2, dt, wallNuT, nuCap),
+  )
 }
