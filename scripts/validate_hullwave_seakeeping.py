@@ -416,11 +416,11 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
             sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
             xG, q, _, _ = sim.get_state()
             _, pitch, _ = quat_to_rpy(q)
-            _, F0, _, _ = sim.get_diag()
+            f_tot = sim.get_total_fluid_force()
             ts.append((step + 1) * dt)
             zs.append(xG[2] - z_G)
             ths.append(pitch)
-            rs.append(-float(F0[0]))
+            rs.append(-float(f_tot[0]))
             if step == 0:
                 A_m, _, _, _ = sim.get_diag()
                 a_diag = (float(A_m[2, 2]), float(A_m[4, 4]))
@@ -460,8 +460,8 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
     for step in range(n_calm):
         t_now = step * dt_res
         sim_calm.step(dt_res, t_now, U=U, Udot=0.0, s_frame=U * t_now)
-        _, F0_c, _, _ = sim_calm.get_diag()
-        rc_vals.append(-float(F0_c[0]))
+        f_tot_c = sim_calm.get_total_fluid_force()
+        rc_vals.append(-float(f_tot_c[0]))
     sim_calm.close()
     r_calm = float(np.mean(rc_vals[-int(round(2.0 * T_e_res / dt_res)):]))
     r_aw_125 = sweep[1.25][4] - r_calm
@@ -580,11 +580,11 @@ def test_8_5_npl4b_transom_seakeeping(lib: ctypes.CDLL):
             sim_n.step(dt_n, t_now, U=U_n, Udot=0.0, s_frame=U_n * t_now)
             xG, q, _, _ = sim_n.get_state()
             _, pitch, _ = quat_to_rpy(q)
-            _, F0, _, _ = sim_n.get_diag()
+            f_tot = sim_n.get_total_fluid_force()
             ts_n.append((step + 1) * dt_n)
             zs_n.append(xG[2])
             ths_n.append(pitch)
-            rs_n.append(-float(F0[0]))
+            rs_n.append(-float(f_tot[0]))
         elapsed_n = time.perf_counter() - t_start
         _, _, _, st_n = sim_n.get_diag()
         _, _, df_last = sim_n.get_vlm_diag()
@@ -1269,9 +1269,9 @@ def test_8_8_journee_added_resistance_sweep(lib: ctypes.CDLL):
     for step in range(n_calm):
         t_now = step * dt_calm
         sim_c.step(dt_calm, t_now, U=U, Udot=0.0, s_frame=U * t_now)
-        _, F0_c, _, _ = sim_c.get_diag()
+        f_tot_c = sim_c.get_total_fluid_force()
         ts_c_list.append((step + 1) * dt_calm)
-        rc_vals_list.append(-float(F0_c[0]))
+        rc_vals_list.append(-float(f_tot_c[0]))
     _, _, _, st_c = sim_c.get_diag()
     sim_c.close()
     assert st_c[0] > 0 and st_c[1] == st_c[0], f"Calm WLS failures: {st_c[1]}/{st_c[0]}"
@@ -1309,11 +1309,11 @@ def test_8_8_journee_added_resistance_sweep(lib: ctypes.CDLL):
             sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
             xG, q, _, _ = sim.get_state()
             _, pitch, _ = quat_to_rpy(q)
-            _, F0, _, _ = sim.get_diag()
+            f_tot = sim.get_total_fluid_force()
             ts.append((step + 1) * dt)
             zs.append(xG[2] - z_G)
             ths.append(pitch)
-            rs.append(-float(F0[0]))
+            rs.append(-float(f_tot[0]))
         el = time.perf_counter() - t_s0
         _, _, _, st = sim.get_diag()
         sim.close()
@@ -1678,13 +1678,13 @@ def test_8_10_catamaran_6dof_waves(lib: ctypes.CDLL):
         t_now = step * dt_h
         sim_h.step(dt_h, t_now, U=U_head, Udot=0.0, s_frame=U_head * t_now)
         xG_s, q_s, _, _ = sim_h.get_state()
-        _, F0_s, _, _ = sim_h.get_diag()
+        f_tot_s = sim_h.get_total_fluid_force()
         r_e, p_e, _ = quat_to_rpy(q_s)
         ts_h.append(t_now + dt_h)
         zs_h_tr.append(xG_s[2])
         phis_h.append(r_e)
         ths_h.append(p_e)
-        r_h.append(-float(F0_s[0]))
+        r_h.append(-float(f_tot_s[0]))
     el_h = time.perf_counter() - t0_h
     _, _, _, st_h = sim_h.get_diag()
     sim_h.close()
