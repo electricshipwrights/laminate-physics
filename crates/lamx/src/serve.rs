@@ -388,15 +388,40 @@ impl Drop for ServeHandle {
     }
 }
 
+fn run_tailscale_cmd(args: &[&str]) -> Result<std::process::Output, String> {
+    const CANDIDATES: &[&str] = &[
+        "tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+    ];
+    let mut last_err: Option<String> = None;
+    for &bin in CANDIDATES {
+        if bin.starts_with('/') && !Path::new(bin).is_file() {
+            continue;
+        }
+        match Command::new(bin).args(args).output() {
+            Ok(out) => return Ok(out),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_err = Some(e.to_string());
+                continue;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "failed to invoke `{bin} {}` ({e}); ensure Tailscale is running or pass `--bind <ip>:<port>`",
+                    args.join(" ")
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "could not find `tailscale` CLI on $PATH or standard macOS locations ({}); ensure Tailscale is installed or pass `--bind <ip>:<port>`",
+        last_err.unwrap_or_else(|| "not found".to_string())
+    ))
+}
+
 fn detect_tailscale_ipv4() -> Result<Ipv4Addr, String> {
-    let out = Command::new("tailscale")
-        .args(["ip", "-4"])
-        .output()
-        .map_err(|e| {
-            format!(
-                "failed to invoke `tailscale ip -4` ({e}); ensure Tailscale is installed or pass `--bind <ip>:<port>`"
-            )
-        })?;
+    let out = run_tailscale_cmd(&["ip", "-4"])?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -419,10 +444,7 @@ fn detect_tailscale_ipv4() -> Result<Ipv4Addr, String> {
 }
 
 fn detect_tailscale_dns_name() -> Option<String> {
-    let out = Command::new("tailscale")
-        .args(["status", "--json"])
-        .output()
-        .ok()?;
+    let out = run_tailscale_cmd(&["status", "--json"]).ok()?;
     if !out.status.success() {
         return None;
     }
