@@ -278,21 +278,34 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert "GCI ±0.5%" in near_md, near_md
     # E1 (±) and UQ (±) columns render in both plain and variant tables when populated.
     uq_checks = [
-        reg.rel("uq.jbc", "JBC n_SP", 7.837, 7.80, 0.15, units="rps", val_tier=reg.VAL_TIER_SUBSYSTEM, val_split=reg.SPLIT_BLIND, e1_uncert=0.00943, uq_input_ci=0.014),
-        reg.rel("uq.v.sa", "Athena RT", 45.0, 43.7, 0.15, units="N", variant="SA", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225),
-        reg.rel("uq.v.sst", "Athena RT", 44.1, 43.7, 0.15, units="N", variant="SST", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225),
+        {**reg.rel("uq.jbc", "JBC n_SP", 7.837, 7.80, 0.15, units="rps", val_tier=reg.VAL_TIER_SUBSYSTEM, val_split=reg.SPLIT_BLIND, e1_uncert=0.00943, uq_input_ci=0.014).to_json(), "v_metric": 0.995},
+        {**reg.rel("uq.v.sa", "Athena RT", 45.0, 43.7, 0.15, units="N", variant="SA", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225).to_json(), "v_metric": 0.970},
+        {**reg.rel("uq.v.sst", "Athena RT", 44.1, 43.7, 0.15, units="N", variant="SST", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225).to_json(), "v_metric": 0.991},
     ]
-    uq_suite = suite("uq_demo", uq_checks, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND)
+    uq_suite = {
+        "id": "uq_demo",
+        "title": "suite uq_demo",
+        "solver": "interfoam",
+        "vv": reg.VV_VALIDATION,
+        "val_tier": reg.VAL_TIER_BENCHMARK,
+        "val_split": reg.SPLIT_BLIND,
+        "script": "scripts/validate_uq_demo.py",
+        "run": {"status": "ok", "wall_s": 1.0, "command": "python3 scripts/validate_uq_demo.py"},
+        "status_lines": {"pass": 0, "fail": 0, "failing": []},
+        "checks": uq_checks,
+        "validation_metrics": {"n_v": 4, "v_mean": 0.989, "v_min": 0.97, "n_emp_v": 3, "v_emp_mean": 0.985, "v_emp_min": 0.97, "n_verif_v": 1, "v_verif_mean": 1.0, "e1_max_rel": 0.0225},
+    }
     uq_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([uq_suite]), "suites": [uq_suite]})
-    assert "| E1 (±) | UQ (±) |" in uq_md, uq_md
-    assert "±0.943%" in uq_md and "±1.4%" in uq_md and "±2.25%" in uq_md, uq_md
+    assert "| E1 (±) | UQ (±) |" in uq_md and "| V |" in uq_md, uq_md
+    assert "±0.943%" in uq_md and "±1.4%" in uq_md and "±2.25%" in uq_md and "0.995" in uq_md, uq_md
+    assert "(E4, E1, V)" in uq_md and "V_emp = **0.985**" in uq_md and "V_verif = 1.000" in uq_md and "V=0.991" in uq_md, uq_md
     # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema < sc.SCHEMA fails clearly in render().
     bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
     bad_sum = sc.summarize([bad_suite])
     assert bad_sum["validation"]["total"] == {"met": 0, "total": 0}
     try:
-        sc.render({"schema": 4, "summary": bad_sum, "suites": []})
-        raise AssertionError("expected ValueError for schema 4")
+        sc.render({"schema": sc.SCHEMA - 1, "summary": bad_sum, "suites": []})
+        raise AssertionError("expected ValueError for stale schema")
     except ValueError as e:
         assert "scorecard.py score" in str(e), e
     # Non-ok suites in suites_by_val_tier render cleanly (e.g. failed / skipped).
@@ -321,8 +334,21 @@ def test_diff_keeps_suites_apart() -> None:
     text = out.getvalue()
     assert "checks: 2 -> 2" in text, text
     assert " met -> miss two/shared" in text and "moved two/shared: +2.0% -> +30.0%" in text, text
+    assert "moved V two/shared:" in text and "suite two V:" in text, text
     assert "one/shared" not in text, text
-    print("  [PASS] diff: checks with the same id in two suites are compared separately")
+    # Also verify diff reports continuous V changes even when a binary qualification gate does NOT flip.
+    with tempfile.TemporaryDirectory() as tmp:
+        p_old, p_new = os.path.join(tmp, "o.json"), os.path.join(tmp, "n.json")
+        with open(p_old, "w", encoding="utf-8") as fo:
+            json.dump(card(102.0), fo)   # met (+2%), V=0.980
+        with open(p_new, "w", encoding="utf-8") as fn:
+            json.dump(card(112.0), fn)   # still met (+12%), V=0.881
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            sc.cmd_diff(argparse.Namespace(old=p_old, new=p_new, min_move=0.01, min_v_move=0.005, flips_only=False))
+    text2 = out2.getvalue()
+    assert "met -> miss" not in text2 and "moved V two/shared:" in text2 and "suite two V:" in text2, text2
+    print("  [PASS] diff: checks with the same id in two suites are compared separately, and continuous V moves are tracked without gate flips")
 
 
 _FAKE_RUNNER = '''

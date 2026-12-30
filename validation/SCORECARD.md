@@ -6,7 +6,7 @@ Every number here was measured by a runner under `scripts/` and scored against a
 
 Following Oberkampf & Trucano (2002, SAND2002-0529 / AIAA G-077-1998), discrepancy against nature decomposes as $\Delta = E_1 + E_2 + E_3 + E_4$. **Verification** (*solving the equations right*) bounds discrete formulation, code, and numerical solution errors ($E_3, E_4$) via exact analytical solutions, DNS, grid convergence, parity, and cross-code comparisons (OpenFOAM, Capytaine, strip theory). **Empirical validation** (*solving the right equations*) compares against **physical experiments only** ($E_1$) to assess physical model fidelity ($E_2$).
 
-A **target** (`validation/baselines.json`) is an accuracy/qualification goal, not a regression bound: a miss means the solver is not yet within the goal for that benchmark. Runner exit codes and `Regression log pass / fail` lines enforce stability against recorded regression bounds. Rows marked — are reported without a target.
+**Validation metrics vs. qualification gates (Oberkampf & Trucano §§4.6–4.7):** The **continuous validation metric $V \in [0, 1]$** (`scripts/vv_metrics.py`, Eq. 16/18/22: $V = 1 - \tanh(|e|)$ averaged without sign cancellation; $V = 1$ perfect match, $V \to 0$ large discrepancy) measures quantitative model-vs-reference agreement alongside deterministic numerical bounds ($E_4$) and experimental uncertainty ($E_1$) as the 3-part `(E4, E1, V)` tuple. A **target / qualification gate** (`validation/baselines.json`) is a separate binary engineering-adequacy goal (`met` / `miss`), not a regression bound. Runner exit codes and `Regression log pass / fail` lines enforce stability against recorded regression bounds. Rows marked — are reported without a qualification gate.
 
 ## Summary
 
@@ -30,17 +30,17 @@ Verification suites — Code verification: 24 ran clean; Solution verification: 
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
-Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** (used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)).
+Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and sea-trial measurements only, separated into **Blind validation (held-out)** (frozen parameters never tuned to the dataset) and **Calibration / dev** (used during model/closure development; see [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md)). `Mean V (n)` averages continuous Eq. (16) $V$ across all measured-vs-reference empirical checks with a physical scale (excluding bound-only diagnostics and unscaled absolute `info` rows; multi-variant closures contribute one row per pipeline).
 
-| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |
-|---|---:|---:|---:|
-| `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 |
-| `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 |
-| `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 |
-| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 |
-| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 |
-| **All empirical validation** | **92 / 178** | **128 / 206** | **220 / 384** |
+| Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD | Mean V (n) |
+|---|---:|---:|---:|---:|
+| `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 | 0.970 (6) |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 | 0.804 (144) |
+| `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 | 0.996 (4) |
+| `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 | 0.738 (30) |
+| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 | 0.772 (164) |
+| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 | 0.761 (58) |
+| **All empirical validation** | **92 / 178** | **128 / 206** | **220 / 384** | **0.784 (406)** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
@@ -69,54 +69,54 @@ All suites combined: 44 ran clean.
 
 ## Suites
 
-`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. `scorecard.py stale` compares content, not commits, so it stays correct either way. `Regression log pass / fail` reflects runner stability checks; `Targets met` reflects accuracy goals.
+`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. `scorecard.py stale` compares content, not commits, so it stays correct either way. `Regression log pass / fail` reflects runner stability checks; `Qualification gates` reflects binary accuracy goals; `Mean V` reports the empirical-only continuous metric for empirical validation suites and the verification metric for verification suites.
 
-| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Targets met | Measured at |
-|---|---|---|---|---:|---:|---:|---|
-| [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 2026-12-29 at `e45f4db` |
-| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 2026-12-29 at `fff40db` |
-| [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_steady](#hullwave_steady) | Code verif. | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-29 at `fff40db` |
-| [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 2026-12-29 at `750d0f4` |
-| [hullwave_vlm](#hullwave_vlm) | Code verif. | `scripts/validate_hullwave_vlm.py` | ran | 12 s | 7 / 0 |  | 2026-12-29 at `fff40db` |
-| [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 2026-12-27 at `7c46fb1` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 2026-12-29 at `e45f4db` |
-| [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  | 2026-12-29 at `fff40db` |
-| [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  | 2026-12-29 at `fff40db` |
-| [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 2026-12-29 at `fff40db` |
-| [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `7c46fb1` |
-| [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  | 2026-12-27 at `7c46fb1` |
-| [prop_cad](#prop_cad) | Code verif. | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `7c46fb1` |
-| [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
-| [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 | 2026-12-27 at `7c46fb1` |
-| [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  | 2026-12-27 at `7c46fb1` |
-| [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_les](#interfoam_les) | Empirical val. | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 | 2026-12-28 at `e16d838` |
-| [interfoam_dambreak](#interfoam_dambreak) | Empirical val. | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  | 2026-12-28 at `e16d838` |
-| [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  | 2026-12-29 at `6ca7dc0`+ |
-| [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 2026-12-28 at `e16d838` |
-| [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 2026-12-28 at `e16d838` |
-| [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
-| [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  | 2026-12-28 at `e16d838` |
-| [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 2026-12-28 at `e16d838` |
-| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 2026-12-28 at `e16d838` |
-| [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 2026-12-28 at `e16d838` |
-| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 2026-12-30 at `2c5ee60`+ |
-| [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 | 2026-12-28 at `7c46fb1` |
-| [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 | 2026-12-28 at `7c46fb1` |
-| [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 2026-12-28 at `7c46fb1` |
-| [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 2026-12-28 at `7c46fb1` |
-| [seakeeping_6dof](#seakeeping_6dof) | Code verif. | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
-| [seakeeping_fsi](#seakeeping_fsi) | Code verif. | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
-| [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 | 2026-12-29 at `a86d6e9`+ |
-| [solution_verification](#solution_verification) | Solution verif. | `scripts/validate_solution_verification.py` | ran | 17 s | 13 / 0 | 21 / 21 | 2026-12-29 at `3d9e22b`+ |
-| [uq_ensemble](#uq_ensemble) | Empirical val. | `scripts/vv_uq_ensemble.py` | ran | 14 s | 9 / 0 | 8 / 11 | 2026-12-30 at `72c4787`+ |
+| Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |
+|---|---|---|---|---:|---:|---:|---:|---|
+| [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  |  | 2026-12-27 at `7c46fb1` |
+| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 0.824 | 2026-12-29 at `e45f4db` |
+| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 0.885 | 2026-12-29 at `fff40db` |
+| [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_steady](#hullwave_steady) | Code verif. | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 0.860 | 2026-12-29 at `750d0f4` |
+| [hullwave_vlm](#hullwave_vlm) | Code verif. | `scripts/validate_hullwave_vlm.py` | ran | 12 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
+| [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
+| [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
+| [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [prop_cad](#prop_cad) | Code verif. | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
+| [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
+| [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [interfoam_les](#interfoam_les) | Empirical val. | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 |  | 2026-12-28 at `e16d838` |
+| [interfoam_dambreak](#interfoam_dambreak) | Empirical val. | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  |  | 2026-12-28 at `e16d838` |
+| [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
+| [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
+| [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 0.665 | 2026-12-28 at `e16d838` |
+| [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 0.999 | 2026-12-28 at `7c46fb1` |
+| [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  |  | 2026-12-28 at `e16d838` |
+| [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.845 | 2026-12-28 at `e16d838` |
+| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.839 | 2026-12-28 at `e16d838` |
+| [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 0.870 | 2026-12-28 at `e16d838` |
+| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 0.901 | 2026-12-30 at `2c5ee60`+ |
+| [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 |  | 2026-12-28 at `7c46fb1` |
+| [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 |  | 2026-12-28 at `7c46fb1` |
+| [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 0.966 | 2026-12-28 at `7c46fb1` |
+| [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 0.962 | 2026-12-28 at `7c46fb1` |
+| [seakeeping_6dof](#seakeeping_6dof) | Code verif. | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  |  | 2026-12-28 at `7c46fb1` |
+| [seakeeping_fsi](#seakeeping_fsi) | Code verif. | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  |  | 2026-12-28 at `7c46fb1` |
+| [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 |  | 2026-12-29 at `a86d6e9`+ |
+| [solution_verification](#solution_verification) | Solution verif. | `scripts/validate_solution_verification.py` | ran | 17 s | 13 / 0 | 21 / 21 | 0.984 | 2026-12-29 at `3d9e22b`+ |
+| [uq_ensemble](#uq_ensemble) | Empirical val. | `scripts/vv_uq_ensemble.py` | ran | 14 s | 9 / 0 | 8 / 11 | 0.815 | 2026-12-30 at `72c4787`+ |
 
 ## Pipelines compared
 
@@ -217,186 +217,190 @@ No structured results yet; this suite is tracked by its exit code and its log: 3
 
 Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.824** (min 0.026, n = 96) · V_verif = 0.977 (n = 1) · E1 max ±1.921%.
+
 `python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| Series 60 C_B = 0.60 displaced volume | Empirical val. | 0.1178 m³ | 0.1208 |  | -2.5% | ±5% | met |
-| ITTC S-175 displaced volume (reference: Capytaine mesh) | Code verif. | 2.341e+04 m³ | 2.397e+04 |  | -2.3% | ±5% | met |
-| Fridsma model A displaced volume at C_Δ = 0.608 | Empirical val. | 0.00694 m³ | 0.007263 |  | -4.4% | ±5% | met |
-| DSYHS Sysser 01 canoe-body volume | Empirical val. | 0.03678 m³ | 0.03761 |  | -2.2% | ±5% | met |
-| DSYHS Sysser 01 upright LCB | Empirical val. | -0.03697 m | -0.03664 |  | -0.000328 |  | — |
-| DSYHS Sysser 01 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03697 m | -0.0368 |  | -0.000167 |  | — |
-| DSYHS Sysser 01 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03696 m | -0.03696 |  | +2.36e-06 |  | — |
-| DSYHS Sysser 01 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03693 m | -0.03712 |  | +0.00019 |  | — |
-| DSYHS Sysser 16 canoe-body volume | Empirical val. | 0.04862 m³ | 0.05009 |  | -2.9% | ±5% | met |
-| DSYHS Sysser 16 upright LCB | Empirical val. | -0.03682 m | -0.0368 |  | -1.71e-05 |  | — |
-| DSYHS Sysser 16 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03682 m | -0.03696 |  | +0.000144 |  | — |
-| DSYHS Sysser 16 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03681 m | -0.03712 |  | +0.000311 |  | — |
-| DSYHS Sysser 16 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03678 m | -0.03744 |  | +0.000655 |  | — |
-| DSYHS Sysser 19 canoe-body volume | Empirical val. | 0.03641 m³ | 0.03757 |  | -3.1% | ±5% | met |
-| DSYHS Sysser 19 upright LCB | Empirical val. | -0.000362 m | 0.00016 |  | -0.000522 |  | — |
-| DSYHS Sysser 19 LCB at 10° heel, free to trim and sink | Empirical val. | -0.00036 m | 0 |  | -0.00036 |  | — |
-| DSYHS Sysser 19 LCB at 20° heel, free to trim and sink | Empirical val. | -0.000351 m | -0.00016 |  | -0.000191 |  | — |
-| DSYHS Sysser 19 LCB at 30° heel, free to trim and sink | Empirical val. | -0.000327 m | -0.00032 |  | -6.89e-06 |  | — |
-| DSYHS Sysser 20 canoe-body volume | Empirical val. | 0.03643 m³ | 0.03756 |  | -3.0% | ±5% | met |
-| DSYHS Sysser 20 upright LCB | Empirical val. | -0.08006 m | -0.07984 |  | -0.000221 |  | — |
-| DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 |  | -5.96e-05 |  | — |
-| DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 |  | +0.000271 |  | — |
-| DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 |  | +0.000308 |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  |  | ≥ 0.85 | met |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  |  | ≥ 0.85 | met |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  |  | ≥ 0.85 | met |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316 | Empirical val. | 0.9081 |  |  |  | ≥ 0.85 | met |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | Empirical val. | 0.9046 |  |  |  | ≥ 0.85 | met |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | Empirical val. | 0.8596 |  |  |  | ≥ 0.85 | met |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 3.759 | 3.4 |  | +10.6% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | Empirical val. | -1.691 | -2.088 |  | +0.398 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.25 | Empirical val. | 0.07378 deg | 0.08791 |  | -0.0141 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.546 | 4.248 |  | +7.0% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | Empirical val. | -2.303 | -2.78 |  | +0.477 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.28 | Empirical val. | 0.03197 deg | 0.06216 |  | -0.0302 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.316 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.63 | 4.863 |  | -4.8% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | Empirical val. | -2.984 | -3.608 |  | +0.624 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.316 | Empirical val. | 0.09175 deg | 0.07288 |  | +0.0189 |  | — |
-| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.733 | 4.963 |  | -4.6% | ±15% | met |
-| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.34 | Empirical val. | -3.488 | -4.268 |  | +0.78 |  | — |
-| Series 60 C_B = 0.60 trim at Fn = 0.34 | Empirical val. | 0.09745 deg | 0.08589 |  | +0.0116 |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | Empirical val. | 1.875 | 3.76 |  | -50.1% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 7.16 | 7.16 |  | +0.0% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 20.67 | 20.11 |  | +2.8% |  | — |
-| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 43.73 | 49.49 |  | -11.6% |  | — |
-| JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | Empirical val. | 0.886 |  |  |  | ≥ 0.85 | met |
-| R/V Athena 5365 total resistance at Fn = 0.14 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 13.79 N | 12.72 | ±1.82% | +8.4% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.14 | Empirical val. | -0.004949 deg | -0.0056 | ±0.07211 deg | +0.000651 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.21 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 31.89 N | 30.91 | ±1.82% | +3.1% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.21 | Empirical val. | -0.01147 deg | -0.0015 | ±0.07211 deg | -0.00997 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.25 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 43.08 N | 43.66 | ±1.82% | -1.3% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.25 | Empirical val. | -0.006514 deg | 0.0112 | ±0.07211 deg | -0.0177 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.29 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 54.11 N | 57.94 | ±1.82% | -6.6% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.29 | Empirical val. | -0.007751 deg | 0.0375 | ±0.07211 deg | -0.0453 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.36 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 85.11 N | 85.63 | ±1.82% | -0.6% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.36 | Empirical val. | 0.1528 deg | 0.096 | ±0.07211 deg | +0.0568 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.43 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 146.8 N | 136.2 | ±1.82% | +7.8% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.43 | Empirical val. | 0.9342 deg | 0.5182 | ±0.07211 deg | +0.416 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.53 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 210.4 N | 200 | ±1.82% | +5.2% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.53 | Empirical val. | 1.498 deg | 1.034 | ±0.07211 deg | +0.464 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.62 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 249.3 N | 245.5 | ±1.82% | +1.5% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.62 | Empirical val. | 1.54 deg | 1.164 | ±0.07211 deg | +0.376 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.72 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 291 N | 296.5 | ±1.82% | -1.9% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.72 | Empirical val. | 1.515 deg | 1.161 | ±0.07211 deg | +0.354 |  | — |
-| R/V Athena 5365 total resistance at Fn = 0.83 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 354.7 N | 366.2 | ±1.82% | -3.1% | ±15% | met |
-| R/V Athena 5365 trim at Fn = 0.83 | Empirical val. | 1.577 deg | 1.113 | ±0.07211 deg | +0.464 |  | — |
-| DTMB 5415 C_T ×10³ at Fn = 0.28 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 4.435 | 4.23 |  | +4.9% | ±15% | met |
-| DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 6.584 | 6.48 |  | +1.6% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.549 | 8.519 | ±1.921% | +12.1% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.569 % T | 4.256 | ±0.1064 % T | +0.313 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | Empirical val. | 0.2954 deg | 0.25 | ±0.09434 deg | +0.0454 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.47 | 11.63 | ±1.921% | -1.4% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | Empirical val. | 10.5 % T | 10 | ±0.2501 % T | +0.501 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.45 | Empirical val. | 1.43 deg | 1.918 | ±0.09434 deg | -0.488 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.5 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.49 | 12.22 | ±1.921% | -6.0% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.5 | Empirical val. | 10.78 % T | 9.128 | ±0.2282 % T | +1.66 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.5 | Empirical val. | 1.931 deg | 2.497 | ±0.09434 deg | -0.566 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.36 | 10.82 | ±1.921% | -4.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.442 % T | 4.394 | ±0.1099 % T | +1.05 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.6 | Empirical val. | 2.405 deg | 2.969 | ±0.09434 deg | -0.564 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.564 | 7.076 | ±1.921% | +6.9% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.8 | Empirical val. | -0.9295 % T | -3.504 | ±0.0876 % T | +2.57 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.8 | Empirical val. | 2.039 deg | 2.223 | ±0.09434 deg | -0.184 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.096 | 8.321 | ±1.921% | +9.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.168 % T | 3.749 | ±0.09373 % T | +0.419 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | Empirical val. | 0.3117 deg | 0.2 | ±0.09434 deg | +0.112 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.52 | 11.65 | ±1.921% | -9.7% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | Empirical val. | 8.393 % T | 9.261 | ±0.2315 % T | -0.868 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.45 | Empirical val. | 1.263 deg | 2.009 | ±0.09434 deg | -0.746 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.25 | 11.47 | ±1.921% | -10.6% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.793 % T | 7.887 | ±0.1972 % T | +0.906 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.5 | Empirical val. | 1.449 deg | 2.521 | ±0.09434 deg | -1.07 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.14 | 9.137 | ±1.921% | +0.0% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.117 % T | 4.106 | ±0.1027 % T | +1.01 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.6 | Empirical val. | 1.807 deg | 2.532 | ±0.09434 deg | -0.725 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.033 | 6.797 | ±1.921% | +3.5% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 | ±0.01935 % T | -0.11 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.8 | Empirical val. | 1.749 deg | 2.235 | ±0.09434 deg | -0.486 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.911 | 8.357 | ±1.921% | +6.6% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.002 % T | 3.175 | ±0.07938 % T | +0.827 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | Empirical val. | 0.3215 deg | 0.144 | ±0.09434 deg | +0.178 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.992 | 10.96 | ±1.921% | -8.8% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.657 % T | 8.552 | ±0.2138 % T | -0.895 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.45 | Empirical val. | 1.062 deg | 1.535 | ±0.09434 deg | -0.473 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.716 | 10.72 | ±1.921% | -9.4% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.411 % T | 7.64 | ±0.191 % T | +0.771 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.5 | Empirical val. | 1.25 deg | 1.805 | ±0.09434 deg | -0.555 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.939 | 8.981 | ±1.921% | -0.5% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.615 % T | 4.491 | ±0.1123 % T | +1.12 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.6 | Empirical val. | 1.766 deg | 1.925 | ±0.09434 deg | -0.159 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.899 | 6.911 | ±1.921% | -0.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 | ±0.01613 % T | +1.3 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.8 | Empirical val. | 1.761 deg | 1.998 | ±0.09434 deg | -0.237 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.778 | 8.11 | ±1.921% | +8.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | Empirical val. | 3.86 % T | 3.331 | ±0.08328 % T | +0.529 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | Empirical val. | 0.3047 deg | 0.226 | ±0.09434 deg | +0.0787 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.745 | 10.62 | ±1.921% | -8.2% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.333 % T | 8.078 | ±0.2019 % T | -0.745 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.45 | Empirical val. | 0.9839 deg | 1.45 | ±0.09434 deg | -0.466 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.519 | 10.38 | ±1.921% | -8.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.342 % T | 7.346 | ±0.1837 % T | +0.996 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.5 | Empirical val. | 1.189 deg | 1.754 | ±0.09434 deg | -0.565 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.846 | 8.875 | ±1.921% | -0.3% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.914 % T | 4.928 | ±0.1232 % T | +0.986 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.6 | Empirical val. | 1.768 deg | 2.037 | ±0.09434 deg | -0.269 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.875 | 6.992 | ±1.921% | -1.7% | ±15% | met |
-| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 | ±0.0209 % T | +1.81 |  | — |
-| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.8 | Empirical val. | 1.825 deg | 2.185 | ±0.09434 deg | -0.36 |  | — |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Series 60 C_B = 0.60 displaced volume | Empirical val. | 0.1178 m³ | 0.1208 |  | -2.5% | 0.975 | ±5% | met |
+| ITTC S-175 displaced volume (reference: Capytaine mesh) | Code verif. | 2.341e+04 m³ | 2.397e+04 |  | -2.3% | 0.977 | ±5% | met |
+| Fridsma model A displaced volume at C_Δ = 0.608 | Empirical val. | 0.00694 m³ | 0.007263 |  | -4.4% | 0.956 | ±5% | met |
+| DSYHS Sysser 01 canoe-body volume | Empirical val. | 0.03678 m³ | 0.03761 |  | -2.2% | 0.978 | ±5% | met |
+| DSYHS Sysser 01 upright LCB | Empirical val. | -0.03697 m | -0.03664 |  | -0.000328 |  |  | — |
+| DSYHS Sysser 01 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03697 m | -0.0368 |  | -0.000167 |  |  | — |
+| DSYHS Sysser 01 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03696 m | -0.03696 |  | +2.36e-06 |  |  | — |
+| DSYHS Sysser 01 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03693 m | -0.03712 |  | +0.00019 |  |  | — |
+| DSYHS Sysser 16 canoe-body volume | Empirical val. | 0.04862 m³ | 0.05009 |  | -2.9% | 0.971 | ±5% | met |
+| DSYHS Sysser 16 upright LCB | Empirical val. | -0.03682 m | -0.0368 |  | -1.71e-05 |  |  | — |
+| DSYHS Sysser 16 LCB at 10° heel, free to trim and sink | Empirical val. | -0.03682 m | -0.03696 |  | +0.000144 |  |  | — |
+| DSYHS Sysser 16 LCB at 20° heel, free to trim and sink | Empirical val. | -0.03681 m | -0.03712 |  | +0.000311 |  |  | — |
+| DSYHS Sysser 16 LCB at 30° heel, free to trim and sink | Empirical val. | -0.03678 m | -0.03744 |  | +0.000655 |  |  | — |
+| DSYHS Sysser 19 canoe-body volume | Empirical val. | 0.03641 m³ | 0.03757 |  | -3.1% | 0.969 | ±5% | met |
+| DSYHS Sysser 19 upright LCB | Empirical val. | -0.000362 m | 0.00016 |  | -0.000522 |  |  | — |
+| DSYHS Sysser 19 LCB at 10° heel, free to trim and sink | Empirical val. | -0.00036 m | 0 |  | -0.00036 |  |  | — |
+| DSYHS Sysser 19 LCB at 20° heel, free to trim and sink | Empirical val. | -0.000351 m | -0.00016 |  | -0.000191 |  |  | — |
+| DSYHS Sysser 19 LCB at 30° heel, free to trim and sink | Empirical val. | -0.000327 m | -0.00032 |  | -6.89e-06 |  |  | — |
+| DSYHS Sysser 20 canoe-body volume | Empirical val. | 0.03643 m³ | 0.03756 |  | -3.0% | 0.970 | ±5% | met |
+| DSYHS Sysser 20 upright LCB | Empirical val. | -0.08006 m | -0.07984 |  | -0.000221 |  |  | — |
+| DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 |  | -5.96e-05 |  |  | — |
+| DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 |  | +0.000271 |  |  | — |
+| DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 |  | +0.000308 |  |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316 | Empirical val. | 0.9081 |  |  |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | Empirical val. | 0.9046 |  |  |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | Empirical val. | 0.8596 |  |  |  |  | ≥ 0.85 | met |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 3.759 | 3.4 |  | +10.6% | 0.895 | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | Empirical val. | -1.691 | -2.088 |  | +0.398 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.25 | Empirical val. | 0.07378 deg | 0.08791 |  | -0.0141 |  |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.28 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.546 | 4.248 |  | +7.0% | 0.930 | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.28 | Empirical val. | -2.303 | -2.78 |  | +0.477 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.28 | Empirical val. | 0.03197 deg | 0.06216 |  | -0.0302 |  |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.316 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.63 | 4.863 |  | -4.8% | 0.952 | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.316 | Empirical val. | -2.984 | -3.608 |  | +0.624 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.316 | Empirical val. | 0.09175 deg | 0.07288 |  | +0.0189 |  |  | — |
+| Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.34 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 4.733 | 4.963 |  | -4.6% | 0.954 | ±15% | met |
+| Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.34 | Empirical val. | -3.488 | -4.268 |  | +0.78 |  |  | — |
+| Series 60 C_B = 0.60 trim at Fn = 0.34 | Empirical val. | 0.09745 deg | 0.08589 |  | +0.0116 |  |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.3 | Empirical val. | 1.875 | 3.76 |  | -50.1% | 0.537 |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 7.16 | 7.16 |  | +0.0% | 1.000 |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 20.67 | 20.11 |  | +2.8% | 0.972 |  | — |
+| DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 43.73 | 49.49 |  | -11.6% | 0.884 |  | — |
+| JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | Empirical val. | 0.886 |  |  |  |  | ≥ 0.85 | met |
+| R/V Athena 5365 total resistance at Fn = 0.14 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 13.79 N | 12.72 | ±1.82% | +8.4% | 0.916 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.14 | Empirical val. | -0.004949 deg | -0.0056 | ±0.07211 deg | +0.000651 | 0.991 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.21 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 31.89 N | 30.91 | ±1.82% | +3.1% | 0.969 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.21 | Empirical val. | -0.01147 deg | -0.0015 | ±0.07211 deg | -0.00997 | 0.863 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.25 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 43.08 N | 43.66 | ±1.82% | -1.3% | 0.987 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.25 | Empirical val. | -0.006514 deg | 0.0112 | ±0.07211 deg | -0.0177 | 0.759 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.29 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 54.11 N | 57.94 | ±1.82% | -6.6% | 0.934 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.29 | Empirical val. | -0.007751 deg | 0.0375 | ±0.07211 deg | -0.0453 | 0.444 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.36 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 85.11 N | 85.63 | ±1.82% | -0.6% | 0.994 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.36 | Empirical val. | 0.1528 deg | 0.096 | ±0.07211 deg | +0.0568 | 0.469 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.43 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 146.8 N | 136.2 | ±1.82% | +7.8% | 0.922 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.43 | Empirical val. | 0.9342 deg | 0.5182 | ±0.07211 deg | +0.416 | 0.334 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.53 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 210.4 N | 200 | ±1.82% | +5.2% | 0.948 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.53 | Empirical val. | 1.498 deg | 1.034 | ±0.07211 deg | +0.464 | 0.579 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.62 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 249.3 N | 245.5 | ±1.82% | +1.5% | 0.985 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.62 | Empirical val. | 1.54 deg | 1.164 | ±0.07211 deg | +0.376 | 0.688 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.72 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 291 N | 296.5 | ±1.82% | -1.9% | 0.981 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.72 | Empirical val. | 1.515 deg | 1.161 | ±0.07211 deg | +0.354 | 0.704 |  | — |
+| R/V Athena 5365 total resistance at Fn = 0.83 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 354.7 N | 366.2 | ±1.82% | -3.1% | 0.969 | ±15% | met |
+| R/V Athena 5365 trim at Fn = 0.83 | Empirical val. | 1.577 deg | 1.113 | ±0.07211 deg | +0.464 | 0.606 |  | — |
+| DTMB 5415 C_T ×10³ at Fn = 0.28 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 4.435 | 4.23 |  | +4.9% | 0.952 | ±15% | met |
+| DTMB 5415 C_T ×10³ at Fn = 0.41 (raked transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 6.584 | 6.48 |  | +1.6% | 0.984 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.549 | 8.519 | ±1.921% | +12.1% | 0.880 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.569 % T | 4.256 | ±0.1064 % T | +0.313 | 0.927 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.3 | Empirical val. | 0.2954 deg | 0.25 | ±0.09434 deg | +0.0454 | 0.820 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.47 | 11.63 | ±1.921% | -1.4% | 0.986 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.45 | Empirical val. | 10.5 % T | 10 | ±0.2501 % T | +0.501 | 0.950 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.45 | Empirical val. | 1.43 deg | 1.918 | ±0.09434 deg | -0.488 | 0.751 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.5 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 11.49 | 12.22 | ±1.921% | -6.0% | 0.940 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.5 | Empirical val. | 10.78 % T | 9.128 | ±0.2282 % T | +1.66 | 0.820 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.5 | Empirical val. | 1.931 deg | 2.497 | ±0.09434 deg | -0.566 | 0.777 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.36 | 10.82 | ±1.921% | -4.3% | 0.957 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.442 % T | 4.394 | ±0.1099 % T | +1.05 | 0.766 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.6 | Empirical val. | 2.405 deg | 2.969 | ±0.09434 deg | -0.564 | 0.812 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.564 | 7.076 | ±1.921% | +6.9% | 0.931 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.2) sinkage / T (%) at Fn = 0.8 | Empirical val. | -0.9295 % T | -3.504 | ±0.0876 % T | +2.57 | 0.374 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.2) trim at Fn = 0.8 | Empirical val. | 2.039 deg | 2.223 | ±0.09434 deg | -0.184 | 0.917 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.096 | 8.321 | ±1.921% | +9.3% | 0.907 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.168 % T | 3.749 | ±0.09373 % T | +0.419 | 0.889 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.3 | Empirical val. | 0.3117 deg | 0.2 | ±0.09434 deg | +0.112 | 0.493 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.52 | 11.65 | ±1.921% | -9.7% | 0.903 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.45 | Empirical val. | 8.393 % T | 9.261 | ±0.2315 % T | -0.868 | 0.907 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.45 | Empirical val. | 1.263 deg | 2.009 | ±0.09434 deg | -0.746 | 0.645 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 10.25 | 11.47 | ±1.921% | -10.6% | 0.894 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.793 % T | 7.887 | ±0.1972 % T | +0.906 | 0.886 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.5 | Empirical val. | 1.449 deg | 2.521 | ±0.09434 deg | -1.07 | 0.599 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.14 | 9.137 | ±1.921% | +0.0% | 1.000 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.117 % T | 4.106 | ±0.1027 % T | +1.01 | 0.759 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.6 | Empirical val. | 1.807 deg | 2.532 | ±0.09434 deg | -0.725 | 0.721 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 7.033 | 6.797 | ±1.921% | +3.5% | 0.965 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.3) sinkage / T (%) at Fn = 0.8 | Empirical val. | 0.6637 % T | 0.774 | ±0.01935 % T | -0.11 | 0.858 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.3) trim at Fn = 0.8 | Empirical val. | 1.749 deg | 2.235 | ±0.09434 deg | -0.486 | 0.786 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.911 | 8.357 | ±1.921% | +6.6% | 0.934 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.3 | Empirical val. | 4.002 % T | 3.175 | ±0.07938 % T | +0.827 | 0.745 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.3 | Empirical val. | 0.3215 deg | 0.144 | ±0.09434 deg | +0.178 | 0.157 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.992 | 10.96 | ±1.921% | -8.8% | 0.912 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.657 % T | 8.552 | ±0.2138 % T | -0.895 | 0.896 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.45 | Empirical val. | 1.062 deg | 1.535 | ±0.09434 deg | -0.473 | 0.701 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.716 | 10.72 | ±1.921% | -9.4% | 0.906 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.411 % T | 7.64 | ±0.191 % T | +0.771 | 0.899 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.5 | Empirical val. | 1.25 deg | 1.805 | ±0.09434 deg | -0.555 | 0.702 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.939 | 8.981 | ±1.921% | -0.5% | 0.995 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.615 % T | 4.491 | ±0.1123 % T | +1.12 | 0.755 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.6 | Empirical val. | 1.766 deg | 1.925 | ±0.09434 deg | -0.159 | 0.918 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.899 | 6.911 | ±1.921% | -0.2% | 0.998 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.4) sinkage / T (%) at Fn = 0.8 | Empirical val. | 1.946 % T | 0.645 | ±0.01613 % T | +1.3 | 0.035 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.4) trim at Fn = 0.8 | Empirical val. | 1.761 deg | 1.998 | ±0.09434 deg | -0.237 | 0.882 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.3 (wet transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.778 | 8.11 | ±1.921% | +8.2% | 0.918 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.3 | Empirical val. | 3.86 % T | 3.331 | ±0.08328 % T | +0.529 | 0.842 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.3 | Empirical val. | 0.3047 deg | 0.226 | ±0.09434 deg | +0.0787 | 0.665 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.45 (transitional transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.745 | 10.62 | ±1.921% | -8.2% | 0.918 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.45 | Empirical val. | 7.333 % T | 8.078 | ±0.2019 % T | -0.745 | 0.908 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.45 | Empirical val. | 0.9839 deg | 1.45 | ±0.09434 deg | -0.466 | 0.689 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.5 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 9.519 | 10.38 | ±1.921% | -8.3% | 0.917 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.5 | Empirical val. | 8.342 % T | 7.346 | ±0.1837 % T | +0.996 | 0.865 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.5 | Empirical val. | 1.189 deg | 1.754 | ±0.09434 deg | -0.565 | 0.688 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.6 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 8.846 | 8.875 | ±1.921% | -0.3% | 0.997 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.6 | Empirical val. | 5.914 % T | 4.928 | ±0.1232 % T | +0.986 | 0.803 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.6 | Empirical val. | 1.768 deg | 2.037 | ±0.09434 deg | -0.269 | 0.869 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) C_T ×10³ at Fn = 0.8 (dry transom + Insel–Molland 1+βk, free sink and trim) | Empirical val. | 6.875 | 6.992 | ±1.921% | -1.7% | 0.983 | ±15% | met |
+| Southampton NPL 4b catamaran (s/L = 0.5) sinkage / T (%) at Fn = 0.8 | Empirical val. | 2.648 % T | 0.836 | ±0.0209 % T | +1.81 | 0.026 |  | — |
+| Southampton NPL 4b catamaran (s/L = 0.5) trim at Fn = 0.8 | Empirical val. | 1.825 deg | 2.185 | ±0.09434 deg | -0.36 | 0.837 |  | — |
 
 ### hummingbird
 
 Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification). *(Primary category: **Code verification**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V = **0.885** (min 0.626, n = 30).
+
 `python3 scripts/validate_hummingbird.py --all --backend metal --json-out validation/results/scorecard/raw/hummingbird.json`
 
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| HB-1 demihull displaced volume, relative error vs OpenFOAM mesh | 0.03651 |  |  | ≤ 0.05 | met |
-| HB-1 LCB, relative error vs OpenFOAM mesh | 0.000165 |  |  | ≤ 0.05 | met |
-| HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh | 0.5072 m³ | 0.5072 | -0.0% | ±5% | met |
-| HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat) | 434.5 N | 374.8 | +15.9% |  | — |
-| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_free` | 428 N | 395.5 | +8.2% | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_free` | 1.161 deg | 1.36 | -0.199 |  | — |
-| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_lcg2589` | 435.6 N | 412.1 | +5.7% | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_lcg2589` | -0.04607 deg | 0.1709 | -0.217 |  | — |
-| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_fwd_T400` | 437.1 N | 410.2 | +6.6% | ±15% | met |
-| HB-3b catamaran free-running trim at 6 m/s, `w6_fwd_T400` | -0.05781 deg | 0.1868 | -0.245 |  | — |
-| HB-5 demihull rest buoyancy on the 8 cm grid | 2503 N | 2488 | +0.6% | ±1% | met |
-| HB-7 calm free-running trim at 6 m/s | 1.245 deg | 1.36 | -0.115 |  | — |
-| HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): heave RAO | 1.066 | 1.128 | -5.5% | ±10% | met |
-| HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): pitch RAO | 0.8268 | 0.8197 | +0.9% | ±10% | met |
-| HB-7 bare hull in head waves: added resistance | 248.8 N | 316.2 | -21.3% | ±20% | **miss** |
-| HB-8 calm trim sensitivity to foil LCG, ×1.25 foil | 2.889 deg/m | 2.683 | +7.7% |  | — |
-| HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 deg | 3.29 | +39.3% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x075_t13`: heave peak to peak | 323.4 mm | 386 | -16.2% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_t13`: pitch peak to peak | 4.202 deg | 3.59 | +17.1% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_t13`: heave peak to peak | 305.1 mm | 371 | -17.8% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x125_t13`: pitch peak to peak | 4.662 deg | 4.44 | +5.0% | ±10% | met |
-| HB-8 foil-stabilized head waves `wv_foil_x125_t13`: heave peak to peak | 299.3 mm | 377 | -20.6% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_k086`: pitch peak to peak | 4.93 deg | 4.21 | +17.1% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_k086`: heave peak to peak | 323.7 mm | 417 | -22.4% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_fa30`: pitch peak to peak | 3.941 deg | 3.62 | +8.9% | ±10% | met |
-| HB-8 foil-stabilized head waves `wv_foil_x100_fa30`: heave peak to peak | 304.5 mm | 392 | -22.3% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_fa60`: pitch peak to peak | 3.75 deg | 3.62 | +3.6% | ±10% | met |
-| HB-8 foil-stabilized head waves `wv_foil_x100_fa60`: heave peak to peak | 302.8 mm | 411 | -26.3% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_U10`: pitch peak to peak | 1.355 deg | 1.58 | -14.2% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_U10`: heave peak to peak | 93.9 mm | 95 | -1.2% | ±10% | met |
-| HB-8 foil-stabilized head waves `wv_foil_x100_U10_l065`: pitch peak to peak | 2.583 deg | 2.23 | +15.8% | ±10% | **miss** |
-| HB-8 foil-stabilized head waves `wv_foil_x100_U10_l065`: heave peak to peak | 125.1 mm | 158 | -20.8% | ±10% | **miss** |
+| Check | Measured | Reference | Error | V | Target |  |
+|---|---:|---:|---:|---:|---:|---|
+| HB-1 demihull displaced volume, relative error vs OpenFOAM mesh | 0.03651 |  |  |  | ≤ 0.05 | met |
+| HB-1 LCB, relative error vs OpenFOAM mesh | 0.000165 |  |  |  | ≤ 0.05 | met |
+| HB-3b clipped-surface catamaran displaced volume vs OpenFOAM mesh | 0.5072 m³ | 0.5072 | -0.0% | 1.000 | ±5% | met |
+| HB-3b catamaran drag at 6 m/s, fixed attitude (unsettled dynamic squat) | 434.5 N | 374.8 | +15.9% | 0.842 |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_free` | 428 N | 395.5 | +8.2% | 0.918 | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_free` | 1.161 deg | 1.36 | -0.199 |  |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_lcg2589` | 435.6 N | 412.1 | +5.7% | 0.943 | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_lcg2589` | -0.04607 deg | 0.1709 | -0.217 |  |  | — |
+| HB-3b catamaran drag at 6 m/s, free 2-DOF `w6_fwd_T400` | 437.1 N | 410.2 | +6.6% | 0.935 | ±15% | met |
+| HB-3b catamaran free-running trim at 6 m/s, `w6_fwd_T400` | -0.05781 deg | 0.1868 | -0.245 |  |  | — |
+| HB-5 demihull rest buoyancy on the 8 cm grid | 2503 N | 2488 | +0.6% | 0.994 | ±1% | met |
+| HB-7 calm free-running trim at 6 m/s | 1.245 deg | 1.36 | -0.115 |  |  | — |
+| HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): heave RAO | 1.066 | 1.128 | -5.5% | 0.946 | ±10% | met |
+| HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): pitch RAO | 0.8268 | 0.8197 | +0.9% | 0.991 | ±10% | met |
+| HB-7 bare hull in head waves: added resistance | 248.8 N | 316.2 | -21.3% | 0.790 | ±20% | **miss** |
+| HB-8 calm trim sensitivity to foil LCG, ×1.25 foil | 2.889 deg/m | 2.683 | +7.7% | 0.923 |  | — |
+| HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 deg | 3.29 | +39.3% | 0.626 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x075_t13`: heave peak to peak | 323.4 mm | 386 | -16.2% | 0.839 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_t13`: pitch peak to peak | 4.202 deg | 3.59 | +17.1% | 0.831 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_t13`: heave peak to peak | 305.1 mm | 371 | -17.8% | 0.824 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x125_t13`: pitch peak to peak | 4.662 deg | 4.44 | +5.0% | 0.950 | ±10% | met |
+| HB-8 foil-stabilized head waves `wv_foil_x125_t13`: heave peak to peak | 299.3 mm | 377 | -20.6% | 0.797 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_k086`: pitch peak to peak | 4.93 deg | 4.21 | +17.1% | 0.831 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_k086`: heave peak to peak | 323.7 mm | 417 | -22.4% | 0.780 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_fa30`: pitch peak to peak | 3.941 deg | 3.62 | +8.9% | 0.912 | ±10% | met |
+| HB-8 foil-stabilized head waves `wv_foil_x100_fa30`: heave peak to peak | 304.5 mm | 392 | -22.3% | 0.780 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_fa60`: pitch peak to peak | 3.75 deg | 3.62 | +3.6% | 0.964 | ±10% | met |
+| HB-8 foil-stabilized head waves `wv_foil_x100_fa60`: heave peak to peak | 302.8 mm | 411 | -26.3% | 0.743 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_U10`: pitch peak to peak | 1.355 deg | 1.58 | -14.2% | 0.858 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_U10`: heave peak to peak | 93.9 mm | 95 | -1.2% | 0.988 | ±10% | met |
+| HB-8 foil-stabilized head waves `wv_foil_x100_U10_l065`: pitch peak to peak | 2.583 deg | 2.23 | +15.8% | 0.843 | ±10% | **miss** |
+| HB-8 foil-stabilized head waves `wv_foil_x100_U10_l065`: heave peak to peak | 125.1 mm | 158 | -20.8% | 0.795 | ±10% | **miss** |
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | Reference | Target | SA | LES |
 |---|---:|---:|---:|---:|
-| HB-5 catamaran drag at 6 m/s, fixed attitude | 374.8 N | ±15% | 370.4 (-1.2%) | 368.5 (-1.7%) |
-| HB-9 isolated T-foil lift slope, 8mm grid | 484.3 N/deg | ±10% | 480.8 (-0.7%) | 452.4 (-6.6%) |
+| HB-5 catamaran drag at 6 m/s, fixed attitude | 374.8 N | ±15% | 370.4 (-1.2%, V=0.988) | 368.5 (-1.7%, V=0.983) |
+| HB-9 isolated T-foil lift slope, 8mm grid | 484.3 N/deg | ±10% | 480.8 (-0.7%, V=0.993) | 452.4 (-6.6%, V=0.934) |
 
 ### hullwave_m1
 
@@ -434,33 +438,35 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 M6 clipped-surface quadrature, WLS and wet-to-dry transom. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.860** (min 0.052, n = 17) · V_verif = 0.972 (n = 6) · E1 max ±5%.
+
 `python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| Clipped-surface submerged sphere volume | Code verif. | 0.06519 m³ | 0.06545 |  | -0.4% | ±5% | met |
-| Clipped-surface half-submerged sphere volume | Code verif. | 0.03259 m³ | 0.03272 |  | -0.4% | ±5% | met |
-| Clipped-surface Wigley hull displaced volume | Code verif. | 0.02219 m³ | 0.02222 |  | -0.1% | ±5% | met |
-| Submerged sphere heave added mass A_33 vs infinite-fluid exact | Code verif. | 17.36 kg | 16.76 |  | +3.6% | ±5% | met |
-| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.25 | Empirical val. | 1.378 | 1.03 | ±5% | +33.8% | ±15% | **miss** |
-| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.316 | Empirical val. | 1.982 | 1.75 | ±5% | +13.2% | ±15% | met |
-| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.408 | Empirical val. | 2.345 | 2.69 | ±5% | -12.8% | ±15% | met |
-| Wigley IV heave RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | Code verif. | 0.7186 | 0.68 |  | +5.7% | ±10% | met |
-| Wigley IV pitch RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | Code verif. | 1.236 | 1.16 |  | +6.6% | ±10% | met |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.2 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.588 | 7.193 | ±1.921% | +5.5% | ±15% | met |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.25 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.478 | 6.998 | ±1.921% | +6.9% | ±15% | met |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.3 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.505 | 7.74 | ±1.921% | -3.0% | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.3 | Empirical val. | 0.3007 deg | 0.107 | ±0.09434 deg | +0.194 |  | — |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.35 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.966 | 7.814 | ±1.921% | +2.0% | ±15% | met |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.4 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.616 | 8.348 | ±1.921% | +3.2% | ±15% | met |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.45 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.639 | 9.28 | ±1.921% | -6.9% | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.45 | Empirical val. | 1.044 deg | 0.989 | ±0.09434 deg | +0.0555 |  | — |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.5 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.586 | 9.187 | ±1.921% | -6.5% | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.5 | Empirical val. | 1.379 deg | 1.717 | ±0.09434 deg | -0.338 |  | — |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.6 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.544 | 7.942 | ±1.921% | -5.0% | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.6 | Empirical val. | 1.661 deg | 1.846 | ±0.09434 deg | -0.185 |  | — |
-| Southampton NPL 4b C_T ×10³ at Fn = 0.8 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 5.854 | 6.32 | ±1.921% | -7.4% | ±15% | met |
-| Southampton NPL 4b trim at Fn = 0.8 | Empirical val. | 1.805 deg | 1.883 | ±0.09434 deg | -0.0781 |  | — |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Clipped-surface submerged sphere volume | Code verif. | 0.06519 m³ | 0.06545 |  | -0.4% | 0.996 | ±5% | met |
+| Clipped-surface half-submerged sphere volume | Code verif. | 0.03259 m³ | 0.03272 |  | -0.4% | 0.996 | ±5% | met |
+| Clipped-surface Wigley hull displaced volume | Code verif. | 0.02219 m³ | 0.02222 |  | -0.1% | 0.999 | ±5% | met |
+| Submerged sphere heave added mass A_33 vs infinite-fluid exact | Code verif. | 17.36 kg | 16.76 |  | +3.6% | 0.964 | ±5% | met |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.25 | Empirical val. | 1.378 | 1.03 | ±5% | +33.8% | 0.674 | ±15% | **miss** |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.316 | Empirical val. | 1.982 | 1.75 | ±5% | +13.2% | 0.868 | ±15% | met |
+| Kajitani (1983) Wigley captive wave drag C_W ×10³ at Fn = 0.408 | Empirical val. | 2.345 | 2.69 | ±5% | -12.8% | 0.872 | ±15% | met |
+| Wigley IV heave RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | Code verif. | 0.7186 | 0.68 |  | +5.7% | 0.943 | ±10% | met |
+| Wigley IV pitch RAO vs reference HullWave, Fn = 0.20, λ/L = 1.25 | Code verif. | 1.236 | 1.16 |  | +6.6% | 0.934 | ±10% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.2 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.588 | 7.193 | ±1.921% | +5.5% | 0.945 | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.25 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.478 | 6.998 | ±1.921% | +6.9% | 0.931 | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.3 (wet transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.505 | 7.74 | ±1.921% | -3.0% | 0.970 | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.3 | Empirical val. | 0.3007 deg | 0.107 | ±0.09434 deg | +0.194 | 0.052 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.35 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.966 | 7.814 | ±1.921% | +2.0% | 0.980 | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.4 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.616 | 8.348 | ±1.921% | +3.2% | 0.968 | ±15% | met |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.45 (transitional transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.639 | 9.28 | ±1.921% | -6.9% | 0.931 | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.45 | Empirical val. | 1.044 deg | 0.989 | ±0.09434 deg | +0.0555 | 0.944 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.5 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 8.586 | 9.187 | ±1.921% | -6.5% | 0.935 | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.5 | Empirical val. | 1.379 deg | 1.717 | ±0.09434 deg | -0.338 | 0.806 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.6 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 7.544 | 7.942 | ±1.921% | -5.0% | 0.950 | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.6 | Empirical val. | 1.661 deg | 1.846 | ±0.09434 deg | -0.185 | 0.900 |  | — |
+| Southampton NPL 4b C_T ×10³ at Fn = 0.8 (dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 5.854 | 6.32 | ±1.921% | -7.4% | 0.926 | ±15% | met |
+| Southampton NPL 4b trim at Fn = 0.8 | Empirical val. | 1.805 deg | 1.883 | ±0.09434 deg | -0.0781 | 0.959 |  | — |
 
 ### hullwave_vlm
 
@@ -482,77 +488,81 @@ No structured results yet; this suite is tracked by its exit code and its log: 9
 
 M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.563** (min 0.000, n = 16) · E1 max ±7.81%.
+
 `python3 scripts/validate_hullwave_cad_seakeeping.py`
 
-| Check | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---:|---:|---:|---:|---:|---|
-| DTMB 5415 free roll period, Fn = 0.138 | 1.663 s | 1.678 | ±2.043% | -0.9% | ±5% | met |
-| KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | ±3.905% | +45.2% | ±10% | **miss** |
-| KCS Case 2.10 C1 pitch RAO, λ/L = 0.6506 | 0.1856 | 0.0163 | ±3.905% | +1038.3% | ±10% | **miss** |
-| KCS Case 2.10 C1 added resistance ΔC_T ×10³ | -0.5504 | 0.293 | ±7.81% | -287.9% | ±20% | **miss** |
-| KCS Case 2.10 C2 heave RAO, λ/L = 0.8507 | 0.2624 | 0.2413 | ±3.905% | +8.8% | ±10% | met |
-| KCS Case 2.10 C2 pitch RAO, λ/L = 0.8507 | 0.1369 | 0.1456 | ±3.905% | -6.0% | ±10% | met |
-| KCS Case 2.10 C2 added resistance ΔC_T ×10³ | -2.475 | 0.786 | ±7.81% | -414.9% | ±20% | **miss** |
-| KCS Case 2.10 C3 heave RAO, λ/L = 1.1497 | 1.387 | 0.899 | ±3.905% | +54.3% | ±10% | **miss** |
-| KCS Case 2.10 C3 pitch RAO, λ/L = 1.1497 | 0.8546 | 0.7481 | ±3.905% | +14.2% | ±10% | **miss** |
-| KCS Case 2.10 C3 added resistance ΔC_T ×10³ | 3.454 | 3.243 | ±7.81% | +6.5% | ±20% | met |
-| KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | 1.495 | 0.8742 | ±3.905% | +71.1% | ±10% | **miss** |
-| KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | 1.362 | 0.9645 | ±3.905% | +41.2% | ±10% | **miss** |
-| KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | ±7.81% | -74.3% | ±20% | **miss** |
-| KCS Case 2.10 C5 heave RAO, λ/L = 1.9505 | 0.9177 | 0.9312 | ±3.905% | -1.4% | ±10% | met |
-| KCS Case 2.10 C5 pitch RAO, λ/L = 1.9505 | 1.49 | 1.118 | ±3.905% | +33.2% | ±10% | **miss** |
-| KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 0.04115 | 1.596 | ±7.81% | -97.4% | ±20% | **miss** |
+| Check | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---:|---:|---:|---:|---:|---:|---|
+| DTMB 5415 free roll period, Fn = 0.138 | 1.663 s | 1.678 | ±2.043% | -0.9% | 0.991 | ±5% | met |
+| KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | ±3.905% | +45.2% | 0.576 | ±10% | **miss** |
+| KCS Case 2.10 C1 pitch RAO, λ/L = 0.6506 | 0.1856 | 0.0163 | ±3.905% | +1038.3% | 0.000 | ±10% | **miss** |
+| KCS Case 2.10 C1 added resistance ΔC_T ×10³ | -0.5504 | 0.293 | ±7.81% | -287.9% | 0.006 | ±20% | **miss** |
+| KCS Case 2.10 C2 heave RAO, λ/L = 0.8507 | 0.2624 | 0.2413 | ±3.905% | +8.8% | 0.913 | ±10% | met |
+| KCS Case 2.10 C2 pitch RAO, λ/L = 0.8507 | 0.1369 | 0.1456 | ±3.905% | -6.0% | 0.940 | ±10% | met |
+| KCS Case 2.10 C2 added resistance ΔC_T ×10³ | -2.475 | 0.786 | ±7.81% | -414.9% | 0.000 | ±20% | **miss** |
+| KCS Case 2.10 C3 heave RAO, λ/L = 1.1497 | 1.387 | 0.899 | ±3.905% | +54.3% | 0.505 | ±10% | **miss** |
+| KCS Case 2.10 C3 pitch RAO, λ/L = 1.1497 | 0.8546 | 0.7481 | ±3.905% | +14.2% | 0.859 | ±10% | **miss** |
+| KCS Case 2.10 C3 added resistance ΔC_T ×10³ | 3.454 | 3.243 | ±7.81% | +6.5% | 0.935 | ±20% | met |
+| KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | 1.495 | 0.8742 | ±3.905% | +71.1% | 0.389 | ±10% | **miss** |
+| KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | 1.362 | 0.9645 | ±3.905% | +41.2% | 0.610 | ±10% | **miss** |
+| KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | ±7.81% | -74.3% | 0.369 | ±20% | **miss** |
+| KCS Case 2.10 C5 heave RAO, λ/L = 1.9505 | 0.9177 | 0.9312 | ±3.905% | -1.4% | 0.986 | ±10% | met |
+| KCS Case 2.10 C5 pitch RAO, λ/L = 1.9505 | 1.49 | 1.118 | ±3.905% | +33.2% | 0.679 | ±10% | **miss** |
+| KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 0.04115 | 1.596 | ±7.81% | -97.4% | 0.249 | ±20% | **miss** |
 
 ### hullwave_foiling_efd
 
 Wadlin 1955 submerged foil and 2026 catamaran Hull Vane. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.887** (min 0.835, n = 5) · V_verif = 0.976 (n = 4).
+
 `python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
 
-| Check | V&V | Measured | Reference | Error | Target |  |
-|---|---|---:|---:|---:|---:|---|
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method) | Code verif. | 0.9916 | 0.9949 | -0.3% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | Code verif. | 0.9685 | 0.9848 | -1.7% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | Code verif. | 0.9072 | 0.9444 | -3.9% | ±10% | met |
-| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | Code verif. | 0.8355 | 0.8679 | -3.7% | ±10% | met |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | Empirical val. | 18.18 N | 21.81 | -16.6% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.0579 deg | -0.2211 | +0.279 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 1.07 % pts | 5.424 | -4.35 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 1.038 deg | 0.3391 | +0.699 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 2.213 % pts | 11.58 | -9.37 |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.553 deg | 0.4229 | +1.13 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | Empirical val. | 45.33 N | 52.47 | -13.6% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.257 deg | -1.419 | +0.162 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.502 deg | -0.07564 | +1.58 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.112 deg | 0.196 | +1.92 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 65.91 N | 77.74 | -15.2% | ±15% | **miss** |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.799 deg | -2.581 | +0.782 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -4.023 % pts | -1.11 | -2.91 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.6 deg | -1.046 | +2.65 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -3.852 % pts | 3.935 | -7.79 |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 3.314 deg | -0.6256 | +3.94 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 79.59 N | 84.83 | -6.2% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.671 deg | -2.149 | +0.478 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 10.96 % pts | 5.222 | +5.74 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 0.7595 deg | -0.5626 | +1.32 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 16.82 % pts | 9.249 | +7.57 |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.97 deg | 0.09444 | +2.88 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | Empirical val. | 88.26 N | 93.02 | -5.1% | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.641 deg | -1.904 | +0.263 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 13.34 % pts | 3.007 | +10.3 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 0.6791 deg | -0.265 | +0.944 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 20.02 % pts | 14.38 | +5.64 |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.013 deg | 0.4333 | +2.58 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -22.06 % pts | -7.799 | -14.3 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -21.35 % pts | -7.085 | -14.3 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -19.45 % pts | -6.588 | -12.9 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -22.25 % pts | -3.278 | -19 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -21.37 % pts | -3.654 | -17.7 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -19.35 % pts | -2.247 | -17.1 |  | — |
+| Check | V&V | Measured | Reference | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---|
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method) | Code verif. | 0.9916 | 0.9949 | -0.3% | 0.997 | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 2 (image method) | Code verif. | 0.9685 | 0.9848 | -1.7% | 0.983 | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | Code verif. | 0.9072 | 0.9444 | -3.9% | 0.961 | ±10% | met |
+| Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | Code verif. | 0.8355 | 0.8679 | -3.7% | 0.963 | ±10% | met |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | Empirical val. | 18.18 N | 21.81 | -16.6% | 0.835 | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.0579 deg | -0.2211 | +0.279 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 1.07 % pts | 5.424 | -4.35 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 1.038 deg | 0.3391 | +0.699 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 2.213 % pts | 11.58 | -9.37 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.553 deg | 0.4229 | +1.13 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | Empirical val. | 45.33 N | 52.47 | -13.6% | 0.865 | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.257 deg | -1.419 | +0.162 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.502 deg | -0.07564 | +1.58 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.112 deg | 0.196 | +1.92 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 65.91 N | 77.74 | -15.2% | 0.849 | ±15% | **miss** |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.799 deg | -2.581 | +0.782 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -4.023 % pts | -1.11 | -2.91 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.6 deg | -1.046 | +2.65 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -3.852 % pts | 3.935 | -7.79 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 3.314 deg | -0.6256 | +3.94 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 79.59 N | 84.83 | -6.2% | 0.938 | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.671 deg | -2.149 | +0.478 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 10.96 % pts | 5.222 | +5.74 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 0.7595 deg | -0.5626 | +1.32 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 16.82 % pts | 9.249 | +7.57 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.97 deg | 0.09444 | +2.88 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | Empirical val. | 88.26 N | 93.02 | -5.1% | 0.949 | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.641 deg | -1.904 | +0.263 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 13.34 % pts | 3.007 | +10.3 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 0.6791 deg | -0.265 | +0.944 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 20.02 % pts | 14.38 | +5.64 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.013 deg | 0.4333 | +2.58 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -22.06 % pts | -7.799 | -14.3 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -21.35 % pts | -7.085 | -14.3 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -20.68 % pts | -7.806 | -12.9 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -19.45 % pts | -6.588 | -12.9 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -22.25 % pts | -3.278 | -19 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -21.37 % pts | -3.654 | -17.7 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -20.53 % pts | -2.143 | -18.4 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -19.35 % pts | -2.247 | -17.1 |  |  | — |
 
 ### roll_hulme
 
@@ -582,53 +592,57 @@ No structured results yet; this suite is tracked by its exit code and its log: 7
 
 JBC Case 1.5a self-propulsion point and actuator disk. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.996** (min 0.995, n = 2) · E1 max ±1.803%.
+
 `python3 scripts/validate_self_propulsion.py --bench-gpu`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| JBC Case 1.5a self-propulsion point: shaft speed | Empirical val. | 7.837 rps | 7.8 | ±0.943% | +0.5% | ±15% | met |
-| JBC Case 1.5a self-propulsion point: K_T | Empirical val. | 0.2178 | 0.217 | ±1.803% | +0.4% | ±15% | met |
-| Actuator-disk body force integrates to the commanded thrust (relative error) | Code verif. | 4.53e-16 |  |  |  | ≤ 1e-06 | met |
-| Actuator-disk body force integrates to the commanded torque (relative error) | Code verif. | 2.6e-16 |  |  |  | ≤ 1e-06 | met |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| JBC Case 1.5a self-propulsion point: shaft speed | Empirical val. | 7.837 rps | 7.8 | ±0.943% | +0.5% | 0.995 | ±15% | met |
+| JBC Case 1.5a self-propulsion point: K_T | Empirical val. | 0.2178 | 0.217 | ±1.803% | +0.4% | 0.996 | ±15% | met |
+| Actuator-disk body force integrates to the commanded thrust (relative error) | Code verif. | 4.53e-16 |  |  |  |  | ≤ 1e-06 | met |
+| Actuator-disk body force integrates to the commanded torque (relative error) | Code verif. | 2.6e-16 |  |  |  |  | ≤ 1e-06 | met |
 
 ### strip
 
 6-DOF strip theory vs Journée Wigley IV and ITTC S-175. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.743** (min 0.342, n = 27) · V_verif = 0.999 (n = 3) · E1 max ±10%.
+
 `python3 scripts/validate_seakeeping_strip.py --bench-gpu`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0498 | 0.17 | ±3.905% | -70.7% | ±10% | **miss** |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0587 | 0.1275 | ±3.905% | -54.0% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.633 | 3 | ±10% | -78.9% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 1 | Empirical val. | 0.5044 | 0.61 | ±3.905% | -17.3% | ±10% | **miss** |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1 | Empirical val. | 0.6 | 0.69 | ±3.905% | -13.0% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1 | Empirical val. | 4.293 | 6.4 | ±10% | -32.9% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.25 | Empirical val. | 0.7928 | 0.89 | ±3.905% | -10.9% | ±10% | **miss** |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.25 | Empirical val. | 0.8892 | 1.4 | ±3.905% | -36.5% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.25 | Empirical val. | 3.035 | 6 | ±10% | -49.4% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.35 | Empirical val. | 0.822 | 0.91 | ±3.905% | -9.7% | ±10% | met |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.35 | Empirical val. | 0.9276 | 1.498 | ±3.905% | -38.1% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.35 | Empirical val. | 2.249 | 3.6 | ±10% | -37.5% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.5 | Empirical val. | 0.8504 | 0.93 | ±3.905% | -8.6% | ±10% | met |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.5 | Empirical val. | 0.9633 | 1.455 | ±3.905% | -33.8% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.5 | Empirical val. | 1.436 | 2.2 | ±10% | -34.7% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.884 | 0.94 | ±3.905% | -6.0% | ±10% | met |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.9975 | 1.365 | ±3.905% | -26.9% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.716 | 1 | ±10% | -28.4% | ±20% | **miss** |
-| Wigley IV heave RAO, Fn = 0.20, λ/L = 2 | Empirical val. | 0.9085 | 0.96 | ±3.905% | -5.4% | ±10% | met |
-| Wigley IV pitch RAO, Fn = 0.20, λ/L = 2 | Empirical val. | 1.017 | 1.34 | ±3.905% | -24.1% | ±10% | **miss** |
-| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 2 | Empirical val. | 0.383 | 0.6 | ±10% | -36.2% | ±20% | **miss** |
-| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1 | Empirical val. | 0.4521 | 0.65 |  | -30.4% | ±10% | **miss** |
-| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1 | Empirical val. | 0.5291 | 0.65 |  | -18.6% | ±10% | **miss** |
-| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1.2 | Empirical val. | 1.24 | 1.15 |  | +7.9% | ±10% | met |
-| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1.2 | Empirical val. | 1.04 | 1.15 |  | -9.6% | ±10% | met |
-| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1.5 | Empirical val. | 1.305 | 1.1 |  | +18.7% | ±10% | **miss** |
-| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1.5 | Empirical val. | 1.143 | 1.15 |  | -0.6% | ±10% | met |
-| Long beam-sea limit: heave RAO → 1 | Code verif. | 1 | 1 |  | +0.0% | ±5% | met |
-| Long beam-sea limit: sway / orbital amplitude → 1 | Code verif. | 0.9985 | 1 |  | -0.1% | ±5% | met |
-| Long beam-sea limit: roll / wave slope → 1 | Code verif. | 1.003 | 1 |  | +0.3% | ±5% | met |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0498 | 0.17 | ±3.905% | -70.7% | 0.391 | ±10% | **miss** |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.0587 | 0.1275 | ±3.905% | -54.0% | 0.507 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | Empirical val. | 0.633 | 3 | ±10% | -78.9% | 0.342 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 1 | Empirical val. | 0.5044 | 0.61 | ±3.905% | -17.3% | 0.829 | ±10% | **miss** |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1 | Empirical val. | 0.6 | 0.69 | ±3.905% | -13.0% | 0.870 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1 | Empirical val. | 4.293 | 6.4 | ±10% | -32.9% | 0.682 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.25 | Empirical val. | 0.7928 | 0.89 | ±3.905% | -10.9% | 0.891 | ±10% | **miss** |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.25 | Empirical val. | 0.8892 | 1.4 | ±3.905% | -36.5% | 0.651 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.25 | Empirical val. | 3.035 | 6 | ±10% | -49.4% | 0.542 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.35 | Empirical val. | 0.822 | 0.91 | ±3.905% | -9.7% | 0.904 | ±10% | met |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.35 | Empirical val. | 0.9276 | 1.498 | ±3.905% | -38.1% | 0.636 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.35 | Empirical val. | 2.249 | 3.6 | ±10% | -37.5% | 0.641 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.5 | Empirical val. | 0.8504 | 0.93 | ±3.905% | -8.6% | 0.915 | ±10% | met |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.5 | Empirical val. | 0.9633 | 1.455 | ±3.905% | -33.8% | 0.674 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.5 | Empirical val. | 1.436 | 2.2 | ±10% | -34.7% | 0.666 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.884 | 0.94 | ±3.905% | -6.0% | 0.940 | ±10% | met |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.9975 | 1.365 | ±3.905% | -26.9% | 0.737 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 1.75 | Empirical val. | 0.716 | 1 | ±10% | -28.4% | 0.723 | ±20% | **miss** |
+| Wigley IV heave RAO, Fn = 0.20, λ/L = 2 | Empirical val. | 0.9085 | 0.96 | ±3.905% | -5.4% | 0.946 | ±10% | met |
+| Wigley IV pitch RAO, Fn = 0.20, λ/L = 2 | Empirical val. | 1.017 | 1.34 | ±3.905% | -24.1% | 0.763 | ±10% | **miss** |
+| Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 2 | Empirical val. | 0.383 | 0.6 | ±10% | -36.2% | 0.653 | ±20% | **miss** |
+| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1 | Empirical val. | 0.4521 | 0.65 |  | -30.4% | 0.705 | ±10% | **miss** |
+| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1 | Empirical val. | 0.5291 | 0.65 |  | -18.6% | 0.816 | ±10% | **miss** |
+| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1.2 | Empirical val. | 1.24 | 1.15 |  | +7.9% | 0.921 | ±10% | met |
+| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1.2 | Empirical val. | 1.04 | 1.15 |  | -9.6% | 0.904 | ±10% | met |
+| ITTC S-175 heave RAO, Fn = 0.275, λ/L = 1.5 | Empirical val. | 1.305 | 1.1 |  | +18.7% | 0.816 | ±10% | **miss** |
+| ITTC S-175 pitch RAO, Fn = 0.275, λ/L = 1.5 | Empirical val. | 1.143 | 1.15 |  | -0.6% | 0.994 | ±10% | met |
+| Long beam-sea limit: heave RAO → 1 | Code verif. | 1 | 1 |  | +0.0% | 1.000 | ±5% | met |
+| Long beam-sea limit: sway / orbital amplitude → 1 | Code verif. | 0.9985 | 1 |  | -0.1% | 0.999 | ±5% | met |
+| Long beam-sea limit: roll / wave slope → 1 | Code verif. | 1.003 | 1 |  | +0.3% | 0.997 | ±5% | met |
 
 ### hull_cad
 
@@ -739,63 +753,65 @@ No structured results yet; this suite is tracked by its exit code only.
 
 U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.506** (min 0.000, n = 45) · V_verif = 0.943 (n = 7) · E1 max ±11.01%.
+
 `python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | Code verif. | 0.3486 | 0.3389 |  | +2.9% | ±3% | met |
-| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | Code verif. | 0.4064 | 0.3952 |  | +2.8% | ±3% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | Empirical val. | 0.1579 | 0.1545 | ±11.01% | +2.2% | ±6% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | Empirical val. | 0.04303 | 0.04615 | ±9.686% | -6.8% | ±4% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0173 | 0.01041 | ±9.03% | +66.2% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.00706 |  |  |  |  | — |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00863 |  |  |  |  | — |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | Empirical val. | 0.3151 | 0.3263 | ±5.21% | -3.4% | ±6% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | Empirical val. | 0.0858 | 0.08899 | ±5.023% | -3.6% | ±4% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.02621 | 0.01432 | ±6.564% | +83.0% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.01608 |  |  |  |  | — |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00854 |  |  |  |  | — |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | Empirical val. | 0.4685 | 0.5021 | ±3.386% | -6.7% | ±6% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | Empirical val. | 0.1278 | 0.1308 | ±3.416% | -2.3% | ±4% | met |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0414 | 0.02216 | ±4.242% | +86.8% | ±15% | **miss** |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.03144 |  |  |  |  | — |
-| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00836 |  |  |  |  | — |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9804 | 0.9946 |  | -1.4% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9524 | 0.9833 |  | -3.1% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.8991 | 0.9538 |  | -5.7% | ±10% | met |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.7487 | 0.8416 |  | -11.0% | ±10% | **miss** |
-| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.6711 | 0.7723 |  | -13.1% | ±10% | **miss** |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Rectangular NACA 0012 wing, AR = 4: C_L at α = 5° vs Helmbold | Code verif. | 0.3486 | 0.3389 |  | +2.9% | 0.971 | ±3% | met |
+| Rectangular NACA 0012 wing, AR = 6: C_L at α = 5° vs Helmbold | Code verif. | 0.4064 | 0.3952 |  | +2.8% | 0.972 | ±3% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | Empirical val. | 0.1579 | 0.1545 | ±11.01% | +2.2% | 0.978 | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | Empirical val. | 0.04303 | 0.04615 | ±9.686% | -6.8% | 0.932 | ±4% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0173 | 0.01041 | ±9.03% | +66.2% | 0.420 | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.00706 |  |  |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00863 |  |  |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | Empirical val. | 0.3151 | 0.3263 | ±5.21% | -3.4% | 0.966 | ±6% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | Empirical val. | 0.0858 | 0.08899 | ±5.023% | -3.6% | 0.964 | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.02621 | 0.01432 | ±6.564% | +83.0% | 0.319 | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.01608 |  |  |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00854 |  |  |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | Empirical val. | 0.4685 | 0.5021 | ±3.386% | -6.7% | 0.933 | ±6% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | Empirical val. | 0.1278 | 0.1308 | ±3.416% | -2.3% | 0.977 | ±4% | met |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0414 | 0.02216 | ±4.242% | +86.8% | 0.300 | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.03144 |  |  |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00836 |  |  |  |  |  | — |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9804 | 0.9946 |  | -1.4% | 0.986 | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9524 | 0.9833 |  | -3.1% | 0.969 | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.8991 | 0.9538 |  | -5.7% | 0.943 | ±10% | met |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.7487 | 0.8416 |  | -11.0% | 0.890 | ±10% | **miss** |
+| Submerged foil lift ratio C_L/C_L,deep at h/c = 0.375 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.6711 | 0.7723 |  | -13.1% | 0.870 | ±10% | **miss** |
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | V&V | Reference | E1 (±) | Target | LES | SA | SST |
 |---|---|---:|---:|---:|---:|---:|---:|
 | NACA 0012 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0 |  |  | 0 (+0) | 0 (+0) | 0 (+0) |
-| NACA 0012 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 | ±2.5% | ±15% | **0.00937 (+51.1%)** | **0.00956 (+54.2%)** | **0.00918 (+48.1%)** |
+| NACA 0012 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 | ±2.5% | ±15% | **0.00937 (+51.1%, V=0.529)** | **0.00956 (+54.2%, V=0.506)** | **0.00918 (+48.1%, V=0.553)** |
 | NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00263 | 0.00281 | 0.00241 |
 | NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00674 | 0.00675 | 0.00677 |
-| NACA 0012 section C_L at α = 4°, 48 cells per chord | Empirical val. | 0.43 | ±1.118% | ±3% | **0.3845 (-10.6%)** | **0.3921 (-8.8%)** | **0.3935 (-8.5%)** |
-| NACA 0012 section C_D at α = 4°, 48 cells per chord | Empirical val. | 0.0068 | ±2.5% | ±15% | **0.02705 (+297.8%)** | **0.02785 (+309.6%)** | **0.02721 (+300.1%)** |
+| NACA 0012 section C_L at α = 4°, 48 cells per chord | Empirical val. | 0.43 | ±1.118% | ±3% | **0.3845 (-10.6%, V=0.895)** | **0.3921 (-8.8%, V=0.912)** | **0.3935 (-8.5%, V=0.915)** |
+| NACA 0012 section C_D at α = 4°, 48 cells per chord | Empirical val. | 0.0068 | ±2.5% | ±15% | **0.02705 (+297.8%, V=0.005)** | **0.02785 (+309.6%, V=0.004)** | **0.02721 (+300.1%, V=0.005)** |
 | NACA 0012 section pressure drag C_D,p at α = 4°, 48 cells per chord | Empirical val. |  |  |  | 0.02059 | 0.02137 | 0.0207 |
 | NACA 0012 section viscous friction drag C_D,v at α = 4°, 48 cells per chord | Empirical val. |  |  |  | 0.00646 | 0.00648 | 0.00652 |
-| NACA 0012 section C_L at α = 8°, 48 cells per chord | Empirical val. | 0.86 | ±1.118% | ±3% | **0.673 (-21.7%)** | **0.7068 (-17.8%)** | **0.7044 (-18.1%)** |
-| NACA 0012 section C_D at α = 8°, 48 cells per chord | Empirical val. | 0.0085 | ±2.5% | ±15% | **0.05871 (+590.7%)** | **0.06167 (+625.5%)** | **0.06028 (+609.2%)** |
+| NACA 0012 section C_L at α = 8°, 48 cells per chord | Empirical val. | 0.86 | ±1.118% | ±3% | **0.673 (-21.7%, V=0.786)** | **0.7068 (-17.8%, V=0.824)** | **0.7044 (-18.1%, V=0.821)** |
+| NACA 0012 section C_D at α = 8°, 48 cells per chord | Empirical val. | 0.0085 | ±2.5% | ±15% | **0.05871 (+590.7%, V=0.000)** | **0.06167 (+625.5%, V=0.000)** | **0.06028 (+609.2%, V=0.000)** |
 | NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord | Empirical val. |  |  |  | 0.05249 | 0.05541 | 0.05398 |
 | NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord | Empirical val. |  |  |  | 0.00622 | 0.00627 | 0.0063 |
 | NACA 2412 section C_L at α = -2°, 48 cells per chord | Empirical val. | 0.05 |  |  | 0.05391 (+0.00391) | 0.05177 (+0.00177) | 0.05086 (+0.00086) |
-| NACA 2412 section C_D at α = -2°, 48 cells per chord | Empirical val. | 0.006 |  | ±15% | **0.01701 (+183.5%)** | **0.01722 (+187.0%)** | **0.01687 (+181.2%)** |
+| NACA 2412 section C_D at α = -2°, 48 cells per chord | Empirical val. | 0.006 |  | ±15% | **0.01701 (+183.5%, V=0.050)** | **0.01722 (+187.0%, V=0.046)** | **0.01687 (+181.2%, V=0.052)** |
 | NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord | Empirical val. |  |  |  | 0.01039 | 0.01058 | 0.0102 |
 | NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord | Empirical val. |  |  |  | 0.00662 | 0.00664 | 0.00667 |
-| NACA 2412 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0.24 |  | ±3% | **0.218 (-9.2%)** | **0.2154 (-10.2%)** | **0.2177 (-9.3%)** |
-| NACA 2412 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 |  | ±15% | **0.0114 (+83.9%)** | **0.01154 (+86.1%)** | **0.01121 (+80.8%)** |
+| NACA 2412 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0.24 |  | ±3% | **0.218 (-9.2%, V=0.909)** | **0.2154 (-10.2%, V=0.898)** | **0.2177 (-9.3%, V=0.907)** |
+| NACA 2412 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 |  | ±15% | **0.0114 (+83.9%, V=0.315)** | **0.01154 (+86.1%, V=0.303)** | **0.01121 (+80.8%, V=0.331)** |
 | NACA 2412 section pressure drag C_D,p at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00467 | 0.0048 | 0.00444 |
 | NACA 2412 section viscous friction drag C_D,v at α = 0°, 48 cells per chord | Empirical val. |  |  |  | 0.00674 | 0.00674 | 0.00677 |
-| NACA 2412 section C_L at α = 2°, 48 cells per chord | Empirical val. | 0.45 |  | ±3% | **0.3787 (-15.8%)** | **0.3776 (-16.1%)** | **0.379 (-15.8%)** |
-| NACA 2412 section C_D at α = 2°, 48 cells per chord | Empirical val. | 0.0065 |  | ±15% | **0.01996 (+207.1%)** | **0.02015 (+210.0%)** | **0.01981 (+204.8%)** |
+| NACA 2412 section C_L at α = 2°, 48 cells per chord | Empirical val. | 0.45 |  | ±3% | **0.3787 (-15.8%, V=0.843)** | **0.3776 (-16.1%, V=0.841)** | **0.379 (-15.8%, V=0.844)** |
+| NACA 2412 section C_D at α = 2°, 48 cells per chord | Empirical val. | 0.0065 |  | ±15% | **0.01996 (+207.1%, V=0.031)** | **0.02015 (+210.0%, V=0.030)** | **0.01981 (+204.8%, V=0.033)** |
 | NACA 2412 section pressure drag C_D,p at α = 2°, 48 cells per chord | Empirical val. |  |  |  | 0.01315 | 0.01335 | 0.01298 |
 | NACA 2412 section viscous friction drag C_D,v at α = 2°, 48 cells per chord | Empirical val. |  |  |  | 0.00681 | 0.0068 | 0.00682 |
-| NACA 2412 section C_L at α = 5°, 48 cells per chord | Empirical val. | 0.76 |  | ±3% | **0.6957 (-8.5%)** | **0.7029 (-7.5%)** | **0.7049 (-7.3%)** |
-| NACA 2412 section C_D at α = 5°, 48 cells per chord | Empirical val. | 0.0073 |  | ±15% | **0.02488 (+240.8%)** | **0.02559 (+250.5%)** | **0.02513 (+244.2%)** |
+| NACA 2412 section C_L at α = 5°, 48 cells per chord | Empirical val. | 0.76 |  | ±3% | **0.6957 (-8.5%, V=0.916)** | **0.7029 (-7.5%, V=0.925)** | **0.7049 (-7.3%, V=0.928)** |
+| NACA 2412 section C_D at α = 5°, 48 cells per chord | Empirical val. | 0.0073 |  | ±15% | **0.02488 (+240.8%, V=0.016)** | **0.02559 (+250.5%, V=0.013)** | **0.02513 (+244.2%, V=0.015)** |
 | NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord | Empirical val. |  |  |  | 0.01845 | 0.01915 | 0.01867 |
 | NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord | Empirical val. |  |  |  | 0.00643 | 0.00644 | 0.00647 |
 
@@ -803,38 +819,42 @@ One row per case, one column per pipeline: measured value and error against the 
 
 k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.665** (min 0.440, n = 6) · V_verif = 0.991 (n = 4) · E1 max ±2.915%.
+
 `python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json`
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | V&V | Reference | E1 (±) | Target | SA | SST |
 |---|---|---:|---:|---:|---:|---:|
-| Irregular head sea, 60 s: significant wave height kept at midship | Code verif. | 1 |  | ±5% | 1.002 (+0.2%) | 0.9963 (-0.4%) |
-| Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5) | Code verif. | 374.8 N |  | ±15% | 370.4 (-1.2%) | 367.9 (-1.8%) |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): surge force | Empirical val. | -72.9 N | ±2.915% | ±15% | -76.78 (+5.3%) | -76.54 (+5.0%) |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force | Empirical val. | -290.9 N | ±2.915% | ±15% | **-107 (-63.2%)** | **-108.7 (-62.6%)** |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): yaw moment | Empirical val. | -591.2 N·m | ±2.915% | ±15% | **-344 (-41.8%)** | **-343.8 (-41.8%)** |
+| Irregular head sea, 60 s: significant wave height kept at midship | Code verif. | 1 |  | ±5% | 1.002 (+0.2%, V=0.998) | 0.9963 (-0.4%, V=0.996) |
+| Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5) | Code verif. | 374.8 N |  | ±15% | 370.4 (-1.2%, V=0.988) | 367.9 (-1.8%, V=0.982) |
+| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): surge force | Empirical val. | -72.9 N | ±2.915% | ±15% | -76.78 (+5.3%, V=0.947) | -76.54 (+5.0%, V=0.950) |
+| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force | Empirical val. | -290.9 N | ±2.915% | ±15% | **-107 (-63.2%, V=0.440)** | **-108.7 (-62.6%, V=0.445)** |
+| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): yaw moment | Empirical val. | -591.2 N·m | ±2.915% | ±15% | **-344 (-41.8%, V=0.605)** | **-343.8 (-41.8%, V=0.604)** |
 
 ### cavitation
 
 Schnerr-Sauer cavitation on NACA 0015. *(Primary category: **Code verification**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V = **0.999** (min 0.999, n = 6).
+
 `python3 scripts/validate_cavitation.py --json-out validation/results/scorecard/raw/cavitation.json`
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | Reference | Target | LES | SST |
 |---|---:|---:|---:|---:|
 | NACA 0015 at α = 6°, non-cavitating C_L, 48 cells per chord |  |  | 0.6344 | 0.6317 |
-| NACA 0015 sheet cavity at σ = 1.5: cavity pressure −C_p vs σ | 1.5 | ±10% | 1.501 (+0.1%) |  |
+| NACA 0015 sheet cavity at σ = 1.5: cavity pressure −C_p vs σ | 1.5 | ±10% | 1.501 (+0.1%, V=0.999) |  |
 | NACA 0015 sheet cavity at σ = 1.5: cavity length / chord |  |  | 0.1028 |  |
-| NACA 0015 sheet cavity at σ = 1.2: cavity pressure −C_p vs σ | 1.2 | ±3% | 1.2 (+0.0%) |  |
+| NACA 0015 sheet cavity at σ = 1.2: cavity pressure −C_p vs σ | 1.2 | ±3% | 1.2 (+0.0%, V=1.000) |  |
 | NACA 0015 sheet cavity at σ = 1.2: cavity length / chord |  |  | 0.4179 |  |
-| NACA 0015 sheet cavity at σ = 1: cavity pressure −C_p vs σ | 1 | ±3% | 1.001 (+0.1%) | 1 (+0.0%) |
+| NACA 0015 sheet cavity at σ = 1: cavity pressure −C_p vs σ | 1 | ±3% | 1.001 (+0.1%, V=0.999) | 1 (+0.0%, V=1.000) |
 | NACA 0015 sheet cavity at σ = 1: cavity length / chord |  |  | 1.001 | 0.8085 |
-| NACA 0015 sheet cavity at σ = 0.8: cavity pressure −C_p vs σ | 0.8 | ±3% | 0.8009 (+0.1%) |  |
+| NACA 0015 sheet cavity at σ = 0.8: cavity pressure −C_p vs σ | 0.8 | ±3% | 0.8009 (+0.1%, V=0.999) |  |
 | NACA 0015 sheet cavity at σ = 0.8: cavity length / chord |  |  | 1.681 |  |
-| NACA 0015 sheet cavity at σ = 0.6: cavity pressure −C_p vs σ | 0.6 | ±3% | 0.6007 (+0.1%) |  |
+| NACA 0015 sheet cavity at σ = 0.6: cavity pressure −C_p vs σ | 0.6 | ±3% | 0.6007 (+0.1%, V=0.999) |  |
 | NACA 0015 sheet cavity at σ = 0.6: cavity length / chord |  |  | 2.293 |  |
 
 ### high_speed_cfl
@@ -849,200 +869,208 @@ No structured results yet; this suite is tracked by its exit code and its log: 1
 
 Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.845** (min 0.048, n = 118) · V_verif = 0.936 (n = 12) · E1 max ±7.81%.
+
 `python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| DARPA SUBOFF AFF-1 rest buoyancy | Code verif. | 6878 N | 6859 |  | +0.3% | ±1% | met |
-| Series 60 C_B = 0.60 rest buoyancy | Code verif. |  |  |  | +0.3% | ±1% | met |
-| DSYHS Sysser 01 rest buoyancy | Code verif. |  |  |  | +0.4% | ±1% | met |
-| KCS rest buoyancy | Code verif. |  |  |  | +0.3% | ±1% | met |
-| DTC rest buoyancy | Code verif. |  |  |  | +0.4% | ±1% | met |
-| KVLCC2 rest buoyancy | Code verif. |  |  |  | +0.3% | ±1% | met |
-| R/V Athena 5365 rest buoyancy | Code verif. |  |  |  | +0.4% | ±1% | met |
-| Southampton NPL 4b rest buoyancy | Code verif. |  |  |  | +0.1% | ±1% | met |
-| DTMB 5415 rest buoyancy | Code verif. |  |  |  | +0.2% | ±1% | met |
-| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 2 (LES, dx = 20 mm) | Code verif. | 1.22 | 0.9848 |  | +23.9% | ±10% | **miss** |
-| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 1 (LES, dx = 20 mm) | Code verif. | 0.9978 | 0.9444 |  | +5.7% | ±10% | met |
-| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 0.59 (LES, dx = 20 mm) | Code verif. | 0.4509 | 0.8679 |  | -48.1% | ±10% | **miss** |
-| KCS Case 2.10 C0 calm C_T ×10³ | Empirical val. | 4.317 | 3.835 | ±1.414% | +12.6% | ±15% | met |
-| KCS Case 2.10 C2 heave RAO, λ/L = 0.8507 | Empirical val. | 0.2421 | 0.2413 | ±3.905% | +0.3% | ±10% | met |
-| KCS Case 2.10 C2 pitch RAO, λ/L = 0.8507 | Empirical val. | 0.2273 | 0.1456 | ±3.905% | +56.1% | ±10% | **miss** |
-| KCS Case 2.10 C2 added resistance ΔC_T ×10³ | Empirical val. | -0.6706 | 0.786 | ±7.81% | -185.3% | ±20% | **miss** |
-| KCS Case 2.10 C3 heave RAO, λ/L = 1.1497 | Empirical val. | 0.7184 | 0.899 | ±3.905% | -20.1% | ±10% | **miss** |
-| KCS Case 2.10 C3 pitch RAO, λ/L = 1.1497 | Empirical val. | 0.9962 | 0.7481 | ±3.905% | +33.2% | ±10% | **miss** |
-| KCS Case 2.10 C3 added resistance ΔC_T ×10³ | Empirical val. | 4.057 | 3.243 | ±7.81% | +25.1% | ±20% | **miss** |
-| KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | Empirical val. | 0.947 | 0.8742 | ±3.905% | +8.3% | ±10% | met |
-| KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | Empirical val. | 1.214 | 0.9645 | ±3.905% | +25.8% | ±10% | **miss** |
-| KCS Case 2.10 C4 added resistance ΔC_T ×10³ | Empirical val. | 4.977 | 3.164 | ±7.81% | +57.3% | ±20% | **miss** |
-| KCS Case 2.10 C5 heave RAO, λ/L = 1.9505 | Empirical val. | 0.9265 | 0.9312 | ±3.905% | -0.5% | ±10% | met |
-| KCS Case 2.10 C5 pitch RAO, λ/L = 1.9505 | Empirical val. | 0.9803 | 1.118 | ±3.905% | -12.3% | ±10% | **miss** |
-| KCS Case 2.10 C5 added resistance ΔC_T ×10³ | Empirical val. | 2.844 | 1.596 | ±7.81% | +78.2% | ±20% | **miss** |
-| ITTC S-175 heave RAO, λ/L = 1 | Empirical val. | 0.6102 | 0.65 |  | -6.1% | ±10% | met |
-| ITTC S-175 pitch RAO, λ/L = 1 | Empirical val. | 0.5752 | 0.65 |  | -11.5% | ±10% | **miss** |
-| ITTC S-175 heave RAO, λ/L = 1.2 | Empirical val. | 1.194 | 1.15 |  | +3.8% | ±10% | met |
-| ITTC S-175 pitch RAO, λ/L = 1.2 | Empirical val. | 0.9863 | 1.15 |  | -14.2% | ±10% | **miss** |
-| ITTC S-175 heave RAO, λ/L = 1.5 | Empirical val. | 1.58 | 1.1 |  | +43.6% | ±10% | **miss** |
-| ITTC S-175 pitch RAO, λ/L = 1.5 | Empirical val. | 1.357 | 1.15 |  | +18.0% | ±10% | **miss** |
-| Fridsma A smooth-water R/Δ, V/√L = 4, free to trim | Empirical val. | 0.179 | 0.158 |  | +13.3% | ±15% | met |
-| Fridsma A smooth-water trim | Empirical val. | 1.394 deg | 4 |  | -2.61 |  | — |
-| Fridsma A heave RAO, λ/L = 2 | Empirical val. | 0.7818 | 0.84 |  | -6.9% | ±10% | met |
-| Fridsma A pitch RAO, λ/L = 2 | Empirical val. | 0.7737 | 0.79 |  | -2.1% | ±10% | met |
-| Fridsma A resistance in waves R_w/Δ, λ/L = 2 | Empirical val. | 0.1781 | 0.184 |  | -3.2% | ±15% | met |
-| Fridsma A heave RAO, λ/L = 3 | Empirical val. | 1.108 | 1.18 |  | -6.1% | ±10% | met |
-| Fridsma A pitch RAO, λ/L = 3 | Empirical val. | 0.8591 | 1.29 |  | -33.4% | ±10% | **miss** |
-| Fridsma A resistance in waves R_w/Δ, λ/L = 3 | Empirical val. | 0.1695 | 0.173 |  | -2.0% | ±15% | met |
-| Fridsma A heave RAO, λ/L = 4 | Empirical val. | 1.19 | 1.23 |  | -3.2% | ±10% | met |
-| Fridsma A pitch RAO, λ/L = 4 | Empirical val. | 0.9016 | 1.21 |  | -25.5% | ±10% | **miss** |
-| Fridsma A resistance in waves R_w/Δ, λ/L = 4 | Empirical val. | 0.1708 | 0.169 |  | +1.1% | ±15% | met |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| DARPA SUBOFF AFF-1 rest buoyancy | Code verif. | 6878 N | 6859 |  | +0.3% | 0.997 | ±1% | met |
+| Series 60 C_B = 0.60 rest buoyancy | Code verif. |  |  |  | +0.3% | 0.997 | ±1% | met |
+| DSYHS Sysser 01 rest buoyancy | Code verif. |  |  |  | +0.4% | 0.996 | ±1% | met |
+| KCS rest buoyancy | Code verif. |  |  |  | +0.3% | 0.997 | ±1% | met |
+| DTC rest buoyancy | Code verif. |  |  |  | +0.4% | 0.996 | ±1% | met |
+| KVLCC2 rest buoyancy | Code verif. |  |  |  | +0.3% | 0.997 | ±1% | met |
+| R/V Athena 5365 rest buoyancy | Code verif. |  |  |  | +0.4% | 0.996 | ±1% | met |
+| Southampton NPL 4b rest buoyancy | Code verif. |  |  |  | +0.1% | 0.999 | ±1% | met |
+| DTMB 5415 rest buoyancy | Code verif. |  |  |  | +0.2% | 0.998 | ±1% | met |
+| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 2 (LES, dx = 20 mm) | Code verif. | 1.22 | 0.9848 |  | +23.9% | 0.766 | ±10% | **miss** |
+| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 1 (LES, dx = 20 mm) | Code verif. | 0.9978 | 0.9444 |  | +5.7% | 0.944 | ±10% | met |
+| Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = 0.59 (LES, dx = 20 mm) | Code verif. | 0.4509 | 0.8679 |  | -48.1% | 0.553 | ±10% | **miss** |
+| KCS Case 2.10 C0 calm C_T ×10³ | Empirical val. | 4.317 | 3.835 | ±1.414% | +12.6% | 0.875 | ±15% | met |
+| KCS Case 2.10 C2 heave RAO, λ/L = 0.8507 | Empirical val. | 0.2421 | 0.2413 | ±3.905% | +0.3% | 0.997 | ±10% | met |
+| KCS Case 2.10 C2 pitch RAO, λ/L = 0.8507 | Empirical val. | 0.2273 | 0.1456 | ±3.905% | +56.1% | 0.491 | ±10% | **miss** |
+| KCS Case 2.10 C2 added resistance ΔC_T ×10³ | Empirical val. | -0.6706 | 0.786 | ±7.81% | -185.3% | 0.048 | ±20% | **miss** |
+| KCS Case 2.10 C3 heave RAO, λ/L = 1.1497 | Empirical val. | 0.7184 | 0.899 | ±3.905% | -20.1% | 0.802 | ±10% | **miss** |
+| KCS Case 2.10 C3 pitch RAO, λ/L = 1.1497 | Empirical val. | 0.9962 | 0.7481 | ±3.905% | +33.2% | 0.680 | ±10% | **miss** |
+| KCS Case 2.10 C3 added resistance ΔC_T ×10³ | Empirical val. | 4.057 | 3.243 | ±7.81% | +25.1% | 0.754 | ±20% | **miss** |
+| KCS Case 2.10 C4 heave RAO, λ/L = 1.3708 | Empirical val. | 0.947 | 0.8742 | ±3.905% | +8.3% | 0.917 | ±10% | met |
+| KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | Empirical val. | 1.214 | 0.9645 | ±3.905% | +25.8% | 0.747 | ±10% | **miss** |
+| KCS Case 2.10 C4 added resistance ΔC_T ×10³ | Empirical val. | 4.977 | 3.164 | ±7.81% | +57.3% | 0.483 | ±20% | **miss** |
+| KCS Case 2.10 C5 heave RAO, λ/L = 1.9505 | Empirical val. | 0.9265 | 0.9312 | ±3.905% | -0.5% | 0.995 | ±10% | met |
+| KCS Case 2.10 C5 pitch RAO, λ/L = 1.9505 | Empirical val. | 0.9803 | 1.118 | ±3.905% | -12.3% | 0.877 | ±10% | **miss** |
+| KCS Case 2.10 C5 added resistance ΔC_T ×10³ | Empirical val. | 2.844 | 1.596 | ±7.81% | +78.2% | 0.346 | ±20% | **miss** |
+| ITTC S-175 heave RAO, λ/L = 1 | Empirical val. | 0.6102 | 0.65 |  | -6.1% | 0.939 | ±10% | met |
+| ITTC S-175 pitch RAO, λ/L = 1 | Empirical val. | 0.5752 | 0.65 |  | -11.5% | 0.885 | ±10% | **miss** |
+| ITTC S-175 heave RAO, λ/L = 1.2 | Empirical val. | 1.194 | 1.15 |  | +3.8% | 0.962 | ±10% | met |
+| ITTC S-175 pitch RAO, λ/L = 1.2 | Empirical val. | 0.9863 | 1.15 |  | -14.2% | 0.859 | ±10% | **miss** |
+| ITTC S-175 heave RAO, λ/L = 1.5 | Empirical val. | 1.58 | 1.1 |  | +43.6% | 0.590 | ±10% | **miss** |
+| ITTC S-175 pitch RAO, λ/L = 1.5 | Empirical val. | 1.357 | 1.15 |  | +18.0% | 0.822 | ±10% | **miss** |
+| Fridsma A smooth-water R/Δ, V/√L = 4, free to trim | Empirical val. | 0.179 | 0.158 |  | +13.3% | 0.868 | ±15% | met |
+| Fridsma A smooth-water trim | Empirical val. | 1.394 deg | 4 |  | -2.61 |  |  | — |
+| Fridsma A heave RAO, λ/L = 2 | Empirical val. | 0.7818 | 0.84 |  | -6.9% | 0.931 | ±10% | met |
+| Fridsma A pitch RAO, λ/L = 2 | Empirical val. | 0.7737 | 0.79 |  | -2.1% | 0.979 | ±10% | met |
+| Fridsma A resistance in waves R_w/Δ, λ/L = 2 | Empirical val. | 0.1781 | 0.184 |  | -3.2% | 0.968 | ±15% | met |
+| Fridsma A heave RAO, λ/L = 3 | Empirical val. | 1.108 | 1.18 |  | -6.1% | 0.939 | ±10% | met |
+| Fridsma A pitch RAO, λ/L = 3 | Empirical val. | 0.8591 | 1.29 |  | -33.4% | 0.678 | ±10% | **miss** |
+| Fridsma A resistance in waves R_w/Δ, λ/L = 3 | Empirical val. | 0.1695 | 0.173 |  | -2.0% | 0.980 | ±15% | met |
+| Fridsma A heave RAO, λ/L = 4 | Empirical val. | 1.19 | 1.23 |  | -3.2% | 0.968 | ±10% | met |
+| Fridsma A pitch RAO, λ/L = 4 | Empirical val. | 0.9016 | 1.21 |  | -25.5% | 0.750 | ±10% | **miss** |
+| Fridsma A resistance in waves R_w/Δ, λ/L = 4 | Empirical val. | 0.1708 | 0.169 |  | +1.1% | 0.989 | ±15% | met |
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | V&V | Reference | E1 (±) | Target | SA | LES | SST | SST + PLIC |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase) | Empirical val. | 87.4 N |  | ±15% | **115.7 (+32.3%)** | **116.2 (+32.9%)** | **113.1 (+29.5%)** |  |
-| DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase) | Empirical val. | 332.9 N |  | ±15% | **427.1 (+28.3%)** | **429.3 (+29.0%)** | **417.4 (+25.4%)** |  |
-| DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase) | Empirical val. | 697 N |  | ±15% | **942.4 (+35.2%)** | **947.5 (+35.9%)** | **920.5 (+32.1%)** |  |
-| Series60 Fn 0.28 total resistance | Empirical val. | 7.653 N |  | ±15% | **8.966 (+17.2%)** | **8.891 (+16.2%)** | **8.966 (+17.2%)** | **9.531 (+24.5%)** |
-| Series60 Fn 0.316 total resistance | Empirical val. | 11.16 N |  | ±15% | **13.23 (+18.6%)** | **13.21 (+18.4%)** | **13.25 (+18.7%)** | **13.77 (+23.4%)** |
-| DSYHS01 Fn 0.30 total resistance | Empirical val. | 3.292 N |  | ±15% | **2.774 (-15.7%)** | **2.723 (-17.3%)** | **2.777 (-15.6%)** | 3.05 (-7.4%) |
-| DSYHS01 Fn 0.40 total resistance | Empirical val. | 10.61 N |  | ±15% | 9.462 (-10.8%) | 9.362 (-11.7%) | 9.474 (-10.7%) | 10.35 (-2.5%) |
-| KCS Fn 0.260 total resistance | Empirical val. | 84.41 N |  | ±15% | 80.81 (-4.3%) | 79.37 (-6.0%) | 81.24 (-3.8%) | 86.75 (+2.8%) |
-| DTC Fn 0.218 total resistance | Empirical val. | 31.83 N |  | ±15% | **40.22 (+26.4%)** | **40.13 (+26.1%)** | **40.7 (+27.9%)** | **40.83 (+28.3%)** |
-| KVLCC2 Fn 0.142 total resistance | Empirical val. | 18.11 N |  | ±15% | **24.59 (+35.8%)** | **29.5 (+62.9%)** | **28.19 (+55.7%)** | **27.55 (+52.1%)** |
-| Fridsma A V/√L = 4, fixed +4° trim total resistance | Empirical val. | 11.24 N |  | ±15% | 12.78 (+13.6%) | 12.79 (+13.7%) | 12.77 (+13.6%) | 12.69 (+12.9%) |
-| R/V Athena 5365 Fn = 0.25 (wet transom) total resistance | Empirical val. | 43.66 N | ±1.82% | ±15% | 44.7 (+2.4%) | **33.91 (-22.3%)** | 44.22 (+1.3%) | 44.76 (+2.5%) |
-| R/V Athena 5365 Fn = 0.29 (wet transom) total resistance | Empirical val. | 57.94 N | ±1.82% | ±15% | 54.61 (-5.7%) | 51.19 (-11.7%) | 54.45 (-6.0%) | 54.98 (-5.1%) |
-| R/V Athena 5365 Fn = 0.36 (wet transom) total resistance | Empirical val. | 85.63 N | ±1.82% | ±15% | 79 (-7.7%) | 78.31 (-8.5%) | 79.01 (-7.7%) | 79.33 (-7.4%) |
-| R/V Athena 5365 Fn = 0.43 (transitional transom) total resistance | Empirical val. | 136.2 N | ±1.82% | ±15% | 129.1 (-5.2%) | 128.3 (-5.7%) | 128.6 (-5.5%) | 129.7 (-4.7%) |
-| R/V Athena 5365 Fn = 0.62 (dry transom) total resistance | Empirical val. | 245.5 N | ±1.82% | ±15% | 243.1 (-1.0%) | 242.6 (-1.2%) | 242.6 (-1.2%) | 242.7 (-1.2%) |
-| R/V Athena 5365 Fn = 0.72 (dry transom) total resistance | Empirical val. | 296.5 N | ±1.82% | ±15% | 293.2 (-1.1%) | 292.7 (-1.3%) | 292.6 (-1.3%) | 292.2 (-1.5%) |
-| Southampton NPL 4b Fn = 0.30 (wet transom) total resistance | Empirical val. | 1.845 N | ±1.921% | ±15% | 1.764 (-4.4%) | **1.43 (-22.5%)** | 1.612 (-12.6%) | 1.613 (-12.6%) |
-| Southampton NPL 4b Fn = 0.45 (transitional transom) total resistance | Empirical val. | 4.978 N | ±1.921% | ±15% | 5.016 (+0.8%) | 5.005 (+0.5%) | 4.988 (+0.2%) | 4.999 (+0.4%) |
-| Southampton NPL 4b Fn = 0.60 (dry transom) total resistance | Empirical val. | 7.574 N | ±1.921% | ±15% | 8.01 (+5.8%) | 8.005 (+5.7%) | 7.99 (+5.5%) | 8.025 (+5.9%) |
-| Southampton NPL 4b Fn = 0.80 (dry transom) total resistance | Empirical val. | 10.71 N | ±1.921% | ±15% | 11.25 (+5.0%) | 11.28 (+5.3%) | 11.24 (+4.9%) | 11.19 (+4.4%) |
-| DTMB 5415 Fn = 0.28 (wet transom) total resistance | Empirical val. | 45.17 N |  | ±15% | **59.9 (+32.6%)** | **57.45 (+27.2%)** | **58.79 (+30.2%)** | **58.38 (+29.3%)** |
-| DTMB 5415 Fn = 0.41 (dry transom) total resistance | Empirical val. | 148.4 N |  | ±15% | 159.4 (+7.4%) | 154.8 (+4.3%) | 157.1 (+5.9%) | 159.7 (+7.6%) |
+| DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase) | Empirical val. | 87.4 N |  | ±15% | **115.7 (+32.3%, V=0.688)** | **116.2 (+32.9%, V=0.682)** | **113.1 (+29.5%, V=0.714)** |  |
+| DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase) | Empirical val. | 332.9 N |  | ±15% | **427.1 (+28.3%, V=0.724)** | **429.3 (+29.0%, V=0.718)** | **417.4 (+25.4%, V=0.751)** |  |
+| DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase) | Empirical val. | 697 N |  | ±15% | **942.4 (+35.2%, V=0.662)** | **947.5 (+35.9%, V=0.655)** | **920.5 (+32.1%, V=0.690)** |  |
+| Series60 Fn 0.28 total resistance | Empirical val. | 7.653 N |  | ±15% | **8.966 (+17.2%, V=0.830)** | **8.891 (+16.2%, V=0.840)** | **8.966 (+17.2%, V=0.830)** | **9.531 (+24.5%, V=0.759)** |
+| Series60 Fn 0.316 total resistance | Empirical val. | 11.16 N |  | ±15% | **13.23 (+18.6%, V=0.816)** | **13.21 (+18.4%, V=0.819)** | **13.25 (+18.7%, V=0.815)** | **13.77 (+23.4%, V=0.770)** |
+| DSYHS01 Fn 0.30 total resistance | Empirical val. | 3.292 N |  | ±15% | **2.774 (-15.7%, V=0.844)** | **2.723 (-17.3%, V=0.829)** | **2.777 (-15.6%, V=0.845)** | 3.05 (-7.4%, V=0.926) |
+| DSYHS01 Fn 0.40 total resistance | Empirical val. | 10.61 N |  | ±15% | 9.462 (-10.8%, V=0.892) | 9.362 (-11.7%, V=0.883) | 9.474 (-10.7%, V=0.894) | 10.35 (-2.5%, V=0.975) |
+| KCS Fn 0.260 total resistance | Empirical val. | 84.41 N |  | ±15% | 80.81 (-4.3%, V=0.957) | 79.37 (-6.0%, V=0.940) | 81.24 (-3.8%, V=0.962) | 86.75 (+2.8%, V=0.972) |
+| DTC Fn 0.218 total resistance | Empirical val. | 31.83 N |  | ±15% | **40.22 (+26.4%, V=0.742)** | **40.13 (+26.1%, V=0.745)** | **40.7 (+27.9%, V=0.728)** | **40.83 (+28.3%, V=0.725)** |
+| KVLCC2 Fn 0.142 total resistance | Empirical val. | 18.11 N |  | ±15% | **24.59 (+35.8%, V=0.656)** | **29.5 (+62.9%, V=0.442)** | **28.19 (+55.7%, V=0.494)** | **27.55 (+52.1%, V=0.521)** |
+| Fridsma A V/√L = 4, fixed +4° trim total resistance | Empirical val. | 11.24 N |  | ±15% | 12.78 (+13.6%, V=0.864) | 12.79 (+13.7%, V=0.864) | 12.77 (+13.6%, V=0.865) | 12.69 (+12.9%, V=0.872) |
+| R/V Athena 5365 Fn = 0.25 (wet transom) total resistance | Empirical val. | 43.66 N | ±1.82% | ±15% | 44.7 (+2.4%, V=0.976) | **33.91 (-22.3%, V=0.780)** | 44.22 (+1.3%, V=0.987) | 44.76 (+2.5%, V=0.975) |
+| R/V Athena 5365 Fn = 0.29 (wet transom) total resistance | Empirical val. | 57.94 N | ±1.82% | ±15% | 54.61 (-5.7%, V=0.943) | 51.19 (-11.7%, V=0.884) | 54.45 (-6.0%, V=0.940) | 54.98 (-5.1%, V=0.949) |
+| R/V Athena 5365 Fn = 0.36 (wet transom) total resistance | Empirical val. | 85.63 N | ±1.82% | ±15% | 79 (-7.7%, V=0.923) | 78.31 (-8.5%, V=0.915) | 79.01 (-7.7%, V=0.923) | 79.33 (-7.4%, V=0.927) |
+| R/V Athena 5365 Fn = 0.43 (transitional transom) total resistance | Empirical val. | 136.2 N | ±1.82% | ±15% | 129.1 (-5.2%, V=0.948) | 128.3 (-5.7%, V=0.943) | 128.6 (-5.5%, V=0.945) | 129.7 (-4.7%, V=0.953) |
+| R/V Athena 5365 Fn = 0.62 (dry transom) total resistance | Empirical val. | 245.5 N | ±1.82% | ±15% | 243.1 (-1.0%, V=0.990) | 242.6 (-1.2%, V=0.988) | 242.6 (-1.2%, V=0.988) | 242.7 (-1.2%, V=0.988) |
+| R/V Athena 5365 Fn = 0.72 (dry transom) total resistance | Empirical val. | 296.5 N | ±1.82% | ±15% | 293.2 (-1.1%, V=0.989) | 292.7 (-1.3%, V=0.987) | 292.6 (-1.3%, V=0.987) | 292.2 (-1.5%, V=0.985) |
+| Southampton NPL 4b Fn = 0.30 (wet transom) total resistance | Empirical val. | 1.845 N | ±1.921% | ±15% | 1.764 (-4.4%, V=0.956) | **1.43 (-22.5%, V=0.778)** | 1.612 (-12.6%, V=0.874) | 1.613 (-12.6%, V=0.875) |
+| Southampton NPL 4b Fn = 0.45 (transitional transom) total resistance | Empirical val. | 4.978 N | ±1.921% | ±15% | 5.016 (+0.8%, V=0.992) | 5.005 (+0.5%, V=0.995) | 4.988 (+0.2%, V=0.998) | 4.999 (+0.4%, V=0.996) |
+| Southampton NPL 4b Fn = 0.60 (dry transom) total resistance | Empirical val. | 7.574 N | ±1.921% | ±15% | 8.01 (+5.8%, V=0.943) | 8.005 (+5.7%, V=0.943) | 7.99 (+5.5%, V=0.945) | 8.025 (+5.9%, V=0.941) |
+| Southampton NPL 4b Fn = 0.80 (dry transom) total resistance | Empirical val. | 10.71 N | ±1.921% | ±15% | 11.25 (+5.0%, V=0.950) | 11.28 (+5.3%, V=0.947) | 11.24 (+4.9%, V=0.951) | 11.19 (+4.4%, V=0.956) |
+| DTMB 5415 Fn = 0.28 (wet transom) total resistance | Empirical val. | 45.17 N |  | ±15% | **59.9 (+32.6%, V=0.685)** | **57.45 (+27.2%, V=0.735)** | **58.79 (+30.2%, V=0.707)** | **58.38 (+29.3%, V=0.715)** |
+| DTMB 5415 Fn = 0.41 (dry transom) total resistance | Empirical val. | 148.4 N |  | ±15% | 159.4 (+7.4%, V=0.926) | 154.8 (+4.3%, V=0.957) | 157.1 (+5.9%, V=0.941) | 159.7 (+7.6%, V=0.924) |
 
 ### lit_pass2
 
 Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.839** (min 0.238, n = 50) · V_verif = 0.989 (n = 2) · E1 max ±5.315%.
+
 `python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---|
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 2° | Empirical val. | 0.155 | 0.17 |  | -8.8% | ±10% | met |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 4° | Empirical val. | 0.3099 | 0.34 |  | -8.9% | ±10% | met |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 6° | Empirical val. | 0.4644 | 0.52 |  | -10.7% | ±10% | **miss** |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 8° | Empirical val. | 0.6183 | 0.69 |  | -10.4% | ±10% | **miss** |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 10° | Empirical val. | 0.7714 | 0.87 |  | -11.3% | ±10% | **miss** |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 12° | Empirical val. | 0.9237 | 1.04 |  | -11.2% | ±10% | **miss** |
-| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 14° | Empirical val. | 1.075 | 1.2 |  | -10.4% | ±10% | **miss** |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 4° | Empirical val. | 0.9915 |  |  |  | ≥ 0.9 | met |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 8° | Empirical val. | 0.9952 |  |  |  | ≥ 0.9 | met |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 12° | Empirical val. | 0.9941 |  |  |  | ≥ 0.9 | met |
-| Molland and Turnock NACA 0020 rudder C_L at δ = 5° | Empirical val. | 0.2849 | 0.258 |  | +10.4% | ±10% | **miss** |
-| Molland and Turnock NACA 0020 rudder C_D at δ = 5° | Empirical val. | 0.02522 | 0.022 |  | +14.6% | ±15% | met |
-| Molland and Turnock NACA 0020 rudder C_L at δ = 10° | Empirical val. | 0.5671 | 0.516 |  | +9.9% | ±10% | met |
-| Molland and Turnock NACA 0020 rudder C_D at δ = 10° | Empirical val. | 0.04977 | 0.045 |  | +10.6% | ±15% | met |
-| Molland and Turnock NACA 0020 rudder C_L at δ = 15° | Empirical val. | 0.844 | 0.782 |  | +7.9% | ±10% | met |
-| Molland and Turnock NACA 0020 rudder C_D at δ = 15° | Empirical val. | 0.09032 | 0.086 |  | +5.0% | ±15% | met |
-| Molland and Turnock NACA 0020 rudder C_L at δ = 20° | Empirical val. | 1.113 | 1.001 |  | +11.2% | ±10% | **miss** |
-| Molland and Turnock NACA 0020 rudder C_D at δ = 20° | Empirical val. | 0.1464 | 0.153 |  | -4.3% | ±15% | met |
-| Ladson NACA 0012 lift slope per degree (AR 40 lattice) | Empirical val. | 0.1014 | 0.1075 |  | -5.6% | ±10% | met |
-| Glasgow SWATH 3 rest buoyancy | Code verif. |  |  |  | +1.4% | ±1% | **miss** |
-| Glasgow SWATH 1 rest buoyancy | Code verif. |  |  |  | +0.8% | ±1% | met |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: surge force | Empirical val. | -20.2 N | -16.21 | ±2.915% | +24.6% | ±15% | **miss** |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: side force | Empirical val. | -38.82 N | -66 | ±2.915% | -41.2% | ±15% | **miss** |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: yaw moment | Empirical val. | -98.01 N·m | -111.3 | ±2.915% | -11.9% | ±15% | met |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: surge force | Empirical val. | -81.53 N | -72.9 | ±2.915% | +11.8% | ±15% | met |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | Empirical val. | -139.6 N | -290.9 | ±2.915% | -52.0% | ±15% | **miss** |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: yaw moment | Empirical val. | -432.5 N·m | -591.2 | ±2.915% | -26.8% | ±15% | **miss** |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | Empirical val. | -338.3 N | -216.9 | ±2.915% | +56.0% | ±15% | **miss** |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: side force | Empirical val. | -814.3 N | -853.1 | ±2.915% | -4.5% | ±15% | met |
-| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: yaw moment | Empirical val. | -1508 N·m | -1710 | ±2.915% | -11.8% | ±15% | met |
-| DTMB 5415 free roll period, Fn = 0.138 | Empirical val. | 2.296 s | 2.299 | ±1.491% | -0.1% | ±5% | met |
-| DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels | Empirical val. | 0.02886 | 0.05281 | ±5.315% | -45.4% |  | — |
-| ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.262 | 0.6309 | ±4.301% | +100.0% | ±10% | **miss** |
-| ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.157 | 0.6961 | ±4.301% | +66.3% | ±10% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1026 | 0.074 |  | +38.7% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): trim | Empirical val. | 2.229 deg | 2.029 |  | +0.2 |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09878 | 0.108 |  | -8.5% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): trim | Empirical val. | 0.8595 deg | 3.437 |  | -2.58 |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.12 | 0.12 |  | +0.0% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): trim | Empirical val. | 0.6517 deg | 3.935 |  | -3.28 |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1518 | 0.132 |  | +15.02% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): trim | Empirical val. | 0.902 deg | 6.777 |  | -5.87 |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.166 | 0.136 |  | +22.0% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): trim | Empirical val. | 1.009 deg | 6.537 |  | -5.53 |  | — |
-| USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet) | Code verif. | 43.2 N |  |  |  |  | — |
+| Check | V&V | Measured | Reference | E1 (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 2° | Empirical val. | 0.155 | 0.17 |  | -8.8% | 0.912 | ±10% | met |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 4° | Empirical val. | 0.3099 | 0.34 |  | -8.9% | 0.912 | ±10% | met |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 6° | Empirical val. | 0.4644 | 0.52 |  | -10.7% | 0.893 | ±10% | **miss** |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 8° | Empirical val. | 0.6183 | 0.69 |  | -10.4% | 0.896 | ±10% | **miss** |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 10° | Empirical val. | 0.7714 | 0.87 |  | -11.3% | 0.887 | ±10% | **miss** |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 12° | Empirical val. | 0.9237 | 1.04 |  | -11.2% | 0.889 | ±10% | **miss** |
+| NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 14° | Empirical val. | 1.075 | 1.2 |  | -10.4% | 0.896 | ±10% | **miss** |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 4° | Empirical val. | 0.9915 |  |  |  |  | ≥ 0.9 | met |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 8° | Empirical val. | 0.9952 |  |  |  |  | ≥ 0.9 | met |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 12° | Empirical val. | 0.9941 |  |  |  |  | ≥ 0.9 | met |
+| Molland and Turnock NACA 0020 rudder C_L at δ = 5° | Empirical val. | 0.2849 | 0.258 |  | +10.4% | 0.896 | ±10% | **miss** |
+| Molland and Turnock NACA 0020 rudder C_D at δ = 5° | Empirical val. | 0.02522 | 0.022 |  | +14.6% | 0.855 | ±15% | met |
+| Molland and Turnock NACA 0020 rudder C_L at δ = 10° | Empirical val. | 0.5671 | 0.516 |  | +9.9% | 0.901 | ±10% | met |
+| Molland and Turnock NACA 0020 rudder C_D at δ = 10° | Empirical val. | 0.04977 | 0.045 |  | +10.6% | 0.894 | ±15% | met |
+| Molland and Turnock NACA 0020 rudder C_L at δ = 15° | Empirical val. | 0.844 | 0.782 |  | +7.9% | 0.921 | ±10% | met |
+| Molland and Turnock NACA 0020 rudder C_D at δ = 15° | Empirical val. | 0.09032 | 0.086 |  | +5.0% | 0.950 | ±15% | met |
+| Molland and Turnock NACA 0020 rudder C_L at δ = 20° | Empirical val. | 1.113 | 1.001 |  | +11.2% | 0.888 | ±10% | **miss** |
+| Molland and Turnock NACA 0020 rudder C_D at δ = 20° | Empirical val. | 0.1464 | 0.153 |  | -4.3% | 0.957 | ±15% | met |
+| Ladson NACA 0012 lift slope per degree (AR 40 lattice) | Empirical val. | 0.1014 | 0.1075 |  | -5.6% | 0.944 | ±10% | met |
+| Glasgow SWATH 3 rest buoyancy | Code verif. |  |  |  | +1.4% | 0.986 | ±1% | **miss** |
+| Glasgow SWATH 1 rest buoyancy | Code verif. |  |  |  | +0.8% | 0.992 | ±1% | met |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: surge force | Empirical val. | -20.2 N | -16.21 | ±2.915% | +24.6% | 0.759 | ±15% | **miss** |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: side force | Empirical val. | -38.82 N | -66 | ±2.915% | -41.2% | 0.610 | ±15% | **miss** |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.138: yaw moment | Empirical val. | -98.01 N·m | -111.3 | ±2.915% | -11.9% | 0.881 | ±15% | met |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: surge force | Empirical val. | -81.53 N | -72.9 | ±2.915% | +11.8% | 0.882 | ±15% | met |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | Empirical val. | -139.6 N | -290.9 | ±2.915% | -52.0% | 0.522 | ±15% | **miss** |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: yaw moment | Empirical val. | -432.5 N·m | -591.2 | ±2.915% | -26.8% | 0.738 | ±15% | **miss** |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | Empirical val. | -338.3 N | -216.9 | ±2.915% | +56.0% | 0.492 | ±15% | **miss** |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: side force | Empirical val. | -814.3 N | -853.1 | ±2.915% | -4.5% | 0.955 | ±15% | met |
+| SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: yaw moment | Empirical val. | -1508 N·m | -1710 | ±2.915% | -11.8% | 0.883 | ±15% | met |
+| DTMB 5415 free roll period, Fn = 0.138 | Empirical val. | 2.296 s | 2.299 | ±1.491% | -0.1% | 0.999 | ±5% | met |
+| DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels | Empirical val. | 0.02886 | 0.05281 | ±5.315% | -45.4% | 0.575 |  | — |
+| ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.262 | 0.6309 | ±4.301% | +100.0% | 0.238 | ±10% | **miss** |
+| ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20 | Empirical val. | 1.157 | 0.6961 | ±4.301% | +66.3% | 0.420 | ±10% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1026 | 0.074 |  | +38.7% | 0.631 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 1.21 (depth Froude 0.73): trim | Empirical val. | 2.229 deg | 2.029 |  | +0.2 |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09878 | 0.108 |  | -8.5% | 0.915 | ±15% | met |
+| DTMB Series 62 4667-1, Fn∇ = 1.68 (depth Froude 1.02): trim | Empirical val. | 0.8595 deg | 3.437 |  | -2.58 |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.12 | 0.12 |  | +0.0% | 1.000 | ±15% | met |
+| DTMB Series 62 4667-1, Fn∇ = 2.08 (depth Froude 1.27): trim | Empirical val. | 0.6517 deg | 3.935 |  | -3.28 |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1518 | 0.132 |  | +15.02% | 0.851 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 2.50 (depth Froude 1.52): trim | Empirical val. | 0.902 deg | 6.777 |  | -5.87 |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.166 | 0.136 |  | +22.0% | 0.783 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 2.73 (depth Froude 1.66): trim | Empirical val. | 1.009 deg | 6.537 |  | -5.53 |  |  | — |
+| USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet) | Code verif. | 43.2 N |  |  |  |  |  | — |
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | V&V | Reference | Target | SA | LES | SST | SST + PLIC |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Glasgow SWATH 3 (C1) Fn = 0.312 total resistance | Empirical val. | 5.56 N | ±15% | 6.103 (+9.8%) | 6.11 (+9.9%) | 6.053 (+8.9%) | 6.058 (+9.0%) |
-| Glasgow SWATH 3 (C1) Fn = 0.519 total resistance | Empirical val. | 18.06 N | ±15% | 16.66 (-7.8%) | 16.68 (-7.6%) | 16.53 (-8.5%) | 16.35 (-9.5%) |
-| Glasgow SWATH 1 (C5) Fn = 0.312 total resistance | Empirical val. | 11.87 N | ±15% | 13.15 (+10.8%) | 13.13 (+10.7%) | 13.01 (+9.6%) | 12.95 (+9.1%) |
-| Glasgow SWATH 1 (C5) Fn = 0.519 total resistance | Empirical val. | 16.81 N | ±15% | 14.69 (-12.6%) | 14.46 (-14.0%) | 14.33 (-14.7%) | 14.38 (-14.4%) |
+| Glasgow SWATH 3 (C1) Fn = 0.312 total resistance | Empirical val. | 5.56 N | ±15% | 6.103 (+9.8%, V=0.903) | 6.11 (+9.9%, V=0.901) | 6.053 (+8.9%, V=0.912) | 6.058 (+9.0%, V=0.911) |
+| Glasgow SWATH 3 (C1) Fn = 0.519 total resistance | Empirical val. | 18.06 N | ±15% | 16.66 (-7.8%, V=0.922) | 16.68 (-7.6%, V=0.924) | 16.53 (-8.5%, V=0.915) | 16.35 (-9.5%, V=0.906) |
+| Glasgow SWATH 1 (C5) Fn = 0.312 total resistance | Empirical val. | 11.87 N | ±15% | 13.15 (+10.8%, V=0.892) | 13.13 (+10.7%, V=0.893) | 13.01 (+9.6%, V=0.904) | 12.95 (+9.1%, V=0.909) |
+| Glasgow SWATH 1 (C5) Fn = 0.519 total resistance | Empirical val. | 16.81 N | ±15% | 14.69 (-12.6%, V=0.875) | 14.46 (-14.0%, V=0.861) | 14.33 (-14.7%, V=0.854) | 14.38 (-14.4%, V=0.857) |
 
 ### stretched_grid
 
 Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep water. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.870** (min 0.684, n = 14) · V_verif = 1.000 (n = 1).
+
 `python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json`
 
-| Check | V&V | Measured | Reference | Error | Target |  |
-|---|---|---:|---:|---:|---:|---|
-| DARPA SUBOFF AFF-1 rest buoyancy, stretched grid | Code verif. | 6862 N | 6859 | +0.0% | ±1% | met |
-| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09818 | 0.074 | +32.7% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): trim (no deep-water reference on file) | Code verif. | 0.8734 deg |  |  |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1206 | 0.108 | +11.7% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): trim (no deep-water reference on file) | Code verif. | 1.521 deg |  |  |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1373 | 0.12 | +14.4% | ±15% | met |
-| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): trim (no deep-water reference on file) | Code verif. | 1.852 deg |  |  |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1619 | 0.132 | +22.6% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): trim (no deep-water reference on file) | Code verif. | 1.855 deg |  |  |  | — |
-| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1788 | 0.136 | +31.5% | ±15% | **miss** |
-| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): trim (no deep-water reference on file) | Code verif. | 1.843 deg |  |  |  | — |
+| Check | V&V | Measured | Reference | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---|
+| DARPA SUBOFF AFF-1 rest buoyancy, stretched grid | Code verif. | 6862 N | 6859 | +0.0% | 1.000 | ±1% | met |
+| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.09818 | 0.074 | +32.7% | 0.684 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 1.21, stretched grid (depth Froude 0.21): trim (no deep-water reference on file) | Code verif. | 0.8734 deg |  |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1206 | 0.108 | +11.7% | 0.884 | ±15% | met |
+| DTMB Series 62 4667-1, Fn∇ = 1.68, stretched grid (depth Froude 0.29): trim (no deep-water reference on file) | Code verif. | 1.521 deg |  |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1373 | 0.12 | +14.4% | 0.857 | ±15% | met |
+| DTMB Series 62 4667-1, Fn∇ = 2.08, stretched grid (depth Froude 0.36): trim (no deep-water reference on file) | Code verif. | 1.852 deg |  |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1619 | 0.132 | +22.6% | 0.777 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 2.50, stretched grid (depth Froude 0.44): trim (no deep-water reference on file) | Code verif. | 1.855 deg |  |  |  |  | — |
+| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): R/Δ vs deep-water Clement and Blount | Empirical val. | 0.1788 | 0.136 | +31.5% | 0.695 | ±15% | **miss** |
+| DTMB Series 62 4667-1, Fn∇ = 2.73, stretched grid (depth Froude 0.47): trim (no deep-water reference on file) | Code verif. | 1.843 deg |  |  |  |  | — |
 
-One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.
+One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
 
 | Case | V&V | Reference | Target | SA | LES | SST |
 |---|---|---:|---:|---:|---:|---:|
-| DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase, stretched grid) | Empirical val. | 87.4 N | ±15% | 96.89 (+10.9%) | 96.87 (+10.8%) | 95.61 (+9.4%) |
-| DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase, stretched grid) | Empirical val. | 332.9 N | ±15% | 350.6 (+5.3%) | 350 (+5.1%) | 345.6 (+3.8%) |
-| DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase, stretched grid) | Empirical val. | 697 N | ±15% | 764.1 (+9.6%) | 762.2 (+9.4%) | 752.5 (+8.0%) |
+| DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase, stretched grid) | Empirical val. | 87.4 N | ±15% | 96.89 (+10.9%, V=0.892) | 96.87 (+10.8%, V=0.892) | 95.61 (+9.4%, V=0.906) |
+| DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase, stretched grid) | Empirical val. | 332.9 N | ±15% | 350.6 (+5.3%, V=0.947) | 350 (+5.1%, V=0.949) | 345.6 (+3.8%, V=0.962) |
+| DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase, stretched grid) | Empirical val. | 697 N | ±15% | 764.1 (+9.6%, V=0.904) | 762.2 (+9.4%, V=0.907) | 752.5 (+8.0%, V=0.921) |
 
 ### local_fields
 
 Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits. *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.901** (min 0.792, n = 5).
+
 `python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json`
 
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST) | 0.1862 |  |  | ≤ 0.2 | met |
-| DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST) | 0.9958 |  |  | ≥ 0.85 | met |
-| DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law) | 0.002736 | 0.002594 | +5.5% | ±25% | met |
-| DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17 | 0.2573 |  |  | ≤ 0.25 | **miss** |
-| DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v) | 0.8443 |  |  |  | — |
-| DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ | 2.94 | 2.858 | +2.9% |  | — |
-| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.09485 |  |  | ≤ 0.2 | met |
-| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.9387 |  |  | ≥ 0.85 | met |
-| 2D NACA 0012 pressure drag C_D,p at α = 0° (32% of total C_D) | 0.00321 |  |  |  | — |
-| 2D NACA 0012 viscous friction drag C_D,v at α = 0° (68% of total C_D) | 0.00677 |  |  |  | — |
-| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.7142 |  |  | ≤ 0.2 | **miss** |
-| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.8067 |  |  | ≥ 0.85 | **miss** |
-| 2D NACA 0012 pressure drag C_D,p at α = 10° (92% of total C_D) | 0.04891 |  |  |  | — |
-| 2D NACA 0012 viscous friction drag C_D,v at α = 10° (8% of total C_D) | 0.00442 |  |  |  | — |
-| Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = 131, r > 1.15 R_p) | 0.09144 |  |  | ≤ 0.15 | met |
-| Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = 131) | 0.9499 |  |  | ≥ 0.7 | met |
-| Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = 46) | 0.7635 | 0.6307 | +21.1% | ±15% | **miss** |
-| Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825 | 0.8255 | 0.704 | +17.3% |  | — |
-| Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T) | 1.292 |  |  |  | — |
-| Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T) | 2.864 | 2.77 | +3.4% |  | — |
+| Check | Measured | Reference | Error | V | Target |  |
+|---|---:|---:|---:|---:|---:|---|
+| DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST) | 0.1862 |  |  |  | ≤ 0.2 | met |
+| DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST) | 0.9958 |  |  |  | ≥ 0.85 | met |
+| DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law) | 0.002736 | 0.002594 | +5.5% | 0.945 | ±25% | met |
+| DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17 | 0.2573 |  |  |  | ≤ 0.25 | **miss** |
+| DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v) | 0.8443 |  |  |  |  | — |
+| DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ | 2.94 | 2.858 | +2.9% | 0.971 |  | — |
+| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.09485 |  |  |  | ≤ 0.2 | met |
+| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.9387 |  |  |  | ≥ 0.85 | met |
+| 2D NACA 0012 pressure drag C_D,p at α = 0° (32% of total C_D) | 0.00321 |  |  |  |  | — |
+| 2D NACA 0012 viscous friction drag C_D,v at α = 0° (68% of total C_D) | 0.00677 |  |  |  |  | — |
+| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.7142 |  |  |  | ≤ 0.2 | **miss** |
+| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.8067 |  |  |  | ≥ 0.85 | **miss** |
+| 2D NACA 0012 pressure drag C_D,p at α = 10° (92% of total C_D) | 0.04891 |  |  |  |  | — |
+| 2D NACA 0012 viscous friction drag C_D,v at α = 10° (8% of total C_D) | 0.00442 |  |  |  |  | — |
+| Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = 131, r > 1.15 R_p) | 0.09144 |  |  |  | ≤ 0.15 | met |
+| Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = 131) | 0.9499 |  |  |  | ≥ 0.7 | met |
+| Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = 46) | 0.7635 | 0.6307 | +21.1% | 0.792 | ±15% | **miss** |
+| Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825 | 0.8255 | 0.704 | +17.3% | 0.829 |  | — |
+| Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T) | 1.292 |  |  |  |  | — |
+| Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T) | 2.864 | 2.77 | +3.4% | 0.966 |  | — |
 
 ### journee
 
@@ -1089,23 +1117,27 @@ Hydrostatics, roll decay and coarse Wigley IV sweep vs strip theory. *(Primary c
 
 JONSWAP head sea, 60 s. *(Primary category: **Code verification**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V = **0.966** (min 0.966, n = 1).
+
 `python3 scripts/run_seakeeping_irregular.py --tank head`
 
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| Head-sea tank: midship H_s / target H_s | 0.9656 | 1 | -3.4% | ±5% | met |
+| Check | Measured | Reference | Error | V | Target |  |
+|---|---:|---:|---:|---:|---:|---|
+| Head-sea tank: midship H_s / target H_s | 0.9656 | 1 | -3.4% | 0.966 | ±5% | met |
 
 ### irregular_basin
 
 JONSWAP oblique and short-crested seas, 4-wall basin. *(Primary category: **Code verification**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V = **0.962** (min 0.957, n = 3).
+
 `python3 scripts/run_seakeeping_irregular.py --tank basin`
 
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| long_180: midship H_s / target H_s | 0.9656 | 1 | -3.4% | ±5% | met |
-| long_135: midship H_s / target H_s | 0.957 | 1 | -4.3% | ±5% | met |
-| short_135: midship H_s / target H_s | 0.9628 | 1 | -3.7% | ±5% | met |
+| Check | Measured | Reference | Error | V | Target |  |
+|---|---:|---:|---:|---:|---:|---|
+| long_180: midship H_s / target H_s | 0.9656 | 1 | -3.4% | 0.966 | ±5% | met |
+| long_135: midship H_s / target H_s | 0.957 | 1 | -4.3% | 0.957 | ±5% | met |
+| short_135: midship H_s / target H_s | 0.9628 | 1 | -3.7% | 0.963 | ±5% | met |
 
 ### seakeeping_6dof
 
@@ -1177,51 +1209,55 @@ Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency 
 
 Formal 3-grid solution verification (p~, mixed extrapolation, Roache GCI E4, iterative & temporal sensitivity). *(Primary category: **Solution verification**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V = **0.984** (min 0.966, n = 5) · E4 max ±13.19%.
+
 `python3 scripts/validate_solution_verification.py --backend c --json-out validation/results/scorecard/raw/solution_verification.json`
 
-| Check | Measured | Reference | Error | Target | E4 bound |  |
-|---|---:|---:|---:|---:|---:|---|
-| lam_hullwave sphere dipole integral I_z (h = 0.015 m) | 0.04174 | 0.04189 | -0.3% | ±2% | GCI ±0.8521% | met |
-| lam_hullwave sphere dipole I_z 3-grid observed order p~ | 2.413 |  |  | ≥ 1.5 |  | met |
-| lam_hullwave cut-cell Laplace L2 error (h = 0.015 m) | 0.001966 |  |  | ≤ 0.01 | GCI ±0.002206 | met |
-| lam_hullwave cut-cell Laplace L2 3-grid observed order p~ | 2.316 |  |  | ≥ 1.5 |  | met |
-| lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8) | 3.89e-08 |  |  | ≤ 0.0001 |  | met |
-| lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS | 0.1236 | 0.1239 | -0.2% | ±2% | GCI ±0.4086% | met |
-| lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3) | 2.141 |  |  | ≥ 1.5 |  | met |
-| lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS | 0.5526 | 0.5687 | -2.8% | ±5% | GCI ±13.19% | met |
-| lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3) | 1.347 |  |  | ≥ 1 |  | met |
-| lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.012 | 1 | +1.2% | ±5% | GCI ±10.86% | met |
-| lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.1086 |  |  | ≤ 0.15 |  | met |
-| lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.05085 |  |  | ≤ 0.15 |  | met |
-| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  | ≤ 0.02 |  | met |
-| lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001184 |  |  | ≤ 0.02 |  | met |
-| lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.23e-05 |  |  | ≤ 0.0001 |  | met |
-| lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9662 | 1 | -3.4% | ±5% | GCI ±3.667% | met |
-| lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03667 |  |  | ≤ 0.15 |  | met |
-| lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.05041 |  |  | ≤ 0.15 |  | met |
-| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  | ≤ 0.02 |  | met |
-| lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000928 |  |  | ≤ 0.02 |  | met |
-| lam_seakeeping max VOF volume drift across grids & sensitivity runs | 4.63e-05 |  |  | ≤ 0.0001 |  | met |
+| Check | Measured | Reference | Error | V | Target | E4 bound |  |
+|---|---:|---:|---:|---:|---:|---:|---|
+| lam_hullwave sphere dipole integral I_z (h = 0.015 m) | 0.04174 | 0.04189 | -0.3% | 0.997 | ±2% | GCI ±0.8521% | met |
+| lam_hullwave sphere dipole I_z 3-grid observed order p~ | 2.413 |  |  |  | ≥ 1.5 |  | met |
+| lam_hullwave cut-cell Laplace L2 error (h = 0.015 m) | 0.001966 |  |  |  | ≤ 0.01 | GCI ±0.002206 | met |
+| lam_hullwave cut-cell Laplace L2 3-grid observed order p~ | 2.316 |  |  |  | ≥ 1.5 |  | met |
+| lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8) | 3.89e-08 |  |  |  | ≤ 0.0001 |  | met |
+| lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS | 0.1236 | 0.1239 | -0.2% | 0.998 | ±2% | GCI ±0.4086% | met |
+| lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3) | 2.141 |  |  |  | ≥ 1.5 |  | met |
+| lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS | 0.5526 | 0.5687 | -2.8% | 0.972 | ±5% | GCI ±13.19% | met |
+| lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3) | 1.347 |  |  |  | ≥ 1 |  | met |
+| lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.012 | 1 | +1.2% | 0.988 | ±5% | GCI ±10.86% | met |
+| lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.1086 |  |  |  | ≤ 0.15 |  | met |
+| lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.05085 |  |  |  | ≤ 0.15 |  | met |
+| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  |  | ≤ 0.02 |  | met |
+| lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001184 |  |  |  | ≤ 0.02 |  | met |
+| lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.23e-05 |  |  |  | ≤ 0.0001 |  | met |
+| lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9662 | 1 | -3.4% | 0.966 | ±5% | GCI ±3.667% | met |
+| lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03667 |  |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.05041 |  |  |  | ≤ 0.15 |  | met |
+| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000928 |  |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping max VOF volume drift across grids & sensitivity runs | 4.63e-05 |  |  |  | ≤ 0.0001 |  | met |
 
 ### uq_ensemble
 
 Input UQ LHS ensembles & @grad sensitivity ranking against E1 (JBC self-propulsion, Journée Wigley IV strip). *(Primary category: **Empirical validation**)*
 
+Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.815** (min 0.543, n = 5) · E1 max ±10%.
+
 `python3 scripts/vv_uq_ensemble.py --backend metal --samples 64 --json-out validation/results/scorecard/raw/uq_ensemble.json`
 
-| Check | V&V | Measured | Reference | E1 (±) | UQ (±) | Error | Target |  |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| JBC Case 1.5a self-propulsion @grad VJP vs central-FD sensitivity parity | Code verif. | 3.98e-10 |  |  |  |  | ≤ 0.0001 | met |
-| JBC Case 1.5a LHS ensemble Metal GPU vs C99 parity | Code verif. | 5.29e-13 |  |  |  |  | ≤ 1e-08 | met |
-| JBC Case 1.5a LHS ensemble mean shaft speed n_SP | Empirical val. | 7.837 rps | 7.8 | ±0.943% | ±1.397% | +0.5% | ±15% | met |
-| JBC Case 1.5a n_rps standardized discrepancy \|E\| / U_val (ASME V&V 20) | Empirical val. | 0.279 |  |  |  |  | ≤ 1 | met |
-| JBC Case 1.5a LHS ensemble mean thrust coefficient K_T | Empirical val. | 0.2178 | 0.217 | ±1.803% | ±2.107% | +0.3% | ±15% | met |
-| JBC Case 1.5a kt standardized discrepancy \|E\| / U_val (ASME V&V 20) | Empirical val. | 0.1247 |  |  |  |  | ≤ 1 | met |
-| Journée Wigley IV strip-theory chained @grad VJP vs central-FD parity | Code verif. | 1.71e-09 |  |  |  |  | ≤ 0.0001 | met |
-| Journée Wigley IV LHS ensemble Metal GPU vs C99 parity | Code verif. | 2.33e-10 |  |  |  |  | ≤ 1e-08 | met |
-| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean heave RAO | Empirical val. | 0.7927 | 0.89 | ±3.905% | ±2.746% | -10.9% | ±10% | **miss** |
-| Journée Wigley IV heave_rao standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 2.291 |  |  |  |  |  | — |
-| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean pitch RAO | Empirical val. | 0.8881 | 1.4 | ±3.905% | ±1.486% | -36.6% | ±10% | **miss** |
-| Journée Wigley IV pitch_rao standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 8.752 |  |  |  |  |  | — |
-| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean σ_aw | Empirical val. | 3.035 | 6 | ±10% | ±8.261% | -49.4% | ±20% | **miss** |
-| Journée Wigley IV sigma_aw standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 3.81 |  |  |  |  |  | — |
+| Check | V&V | Measured | Reference | E1 (±) | UQ (±) | Error | V | Target |  |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| JBC Case 1.5a self-propulsion @grad VJP vs central-FD sensitivity parity | Code verif. | 3.98e-10 |  |  |  |  |  | ≤ 0.0001 | met |
+| JBC Case 1.5a LHS ensemble Metal GPU vs C99 parity | Code verif. | 5.29e-13 |  |  |  |  |  | ≤ 1e-08 | met |
+| JBC Case 1.5a LHS ensemble mean shaft speed n_SP | Empirical val. | 7.837 rps | 7.8 | ±0.943% | ±1.397% | +0.5% | 0.995 | ±15% | met |
+| JBC Case 1.5a n_rps standardized discrepancy \|E\| / U_val (ASME V&V 20) | Empirical val. | 0.279 |  |  |  |  |  | ≤ 1 | met |
+| JBC Case 1.5a LHS ensemble mean thrust coefficient K_T | Empirical val. | 0.2178 | 0.217 | ±1.803% | ±2.107% | +0.3% | 0.997 | ±15% | met |
+| JBC Case 1.5a kt standardized discrepancy \|E\| / U_val (ASME V&V 20) | Empirical val. | 0.1247 |  |  |  |  |  | ≤ 1 | met |
+| Journée Wigley IV strip-theory chained @grad VJP vs central-FD parity | Code verif. | 1.71e-09 |  |  |  |  |  | ≤ 0.0001 | met |
+| Journée Wigley IV LHS ensemble Metal GPU vs C99 parity | Code verif. | 2.33e-10 |  |  |  |  |  | ≤ 1e-08 | met |
+| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean heave RAO | Empirical val. | 0.7927 | 0.89 | ±3.905% | ±2.746% | -10.9% | 0.891 | ±10% | **miss** |
+| Journée Wigley IV heave_rao standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 2.291 |  |  |  |  |  |  | — |
+| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean pitch RAO | Empirical val. | 0.8881 | 1.4 | ±3.905% | ±1.486% | -36.6% | 0.650 | ±10% | **miss** |
+| Journée Wigley IV pitch_rao standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 8.752 |  |  |  |  |  |  | — |
+| Journée Wigley IV (λ/L = 1.25) LHS ensemble mean σ_aw | Empirical val. | 3.035 | 6 | ±10% | ±8.261% | -49.4% | 0.543 | ±20% | **miss** |
+| Journée Wigley IV sigma_aw standardized discrepancy \|E\| / U_val (model-form E2 diagnostic) | Empirical val. | 3.81 |  |  |  |  |  |  | — |

@@ -1,5 +1,5 @@
 {
- "schema": 6,
+ "schema": 7,
  "summary": {
   "targets": {
    "efd": {
@@ -503,6 +503,94 @@
       "total": 68
      }
     }
+   },
+   "v_metric": {
+    "mean": 0.784415,
+    "n": 406,
+    "by_split": {
+     "blind_validation": {
+      "mean": 0.799512,
+      "n": 176
+     },
+     "calibration_dev": {
+      "mean": 0.772863,
+      "n": 230
+     }
+    },
+    "by_solver": {
+     "hydro": {
+      "mean": 0.969627,
+      "n": 6,
+      "blind": {
+       "mean": 0.969627,
+       "n": 6
+      },
+      "calibration": {
+       "mean": null,
+       "n": 0
+      }
+     },
+     "hullwave": {
+      "mean": 0.804376,
+      "n": 144,
+      "blind": {
+       "mean": 0.774284,
+       "n": 44
+      },
+      "calibration": {
+       "mean": 0.817616,
+       "n": 100
+      }
+     },
+     "prop": {
+      "mean": 0.995843,
+      "n": 4,
+      "blind": {
+       "mean": 0.995843,
+       "n": 4
+      },
+      "calibration": {
+       "mean": null,
+       "n": 0
+      }
+     },
+     "strip": {
+      "mean": 0.738193,
+      "n": 30,
+      "blind": {
+       "mean": 0.738193,
+       "n": 30
+      },
+      "calibration": {
+       "mean": null,
+       "n": 0
+      }
+     },
+     "interfoam": {
+      "mean": 0.771682,
+      "n": 164,
+      "blind": {
+       "mean": 0.840098,
+       "n": 51
+      },
+      "calibration": {
+       "mean": 0.740804,
+       "n": 113
+      }
+     },
+     "seakeeping": {
+      "mean": 0.761029,
+      "n": 58,
+      "blind": {
+       "mean": 0.776921,
+       "n": 41
+      },
+      "calibration": {
+       "mean": 0.722701,
+       "n": 17
+      }
+     }
+    }
    }
   },
   "suites": {
@@ -643,7 +731,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.974845
     },
     {
      "id": "hydro.s175.vol",
@@ -659,7 +748,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hydro",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.976565
     },
     {
      "id": "hydro.fridsma_a.vol",
@@ -678,7 +768,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.955556
     },
     {
      "id": "hydro.dsyhs01.vol",
@@ -697,7 +788,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.977702
     },
     {
      "id": "hydro.dsyhs01.lcb",
@@ -780,7 +872,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.970663
     },
     {
      "id": "hydro.dsyhs16.lcb",
@@ -863,7 +956,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.969006
     },
     {
      "id": "hydro.dsyhs19.lcb",
@@ -946,7 +1040,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.969991
     },
     {
      "id": "hydro.dsyhs20.lcb",
@@ -1124,7 +1219,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.894728
     },
     {
      "id": "hullwave.series60.sink.fn0250",
@@ -1173,7 +1269,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.930081
     },
     {
      "id": "hullwave.series60.sink.fn0280",
@@ -1222,7 +1319,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.952062
     },
     {
      "id": "hullwave.series60.sink.fn0316",
@@ -1271,7 +1369,8 @@
      "val_split": "blind_validation",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.953781
     },
     {
      "id": "hullwave.series60.sink.fn0340",
@@ -1317,7 +1416,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.536824
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0350",
@@ -1332,7 +1432,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.999994
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0400",
@@ -1347,7 +1448,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.972107
     },
     {
      "id": "hullwave.dsyhs01.rw.fn0450",
@@ -1362,7 +1464,8 @@
      "solver": "hullwave",
      "val_split": "blind_validation",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.884233
     },
     {
      "id": "hullwave.jbc.profile_r",
@@ -1398,7 +1501,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.916039
     },
     {
      "id": "hullwave.athena.trim.fn0140",
@@ -1415,7 +1519,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.990967
     },
     {
      "id": "hullwave.athena.rt.fn0210",
@@ -1435,7 +1540,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.968587
     },
     {
      "id": "hullwave.athena.trim.fn0210",
@@ -1452,7 +1558,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.862624
     },
     {
      "id": "hullwave.athena.rt.fn0250",
@@ -1472,7 +1579,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.986687
     },
     {
      "id": "hullwave.athena.trim.fn0250",
@@ -1489,7 +1597,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.759178
     },
     {
      "id": "hullwave.athena.rt.fn0290",
@@ -1509,7 +1618,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.934052
     },
     {
      "id": "hullwave.athena.trim.fn0290",
@@ -1526,7 +1636,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.443653
     },
     {
      "id": "hullwave.athena.rt.fn0360",
@@ -1546,7 +1657,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.994003
     },
     {
      "id": "hullwave.athena.trim.fn0360",
@@ -1563,7 +1675,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.468754
     },
     {
      "id": "hullwave.athena.rt.fn0430",
@@ -1583,7 +1696,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.921692
     },
     {
      "id": "hullwave.athena.trim.fn0430",
@@ -1600,7 +1714,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.334365
     },
     {
      "id": "hullwave.athena.rt.fn0530",
@@ -1620,7 +1735,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.948277
     },
     {
      "id": "hullwave.athena.trim.fn0530",
@@ -1637,7 +1753,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.579492
     },
     {
      "id": "hullwave.athena.rt.fn0620",
@@ -1657,7 +1774,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.984564
     },
     {
      "id": "hullwave.athena.trim.fn0620",
@@ -1674,7 +1792,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.687674
     },
     {
      "id": "hullwave.athena.rt.fn0720",
@@ -1694,7 +1813,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.981313
     },
     {
      "id": "hullwave.athena.trim.fn0720",
@@ -1711,7 +1831,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.704007
     },
     {
      "id": "hullwave.athena.rt.fn0830",
@@ -1731,7 +1852,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.968586
     },
     {
      "id": "hullwave.athena.trim.fn0830",
@@ -1748,7 +1870,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.605956
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0280",
@@ -1766,7 +1889,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.951512
     },
     {
      "id": "hullwave.dtmb5415.ct.fn0410",
@@ -1784,7 +1908,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.983966
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0300",
@@ -1803,7 +1928,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.879716
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0300",
@@ -1820,7 +1946,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.926687
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0300",
@@ -1837,7 +1964,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.820438
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0450",
@@ -1856,7 +1984,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.986387
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0450",
@@ -1873,7 +2002,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.950007
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0450",
@@ -1890,7 +2020,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.750849
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0500",
@@ -1909,7 +2040,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.940407
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0500",
@@ -1926,7 +2058,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.820474
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0500",
@@ -1943,7 +2076,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.777191
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0600",
@@ -1962,7 +2096,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.956631
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0600",
@@ -1979,7 +2114,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.765816
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0600",
@@ -1996,7 +2132,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.812277
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.ct.fn0800",
@@ -2015,7 +2152,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.931214
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.sink.fn0800",
@@ -2032,7 +2170,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.374054
     },
     {
      "id": "hullwave.npl4b_cat.s0p2.trim.fn0800",
@@ -2049,7 +2188,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.917291
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0300",
@@ -2068,7 +2208,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.907105
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0300",
@@ -2085,7 +2226,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.888823
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0300",
@@ -2102,7 +2244,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.493032
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0450",
@@ -2121,7 +2264,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.903277
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0450",
@@ -2138,7 +2282,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.90654
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0450",
@@ -2155,7 +2300,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.644901
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0500",
@@ -2174,7 +2320,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.894003
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0500",
@@ -2191,7 +2338,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.885674
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0500",
@@ -2208,7 +2356,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.598794
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0600",
@@ -2227,7 +2376,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.999693
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0600",
@@ -2244,7 +2394,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.758649
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0600",
@@ -2261,7 +2412,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.721247
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.ct.fn0800",
@@ -2280,7 +2432,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.96531
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.sink.fn0800",
@@ -2297,7 +2450,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.858487
     },
     {
      "id": "hullwave.npl4b_cat.s0p3.trim.fn0800",
@@ -2314,7 +2468,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.785992
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0300",
@@ -2333,7 +2488,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.933849
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0300",
@@ -2350,7 +2506,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.745335
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0300",
@@ -2367,7 +2524,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.156591
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0450",
@@ -2386,7 +2544,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.91227
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0450",
@@ -2403,7 +2562,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.895715
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0450",
@@ -2420,7 +2580,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.701466
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0500",
@@ -2439,7 +2600,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.906494
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0500",
@@ -2456,7 +2618,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.899467
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0500",
@@ -2473,7 +2636,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.701698
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0600",
@@ -2492,7 +2656,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.99531
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0600",
@@ -2509,7 +2674,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.754757
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0600",
@@ -2526,7 +2692,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.917832
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.ct.fn0800",
@@ -2545,7 +2712,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.998239
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.sink.fn0800",
@@ -2562,7 +2730,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.0347914
     },
     {
      "id": "hullwave.npl4b_cat.s0p4.trim.fn0800",
@@ -2579,7 +2748,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.882177
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0300",
@@ -2598,7 +2768,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.917877
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0300",
@@ -2615,7 +2786,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.842437
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0300",
@@ -2632,7 +2804,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.665098
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0450",
@@ -2651,7 +2824,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.917837
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0450",
@@ -2668,7 +2842,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.908066
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0450",
@@ -2685,7 +2860,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.689193
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0500",
@@ -2704,7 +2880,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.917266
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0500",
@@ -2721,7 +2898,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.865188
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0500",
@@ -2738,7 +2916,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.688373
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0600",
@@ -2757,7 +2936,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.996723
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0600",
@@ -2774,7 +2954,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.802605
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0600",
@@ -2791,7 +2972,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.868756
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.ct.fn0800",
@@ -2810,7 +2992,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.983263
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.sink.fn0800",
@@ -2827,7 +3010,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.0258948
     },
     {
      "id": "hullwave.npl4b_cat.s0p5.trim.fn0800",
@@ -2844,9 +3028,21 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.836913
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 97,
+    "v_mean": 0.825531,
+    "v_min": 0.0258948,
+    "n_emp_v": 96,
+    "v_emp_mean": 0.823958,
+    "v_emp_min": 0.0258948,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.976565,
+    "e1_max_rel": 0.01921
+   }
   },
   {
    "id": "hummingbird",
@@ -2913,7 +3109,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.999964
     },
     {
      "id": "hb3b.w6_m2.rt",
@@ -2926,7 +3123,8 @@
      "reference": 374.792,
      "error": 0.159229,
      "units": "N",
-     "solver": "hullwave"
+     "solver": "hullwave",
+     "v_metric": 0.842103
     },
     {
      "id": "hb3b.w6_free.rt",
@@ -2942,7 +3140,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.917849
     },
     {
      "id": "hb3b.w6_free.pitch",
@@ -2971,7 +3170,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.943234
     },
     {
      "id": "hb3b.w6_lcg2589.pitch",
@@ -3000,7 +3200,8 @@
      "units": "N",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.934509
     },
     {
      "id": "hb3b.w6_fwd_t400.pitch",
@@ -3029,7 +3230,8 @@
      "units": "N",
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.994011
     },
     {
      "id": "hb5.fx.sa",
@@ -3046,7 +3248,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.988396
     },
     {
      "id": "hb5.fx.les",
@@ -3063,7 +3266,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.98323
     },
     {
      "id": "hb7.calm_pitch",
@@ -3091,7 +3295,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.945525
     },
     {
      "id": "hb7.pitch_rao",
@@ -3106,7 +3311,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.991312
     },
     {
      "id": "hb7.added_res",
@@ -3122,7 +3328,8 @@
      "units": "N",
      "target_source": "scorecard_targets.added_resistance_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.789957
     },
     {
      "id": "hb8.trim_slope",
@@ -3135,7 +3342,8 @@
      "reference": 2.683,
      "error": 0.0768317,
      "units": "deg/m",
-     "solver": "seakeeping"
+     "solver": "seakeeping",
+     "v_metric": 0.923319
     },
     {
      "id": "hb8.wv_foil_x075_t13.pitch",
@@ -3151,7 +3359,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.626452
     },
     {
      "id": "hb8.wv_foil_x075_t13.heave",
@@ -3167,7 +3376,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.839177
     },
     {
      "id": "hb8.wv_foil_x100_t13.pitch",
@@ -3183,7 +3393,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.83107
     },
     {
      "id": "hb8.wv_foil_x100_t13.heave",
@@ -3199,7 +3410,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.824124
     },
     {
      "id": "hb8.wv_foil_x125_t13.pitch",
@@ -3215,7 +3427,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.950152
     },
     {
      "id": "hb8.wv_foil_x125_t13.heave",
@@ -3231,7 +3444,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.796831
     },
     {
      "id": "hb8.wv_foil_x100_k086.pitch",
@@ -3247,7 +3461,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.830557
     },
     {
      "id": "hb8.wv_foil_x100_k086.heave",
@@ -3263,7 +3478,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.779914
     },
     {
      "id": "hb8.wv_foil_x100_fa30.pitch",
@@ -3279,7 +3495,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.911582
     },
     {
      "id": "hb8.wv_foil_x100_fa30.heave",
@@ -3295,7 +3512,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.780485
     },
     {
      "id": "hb8.wv_foil_x100_fa60.pitch",
@@ -3311,7 +3529,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.964197
     },
     {
      "id": "hb8.wv_foil_x100_fa60.heave",
@@ -3327,7 +3546,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.742764
     },
     {
      "id": "hb8.wv_foil_x100_U10.pitch",
@@ -3343,7 +3563,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.858473
     },
     {
      "id": "hb8.wv_foil_x100_U10.heave",
@@ -3359,7 +3580,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.988379
     },
     {
      "id": "hb8.wv_foil_x100_U10_l065.pitch",
@@ -3375,7 +3597,8 @@
      "units": "deg",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.843049
     },
     {
      "id": "hb8.wv_foil_x100_U10_l065.heave",
@@ -3391,7 +3614,8 @@
      "units": "mm",
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.794729
     },
     {
      "id": "hb9.lift_slope.les",
@@ -3408,7 +3632,8 @@
      "variant": "LES",
      "target_source": "scorecard_targets.lift_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.934258
     },
     {
      "id": "hb9.lift_slope.sa",
@@ -3425,9 +3650,17 @@
      "variant": "SA",
      "target_source": "scorecard_targets.lift_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.992671
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 30,
+    "v_mean": 0.884742,
+    "v_min": 0.626452,
+    "n_verif_v": 30,
+    "v_verif_mean": 0.884742
+   }
   },
   {
    "id": "hullwave_m1",
@@ -3579,7 +3812,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.995991
     },
     {
      "id": "hyd.half_sphere.vol",
@@ -3595,7 +3829,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.995991
     },
     {
      "id": "hyd.wigley.vol",
@@ -3611,7 +3846,8 @@
      "units": "m³",
      "target_source": "scorecard_targets.hydrostatics_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.998508
     },
     {
      "id": "sphere.a33",
@@ -3627,7 +3863,8 @@
      "units": "kg",
      "target_source": "validate_hullwave_surface.py test_6_3",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.964132
     },
     {
      "id": "wigley.captive.cw.fn0250",
@@ -3646,7 +3883,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.674384
     },
     {
      "id": "wigley.captive.cw.fn0316",
@@ -3665,7 +3903,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.868372
     },
     {
      "id": "wigley.captive.cw.fn0408",
@@ -3684,7 +3923,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.872367
     },
     {
      "id": "wigley_iv.l1p25.heave",
@@ -3699,7 +3939,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.943315
     },
     {
      "id": "wigley_iv.l1p25.pitch",
@@ -3714,7 +3955,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.motion_rao_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.934155
     },
     {
      "id": "npl4b.ct.fn0200",
@@ -3733,7 +3975,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.945176
     },
     {
      "id": "npl4b.ct.fn0250",
@@ -3752,7 +3995,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.931396
     },
     {
      "id": "npl4b.ct.fn0300",
@@ -3771,7 +4015,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.969594
     },
     {
      "id": "npl4b.trim.fn0300",
@@ -3788,7 +4033,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.0521634
     },
     {
      "id": "npl4b.ct.fn0350",
@@ -3807,7 +4053,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.980497
     },
     {
      "id": "npl4b.ct.fn0400",
@@ -3826,7 +4073,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.967936
     },
     {
      "id": "npl4b.ct.fn0450",
@@ -3845,7 +4093,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.931023
     },
     {
      "id": "npl4b.trim.fn0450",
@@ -3862,7 +4111,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.94395
     },
     {
      "id": "npl4b.ct.fn0500",
@@ -3881,7 +4131,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.934716
     },
     {
      "id": "npl4b.trim.fn0500",
@@ -3898,7 +4149,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.805524
     },
     {
      "id": "npl4b.ct.fn0600",
@@ -3917,7 +4169,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.949928
     },
     {
      "id": "npl4b.trim.fn0600",
@@ -3934,7 +4187,8 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.900208
     },
     {
      "id": "npl4b.ct.fn0800",
@@ -3953,7 +4207,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.926466
     },
     {
      "id": "npl4b.trim.fn0800",
@@ -3970,9 +4225,21 @@
      "solver": "hullwave",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.958549
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 23,
+    "v_mean": 0.888884,
+    "v_min": 0.0521634,
+    "n_emp_v": 17,
+    "v_emp_mean": 0.859544,
+    "v_emp_min": 0.0521634,
+    "n_verif_v": 6,
+    "v_verif_mean": 0.972015,
+    "e1_max_rel": 0.05
+   }
   },
   {
    "id": "hullwave_vlm",
@@ -4082,7 +4349,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.990973
     },
     {
      "id": "kcs210.c1.heave",
@@ -4101,7 +4369,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.576174
     },
     {
      "id": "kcs210.c1.pitch",
@@ -4120,7 +4389,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 1.91748e-09
     },
     {
      "id": "kcs210.c1.dct",
@@ -4139,7 +4409,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.00630011
     },
     {
      "id": "kcs210.c2.heave",
@@ -4158,7 +4429,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.912567
     },
     {
      "id": "kcs210.c2.pitch",
@@ -4177,7 +4449,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.940133
     },
     {
      "id": "kcs210.c2.dct",
@@ -4196,7 +4469,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.000497915
     },
     {
      "id": "kcs210.c3.heave",
@@ -4215,7 +4489,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.504995
     },
     {
      "id": "kcs210.c3.pitch",
@@ -4234,7 +4509,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.858584
     },
     {
      "id": "kcs210.c3.dct",
@@ -4253,7 +4529,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.93493
     },
     {
      "id": "kcs210.c4.heave",
@@ -4272,7 +4549,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.388949
     },
     {
      "id": "kcs210.c4.pitch",
@@ -4291,7 +4569,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.610091
     },
     {
      "id": "kcs210.c4.dct",
@@ -4310,7 +4589,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.369015
     },
     {
      "id": "kcs210.c5.heave",
@@ -4329,7 +4609,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.985564
     },
     {
      "id": "kcs210.c5.pitch",
@@ -4348,7 +4629,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.679474
     },
     {
      "id": "kcs210.c5.dct",
@@ -4367,9 +4649,19 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.249449
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 16,
+    "v_mean": 0.562981,
+    "v_min": 1.91748e-09,
+    "n_emp_v": 16,
+    "v_emp_mean": 0.562981,
+    "v_emp_min": 1.91748e-09,
+    "e1_max_rel": 0.0781
+   }
   },
   {
    "id": "hullwave_foiling_efd",
@@ -4415,7 +4707,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.996681
     },
     {
      "id": "wadlin1955.h2p00",
@@ -4430,7 +4723,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.983359
     },
     {
      "id": "wadlin1955.h1p00",
@@ -4445,7 +4739,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.960564
     },
     {
      "id": "wadlin1955.h0p59",
@@ -4460,7 +4755,8 @@
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.962729
     },
     {
      "id": "hullvane.fn0327.hv0.rt",
@@ -4479,7 +4775,8 @@
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.835184
     },
     {
      "id": "hullvane.fn0327.hv0.trim",
@@ -4578,7 +4875,8 @@
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.864874
     },
     {
      "id": "hullvane.fn0457.hv0.trim",
@@ -4677,7 +4975,8 @@
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.84903
     },
     {
      "id": "hullvane.fn0588.hv0.trim",
@@ -4776,7 +5075,8 @@
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.938267
     },
     {
      "id": "hullvane.fn0718.hv0.trim",
@@ -4875,7 +5175,8 @@
      "val_tier": "benchmark",
      "measurement_level": "L1_global",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.948851
     },
     {
      "id": "hullvane.fn0784.hv0.trim",
@@ -5085,7 +5386,17 @@
      "val_split": "blind_validation",
      "measurement_level": "L2_component"
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 9,
+    "v_mean": 0.926615,
+    "v_min": 0.835184,
+    "n_emp_v": 5,
+    "v_emp_mean": 0.887241,
+    "v_emp_min": 0.835184,
+    "n_verif_v": 4,
+    "v_verif_mean": 0.975833
+   }
   },
   {
    "id": "roll_hulme",
@@ -5220,7 +5531,8 @@
      "op": "<=",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.995218
     },
     {
      "id": "jbc15a.kt",
@@ -5239,7 +5551,8 @@
      "op": "<=",
      "val_tier": "subsystem",
      "val_split": "blind_validation",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.996313
     },
     {
      "id": "disk.thrust",
@@ -5265,7 +5578,16 @@
      "solver": "prop",
      "op": "<="
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 2,
+    "v_mean": 0.995766,
+    "v_min": 0.995218,
+    "n_emp_v": 2,
+    "v_emp_mean": 0.995766,
+    "v_emp_min": 0.995218,
+    "e1_max_rel": 0.01803
+   }
   },
   {
    "id": "strip",
@@ -5315,7 +5637,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.391171
     },
     {
      "id": "wigley.l0p75.pitch",
@@ -5334,7 +5657,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.507309
     },
     {
      "id": "wigley.l0p75.sigma_aw",
@@ -5353,7 +5677,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.342158
     },
     {
      "id": "wigley.l1p00.heave",
@@ -5372,7 +5697,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.828594
     },
     {
      "id": "wigley.l1p00.pitch",
@@ -5391,7 +5717,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.8703
     },
     {
      "id": "wigley.l1p00.sigma_aw",
@@ -5410,7 +5737,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.682181
     },
     {
      "id": "wigley.l1p25.heave",
@@ -5429,7 +5757,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.891219
     },
     {
      "id": "wigley.l1p25.pitch",
@@ -5448,7 +5777,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.650515
     },
     {
      "id": "wigley.l1p25.sigma_aw",
@@ -5467,7 +5797,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.542483
     },
     {
      "id": "wigley.l1p35.heave",
@@ -5486,7 +5817,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.903597
     },
     {
      "id": "wigley.l1p35.pitch",
@@ -5505,7 +5837,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.636441
     },
     {
      "id": "wigley.l1p35.sigma_aw",
@@ -5524,7 +5857,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.6414
     },
     {
      "id": "wigley.l1p50.heave",
@@ -5543,7 +5877,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.914617
     },
     {
      "id": "wigley.l1p50.pitch",
@@ -5562,7 +5897,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.674365
     },
     {
      "id": "wigley.l1p50.sigma_aw",
@@ -5581,7 +5917,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.666045
     },
     {
      "id": "wigley.l1p75.heave",
@@ -5600,7 +5937,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.940496
     },
     {
      "id": "wigley.l1p75.pitch",
@@ -5619,7 +5957,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.737091
     },
     {
      "id": "wigley.l1p75.sigma_aw",
@@ -5638,7 +5977,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.723397
     },
     {
      "id": "wigley.l2p00.heave",
@@ -5657,7 +5997,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.946406
     },
     {
      "id": "wigley.l2p00.pitch",
@@ -5676,7 +6017,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.763306
     },
     {
      "id": "wigley.l2p00.sigma_aw",
@@ -5695,7 +6037,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.653318
     },
     {
      "id": "s175.l1p00.heave",
@@ -5713,7 +6056,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.704609
     },
     {
      "id": "s175.l1p00.pitch",
@@ -5731,7 +6075,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.816116
     },
     {
      "id": "s175.l1p20.heave",
@@ -5749,7 +6094,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.921466
     },
     {
      "id": "s175.l1p20.pitch",
@@ -5767,7 +6113,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.904294
     },
     {
      "id": "s175.l1p50.heave",
@@ -5785,7 +6132,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.815589
     },
     {
      "id": "s175.l1p50.pitch",
@@ -5803,7 +6151,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.993913
     },
     {
      "id": "limit.beam_heave",
@@ -5818,7 +6167,8 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.small_amplitude_linear_limit_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.99999
     },
     {
      "id": "limit.beam_sway",
@@ -5833,7 +6183,8 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.small_amplitude_linear_limit_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.99852
     },
     {
      "id": "limit.beam_roll",
@@ -5848,9 +6199,21 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.small_amplitude_linear_limit_rel",
      "solver": "strip",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.9973
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 30,
+    "v_mean": 0.768607,
+    "v_min": 0.342158,
+    "n_emp_v": 27,
+    "v_emp_mean": 0.743052,
+    "v_emp_min": 0.342158,
+    "n_verif_v": 3,
+    "v_verif_mean": 0.998603,
+    "e1_max_rel": 0.1
+   }
   },
   {
    "id": "hull_cad",
@@ -6490,7 +6853,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.52905
     },
     {
      "id": "naca0012.c48.a0.les.cd_p",
@@ -6538,7 +6902,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.894579
     },
     {
      "id": "naca0012.c48.a4.les.cd",
@@ -6558,7 +6923,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.00516774
     },
     {
      "id": "naca0012.c48.a4.les.cd_p",
@@ -6606,7 +6972,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.785888
     },
     {
      "id": "naca0012.c48.a8.les.cd",
@@ -6626,7 +6993,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 1.47986e-05
     },
     {
      "id": "naca0012.c48.a8.les.cd_p",
@@ -6690,7 +7058,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.505549
     },
     {
      "id": "naca0012.c48.a0.sa.cd_p",
@@ -6738,7 +7107,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.912157
     },
     {
      "id": "naca0012.c48.a4.sa.cd",
@@ -6758,7 +7128,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.00408645
     },
     {
      "id": "naca0012.c48.a4.sa.cd_p",
@@ -6806,7 +7177,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.823688
     },
     {
      "id": "naca0012.c48.a8.sa.cd",
@@ -6826,7 +7198,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 7.37484e-06
     },
     {
      "id": "naca0012.c48.a8.sa.cd_p",
@@ -6890,7 +7263,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.55324
     },
     {
      "id": "naca0012.c48.a0.sst.cd_p",
@@ -6938,7 +7312,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.915412
     },
     {
      "id": "naca0012.c48.a4.sst.cd",
@@ -6958,7 +7333,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.00493076
     },
     {
      "id": "naca0012.c48.a4.sst.cd_p",
@@ -7006,7 +7382,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.821053
     },
     {
      "id": "naca0012.c48.a8.sst.cd",
@@ -7026,7 +7403,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 1.0228e-05
     },
     {
      "id": "naca0012.c48.a8.sst.cd_p",
@@ -7089,7 +7467,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0496871
     },
     {
      "id": "naca2412.c48.a-2.les.cd_p",
@@ -7136,7 +7515,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.908507
     },
     {
      "id": "naca2412.c48.a0.les.cd",
@@ -7155,7 +7535,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.314875
     },
     {
      "id": "naca2412.c48.a0.les.cd_p",
@@ -7202,7 +7583,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.842846
     },
     {
      "id": "naca2412.c48.a2.les.cd",
@@ -7221,7 +7603,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0312991
     },
     {
      "id": "naca2412.c48.a2.les.cd_p",
@@ -7268,7 +7651,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.915648
     },
     {
      "id": "naca2412.c48.a5.les.cd",
@@ -7287,7 +7671,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0160611
     },
     {
      "id": "naca2412.c48.a5.les.cd_p",
@@ -7350,7 +7735,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0464059
     },
     {
      "id": "naca2412.c48.a-2.sa.cd_p",
@@ -7397,7 +7783,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.89794
     },
     {
      "id": "naca2412.c48.a0.sa.cd",
@@ -7416,7 +7803,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.303078
     },
     {
      "id": "naca2412.c48.a0.sa.cd_p",
@@ -7463,7 +7851,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.840572
     },
     {
      "id": "naca2412.c48.a2.sa.cd",
@@ -7482,7 +7871,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0295481
     },
     {
      "id": "naca2412.c48.a2.sa.cd_p",
@@ -7529,7 +7919,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.925075
     },
     {
      "id": "naca2412.c48.a5.sa.cd",
@@ -7548,7 +7939,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0132408
     },
     {
      "id": "naca2412.c48.a5.sa.cd_p",
@@ -7611,7 +8003,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0519987
     },
     {
      "id": "naca2412.c48.a-2.sst.cd_p",
@@ -7658,7 +8051,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.907185
     },
     {
      "id": "naca2412.c48.a0.sst.cd",
@@ -7677,7 +8071,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.331479
     },
     {
      "id": "naca2412.c48.a0.sst.cd_p",
@@ -7724,7 +8119,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.84354
     },
     {
      "id": "naca2412.c48.a2.sst.cd",
@@ -7743,7 +8139,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0327535
     },
     {
      "id": "naca2412.c48.a2.sst.cd_p",
@@ -7790,7 +8187,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.927574
     },
     {
      "id": "naca2412.c48.a5.sst.cd",
@@ -7809,7 +8207,8 @@
      "val_tier": "unit",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.0150057
     },
     {
      "id": "naca2412.c48.a5.sst.cd_p",
@@ -7852,7 +8251,8 @@
      "target": 0.03,
      "target_source": "future_phase_gates.U1_urans_foil.helmbold_wing_cl_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.971296
     },
     {
      "id": "helmbold.ar6.cl",
@@ -7867,7 +8267,8 @@
      "target": 0.03,
      "target_source": "future_phase_gates.U1_urans_foil.helmbold_wing_cl_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.971617
     },
     {
      "id": "amc0009.s90.a2.cl",
@@ -7886,7 +8287,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.977799
     },
     {
      "id": "amc0009.s90.a2.cm",
@@ -7905,7 +8307,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.932497
     },
     {
      "id": "amc0009.s90.a2.cd",
@@ -7924,7 +8327,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.420397
     },
     {
      "id": "amc0009.s90.a2.cd_p",
@@ -7969,7 +8373,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.965783
     },
     {
      "id": "amc0009.s90.a4.cm",
@@ -7988,7 +8393,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.964169
     },
     {
      "id": "amc0009.s90.a4.cd",
@@ -8007,7 +8413,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.319359
     },
     {
      "id": "amc0009.s90.a4.cd_p",
@@ -8052,7 +8459,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.933218
     },
     {
      "id": "amc0009.s90.a6.cm",
@@ -8071,7 +8479,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.977001
     },
     {
      "id": "amc0009.s90.a6.cd",
@@ -8090,7 +8499,8 @@
      "val_tier": "benchmark",
      "op": "<=",
      "val_split": "calibration_dev",
-     "measurement_level": "L2_component"
+     "measurement_level": "L2_component",
+     "v_metric": 0.299526
     },
     {
      "id": "amc0009.s90.a6.cd_p",
@@ -8131,7 +8541,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.985724
     },
     {
      "id": "ppw.h1p5",
@@ -8146,7 +8557,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.968586
     },
     {
      "id": "ppw.h1",
@@ -8161,7 +8573,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.942713
     },
     {
      "id": "ppw.h0p5",
@@ -8176,7 +8589,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.890061
     },
     {
      "id": "ppw.h0p375",
@@ -8191,9 +8605,21 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.869708
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 52,
+    "v_mean": 0.565166,
+    "v_min": 7.37484e-06,
+    "n_emp_v": 45,
+    "v_emp_mean": 0.50642,
+    "v_emp_min": 7.37484e-06,
+    "n_verif_v": 7,
+    "v_verif_mean": 0.942815,
+    "e1_max_rel": 0.110054
+   }
   },
   {
    "id": "kw_sst",
@@ -8241,7 +8667,8 @@
      "variant": "SA",
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.9984
     },
     {
      "id": "waves60s.hs_retention.sst",
@@ -8257,7 +8684,8 @@
      "variant": "SST",
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.9963
     },
     {
      "id": "hb5.fx.sa",
@@ -8274,7 +8702,8 @@
      "variant": "SA",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.988389
     },
     {
      "id": "hb5.fx.sst",
@@ -8291,7 +8720,8 @@
      "variant": "SST",
      "target_source": "scorecard_targets.resistance_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.98172
     },
     {
      "id": "dtmb5415.fx.sa",
@@ -8312,7 +8742,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.946827
     },
     {
      "id": "dtmb5415.fy.sa",
@@ -8333,7 +8764,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.440333
     },
     {
      "id": "dtmb5415.mz.sa",
@@ -8354,7 +8786,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.604658
     },
     {
      "id": "dtmb5415.fx.sst",
@@ -8375,7 +8808,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.95011
     },
     {
      "id": "dtmb5415.fy.sst",
@@ -8396,7 +8830,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.444502
     },
     {
      "id": "dtmb5415.mz.sst",
@@ -8417,9 +8852,21 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "calibration_dev",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.604401
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 10,
+    "v_mean": 0.795564,
+    "v_min": 0.440333,
+    "n_emp_v": 6,
+    "v_emp_mean": 0.665138,
+    "v_emp_min": 0.440333,
+    "n_verif_v": 4,
+    "v_verif_mean": 0.991202,
+    "e1_max_rel": 0.02915
+   }
   },
   {
    "id": "cavitation",
@@ -8471,7 +8918,8 @@
      "variant": "LES",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.999467
     },
     {
      "id": "naca0015.s1p5.les.lc",
@@ -8498,7 +8946,8 @@
      "variant": "LES",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 1.0
     },
     {
      "id": "naca0015.s1p2.les.lc",
@@ -8525,7 +8974,8 @@
      "variant": "LES",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.9993
     },
     {
      "id": "naca0015.s1p0.les.lc",
@@ -8552,7 +9002,8 @@
      "variant": "LES",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.998875
     },
     {
      "id": "naca0015.s0p8.les.lc",
@@ -8579,7 +9030,8 @@
      "variant": "LES",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.998833
     },
     {
      "id": "naca0015.s0p6.les.lc",
@@ -8617,7 +9069,8 @@
      "variant": "SST",
      "target_source": "validate_cavitation.py sweep_pressure_pinning",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.9999
     },
     {
      "id": "naca0015.s1p0.sst.lc",
@@ -8630,7 +9083,14 @@
      "variant": "SST",
      "solver": "interfoam"
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 6,
+    "v_mean": 0.999396,
+    "v_min": 0.998833,
+    "n_verif_v": 6,
+    "v_verif_mean": 0.999396
+   }
   },
   {
    "id": "high_speed_cfl",
@@ -8705,7 +9165,8 @@
      "units": "N",
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.997271
     },
     {
      "id": "suboff.drag.5p92kn.sa",
@@ -8725,7 +9186,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.687515
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -8745,7 +9207,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.682057
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -8765,7 +9228,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.713721
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -8785,7 +9249,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.724258
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -8805,7 +9270,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.718255
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -8825,7 +9291,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.7514
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -8845,7 +9312,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.661724
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -8865,7 +9333,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.65529
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -8885,7 +9354,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.689954
     },
     {
      "id": "hulls.series60_cb060.rest_buoyancy",
@@ -8898,7 +9368,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.997379
     },
     {
      "id": "hulls.series60_fn028.rt.sa",
@@ -8918,7 +9389,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.830042
     },
     {
      "id": "hulls.series60_fn028.rt.les",
@@ -8938,7 +9410,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.839663
     },
     {
      "id": "hulls.series60_fn028.rt.sst",
@@ -8958,7 +9431,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.830098
     },
     {
      "id": "hulls.series60_fn028.rt.sst_plic",
@@ -8978,7 +9452,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.759328
     },
     {
      "id": "hulls.series60_fn0316.rt.sa",
@@ -8998,7 +9473,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.816369
     },
     {
      "id": "hulls.series60_fn0316.rt.les",
@@ -9018,7 +9494,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.818529
     },
     {
      "id": "hulls.series60_fn0316.rt.sst",
@@ -9038,7 +9515,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.814903
     },
     {
      "id": "hulls.series60_fn0316.rt.sst_plic",
@@ -9058,7 +9536,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.769787
     },
     {
      "id": "hulls.dsyhs_sysser01.rest_buoyancy",
@@ -9071,7 +9550,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.996366
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sa",
@@ -9091,7 +9571,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.843928
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.les",
@@ -9111,7 +9592,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.828837
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst",
@@ -9131,7 +9613,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.844911
     },
     {
      "id": "hulls.dsyhs01_fn030.rt.sst_plic",
@@ -9151,7 +9634,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.926471
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sa",
@@ -9171,7 +9655,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.892393
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.les",
@@ -9191,7 +9676,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.883074
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst",
@@ -9211,7 +9697,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.893526
     },
     {
      "id": "hulls.dsyhs01_fn040.rt.sst_plic",
@@ -9231,7 +9718,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.975432
     },
     {
      "id": "hulls.kcs.rest_buoyancy",
@@ -9244,7 +9732,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.996722
     },
     {
      "id": "hulls.kcs_fn0260.rt.sa",
@@ -9264,7 +9753,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.957315
     },
     {
      "id": "hulls.kcs_fn0260.rt.les",
@@ -9284,7 +9774,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.940283
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst",
@@ -9304,7 +9795,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.962366
     },
     {
      "id": "hulls.kcs_fn0260.rt.sst_plic",
@@ -9324,7 +9816,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.972341
     },
     {
      "id": "hulls.dtc.rest_buoyancy",
@@ -9337,7 +9830,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.996338
     },
     {
      "id": "hulls.dtc_fn0218.rt.sa",
@@ -9357,7 +9851,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.742344
     },
     {
      "id": "hulls.dtc_fn0218.rt.les",
@@ -9377,7 +9872,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.744954
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst",
@@ -9397,7 +9893,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.728408
     },
     {
      "id": "hulls.dtc_fn0218.rt.sst_plic",
@@ -9417,7 +9914,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.724657
     },
     {
      "id": "hulls.kvlcc2.rest_buoyancy",
@@ -9430,7 +9928,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.997495
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sa",
@@ -9450,7 +9949,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.65648
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.les",
@@ -9470,7 +9970,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.442382
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst",
@@ -9490,7 +9991,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.494412
     },
     {
      "id": "hulls.kvlcc2_fn0142.rt.sst_plic",
@@ -9510,7 +10012,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.521163
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sa",
@@ -9530,7 +10033,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.864392
     },
     {
      "id": "hulls.fridsmaa_v4.rt.les",
@@ -9550,7 +10054,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.86351
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst",
@@ -9570,7 +10075,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.86519
     },
     {
      "id": "hulls.fridsmaa_v4.rt.sst_plic",
@@ -9590,7 +10096,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.871728
     },
     {
      "id": "transom.athena_5365.rest_buoyancy",
@@ -9603,7 +10110,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.995507
     },
     {
      "id": "transom.athena_fn025.rt.sa",
@@ -9624,7 +10132,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.976273
     },
     {
      "id": "transom.athena_fn025.rt.les",
@@ -9645,7 +10154,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.780291
     },
     {
      "id": "transom.athena_fn025.rt.sst",
@@ -9666,7 +10176,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.98704
     },
     {
      "id": "transom.athena_fn025.rt.sst_plic",
@@ -9687,7 +10198,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.974892
     },
     {
      "id": "transom.athena_fn029.rt.sa",
@@ -9708,7 +10220,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.942648
     },
     {
      "id": "transom.athena_fn029.rt.les",
@@ -9729,7 +10242,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.884019
     },
     {
      "id": "transom.athena_fn029.rt.sst",
@@ -9750,7 +10264,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.939814
     },
     {
      "id": "transom.athena_fn029.rt.sst_plic",
@@ -9771,7 +10286,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.948907
     },
     {
      "id": "transom.athena_fn036.rt.sa",
@@ -9792,7 +10308,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.9227
     },
     {
      "id": "transom.athena_fn036.rt.les",
@@ -9813,7 +10330,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.914708
     },
     {
      "id": "transom.athena_fn036.rt.sst",
@@ -9834,7 +10352,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.922887
     },
     {
      "id": "transom.athena_fn036.rt.sst_plic",
@@ -9855,7 +10374,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.926591
     },
     {
      "id": "transom.athena_fn043.rt.sa",
@@ -9876,7 +10396,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.948317
     },
     {
      "id": "transom.athena_fn043.rt.les",
@@ -9897,7 +10418,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.942623
     },
     {
      "id": "transom.athena_fn043.rt.sst",
@@ -9918,7 +10440,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.944869
     },
     {
      "id": "transom.athena_fn043.rt.sst_plic",
@@ -9939,7 +10462,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.952951
     },
     {
      "id": "transom.athena_fn062.rt.sa",
@@ -9960,7 +10484,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.989917
     },
     {
      "id": "transom.athena_fn062.rt.les",
@@ -9981,7 +10506,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.98783
     },
     {
      "id": "transom.athena_fn062.rt.sst",
@@ -10002,7 +10528,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.988035
     },
     {
      "id": "transom.athena_fn062.rt.sst_plic",
@@ -10023,7 +10550,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.988235
     },
     {
      "id": "transom.athena_fn072.rt.sa",
@@ -10044,7 +10572,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.988909
     },
     {
      "id": "transom.athena_fn072.rt.les",
@@ -10065,7 +10594,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.987164
     },
     {
      "id": "transom.athena_fn072.rt.sst",
@@ -10086,7 +10616,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.986894
     },
     {
      "id": "transom.athena_fn072.rt.sst_plic",
@@ -10107,7 +10638,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.985393
     },
     {
      "id": "transom.npl4b.rest_buoyancy",
@@ -10120,7 +10652,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.998629
     },
     {
      "id": "transom.npl4b_fn030.rt.sa",
@@ -10141,7 +10674,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.955977
     },
     {
      "id": "transom.npl4b_fn030.rt.les",
@@ -10162,7 +10696,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.778441
     },
     {
      "id": "transom.npl4b_fn030.rt.sst",
@@ -10183,7 +10718,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.874249
     },
     {
      "id": "transom.npl4b_fn030.rt.sst_plic",
@@ -10204,7 +10740,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.875023
     },
     {
      "id": "transom.npl4b_fn045.rt.sa",
@@ -10225,7 +10762,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.992347
     },
     {
      "id": "transom.npl4b_fn045.rt.les",
@@ -10246,7 +10784,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.994659
     },
     {
      "id": "transom.npl4b_fn045.rt.sst",
@@ -10267,7 +10806,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.998082
     },
     {
      "id": "transom.npl4b_fn045.rt.sst_plic",
@@ -10288,7 +10828,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.995874
     },
     {
      "id": "transom.npl4b_fn060.rt.sa",
@@ -10309,7 +10850,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.942519
     },
     {
      "id": "transom.npl4b_fn060.rt.les",
@@ -10330,7 +10872,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.943166
     },
     {
      "id": "transom.npl4b_fn060.rt.sst",
@@ -10351,7 +10894,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.945066
     },
     {
      "id": "transom.npl4b_fn060.rt.sst_plic",
@@ -10372,7 +10916,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.940578
     },
     {
      "id": "transom.npl4b_fn080.rt.sa",
@@ -10393,7 +10938,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.95006
     },
     {
      "id": "transom.npl4b_fn080.rt.les",
@@ -10414,7 +10960,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.947419
     },
     {
      "id": "transom.npl4b_fn080.rt.sst",
@@ -10435,7 +10982,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.951017
     },
     {
      "id": "transom.npl4b_fn080.rt.sst_plic",
@@ -10456,7 +11004,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.955769
     },
     {
      "id": "transom.dtmb5415.rest_buoyancy",
@@ -10469,7 +11018,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.997628
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sa",
@@ -10489,7 +11039,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.684906
     },
     {
      "id": "transom.dtmb5415_fn028.rt.les",
@@ -10509,7 +11060,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.734654
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst",
@@ -10529,7 +11081,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.707156
     },
     {
      "id": "transom.dtmb5415_fn028.rt.sst_plic",
@@ -10549,7 +11102,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.71549
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sa",
@@ -10569,7 +11123,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.926028
     },
     {
      "id": "transom.dtmb5415_fn041.rt.les",
@@ -10589,7 +11144,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.956794
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst",
@@ -10609,7 +11165,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.941266
     },
     {
      "id": "transom.dtmb5415_fn041.rt.sst_plic",
@@ -10629,7 +11186,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.923948
     },
     {
      "id": "wadlin.cl_ratio.h2p00",
@@ -10644,7 +11202,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.765547
     },
     {
      "id": "wadlin.cl_ratio.h1p00",
@@ -10659,7 +11218,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.943558
     },
     {
      "id": "wadlin.cl_ratio.h0p59",
@@ -10674,7 +11234,8 @@
      "target": 0.1,
      "target_source": "future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.553351
     },
     {
      "id": "kcs210.c0.ct",
@@ -10693,7 +11254,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.875041
     },
     {
      "id": "kcs210.c2.heave",
@@ -10712,7 +11274,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.996727
     },
     {
      "id": "kcs210.c2.pitch",
@@ -10731,7 +11294,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.491162
     },
     {
      "id": "kcs210.c2.dct",
@@ -10750,7 +11314,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.0479498
     },
     {
      "id": "kcs210.c3.heave",
@@ -10769,7 +11334,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.80182
     },
     {
      "id": "kcs210.c3.pitch",
@@ -10788,7 +11354,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.679916
     },
     {
      "id": "kcs210.c3.dct",
@@ -10807,7 +11374,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.754117
     },
     {
      "id": "kcs210.c4.heave",
@@ -10826,7 +11394,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.916898
     },
     {
      "id": "kcs210.c4.pitch",
@@ -10845,7 +11414,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.747203
     },
     {
      "id": "kcs210.c4.dct",
@@ -10864,7 +11434,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.482532
     },
     {
      "id": "kcs210.c5.heave",
@@ -10883,7 +11454,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.994991
     },
     {
      "id": "kcs210.c5.pitch",
@@ -10902,7 +11474,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.877317
     },
     {
      "id": "kcs210.c5.dct",
@@ -10921,7 +11494,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.346
     },
     {
      "id": "s175.l1p0.heave",
@@ -10939,7 +11513,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.938833
     },
     {
      "id": "s175.l1p0.pitch",
@@ -10957,7 +11532,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.885485
     },
     {
      "id": "s175.l1p2.heave",
@@ -10975,7 +11551,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.962132
     },
     {
      "id": "s175.l1p2.pitch",
@@ -10993,7 +11570,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.858571
     },
     {
      "id": "s175.l1p5.heave",
@@ -11011,7 +11589,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.589639
     },
     {
      "id": "s175.l1p5.pitch",
@@ -11029,7 +11608,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.821919
     },
     {
      "id": "fridsma.calm.r_over_delta",
@@ -11047,7 +11627,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.867683
     },
     {
      "id": "fridsma.calm.trim",
@@ -11081,7 +11662,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.930792
     },
     {
      "id": "fridsma.l2.pitch",
@@ -11099,7 +11681,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.9794
     },
     {
      "id": "fridsma.l2.rw",
@@ -11117,7 +11700,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.967938
     },
     {
      "id": "fridsma.l3.heave",
@@ -11135,7 +11719,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.939024
     },
     {
      "id": "fridsma.l3.pitch",
@@ -11153,7 +11738,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.67786
     },
     {
      "id": "fridsma.l3.rw",
@@ -11171,7 +11757,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.979743
     },
     {
      "id": "fridsma.l4.heave",
@@ -11189,7 +11776,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.967598
     },
     {
      "id": "fridsma.l4.pitch",
@@ -11207,7 +11795,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.750487
     },
     {
      "id": "fridsma.l4.rw",
@@ -11225,9 +11814,21 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.98907
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 130,
+    "v_mean": 0.853842,
+    "v_min": 0.0479498,
+    "n_emp_v": 118,
+    "v_emp_mean": 0.845455,
+    "v_emp_min": 0.0479498,
+    "n_verif_v": 12,
+    "v_verif_mean": 0.936316,
+    "e1_max_rel": 0.0781
+   }
   },
   {
    "id": "lit_pass2",
@@ -11278,7 +11879,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.912243
     },
     {
      "id": "mcalister.cl.a4",
@@ -11296,7 +11898,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.911681
     },
     {
      "id": "mcalister.cl.a6",
@@ -11314,7 +11917,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.893415
     },
     {
      "id": "mcalister.cl.a8",
@@ -11332,7 +11936,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.896423
     },
     {
      "id": "mcalister.cl.a10",
@@ -11350,7 +11955,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.887198
     },
     {
      "id": "mcalister.cl.a12",
@@ -11368,7 +11974,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.888631
     },
     {
      "id": "mcalister.cl.a14",
@@ -11386,7 +11993,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.896086
     },
     {
      "id": "mcalister.span_r.alpha4",
@@ -11452,7 +12060,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.896086
     },
     {
      "id": "molland.cd.d5",
@@ -11470,7 +12079,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.854635
     },
     {
      "id": "molland.cl.d10",
@@ -11488,7 +12098,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.901298
     },
     {
      "id": "molland.cd.d10",
@@ -11506,7 +12117,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.894498
     },
     {
      "id": "molland.cl.d15",
@@ -11524,7 +12136,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.920839
     },
     {
      "id": "molland.cd.d15",
@@ -11542,7 +12155,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.949805
     },
     {
      "id": "molland.cl.d20",
@@ -11560,7 +12174,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.888288
     },
     {
      "id": "molland.cd.d20",
@@ -11578,7 +12193,8 @@
      "measurement_level": "L2_component",
      "op": "<=",
      "val_tier": "benchmark",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.956989
     },
     {
      "id": "ladson.cl_slope",
@@ -11596,7 +12212,8 @@
      "val_tier": "unit",
      "measurement_level": "L2_component",
      "op": "<=",
-     "val_split": "blind_validation"
+     "val_split": "blind_validation",
+     "v_metric": 0.943622
     },
     {
      "id": "swath.swath3.rest_buoyancy",
@@ -11609,7 +12226,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.986387
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sa",
@@ -11629,7 +12247,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.902658
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.les",
@@ -11649,7 +12268,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.901404
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst",
@@ -11669,7 +12289,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.911593
     },
     {
      "id": "swath.swath3_c1_fn0_312.rt.sst_plic",
@@ -11689,7 +12310,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.910665
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sa",
@@ -11709,7 +12331,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.922291
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.les",
@@ -11729,7 +12352,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.923739
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst",
@@ -11749,7 +12373,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.91513
     },
     {
      "id": "swath.swath3_c1_fn0_519.rt.sst_plic",
@@ -11769,7 +12394,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.905682
     },
     {
      "id": "swath.swath1.rest_buoyancy",
@@ -11782,7 +12408,8 @@
      "target": 0.01,
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.992142
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sa",
@@ -11802,7 +12429,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.892317
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.les",
@@ -11822,7 +12450,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.893485
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst",
@@ -11842,7 +12471,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.904076
     },
     {
      "id": "swath.swath1_c5_fn0_312.rt.sst_plic",
@@ -11862,7 +12492,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.908938
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sa",
@@ -11882,7 +12513,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.874714
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.les",
@@ -11902,7 +12534,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.861177
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst",
@@ -11922,7 +12555,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.853592
     },
     {
      "id": "swath.swath1_c5_fn0_519.rt.sst_plic",
@@ -11942,7 +12576,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.856817
     },
     {
      "id": "simman.fn0138.fx",
@@ -11962,7 +12597,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.758561
     },
     {
      "id": "simman.fn0138.fy",
@@ -11982,7 +12618,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.609962
     },
     {
      "id": "simman.fn0138.mz",
@@ -12002,7 +12639,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.881184
     },
     {
      "id": "simman.fn0280.fx",
@@ -12022,7 +12660,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.882136
     },
     {
      "id": "simman.fn0280.fy",
@@ -12042,7 +12681,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.52218
     },
     {
      "id": "simman.fn0280.mz",
@@ -12062,7 +12702,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.7379
     },
     {
      "id": "simman.fn0410.fx",
@@ -12082,7 +12723,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.492109
     },
     {
      "id": "simman.fn0410.fy",
@@ -12102,7 +12744,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.954536
     },
     {
      "id": "simman.fn0410.mz",
@@ -12122,7 +12765,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.88274
     },
     {
      "id": "dtmb5415.roll.period",
@@ -12142,7 +12786,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.998642
     },
     {
      "id": "dtmb5415.roll.zeta",
@@ -12158,7 +12803,8 @@
      "solver": "seakeeping",
      "val_split": "calibration_dev",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.575132
     },
     {
      "id": "onrt.heave",
@@ -12177,7 +12823,8 @@
      "val_tier": "subsystem",
      "op": "<=",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.238452
     },
     {
      "id": "onrt.pitch",
@@ -12196,7 +12843,8 @@
      "val_tier": "subsystem",
      "op": "<=",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.419784
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -12214,7 +12862,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.631465
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -12248,7 +12897,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.914797
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -12282,7 +12932,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.999662
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -12316,7 +12967,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.850957
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -12350,7 +13002,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.783263
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -12379,7 +13032,18 @@
      "units": "N",
      "solver": "seakeeping"
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 52,
+    "v_mean": 0.845039,
+    "v_min": 0.238452,
+    "n_emp_v": 50,
+    "v_emp_mean": 0.83927,
+    "v_emp_min": 0.238452,
+    "n_verif_v": 2,
+    "v_verif_mean": 0.989264,
+    "e1_max_rel": 0.05315
+   }
   },
   {
    "id": "stretched_grid",
@@ -12427,7 +13091,8 @@
      "units": "N",
      "target_source": "scorecard_targets.rest_buoyancy_rel",
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.999548
     },
     {
      "id": "suboff.drag.5p92kn.sa",
@@ -12447,7 +13112,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.891885
     },
     {
      "id": "suboff.drag.5p92kn.les",
@@ -12467,7 +13133,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.892038
     },
     {
      "id": "suboff.drag.5p92kn.sst",
@@ -12487,7 +13154,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.906379
     },
     {
      "id": "suboff.drag.11p84kn.sa",
@@ -12507,7 +13175,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.946872
     },
     {
      "id": "suboff.drag.11p84kn.les",
@@ -12527,7 +13196,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.948613
     },
     {
      "id": "suboff.drag.11p84kn.sst",
@@ -12547,7 +13217,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.961833
     },
     {
      "id": "suboff.drag.17p99kn.sa",
@@ -12567,7 +13238,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.903987
     },
     {
      "id": "suboff.drag.17p99kn.les",
@@ -12587,7 +13259,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.906731
     },
     {
      "id": "suboff.drag.17p99kn.sst",
@@ -12607,7 +13280,8 @@
      "val_split": "calibration_dev",
      "op": "<=",
      "val_tier": "benchmark",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.920562
     },
     {
      "id": "series62.fnv1p21.r_over_w",
@@ -12625,7 +13299,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.684347
     },
     {
      "id": "series62.fnv1p21.trim",
@@ -12654,7 +13329,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.883688
     },
     {
      "id": "series62.fnv1p68.trim",
@@ -12683,7 +13359,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.857067
     },
     {
      "id": "series62.fnv2p08.trim",
@@ -12712,7 +13389,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.777316
     },
     {
      "id": "series62.fnv2p50.trim",
@@ -12741,7 +13419,8 @@
      "op": "<=",
      "val_tier": "benchmark",
      "val_split": "blind_validation",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.695123
     },
     {
      "id": "series62.fnv2p73.trim",
@@ -12754,7 +13433,17 @@
      "units": "deg",
      "solver": "seakeeping"
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 15,
+    "v_mean": 0.878399,
+    "v_min": 0.684347,
+    "n_emp_v": 14,
+    "v_emp_mean": 0.869746,
+    "v_emp_min": 0.684347,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.999548
+   }
   },
   {
    "id": "local_fields",
@@ -12837,7 +13526,8 @@
      "val_split": "calibration_dev",
      "measurement_level": "L4_wall_shear",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "v_metric": 0.945272
     },
     {
      "id": "suboff.cf.rmse",
@@ -12881,7 +13571,8 @@
      "solver": "interfoam",
      "val_split": "calibration_dev",
      "measurement_level": "L2_component",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "v_metric": 0.971211
     },
     {
      "id": "naca0012.alpha0.cp.rmse",
@@ -13047,7 +13738,8 @@
      "val_split": "blind_validation",
      "measurement_level": "L5_flow_field",
      "op": "<=",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "v_metric": 0.792412
     },
     {
      "id": "kcs.wake.disk_1_minus_wn",
@@ -13062,7 +13754,8 @@
      "solver": "interfoam",
      "val_split": "blind_validation",
      "measurement_level": "L5_flow_field",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "v_metric": 0.82908
     },
     {
      "id": "kcs.drag.ct_p",
@@ -13090,9 +13783,18 @@
      "solver": "interfoam",
      "val_split": "blind_validation",
      "measurement_level": "L2_component",
-     "val_tier": "benchmark"
+     "val_tier": "benchmark",
+     "v_metric": 0.966037
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 5,
+    "v_mean": 0.900802,
+    "v_min": 0.792412,
+    "n_emp_v": 5,
+    "v_emp_mean": 0.900802,
+    "v_emp_min": 0.792412
+   }
   },
   {
    "id": "journee",
@@ -13501,9 +14203,17 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.965614
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 1,
+    "v_mean": 0.965614,
+    "v_min": 0.965614,
+    "n_verif_v": 1,
+    "v_verif_mean": 0.965614
+   }
   },
   {
    "id": "irregular_basin",
@@ -13543,7 +14253,8 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.965614
     },
     {
      "id": "long_135.midship_hs",
@@ -13558,7 +14269,8 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.957026
     },
     {
      "id": "short_135.midship_hs",
@@ -13573,9 +14285,17 @@
      "target": 0.05,
      "target_source": "future_phase_gates.S1_seakeeping.irregular_hs_rel",
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.962817
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 3,
+    "v_mean": 0.961819,
+    "v_min": 0.957026,
+    "n_verif_v": 3,
+    "v_verif_mean": 0.961819
+   }
   },
   {
    "id": "seakeeping_6dof",
@@ -14225,7 +14945,8 @@
      "target": 0.02,
      "e4_gci": 0.00852097,
      "solver": "hullwave",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.99654
     },
     {
      "id": "hullwave.iz.order",
@@ -14289,7 +15010,8 @@
      "target": 0.02,
      "e4_gci": 0.00408566,
      "solver": "les",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.997604
     },
     {
      "id": "les.tgv.ek.order",
@@ -14316,7 +15038,8 @@
      "target": 0.05,
      "e4_gci": 0.131871,
      "solver": "les",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.971662
     },
     {
      "id": "les.tgv.enst.order",
@@ -14343,7 +15066,8 @@
      "target": 0.05,
      "e4_gci": 0.108588,
      "solver": "interfoam",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.988308
     },
     {
      "id": "interfoam.wave.etot.e4",
@@ -14418,7 +15142,8 @@
      "target": 0.05,
      "e4_gci": 0.0366668,
      "solver": "seakeeping",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.966261
     },
     {
      "id": "seakeeping.wave.etot.e4",
@@ -14480,7 +15205,15 @@
      "solver": "seakeeping",
      "op": "<="
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 5,
+    "v_mean": 0.984075,
+    "v_min": 0.966261,
+    "n_verif_v": 5,
+    "v_verif_mean": 0.984075,
+    "e4_max_rel": 0.131871
+   }
   },
   {
    "id": "uq_ensemble",
@@ -14559,7 +15292,8 @@
      "val_tier": "subsystem",
      "val_split": "blind_validation",
      "measurement_level": "L1_global",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.995298
     },
     {
      "id": "jbc.n_rps.uval_ratio",
@@ -14595,7 +15329,8 @@
      "val_tier": "subsystem",
      "val_split": "blind_validation",
      "measurement_level": "L2_component",
-     "op": "<="
+     "op": "<=",
+     "v_metric": 0.996541
     },
     {
      "id": "jbc.kt.uval_ratio",
@@ -14657,7 +15392,8 @@
      "val_tier": "benchmark",
      "val_split": "blind_validation",
      "op": "<=",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.891065
     },
     {
      "id": "journee.heave_rao.uval_ratio",
@@ -14690,7 +15426,8 @@
      "val_tier": "benchmark",
      "val_split": "blind_validation",
      "op": "<=",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.649807
     },
     {
      "id": "journee.pitch_rao.uval_ratio",
@@ -14723,7 +15460,8 @@
      "val_tier": "benchmark",
      "val_split": "blind_validation",
      "op": "<=",
-     "measurement_level": "L1_global"
+     "measurement_level": "L1_global",
+     "v_metric": 0.542509
     },
     {
      "id": "journee.sigma_aw.uval_ratio",
@@ -14738,7 +15476,16 @@
      "val_split": "blind_validation",
      "measurement_level": "L1_global"
     }
-   ]
+   ],
+   "validation_metrics": {
+    "n_v": 5,
+    "v_mean": 0.815044,
+    "v_min": 0.542509,
+    "n_emp_v": 5,
+    "v_emp_mean": 0.815044,
+    "v_emp_min": 0.542509,
+    "e1_max_rel": 0.1
+   }
   }
  ]
 }
