@@ -51,7 +51,7 @@ from validate_hullwave_surface import (
     build_scaled_isotropic_grid,
     ittc78_form_factor_1pk,
     make_catamaran_tris,
-    make_offset_hull_tris,
+    pack_surf_tris,
     transom_dry_frac_doctors,
 )
 from validate_hullwave_vlm import (
@@ -531,7 +531,6 @@ def build_catamaran_hull_vane_model(L_wl: float = 2.811, y_demi: float = 0.42):
         Z_bf[i, n_sub:] = z_fb
         Y_bf[i, n_sub:] = b_loc * (1.0 + 0.04 * (z_fb / F_d))
 
-    from validate_hullwave_surface import pack_surf_tris
     v0s, v1s, v2s, ns_t, flags_t = [], [], [], [], []
 
     def _add_bf_tri(a, b, c, fl=0):
@@ -585,8 +584,8 @@ def build_catamaran_hull_vane_model(L_wl: float = 2.811, y_demi: float = 0.42):
         p1p = np.array([xs_hw[i + 1],  y1, F_d])
         p1m = np.array([xs_hw[i + 1], -y1, F_d])
         p0m = np.array([xs_hw[i],     -y0, F_d])
-        _add_bf_tri(p0p, p1p, p1m, 1)
-        _add_bf_tri(p0p, p1m, p0m, 1)
+        _add_bf_tri(p0p, p0m, p1p, 1)
+        _add_bf_tri(p1p, p0m, p1m, 1)
     tris_one = pack_surf_tris(v0s, v1s, v2s, ns_t, flags_t)
     tris_cat = make_catamaran_tris(tris_one, y_demi)
 
@@ -759,7 +758,7 @@ def solve_coupled_catamaran_2dof(
     hv_s_ref = 0.0
     if hv_params is not None:
         chord_hv = float(hv_params.get("chord_hv", 0.112))
-        x_center_hv = -0.5 * 2.811 - float(hv_params["x_aft"])
+        x_center_hv = -0.5 * 2.811 - float(hv_params["x_aft"]) - 0.5 * chord_hv
         # Extend steady trailing horseshoe wake far past the outflow domain boundary `x[0]`
         # so the closing starting vortex never sits inside the computational free-surface grid.
         wake_len_hv = max(30.0 * chord_hv, (x_center_hv - float(solver.x[0])) + 15.0)
