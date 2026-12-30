@@ -1640,6 +1640,107 @@ tp_s = 1.5
     let reloc_val: serde_json::Value = serde_json::from_slice(&r_reloc_val.stdout).unwrap();
     assert_eq!(reloc_val["passed"].as_bool(), Some(true));
 
+    // Also verify the standalone shell release installer (`scripts/install_lamx.sh`)
+    // against a local `SHA256SUMS.txt` + platform tarball, including tamper rejection.
+    let install_sh = fs::canonicalize(std::env::var("LAMX_INSTALL_SH").expect("LAMX_INSTALL_SH env")).unwrap();
+    let platform = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "darwin-arm64"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-x86_64"
+    } else {
+        ""
+    };
+    if !platform.is_empty() {
+        let local_rel = tmp.join("local_release");
+        fs::create_dir_all(&local_rel).unwrap();
+        let tar_name = format!("lamx-0.1.99-{platform}.tar.gz");
+        let staged_tar = local_rel.join(&tar_name);
+        fs::copy(&dist_tar, &staged_tar).unwrap();
+        let sha_out = if cfg!(target_os = "macos") {
+            Command::new("shasum")
+                .args(["-a", "256", staged_tar.to_str().unwrap()])
+                .output()
+                .unwrap()
+        } else {
+            Command::new("sha256sum")
+                .arg(staged_tar.to_str().unwrap())
+                .output()
+                .unwrap()
+        };
+        assert!(sha_out.status.success(), "sha256 hash failed");
+        let digest = String::from_utf8(sha_out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_lowercase();
+        fs::write(
+            local_rel.join("SHA256SUMS.txt"),
+            format!("{digest}  {tar_name}\n"),
+        )
+        .unwrap();
+
+        // Exercise relative `--prefix` resolution (so post-install `cd /tmp && lamx doctor --strict` works).
+        let sh_prefix = tmp.join("sh_standalone_prefix");
+        let sh_home = tmp.join("sh_fake_home");
+        fs::create_dir_all(&sh_home).unwrap();
+        let r_sh = Command::new("bash")
+            .current_dir(&tmp)
+            .env("HOME", &sh_home)
+            .args([
+                install_sh.to_str().unwrap(),
+                "--from-dir",
+                local_rel.to_str().unwrap(),
+                "--prefix",
+                "./sh_standalone_prefix",
+                "--install-skill",
+                "claude",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            r_sh.status.success(),
+            "install_lamx.sh failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&r_sh.stdout),
+            String::from_utf8_lossy(&r_sh.stderr)
+        );
+        assert!(sh_prefix.join("bin/lamx").is_file());
+        assert!(sh_prefix.join("share/lamx/validation/baselines.json").is_file());
+        assert_eq!(
+            fs::read_to_string(sh_home.join(".claude/skills/laminate-physics-cli/SKILL.md"))
+                .unwrap(),
+            skill_md
+        );
+
+        // Tampered SHA-256 must fail cleanly and leave the existing install untouched.
+        fs::write(
+            local_rel.join("SHA256SUMS.txt"),
+            format!("{:0>64}  {tar_name}\n", "0"),
+        )
+        .unwrap();
+        let r_bad = Command::new("bash")
+            .env("HOME", &sh_home)
+            .args([
+                install_sh.to_str().unwrap(),
+                "--from-dir",
+                local_rel.to_str().unwrap(),
+                "--prefix",
+                sh_prefix.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !r_bad.status.success(),
+            "install_lamx.sh unexpectedly accepted a mismatched SHA-256"
+        );
+        assert!(
+            String::from_utf8_lossy(&r_bad.stderr).contains("SHA-256 mismatch"),
+            "expected SHA-256 mismatch error, got:\n{}",
+            String::from_utf8_lossy(&r_bad.stderr)
+        );
+        assert!(sh_prefix.join("bin/lamx").is_file());
+    }
+
     // 15. Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow & CLI
     let mf_wf = tmp.join("multifidelity.workflow.toml");
     let mf_out = tmp.join("mf_out");

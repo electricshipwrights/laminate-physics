@@ -90,6 +90,7 @@ rust_test(
         ":lamx_dist",
         "//lam_cad:fixtures",
         "//scripts:install_lamx.py",
+        "//scripts:install_lamx.sh",
         "//validation:validate_data",
     ],
     edition = "2024",
@@ -97,6 +98,7 @@ rust_test(
         "LAMX_BIN": "$(rootpath :lamx)",
         "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
         "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
+        "LAMX_INSTALL_SH": "$(rootpath //scripts:install_lamx.sh)",
     },
     tags = [
         "fast",
@@ -127,6 +129,7 @@ rust_test(
         ":lamx_dist",
         "//lam_cad:fixtures",
         "//scripts:install_lamx.py",
+        "//scripts:install_lamx.sh",
         "//validation:validate_data",
     ],
     edition = "2024",
@@ -134,6 +137,7 @@ rust_test(
         "LAMX_BIN": "$(rootpath :lamx)",
         "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
         "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
+        "LAMX_INSTALL_SH": "$(rootpath //scripts:install_lamx.sh)",
         "LAMX_REQUIRE_METAL": "1",
     },
     tags = [

@@ -1,0 +1,180 @@
+name: release-lamx
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'bazel/**'
+      - 'laminate.toml'
+      - 'MODULE.bazel'
+      - 'MODULE.bazel.lock'
+      - 'BUILD.bazel'
+      - 'lam_*/**'
+      - 'stdlib/**'
+      - 'validation/baselines.json'
+      - 'validation/literature/**'
+      - 'scripts/install_lamx.sh'
+      - '.github/workflows/release-lamx.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-lamx-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-lamx:
+    name: Build & smoke-test lamx (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: darwin-arm64
+          - os: ubuntu-latest
+            platform: linux-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          cache-scope: release-lamx
+
+      - name: Build optimized standalone lamx distribution tarball
+        run: bazel build -c opt //:lamx_dist
+
+      - name: Stage versioned tarball and smoke-test install_lamx.sh outside repo
+        shell: bash
+        env:
+          VERSION: 0.1.${{ github.run_number }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${RUNNER_TEMP}/lamx-dist"
+          SMOKE_PREFIX="${RUNNER_TEMP}/lamx-smoke-prefix"
+          mkdir -p "$DIST_DIR"
+          TAR_NAME="lamx-${VERSION}-${PLATFORM}.tar.gz"
+          cp bazel-bin/crates/lamx/lamx-dist.tar.gz "${DIST_DIR}/${TAR_NAME}"
+
+          if command -v shasum >/dev/null 2>&1; then
+            (cd "$DIST_DIR" && shasum -a 256 "$TAR_NAME" > SHA256SUMS.txt)
+          else
+            (cd "$DIST_DIR" && sha256sum "$TAR_NAME" > SHA256SUMS.txt)
+          fi
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+          chmod +x scripts/install_lamx.sh
+          ./scripts/install_lamx.sh --from-dir "$DIST_DIR" --prefix "$SMOKE_PREFIX"
+
+          # Run additional standalone smoke checks from /tmp outside the git checkout.
+          LAMX_BIN="${SMOKE_PREFIX}/bin/lamx"
+          (
+            cd /tmp
+            env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
+              "$LAMX_BIN" --json list >/dev/null
+            env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
+              "$LAMX_BIN" --json validate run hydro_m1
+            for wf in "${GITHUB_WORKSPACE}/crates/lamx/examples/"*.workflow.toml; do
+              test -f "$wf"
+              env -u BUILD_WORKSPACE_DIRECTORY -u BUILD_WORKING_DIRECTORY -u TEST_SRCDIR -u RUNFILES_DIR -u LAMX_DATA_DIR \
+                "$LAMX_BIN" run "$wf" --dry-run
+            done
+          )
+          rm -f "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: Upload platform tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lamx-${{ matrix.platform }}
+          path: ${{ runner.temp }}/lamx-dist/lamx-*.tar.gz
+          if-no-files-found: error
+
+  publish-lamx:
+    name: Publish rolling lamx-latest GitHub Release
+    needs: [build-lamx]
+    # Only main publishes. Manual workflow_dispatch runs on PR branches build and smoke-test
+    # both platforms without touching the public release.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download platform tarballs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lamx-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS.txt and publish lamx-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 0.1.${{ github.run_number }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT="${SHORT_SHA:0:8}"
+          MAC_TAR="dist/lamx-${VERSION}-darwin-arm64.tar.gz"
+          LIN_TAR="dist/lamx-${VERSION}-linux-x86_64.tar.gz"
+          test -f "$MAC_TAR"
+          test -f "$LIN_TAR"
+
+          (cd dist && LC_ALL=C sha256sum "lamx-${VERSION}-darwin-arm64.tar.gz" "lamx-${VERSION}-linux-x86_64.tar.gz" > SHA256SUMS.txt)
+          cp scripts/install_lamx.sh dist/install.sh
+          chmod +x dist/install.sh
+          cat dist/SHA256SUMS.txt
+
+          NOTES_FILE="dist/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## lamx v${VERSION} (\`laminate-physics@${SHORT}\`)
+
+          Standalone cross-platform Rust CLI and \`workflow.toml\` runner for Laminate Physics:
+          - **macOS arm64** (\`lamx-${VERSION}-darwin-arm64.tar.gz\`): Apple Metal GPU + ISO C99 CPU kernels + validation baselines
+          - **Linux x86_64** (\`lamx-${VERSION}-linux-x86_64.tar.gz\`): ISO C99 CPU kernels + validation baselines
+
+          ### Quick Install (macOS arm64 & Linux x86_64)
+          \`\`\`bash
+          curl -fsSL https://github.com/${{ github.repository }}/releases/download/lamx-latest/install.sh | bash
+          # Or also install the embedded SKILL.md for Claude Code / Codex / Gemini:
+          curl -fsSL https://github.com/${{ github.repository }}/releases/download/lamx-latest/install.sh | bash -s -- --install-skill agents
+          \`\`\`
+
+          ### Checksums (\`SHA256SUMS.txt\`)
+          \`\`\`
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          NEW_MAC="$(basename "$MAC_TAR")"
+          NEW_LIN="$(basename "$LIN_TAR")"
+          if gh release view lamx-latest >/dev/null 2>&1; then
+            # Upload new tarballs first so SHA256SUMS.txt never points at missing assets,
+            # then publish SHA256SUMS.txt + install.sh, advance the rolling tag ref, and
+            # prune older tarballs last.
+            gh release upload lamx-latest "$MAC_TAR" "$LIN_TAR" --clobber
+            gh release upload lamx-latest dist/SHA256SUMS.txt dist/install.sh --clobber
+            git tag -f lamx-latest "$GITHUB_SHA"
+            git push -f origin refs/tags/lamx-latest
+            gh release edit lamx-latest \
+              --title "lamx v${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --target "$GITHUB_SHA"
+            for old in $(gh release view lamx-latest --json assets --jq '.assets[].name' | grep '^lamx-.*\.tar\.gz$' || true); do
+              if [ "$old" != "$NEW_MAC" ] && [ "$old" != "$NEW_LIN" ]; then
+                gh release delete-asset lamx-latest "$old" --yes || true
+              fi
+            done
+          else
+            gh release create lamx-latest \
+              "$MAC_TAR" "$LIN_TAR" dist/SHA256SUMS.txt dist/install.sh \
+              --title "lamx v${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --target "$GITHUB_SHA"
+          fi

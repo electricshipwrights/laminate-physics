@@ -114,8 +114,12 @@ python3 scripts/check_all.py --backend c --grad --target-swift
 The `lamx` binary (`//crates/lamx:lamx`) packages all active solvers, CAD import, SDF baking, `@grad` optimization, headless rendering, the live remote HTML viewer (`lamx serve` / `--serve`), and 11 native validation runners into a single executable. See the [Rust CLI & Workflows guide](https://electricshipwrights.github.io/laminate-physics/lamx.html) for full recipes and all 41 `workflow.toml` ops:
 
 ```bash
-# Build or install standalone `lamx` onto $PATH (+ optional agent skill)
-bazel build --compilation_mode=opt //crates/lamx:lamx
+# Install prebuilt standalone `lamx` + validation data (macOS arm64 & Linux x86_64)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
+# Optional: also install the embedded agent SKILL.md (agents | claude | gemini | all)
+curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash -s -- --install-skill agents
+
+# Or build & install from source via Bazel
 bazel run -c opt //:install_lamx -- --install-skill agents
 
 # Check environment, list ops/guides, and view embedded skill instructions
@@ -124,7 +128,7 @@ lamx list
 lamx guide workflow
 lamx skill
 
-# Run native Rust validation suites (7 suites, live Metal GPU parity)
+# Run native Rust validation suites (11 suites, live Metal GPU parity)
 lamx validate all --tier fast --bench-gpu
 
 # Render CFD / free-surface visualizations, serve live runs over Tailscale/SSH, or preview in Lam Studio
