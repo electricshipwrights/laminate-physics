@@ -652,6 +652,24 @@ impl HullwaveForwardSolver {
 
         for outer in 0..max_outer {
             last_outer = outer;
+            if free_2dof && outer > 0 {
+                let phi_s_cur: Vec<f64> = u[nf..2 * nf].iter().map(|&v| v * u_spd).collect();
+                let z_cur = u[2 * nf];
+                let th_cur = u[2 * nf + 1] / l_th;
+                c_inv = compute_attitude_c_inv(
+                    &mut ws,
+                    &u[..nf],
+                    &phi_s_cur,
+                    z_cur,
+                    th_cur,
+                    dz_top,
+                    rho_g,
+                    a_wp,
+                    i_l,
+                    l_th,
+                    true,
+                )?;
+            }
             let (mut r, mut f, _) = eval_u(&mut ws, &u, &c_inv, false, false)?;
             last_flips = ws.last_wp_flips;
             if ws.has_transom && cfg.transom_mode == TransomMode::Auto {
