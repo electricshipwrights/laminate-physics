@@ -2274,3 +2274,32 @@ out = "fsi_opt_hull"
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn all_example_workflows_pass_dry_run() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let examples_dir = std::path::Path::new("crates/lamx/examples");
+    let mut workflows: Vec<std::path::PathBuf> = fs::read_dir(examples_dir)
+        .expect("read crates/lamx/examples")
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+        .collect();
+    workflows.sort();
+    assert!(
+        workflows.len() >= 4,
+        "expected >= 4 example workflows, found {workflows:?}"
+    );
+    for wf in workflows {
+        let out = Command::new(&bin)
+            .args(["run", wf.to_str().unwrap(), "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "example workflow {} failed --dry-run:\nstdout: {}\nstderr: {}",
+            wf.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
