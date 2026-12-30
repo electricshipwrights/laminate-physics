@@ -486,7 +486,7 @@ footer.band {
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Any step can assign <code>id = "hull"</code>, and downstream steps reference its typed in-memory output with <code>"$hull"</code> — no temporary files required unless you ask for <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all relevant views under the same <code>$id</code>: for example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code> (for <code>hydro.*</code>, <code>sdf.bake</code>, or <code>view.mesh</code>), a <code>StationsSpec</code> (for <code>seakeeping.{rao,irregular,strip_opt}</code>), a <code>VbsHullSpec</code>, and a direct analytical <code>SdfBrickArtifact</code> (for <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, and <code>interfoam.tank</code>).</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.sdf</code>, <code>seakeeping.tank</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>f64</code> station hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
+      <p>3D field, voxel, and raymarch kernels (<code>sdf.bake</code>, <code>render.{sdf,sequence}</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>MeshTri[F64] + SE(3)</code> mesh hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
@@ -523,7 +523,7 @@ TOML</code></pre>
 <section class="band alt" id="viz">
   <div class="wrap">
     <h2>Cross-Platform CFD Visualization, Sequences &amp; Irregular-Sea Animation</h2>
-    <p>The 3D flow solvers (<code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, and <code>interfoam.{dambreak,tank}</code>) emit canonical <code>VolumeFieldArtifact</code> (<code>&lt;stem&gt;.field.json</code> + <code>&lt;stem&gt;.field.bin</code> + ParaView XML <code>.vtr</code>), and the two-phase VOF and steady potential solvers (<code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{dambreak,tank}</code>) also emit <code>WaveFieldArtifact</code> (<code>&lt;stem&gt;.wave.json</code> + <code>&lt;stem&gt;.wave.bin</code>) and oriented Surface Nets free-surface <code>.stl</code> meshes. The <code>lam-render</code> crate renders publication-grade PNGs, pure-Rust animated PNGs (APNG), split 3D/2D storyboards, and optional <code>ffmpeg</code> MP4 videos directly from <code>lamx</code> on both macOS Metal GPU and headless Linux CPU.</p>
+    <p>The 3D flow solvers (<code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, and <code>interfoam.{dambreak,tank}</code>) emit canonical <code>VolumeFieldArtifact</code> (<code>&lt;stem&gt;.field.json</code> + <code>&lt;stem&gt;.field.bin</code> + ParaView XML <code>.vtr</code>), the two-phase VOF solvers (<code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{dambreak,tank}</code>) also emit oriented Surface Nets free-surface <code>.stl</code> meshes, and both VOF and steady potential solvers (<code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{dambreak,tank}</code>) emit <code>WaveFieldArtifact</code> (<code>&lt;stem&gt;.wave.json</code> + <code>&lt;stem&gt;.wave.bin</code>). The <code>lam-render</code> crate renders publication-grade PNGs, pure-Rust animated PNGs (APNG), split 3D/2D storyboards, and optional <code>ffmpeg</code> MP4 videos directly from <code>lamx</code> on both macOS Metal GPU and headless Linux CPU.</p>
     <div class="three" style="margin-top: 20px;">
       <div class="card">
         <div class="eyebrow">Headless 3D, 2D &amp; Re-Render</div>
@@ -533,7 +533,7 @@ TOML</code></pre>
       <div class="card">
         <div class="eyebrow">In-Loop CFD Video</div>
         <h3>InterFoam &amp; JONSWAP Seakeeping</h3>
-        <p><code>seakeeping.tank</code> (regular or 32-component directional JONSWAP spectra, Stage-2 stretched hybrid, auto-mass free heave &amp; pitch) and <code>interfoam.{dambreak,tank}</code> all support tripod-locked in-loop streaming to <code>--apng</code>, <code>--storyboard</code> (multi-frame PNG), <code>--frames-dir</code>, <code>--snapshots-dir</code>, or <code>--mp4</code> (via <code>ffmpeg</code>) in <code>3d</code>, <code>slice</code>, or <code>split</code> (3D + 2D VOF) layout.</p>
+        <p><code>seakeeping.tank</code> (regular or 32-component directional JONSWAP spectra, Stage-2 stretched hybrid, auto-mass free heave &amp; pitch) and <code>interfoam.tank</code> support tripod-locked in-loop streaming in <code>3d</code>, <code>slice</code>, or <code>split</code> (3D + 2D VOF) layout, while <code>interfoam.dambreak</code> streams 2D CFD slices — all to <code>--apng</code>, <code>--storyboard</code> (multi-frame PNG), <code>--frames-dir</code>, <code>--snapshots-dir</code>, or <code>--mp4</code> (via <code>ffmpeg</code>).</p>
       </div>
       <div class="card">
         <div class="eyebrow">Live Playback &amp; ParaView</div>
@@ -799,7 +799,7 @@ lamx --json sdf bake hull.stl -o hull_sdf --h-fine 0.03 --sym-y
 lamx --json sdf inspect hull_sdf --probe 0.0,0.0,-0.15
 
 # Mesh SE(3) hydrostatics, free-trim GZ stability &amp; @grad beam-band optimization
-lamx --json hydro eval hull.stl --cg-z 0.0 --heel-deg 10.0 --grad
+lamx --json hydro eval hull.stl --cg-z 0.0 --heel-deg 10.0
 lamx --json hydro gz hull.stl --disp 0.22 --lcg 0.0 --kg -0.05 --csv gz.csv
 lamx --json hydro opt hull.stl --cg-z 0.0 --check-fd -o opt.stl
 
@@ -818,7 +818,7 @@ lamx --json seakeeping tank --brick hull_sdf --stretched --steps 120 --speed 1.0
 
 # 3D Lattice-Boltzmann LES, InterFoam VOF/GCIBM animation, offline re-render &amp; live playback
 lamx --json les tgv --nx 64 --re 1600 --sgs vreman --steps 200 --vtr tgv.vtr
-lamx --json interfoam dambreak --preset marin --dx 0.04 --steps 40 --frame-every 4 --apng marin.apng --storyboard marin_sb.png --snapshots-dir marin_snaps
+lamx --json interfoam dambreak --preset marin --dx 0.04 --steps 40 --vtr marin.vtr --field-out marin --frame-every 4 --apng marin.apng --storyboard marin_sb.png --snapshots-dir marin_snaps
 lamx --json interfoam tank --brick hull_sdf --speed 1.25 --dx 0.08 --steps 40 --stretched --frame-every 4 --layout split --apng tow.apng --snapshots-dir tow_snaps
 lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6,8 --stretched --csv amc.csv
 lamx --json render sdf hull_sdf --wave hw_wake.wave.json --ssaa 2 --show-lines -o hull_wake.png
@@ -1210,7 +1210,7 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><strong>SdfBrickArtifact (v2)</strong></td>
             <td><code>&lt;stem&gt;.{json,blocks.bin,pool.bin,coarse.bin}</code></td>
             <td><code>lamx schema sdf-meta</code></td>
-            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code>, <code>seakeeping.fsi_opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{fsi,fsi_opt,tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>view.sdf</code></td>
+            <td><code>sdf.bake</code>, <code>hull.solve</code>, <code>hullwave.opt</code>, <code>seakeeping.fsi_opt</code> &rarr; <code>hullwave.*</code>, <code>seakeeping.{fsi,fsi_opt,tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.{sdf,sequence}</code>, <code>view.{sdf,play}</code></td>
           </tr>
           <tr>
             <td><strong>VbsHullSpec</strong></td>
@@ -1240,13 +1240,19 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
             <td><strong>VolumeFieldArtifact</strong></td>
             <td><code>&lt;stem&gt;.field.json</code> + <code>&lt;stem&gt;.field.bin</code> + optional ParaView <code>.vtr</code></td>
             <td><code>lamx schema volume-field-meta</code></td>
-            <td><code>seakeeping.tank</code>, <code>les.{tgv,wake}</code>, <code>interfoam.{dambreak,tank}</code> &rarr; <code>render.slice</code>, <code>render.isosurface</code>, ParaView</td>
+            <td><code>seakeeping.{tank,multifidelity}</code>, <code>les.{tgv,wake}</code>, <code>interfoam.{dambreak,tank}</code> &rarr; <code>render.{slice,isosurface,sequence}</code>, ParaView</td>
           </tr>
           <tr>
             <td><strong>WaveFieldArtifact</strong></td>
             <td><code>&lt;stem&gt;.wave.json</code> + <code>&lt;stem&gt;.wave.bin</code></td>
             <td><code>lamx schema wave-field-meta</code></td>
             <td><code>hullwave.steady</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>interfoam.{tank,dambreak}</code> &rarr; <code>render.{sdf,wave,sequence}</code>, <code>view.{sdf,play}</code></td>
+          </tr>
+          <tr>
+            <td><strong>SequenceManifest</strong></td>
+            <td><code>&lt;dir&gt;/sequence.json</code> + per-frame <code>*.{field,wave}.{json,bin}</code></td>
+            <td><code>lamx schema sequence-manifest</code></td>
+            <td><code>seakeeping.tank</code>, <code>interfoam.{dambreak,tank}</code> (<code>--snapshots-dir</code>) &rarr; <code>render.sequence</code>, <code>view.play</code></td>
           </tr>
         </tbody>
       </table>
