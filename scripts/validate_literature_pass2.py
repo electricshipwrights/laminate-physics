@@ -947,9 +947,10 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     print("=" * 78)
     out = {}
 
-    # 3a. SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift (beta = 10 deg) on stretched 120x48x36 = 207,360
-    #     (EXACT same cell count as legacy uniform 144x48x30 = 207,360, upgrading T/dz from 2.08 to 7.1 cells
-    #     across the sonar dome + bilge keels and stretching to h = 4.02 m deep water with Fnh <= 0.49!)
+    # 3a. SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift (beta = 10 deg) on stretched 128x48x48 = 294,912
+    #     (all dims divisible by 16 for exact 5-level MG `sk4_stretched_prgh_mg`, T/dz = 8.3 cells across
+    #     sonar dome + hull, deep water h >= 3.5 m with Fnh <= 0.52, tall air ceiling z_hi >= 0.90 m > 1.8x
+    #     stagnation wave head U^2/(2g)=0.48 m at Fn=0.41, and wide y in [-5.5, +5.5] m with lateral sponges)
     import irregular_sea
     from run_seakeeping_waves import CORPUS as SK_CORPUS
 
@@ -965,31 +966,33 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     cb, sb = math.cos(beta_rad), math.sin(beta_rad)
     qw_y, qz_y = math.cos(0.5 * beta_rad), math.sin(0.5 * beta_rad)
 
-    nx_d, ny_d, nz_d = 120, 48, 36
+    nx_d, ny_d, nz_d = 128, 48, 48
     n_cells_d = nx_d * ny_d * nz_d
-    assert n_cells_d == 144 * 48 * 30, "Must match uniform 207,360 cell count!"
-    cx_d, wx_d, fx_d = make_stretched_axis(nx_d, -3.50, 3.20, 0.078, n_lo=16, max_ratio=1.14)
-    cy_d, wy_d, fy_d = make_stretched_axis(ny_d, -0.96, 0.96, 0.064, max_ratio=1.16, snap_face=0.0)
-    cz_d, wz_d, fz_d = make_stretched_axis(nz_d, -0.419, 0.104, 0.035, n_hi=4, max_ratio=1.18, snap_face=0.0)
+    cx_d, wx_d, fx_d = make_stretched_axis(nx_d, -3.50, 3.20, 0.075, n_lo=18, max_ratio=1.14)
+    cy_d, wy_d, fy_d = make_stretched_axis(ny_d, -0.96, 0.96, 0.064, lo_target=-5.5, hi_target=5.5, max_ratio=1.22, snap_face=0.0)
+    cz_d, wz_d, fz_d = make_stretched_axis(nz_d, -0.42, 0.16, 0.030, lo_target=-4.0, hi_target=1.0, n_hi=8, max_ratio=1.20, snap_face=0.0)
     pos_d, dxyz_d = make_stretched_grid_3d(cx_d, wx_d, cy_d, wy_d, cz_d, wz_d)
-    water_depth_d = float(-fz_d[0])
+    water_depth_d = float(-fz_d[1])
     dx_ref_d = float(np.cbrt(wx_d.min() * wy_d.min() * wz_d.min()))
 
     ddir_sk = os.path.join(work_dir, f"sk_drift_stretched_{nx_d}x{ny_d}x{nz_d}")
     sk0_d = os.path.join(ddir_sk, "sk0_s")
     sk6_d = os.path.join(ddir_sk, "sk6_s")
+    sk6h_d = os.path.join(ddir_sk, "sk6_sh")
     skp_sst_d = os.path.join(ddir_sk, "pipe_sst_s")
     skp_sa_d = os.path.join(ddir_sk, "pipe_sa_s")
     bk_5415 = _shift_brick_origin(read_two_level_brick_laminate(os.path.join(BRICKS_DIR, "dtmb5415")), 0.50 * L5, 0.0)
     bp5, bs5, bc5 = len(bk_5415["pool_f32"]), len(bk_5415["slots"]), len(bk_5415["coarse_f32"])
     compile_kernel(lam_bin, SK_CORPUS, "sk0_sdf_stretched_two_level_hull", sk0_d, dims=f"N={n_cells_d},P={bp5},S={bs5},C={bc5}", build_sim=False)
     compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments", sk6_d, dims=f"N={n_cells_d}", build_sim=False)
-    sched_sk_sst = "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
+    compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments_hybrid", sk6h_d, dims=f"N={n_cells_d}", build_sim=False)
+    sched_sk_sst = "sk2_stretched_mom_sst_hybrid_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     sched_sk_sa = "sk2_stretched_mom_sa_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells_d, skp_sst_d)
     compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sa, n_cells_d, skp_sa_d)
     sk0_bin_d = os.path.join(sk0_d, "bench_metal")
     sk6_bin_d = os.path.join(sk6_d, "bench_metal")
+    sk6h_bin_d = os.path.join(sk6h_d, "bench_metal")
 
     sk_bc_x = np.zeros(nx_d, dtype=np.float64)
     for i in range(nx_d):
@@ -1001,20 +1004,30 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
             sk_bc_x[i] = -1.0
         elif i >= nx_d - 14:
             sk_bc_x[i] = -(((i - (nx_d - 15.0)) / 13.0) ** 2)
+    sk_bc_y = np.zeros(ny_d, dtype=np.float64)
+    ny_sp_d = 6
+    for j in range(1, ny_d - 1):
+        if j < ny_sp_d:
+            sk_bc_y[j] = ((float(ny_sp_d) - j) / float(ny_sp_d - 1)) ** 2
+        elif j >= ny_d - ny_sp_d:
+            sk_bc_y[j] = ((j - float(ny_d - 1 - ny_sp_d)) / float(ny_sp_d - 1)) ** 2
     sk_bc = np.broadcast_to(sk_bc_x[:, None, None], (nx_d, ny_d, nz_d)).copy()
+    # Apply lateral velocity-relaxation sponges where |sk_bc_y| > |sk_bc_x| (preserving outlet sign)
+    lat_mask = sk_bc_y[None, :, None] > np.abs(sk_bc)
+    sk_bc = np.where(lat_mask, sk_bc_y[None, :, None], sk_bc)
     sk_bc[:, 0, :] = -1.25; sk_bc[:, -1, :] = -1.25; sk_bc[:, :, 0] = -1.25; sk_bc[:, :, -1] = -2.00
     sk_fl = sk_bc > -1.125
 
     drift_rows = []
     print(
         f"  [SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift, beta=+{beta_deg:.0f} deg, Stretched {nx_d}x{ny_d}x{nz_d}={n_cells_d:,} cells "
-        f"(dz={wz_d.min()*1e3:.1f}mm, T/dz={T5/wz_d.min():.1f}, h={water_depth_d:.2f}m)]:"
+        f"(dz={wz_d.min()*1e3:.1f}mm, T/dz={T5/wz_d.min():.1f}, h={water_depth_d:.2f}m, z_hi={float(fz_d[-1]):.2f}m, W={float(fy_d[-1]-fy_d[0]):.1f}m)]:"
     )
     for row in ins["static_drift_beta10deg_tables8_4_to_8_6"]:
         fn = row["Fn"]
         U = row["Uc_m_s"]
         dt_d = min(0.24 * float(wx_d.min()) / U, 0.45 * float(min(wy_d.min(), wz_d.min())) / U)
-        n_steps_d = max(440, min(680, int(round(2.0 * L5 / (U * dt_d)))))
+        n_steps_d = max(700, min(1400, int(round(3.5 * L5 / (U * dt_d)))))
         cfg31_d = [
             dt_d, dx_ref_d, U, 1.0, 0.78, 0.42,
             0.0, 1.0, 0.0, 1.0, 0.0, water_depth_d,
@@ -1052,7 +1065,10 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
         tail_nosea = np.array([float(nx_d), float(ny_d), float(nz_d), *[float(x) for x in cfg31_d]], dtype=np.float32)
 
         model_res = {}
-        for mtag, pdir_m, has_aux in [("SST", skp_sst_d, True), ("SA", skp_sa_d, False)]:
+        for mtag, pdir_m, has_aux, f_bin, f_dir in [
+            ("SST", skp_sst_d, True, sk6h_bin_d, sk6h_d),
+            ("SA", skp_sa_d, False, sk6_bin_d, sk6_d),
+        ]:
             ip_m, op_m = os.path.join(pdir_m, "in.bin"), os.path.join(pdir_m, "out.bin")
             aux_m = os.path.join(pdir_m, "aux.bin")
             with open(ip_m, "wb") as f:
@@ -1070,11 +1086,11 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
                 cmd_s = [os.path.join(pdir_m, "pipe_metal"), cur_in, cur_out, "12"] + (["--aux-in", aux_m, "--aux-out", aux_m] if has_aux else [])
                 subprocess.run(cmd_s, capture_output=True, text=True, check=True)
                 st_cur = np.fromfile(cur_out, dtype=np.float32)
-                sk6_in, sk6_out = os.path.join(sk6_d, "in.bin"), os.path.join(sk6_d, "out.bin")
+                sk6_in, sk6_out = os.path.join(f_dir, "in.bin"), os.path.join(f_dir, "out.bin")
                 with open(sk6_in, "wb") as f:
                     st_cur.tofile(f)
                     tail_nosea.tofile(f)
-                subprocess.run([sk6_bin_d, sk6_in, sk6_out, "1"], capture_output=True, text=True, check=True)
+                subprocess.run([f_bin, sk6_in, sk6_out, "1"], capture_output=True, text=True, check=True)
                 wrenches.append(np.fromfile(sk6_out, dtype=np.float32))
             wm = np.mean(wrenches, axis=0)
             fx_w_m, fy_w_m, mz_w_m = float(wm[2]), float(wm[3]), float(wm[7])
@@ -1169,27 +1185,230 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     }
 
     # 3c. ONR Tumblehome 5613 Full-Appendage Direct-Mesh Brick (Tokyo 2015 Case 3.12 head waves)
-    bdir_sk, bin_sk = compile_sk_runner(lam_bin, work_dir, 176, 32, 36)
+    #     Upgraded from legacy 176x32x36 rigid-wall channel to PR #311's stretched 144x40x40 4-wall
+    #     Stokes perimeter absorbing basin + implicit added-mass FSI (`fsi_iters=6`) + static rest tare.
+    import shutil
+    from lam_sim import parse_fault_bits
+    from validate_literature_viscous import (
+        SK_STRETCHED_STAGES,
+        _harmonic_dc_fit,
+        _make_stretched_sk_metal_src,
+    )
+    from validate_stretched_grid import _compile_stretched_sk0_module
+
     onrt = load_lit("t2015_onrt_5613.json")
     mp = onrt["model_particulars"]
     tc = onrt["test_conditions"]
     L_o, B_o, T_o = mp["Lwl_m"], mp["Bwl_m"], mp["T_m"]
+    F_o = mp["D_m"] - T_o
     m_o = mp["displacement_kg"]
     U_o = tc["nominal_speed_m_s"]
     lam_L = tc["lambda_over_Lwl"]
     amp_o = 0.5 * tc["H_over_lambda"] * lam_L * L_o
-    print(f"  [ONRT 5613 Full-Appendage Brick] Lwl={L_o} m, m={m_o} kg, U={U_o} m/s (Fn=0.20), lam/L={lam_L}, H/lam={tc['H_over_lambda']}:")
-    c0_o = run_sk_case(
-        bdir_sk, bin_sk, 176, 32, 36, "onrt_calm", "onrt_5613",
-        L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=None, amp_m=0.0,
+    # Hydrostatic LCB of the baked ONRT 5613 brick (1.619 m = 0.5144 Lwl, matching IIHR LCG = 1.625 m)
+    lcg_o = 0.5144 * L_o
+    I55_o = m_o * ((mp["kyy_over_Lwl"] * L_o) ** 2)
+
+    nx_o, ny_o, nz_o = 144, 40, 40
+    n_cells_o = nx_o * ny_o * nz_o
+    bdir_o = os.path.join(work_dir, f"sk_stretched_onrt_{nx_o}x{ny_o}x{nz_o}")
+    sk0_o_dir = os.path.join(bdir_o, "sk0s")
+    st_o_dir = os.path.join(bdir_o, "stages")
+    host_o_m = os.path.join(bdir_o, "lit_sk_stretched_metal.m")
+    host_o_bin = os.path.join(bdir_o, "lit_sk_stretched_metal")
+    os.makedirs(bdir_o, exist_ok=True)
+    k_digest_o = compute_source_digest(
+        lam_bin, SK_CORPUS, f"pass2_sk_stretched_k:{nx_o}x{ny_o}x{nz_o}:{','.join(SK_STRETCHED_STAGES)}",
+        extra_files=[os.path.join(ROOT, "scripts", "validate_stretched_grid.py")],
     )
+    need_k_o = True
+    if os.path.isdir(sk0_o_dir) and os.path.isdir(st_o_dir):
+        try:
+            verify_work_digest(bdir_o, k_digest_o, context="pass2_sk_stretched_k")
+            need_k_o = False
+        except Exception:
+            need_k_o = True
+    if need_k_o:
+        for d in (sk0_o_dir, st_o_dir):
+            if os.path.exists(d):
+                shutil.rmtree(d)
+        sk0_o_objs = [_compile_stretched_sk0_module(lam_bin, n_cells_o, sk0_o_dir)["m_obj"]]
+        st_o_objs = compile_kernel_modules(lam_bin, SK_CORPUS, SK_STRETCHED_STAGES, n_cells_o, st_o_dir, build_metal=True)["m_objs"]
+        write_work_digest(bdir_o, k_digest_o, context="pass2_sk_stretched_k")
+    else:
+        sk0_o_objs = sorted(o for o in glob.glob(os.path.join(sk0_o_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+        st_o_objs = sorted(o for o in glob.glob(os.path.join(st_o_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+
+    host_o_src = _make_stretched_sk_metal_src(nx_o, ny_o, nz_o)
+    prev_o_src = open(host_o_m, encoding="utf-8").read() if os.path.isfile(host_o_m) else None
+    if need_k_o or not os.path.isfile(host_o_bin) or prev_o_src != host_o_src:
+        with open(host_o_m, "w", encoding="utf-8") as fh:
+            fh.write(host_o_src)
+        subprocess.run(
+            [*_clang_cmd(), "-O3", "-ffp-contract=off", "-fobjc-arc", host_o_m, *sk0_o_objs, *st_o_objs,
+             "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", host_o_bin],
+            check=True,
+        )
+
+    bk_o = _shift_brick_origin(read_two_level_brick_laminate(os.path.join(BRICKS_DIR, "onrt_5613")), lcg_o, 0.0)
+    hull_o_path = os.path.join(bdir_o, "hull_onrt_5613.bin")
+    with open(hull_o_path, "wb") as fh:
+        np.array([len(bk_o["pool_f32"]), len(bk_o["slots"]), len(bk_o["coarse_f32"])], dtype=np.int32).tofile(fh)
+        bk_o["pool_f32"].tofile(fh)
+        bk_o["slots"].astype(np.float32).tofile(fh)
+        bk_o["coarse_f32"].tofile(fh)
+        np.array(pack_two_level_dims_f32(bk_o), dtype=np.float32).tofile(fh)
+        np.array(pack_two_level_geom_f32(bk_o), dtype=np.float32).tofile(fh)
+        np.array([0.0], dtype=np.float32).tofile(fh)
+
+    dx_fo = L_o / 56.0
+    dy_fo = min(B_o / 9.0, dx_fo)
+    dz_fo = min(max(T_o / 4.0, 0.65 * dx_fo), dx_fo)
+    cx_o, wx_o, fx_o = make_stretched_axis(nx_o, -lcg_o - 0.10 * L_o, (L_o - lcg_o) + 0.10 * L_o, dx_fo, lo_target=-2.2 * L_o, hi_target=2.4 * L_o, n_lo=36, max_ratio=1.10)
+    cy_o, wy_o, fy_o = make_stretched_axis(ny_o, -0.75 * B_o, 0.75 * B_o, dy_fo, lo_target=-1.5 * L_o, hi_target=1.5 * L_o, max_ratio=1.22, snap_face=0.0)
+    cz_o, wz_o, fz_o = make_stretched_axis(nz_o, -max(1.20 * T_o, 2.0 * amp_o), max(0.70 * F_o, 2.0 * amp_o), dz_fo, lo_target=-1.1 * L_o, hi_target=0.5 * L_o, n_lo=18, max_ratio=1.22, snap_face=0.0)
+    pos_o, dxyz_o = make_stretched_grid_3d(cx_o, wx_o, cy_o, wy_o, cz_o, wz_o)
+    water_depth_o = float(-fz_o[1])
+    dx_ref_o = min(dx_fo, dy_fo, dz_fo)
+    eps_sdf_o = 0.85 * dx_ref_o
+
+    wx_sp_o = np.zeros(nx_o, dtype=np.float64)
+    wy_sp_o = np.zeros(ny_o, dtype=np.float64)
+    for i in range(nx_o):
+        if i <= 2:
+            wx_sp_o[i] = 1.0
+        elif i < 20:
+            wx_sp_o[i] = ((20.0 - i) / 18.0) ** 2
+        elif i >= nx_o - 3:
+            wx_sp_o[i] = 1.0
+        elif i >= nx_o - 20:
+            wx_sp_o[i] = ((i - float(nx_o - 21)) / 18.0) ** 2
+    for j in range(1, ny_o - 1):
+        if j < 8:
+            wy_sp_o[j] = ((8.0 - j) / 7.0) ** 2
+        elif j >= ny_o - 8:
+            wy_sp_o[j] = ((j - float(ny_o - 9)) / 7.0) ** 2
+    bc_o = np.broadcast_to(np.maximum(wx_sp_o[:, None], wy_sp_o[None, :])[:, :, None], (nx_o, ny_o, nz_o)).copy()
+    bc_o[:, 0, :] = -1.25; bc_o[:, ny_o - 1, :] = -1.25; bc_o[:, :, 0] = -1.25; bc_o[:, :, nz_o - 1] = -2.00
+
+    def _write_onrt_tank(path: str, dt: float, u_val: float, w_a: float, w_kx: float, w_om0: float):
+        x = pos_o[..., 0].astype(np.float64)
+        z = pos_o[..., 2].astype(np.float64)
+        dz_c = np.maximum(dxyz_o[..., 2].astype(np.float64), 1e-6)
+        fl = (bc_o > -1.125).astype(np.float64)
+        k_safe = max(abs(w_kx), 1e-4)
+        psi = w_kx * x
+        cp_w, sp_w = np.cos(psi), np.sin(psi)
+        eta = w_a * cp_w + 0.5 * k_safe * (w_a * w_a) * (2.0 * cp_w * cp_w - 1.0)
+        a_wave = np.clip(0.5 + (eta - z) / dz_c, 0.0, 1.0)
+        zw = np.minimum(z - eta, 0.0)
+        sz = np.clip(zw + water_depth_o, 0.0, water_depth_o)
+        kh_safe = max(k_safe * water_depth_o, 0.05)
+        ep = np.exp(k_safe * (sz - water_depth_o))
+        em = np.exp(-k_safe * (sz + water_depth_o))
+        e0 = math.exp(-2.0 * kh_safe)
+        du_w = w_a * w_om0 * ((ep + em) / max(1.0 - e0, 1e-6)) * cp_w
+        w_w = w_a * w_om0 * ((ep - em) / max(1.0 - e0, 1e-6)) * sp_w
+        p_w = a_wave * eta * ((ep + em) / (1.0 + e0)) * (1000.0 * G)
+
+        cells = np.zeros((nx_o, ny_o, nz_o, 20), dtype=np.float32)
+        cells[..., 0] = a_wave * fl
+        cells[..., 1] = 1e-5 * fl
+        cells[..., 2] = bc_o
+        cells[..., 3] = 1.0
+        cells[..., 5:8] = pos_o
+        cells[..., 8] = (u_val + du_w) * fl
+        cells[..., 10] = w_w * fl
+        cells[..., 11] = p_w * fl
+        cells[..., 12] = cells[..., 11]
+        cells[..., 14:17] = 1.0
+        cells[..., 17:20] = dxyz_o
+        cells[bc_o < -1.75, 8] = u_val
+        cfg31_o = [
+            dt, dx_ref_o, u_val, 1.0, 0.78, 0.42,
+            w_a, w_kx, 0.0, w_om0, 0.0, water_depth_o,
+            L_o, B_o, T_o, F_o, 0.0, eps_sdf_o,
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]
+        tail_o = np.array([float(nx_o), float(ny_o), float(nz_o)] + [float(v0) for v0 in cfg31_o] + irregular_sea.sea_tail_floats(None), dtype=np.float32)
+        with open(path, "wb") as fh:
+            cells.ravel().tofile(fh)
+            tail_o.tofile(fh)
+
+    in_cal_o = os.path.join(bdir_o, "cal_onrt.bin")
+    tr_cal_o = os.path.join(bdir_o, "cal_onrt.csv")
+    _write_onrt_tank(in_cal_o, 0.005 * math.sqrt(L_o), 0.0, 0.0, 0.0, 0.0)
+    r_cal_o = subprocess.run(
+        [host_o_bin, in_cal_o, hull_o_path, "2", "0", str(m_o), str(I55_o), "0", "0", "0", "0", "-1", "0", tr_cal_o],
+        capture_output=True, text=True, check=True,
+    )
+    if parse_fault_bits(r_cal_o.stdout + "\n" + r_cal_o.stderr):
+        raise RuntimeError(f"ONRT rest calibration fault: {r_cal_o.stdout}")
+    with open(tr_cal_o, encoding="utf-8") as fc:
+        cal_o_row = list(csv.DictReader(fc))[-1]
+        fz_tare_o = float(cal_o_row["fz_N"])
+        my_tare_o = float(cal_o_row["my_Nm"])
+
+    def _run_onrt_basin(tag: str, lam_ov_L: float | None, amp_val: float, n_enc: float = 5.0) -> dict:
+        if lam_ov_L is None:
+            w_kx, w_om0, w_ome = 0.0, 0.0, 0.0
+            dt_o = min(0.24 * dx_fo / U_o, 0.012 * math.sqrt(L_o))
+            n_st_o = max(350, min(6000, int(round(3.5 * L_o / (U_o * dt_o)))))
+        else:
+            lam_val = lam_ov_L * L_o
+            w_kx = 2.0 * math.pi / lam_val
+            w_om0 = math.sqrt(G * w_kx * math.tanh(w_kx * water_depth_o))
+            w_ome = w_om0 + w_kx * U_o
+            T_e = 2.0 * math.pi / w_ome
+            w_est = max(2.5 * w_om0 * amp_val, 0.35)
+            dt_o = min(0.24 * dx_fo / U_o, 0.22 * dz_fo / w_est, T_e / 120.0, 0.012 * math.sqrt(L_o))
+            n_st_o = max(350, min(6000, int(round(n_enc * T_e / dt_o))))
+        in_r = os.path.join(bdir_o, f"in_{tag}.bin")
+        tr_r = os.path.join(bdir_o, f"tr_{tag}.csv")
+        _write_onrt_tank(in_r, dt_o, U_o, amp_val, w_kx, w_om0)
+        r_sim = subprocess.run(
+            [host_o_bin, in_r, hull_o_path, str(n_st_o), "20", str(m_o), str(I55_o), str(w_ome),
+             str(fz_tare_o), str(my_tare_o), "0", "20", "6", tr_r],
+            capture_output=True, text=True, check=True,
+        )
+        if parse_fault_bits(r_sim.stdout + "\n" + r_sim.stderr):
+            raise RuntimeError(f"ONRT {tag} fault: {r_sim.stdout}")
+        with open(tr_r, encoding="utf-8") as fr_c:
+            rows_c = list(csv.DictReader(fr_c))
+        ts = np.array([float(r["t_s"]) for r in rows_c])
+        hv = np.array([float(r["heave_m"]) for r in rows_c])
+        pt = np.array([float(r["pitch_deg"]) for r in rows_c])
+        fx = np.array([float(r["fx_N"]) for r in rows_c])
+        if lam_ov_L is None:
+            m = ts >= 0.70 * ts[-1]
+            return {
+                "tag": tag, "mean_fx_N": float(np.mean(fx[m])),
+                "mean_heave_mm": float(np.mean(hv[m]) * 1e3),
+                "mean_pitch_deg": float(np.mean(pt[m])),
+                "stdout": r_sim.stdout.strip(),
+            }
+        m = ts >= float(ts[-1]) - 2.0 * T_e
+        M_mat = np.column_stack([np.ones(np.sum(m)), np.cos(w_ome * ts[m]), np.sin(w_ome * ts[m])])
+        ch, *_ = np.linalg.lstsq(M_mat, hv[m], rcond=None)
+        cp_f, *_ = np.linalg.lstsq(M_mat, np.radians(pt[m]), rcond=None)
+        return {
+            "tag": tag, "lam_over_L": lam_ov_L,
+            "rao_heave": math.hypot(ch[1], ch[2]) / max(amp_val, 1e-9),
+            "rao_pitch": math.hypot(cp_f[1], cp_f[2]) / max(w_kx * amp_val, 1e-9),
+            "mean_fx_N": _harmonic_dc_fit(ts[m], fx[m], w_ome),
+            "mean_heave_mm": float(ch[0] * 1e3),
+            "mean_pitch_deg": float(math.degrees(cp_f[0])),
+            "stdout": r_sim.stdout.strip(),
+        }
+
+    print(
+        f"  [ONRT 5613 Full-Appendage Brick, Stretched 4-Wall Basin {nx_o}x{ny_o}x{nz_o}] "
+        f"Lwl={L_o} m, m={m_o} kg, lcg={lcg_o:.3f} m, U={U_o} m/s (Fn=0.20), lam/L={lam_L}, H/lam={tc['H_over_lambda']}:"
+    )
+    c0_o = _run_onrt_basin("onrt_calm", None, 0.0)
     print(f"    Calm: Fx={c0_o['mean_fx_N']:.2f} N, heave={c0_o['mean_heave_mm']:+.2f} mm, pitch={c0_o['mean_pitch_deg']:+.2f} deg | {c0_o['stdout']}")
-    cw_o = run_sk_case(
-        bdir_sk, bin_sk, 176, 32, 36, "onrt_head000", "onrt_5613",
-        L_o, B_o, T_o, 0.15, 0.50 * L_o, 0.0, m_o, 0.38 * B_o, mp["kyy_over_Lwl"] * L_o, U_o,
-        dof_mask=20, lam_over_L=lam_L, amp_m=amp_o, n_enc_periods=5.0,
-    )
+    cw_o = _run_onrt_basin("onrt_head000", lam_L, amp_o, n_enc=5.0)
     st_h0 = onrt["wave_cases"]["head_000"]["steady_statistics"]
     efd_h_rao = math.sqrt(2.0) * st_h0["Z/zeta_a"]["std"]
     efd_p_rao = math.sqrt(2.0) * st_h0["Pitch/k/zeta_a"]["std"]

@@ -992,6 +992,10 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
 # 7. 3D TWO-PHASE 2-DOF REGULAR HEAD-WAVE SEAKEEPING (`lam_seakeeping` Stretched Metal)
 # =============================================================================
 
+# Uniform-grid 6-DOF schedule retained for downstream callers (`validate_literature_pass2.py`,
+# `demo_self_propelled_fpp.py`, `render_validation_videos.py`).
+SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
+
 SK_STRETCHED_STAGES = [
     "sk2_stretched_mom_sa_predict",
     "sk3_stretched_prgh_rhs_init",
