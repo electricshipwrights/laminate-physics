@@ -246,6 +246,38 @@ fn vv_convergence_math_matches_roache_and_roy() {
     assert!((cm.u_ext_mixed - 3.0).abs() < 1.0e-10);
     assert!((cm.g1_mixed - 0.5).abs() < 1.0e-10);
     assert!((cm.g2_mixed - (-4.0)).abs() < 1.0e-10);
+
+    // Non-uniform refinement ratio (r21 != r32): Celik generalized bisection
+    // u(h) = 2.5 + 1.5 * h^1.5 at h = 0.02, 0.05 (r21=2.5), 0.10 (r32=2.0)
+    let up = |h: f64| 2.5 + 1.5 * h.powf(1.5);
+    let cu = analyze_3grid(
+        [0.10, 0.05, 0.02],
+        [up(0.10), up(0.05), up(0.02)],
+        1.5,
+        None,
+        false,
+        0.25,
+    )
+    .expect("analyze_3grid non-uniform");
+    assert_eq!(cu.classification, "monotone_convergent");
+    assert!((cu.p_observed.unwrap() - 1.5).abs() < 1.0e-6);
+    assert!((cu.u_ext_richardson - 2.5).abs() < 1.0e-6);
+
+    // Oscillatory convergence: eps21 and eps32 have opposite signs -> Fs = 3.0
+    let co = analyze_3grid([0.10, 0.05, 0.025], [1.04, 0.99, 1.0025], 2.0, None, false, 0.25)
+        .expect("analyze_3grid oscillatory");
+    assert_eq!(co.classification, "oscillatory");
+    assert_eq!(co.fs_used, 3.0);
+
+    // Divergent sequence: |eps21| > |eps32| with same sign -> Fs = 3.0
+    let cd = analyze_3grid([0.10, 0.05, 0.025], [1.0, 1.01, 1.05], 2.0, None, false, 0.25)
+        .expect("analyze_3grid divergent");
+    assert_eq!(cd.classification, "monotone_divergent");
+    assert_eq!(cd.fs_used, 3.0);
+
+    // Non-finite inputs must return Err (never silently pass)
+    assert!(analyze_3grid([0.10, 0.05, 0.025], [1.0, f64::NAN, 1.01], 2.0, None, false, 0.25).is_err());
+    assert!(analyze_3grid([0.10, f64::INFINITY, 0.025], [1.0, 1.01, 1.02], 2.0, None, false, 0.25).is_err());
 }
 
 #[test]

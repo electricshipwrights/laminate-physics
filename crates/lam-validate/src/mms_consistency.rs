@@ -2233,6 +2233,9 @@ fn run_consistency_suite(
 
     let mean3 = |a: [f64; 3]| (a[0] + a[1] + a[2]) / 3.0;
     let spread3 = |a: [f64; 3]| {
+        if a.iter().any(|v| !v.is_finite()) {
+            return f64::NAN;
+        }
         let mn = a[0].min(a[1]).min(a[2]);
         let mx = a[0].max(a[1]).max(a[2]);
         mx - mn
@@ -2243,7 +2246,7 @@ fn run_consistency_suite(
         .iter()
         .fold(0.0_f64, |acc, &v| max_or_nan(acc, v));
     let run_fx_mean = mean3(run_fx_vals);
-    let run_fx_spread = spread3(run_fx_vals) / run_fx_mean.abs().max(1.0e-12);
+    let run_fx_spread = spread3(run_fx_vals) / max_or_nan(run_fx_mean.abs(), 1.0e-12);
     let buoy_mean_err_s = (mean3(buoy_vals_s) - exact_buoy).abs() / exact_buoy;
     let buoy_spread_s = spread3(buoy_vals_s) / exact_buoy;
     let rest_fx_max_s = rest_fx_vals_s

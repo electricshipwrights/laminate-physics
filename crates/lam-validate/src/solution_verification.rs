@@ -835,6 +835,9 @@ fn interp_dns(series: &[Value], t_star: f64, key: &str) -> Result<f64, String> {
             .as_f64()
             .ok_or_else(|| format!("missing `{k}` in TGV DNS series[{idx}]"))
     };
+    if t_star <= get(0, "t_star")? {
+        return get(0, key);
+    }
     for i in 1..series.len() {
         let t0 = get(i - 1, "t_star")?;
         let t1 = get(i, "t_star")?;
@@ -988,8 +991,8 @@ fn analyze_les_tgv(cells: &[lg::Tuple2_9], n: usize, l_ref: f64) -> (f64, f64) {
         let f17 = ed.z.m.re as f64;
         let f18 = ed.z.m.im as f64;
 
-        let rho = (f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18)
-            .max(1.0e-12);
+        let rho_raw = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18;
+        let rho = crate::max_or_nan(rho_raw, 1.0e-12);
         let vx = ((f1 - f2) + (f7 - f8 + f9 - f10) + (f11 - f12 + f13 - f14)) / rho;
         let vy = ((f3 - f4) + (f7 - f8 - f9 + f10) + (f15 - f16 + f17 - f18)) / rho;
         let vz = ((f5 - f6) + (f11 - f12 - f13 + f14) + (f15 - f16 - f17 + f18)) / rho;
@@ -1155,6 +1158,7 @@ struct WaveCaseMetrics {
     etot_per_m: f64,
     eta_rms: f64,
     energy_retention: f64,
+    all_finite: bool,
 }
 
 impl WaveCaseMetrics {
@@ -1174,8 +1178,51 @@ impl WaveCaseMetrics {
             "etot_per_m": self.etot_per_m,
             "eta_rms": self.eta_rms,
             "energy_retention": self.energy_retention,
+            "all_finite": self.all_finite,
         })
     }
+}
+
+fn interfoam_cells_all_finite(cells: &[ifg::Tuple2_7]) -> bool {
+    cells.iter().all(|c| {
+        c._1._1._1.re.is_finite()
+            && c._1._1._1.im.is_finite()
+            && c._1._1._2.re.is_finite()
+            && c._1._1._2.im.is_finite()
+            && c._1._2.re.is_finite()
+            && c._1._2.im.is_finite()
+            && c._2._1.x.is_finite()
+            && c._2._1.y.is_finite()
+            && c._2._1.z.is_finite()
+            && c._2._2._1.x.is_finite()
+            && c._2._2._1.y.is_finite()
+            && c._2._2._1.z.is_finite()
+            && c._2._2._2.x.is_finite()
+            && c._2._2._2.y.is_finite()
+            && c._2._2._2.z.is_finite()
+    })
+}
+
+fn seakeeping_cells_all_finite(cells: &[sk::Tuple2]) -> bool {
+    cells.iter().all(|c| {
+        c._1._1._1.re.is_finite()
+            && c._1._1._1.im.is_finite()
+            && c._1._1._2.is_finite()
+            && c._1._2.re.is_finite()
+            && c._1._2.im.is_finite()
+            && c._2._1.x.is_finite()
+            && c._2._1.y.is_finite()
+            && c._2._1.z.is_finite()
+            && c._2._2._1.x.is_finite()
+            && c._2._2._1.y.is_finite()
+            && c._2._2._1.z.is_finite()
+            && c._2._2._2._1.x.is_finite()
+            && c._2._2._2._1.y.is_finite()
+            && c._2._2._2._1.z.is_finite()
+            && c._2._2._2._2.x.is_finite()
+            && c._2._2._2._2.y.is_finite()
+            && c._2._2._2._2.z.is_finite()
+    })
 }
 
 fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
@@ -1313,9 +1360,10 @@ fn run_interfoam_wave_case(
     }
 
     let final_cells = grid.to_vec();
+    let all_finite = interfoam_cells_all_finite(&final_cells);
     let (vol1, ke1, pe1, eta_rms) = interfoam_wave_metrics(&final_cells, dims, dx);
     let etot1 = ke1 + pe1;
-    let vol_drift = (vol1 - vol0).abs() / vol0.max(1.0e-12);
+    let vol_drift = (vol1 - vol0).abs() / crate::max_or_nan(vol0, 1.0e-12);
     Ok(WaveCaseMetrics {
         dims,
         dx,
@@ -1333,7 +1381,8 @@ fn run_interfoam_wave_case(
         pe_per_m: pe1,
         etot_per_m: etot1,
         eta_rms,
-        energy_retention: etot1 / e0.max(1.0e-12),
+        energy_retention: etot1 / crate::max_or_nan(e0, 1.0e-12),
+        all_finite,
     })
 }
 
@@ -1374,13 +1423,14 @@ fn run_interfoam(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String> 
         .chain([&med_mg, &med_dt2])
         .fold(0.0_f64, |acc, r| crate::max_or_nan(acc, r.vol_drift_rel));
 
+    let all_finite = rows.iter().chain([&med_mg, &med_dt2]).all(|r| r.all_finite);
     let ret_ok = (rows[2].energy_retention - 1.0).abs() <= 0.05;
     let e4_ke_ok = conv_ke.e4_bias_rel.is_some_and(|e| e <= 0.15);
     let e4_etot_ok = conv_etot.e4_bias_rel.is_some_and(|e| e <= 0.15);
     let iter_ok = iter_etot.diff_rel.is_some_and(|d| d <= 0.02);
     let temp_ok = temp_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let vol_ok = max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
-    let passed = ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
+    let vol_ok = all_finite && max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
+    let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
 
     let checks = vec![
         if ret_ok && e4_etot_ok && e4_ke_ok {
@@ -1644,9 +1694,10 @@ fn run_seakeeping_wave_case(
     }
 
     let final_cells = grid.to_vec();
+    let all_finite = seakeeping_cells_all_finite(&final_cells);
     let (vol1, ke1, pe1, eta_rms) = seakeeping_wave_metrics(&final_cells, dims, dx);
     let etot1 = ke1 + pe1;
-    let vol_drift = (vol1 - vol0).abs() / vol0.max(1.0e-12);
+    let vol_drift = (vol1 - vol0).abs() / crate::max_or_nan(vol0, 1.0e-12);
     Ok(WaveCaseMetrics {
         dims,
         dx,
@@ -1664,7 +1715,8 @@ fn run_seakeeping_wave_case(
         pe_per_m: pe1,
         etot_per_m: etot1,
         eta_rms,
-        energy_retention: etot1 / e0.max(1.0e-12),
+        energy_retention: etot1 / crate::max_or_nan(e0, 1.0e-12),
+        all_finite,
     })
 }
 
@@ -1705,13 +1757,14 @@ fn run_seakeeping(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String>
         .chain([&med_mg, &med_dt2])
         .fold(0.0_f64, |acc, r| crate::max_or_nan(acc, r.vol_drift_rel));
 
+    let all_finite = rows.iter().chain([&med_mg, &med_dt2]).all(|r| r.all_finite);
     let ret_ok = (rows[2].energy_retention - 1.0).abs() <= 0.05;
     let e4_ke_ok = conv_ke.e4_bias_rel.is_some_and(|e| e <= 0.15);
     let e4_etot_ok = conv_etot.e4_bias_rel.is_some_and(|e| e <= 0.15);
     let iter_ok = iter_etot.diff_rel.is_some_and(|d| d <= 0.02);
     let temp_ok = temp_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let vol_ok = max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
-    let passed = ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
+    let vol_ok = all_finite && max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
+    let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
 
     let checks = vec![
         if ret_ok && e4_etot_ok && e4_ke_ok {
@@ -1784,7 +1837,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "interfoam": j_if,
             "seakeeping": j_sk,
         },
-        "all_pass": all_pass,
+        "passed": all_pass,
     });
     Ok((rt.backend().to_string(), checks, result))
 }
