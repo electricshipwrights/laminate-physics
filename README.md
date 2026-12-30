@@ -1,14 +1,14 @@
 # Laminate Physics
 
-A unified marine hydrodynamics engine driven through **`lamx`** — one standalone CLI and declarative `workflow.toml` runner spanning pure-Rust CAD import, watertight hydrostatics, 3D nonlinear potential flow, differentiable `@grad` hull/foil/propeller co-design, single-phase LES, two-phase VOF CFD, 6-DOF seakeeping, and live visualization.
+Open-source marine hydrodynamics solvers written in [Laminate](https://github.com/electricshipwrights/laminate) and packaged into a single CLI, **`lamx`** — covering pure-Rust CAD import, watertight hydrostatics, 3D nonlinear potential flow, `@grad` hull/foil/propeller optimization, single-phase LES, two-phase VOF CFD, 6-DOF seakeeping, and visualization.
 
-Under the hood, every solver is written as paired `.lam` / `.lay` modules compiled by [Laminate](https://github.com/electricshipwrights/laminate) to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Rust bindings linked directly into `lamx`.
+Each solver is written as paired `.lam` / `.lay` modules compiled by `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Rust bindings linked into `lamx`.
 
-- **[Documentation Overview](https://electricshipwrights.github.io/laminate-physics/)** — `lamx`-first entry point and 4-tier fidelity pipeline
-- **[CLI & Workflows (`lamx`)](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([`crates/lamx/`](crates/lamx/)) — install, `workflow.toml` recipes, all 40 ops, `lamx render` / `serve` / `view`, and `lamx validate`
-- **[Capability Matrix](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — side-by-side geometry, DOFs, regimes, forces, runtimes, and honest caveats per mode
-- **[Verification & Validation](https://electricshipwrights.github.io/laminate-physics/validation.html)** ([`validation/SCORECARD.md`](validation/SCORECARD.md), [`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md)) — ASME V&V 20 code/solution verification, Hummingbird cross-code checks, 4-tier empirical pyramids, blind validation, and ranked PIRT gaps
-- **[Solver Architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** & **[SDF Brick Explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html)** — shared `stdlib` layer, HullWave→VOF warm-start bridge, and two-level `C¹` B-spline signed-distance bricks
+- **[Overview](https://electricshipwrights.github.io/laminate-physics/)** — how the geometry, solvers, and visualization fit together
+- **[CLI & Workflows (`lamx`)](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([`crates/lamx/`](crates/lamx/)) — install, `workflow.toml` examples, all 40 ops, `lamx render` / `serve` / `view`, and `lamx validate`
+- **[Capabilities](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry, DOFs, regimes, forces, runtimes, and known caveats per mode
+- **[Verification & Validation](https://electricshipwrights.github.io/laminate-physics/validation.html)** ([`validation/SCORECARD.md`](validation/SCORECARD.md), [`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md)) — ASME V&V 20 code/solution verification, Hummingbird cross-code checks, 4-tier empirical pyramids, blind validation, and open PIRT gaps
+- **[Architecture](https://electricshipwrights.github.io/laminate-physics/hydro-architecture.html)** & **[SDF Bricks](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html)** — shared `stdlib` layer, HullWave→VOF warm-start bridge, and two-level `C¹` B-spline signed-distance bricks
 
 ---
 

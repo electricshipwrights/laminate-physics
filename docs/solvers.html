@@ -55,12 +55,11 @@
   </div>
 </div>
 
-<header class="hero">
+<header class="page-head">
   <div class="wrap">
-    <div class="eyebrow">Solver Modes &amp; Physics Coverage</div>
-    <h1>Capability Matrix</h1>
-    <p class="lead">Side-by-side capabilities, degrees of freedom, differentiability, V&amp;V status, and Apple M4 Max runtimes across all eight active <code>lamx</code> solver modes — in exact 1-to-1 symbol parity with <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/docs/SOLVERS.md" style="color:#7dd3fc;"><code>docs/SOLVERS.md</code></a>.</p>
-    <nav class="hero-links" aria-label="Sections">
+    <h1>Solver capabilities</h1>
+    <p class="lead">A straightforward comparison of geometry inputs, degrees of freedom, physical regimes, force outputs, V&amp;V status, and Apple M4 Max runtimes across the eight active <code>lamx</code> modes. Symbols stay in 1-to-1 parity with <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/docs/SOLVERS.md"><code>docs/SOLVERS.md</code></a>.</p>
+    <nav class="toc-links" aria-label="Sections">
       <a href="#geometry">1. Geometry</a>
       <a href="#dof">2. DOFs &amp; @grad</a>
       <a href="#regimes">3. Regimes</a>
@@ -91,8 +90,7 @@
 <!-- 1. GEOMETRY -->
 <section class="band alt" id="geometry">
   <div class="wrap">
-    <div class="section-eyebrow">Section 1</div>
-    <h2>Geometry input</h2>
+    <h2>1. Geometry input</h2>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="matrix-table">
         <thead>
@@ -184,8 +182,7 @@
 <!-- 2. DOF & @GRAD -->
 <section class="band" id="dof">
   <div class="wrap">
-    <div class="section-eyebrow">Section 2</div>
-    <h2>Degrees of freedom &amp; reverse-mode <code>@grad</code></h2>
+    <h2>2. Degrees of freedom &amp; reverse-mode <code>@grad</code></h2>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="matrix-table">
         <thead>
@@ -290,8 +287,7 @@
 <!-- 3. REGIMES -->
 <section class="band alt" id="regimes">
   <div class="wrap">
-    <div class="section-eyebrow">Section 3</div>
-    <h2>Physical regimes allowed</h2>
+    <h2>3. Physical regimes allowed</h2>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="matrix-table">
         <thead>
@@ -424,8 +420,7 @@
 <!-- 4. FORCES & CAVEATS -->
 <section class="band" id="forces">
   <div class="wrap">
-    <div class="section-eyebrow">Section 4</div>
-    <h2>Predicted forces, outputs &amp; honest caveats</h2>
+    <h2>4. Predicted forces, outputs &amp; caveats</h2>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="matrix-table">
         <thead>
@@ -581,8 +576,7 @@
 <!-- 5. V&V SUMMARY -->
 <section class="band alt" id="vv">
   <div class="wrap">
-    <div class="section-eyebrow">Section 5</div>
-    <h2>V&amp;V status summary</h2>
+    <h2>5. V&amp;V status summary</h2>
     <p>See the <a href="validation.html">V&amp;V Framework</a> for full Verification (E<sub>3</sub>, E<sub>4</sub>) vs. Empirical Validation (E<sub>1</sub>, E<sub>2</sub>) 4-tier pyramids, held-out blind validation, and PIRT priority gaps.</p>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack matrix-table">
@@ -652,8 +646,7 @@
 <!-- 6. RUNTIMES -->
 <section class="band" id="runtimes">
   <div class="wrap">
-    <div class="section-eyebrow">Section 6</div>
-    <h2>Typical useful run time (Apple M4 Max)</h2>
+    <h2>6. Typical useful run time (Apple M4 Max)</h2>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">
         <thead>
@@ -722,8 +715,7 @@
 <!-- 7. ARCHIVED & LEGACY -->
 <section class="band alt" id="legacy">
   <div class="wrap">
-    <div class="section-eyebrow">Section 7</div>
-    <h2>Archived solvers &amp; legacy internal kernels</h2>
+    <h2>7. Archived solvers &amp; legacy internal kernels</h2>
     <p>Superseded solver packages live under <a href="https://github.com/electricshipwrights/laminate-physics/tree/main/archive"><code>archive/</code></a> (excluded from Bazel). A few legacy internal kernels remain in active <code>.lay</code> files strictly as golden parity oracles.</p>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">

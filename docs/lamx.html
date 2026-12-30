@@ -22,19 +22,18 @@
   </div>
 </div>
 
-<header class="hero">
+<header class="page-head">
   <div class="wrap">
-    <div class="eyebrow">Primary User &amp; Agent Manual</div>
-    <h1><code>lamx</code> CLI &amp; Single-Process Workflows</h1>
-    <p class="lead">One standalone cross-platform binary for CAD import, hydrostatics, differentiable potential flow, lifting surfaces, strip theory, single-phase LES, two-phase VOF CFD, headless &amp; remote visualization, and native V&amp;V suites.</p>
-    <nav class="hero-links" aria-label="Page sections">
+    <h1>Using <code>lamx</code></h1>
+    <p class="lead"><code>lamx</code> is the standalone CLI for running Laminate Physics &mdash; CAD import, hydrostatics, potential flow, lifting surfaces, strip theory, LES, two-phase VOF CFD, visualization, and local validation suites, either as single subcommands or chained in a <code>workflow.toml</code> file.</p>
+    <nav class="toc-links" aria-label="Page sections">
       <a href="#install">Install &amp; discovery</a>
       <a href="#workflows">How workflow.toml runs</a>
-      <a href="#recipes">4 canonical recipes</a>
+      <a href="#recipes">4 workflow examples</a>
       <a href="#viz">Render, serve &amp; view</a>
       <a href="#ops">All 40 ops</a>
-      <a href="#artifacts">Artifact contracts</a>
-      <a href="#validate">Native V&amp;V runners</a>
+      <a href="#artifacts">Artifact formats</a>
+      <a href="#validate">Validation runners</a>
       <a href="#crates">Build from source</a>
     </nav>
   </div>
@@ -45,10 +44,9 @@
 <section class="band" id="install">
   <div class="wrap two">
     <div>
-      <div class="section-eyebrow">Step 1 &middot; Install</div>
-      <h2>Standalone binary on macOS &amp; Linux</h2>
-      <p>The prebuilt installer downloads the platform tarball (<code>darwin-arm64</code> with Apple Metal + C99, or <code>linux-x86_64</code> with C99), verifies its SHA-256 against <code>SHA256SUMS.txt</code>, unpacks <code>bin/lamx</code> and relocatable validation data under <code>~/.local</code>, and verifies the install with <code>lamx doctor --strict</code>.</p>
-      <p>Every command supports <code>--json</code> stdout and deterministic exit codes. Embedded guides (<code>lamx guide</code>), JSON Schemas (<code>lamx schema</code>), and agent skills (<code>lamx skill</code>) work from any working directory with no repository checkout required.</p>
+      <h2>Install on macOS &amp; Linux</h2>
+      <p>The install script fetches the release tarball (<code>darwin-arm64</code> with Apple Metal + C99, or <code>linux-x86_64</code> with C99), checks its SHA-256 against <code>SHA256SUMS.txt</code>, unpacks <code>bin/lamx</code> and validation fixtures under <code>~/.local</code>, and runs <code>lamx doctor --strict</code>.</p>
+      <p>Every command supports <code>--json</code> stdout and deterministic exit codes. Built-in guides (<code>lamx guide</code>), JSON Schemas (<code>lamx schema</code>), and agent skill instructions (<code>lamx skill</code>) work from any directory without needing a checkout of this repo.</p>
     </div>
     <div>
       <pre><code># Prebuilt release install (macOS arm64 &amp; Linux x86_64)
@@ -69,7 +67,6 @@ lamx schema workflow       # emits exact JSON Schema for workflow.toml</code></p
 <section class="band alt" id="workflows">
   <div class="wrap two">
     <div>
-      <div class="section-eyebrow">Step 2 &middot; Declarative Execution</div>
       <h2>How <code>lamx run &lt;workflow.toml&gt;</code> works</h2>
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Assigning <code>id = "hull"</code> registers that step&rsquo;s typed output in memory; downstream steps reference it via <code>"$hull"</code> with zero intermediate disk serialization unless you explicitly request <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all compatible views under one <code>$id</code>. For instance, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code>, a <code>StationsSpec</code>, a <code>VbsHullSpec</code>, and an analytical format-v2 <code>SdfBrickArtifact</code>.</p>
@@ -107,8 +104,7 @@ TOML</code></pre>
 
 <section class="band" id="recipes">
   <div class="wrap">
-    <div class="section-eyebrow">Checked-In Examples</div>
-    <h2>Four canonical <code>workflow.toml</code> recipes</h2>
+    <h2>Four workflow examples</h2>
     <p>All four workflows live in <code>crates/lamx/examples/</code> and are dry-run verified on every CI build and release.</p>
 
     <div class="tabs" role="tablist" aria-label="Workflow recipes">
@@ -369,8 +365,7 @@ lamx --json seakeeping tank --brick hull_sdf --stretched --steps 120 --hs 0.09 -
 
 <section class="band alt" id="viz">
   <div class="wrap">
-    <div class="section-eyebrow">Visualization &amp; Remote Inspection</div>
-    <h2>Headless rendering, live remote HTML (<code>lamx serve</code>) &amp; Lam Studio</h2>
+    <h2>Rendering, remote viewing (<code>lamx serve</code>), and Lam Studio</h2>
     <div class="three" style="margin-top: 16px;">
       <div class="card">
         <div class="eyebrow">Headless &middot; Cross-Platform</div>
@@ -403,8 +398,7 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
 
 <section class="band" id="ops">
   <div class="wrap">
-    <div class="section-eyebrow">Complete Reference</div>
-    <h2>All 40 <code>workflow.toml</code> operations &amp; CLI equivalents</h2>
+    <h2>All 40 <code>workflow.toml</code> operations</h2>
     <p>Filter by canonical solver family or search by operation name, CLI command, or underlying <code>.lay</code> kernel corpus.</p>
 
     <div class="toolbar">
@@ -731,8 +725,7 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
 
 <section class="band alt" id="artifacts">
   <div class="wrap">
-    <div class="section-eyebrow">Data Contracts</div>
-    <h2>Canonical artifact types (<code>lam-artifacts</code>)</h2>
+    <h2>Shared artifact formats (<code>lam-artifacts</code>)</h2>
     <p>All artifacts use SI units (<code>m</code>, <code>kg</code>, <code>s</code>, <code>N</code>, explicit <code>rad</code>/<code>deg</code>) and body-frame convention <code>+x</code> forward/bow, <code>+y</code> port, <code>+z</code> up, <code>&phi; &lt; 0</code> inside solid. Inspect any file with <code>lamx artifact inspect &lt;path&gt;</code> or emit its JSON Schema with <code>lamx schema &lt;name&gt;</code>.</p>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">
@@ -808,8 +801,7 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
 <section class="band" id="validate">
   <div class="wrap two">
     <div>
-      <div class="section-eyebrow">Native V&amp;V Execution</div>
-      <h2>Run 11 V&amp;V suites directly in <code>lamx validate</code></h2>
+      <h2>Running validation suites with <code>lamx validate</code></h2>
       <p><code>crates/lam-validate</code> executes 11 core verification and empirical validation suites directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>scripts/scorecard.py</code>.</p>
       <p>Registered suites: <code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>strip</code>, and <code>self_propulsion</code>. See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
     </div>
@@ -832,8 +824,7 @@ python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
 
 <section class="band alt" id="crates">
   <div class="wrap">
-    <div class="section-eyebrow">Source Build &amp; Workspace</div>
-    <h2>Build from source with Bazel &amp; workspace crate map</h2>
+    <h2>Building from source and crate layout</h2>
     <p>All 11 Rust crates and generated <code>:&lt;name&gt;_rust</code> kernel libraries build hermetically through Bazel (<code>rules_rust</code>, edition 2024) using the <code>lam</code> compiler pinned in <code>laminate.toml</code>.</p>
 
     <div class="two" style="margin-top: 16px;">

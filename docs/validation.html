@@ -6,26 +6,6 @@
 <title>Verification &amp; Validation — Laminate Physics (lamx)</title>
 <link rel="stylesheet" href="site.css">
 <style>
-  .tier-stack {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin: 16px 0 20px;
-  }
-  @media (max-width: 960px) { .tier-stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-  @media (max-width: 560px) { .tier-stack { grid-template-columns: minmax(0, 1fr); } }
-  .tier-card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 11px;
-    padding: 14px 16px;
-  }
-  .tier-card .t-num { font: 700 11.5px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-ink); }
-  .tier-card h3 { margin: 6px 0 4px; font-size: 16px; }
-  .tier-card .t-score { font: 700 22px/1.15 var(--sans); font-variant-numeric: tabular-nums; margin: 8px 0 4px; }
-  .tier-card p { font-size: 13.5px; color: var(--mut); margin: 0; max-width: none; }
-  .tier-card.gap { border-style: dashed; border-color: var(--warn-bd); }
-
   .dossier-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
@@ -71,24 +51,19 @@
   </div>
 </div>
 
-<header class="hero">
+<header class="page-head">
   <div class="wrap">
-    <div class="eyebrow">ASME V&amp;V 20 &middot; Oberkampf &amp; Trucano (2002)</div>
-    <h1>Verification &amp; Validation</h1>
-    <p class="lead">Total error against physical reality decomposes as <code>&Delta; = E<sub>1</sub> + E<sub>2</sub> + E<sub>3</sub> + E<sub>4</sub></code>. Laminate Physics strictly separates <strong>Verification</strong> (<em>solving the equations right</em>: analytical solutions, MMS, DNS, 3-grid GCI, cross-code checks) from <strong>Empirical Validation</strong> (<em>solving the right equations</em>: physical experiments only, split into held-out blind validation vs. calibration/dev).</p>
-    <div class="stat-row">
-      <div class="stat"><b>97 / 107 &middot; 23 / 23</b><span>Analytic/DNS code checks &amp; 3-grid Roache GCI solution checks</span></div>
-      <div class="stat"><b>263 / 265 kernels</b><span>Covered in SQE specs (7 frozen strong-sense benchmarks)</span></div>
-      <div class="stat"><b>92 / 178 blind EFD</b><span>Held-out frozen-parameter empirical targets met (22 datasets)</span></div>
-      <div class="stat"><b>Mean V = 0.784</b><span>Continuous Eq. (16) metric across 406 empirical checks (220/384 met)</span></div>
-    </div>
-    <nav class="hero-links" aria-label="Sections">
+    <h1>Verification &amp; validation</h1>
+    <p class="lead">Following ASME V&amp;V 20 and Oberkampf &amp; Trucano (2002), total comparison error decomposes as <code>&Delta; = E<sub>1</sub> + E<sub>2</sub> + E<sub>3</sub> + E<sub>4</sub></code>. We keep <strong>verification</strong> (checking our equations and discretization against exact solutions, MMS, DNS, 3-grid convergence, and other codes) strictly separate from <strong>empirical validation</strong> (checking against physical towing-tank and wind-tunnel experiments, split into held-out blind tests vs. calibration/dev datasets).</p>
+    <p class="lead">Current scorecard summary: 97/107 analytic/DNS checks, 23/23 three-grid GCI checks, 263/265 active kernels mapped in SQE specs, 92/178 held-out blind empirical targets met across 22 datasets, and Mean V = 0.784 across 406 empirical checks (220/384 met overall).</p>
+    <nav class="toc-links" aria-label="Sections">
       <a href="#verification">1. Verification (E<sub>3</sub>, E<sub>4</sub>)</a>
-      <a href="#empirical">2. Empirical 4-Tier Pyramids</a>
-      <a href="#blind">3. Blind vs. Calibration</a>
+      <a href="#cross-code">Hummingbird cross-code</a>
+      <a href="#empirical">2. 4-tier empirical pyramids</a>
+      <a href="#blind">3. Blind vs. calibration</a>
       <a href="#specificity">4. Specificity (L<sub>1</sub>&ndash;L<sub>5</sub>) &amp; UQ</a>
-      <a href="#gaps">5. Ranked PIRT Gaps</a>
-      <a href="#dossiers">6. Interactive Evidence Dossiers</a>
+      <a href="#gaps">5. Open PIRT gaps</a>
+      <a href="#dossiers">6. Evidence dossiers</a>
       <a href="#run-vv">7. Run via lamx</a>
     </nav>
   </div>
@@ -99,8 +74,7 @@
 <!-- PILLAR I: VERIFICATION -->
 <section class="band" id="verification">
   <div class="wrap">
-    <div class="section-eyebrow">Pillar I &middot; Solving the Equations Right (E<sub>3</sub>, E<sub>4</sub>)</div>
-    <h2>Code, Solution &amp; Cross-Code Verification</h2>
+    <h2>1. Verification: code, solution &amp; cross-code checks (E<sub>3</sub>, E<sub>4</sub>)</h2>
     <p>Verification bounds discrete formulation, code, and numerical discretization errors (<code>E<sub>3</sub></code>, <code>E<sub>4</sub></code>) without claiming physical model accuracy. Cross-code comparisons (OpenFOAM v2512, Ventus, Capytaine, strip theory) check implementation consistency and are counted strictly here, never as empirical validation.</p>
 
     <div class="three" style="margin-top: 16px;">
@@ -188,35 +162,41 @@
 <!-- PILLAR II: EMPIRICAL VALIDATION PYRAMIDS -->
 <section class="band alt" id="empirical">
   <div class="wrap">
-    <div class="section-eyebrow">Pillar II &middot; Solving the Right Equations (E<sub>1</sub>, E<sub>2</sub>)</div>
-    <h2>Application-driven 4-tier empirical validation pyramids</h2>
+    <h2>2. Empirical validation: 4-tier application pyramids (E<sub>1</sub>, E<sub>2</sub>)</h2>
     <p>Predictive confidence for real marine craft is organized into Oberkampf &amp; Trucano&rsquo;s 4-tier hierarchy from Unit Problems up to Complete Systems across three target engineering applications (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a>). Tier placement is application-dependent: an open-water propeller test is a Benchmark for a self-propelled ship, while a 2D airfoil polar is a Unit Problem for both foils and propeller blades.</p>
 
-    <div class="tier-stack">
-      <div class="tier-card">
-        <div class="t-num">Tier 1 &middot; Unit Problems</div>
-        <h3>Single-physics elements</h3>
-        <div class="t-score">3 / 41</div>
-        <p>2 empirical suites. Directly exposes the thin-TE 2D Cartesian foil drag gap at the pyramid base.</p>
-      </div>
-      <div class="tier-card">
-        <div class="t-num">Tier 2 &middot; Benchmark Cases</div>
-        <h3>2&ndash;3 coupled physics</h3>
-        <div class="t-score">211 / 335</div>
-        <p>13 suites across NPL, Athena, Series 60, KCS, DTMB 5415, SUBOFF, SWATH, AMC 0009, Journ&eacute;e, Fridsma &amp; MARIN.</p>
-      </div>
-      <div class="tier-card">
-        <div class="t-num">Tier 3 &middot; Subsystem Cases</div>
-        <h3>&ge;3 coupled physics</h3>
-        <div class="t-score">6 / 8</div>
-        <p>3 suites: Tokyo 2015 JBC self-propulsion, Catamaran + Hull Vane HV1&ndash;HV8, and ONRT 5613.</p>
-      </div>
-      <div class="tier-card gap">
-        <div class="t-num">Tier 4 &middot; Complete System</div>
-        <h3>Full-scale sea trials</h3>
-        <div class="t-score">0 / 0</div>
-        <p>Top structural gap: ACE sea-state forcing is archived, but paired full-scale craft telemetry is not yet ingested.</p>
-      </div>
+    <div class="table-wrap" style="margin: 16px 0 20px;">
+      <table class="stack">
+        <thead>
+          <tr><th>Tier</th><th>Scope</th><th class="num">Targets met</th><th>Current status</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1 &middot; Unit Problems</strong></td>
+            <td>Single-physics elements</td>
+            <td class="num"><strong>3 / 41</strong></td>
+            <td>2 empirical suites. Directly exposes the thin-TE 2D Cartesian foil drag gap at the base of the pyramid.</td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2 &middot; Benchmark Cases</strong></td>
+            <td>2&ndash;3 coupled physics</td>
+            <td class="num"><strong>211 / 335</strong></td>
+            <td>13 suites across NPL, Athena, Series 60, KCS, DTMB 5415, SUBOFF, SWATH, AMC 0009, Journ&eacute;e, Fridsma &amp; MARIN.</td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3 &middot; Subsystem Cases</strong></td>
+            <td>&ge;3 coupled physics</td>
+            <td class="num"><strong>6 / 8</strong></td>
+            <td>3 suites: Tokyo 2015 JBC self-propulsion, Catamaran + Hull Vane HV1&ndash;HV8, and ONRT 5613.</td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4 &middot; Complete System</strong></td>
+            <td>Full-scale sea trials</td>
+            <td class="num"><strong>0 / 0</strong></td>
+            <td>Open structural gap: ACE sea-state forcing is archived, but paired full-scale craft telemetry is not yet ingested.</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
     <div class="tabs" role="tablist" aria-label="Application validation pyramids">
@@ -338,8 +318,7 @@
 <!-- BLIND VS CALIBRATION -->
 <section class="band" id="blind">
   <div class="wrap">
-    <div class="section-eyebrow">Predictive Independence</div>
-    <h2>Held-out blind validation vs. calibration / dev</h2>
+    <h2>3. Held-out blind validation vs. calibration / dev</h2>
     <div class="callout">
       <p><strong>Hard separation rule (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a>):</strong> Every physical dataset is permanently classified as either <code>blind_validation</code> (<strong>22 datasets</strong> &mdash; frozen parameters, never tuned against) or <code>calibration_dev</code> (<strong>11 datasets</strong> &mdash; used during closure/GCIBM/transom development), plus 3 verification/forcing datasets. Tuning any constant against a blind dataset requires permanently reclassifying it to <code>calibration_dev</code> and is audited automatically by <code>scorecard.py check</code>.</p>
     </div>
@@ -373,8 +352,7 @@
 <!-- SPECIFICITY & UQ -->
 <section class="band alt" id="specificity">
   <div class="wrap">
-    <div class="section-eyebrow">Guideline 5 &amp; Uncertainty Quantification</div>
-    <h2>Measurement specificity (<code>L<sub>1</sub></code>&ndash;<code>L<sub>5</sub></code>) &amp; <code>(E<sub>4</sub>, E<sub>1</sub>, V)</code> metrics</h2>
+    <h2>4. Measurement specificity (<code>L<sub>1</sub></code>&ndash;<code>L<sub>5</sub></code>) &amp; <code>(E<sub>4</sub>, E<sub>1</sub>, V)</code> uncertainty metrics</h2>
     <p>Global force agreement can mask cancelling local errors. Following Oberkampf &amp; Trucano (&sect;4.3 Guideline 5), every empirical check is tagged from global forces (<code>L<sub>1</sub></code>) down to local wake velocity planes (<code>L<sub>5</sub></code>), paired with the continuous metric <code>V = 1 &minus; tanh(|e|) &isin; [0, 1]</code>, 95% experimental uncertainty whiskers (<code>E<sub>1</sub></code>), and ASME V&amp;V 20 UQ ensembles (<code>uq_ensemble</code>: <strong>8 / 11</strong> targets met, Mean V = 0.815).</p>
 
     <div class="table-wrap" style="margin-top: 16px;">
@@ -406,8 +384,7 @@
 <!-- PIRT PRIORITY GAPS -->
 <section class="band" id="gaps">
   <div class="wrap">
-    <div class="section-eyebrow">Honest Limitations &middot; PIRT Priority Queue</div>
-    <h2>Top remaining modeling &amp; validation gaps</h2>
+    <h2>5. Open modeling &amp; validation gaps (PIRT priority list)</h2>
     <p>Synthesizing all three application PIRTs (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md#5-highest-leverage-validation-gaps-priority-queue"><code>VV_HIERARCHY.md</code> &sect;5</a>), ranked by High Engineering Importance &times; Missing/Partial Coverage:</p>
     <div class="gap-list">
       <div class="card">
@@ -447,8 +424,7 @@
 <!-- INTERACTIVE EVIDENCE DOSSIERS -->
 <section class="band alt" id="dossiers">
   <div class="wrap">
-    <div class="section-eyebrow">Drill-Down Evidence</div>
-    <h2>Interactive charts, benchmark tables &amp; Metal GPU videos</h2>
+    <h2>6. Evidence dossiers (charts, tables &amp; GPU videos)</h2>
     <p>Each evidence dossier below holds full interactive comparison charts, experimental uncertainty whiskers, per-case tables, and live Metal GPU raymarched videos from <code>main</code>.</p>
 
     <div class="dossier-grid">
@@ -519,8 +495,7 @@
 <section class="band" id="run-vv">
   <div class="wrap two">
     <div>
-      <div class="section-eyebrow">Reproduce Locally</div>
-      <h2>Run V&amp;V suites via <code>lamx validate</code> &amp; <code>scorecard.py</code></h2>
+      <h2>7. Running V&amp;V suites locally</h2>
       <p>Eleven core suites run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>scripts/scorecard.py</code>) manages all 43 verification and empirical suites, detects stale inputs by content hash, and enforces blind-validation manifest integrity.</p>
       <p style="margin-top:12px;"><strong>Ledger &amp; archives:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md">61 source archives</a>.</p>
     </div>
