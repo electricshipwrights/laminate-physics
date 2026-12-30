@@ -339,6 +339,33 @@ def spaldingWallLawWith(uTan, yWall, nuMol, kappa, invE) = {
 
 def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
 
+// Exact zero-constant Spalding-consistent tangential ghost slip fraction:
+//   slipFrac = (1 - y+ / (u+ * dy+/du+))_+ in [0, 1)
+// Matches the exact Spalding wall-normal slope du_t/dn = u_tau / (kappa * d_IP) in the log
+// layer and smoothly recovers exact no-slip (slipFrac -> 0) in the viscous sublayer (y+ -> 0).
+// Evaluates `spaldingYPlusDeriv(uPlus)` directly at the converged root in cancellation-free
+// form so both primal values and `@grad` reverse-mode derivatives stay exact in the sublayer.
+def spaldingSlipFracWith(uTan, yWall, nuMol, kappa, invE) = {
+  val uPos = uTan.posPart
+  if (uPos <= 0.0) {
+    0.0
+  } else {
+    val ySafe = yWall.max(1.0e-12)
+    val nuSafe = nuMol.max(1.0e-12)
+    val rey = (uPos * ySafe) / nuSafe
+    val uPlus = spaldingSolveUPlusFromRey(rey, kappa, invE)
+    val (_, dyDu) = spaldingYPlusDeriv(uPlus, kappa, invE)
+    val ieExc = invE * dyDu.im
+    val ku = (kappa * uPlus).min(25.0)
+    val ku4Over6E = (invE * (1.0 / 6.0)) * ku.sq.sq
+    val num = ((ku - 1.0) * ieExc + ku4Over6E).posPart
+    val den = uPlus + ku * ieExc + ku4Over6E
+    if (den <= 1.0e-12) 0.0 else (num / den).clamp(0.0, 1.0)
+  }
+}
+
+def spaldingSlipFrac(uTan, yWall, nuMol) = spaldingSlipFracWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
+
 // ============================================================================
 // Non-Equilibrium Analytical Pressure-Gradient Wall Law
 // (van Driest 1956; Townsend 1961; Mellor 1966; Stratford 1959; Cebeci-Smith)

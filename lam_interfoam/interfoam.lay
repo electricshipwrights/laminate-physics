@@ -8,6 +8,7 @@ import stdlib.vof.*
 import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
 import stdlib.cutcell.*
+import stdlib.turbulence.*
 
 type IfCell = ((Complex[F32], Complex[F32]), (Vec3[F32], Vec3[F32]))
 type IfSdfCell = (((Complex[F32], Complex[F32]), Complex[F32]), (Vec3[F32], (Vec3[F32], Vec3[F32])))
@@ -2226,6 +2227,8 @@ def ifSdfGcibmPrepView[N](
       ((geom, (zeroV3, false)), ((xm._2._1, xp._2._1), ((ym._2._1, yp._2._1), (zm._2._1, zp._2._1))))
     } else {
       val phiC = c._1._2.re
+      val alphaC = c._1._1._1.re
+      val nuMolC = muOf(alphaC) / rhoOf(alphaC)
       val openC = c._2._2._2
       val cutXm = sdfFaceIsBodyCut(xm, xm._2._2._2.x)
       val cutXp = sdfFaceIsBodyCut(xp, openC.x)
@@ -2252,11 +2255,11 @@ def ifSdfGcibmPrepView[N](
           val rx: F32 = select(k == 0, -1.0, select(k == 1, 1.0, 0.0))
           val ry: F32 = select(k == 2, -1.0, select(k == 3, 1.0, 0.0))
           val rz: F32 = select(k == 4, -1.0, select(k == 5, 1.0, 0.0))
-          val (off, alphaN) = if (k < 6) {
-            val (oM, (aN, _)) = gcibmGhostMirror(phiC, dx, rx, ry, rz, nHat, 0.25)
-            (oM, aN)
+          val (off, (alphaN, dIpPhys)) = if (k < 6) {
+            val (oM, (aN, (_, dIp))) = gcibmGhostMirror(phiC, dx, rx, ry, rz, nHat, 0.25)
+            (oM, (aN, dIp * dx))
           } else {
-            (nHat, 0.0)
+            (nHat, (0.0, dx))
           }
           val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
           val c110 = if (needXY) grid(idx110) else c
@@ -2264,7 +2267,17 @@ def ifSdfGcibmPrepView[N](
           val c011 = if (needYZ) grid(idx011) else c
           val c111 = if (needXYZ) grid(idx111) else c
           val (uIp, hasNb) = ifSdfInterpFluid8Cells(s1, c110, c101, c011, c111, off)
-          val uOut = if (k < 6) gcibmGhostVel(uIp, zeroV3, nHat, alphaN, 1.0) else uIp
+          val uOut = if (k < 6) {
+            val sf = if (needProbe) {
+              val uT = uIp - nHat * uIp.dot(nHat)
+              spaldingSlipFrac(uT.normSq.sqrt, dIpPhys, nuMolC)
+            } else {
+              1.0
+            }
+            gcibmGhostVel(uIp, zeroV3, nHat, alphaN, sf)
+          } else {
+            uIp
+          }
           (
             if (k == 6) (uOut, hasNb) else probeAcc,
             (
@@ -3828,6 +3841,8 @@ def ifSdfStretchedGcibmPrepView[N](
       ((geom, (zeroV3, false)), ((xm._2._1, xp._2._1), ((ym._2._1, yp._2._1), (zm._2._1, zp._2._1))))
     } else {
       val phiC = c._1._2.re
+      val alphaC = c._1._1._1.re
+      val nuMolC = muOf(alphaC) / rhoOf(alphaC)
       val openC = c._2._2._2
       val cutXm = sdfFaceIsBodyCut(xm, xm._2._2._2.x)
       val cutXp = sdfFaceIsBodyCut(xp, openC.x)
@@ -3862,9 +3877,9 @@ def ifSdfStretchedGcibmPrepView[N](
           val rx: F32 = select(k == 0, -1.0, select(k == 1, 1.0, 0.0))
           val ry: F32 = select(k == 2, -1.0, select(k == 3, 1.0, 0.0))
           val rz: F32 = select(k == 4, -1.0, select(k == 5, 1.0, 0.0))
-          val (off, alphaN) = if (k < 6) {
-            val (oM, (aN, _)) = gcibmGhostMirrorStretched(phiC, dXm, dXp, dYm, dYp, dZm, dZp, rx, ry, rz, nHat, 0.25)
-            (oM, aN)
+          val (off, (alphaN, dIpPhys)) = if (k < 6) {
+            val (oM, (aN, (_, dIp))) = gcibmGhostMirrorStretched(phiC, dXm, dXp, dYm, dYp, dZm, dZp, rx, ry, rz, nHat, 0.25)
+            (oM, (aN, dIp))
           } else {
             val px = nHat.x * dNorm
             val py = nHat.y * dNorm
@@ -3874,7 +3889,7 @@ def ifSdfStretchedGcibmPrepView[N](
               (py / select(py >= 0.0, dYp, dYm)).clamp(-1.0, 1.0),
               (pz / select(pz >= 0.0, dZp, dZm)).clamp(-1.0, 1.0),
             )
-            (oP, 0.0)
+            (oP, (0.0, dNorm))
           }
           val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
           val c110 = if (needXY) grid(idx110)._1 else c
@@ -3882,7 +3897,17 @@ def ifSdfStretchedGcibmPrepView[N](
           val c011 = if (needYZ) grid(idx011)._1 else c
           val c111 = if (needXYZ) grid(idx111)._1 else c
           val (uIp, hasNb) = ifSdfStretchedInterpFluid8Cells(s1, c110, c101, c011, c111, off)
-          val uOut = if (k < 6) gcibmGhostVel(uIp, zeroV3, nHat, alphaN, 1.0) else uIp
+          val uOut = if (k < 6) {
+            val sf = if (needProbe) {
+              val uT = uIp - nHat * uIp.dot(nHat)
+              spaldingSlipFrac(uT.normSq.sqrt, dIpPhys, nuMolC)
+            } else {
+              1.0
+            }
+            gcibmGhostVel(uIp, zeroV3, nHat, alphaN, sf)
+          } else {
+            uIp
+          }
           (
             if (k == 6) (uOut, hasNb) else probeAcc,
             (

@@ -278,7 +278,7 @@ def _gcibm_ghost_mirror_stretched_py(phi_c, dm, dp, rx, ry, rz, n_hat, d_ip_min_
     ox = clamp_py(dx_ip / max(dp[0] if dx_ip >= 0.0 else dm[0], 1.0e-12), -1.0, 1.0)
     oy = clamp_py(dy_ip / max(dp[1] if dy_ip >= 0.0 else dm[1], 1.0e-12), -1.0, 1.0)
     oz = clamp_py(dz_ip / max(dp[2] if dz_ip >= 0.0 else dm[2], 1.0e-12), -1.0, 1.0)
-    return [ox, oy, oz], d_g / d_ip
+    return [ox, oy, oz], d_g / d_ip, d_ip
 
 
 def _if_sdf_stretched_gcibm_prep_py(sgrid, dims, idx, sc, scm1, scp1, phi2_m, phi2_p, need_probe, helpers):
@@ -312,11 +312,18 @@ def _if_sdf_stretched_gcibm_prep_py(sgrid, dims, idx, sc, scm1, scp1, phi2_m, ph
     d_area = cx * abs(n_hat[0]) * d_c[1] * d_c[2] + cy * abs(n_hat[1]) * d_c[0] * d_c[2] + cz * abs(n_hat[2]) * d_c[0] * d_c[1]
 
     plain_grid = [s[0] for s in sgrid]
+    nu_mol_c = mu_of(c[0]) / rho_of(c[0])
 
     def _ghost(rx, ry, rz):
-        off, alpha_n = _gcibm_ghost_mirror_stretched_py(phi_c, dm, dp, rx, ry, rz, n_hat, 0.25)
+        off, alpha_n, d_ip = _gcibm_ghost_mirror_stretched_py(phi_c, dm, dp, rx, ry, rz, n_hat, 0.25)
         u_ip, _ = interp8(plain_grid, dims, idx, c, cm1, cp1, off)
-        return ghost_vel(u_ip, [0.0, 0.0, 0.0], n_hat, alpha_n, 1.0)
+        if need_probe:
+            un = u_ip[0] * n_hat[0] + u_ip[1] * n_hat[1] + u_ip[2] * n_hat[2]
+            ut_sq = (u_ip[0] - n_hat[0] * un) ** 2 + (u_ip[1] - n_hat[1] * un) ** 2 + (u_ip[2] - n_hat[2] * un) ** 2
+            sf = helpers["spalding_slip_frac_py"](math.sqrt(ut_sq), d_ip, nu_mol_c)
+        else:
+            sf = 1.0
+        return ghost_vel(u_ip, [0.0, 0.0, 0.0], n_hat, alpha_n, sf)
 
     u_m_eff = [
         _ghost(-1.0, 0.0, 0.0) if cut_m[0] else u_m[0],
