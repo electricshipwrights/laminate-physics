@@ -330,7 +330,7 @@ def _if_sdf_stretched_gcibm_prep_py(sgrid, dims, idx, sc, scm1, scp1, phi2_m, ph
     return n_hat, d_area, u_m_eff, u_p_eff, probe
 
 
-def _if_sdf_stretched_mom_axes_py(sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dt, w_quick, helpers):
+def _if_sdf_stretched_mom_axes_py(sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dt, w_quick, helpers, zero_wall_slope=False):
     c, d_c = sc[0], sc[1]
     vel_c = list(c[6:9])
     sdf_open_bin = helpers["sdf_face_open_bin_py"]
@@ -376,10 +376,11 @@ def _if_sdf_stretched_mom_axes_py(sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_
             if u_wn != 0.0:
                 op_m2 = sdf_open_bin(cm2, cm2[12 + ax])
                 dup_pos = [u_m_eff[ax][j] - cm2[6 + j] for j in range(3)] if op_m2 > 0.0 else dq_w
-                dup_neg = [-dq_e[j] for j in range(3)] if has_p else [-dq_w[j] for j in range(3)]
+                wall_neg = [0.0, 0.0, 0.0] if zero_wall_slope else [-dq_w[j] for j in range(3)]
+                dup_neg = [-dq_e[j] for j in range(3)] if (has_p and ((not zero_wall_slope) or op_p1 > 0.0)) else wall_neg
                 qw = [adv_face(u_m_eff[ax][j], vel_c[j], dup_pos[j], dup_neg[j], u_wn, dt / dist_m, w_quick) for j in range(3)]
                 adv_w = [(vel_c[j] - qw[j]) * u_wn for j in range(3)]
-            mu_m = mu_of(a_m) + rho_m * (cm1[1] + vof_air_stab_nu_py(a_m, u_m_eff[ax], d_m))
+            mu_m = mu_of(a_m) + rho_m * (cm1[1] + (0.0 if zero_wall_slope else vof_air_stab_nu_py(a_m, u_m_eff[ax], d_m)))
             g_m = harm_mean_py(mu_m, mu_c) / dist_m
             visc_w = [dq_w[j] * g_m for j in range(3)]
 
@@ -396,11 +397,12 @@ def _if_sdf_stretched_mom_axes_py(sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_
             u_en = uf_e[ax]
             if u_en != 0.0:
                 op_p2 = sdf_open_bin(cp2, cp1[12 + ax])
-                dup_pos = dq_w if has_m else dq_e
+                wall_pos = [0.0, 0.0, 0.0] if zero_wall_slope else dq_e
+                dup_pos = dq_w if (has_m and ((not zero_wall_slope) or op_m1 > 0.0)) else wall_pos
                 dup_neg = [u_p_eff[ax][j] - cp2[6 + j] for j in range(3)] if op_p2 > 0.0 else [-dq_e[j] for j in range(3)]
                 qe = [adv_face(vel_c[j], u_p_eff[ax][j], dup_pos[j], dup_neg[j], u_en, dt / dist_p, w_quick) for j in range(3)]
                 adv_e = [(qe[j] - vel_c[j]) * u_en for j in range(3)]
-            mu_p = mu_of(a_p) + rho_p * (cp1[1] + vof_air_stab_nu_py(a_p, u_p_eff[ax], d_p))
+            mu_p = mu_of(a_p) + rho_p * (cp1[1] + (0.0 if zero_wall_slope else vof_air_stab_nu_py(a_p, u_p_eff[ax], d_p)))
             g_p = harm_mean_py(mu_c, mu_p) / dist_p
             visc_e = [dq_e[j] * g_p for j in range(3)]
 
@@ -842,7 +844,7 @@ def oracle_if3_sdf_stretched_prgh_rhs_init(sgrid, dims, cfg, helpers):
     return out
 
 
-def _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg):
+def _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg, cav=None):
     dx_ref = cfg[1]
     omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -852,6 +854,8 @@ def _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg):
     sdf_act_p = helpers["sdf_act_p_py"]
     sdf_open_bin = helpers["sdf_face_open_bin_py"]
     sponge_of = helpers["sponge_of"]
+    cav_rates = helpers.get("cav_schnerr_sauer_rates_py")
+    sdf_vol_frac = helpers.get("sdf_cell_vol_frac_py")
 
     active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
     for i, (c, d_c) in enumerate(sgrid):
@@ -875,15 +879,34 @@ def _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg):
         ac = 1.0 if (sdf_is_fluid(c) and aper_sum > 0.0) else 0.0
         w = 0.5 * sponge_of(bc)
         d_ex = ac * (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+        d_cav, b_cav = 0.0, 0.0
+        if cav is not None:
+            dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
+            if ac > 0.5 and bc == 0.0 and (c_v > 0.0 or c_c > 0.0):
+                dt = max(cfg[0], 1e-12)
+                p_rgh_v = rho_of(c[0]) * c[2] - dp_cav
+                (k_cav, _), _ = cav_rates(c[0], c[9] - p_rgh_v, 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
+                d_raw = sdf_vol_frac(c[5]) * ((cut_cell_vol(d_c) / max(dx_ref, 1e-12)) / dt) * k_cav
+                d_cav = min(d_raw, 500.0 * max(b_sum, 1e-6))
+                b_cav = d_cav * p_rgh_v
         active.append(ac)
-        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(d_ex)
-        b0.append(-c[11] * ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(d_ex + d_cav)
+        b0.append((-c[11] + b_cav) * ac if eps_reg == 0.0 else (-c[11] + b_cav))
         p0.append(c[9] * ac)
     return active, bx_a, by_a, bz_a, dex_a, b0, p0
 
 
 def oracle_if4_sdf_stretched_prgh_mg(sgrid, dims, cfg, helpers):
     active, bx_a, by_a, bz_a, dex_a, b0, p0 = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, 0.0)
+    p_sol, _, _ = helpers["cut_mg_solve_periodic_5s_py"](active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    return [
+        ((*c[:9], p_sol[i] * active[i], c[9], c[11], *c[12:15]), d_c)
+        for i, (c, d_c) in enumerate(sgrid)
+    ]
+
+
+def oracle_if4_sdf_stretched_prgh_mg_cav(sgrid, dims, cfg, cav, helpers):
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, 0.0, cav=cav)
     p_sol, _, _ = helpers["cut_mg_solve_periodic_5s_py"](active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
     return [
         ((*c[:9], p_sol[i] * active[i], c[9], c[11], *c[12:15]), d_c)
@@ -950,6 +973,16 @@ def oracle_if4_sdf_stretched_prgh_poisson_pcg(sgrid, dims, cfg, helpers):
     ]
 
 
+def oracle_if4_sdf_stretched_prgh_poisson_pcg_cav(sgrid, dims, cfg, cav, helpers):
+    eps_reg = 1.0e-12
+    active, bx_a, by_a, bz_a, dex_a, b0, _ = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg, cav=cav)
+    p_sol, active_eff = _solve_pcg_direct_periodic(active, bx_a, by_a, bz_a, dex_a, b0, dims, eps_reg)
+    return [
+        ((*c[:9], float(p_sol[i]) * active_eff[i], c[9], c[11], *c[12:15]), d_c)
+        for i, (c, d_c) in enumerate(sgrid)
+    ]
+
+
 def oracle_if5_sdf_stretched_vel_correct(sgrid, dims, cfg, helpers):
     dt, _, u_inf = cfg[0], cfg[1], cfg[2]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -989,7 +1022,7 @@ def oracle_if5_sdf_stretched_vel_correct(sgrid, dims, cfg, helpers):
     return out
 
 
-def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
+def _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=None):
     dt, dx_ref, _, c_alpha = cfg[0], cfg[1], cfg[2], cfg[3]
     dx_ref3 = max(dx_ref ** 3, 1.0e-18)
     w_cic = clamp_py(c_alpha, 0.0, 1.0)
@@ -1024,10 +1057,14 @@ def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
 
     import plic_vof_oracle as pvo
     sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
-    cells_only = [c for c, _ in sgrid]
-    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
-    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
-    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
+    use_cav = (cav is not None) and (cav[2] > 0.0 or cav[3] > 0.0)
+    if use_cav:
+        body_cut = [1.0] * n
+    else:
+        cells_only = [c for c, _ in sgrid]
+        nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
+        np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
+        body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
     a_cur = [sc[0][0] for sc in sgrid]
     for _ in range(n_sub):
         div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_cell, opq_axes, dims, w_cic, inv_n, body_cut=body_cut)
@@ -1042,6 +1079,21 @@ def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
                 a_raw = clamp_py(a_cur[i] - div_v[i] / max(vol_cell[i], 1.0e-12), 0.0, 1.0)
                 a_next.append(lerp_py(a_raw, 1.0 if c[2] < 0.0 else 0.0, bc) if bc > 0.0 else a_raw)
         a_cur = a_next
+
+    if cav is not None:
+        dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
+        if c_v > 0.0 or c_c > 0.0:
+            cav_rates = helpers["cav_schnerr_sauer_rates_py"]
+            cav_upd = helpers["cav_alpha_implicit_update_py"]
+            a_cav = []
+            for i, (c, _) in enumerate(sgrid):
+                if c[3] != 0.0 or c[4] <= 0.0:
+                    a_cav.append(a_cur[i])
+                else:
+                    p_rgh_v = rho_of(c[0]) * c[2] - dp_cav
+                    _, (lam_v, lam_c) = cav_rates(a_cur[i], c[9] - p_rgh_v, 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
+                    a_cav.append(cav_upd(a_cur[i], lam_v, lam_c, dt))
+            a_cur = a_cav
 
     a_xm = shift3d_grid(a_cur, dims, (-1, 0, 0))
     a_xp = shift3d_grid(a_cur, dims, (1, 0, 0))
@@ -1066,6 +1118,14 @@ def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
             p_warm = p_old + (rho_of(a_new) - rho_of(c[0])) * c[2]
             out.append(((a_new, c[1], c[2], c[3], c[4], c[5], *cv[6:9], p_warm, p_old, c[11], *c[12:15]), d_c))
     return out
+
+
+def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
+    return _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=None)
+
+
+def oracle_if5_sdf_stretched_cav_vof_vel_step(sgrid, dims, cfg, cav, helpers):
+    return _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=cav)
 
 
 def _cross3_py(a, b):
@@ -2150,7 +2210,7 @@ def _rkw_py(kv, kinf):
     return kv if (kv[0] > 0.0 and kv[1] > 0.0) else kinf
 
 
-def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv: bool):
+def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv: bool, use_cav: bool = False):
     dt, _, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2241,20 +2301,23 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
         u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * d_wall)
-        kw_st, nu_new = _sst_step_cell_py(
+        kw_st, nu_raw = _sst_step_cell_py(
             k_c, w_c, y_wall, g_rows, grad_a_sq,
             lap_k, lap_w, adv_k, adv_w, gkw,
             nu_mol, u_tau, nu_tw, has_wall,
             d_fs, dt, nu_cap, 0.05, 4.0,
         )
+        f_reb = helpers["cav_reboud_factor_py"](alpha, 1000.0, 1.2) if use_cav else 1.0
+        nu_new = nu_raw * f_reb
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st
-        mu_c = mu_mol + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, d_min))
+        mu_c = mu_mol + rho_c * (nu_new + (0.0 if use_cav else vof_air_stab_nu_py(alpha, vel_c, d_min)))
 
         if include_adv:
             co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
-            w_quick = (1.0 / (1.0 + 4.0 * d_fs2 * grad_a_sq)) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
+            w_quick = (1.0 / (1.0 + 4.0 * d_fs2 * grad_a_sq)) * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
             adv_tot, vd_tot, wf_tot, diag_diff = _if_sdf_stretched_mom_axes_py(
                 sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dt, w_quick, helpers,
+                zero_wall_slope=use_cav,
             )
             denom_visc = 1.0 + max(0.0, (diag_diff * inv_rho_c) * dt - 0.5)
             denom_adv = 1.0 + max(0.0, co3d - 0.55)
@@ -2319,7 +2382,12 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
 
 
 def oracle_if2_sdf_stretched_mom_sst_predict(sgrid, kw_in, dims, cfg, helpers):
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True)
+    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, use_cav=False)
+
+
+def oracle_if2_sdf_stretched_mom_sst_cav_predict(sgrid, kw_in, dims, cfg, cav, helpers):
+    use_cav = (cav[2] > 0.0) or (cav[3] > 0.0)
+    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, use_cav=use_cav)
 
 
 def oracle_if2_sdf_stretched_mom_sst_visc(sgrid, kw_in, dims, cfg, helpers):

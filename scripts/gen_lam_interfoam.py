@@ -4622,6 +4622,10 @@ def generate_problems():
         "if_sdf_adv_face_py": sdf_quick_tvd_face_py,
         "spalding_axis_wall_stress_py": spalding_axis_wall_stress_py,
         "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
+        "sdf_cell_vol_frac_py": sdf_cell_vol_frac_py,
+        "cav_reboud_factor_py": cav_reboud_factor_py,
+        "cav_schnerr_sauer_rates_py": cav_schnerr_sauer_rates_py,
+        "cav_alpha_implicit_update_py": cav_alpha_implicit_update_py,
     }
 
     def _axis_centers(widths, origin):
@@ -4898,7 +4902,207 @@ def generate_problems():
         },
     ])
 
+    def make_stretched_sdf_cav_tc(fn, cases, with_mg_shapes=False):
+        tcs = []
+        for g, d, c, cv in cases:
+            res = fn(g, d, c, cv, if_s_helpers)
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_sdf_scell(sc) for sc in g], j_dims(d), j_cfg(c), j_cav_cfg(cv), *extra]
+            tcs.append({"in": j_in, "out": [j_sdf_scell(sc) for sc in res]})
+        return tcs
+
+    scav_poisson_cases = [
+        (ss1_mg_rhs, s1_dims, s1_cfg, cav_active),
+        (ss2_rhs, s2_dims, s2_cfg, cav_active),
+        (ss2_rhs, s2_dims, s2_cfg, cav_off),
+    ]
+    scav_vof_cases = [
+        (ss1_grid, s1_dims, s1_cfg, cav_active),
+        (ss2_grid, s2_dims, s2_cfg, cav_active),
+        (ss1_grid, s1_dims, s1_cfg, cav_off),
+    ]
+    problems.extend([
+        {
+            "id": "if2_sdf_stretched_mom_sst_cav_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Reboud) Menter k-omega SST Predictor",
+            "effect": "( SdfSGrid KwBuf Dims Cfg CavCfg -- (SdfSGrid, KwBuf) )",
+            "description": "Stretched-grid Menter (2003) k-omega SST predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping; 0-ULP identical to if2_sdf_stretched_mom_sst_predict when cV = cC = 0.",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Reboud damping across wall-adjacent cavitating cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_cav_cfg(cv),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c, cv), kw_g in [
+                    ((ss1_grid, s1_dims, s1_cfg, cav_active), [(0.0, 0.0)] * len(ss1_grid)),
+                    ((ss2_grid, s2_dims, s2_cfg, cav_active), _kw_s2),
+                    ((ss2_grid, s2_dims, s2_cfg, cav_off), _kw_s2),
+                ]
+                for og, okw in [so.oracle_if2_sdf_stretched_mom_sst_cav_predict(g, kw_g, d, c, cv, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_mg_cav",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Schnerr-Sauer) 5-Level Exact-Galerkin MG Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg S1 S2 S3 S4 -- SdfSGrid )",
+            "description": "Stretched-grid 5-level Exact-Galerkin MG with implicit Schnerr-Sauer Robin cavitation coupling scaled by exact FV cell volume V_c / dxRef.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 stretched cut-cell cavitating 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if4_sdf_stretched_prgh_mg_cav, scav_poisson_cases, with_mg_shapes=True),
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_poisson_pcg_cav",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Schnerr-Sauer) 8-Level FV MG-PCG Pressure Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg -- SdfSGrid )",
+            "description": "Stretched-grid 8-level FV MG-PCG pressure projection with implicit SPD Schnerr-Sauer Robin cavitation coupling; 0-ULP identical to if4_sdf_stretched_prgh_poisson_pcg when disabled.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 stretched cut-cell cavitating MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if4_sdf_stretched_prgh_poisson_pcg_cav, scav_poisson_cases),
+        },
+        {
+            "id": "if5_sdf_stretched_cav_vof_vel_step",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating MULES VOF + Implicit Schnerr-Sauer + Velocity Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg -- SdfSGrid )",
+            "description": "Stretched-grid conservative volumetric-flux MULES/CICSAM VOF + unconditionally [0,1]-bounded implicit Schnerr-Sauer phase change + matched stretched velocity projection.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched-cell volumetric flux + Schnerr-Sauer implicit phase change + hydrostatic warm-start shift",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if5_sdf_stretched_cav_vof_vel_step, scav_vof_cases),
+        },
+    ])
+
+    import csf_oracle as co
+    c1_curv = co.oracle_if0_csf_curvature(f1_grid, f1_dims, float(f1_cfg[1]))
+    c2_curv = co.oracle_if0_csf_curvature(f2_grid, f2_dims, float(f2_cfg[1]))
+    # 12x12x12 periodic droplet fixture exercising the 9-cell 3D Height-Function path
+    d3_dims = (12, 12, 12)
+    d3_dx = 0.01
+    d3_R = 3.5 * d3_dx
+    d3_grid = []
+    for ix in range(12):
+        for iy in range(12):
+            for iz in range(12):
+                rx = (ix + 0.5 - 6.1) * d3_dx
+                ry = (iy + 0.5 - 5.9) * d3_dx
+                rz = (iz + 0.5 - 6.05) * d3_dx
+                r = math.sqrt(rx * rx + ry * ry + rz * rz)
+                a_drop = clamp_py(0.5 + (d3_R - r) / d3_dx, 0.0, 1.0)
+                d3_grid.append((a_drop, 1e-6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    d3_curv = co.oracle_if0_csf_curvature(d3_grid, d3_dims, d3_dx)
+    assert sum(1 for k in d3_curv if k[1] > 0.5) > 50, "Expected droplet interface cells in d3_curv"
+
+    problems.extend([
+        {
+            "id": "if0_csf_curvature",
+            "title": "Balanced-Force CSF 3D 9-Cell Height-Function + Smoothed-VOF Interface Curvature",
+            "effect": "( Grid Dims Dx -- CurvBuf )",
+            "description": "Computes 2nd-order 3D 9-cell Height-Function curvature (Cummins 2005 / Popinet 2009) with 1-cell grazing propagation and twice-smoothed VOF fallback.",
+            "tol": 2e-5,
+            "g3_budget": "F32 9-cell height-function second derivative / dx (~1e-5 rel vs 64-bit Python oracle)",
+            "tests": [
+                {
+                    "in": [[j_cell(c) for c in g], j_dims(d), float(dx_v)],
+                    "out": [jpair(float(k[0]), float(k[1])) for k in kv],
+                }
+                for g, d, dx_v, kv in [
+                    (f1_grid, f1_dims, f1_cfg[1], c1_curv),
+                    (d3_grid, d3_dims, d3_dx, d3_curv),
+                ]
+            ],
+        },
+        {
+            "id": "if3_prgh_rhs_csf",
+            "title": "Balanced-Force CSF Pressure-Poisson RHS Assembly (Francois et al. 2006)",
+            "effect": "( Grid Curv Dims Cfg Sigma -- Grid )",
+            "description": "Assembles the balanced-force p_rgh Poisson RHS with exact face-collocated capillary jump sigma*kappa_f*(aR - aL) (0-ULP identical to if3_prgh_rhs_init at sigma=0).",
+            "tol": 5e-6,
+            "g3_budget": "F32 balanced-force CSF face pressure jump subtraction vs 64-bit Python oracle",
+            "tests": [
+                {
+                    "in": [[j_cell(c) for c in g], [jpair(float(k[0]), float(k[1])) for k in kv], j_dims(d), j_cfg(c), float(sig)],
+                    "out": [j_cell(c) for c in co.oracle_if3_prgh_rhs_csf(g, kv, d, c, float(sig))],
+                }
+                for g, kv, d, c, sig in [
+                    (f1_grid, c1_curv, f1_dims, f1_cfg, 0.0728),
+                    (f2_grid, c2_curv, f2_dims, f2_cfg, 0.0),
+                ]
+            ],
+        },
+        {
+            "id": "if5_vel_correct_csf",
+            "title": "Balanced-Force CSF Velocity Projection & Sponge Relaxation",
+            "effect": "( Grid Curv Dims Cfg Sigma -- Grid )",
+            "description": "Projects cell velocity with exact face-collocated CSF capillary gradient matching if3_prgh_rhs_csf (0-ULP identical to if5_vel_correct at sigma=0).",
+            "tol": 5e-6,
+            "g3_budget": "F32 balanced-force CSF velocity projection vs 64-bit Python oracle",
+            "tests": [
+                {
+                    "in": [[j_cell(c) for c in g], [jpair(float(k[0]), float(k[1])) for k in kv], j_dims(d), j_cfg(c), float(sig)],
+                    "out": [j_cell(c) for c in co.oracle_if5_vel_correct_csf(g, kv, d, c, float(sig))],
+                }
+                for g, kv, d, c, sig in [
+                    (f1_grid, c1_curv, f1_dims, f1_cfg, 0.0728),
+                    (f2_grid, c2_curv, f2_dims, f2_cfg, 0.0),
+                ]
+            ],
+        },
+        {
+            "id": "if5_vof_vel_step_csf",
+            "title": "Balanced-Force CSF Coupled CICSAM/MULES VOF + Velocity Projection",
+            "effect": "( Grid Curv Dims Cfg Sigma -- Grid )",
+            "description": "CFL-adaptive Zalesak-MULES/CICSAM VOF + balanced-force CSF velocity projection and continuous Laplace/hydrostatic p_rgh warm-start shift.",
+            "tol": 2e-5,
+            "g3_budget": "F32 balanced-force CSF + hydrostatic warm-start shift amplifies 1-ULP alpha quantization",
+            "tests": [
+                {
+                    "in": [[j_cell(c) for c in g], [jpair(float(k[0]), float(k[1])) for k in kv], j_dims(d), j_cfg(c), float(sig)],
+                    "out": [j_cell(c) for c in co.oracle_if5_vof_vel_step_csf(g, kv, d, c, float(sig), vof_adaptive_subcycles_py)],
+                }
+                for g, kv, d, c, sig in [
+                    (f1_grid, c1_curv, f1_dims, f1_cfg, 0.0728),
+                    (f2_grid, c2_curv, f2_dims, f2_cfg, 0.0),
+                ]
+            ],
+        },
+        {
+            "id": "if1_plic_advect_csf",
+            "title": "Consistent Geometric VOF (MYC-PLIC) + Balanced-Force CSF Mass-Momentum Advection",
+            "effect": "( Grid Curv Dims Cfg Sigma -- Grid )",
+            "description": "Start-of-step consistent MYC-PLIC + Weymouth-Yue advection driven by balanced-force CSF Rhie-Chow face fluxes.",
+            "tol": 2e-5,
+            "g3_budget": "F32 3D PLIC slab plane inversion + balanced-force CSF Rhie-Chow flux + warm-start shift",
+            "tests": [
+                {
+                    "in": [[j_cell(c) for c in g], [jpair(float(k[0]), float(k[1])) for k in kv], j_dims(d), j_cfg(c), float(sig)],
+                    "out": [j_cell(c) for c in co.oracle_if1_plic_advect_csf(g, kv, d, c, float(sig), vof_adaptive_plic_pairs_py)],
+                }
+                for g, kv, d, c, sig in [
+                    (f1_grid, c1_curv, f1_dims, f1_cfg, 0.0728),
+                    (f2_grid, c2_curv, f2_dims, f2_cfg, 0.0),
+                ]
+            ],
+        },
+    ])
+
     perf_budgets = {
+        "if2_sdf_stretched_mom_sst_cav_predict": (2, 1400.0),
+        "if4_sdf_stretched_prgh_mg_cav": (181, 950.0),
+        "if4_sdf_stretched_prgh_poisson_pcg_cav": (365, 3400.0),
+        "if5_sdf_stretched_cav_vof_vel_step": (48, 1900.0),
+        "if0_csf_curvature": (12, 500.0),
+        "if3_prgh_rhs_csf": (2, 80.0),
+        "if5_vel_correct_csf": (2, 110.0),
+        "if5_vof_vel_step_csf": (95, 3200.0),
+        "if1_plic_advect_csf": (235, 10000.0),
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
         "if2_mom_sa_predict": (2, 330.0),
