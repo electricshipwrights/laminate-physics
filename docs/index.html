@@ -45,7 +45,7 @@ curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/down
 lamx doctor
 
 # Run an example workflow and watch it in a browser
-lamx run wigley_study.workflow.toml --serve</code></pre>
+lamx run crates/lamx/examples/wigley_study.workflow.toml --serve</code></pre>
     </div>
   </div>
 </header>
@@ -320,11 +320,11 @@ out = "mf_hull_waves.png"</code></pre>
         <p>Code &amp; solution verification, 4-tier empirical pyramids, blind vs. calibration split, and evidence dossiers.</p>
         <span class="go">Read V&amp;V report &rarr;</span>
       </a>
-      <a class="card card-link" href="hydro-architecture.html">
+      <div class="card">
         <h3>Architecture &amp; SDF</h3>
-        <p>Shared <code>stdlib</code> layers, the HullWave&rarr;VOF warm-start bridge, and the <a href="sdf-brick.html" onclick="event.stopPropagation()">SDF brick explainer</a>.</p>
-        <span class="go">Read architecture &rarr;</span>
-      </a>
+        <p>Shared <code>stdlib</code> layers, the HullWave&rarr;VOF warm-start bridge, and the two-level signed-distance brick format.</p>
+        <p style="margin-top: auto; padding-top: 10px; font-size: 13.5px; font-weight: 600;"><a href="hydro-architecture.html">Architecture &rarr;</a> &nbsp;&middot;&nbsp; <a href="sdf-brick.html">SDF bricks &rarr;</a></p>
+      </div>
     </div>
   </div>
 </section>

@@ -29,7 +29,7 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | · | ✓ | ✓ | ✓ | · |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt\|seakeeping`, `foil`) | · | ✓ | ✓ | ✓ | · |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | · | ✓ | ✓ | · | · |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|roll-opt`) | ✓ | · | · | · | · |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ✓ | · | · | · | · |
 | **Single-Phase LES** (`lamx les`) | · | · | · | ✓ | ✓ |
 | **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | · | · | · | ✓ | ✓ |
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | · | · | · | ✓ | ✓ |
@@ -48,7 +48,7 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt\|seakeeping`, `foil`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | ✓ | · | · | · | · | · | ✓ |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|roll-opt`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ |
 | **Single-Phase LES** (`lamx les`) | ✓ | · | · | · | · | · | · |
 | **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | · | · | · | · | · | · |
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
@@ -66,7 +66,7 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | ✓ | ✓ | ◐ | ✓ | ✓ | · | · | ✓ | ✓ | · |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt\|seakeeping`, `foil`) | ✓ | ✓ | ◐ | ✓ | ✓ | · | · | ✓ | ✓ | · |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | · | ✓ | · | ✓ | ✓ | · | · | · | · | · |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|roll-opt`) | ✓ | ✓ | ◐ | · | · | · | · | ✓ | ✓ | · |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ✓ | ✓ | ◐ | · | · | · | · | ✓ | ✓ | · |
 | **Single-Phase LES** (`lamx les`) | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
 | **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | · | ✓ |
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ✓ |
@@ -85,7 +85,7 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | ✓ | ✓ | ≈ | ≈ | ◐ | · | ✓ | ≈ | ≈ |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt\|seakeeping`, `foil`) | ✓ | ✓ | ≈ | ≈ | ≈ | · | · | ≈ | · |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | · | · | · | ≈ | ≈ | · | · | · | · |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|roll-opt`) | ✓ | · | · | · | · | ≈ | · | ≈ | ≈ |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ✓ | · | · | · | · | ≈ | · | ≈ | ≈ |
 | **Single-Phase LES** (`lamx les`) | · | · | · | △ | △ | · | · | · | · |
 | **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | · | · | · | ≈ | ◐ | ≈ | ✓ | · | · |
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ✓ | ≈ | ≈ | · | ≈ | · | ✓ | ≈ | ≈ |
@@ -113,7 +113,7 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | ◐ | ✓ | **EFD 74/95** (Blind 24/44, Cal 50/51, Mean V 0.804): NPL 4b mono (`9/9`) & cat (`20/20`, `5.8%` MAPE), Athena (`10/10`), Series 60, DTMB 5415, Wigley (`6/6`), Journée, Hulme (`14/14`), HB-3b (`4/4` cross-code) |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt\|seakeeping`, `foil`) | · | ✓ | Exhaustive `@grad` FD across steady, VLM, foiling & 6-DOF TD (`794/794` coords, `med_rel 2.1e-11`); closed-loop hull (`-17.8% R_T`), 3-surface T-foil (`-22.7%` drag), and hull+VLM co-design verified on Metal GPU & STEP |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | ◐ | ✓ | **Blind EFD 6/6** (Mean V 0.996): Tokyo 2015 JBC Case 1.5a (`n_SP +0.47%`, `K_T +0.37%`) & PPTC VP1304 (`K_T -0.3%`, `10 K_Q +3.1%`); `@grad` FD (`≤ 3.0e-7`); blade opt (`+3.14..+3.51 pts η_O`, `-4.5% P_D`) |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|roll-opt`) | ◐ | ✓ | **Blind EFD 7/30** (Mean V 0.738): Journée Wigley IV (`5/6` heave) & ITTC S-175 (`0.04%` vol vs Capytaine); exact long-wave/dispersion limits & `@grad` FD (`3.35e-10` roll opt) |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ◐ | ✓ | **Blind EFD 7/30** (Mean V 0.738): Journée Wigley IV (`5/6` heave) & ITTC S-175 (`0.04%` vol vs Capytaine); exact long-wave/dispersion limits & `@grad` FD (`3.35e-10` roll opt) |
 | **Single-Phase LES** (`lamx les`) | · | ✓ | **Code/Sol Verif:** 256³ spectral DNS 3D Taylor–Green Vortex (`Re = 1600`, `0.0011–0.0017` KE RMSE, 3-grid GCI `p̃ = 2.14`) & tandem-foil downwash; no foil EFD yet |
 | **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | **EFD 92/179** (Blind 31/51, Cal 61/128, Mean V 0.772): MARIN dam break, MYC-PLIC Stokes (`3.15%` loss), cavitation (`17/17`), SUBOFF (`9/9`), SWATH (`16/16`), 12 transoms (`42/48`), AMC NACA 0009 (`8/9` on `s128`), KCS wake (`L5`) |
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ◐ | ≈ | **EFD 35/68** (Blind 18/41, Cal 17/27, Mean V 0.761): Journée Wigley IV (`10/11`), Fridsma A (`7/9`), DTMB 5415 roll decay (`-0.1%`) & drift, Stage-2 Hybrid & HullWave→VOF warm-start (`2.45×` spin-up); 60 s JONSWAP `H_s` (`99.6%`) |
@@ -124,7 +124,7 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 
 | Mode (`lamx`) | Wall Time | Backend | Workload |
 |---|---:|---|---|
-| **Hydrostatics** (`lamx hydro`) | **`~6 ms`** | Metal (`df64`) | 4,096-angle 2-DOF `GZ` sweep (closed `MeshTri[F64] + SE(3)` runs on Metal `df64` and C99 `F64`) |
+| **Hydrostatics** (`lamx hydro`) | **`~6 ms`** | Metal (`df64`) | 4,096-angle 2-DOF `GZ` sweep *(pre-#256 8-vertex polygon benchmark; current `MeshTri[F64] + SE(3)` runs on Metal `df64` and C99 `F64`)* |
 | **Potential Flow — Hull Wave & 6-DOF** (`lamx hullwave`) | **`~0.25 s`** | Metal (`f32`/`df64`) | Direct steady nonlinear solve (`180k` nodes `40 mm`: `0.19–0.38 s`; DTMB 5415 `4 s`; KCS `905k` `16 s`; 6-DOF RK4 `~0.7–0.9 s`/step) |
 | **Potential Flow — Differentiable Hull & Foil** (`lamx hullwave opt`, `foil`) | **`~2.8 s`** | 1c C99 (`F64`) | `20.8k`-cell Wigley `@grad` VJP (`0.71 s` primal / `2.80 s` VJP 0-DOF; `0.46 s` 2-DOF primal; `0.8 ms` 3D VLM VJP) |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | **`~52 ms`** | 1c C99 (`F64`) | 5-blade `8×4` PPTC VP1304 `@grad` VJP (`3.64 ms` primal / `52.0 ms` 54-param VJP; full blade opt `7.5 s`) |

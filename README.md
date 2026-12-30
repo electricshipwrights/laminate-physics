@@ -36,28 +36,28 @@ lamx list                                                          # List all 40
 lamx run crates/lamx/examples/wigley_study.workflow.toml --serve   # Hydrostatics + HullWave + live HTML dashboard
 ```
 
-### One workflow, four fidelity tiers
+### One workflow, shared geometry, four simulation tiers
 
-Every stage exchanges canonical binary artifacts (`MeshTri`, two-level `SDFBrick`, `Field3D`, `TimeSeries`) inside a single `workflow.toml` or via standalone subcommands:
+Every stage exchanges typed artifacts (`MeshArtifact`, two-level `SdfBrickArtifact`, `VolumeFieldArtifact`, `WaveFieldArtifact`, `TableArtifact`) in memory inside a single `workflow.toml` or via standalone subcommands:
 
 | Tier | Canonical Mode | `lamx` Command(s) | What It Solves | Underlying `.lay` |
 |---|---|---|---|---|
-| **0. Geometry** | **CAD Import & SDF Bricks** | `lamx cad import`, `lamx sdf bake`, `lamx hull` | Pure-Rust STEP/IGES/3DM import (zero C++/OCCT), GPU two-level `C¹` SDF bricks, variational B-spline hull & propeller CAD (`@grad`) | `crates/lam-cad`, `lam_cad`, `lam_sdf_brick`, `lam_sdf_foil` |
-| **1. Statics** | **Hydrostatics** | `lamx hydro` | Exact closed-mesh `SE(3)` equilibrium, free-trim `GZ` curves, displacement & `BM_T/BM_L` | `lam_hydro/hydrostatics.lay` |
-| **2. Inviscid & `@grad`** | **Potential Flow — Hull Wave & 6-DOF** | `lamx hullwave`, `lamx foil` | 3D nonlinear σ-grid wave drag, free 2-DOF sinkage+trim, dry transoms, catamarans, 6-DOF wave motions, VLM hydrofoils | `lam_hullwave/hullwave*.lay` |
-| **2. Inviscid & `@grad`** | **Potential Flow — Differentiable Hull & Foil** | `lamx hullwave grad`, `lamx foil grad` | Reverse-mode `@grad` shape & trim optimization for hulls, lifting foils, and coupled foiling craft | `lam_hullwave/hullwave_grad*.lay`, `hullwave_vlm_grad.lay` |
-| **2. Inviscid & `@grad`** | **Potential Flow — Propeller & Self-Propulsion** | `lamx prop`, `lamx self-prop` | Rotating VLM open-water polars, `@grad` blade optimization (AP214 STEP), coupled hull+propeller powering & 3D actuator disk | `lam_hullwave/prop_vlm_grad.lay`, `self_propulsion.lay` |
-| **2. Inviscid & `@grad`** | **Strip Theory & Roll Co-Design** | `lamx seakeeping rao`, `lamx seakeeping roll-opt` | Fast 6-DOF STF RAO polars, JONSWAP spectra, Ochi slamming, and `@grad` Kato/Ikeda bilge-keel roll co-design | `lam_seakeeping/seakeeping_strip.lay`, `lam_hydro/hull_roll_opt.lay` |
-| **3. Single-Phase Viscous** | **Single-Phase LES** | `lamx les` | Regularized `D3Q19` Lattice Boltzmann with Vreman / WALE subgrid-scale LES for 3D turbulent wakes and vortex decay | `lam_les/les.lay` |
-| **4. Two-Phase Viscous CFD** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA, optional Schnerr–Sauer cavitation | `lam_interfoam/interfoam.lay` |
-| **4. Two-Phase Viscous CFD** | **Two-Phase VOF — 6-DOF Wave Basin** | `lamx seakeeping tank`, `lamx seakeeping multifidelity` | 3D 6-DOF vessel-in-waves VOF (regular Stokes & 60 s JONSWAP), Stage-2 hybrid stretched grids, and HullWave→VOF warm-start | `lam_seakeeping/seakeeping.lay` |
+| **Geometry** | **CAD Import & SDF Bricks** | `lamx cad import`, `lamx sdf bake`, `lamx hull` | Pure-Rust STEP/IGES/3DM import (zero C++/OCCT), GPU two-level `C¹` SDF bricks, variational B-spline hull & propeller CAD (`@grad`) | `crates/lam-cad`, `lam_cad`, `lam_sdf_brick`, `lam_sdf_foil` |
+| **Tier 0 · Statics** | **Hydrostatics** | `lamx hydro` | Exact closed-mesh `SE(3)` equilibrium, free-trim `GZ` curves, displacement & `BM_T/BM_L` | `lam_hydro/hydrostatics.lay` |
+| **Tier 1 · Potential & Strip** | **Potential Flow — Hull Wave & 6-DOF** | `lamx hullwave`, `lamx foil` | 3D nonlinear σ-grid wave drag, free 2-DOF sinkage+trim, dry transoms, catamarans, 6-DOF wave motions, VLM hydrofoils | `lam_hullwave/hullwave*.lay` |
+| **Tier 1 · Potential & Strip** | **Potential Flow — Differentiable Hull & Foil** | `lamx hullwave opt\|seakeeping`, `lamx foil` | Reverse-mode `@grad` shape & trim optimization for hulls (`--grad` on `steady`/`seakeeping`, `opt`), lifting foils, and coupled foiling craft | `lam_hullwave/hullwave_grad*.lay`, `hullwave_vlm_grad.lay` |
+| **Tier 1 · Potential & Strip** | **Potential Flow — Propeller & Self-Propulsion** | `lamx prop`, `lamx self-prop` | Rotating VLM open-water polars, `@grad` blade optimization (AP214 STEP), coupled hull+propeller powering & 3D actuator disk | `lam_hullwave/prop_vlm_grad.lay`, `self_propulsion.lay` |
+| **Tier 1 · Potential & Strip** | **Strip Theory & Roll Co-Design** | `lamx seakeeping rao\|irregular\|strip-opt\|roll-opt` | Fast 6-DOF STF RAO polars, JONSWAP spectra, Ochi slamming, and `@grad` Kato/Ikeda bilge-keel roll co-design | `lam_seakeeping/seakeeping_strip.lay`, `lam_hydro/hull_roll_opt.lay` |
+| **Tier 2 · 1-Phase Viscous** | **Single-Phase LES** | `lamx les` | Regularized `D3Q19` Lattice Boltzmann with Vreman / WALE subgrid-scale LES for 3D turbulent wakes and vortex decay | `lam_les/les.lay` |
+| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA, optional Schnerr–Sauer cavitation | `lam_interfoam/interfoam.lay` |
+| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — 6-DOF Wave Basin** | `lamx seakeeping tank`, `lamx seakeeping multifidelity` | 3D 6-DOF vessel-in-waves VOF (regular Stokes & 60 s JONSWAP), Stage-2 hybrid stretched grids, and HullWave→VOF warm-start | `lam_seakeeping/seakeeping.lay` |
 
 *(Superseded legacy solvers — `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude` — live under [`archive/`](archive/README.md) and are excluded from Bazel. See [`AGENTS.md`](AGENTS.md) for preferred vs. legacy routing.)*
 
 ### Visualization: `render`, `serve`, and `view`
 
 - **`lamx render`** — headless PNG / APNG / storyboard renders (waterline slices, iso-surfaces, SDF raymarching, force/motion plots) and `.vtr` / `.pvd` exports for ParaView.
-- **`lamx serve` / `lamx run ... --serve`** — zero-dependency live HTML viewer bound to `0.0.0.0` (Tailscale/SSH-friendly) streaming convergence plots, live frames, and artifact tables as a workflow executes.
+- **`lamx serve` / `lamx run ... --serve`** — zero-dependency live HTML viewer bound to loopback `127.0.0.1:8765` by default (SSH port-forward friendly; pass `--tailscale` / `--serve-tailscale` for Tailscale IPv4 or `--bind 0.0.0.0:8765` for all interfaces), streaming convergence plots, live frames, and artifact tables as a workflow executes.
 - **`lamx view`** — opens interactive 3D scenes and playback timelines in the native macOS [Lam Studio](https://electricshipwrights.github.io/laminate/studio.html) viewer.
 
 ---
@@ -70,7 +70,7 @@ Every validation claim follows **ASME V&V 20** and **Oberkampf & Trucano (2002)*
 
 - **Code Verification (Analytic, MMS, DNS & `@grad`):** `97 / 107` analytic/DNS checks met, `40 / 40` MMS & BC/symmetry/shift consistency gates (`lamx validate run mms_consistency`), `54 / 56` `@grad` CI FD/VJP checks, and `263 / 265` active kernels mapped in frozen SQE coverage specs (`validation/verification/specs.json` v1.3.0, 7 strong-sense benchmarks).
 - **Solution Verification (3-Grid GCI):** `23 / 23` formal 3-grid convergence targets met (`lamx validate run solution_verification`: `21/21`, `Mean V = 0.984`), reporting observed order $\tilde{p}$ and deterministic Roache GCI $E_4$.
-- **Cross-Code Verification (OpenFOAM v2512, Ventus, Capytaine):** `28 / 42` targets met, anchored by the **Hummingbird (NACRA F18)** campaign ([summary](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code), [`scripts/validate_hummingbird.py`](scripts/validate_hummingbird.py)) — calm drag within `-1.2%..-1.9%` of fine OpenFOAM (`lamx interfoam`), 2-DOF running trim (`HB-3b` `3/3`), and an 8-case head-wave parametric sweep in `~46 s` on one Apple Metal GPU vs. `~26.4 h` on 96 OpenFOAM CPU ranks.
+- **Cross-Code Verification (OpenFOAM v2512, Ventus, Capytaine):** `28 / 42` targets met, anchored by the **Hummingbird (NACRA F18)** campaign ([summary](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code), [`scripts/validate_hummingbird.py`](scripts/validate_hummingbird.py), `17/30` scored targets) — calm drag within `-1.2%` (SA) / `-1.7%` (LES) of fine OpenFOAM (`lamx interfoam`; `-1.8%` with `k-ω SST`), 2-DOF running trim (`HB-3b` `4/4`), and an 8-case head-wave parametric sweep in `~46 s` on one Apple Metal GPU vs. `~26.4 h` on 96 OpenFOAM CPU ranks.
 
 ### Pillar II — Empirical Validation ($E_1, E_2$)
 
@@ -101,7 +101,7 @@ python3 bazel/check_verification_coverage.py
 | **Hydrostatics** (`lamx hydro`) | `< 5 ms` | Metal (`df64`) | Closed-mesh `SE(3)` hydrostatics & equilibrium |
 | **Strip Theory** (`lamx seakeeping rao`) | `~2.9 ms` | Metal (`df64`) | 1,024-query 6-DOF RAO polar (`180×` GPU speedup) |
 | **Potential Flow** (`lamx hullwave`) | `~0.25 s` | Metal (`f32`/`df64`) | Steady nonlinear Wigley solve (`180k` nodes) |
-| **Differentiable Hull** (`lamx hullwave grad`) | `~2.8 s` | C99 (`F64`) | `20.8k`-cell Wigley `@grad` steady wave-drag VJP |
+| **Differentiable Hull** (`lamx hullwave opt`) | `~2.8 s` | C99 (`F64`) | `20.8k`-cell Wigley `@grad` steady wave-drag VJP |
 | **Single-Phase LES** (`lamx les`) | `~0.5 s` | Metal (`f32`) | 2,600-step tandem foil wake (`332k` cells) |
 | **Two-Phase VOF** (`lamx interfoam`) | `~3.3 s` | Metal (`f32`) | `1.11M`-cell breaking hydrofoil (480 steps) |
 | **6-DOF Wave Basin** (`lamx seakeeping tank`) | `~46 s` | Metal (`f32`) | 60 s irregular sea (`12k` steps, `164k` 4-wall basin) or 8× Hummingbird head-wave runs |
@@ -110,7 +110,7 @@ python3 bazel/check_verification_coverage.py
 
 ## Repository Structure & Contributor Quickstart
 
-All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 11-crate Rust workspace in [`crates/`](crates/) (`lam-core`, `lam-cad`, `lam-sdf`, `lam-hydro`, `lam-hullwave`, `lam-les`, `lam-interfoam`, `lam-seakeeping`, `lam-render`, `lam-validate`, `lamx`).
+All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 11-crate Rust workspace in [`crates/`](crates/) (`lam-artifacts`, `lam-cad`, `lam-cfd`, `lam-hullwave`, `lam-hydro`, `lam-opt`, `lam-render`, `lam-sdf`, `lam-seakeeping`, `lam-validate`, `lamx`, built over `//bazel:lam_rt`).
 
 Bazel automatically builds the pinned `lam` compiler from [`laminate.toml`](laminate.toml) (see [`docs/BAZEL.md`](docs/BAZEL.md)):
 

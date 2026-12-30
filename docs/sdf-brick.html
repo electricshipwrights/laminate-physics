@@ -80,7 +80,7 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
       <a href="lamx.html">CLI &amp; Workflows</a>
       <a href="solvers.html">Capabilities</a>
       <a href="validation.html">V&amp;V</a>
-      <a href="hydro-architecture.html" class="active" aria-current="page">Architecture</a>
+      <a href="hydro-architecture.html" class="active">Architecture</a>
       <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
@@ -254,7 +254,7 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
       <p><b>Cut cells &amp; GCIBM.</b> <code>lam_seakeeping</code> turns φ into smooth 5&times;5 sub-cell apertures through a smoothstep of half-width ε (<code>σ = clamp(½ − φ/2ε, 0, 1)</code>, <code>χ = σ²(3 − 2σ)</code>) so moving hulls cross cell faces without jumps, pairing those apertures with fluid-side stretched GCIBM wall shear in Stage-2 Hybrid. For fixed hulls and thin foils, <code>lam_interfoam</code> uses sharp fluid-side GCIBM (<code>φ &gt; 0</code> wall probes and exact binary open-fluid apertures) to eliminate form-drag smearing. <code>lam_les</code> skips cut-cell apertures and uses φ directly for Bouzidi curved-wall bounce-back.</p>
       <p><b>Curved-hull &amp; thin-appendage helpers.</b> <code>stdlib/sdf_brick.lam</code> shares four geometry primitives across the hydrodynamic solvers: 5-point thin-sheet sealing to catch sub-cell bilge keels and rudders, a thin-bow <code>|&nabla;&phi;| &lt; 0.5</code> centreplane guard, medial-axis-safe RMS face normals, and smooth 4-triangle fan apertures (<code>hwgFan4Open</code>) for differentiable wave-drag solvers.</p>
       <p><b>Gradients.</b> φ is linear in the coefficients and has a continuous slope in position, so <code>@grad</code> gives derivatives with respect to both the hull's shape and its pose.</p>
-      <p><b>CAD import &amp; baking in <code>lamx</code>.</b> STEP, IGES, and Rhino 3DM files flow directly into format-v2 bricks via pure-Rust <code>lamx cad import</code> &rarr; <code>lamx sdf bake</code>, or zero-tessellation variational B-spline baking via <code>lamx hull solve --bake-direct-sdf</code>.</p>
+      <p><b>CAD import &amp; baking in <code>lamx</code>.</b> STEP, IGES, and Rhino 3DM files flow directly into format-v2 bricks via pure-Rust <code>lamx cad import</code> &rarr; <code>lamx sdf bake</code>, or zero-tessellation variational B-spline baking via <code>lamx hull solve --sdf &lt;path&gt;</code> (<code>bake_direct_sdf = true</code> in <code>workflow.toml</code>).</p>
     </div>
     <div>
       <h3>Where to look</h3>

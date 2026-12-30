@@ -86,12 +86,12 @@
       <div class="card">
         <div class="eyebrow"><span class="badge b-sol">Solution Verif. &middot; E<sub>4</sub></span></div>
         <h3>3-Grid Convergence &amp; Roache GCI</h3>
-        <p><strong>23 / 23</strong> formal convergence targets met (<code>solution_verification</code> 21/21, Mean V = 0.984; <code>sdf_grid</code>), measuring observed order <code>p&#771;</code>, deterministic Roache GCI <code>E<sub>4</sub></code>, and iterative/timestep sensitivity.</p>
+        <p><strong>23 / 23</strong> formal convergence targets met (<code>solution_verification</code> 21/21, Mean V = 0.984, plus <code>vof_swirl</code> 1/1 and <code>mms_consistency</code> 1/1), measuring observed order <code>p&#771;</code>, deterministic Roache GCI <code>E<sub>4</sub></code>, and iterative/timestep sensitivity.</p>
       </div>
       <div class="card">
         <div class="eyebrow"><span class="badge b-gpu">Cross-Code &middot; E<sub>3</sub></span></div>
         <h3>OpenFOAM, Ventus &amp; Capytaine</h3>
-        <p><strong>28 / 42</strong> cross-code targets met, anchored by the <a href="#cross-code"><strong>Hummingbird (NACRA F18) OpenFOAM v2512 &amp; Ventus Campaign</strong></a> (calm drag within &minus;1.2%..&minus;1.9%, 8-case wave sweep in ~46 s on Metal GPU).</p>
+        <p><strong>28 / 42</strong> cross-code targets met, anchored by the <a href="#cross-code"><strong>Hummingbird (NACRA F18) OpenFOAM v2512 &amp; Ventus Campaign</strong></a> (17/30 scored targets met; calm drag within &minus;1.2%..&minus;1.7%, 8-case wave sweep in ~46 s on Metal GPU).</p>
       </div>
     </div>
 
@@ -119,20 +119,20 @@
       </table>
     </div>
 
-    <h3 id="cross-code" style="margin-top: 28px; scroll-margin-top: 72px;">Cross-code verification spotlight: Hummingbird (NACRA F18) vs. OpenFOAM v2512 &amp; Ventus</h3>
-    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation.</p>
+    <h3 id="cross-code" style="margin-top: 28px; scroll-margin-top: 24px;">Cross-code verification spotlight: Hummingbird (NACRA F18) vs. OpenFOAM v2512 &amp; Ventus</h3>
+    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation. Latest scorecard run meets <strong>17 / 30</strong> scored targets (Mean V = 0.885); the misses are bare-hull wave added resistance (&minus;21.3% vs. &plusmn;20% gate) and 12/16 tight &plusmn;10% foiling wave motion checks.</p>
     <div class="table-wrap" style="margin-top: 10px;">
       <table class="stack">
         <thead>
           <tr><th>ID</th><th>Canonical Mode</th><th>OpenFOAM v2512 / Ventus Reference</th><th>Laminate Measured (Apple Metal)</th><th class="num">Runtime</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>HB-1</code></td><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td>V<sub>demi</sub> = 0.2536 m<sup>3</sup> (520.2 kg), LCB 2.809 m, BM<sub>L</sub> 11.78 m</td><td>V &amp; LCB within <strong>0.00%</strong>, BM<sub>L</sub> within <strong>0.01%</strong> (closed mesh)</td><td class="num">&lt; 5 ms</td></tr>
-          <tr><td><code>HB-3b</code></td><td><strong>Potential Flow</strong> (<code>lamx hullwave</code>)</td><td>3 free 2-DOF trims (395.5 / 412.1 / 410.2 N; +1.36&deg; / +0.17&deg; / +0.19&deg;)</td><td>Drag within <strong>+5.7%..+8.2%</strong> (3/3), trim within <strong>0.20&deg;&ndash;0.24&deg;</strong></td><td class="num">7&ndash;11 s / case</td></tr>
-          <tr><td><code>HB-5</code></td><td><strong>Two-Phase VOF</strong> (<code>lamx interfoam</code>)</td><td>2.83M fine <code>interFoam</code> calm drag 374.79 N (145.5 p + 229.3 v)</td><td>Sharp GCIBM (8 cm): <strong>&minus;1.2%..&minus;1.9%</strong> across SA, LES, and k-&omega; SST</td><td class="num">~0.85 s GPU</td></tr>
-          <tr><td><code>HB-7</code></td><td><strong>6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td>Head waves (H = 0.36 m, T = 2.4 s): bare heave 406 mm, pitch 11.81&deg;; foil pitch 3.28&deg; (&minus;72%)</td><td>Bare: heave <strong>383 mm (&minus;5.8%)</strong>, pitch <strong>11.92&deg; (+1.0%)</strong>, a<sub>z</sub> &minus;1.3%; foil: pitch <strong>3.93&deg; (&minus;67%)</strong>, heave &minus;1.9%</td><td class="num">5.2&ndash;5.5 s / run</td></tr>
-          <tr><td><code>HB-8</code></td><td><strong>6-DOF Parametric Sweep</strong> (<code>lamx seakeeping tank</code>)</td><td>6 calm foil LCG runs (2.68&deg;/m) + 8 head-wave design runs (~26.4 h on 96 CPU ranks)</td><td>Calm slope <strong>2.86&deg;/m (+6.4%)</strong>; all 24 pax RMS within <strong>0.00&ndash;0.05 g</strong>; peak foil lift &minus;0.5%..+14.4%</td><td class="num">~46 s total (~2,000&times;)</td></tr>
-          <tr><td><code>HB-9</code></td><td><strong>3D T-Foil Polar</strong> (<code>lamx interfoam</code>)</td><td><code>simpleFoam</code> 5-angle polar (&minus;5&deg;..+5&deg;, Re<sub>c</sub> = 1.15&times;10<sup>6</sup>, slope 484.3 N/deg)</td><td>Sharp GCIBM (8 mm): <strong>99.3% SA</strong> / <strong>93.4% LES</strong> slope, 4/4 z-shifts pass (5 mm drag 85&ndash;109 vs 69.5 N)</td><td class="num">3.6 s / angle</td></tr>
+          <tr><td><code>HB-1</code></td><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td>V<sub>demi</sub> = 0.2536 m<sup>3</sup> (520.2 kg), LCB 2.809 m, BM<sub>L</sub> 11.78 m</td><td>Scorecard panel mesh: V within <strong>3.65%</strong>, LCB <strong>0.017%</strong>, BM<sub>L</sub> <strong>3.77%</strong> (all &le;5% gate)</td><td class="num">&lt; 5 ms</td></tr>
+          <tr><td><code>HB-3b</code></td><td><strong>Potential Flow</strong> (<code>lamx hullwave</code>)</td><td>V<sub>cat</sub> = 0.5072 m<sup>3</sup>; 3 free 2-DOF trims (395.5 / 412.1 / 410.2 N; +1.36&deg; / +0.17&deg; / +0.19&deg;)</td><td>V within <strong>0.0%</strong>; drag within <strong>+5.7%..+8.2%</strong> (4/4 met), trim within <strong>0.20&deg;&ndash;0.24&deg;</strong></td><td class="num">7&ndash;11 s / case</td></tr>
+          <tr><td><code>HB-5</code></td><td><strong>Two-Phase VOF</strong> (<code>lamx interfoam</code>)</td><td>2.83M fine <code>interFoam</code> calm drag 374.79 N (145.5 p + 229.3 v)</td><td>Sharp GCIBM (8 cm): <strong>&minus;1.2% SA</strong> (370.4 N) &amp; <strong>&minus;1.7% LES</strong> (368.5 N); <code>k-&omega; SST</code> suite: <strong>&minus;1.8%</strong> (367.9 N)</td><td class="num">~0.85 s GPU</td></tr>
+          <tr><td><code>HB-7</code></td><td><strong>6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td>Head waves (H = 0.36 m, T = 2.4 s): bare heave RAO 1.128, pitch RAO 0.820, &Delta;F<sub>x</sub> 316.2 N</td><td>Bare: heave RAO <strong>1.066 (&minus;5.5%)</strong>, pitch RAO <strong>0.827 (+0.9%)</strong>; &Delta;F<sub>x</sub> 248.8 N (&minus;21.3%, misses &plusmn;20%)</td><td class="num">5.2&ndash;5.5 s / run</td></tr>
+          <tr><td><code>HB-8</code></td><td><strong>6-DOF Parametric Sweep</strong> (<code>lamx seakeeping tank</code>)</td><td>6 calm foil LCG runs (2.683&deg;/m) + 8 head-wave runs (~26.4 h on 96 CPU ranks)</td><td>Calm slope <strong>2.889&deg;/m (+7.7%)</strong>; 8 wave runs: <strong>4/16</strong> heave/pitch within &plusmn;10% (all 24 pax RMS within 0.00&ndash;0.05 g)</td><td class="num">~46 s total (~2,000&times;)</td></tr>
+          <tr><td><code>HB-9</code></td><td><strong>3D T-Foil Polar</strong> (<code>lamx interfoam</code>)</td><td><code>simpleFoam</code> 5-angle polar (&minus;5&deg;..+5&deg;, Re<sub>c</sub> = 1.15&times;10<sup>6</sup>, slope 484.3 N/deg)</td><td>Sharp GCIBM (8 mm): <strong>99.3% SA</strong> (480.8) / <strong>93.4% LES</strong> (452.4 N/deg) slope, 4/4 z-shifts pass</td><td class="num">3.6 s / angle</td></tr>
         </tbody>
       </table>
     </div>
@@ -146,7 +146,7 @@
           <tr><th>Spec ID</th><th>Category</th><th>Mathematical Benchmark</th><th>Runner</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>H1</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Analytical Wigley closed-mesh <code>SE(3)</code> hydrostatics (V, z<sub>CB</sub>, A<sub>wp</sub>, BM<sub>T</sub>, BM<sub>L</sub>)</td><td><code>lamx validate run m1</code></td></tr>
+          <tr><td><code>H1</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Analytical Wigley closed-mesh <code>SE(3)</code> hydrostatics (V, z<sub>CB</sub>, A<sub>wp</sub>, BM<sub>T</sub>, BM<sub>L</sub>)</td><td><code>lamx validate run hydro_m1</code></td></tr>
           <tr><td><code>H2</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Scribanti (1904) wall-sided box barge exact <code>GZ(5&deg;&ndash;25&deg;)</code> (2.4&times;10<sup>&minus;16</sup>)</td><td><code>lamx validate run hydro_m1</code></td></tr>
           <tr><td><code>vof_swirl</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>LeVeque (1996) 3D swirling sphere MYC-PLIC advection (0.41% L<sub>1</sub>, p = 2.03)</td><td><code>scripts/run_vof_convergence.py</code></td></tr>
           <tr><td><code>les_tgv</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>3D Taylor&ndash;Green vortex Re = 1600 vs. 256<sup>3</sup> spectral DNS</td><td><code>scripts/run_les_taylor_green.py</code></td></tr>
@@ -444,7 +444,7 @@
         <p>NPL 4b monohulls (9/9) &amp; catamarans (20/20), Athena (10/10), Series 60, DTMB 5415, Kajitani Wigley, Catamaran + Hull Vane, VLM foils, MMS/GCI, and closed-loop <code>@grad</code> opt.</p>
         <div class="d-badges"><span class="badge b-cpu">lamx hullwave</span><span class="badge b-cpu">lamx foil</span><span class="badge b-cpu">lamx hull</span></div>
         <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:81.8%"></i><i class="p-warn" style="width:12.1%"></i><i class="p-bad" style="width:3.0%"></i><i class="p-mut" style="width:3.0%"></i></div>
-        <div class="d-tallies"><span class="tp">&check; 27 pass</span><span class="ta">&#9680; 4 partial</span><span class="tm">&times; 1 miss</span><span>7 charts &middot; 3 videos</span></div>
+        <div class="d-tallies"><span class="tp">&check; 27 pass</span><span class="ta">&#9680; 4 partial</span><span class="tm">&times; 1 miss</span><span>&bull; 1 info</span><span>7 charts &middot; 3 videos</span></div>
         <span class="go">Inspect dossier &rarr;</span>
       </a>
 
@@ -454,7 +454,7 @@
         <p>128<sup>3</sup> Taylor&ndash;Green vortex vs. 256<sup>3</sup> spectral DNS (1.4% KE, 8.8% peak dissipation), 3-grid GCI verification, tandem-foil downwash, and SDF foil checks.</p>
         <div class="d-badges"><span class="badge b-cpu">lamx les</span></div>
         <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:50%"></i><i class="p-bad" style="width:16.7%"></i><i class="p-mut" style="width:33.3%"></i></div>
-        <div class="d-tallies"><span class="tp">&check; 3 pass</span><span class="tm">&times; 1 miss</span><span>2 charts &middot; 1 video</span></div>
+        <div class="d-tallies"><span class="tp">&check; 3 pass</span><span class="tm">&times; 1 miss</span><span>&bull; 2 info</span><span>2 charts &middot; 1 video</span></div>
         <span class="go">Inspect dossier &rarr;</span>
       </a>
 
@@ -474,7 +474,7 @@
         <p>Journ&eacute;e Wigley IV (10/11), Fridsma planing (8/10), 60 s JONSWAP retention (99.6%), Hulme radiation (14/14), DTMB roll decay &amp; drift, 6-DOF <code>hullwave</code>, and <code>@grad</code> strip theory.</p>
         <div class="d-badges"><span class="badge b-cpu">lamx seakeeping</span><span class="badge b-cpu">lamx hullwave seakeeping</span></div>
         <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:55.6%"></i><i class="p-warn" style="width:30.6%"></i><i class="p-bad" style="width:5.6%"></i><i class="p-mut" style="width:8.3%"></i></div>
-        <div class="d-tallies"><span class="tp">&check; 20 pass</span><span class="ta">&#9680; 11 partial</span><span class="tm">&times; 2 miss</span><span>8 charts &middot; 3 videos</span></div>
+        <div class="d-tallies"><span class="tp">&check; 20 pass</span><span class="ta">&#9680; 11 partial</span><span class="tm">&times; 2 miss</span><span>&bull; 3 info</span><span>8 charts &middot; 3 videos</span></div>
         <span class="go">Inspect dossier &rarr;</span>
       </a>
 
