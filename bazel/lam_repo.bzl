@@ -33,6 +33,9 @@ def _parse_pinned_tarball_sha256(toml_text):
     )
 
 def _find_go(rctx):
+    env_go = rctx.os.environ.get("GO_BIN", "").strip()
+    if env_go and rctx.path(env_go).exists:
+        return env_go
     go_bin = rctx.which("go")
     if go_bin:
         return str(go_bin)
@@ -41,7 +44,7 @@ def _find_go(rctx):
             return cand
     fail(
         "Could not locate `go` to build the pinned `lam` compiler. " +
-        "Install Go 1.23+ or pass --repo_env=LAM_BIN=/path/to/lam.",
+        "Install Go 1.23+ or pass --repo_env=GO_BIN=/path/to/go or --repo_env=LAM_BIN=/path/to/lam.",
     )
 
 def _write_build_file(rctx, commit, source_desc, has_lam_rt = False):
@@ -193,6 +196,7 @@ _lam_compiler_repo = repository_rule(
         "laminate_repo": attr.string(default = _DEFAULT_REPO),
     },
     environ = [
+        "GO_BIN",
         "LAM_BIN",
         "LAM_SRC_DIR",
         "LAM_BAZEL_BIN_CACHE",

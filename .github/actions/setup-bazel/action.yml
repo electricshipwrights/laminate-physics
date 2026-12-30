@@ -98,6 +98,8 @@ runs:
       run: |
         set -euo pipefail
         echo "PYTHON_BIN=$(command -v python3)" >> "$GITHUB_ENV"
+        echo "GO_BIN=$(command -v go)" >> "$GITHUB_ENV"
         bazel --version
         clang --version | head -n 1
+        go version
         python3 --version
