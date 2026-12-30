@@ -2244,6 +2244,40 @@ def ifSdfCavAlphaPost(c, aAdv, cfg, cav) = {
   }
 }
 
+// Stretched-grid SPD pressure-Poisson Robin cavitation coupling `Complex(dCav, bCav)` on interior
+// active fluid cells (`ac > 0.5 && bc == 0.0`): scales by exact FV cell volume `volCell / dxRef`
+// so uniform `dxyz = (dxRef, dxRef, dxRef)` reduces bit-identically to `ifSdfCavPoissonTerms`.
+def ifSdfStretchedCavPoissonTerms(sc, ac, bFaceSum, cfg, cav) = {
+  val c = sc._1
+  val dC = sc._2
+  val bc = c._1._1._2.im
+  val cV = cav._2._1.re
+  val cC = cav._2._1.im
+  if (ac <= 0.5 || bc != 0.0 || (cV <= 0.0 && cC <= 0.0)) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re.max(1e-12)
+    val dxRef = cfg._1.im.max(1e-12)
+    val dpCav = cav._1.re
+    val pReg = cav._1.im
+    val n0 = cav._2._2.re
+    val aNuc = cav._2._2.im
+    val alphaL = c._1._1._1.re
+    val gz = c._1._1._2.re
+    val chi = c._1._2.im
+    val pRgh = c._2._2._1.x
+    val pRghV = rhoOf(alphaL) * gz - dpCav
+    val pRel = pRgh - pRghV
+    val (km, _) = cavSchnerrSauerRates(alphaL, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    val volFrac = sdfCellVolFrac(chi)
+    val volOverDxRef = cutCellVol(dC) / dxRef
+    val dRaw = volFrac * (volOverDxRef / dt) * km.re
+    val dCap = 500.0 * bFaceSum.max(1e-6)
+    val dCav = dRaw.min(dCap)
+    Complex(dCav, dCav * pRghV)
+  }
+}
+
 // ============================================================================
 // Rectilinear Stretched-Grid Sharp-GCIBM SDF Helpers (`IfSdfSCell = (IfSdfCell, dxyz)`)
 // ============================================================================
@@ -2358,10 +2392,10 @@ def ifSdfStretchedLesGradAxis(alpha, velC, cm1, cp1, uMEff, uPEff, opM1, opP1, c
   (daSq, (vP - vM) * invSpan)
 }
 
-def ifSdfStretchedMomAxis(
+def ifSdfStretchedMomAxisCore(
   velC, uInf, cm2, cm1, cp1, cp2, uMEff, uPEff,
   opM1, opP1, cutM1, cutP1, ax, rhoC, nuMol, muC,
-  dM, dC, dP, dt, wQuick,
+  dM, dC, dP, dt, wQuick, zeroWallSlope,
 ) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val hasM = opM1 > 0.0 || cutM1
@@ -2383,13 +2417,14 @@ def ifSdfStretchedMomAxis(
     val adv = if (uWn != 0.0) {
       val opM2 = sdfFaceOpenBin(cm2, sdfOpen(cm2, ax))
       val dupPosW = v3Select(opM2 > 0.0, uMEff - cm2._2._1, dqW)
-      val dupNegW = v3Select(hasP, -dqE, -dqW)
+      val wallNegW = if (zeroWallSlope) zeroV3 else -dqW
+      val dupNegW = v3Select(hasP && (!zeroWallSlope || opP1 > 0.0), -dqE, wallNegW)
       val qw = ifSdfAdvFace(uMEff, velC, dqW, dupPosW, dupNegW, uWn, dt / distM, wQuick)
       (velC - qw) * uWn
     } else {
       zeroV3
     }
-    val muM = muOf(aM) + rhoM * (cm1._1._1._1.im + vofAirStabNu(aM, uMEff, dM))
+    val muM = muOf(aM) + rhoM * (cm1._1._1._1.im + (if (zeroWallSlope) 0.0 else vofAirStabNu(aM, uMEff, dM)))
     val muf = harmMean(muM, muC)
     val gM = muf / distM
     ((adv, dqW * gM), gM)
@@ -2406,14 +2441,15 @@ def ifSdfStretchedMomAxis(
     val uEn = axisComp(ufe, ax)
     val adv = if (uEn != 0.0) {
       val opP2 = sdfFaceOpenBin(cp2, sdfOpen(cp1, ax))
-      val dupPosE = v3Select(hasM, dqW, dqE)
+      val wallPosE = if (zeroWallSlope) zeroV3 else dqE
+      val dupPosE = v3Select(hasM && (!zeroWallSlope || opM1 > 0.0), dqW, wallPosE)
       val dupNegE = v3Select(opP2 > 0.0, uPEff - cp2._2._1, -dqE)
       val qe = ifSdfAdvFace(velC, uPEff, dqE, dupPosE, dupNegE, uEn, dt / distP, wQuick)
       (qe - velC) * uEn
     } else {
       zeroV3
     }
-    val muP = muOf(aP) + rhoP * (cp1._1._1._1.im + vofAirStabNu(aP, uPEff, dP))
+    val muP = muOf(aP) + rhoP * (cp1._1._1._1.im + (if (zeroWallSlope) 0.0 else vofAirStabNu(aP, uPEff, dP)))
     val muf = harmMean(muC, muP)
     val gP = muf / distP
     ((adv, dqE * gP), gP)
@@ -2432,6 +2468,16 @@ def ifSdfStretchedMomAxis(
   }
   ((advQ, viscDiff), (wallF, (dDiffW + dDiffE) * invDc))
 }
+
+def ifSdfStretchedMomAxis(
+  velC, uInf, cm2, cm1, cp1, cp2, uMEff, uPEff,
+  opM1, opP1, cutM1, cutP1, ax, rhoC, nuMol, muC,
+  dM, dC, dP, dt, wQuick,
+) = ifSdfStretchedMomAxisCore(
+  velC, uInf, cm2, cm1, cp1, cp2, uMEff, uPEff,
+  opM1, opP1, cutM1, cutP1, ax, rhoC, nuMol, muC,
+  dM, dC, dP, dt, wQuick, false,
+)
 
 def ifSdfStretchedApplyWallAndBc(velPred, bc, uTau, dArea, tHat, uInf, dt, dxyz) = {
   val velDamped = if (dArea > 0.0) {
@@ -3079,7 +3125,7 @@ def ifSdfStretchedViscAxis(
 // with sharp fluid-side virtual GCIBM, automatic wall-function blending, Larsen & Fuhrman (2018)
 // irrotational wave-stability limiter (`lam2 = 0.05`), and directional Egorov (2004) free-surface
 // turbulence damping (`dFs`). Reduces identically to `if2SdfMomSstCell` when `dxyz = (dx, dx, dx)`.
-def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
+def if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, useCav) = {
   val c = s1.c._1
   val dC = s1.c._2
   val bc = c._1._1._2.im
@@ -3152,30 +3198,32 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
 
       val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val dFs2 = dFs.sq
+      val fReb = if (useCav) cavReboudFactor(alpha, 1000.0, 1.2) else 1.0
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
-      val wQuick = egorovFsDamp(gradASq, 4.0 * dFs2) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
+      val wQuick = egorovFsDamp(gradASq, 4.0 * dFs2) * (if (useCav) alpha.clamp(0.0, 1.0) * fReb else 1.0) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
       val dWall = sstStretchedWallCellWidth(nHat, dC, dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
       val yWall = phi.max(0.5 * dWall)
-      val (kwStepped, nuNew) = sstStepCell(
+      val (kwStepped, nuRaw) = sstStepCell(
         kC, wC, yWall, gradU, gradASq,
         lapSum.re, lapSum.im, advSum.re, advSum.im, gradKDotGradW,
         nuMol, utNut.re, utNut.im, hasWall,
         dFs, dt, nuCap, 0.05, 4.0,
       )
+      val nuNew = nuRaw * fReb
       val kwOut = if (bc > 0.0) {
         Complex(lerp(kwStepped.re, kwInf.re, bc), lerp(kwStepped.im, kwInf.im, bc))
       } else {
         kwStepped
       }
 
-      val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dMin))
-      val ((adv0, vd0), (wf0, dv0)) = ifSdfStretchedMomAxis(velC, uInf, xm2s._1, xm1, xp1, xp2s._1, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, s1.xm._2.x, dC.x, s1.xp._2.x, dt, wQuick)
-      val ((adv1, vd1), (wf1, dv1)) = ifSdfStretchedMomAxis(velC, uInf, ym2s._1, ym1, yp1, yp2s._1, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, 1, rhoC, nuMol, muC, s1.ym._2.y, dC.y, s1.yp._2.y, dt, wQuick)
-      val ((adv2, vd2), (wf2, dv2)) = ifSdfStretchedMomAxis(velC, uInf, zm2s._1, zm1, zp1, zp2s._1, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, 2, rhoC, nuMol, muC, s1.zm._2.z, dC.z, s1.zp._2.z, dt, wQuick)
+      val muC = muMol + rhoC * (nuNew + (if (useCav) 0.0 else vofAirStabNu(alpha, velC, dMin)))
+      val ((adv0, vd0), (wf0, dv0)) = ifSdfStretchedMomAxisCore(velC, uInf, xm2s._1, xm1, xp1, xp2s._1, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, s1.xm._2.x, dC.x, s1.xp._2.x, dt, wQuick, useCav)
+      val ((adv1, vd1), (wf1, dv1)) = ifSdfStretchedMomAxisCore(velC, uInf, ym2s._1, ym1, yp1, yp2s._1, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, 1, rhoC, nuMol, muC, s1.ym._2.y, dC.y, s1.yp._2.y, dt, wQuick, useCav)
+      val ((adv2, vd2), (wf2, dv2)) = ifSdfStretchedMomAxisCore(velC, uInf, zm2s._1, zm1, zp1, zp2s._1, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, 2, rhoC, nuMol, muC, s1.zm._2.z, dC.z, s1.zp._2.z, dt, wQuick, useCav)
       val advTot = adv0 + adv1 + adv2
       val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invRhoC) * dt)
       val denomAdv = 1.0 + (co3d - 0.55).posPart
@@ -3187,6 +3235,12 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
     }
   }
 }
+
+def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) =
+  if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, false)
+
+def if2SdfStretchedMomSstCavCell(s1, kw1, nbr6_2, gcibm, cfg, cav) =
+  if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, cav._2._1.re > 0.0 || cav._2._1.im > 0.0)
 
 // Viscous + Menter (2003) k-omega SST + GCIBM wall-shear predictor (NO velocity advection),
 // paired with start-of-step consistent mass-momentum PLIC in `if1_sdf_stretched_plic_advect`.

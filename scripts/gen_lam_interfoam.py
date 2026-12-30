@@ -4622,6 +4622,10 @@ def generate_problems():
         "if_sdf_adv_face_py": sdf_quick_tvd_face_py,
         "spalding_axis_wall_stress_py": spalding_axis_wall_stress_py,
         "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
+        "sdf_cell_vol_frac_py": sdf_cell_vol_frac_py,
+        "cav_reboud_factor_py": cav_reboud_factor_py,
+        "cav_schnerr_sauer_rates_py": cav_schnerr_sauer_rates_py,
+        "cav_alpha_implicit_update_py": cav_alpha_implicit_update_py,
     }
 
     def _axis_centers(widths, origin):
@@ -4898,7 +4902,89 @@ def generate_problems():
         },
     ])
 
+    def make_stretched_sdf_cav_tc(fn, cases, with_mg_shapes=False):
+        tcs = []
+        for g, d, c, cv in cases:
+            res = fn(g, d, c, cv, if_s_helpers)
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_sdf_scell(sc) for sc in g], j_dims(d), j_cfg(c), j_cav_cfg(cv), *extra]
+            tcs.append({"in": j_in, "out": [j_sdf_scell(sc) for sc in res]})
+        return tcs
+
+    scav_poisson_cases = [
+        (ss1_mg_rhs, s1_dims, s1_cfg, cav_active),
+        (ss2_rhs, s2_dims, s2_cfg, cav_active),
+        (ss2_rhs, s2_dims, s2_cfg, cav_off),
+    ]
+    scav_vof_cases = [
+        (ss1_grid, s1_dims, s1_cfg, cav_active),
+        (ss2_grid, s2_dims, s2_cfg, cav_active),
+        (ss1_grid, s1_dims, s1_cfg, cav_off),
+    ]
+    problems.extend([
+        {
+            "id": "if2_sdf_stretched_mom_sst_cav_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Reboud) Menter k-omega SST Predictor",
+            "effect": "( SdfSGrid KwBuf Dims Cfg CavCfg -- (SdfSGrid, KwBuf) )",
+            "description": "Stretched-grid Menter (2003) k-omega SST predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping; 0-ULP identical to if2_sdf_stretched_mom_sst_predict when cV = cC = 0.",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Reboud damping across wall-adjacent cavitating cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_cav_cfg(cv),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c, cv), kw_g in [
+                    ((ss1_grid, s1_dims, s1_cfg, cav_active), [(0.0, 0.0)] * len(ss1_grid)),
+                    ((ss2_grid, s2_dims, s2_cfg, cav_active), _kw_s2),
+                    ((ss2_grid, s2_dims, s2_cfg, cav_off), _kw_s2),
+                ]
+                for og, okw in [so.oracle_if2_sdf_stretched_mom_sst_cav_predict(g, kw_g, d, c, cv, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_mg_cav",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Schnerr-Sauer) 5-Level Exact-Galerkin MG Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg S1 S2 S3 S4 -- SdfSGrid )",
+            "description": "Stretched-grid 5-level Exact-Galerkin MG with implicit Schnerr-Sauer Robin cavitation coupling scaled by exact FV cell volume V_c / dxRef.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 stretched cut-cell cavitating 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if4_sdf_stretched_prgh_mg_cav, scav_poisson_cases, with_mg_shapes=True),
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_poisson_pcg_cav",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating (Schnerr-Sauer) 8-Level FV MG-PCG Pressure Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg -- SdfSGrid )",
+            "description": "Stretched-grid 8-level FV MG-PCG pressure projection with implicit SPD Schnerr-Sauer Robin cavitation coupling; 0-ULP identical to if4_sdf_stretched_prgh_poisson_pcg when disabled.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 stretched cut-cell cavitating MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if4_sdf_stretched_prgh_poisson_pcg_cav, scav_poisson_cases),
+        },
+        {
+            "id": "if5_sdf_stretched_cav_vof_vel_step",
+            "title": "Stretched-Grid SDF Cut-Cell Cavitating MULES VOF + Implicit Schnerr-Sauer + Velocity Projection",
+            "effect": "( SdfSGrid Dims Cfg CavCfg -- SdfSGrid )",
+            "description": "Stretched-grid conservative volumetric-flux MULES/CICSAM VOF + unconditionally [0,1]-bounded implicit Schnerr-Sauer phase change + matched stretched velocity projection.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched-cell volumetric flux + Schnerr-Sauer implicit phase change + hydrostatic warm-start shift",
+            "tests": make_stretched_sdf_cav_tc(so.oracle_if5_sdf_stretched_cav_vof_vel_step, scav_vof_cases),
+        },
+    ])
+
     perf_budgets = {
+        "if2_sdf_stretched_mom_sst_cav_predict": (2, 1400.0),
+        "if4_sdf_stretched_prgh_mg_cav": (181, 950.0),
+        "if4_sdf_stretched_prgh_poisson_pcg_cav": (365, 3400.0),
+        "if5_sdf_stretched_cav_vof_vel_step": (48, 1900.0),
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
         "if2_mom_sa_predict": (2, 330.0),
