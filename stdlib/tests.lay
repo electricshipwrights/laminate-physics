@@ -567,12 +567,27 @@ kernel def std34_sdf_thin_helpers(
   ((idx1, w), ((inside, skip), (sOff, (sDist, op))))
 }
 
+// `@grad` 2nd-order finite-depth Stokes + Wheeler-stretched kinematics (`waveWheelerZ`,
+// `waveStokes2FreeSurf`, `waveStokes2OrbitalVel` in `stdlib/waves.lam`): verifies deep-water
+// and intermediate-depth harmonics, crest stretching, and exact reverse-mode AD derivatives.
+@grad
+kernel def std35_stokes2_wheeler(
+  waveP:   ((F64, F64), ((F64, F64), (F64, F64))),
+  waveAng: Vec3[F64],
+): (F64, (Complex[F64], Vec3[F64])) = {
+  val ((amp, k), ((wOm, depth), (grav, zPt))) = waveP
+  val fs = waveStokes2FreeSurf(amp, k, wOm, depth, grav, waveAng.x)
+  val zp = waveWheelerZ(zPt, fs.re, depth)
+  val vOrb = waveStokes2OrbitalVel(amp, k, wOm, depth, grav, zPt, waveAng.y, waveAng.z, waveAng.x)
+  (zp, (fs, vOrb))
+}
+
 // `@grad` non-equilibrium Townsend (1961) / Mellor (1966) / Stratford (1959) analytical
 // pressure-gradient wall law (`spaldingApgWallLaw`): verifies ZPG exact reduction,
 // APG shear reduction, incipient separation (`uTan <= uSep`), and FPG shear enhancement.
 @grad
-kernel def std35_apg_wall_law(
-  in35: ((F64, F64), (F64, F64)),
+kernel def std36_apg_wall_law(
+  in36: ((F64, F64), (F64, F64)),
 ): (Complex[F64], Complex[F64]) = {
-  evalStd35ApgWallLaw(in35)
+  evalStd35ApgWallLaw(in36)
 }

@@ -1997,7 +1997,7 @@ def oracle_sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers):
             gp_m = _grad(cm, op_m, d_m, False)
             op_sum = op_p + op_m
             raw = dt * (gp_p + gp_m)
-            delta = (0.5 * raw) if op_sum == 2.0 else (raw if op_sum <= 1.0 else raw / op_sum)
+            delta = (0.5 * raw) if op_sum == 2.0 else (raw / op_sum if op_sum > 1e-6 else 0.0)
             u_cap = 2.5 * d_ax / max(dt, 1.0e-12)
             v_corr.append(clamp_py(c[8 + ax] - delta, -u_cap, u_cap))
         vel_out = apply_vel_sponge(v_corr, phi, bc, *pos, zm_vel, cfg, sea)
@@ -2987,7 +2987,7 @@ def oracle_sk1_stretched_plic_advect(sgrid, dims, cfg, sea, helpers):
             gp_m = _grad(cm, op_m, d_m, False)
             op_sum = op_p + op_m
             raw = dt * (gp_p + gp_m)
-            delta = (0.5 * raw) if op_sum == 2.0 else (raw if op_sum <= 1.0 else raw / op_sum)
+            delta = (0.5 * raw) if op_sum == 2.0 else (raw / op_sum if op_sum > 1e-6 else 0.0)
             gp.append(delta)
         g_pres.append((gp[0], gp[1], gp[2]))
     g_p1 = [shift3d_grid(g_pres, dims, d) for d in axes]

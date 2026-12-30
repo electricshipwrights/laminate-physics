@@ -2,7 +2,7 @@
 """First-principles verification for van Driest / Townsend / Mellor / Stratford APG wall law
 and stretched-grid SST kernels.
 
-Tests compiled Laminate kernels (`std35_apg_wall_law`, `if2_sdf_stretched_mom_sst_apg_predict`,
+Tests compiled Laminate kernels (`std36_apg_wall_law`, `if2_sdf_stretched_mom_sst_apg_predict`,
 and `if6_sdf_stretched_forces_moments_apg`) on:
   A1. ZPG Spalding consistency (`alphaP == 0`), exact Couette-Poiseuille viscous sublayer
       (zero spurious laminar FPG eddy viscosity), and strict continuity/monotonicity across
@@ -220,9 +220,9 @@ def main() -> int:
     c_u32p = ctypes.POINTER(ctypes.c_uint32)
 
     with tempfile.TemporaryDirectory(prefix="val_apg_wall_") as tmp:
-        print("=== A1 & A2: Compiled `std35_apg_wall_law` (ZPG, Couette-Poiseuille, Continuity, Stratford) ===")
+        print("=== A1 & A2: Compiled `std36_apg_wall_law` (ZPG, Couette-Poiseuille, Continuity, Stratford) ===")
         std_lib, std_fn_name = _compile_dylib(
-            lam_bin, os.path.join(ROOT, "stdlib", "tests.lay"), "std35_apg_wall_law", tmp, "stdlib__tests"
+            lam_bin, os.path.join(ROOT, "stdlib", "tests.lay"), "std36_apg_wall_law", tmp, "stdlib__tests"
         )
         std_fn = getattr(std_lib, std_fn_name)
         std_fn.argtypes = [LamApgIn, ctypes.POINTER(LamApgOut), c_u32p]
@@ -232,7 +232,7 @@ def main() -> int:
             out = LamApgOut()
             fault = ctypes.c_uint32(0)
             std_fn(LamApgIn(u_tan, y_wall, nu_mol, alpha_p), ctypes.byref(out), ctypes.byref(fault))
-            assert fault.value == 0, f"std35_apg_wall_law fault=0x{fault.value:x}"
+            assert fault.value == 0, f"std36_apg_wall_law fault=0x{fault.value:x}"
             return float(out.uTau), float(out.nuT), float(out.yPlus), float(out.uPlus)
 
         # A1a: ZPG agreement with Spalding (E = 9.8) across viscous, buffer, and log layers
