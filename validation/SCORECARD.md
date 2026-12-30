@@ -35,25 +35,37 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | Solver | Blind validation (held-out) | Calibration / dev | All Lab / EFD |
 |---|---:|---:|---:|
 | `lam_hydro` — hydrostatics | 6 / 6 |  | 6 / 6 |
-| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 20 / 40 | 44 / 45 | 64 / 85 |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 |  | 2 / 2 |
 | `lam_seakeeping` strip theory | 7 / 27 |  | 7 / 27 |
-| `lam_interfoam` — two-phase viscous | 29 / 48 | 56 / 120 | 85 / 168 |
+| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 |
 | `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 |
-| **All empirical validation** | **82 / 164** | **117 / 192** | **199 / 356** |
+| **All empirical validation** | **88 / 171** | **128 / 206** | **216 / 377** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
 | Validation tier | Suites | Lab / EFD targets met |
 |---|---|---:|
-| 1. Unit problems | 2 ran clean | 1 / 37 |
-| 2. Benchmark cases | 11 ran clean | 196 / 315 |
+| 1. Unit problems | 2 ran clean | 3 / 41 |
+| 2. Benchmark cases | 12 ran clean | 211 / 332 |
 | 3. Subsystem cases | 3 ran clean | 2 / 4 |
 | 4. Complete system | none | 0 / 0 |
 
-Empirical validation suites: 16 ran clean.
+#### Empirical validation by measurement specificity (Oberkampf & Trucano §4.3 Guideline 5)
 
-All suites combined: 42 ran clean.
+| Solver | L1 Global | L2 Comp. | L3 Surf/Wave | L4 Shear | L5 Field |
+|---|---:|---:|---:|---:|---:|
+| `lam_hydro` — hydrostatics | 6 / 6 |  |  |  |  |
+| `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 55 / 69 | 12 / 19 | 7 / 7 |  |  |
+| `lam_hullwave` propeller and self-propulsion |  | 2 / 2 |  |  |  |
+| `lam_seakeeping` strip theory | 7 / 27 |  |  |  |  |
+| `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 5 / 15 | 1 / 2 | 2 / 3 |
+| `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |  |  |  |  |
+| **All empirical validation** | **183 / 284** | **18 / 66** | **12 / 22** | **1 / 2** | **2 / 3** |
+
+Empirical validation suites: 17 ran clean.
+
+All suites combined: 43 ran clean.
 
 ## Suites
 
@@ -62,7 +74,7 @@ All suites combined: 42 ran clean.
 | Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Targets met | Measured at |
 |---|---|---|---|---:|---:|---:|---|
 | [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 43 / 43 | 2026-12-29 at `e45f4db` |
+| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 2026-12-29 at `e45f4db` |
 | [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 2026-12-29 at `fff40db` |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-29 at `fff40db` |
@@ -93,8 +105,9 @@ All suites combined: 42 ran clean.
 | [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
 | [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  | 2026-12-28 at `e16d838` |
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 2026-12-28 at `e16d838` |
-| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 33 / 51 | 2026-12-28 at `e16d838` |
+| [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 2026-12-28 at `e16d838` |
 | [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 2026-12-28 at `e16d838` |
+| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 2026-12-30 at `2c5ee60`+ |
 | [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 | 2026-12-28 at `7c46fb1` |
 | [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 | 2026-12-28 at `7c46fb1` |
 | [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 2026-12-28 at `7c46fb1` |
@@ -122,7 +135,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-181 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+185 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | V&V | Check | Measured | Reference | Error | Target | × target |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -182,12 +195,12 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST) | 28.19 | 18.11 | +55.7% | ±15% | 3.7 |
 | [strip](#strip) | Empirical val. | Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.25 | 0.8892 | 1.4 | -36.5% | ±10% | 3.6 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_D at α = 0°, 48 cells per chord (SA) | 0.00956 | 0.0062 | +54.2% | ±15% | 3.6 |
+| [local_fields](#local_fields) | Empirical val. | 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.7142 |  |  | ≤ 0.2 | 3.6 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 4°, 48 cells per chord (LES) | 0.3845 | 0.43 | -10.6% | ±3% | 3.5 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST + PLIC) | 27.55 | 18.11 | +52.1% | ±15% | 3.5 |
 | [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | -139.6 | -290.9 | -52.0% | ±15% | 3.5 |
-| [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 0°, 48 cells per chord (SA) | 0.2154 | 0.24 | -10.2% | ±3% | 3.4 |
 
-121 smaller misses are not listed here; each is marked in its suite's table below.
+125 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -230,12 +243,12 @@ Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(
 | DSYHS Sysser 20 LCB at 10° heel, free to trim and sink | Empirical val. | -0.08006 m | -0.08 | -5.96e-05 |  | — |
 | DSYHS Sysser 20 LCB at 20° heel, free to trim and sink | Empirical val. | -0.08005 m | -0.08032 | +0.000271 |  | — |
 | DSYHS Sysser 20 LCB at 30° heel, free to trim and sink | Empirical val. | -0.08001 m | -0.08032 | +0.000308 |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316 | Empirical val. | 0.9081 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | Empirical val. | 0.9046 |  |  |  | — |
-| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | Empirical val. | 0.8596 |  |  |  | — |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.25 | Empirical val. | 0.8831 |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.267 | Empirical val. | 0.9181 |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.289 | Empirical val. | 0.9062 |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.316 | Empirical val. | 0.9081 |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.354 | Empirical val. | 0.9046 |  |  | ≥ 0.85 | met |
+| Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = 0.408 | Empirical val. | 0.8596 |  |  | ≥ 0.85 | met |
 | Series 60 C_B = 0.60 C_T ×10³ at Fn = 0.25 (surface-pressure C_W + ITTC-57 C_F, free sink and trim) | Empirical val. | 3.759 | 3.4 | +10.6% | ±15% | met |
 | Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = 0.25 | Empirical val. | -1.691 | -2.088 | +0.398 |  | — |
 | Series 60 C_B = 0.60 trim at Fn = 0.25 | Empirical val. | 0.07378 deg | 0.08791 | -0.0141 |  | — |
@@ -252,7 +265,7 @@ Literature pass 1: hydrostatics and nonlinear potential flow vs towing tanks. *(
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.35 | Empirical val. | 7.16 | 7.16 | +0.0% |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.4 | Empirical val. | 20.67 | 20.11 | +2.8% |  | — |
 | DSYHS Sysser 01 wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = 0.45 | Empirical val. | 43.73 | 49.49 | -11.6% |  | — |
-| JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | Empirical val. | 0.886 |  |  |  | — |
+| JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142 | Empirical val. | 0.886 |  |  | ≥ 0.85 | met |
 | R/V Athena 5365 total resistance at Fn = 0.14 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 13.79 N | 12.72 | +8.4% | ±15% | met |
 | R/V Athena 5365 trim at Fn = 0.14 | Empirical val. | -0.004949 deg | -0.0056 | +0.000651 |  | — |
 | R/V Athena 5365 total resistance at Fn = 0.21 (wet-to-dry transom + ITTC-78 1+k, free sink and trim) | Empirical val. | 31.89 N | 30.91 | +3.1% | ±15% | met |
@@ -734,12 +747,18 @@ U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil. *(Primary
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_L | Empirical val. | 0.1579 | 0.1545 | +2.2% | ±6% | met |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_M | Empirical val. | 0.04303 | 0.04615 | -6.8% | ±4% | **miss** |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0173 | 0.01041 | +66.2% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.00706 |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00863 |  |  |  | — |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_L | Empirical val. | 0.3151 | 0.3263 | -3.4% | ±6% | met |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_M | Empirical val. | 0.0858 | 0.08899 | -3.6% | ±4% | met |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.02621 | 0.01432 | +83.0% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.01608 |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 4°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00854 |  |  |  | — |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_L | Empirical val. | 0.4685 | 0.5021 | -6.7% | ±6% | **miss** |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_M | Empirical val. | 0.1278 | 0.1308 | -2.3% | ±4% | met |
 | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: C_D with the mounting disk | Empirical val. | 0.0414 | 0.02216 | +86.8% | ±15% | **miss** |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: pressure drag C_D,p (bare foil) | Empirical val. | 0.03144 |  |  |  | — |
+| AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 6°, 90 cells per mean chord: viscous friction drag C_D,v (bare foil) | Empirical val. | 0.00836 |  |  |  | — |
 | Submerged foil lift ratio C_L/C_L,deep at h/c = 2 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9804 | 0.9946 | -1.4% | ±10% | met |
 | Submerged foil lift ratio C_L/C_L,deep at h/c = 1.5 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.9524 | 0.9833 | -3.1% | ±10% | met |
 | Submerged foil lift ratio C_L/C_L,deep at h/c = 1 vs Parkin, Perry and Wu / Wadlin | Code verif. | 0.8991 | 0.9538 | -5.7% | ±10% | met |
@@ -752,18 +771,32 @@ One row per case, one column per pipeline: measured value and error against the 
 |---|---|---:|---:|---:|---:|---:|
 | NACA 0012 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0 |  | 0 (+0) | 0 (+0) | 0 (+0) |
 | NACA 0012 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 | ±15% | **0.00937 (+51.1%)** | **0.00956 (+54.2%)** | **0.00918 (+48.1%)** |
+| NACA 0012 section pressure drag C_D,p at α = 0°, 48 cells per chord | Empirical val. |  |  | 0.00263 | 0.00281 | 0.00241 |
+| NACA 0012 section viscous friction drag C_D,v at α = 0°, 48 cells per chord | Empirical val. |  |  | 0.00674 | 0.00675 | 0.00677 |
 | NACA 0012 section C_L at α = 4°, 48 cells per chord | Empirical val. | 0.43 | ±3% | **0.3845 (-10.6%)** | **0.3921 (-8.8%)** | **0.3935 (-8.5%)** |
 | NACA 0012 section C_D at α = 4°, 48 cells per chord | Empirical val. | 0.0068 | ±15% | **0.02705 (+297.8%)** | **0.02785 (+309.6%)** | **0.02721 (+300.1%)** |
+| NACA 0012 section pressure drag C_D,p at α = 4°, 48 cells per chord | Empirical val. |  |  | 0.02059 | 0.02137 | 0.0207 |
+| NACA 0012 section viscous friction drag C_D,v at α = 4°, 48 cells per chord | Empirical val. |  |  | 0.00646 | 0.00648 | 0.00652 |
 | NACA 0012 section C_L at α = 8°, 48 cells per chord | Empirical val. | 0.86 | ±3% | **0.673 (-21.7%)** | **0.7068 (-17.8%)** | **0.7044 (-18.1%)** |
 | NACA 0012 section C_D at α = 8°, 48 cells per chord | Empirical val. | 0.0085 | ±15% | **0.05871 (+590.7%)** | **0.06167 (+625.5%)** | **0.06028 (+609.2%)** |
+| NACA 0012 section pressure drag C_D,p at α = 8°, 48 cells per chord | Empirical val. |  |  | 0.05249 | 0.05541 | 0.05398 |
+| NACA 0012 section viscous friction drag C_D,v at α = 8°, 48 cells per chord | Empirical val. |  |  | 0.00622 | 0.00627 | 0.0063 |
 | NACA 2412 section C_L at α = -2°, 48 cells per chord | Empirical val. | 0.05 |  | 0.05391 (+0.00391) | 0.05177 (+0.00177) | 0.05086 (+0.00086) |
 | NACA 2412 section C_D at α = -2°, 48 cells per chord | Empirical val. | 0.006 | ±15% | **0.01701 (+183.5%)** | **0.01722 (+187.0%)** | **0.01687 (+181.2%)** |
+| NACA 2412 section pressure drag C_D,p at α = -2°, 48 cells per chord | Empirical val. |  |  | 0.01039 | 0.01058 | 0.0102 |
+| NACA 2412 section viscous friction drag C_D,v at α = -2°, 48 cells per chord | Empirical val. |  |  | 0.00662 | 0.00664 | 0.00667 |
 | NACA 2412 section C_L at α = 0°, 48 cells per chord | Empirical val. | 0.24 | ±3% | **0.218 (-9.2%)** | **0.2154 (-10.2%)** | **0.2177 (-9.3%)** |
 | NACA 2412 section C_D at α = 0°, 48 cells per chord | Empirical val. | 0.0062 | ±15% | **0.0114 (+83.9%)** | **0.01154 (+86.1%)** | **0.01121 (+80.8%)** |
+| NACA 2412 section pressure drag C_D,p at α = 0°, 48 cells per chord | Empirical val. |  |  | 0.00467 | 0.0048 | 0.00444 |
+| NACA 2412 section viscous friction drag C_D,v at α = 0°, 48 cells per chord | Empirical val. |  |  | 0.00674 | 0.00674 | 0.00677 |
 | NACA 2412 section C_L at α = 2°, 48 cells per chord | Empirical val. | 0.45 | ±3% | **0.3787 (-15.8%)** | **0.3776 (-16.1%)** | **0.379 (-15.8%)** |
 | NACA 2412 section C_D at α = 2°, 48 cells per chord | Empirical val. | 0.0065 | ±15% | **0.01996 (+207.1%)** | **0.02015 (+210.0%)** | **0.01981 (+204.8%)** |
+| NACA 2412 section pressure drag C_D,p at α = 2°, 48 cells per chord | Empirical val. |  |  | 0.01315 | 0.01335 | 0.01298 |
+| NACA 2412 section viscous friction drag C_D,v at α = 2°, 48 cells per chord | Empirical val. |  |  | 0.00681 | 0.0068 | 0.00682 |
 | NACA 2412 section C_L at α = 5°, 48 cells per chord | Empirical val. | 0.76 | ±3% | **0.6957 (-8.5%)** | **0.7029 (-7.5%)** | **0.7049 (-7.3%)** |
 | NACA 2412 section C_D at α = 5°, 48 cells per chord | Empirical val. | 0.0073 | ±15% | **0.02488 (+240.8%)** | **0.02559 (+250.5%)** | **0.02513 (+244.2%)** |
+| NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord | Empirical val. |  |  | 0.01845 | 0.01915 | 0.01867 |
+| NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord | Empirical val. |  |  | 0.00643 | 0.00644 | 0.00647 |
 
 ### kw_sst
 
@@ -905,9 +938,9 @@ Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing. *(Pr
 | NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 10° | Empirical val. | 0.7714 | 0.87 | -11.3% | ±10% | **miss** |
 | NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 12° | Empirical val. | 0.9237 | 1.04 | -11.2% | ±10% | **miss** |
 | NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = 14° | Empirical val. | 1.075 | 1.2 | -10.4% | ±10% | **miss** |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 4° | Empirical val. | 0.9915 |  |  |  | — |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 8° | Empirical val. | 0.9952 |  |  |  | — |
-| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 12° | Empirical val. | 0.9941 |  |  |  | — |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 4° | Empirical val. | 0.9915 |  |  | ≥ 0.9 | met |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 8° | Empirical val. | 0.9952 |  |  | ≥ 0.9 | met |
+| NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, α = 12° | Empirical val. | 0.9941 |  |  | ≥ 0.9 | met |
 | Molland and Turnock NACA 0020 rudder C_L at δ = 5° | Empirical val. | 0.2849 | 0.258 | +10.4% | ±10% | **miss** |
 | Molland and Turnock NACA 0020 rudder C_D at δ = 5° | Empirical val. | 0.02522 | 0.022 | +14.6% | ±15% | met |
 | Molland and Turnock NACA 0020 rudder C_L at δ = 10° | Empirical val. | 0.5671 | 0.516 | +9.9% | ±10% | met |
@@ -980,6 +1013,35 @@ One row per case, one column per pipeline: measured value and error against the 
 | DARPA SUBOFF AFF-1 drag at 5.92 kn (single phase, stretched grid) | Empirical val. | 87.4 N | ±15% | 96.89 (+10.9%) | 96.87 (+10.8%) | 95.61 (+9.4%) |
 | DARPA SUBOFF AFF-1 drag at 11.84 kn (single phase, stretched grid) | Empirical val. | 332.9 N | ±15% | 350.6 (+5.3%) | 350 (+5.1%) | 345.6 (+3.8%) |
 | DARPA SUBOFF AFF-1 drag at 17.99 kn (single phase, stretched grid) | Empirical val. | 697 N | ±15% | 764.1 (+9.6%) | 762.2 (+9.4%) | 752.5 (+8.0%) |
+
+### local_fields
+
+Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits. *(Primary category: **Empirical validation**)*
+
+`python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json`
+
+| Check | Measured | Reference | Error | Target |  |
+|---|---:|---:|---:|---:|---|
+| DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST) | 0.1862 |  |  | ≤ 0.2 | met |
+| DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST) | 0.9958 |  |  | ≥ 0.85 | met |
+| DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law) | 0.002736 | 0.002594 | +5.5% | ±25% | met |
+| DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17 | 0.2573 |  |  | ≤ 0.25 | **miss** |
+| DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v) | 0.8443 |  |  |  | — |
+| DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ | 2.94 | 2.858 | +2.9% |  | — |
+| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.09485 |  |  | ≤ 0.2 | met |
+| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 0° (k-ω SST) | 0.9387 |  |  | ≥ 0.85 | met |
+| 2D NACA 0012 pressure drag C_D,p at α = 0° (32% of total C_D) | 0.00321 |  |  |  | — |
+| 2D NACA 0012 viscous friction drag C_D,v at α = 0° (68% of total C_D) | 0.00677 |  |  |  | — |
+| 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.7142 |  |  | ≤ 0.2 | **miss** |
+| 2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.8067 |  |  | ≥ 0.85 | **miss** |
+| 2D NACA 0012 pressure drag C_D,p at α = 10° (92% of total C_D) | 0.04891 |  |  |  | — |
+| 2D NACA 0012 viscous friction drag C_D,v at α = 10° (8% of total C_D) | 0.00442 |  |  |  | — |
+| Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = 131, r > 1.15 R_p) | 0.09144 |  |  | ≤ 0.15 | met |
+| Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = 131) | 0.9499 |  |  | ≥ 0.7 | met |
+| Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = 46) | 0.7635 | 0.6307 | +21.1% | ±15% | **miss** |
+| Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825 | 0.8255 | 0.704 | +17.3% |  | — |
+| Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T) | 1.292 |  |  |  | — |
+| Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T) | 2.864 | 2.77 | +3.4% |  | — |
 
 ### journee
 

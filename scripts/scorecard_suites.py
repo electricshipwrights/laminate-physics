@@ -119,6 +119,41 @@ VAL_SPLIT_SHORT = {
     SPLIT_CALIBRATION: "Calib/dev",
 }
 
+# Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72-73) Measurement Specificity Ladder:
+#   L1_global:          Global forces, moments, hydrostatics & integrated 6-DOF motions
+#   L2_component:       Component / appendage forces & moments (foil, rudder, propeller,
+#                       spanwise section loads, pressure-vs-friction drag decomposition)
+#   L3_surface_or_wave: Local surface pressure Cp(x), hull wave profiles zeta(x),
+#                       wave-probe time histories (H1-H4) & impact pressure gauges (P1-P8)
+#   L4_wall_shear:      Local wall shear stress / skin-friction distributions Cf(x)
+#   L5_flow_field:      Local 3D flow-field velocity & wake distributions (u, v, w)
+MEAS_L1_GLOBAL = "L1_global"
+MEAS_L2_COMPONENT = "L2_component"
+MEAS_L3_SURFACE_WAVE = "L3_surface_or_wave"
+MEAS_L4_WALL_SHEAR = "L4_wall_shear"
+MEAS_L5_FLOW_FIELD = "L5_flow_field"
+MEAS_LEVELS = (
+    MEAS_L1_GLOBAL,
+    MEAS_L2_COMPONENT,
+    MEAS_L3_SURFACE_WAVE,
+    MEAS_L4_WALL_SHEAR,
+    MEAS_L5_FLOW_FIELD,
+)
+MEAS_LEVEL_LABEL = {
+    MEAS_L1_GLOBAL: "L1. Global forces & motions",
+    MEAS_L2_COMPONENT: "L2. Component / appendage & drag split",
+    MEAS_L3_SURFACE_WAVE: "L3. Surface pressure & wave profiles",
+    MEAS_L4_WALL_SHEAR: "L4. Wall shear / skin friction Cf(x)",
+    MEAS_L5_FLOW_FIELD: "L5. Flow-field velocity & wake",
+}
+MEAS_LEVEL_SHORT = {
+    MEAS_L1_GLOBAL: "L1 Global",
+    MEAS_L2_COMPONENT: "L2 Comp.",
+    MEAS_L3_SURFACE_WAVE: "L3 Surf/Wave",
+    MEAS_L4_WALL_SHEAR: "L4 Shear",
+    MEAS_L5_FLOW_FIELD: "L5 Field",
+}
+
 # Test-purpose roles separating fast regression-stability checks from algorithm-verification
 # accuracy/order checks and empirical validation (Oberkampf & Trucano 2002 §3.4.1-3.4.3).
 ROLE_REGRESSION = "regression_stability"
@@ -187,6 +222,7 @@ class Check:
     vv: str = ""  # optional explicit override: code_verification | solution_verification | empirical_validation
     val_tier: str = ""  # optional Oberkampf & Trucano 4-tier validation tag: unit | benchmark | subsystem | system
     val_split: str = ""  # calibration_dev | blind_validation (for VV_VALIDATION checks)
+    measurement_level: str = ""  # L1_global | L2_component | L3_surface_or_wave | L4_wall_shear | L5_flow_field
     variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
     target_source: str = ""
     solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
@@ -222,7 +258,7 @@ class Check:
             val = getattr(self, key)
             if val is not None:
                 d[key] = _round(val)
-        for key in ("units", "variant", "target_source", "solver", "val_tier", "val_split"):
+        for key in ("units", "variant", "target_source", "solver", "val_tier", "val_split", "measurement_level"):
             if getattr(self, key):
                 d[key] = getattr(self, key)
         if self.target is not None:
@@ -294,6 +330,7 @@ class Suite:
     vv: str = VV_CODE  # primary V&V category of the suite: code_verification | solution_verification | empirical_validation
     val_tier: str = ""  # primary validation hierarchy tier for VV_VALIDATION suites: unit | benchmark | subsystem | system
     val_split: str = ""  # calibration_dev | blind_validation (required for VV_VALIDATION suites)
+    measurement_level: str = ""  # default Oberkampf & Trucano measurement-specificity level for VV_VALIDATION suites
     applications: tuple[str, ...] = field(default=())  # application pyramid(s) from APP_PYRAMIDS
     role: str = ""  # test purpose: regression_stability | algorithm_verification | empirical_validation (default from vv)
     notes: str = ""
@@ -418,8 +455,17 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
     if hw:
         for row in hw["wigley_kajitani_profiles"]:
             fn = row["Fn"]
-            yield info(f"hullwave.wigley.profile_r.{_fn_tag(fn)}", f"Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = {fn:g}", row["wave_profile_r"],
-                       solver="hullwave", val_split=SPLIT_CALIBRATION)
+            yield bound(
+                f"hullwave.wigley.profile_r.{_fn_tag(fn)}",
+                f"Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = {fn:g}",
+                row["wave_profile_r"],
+                ">=",
+                t["wave_profile_corr_min"],
+                solver="hullwave",
+                val_split=SPLIT_CALIBRATION,
+                measurement_level=MEAS_L3_SURFACE_WAVE,
+                target_source="scorecard_targets.wave_profile_corr_min",
+            )
         for row in hw["series60_cb060"]:
             fn = row["Fn"]
             tag = _fn_tag(fn)
@@ -434,7 +480,17 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
                 yield info(f"hullwave.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
                            row["Rw_sw_W_e3"], row["Rr_W_efd_e3"], solver="hullwave", val_split=SPLIT_BLIND)
         jbc = hw["jbc_case_1_3a_wave_profile"]
-        yield info("hullwave.jbc.profile_r", "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142", jbc["r"], solver="hullwave", val_split=SPLIT_BLIND)
+        yield bound(
+            "hullwave.jbc.profile_r",
+            "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142",
+            jbc["r"],
+            ">=",
+            t["wave_profile_corr_min"],
+            solver="hullwave",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L3_SURFACE_WAVE,
+            target_source="scorecard_targets.wave_profile_corr_min",
+        )
         for row in hw["athena_5365_2007"]:
             fn = row["Fn"]
             tag = _fn_tag(fn)
@@ -580,6 +636,11 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                                        val_tier=VAL_TIER_UNIT)
                     yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
                               solver="interfoam", val_tier=VAL_TIER_UNIT, target_source=src + "naca_cd_rel")
+                    if "CD_p" in row and "CD_v" in row:
+                        yield info(f"{tag}.cd_p", f"{name} section pressure drag C_D,p at α = {a:g}°, {cells}", row["CD_p"],
+                                   variant=variant, solver="interfoam", val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT)
+                        yield info(f"{tag}.cd_v", f"{name} section viscous friction drag C_D,v at α = {a:g}°, {cells}", row["CD_v"],
+                                   variant=variant, solver="interfoam", val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT)
     for w in (raw.get("helmbold") or {}).get("wings", []):
         ar = w["AR"]
         yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
@@ -595,6 +656,11 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                       target_source=src + "amc_naca0009_cm_rel")
             yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
                       val_tier=VAL_TIER_BENCHMARK, target_source="scorecard_targets.resistance_rel")
+            if "CD_p" in row and "CD_v" in row:
+                yield info(f"{tag}.cd_p", f"{head} pressure drag C_D,p (bare foil)", row["CD_p"],
+                           solver="interfoam", val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L2_COMPONENT)
+                yield info(f"{tag}.cd_v", f"{head} viscous friction drag C_D,v (bare foil)", row["CD_v"],
+                           solver="interfoam", val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L2_COMPONENT)
     for row in ((raw.get("freesurface") or {}).get("depths") or [])[1:]:  # the first depth (h/c = 2.5) is the deep reference the ratio is formed against
         h = row["h_over_c"]
         yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
@@ -725,9 +791,9 @@ def hullwave_foiling_efd(raw: dict, ctx: Ctx) -> Iterator[Check]:
         fn = row["Fn"]
         tag, at = f"hullvane.{_fn_tag(fn)}", f"Catamaran with Hull Vane, Fn = {fn:.3f}"
         yield rel(f"{tag}.hv0.rt", f"{at}: bare hull (HV0) total resistance", row["HV0_Rt_pred_N"], row["HV0_Rt_efd_N"], t["resistance_rel"], units="N", solver="hullwave",
-                  val_tier=VAL_TIER_BENCHMARK, target_source="scorecard_targets.resistance_rel")
+                  val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L1_GLOBAL, target_source="scorecard_targets.resistance_rel")
         yield absolute(f"{tag}.hv0.trim", f"{at}: bare hull (HV0) trim", row["HV0_trim_pred_deg"], row["HV0_trim_efd_deg"], units="deg", solver="hullwave",
-                       val_tier=VAL_TIER_BENCHMARK)
+                       val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L1_GLOBAL)
         for cfg in ("HV3", "HV7"):
             yield absolute(f"{tag}.{cfg.lower()}.drt", f"{at}: {cfg} change in resistance vs bare hull", row[f"{cfg}_dRt_pred_pct"], row[f"{cfg}_dRt_efd_pct"], units="% pts",
                            solver="hullwave", val_tier=VAL_TIER_SUBSYSTEM)
@@ -752,6 +818,12 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
             kn = row["speed_kn"]
             yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase)", row, "R_{tag}_N",
                                     row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, **res_t)
+            for tag_c, vname in _CLOSURES:
+                if f"CT_p_{tag_c}_e3" in row and f"CT_v_{tag_c}_e3" in row:
+                    yield info(f"suboff.drag.{_p(kn, '.2f')}kn.ct_p.{tag_c.lower()}", f"DARPA SUBOFF AFF-1 pressure drag C_T,p ×10³ at {kn:.2f} kn",
+                               row[f"CT_p_{tag_c}_e3"], variant=vname, solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L2_COMPONENT)
+                    yield info(f"suboff.drag.{_p(kn, '.2f')}kn.ct_v.{tag_c.lower()}", f"DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ at {kn:.2f} kn",
+                               row[f"CT_v_{tag_c}_e3"], variant=vname, solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L2_COMPONENT)
 
     hull_names = {
         "series60_cb060": "Series 60 C_B = 0.60",
@@ -770,6 +842,12 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel_err(f"hulls.{_slug(brick)}.rest_buoyancy", f"{hull_names.get(brick, name)} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
                           ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
         yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+        for tag_c, vname in _CLOSURES:
+            if f"CT_p_{tag_c}_e3" in row and f"CT_v_{tag_c}_e3" in row:
+                yield info(f"hulls.{slug}.ct_p.{tag_c.lower()}", f"{name} pressure/wave drag C_T,p ×10³", row[f"CT_p_{tag_c}_e3"],
+                           variant=vname, solver="interfoam", measurement_level=MEAS_L2_COMPONENT)
+                yield info(f"hulls.{slug}.ct_v.{tag_c.lower()}", f"{name} viscous friction drag C_T,v ×10³", row[f"CT_v_{tag_c}_e3"],
+                           variant=vname, solver="interfoam", measurement_level=MEAS_L2_COMPONENT)
 
     transom_names = {
         "athena_5365": "R/V Athena 5365",
@@ -841,17 +919,26 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
         wing = vlm["mcalister_naca0015_ar6p6"]
         for row in wing["polar"]:
             a = row["alpha_deg"]
-            yield rel(f"mcalister.cl.a{a:g}", f"NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = {a:g}°", row["CL_vlm"], row["CL_efd"], **lift_t)
+            yield rel(f"mcalister.cl.a{a:g}", f"NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = {a:g}°", row["CL_vlm"], row["CL_efd"], measurement_level=MEAS_L2_COMPONENT, **lift_t)
         for key, sp in wing["spanwise"].items():
-            yield info(f"mcalister.span_r.{key}", f"NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, {key.replace('alpha', 'α = ')}°", sp["r_inboard10"], solver="hullwave")
+            yield bound(
+                f"mcalister.span_r.{key}",
+                f"NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, {key.replace('alpha', 'α = ')}°",
+                sp["r_inboard10"],
+                ">=",
+                t["spanwise_cl_corr_min"],
+                solver="hullwave",
+                measurement_level=MEAS_L2_COMPONENT,
+                target_source="scorecard_targets.spanwise_cl_corr_min",
+            )
         rud = vlm["molland_naca0020_ar3"]
         for row in rud["polar"]:
             d = row["delta_deg"]
-            yield rel(f"molland.cl.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_L at δ = {d:g}°", row["CL_vlm"], row["CL_efd"], **lift_t)
+            yield rel(f"molland.cl.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_L at δ = {d:g}°", row["CL_vlm"], row["CL_efd"], measurement_level=MEAS_L2_COMPONENT, **lift_t)
             yield rel(f"molland.cd.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_D at δ = {d:g}°", row["CD_est"], row["CD_efd"], t["resistance_rel"], solver="hullwave",
-                      target_source="scorecard_targets.resistance_rel")
+                      measurement_level=MEAS_L2_COMPONENT, target_source="scorecard_targets.resistance_rel")
         lad = vlm["ladson_naca0012_slope"]
-        yield rel("ladson.cl_slope", "Ladson NACA 0012 lift slope per degree (AR 40 lattice)", lad["vlm_ar40_per_deg"], lad["ladson_per_deg"], val_tier=VAL_TIER_UNIT, **lift_t)
+        yield rel("ladson.cl_slope", "Ladson NACA 0012 lift slope per degree (AR 40 lattice)", lad["vlm_ar40_per_deg"], lad["ladson_per_deg"], val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT, **lift_t)
 
     seen_hulls: set[str] = set()
     for key, row in ((suites.get("swath") or {}).get("interfoam") or {}).items():
@@ -922,6 +1009,190 @@ def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
             # The tank trim on file was measured in 1.05 m of water (depth Froude 0.5 to 1.14 at these speeds),
             # so it is not a reference for this deep-water run.
             yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", ref=REF_ANALYTIC, solver="seakeeping")
+
+
+def local_fields(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """V&V [B3] local surface pressure (L3), wall shear (L4), stern wake velocity (L5) & drag splits (L2)."""
+    t = ctx.targets
+    suites = raw.get("suites") or {}
+
+    sub = suites.get("suboff")
+    if sub:
+        yield bound(
+            "suboff.cp.rmse",
+            "DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST)",
+            sub["cp_rmse"],
+            "<=",
+            t["surface_cp_rmse_max"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L3_SURFACE_WAVE,
+            target_source="scorecard_targets.surface_cp_rmse_max",
+        )
+        yield bound(
+            "suboff.cp.r",
+            "DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST)",
+            sub["cp_r"],
+            ">=",
+            t["surface_cp_corr_min"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L3_SURFACE_WAVE,
+            target_source="scorecard_targets.surface_cp_corr_min",
+        )
+        yield rel(
+            "suboff.cf.mean",
+            "DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law)",
+            sub["cf_mean_pred"],
+            sub["cf_mean_efd"],
+            t["wall_shear_cf_rel"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L4_WALL_SHEAR,
+            target_source="scorecard_targets.wall_shear_cf_rel",
+        )
+        yield bound(
+            "suboff.cf.rmse",
+            "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
+            sub["cf_rmse"] / sub["cf_mean_efd"],
+            "<=",
+            t["wall_shear_cf_rmse_rel"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L4_WALL_SHEAR,
+            target_source="scorecard_targets.wall_shear_cf_rmse_rel",
+        )
+        dd = sub["drag_decomp"]
+        yield info(
+            "suboff.drag.ct_p",
+            "DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v)",
+            dd["CT_pressure_e3"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L2_COMPONENT,
+        )
+        yield info(
+            "suboff.drag.ct_v",
+            "DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³",
+            dd["CT_viscous_e3"],
+            dd["CF_ittc57_e3"],
+            solver="interfoam",
+            val_split=SPLIT_CALIBRATION,
+            measurement_level=MEAS_L2_COMPONENT,
+        )
+
+    naca = suites.get("naca0012")
+    if naca:
+        for tag, row in sorted((naca.get("cases") or {}).items()):
+            a = row["alpha_deg"]
+            yield bound(
+                f"naca0012.{tag}.cp.rmse",
+                f"2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = {a:g}° (k-ω SST)",
+                row["cp_rmse_all"],
+                "<=",
+                t["surface_cp_rmse_max"],
+                solver="interfoam",
+                val_tier=VAL_TIER_UNIT,
+                val_split=SPLIT_CALIBRATION,
+                measurement_level=MEAS_L3_SURFACE_WAVE,
+                target_source="scorecard_targets.surface_cp_rmse_max",
+            )
+            yield bound(
+                f"naca0012.{tag}.cp.r",
+                f"2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = {a:g}° (k-ω SST)",
+                row["cp_r_all"],
+                ">=",
+                t["surface_cp_corr_min"],
+                solver="interfoam",
+                val_tier=VAL_TIER_UNIT,
+                val_split=SPLIT_CALIBRATION,
+                measurement_level=MEAS_L3_SURFACE_WAVE,
+                target_source="scorecard_targets.surface_cp_corr_min",
+            )
+            dd = row["drag_decomp"]
+            yield info(
+                f"naca0012.{tag}.cd_p",
+                f"2D NACA 0012 pressure drag C_D,p at α = {a:g}° ({dd['pressure_share_pct']:.0f}% of total C_D)",
+                dd["CD_pressure"],
+                solver="interfoam",
+                val_tier=VAL_TIER_UNIT,
+                val_split=SPLIT_CALIBRATION,
+                measurement_level=MEAS_L2_COMPONENT,
+            )
+            yield info(
+                f"naca0012.{tag}.cd_v",
+                f"2D NACA 0012 viscous friction drag C_D,v at α = {a:g}° ({dd['viscous_share_pct']:.0f}% of total C_D)",
+                dd["CD_viscous"],
+                solver="interfoam",
+                val_tier=VAL_TIER_UNIT,
+                val_split=SPLIT_CALIBRATION,
+                measurement_level=MEAS_L2_COMPONENT,
+            )
+
+    kcs = suites.get("kcs")
+    if kcs:
+        wo = kcs["wake_outer_hull"]
+        yield bound(
+            "kcs.wake.outer_rmse",
+            f"Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = {wo['n_points']}, r > 1.15 R_p)",
+            wo["u_over_U_rmse"],
+            "<=",
+            t["wake_vel_rmse_max"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L5_FLOW_FIELD,
+            target_source="scorecard_targets.wake_vel_rmse_max",
+        )
+        yield bound(
+            "kcs.wake.outer_r",
+            f"Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = {wo['n_points']})",
+            wo["u_over_U_r"],
+            ">=",
+            t["wake_vel_corr_min"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L5_FLOW_FIELD,
+            target_source="scorecard_targets.wake_vel_corr_min",
+        )
+        yield rel(
+            "kcs.wake.upper_mean",
+            f"Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = {wo['upper_wake_n']})",
+            wo["upper_wake_mean_pred"],
+            wo["upper_wake_mean_efd"],
+            t["force_rel"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L5_FLOW_FIELD,
+            target_source="scorecard_targets.force_rel",
+        )
+        wd = kcs["wake_nominal_disk"]
+        yield info(
+            "kcs.wake.disk_1_minus_wn",
+            "Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825",
+            wd["one_minus_wn_pred"],
+            wd["one_minus_wn_ref"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L5_FLOW_FIELD,
+        )
+        dd = kcs["drag_decomp"]
+        yield info(
+            "kcs.drag.ct_p",
+            f"Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ ({dd['pressure_share_pct']:.0f}% of total C_T)",
+            dd["CT_pressure_e3"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L2_COMPONENT,
+        )
+        yield info(
+            "kcs.drag.ct_v",
+            f"Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ ({dd['viscous_share_pct']:.0f}% of total C_T)",
+            dd["CT_viscous_e3"],
+            dd["CF_ittc57_e3"],
+            solver="interfoam",
+            val_split=SPLIT_BLIND,
+            measurement_level=MEAS_L2_COMPONENT,
+        )
 
 
 def irregular_head(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -1300,6 +1571,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
@@ -1328,6 +1600,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL),
     ),
     Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm"),
@@ -1340,6 +1613,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_SUBSYSTEM,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL),
     ),
     Suite(
@@ -1353,6 +1627,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_MONOHULL,),
     ),
     Suite(
@@ -1365,6 +1640,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_SUBSYSTEM,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L2_COMPONENT,
         applications=(APP_FOILING,),
     ),
     Suite(
@@ -1375,6 +1651,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_MONOHULL,),
     ),
     Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_grad"),
@@ -1393,6 +1670,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_SUBSYSTEM,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L2_COMPONENT,
         applications=(APP_PROPULSION,),
         rust_suite="self_propulsion",
     ),
@@ -1409,6 +1687,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_MONOHULL,),
         rust_suite="strip",
     ),
@@ -1447,6 +1726,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L3_SURFACE_WAVE,
         applications=(APP_MONOHULL,),
     ),
     Suite(
@@ -1458,6 +1738,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_UNIT,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L3_SURFACE_WAVE,
         applications=(APP_MONOHULL,),
     ),
     Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",), vv=VV_CODE),
@@ -1473,6 +1754,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_UNIT,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L2_COMPONENT,
         applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
@@ -1486,6 +1768,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL),
         extra_sources=("lam_seakeeping",),
     ),
@@ -1512,6 +1795,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
@@ -1525,6 +1809,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     Suite(
@@ -1538,7 +1823,22 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_MONOHULL, APP_PROPULSION),
+    ),
+    Suite(
+        "local_fields",
+        "Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits",
+        "interfoam",
+        "validate_local_fields.py",
+        json_flag="--json-out",
+        bricks=("kcs",),
+        extract=local_fields,
+        vv=VV_VALIDATION,
+        val_tier=VAL_TIER_BENCHMARK,
+        val_split=SPLIT_BLIND,
+        measurement_level=MEAS_L3_SURFACE_WAVE,
+        applications=(APP_FOILING, APP_MONOHULL, APP_PROPULSION),
     ),
     # --- Rung 5: two-phase 6-DOF ------------------------------------------------------------
     Suite(
@@ -1552,6 +1852,7 @@ SUITES: tuple[Suite, ...] = (
         vv=VV_VALIDATION,
         val_tier=VAL_TIER_BENCHMARK,
         val_split=SPLIT_CALIBRATION,
+        measurement_level=MEAS_L1_GLOBAL,
         applications=(APP_MONOHULL,),
     ),
     Suite(
