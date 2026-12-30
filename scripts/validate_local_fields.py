@@ -566,7 +566,7 @@ def run_naca0012_local(lam_bin: str, work_dir: str) -> dict:
         dx_mid_max=dx_mid, r_mid=1.14, max_ratio=1.15, align_mult=16,
     )
     cz, wz = _wall_bounded_stretched_axis(
-        -5.0 * chord, 5.0 * chord, -0.10 * chord, 0.16 * chord,
+        -5.0 * chord, 5.0 * chord, -0.14 * chord, 0.16 * chord,
         dz_fine, 30, 30, max_ratio=1.15, snap_face=0.0,
     )
     cy = (np.arange(ny, dtype=np.float64) + 0.5) * dy

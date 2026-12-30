@@ -844,8 +844,8 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
     U = 9.144
     aoa_deg = 4.0
     # Stretched 3D grid (112x64x128, multiples of 16 for 5-level MG):
-    # - Deep subcritical tank H >= 2.25 m -> Fn_h = U/sqrt(g*H) <= 0.64 (matching Langley Tanks 1 & 2,
-    #   fixing the transcritical Fn_h = 0.988 standing-wave trough bug of the legacy H = 0.94 m box).
+    # - Interior fluid depth H = -fz[1] = 1.632 m (k = 0 is solid floor) -> Fn_h = U/sqrt(g*H) = 2.29
+    #   (supercritical, cleanly clear of the Fn_h ~ 1.0 transcritical standing-wave trough).
     # - Fine core dx = dz = c/24 = 8.47 mm (~3 cells across thickness, 14 cells to FS at h/c=0.59)
     #   covering all test depths [-0.76, +0.06] m, wide spanwise domain W >= 2.2 m (> 2.7*span).
     dx_fine = c / 24.0
@@ -858,10 +858,10 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
     cy, wy, _ = make_stretched_axis(ny, -0.46, 0.46, dy_fine, lo_target=-1.15, hi_target=1.15, max_ratio=1.15, snap_face=0.0)
     cz, wz, fz = make_stretched_axis(nz, -0.76, 0.06, dz_fine, lo_target=-2.25, hi_target=0.55, n_lo=18, max_ratio=1.18, snap_face=0.0)
     pos_3d, dxyz_3d = make_stretched_grid_3d(cx, wx, cy, wy, cz, wz)
-    h_tank = float(-fz[0])
+    h_tank = float(-fz[1])
     fnh_tank = U / math.sqrt(G * h_tank)
     dt = 0.28 * dz_fine / U
-    n_steps = int(round(5.0 * c / (U * dt)))
+    n_steps = int(round(7.0 * c / (U * dt)))
     cfg = (dt, dz_fine, U, 0.65, 0.78, 0.58)
     print(
         f"  Stretched 3D tank {nx}x{ny}x{nz}: H={h_tank:.2f} m (Fn_h={fnh_tank:.3f}, {'supercritical' if fnh_tank > 1.0 else 'subcritical'}), "
@@ -960,14 +960,22 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
             st0.ravel().tofile(f)
             tail_arr.tofile(f)
         r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)], capture_output=True, text=True, check=True)
+        flt = parse_fault_bits(r_run.stdout + "\n" + r_run.stderr)
+        if flt:
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} pipe fault=0x{flt:x}")
         met = parse_pipe_metrics(r_run.stdout)
+        st_out = np.fromfile(op, dtype=np.float32)
+        if not np.all(np.isfinite(st_out)):
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} produced non-finite state")
         with open(d_in, "wb") as f:
-            np.fromfile(op, dtype=np.float32).tofile(f)
+            st_out.tofile(f)
             tail_arr.tofile(f)
         subprocess.run([os.path.join(ddir, "bench_metal"), d_in, d_out, "1", f"N={n_cells}"], capture_output=True, text=True, check=True)
         diag_v = np.fromfile(d_out, dtype=np.float32)
         lift_dyn = float(diag_v[5]) - fz_rest
         drag_dyn = float(diag_v[4])
+        if not (math.isfinite(lift_dyn) and math.isfinite(drag_dyn)):
+            raise RuntimeError(f"wadlin h/c={h_over_c:.2f} produced non-finite forces")
         cl = lift_dyn / q_s
         cd = drag_dyn / q_s
         if cl_deep is None:
