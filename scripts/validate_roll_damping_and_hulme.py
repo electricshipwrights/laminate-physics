@@ -488,9 +488,9 @@ def run_dsyhs_raw_benchmark(lib) -> dict:
         for step in range(n_c):
             t_now = step * dt_c
             sim_c.step(dt_c, t_now, U=U, Udot=0.0, s_frame=U * t_now)
-            _, F0_c, _, _ = sim_c.get_diag()
+            f_tot_c = sim_c.get_total_fluid_force()
             ts_c.append((step + 1) * dt_c)
-            rc_vals.append(-float(F0_c[0]))
+            rc_vals.append(-float(f_tot_c[0]))
         _, _, _, st_c = sim_c.get_diag()
         sim_c.close()
         ts_c_a = np.asarray(ts_c)
@@ -521,11 +521,11 @@ def run_dsyhs_raw_benchmark(lib) -> dict:
                 t_now = step * dt
                 sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
                 xG, q, _, _ = sim.get_state()
-                _, F0, _, _ = sim.get_diag()
+                f_tot = sim.get_total_fluid_force()
                 ts.append((step + 1) * dt)
                 zs_h.append(xG[2] - zG)
                 ths.append(_quat_to_pitch(q))
-                rs.append(-float(F0[0]))
+                rs.append(-float(f_tot[0]))
             _, _, _, st = sim.get_diag()
             sim.close()
             ts_a = np.asarray(ts)
