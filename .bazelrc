@@ -40,10 +40,11 @@ build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
 build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
 build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
 build:buildbuddy --remote_timeout=3600
-# Read-only by default. CI turns uploads on for `main` only (see .github/actions/setup-bazel).
+# Read-only by default for local builds. CI turns uploads on for `main` and same-repo PRs (see .github/actions/setup-bazel).
 build:buildbuddy --remote_upload_local_results=false
 build:buildbuddy --remote_local_fallback=true
 build:buildbuddy --remote_cache_compression
+build:buildbuddy --remote_download_outputs=toplevel
 
 # Optional untracked per-developer overrides
 try-import %workspace%/.bazelrc.user
