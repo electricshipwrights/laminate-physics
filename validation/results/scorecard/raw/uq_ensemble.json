@@ -1,0 +1,678 @@
+{
+ "schema": 1,
+ "backend": "metal",
+ "n_samples": 64,
+ "seed": 2026,
+ "benchmarks": {
+  "jbc_self_prop": {
+   "benchmark": "jbc_self_prop",
+   "title": "Tokyo 2015 JBC Case 1.5a Self-Propulsion (MP687 FPP, Fn = 0.142)",
+   "solver_corpus": "lam_hullwave/self_propulsion.lay",
+   "kernels": [
+    "sp_operating_point_f64",
+    "sp_operating_point_f64.vjp"
+   ],
+   "literature_dataset": "validation/literature/t2015_jbc_wave_wake.json",
+   "backend": "metal",
+   "n_samples": 64,
+   "seed": 2026,
+   "c99_ms": 0.0425,
+   "gpu_ms": 2.5549,
+   "gpu_vs_c99_max_diff": 5.293543381412746e-13,
+   "grad_vs_fd_max_rel_err": 3.9824967444292704e-10,
+   "inputs": [
+    {
+     "name": "rBare",
+     "dist": "normal",
+     "nominal": 36.44,
+     "std": 0.3644,
+     "p1": 36.44,
+     "p2": 0.3644,
+     "units": "N",
+     "source_note": "±1.0% (1-sigma) bare-hull towing resistance uncertainty"
+    },
+    {
+     "name": "wakeFrac",
+     "dist": "normal",
+     "nominal": 0.44799999999999995,
+     "std": 0.008,
+     "p1": 0.44799999999999995,
+     "p2": 0.008,
+     "units": "-",
+     "source_note": "±0.008 Taylor effective wake fraction uncertainty"
+    },
+    {
+     "name": "thrustDed",
+     "dist": "normal",
+     "nominal": 0.19699999999999995,
+     "std": 0.006,
+     "p1": 0.19699999999999995,
+     "p2": 0.006,
+     "units": "-",
+     "source_note": "±0.006 thrust deduction factor uncertainty"
+    },
+    {
+     "name": "etaR",
+     "dist": "normal",
+     "nominal": 1.011,
+     "std": 0.008,
+     "p1": 1.011,
+     "p2": 0.008,
+     "units": "-",
+     "source_note": "±0.008 relative rotative efficiency uncertainty"
+    },
+    {
+     "name": "uShip",
+     "dist": "normal",
+     "nominal": 1.179,
+     "std": 0.0059,
+     "p1": 1.179,
+     "p2": 0.0059,
+     "units": "m/s",
+     "source_note": "±0.5% carriage speed calibration uncertainty"
+    }
+   ],
+   "outputs": {
+    "n_rps": {
+     "units": "rps",
+     "nominal": 7.837266982633699,
+     "ensemble": {
+      "n": 64,
+      "mean": 7.836677495723757,
+      "std": 0.06174885586593504,
+      "median": 7.840857955278153,
+      "q025": 7.71695470443372,
+      "q975": 7.934872831376395,
+      "ci95_half": 0.10895906347133755,
+      "ci95_norm_half": 0.12102775749723267,
+      "mean_se": 0.00771860698324188,
+      "min": 7.687690620444762,
+      "max": 7.989788397032214
+     },
+     "first_order_std": 0.06902931515418309,
+     "lhs_vs_first_order_std_ratio": 0.8945309065867667,
+     "sensitivity_ranking": [
+      {
+       "param": "rBare",
+       "units": "N",
+       "grad": 0.15585314337480335,
+       "param_std": 0.3644,
+       "sigma_contrib": 0.056792885445778346,
+       "spearman_rho": 0.8092,
+       "var_share": 0.67689,
+       "first_order_total_std": 0.06902931515418309
+      },
+      {
+       "param": "wakeFrac",
+       "units": "-",
+       "grad": -3.8980875223204245,
+       "param_std": 0.008,
+       "sigma_contrib": 0.031184700178563396,
+       "spearman_rho": -0.2154,
+       "var_share": 0.20409,
+       "first_order_total_std": 0.06902931515418309
+      },
+      {
+       "param": "thrustDed",
+       "units": "-",
+       "grad": 3.540176008912095,
+       "param_std": 0.006,
+       "sigma_contrib": 0.021241056053472568,
+       "spearman_rho": 0.1404,
+       "var_share": 0.09469,
+       "first_order_total_std": 0.06902931515418309
+      },
+      {
+       "param": "uShip",
+       "units": "m/s",
+       "grad": 1.8250587890762295,
+       "param_std": 0.0059,
+       "sigma_contrib": 0.010767846855549754,
+       "spearman_rho": 0.4145,
+       "var_share": 0.02433,
+       "first_order_total_std": 0.06902931515418309
+      },
+      {
+       "param": "etaR",
+       "units": "-",
+       "grad": 0.0,
+       "param_std": 0.008,
+       "sigma_contrib": 0.0,
+       "spearman_rho": -0.3249,
+       "var_share": 0.0,
+       "first_order_total_std": 0.06902931515418309
+      }
+     ],
+     "validation": {
+      "nominal": 7.837266982633699,
+      "ens_mean": 7.836677495723757,
+      "ens_std": 0.06174885586593504,
+      "ens_q025": 7.71695470443372,
+      "ens_q975": 7.934872831376395,
+      "uq_input_ci95": 0.10895906347133755,
+      "efd": 7.8,
+      "e1_abs": 0.073554,
+      "e4_abs": 0.0,
+      "u_val_95": 0.1314620417784197,
+      "err_abs": 0.036677495723757225,
+      "abs_err_over_u_val": 0.27899685131604324,
+      "within_u_val": true,
+      "err_rel": 0.004702243041507337,
+      "e1_rel": 0.00943,
+      "uq_input_rel": 0.013969110701453532,
+      "u_val_rel": 0.016854107920310217
+     },
+     "e1_source_note": "NMRI Case 1.5a self-propulsion shaft-rate balance uncertainty"
+    },
+    "kt": {
+     "units": "-",
+     "nominal": 0.21776889821960463,
+     "ensemble": {
+      "n": 64,
+      "mean": 0.21775066192912568,
+      "std": 0.0023463900189996585,
+      "median": 0.21787051018176684,
+      "q025": 0.21340666336107267,
+      "q975": 0.2225511329890993,
+      "ci95_half": 0.0045722348140133096,
+      "ci95_norm_half": 0.004598924437239331,
+      "mean_se": 0.0002932987523749573,
+      "min": 0.21233403836542664,
+      "max": 0.22332836042991566
+     },
+     "first_order_std": 0.0022333307454900126,
+     "lhs_vs_first_order_std_ratio": 1.0506236139622211,
+     "sensitivity_ranking": [
+      {
+       "param": "wakeFrac",
+       "units": "-",
+       "grad": 0.21662710400967913,
+       "param_std": 0.008,
+       "sigma_contrib": 0.0017330168320774332,
+       "spearman_rho": 0.8675,
+       "var_share": 0.60214,
+       "first_order_total_std": 0.0022333307454900126
+      },
+      {
+       "param": "rBare",
+       "units": "N",
+       "grad": 0.003277910126462249,
+       "param_std": 0.3644,
+       "sigma_contrib": 0.0011944704500828434,
+       "spearman_rho": 0.5032,
+       "var_share": 0.28605,
+       "first_order_total_std": 0.0022333307454900126
+      },
+      {
+       "param": "uShip",
+       "units": "m/s",
+       "grad": -0.10142337694091848,
+       "param_std": 0.0059,
+       "sigma_contrib": 0.000598397923951419,
+       "spearman_rho": -0.0712,
+       "var_share": 0.07179,
+       "first_order_total_std": 0.0022333307454900126
+      },
+      {
+       "param": "thrustDed",
+       "units": "-",
+       "grad": 0.07445713662101047,
+       "param_std": 0.006,
+       "sigma_contrib": 0.0004467428197260628,
+       "spearman_rho": 0.3279,
+       "var_share": 0.04001,
+       "first_order_total_std": 0.0022333307454900126
+      },
+      {
+       "param": "etaR",
+       "units": "-",
+       "grad": 0.0,
+       "param_std": 0.008,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.034,
+       "var_share": 0.0,
+       "first_order_total_std": 0.0022333307454900126
+      }
+     ],
+     "validation": {
+      "nominal": 0.21776889821960463,
+      "ens_mean": 0.21775066192912568,
+      "ens_std": 0.0023463900189996585,
+      "ens_q025": 0.21340666336107267,
+      "ens_q975": 0.2225511329890993,
+      "uq_input_ci95": 0.0045722348140133096,
+      "efd": 0.217,
+      "e1_abs": 0.00391251,
+      "e4_abs": 0.0,
+      "u_val_95": 0.006017729280598731,
+      "err_abs": 0.0007506619291256789,
+      "abs_err_over_u_val": 0.12474172468107307,
+      "within_u_val": true,
+      "err_rel": 0.003459271562791147,
+      "e1_rel": 0.01803,
+      "uq_input_rel": 0.021070206516190366,
+      "u_val_rel": 0.02773147133916466
+     },
+     "e1_source_note": "NMRI Case 1.5a behind-hull thrust dynamometer uncertainty (ITTC 7.5-02-03-01.2)"
+    },
+    "pd_w": {
+     "units": "W",
+     "nominal": 29.303618642621046,
+     "ensemble": {
+      "n": 64,
+      "mean": 29.30391505081803,
+      "std": 0.8525126749761417,
+      "median": 29.28216863929572,
+      "q025": 27.41742946260661,
+      "q975": 30.69337889591323,
+      "ci95_half": 1.6379747166533107,
+      "ci95_norm_half": 1.6709248429532377,
+      "mean_se": 0.10656408437201771,
+      "min": 27.350014133962077,
+      "max": 31.452802810766613
+     },
+     "first_order_std": 0.8580074983254142,
+     "lhs_vs_first_order_std_ratio": 0.9935958329501818,
+     "sensitivity_ranking": [
+      {
+       "param": "rBare",
+       "units": "N",
+       "grad": 2.064428819243693,
+       "param_std": 0.3644,
+       "sigma_contrib": 0.7522778617324016,
+       "spearman_rho": 0.8843,
+       "var_share": 0.76873,
+       "first_order_total_std": 0.8580074983254142
+      },
+      {
+       "param": "thrustDed",
+       "units": "-",
+       "grad": 46.89312784932123,
+       "param_std": 0.006,
+       "sigma_contrib": 0.2813587670959274,
+       "spearman_rho": 0.1462,
+       "var_share": 0.10753,
+       "first_order_total_std": 0.8580074983254142
+      },
+      {
+       "param": "etaR",
+       "units": "-",
+       "grad": -28.984785996657813,
+       "param_std": 0.008,
+       "sigma_contrib": 0.23187828797326251,
+       "spearman_rho": -0.5388,
+       "var_share": 0.07304,
+       "first_order_total_std": 0.8580074983254142
+      },
+      {
+       "param": "wakeFrac",
+       "units": "-",
+       "grad": -22.82697935118335,
+       "param_std": 0.008,
+       "sigma_contrib": 0.1826158348094668,
+       "spearman_rho": 0.0072,
+       "var_share": 0.0453,
+       "first_order_total_std": 0.8580074983254142
+      },
+      {
+       "param": "uShip",
+       "units": "m/s",
+       "grad": 10.687440714040044,
+       "param_std": 0.0059,
+       "sigma_contrib": 0.06305590021283626,
+       "spearman_rho": 0.3437,
+       "var_share": 0.0054,
+       "first_order_total_std": 0.8580074983254142
+      }
+     ]
+    }
+   }
+  },
+  "journee_strip": {
+   "benchmark": "journee_strip",
+   "title": "Journée (1992) TU Delft Wigley Model IV Head Waves (Fn = 0.20, lambda/L = 1.25)",
+   "solver_corpus": "lam_seakeeping/seakeeping_strip.lay",
+   "kernels": [
+    "strip_hydrostatics_f64",
+    "strip_rao_6dof_f64",
+    "strip_hydrostatics_f64.vjp",
+    "strip_rao_6dof_f64.vjp"
+   ],
+   "literature_dataset": "validation/literature/journee_1992_wigley.json",
+   "backend": "metal",
+   "n_samples": 64,
+   "seed": 2026,
+   "c99_ms": 16.5928,
+   "gpu_ms": 365.6513,
+   "gpu_vs_c99_max_diff": 2.3283064365386963e-10,
+   "grad_vs_fd_max_rel_err": 1.711748103061507e-09,
+   "inputs": [
+    {
+     "name": "kyy_m",
+     "dist": "normal",
+     "nominal": 0.75,
+     "std": 0.015,
+     "p1": 0.75,
+     "p2": 0.015,
+     "units": "m",
+     "source_note": "±2.0% (1-sigma) pitch radius of gyration swing-table uncertainty"
+    },
+    {
+     "name": "kg_m",
+     "dist": "normal",
+     "nominal": 0.1875,
+     "std": 0.005,
+     "p1": 0.1875,
+     "p2": 0.005,
+     "units": "m",
+     "source_note": "±5 mm vertical CG / ballast uncertainty"
+    },
+    {
+     "name": "u0_m_s",
+     "dist": "normal",
+     "nominal": 1.0849884792015076,
+     "std": 0.01085,
+     "p1": 1.0849884792015076,
+     "p2": 0.010849884792015077,
+     "units": "m/s",
+     "source_note": "±1.0% towing-carriage speed calibration uncertainty"
+    },
+    {
+     "name": "lam_over_L",
+     "dist": "normal",
+     "nominal": 1.25,
+     "std": 0.015,
+     "p1": 1.25,
+     "p2": 0.015,
+     "units": "-",
+     "source_note": "±1.2% wavemaker wavelength / period uncertainty"
+    },
+    {
+     "name": "beta_deg",
+     "dist": "normal",
+     "nominal": 180.0,
+     "std": 2.0,
+     "p1": 180.0,
+     "p2": 2.0,
+     "units": "deg",
+     "source_note": "±2.0 deg head-wave alignment uncertainty"
+    }
+   ],
+   "outputs": {
+    "heave_rao": {
+     "units": "-",
+     "nominal": 0.7928188057561789,
+     "ensemble": {
+      "n": 64,
+      "mean": 0.7926613037145216,
+      "std": 0.012113403658014938,
+      "median": 0.7939361798719158,
+      "q025": 0.7703483113364058,
+      "q975": 0.8192314860587087,
+      "ci95_half": 0.02444158736115143,
+      "ci95_norm_half": 0.023742271169709277,
+      "mean_se": 0.0015141754572518672,
+      "min": 0.7619541503200349,
+      "max": 0.8193125874251752
+     },
+     "first_order_std": 0.013762573387446728,
+     "lhs_vs_first_order_std_ratio": 0.8801699592798503,
+     "sensitivity_ranking": [
+      {
+       "param": "kyy_m",
+       "units": "m",
+       "grad": 0.7332302623077248,
+       "param_std": 0.015,
+       "sigma_contrib": 0.010998453934615873,
+       "spearman_rho": 0.659,
+       "var_share": 0.63865,
+       "first_order_total_std": 0.013762573387446728
+      },
+      {
+       "param": "u0_m_s",
+       "units": "m/s",
+       "grad": 0.5592826615851556,
+       "param_std": 0.010849884792015077,
+       "sigma_contrib": 0.006068152444370495,
+       "spearman_rho": 0.473,
+       "var_share": 0.19441,
+       "first_order_total_std": 0.013762573387446728
+      },
+      {
+       "param": "lam_over_L",
+       "units": "-",
+       "grad": 0.37487753973720805,
+       "param_std": 0.015,
+       "sigma_contrib": 0.00562316309605812,
+       "spearman_rho": 0.2283,
+       "var_share": 0.16694,
+       "first_order_total_std": 0.013762573387446728
+      },
+      {
+       "param": "beta_deg",
+       "units": "deg",
+       "grad": 0.0,
+       "param_std": 2.0,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.1778,
+       "var_share": 0.0,
+       "first_order_total_std": 0.013762573387446728
+      },
+      {
+       "param": "kg_m",
+       "units": "m",
+       "grad": 0.0,
+       "param_std": 0.005,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.3622,
+       "var_share": 0.0,
+       "first_order_total_std": 0.013762573387446728
+      }
+     ],
+     "validation": {
+      "nominal": 0.7928188057561789,
+      "ens_mean": 0.7926613037145216,
+      "ens_std": 0.012113403658014938,
+      "ens_q025": 0.7703483113364058,
+      "ens_q975": 0.8192314860587087,
+      "uq_input_ci95": 0.02444158736115143,
+      "efd": 0.89,
+      "e1_abs": 0.0347545,
+      "e4_abs": 0.0,
+      "u_val_95": 0.04248842740067932,
+      "err_abs": -0.09733869628547842,
+      "abs_err_over_u_val": 2.2909460820364966,
+      "within_u_val": false,
+      "err_rel": -0.10936932166907688,
+      "e1_rel": 0.03905,
+      "uq_input_rel": 0.027462457709158908,
+      "u_val_rel": 0.04773980606817901
+     },
+     "e1_source_note": "TU Delft Towing Tank Rep. 0909 Wigley I-IV heave RAO measurement & wave-probe uncertainty"
+    },
+    "pitch_rao": {
+     "units": "-",
+     "nominal": 0.8891757677040029,
+     "ensemble": {
+      "n": 64,
+      "mean": 0.8880709665869857,
+      "std": 0.010793424211528763,
+      "median": 0.8895026784753088,
+      "q025": 0.8658013600416719,
+      "q975": 0.9073968604014252,
+      "ci95_half": 0.020797750179876673,
+      "ci95_norm_half": 0.021155111454596375,
+      "mean_se": 0.0013491780264410953,
+      "min": 0.8581548191822952,
+      "max": 0.9121090098502389
+     },
+     "first_order_std": 0.012676365400003673,
+     "lhs_vs_first_order_std_ratio": 0.851460483422609,
+     "sensitivity_ranking": [
+      {
+       "param": "kyy_m",
+       "units": "m",
+       "grad": 0.6430420260168511,
+       "param_std": 0.015,
+       "sigma_contrib": 0.009645630390252766,
+       "spearman_rho": 0.5975,
+       "var_share": 0.57899,
+       "first_order_total_std": 0.012676365400003673
+      },
+      {
+       "param": "lam_over_L",
+       "units": "-",
+       "grad": 0.4828524427546636,
+       "param_std": 0.015,
+       "sigma_contrib": 0.007242786641319954,
+       "spearman_rho": 0.414,
+       "var_share": 0.32645,
+       "first_order_total_std": 0.012676365400003673
+      },
+      {
+       "param": "u0_m_s",
+       "units": "m/s",
+       "grad": 0.3592628439000245,
+       "param_std": 0.010849884792015077,
+       "sigma_contrib": 0.0038979604663669626,
+       "spearman_rho": 0.3561,
+       "var_share": 0.09456,
+       "first_order_total_std": 0.012676365400003673
+      },
+      {
+       "param": "beta_deg",
+       "units": "deg",
+       "grad": 0.0,
+       "param_std": 2.0,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.2064,
+       "var_share": 0.0,
+       "first_order_total_std": 0.012676365400003673
+      },
+      {
+       "param": "kg_m",
+       "units": "m",
+       "grad": 0.0,
+       "param_std": 0.005,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.3497,
+       "var_share": 0.0,
+       "first_order_total_std": 0.012676365400003673
+      }
+     ],
+     "validation": {
+      "nominal": 0.8891757677040029,
+      "ens_mean": 0.8880709665869857,
+      "ens_std": 0.010793424211528763,
+      "ens_q025": 0.8658013600416719,
+      "ens_q975": 0.9073968604014252,
+      "uq_input_ci95": 0.020797750179876673,
+      "efd": 1.4,
+      "e1_abs": 0.054669999999999996,
+      "e4_abs": 0.0,
+      "u_val_95": 0.05849235259881893,
+      "err_abs": -0.5119290334130142,
+      "abs_err_over_u_val": 8.752067760450295,
+      "within_u_val": false,
+      "err_rel": -0.3656635952950102,
+      "e1_rel": 0.03905,
+      "uq_input_rel": 0.014855535842769054,
+      "u_val_rel": 0.04178025185629924
+     },
+     "e1_source_note": "TU Delft Towing Tank Rep. 0909 Wigley I-IV pitch RAO uncertainty"
+    },
+    "sigma_aw": {
+     "units": "-",
+     "nominal": 3.034588708820183,
+     "ensemble": {
+      "n": 64,
+      "mean": 3.035197778716266,
+      "std": 0.25434681419607236,
+      "median": 3.04148394447847,
+      "q025": 2.52796195762542,
+      "q975": 3.5192683223291437,
+      "ci95_half": 0.49565318235186173,
+      "ci95_norm_half": 0.4985197558243018,
+      "mean_se": 0.031793351774509045,
+      "min": 2.4399566730212987,
+      "max": 3.605257488891965
+     },
+     "first_order_std": 0.23954991937909575,
+     "lhs_vs_first_order_std_ratio": 1.0617695670920266,
+     "sensitivity_ranking": [
+      {
+       "param": "kyy_m",
+       "units": "m",
+       "grad": 12.705431164195563,
+       "param_std": 0.015,
+       "sigma_contrib": 0.19058146746293345,
+       "spearman_rho": 0.8586,
+       "var_share": 0.63295,
+       "first_order_total_std": 0.23954991937909575
+      },
+      {
+       "param": "lam_over_L",
+       "units": "-",
+       "grad": -8.852112913884884,
+       "param_std": 0.015,
+       "sigma_contrib": 0.13278169370827325,
+       "spearman_rho": -0.6998,
+       "var_share": 0.30724,
+       "first_order_total_std": 0.23954991937909575
+      },
+      {
+       "param": "u0_m_s",
+       "units": "m/s",
+       "grad": 5.39935086124281,
+       "param_std": 0.010849884792015077,
+       "sigma_contrib": 0.05858233479615187,
+       "spearman_rho": 0.0603,
+       "var_share": 0.05981,
+       "first_order_total_std": 0.23954991937909575
+      },
+      {
+       "param": "beta_deg",
+       "units": "deg",
+       "grad": 0.0,
+       "param_std": 2.0,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.2492,
+       "var_share": 0.0,
+       "first_order_total_std": 0.23954991937909575
+      },
+      {
+       "param": "kg_m",
+       "units": "m",
+       "grad": 0.0,
+       "param_std": 0.005,
+       "sigma_contrib": 0.0,
+       "spearman_rho": 0.1478,
+       "var_share": 0.0,
+       "first_order_total_std": 0.23954991937909575
+      }
+     ],
+     "validation": {
+      "nominal": 3.034588708820183,
+      "ens_mean": 3.035197778716266,
+      "ens_std": 0.25434681419607236,
+      "ens_q025": 2.52796195762542,
+      "ens_q975": 3.5192683223291437,
+      "uq_input_ci95": 0.49565318235186173,
+      "efd": 6.0,
+      "e1_abs": 0.6000000000000001,
+      "e4_abs": 0.0,
+      "u_val_95": 0.7782493669612125,
+      "err_abs": -2.964802221283734,
+      "abs_err_over_u_val": 3.8095787123608393,
+      "within_u_val": false,
+      "err_rel": -0.494133703547289,
+      "e1_rel": 0.10000000000000002,
+      "uq_input_rel": 0.08260886372531029,
+      "u_val_rel": 0.12970822782686875
+     },
+     "e1_source_note": "Added resistance scales quadratically with wave amplitude (2 * dA/A bias) plus calm-drag subtraction noise"
+    }
+   }
+  }
+ }
+}

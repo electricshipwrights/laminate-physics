@@ -248,6 +248,16 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
     assert "| E4 bound |" in near_md and "GCI ±1.2%; shift ±0.3%" in near_md, near_md
     assert "GCI ±0.5%" in near_md, near_md
+    # E1 (±) and UQ (±) columns render in both plain and variant tables when populated.
+    uq_checks = [
+        reg.rel("uq.jbc", "JBC n_SP", 7.837, 7.80, 0.15, units="rps", val_tier=reg.VAL_TIER_SUBSYSTEM, val_split=reg.SPLIT_BLIND, e1_uncert=0.00943, uq_input_ci=0.014),
+        reg.rel("uq.v.sa", "Athena RT", 45.0, 43.7, 0.15, units="N", variant="SA", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225),
+        reg.rel("uq.v.sst", "Athena RT", 44.1, 43.7, 0.15, units="N", variant="SST", val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_CALIBRATION, e1_uncert=0.0225),
+    ]
+    uq_suite = suite("uq_demo", uq_checks, vv=reg.VV_VALIDATION, val_tier=reg.VAL_TIER_BENCHMARK, val_split=reg.SPLIT_BLIND)
+    uq_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([uq_suite]), "suites": [uq_suite]})
+    assert "| E1 (±) | UQ (±) |" in uq_md, uq_md
+    assert "±0.943%" in uq_md and "±1.4%" in uq_md and "±2.25%" in uq_md, uq_md
     # Unknown vv categories must not crash summarize() before extract_error is reported, and old schema < sc.SCHEMA fails clearly in render().
     bad_suite = suite("bad", [reg.Check("b.bad", "bad vv", 101.0, 100.0, error=0.01, target=0.05, vv="bogus_vv")])
     bad_sum = sc.summarize([bad_suite])
@@ -431,6 +441,12 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             assert "missing file `does/not/exist.lam`" in probs, probs
             assert "unknown dataset `unknown.json`" in probs, probs
             assert "classified as `blind_validation`" in probs, probs
+            # Malformed experimental_uncertainty block in a literature JSON is flagged by registry_problems().
+            with open(os.path.join(lit_dir, "ds_a.json"), "w", encoding="utf-8") as f:
+                json.dump({"experimental_uncertainty": {"schema": 99, "confidence_level": 2.0, "quantities": {}}}, f)
+            e1_probs = "\n".join(sc.registry_problems())
+            assert "experimental_uncertainty.schema must be 1" in e1_probs, e1_probs
+            assert "experimental_uncertainty.confidence_level" in e1_probs, e1_probs
         finally:
             sc.REPO, reg.SUITES, reg.EXCLUDED = saved
     print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
