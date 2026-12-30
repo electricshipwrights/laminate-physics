@@ -51,7 +51,7 @@ impl Default for HullPoseSpec {
 }
 
 impl HullPoseSpec {
-    fn unit_quat(&self) -> (f64, f64, f64, f64) {
+    pub(crate) fn unit_quat(&self) -> (f64, f64, f64, f64) {
         let (st, ct) = (0.5 * self.trim_rad).sin_cos();
         let (sh, ch) = (0.5 * self.heel_rad).sin_cos();
         // q = q_trim(y) * q_heel(x)
@@ -566,6 +566,26 @@ impl HullwaveGradSolver {
                 cfg.nu_m2_s
             ));
         }
+        if !cfg.pose.demihull_offset.is_finite() || cfg.pose.demihull_offset < 0.0 {
+            return Err(format!(
+                "SteadyWaveConfig.pose.demihull_offset must be finite and >= 0 (got {})",
+                cfg.pose.demihull_offset
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_steady_for_brick(
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<(), String> {
+        Self::validate_steady_cfg(cfg)?;
+        if cfg.pose.demihull_offset > 1.0e-9 && brick.meta.sym_axis != 1 {
+            return Err(format!(
+                "catamaran demihull_offset={} requires a port-starboard symmetric SDF brick (sym_axis == 1, got {})",
+                cfg.pose.demihull_offset, brick.meta.sym_axis
+            ));
+        }
         Ok(())
     }
 
@@ -576,7 +596,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveResult, String> {
-        Self::validate_steady_cfg(cfg)?;
+        Self::validate_steady_for_brick(brick, cfg)?;
         let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
         self.eval_steady_with_kelvin(tank, &kelvin, brick, cfg)
     }
@@ -589,7 +609,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<(SteadyWaveResult, SteadyWaveField), String> {
-        Self::validate_steady_cfg(cfg)?;
+        Self::validate_steady_for_brick(brick, cfg)?;
         let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
         self.eval_steady_with_kelvin_fields(tank, &kelvin, brick, cfg)
     }
@@ -612,7 +632,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<(SteadyWaveResult, SteadyWaveField), String> {
-        Self::validate_steady_cfg(cfg)?;
+        Self::validate_steady_for_brick(brick, cfg)?;
         let l_wl = cfg
             .waterline_length_m
             .unwrap_or_else(|| estimate_brick_length(brick));
@@ -628,9 +648,14 @@ impl HullwaveGradSolver {
 
         if cfg.free_2dof {
             let mass = self.resolve_2dof_mass(tank, brick, cfg)?;
+            let cat_mult = if cfg.pose.demihull_offset > 1.0e-9 {
+                2.0
+            } else {
+                1.0
+            };
             let (awp_est, il_est) = estimate_awp_il(brick);
-            let a_wp = cfg.a_wp.unwrap_or(awp_est).max(1.0e-4);
-            let i_l = cfg.i_l.unwrap_or(il_est).max(1.0e-6);
+            let a_wp = cfg.a_wp.unwrap_or(awp_est * cat_mult).max(1.0e-4);
+            let i_l = cfg.i_l.unwrap_or(il_est * cat_mult).max(1.0e-6);
 
             let grid_cells = pack_grid_cells_2dof(tank);
             let fs_cells = kelvin.pack_fs_cells_2dof(tank);
@@ -829,7 +854,7 @@ impl HullwaveGradSolver {
         brick: &SdfBrickArtifact,
         cfg: &SteadyWaveConfig,
     ) -> Result<SteadyWaveGradResult, String> {
-        Self::validate_steady_cfg(cfg)?;
+        Self::validate_steady_for_brick(brick, cfg)?;
         let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
         let pool_f64: Vec<f64> = if brick.pool.is_empty() {
             let e = brick.meta.block_size.max(4) + 2;
@@ -961,11 +986,16 @@ impl HullwaveGradSolver {
             let (_, a_wp, i_l) = match hydro_dims {
                 Some(v) => v,
                 None => {
+                    let cat_mult = if cfg.pose.demihull_offset > 1.0e-9 {
+                        2.0
+                    } else {
+                        1.0
+                    };
                     let (awp_est, il_est) = estimate_awp_il(brick);
                     (
                         0.0,
-                        cfg.a_wp.unwrap_or(awp_est).max(1.0e-4),
-                        cfg.i_l.unwrap_or(il_est).max(1.0e-6),
+                        cfg.a_wp.unwrap_or(awp_est * cat_mult).max(1.0e-4),
+                        cfg.i_l.unwrap_or(il_est * cat_mult).max(1.0e-6),
                     )
                 }
             };

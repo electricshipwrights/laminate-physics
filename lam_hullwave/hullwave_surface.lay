@@ -1690,6 +1690,108 @@ def hwSurfModalWrenchWlsCore[T: Float, NT2](
   }
 }
 
+// Clipped-surface unsteady force breakdown using 2nd-order degree-3 harmonic WLS for BOTH
+// steady Bernoulli (`wlsRes` for phi) AND unsteady acceleration potential (`wlsPsi0` for psi0),
+// eliminating O(dx) fluid-offset normal phase/amplitude bias at the waterline (falls back to
+// trilinear `psiGauss` only on rare triangles where `wlsPsi0.ok == 0`).
+def hwSurfForcesWlsPsi0Core[T: Float, NT2, N, NX, NY, NZ, NF](
+  wetTris:        Buf[HwWetTri[T], NT2],
+  wlsRes:         Buf[HwWlsResult[T], NT2],
+  wlsPsi0:        Buf[HwWlsResult[T], NT2],
+  psi0:           Buf[T, N],
+  psi0Top:        Buf[T, NF],
+  cutData:        Buf[HwCutCellData[T], N],
+  eta:            Buf[T, NF],
+  x:              Buf[T, NX],
+  y:              Buf[T, NY],
+  sig:            Buf[T, NZ],
+  h:              T,
+  rho:            T,
+  grav:           T,
+  uFrame:         T,
+  transomDryFrac: T,
+  transomSepFrac: T,
+  xG:             Vec3[T],
+  dims:           (I32, I32, I32),
+): HwForceBreakdown[T] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val halfT: T = 0.5
+  val thirdT: T = 1.0 / 3.0
+  val cBaseWet: T = 0.14
+  val dryClamped: T = transomDryFrac.clamp01
+  val sepClamped: T = transomSepFrac.clamp01
+  val trHydroScale: T = oneT - dryClamped
+  val trDynScale: T = oneT - sepClamped
+  val trBaseS: T = halfT * (uFrame * uFrame) * cBaseWet * sepClamped * trHydroScale
+  val rhoThird = rho * thirdT
+  val rgThird = rho * grav * thirdT
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroF = HwForceBreakdown(zV, zV, zeroT, zeroT, zeroT, zeroT)
+
+  val psiGauss = hwInterpWetTriGauss3(wetTris, psi0, psi0Top, 1, cutData, eta, x, y, sig, h, dims)
+  val contribs = View.map(wetTris, wlsRes, wlsPsi0, psiGauss) { (wt, wr, wp0, pg) =>
+    if (wt.area > zeroT) {
+      val q0 = (wt.p0 + wt.p1) * halfT
+      val q1 = (wt.p1 + wt.p2) * halfT
+      val q2 = (wt.p2 + wt.p0) * halfT
+      val isTr = wt.transom > 0.5
+      val hScale = if (isTr) { trHydroScale } else { oneT }
+      val dScale = if (isTr) { trDynScale } else { oneT }
+      val sBase = if (isTr) { trBaseS } else { zeroT }
+      val n = wt.n
+      val g = wr.gradPhi
+      val hdg = wr.hessDiag
+      val hof = wr.hessOff
+      val d0 = q0 - wt.xc
+      val d1 = q1 - wt.xc
+      val d2 = q2 - wt.xc
+      val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
+      val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
+      val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
+      val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
+      val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
+      val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
+
+      val (psiQ0, psiQ1, psiQ2) = if (wp0.ok != 0) {
+        val pv = wp0.phiVal
+        val gp = wp0.gradPhi
+        (pv + gp.dot(d0), pv + gp.dot(d1), pv + gp.dot(d2))
+      } else {
+        (pg.x, pg.y, pg.z)
+      }
+
+      val s0 = dScale * (psiQ0 + pDyn0) + sBase + hScale * grav * q0.z
+      val s1 = dScale * (psiQ1 + pDyn1) + sBase + hScale * grav * q1.z
+      val s2 = dScale * (psiQ2 + pDyn2) + sBase + hScale * grav * q2.z
+      val sSum = s0 + s1 + s2
+      val rhoWq = rhoThird * wt.area
+      val fTot = n * (rhoWq * sSum)
+      val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
+
+      val zSum = wt.p0.z + wt.p1.z + wt.p2.z
+      val rgWq = hScale * rgThird * wt.area
+      val fxH = rgWq * zSum * n.x
+      val fzH = rgWq * zSum * n.z
+      val fxS = rhoWq * (dScale * (pDyn0 + pDyn1 + pDyn2) + (sBase + sBase + sBase)) * n.x
+      val fxU = dScale * rhoWq * (psiQ0 + psiQ1 + psiQ2) * n.x
+      HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
+    } else {
+      zeroF
+    }
+  }
+  contribs.fold(zeroF) { (a, b) =>
+    HwForceBreakdown(
+      a.force + b.force,
+      a.moment + b.moment,
+      a.fxHydro + b.fxHydro,
+      a.fxSteady + b.fxSteady,
+      a.fxUnsteady + b.fxUnsteady,
+      a.fzHydro + b.fzHydro,
+    )
+  }
+}
+
 // Zero-copy GPU query builders for `hw_wls_eval_*`.
 def hwSurfWlsQueriesCore[T: Float, NT2](
   wetTris: Buf[HwWetTri[T], NT2],
@@ -1705,6 +1807,40 @@ def hwSurfWlsQueriesCore[T: Float, NT2](
     if (wt.area > zeroT) {
       val vTot = uTot + omega.cross(wt.xc - xG)
       HwWlsQuery(wt.xc, wt.n, vTot.dot(wt.n), oneT)
+    } else {
+      HwWlsQuery(wt.xc, wt.n, zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+// Zero-copy GPU WLS query builder for the acceleration-independent unsteady potential `psi0`,
+// prescribing the exact kinematic Neumann BC `d(psi0)/dn = q_0` (HullWave eq. 8.6) on each wet
+// triangle using the already-computed harmonic WLS `wlsPhi` gradient & Hessian.
+def hwSurfPsi0WlsQueriesCore[T: Float, NT2](
+  wetTris: Buf[HwWetTri[T], NT2],
+  wlsPhi:  Buf[HwWlsResult[T], NT2],
+  uFrame:  T,
+  uDot:    T,
+  uBody:   Vec3[T],
+  omega:   Vec3[T],
+  xG:      Vec3[T],
+): Buf[HwWlsQuery[T], NT2] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  View.map(wetTris, wlsPhi) { (wt, wr) =>
+    if (wt.area > zeroT) {
+      val n = wt.n
+      val r = wt.xc - xG
+      val oxr = omega.cross(r)
+      val w = uBody + oxr
+      val vTot = Vec3(uFrame + w.x, w.y, w.z)
+      val qBase = uDot * n.x + n.dot(omega.cross(oxr))
+      val qM = if (wr.ok != 0) {
+        omega.cross(n).dot(vTot - wr.gradPhi) - w.dot(wr.hessN)
+      } else {
+        zeroT
+      }
+      HwWlsQuery(wt.xc, n, qBase + qM, oneT)
     } else {
       HwWlsQuery(wt.xc, wt.n, zeroT, zeroT)
     }
@@ -1795,23 +1931,30 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
 
       val s2 = cd.hullS.x.sq + cd.hullS.y.sq + cd.hullS.z.sq
       val bHull = if (s2 > 1.0e-28) {
-        val sMag = s2.sqrt
-        val nB = cd.hullNB
+        val zV = Vec3(zeroT, zeroT, zeroT)
         val r = cd.hullXB - xG
-        val w = uBody + omega.cross(r)
+        val oxr = omega.cross(r)
+        val w = uBody + oxr
         val vTot = Vec3(uFrame + w.x, w.y, w.z)
-        val qBase = uDot * nB.x + nB.dot(omega.cross(omega.cross(r)))
-        val qM = if (hSlot >= 0 && hSlot < NH) {
+        val qBaseVec = Vec3(uDot, zeroT, zeroT) + omega.cross(oxr)
+        val qMVec = if (hSlot >= 0 && hSlot < NH) {
           val wr = wlsHull(hSlot)
           if (wr.ok != 0) {
-            omega.cross(nB).dot(vTot - wr.gradPhi) - w.dot(wr.hessN)
+            val hdg = wr.hessDiag
+            val hof = wr.hessOff
+            val hw = Vec3(
+              hdg.x * w.x + hof.x * w.y + hof.y * w.z,
+              hof.x * w.x + hdg.y * w.y + hof.z * w.z,
+              hof.y * w.x + hof.z * w.y + hdg.z * w.z,
+            )
+            (vTot - wr.gradPhi).cross(omega) - hw
           } else {
-            zeroT
+            zV
           }
         } else {
-          zeroT
+          zV
         }
-        -(qBase + qM) * sMag
+        -(qBaseVec + qMVec).dot(cd.hullS)
       } else {
         zeroT
       }
@@ -2078,6 +2221,80 @@ kernel def hw_surf_modal_wrench_wls_f64[NT2](
   xG:      Vec3[F64],
 ): HwWrench[F64] = {
   hwSurfModalWrenchWlsCore[F64, NT2](wetTris, wlsPsiJ, rho, xG)
+}
+
+kernel def hw_surf_psi0_wls_queries_f32[NT2](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  wlsPhi:  Buf[HwWlsResult[F32], NT2],
+  uFrame:  F32,
+  uDot:    F32,
+  uBody:   Vec3[F32],
+  omega:   Vec3[F32],
+  xG:      Vec3[F32],
+): Buf[HwWlsQuery[F32], NT2] = {
+  hwSurfPsi0WlsQueriesCore[F32, NT2](wetTris, wlsPhi, uFrame, uDot, uBody, omega, xG)
+}
+
+kernel def hw_surf_psi0_wls_queries_f64[NT2](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  wlsPhi:  Buf[HwWlsResult[F64], NT2],
+  uFrame:  F64,
+  uDot:    F64,
+  uBody:   Vec3[F64],
+  omega:   Vec3[F64],
+  xG:      Vec3[F64],
+): Buf[HwWlsQuery[F64], NT2] = {
+  hwSurfPsi0WlsQueriesCore[F64, NT2](wetTris, wlsPhi, uFrame, uDot, uBody, omega, xG)
+}
+
+kernel def hw_surf_forces_wls_psi0_f32[NT2, N, NX, NY, NZ, NF](
+  wetTris:        Buf[HwWetTri[F32], NT2],
+  wlsRes:         Buf[HwWlsResult[F32], NT2],
+  wlsPsi0:        Buf[HwWlsResult[F32], NT2],
+  psi0:           Buf[F32, N],
+  psi0Top:        Buf[F32, NF],
+  cutData:        Buf[HwCutCellData[F32], N],
+  eta:            Buf[F32, NF],
+  x:              Buf[F32, NX],
+  y:              Buf[F32, NY],
+  sig:            Buf[F32, NZ],
+  h:              F32,
+  rho:            F32,
+  grav:           F32,
+  uFrame:         F32,
+  transomDryFrac: F32,
+  transomSepFrac: F32,
+  xG:             Vec3[F32],
+  dims:           (I32, I32, I32),
+): HwForceBreakdown[F32] = {
+  hwSurfForcesWlsPsi0Core[F32, NT2, N, NX, NY, NZ, NF](
+    wetTris, wlsRes, wlsPsi0, psi0, psi0Top, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
+  )
+}
+
+kernel def hw_surf_forces_wls_psi0_f64[NT2, N, NX, NY, NZ, NF](
+  wetTris:        Buf[HwWetTri[F64], NT2],
+  wlsRes:         Buf[HwWlsResult[F64], NT2],
+  wlsPsi0:        Buf[HwWlsResult[F64], NT2],
+  psi0:           Buf[F64, N],
+  psi0Top:        Buf[F64, NF],
+  cutData:        Buf[HwCutCellData[F64], N],
+  eta:            Buf[F64, NF],
+  x:              Buf[F64, NX],
+  y:              Buf[F64, NY],
+  sig:            Buf[F64, NZ],
+  h:              F64,
+  rho:            F64,
+  grav:           F64,
+  uFrame:         F64,
+  transomDryFrac: F64,
+  transomSepFrac: F64,
+  xG:             Vec3[F64],
+  dims:           (I32, I32, I32),
+): HwForceBreakdown[F64] = {
+  hwSurfForcesWlsPsi0Core[F64, NT2, N, NX, NY, NZ, NF](
+    wetTris, wlsRes, wlsPsi0, psi0, psi0Top, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
+  )
 }
 
 kernel def hw_wls_psi0_rhs_f32[N, NH, NF](
