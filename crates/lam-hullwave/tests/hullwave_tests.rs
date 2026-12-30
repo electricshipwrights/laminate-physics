@@ -1749,9 +1749,9 @@ fn coupled_vlm_yaw180_pivot_and_auto_transom_gating() {
     let rt_cpu = Runtime::new(Backend::Cpu).expect("cpu runtime");
     let cpl = HullwaveCoupledSolver::new(&rt_cpu).expect("coupled solver");
 
-    // 1. Symmetric box barge with nonzero pivot.x: yaw180=true must negate pivot.xy in
-    //    hw_vlm_transform_f32 so VLM (+x=bow) foil stays at the exact same world coordinates
-    //    and yields the exact same foil lift as yaw180=false with mirrored pivot.
+    // 1. Symmetric box barge with nonzero pivot.x AND pivot.y: yaw180=true must negate pivot.xy
+    //    in hw_vlm_transform_f32 so VLM (+x=bow) foil stays at the exact same world coordinates
+    //    and yields matching lift, pitch/roll moments, and pitch attitude as yaw180=false.
     let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
     let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
     let tank = TankGridSpec::auto_for_brick(&barge_brick, 8, 5, Some(1.0));
@@ -1759,14 +1759,14 @@ fn coupled_vlm_yaw180_pivot_and_auto_transom_gating() {
     let foil_b = CoupledVlmFoilSpec::rectangular_wing(0.50, 0.12, 0.0, -0.30, 5.0, 2, 4, 6);
 
     let rigid_no_yaw = TdRigidSpec {
-        dof_mask: 20,
-        pivot: [0.25, 0.0, 0.0],
+        dof_mask: 28, // heave + roll + pitch
+        pivot: [0.25, 0.08, 0.0],
         cg0: [0.0, 0.0, 0.0],
         ..TdRigidSpec::default()
     };
     let rigid_yaw180 = TdRigidSpec {
-        dof_mask: 20,
-        pivot: [-0.25, 0.0, 0.0],
+        dof_mask: 28, // heave + roll + pitch
+        pivot: [-0.25, -0.08, 0.0],
         cg0: [0.0, 0.0, 0.0],
         ..TdRigidSpec::default()
     };
@@ -1804,22 +1804,55 @@ fn coupled_vlm_yaw180_pivot_and_auto_transom_gating() {
         )
         .expect("vlm yaw180=true");
 
-    let lift_a = rep_a.diagnostics.last_foil_force_n.expect("foil_a force")[2];
-    let lift_b = rep_b.diagnostics.last_foil_force_n.expect("foil_b force")[2];
+    let fa = rep_a.diagnostics.last_foil_force_n.expect("foil_a force");
+    let fb = rep_b.diagnostics.last_foil_force_n.expect("foil_b force");
+    let lift_a = fa[2];
+    let lift_b = fb[2];
     assert!(
         lift_a.abs() > 1.0 && lift_b.abs() > 1.0,
         "expected significant VLM foil lift: a={lift_a:.3}, b={lift_b:.3}"
     );
     let lift_rel = (lift_a - lift_b).abs() / lift_a.abs().max(1.0);
     assert!(
-        lift_rel < 0.05,
-        "yaw180=true vlm_pivot mismatch: lift_no_yaw={lift_a:.3} N vs lift_yaw180={lift_b:.3} N ({:.1}%)",
+        lift_rel < 1.0e-3,
+        "yaw180=true vlm_pivot lift mismatch: a={lift_a:.4} N vs b={lift_b:.4} N ({:.3}%)",
         lift_rel * 100.0
     );
+    // Pitching moment (My) and rolling moment (Mx) are directly sensitive to pivot.x & pivot.y
+    let ma = rep_a.result.mean_moment_nm;
+    let mb = rep_b.result.mean_moment_nm;
+    let mx_rel = (ma[0] - mb[0]).abs() / ma[0].abs().max(1.0);
+    let my_rel = (ma[1] - mb[1]).abs() / ma[1].abs().max(1.0);
+    assert!(
+        ma[0].abs() > 0.5 && ma[1].abs() > 1.0,
+        "expected nonzero Mx/My from shifted pivot: ma={ma:?}"
+    );
+    assert!(
+        mx_rel < 0.01 && my_rel < 0.01,
+        "yaw180=true vlm_pivot moment mismatch: ma={ma:?} vs mb={mb:?} (mx_rel={mx_rel:.4}, my_rel={my_rel:.4})"
+    );
+    assert!(
+        (rep_a.result.final_rpy_deg[1] - rep_b.result.final_rpy_deg[1]).abs() < 0.02
+            && (rep_a.result.final_rpy_deg[0] - rep_b.result.final_rpy_deg[0]).abs() < 0.02,
+        "yaw180=true attitude mismatch: a={:?} vs b={:?}",
+        rep_a.result.final_rpy_deg,
+        rep_b.result.final_rpy_deg
+    );
 
-    // 2. Auto transom gating: pointed Wigley cruiser stern has no transom (last_dry_frac == 0),
-    //    whereas submerged square barge transom triggers Doctors dry-transom venting (> 0.5).
-    let wigley_mesh = build_wigley_mesh(2.0, 0.2, 0.125, 0.125, 24, 10);
+    // 2. Auto transom gating: add a tiny submerged aft-facing triangle (area = 5e-5 m^2 <= 2.5e-4*L^2
+    //    = 1e-3 m^2, depth = 0.05 m > 1e-6) onto the pointed Wigley stern so pack_surf_tris_from_mesh
+    //    tags it with flags&2 and hyd.transomDepth > 0; has_transom must suppress false dry venting.
+    let mut wigley_mesh = build_wigley_mesh(2.0, 0.2, 0.125, 0.125, 24, 10);
+    wigley_mesh.tris.push([
+        -1.0, -0.005, -0.05,
+        -1.0, 0.0, -0.04,
+        -1.0, 0.005, -0.05,
+    ]);
+    let packed_wig = pack_surf_tris_from_mesh(&wigley_mesh, false);
+    assert!(
+        packed_wig.iter().any(|t| (t.flags & 2) != 0),
+        "test setup must contain at least one flags&2 submerged aft facet"
+    );
     let wigley_brick = build_wigley_brick(2.0, 0.2, 0.125, 0.125);
     let wigley_tank = TankGridSpec::auto_for_brick(&wigley_brick, 8, 5, Some(1.0));
     let auto_cfg = CoupledSeakeepingConfig {
