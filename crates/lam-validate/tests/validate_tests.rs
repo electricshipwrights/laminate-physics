@@ -167,3 +167,29 @@ fn resolve_repo_root_priority_symlink_and_invalid_data_dir() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn validate_hull_cad_prop_cad_and_hullwave_grad() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    assert!(list_suites().len() >= 7);
+    let has_metal = run_metal_benches();
+
+    for suite_id in ["hull_cad", "prop_cad", "hullwave_grad"] {
+        let bench_gpu = has_metal && matches!(suite_id, "hull_cad" | "prop_cad");
+        let out = run_suite(
+            suite_id,
+            &ValidateOptions {
+                repo_root: root.clone(),
+                backend: Backend::Cpu,
+                bench_gpu,
+                json_out: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("suite {suite_id} errored: {e}"));
+        assert!(
+            out.passed,
+            "suite {suite_id} failed checks: {:#?}",
+            out.checks
+        );
+    }
+}

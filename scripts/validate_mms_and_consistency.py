@@ -1214,7 +1214,10 @@ def run_hullwave_fs_wls_mms(hw_run: KernelRunner, rk4_run: KernelRunner, surf_ru
                 sig,
                 np.zeros(1, dtype=np.float64),  # rowShape placeholder
                 np.zeros(1, dtype=np.float64),  # augShape placeholder
-                np.array([H_DEPTH, 2.5, 0.0, nx, ny, nz], dtype=np.float64),
+                np.array(
+                    [H_DEPTH, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, nx, ny, nz],
+                    dtype=np.float64,
+                ),
             ],
             {"NQ": nq, "NQ15": 1, "NQ240": 1, "N": n, "NX": nx, "NY": ny, "NZ": nz, "NF": nf},
         )

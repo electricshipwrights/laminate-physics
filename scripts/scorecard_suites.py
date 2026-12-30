@@ -1352,7 +1352,7 @@ SUITES: tuple[Suite, ...] = (
         val_tier=VAL_TIER_BENCHMARK,
         applications=(APP_MONOHULL,),
     ),
-    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE),
+    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_grad"),
     Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=(), vv=VV_CODE, rust_suite="hullwave_vlm_grad"),
     # --- Propulsion, strip theory, geometry -------------------------------------------------
     Suite(
@@ -1385,8 +1385,8 @@ SUITES: tuple[Suite, ...] = (
         applications=(APP_MONOHULL,),
         rust_suite="strip",
     ),
-    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
-    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE),
+    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE, rust_suite="hull_cad"),
+    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast", vv=VV_CODE, rust_suite="prop_cad"),
     # --- Rung 3: single-phase and advection testbeds ----------------------------------------
     Suite(
         "vof_swirl",

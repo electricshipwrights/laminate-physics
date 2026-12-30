@@ -168,15 +168,15 @@ def script_closure(script: str) -> list[str]:
 
 _SOLVER_EXTS = (".lam", ".lay")
 _RUST_SOLVER_DIRS: dict[str, tuple[str, ...]] = {
-    "hydro": ("crates/lam-hydro/src",),
+    "hydro": ("crates/lam-hydro/src", "crates/lam-opt/src"),
     "hullwave": ("crates/lam-hullwave/src",),
-    "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src"),
-    "prop": ("crates/lam-hullwave/src",),
-    "strip": ("crates/lam-seakeeping/src",),
+    "hw_ad": ("crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-opt/src"),
+    "prop": ("crates/lam-hullwave/src", "crates/lam-opt/src"),
+    "strip": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "les": ("crates/lam-cfd/src",),
     "interfoam": ("crates/lam-cfd/src",),
     "seakeeping": ("crates/lam-seakeeping/src",),
-    "sk_ad": ("crates/lam-seakeeping/src",),
+    "sk_ad": ("crates/lam-seakeeping/src", "crates/lam-opt/src"),
     "geometry": ("crates/lam-hydro/src", "crates/lam-hullwave/src", "crates/lam-sdf/src", "crates/lam-cad/src"),
 }
 

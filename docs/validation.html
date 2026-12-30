@@ -68,7 +68,7 @@
     </div>
     <h3>Making waves</h3>
     <p class="rc-q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p>
-    <p class="rc-sum">Southampton NPL 4b monohull 9/9 met (−7.4%..+6.9%) &amp; Catamaran Tunnel Series 20/20 met across s/L = 0.2–0.5 (−10.6%..+12.1%, MAPE 5.8%, 100% WLS), Hummingbird HB-3b 2-DOF +5.7%..+8.2% vs OpenFOAM, R/V Athena 5365 wet-to-dry 10/10 met (−6.6%..+8.4%), Series 60 4/4 C_T &amp; 4/4 trim met, DTMB 5415 2/2 met, Kajitani Wigley 6/6 met, Wadlin 1955 ≤1.5%, Catamaran Hull Vane 5/5 regimes (HV0 3/5: −13.6%/−6.2%/−5.1% at Fn 0.46/0.72/0.78), C¹ @grad 2-DOF transom+ITTC-78 &amp; tunnel spacing (4.29×10⁻⁸ FD), 3-surface 35 kt VLM @grad (−22.8% drag), B-spline hull @grad (−17.8% R_T), and CAD → 2-DOF VLM foiling STEP (−52.9% R_T).</p>
+    <p class="rc-sum">Southampton NPL 4b monohull 9/9 met (−7.4%..+6.9%) &amp; Catamaran Tunnel Series 20/20 met across s/L = 0.2–0.5 (−10.6%..+12.1%, MAPE 5.8%, 100% WLS, plus dual-focus VOF warm-start 1.23× settling / −73% heave overshoot), Hummingbird HB-3b 2-DOF +5.7%..+8.2% vs OpenFOAM, R/V Athena 5365 wet-to-dry 10/10 met (−6.6%..+8.4%), Series 60 4/4 C_T &amp; 4/4 trim met, DTMB 5415 2/2 met, Kajitani Wigley 6/6 met, Wadlin 1955 ≤1.5%, Catamaran Hull Vane 5/5 regimes (HV0 3/5: −13.6%/−6.2%/−5.1% at Fn 0.46/0.72/0.78), C¹ @grad 2-DOF transom+ITTC-78 &amp; tunnel spacing (4.29×10⁻⁸ FD), 3-surface 35 kt VLM @grad (−22.8% drag), B-spline hull @grad (−17.8% R_T), and CAD → 2-DOF VLM foiling STEP (−52.9% R_T).</p>
     <div class="rc-solvers"><span>froude</span><span>hullwave</span><span>hullwave VLM</span><span>hullwave_grad</span><span>hull_cad (.lamp)</span></div>
     <div class="bar" aria-hidden="true"><i class="bp" style="width:81.3%"></i><i class="ba" style="width:12.5%"></i><i class="bm" style="width:3.1%"></i><i class="bi" style="width:3.1%"></i></div>
     <div class="rc-foot">
@@ -109,15 +109,15 @@
   <a class="rung-card" href="validation/seakeeping.html">
     <div class="rc-top">
       <span class="rc-num">Rung 5</span>
-      <span class="rc-meta">37 checks &middot; 8 charts &middot; 3 videos</span>
+      <span class="rc-meta">38 checks &middot; 8 charts &middot; 3 videos</span>
     </div>
     <h3>A free vessel in waves</h3>
     <p class="rc-q">How far does a ship heave, pitch and roll in real seas, and how quickly does the rolling die out?</p>
-    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/3 added drag ≤8.6%, 3/4 pitch ≤8.3%), Menter 2003 k-ω SST closure (60 s JONSWAP H_s 99.6%, ~90× cleaner ν_t,fs than SA), rectilinear stretched k-ω SST + MYC-PLIC (SIMMAN 2008 DTMB 5415 static drift upgraded 2/10 → 5/10 at identical 207k cells with Fn=0.41 FY −4.5% &amp; MZ −11.8% and Fn=0.28 FX +11.8%, Series 62 deep-water h=6.01 m, 0.0 uniform-limit parity), high-speed CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (Hummingbird &amp; USNA N15 U=10–15 m/s, 0 clip hits, |dVol|≤0.5%), Hulme 1982 hemisphere radiation (14/14 gates), @grad Kato/Ikeda+BK roll damping (DTMB 5512 Fr=0.069 BK−BH +0.5%, ACE roll_rms −15.0%, DSYHS ranking), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), hullwave 6-wavelength σ_aw / JONSWAP / tandem-foiling seas, plus .lamp 6-DOF STF strip theory with @grad (179.9× GPU polar speedup, S-175 MGF &amp; Ochi slamming).</p>
+    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/3 added drag ≤8.6%, 3/4 pitch ≤8.3%), Menter 2003 k-ω SST closure (60 s JONSWAP H_s 99.6%, ~90× cleaner ν_t,fs than SA), rectilinear stretched k-ω SST + MYC-PLIC (SIMMAN 2008 DTMB 5415 static drift upgraded 2/10 → 5/10 at identical 207k cells with Fn=0.41 FY −4.5% &amp; MZ −11.8% and Fn=0.28 FX +11.8%, Series 62 deep-water h=6.01 m, 0.0 uniform-limit parity), high-speed CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (Hummingbird &amp; USNA N15 U=10–15 m/s, 0 clip hits, |dVol|≤0.5%), Hulme 1982 hemisphere radiation (14/14 gates), @grad Kato/Ikeda+BK roll damping (DTMB 5512 Fr=0.069 BK−BH +0.5%, ACE roll_rms −15.0%, DSYHS ranking), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), hullwave 6-wavelength σ_aw / JONSWAP / tandem-foiling / NPL 4b catamaran 6-DOF head &amp; oblique 135° seas (Test 8.10, GM_T 1.244 m, 100% WLS), plus .lamp 6-DOF STF strip theory with @grad (179.9× GPU polar speedup, S-175 MGF &amp; Ochi slamming).</p>
     <div class="rc-solvers"><span>seakeeping</span><span>seakeeping_ad</span><span>seakeeping_strip (.lamp)</span><span>hullwave 6-DOF</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:51.4%"></i><i class="ba" style="width:29.7%"></i><i class="bm" style="width:10.8%"></i><i class="bi" style="width:8.1%"></i></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:50.0%"></i><i class="ba" style="width:28.9%"></i><i class="bm" style="width:10.5%"></i><i class="bi" style="width:10.5%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 19 pass</span><span class="ta">◐ 11 partial</span><span class="tm">✕ 4 miss</span><span>• 3 other</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 19 pass</span><span class="ta">◐ 11 partial</span><span class="tm">✕ 4 miss</span><span>• 4 other</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>

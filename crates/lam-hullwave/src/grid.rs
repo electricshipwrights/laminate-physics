@@ -1241,13 +1241,19 @@ impl BrickBuffersF64 {
             brick.pool.iter().map(|&v| v as f64).collect()
         };
         let coarse_f64: Vec<f64> = brick.coarse.iter().map(|&v| v as f64).collect();
-        let pool = rt.buffer_from_slice(&pool_f64).map_err(|e| e.to_string())?;
-        let slots = rt
-            .buffer_from_slice(&brick.slots)
-            .map_err(|e| e.to_string())?;
-        let coarse = rt
-            .buffer_from_slice(&coarse_f64)
-            .map_err(|e| e.to_string())?;
+        Self::from_slices(rt, m, &pool_f64, &brick.slots, &coarse_f64)
+    }
+
+    pub fn from_slices(
+        rt: &Runtime,
+        m: &lam_artifacts::SdfBrickMeta,
+        pool_f64: &[f64],
+        slots_i32: &[i32],
+        coarse_f64: &[f64],
+    ) -> Result<Self, String> {
+        let pool = rt.buffer_from_slice(pool_f64).map_err(|e| e.to_string())?;
+        let slots = rt.buffer_from_slice(slots_i32).map_err(|e| e.to_string())?;
+        let coarse = rt.buffer_from_slice(coarse_f64).map_err(|e| e.to_string())?;
 
         let dims0 = g0::SdfTwoLevelDims {
             nx: m.dims[0] as i32,
