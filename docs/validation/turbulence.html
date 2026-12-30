@@ -9,34 +9,33 @@
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="../index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="../index.html">Home</a>
-      <a href="../solvers.html">Solver Feature Matrix</a>
-      <a href="../validation.html" class="active" aria-current="page">Validation</a>
-      <a href="../hummingbird.html">Hummingbird CFD</a>
-      <a href="../sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="../index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="../index.html">Overview</a>
+      <a href="../lamx.html">CLI &amp; Workflows</a>
+      <a href="../solvers.html">Capabilities</a>
+      <a href="../validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="../hydro-architecture.html">Architecture</a>
-      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
+<nav class="rung-bar" aria-label="Evidence dossiers">
   <div class="rung-bar-inner">
-    <a href="../validation.html">Overview</a>
-    <a href="floating.html">1. Floating</a>
-    <a href="waves.html">2. Waves</a>
-    <a href="turbulence.html" class="active" aria-current="page">3. Eddies</a>
-    <a href="splashes.html">4. Splashes</a>
-    <a href="seakeeping.html">5. Seakeeping</a>
-    <a href="propulsion.html">6. Propulsion</a>
+    <a href="../validation.html">V&amp;V Overview</a>
+    <a href="floating.html">Hydrostatics &amp; CAD</a>
+    <a href="waves.html">Waves &amp; Foils</a>
+    <a href="turbulence.html" class="active" aria-current="page">Single-Phase LES</a>
+    <a href="splashes.html">Two-Phase VOF</a>
+    <a href="seakeeping.html">6-DOF Seakeeping</a>
+    <a href="propulsion.html">Propulsion</a>
+    <a href="../validation.html#cross-code">Cross-Code</a>
   </div>
 </nav>
 <main>
 <section class="rung-body" id="rung3">
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 3 of 6</div><h1>Rung 3: Eddies and wing stall</h1><p class="q">Real water has friction. When does the flow over a foil tear away, and how do its tip vortices trail downstream?</p><p>At full speed the flow breaks into eddies far smaller than any affordable grid cell, so a turbulence model stands in for the ones the grid can’t see. This solver uses the lattice Boltzmann method (single-phase <code>lam_urans</code> has been moved to <code>archive/lam_urans</code>; for viscous RANS hydrofoils/hulls see <code>interfoam</code> SDF + <code>k-ω SST</code> in Rung 4).</p>
-<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / DNS / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
+<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / DNS / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#verification">Taxonomy &rarr;</a></div>
 <figure><h4>Volumetrically raymarched live GPU solve: 3D Taylor–Green vortex breakdown (Re = 1,600, Vreman LES)</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_les_tgv.mp4" type="video/mp4"></video><figcaption>Live 64³ D3Q19 Vreman LES simulation (<code>les4_d3q19_les_step</code>, t* = 2 → 14) rendered via Metal GPU 3D volume raymarching of vorticity magnitude |ω|: coherent vortex tubes roll up, stretch, shatter into fine turbulent eddies at peak dissipation (t* ≈ 9), and decay.</figcaption>
 </figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">les</a></h3><p>Large-eddy simulation: resolve the big eddies, model the small ones (Vreman or WALE). Tested on a decaying Taylor–Green vortex at Re 1,600 on 128³ cells against spectral DNS (spec <code>les_tgv</code>), plus a 3-grid (16³ &rarr; 64³) solution-verification study.</p>

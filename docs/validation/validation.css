@@ -23,13 +23,15 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 
 /* Primary site navigation bar */
-.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
-.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
-.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
-.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
-.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
-.site-switch a:hover{color:#fff}
+.site-bar{background:#070d19;border-bottom:1px solid #1e293b;padding:.55rem max(4vw,16px);font-size:.85rem}
+.site-bar-inner{max-width:1200px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
+.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none;display:inline-flex;align-items:center;gap:.5rem}
+.site-brand .brand-pill{font-size:.72rem;font-weight:600;color:#7dd3fc;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.3);padding:.08rem .48rem;border-radius:999px}
+.site-switch{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}
+.site-switch a{text-decoration:none;font-weight:600;font-size:.82rem;padding:.3rem .82rem;border-radius:999px;color:#cbd5e1}
+.site-switch a:hover{color:#fff;background:rgba(255,255,255,.07)}
 .site-switch a.active{background:#0284c7;color:#fff}
+.site-switch a.ext{color:#94a3b8;margin-left:.25rem}
 .site-bar a{color:#cbd5e1}
 .site-bar .site-brand{color:#f8fafc}
 

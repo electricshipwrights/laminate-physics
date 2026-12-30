@@ -9,34 +9,33 @@
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="../index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="../index.html">Home</a>
-      <a href="../solvers.html">Solver Feature Matrix</a>
-      <a href="../validation.html" class="active" aria-current="page">Validation</a>
-      <a href="../hummingbird.html">Hummingbird CFD</a>
-      <a href="../sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="../index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="../index.html">Overview</a>
+      <a href="../lamx.html">CLI &amp; Workflows</a>
+      <a href="../solvers.html">Capabilities</a>
+      <a href="../validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="../hydro-architecture.html">Architecture</a>
-      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
+<nav class="rung-bar" aria-label="Evidence dossiers">
   <div class="rung-bar-inner">
-    <a href="../validation.html">Overview</a>
-    <a href="floating.html">1. Floating</a>
-    <a href="waves.html" class="active" aria-current="page">2. Waves</a>
-    <a href="turbulence.html">3. Eddies</a>
-    <a href="splashes.html">4. Splashes</a>
-    <a href="seakeeping.html">5. Seakeeping</a>
-    <a href="propulsion.html">6. Propulsion</a>
+    <a href="../validation.html">V&amp;V Overview</a>
+    <a href="floating.html">Hydrostatics &amp; CAD</a>
+    <a href="waves.html" class="active" aria-current="page">Waves &amp; Foils</a>
+    <a href="turbulence.html">Single-Phase LES</a>
+    <a href="splashes.html">Two-Phase VOF</a>
+    <a href="seakeeping.html">6-DOF Seakeeping</a>
+    <a href="propulsion.html">Propulsion</a>
+    <a href="../validation.html#cross-code">Cross-Code</a>
   </div>
 </nav>
 <main>
 <section class="rung-body" id="rung2">
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 2 of 6</div><h1>Rung 2: Making waves</h1><p class="q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p><p>A moving hull keeps feeding energy into the V-shaped wave pattern behind it. These solvers ignore viscosity and compute those waves directly. That makes them fast enough for shape optimization, but they leave out friction, breaking waves and, in most cases, lift.</p>
-<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / @grad / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
+<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / @grad / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#verification">Taxonomy &rarr;</a></div>
 <figure><h4>Raymarched live GPU solve: DTMB 5415 warship nonlinear Kelvin wake at Fn = 0.41</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_hullwave_dtmb5415.mp4" type="video/mp4"></video><figcaption>Steady nonlinear free surface and dry raked transom from <code>hullwave</code> (clipped-surface WLS + active-set Anderson, −1.56 cm squat, −0.54° trim, 100% ventilated transom), raymarched directly from the two-level <a href="../sdf-brick.html">SDF brick</a> on Metal GPU (4× SSAA, Beer–Lambert ocean shading).</figcaption>
 </figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_steady.lay">hullwave</a></h3><p>Nonlinear potential flow on a surface-following grid around an <a href="../sdf-brick.html">SDF brick</a> hull, with a direct steady solver (0.2–0.4 s per speed on GPU at 40 mm), two grid wall methods (cut cells and ghost rows), and a newer GPU waterline-clipped surface quadrature with degree-3 harmonic WLS and a dry-transom boundary condition (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_surface.lay"><code>hullwave_surface.lay</code></a>) for real CAD hulls.</p>
@@ -135,7 +134,7 @@
 <figure><h4>35 kt 3-surface T-foil <code>@grad</code> co-design: twist/camber, spar-constrained chord, cavitation &amp; M7/Metal checks</h4><img src="../hydrofoil_tfoil_grad_opt.png" alt="4-panel @grad 3-surface T-foil optimization summary showing spanwise twist and camber, chord and fixed spar thickness, Brockett cavitation margin vs seawater sigma_loc, and normalized drag/M_root/M7/Metal GPU verification bars" width="1440" height="960"><figcaption><b>Top-left:</b> Spanwise washout &amp; Brockett-bucket camber (0% → 0.44%–1.41%). <b>Top-right:</b> Optimized chord at fixed physical spar thickness t(y) (strut 26.0 → 17.3 cm). <b>Bottom-left:</b> Peak suction −C<sub>p,min</sub>(y) pulled from 0.894 down onto seawater σ<sub>loc</sub> = 0.626. <b>Bottom-right:</b> Normalized performance across <code>@grad</code> (−22.8% D<sub>tot</sub>, −15.2% M<sub>root</sub>), unsteady M7 VLM (−16.5% D<sub>i</sub>), and live Metal GPU nonlinear free-surface (−20.0% D<sub>inv</sub>) at locked lift.</figcaption>
 </figure></div>
 <div class="figs">
-<figure><h4>Live Metal GPU raymarched CAD: <code>@grad</code>-optimized fair variational B-spline hull (&minus;17.8% R<sub>T</sub>, &minus;46.6% R<sub>w</sub>)</h4><video autoplay loop muted playsinline controls preload="metadata" poster="../hull_vbs_grad_opt_preview.png" width="640" height="360"><source src="../video_hull_vbs_grad_opt.mp4" type="video/mp4"></video><figcaption>C<sup>2</sup> fair bicubic B-spline hull (+x bow, &minus;x transom) optimized end-to-end through <code>hull_cad.lamp</code> &rarr; <code>hullwave_grad_2dof.lay</code> at fixed 27.61 kg displacement (Fn = 0.30, GM<sub>T</sub> = 31.4 mm, 10 mm two-level direct B-spline GPU SDF brick raymarched at 4&times; SSAA, 17.2 ms/frame). CAD exports: <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_baseline.step">Baseline STEP</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_final.step">Optimized STEP</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_final.stl">Watertight STL</a>.</figcaption>
+<figure><h4>Live Metal GPU raymarched CAD: <code>@grad</code>-optimized fair variational B-spline hull (&minus;17.8% R<sub>T</sub>, &minus;46.6% R<sub>w</sub>)</h4><video autoplay loop muted playsinline controls preload="metadata" poster="../hull_vbs_grad_opt_preview.png" width="640" height="360"><source src="../video_hull_vbs_grad_opt.mp4" type="video/mp4"></video><figcaption>C<sup>2</sup> fair bicubic B-spline hull (+x bow, &minus;x transom) optimized end-to-end through <code>hull_cad.lay</code> &rarr; <code>hullwave_grad_2dof.lay</code> at fixed 27.61 kg displacement (Fn = 0.30, GM<sub>T</sub> = 31.4 mm, 10 mm two-level direct B-spline GPU SDF brick raymarched at 4&times; SSAA, 17.2 ms/frame). CAD exports: <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_baseline.step">Baseline STEP</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_final.step">Optimized STEP</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/cad/hull_vbs_grad_opt_final.stl">Watertight STL</a>.</figcaption>
 </figure>
 <figure><h4>Closed-loop <code>@grad</code> variational B-spline hull optimization: convergence, planform, body plan &amp; profile</h4><img src="../hull_vbs_grad_opt.svg" alt="4-panel @grad variational B-spline hull optimization showing fixed-displacement drag convergence, baseline vs optimized equilibrium waterline planform, body plan sections, and keel/sheer profiles" width="1200" height="740"><figcaption><b>Top-left:</b> Fixed-displacement R<sub>T</sub> (&minus;17.8%) &amp; 2-DOF wave drag R<sub>w</sub> (&minus;46.6%) over 14 exact 4-stage <code>@grad</code> BFGS steps (independent steady 2-DOF confirms &minus;17.4% R<sub>T</sub> / &minus;41.6% R<sub>w</sub>). <b>Top-right &amp; Bottom:</b> Finer bow entrance &amp; stern run with fuller midship bilge (GM<sub>T</sub> 18.8 &rarr; 31.4 mm) staying strictly inside the C<sup>2</sup> B-spline manifold (0.0 mm STEP seam).</figcaption>
 </figure></div>

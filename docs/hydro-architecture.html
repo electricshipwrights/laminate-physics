@@ -56,13 +56,16 @@
 
   /* Site bar */
   .site-bar {
-    background: #050b16;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: #070d19;
     border-bottom: 1px solid #1e293b;
-    padding: 0.5rem max(4vw, 16px);
-    font-size: 0.84rem;
+    padding: 0.55rem max(4vw, 16px);
+    font-size: 0.85rem;
   }
   .site-bar-inner {
-    max-width: 1280px;
+    max-width: 1200px;
     margin: 0 auto;
     display: flex;
     justify-content: space-between;
@@ -79,35 +82,33 @@
     align-items: center;
     gap: 0.5rem;
   }
-  .site-brand .tag {
+  .site-brand .brand-pill {
     font-size: 0.72rem;
     font-weight: 600;
     color: #7dd3fc;
     background: rgba(56, 189, 248, 0.14);
-    border: 1px solid rgba(56, 189, 248, 0.28);
-    padding: 0.1rem 0.48rem;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    padding: 0.08rem 0.48rem;
     border-radius: 999px;
   }
   .site-switch {
-    display: inline-flex;
+    display: flex;
     flex-wrap: wrap;
-    gap: 0.3rem;
-    background: rgba(30, 41, 59, 0.75);
-    padding: 0.22rem;
-    border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.2);
+    align-items: center;
+    gap: 0.25rem;
   }
   .site-switch a {
     text-decoration: none;
     font-weight: 600;
-    font-size: 0.8rem;
-    padding: 0.26rem 0.78rem;
+    font-size: 0.82rem;
+    padding: 0.3rem 0.82rem;
     border-radius: 999px;
     color: #cbd5e1;
-    transition: background 0.15s ease, color 0.15s ease;
+    transition: background 0.14s ease, color 0.14s ease;
   }
-  .site-switch a:hover { color: #ffffff; }
-  .site-switch a.active { background: var(--accent); color: #ffffff; }
+  .site-switch a:hover { color: #ffffff; background: rgba(255, 255, 255, 0.07); }
+  .site-switch a.active { background: #0284c7; color: #ffffff; }
+  .site-switch a.ext { color: #94a3b8; margin-left: 0.25rem; }
 
   /* Header */
   .hero {
@@ -364,17 +365,15 @@
   <div class="site-bar-inner">
     <a class="site-brand" href="index.html">
       Laminate Physics
-      <span class="tag">Architecture</span>
+      <span class="brand-pill">lamx</span>
     </a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="index.html">Home</a>
-      <a href="solvers.html">Solver Feature Matrix</a>
-      <a href="validation.html">Validation</a>
-      <a href="hummingbird.html">Hummingbird CFD</a>
-      <a href="sdf-brick.html">SDF Bricks</a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="validation.html">V&amp;V</a>
       <a href="hydro-architecture.html" class="active" aria-current="page">Architecture</a>
-      <a href="lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
@@ -1190,7 +1189,7 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Zero-translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> field projector, <code>yaw180</code> &amp; <code>tare_static</code> steady solver extensions, Stage-2 Hybrid warm-start runner, and Bazel unit test suite</td>
-            <td>26/26 CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync (62 Laminate source files, 29 kernel corpora, 16 <code>scripts/test_*.py</code> suites) &amp; 26 <code>.lamp</code> guides (243 kernels) PASS</td>
+            <td>CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync &amp; verification coverage PASS</td>
           </tr>
           <tr>
             <td><strong>Headless Render</strong></td>
@@ -1210,8 +1209,8 @@
             <td><strong>Rust <code>@grad</code> &amp; Validate</strong></td>
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/257">#257</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
-            <td>Native Rust <code>hullwave.opt</code> &amp; <code>seakeeping.fsi_opt</code> <code>@grad</code> optimization commands/workflow ops and expanded <code>crates/lam-validate</code> suites (41 ops, 7 validate suites)</td>
-            <td><code>lamx validate all --tier fast</code> &amp; FD checks passing across all 7 native Rust validation suites</td>
+            <td>Native Rust <code>hullwave.opt</code> &amp; <code>hullwave.seakeeping</code> <code>@grad</code> optimization commands/workflow ops and expanded <code>crates/lam-validate</code> suites (40 ops, 11 native Rust validate suites)</td>
+            <td><code>lamx validate all --tier fast</code> &amp; FD checks passing across all 11 native Rust validation suites</td>
           </tr>
           <tr>
             <td><strong>V&amp;V Hierarchy &amp; Gates</strong></td>

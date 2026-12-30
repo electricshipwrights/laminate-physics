@@ -9,34 +9,33 @@
 <body>
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="../index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="../index.html">Home</a>
-      <a href="../solvers.html">Solver Feature Matrix</a>
-      <a href="../validation.html" class="active" aria-current="page">Validation</a>
-      <a href="../hummingbird.html">Hummingbird CFD</a>
-      <a href="../sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="../index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="../index.html">Overview</a>
+      <a href="../lamx.html">CLI &amp; Workflows</a>
+      <a href="../solvers.html">Capabilities</a>
+      <a href="../validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="../hydro-architecture.html">Architecture</a>
-      <a href="../lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
+<nav class="rung-bar" aria-label="Evidence dossiers">
   <div class="rung-bar-inner">
-    <a href="../validation.html">Overview</a>
-    <a href="floating.html">1. Floating</a>
-    <a href="waves.html">2. Waves</a>
-    <a href="turbulence.html">3. Eddies</a>
-    <a href="splashes.html" class="active" aria-current="page">4. Splashes</a>
-    <a href="seakeeping.html">5. Seakeeping</a>
-    <a href="propulsion.html">6. Propulsion</a>
+    <a href="../validation.html">V&amp;V Overview</a>
+    <a href="floating.html">Hydrostatics &amp; CAD</a>
+    <a href="waves.html">Waves &amp; Foils</a>
+    <a href="turbulence.html">Single-Phase LES</a>
+    <a href="splashes.html" class="active" aria-current="page">Two-Phase VOF</a>
+    <a href="seakeeping.html">6-DOF Seakeeping</a>
+    <a href="propulsion.html">Propulsion</a>
+    <a href="../validation.html#cross-code">Cross-Code</a>
   </div>
 </nav>
 <main>
 <section class="rung-body" id="rung4">
 <div class="eyebrow">Verification &amp; Empirical Validation &middot; Rung 4 of 6</div><h1>Rung 4: Water, air and splashes</h1><p class="q">What happens when a wall of water hits a deck box, or a foil runs so shallow that the wave above it breaks?</p><p>Water is about 830 times denser than air, and the boundary between them must stay sharp while it folds and splashes. Water also barely compresses, so a push anywhere is felt across the whole tank, and every step has to solve for pressure everywhere.</p>
-<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / cross-code / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#how">Taxonomy &rarr;</a></div>
+<div class="vv-legend" role="note" aria-label="Verification and validation taxonomy"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / cross-code / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> Grid / temporal / GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD)</span><a href="../validation.html#verification">Taxonomy &rarr;</a></div>
 <figure><h4>Raymarched live GPU solve: MARIN SPHERIC Test 2 3D dam-break (Vreman LES, 112×40×46)</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_interfoam_dambreak.mp4" type="video/mp4"></video><figcaption>Live 3D two-phase VOF <code>interfoam</code> (Vreman LES, 2.9 cm grid, t = 0.00 → 1.44 s), raymarched directly from the 3D α = 0.5 water isosurface on Metal GPU (4× SSAA, Beer–Lambert refraction): the collapsing bore slams into the orange deck box and throws a 3D splash up the back wall.</figcaption>
 </figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_vof/vof3d.lay">vof</a></h3><p>The interface-tracking scheme on its own: a sphere is stretched by a swirling 3D flow and reversed to test exact recovery (LeVeque 1996, spec <code>vof_swirl</code>) on 128³ cells, comparing 3D Geometric MYC-PLIC against 3× CICSAM and 1st-order upwind.</p>

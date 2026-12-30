@@ -3,162 +3,567 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Laminate Physics — Validation</title>
-<link rel="stylesheet" href="validation/validation.css">
+<title>Verification &amp; Validation — Laminate Physics (lamx)</title>
+<link rel="stylesheet" href="site.css">
+<style>
+  .tier-stack {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 16px 0 20px;
+  }
+  @media (max-width: 960px) { .tier-stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  @media (max-width: 560px) { .tier-stack { grid-template-columns: minmax(0, 1fr); } }
+  .tier-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 14px 16px;
+  }
+  .tier-card .t-num { font: 700 11.5px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-ink); }
+  .tier-card h3 { margin: 6px 0 4px; font-size: 16px; }
+  .tier-card .t-score { font: 700 22px/1.15 var(--sans); font-variant-numeric: tabular-nums; margin: 8px 0 4px; }
+  .tier-card p { font-size: 13.5px; color: var(--mut); margin: 0; max-width: none; }
+  .tier-card.gap { border-style: dashed; border-color: var(--warn-bd); }
+
+  .dossier-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .d-badges { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 10px; }
+  .d-tallies { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12.5px; color: var(--mut); margin-top: 6px; }
+  .d-tallies .tp { color: var(--ok-fg); font-weight: 600; }
+  .d-tallies .ta { color: var(--warn-fg); font-weight: 600; }
+  .d-tallies .tm { color: var(--bad-fg); font-weight: 600; }
+  .gap-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 14px; margin-top: 16px; }
+</style>
 <script>
-// Preserve backward compatibility with old single-page anchors (#rung1..#rung5, #propulsion)
+// Preserve backward compatibility with old single-page validation anchors
 (function(){
-  var m = {'#rung1':'validation/floating.html','#rung2':'validation/waves.html','#rung3':'validation/turbulence.html','#rung4':'validation/splashes.html','#rung5':'validation/seakeeping.html','#rung6':'validation/propulsion.html','#propulsion':'validation/propulsion.html'};
+  var m = {
+    '#rung1':'validation/floating.html',
+    '#rung2':'validation/waves.html',
+    '#rung3':'validation/turbulence.html',
+    '#rung4':'validation/splashes.html',
+    '#rung5':'validation/seakeeping.html',
+    '#rung6':'validation/propulsion.html',
+    '#propulsion':'validation/propulsion.html'
+  };
   if (m[location.hash]) location.replace(m[location.hash]);
 })();
 </script>
 </head>
 <body>
+
 <div class="site-bar">
   <div class="site-bar-inner">
-    <a class="site-brand" href="index.html">Laminate Physics</a>
-    <nav class="site-switch" aria-label="Site">
-      <a href="index.html">Home</a>
-      <a href="solvers.html">Solver Feature Matrix</a>
-      <a href="validation.html" class="active" aria-current="page">Validation</a>
-      <a href="hummingbird.html">Hummingbird CFD</a>
-      <a href="sdf-brick.html">SDF Bricks</a>
+    <a class="site-brand" href="index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
-      <a href="lamx.html">Rust CLI &amp; Workflows</a>
-      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
   </div>
 </div>
-<nav class="rung-bar" aria-label="Validation rungs">
-  <div class="rung-bar-inner">
-    <a href="validation.html" class="active" aria-current="page">Overview</a>
-    <a href="validation/floating.html">1. Floating</a>
-    <a href="validation/waves.html">2. Waves</a>
-    <a href="validation/turbulence.html">3. Eddies</a>
-    <a href="validation/splashes.html">4. Splashes</a>
-    <a href="validation/seakeeping.html">5. Seakeeping</a>
-    <a href="validation/propulsion.html">6. Propulsion</a>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">ASME V&amp;V 20 &middot; Oberkampf &amp; Trucano (2002)</div>
+    <h1>Verification &amp; Validation</h1>
+    <p class="lead">Total error against physical reality decomposes as <code>&Delta; = E<sub>1</sub> + E<sub>2</sub> + E<sub>3</sub> + E<sub>4</sub></code>. Laminate Physics strictly separates <strong>Verification</strong> (<em>solving the equations right</em>: analytical solutions, MMS, DNS, 3-grid GCI, cross-code checks) from <strong>Empirical Validation</strong> (<em>solving the right equations</em>: physical experiments only, split into held-out blind validation vs. calibration/dev).</p>
+    <div class="stat-row">
+      <div class="stat"><b>97 / 107 &middot; 23 / 23</b><span>Analytic/DNS code checks &amp; 3-grid Roache GCI solution checks</span></div>
+      <div class="stat"><b>263 / 265 kernels</b><span>Covered in SQE specs (7 frozen strong-sense benchmarks)</span></div>
+      <div class="stat"><b>92 / 178 blind EFD</b><span>Held-out frozen-parameter empirical targets met (22 datasets)</span></div>
+      <div class="stat"><b>Mean V = 0.784</b><span>Continuous Eq. (16) metric across 406 empirical checks (220/384 met)</span></div>
+    </div>
+    <nav class="hero-links" aria-label="Sections">
+      <a href="#verification">1. Verification (E<sub>3</sub>, E<sub>4</sub>)</a>
+      <a href="#empirical">2. Empirical 4-Tier Pyramids</a>
+      <a href="#blind">3. Blind vs. Calibration</a>
+      <a href="#specificity">4. Specificity (L<sub>1</sub>&ndash;L<sub>5</sub>) &amp; UQ</a>
+      <a href="#gaps">5. Ranked PIRT Gaps</a>
+      <a href="#dossiers">6. Interactive Evidence Dossiers</a>
+      <a href="#run-vv">7. Run via lamx</a>
+    </nav>
   </div>
-</nav>
+</header>
+
 <main>
-<div class="eyebrow">Verification &amp; Empirical Validation</div>
-<h1>What each solver has been tested against</h1>
-<p class="lead">Marine simulation gets harder in six rungs, from a hull floating still to a self-propelled ship moving freely in waves. Pick a rung below to inspect every benchmark table, live GPU simulation, interactive comparison chart, and where each solver still falls short.</p>
 
-<div class="rung-grid">
-  <a class="rung-card" href="validation/floating.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 1</span>
-      <span class="rc-meta">9 checks &middot; 2 charts &middot; 2 videos</span>
-    </div>
-    <h3>Floating and tipping</h3>
-    <p class="rc-q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p>
-    <p class="rc-sum">Closed-mesh hydrostatics match exact Scribanti righting arms to machine precision and published hull tables within target (0.01%–3.0%, most &lt;1%). Also covers variational B-spline hull CAD, direct GPU SDF baking, AP214 STEP export, and <code>@grad</code> bilge-keel roll-damping co-design.</p>
-    <div class="rc-solvers"><span>hydro</span><span>hull_cad (.lamp)</span><span>hull_roll_opt</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:100.0%"></i><i class="ba" style="width:0.0%"></i><i class="bm" style="width:0.0%"></i><i class="bi" style="width:0.0%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 9 pass</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-  <a class="rung-card" href="validation/waves.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 2</span>
-      <span class="rc-meta">33 checks &middot; 7 charts &middot; 3 videos</span>
-    </div>
-    <h3>Making waves</h3>
-    <p class="rc-q">Even in water with no friction, a moving boat feels drag. Why, and how can the hull’s shape cancel some of it?</p>
-    <p class="rc-sum">Nonlinear potential-flow resistance meets the 15% tank target across NPL 4b monohulls (9/9) and catamarans (20/20), R/V Athena (10/10), Series 60, DTMB 5415, and Kajitani Wigley. Also covers VLM hydrofoils, MMS/GCI verification, and closed-loop <code>@grad</code> hull and foil shape optimization.</p>
-    <div class="rc-solvers"><span>hullwave</span><span>hullwave VLM</span><span>hullwave_grad</span><span>hull_cad (.lamp)</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:81.8%"></i><i class="ba" style="width:12.1%"></i><i class="bm" style="width:3.0%"></i><i class="bi" style="width:3.0%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 27 pass</span><span class="ta">◐ 4 partial</span><span class="tm">✕ 1 miss</span><span>• 1 other</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-  <a class="rung-card" href="validation/turbulence.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 3</span>
-      <span class="rc-meta">6 checks &middot; 2 charts &middot; 1 video</span>
-    </div>
-    <h3>Eddies and wing stall</h3>
-    <p class="rc-q">Real water has friction. When does the flow over a foil tear away, and how do its tip vortices trail downstream?</p>
-    <p class="rc-sum">128³ Taylor–Green vortex decay matches spectral DNS energy within 1.4% and peak dissipation within 8.8%, backed by 3-grid GCI verification. Smooth-hull SDF foil drag is positive, while full wind-tunnel polar validation remains open.</p>
-    <div class="rc-solvers"><span>les</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:50.0%"></i><i class="ba" style="width:0.0%"></i><i class="bm" style="width:16.7%"></i><i class="bi" style="width:33.3%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 3 pass</span><span class="tm">✕ 1 miss</span><span>• 2 other</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-  <a class="rung-card" href="validation/splashes.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 4</span>
-      <span class="rc-meta">29 checks &middot; 5 charts &middot; 1 video</span>
-    </div>
-    <h3>Water, air and splashes</h3>
-    <p class="rc-q">What happens when a wall of water hits a deck box, or a foil runs so shallow that the wave above it breaks?</p>
-    <p class="rc-sum">3D MYC-PLIC cuts vortex-reversal error to 0.41% and Stokes wave damping 4.2×, while stretched GCIBM meets target accuracy across DARPA SUBOFF (9/9), Glasgow SWATH (16/16), 12 transom ship cases (42/48 across SA/LES/SST/SST+PLIC), and 3D AMC hydrofoils (8/9 lift/moment/drag with <code>k-ω SST</code>). Slow bluff hulls and MARIN box sensitivity remain partial.</p>
-    <div class="rc-solvers"><span>vof</span><span>interfoam (block)</span><span>interfoam (SDF)</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:62.1%"></i><i class="ba" style="width:27.6%"></i><i class="bm" style="width:10.3%"></i><i class="bi" style="width:0.0%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 18 pass</span><span class="ta">◐ 8 partial</span><span class="tm">✕ 3 miss</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-  <a class="rung-card" href="validation/seakeeping.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 5</span>
-      <span class="rc-meta">36 checks &middot; 8 charts &middot; 3 videos</span>
-    </div>
-    <h3>A free vessel in waves</h3>
-    <p class="rc-q">How far does a ship heave, pitch and roll in real seas, and how quickly does the rolling die out?</p>
-    <p class="rc-sum">6-DOF VOF meets 10/11 Journée Wigley IV targets, 8/10 Fridsma planing checks, and preserves 99.6% irregular wave height over 60 s with <code>k-ω SST</code>. Also covers Hulme radiation (14/14), DTMB roll decay &amp; drift, 6-DOF <code>hullwave</code>, and <code>@grad</code> STF strip theory.</p>
-    <div class="rc-solvers"><span>seakeeping</span><span>hullwave_grad_td</span><span>seakeeping_strip (.lamp)</span><span>hullwave 6-DOF</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:55.6%"></i><i class="ba" style="width:30.6%"></i><i class="bm" style="width:5.6%"></i><i class="bi" style="width:8.3%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 20 pass</span><span class="ta">◐ 11 partial</span><span class="tm">✕ 2 miss</span><span>• 3 other</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-  <a class="rung-card" href="validation/propulsion.html">
-    <div class="rc-top">
-      <span class="rc-num">Rung 6</span>
-      <span class="rc-meta">8 checks &middot; 6 charts &middot; 2 videos</span>
-    </div>
-    <h3>Propellers &amp; self-propulsion</h3>
-    <p class="rc-q">Can the same solvers drive a boat under its own propeller thrust, resolve rotating 3D blades directly — and optimize them with @grad?</p>
-    <p class="rc-sum">Validates self-propelled JBC thrust deduction (1 − t within 2.1%), rotating 5-blade PPTC VP1304 open-water VLM, and constrained <code>@grad</code> blade optimization (+3.1 to +3.5 pts efficiency, −4.5% delivered power) exported to AP214 STEP and cross-checked in unsteady VLM.</p>
-    <div class="rc-solvers"><span>seakeeping + FPP</span><span>hullwave M7 VLM</span><span>prop_vlm_grad</span><span>prop_cad</span><span>sdf_mesh_bake</span><span>self_propulsion</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:87.5%"></i><i class="ba" style="width:12.5%"></i><i class="bm" style="width:0.0%"></i><i class="bi" style="width:0.0%"></i></div>
-    <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 7 pass</span><span class="ta">◐ 1 partial</span></div>
-      <span class="rc-go">Inspect &rarr;</span>
-    </div>
-  </a>
-</div>
+<!-- PILLAR I: VERIFICATION -->
+<section class="band" id="verification">
+  <div class="wrap">
+    <div class="section-eyebrow">Pillar I &middot; Solving the Equations Right (E<sub>3</sub>, E<sub>4</sub>)</div>
+    <h2>Code, Solution &amp; Cross-Code Verification</h2>
+    <p>Verification bounds discrete formulation, code, and numerical discretization errors (<code>E<sub>3</sub></code>, <code>E<sub>4</sub></code>) without claiming physical model accuracy. Cross-code comparisons (OpenFOAM v2512, Ventus, Capytaine, strip theory) check implementation consistency and are counted strictly here, never as empirical validation.</p>
 
-<section id="how"><h2>How to read this</h2>
-<div class="vv-legend" role="note" aria-label="Verification and validation badge legend"><span class="vl-item"><span class="vv vv-code">Code Verif.</span> Exact / MMS / DNS / @grad / cross-code / parity</span><span class="vl-item"><span class="vv vv-sol">Solution Verif.</span> 3-grid convergence / temporal / Roache GCI E<sub>4</sub></span><span class="vl-item"><span class="vv vv-emp">Empirical Val.</span> Physical experiment (EFD) only</span></div>
-<p>Every benchmark on these six pages was run against <code>main</code> across 36 archived towing-tank, tunnel, and semi-analytic datasets (61 preserved raw source archives in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md"><code>validation/sources/</code></a>). Raymarched videos are rendered directly from live Metal GPU simulations using <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay"><code>sdf_raymarch.lay</code></a>. “Meets 2 of 6” counts individual speeds, spacings, or measures that hit the target.</p>
-<p><strong>Targets vs. regression gates:</strong> Targets are accuracy goals, not descriptions of current behavior; those marked * were added after results were measured, reusing standard targets for the same physical quantity wherever possible. Script-level tolerances and rationales live in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/baselines.json"><code>baselines.json</code></a>.</p>
-<p><strong>Verification vs. empirical validation:</strong> Agreement with an exact solution or another CFD code proves the equations are solved right; only agreement with a physical experiment tests whether they are the right equations for a real boat. Following Oberkampf &amp; Trucano (2002), every row is tagged into <strong>Code Verification</strong>, <strong>Solution Verification</strong> (grid/timestep convergence and Roache GCI bounds <code>E<sub>4</sub></code>), or <strong>Empirical Validation</strong> (physical measurements only).</p>
-<div class="note"><strong>Formal V&amp;V &amp; Native Rust Runners</strong>
-  <ul style="margin:6px 0 0 18px;padding:0">
-    <li><strong>MMS &amp; Consistency (A2):</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_mms_and_consistency.py"><code>validate_mms_and_consistency.py</code></a> (40/40 targets) verifies observed convergence orders, reflection symmetry, domain truncation, and GCIBM buoyancy consistency.</li>
-    <li><strong>Solution Verification (A3):</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_solution_verification.py"><code>validate_solution_verification.py</code></a> (21/21 targets) measures 3-grid observed order, Roache GCI <code>E<sub>4</sub></code>, and solver/timestep sensitivity across all major solvers.</li>
-    <li><strong>SQE Coverage &amp; Frozen Specs (A4):</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/bazel/check_verification_coverage.py"><code>check_verification_coverage.py</code></a> audits 263/265 active kernels, 54/56 <code>@grad</code> targets, and 7 frozen strong-sense specs in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a>.</li>
-    <li><strong>Native Rust Runner:</strong> <code>lamx validate</code> executes 11 ported suites natively in Rust, selectable in <code>scorecard.py --runner rust|auto</code>.</li>
-  </ul>
-</div>
-<p style="margin-top:14px"><strong>How the scorecard tracks rigor beyond pass/fail:</strong></p>
-<ul style="margin:0 0 14px 20px;padding:0;max-width:74ch">
-  <li><strong>4-tier Validation Pyramids &amp; PIRTs:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> maps all 36 datasets from Unit Problems (Tier 1) up to Complete Systems (Tier 4) across multihulls, monohulls, and self-propelled ships, exposing top remaining modeling gaps.</li>
-  <li><strong>Calibration vs. blind validation:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> separates held-out <em>blind validation</em> datasets (never used to tune constants) from <em>calibration / dev</em> datasets.</li>
-  <li><strong>Measurement specificity (<code>L1</code>–<code>L5</code>):</strong> Checks are tagged from global forces (<code>L1</code>) and drag splits (<code>L2</code>) down to hull wave profiles (<code>L3</code>), local skin friction (<code>L4</code>), and wake velocity planes (<code>L5</code>).</li>
-  <li><strong>Uncertainty (<code>E<sub>1</sub></code>) &amp; continuous metric (<code>V &isin; [0, 1]</code>):</strong> Eleven flagship datasets carry 95% experimental uncertainty whiskers on the charts, paired with ASME V&amp;V 20 combined uncertainty (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/vv_uq_ensemble.py"><code>vv_uq_ensemble.py</code></a>) and continuous validation scores (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/vv_metrics.py"><code>vv_metrics.py</code></a>) tracked in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a>.</li>
-</ul>
-<p><strong>Further reading:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md">Automated scorecard</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/README.md">Running the suites</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/CATALOG.md">Literature catalog</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/LITERATURE_VALIDATION_REPORT.md">Multi-solver report</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/HYDROFOIL_VALIDATION_REPORT.md">Hydrofoil report</a> &middot; <a href="hummingbird.html">Hummingbird CFD</a> &middot; <a href="solvers.html">Solver matrix</a>.</p></section>
+    <div class="three" style="margin-top: 16px;">
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-gpu">Code Verif. &middot; E<sub>3</sub></span></div>
+        <h3>Exact, MMS, DNS &amp; <code>@grad</code></h3>
+        <p><strong>97 / 107</strong> analytic &amp; DNS checks met, <strong>40 / 40</strong> MMS &amp; consistency gates (<code>mms_consistency</code>), <strong>54 / 56</strong> <code>@grad</code> CI FD/VJP checks, and <strong>263 / 265</strong> active kernels audited on every PR by <code>check_verification_coverage.py</code>.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-sol">Solution Verif. &middot; E<sub>4</sub></span></div>
+        <h3>3-Grid Convergence &amp; Roache GCI</h3>
+        <p><strong>23 / 23</strong> formal convergence targets met (<code>solution_verification</code> 21/21, Mean V = 0.984; <code>sdf_grid</code>), measuring observed order <code>p&#771;</code>, deterministic Roache GCI <code>E<sub>4</sub></code>, and iterative/timestep sensitivity.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-gpu">Cross-Code &middot; E<sub>3</sub></span></div>
+        <h3>OpenFOAM, Ventus &amp; Capytaine</h3>
+        <p><strong>28 / 42</strong> cross-code targets met, anchored by the <a href="#cross-code"><strong>Hummingbird (NACRA F18) OpenFOAM v2512 &amp; Ventus Campaign</strong></a> (calm drag within &minus;1.2%..&minus;1.9%, 8-case wave sweep in ~46 s on Metal GPU).</p>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="margin-top: 22px;">
+      <table class="stack">
+        <thead>
+          <tr>
+            <th>Canonical Mode (<code>lamx</code>)</th>
+            <th class="num">Analytic / DNS (Code)</th>
+            <th class="num">Cross-Code (Code)</th>
+            <th class="num">3-Grid Convergence (Solution)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">&mdash;</td><td class="num">3 / 3</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">20 / 20</td><td class="num">6 / 6</td><td class="num">6 / 6</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">4 / 4</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">5 / 5</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>VOF Interface Advection</strong> (<code>lam_vof</code> testbed)</td><td class="num">3 / 3</td><td class="num">&mdash;</td><td class="num">1 / 1</td></tr>
+          <tr><td><strong>Single-Phase LES</strong> (<code>lamx les</code>)</td><td class="num">4 / 6</td><td class="num">&mdash;</td><td class="num">4 / 4</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">52 / 59</td><td class="num">6 / 6</td><td class="num">6 / 6</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">9 / 10</td><td class="num">13 / 27</td><td class="num">6 / 6</td></tr>
+          <tr><td><strong>All Verification</strong></td><td class="num"><strong>97 / 107</strong></td><td class="num"><strong>28 / 42</strong></td><td class="num"><strong>23 / 23</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="cross-code" style="margin-top: 28px; scroll-margin-top: 72px;">Cross-code verification spotlight: Hummingbird (NACRA F18) vs. OpenFOAM v2512 &amp; Ventus</h3>
+    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation.</p>
+    <div class="table-wrap" style="margin-top: 10px;">
+      <table class="stack">
+        <thead>
+          <tr><th>ID</th><th>Canonical Mode</th><th>OpenFOAM v2512 / Ventus Reference</th><th>Laminate Measured (Apple Metal)</th><th class="num">Runtime</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>HB-1</code></td><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td>V<sub>demi</sub> = 0.2536 m<sup>3</sup> (520.2 kg), LCB 2.809 m, BM<sub>L</sub> 11.78 m</td><td>V &amp; LCB within <strong>0.00%</strong>, BM<sub>L</sub> within <strong>0.01%</strong> (closed mesh)</td><td class="num">&lt; 5 ms</td></tr>
+          <tr><td><code>HB-3b</code></td><td><strong>Potential Flow</strong> (<code>lamx hullwave</code>)</td><td>3 free 2-DOF trims (395.5 / 412.1 / 410.2 N; +1.36&deg; / +0.17&deg; / +0.19&deg;)</td><td>Drag within <strong>+5.7%..+8.2%</strong> (3/3), trim within <strong>0.20&deg;&ndash;0.24&deg;</strong></td><td class="num">7&ndash;11 s / case</td></tr>
+          <tr><td><code>HB-5</code></td><td><strong>Two-Phase VOF</strong> (<code>lamx interfoam</code>)</td><td>2.83M fine <code>interFoam</code> calm drag 374.79 N (145.5 p + 229.3 v)</td><td>Sharp GCIBM (8 cm): <strong>&minus;1.2%..&minus;1.9%</strong> across SA, LES, and k-&omega; SST</td><td class="num">~0.85 s GPU</td></tr>
+          <tr><td><code>HB-7</code></td><td><strong>6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td>Head waves (H = 0.36 m, T = 2.4 s): bare heave 406 mm, pitch 11.81&deg;; foil pitch 3.28&deg; (&minus;72%)</td><td>Bare: heave <strong>383 mm (&minus;5.8%)</strong>, pitch <strong>11.92&deg; (+1.0%)</strong>, a<sub>z</sub> &minus;1.3%; foil: pitch <strong>3.93&deg; (&minus;67%)</strong>, heave &minus;1.9%</td><td class="num">5.2&ndash;5.5 s / run</td></tr>
+          <tr><td><code>HB-8</code></td><td><strong>6-DOF Parametric Sweep</strong> (<code>lamx seakeeping tank</code>)</td><td>6 calm foil LCG runs (2.68&deg;/m) + 8 head-wave design runs (~26.4 h on 96 CPU ranks)</td><td>Calm slope <strong>2.86&deg;/m (+6.4%)</strong>; all 24 pax RMS within <strong>0.00&ndash;0.05 g</strong>; peak foil lift &minus;0.5%..+14.4%</td><td class="num">~46 s total (~2,000&times;)</td></tr>
+          <tr><td><code>HB-9</code></td><td><strong>3D T-Foil Polar</strong> (<code>lamx interfoam</code>)</td><td><code>simpleFoam</code> 5-angle polar (&minus;5&deg;..+5&deg;, Re<sub>c</sub> = 1.15&times;10<sup>6</sup>, slope 484.3 N/deg)</td><td>Sharp GCIBM (8 mm): <strong>99.3% SA</strong> / <strong>93.4% LES</strong> slope, 4/4 z-shifts pass (5 mm drag 85&ndash;109 vs 69.5 N)</td><td class="num">3.6 s / angle</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mut" style="margin-top: 8px;">Wall-clock context for 8 s regular head seas: <strong>5.2&ndash;5.5 s</strong> on 1&times; Apple Metal GPU (202k cells) vs. ~3.3 h coarse / ~11.2 h fine on 96 OpenFOAM CPU ranks and 13.6 h on 1&times; NVIDIA H100 in Ventus (5.36M meshed foil). Reproduce with <code>python3 scripts/validate_hummingbird.py --all --backend metal</code>.</p>
+
+    <h3 style="margin-top: 28px;">Seven frozen strong-sense verification specs (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> v1.3.0)</h3>
+    <p class="mut">Every strong-sense benchmark freezes the governing problem, exact inputs, error norm, quantitative acceptance threshold, and backend parity gates.</p>
+    <div class="table-wrap" style="margin-top: 10px;">
+      <table class="stack">
+        <thead>
+          <tr><th>Spec ID</th><th>Category</th><th>Mathematical Benchmark</th><th>Runner</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>H1</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Analytical Wigley closed-mesh <code>SE(3)</code> hydrostatics (V, z<sub>CB</sub>, A<sub>wp</sub>, BM<sub>T</sub>, BM<sub>L</sub>)</td><td><code>lamx validate run m1</code></td></tr>
+          <tr><td><code>H2</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Scribanti (1904) wall-sided box barge exact <code>GZ(5&deg;&ndash;25&deg;)</code> (2.4&times;10<sup>&minus;16</sup>)</td><td><code>lamx validate run hydro_m1</code></td></tr>
+          <tr><td><code>vof_swirl</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>LeVeque (1996) 3D swirling sphere MYC-PLIC advection (0.41% L<sub>1</sub>, p = 2.03)</td><td><code>scripts/run_vof_convergence.py</code></td></tr>
+          <tr><td><code>les_tgv</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>3D Taylor&ndash;Green vortex Re = 1600 vs. 256<sup>3</sup> spectral DNS</td><td><code>scripts/run_les_taylor_green.py</code></td></tr>
+          <tr><td><code>hulme_1982</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Hulme (1982) floating hemisphere finite-frequency radiation (14/14)</td><td><code>scripts/validate_roll_damping_and_hulme.py</code></td></tr>
+          <tr><td><code>mms_a2</code></td><td><span class="badge b-gpu">Code Verif.</span></td><td>Manufactured solutions (InterFoam &amp; HullWave) + BC/symmetry/shift consistency (40/40)</td><td><code>lamx validate run mms_consistency</code></td></tr>
+          <tr><td><code>soln_verif_a3</code></td><td><span class="badge b-sol">Solution Verif.</span></td><td>Formal 3-grid spatial/temporal convergence &amp; deterministic Roache GCI E<sub>4</sub> (21/21)</td><td><code>lamx validate run solution_verification</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- PILLAR II: EMPIRICAL VALIDATION PYRAMIDS -->
+<section class="band alt" id="empirical">
+  <div class="wrap">
+    <div class="section-eyebrow">Pillar II &middot; Solving the Right Equations (E<sub>1</sub>, E<sub>2</sub>)</div>
+    <h2>Application-driven 4-tier empirical validation pyramids</h2>
+    <p>Predictive confidence for real marine craft is organized into Oberkampf &amp; Trucano&rsquo;s 4-tier hierarchy from Unit Problems up to Complete Systems across three target engineering applications (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a>). Tier placement is application-dependent: an open-water propeller test is a Benchmark for a self-propelled ship, while a 2D airfoil polar is a Unit Problem for both foils and propeller blades.</p>
+
+    <div class="tier-stack">
+      <div class="tier-card">
+        <div class="t-num">Tier 1 &middot; Unit Problems</div>
+        <h3>Single-physics elements</h3>
+        <div class="t-score">3 / 41</div>
+        <p>2 empirical suites. Directly exposes the thin-TE 2D Cartesian foil drag gap at the pyramid base.</p>
+      </div>
+      <div class="tier-card">
+        <div class="t-num">Tier 2 &middot; Benchmark Cases</div>
+        <h3>2&ndash;3 coupled physics</h3>
+        <div class="t-score">211 / 335</div>
+        <p>13 suites across NPL, Athena, Series 60, KCS, DTMB 5415, SUBOFF, SWATH, AMC 0009, Journ&eacute;e, Fridsma &amp; MARIN.</p>
+      </div>
+      <div class="tier-card">
+        <div class="t-num">Tier 3 &middot; Subsystem Cases</div>
+        <h3>&ge;3 coupled physics</h3>
+        <div class="t-score">6 / 8</div>
+        <p>3 suites: Tokyo 2015 JBC self-propulsion, Catamaran + Hull Vane HV1&ndash;HV8, and ONRT 5613.</p>
+      </div>
+      <div class="tier-card gap">
+        <div class="t-num">Tier 4 &middot; Complete System</div>
+        <h3>Full-scale sea trials</h3>
+        <div class="t-score">0 / 0</div>
+        <p>Top structural gap: ACE sea-state forcing is archived, but paired full-scale craft telemetry is not yet ingested.</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Application validation pyramids">
+      <button class="tab-btn" id="t-app1" role="tab" aria-selected="true" aria-controls="p-app1" onclick="pickTab('app1')">App 1: Foiling / Semi-Foiling Multihull</button>
+      <button class="tab-btn" id="t-app2" role="tab" aria-selected="false" aria-controls="p-app2" onclick="pickTab('app2')">App 2: Displacement &amp; Planing Monohull</button>
+      <button class="tab-btn" id="t-app3" role="tab" aria-selected="false" aria-controls="p-app3" onclick="pickTab('app3')">App 3: Self-Propelled Vessel</button>
+    </div>
+
+    <div class="recipe-panel" id="p-app1" role="tabpanel" aria-labelledby="t-app1">
+      <div class="table-wrap">
+        <table class="stack">
+          <thead>
+            <tr><th>Tier</th><th>Empirical Benchmarks &amp; Datasets</th><th>Active <code>lamx</code> Modes</th><th>Coverage</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>4. Complete System</strong></td>
+              <td>Full-scale foiling catamaran sea-trial telemetry (load cells, IMU, ride height in real sea states). <em>(Hummingbird OpenFOAM is cross-code verification, not EFD.)</em></td>
+              <td>&mdash;</td>
+              <td><span class="badge b-bad">Missing (0/0)</span></td>
+            </tr>
+            <tr>
+              <td><strong>3. Subsystem</strong></td>
+              <td>Catamaran + Stern Hull Vane (<code>HV1&ndash;HV8</code> coupled drag &amp; trim), Harwood (2016) surface-piercing ventilation (archived, unscored), 6-DOF foil-stabilized waves</td>
+              <td><code>lamx hullwave</code>, <code>lamx seakeeping tank</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+            <tr>
+              <td><strong>2. Benchmark</strong></td>
+              <td>Southampton NPL 4b Catamarans (<code>s/L = 0.2&ndash;0.5</code>, 20/20 met), Glasgow SWATH 1 &amp; 3 (16/16), AMC Tapered NACA 0009 3D foil, Wadlin (1955) submerged foil + strut, NASA TP-3151 NACA 0015, Molland NACA 0020 rudder</td>
+              <td><code>lamx hullwave</code>, <code>lamx foil</code>, <code>lamx interfoam</code></td>
+              <td><span class="badge b-grad">Strong</span></td>
+            </tr>
+            <tr>
+              <td><strong>1. Unit</strong></td>
+              <td>2D NACA 0012 / 2412 airfoil polars (Ladson TMR, Abbott &amp; von Doenhoff). <em>Verification base:</em> cavitation pressure pinning, TGV, LeVeque swirl, MMS/GCI.</td>
+              <td><code>lamx interfoam</code>, <code>lamx foil</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="recipe-panel" id="p-app2" role="tabpanel" aria-labelledby="t-app2" hidden>
+      <div class="table-wrap">
+        <table class="stack">
+          <thead>
+            <tr><th>Tier</th><th>Empirical Benchmarks &amp; Datasets</th><th>Active <code>lamx</code> Modes</th><th>Coverage</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>4. Complete System</strong></td>
+              <td>Full-scale monohull speed-power-trim-motion sea trials under directional wave spectra (ACE Southern Ocean sea states archived for forcing only).</td>
+              <td>&mdash;</td>
+              <td><span class="badge b-bad">Missing (0/0)</span></td>
+            </tr>
+            <tr>
+              <td><strong>3. Subsystem</strong></td>
+              <td>ONRT 5613 free-running 6-DOF oblique-wave seakeeping, modern S-175 extreme-wave slamming with surge (archived), bilge-keel + wave-radiation coupled roll</td>
+              <td><code>lamx seakeeping tank</code>, <code>lamx hullwave</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+            <tr>
+              <td><strong>2. Benchmark</strong></td>
+              <td>Kajitani Wigley, Series 60, R/V Athena 5365, DSYHS yachts, KCS, JBC, KVLCC2, DTC, DARPA SUBOFF (9/9), Fridsma planing, Series 62, Journ&eacute;e Wigley IV (10/11), S-175, DTMB 5415/5512 roll decay &amp; static drift, MARIN SPHERIC Test 2</td>
+              <td><code>lamx hydro</code>, <code>lamx hullwave</code>, <code>lamx seakeeping</code>, <code>lamx interfoam</code></td>
+              <td><span class="badge b-grad">Strong</span></td>
+            </tr>
+            <tr>
+              <td><strong>1. Unit</strong></td>
+              <td>Martin &amp; Moyce (1952) dam break, 3-facility wedge &amp; pyramid water-entry slamming drop tests (archived, not yet wired to scorecard).</td>
+              <td><code>lamx interfoam dambreak</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="recipe-panel" id="p-app3" role="tabpanel" aria-labelledby="t-app3" hidden>
+      <div class="table-wrap">
+        <table class="stack">
+          <thead>
+            <tr><th>Tier</th><th>Empirical Benchmarks &amp; Datasets</th><th>Active <code>lamx</code> Modes</th><th>Coverage</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>4. Complete System</strong></td>
+              <td>Full-scale ship speed-power-RPM sea trials with measured shaft torque, thrust, and hull roughness allowance.</td>
+              <td>&mdash;</td>
+              <td><span class="badge b-bad">Missing (0/0)</span></td>
+            </tr>
+            <tr>
+              <td><strong>3. Subsystem</strong></td>
+              <td>Tokyo 2015 JBC Case 1.5a self-propulsion (<code>n, K_T, 1&minus;t, 1&minus;w</code> via actuator disk, 2/2 met). <em>Gap:</em> behind-hull rotating blades &amp; self-propelled ship in waves.</td>
+              <td><code>lamx self-prop</code>, <code>lamx seakeeping tank</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+            <tr>
+              <td><strong>2. Benchmark</strong></td>
+              <td>SVA Potsdam PPTC VP1304 5-blade skewed CPP (open-water, oblique, cavitation), DTNSRDC CPPs 4837/4739/4402, Wageningen B-Series, JBC &amp; KCS nominal wake</td>
+              <td><code>lamx prop</code>, <code>lamx interfoam</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+            <tr>
+              <td><strong>1. Unit</strong></td>
+              <td>2D airfoil section polars (NACA 0012/2412), 3D wing tip vortex (McAlister NACA 0015), sheet cavitation pressure pinning. <em>Gap:</em> EFD cavitation bucket.</td>
+              <td><code>lamx interfoam</code>, <code>lamx foil</code></td>
+              <td><span class="badge b-warn">Partial</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- BLIND VS CALIBRATION -->
+<section class="band" id="blind">
+  <div class="wrap">
+    <div class="section-eyebrow">Predictive Independence</div>
+    <h2>Held-out blind validation vs. calibration / dev</h2>
+    <div class="callout">
+      <p><strong>Hard separation rule (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a>):</strong> Every physical dataset is permanently classified as either <code>blind_validation</code> (<strong>22 datasets</strong> &mdash; frozen parameters, never tuned against) or <code>calibration_dev</code> (<strong>11 datasets</strong> &mdash; used during closure/GCIBM/transom development), plus 3 verification/forcing datasets. Tuning any constant against a blind dataset requires permanently reclassifying it to <code>calibration_dev</code> and is audited automatically by <code>scorecard.py check</code>.</p>
+    </div>
+
+    <div class="table-wrap" style="margin-top: 16px;">
+      <table class="stack">
+        <thead>
+          <tr>
+            <th>Canonical Mode (<code>lamx</code>)</th>
+            <th class="num">Blind Validation (Held-Out)</th>
+            <th class="num">Calibration / Dev</th>
+            <th class="num">All Lab / EFD</th>
+            <th class="num">Mean V (n)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">6 / 6</td><td class="num">0.970 (6)</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">24 / 44</td><td class="num">50 / 51</td><td class="num">74 / 95</td><td class="num">0.804 (144)</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">6 / 6</td><td class="num">0.996 (4)</td></tr>
+          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">7 / 30</td><td class="num">&mdash;</td><td class="num">7 / 30</td><td class="num">0.738 (30)</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">31 / 51</td><td class="num">61 / 128</td><td class="num">92 / 179</td><td class="num">0.772 (164)</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">18 / 41</td><td class="num">17 / 27</td><td class="num">35 / 68</td><td class="num">0.761 (58)</td></tr>
+          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>92 / 178</strong></td><td class="num"><strong>128 / 206</strong></td><td class="num"><strong>220 / 384</strong></td><td class="num"><strong>0.784 (406)</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mut" style="margin-top: 12px;">Published turbulence &amp; cavitation constants (Menter 2003 <code>k-&omega; SST</code>, Larsen&ndash;Fuhrman <code>&lambda;<sub>2</sub>=0.05</code>, Vreman/WALE, Kato&ndash;Ikeda, Schnerr&ndash;Sauer) are implemented verbatim; Laminate-calibrated mechanisms (sharp GCIBM <code>&epsilon;<sub>sdf</sub></code>, <code>if6FluidCurvWallP</code>, transom suction, catamaran tunnel <code>&beta;(s/L)</code>) are tracked with informing datasets in the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md#2-model-parameter--closure-provenance-ledger">Parameter Provenance Ledger</a>.</p>
+  </div>
+</section>
+
+<!-- SPECIFICITY & UQ -->
+<section class="band alt" id="specificity">
+  <div class="wrap">
+    <div class="section-eyebrow">Guideline 5 &amp; Uncertainty Quantification</div>
+    <h2>Measurement specificity (<code>L<sub>1</sub></code>&ndash;<code>L<sub>5</sub></code>) &amp; <code>(E<sub>4</sub>, E<sub>1</sub>, V)</code> metrics</h2>
+    <p>Global force agreement can mask cancelling local errors. Following Oberkampf &amp; Trucano (&sect;4.3 Guideline 5), every empirical check is tagged from global forces (<code>L<sub>1</sub></code>) down to local wake velocity planes (<code>L<sub>5</sub></code>), paired with the continuous metric <code>V = 1 &minus; tanh(|e|) &isin; [0, 1]</code>, 95% experimental uncertainty whiskers (<code>E<sub>1</sub></code>), and ASME V&amp;V 20 UQ ensembles (<code>uq_ensemble</code>: <strong>8 / 11</strong> targets met, Mean V = 0.815).</p>
+
+    <div class="table-wrap" style="margin-top: 16px;">
+      <table class="stack">
+        <thead>
+          <tr>
+            <th>Canonical Mode (<code>lamx</code>)</th>
+            <th class="num">L<sub>1</sub> Global</th>
+            <th class="num">L<sub>2</sub> Components</th>
+            <th class="num">L<sub>3</sub> Surface / Wave</th>
+            <th class="num">L<sub>4</sub> Skin Friction</th>
+            <th class="num">L<sub>5</sub> Wake Field</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">55 / 69</td><td class="num">12 / 19</td><td class="num">7 / 7</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">2 / 2</td><td class="num">4 / 4</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">7 / 30</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">80 / 114</td><td class="num">4 / 45</td><td class="num">5 / 15</td><td class="num">1 / 2</td><td class="num">2 / 3</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">35 / 68</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>185 / 289</strong></td><td class="num"><strong>20 / 68</strong></td><td class="num"><strong>12 / 22</strong></td><td class="num"><strong>1 / 2</strong></td><td class="num"><strong>2 / 3</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- PIRT PRIORITY GAPS -->
+<section class="band" id="gaps">
+  <div class="wrap">
+    <div class="section-eyebrow">Honest Limitations &middot; PIRT Priority Queue</div>
+    <h2>Top remaining modeling &amp; validation gaps</h2>
+    <p>Synthesizing all three application PIRTs (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md#5-highest-leverage-validation-gaps-priority-queue"><code>VV_HIERARCHY.md</code> &sect;5</a>), ranked by High Engineering Importance &times; Missing/Partial Coverage:</p>
+    <div class="gap-list">
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-bad">Gap 1 &middot; Tier 1 Unit</span></div>
+        <h3>Thin-TE 2D/3D Cartesian Foil Drag</h3>
+        <p>Cartesian GCIBM drag bias on thin trailing edges causes <code>u1_foil</code> 2D sections to miss drag targets (0/36 at 48 cells/chord; finer <code>s128</code> 3D AMC NACA 0009 hits 8/9).</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-bad">Gap 2 &middot; Missing EFD</span></div>
+        <h3>Ventilation &amp; Cavitation Buckets</h3>
+        <p><code>harwood_2016_ventilation.json</code> and PPTC SMP&rsquo;15 cavitation breakdown are archived, but not yet scored in two-phase validation runners (cavitation currently verified via pressure pinning only).</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-warn">Gap 3 &middot; PIRT 3</span></div>
+        <h3>Propeller Curves &amp; Powered Wake</h3>
+        <p>KCS Case 2.7 outer stern wake (<code>L<sub>5</sub></code>) is now scored, but promoting PPTC VP1304 open-water curves and behind-propeller inner slipstream into <code>SCORECARD.md</code> remains open.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-warn">Gap 4 &middot; Tier 2&ndash;3</span></div>
+        <h3>Oblique-Wave 6-DOF &amp; Steep Added Resistance</h3>
+        <p>Closing ONRT 5613 head/oblique wave RAOs (0/2), high-steepness KCS/DSYHS added resistance (<code>&Delta;C<sub>T</sub></code>), and planing hull trim (Series 62 / USNA N15 VPMM).</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-warn">Gap 5 &middot; Blind Coverage</span></div>
+        <h3>Expanding Frozen Blind Hold-Outs</h3>
+        <p>Wiring untouched archived hold-out series (<code>series64_yeh1965.json</code>, <code>dtnsrdc_cpp_4837_4739_4402.json</code>, <code>wedge_slamming_drop_tests.json</code>) without parameter retuning.</p>
+      </div>
+      <div class="card">
+        <div class="eyebrow"><span class="badge b-bad">Gap 6 &middot; Tier 4 System</span></div>
+        <h3>Full-Scale Craft Sea Trials (0/0)</h3>
+        <p>Ingesting open full-scale trial telemetry (speed, trim, shaft power, 6-DOF IMU + directional wave buoy) to populate Tier 4 Complete System validation.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- INTERACTIVE EVIDENCE DOSSIERS -->
+<section class="band alt" id="dossiers">
+  <div class="wrap">
+    <div class="section-eyebrow">Drill-Down Evidence</div>
+    <h2>Interactive charts, benchmark tables &amp; Metal GPU videos</h2>
+    <p>Each evidence dossier below holds full interactive comparison charts, experimental uncertainty whiskers, per-case tables, and live Metal GPU raymarched videos from <code>main</code>.</p>
+
+    <div class="dossier-grid">
+      <a class="card card-link" href="validation/floating.html">
+        <div class="eyebrow">Code Verif. &middot; Tier 2 Benchmark</div>
+        <h3>Hydrostatics, Hull CAD &amp; Roll Co-Design</h3>
+        <p>Exact Scribanti/Wigley specs (<code>H1</code>/<code>H2</code>), NPL/Athena/Series 60/DSYHS hull tables, variational B-spline CAD, AP214 STEP, and <code>@grad</code> bilge-keel roll damping.</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx hydro</span><span class="badge b-cpu">lamx hull</span><span class="badge b-cpu">lamx seakeeping roll-opt</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:100%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 9 pass</span><span>2 charts &middot; 2 videos</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+
+      <a class="card card-link" href="validation/waves.html">
+        <div class="eyebrow">Code/Sol Verif. &middot; Tiers 1&ndash;3</div>
+        <h3>Nonlinear Wave Drag, Foils &amp; <code>@grad</code> Shape Opt</h3>
+        <p>NPL 4b monohulls (9/9) &amp; catamarans (20/20), Athena (10/10), Series 60, DTMB 5415, Kajitani Wigley, Catamaran + Hull Vane, VLM foils, MMS/GCI, and closed-loop <code>@grad</code> opt.</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx hullwave</span><span class="badge b-cpu">lamx foil</span><span class="badge b-cpu">lamx hull</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:81.8%"></i><i class="p-warn" style="width:12.1%"></i><i class="p-bad" style="width:3.0%"></i><i class="p-mut" style="width:3.0%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 27 pass</span><span class="ta">&#9680; 4 partial</span><span class="tm">&times; 1 miss</span><span>7 charts &middot; 3 videos</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+
+      <a class="card card-link" href="validation/turbulence.html">
+        <div class="eyebrow">Code &amp; Solution Verif.</div>
+        <h3>Single-Phase LES Wakes &amp; Vortex Decay</h3>
+        <p>128<sup>3</sup> Taylor&ndash;Green vortex vs. 256<sup>3</sup> spectral DNS (1.4% KE, 8.8% peak dissipation), 3-grid GCI verification, tandem-foil downwash, and SDF foil checks.</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx les</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:50%"></i><i class="p-bad" style="width:16.7%"></i><i class="p-mut" style="width:33.3%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 3 pass</span><span class="tm">&times; 1 miss</span><span>2 charts &middot; 1 video</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+
+      <a class="card card-link" href="validation/splashes.html">
+        <div class="eyebrow">Code/Sol Verif. &middot; Tiers 1&ndash;2</div>
+        <h3>Two-Phase VOF, Dam Breaks, Transoms &amp; Viscous Foils</h3>
+        <p>3D MYC-PLIC LeVeque swirl (0.41%), Stokes wave retention, MARIN dam break, DARPA SUBOFF (9/9), Glasgow SWATH (16/16), 12 transoms (42/48), and 3D AMC NACA 0009 foils.</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx interfoam</span><span class="badge b-cpu">lam_vof</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:62.1%"></i><i class="p-warn" style="width:27.6%"></i><i class="p-bad" style="width:10.3%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 18 pass</span><span class="ta">&#9680; 8 partial</span><span class="tm">&times; 3 miss</span><span>5 charts &middot; 1 video</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+
+      <a class="card card-link" href="validation/seakeeping.html">
+        <div class="eyebrow">Code Verif. &middot; Tiers 2&ndash;3</div>
+        <h3>6-DOF Vessels in Regular &amp; Irregular Waves</h3>
+        <p>Journ&eacute;e Wigley IV (10/11), Fridsma planing (8/10), 60 s JONSWAP retention (99.6%), Hulme radiation (14/14), DTMB roll decay &amp; drift, 6-DOF <code>hullwave</code>, and <code>@grad</code> strip theory.</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx seakeeping</span><span class="badge b-cpu">lamx hullwave seakeeping</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:55.6%"></i><i class="p-warn" style="width:30.6%"></i><i class="p-bad" style="width:5.6%"></i><i class="p-mut" style="width:8.3%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 20 pass</span><span class="ta">&#9680; 11 partial</span><span class="tm">&times; 2 miss</span><span>8 charts &middot; 3 videos</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+
+      <a class="card card-link" href="validation/propulsion.html">
+        <div class="eyebrow">Code Verif. &middot; Tiers 2&ndash;3</div>
+        <h3>Propellers &amp; Self-Propulsion</h3>
+        <p>Tokyo 2015 JBC Case 1.5a self-propulsion (<code>1&minus;t</code> within 2.1%), rotating 5-blade PPTC VP1304 VLM, and constrained <code>@grad</code> blade optimization (+3.1..+3.5 pts &eta;<sub>O</sub>, AP214 STEP).</p>
+        <div class="d-badges"><span class="badge b-cpu">lamx prop</span><span class="badge b-cpu">lamx self-prop</span><span class="badge b-cpu">lamx seakeeping tank</span></div>
+        <div class="pbar" aria-hidden="true"><i class="p-ok" style="width:87.5%"></i><i class="p-warn" style="width:12.5%"></i></div>
+        <div class="d-tallies"><span class="tp">&check; 7 pass</span><span class="ta">&#9680; 1 partial</span><span>6 charts &middot; 2 videos</span></div>
+        <span class="go">Inspect dossier &rarr;</span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- RUN V&V -->
+<section class="band" id="run-vv">
+  <div class="wrap two">
+    <div>
+      <div class="section-eyebrow">Reproduce Locally</div>
+      <h2>Run V&amp;V suites via <code>lamx validate</code> &amp; <code>scorecard.py</code></h2>
+      <p>Eleven core suites run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>scripts/scorecard.py</code>) manages all 43 verification and empirical suites, detects stale inputs by content hash, and enforces blind-validation manifest integrity.</p>
+      <p style="margin-top:12px;"><strong>Ledger &amp; archives:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md">61 source archives</a>.</p>
+    </div>
+    <div>
+      <pre><code># Run all fast native Rust V&amp;V suites (with live Metal GPU parity)
+lamx validate all --tier fast --bench-gpu
+
+# Run formal ASME V&amp;V 20 code &amp; solution verification suites
+lamx validate run mms_consistency
+lamx validate run solution_verification
+
+# Audit scorecard schema, blind-validation rules &amp; SQE kernel coverage
+python3 scripts/scorecard.py check
+python3 bazel/check_verification_coverage.py</code></pre>
+    </div>
+  </div>
+</section>
+
 </main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>Laminate Physics &middot; Verification &amp; Validation (ASME V&amp;V 20)</span>
+    <span><a href="index.html">Overview</a> &middot; <a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="hydro-architecture.html">Architecture</a></span>
+  </div>
+</footer>
+
+<script>
+for (const c of document.querySelectorAll('table.stack td:not([data-l])')) {
+  let i = 0, p = c;
+  while ((p = p.previousElementSibling)) i += p.colSpan || 1;
+  const th = c.closest('table').querySelectorAll('thead th')[i];
+  if (th) c.dataset.l = th.textContent.trim();
+}
+
+function pickTab(key) {
+  for (const btn of document.querySelectorAll('.tab-btn')) {
+    btn.setAttribute('aria-selected', btn.id === 't-' + key ? 'true' : 'false');
+  }
+  for (const panel of document.querySelectorAll('.recipe-panel')) {
+    panel.hidden = panel.id !== 'p-' + key;
+  }
+}
+</script>
 </body>
 </html>
