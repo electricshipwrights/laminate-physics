@@ -577,7 +577,7 @@ def main():
             cut_sp = cut_data.copy()
             cut_sp[:, :, :, 9] = 0.0   # deactivate all interior nodes (`act`)
             cut_sp[:, :, :, 10] = -1.0 # exclude top nodes unless explicitly enabled (`phiSdf`)
-            # Query 0: 8 non-coplanar nodes in fluid half-space (4 <= cnt < 17 -> exact degree-1 recovery!)
+            # Query 0: 8 nodes non-collinear in the (e1, e2) tangent plane (4 <= cnt < 17 -> exact degree-1 recovery!)
             q_sp = np.zeros((NQ, 8), dtype=np.float64)
             p_sp0 = np.array([float(x[3]), float(y[2]), -0.40], dtype=np.float64)
             n_sp0 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
@@ -587,13 +587,14 @@ def main():
                         cut_sp[ii, 3, kk, 9] = 1.0
                         cut_sp[ii, 3, kk, 10] = 0.1
             q_sp[0, 0:3] = p_sp0; q_sp[0, 3:6] = n_sp0; q_sp[0, 6] = float(np.dot(lin_g, n_sp0)); q_sp[0, 7] = 1.0
-            # Query 1: 2 nodes only (`cnt = 2 < 4` -> degree-0 Neumann-extrapolated mean; exact for constant + gB*dn!)
-            p_sp1 = np.array([float(x[5]), float(y[5]), -0.35], dtype=np.float64)
+            # Query 1: strictly 2 isolated nodes at (7, 7, {1,2}) (`cnt = 2 < 4` -> degree-0 Neumann mean;
+            # exact phiVal for constant + gB*dn since both nodes sit directly on the normal ray, and gradPhi == e3*gB!)
+            p_sp1 = np.array([float(x[7]), float(y[7]), -0.35], dtype=np.float64)
             n_sp1 = np.array([0.0, 0.0, -1.0], dtype=np.float64)
-            cut_sp[5, 5, 1, 9] = 1.0; cut_sp[5, 5, 1, 10] = 0.1
-            cut_sp[5, 5, 2, 9] = 1.0; cut_sp[5, 5, 2, 10] = 0.1
+            cut_sp[7, 7, 1, 9] = 1.0; cut_sp[7, 7, 1, 10] = 0.1
+            cut_sp[7, 7, 2, 9] = 1.0; cut_sp[7, 7, 2, 10] = 0.1
             q_sp[1, 0:3] = p_sp1; q_sp[1, 3:6] = n_sp1; q_sp[1, 6] = float(np.dot(lin_g, n_sp1)); q_sp[1, 7] = 1.0
-            # Query 2: 0 fluid nodes (`cnt = 0` -> phiVal = 0, grad = gB * nB)
+            # Query 2: 0 fluid nodes (`cnt = 0` -> phiVal = 0, gradPhi == e3 * gB)
             p_sp2 = np.array([float(x[0]), float(y[0]), -0.35], dtype=np.float64)
             n_sp2 = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
             q_sp[2, 0:3] = p_sp2; q_sp[2, 3:6] = n_sp2; q_sp[2, 6] = float(np.dot(lin_g, n_sp2)); q_sp[2, 7] = 1.0
@@ -611,11 +612,13 @@ def main():
                 f"Sparse deg-1 WLS {dtype} mismatch: phi={wls_sp[0, 0]} vs {p_ex0}, grad={wls_sp[0, 1:4]} vs {lin_g}"
             )
             p_ex1 = lin_c0 + float(np.dot(lin_g, p_sp1))
-            assert round(wls_sp[1, 13]) == 0 and abs(wls_sp[1, 0] - p_ex1) < tol_sp, (
-                f"Sparse deg-0 WLS {dtype} mismatch: phi={wls_sp[1, 0]} vs {p_ex1}"
+            g_ex1 = float(np.dot(lin_g, n_sp1)) * n_sp1
+            assert round(wls_sp[1, 13]) == 0 and abs(wls_sp[1, 0] - p_ex1) < tol_sp and float(np.linalg.norm(wls_sp[1, 1:4] - g_ex1)) < tol_sp, (
+                f"Sparse deg-0 WLS {dtype} mismatch: phi={wls_sp[1, 0]} vs {p_ex1}, grad={wls_sp[1, 1:4]} vs {g_ex1}"
             )
-            assert round(wls_sp[2, 13]) == 0 and abs(wls_sp[2, 0]) < 1e-12, (
-                f"Empty stencil WLS {dtype} expected phi=0, got {wls_sp[2, 0]}"
+            g_ex2 = float(np.dot(lin_g, n_sp2)) * n_sp2
+            assert round(wls_sp[2, 13]) == 0 and abs(wls_sp[2, 0]) < 1e-12 and float(np.linalg.norm(wls_sp[2, 1:4] - g_ex2)) < tol_sp, (
+                f"Empty stencil WLS {dtype} mismatch: phi={wls_sp[2, 0]}, grad={wls_sp[2, 1:4]} vs {g_ex2}"
             )
             print(f"  [hw_wls_eval_{dtype}] exact deg-3 + 6-DOF cat guard + sparse deg-1/deg-0 fallback verified")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]

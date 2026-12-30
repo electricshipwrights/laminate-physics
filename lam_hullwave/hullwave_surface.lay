@@ -94,7 +94,7 @@ case class HwWlsResult[T: Float](
   hessN:    Vec3[T],  // 2nd-order accurate H(x_B) * nB (for HullWave eq. 8.6 m-terms)
   hessDiag: Vec3[T],  // World-frame Hessian diagonal (H_xx, H_yy, H_zz) with H_xx + H_yy + H_zz == 0
   hessOff:  Vec3[T],  // World-frame Hessian off-diagonals (H_xy, H_xz, H_yz) for 3-pt Gauss Bernoulli
-  ok:       I32,      // 1 if WLS solve succeeded & well-conditioned, 0 if fell back to gB * nB
+  ok:       I32,      // 1 if degree-3 WLS solve succeeded & well-conditioned, 0 if fell back to deg-1/deg-0
 )
 
 // Single-buffer WLS query input (8 scalars; produced zero-copy on GPU by `hw_surf_wls_queries_*`
@@ -1155,7 +1155,7 @@ def hwWlsDeg1Fallback(
   val b2 = mom.r03.r010
   val phi0 = if (a00 > 1.0e-24) {
     val p0 = b0 / a00
-    if (p0 == p0) { p0 } else { 0.0 }
+    if ((p0 - p0) == 0.0) { p0 } else { 0.0 }
   } else {
     0.0
   }
@@ -1177,7 +1177,7 @@ def hwWlsDeg1Fallback(
         val c1 = y1 / d1 - l21 * c2
         val c0 = y0 / a00 - l10 * c1 - l20 * c2
         val g1 = e1 * (c1 * invR) + e2 * (c2 * invR) + e3 * gB
-        val ok1 = (c0 == c0) && (g1.x == g1.x) && (g1.y == g1.y) && (g1.z == g1.z)
+        val ok1 = ((c0 - c0) == 0.0) && ((g1.x - g1.x) == 0.0) && ((g1.y - g1.y) == 0.0) && ((g1.z - g1.z) == 0.0)
         if (ok1) {
           HwWlsResult(c0, g1, zV64, zV64, zV64, 0)
         } else {
@@ -1714,9 +1714,9 @@ def hwSurfModalWlsQueriesCore[T: Float, NT2](
 }
 
 // Clipped-surface WLS-extrapolated modal added-mass column `A_{:,j} = -rho * int psi_j * N dS`.
-// Note: wetted triangles where WLS fell back (`wr.ok == 0`) are skipped to avoid biasing added
-// mass with a zero-potential fallback; callers should monitor WLS success rate (or fall back to
-// `hw_surf_modal_wrench_{f32,f64}` trilinear integration on very coarse meshes / thin keels).
+// Retains all wetted triangles (`wt.area > 0`), including sparse `wr.ok == 0` stencils that
+// gracefully fell back to degree-1/degree-0 Neumann-extrapolated `phiVal`/`gradPhi` (empty
+// `cnt == 0` stencils have `phiVal = 0` and `gradPhi = e3 * gB`, which naturally contribute zero).
 def hwSurfModalWrenchWlsCore[T: Float, NT2](
   wetTris: Buf[HwWetTri[T], NT2],
   wlsPsiJ: Buf[HwWlsResult[T], NT2],
