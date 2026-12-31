@@ -585,6 +585,9 @@ pub fn relaxation_coeff(
     ymax: f64,
 ) -> Vec<f64> {
     let (nx, ny) = (x.len(), y.len());
+    if nx == 0 || ny == 0 {
+        return Vec::new();
+    }
     let (x0, x1) = (x[0], x[nx - 1]);
     let (y0, y1) = (y[0], y[ny - 1]);
     let ramp = |d: f64, w: f64| -> f64 {
@@ -621,6 +624,9 @@ pub fn smoothstep_relaxation_coeff(
     ymax: f64,
 ) -> Vec<f64> {
     let (nx, ny) = (x.len(), y.len());
+    if nx == 0 || ny == 0 {
+        return Vec::new();
+    }
     let (x0, x1) = (x[0], x[nx - 1]);
     let (y0, y1) = (y[0], y[ny - 1]);
     let ramp = |d: f64, w: f64| -> f64 {
@@ -649,6 +655,9 @@ pub fn smoothstep_relaxation_coeff(
 /// Smoothstep radial boundary sponge damping rate `nu[ix * ny + iy]` [1/s] over `r in [r_in, r_out]`.
 pub fn radial_sponge(x: &[f64], y: &[f64], r_in: f64, r_out: f64, nu_max: f64) -> Vec<f64> {
     let (nx, ny) = (x.len(), y.len());
+    if nx == 0 || ny == 0 {
+        return Vec::new();
+    }
     let span = (r_out - r_in).max(1.0e-6);
     let mut nu = vec![0.0; nx * ny];
     for ix in 0..nx {

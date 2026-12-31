@@ -145,7 +145,7 @@
       "reference_type": "semi_analytic_table",
       "reference_citation": "Hulme (1982), JFM 121:443-463, exact 4-decimal multipole expansion tables for a floating hemisphere in deep water (validation/literature/hulme_1982_hemisphere.json).",
       "frozen_inputs": {
-        "geometry": "Floating hemisphere radius R = 0.25 m centered at z = 0, mass M = (2/3)*pi*R^3*rho",
+        "geometry": "Floating hemisphere radius R = 0.20 m centered at z = 0, mass M = (2/3)*pi*R^3*rho (set LAM_ROLL_HULME_ONLY=hulme to isolate Hulme without CAD bricks)",
         "frequencies": "k0*R in {inf, 0.5, 1.0, 2.0} for both forced heave (DOF 3) and forced surge (DOF 1)",
         "forcing": "Small-amplitude linear forced harmonic oscillation A/R = 0.015 with C2 quintic smoothstep ramp and radial sponge layer",
         "grid": "Stretched sigma-grid with surface WLS reconstruction"

@@ -91,22 +91,24 @@ fn fit_harmonic_sin_cos(ts: &[f64], ys: &[f64], omega: f64) -> [f64; 3] {
 fn lookup_hulme(table: &[Value], k0r_target: f64) -> Result<(f64, f64), String> {
     let best = table
         .iter()
-        .min_by(|a, b| {
-            let da = (a["k0_R"].as_f64().unwrap_or(0.0) - k0r_target).abs();
-            let db = (b["k0_R"].as_f64().unwrap_or(0.0) - k0r_target).abs();
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        .filter_map(|row| row["k0_R"].as_f64().filter(|v| v.is_finite()).map(|kr| (kr, row)))
+        .min_by(|(a, _), (b, _)| {
+            (a - k0r_target)
+                .abs()
+                .partial_cmp(&(b - k0r_target).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
         })
         .ok_or("empty Hulme reference table")?;
-    let kr = best["k0_R"].as_f64().ok_or("missing k0_R")?;
+    let (kr, row) = best;
     if (kr - k0r_target).abs() >= 1.0e-6 {
         return Err(format!("k0_R={k0r_target} not found in Hulme table"));
     }
-    if let Some(a33) = best.get("a33_nd").and_then(Value::as_f64) {
-        let b33 = best["b33_nd"].as_f64().ok_or("missing b33_nd")?;
+    if let Some(a33) = row.get("a33_nd").and_then(Value::as_f64) {
+        let b33 = row["b33_nd"].as_f64().ok_or("missing b33_nd")?;
         Ok((a33, b33))
     } else {
-        let a11 = best["a11_nd"].as_f64().ok_or("missing a11_nd")?;
-        let b11 = best["b11_nd"].as_f64().ok_or("missing b11_nd")?;
+        let a11 = row["a11_nd"].as_f64().ok_or("missing a11_nd")?;
+        let b11 = row["b11_nd"].as_f64().ok_or("missing b11_nd")?;
         Ok((a11, b11))
     }
 }
@@ -455,10 +457,18 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let ff_b_max = req_gate(hulme_gates, "finite_freq_b_rel_max")?;
 
     let only_env = std::env::var("LAM_ROLL_HULME_ONLY").unwrap_or_default();
-    let run_hulme = only_env.is_empty() || only_env == "all" || only_env == "hulme";
-    let run_dtmb = only_env.is_empty() || only_env == "all" || only_env == "dtmb5415";
-    let run_dsyhs = only_env.is_empty() || only_env == "all" || only_env == "dsyhs";
-    let run_irreg = only_env.is_empty() || only_env == "all" || only_env == "irreg-roll";
+    let (run_hulme, run_dtmb, run_dsyhs, run_irreg) = match only_env.as_str() {
+        "" | "all" => (true, true, true, true),
+        "hulme" => (true, false, false, false),
+        "dtmb5415" => (false, true, false, false),
+        "dsyhs" => (false, false, true, false),
+        "irreg-roll" => (false, false, false, true),
+        other => {
+            return Err(format!(
+                "unrecognized LAM_ROLL_HULME_ONLY={other:?} (expected one of: all, hulme, dtmb5415, dsyhs, irreg-roll)"
+            ));
+        }
+    };
 
     let mut checks = Vec::new();
     let mut a33_inf = f64::NAN;
@@ -774,7 +784,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             rtol: 1.0e-7,
             max_pcg_it: 40,
             use_surface_wls: true,
-            transom_mode: TransomMode::Auto,
+            transom_mode: TransomMode::Wet,
             superpose_waves: false,
             roll_damp_lin: b_lin,
             roll_damp_quad: b_quad,
@@ -894,7 +904,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             rtol: 1.0e-7,
             max_pcg_it: 40,
             use_surface_wls: true,
-            transom_mode: TransomMode::Auto,
+            transom_mode: TransomMode::Wet,
             superpose_waves: true,
             smoothstep_sponge: true,
             roll_damp_lin: b_lin,

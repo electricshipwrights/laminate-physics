@@ -459,11 +459,28 @@ impl HullwaveCoupledSolver {
         }
         let nt = tris.len();
         let nt2 = 2 * nt;
-        let audit = mesh.audit();
-        let x_pad = 0.25 * (audit.bbox_max[0] - audit.bbox_min[0]).abs().max(0.5);
-        let y_pad = 0.25 * (audit.bbox_max[1] - audit.bbox_min[1]).abs().max(0.5);
-        let (x0, x1) = (audit.bbox_min[0] - x_pad + cg[0], audit.bbox_max[0] + x_pad + cg[0]);
-        let (y0, y1) = (audit.bbox_min[1] - y_pad + cg[1], audit.bbox_max[1] + y_pad + cg[1]);
+        let rot = quat_to_rot(quat);
+        let (mut wx_min, mut wx_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut wy_min, mut wy_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for t in &tris {
+            for v in [t.v0, t.v1, t.v2] {
+                let d = [
+                    (v.x as f64) - pivot[0],
+                    (v.y as f64) - pivot[1],
+                    (v.z as f64) - pivot[2],
+                ];
+                let wx = cg[0] + rot[0] * d[0] + rot[1] * d[1] + rot[2] * d[2];
+                let wy = cg[1] + rot[3] * d[0] + rot[4] * d[1] + rot[5] * d[2];
+                wx_min = wx_min.min(wx);
+                wx_max = wx_max.max(wx);
+                wy_min = wy_min.min(wy);
+                wy_max = wy_max.max(wy);
+            }
+        }
+        let x_pad = 0.25 * (wx_max - wx_min).abs().max(0.5);
+        let y_pad = 0.25 * (wy_max - wy_min).abs().max(0.5);
+        let (x0, x1) = (wx_min - x_pad, wx_max + x_pad);
+        let (y0, y1) = (wy_min - y_pad, wy_max + y_pad);
         let (nx, ny) = (41usize, 21usize);
         let xs: Vec<f32> = (0..nx)
             .map(|i| (x0 + (x1 - x0) * (i as f64) / ((nx - 1) as f64)) as f32)

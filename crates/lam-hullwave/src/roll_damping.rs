@@ -658,7 +658,7 @@ pub fn extract_sections_from_mesh(
             continue;
         }
         if nz_idx.len() < n_z {
-            // Bridge interior gaps only (matching `roll_damping.py`)
+            // Bridge interior gaps linearly and flat-extrapolate leading/trailing zero bins (matching `roll_damping.py`)
             let first = *nz_idx.first().unwrap();
             let last = *nz_idx.last().unwrap();
             for win in nz_idx.windows(2) {
@@ -711,6 +711,9 @@ pub fn heave_section_eddy_cd(beam: f64, draft: f64, sigma: f64) -> f64 {
 
 /// Finite-depth linear dispersion `omega^2 = g * k * tanh(k * h)`.
 pub fn dispersion_wavenumber(omega: f64, h: f64) -> f64 {
+    if !omega.is_finite() || omega <= 0.0 || !h.is_finite() || h <= 0.0 {
+        return 0.0;
+    }
     let mut k = (omega * omega / GRAV).max(1.0e-9);
     for _ in 0..60 {
         let th = (k * h).tanh();
@@ -829,6 +832,25 @@ pub fn synthesize_jonswap_td_waves(spec: &JonswapSeaSpec) -> Result<JonswapSeaRe
     if !spec.hs.is_finite() || spec.hs < 0.0 || !spec.tp.is_finite() || spec.tp <= 0.0 {
         return Err(format!("invalid JONSWAP Hs={} Tp={}", spec.hs, spec.tp));
     }
+    if !spec.gamma.is_finite() || spec.gamma <= 0.0 {
+        return Err(format!("invalid JONSWAP gamma={}", spec.gamma));
+    }
+    if !spec.h_depth.is_finite() || spec.h_depth <= 0.0 {
+        return Err(format!("invalid water depth h_depth={}", spec.h_depth));
+    }
+    if !spec.beta_deg.is_finite() {
+        return Err(format!("invalid wave heading beta_deg={}", spec.beta_deg));
+    }
+    if !spec.w_lo_over_wp.is_finite()
+        || !spec.w_hi_over_wp.is_finite()
+        || spec.w_lo_over_wp <= 0.0
+        || spec.w_hi_over_wp <= spec.w_lo_over_wp
+    {
+        return Err(format!(
+            "invalid JONSWAP frequency band [{}, {}]",
+            spec.w_lo_over_wp, spec.w_hi_over_wp
+        ));
+    }
     let wp = 2.0 * PI / spec.tp;
     let w_lo = spec.w_lo_over_wp * wp;
     let w_hi = spec.w_hi_over_wp * wp;
@@ -884,7 +906,7 @@ pub fn synthesize_jonswap_td_waves(spec: &JonswapSeaSpec) -> Result<JonswapSeaRe
             let mut j = 0usize;
             for i in 0..spec.k_comp {
                 let q = ((i as f64) + 0.5) / (spec.k_comp as f64);
-                while j + 1 < cdf.len() && cdf[j + 1] < q {
+                while j + 2 < cdf.len() && cdf[j + 1] < q {
                     j += 1;
                 }
                 let denom = (cdf[j + 1] - cdf[j]).max(1.0e-18);
@@ -1150,7 +1172,11 @@ pub fn scale_recenter_flip_x_brick(
     if !scale.is_finite() || scale <= 0.0 {
         return Err(format!("scale must be positive and finite (got {scale})"));
     }
+    src.validate()?;
     let m = &src.meta;
+    if flip_x && m.sym_axis == 0 {
+        return Err("scale_recenter_flip_x_brick cannot flip_x when sym_axis == 0".to_string());
+    }
     let [nx, ny, nz] = m.dims;
     let [cnx, cny, cnz] = m.coarse.dims;
     let [bdx, bdy, bdz] = m.block_dims;
@@ -1166,6 +1192,7 @@ pub fn scale_recenter_flip_x_brick(
     let mut x_hi = f64::NEG_INFINITY;
     let mut z_lo = f64::INFINITY;
     let mut z_hi = f64::NEG_INFINITY;
+    let mut y_hi_solid = m.origin[1];
     let (sx, sy, sz) = (121usize, 17usize, 33usize);
     for ix in 0..sx {
         let x = bx0 + (bx1 - bx0) * (ix as f64) / ((sx - 1) as f64);
@@ -1178,17 +1205,22 @@ pub fn scale_recenter_flip_x_brick(
                     x_hi = x_hi.max(x);
                     z_lo = z_lo.min(z);
                     z_hi = z_hi.max(z);
+                    y_hi_solid = y_hi_solid.max(y);
                 }
             }
         }
     }
     let x_mid = if x_lo.is_finite() {
         let dx_s = (bx1 - bx0) / ((sx - 1) as f64);
+        let y_probe_hi = (y_hi_solid + (by1 - m.origin[1]) / ((sy - 1) as f64)).min(by1);
         let has_x = |x: f64| -> bool {
-            for iz in 0..33 {
-                let z = z_lo + (z_hi - z_lo) * (iz as f64) / 32.0;
-                if src.sample_phi([x, m.origin[1], z]) <= 0.0 {
-                    return true;
+            for iy in 0..9 {
+                let y = m.origin[1] + (y_probe_hi - m.origin[1]) * (iy as f64) / 8.0;
+                for iz in 0..33 {
+                    let z = z_lo + (z_hi - z_lo) * (iz as f64) / 32.0;
+                    if src.sample_phi([x, y, z]) <= 0.0 {
+                        return true;
+                    }
                 }
             }
             false
@@ -1276,69 +1308,150 @@ pub fn scale_recenter_flip_x_brick(
     }
     out.coarse = new_coarse;
 
-    // Fine grid padded to `bdx * bs` nodes: node `gx_new` corresponds to `gx_old = (bdx * bs - 1) - gx_new`.
-    // Therefore `orig_x_new = -(m.origin[0] + (bdx * bs - 1) * dx - x_mid) * scale` and dims[0] = bdx * bs.
+    // Fine grid: preserve exact `dims[0] = nx` so trailing zero-padded slices in `bx_old = bdx - 1`
+    // (whenever `nx % block_size != 0`) are NEVER shifted into the active fine domain.
+    // Padded fine node `px_new in 0..=nx+1` maps identically to `px_old = (nx + 1) - px_new`.
+    let f_x_old_max = m.origin[0] + ((nx.saturating_sub(1)) as f64) * m.spacing[0];
+    out.meta.origin = [
+        -(f_x_old_max - x_mid) * scale,
+        m.origin[1] * scale,
+        m.origin[2] * scale,
+    ];
     if bs > 0 && !src.slots.is_empty() {
         let be = bs + 2;
-        let nx_pad = bdx * bs;
-        let f_x_old_max = m.origin[0] + ((nx_pad.saturating_sub(1)) as f64) * m.spacing[0];
-        out.meta.dims[0] = nx_pad;
-        out.meta.origin = [
-            -(f_x_old_max - x_mid) * scale,
-            m.origin[1] * scale,
-            m.origin[2] * scale,
-        ];
-        let mut new_slots = vec![-1i32; src.slots.len()];
-        let mut new_pool = vec![0.0_f32; src.pool.len()];
         let blk_len = be * be * be;
+        let mut new_slots = vec![-1i32; bdx * bdy * bdz];
+        let mut new_pool: Vec<f32> = Vec::with_capacity(src.pool.len());
+        let mut active_blocks = 0usize;
+        let mut blk = vec![0.0_f32; blk_len];
+
         for bx_new in 0..bdx {
-            let bx_old = bdx - 1 - bx_new;
+            let gx_new_lo = bx_new * bs;
+            if gx_new_lo >= nx {
+                continue;
+            }
+            let gx_new_hi = ((bx_new + 1) * bs).min(nx) - 1;
+            let bx_old_lo = ((nx - 1) - gx_new_hi) / bs;
+            let bx_old_hi = ((nx - 1) - gx_new_lo) / bs;
+
             for by in 0..bdy {
                 for bz in 0..bdz {
-                    let s_old = src.slots[(bx_old * bdy + by) * bdz + bz];
-                    new_slots[(bx_new * bdy + by) * bdz + bz] = s_old;
-                    if s_old >= 0 {
-                        let base = (s_old as usize) * blk_len;
-                        for lx_new in 0..be {
-                            let lx_old = be - 1 - lx_new;
+                    let any_active = (bx_old_lo..=bx_old_hi)
+                        .any(|bx_o| src.slots[(bx_o * bdy + by) * bdz + bz] >= 0);
+                    if !any_active {
+                        continue;
+                    }
+                    blk.fill(0.0);
+                    for lx_new in 0..be {
+                        let px_new = bx_new * bs + lx_new;
+                        if px_new > nx + 1 {
+                            continue;
+                        }
+                        let px_old = (nx + 1) - px_new;
+                        let gx_old_c = px_old.saturating_sub(1).min(nx - 1);
+                        let bx_old = gx_old_c / bs;
+                        let lx_old = px_old - bx_old * bs;
+                        let s_old = src.slots[(bx_old * bdy + by) * bdz + bz];
+                        if s_old >= 0 {
+                            let src_base = (s_old as usize) * blk_len;
                             for ly in 0..be {
+                                let py = by * bs + ly;
+                                if py > ny + 1 {
+                                    continue;
+                                }
                                 for lz in 0..be {
-                                    new_pool[base + (lx_new * be + ly) * be + lz] =
-                                        src.pool[base + (lx_old * be + ly) * be + lz] * sf;
+                                    let pz = bz * bs + lz;
+                                    if pz > nz + 1 {
+                                        continue;
+                                    }
+                                    blk[(lx_new * be + ly) * be + lz] =
+                                        src.pool[src_base + (lx_old * be + ly) * be + lz] * sf;
+                                }
+                            }
+                        } else {
+                            // Apron slice crossing an inactive old block (far from band): sample exact coarse SDF
+                            let x_old = m.origin[0] + ((px_old as isize) - 1) as f64 * m.spacing[0];
+                            for ly in 0..be {
+                                let py = by * bs + ly;
+                                if py > ny + 1 {
+                                    continue;
+                                }
+                                let y_old =
+                                    m.origin[1] + ((py as isize) - 1) as f64 * m.spacing[1];
+                                for lz in 0..be {
+                                    let pz = bz * bs + lz;
+                                    if pz > nz + 1 {
+                                        continue;
+                                    }
+                                    let z_old =
+                                        m.origin[2] + ((pz as isize) - 1) as f64 * m.spacing[2];
+                                    blk[(lx_new * be + ly) * be + lz] =
+                                        (src.sample_phi([x_old, y_old, z_old]) as f32) * sf;
                                 }
                             }
                         }
                     }
+                    new_slots[(bx_new * bdy + by) * bdz + bz] = active_blocks as i32;
+                    new_pool.extend_from_slice(&blk);
+                    active_blocks += 1;
                 }
             }
         }
+        if new_pool.is_empty() {
+            new_pool.resize(blk_len, 1.0);
+        }
+        out.meta.active_blocks = active_blocks;
         out.slots = new_slots;
         out.pool = new_pool;
-    } else {
-        let f_x_old_max = m.origin[0] + ((nx.saturating_sub(1)) as f64) * m.spacing[0];
-        out.meta.origin = [
-            -(f_x_old_max - x_mid) * scale,
-            m.origin[1] * scale,
-            m.origin[2] * scale,
-        ];
-        for v in &mut out.pool {
-            *v *= sf;
+    } else if !src.pool.is_empty() {
+        let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
+        if src.pool.len() != px * py * pz {
+            return Err(format!(
+                "dense pool length {} does not match padded dims {}x{}x{}",
+                src.pool.len(),
+                px,
+                py,
+                pz
+            ));
         }
+        let mut new_pool = vec![0.0_f32; src.pool.len()];
+        for ix in 0..px {
+            let ix_old = px - 1 - ix;
+            for iy in 0..py {
+                for iz in 0..pz {
+                    new_pool[(ix * py + iy) * pz + iz] =
+                        src.pool[(ix_old * py + iy) * pz + iz] * sf;
+                }
+            }
+        }
+        out.pool = new_pool;
     }
 
     Ok(out)
 }
 
 /// Extracts a watertight offset-hull triangle [`MeshArtifact`] directly from a symmetric
-/// (`sym_axis = 1`) [`SdfBrickArtifact`] by bisecting `phi(x, y, z) == 0` for half-breadth
-/// `hb(x, z) >= 0` on an `(nx_s, nz_s)` surface grid, matching `make_offset_hull_tris`.
+/// (`sym_axis = 1`, `sym_value = 0`) [`SdfBrickArtifact`] by bisecting `phi(x, y, z) == 0` for
+/// half-breadth `hb(x, z) >= 0` on an `(nx_s, nz_s)` surface grid, matching `make_offset_hull_tris`.
 pub fn extract_offset_mesh_from_brick(
     name: &str,
     brick: &SdfBrickArtifact,
     nx_s: usize,
     nz_s: usize,
 ) -> Result<MeshArtifact, String> {
+    if nx_s == 0 || nz_s == 0 {
+        return Err(format!(
+            "extract_offset_mesh_from_brick requires nx_s >= 1 and nz_s >= 1 (got {nx_s}x{nz_s})"
+        ));
+    }
+    brick.validate()?;
     let m = &brick.meta;
+    if m.sym_axis != 1 || m.sym_value.abs() > 1.0e-12 {
+        return Err(format!(
+            "extract_offset_mesh_from_brick requires sym_axis == 1 and sym_value == 0 (got sym_axis={}, sym_value={})",
+            m.sym_axis, m.sym_value
+        ));
+    }
     let bx0 = m.origin[0];
     let bx1 = m.origin[0] + ((m.dims[0].saturating_sub(1)) as f64) * m.spacing[0];
     let by1 = m.origin[1] + ((m.dims[1].saturating_sub(1)) as f64) * m.spacing[1];

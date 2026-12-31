@@ -30,6 +30,7 @@ impl AutoreleasePool {
     pub(crate) fn new() -> Self {
         #[cfg(target_os = "macos")]
         {
+            #[link(name = "objc")]
             unsafe extern "C" {
                 fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
             }
@@ -49,6 +50,7 @@ impl Drop for AutoreleasePool {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         {
+            #[link(name = "objc")]
             unsafe extern "C" {
                 fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
             }
