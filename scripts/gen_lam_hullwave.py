@@ -205,10 +205,6 @@ def main():
     phi_D = dipole_phi(pts[:, :, -1, :])
     use_cross = 1
 
-    rng = np.random.default_rng(2026)
-    v_test = rng.standard_normal(N)
-    u_test = rng.standard_normal(N)
-
     problems = []
 
     with tempfile.TemporaryDirectory(prefix="gen_lam_hullwave_") as work_dir:
