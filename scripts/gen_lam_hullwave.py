@@ -187,7 +187,7 @@ def main():
     brick = bake_compact_sphere_brick()
     print(f"Compact sphere brick: pool={brick['pool_f64'].size}, slots={brick['slots'].size}, coarse={brick['coarse_f64'].size}")
 
-    # Compact 7x7x5 wavy sigma grid around sphere (exercises 7-pt + 8-pt cross terms + cut-cells + ghosts + 5-level MG)
+    # Compact 7x7x5 wavy sigma grid around sphere (exercises 7-pt + 8-pt cross terms + cut-cells + 5-level MG)
     Nx, Ny, Nz = 7, 7, 5
     N = Nx * Ny * Nz
     NF = Nx * Ny
@@ -204,7 +204,6 @@ def main():
     ], axis=-1)
     phi_D = dipole_phi(pts[:, :, -1, :])
     use_cross = 1
-    k_max = 48
 
     rng = np.random.default_rng(2026)
     v_test = rng.standard_normal(N)

@@ -593,8 +593,7 @@ def hwMgCoarseSolve12[T: Float, N](
 }
 
 // Strictly symmetric SPD 5-level Trilinear GMG V-Cycle on right-sized levels `[N0, N1, N2, N3, N4]`.
-// Achieves grid-independent ~9-15 PCG iterations on cut-cells and ~5-10 BiCGSTAB iterations on ghost rows
-// up to 575k+ nodes without any sparse LU factorization.
+// Achieves grid-independent ~9-15 PCG iterations on cut-cells up to 575k+ nodes without sparse LU.
 def hwMgVcycle5[T: Float, N0, N1, N2, N3, N4](
   l0: HwMgLevel[T, N0],
   l1: HwMgLevel[T, N1],
