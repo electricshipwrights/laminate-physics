@@ -1865,7 +1865,8 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
   val zeroT: T = 0.0
   val bDirView = hwDirichletTopLiftView(cutData, psi0Dir, dims, useCross)
 
-  View.map(cutData, bDirView, cellToHull) { (cd, bDir, hSlot) =>
+  View.map(bDirView, cellToHull) { (cb, hSlot) =>
+    val (cd, bDir) = cb
     if (cd.act <= 0.5) {
       zeroT
     } else {

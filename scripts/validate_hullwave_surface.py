@@ -3185,6 +3185,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     os.makedirs(build_dir, exist_ok=True)
     dylib_path = os.path.join(build_dir, "libhw_surface_metal.dylib")
     src_files = [
+        os.path.join(ROOT, "lam_hullwave", "hullwave_common.lay"),
         os.path.join(ROOT, "lam_hullwave", "hullwave.lay"),
         os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay"),
         os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay"),

@@ -227,7 +227,8 @@ def hwCutCellRhsCore[T: Float, N, NF](
 ): Buf[T, N] = {
   val zeroT: T = 0.0
   val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
-  View.map(cutData, bDirView) { (cd, bDir) =>
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {

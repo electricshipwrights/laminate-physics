@@ -164,9 +164,11 @@ def hwWpFillFromMaskCore[T: Float, NX, NY, NF](
   val oneT: T = 1.0
   val invU: T = oneT / uFrame.max(1.0e-12)
 
-  // Extract compact layer/normal buffers and precompute 2D Laplace stencil weights ONCE.
-  val (layerBuf, nhBuf) = wp.view.map { node => (node.layer, node.nh) }.unzipToBuf
-  val (wX, wY) = hwWaterplaneLaplaceWeights(layerBuf, x, y, dims2)
+  // Fuse layer/normal extraction and 2D Laplace stencil weight precomputation into one pass.
+  val wView = hwWaterplaneLaplaceWeightsView(wp.view.map { node => node.layer }, x, y, dims2)
+  val (layerBuf, nhBuf, wX, wY) = View.map(wp, wView) { (node, w) =>
+    (node.layer, node.nh, w._1, w._2)
+  }.toBufs
 
   val e3 = Solver.loop(dRaw, 3) { (cur, k) =>
     hwWaterplaneExtendComplex(cur, layerBuf, nhBuf, x, y, dims2, k + 1)

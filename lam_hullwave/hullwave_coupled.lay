@@ -111,11 +111,7 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   dims:      (I32, I32, I32),
   useCross:  I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
   val hasWave = waveFade > zeroT && waveAmp > zeroT
@@ -125,7 +121,8 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
   val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(cutData, bDirView) { (cd, bDir) =>
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
@@ -620,11 +617,7 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
   dims:     (I32, I32, I32),
   useCross: I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val twoT: T = 2.0
   val hasWave = waveFade > zeroT
 
   val bWave = if (hasWave) {
@@ -651,7 +644,8 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
 
   val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(cutData, bDirView, bWave) { (cd, bDir, bw) =>
+  View.map(bDirView, bWave) { (cb, bw) =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
@@ -726,10 +720,7 @@ def hwCutCellStokes2WaveRhsCore[T: Float, N, NF](
   dims:      (I32, I32, I32),
   useCross:  I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
   val hasWave = waveFade > zeroT && waveAmp > zeroT
@@ -739,7 +730,8 @@ def hwCutCellStokes2WaveRhsCore[T: Float, N, NF](
   val ((_, c1Scale), (aEta2, (_, c2Scale))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
   val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(cutData, bDirView) { (cd, bDir) =>
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
