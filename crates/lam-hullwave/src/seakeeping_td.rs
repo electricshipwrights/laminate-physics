@@ -1177,49 +1177,51 @@ impl HullwaveTdSolver {
             ],
             limit_hits,
         );
-        let mut summary = BTreeMap::new();
-        summary.insert("mass_kg".into(), mass);
-        summary.insert("speed_mps".into(), cfg.speed);
-        summary.insert("dof_mask".into(), rigid.dof_mask as f64);
-        summary.insert("rms_heave_m".into(), res.rms_heave_m);
-        summary.insert("rms_roll_deg".into(), res.rms_roll_deg);
-        summary.insert("rms_pitch_deg".into(), res.rms_pitch_deg);
-        summary.insert("mean_surge_resistance_n".into(), res.mean_surge_resistance_n);
-        let table = TableArtifact {
-            title: "HullWave Time-Domain 6-DOF Seakeeping Timeseries".to_string(),
-            columns: vec![
-                "t_s".into(),
-                "x_m".into(),
-                "y_m".into(),
-                "z_m".into(),
-                "roll_deg".into(),
-                "pitch_deg".into(),
-                "yaw_deg".into(),
-                "fx_n".into(),
-                "fy_n".into(),
-                "fz_n".into(),
-                "mx_nm".into(),
-                "my_nm".into(),
-                "mz_nm".into(),
-            ],
-            units: vec![
-                "s".into(),
-                "m".into(),
-                "m".into(),
-                "m".into(),
-                "deg".into(),
-                "deg".into(),
-                "deg".into(),
-                "N".into(),
-                "N".into(),
-                "N".into(),
-                "N*m".into(),
-                "N*m".into(),
-                "N*m".into(),
-            ],
+        let table = build_td_seakeeping_table(
+            "HullWave Time-Domain 6-DOF Seakeeping Timeseries",
+            cfg.speed,
+            &res,
             rows,
-            summary,
-        };
+            false,
+        );
         Ok((res, table))
+    }
+}
+
+pub(crate) fn build_td_seakeeping_table(
+    title: &str,
+    speed_mps: f64,
+    res: &TdSeakeepingResult,
+    rows: Vec<Vec<f64>>,
+    include_rms_az: bool,
+) -> TableArtifact {
+    let mut summary = BTreeMap::new();
+    summary.insert("mass_kg".into(), res.mass_kg);
+    summary.insert("speed_mps".into(), speed_mps);
+    summary.insert("dof_mask".into(), res.dof_mask as f64);
+    summary.insert("rms_heave_m".into(), res.rms_heave_m);
+    summary.insert("rms_roll_deg".into(), res.rms_roll_deg);
+    summary.insert("rms_pitch_deg".into(), res.rms_pitch_deg);
+    summary.insert("mean_surge_resistance_n".into(), res.mean_surge_resistance_n);
+    if include_rms_az {
+        summary.insert("rms_az_mps2".into(), res.rms_az_mps2);
+    }
+    TableArtifact {
+        title: title.to_string(),
+        columns: [
+            "t_s", "x_m", "y_m", "z_m", "roll_deg", "pitch_deg", "yaw_deg", "fx_n", "fy_n", "fz_n",
+            "mx_nm", "my_nm", "mz_nm",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        units: [
+            "s", "m", "m", "m", "deg", "deg", "deg", "N", "N", "N", "N*m", "N*m", "N*m",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        rows,
+        summary,
     }
 }
