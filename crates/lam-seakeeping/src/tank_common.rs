@@ -2,12 +2,15 @@
 //! unpacking helpers for stretched-grid VOF wave-basin solvers (`wave_tank.rs`, `stretched_tank.rs`).
 
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
 
 use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, VolumeFieldArtifact};
 use lam_rt::{Buffer, Runtime};
 
 use crate::seakeeping_gen as sk;
-use crate::wave_tank::{JonswapComp, WaveTankIrregularSeaSpec};
+use crate::wave_tank::{
+    JonswapComp, WaveTankIrregularSeaSpec, WaveTankWaveSpec, synthesize_jonswap_components,
+};
 
 pub type SkSCell = sk::Tuple2;
 pub type SkCell = sk::Tuple2_2;
@@ -107,6 +110,211 @@ impl SkMgScratch {
             s3: rt.alloc_zeroed::<i32>(mg_len(3)).map_err(|e| e.to_string())?,
             s4: rt.alloc_zeroed::<i32>(mg_len(4)).map_err(|e| e.to_string())?,
         })
+    }
+}
+
+/// Shared stretched-grid GPU PIMPLE pipeline driver (`sk0 -> sk2 -> sk3 -> sk4 -> sk5 -> sk6`)
+/// used by both `wave_tank.rs` and `stretched_tank.rs`.
+pub(crate) struct SkStretchedStepper<'a> {
+    kernels: &'a sk::SeakeepingKernels,
+    dims: SkDims,
+    brick: SkBrickGpu,
+    mg: SkMgScratch,
+    demihull_offset: f32,
+    use_pcg: bool,
+}
+
+impl<'a> SkStretchedStepper<'a> {
+    pub fn new(
+        rt: &Runtime,
+        kernels: &'a sk::SeakeepingKernels,
+        brick: &SdfBrickArtifact,
+        dims: [usize; 3],
+        demihull_offset: f64,
+        use_pcg: bool,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            kernels,
+            dims: pack_sk_dims(dims),
+            brick: SkBrickGpu::upload(rt, brick)?,
+            mg: SkMgScratch::alloc(rt, dims)?,
+            demihull_offset: demihull_offset as f32,
+            use_pcg,
+        })
+    }
+
+    pub fn slice_hull(
+        &self,
+        grid: &Buffer<SkSCell>,
+        sk_cfg: SkCfg,
+    ) -> Result<Buffer<SkSCell>, String> {
+        self.kernels
+            .sk0_sdf_stretched_two_level_hull(
+                grid,
+                &self.brick.pool,
+                &self.brick.slots,
+                &self.brick.coarse,
+                self.brick.dims,
+                self.brick.geom,
+                self.demihull_offset,
+                sk_cfg,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn step(
+        &self,
+        grid: &Buffer<SkSCell>,
+        kw: &Buffer<sk::Complex>,
+        sk_cfg: SkCfg,
+        sk_sea: SkSea,
+    ) -> Result<(Buffer<SkSCell>, Buffer<sk::Complex>), String> {
+        let (g2, kw_next) = self
+            .kernels
+            .sk2_stretched_mom_sst_hybrid_predict(grid, kw, self.dims, sk_cfg, sk_sea)
+            .map_err(|e| e.to_string())?;
+        let g3 = self
+            .kernels
+            .sk3_stretched_prgh_rhs_init(&g2, self.dims, sk_cfg, sk_sea)
+            .map_err(|e| e.to_string())?;
+        let g4 = if self.use_pcg {
+            self.kernels
+                .sk4_stretched_prgh_poisson_pcg(&g3, self.dims, sk_cfg, sk_sea)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.kernels
+                .sk4_stretched_prgh_mg(
+                    &g3,
+                    self.dims,
+                    sk_cfg,
+                    sk_sea,
+                    &self.mg.s1,
+                    &self.mg.s2,
+                    &self.mg.s3,
+                    &self.mg.s4,
+                )
+                .map_err(|e| e.to_string())?
+        };
+        let g5 = self
+            .kernels
+            .sk5_stretched_vof_vel_step(&g4, self.dims, sk_cfg, sk_sea)
+            .map_err(|e| e.to_string())?;
+        Ok((g5, kw_next))
+    }
+
+    pub fn eval_forces(&self, grid: &Buffer<SkSCell>, sk_cfg: SkCfg) -> Result<SkWrench8, String> {
+        self.kernels
+            .sk6_stretched_forces_moments_hybrid(grid, self.dims, sk_cfg)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Shared regular-wave dispersion + JONSWAP irregular-sea packing helper for `SkCfg`/`SkSea`.
+pub(crate) struct SkWaveForcing {
+    dt: f32,
+    dx_ref: f32,
+    water_depth: f32,
+    hull_dims: [f32; 5],
+    eps_sdf: f32,
+    ramp_s: f64,
+    w_kx: f32,
+    w_ky: f32,
+    w_om0: f64,
+    jonswap_comps: Option<Vec<JonswapComp>>,
+    irregular_sea: Option<WaveTankIrregularSeaSpec>,
+}
+
+impl SkWaveForcing {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        dt: f64,
+        dx_ref: f32,
+        water_depth: f32,
+        hull_dims: [f32; 5],
+        eps_sdf: f32,
+        wave: &WaveTankWaveSpec,
+        irregular_sea: Option<&WaveTankIrregularSeaSpec>,
+    ) -> Self {
+        let (w_kx, w_ky, w_om0) = if wave.amp_m.abs() > 1.0e-9 && wave.wavelength_m > 1.0e-4 {
+            let k_mag = 2.0 * PI / wave.wavelength_m.max(0.25);
+            let dir_rad = wave.direction_deg.to_radians();
+            let kh = (k_mag * (water_depth as f64)).min(50.0);
+            let om0 = (9.81 * k_mag * kh.tanh()).sqrt();
+            (
+                (k_mag * dir_rad.cos()) as f32,
+                (k_mag * dir_rad.sin()) as f32,
+                om0,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let jonswap_comps =
+            irregular_sea.map(|s| synthesize_jonswap_components(s, water_depth as f64));
+        Self {
+            dt: dt as f32,
+            dx_ref,
+            water_depth,
+            hull_dims,
+            eps_sdf,
+            ramp_s: wave.ramp_s,
+            w_kx,
+            w_ky,
+            w_om0,
+            jonswap_comps,
+            irregular_sea: irregular_sea.cloned(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pack_cfg(
+        &self,
+        u_val: f64,
+        w_amp_val: f64,
+        t_s: f64,
+        cg_cur: [f64; 3],
+        pitch: f64,
+        vz_cur: f64,
+        wy_cur: f64,
+        suppress_regular_if_irreg: bool,
+    ) -> SkCfg {
+        let ramp = if self.ramp_s > 1.0e-6 {
+            (t_s / self.ramp_s).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let amp_eff = if suppress_regular_if_irreg && self.jonswap_comps.is_some() {
+            0.0f32
+        } else {
+            (w_amp_val * ramp) as f32
+        };
+        let ome = self.w_om0 + (self.w_kx as f64) * u_val;
+        let phase = (ome * t_s) as f32;
+        pack_sk_cfg(
+            self.dt,
+            self.dx_ref,
+            u_val as f32,
+            amp_eff,
+            self.w_kx,
+            self.w_ky,
+            self.w_om0 as f32,
+            phase,
+            self.water_depth,
+            self.hull_dims,
+            self.eps_sdf,
+            cg_cur,
+            pitch,
+            vz_cur,
+            wy_cur,
+        )
+    }
+
+    pub fn pack_sea(&self, u_inf: f64, t_s: f64) -> SkSea {
+        pack_sk_sea(
+            self.jonswap_comps.as_deref(),
+            self.irregular_sea.as_ref(),
+            u_inf,
+            t_s,
+        )
     }
 }
 

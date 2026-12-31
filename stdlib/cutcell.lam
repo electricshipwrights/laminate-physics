@@ -310,3 +310,63 @@ def gcibmStretchedCutNormalArea(
     (nHat, (dArea, true))
   }
 }
+
+// Connectivity-masked 2x2x2 octant fluid-only velocity interpolation at `x_C + off * dx`
+// shared by `lam_interfoam` (`ifSdfInterpFluid8Core`) and `lam_seakeeping` (`skhInterpFluid8Cells`).
+// Each neighbor is passed as `(vel, openVec, isPActive)` (center passes `(uC, openC)`).
+// Returns `(uInterp, hasNb)` where `hasNb` is true iff at least one connected fluid octant
+// neighbor contributed (false only in 1-cell-wide gaps where interpolation falls back to `uC`).
+def gcibmInterpFluid8Connected(
+  uC, openC,
+  uXm, opXm, actXm, uXp, opXp, actXp,
+  uYm, opYm, actYm, uYp, opYp, actYp,
+  uZm, opZm, actZm, uZp, opZp, actZp,
+  u110, op110, act110, u101, op101, act101,
+  u011, op011, act011, u111, op111, act111,
+  off,
+) = {
+  val sxPos = off.x >= 0.0
+  val syPos = off.y >= 0.0
+  val szPos = off.z >= 0.0
+
+  val u100 = if (sxPos) uXp else uXm
+  val op100 = if (sxPos) opXp else opXm
+  val u010 = if (syPos) uYp else uYm
+  val op010 = if (syPos) opYp else opYm
+  val u001 = if (szPos) uZp else uZm
+  val op001 = if (szPos) opZp else opZm
+
+  val ok100 = if (sxPos) (actXp && openC.x > 0.0) else (actXm && opXm.x > 0.0)
+  val ok010 = if (syPos) (actYp && openC.y > 0.0) else (actYm && opYm.y > 0.0)
+  val ok001 = if (szPos) (actZp && openC.z > 0.0) else (actZm && opZm.z > 0.0)
+
+  val needXY = off.x != 0.0 && off.y != 0.0
+  val needXZ = off.x != 0.0 && off.z != 0.0
+  val needYZ = off.y != 0.0 && off.z != 0.0
+  val needXYZ = needXY && off.z != 0.0
+
+  val op100_110 = if (syPos) op100.y > 0.0 else op110.y > 0.0
+  val op010_110 = if (sxPos) op010.x > 0.0 else op110.x > 0.0
+  val ok110 = needXY && act110 && ((ok100 && op100_110) || (ok010 && op010_110))
+
+  val op100_101 = if (szPos) op100.z > 0.0 else op101.z > 0.0
+  val op001_101 = if (sxPos) op001.x > 0.0 else op101.x > 0.0
+  val ok101 = needXZ && act101 && ((ok100 && op100_101) || (ok001 && op001_101))
+
+  val op010_011 = if (szPos) op010.z > 0.0 else op011.z > 0.0
+  val op001_011 = if (syPos) op001.y > 0.0 else op011.y > 0.0
+  val ok011 = needYZ && act011 && ((ok010 && op010_011) || (ok001 && op001_011))
+
+  val op110_111 = if (szPos) op110.z > 0.0 else op111.z > 0.0
+  val op101_111 = if (syPos) op101.y > 0.0 else op111.y > 0.0
+  val op011_111 = if (sxPos) op011.x > 0.0 else op111.x > 0.0
+  val ok111 = needXYZ && act111 && ((ok110 && op110_111) || (ok101 && op101_111) || (ok011 && op011_111))
+
+  val uIp = gcibmInterpFluid8Vec3(
+    uC, u100, u010, u001, u110, u101, u011, u111,
+    ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+    off,
+  )
+  val hasNb = (ok100 && off.x != 0.0) || (ok010 && off.y != 0.0) || (ok001 && off.z != 0.0) || ok110 || ok101 || ok011 || ok111
+  (uIp, hasNb)
+}

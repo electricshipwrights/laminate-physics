@@ -494,49 +494,15 @@ def skhInterpFluid8Cells(s1, c110, c101, c011, c111, off) = {
   val yp = s1.yp._1
   val zm = s1.zm._1
   val zp = s1.zp._1
-  val openC = c._2._2._2._2
-
-  val sxPos = off.x >= 0.0
-  val syPos = off.y >= 0.0
-  val szPos = off.z >= 0.0
-
-  val c100 = if (sxPos) xp else xm
-  val c010 = if (syPos) yp else ym
-  val c001 = if (szPos) zp else zm
-  val ok100 = if (sxPos) (skhIsPActive(xp) && openC.x > 0.0) else (skhIsPActive(xm) && xm._2._2._2._2.x > 0.0)
-  val ok010 = if (syPos) (skhIsPActive(yp) && openC.y > 0.0) else (skhIsPActive(ym) && ym._2._2._2._2.y > 0.0)
-  val ok001 = if (szPos) (skhIsPActive(zp) && openC.z > 0.0) else (skhIsPActive(zm) && zm._2._2._2._2.z > 0.0)
-
-  val needXY = off.x != 0.0 && off.y != 0.0
-  val needXZ = off.x != 0.0 && off.z != 0.0
-  val needYZ = off.y != 0.0 && off.z != 0.0
-  val needXYZ = needXY && off.z != 0.0
-
-  val op100_110 = if (syPos) c100._2._2._2._2.y > 0.0 else c110._2._2._2._2.y > 0.0
-  val op010_110 = if (sxPos) c010._2._2._2._2.x > 0.0 else c110._2._2._2._2.x > 0.0
-  val ok110 = needXY && skhIsPActive(c110) && ((ok100 && op100_110) || (ok010 && op010_110))
-
-  val op100_101 = if (szPos) c100._2._2._2._2.z > 0.0 else c101._2._2._2._2.z > 0.0
-  val op001_101 = if (sxPos) c001._2._2._2._2.x > 0.0 else c101._2._2._2._2.x > 0.0
-  val ok101 = needXZ && skhIsPActive(c101) && ((ok100 && op100_101) || (ok001 && op001_101))
-
-  val op010_011 = if (szPos) c010._2._2._2._2.z > 0.0 else c011._2._2._2._2.z > 0.0
-  val op001_011 = if (syPos) c001._2._2._2._2.y > 0.0 else c011._2._2._2._2.y > 0.0
-  val ok011 = needYZ && skhIsPActive(c011) && ((ok010 && op010_011) || (ok001 && op001_011))
-
-  val op110_111 = if (szPos) c110._2._2._2._2.z > 0.0 else c111._2._2._2._2.z > 0.0
-  val op101_111 = if (syPos) c101._2._2._2._2.y > 0.0 else c111._2._2._2._2.y > 0.0
-  val op011_111 = if (sxPos) c011._2._2._2._2.x > 0.0 else c111._2._2._2._2.x > 0.0
-  val ok111 = needXYZ && skhIsPActive(c111) && ((ok110 && op110_111) || (ok101 && op101_111) || (ok011 && op011_111))
-
-  val uIp = gcibmInterpFluid8Vec3(
-    c._2._2._1, c100._2._2._1, c010._2._2._1, c001._2._2._1,
-    c110._2._2._1, c101._2._2._1, c011._2._2._1, c111._2._2._1,
-    ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+  gcibmInterpFluid8Connected(
+    c._2._2._1, c._2._2._2._2,
+    xm._2._2._1, xm._2._2._2._2, skhIsPActive(xm), xp._2._2._1, xp._2._2._2._2, skhIsPActive(xp),
+    ym._2._2._1, ym._2._2._2._2, skhIsPActive(ym), yp._2._2._1, yp._2._2._2._2, skhIsPActive(yp),
+    zm._2._2._1, zm._2._2._2._2, skhIsPActive(zm), zp._2._2._1, zp._2._2._2._2, skhIsPActive(zp),
+    c110._2._2._1, c110._2._2._2._2, skhIsPActive(c110), c101._2._2._1, c101._2._2._2._2, skhIsPActive(c101),
+    c011._2._2._1, c011._2._2._2._2, skhIsPActive(c011), c111._2._2._1, c111._2._2._2._2, skhIsPActive(c111),
     off,
   )
-  val hasNb = (ok100 && off.x != 0.0) || (ok010 && off.y != 0.0) || (ok001 && off.z != 0.0) || ok110 || ok101 || ok011 || ok111
-  (uIp, hasNb)
 }
 
 def skhSpaldingFromProbe(phiC, posC, uRef, hasNb, nHat, dArea, dNorm, nuMol, cfg) = {

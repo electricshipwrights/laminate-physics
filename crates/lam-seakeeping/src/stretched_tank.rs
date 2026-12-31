@@ -10,7 +10,6 @@
 //!   domain/sponge/air blending and cut-cell velocity perturbation clamping.
 
 use std::collections::BTreeMap;
-use std::f64::consts::PI;
 
 use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, WaveFieldArtifact};
 use schemars::JsonSchema;
@@ -18,13 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::seakeeping_gen as sk;
 use crate::tank_common::{
-    SkBrickGpu, SkCfg, SkMgScratch, SkSCell, SkSea, SkWrench8, make_sk_cell, pack_sk_cfg,
-    pack_sk_dims, pack_sk_sea, unpack_sk_volume_field,
+    SkSCell, SkSea, SkStretchedStepper, SkWaveForcing, make_sk_cell, unpack_sk_volume_field,
 };
 use crate::wave_tank::{
-    JonswapComp, SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver,
-    WaveTankFrameSnapshot, WaveTankIrregularSeaSpec, WaveTankWaveSpec,
-    synthesize_jonswap_components,
+    SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver, WaveTankFrameSnapshot,
+    WaveTankIrregularSeaSpec, WaveTankWaveSpec,
 };
 
 /// ITTC-1957 model-ship correlation line skin-friction coefficient `C_F(Re)`.
@@ -1381,10 +1378,14 @@ impl SeakeepingWaveTankSolver {
         let water_depth = tank.water_depth as f32;
         let eps_sdf = 0.85 * dx_ref;
 
-        let dims_tup = pack_sk_dims([nx, ny, nz]);
-
-        let brick_gpu = SkBrickGpu::upload(rt, brick)?;
-        let mg = SkMgScratch::alloc(rt, [nx, ny, nz])?;
+        let stepper = SkStretchedStepper::new(
+            rt,
+            self.raw_kernels(),
+            brick,
+            [nx, ny, nz],
+            cfg.demihull_offset,
+            cfg.use_pcg,
+        )?;
 
         // Build SkSCell array helper
         let build_cells = |u_val: f64, ws: Option<&VofWarmStart>| -> Vec<SkSCell> {
@@ -1430,121 +1431,24 @@ impl SeakeepingWaveTankSolver {
             cells
         };
 
-        // Regular & irregular sea parameters
-        let wlen = cfg.wave.wavelength_m.max(0.25);
-        let k_mag = 2.0 * PI / wlen;
-        let dir_rad = cfg.wave.direction_deg.to_radians();
-        let w_kx = (k_mag * dir_rad.cos()) as f32;
-        let w_ky = (k_mag * dir_rad.sin()) as f32;
-        let kh = (k_mag * (water_depth as f64)).min(50.0);
-        let w_om0 = (9.81 * k_mag * kh.tanh()).sqrt();
-
-        let jonswap_comps: Option<Vec<JonswapComp>> = cfg
-            .irregular_sea
-            .as_ref()
-            .map(|s| synthesize_jonswap_components(s, water_depth as f64));
-
         let hull_dims = [l_est as f32, b_est as f32, t_est as f32, f_est as f32, 0.0];
+        let forcing = SkWaveForcing::new(
+            dt,
+            dx_ref,
+            water_depth,
+            hull_dims,
+            eps_sdf,
+            &cfg.wave,
+            cfg.irregular_sea.as_ref(),
+        );
         let make_sk_cfg = |u_val: f64,
                            w_amp_val: f64,
                            t_s: f64,
                            cg_cur: [f64; 3],
                            pitch: f64,
                            vz_cur: f64,
-                           wy_cur: f64|
-         -> SkCfg {
-            let ramp = if cfg.wave.ramp_s > 1.0e-6 {
-                (t_s / cfg.wave.ramp_s).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let amp_eff = if jonswap_comps.is_some() {
-                0.0f32
-            } else {
-                (w_amp_val * ramp) as f32
-            };
-            let ome = w_om0 + (w_kx as f64) * u_val;
-            let phase = (ome * t_s) as f32;
-            pack_sk_cfg(
-                dt as f32,
-                dx_ref,
-                u_val as f32,
-                amp_eff,
-                w_kx,
-                w_ky,
-                w_om0 as f32,
-                phase,
-                water_depth,
-                hull_dims,
-                eps_sdf,
-                cg_cur,
-                pitch,
-                vz_cur,
-                wy_cur,
-            )
-        };
-
-        let make_sk_sea = |t_s: f64| -> SkSea {
-            pack_sk_sea(
-                jonswap_comps.as_deref(),
-                cfg.irregular_sea.as_ref(),
-                cfg.u_inf,
-                t_s,
-            )
-        };
-
-        let kernels = self.raw_kernels();
-        let demi = cfg.demihull_offset as f32;
-
-        let eval_forces = |g_buf: &lam_rt::Buffer<SkSCell>, sk_cfg: SkCfg| -> Result<SkWrench8, String> {
-            kernels
-                .sk6_stretched_forces_moments_hybrid(g_buf, dims_tup, sk_cfg)
-                .map_err(|e| e.to_string())
-        };
-
-        let step_stretched = |g_buf: &lam_rt::Buffer<SkSCell>,
-                              kw_buf: &lam_rt::Buffer<sk::Complex>,
-                              sk_cfg: SkCfg,
-                              sk_sea: SkSea|
-         -> Result<(lam_rt::Buffer<SkSCell>, lam_rt::Buffer<sk::Complex>), String> {
-            let (g2, kw_next) = kernels
-                .sk2_stretched_mom_sst_hybrid_predict(g_buf, kw_buf, dims_tup, sk_cfg, sk_sea)
-                .map_err(|e| e.to_string())?;
-            let g3 = kernels
-                .sk3_stretched_prgh_rhs_init(&g2, dims_tup, sk_cfg, sk_sea)
-                .map_err(|e| e.to_string())?;
-            let g4 = if cfg.use_pcg {
-                kernels
-                    .sk4_stretched_prgh_poisson_pcg(&g3, dims_tup, sk_cfg, sk_sea)
-                    .map_err(|e| e.to_string())?
-            } else {
-                kernels
-                    .sk4_stretched_prgh_mg(
-                        &g3, dims_tup, sk_cfg, sk_sea, &mg.s1, &mg.s2, &mg.s3, &mg.s4,
-                    )
-                    .map_err(|e| e.to_string())?
-            };
-            let g5 = kernels
-                .sk5_stretched_vof_vel_step(&g4, dims_tup, sk_cfg, sk_sea)
-                .map_err(|e| e.to_string())?;
-            Ok((g5, kw_next))
-        };
-
-        let slice_hull = |grid_buf: &lam_rt::Buffer<SkSCell>,
-                          sk_cfg: SkCfg|
-         -> Result<lam_rt::Buffer<SkSCell>, String> {
-            kernels
-                .sk0_sdf_stretched_two_level_hull(
-                    grid_buf,
-                    &brick_gpu.pool,
-                    &brick_gpu.slots,
-                    &brick_gpu.coarse,
-                    brick_gpu.dims,
-                    brick_gpu.geom,
-                    demi,
-                    sk_cfg,
-                )
-                .map_err(|e| e.to_string())
+                           wy_cur: f64| {
+            forcing.pack_cfg(u_val, w_amp_val, t_s, cg_cur, pitch, vz_cur, wy_cur, true)
         };
 
         // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare so residual LCB offset does not bias trim
@@ -1560,11 +1464,11 @@ impl SeakeepingWaveTankSolver {
                 .map_err(|e| e.to_string())?;
             let calm_cfg = make_sk_cfg(0.0, 0.0, 0.0, cfg.cg0, 0.0, 0.0, 0.0);
             let calm_sea = SkSea::default();
-            cal_grid = slice_hull(&cal_grid, calm_cfg)?;
-            let mut last_w = eval_forces(&cal_grid, calm_cfg)?;
+            cal_grid = stepper.slice_hull(&cal_grid, calm_cfg)?;
+            let mut last_w = stepper.eval_forces(&cal_grid, calm_cfg)?;
             for _ in 0..2 {
-                (cal_grid, cal_kw) = step_stretched(&cal_grid, &cal_kw, calm_cfg, calm_sea)?;
-                last_w = eval_forces(&cal_grid, calm_cfg)?;
+                (cal_grid, cal_kw) = stepper.step(&cal_grid, &cal_kw, calm_cfg, calm_sea)?;
+                last_w = stepper.eval_forces(&cal_grid, calm_cfg)?;
             }
             (last_w._2._1.z as f64, last_w._2._2.y as f64)
         } else {
@@ -1590,9 +1494,9 @@ impl SeakeepingWaveTankSolver {
         let mut wy = 0.0f64;
 
         let init_cfg = make_sk_cfg(cfg.u_inf, cfg.wave.amp_m, 0.0, cg, pitch_rad, 0.0, 0.0);
-        grid = slice_hull(&grid, init_cfg)?;
+        grid = stepper.slice_hull(&grid, init_cfg)?;
 
-        let w0 = eval_forces(&grid, init_cfg)?;
+        let w0 = stepper.eval_forces(&grid, init_cfg)?;
         let initial_vol = w0._1.re as f64;
 
         let free_hp = cfg.free_heave_pitch.or_else(|| {
@@ -1669,16 +1573,16 @@ impl SeakeepingWaveTankSolver {
             let t_cur = ((step_idx - 1) as f64) * dt;
             let t_next = (step_idx as f64) * dt;
             let sk_cfg = make_sk_cfg(cfg.u_inf, cfg.wave.amp_m, t_cur, cg, pitch_rad, vz, wy);
-            let sk_sea = make_sk_sea(t_cur);
+            let sk_sea = forcing.pack_sea(cfg.u_inf, t_cur);
 
             if free_hp.is_some() && step_idx > sliced_for_step {
-                grid = slice_hull(&grid, sk_cfg)?;
+                grid = stepper.slice_hull(&grid, sk_cfg)?;
                 sliced_for_step = step_idx;
             }
 
-            (grid, kw) = step_stretched(&grid, &kw, sk_cfg, sk_sea)?;
+            (grid, kw) = stepper.step(&grid, &kw, sk_cfg, sk_sea)?;
 
-            let w = eval_forces(&grid, sk_cfg)?;
+            let w = stepper.eval_forces(&grid, sk_cfg)?;
             let vol = w._1.re as f64;
             let ke = w._1.im as f64;
             let force = [w._2._1.x as f64, w._2._1.y as f64, w._2._1.z as f64];
@@ -1731,7 +1635,7 @@ impl SeakeepingWaveTankSolver {
                         vz,
                         wy,
                     );
-                    grid = slice_hull(&grid, sync_cfg)?;
+                    grid = stepper.slice_hull(&grid, sync_cfg)?;
                     sliced_for_step = step_idx + 1;
                 }
             }
