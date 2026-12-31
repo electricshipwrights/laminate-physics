@@ -956,20 +956,9 @@ impl LiveServeSession {
         }
         handle.shared.bump_generation();
 
-        let port = handle.addr().port();
         if !cfg.json_mode {
             eprintln!("lamx --serve — live in-memory HTML + SSE viewer");
-            eprintln!("  Backend  : {} ({})", handle.backend_name(), handle.device_name());
-            if let Some(dns) = handle.tailscale_dns() {
-                eprintln!("  Tailscale: http://{dns}:{port}");
-            }
-            if let Some(ip) = handle.tailscale_ip() {
-                eprintln!("  TailnetIP: http://{ip}:{port}");
-            }
-            if handle.addr().ip().is_loopback() {
-                eprintln!("  Local    : http://127.0.0.1:{port}");
-                eprintln!("  SSH tip  : ssh -L {port}:localhost:{port} <remote-host>");
-            }
+            print_serve_endpoints(&handle, None, false);
         } else {
             eprintln!(
                 "{}",
@@ -1071,10 +1060,7 @@ impl LiveServeSession {
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             let wver = live.bump_ver();
-            let amp = wave.max_abs_eta() as f64;
-            if amp > 1.0e-7 && amp.is_finite() {
-                live.wave_max_amp_ref = Some(live.wave_max_amp_ref.unwrap_or(0.0).max(amp));
-            }
+            live.record_wave_amp(wave.max_abs_eta() as f64);
             live.standalone_waves.insert(name, (wver, Arc::new(wave)));
         }
         self.handle.shared.bump_generation();
@@ -1122,10 +1108,7 @@ impl LiveServeSession {
                 .as_ref()
                 .map(|vf| field_info_from_artifact(format!("step_{:05}", frame.step), vf));
             let wave_stored = frame.wave.map(|wf| {
-                let amp = wf.max_abs_eta() as f64;
-                if amp > 1.0e-7 && amp.is_finite() {
-                    live.wave_max_amp_ref = Some(live.wave_max_amp_ref.unwrap_or(0.0).max(amp));
-                }
+                live.record_wave_amp(wf.max_abs_eta() as f64);
                 let ver = live.bump_ver();
                 (ver, Arc::new(wf))
             });
@@ -1317,6 +1300,53 @@ fn resolve_bind_addr(
     Ok((addr, None, None))
 }
 
+impl LiveOverlay {
+    fn record_wave_amp(&mut self, amp: f64) {
+        if amp > 1.0e-7 && amp.is_finite() {
+            self.wave_max_amp_ref = Some(self.wave_max_amp_ref.unwrap_or(0.0).max(amp));
+        }
+    }
+}
+
+fn resolve_opt_brick_path(slot: &mut Option<PathBuf>, flag: &str) -> Result<(), String> {
+    if let Some(p) = slot.as_mut() {
+        let resolved = resolve_brick_json_path(p);
+        if !resolved.is_file() {
+            return Err(format!(
+                "{flag} file does not exist: {} (checked {})",
+                p.display(),
+                resolved.display()
+            ));
+        }
+        *p = resolved;
+    }
+    Ok(())
+}
+
+fn print_serve_endpoints(handle: &ServeHandle, watch_path: Option<&Path>, tailscale_flag: bool) {
+    let addr = handle.addr();
+    let port = addr.port();
+    if let Some(path) = watch_path {
+        eprintln!("  Watching : {}", path.display());
+    }
+    eprintln!("  Backend  : {} ({})", handle.backend_name(), handle.device_name());
+    if let Some(dns) = handle.tailscale_dns() {
+        eprintln!("  Tailscale: http://{dns}:{port}");
+    }
+    if let Some(ip) = handle.tailscale_ip() {
+        eprintln!("  TailnetIP: http://{ip}:{port}");
+    }
+    if addr.ip().is_loopback() {
+        eprintln!("  Local    : http://{addr}");
+        eprintln!("  SSH tip  : ssh -L {port}:localhost:{port} <remote-host>");
+        if watch_path.is_some() {
+            eprintln!("  Tailscale: re-run with `--tailscale` to bind directly to your tailnet IP");
+        }
+    } else if watch_path.is_some() && !tailscale_flag {
+        eprintln!("  Listening: http://{addr}");
+    }
+}
+
 /// Starts the standalone `lamx serve` HTTP + SSE server in background threads.
 pub fn start_server(opts: ServeOptions) -> Result<ServeHandle, String> {
     start_server_internal(opts, false)
@@ -1325,28 +1355,8 @@ pub fn start_server(opts: ServeOptions) -> Result<ServeHandle, String> {
 fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<ServeHandle, String> {
     opts.poll_ms = opts.poll_ms.clamp(100, 10_000);
     opts.quality = opts.quality.clamp(20, 98);
-    if let Some(ref mut b) = opts.brick {
-        let resolved = resolve_brick_json_path(b);
-        if !resolved.is_file() {
-            return Err(format!(
-                "--brick file does not exist: {} (checked {})",
-                b.display(),
-                resolved.display()
-            ));
-        }
-        *b = resolved;
-    }
-    if let Some(ref mut c) = opts.compare {
-        let resolved = resolve_brick_json_path(c);
-        if !resolved.is_file() {
-            return Err(format!(
-                "--compare file does not exist: {} (checked {})",
-                c.display(),
-                resolved.display()
-            ));
-        }
-        *c = resolved;
-    }
+    resolve_opt_brick_path(&mut opts.brick, "--brick")?;
+    resolve_opt_brick_path(&mut opts.compare, "--compare")?;
     if let Some(ref a) = opts.adjoint
         && !a.is_file()
     {
@@ -1485,21 +1495,7 @@ pub fn run_serve(opts: ServeOptions, json_mode: bool) -> Result<(), String> {
         let _ = std::io::stdout().flush();
     } else {
         eprintln!("lamx serve — interactive HTML + SSE visual viewer");
-        eprintln!("  Watching : {}", opts.path.display());
-        eprintln!("  Backend  : {} ({})", handle.backend_name(), handle.device_name());
-        if let Some(dns) = handle.tailscale_dns() {
-            eprintln!("  Tailscale: http://{dns}:{port}");
-        }
-        if let Some(ip) = handle.tailscale_ip() {
-            eprintln!("  TailnetIP: http://{ip}:{port}");
-        }
-        if addr.ip().is_loopback() {
-            eprintln!("  Local    : http://{addr}");
-            eprintln!("  SSH tip  : ssh -L {port}:localhost:{port} <remote-host>");
-            eprintln!("  Tailscale: re-run with `--tailscale` to bind directly to your tailnet IP");
-        } else if !opts.tailscale {
-            eprintln!("  Listening: http://{addr}");
-        }
+        print_serve_endpoints(&handle, Some(&opts.path), opts.tailscale);
         eprintln!("  Press Ctrl-C to stop.");
     }
 
@@ -1547,16 +1543,37 @@ fn register_brick(
     order.push(name);
 }
 
+const BRICK_PARTS: [&str; 3] = ["blocks", "pool", "coarse"];
+
+fn brick_part_path(json_path: &Path, part: &str) -> PathBuf {
+    let base = SdfBrickArtifact::resolve_base_path(json_path);
+    PathBuf::from(format!("{}.{part}.bin", base.to_string_lossy()))
+}
+
 fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 
+fn read_regular_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    label: &str,
+) -> Result<T, (&'static str, String)> {
+    if !is_regular_file(path) {
+        return Err((
+            "404 Not Found",
+            format!("{label} metadata file not found or not a regular file"),
+        ));
+    }
+    let txt = fs::read_to_string(path)
+        .map_err(|e| ("500 Internal Server Error", format!("read {label} meta: {e}")))?;
+    serde_json::from_str(&txt)
+        .map_err(|e| ("500 Internal Server Error", format!("parse {label} meta: {e}")))
+}
+
 fn is_format_v2_brick_json(path: &Path) -> bool {
-    let base = SdfBrickArtifact::resolve_base_path(path);
-    let s = base.to_string_lossy();
-    is_regular_file(Path::new(&format!("{s}.blocks.bin")))
-        && is_regular_file(Path::new(&format!("{s}.pool.bin")))
-        && is_regular_file(Path::new(&format!("{s}.coarse.bin")))
+    BRICK_PARTS
+        .iter()
+        .all(|part| is_regular_file(&brick_part_path(path, part)))
 }
 
 fn is_discovered_brick_json(path: &Path, name: &str) -> bool {
@@ -1577,28 +1594,19 @@ fn stamp_version(path: &Path) -> u64 {
 }
 
 fn brick_stamp_version(json_path: &Path) -> u64 {
-    let base = SdfBrickArtifact::resolve_base_path(json_path);
-    let s = base.to_string_lossy();
-    let v0 = stamp_version(json_path);
-    let v1 = stamp_version(Path::new(&format!("{s}.blocks.bin")));
-    let v2 = stamp_version(Path::new(&format!("{s}.pool.bin")));
-    let v3 = stamp_version(Path::new(&format!("{s}.coarse.bin")));
-    v0 ^ v1.rotate_left(7) ^ v2.rotate_left(19) ^ v3.rotate_left(31)
+    let mut ver = stamp_version(json_path);
+    for (part, rot) in BRICK_PARTS.iter().zip([7u32, 19, 31]) {
+        ver ^= stamp_version(&brick_part_path(json_path, part)).rotate_left(rot);
+    }
+    ver
 }
 
 fn disk_brick_pool_len(json_path: &Path) -> Option<usize> {
-    let base = SdfBrickArtifact::resolve_base_path(json_path);
-    let pool_path = PathBuf::from(format!("{}.pool.bin", base.to_string_lossy()));
-    let meta = fs::symlink_metadata(&pool_path).ok()?;
-    if !meta.file_type().is_file() {
+    let meta = fs::symlink_metadata(brick_part_path(json_path, "pool")).ok()?;
+    if !meta.file_type().is_file() || meta.len() % 4 != 0 {
         return None;
     }
-    let len = meta.len();
-    if len % 4 == 0 {
-        usize::try_from(len / 4).ok()
-    } else {
-        None
-    }
+    usize::try_from(meta.len() / 4).ok()
 }
 
 fn i32_slice_to_le_bytes(vals: &[i32]) -> Vec<u8> {
@@ -1794,11 +1802,9 @@ fn scan_workspace(
     for name in &brick_order {
         if let Some(p) = bricks.get(name) {
             push_stamp(&mut fp, &format!("B({name})"), p);
-            let base = SdfBrickArtifact::resolve_base_path(p);
-            let s = base.to_string_lossy();
-            push_stamp(&mut fp, &format!("BB({name})"), Path::new(&format!("{s}.blocks.bin")));
-            push_stamp(&mut fp, &format!("BP({name})"), Path::new(&format!("{s}.pool.bin")));
-            push_stamp(&mut fp, &format!("BC({name})"), Path::new(&format!("{s}.coarse.bin")));
+            for (tag, part) in ["BB", "BP", "BC"].into_iter().zip(BRICK_PARTS) {
+                push_stamp(&mut fp, &format!("{tag}({name})"), &brick_part_path(p, part));
+            }
         }
     }
     if let Some(ref a) = adjoint_path {
@@ -2094,7 +2100,7 @@ fn sanitize_header_value(v: &str) -> String {
     v.chars().filter(|&c| c != '\r' && c != '\n').collect()
 }
 
-fn send_head_response(
+fn write_http_head(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,
@@ -2110,6 +2116,16 @@ fn send_head_response(
     }
     hdr.push_str("\r\n");
     let _ = stream.write_all(hdr.as_bytes());
+}
+
+fn send_head_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &[(&str, String)],
+    content_len: u64,
+) {
+    write_http_head(stream, status, content_type, extra_headers, content_len);
     let _ = stream.flush();
 }
 
@@ -2121,20 +2137,26 @@ fn send_response(
     body: &[u8],
     head_only: bool,
 ) {
-    let mut hdr = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (k, v) in extra_headers {
-        let clean = sanitize_header_value(v);
-        hdr.push_str(&format!("{k}: {clean}\r\n"));
-    }
-    hdr.push_str("\r\n");
-    let _ = stream.write_all(hdr.as_bytes());
+    write_http_head(stream, status, content_type, extra_headers, body.len() as u64);
     if !head_only {
         let _ = stream.write_all(body);
     }
     let _ = stream.flush();
+}
+
+fn send_octet_stream(
+    stream: &mut TcpStream,
+    extra_headers: &[(&str, String)],
+    head_only: bool,
+    byte_len: u64,
+    body_fn: impl FnOnce() -> Vec<u8>,
+) {
+    if head_only {
+        send_head_response(stream, "200 OK", "application/octet-stream", extra_headers, byte_len);
+    } else {
+        let bytes = body_fn();
+        send_response(stream, "200 OK", "application/octet-stream", extra_headers, &bytes, false);
+    }
 }
 
 fn send_json_error_with_headers(
@@ -2185,57 +2207,20 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
         return;
     }
 
+    let static_asset = match req.path.as_str() {
+        "/" | "/index.html" => Some(("text/html; charset=utf-8", SERVE_UI_HTML.as_bytes())),
+        "/static/shaders.js" => Some(("application/javascript; charset=utf-8", WEBGL_SHADERS_JS.as_bytes())),
+        "/static/sdf_brick.js" => Some(("application/javascript; charset=utf-8", WEBGL_SDF_BRICK_JS.as_bytes())),
+        "/static/raymarch_gl.js" => Some(("application/javascript; charset=utf-8", WEBGL_RAYMARCH_GL_JS.as_bytes())),
+        "/static/trace_6dof.js" => Some(("application/javascript; charset=utf-8", WEBGL_TRACE_6DOF_JS.as_bytes())),
+        _ => None,
+    };
+    if let Some((ct, body)) = static_asset {
+        send_response(&mut stream, "200 OK", ct, &[], body, head_only);
+        return;
+    }
+
     match req.path.as_str() {
-        "/" | "/index.html" => {
-            send_response(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                &[],
-                SERVE_UI_HTML.as_bytes(),
-                head_only,
-            );
-        }
-        "/static/shaders.js" => {
-            send_response(
-                &mut stream,
-                "200 OK",
-                "application/javascript; charset=utf-8",
-                &[],
-                WEBGL_SHADERS_JS.as_bytes(),
-                head_only,
-            );
-        }
-        "/static/sdf_brick.js" => {
-            send_response(
-                &mut stream,
-                "200 OK",
-                "application/javascript; charset=utf-8",
-                &[],
-                WEBGL_SDF_BRICK_JS.as_bytes(),
-                head_only,
-            );
-        }
-        "/static/raymarch_gl.js" => {
-            send_response(
-                &mut stream,
-                "200 OK",
-                "application/javascript; charset=utf-8",
-                &[],
-                WEBGL_RAYMARCH_GL_JS.as_bytes(),
-                head_only,
-            );
-        }
-        "/static/trace_6dof.js" => {
-            send_response(
-                &mut stream,
-                "200 OK",
-                "application/javascript; charset=utf-8",
-                &[],
-                WEBGL_TRACE_6DOF_JS.as_bytes(),
-                head_only,
-            );
-        }
         "/api/state" => {
             let body = shared.public_state_json();
             send_response(
@@ -2369,59 +2354,29 @@ fn handle_table(
         );
         return;
     };
-    {
+    let encoded: Option<Result<Vec<u8>, String>> = {
         let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
         if live.active {
-            if let Some(tbl) = live.tables.get(name) {
-                match serde_json::to_vec(tbl) {
-                    Ok(bytes) => {
-                        send_response(
-                            stream,
-                            "200 OK",
-                            "application/json; charset=utf-8",
-                            &[],
-                            &bytes,
-                            head_only,
-                        );
-                        return;
-                    }
-                    Err(e) => {
-                        send_json_error(
-                            stream,
-                            "500 Internal Server Error",
-                            &e.to_string(),
-                            head_only,
-                        );
-                        return;
-                    }
-                }
-            }
-            send_json_error(
-                stream,
-                "404 Not Found",
-                &format!("table `{name}` not found"),
-                head_only,
-            );
-            return;
+            live.tables
+                .get(name)
+                .map(|tbl| serde_json::to_vec(tbl).map_err(|e| e.to_string()))
+        } else {
+            drop(live);
+            let path = shared
+                .workspace
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .tables
+                .get(name)
+                .cloned();
+            path.map(|p| {
+                TableArtifact::load_json(&p)
+                    .and_then(|t| serde_json::to_vec(&t).map_err(|e| e.to_string()))
+            })
         }
-    }
-    let path = {
-        let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
-        ws.tables.get(name).cloned()
     };
-    let Some(path) = path else {
-        send_json_error(
-            stream,
-            "404 Not Found",
-            &format!("table `{name}` not found"),
-            head_only,
-        );
-        return;
-    };
-    match TableArtifact::load_json(&path)
-        .and_then(|t| serde_json::to_vec(&t).map_err(|e| e.to_string()))
-    {
-        Ok(bytes) => send_response(
+    match encoded {
+        Some(Ok(bytes)) => send_response(
             stream,
             "200 OK",
             "application/json; charset=utf-8",
@@ -2429,7 +2384,13 @@ fn handle_table(
             &bytes,
             head_only,
         ),
-        Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
+        Some(Err(e)) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
+        None => send_json_error(
+            stream,
+            "404 Not Found",
+            &format!("table `{name}` not found"),
+            head_only,
+        ),
     }
 }
 
@@ -2472,21 +2433,31 @@ fn handle_raw_image(
     }
 }
 
+fn pick_brick_name<V>(
+    map: &BTreeMap<String, V>,
+    order: &[String],
+    req_brick: Option<&str>,
+    empty_msg: &str,
+) -> Result<String, String> {
+    match req_brick {
+        Some(n) if map.contains_key(n) => Ok(n.to_string()),
+        Some(n) => Err(format!("brick `{n}` not found")),
+        None => order.first().cloned().ok_or_else(|| empty_msg.to_string()),
+    }
+}
+
 fn resolve_brick_source(
     shared: &SharedServer,
     req_brick: Option<&str>,
 ) -> Result<(String, BrickInput, AdjointInput), String> {
     let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
     if live.active {
-        let name = match req_brick {
-            Some(n) if live.bricks.contains_key(n) => n.to_string(),
-            Some(n) => return Err(format!("brick `{n}` not found")),
-            None => live
-                .brick_order
-                .first()
-                .cloned()
-                .ok_or_else(|| "no .sdf brick available in live session".to_string())?,
-        };
+        let name = pick_brick_name(
+            &live.bricks,
+            &live.brick_order,
+            req_brick,
+            "no .sdf brick available in live session",
+        )?;
         let stored = &live.bricks[&name];
         let b_in = BrickInput::Memory {
             version: stored.version,
@@ -2505,21 +2476,60 @@ fn resolve_brick_source(
     drop(live);
 
     let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
-    let name = match req_brick {
-        Some(n) if ws.bricks.contains_key(n) => n.to_string(),
-        Some(n) => return Err(format!("brick `{n}` not found")),
-        None => ws
-            .brick_order
-            .first()
-            .cloned()
-            .ok_or_else(|| "no .sdf brick available in watched workspace".to_string())?,
-    };
+    let name = pick_brick_name(
+        &ws.bricks,
+        &ws.brick_order,
+        req_brick,
+        "no .sdf brick available in watched workspace",
+    )?;
     let bp = ws.bricks[&name].clone();
     let adj_in = match &ws.adjoint_path {
         Some(p) => AdjointInput::Disk(p.clone()),
         None => AdjointInput::None,
     };
     Ok((name, BrickInput::Disk(bp), adj_in))
+}
+
+fn load_brick_meta_and_pool(
+    brick_in: &BrickInput,
+) -> Result<(SdfBrickMeta, u64, Option<usize>), (&'static str, String)> {
+    match brick_in {
+        BrickInput::Memory { version, brick } => {
+            Ok((brick.meta.clone(), *version, Some(brick.pool.len())))
+        }
+        BrickInput::Disk(path) => {
+            let meta = read_regular_json::<SdfBrickMeta>(path, "brick")?;
+            Ok((meta, brick_stamp_version(path), disk_brick_pool_len(path)))
+        }
+    }
+}
+
+fn load_adjoint_input(
+    stream: &mut TcpStream,
+    shared: &SharedServer,
+    head_only: bool,
+    adj_in: AdjointInput,
+) -> Option<Result<(u64, Arc<(Vec<f32>, Vec<f32>)>, f64), String>> {
+    match adj_in {
+        AdjointInput::None => Some(Err("no adjoint sensitivity buffers available".to_string())),
+        AdjointInput::Memory {
+            version,
+            buffers,
+            ref_mag,
+        } => Some(Ok((version, buffers, ref_mag))),
+        AdjointInput::Disk(p) => with_engine(stream, shared, head_only, |eng| {
+            eng.load_disk_adjoint_cached(&p)
+                .map(|(_, bufs, ref_mag)| (stamp_version(&p), bufs, ref_mag))
+        }),
+    }
+}
+
+fn req_brick_param<'a>(query: &'a BTreeMap<String, String>) -> Option<&'a str> {
+    query
+        .get("name")
+        .or_else(|| query.get("brick"))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.as_str())
 }
 
 fn brick_adjoint_matches_pool(
@@ -2556,8 +2566,7 @@ fn handle_raw_brick_meta(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let req_brick = query.get("name").or_else(|| query.get("brick")).filter(|s| !s.is_empty()).map(|s| s.as_str());
-    let (name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick) {
+    let (name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick_param(query)) {
         Ok(v) => v,
         Err(msg) => {
             send_json_error(stream, "404 Not Found", &msg, head_only);
@@ -2565,65 +2574,24 @@ fn handle_raw_brick_meta(
         }
     };
 
-    let (meta, brick_version, actual_pool_len): (SdfBrickMeta, u64, Option<usize>) = match brick_in {
-        BrickInput::Memory { version, brick } => (brick.meta.clone(), version, Some(brick.pool.len())),
-        BrickInput::Disk(path) => {
-            if !is_regular_file(&path) {
-                send_json_error(
-                    stream,
-                    "404 Not Found",
-                    "brick metadata file not found or not a regular file",
-                    head_only,
-                );
-                return;
-            }
-            let txt = match fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) => {
-                    send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
-                    return;
-                }
-            };
-            let m: SdfBrickMeta = match serde_json::from_str(&txt) {
-                Ok(v) => v,
-                Err(e) => {
-                    send_json_error(stream, "500 Internal Server Error", &format!("parse brick meta: {e}"), head_only);
-                    return;
-                }
-            };
-            (m, brick_stamp_version(&path), disk_brick_pool_len(&path))
+    let (meta, brick_version, actual_pool_len) = match load_brick_meta_and_pool(&brick_in) {
+        Ok(v) => v,
+        Err((status, msg)) => {
+            send_json_error(stream, status, &msg, head_only);
+            return;
         }
     };
 
-    let (has_adjoint, adjoint_version, adjoint_ref_mag) = match adj_in {
-        AdjointInput::None => (false, 0u64, 1.0f64),
-        AdjointInput::Memory { version, buffers, ref_mag } => {
-            if brick_adjoint_matches_pool(&meta, actual_pool_len, buffers.0.len(), buffers.1.len()) {
-                (true, version, ref_mag)
-            } else {
-                (false, 0, 1.0)
-            }
+    let Some(adj_res) = load_adjoint_input(stream, shared, head_only, adj_in) else {
+        return;
+    };
+    let (has_adjoint, adjoint_version, adjoint_ref_mag) = match adj_res {
+        Ok((ver, bufs, ref_mag))
+            if brick_adjoint_matches_pool(&meta, actual_pool_len, bufs.0.len(), bufs.1.len()) =>
+        {
+            (true, ver, ref_mag)
         }
-        AdjointInput::Disk(p) => {
-            let loaded = {
-                let mut eng = match shared.engine.lock() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        send_json_error(stream, "500 Internal Server Error", "engine lock poisoned", head_only);
-                        return;
-                    }
-                };
-                eng.load_disk_adjoint_cached(&p)
-            };
-            match loaded {
-                Ok((_, bufs, ref_mag))
-                    if brick_adjoint_matches_pool(&meta, actual_pool_len, bufs.0.len(), bufs.1.len()) =>
-                {
-                    (true, stamp_version(&p), ref_mag)
-                }
-                _ => (false, 0, 1.0),
-            }
-        }
+        _ => (false, 0u64, 1.0f64),
     };
 
     let mut val = match serde_json::to_value(&meta) {
@@ -2657,12 +2625,11 @@ fn handle_raw_brick_bin(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let req_brick = query.get("name").or_else(|| query.get("brick")).filter(|s| !s.is_empty()).map(|s| s.as_str());
     let Some(part) = query.get("part").map(|s| s.as_str()) else {
         send_json_error(stream, "400 Bad Request", "missing `part` query param (blocks|pool|coarse|d_pool|d_coarse)", head_only);
         return;
     };
-    let (_name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick) {
+    let (_name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick_param(query)) {
         Ok(v) => v,
         Err(msg) => {
             send_json_error(stream, "404 Not Found", &msg, head_only);
@@ -2673,39 +2640,26 @@ fn handle_raw_brick_bin(
     match part {
         "blocks" | "pool" | "coarse" => match brick_in {
             BrickInput::Memory { version, brick } => {
-                if head_only {
-                    let len = match part {
-                        "blocks" => (brick.slots.len() as u64) * 4,
-                        "pool" => (brick.pool.len() as u64) * 4,
-                        _ => (brick.coarse.len() as u64) * 4,
-                    };
-                    send_head_response(
-                        stream,
-                        "200 OK",
-                        "application/octet-stream",
-                        &[("X-Lamx-Brick-Version", version.to_string())],
-                        len,
-                    );
-                } else {
-                    let bytes = match part {
+                let len = match part {
+                    "blocks" => (brick.slots.len() as u64) * 4,
+                    "pool" => (brick.pool.len() as u64) * 4,
+                    _ => (brick.coarse.len() as u64) * 4,
+                };
+                send_octet_stream(
+                    stream,
+                    &[("X-Lamx-Brick-Version", version.to_string())],
+                    head_only,
+                    len,
+                    || match part {
                         "blocks" => i32_slice_to_le_bytes(&brick.slots),
                         "pool" => f32_slice_to_le_bytes(&brick.pool),
                         _ => f32_slice_to_le_bytes(&brick.coarse),
-                    };
-                    send_response(
-                        stream,
-                        "200 OK",
-                        "application/octet-stream",
-                        &[("X-Lamx-Brick-Version", version.to_string())],
-                        &bytes,
-                        false,
-                    );
-                }
+                    },
+                );
             }
             BrickInput::Disk(json_path) => {
                 let ver = brick_stamp_version(&json_path);
-                let base = SdfBrickArtifact::resolve_base_path(&json_path);
-                let bin_path = PathBuf::from(format!("{}.{part}.bin", base.to_string_lossy()));
+                let bin_path = brick_part_path(&json_path, part);
                 let Ok(meta) = fs::symlink_metadata(&bin_path) else {
                     send_json_error(
                         stream,
@@ -2724,24 +2678,12 @@ fn handle_raw_brick_bin(
                     );
                     return;
                 }
+                let hdrs = [("X-Lamx-Brick-Version", ver.to_string())];
                 if head_only {
-                    send_head_response(
-                        stream,
-                        "200 OK",
-                        "application/octet-stream",
-                        &[("X-Lamx-Brick-Version", ver.to_string())],
-                        meta.len(),
-                    );
+                    send_head_response(stream, "200 OK", "application/octet-stream", &hdrs, meta.len());
                 } else {
                     match fs::read(&bin_path) {
-                        Ok(bytes) => send_response(
-                            stream,
-                            "200 OK",
-                            "application/octet-stream",
-                            &[("X-Lamx-Brick-Version", ver.to_string())],
-                            &bytes,
-                            false,
-                        ),
+                        Ok(bytes) => send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, false),
                         Err(e) => send_json_error(
                             stream,
                             "500 Internal Server Error",
@@ -2753,79 +2695,28 @@ fn handle_raw_brick_bin(
             }
         },
         "d_pool" | "d_coarse" => {
-            let (meta, actual_pool_len): (SdfBrickMeta, Option<usize>) = match &brick_in {
-                BrickInput::Memory { brick, .. } => (brick.meta.clone(), Some(brick.pool.len())),
-                BrickInput::Disk(path) => {
-                    if !is_regular_file(path) {
-                        send_json_error(
-                            stream,
-                            "404 Not Found",
-                            "brick metadata file not found or not a regular file",
-                            head_only,
-                        );
-                        return;
-                    }
-                    match fs::read_to_string(path).and_then(|t| {
-                        serde_json::from_str::<SdfBrickMeta>(&t)
-                            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-                    }) {
-                        Ok(m) => (m, disk_brick_pool_len(path)),
-                        Err(e) => {
-                            send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
-                            return;
-                        }
-                    }
+            let (meta, _, actual_pool_len) = match load_brick_meta_and_pool(&brick_in) {
+                Ok(v) => v,
+                Err((status, msg)) => {
+                    send_json_error(stream, status, &msg, head_only);
+                    return;
                 }
             };
-            let resolved = match adj_in {
-                AdjointInput::None => Err("no adjoint sensitivity buffers available".to_string()),
-                AdjointInput::Memory { version, buffers, .. } => Ok((version, buffers)),
-                AdjointInput::Disk(p) => {
-                    let res = {
-                        let mut eng = match shared.engine.lock() {
-                            Ok(g) => g,
-                            Err(_) => {
-                                send_json_error(stream, "500 Internal Server Error", "engine lock poisoned", head_only);
-                                return;
-                            }
-                        };
-                        eng.load_disk_adjoint_cached(&p)
-                    };
-                    res.map(|(_, bufs, _)| (stamp_version(&p), bufs))
-                }
+            let Some(resolved) = load_adjoint_input(stream, shared, head_only, adj_in) else {
+                return;
             };
             match resolved {
-                Ok((ver, bufs))
+                Ok((ver, bufs, _))
                     if brick_adjoint_matches_pool(&meta, actual_pool_len, bufs.0.len(), bufs.1.len()) =>
                 {
-                    if head_only {
-                        let len = if part == "d_pool" {
-                            (bufs.0.len() as u64) * 4
-                        } else {
-                            (bufs.1.len() as u64) * 4
-                        };
-                        send_head_response(
-                            stream,
-                            "200 OK",
-                            "application/octet-stream",
-                            &[("X-Lamx-Adjoint-Version", ver.to_string())],
-                            len,
-                        );
-                    } else {
-                        let bytes = if part == "d_pool" {
-                            f32_slice_to_le_bytes(&bufs.0)
-                        } else {
-                            f32_slice_to_le_bytes(&bufs.1)
-                        };
-                        send_response(
-                            stream,
-                            "200 OK",
-                            "application/octet-stream",
-                            &[("X-Lamx-Adjoint-Version", ver.to_string())],
-                            &bytes,
-                            false,
-                        );
-                    }
+                    let slice = if part == "d_pool" { &bufs.0 } else { &bufs.1 };
+                    send_octet_stream(
+                        stream,
+                        &[("X-Lamx-Adjoint-Version", ver.to_string())],
+                        head_only,
+                        (slice.len() as u64) * 4,
+                        || f32_slice_to_le_bytes(slice),
+                    );
                 }
                 Ok(_) => send_json_error(
                     stream,
@@ -2845,60 +2736,71 @@ fn handle_raw_brick_bin(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn wave_response_headers(
+    nx: usize,
+    ny: usize,
+    origin: [f64; 2],
+    spacing: [f64; 2],
+    sym_y: bool,
+    max_abs: f32,
+    min_eta: f32,
+    max_eta: f32,
+    ver: u64,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("X-Lamx-Wave-Nx", nx.to_string()),
+        ("X-Lamx-Wave-Ny", ny.to_string()),
+        ("X-Lamx-Wave-Origin-X", format!("{:.9}", origin[0])),
+        ("X-Lamx-Wave-Origin-Y", format!("{:.9}", origin[1])),
+        ("X-Lamx-Wave-Dx", format!("{:.9}", spacing[0])),
+        ("X-Lamx-Wave-Dy", format!("{:.9}", spacing[1])),
+        ("X-Lamx-Wave-Sym-Y", if sym_y { "1".to_string() } else { "0".to_string() }),
+        ("X-Lamx-Wave-Max-Abs", format!("{:.9}", max_abs)),
+        ("X-Lamx-Wave-Min", format!("{:.6}", min_eta)),
+        ("X-Lamx-Wave-Max", format!("{:.6}", max_eta)),
+        ("X-Lamx-Wave-Version", ver.to_string()),
+    ]
+}
+
+fn resolve_shared_wave(
+    shared: &SharedServer,
+    query: &BTreeMap<String, String>,
+    fallback_standalone: bool,
+) -> (Option<(WaveInput, u64)>, Option<f64>) {
+    let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+    if live.active {
+        resolve_wave_lookup(
+            query,
+            &live.standalone_waves,
+            &live.frames,
+            live.wave_max_amp_ref,
+            fallback_standalone,
+            |(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v),
+            |f| f.wave.as_ref().map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v)),
+        )
+    } else {
+        drop(live);
+        let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+        resolve_wave_lookup(
+            query,
+            &ws.standalone_waves,
+            &ws.frames,
+            ws.wave_max_amp_ref,
+            fallback_standalone,
+            |p| (WaveInput::Disk(p.clone()), stamp_version(p)),
+            |f| f.wave_json.as_ref().map(|p| (WaveInput::Disk(p.clone()), stamp_version(p))),
+        )
+    }
+}
+
 fn handle_raw_wave(
     stream: &mut TcpStream,
     shared: &SharedServer,
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    let source_name = query.get("source").filter(|s| !s.is_empty()).cloned();
-    let explicit_frame = query.get("frame").filter(|s| !s.is_empty()).is_some();
-    let wave_lookup: Option<(WaveInput, u64)> = {
-        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
-        if live.active {
-            if let Some(ref sname) = source_name {
-                live.standalone_waves
-                    .get(sname)
-                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
-            } else if explicit_frame {
-                resolve_frame_idx(query, live.frames.len()).and_then(|idx| {
-                    live.frames[idx]
-                        .wave
-                        .as_ref()
-                        .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
-                })
-            } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
-                live.frames[idx]
-                    .wave
-                    .as_ref()
-                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
-            } else {
-                live.standalone_waves
-                    .values()
-                    .next()
-                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
-            }
-        } else {
-            drop(live);
-            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
-            let path = if let Some(ref sname) = source_name {
-                ws.standalone_waves.get(sname).cloned()
-            } else if explicit_frame {
-                resolve_frame_idx(query, ws.frames.len())
-                    .and_then(|idx| ws.frames[idx].wave_json.clone())
-            } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
-                ws.frames[idx].wave_json.clone()
-            } else {
-                ws.standalone_waves.values().next().cloned()
-            };
-            path.map(|p| {
-                let ver = stamp_version(&p);
-                (WaveInput::Disk(p), ver)
-            })
-        }
-    };
-
-    let Some((wave_in, ver)) = wave_lookup else {
+    let (Some((wave_in, ver)), _) = resolve_shared_wave(shared, query, false) else {
         send_json_error(stream, "404 Not Found", "no wave field available for requested frame/source", head_only);
         return;
     };
@@ -2906,53 +2808,26 @@ fn handle_raw_wave(
     match wave_in {
         WaveInput::Memory { wave } => {
             let (min_eta, max_eta, max_abs) = wave.min_max();
-            let hdrs = vec![
-                ("X-Lamx-Wave-Nx", wave.nx.to_string()),
-                ("X-Lamx-Wave-Ny", wave.ny.to_string()),
-                ("X-Lamx-Wave-Origin-X", format!("{:.9}", wave.origin[0])),
-                ("X-Lamx-Wave-Origin-Y", format!("{:.9}", wave.origin[1])),
-                ("X-Lamx-Wave-Dx", format!("{:.9}", wave.spacing[0])),
-                ("X-Lamx-Wave-Dy", format!("{:.9}", wave.spacing[1])),
-                ("X-Lamx-Wave-Sym-Y", if wave.sym_y { "1".to_string() } else { "0".to_string() }),
-                ("X-Lamx-Wave-Max-Abs", format!("{:.9}", max_abs)),
-                ("X-Lamx-Wave-Min", format!("{:.6}", min_eta)),
-                ("X-Lamx-Wave-Max", format!("{:.6}", max_eta)),
-                ("X-Lamx-Wave-Version", ver.to_string()),
-            ];
-            if head_only {
-                send_head_response(
-                    stream,
-                    "200 OK",
-                    "application/octet-stream",
-                    &hdrs,
-                    (wave.eta.len() as u64) * 4,
-                );
-            } else {
-                let bytes = f32_slice_to_le_bytes(&wave.eta);
-                send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, false);
-            }
+            let hdrs = wave_response_headers(
+                wave.nx,
+                wave.ny,
+                wave.origin,
+                wave.spacing,
+                wave.sym_y,
+                max_abs,
+                min_eta,
+                max_eta,
+                ver,
+            );
+            send_octet_stream(stream, &hdrs, head_only, (wave.eta.len() as u64) * 4, || {
+                f32_slice_to_le_bytes(&wave.eta)
+            });
         }
         WaveInput::Disk(json_path) => {
-            if !is_regular_file(&json_path) {
-                send_json_error(
-                    stream,
-                    "404 Not Found",
-                    "wave metadata file not found or not a regular file",
-                    head_only,
-                );
-                return;
-            }
-            let txt = match fs::read_to_string(&json_path) {
-                Ok(t) => t,
-                Err(e) => {
-                    send_json_error(stream, "500 Internal Server Error", &format!("read wave meta: {e}"), head_only);
-                    return;
-                }
-            };
-            let meta: WaveFieldMeta = match serde_json::from_str(&txt) {
+            let meta = match read_regular_json::<WaveFieldMeta>(&json_path, "wave") {
                 Ok(m) => m,
-                Err(e) => {
-                    send_json_error(stream, "500 Internal Server Error", &format!("parse wave meta: {e}"), head_only);
+                Err((status, msg)) => {
+                    send_json_error(stream, status, &msg, head_only);
                     return;
                 }
             };
@@ -2984,33 +2859,26 @@ fn handle_raw_wave(
             let expected_bytes = (meta.nx as u64)
                 .saturating_mul(meta.ny as u64)
                 .saturating_mul(4);
-            let hdrs = vec![
-                ("X-Lamx-Wave-Nx", meta.nx.to_string()),
-                ("X-Lamx-Wave-Ny", meta.ny.to_string()),
-                ("X-Lamx-Wave-Origin-X", format!("{:.9}", meta.origin[0])),
-                ("X-Lamx-Wave-Origin-Y", format!("{:.9}", meta.origin[1])),
-                ("X-Lamx-Wave-Dx", format!("{:.9}", meta.spacing[0])),
-                ("X-Lamx-Wave-Dy", format!("{:.9}", meta.spacing[1])),
-                ("X-Lamx-Wave-Sym-Y", if meta.sym_y { "1".to_string() } else { "0".to_string() }),
-                ("X-Lamx-Wave-Max-Abs", format!("{:.9}", meta.max_abs_eta)),
-                ("X-Lamx-Wave-Min", format!("{:.6}", meta.min_eta)),
-                ("X-Lamx-Wave-Max", format!("{:.6}", meta.max_eta)),
-                ("X-Lamx-Wave-Version", ver.to_string()),
-            ];
+            let hdrs = wave_response_headers(
+                meta.nx,
+                meta.ny,
+                meta.origin,
+                meta.spacing,
+                meta.sym_y,
+                meta.max_abs_eta,
+                meta.min_eta,
+                meta.max_eta,
+                ver,
+            );
+            let len_mismatch = |actual: u64| {
+                format!(
+                    "wave binary length mismatch: got {actual} bytes, expected {expected_bytes} ({}x{} f32)",
+                    meta.nx, meta.ny
+                )
+            };
             if head_only {
                 if bin_meta.len() != expected_bytes {
-                    send_json_error(
-                        stream,
-                        "500 Internal Server Error",
-                        &format!(
-                            "wave binary length mismatch: got {} bytes, expected {} ({}x{} f32)",
-                            bin_meta.len(),
-                            expected_bytes,
-                            meta.nx,
-                            meta.ny
-                        ),
-                        true,
-                    );
+                    send_json_error(stream, "500 Internal Server Error", &len_mismatch(bin_meta.len()), true);
                     return;
                 }
                 send_head_response(stream, "200 OK", "application/octet-stream", &hdrs, expected_bytes);
@@ -3023,18 +2891,7 @@ fn handle_raw_wave(
                     }
                 };
                 if bytes.len() as u64 != expected_bytes {
-                    send_json_error(
-                        stream,
-                        "500 Internal Server Error",
-                        &format!(
-                            "wave binary length mismatch: got {} bytes, expected {} ({}x{} f32)",
-                            bytes.len(),
-                            expected_bytes,
-                            meta.nx,
-                            meta.ny
-                        ),
-                        false,
-                    );
+                    send_json_error(stream, "500 Internal Server Error", &len_mismatch(bytes.len() as u64), false);
                     return;
                 }
                 send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, false);
@@ -3105,17 +2962,46 @@ fn resolve_wave_lookup<W, F, Out>(
     standalone_waves: &BTreeMap<String, W>,
     frames: &[F],
     wave_max_amp_ref: Option<f64>,
+    fallback_standalone: bool,
     map_standalone: impl Fn(&W) -> Out,
     map_frame: impl Fn(&F) -> Option<Out>,
 ) -> (Option<Out>, Option<f64>) {
     if let Some(src) = query.get("source").filter(|s| !s.is_empty()) {
         (standalone_waves.get(src).map(&map_standalone), None)
+    } else if !fallback_standalone && query.get("frame").filter(|s| !s.is_empty()).is_some() {
+        (
+            resolve_frame_idx(query, frames.len()).and_then(|idx| map_frame(&frames[idx])),
+            wave_max_amp_ref,
+        )
     } else if let Some(idx) = resolve_frame_idx(query, frames.len()) {
-        let s = map_frame(&frames[idx])
-            .or_else(|| standalone_waves.values().next().map(&map_standalone));
+        let s = map_frame(&frames[idx]).or_else(|| {
+            fallback_standalone
+                .then(|| standalone_waves.values().next().map(&map_standalone))
+                .flatten()
+        });
         (s, wave_max_amp_ref)
     } else {
         (standalone_waves.values().next().map(&map_standalone), None)
+    }
+}
+
+fn send_encoded_image<S>(
+    stream: &mut TcpStream,
+    res: Result<(u32, u32, Vec<u8>, S), String>,
+    fmt: &str,
+    quality: u8,
+    head_only: bool,
+    make_headers: impl FnOnce(S) -> Vec<(&'static str, String)>,
+) {
+    match res.and_then(|(w, h, rgb, summary)| {
+        let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
+        Ok((ct, bytes, summary))
+    }) {
+        Ok((ct, bytes, summary)) => {
+            let headers = make_headers(summary);
+            send_response(stream, "200 OK", ct, &headers, &bytes, head_only);
+        }
+        Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
     }
 }
 fn handle_render_slice(
@@ -3269,24 +3155,15 @@ fn handle_render_slice(
         }
     };
 
-    let res = slice_res.and_then(|(w, h, rgb, summary)| {
-        let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
-        Ok((ct, bytes, summary))
+    send_encoded_image(stream, slice_res, fmt, quality, head_only, |summary| {
+        vec![
+            ("X-Lamx-Field", summary.field),
+            ("X-Lamx-Min", format!("{:.6}", summary.min_val)),
+            ("X-Lamx-Max", format!("{:.6}", summary.max_val)),
+            ("X-Lamx-Coord", format!("{:.4}", summary.coord)),
+            ("X-Lamx-Cmap", summary.cmap.to_string()),
+        ]
     });
-
-    match res {
-        Ok((ct, bytes, summary)) => {
-            let headers = vec![
-                ("X-Lamx-Field", summary.field),
-                ("X-Lamx-Min", format!("{:.6}", summary.min_val)),
-                ("X-Lamx-Max", format!("{:.6}", summary.max_val)),
-                ("X-Lamx-Coord", format!("{:.4}", summary.coord)),
-                ("X-Lamx-Cmap", summary.cmap.to_string()),
-            ];
-            send_response(stream, "200 OK", ct, &headers, &bytes, head_only);
-        }
-        Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
-    }
 }
 
 fn handle_render_wave(
@@ -3295,36 +3172,7 @@ fn handle_render_wave(
     query: &BTreeMap<String, String>,
     head_only: bool,
 ) {
-    enum WaveSource {
-        Disk(PathBuf),
-        Memory(Arc<WaveFieldArtifact>),
-    }
-
-    let (source, wave_ref): (Option<WaveSource>, Option<f64>) = {
-        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
-        if live.active {
-            resolve_wave_lookup(
-                query,
-                &live.standalone_waves,
-                &live.frames,
-                live.wave_max_amp_ref,
-                |(_, wf)| WaveSource::Memory(Arc::clone(wf)),
-                |f| f.wave.as_ref().map(|(_, wf)| WaveSource::Memory(Arc::clone(wf))),
-            )
-        } else {
-            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
-            resolve_wave_lookup(
-                query,
-                &ws.standalone_waves,
-                &ws.frames,
-                ws.wave_max_amp_ref,
-                |p| WaveSource::Disk(p.clone()),
-                |f| f.wave_json.clone().map(WaveSource::Disk),
-            )
-        }
-    };
-
-    let Some(source) = source else {
+    let (Some((source, _)), wave_ref) = resolve_shared_wave(shared, query, true) else {
         send_json_error(
             stream,
             "404 Not Found",
@@ -3351,8 +3199,8 @@ fn handle_render_wave(
     };
 
     let wave_res = match source {
-        WaveSource::Memory(wf) => render_wave_field_rgb(&wf, &opts),
-        WaveSource::Disk(path) => {
+        WaveInput::Memory { wave } => render_wave_field_rgb(&wave, &opts),
+        WaveInput::Disk(path) => {
             let Some(res) = with_engine(stream, shared, head_only, |eng| {
                 eng.load_wave_cached(&path)
                     .and_then(|wf| render_wave_field_rgb(&wf, &opts))
@@ -3363,20 +3211,11 @@ fn handle_render_wave(
         }
     };
 
-    let res = wave_res.and_then(|(w, h, rgb, summary)| {
-        let (ct, bytes) = encode_image(w, h, &rgb, fmt, quality)?;
-        Ok((ct, bytes, summary))
+    send_encoded_image(stream, wave_res, fmt, quality, head_only, |summary| {
+        vec![
+            ("X-Lamx-Min", format!("{:.6}", summary.min_eta_m)),
+            ("X-Lamx-Max", format!("{:.6}", summary.max_eta_m)),
+            ("X-Lamx-Max-Abs", format!("{:.6}", summary.max_abs_eta_m)),
+        ]
     });
-
-    match res {
-        Ok((ct, bytes, summary)) => {
-            let headers = vec![
-                ("X-Lamx-Min", format!("{:.6}", summary.min_eta_m)),
-                ("X-Lamx-Max", format!("{:.6}", summary.max_eta_m)),
-                ("X-Lamx-Max-Abs", format!("{:.6}", summary.max_abs_eta_m)),
-            ];
-            send_response(stream, "200 OK", ct, &headers, &bytes, head_only);
-        }
-        Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
-    }
 }
