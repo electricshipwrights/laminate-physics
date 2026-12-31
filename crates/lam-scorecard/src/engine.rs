@@ -311,6 +311,7 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
 fn rust_validate_extra(rust_suite: &str) -> &'static [&'static str] {
     match rust_suite {
         "m1" => &["crates/lam-validate/src/hydro_m1.rs"],
+        "hullwave_cad_seakeeping" => &["crates/lam-validate/src/cad_seakeeping.rs"],
         "solution_verification" => &["crates/lam-vv/src/vv_convergence.rs"],
         "mms_consistency" => &[
             "crates/lam-vv/src/vv_convergence.rs",

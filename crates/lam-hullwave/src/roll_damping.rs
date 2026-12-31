@@ -1516,12 +1516,25 @@ pub fn resample_two_level_brick(
     let f_yhi = by1 + pad_f;
     let f_zhi = bz1 + pad_f;
 
-    let nx = (((f_xhi - f_ox) / h_fine).ceil() as usize + 1).max(4);
-    let ny = (((f_yhi - f_oy) / h_fine).ceil() as usize + 1).max(4);
-    let nz = (((f_zhi - f_oz) / h_fine).ceil() as usize + 1).max(4);
-    if nx > 2048 || ny > 2048 || nz > 2048 {
+    let checked_dim = |extent: f64, h: f64, label: &str| -> Result<usize, String> {
+        let raw = (extent / h).ceil();
+        if !raw.is_finite() || raw < 0.0 || raw > 2047.0 {
+            return Err(format!(
+                "resampled {label} dimension exceeds 2048 safety cap (extent={extent}, h={h})"
+            ));
+        }
+        Ok(((raw as usize) + 1).max(4))
+    };
+    let nx = checked_dim(f_xhi - f_ox, h_fine, "fine x")?;
+    let ny = checked_dim(f_yhi - f_oy, h_fine, "fine y")?;
+    let nz = checked_dim(f_zhi - f_oz, h_fine, "fine z")?;
+    let total_fine = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nz))
+        .ok_or_else(|| "resampled fine grid dims overflow".to_string())?;
+    if total_fine > 64_000_000 {
         return Err(format!(
-            "resampled fine dims {nx}x{ny}x{nz} exceed 2048 safety cap"
+            "resampled fine grid {nx}x{ny}x{nz} ({total_fine} nodes) exceeds 64M node safety cap"
         ));
     }
 
@@ -1547,7 +1560,8 @@ pub fn resample_two_level_brick(
         }
     }
 
-    // 2. Pack sparse active narrow-band blocks (`|phi| <= band`) with 1-cell sampled aprons
+    // 2. Pack sparse active narrow-band blocks (`|phi| <= band + h_fine`, matching `hull_sdf_baker.py`)
+    let act_band = band + h_fine;
     let mut slots = vec![-1i32; bdx * bdy * bdz];
     let mut pool: Vec<f32> = Vec::new();
     let mut active_blocks = 0usize;
@@ -1563,7 +1577,7 @@ pub fn resample_two_level_brick(
                     for iy in (by * bs)..iy_end {
                         let row = (ix * ny + iy) * nz;
                         for iz in (bz * bs)..iz_end {
-                            if (fine_vals[row + iz].abs() as f64) <= band {
+                            if (fine_vals[row + iz].abs() as f64) <= act_band {
                                 hit = true;
                                 break 'scan;
                             }
@@ -1604,8 +1618,8 @@ pub fn resample_two_level_brick(
         }
     }
     if pool.is_empty() {
-        slots[0] = 0;
-        active_blocks = 1;
+        // Leave all slots = -1 and active_blocks = 0 so sampling falls back cleanly to the
+        // coarse grid (matching `scale_recenter_flip_x_brick`) while keeping a non-empty GPU buffer.
         pool.resize(blk_len, 1.0);
     }
 
@@ -1618,9 +1632,9 @@ pub fn resample_two_level_brick(
     let f_x_end = f_ox + ((nx - 1) as f64) * h_fine;
     let f_y_end = f_oy + ((ny - 1) as f64) * h_fine;
     let f_z_end = f_oz + ((nz - 1) as f64) * h_fine;
-    let cnx = (((f_x_end + pad_c - c_ox) / h_c).ceil() as usize + 1).max(4);
-    let cny = (((f_y_end + pad_c - c_oy) / h_c).ceil() as usize + 1).max(4);
-    let cnz = (((f_z_end + pad_c - c_oz) / h_c).ceil() as usize + 1).max(4);
+    let cnx = checked_dim(f_x_end + pad_c - c_ox, h_c, "coarse x")?;
+    let cny = checked_dim(f_y_end + pad_c - c_oy, h_c, "coarse y")?;
+    let cnz = checked_dim(f_z_end + pad_c - c_oz, h_c, "coarse z")?;
     let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
     let mut coarse = vec![0.0_f32; pcx * pcy * pcz];
     for ix in 0..pcx {

@@ -12,7 +12,7 @@ None — all legacy voxel, uniform-grid, SA, Coupled-MULES, Jacobi Poisson, CSF,
 
 ### Active Solver Selection Quick Map
 
-- **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 40 `workflow.toml` ops across 14 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 19 native Rust `lamx validate` suites: 15 fast + 4 full)
+- **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 40 `workflow.toml` ops across 14 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 21 native Rust `lamx validate` suites: 15 fast + 6 full)
 - **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `crates/lam-cad` (`lamx cad import` native Rust STEP/IGES/3DM importer; `bazel test //crates/lam-cad:lam_cad_test`) and `lam_cad` (`hull_cad.lay`, `prop_cad.lay`)
 - **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling,_td}.lay` / `hullwave_vlm_grad.lay` (`@grad`)

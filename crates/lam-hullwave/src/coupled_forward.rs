@@ -746,22 +746,7 @@ impl HullwaveCoupledSolver {
 
         for step in 0..steps {
             let t0 = (step as f64) * dt;
-            let (u_now, u_dot, s_frame) = if cfg.speed_ramp_t > 0.0 {
-                let tr = cfg.speed_ramp_t;
-                if t0 < tr {
-                    let arg = PI * t0 / tr;
-                    (
-                        u_spd * 0.5 * (1.0 - arg.cos()),
-                        u_spd * 0.5 * (PI / tr) * arg.sin(),
-                        u_spd * (0.5 * t0 - 0.5 * (tr / PI) * arg.sin()),
-                    )
-                } else {
-                    (u_spd, 0.0, u_spd * (t0 - 0.5 * tr))
-                }
-            } else {
-                (u_spd, 0.0, u_spd * t0)
-            };
-            ws.step_rk4(dt, t0, u_now, u_dot, s_frame)?;
+            ws.step_rk4(dt, t0, u_spd, cfg.speed_ramp_t)?;
 
             // Enforce position limits if configured
             for ax in 0..3 {
@@ -2850,17 +2835,38 @@ impl<'a> CoupledWorkspace<'a> {
         a_out
     }
 
+    /// Exact `(U(t), dU/dt(t), s_frame(t))` kinematics for an optional cosine startup ramp
+    /// `U(t) = 0.5 * u_target * (1 - cos(pi * t / ramp_t))` on `[0, ramp_t]`.
+    fn speed_ramp_kinematics(u_target: f64, ramp_t: f64, t: f64) -> (f64, f64, f64) {
+        if ramp_t > 0.0 {
+            if t <= 0.0 {
+                (0.0, 0.0, 0.0)
+            } else if t < ramp_t {
+                let arg = PI * t / ramp_t;
+                (
+                    u_target * 0.5 * (1.0 - arg.cos()),
+                    u_target * 0.5 * (PI / ramp_t) * arg.sin(),
+                    u_target * (0.5 * t - 0.5 * (ramp_t / PI) * arg.sin()),
+                )
+            } else {
+                (u_target, 0.0, u_target * (t - 0.5 * ramp_t))
+            }
+        } else {
+            (u_target, 0.0, u_target * t)
+        }
+    }
+
     fn step_rk4(
         &mut self,
         dt: f64,
         t0: f64,
-        u_spd: f64,
-        u_dot: f64,
-        s_frame: f64,
+        u_target: f64,
+        speed_ramp_t: f64,
     ) -> Result<(), String> {
         let _pool = AutoreleasePool::new();
         let y0 = self.state;
-        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u_spd, u_dot, s_frame, true, 0.0)?;
+        let (u0, udot0, s0) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0);
+        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u0, udot0, s0, true, 0.0)?;
 
         let w_stage = [0.5, 0.5, 1.0];
         let t_off = [0.5 * dt, 0.5 * dt, dt];
@@ -2885,12 +2891,14 @@ impl<'a> CoupledWorkspace<'a> {
             }
             quat_normalize(&mut ys.q);
             let dt_s = t_off[st - 1];
+            let t_stage = t0 + dt_s;
+            let (u_s, udot_s, s_s) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t_stage);
             let (ke, kp, kbi) = self.eval_stage(
                 &ys,
-                t0 + dt_s,
-                u_spd + u_dot * dt_s,
-                u_dot,
-                s_frame + u_spd * dt_s + 0.5 * u_dot * dt_s * dt_s,
+                t_stage,
+                u_s,
+                udot_s,
+                s_s,
                 false,
                 dt_s,
             )?;
@@ -2966,6 +2974,8 @@ impl<'a> CoupledWorkspace<'a> {
             let bgam = rt
                 .buffer_from_slice(&self.vlm_gamma_cur)
                 .map_err(|e| e.to_string())?;
+            let (u_wake, _, _) =
+                Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0 + 0.5 * dt);
             let new_wk = self
                 .solver
                 .vlm_k
@@ -2978,7 +2988,7 @@ impl<'a> CoupledWorkspace<'a> {
                     self.vlm_prev_row,
                     self.vlm_has_prev,
                     vlm::Vec3 {
-                        x: (-u_spd) as f32,
+                        x: (-u_wake) as f32,
                         y: 0.0,
                         z: 0.0,
                     },

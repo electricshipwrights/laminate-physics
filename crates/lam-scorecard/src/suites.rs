@@ -938,7 +938,7 @@ pub const SUITES: &[Suite] = &[
         solver: "hullwave",
         script: None,
         args: &["--bench-gpu"],
-        no_metal_args: Some(&[]),
+        no_metal_args: None,
         json_flag: "",
         result_path: "validation/results/hullwave_m8_cad_seakeeping_efd.json",
         bricks: &["kcs", "dtmb5415"],

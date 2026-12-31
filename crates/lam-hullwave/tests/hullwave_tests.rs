@@ -2692,7 +2692,25 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
         );
     }
     assert!(lam_hullwave::resample_two_level_brick(&b2, 0.0, 2).is_err());
+    assert!(lam_hullwave::resample_two_level_brick(&b2, 1.0e-12, 2).is_err());
     assert!(lam_hullwave::resample_two_level_brick(&b2, 0.04, 0).is_err());
+    // Empty-band brick (all phi > band) must preserve active_blocks == 0 and fall back cleanly to coarse
+    let mut b_far = b2.clone();
+    for v in &mut b_far.pool {
+        *v = 5.0;
+    }
+    for v in &mut b_far.coarse {
+        *v = 5.0;
+    }
+    let b_far_res = lam_hullwave::resample_two_level_brick(&b_far, 0.04, 2).unwrap();
+    b_far_res.validate().unwrap();
+    assert_eq!(b_far_res.meta.active_blocks, 0);
+    assert!(b_far_res.slots.iter().all(|&s| s == -1));
+    assert!(
+        (b_far_res.sample_phi([0.0, 0.0, 0.0]) - 5.0).abs() < 1.0e-3,
+        "empty-band resampled brick must sample coarse grid (got {})",
+        b_far_res.sample_phi([0.0, 0.0, 0.0])
+    );
 
     let m_ext = extract_offset_mesh_from_brick("sph_ext", &b, 24, 16).unwrap();
     assert!(!m_ext.tris.is_empty());
@@ -2784,4 +2802,28 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
             "invalid CoupledSeakeepingConfig should be rejected: {bad_cfg:?}"
         );
     }
+
+    // Positive-path cosine speed ramp: step 0 evaluates exact per-stage kinematics at t0 + dt/2, t0 + dt
+    let tank_ramp = TankGridSpec::uniform(-1.2, 1.2, 9, -1.2, 1.2, 9, 5, 1.0, 0.5);
+    let ramp_cfg = CoupledSeakeepingConfig {
+        speed: 0.8,
+        speed_ramp_t: 0.10,
+        dt: 0.02,
+        steps: 3,
+        rtol: 1.0e-5,
+        max_pcg_it: 40,
+        use_surface_wls: false,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let (ramp_rep, ramp_tbl) = solver
+        .rollout(&tank_ramp, &b2, None, None, &rigid_tiny, &[], &ramp_cfg)
+        .expect("positive-path cosine speed ramp rollout");
+    assert_eq!(ramp_tbl.rows.len(), 3);
+    assert!(ramp_rep.result.mean_surge_resistance_n.is_finite());
+    // Stage 4 of step 0 is at t = dt = 0.02 s where u_dot > 0, producing nonzero surge inertial load
+    assert!(
+        ramp_tbl.rows[0][7].abs() > 1.0e-3,
+        "step 0 with cosine speed_ramp_t should evaluate nonzero stage-4 u_dot force (got fx={})",
+        ramp_tbl.rows[0][7]
+    );
 }

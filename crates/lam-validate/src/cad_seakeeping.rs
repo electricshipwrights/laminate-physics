@@ -395,7 +395,11 @@ fn parse_test_selection() -> Result<[bool; 3], String> {
     }
     let mut sel = [false; 3];
     for tok in trimmed.split(',') {
-        match tok.trim() {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        match t {
             "1" | "c1" | "C1" | "kcs" => sel[0] = true,
             "2" | "c2" | "C2" | "roll" => sel[1] = true,
             "3" | "c3" | "C3" | "oblique" => sel[2] = true,
@@ -406,6 +410,12 @@ fn parse_test_selection() -> Result<[bool; 3], String> {
             }
         }
     }
+    if !sel.iter().any(|&v| v) {
+        return Err(
+            "LAM_CAD_SEAKEEPING_ONLY selected no tests (expected comma-separated 1, 2, 3 or all)"
+                .to_string(),
+        );
+    }
     Ok(sel)
 }
 
@@ -414,19 +424,35 @@ fn parse_test_selection() -> Result<[bool; 3], String> {
 /// - Test C2: IIHR DTMB 5512 free-roll decay (`Fn = 0.138, phi0 = -10 deg`)
 /// - Test C3: DTMB 5415 oblique `135 deg` & short-crested `150 deg` (`s = 4`) JONSWAP (`Fn = 0.280`)
 ///
-/// Without `--bench-gpu`, delegates to [`run_smoke`] so non-Metal CI runs fast without CAD bricks.
+/// Honors `opts.backend` unless `--bench-gpu` forces Apple Metal (matching `roll_hulme::run`).
+/// For fast brick-free CI testing, call [`run_smoke`] directly.
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
-    if !opts.bench_gpu {
-        return run_smoke(opts);
-    }
-
     let sel = parse_test_selection()?;
-    let rt = Runtime::new(Backend::Metal).map_err(|e| e.to_string())?;
+    let sweep_backend = if opts.bench_gpu {
+        Backend::Metal
+    } else {
+        opts.backend
+    };
+    let rt = Runtime::new(sweep_backend).map_err(|e| e.to_string())?;
     let solver = HullwaveCoupledSolver::new(&rt)?;
     let backend_name = rt.backend().to_string();
 
     let mut checks = Vec::new();
-    let mut out_root = serde_json::Map::new();
+    // On partial `LAM_CAD_SEAKEEPING_ONLY` runs, seed from existing EFD results (if present) so
+    // unselected sections are preserved rather than clobbered.
+    let mut out_root = if !sel.iter().all(|&v| v) {
+        let seed_path = opts.json_out.clone().unwrap_or_else(|| {
+            opts.repo_root
+                .join("validation/results/hullwave_m8_cad_seakeeping_efd.json")
+        });
+        std::fs::read_to_string(&seed_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
 
     // =========================================================================
     // Test C1: Tokyo 2015 KCS Case 2.10 Real CAD Hull Head-Wave RAO & Added Resistance
@@ -744,32 +770,29 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             }));
         }
 
-        if let (Some(&c1), Some(&c2), Some(&c3), Some(&c4), Some(&c5)) = (
-            by_case.get("C1"),
-            by_case.get("C2"),
-            by_case.get("C3"),
-            by_case.get("C4"),
-            by_case.get("C5"),
-        ) {
-            let c1_ok = all_wls_ok
-                && c1.0 < 0.35
-                && c1.1 < 0.25
-                && c2.0 < 0.50
-                && c2.1 < 0.35
-                && c3.0 > 0.70
-                && c4.1 > 0.75
-                && c5.2.abs() < 15.0
-                && c5.1 > 0.85
-                && c3.3 > 2.0
-                && c3.4 > 1.0;
-            checks.push(CheckLine::check(
-                c1_ok,
-                format!(
-                    "Test C1 KCS Case 2.10: C1(z={:.3},th={:.3}) C2(z={:.3},th={:.3}) C3(z={:.3},sig_aw={:.2},dCT={:+.2}) C4(th={:.3}) C5(z_err={:+.1}%,th={:.3})",
-                    c1.0, c1.1, c2.0, c2.1, c3.0, c3.3, c3.4, c4.1, c5.2, c5.1
-                ),
-            ));
-        }
+        let c1 = *by_case.get("C1").ok_or("missing KCS Case 2.10 C1 result")?;
+        let c2 = *by_case.get("C2").ok_or("missing KCS Case 2.10 C2 result")?;
+        let c3 = *by_case.get("C3").ok_or("missing KCS Case 2.10 C3 result")?;
+        let c4 = *by_case.get("C4").ok_or("missing KCS Case 2.10 C4 result")?;
+        let c5 = *by_case.get("C5").ok_or("missing KCS Case 2.10 C5 result")?;
+        let c1_ok = all_wls_ok
+            && c1.0 < 0.35
+            && c1.1 < 0.25
+            && c2.0 < 0.50
+            && c2.1 < 0.35
+            && c3.0 > 0.70
+            && c4.1 > 0.75
+            && c5.2.abs() < 15.0
+            && c5.1 > 0.85
+            && c3.3 > 2.0
+            && c3.4 > 1.0;
+        checks.push(CheckLine::check(
+            c1_ok,
+            format!(
+                "Test C1 KCS Case 2.10: C1(z={:.3},th={:.3}) C2(z={:.3},th={:.3}) C3(z={:.3},sig_aw={:.2},dCT={:+.2}) C4(th={:.3}) C5(z_err={:+.1}%,th={:.3})",
+                c1.0, c1.1, c2.0, c2.1, c3.0, c3.3, c3.4, c4.1, c5.2, c5.1
+            ),
+        ));
 
         out_root.insert(
             "test_c1_kcs_case_2_10".to_string(),
@@ -1151,7 +1174,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 max_pcg_it: 40,
                 use_surface_wls: true,
                 transom_mode: TransomMode::Auto,
-                transom_nx_thresh: 0.85,
                 superpose_waves: true,
                 ..CoupledSeakeepingConfig::default()
             };
