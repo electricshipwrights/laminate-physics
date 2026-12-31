@@ -24,9 +24,9 @@ class VerificationCoverageTests(unittest.TestCase):
         self.assertEqual(s["active_grad_ci_covered"] + s["known_grad_ci_gaps"], s["active_grad_kernels"])
         self.assertGreaterEqual(s["active_pipelines"], 15)
         self.assertGreaterEqual(s["strong_sense_specs"], 7)
-        # Ensure render_sdf_craft (a known gap with no tests) does not get false-positive parity credit.
+        self.assertEqual(s["known_coverage_gaps"], 0)
+        # Ensure visualization-only render_two_level_sdf does not get false-positive parity credit.
         by_k = {row["kernel"]: row for row in report["kernels"]}
-        self.assertFalse(by_k["render_sdf_craft"]["parity"])
         self.assertFalse(by_k["render_two_level_sdf"]["parity"])
         self.assertTrue(by_k["render_two_level_sdf"]["regression_tests"])
         # Ensure local-only hullwave_grad_td @grad kernels are not falsely credited as CI @grad covered.
@@ -53,59 +53,64 @@ class VerificationCoverageTests(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "validation", "verification"))
             os.makedirs(os.path.join(tmp, ".github", "workflows"))
 
-            with open(os.path.join(tmp, "lam_demo", "demo.lay"), "w", encoding="utf-8") as f:
-                f.write(
-                    "kernel def demo_uncovered_k[N](x: F64) -> F64 { x }\n"
-                    "@grad kernel def demo_untested_grad[N](x: F64) -> F64 { x }\n"
-                    "kernel def render_sdf_craft[N](x: F64) -> F64 { x }\n"
-                    "kernel def dup_k[N](x: F64) -> F64 { x }\n"
-                    "kernel def dup_k[N](x: F64) -> F64 { x }\n"
+            orig_gaps = cvc.KNOWN_COVERAGE_GAPS
+            try:
+                cvc.KNOWN_COVERAGE_GAPS = {"demo_gap_k": "Synthetic gap for monotonic-shrink check"}
+                with open(os.path.join(tmp, "lam_demo", "demo.lay"), "w", encoding="utf-8") as f:
+                    f.write(
+                        "kernel def demo_uncovered_k[N](x: F64) -> F64 { x }\n"
+                        "@grad kernel def demo_untested_grad[N](x: F64) -> F64 { x }\n"
+                        "kernel def demo_gap_k[N](x: F64) -> F64 { x }\n"
+                        "kernel def dup_k[N](x: F64) -> F64 { x }\n"
+                        "kernel def dup_k[N](x: F64) -> F64 { x }\n"
+                    )
+                with open(os.path.join(tmp, "lam_demo", "BUILD.bazel"), "w", encoding="utf-8") as f:
+                    f.write('lam_corpus(name = "demo", lay = "demo.lay", problems = "problems.json", has_grad = True)\n')
+                # Give `demo_gap_k` a problems.json entry to verify monotonic shrink of KNOWN_COVERAGE_GAPS!
+                with open(os.path.join(tmp, "lam_demo", "problems.json"), "w", encoding="utf-8") as f:
+                    json.dump([{"id": "demo_gap_k", "tests": []}, {"id": "dup_k", "tests": []}], f)
+                with open(os.path.join(tmp, ".github", "workflows", "ci.yml"), "w", encoding="utf-8") as f:
+                    f.write("jobs: {}\n")
+                shutil.copy2(
+                    os.path.join(ROOT, "scripts", "scorecard_suites.py"),
+                    os.path.join(tmp, "scripts", "scorecard_suites.py"),
                 )
-            with open(os.path.join(tmp, "lam_demo", "BUILD.bazel"), "w", encoding="utf-8") as f:
-                f.write('lam_corpus(name = "demo", lay = "demo.lay", problems = "problems.json", has_grad = True)\n')
-            # Give `render_sdf_craft` a problems.json entry to verify monotonic shrink of KNOWN_COVERAGE_GAPS!
-            with open(os.path.join(tmp, "lam_demo", "problems.json"), "w", encoding="utf-8") as f:
-                json.dump([{"id": "render_sdf_craft", "tests": []}, {"id": "dup_k", "tests": []}], f)
-            with open(os.path.join(tmp, ".github", "workflows", "ci.yml"), "w", encoding="utf-8") as f:
-                f.write("jobs: {}\n")
-            shutil.copy2(
-                os.path.join(ROOT, "scripts", "scorecard_suites.py"),
-                os.path.join(tmp, "scripts", "scorecard_suites.py"),
-            )
-            with open(os.path.join(tmp, "validation", "baselines.json"), "w", encoding="utf-8") as f:
-                json.dump({"gates": {"G2_backend_parity_rel": 1e-6}}, f)
-            with open(os.path.join(tmp, "validation", "verification", "specs.json"), "w", encoding="utf-8") as f:
-                json.dump({
-                    "schema": 1,
-                    "spec_version": "1.0.0",
-                    "benchmarks": [
-                        {
-                            "id": "BAD1",
-                            "title": "Bad spec",
-                            "vv_category": "empirical_validation",
-                            "test_role": "algorithm_verification",
-                            "kernels": ["nonexistent_kernel"],
-                            "runner": "scripts/does_not_exist.py",
-                            "scorecard_suite": "no_such_suite",
-                            "reference_type": "exact_analytic",
-                            "reference_citation": "citation",
-                            "frozen_inputs": {"x": 1},
-                            "norm_and_comparison_rule": "L2",
-                            "acceptance_criteria": [
-                                {"metric": "err", "op": "~=", "target": "bad"},
-                                {"metric": "drift", "op": "<=", "target": 1e-11, "baselines_key": "gates.G2_backend_parity_rel"},
-                            ],
-                            "parity_gates": [{"kind": "c99", "op": "==", "target": 0}],
-                        }
-                    ],
-                }, f)
+                with open(os.path.join(tmp, "validation", "baselines.json"), "w", encoding="utf-8") as f:
+                    json.dump({"gates": {"G2_backend_parity_rel": 1e-6}}, f)
+                with open(os.path.join(tmp, "validation", "verification", "specs.json"), "w", encoding="utf-8") as f:
+                    json.dump({
+                        "schema": 1,
+                        "spec_version": "1.0.0",
+                        "benchmarks": [
+                            {
+                                "id": "BAD1",
+                                "title": "Bad spec",
+                                "vv_category": "empirical_validation",
+                                "test_role": "algorithm_verification",
+                                "kernels": ["nonexistent_kernel"],
+                                "runner": "scripts/does_not_exist.py",
+                                "scorecard_suite": "no_such_suite",
+                                "reference_type": "exact_analytic",
+                                "reference_citation": "citation",
+                                "frozen_inputs": {"x": 1},
+                                "norm_and_comparison_rule": "L2",
+                                "acceptance_criteria": [
+                                    {"metric": "err", "op": "~=", "target": "bad"},
+                                    {"metric": "drift", "op": "<=", "target": 1e-11, "baselines_key": "gates.G2_backend_parity_rel"},
+                                ],
+                                "parity_gates": [{"kind": "c99", "op": "==", "target": 0}],
+                            }
+                        ],
+                    }, f)
 
-            _, failures = cvc.audit_verification_coverage(tmp)
+                _, failures = cvc.audit_verification_coverage(tmp)
+            finally:
+                cvc.KNOWN_COVERAGE_GAPS = orig_gaps
             joined = "\n".join(failures)
             self.assertIn("demo_uncovered_k", joined)
             self.assertIn("demo_untested_grad", joined)
             self.assertIn("duplicate kernel name `dup_k`", joined)
-            self.assertIn("`render_sdf_craft` is listed in KNOWN_COVERAGE_GAPS but now has automated test coverage", joined)
+            self.assertIn("`demo_gap_k` is listed in KNOWN_COVERAGE_GAPS but now has automated test coverage", joined)
             self.assertIn("SUPERSEDED_KERNELS lists", joined)
             self.assertIn("invalid vv_category", joined)
             self.assertIn("unknown kernel `nonexistent_kernel`", joined)

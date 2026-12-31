@@ -954,12 +954,3 @@ def rmDdaAdvance(vs, ro, rd, boxMin, dx, epsSdf, sliceN, sliceOffset, cCtr, phiC
     }
   }
 }
-
-// Safe reciprocal spacing for optional craft component bricks (returns 0 for inactive components).
-def rmSafeInvSpacing(active, sp) = {
-  Vec3(
-    select(active, 1.0 / select(active, sp.x, 1.0), 0.0),
-    select(active, 1.0 / select(active, sp.y, 1.0), 0.0),
-    select(active, 1.0 / select(active, sp.z, 1.0), 0.0),
-  )
-}
