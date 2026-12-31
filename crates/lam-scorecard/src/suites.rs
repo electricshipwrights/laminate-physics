@@ -1180,9 +1180,9 @@ pub const SUITES: &[Suite] = &[
         id: "les_tgv",
         title: "Taylor-Green vortex Re=1600 vs spectral DNS",
         solver: "les",
-        script: Some("run_les_taylor_green.py"),
-        args: &[],
-        no_metal_args: None,
+        script: None,
+        args: &["--bench-gpu"],
+        no_metal_args: Some(&[]),
         json_flag: "",
         result_path: "lam_les/tgv_validation_results.json",
         bricks: &[],
@@ -1196,7 +1196,7 @@ pub const SUITES: &[Suite] = &[
         applications: &[],
         role: "",
         extra_sources: &[],
-        rust_suite: None,
+        rust_suite: Some("les_tgv"),
     },
     Suite {
         id: "les_tandem",
@@ -1454,16 +1454,7 @@ pub const SUITES: &[Suite] = &[
     },
 ];
 
-pub const EXCLUDED: &[(&str, &str)] = &[
-    (
-        "validate_vlm_unsteady.py",
-        "standalone Newman/Theodorsen/Sears verification for unsteady VLM hydrofoil coupling",
-    ),
-    (
-        "validate_hullwave_stokes2.py",
-        "standalone analytical & steep-wave verification for Stokes-2 + Wheeler wave kinematics",
-    ),
-];
+pub const EXCLUDED: &[(&str, &str)] = &[];
 
 pub fn find_suite(id: &str) -> Option<&'static Suite> {
     SUITES.iter().find(|s| s.id == id)

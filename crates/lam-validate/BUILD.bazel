@@ -50,7 +50,7 @@ rust_test(
 
 rust_test(
     name = "lam_validate_test",
-    size = "medium",
+    size = "large",
     srcs = ["tests/validate_tests.rs"],
     data = [
         "//validation:validate_data",
@@ -69,7 +69,7 @@ rust_test(
 
 rust_test(
     name = "lam_validate_metal_test",
-    size = "medium",
+    size = "large",
     srcs = ["tests/validate_tests.rs"],
     data = [
         "//validation:validate_data",

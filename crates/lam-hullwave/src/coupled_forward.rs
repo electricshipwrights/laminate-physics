@@ -226,6 +226,21 @@ impl CoupledVlmFoilSpec {
     }
 }
 
+/// Optional prescribed harmonic translational motion along a constrained DOF (`0=x, 1=y, 2=z`)
+/// with a `C^2` quintic smoothstep startup ramp.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CoupledForcedMotion {
+    /// Translational DOF index (`0` = surge, `1` = sway, `2` = heave; must be constrained in `dof_mask`).
+    pub dof: usize,
+    /// Harmonic oscillation amplitude [m].
+    pub amp: f64,
+    /// Angular frequency [rad/s].
+    pub omega: f64,
+    /// Smoothstep startup ramp duration [s] (`0` = impulsive).
+    #[serde(default)]
+    pub ramp_t: f64,
+}
+
 /// Configuration for the forward Metal/CPU 6-DOF Coupled RK4 + M6 WLS + M7 VLM solver.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CoupledSeakeepingConfig {
@@ -283,6 +298,12 @@ pub struct CoupledSeakeepingConfig {
     /// Rotate brick/mesh 180 deg about `+z` so canonical `forward = -x` hulls advance along `+x`.
     #[serde(default)]
     pub yaw180: bool,
+    /// Include the hull SDF brick in cut-cell assembly & force integration (`false` for foil-only runs).
+    #[serde(default = "default_true")]
+    pub has_hull: bool,
+    /// Optional prescribed harmonic translational motion along a constrained DOF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced_motion: Option<CoupledForcedMotion>,
 }
 
 fn default_rho() -> f64 {
@@ -322,8 +343,23 @@ impl Default for CoupledSeakeepingConfig {
             roll_damp_lin: 0.0,
             roll_damp_quad: 0.0,
             yaw180: false,
+            has_hull: true,
+            forced_motion: None,
         }
     }
+}
+
+/// Per-step diagnostic snapshot emitted to observers after each RK4 step.
+#[derive(Clone, Copy, Debug)]
+pub struct CoupledStepSnapshot {
+    pub step: usize,
+    pub t_end: f64,
+    pub added_mass: [f64; 36],
+    pub f0_hydro: [f64; 6],
+    pub f_hydro: [f64; 6],
+    pub foil_added_mass: [f64; 36],
+    pub foil_force_total: [f64; 6],
+    pub foil_force_circ: [f64; 3],
 }
 
 /// Solver diagnostics from a forward coupled 6-DOF RK4 seakeeping rollout.
@@ -339,6 +375,8 @@ pub struct CoupledSeakeepingDiagnostics {
     pub last_dry_frac: f64,
     pub last_added_mass_diag: [f64; 6],
     pub last_foil_force_n: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_foil_circ_force_n: Option<[f64; 3]>,
 }
 
 /// Complete output of a forward coupled 6-DOF seakeeping rollout: canonical [`TdSeakeepingResult`] + diagnostics.
@@ -395,6 +433,26 @@ impl HullwaveCoupledSolver {
         waves: &[TdWaveSpec],
         cfg: &CoupledSeakeepingConfig,
     ) -> Result<(CoupledSeakeepingReport, TableArtifact), String> {
+        self.rollout_with_observer(tank, brick, mesh, foil, rigid, waves, cfg, |_| {})
+    }
+
+    /// Runs a forward 4-stage RK4 coupled 6-DOF rollout, invoking `on_step` after each RK4 step
+    /// with full added-mass, acceleration-independent force, and VLM diagnostic snapshots.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollout_with_observer<F>(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        mesh: Option<&MeshArtifact>,
+        foil: Option<&CoupledVlmFoilSpec>,
+        rigid: &TdRigidSpec,
+        waves: &[TdWaveSpec],
+        cfg: &CoupledSeakeepingConfig,
+        mut on_step: F,
+    ) -> Result<(CoupledSeakeepingReport, TableArtifact), String>
+    where
+        F: FnMut(CoupledStepSnapshot),
+    {
         tank.validate()?;
         if !cfg.dt.is_finite() || cfg.dt <= 0.0 {
             return Err(format!("dt must be positive and finite, got {}", cfg.dt));
@@ -496,11 +554,22 @@ impl HullwaveCoupledSolver {
         if let Some(fspec) = foil {
             fspec.validate()?;
         }
+        if let Some(fm) = cfg.forced_motion {
+            if fm.dof >= 3 {
+                return Err(format!("forced_motion.dof must be in 0..3, got {}", fm.dof));
+            }
+            if !fm.amp.is_finite() || !fm.omega.is_finite() || fm.omega < 0.0 || !fm.ramp_t.is_finite() || fm.ramp_t < 0.0 {
+                return Err(format!("forced_motion has invalid parameters: {fm:?}"));
+            }
+        }
 
         let mut ws = CoupledWorkspace::new(self, tank, brick, mesh, foil, rigid, waves, cfg)?;
 
         // Auto-resolve mass from calm-water buoyancy when rigid.mass_kg <= 0
         if ws.mass <= 0.0 {
+            if !ws.has_hull {
+                return Err("has_hull=false requires an explicit positive rigid.mass_kg".to_string());
+            }
             let fz0 = ws.probe_calm_buoyancy()?;
             if fz0 <= 1.0e-9 {
                 return Err(format!(
@@ -550,6 +619,16 @@ impl HullwaveCoupledSolver {
             }
 
             let t1 = ((step + 1) as f64) * dt;
+            on_step(CoupledStepSnapshot {
+                step,
+                t_end: t1,
+                added_mass: ws.last_a,
+                f0_hydro: ws.last_f0_hydro,
+                f_hydro: ws.last_f_hydro,
+                foil_added_mass: ws.last_foil_a,
+                foil_force_total: ws.last_foil_f,
+                foil_force_circ: ws.last_foil_circ_f,
+            });
             let rpy_deg = quat_to_euler_zyx_deg_unyawed(ws.state.q, cfg.yaw180);
             let f = [ws.last_f_hydro[0], ws.last_f_hydro[1], ws.last_f_hydro[2]];
             let m = [ws.last_f_hydro[3], ws.last_f_hydro[4], ws.last_f_hydro[5]];
@@ -652,6 +731,11 @@ impl HullwaveCoupledSolver {
             } else {
                 None
             },
+            last_foil_circ_force_n: if ws.has_vlm {
+                Some(ws.last_foil_circ_f)
+            } else {
+                None
+            },
         };
 
         let table = crate::seakeeping_td::build_td_seakeeping_table(
@@ -712,6 +796,8 @@ struct CoupledWorkspace<'a> {
     max_pcg_it: i32,
     use_cross: bool,
     use_surface_wls: bool,
+    has_hull: bool,
+    forced_motion: Option<CoupledForcedMotion>,
     demihull_offset: f64,
 
     mass: f64,
@@ -753,9 +839,20 @@ struct CoupledWorkspace<'a> {
     vlm_phi_valid: bool,
     bvlm_panels: Option<Buffer<vlm::HwVlmPanel_lay_F32>>,
     bvlm_te_idx: Option<Buffer<i32>>,
-    bvlm_zero_gdot: Option<Buffer<f32>>,
+    bvlm_wake_zero: Option<Buffer<vlm::HwVlmRing_lay_F32>>,
+    bvlm_uext_zero: Option<Buffer<vlm::Vec3>>,
     vlm_wake: Vec<vlm::HwVlmRing_lay_F32>,
     vlm_gamma_cur: Vec<f32>,
+    vlm_has_gamma_prev: bool,
+    vlm_t_prev: f64,
+    vlm_vg_prev: [f64; 3],
+    vlm_omega_prev: [f64; 3],
+    vlm_gamma_prev: Vec<f32>,
+    vlm_has_stage0: bool,
+    vlm_t_stage0: f64,
+    vlm_vg_stage0: [f64; 3],
+    vlm_omega_stage0: [f64; 3],
+    vlm_gamma_stage0: Vec<f32>,
     phi_s_r_warm: Vec<f32>,
 
     // Mutable free-surface & potential warm-start buffers
@@ -769,9 +866,12 @@ struct CoupledWorkspace<'a> {
 
     // Diagnostics
     last_a: [f64; 36],
+    last_f0_hydro: [f64; 6],
     last_f_hydro: [f64; 6],
     last_accel: [f64; 6],
+    last_foil_a: [f64; 36],
     last_foil_f: [f64; 6],
+    last_foil_circ_f: [f64; 3],
     last_n_wet: usize,
     last_n_ok: usize,
     last_dry_frac: f64,
@@ -865,7 +965,8 @@ impl<'a> CoupledWorkspace<'a> {
             vlm_wake_eps,
             bvlm_panels,
             bvlm_te_idx,
-            bvlm_zero_gdot,
+            bvlm_wake_zero,
+            bvlm_uext_zero,
             vlm_wake,
         ) = if let Some(fspec) = foil {
             let nb = fspec.panels.len();
@@ -900,11 +1001,18 @@ impl<'a> CoupledWorkspace<'a> {
                     rt.buffer_from_slice(&fspec.te_idx_map)
                         .map_err(|e| e.to_string())?,
                 ),
-                Some(rt.alloc_zeroed::<f32>(nb).map_err(|e| e.to_string())?),
+                Some(
+                    rt.buffer_from_slice(&[empty_ring])
+                        .map_err(|e| e.to_string())?,
+                ),
+                Some(
+                    rt.buffer_from_slice(&vec![z3; nb])
+                        .map_err(|e| e.to_string())?,
+                ),
                 vec![empty_ring; nw],
             )
         } else {
-            (false, 0, 0, 0, 0, 1.0e-3, None, None, None, Vec::new())
+            (false, 0, 0, 0, 0, 1.0e-3, None, None, None, None, Vec::new())
         };
 
         let mut q0 = euler_zyx_to_quat(rigid.rpy0_rad);
@@ -953,6 +1061,8 @@ impl<'a> CoupledWorkspace<'a> {
             max_pcg_it: cfg.max_pcg_it,
             use_cross: cfg.use_cross,
             use_surface_wls: cfg.use_surface_wls,
+            has_hull: cfg.has_hull,
+            forced_motion: cfg.forced_motion,
             demihull_offset: rigid.demihull_offset,
             mass: rigid.mass_kg,
             i_body: [
@@ -997,9 +1107,20 @@ impl<'a> CoupledWorkspace<'a> {
             vlm_phi_valid: false,
             bvlm_panels,
             bvlm_te_idx,
-            bvlm_zero_gdot,
+            bvlm_wake_zero,
+            bvlm_uext_zero,
             vlm_wake,
             vlm_gamma_cur: vec![0.0f32; vlm_nb],
+            vlm_has_gamma_prev: false,
+            vlm_t_prev: 0.0,
+            vlm_vg_prev: [0.0; 3],
+            vlm_omega_prev: [0.0; 3],
+            vlm_gamma_prev: vec![0.0f32; vlm_nb],
+            vlm_has_stage0: false,
+            vlm_t_stage0: 0.0,
+            vlm_vg_stage0: [0.0; 3],
+            vlm_omega_stage0: [0.0; 3],
+            vlm_gamma_stage0: vec![0.0f32; vlm_nb],
             phi_s_r_warm: vec![0.0f32; nf],
             eta: vec![0.0f32; nf],
             phi_s: vec![0.0f32; nf],
@@ -1009,9 +1130,12 @@ impl<'a> CoupledWorkspace<'a> {
             psi0_warm: vec![0.0f32; n],
             psi_warm: std::array::from_fn(|_| vec![0.0f32; n]),
             last_a: [0.0; 36],
+            last_f0_hydro: [0.0; 6],
             last_f_hydro: [0.0; 6],
             last_accel: [0.0; 6],
+            last_foil_a: [0.0; 36],
             last_foil_f: [0.0; 6],
+            last_foil_circ_f: [0.0; 3],
             last_n_wet: 0,
             last_n_ok: 0,
             last_dry_frac: 0.0,
@@ -1094,11 +1218,107 @@ impl<'a> CoupledWorkspace<'a> {
     }
 
     fn hw_pose(&self, s: &BodyState) -> hw::SdfPose_lay_F32 {
-        hw_sdf_pose(s.x_g, self.pivot, s.q, self.demihull_offset)
+        let xg = if self.has_hull {
+            s.x_g
+        } else {
+            [s.x_g[0], s.x_g[1], 1.0e6]
+        };
+        hw_sdf_pose(xg, self.pivot, s.q, self.demihull_offset)
     }
 
     fn rk4_pose(&self, s: &BodyState) -> rk4::SdfPose_lay_F32 {
-        rk4_sdf_pose(s.x_g, self.pivot, s.q, self.demihull_offset)
+        let xg = if self.has_hull {
+            s.x_g
+        } else {
+            [s.x_g[0], s.x_g[1], 1.0e6]
+        };
+        rk4_sdf_pose(xg, self.pivot, s.q, self.demihull_offset)
+    }
+
+    /// Area-weighted bilinear free-surface elevation above a submerged VLM foil with a local
+    /// panel-scale corner clearance guard so mirror images remain non-singular even on shallow
+    /// high-AR foils.
+    fn vlm_mean_eta(&self, wp_vec: &[vlm::HwVlmWorldPanel_lay_F32]) -> f64 {
+        let mut eta_wsum = 0.0_f64;
+        let mut eta_usum = 0.0_f64;
+        let mut area_sum = 0.0_f64;
+        let mut max_panel_area = 0.0_f64;
+        let mut max_z = -1.0e30_f64;
+        for p in wp_vec {
+            let px = p.xc.x as f64;
+            let py = p.xc.y as f64;
+            for zc in [p.xc.z, p.p0.z, p.p1.z, p.p2.z, p.p3.z] {
+                let zv = zc as f64;
+                if zv > max_z {
+                    max_z = zv;
+                }
+            }
+            let ak = (p.area as f64).abs();
+            if ak > max_panel_area {
+                max_panel_area = ak;
+            }
+            area_sum += ak;
+            let e_loc = if self.nx >= 2 && self.ny >= 2 {
+                let mut lo_x = 0usize;
+                let mut hi_x = self.nx - 2;
+                while lo_x < hi_x {
+                    let mid = (lo_x + hi_x + 1) >> 1;
+                    if (self.g.x_f32[mid] as f64) <= px {
+                        lo_x = mid;
+                    } else {
+                        hi_x = mid - 1;
+                    }
+                }
+                let mut lo_y = 0usize;
+                let mut hi_y = self.ny - 2;
+                while lo_y < hi_y {
+                    let mid = (lo_y + hi_y + 1) >> 1;
+                    if (self.g.y_f32[mid] as f64) <= py {
+                        lo_y = mid;
+                    } else {
+                        hi_y = mid - 1;
+                    }
+                }
+                let ix = lo_x;
+                let iy = lo_y;
+                let dx = (self.g.x_f32[ix + 1] - self.g.x_f32[ix]) as f64;
+                let dy = (self.g.y_f32[iy + 1] - self.g.y_f32[iy]) as f64;
+                let tx = if dx > 1.0e-12 {
+                    ((px - self.g.x_f32[ix] as f64) / dx).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let ty = if dy > 1.0e-12 {
+                    ((py - self.g.y_f32[iy] as f64) / dy).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let e00 = self.eta[ix * self.ny + iy] as f64;
+                let e10 = self.eta[(ix + 1) * self.ny + iy] as f64;
+                let e01 = self.eta[ix * self.ny + (iy + 1)] as f64;
+                let e11 = self.eta[(ix + 1) * self.ny + (iy + 1)] as f64;
+                (1.0 - tx) * (1.0 - ty) * e00
+                    + tx * (1.0 - ty) * e10
+                    + (1.0 - tx) * ty * e01
+                    + tx * ty * e11
+            } else if self.nx >= 1 && self.ny >= 1 {
+                self.eta[0] as f64
+            } else {
+                0.0
+            };
+            eta_wsum += ak * e_loc;
+            eta_usum += e_loc;
+        }
+        let mean_eta = if area_sum > 1.0e-12 {
+            eta_wsum / area_sum
+        } else if !wp_vec.is_empty() {
+            eta_usum / (wp_vec.len() as f64)
+        } else {
+            0.0
+        };
+        let h_panel = max_panel_area.max(1.0e-10).sqrt();
+        let z_min = max_z + 0.05 * h_panel;
+        if mean_eta > z_min { mean_eta } else { z_min }
     }
 
     fn wave_transparency(&self, t: f64) -> f64 {
@@ -1344,9 +1564,34 @@ impl<'a> CoupledWorkspace<'a> {
         u_dot: f64,
         s_frame: f64,
         save_filled_y0: bool,
+        vlm_stage_dt: f64,
     ) -> Result<(Vec<f32>, Vec<f32>, BodyState), String> {
         let rt = self.solver.runtime();
         let mut s = *st_in;
+        let mut forced_acc = 0.0_f64;
+        let active_forced_dof = self
+            .forced_motion
+            .filter(|fm| fm.dof < 3 && !self.dof_free[fm.dof]);
+        if let Some(fm) = active_forced_dof {
+            let fd = fm.dof;
+            let (r, dr, d2r) = if fm.ramp_t > 1.0e-12 && t < fm.ramp_t {
+                let u = t / fm.ramp_t;
+                let u2 = u * u;
+                let om = 1.0 - u;
+                (
+                    u2 * u * (10.0 - 15.0 * u + 6.0 * u2),
+                    (30.0 * u2 * om * om) / fm.ramp_t,
+                    (60.0 * u * om * (1.0 - 2.0 * u)) / (fm.ramp_t * fm.ramp_t),
+                )
+            } else {
+                (1.0, 0.0, 0.0)
+            };
+            let (sw, cw_t) = (fm.omega * t).sin_cos();
+            s.x_g[fd] = self.x0.x_g[fd] + r * fm.amp * sw;
+            s.v_g[fd] = dr * fm.amp * sw + r * fm.amp * fm.omega * cw_t;
+            forced_acc = d2r * fm.amp * sw + 2.0 * dr * fm.amp * fm.omega * cw_t
+                - r * fm.amp * fm.omega * fm.omega * sw;
+        }
         quat_normalize(&mut s.q);
 
         let (eta_t, phi_t) = self.eval_airy_target(t, s_frame)?;
@@ -1396,7 +1641,7 @@ impl<'a> CoupledWorkspace<'a> {
         let bcut_surf = rt.buffer_from_slice(&cut_surf_vec).map_err(|e| e.to_string())?;
 
         // 3. Clip surface triangles once per stage if M6 surface WLS enabled
-        let bwet_opt = if self.use_surface_wls && self.surf.nt > 0 {
+        let bwet_opt = if self.has_hull && self.use_surface_wls && self.surf.nt > 0 {
             Some(
                 self.surf
                     .clip_f32(&self.solver.surf_k, &self.g, &beta, s.x_g, self.pivot, s.q)?,
@@ -1415,12 +1660,14 @@ impl<'a> CoupledWorkspace<'a> {
         let mut phi_s_r = self.phi_s.clone();
         let mut vlm_fs_vec: Vec<vlm::HwVlmField_lay_F32> = Vec::new();
         let mut bwpanels_vlm: Option<Buffer<vlm::HwVlmWorldPanel_lay_F32>> = None;
+        let mut wp_vlm_host: Vec<vlm::HwVlmWorldPanel_lay_F32> = Vec::new();
         let mut bgamma_vlm: Option<Buffer<f32>> = None;
         let mut bwake_vlm: Option<Buffer<vlm::HwVlmRing_lay_F32>> = None;
         let mut buext_vlm: Option<Buffer<vlm::Vec3>> = None;
 
         if self.has_vlm {
             let bpanels = self.bvlm_panels.as_ref().unwrap();
+            let bte = self.bvlm_te_idx.as_ref().unwrap();
             let bwp = vlm_transform_f32(
                 &self.solver.vlm_k,
                 bpanels,
@@ -1429,10 +1676,40 @@ impl<'a> CoupledWorkspace<'a> {
                 s.q,
                 self.yaw180,
             )?;
-            let wp_vec = bwp.to_vec();
-            let pts: Vec<vlm::Vec3> = wp_vec.iter().map(|p| p.xc).collect();
+            wp_vlm_host = bwp.to_vec();
+            let pts: Vec<vlm::Vec3> = wp_vlm_host.iter().map(|p| p.xc).collect();
             let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
-            let bwk = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
+            let bwk_base = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
+            // For RK4 stages 2-4 (`vlm_stage_dt > 0`), advance a temporary scratch wake from the
+            // step-start wake using Stage 1's `vlm_gamma_stage0` so moving TE stays attached and
+            // wake-shedding `gammaDot_0` is captured consistently across all 4 RK4 stages.
+            let bwk = if vlm_stage_dt > 0.0 && self.vlm_has_stage0 {
+                let bgam_s0 = rt
+                    .buffer_from_slice(&self.vlm_gamma_stage0)
+                    .map_err(|e| e.to_string())?;
+                self.solver
+                    .vlm_k
+                    .hw_vlm_wake_step_f32(
+                        &bwk_base,
+                        &bwp,
+                        &bgam_s0,
+                        bte,
+                        self.vlm_head_row,
+                        self.vlm_prev_row,
+                        self.vlm_has_prev,
+                        vlm::Vec3 {
+                            x: (-u_spd) as f32,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        vlm_stage_dt as f32,
+                        self.vlm_wake_eps as f32,
+                        self.vlm_ns as i32,
+                    )
+                    .map_err(|e| e.to_string())?
+            } else {
+                bwk_base
+            };
 
             let cut_vlm_vec = cutcell_hw_to_vlm(&cut_hw_vec);
             let bcut_vlm = rt.buffer_from_slice(&cut_vlm_vec).map_err(|e| e.to_string())?;
@@ -1462,9 +1739,16 @@ impl<'a> CoupledWorkspace<'a> {
                 rt.buffer_from_slice(&uext).map_err(|e| e.to_string())?
             };
 
+            // Aitken-relaxed VLM <-> 3D sigma-grid `phi_r` fixed-point coupling: converges the
+            // free-surface reflection operator even at shallow submergence (`rho_img -> 1`) so
+            // `gam_cur` matches the `imageMode = +1` added-mass operator in `g_acc` / `A_foil`.
+            let n_it = self.vlm_iters.max(8);
+            let mut omega_ait = 0.5_f64;
+            let mut gam_it_prev = vec![0.0_f32; self.vlm_nb];
+            let mut gam_r_prev = vec![0.0_f32; self.vlm_nb];
             let mut bgam_final = None;
-            for _it in 0..self.vlm_iters {
-                let bgam = self
+            for it in 0..n_it {
+                let mut gam_vec = self
                     .solver
                     .vlm_k
                     .hw_vlm_solve_gamma_f32(
@@ -1477,12 +1761,61 @@ impl<'a> CoupledWorkspace<'a> {
                         0,
                         0.0,
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
+                    .to_vec();
+
+                let mut converged = false;
+                if it > 0 {
+                    let mut r_norm2 = 0.0_f64;
+                    let mut g_norm2 = 0.0_f64;
+                    let mut dr_norm2 = 0.0_f64;
+                    let mut rp_dot_dr = 0.0_f64;
+                    for i in 0..self.vlm_nb {
+                        let g_raw = gam_vec[i] as f64;
+                        let g_old = gam_it_prev[i] as f64;
+                        let r_k = g_raw - g_old;
+                        r_norm2 += r_k * r_k;
+                        g_norm2 += g_raw * g_raw;
+                        if it >= 2 {
+                            let r_p = gam_r_prev[i] as f64;
+                            let dr = r_k - r_p;
+                            dr_norm2 += dr * dr;
+                            rp_dot_dr += r_p * dr;
+                        }
+                    }
+                    let rel_r = r_norm2.sqrt() / g_norm2.sqrt().max(1.0e-12);
+                    if rel_r < 1.0e-4 {
+                        converged = true;
+                    } else {
+                        if it >= 2 && dr_norm2 > 1.0e-24 {
+                            omega_ait = (-omega_ait * rp_dot_dr / dr_norm2).clamp(0.25, 1.0);
+                        } else {
+                            omega_ait = 0.5;
+                        }
+                        for i in 0..self.vlm_nb {
+                            let g_old = gam_it_prev[i] as f64;
+                            let r_k = (gam_vec[i] as f64) - g_old;
+                            gam_r_prev[i] = r_k as f32;
+                            let g_mix = (g_old + omega_ait * r_k) as f32;
+                            gam_vec[i] = g_mix;
+                            gam_it_prev[i] = g_mix;
+                        }
+                    }
+                } else {
+                    gam_it_prev.copy_from_slice(&gam_vec);
+                }
+
+                let bgam = rt.buffer_from_slice(&gam_vec).map_err(|e| e.to_string())?;
+                bgam_final = Some(bgam);
+                if converged {
+                    break;
+                }
+                let bgam_ref = bgam_final.as_ref().unwrap();
 
                 vlm_fs_vec = self
                     .solver
                     .vlm_k
-                    .hw_vlm_eval_fs_f32(&bwp, &bgam, &bwk, &self.g.bx, &self.g.by, &beta, self.ny as i32)
+                    .hw_vlm_eval_fs_f32(&bwp, bgam_ref, &bwk, &self.g.bx, &self.g.by, &beta, self.ny as i32)
                     .map_err(|e| e.to_string())?
                     .to_vec();
 
@@ -1504,15 +1837,20 @@ impl<'a> CoupledWorkspace<'a> {
                     )?
                     .to_vec();
 
-                let crhs_vec = self
-                    .solver
-                    .vlm_k
-                    .hw_vlm_cutcell_rhs_f32(&bcut_vlm, &bwp, &bgam, &bwk)
-                    .map_err(|e| e.to_string())?
-                    .to_vec();
-                for i in 0..self.n {
-                    rhs_vec[i] += crhs_vec[i];
-                }
+                let crhs_vec = if self.has_hull {
+                    let v = self
+                        .solver
+                        .vlm_k
+                        .hw_vlm_cutcell_rhs_f32(&bcut_vlm, &bwp, bgam_ref, &bwk)
+                        .map_err(|e| e.to_string())?
+                        .to_vec();
+                    for i in 0..self.n {
+                        rhs_vec[i] += v[i];
+                    }
+                    Some(v)
+                } else {
+                    None
+                };
                 let brhs = rt.buffer_from_slice(&rhs_vec).map_err(|e| e.to_string())?;
                 let warm_phi = self.phi_warm.clone();
                 let mut phi_sol = self.run_pcg(&bop, &mgs, &brhs, &warm_phi, |ws| {
@@ -1521,8 +1859,10 @@ impl<'a> CoupledWorkspace<'a> {
                             &bcut_cpl, &bps_r, u_body_arr, s.omega, s.x_g, cw, t, s_frame, 0,
                         )?
                         .to_vec();
-                    for i in 0..ws.n {
-                        fb_vec[i] += crhs_vec[i];
+                    if let Some(cv) = &crhs_vec {
+                        for i in 0..ws.n {
+                            fb_vec[i] += cv[i];
+                        }
                     }
                     ws.solver
                         .runtime()
@@ -1540,8 +1880,7 @@ impl<'a> CoupledWorkspace<'a> {
                 self.phi_s_r_warm.copy_from_slice(&phi_s_r);
                 self.vlm_phi_valid = true;
 
-                // Always refresh external grid velocity u_r after the phi_r solve so
-                // hw_vlm_forces_f32 uses converged u_r rather than stale (it - 1) velocity.
+                // Refresh external grid velocity u_r after the phi_r solve.
                 let bphi_cur = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
                 buext = self.g.vlm_interp_grid_vel_cut_f32(
                     &self.solver.vlm_k,
@@ -1552,7 +1891,6 @@ impl<'a> CoupledWorkspace<'a> {
                     &beta,
                     self.h_depth,
                 )?;
-                bgam_final = Some(bgam);
             }
             let bgam = bgam_final.unwrap();
             self.vlm_gamma_cur = bgam.to_vec();
@@ -1592,8 +1930,10 @@ impl<'a> CoupledWorkspace<'a> {
 
         // 5. Modal potentials `psi_j` + implicit added-mass matrix A[:, j] (hull + optional VLM foil)
         let mut a_mat = [0.0f64; 36];
+        let forced_dof_idx = active_forced_dof.map(|fm| fm.dof);
+        if self.has_hull {
         for j in 0..6 {
-            if !self.dof_free[j] {
+            if !self.dof_free[j] && forced_dof_idx != Some(j) {
                 continue;
             }
             let brhs_m = self
@@ -1685,20 +2025,25 @@ impl<'a> CoupledWorkspace<'a> {
                 a_mat[i * 6 + j] = col_j[i];
             }
         }
+        }
+        let mut vlm_z_img = 0.0_f64;
         if self.has_vlm {
             if let Some(bwp) = &bwpanels_vlm {
-                // High-frequency free-surface condition psi_j = 0 on z = 0 requires anti-image
-                // (imageMode = +1, zImg = 0.0), avoiding 15-40% added-mass overestimate near FS.
+                vlm_z_img = self.vlm_mean_eta(&wp_vlm_host);
+                // High-frequency free-surface condition psi_j = 0 on z = eta requires anti-image
+                // (imageMode = +1, zImg = vlm_z_img), avoiding 15-40% added-mass overestimate near FS.
                 let am_vlm = self
                     .solver
                     .vlm_k
-                    .hw_vlm_modal_added_mass_f32(bwp, vlm_v3(s.x_g), self.rho as f32, 1, 0.0)
+                    .hw_vlm_modal_added_mass_f32(bwp, vlm_v3(s.x_g), self.rho as f32, 1, vlm_z_img as f32)
                     .map_err(|e| e.to_string())?
                     .to_vec();
                 for i in 0..6 {
                     for j in 0..6 {
-                        if self.dof_free[j] {
-                            a_mat[i * 6 + j] += am_vlm[i * 6 + j] as f64;
+                        let v = am_vlm[i * 6 + j] as f64;
+                        self.last_foil_a[i * 6 + j] = v;
+                        if self.dof_free[j] || forced_dof_idx == Some(j) {
+                            a_mat[i * 6 + j] += v;
                         }
                     }
                 }
@@ -1735,7 +2080,8 @@ impl<'a> CoupledWorkspace<'a> {
         let bpsi0_dir = rt.buffer_from_slice(&psi0_dir).map_err(|e| e.to_string())?;
         let bphi_reg = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
 
-        // 7. Acceleration potential `psi_0` RHS + 5-level GMG-PCG solve
+        // 7 & 8. Acceleration potential `psi_0` + acceleration-independent hull forces F_0 (hull only)
+        let mut f0 = if self.has_hull {
         let is_moving = s.v_g.iter().any(|v| v.abs() > 1.0e-12)
             || s.omega.iter().any(|w| w.abs() > 1.0e-12);
         let mut psi0_wls_state: Option<(Buffer<surf::HwWlsResult_lay_F32>, Buffer<i32>)> = None;
@@ -1899,7 +2245,7 @@ impl<'a> CoupledWorkspace<'a> {
         let bpsi0 = rt.buffer_from_slice(&self.psi0_warm).map_err(|e| e.to_string())?;
 
         // 8. Acceleration-independent hull forces F_0 (M6 WLS + live Doctors transom BC, or cut-cell)
-        let mut f0 = if let Some(bwet) = &bwet_opt {
+        if let Some(bwet) = &bwet_opt {
             let (dry_f, sep_f) = match self.transom_mode {
                 TransomMode::Dry => (1.0, 1.0),
                 TransomMode::Wet => (0.0, 0.0),
@@ -2062,22 +2408,107 @@ impl<'a> CoupledWorkspace<'a> {
                 fb.moment.y as f64,
                 fb.moment.z as f64,
             ]
+        }
+        } else {
+            [0.0; 6]
         };
 
-        // 8b. VLM foil circulatory force + moment (unsteady added mass A_foil is carried implicitly on LHS)
+        // 8b. VLM foil circulatory + acceleration-split unsteady `gammaDot_0` force & moment
+        //     (rigid-body acceleration added mass `A_foil @ acc` is carried implicitly on LHS!)
         if self.has_vlm {
-            if let (Some(bwp), Some(bg), Some(bwk), Some(bue), Some(bgdot_zero)) = (
+            if let (Some(bwp), Some(bg), Some(bwk), Some(bue), Some(bwk_zero), Some(buext_zero)) = (
                 &bwpanels_vlm,
                 &bgamma_vlm,
                 &bwake_vlm,
                 &buext_vlm,
-                &self.bvlm_zero_gdot,
+                &self.bvlm_wake_zero,
+                &self.bvlm_uext_zero,
             ) {
+                let (has_ref, t_ref, vg_ref, om_ref, gam_ref) = if save_filled_y0 {
+                    (
+                        self.vlm_has_gamma_prev,
+                        self.vlm_t_prev,
+                        self.vlm_vg_prev,
+                        self.vlm_omega_prev,
+                        &self.vlm_gamma_prev,
+                    )
+                } else {
+                    (
+                        self.vlm_has_stage0,
+                        self.vlm_t_stage0,
+                        self.vlm_vg_stage0,
+                        self.vlm_omega_stage0,
+                        &self.vlm_gamma_stage0,
+                    )
+                };
+                let dt_g = t - t_ref;
+                let gdot_vec: Vec<f32> = if has_ref && dt_g > 1.0e-9 {
+                    let dv_g = [
+                        s.v_g[0] - vg_ref[0],
+                        s.v_g[1] - vg_ref[1],
+                        s.v_g[2] - vg_ref[2],
+                    ];
+                    let d_om = [
+                        s.omega[0] - om_ref[0],
+                        s.omega[1] - om_ref[1],
+                        s.omega[2] - om_ref[2],
+                    ];
+                    let dv_norm = dv_g[0].abs()
+                        + dv_g[1].abs()
+                        + dv_g[2].abs()
+                        + d_om[0].abs()
+                        + d_om[1].abs()
+                        + d_om[2].abs();
+                    if dv_norm > 1.0e-12 {
+                        let g_acc = self
+                            .solver
+                            .vlm_k
+                            .hw_vlm_solve_gamma_f32(
+                                bwp,
+                                bwk_zero,
+                                buext_zero,
+                                vlm_v3(s.x_g),
+                                vlm_v3(dv_g),
+                                vlm_v3(d_om),
+                                1,
+                                vlm_z_img as f32,
+                            )
+                            .map_err(|e| e.to_string())?
+                            .to_vec();
+                        (0..self.vlm_nb)
+                            .map(|i| {
+                                (((self.vlm_gamma_cur[i] as f64)
+                                    - (gam_ref[i] as f64)
+                                    - (g_acc[i] as f64))
+                                    / dt_g) as f32
+                            })
+                            .collect()
+                    } else {
+                        (0..self.vlm_nb)
+                            .map(|i| {
+                                (((self.vlm_gamma_cur[i] as f64) - (gam_ref[i] as f64)) / dt_g)
+                                    as f32
+                            })
+                            .collect()
+                    }
+                } else {
+                    vec![0.0f32; self.vlm_nb]
+                };
+
+                if save_filled_y0 {
+                    self.vlm_t_stage0 = t;
+                    self.vlm_vg_stage0 = s.v_g;
+                    self.vlm_omega_stage0 = s.omega;
+                    self.vlm_gamma_stage0.copy_from_slice(&self.vlm_gamma_cur);
+                    self.vlm_has_stage0 = true;
+                }
+
+                let bgdot = rt.buffer_from_slice(&gdot_vec).map_err(|e| e.to_string())?;
                 let fv = vlm_eval_forces_f32(
                     &self.solver.vlm_k,
                     bwp,
                     bg,
-                    bgdot_zero,
+                    &bgdot,
                     bwk,
                     bue,
                     s.x_g,
@@ -2092,6 +2523,11 @@ impl<'a> CoupledWorkspace<'a> {
                     fv.moment.x as f64,
                     fv.moment.y as f64,
                     fv.moment.z as f64,
+                ];
+                self.last_foil_circ_f = [
+                    fv.circForce.x as f64,
+                    fv.circForce.y as f64,
+                    fv.circForce.z as f64,
                 ];
                 for i in 0..6 {
                     f0[i] += self.last_foil_f[i];
@@ -2134,7 +2570,7 @@ impl<'a> CoupledWorkspace<'a> {
         }
 
         // 9. Exact coupled 6-DOF Newton–Euler solve: (M + A) * a = F_rhs - [m*Udot, 0, m*g, gyro]
-        let a_body = self.solve_body_accel(&s, u_dot, &a_mat, &f_rhs);
+        let a_body = self.solve_body_accel(&s, u_dot, forced_dof_idx, forced_acc, &a_mat, &f_rhs);
         let mut f_hydro = f_hydro_0;
         for i in 0..6 {
             let mut am_a = 0.0;
@@ -2144,6 +2580,7 @@ impl<'a> CoupledWorkspace<'a> {
             f_hydro[i] -= am_a;
         }
         self.last_a = a_mat;
+        self.last_f0_hydro = f_hydro_0;
         self.last_f_hydro = f_hydro;
         self.last_accel = a_body;
 
@@ -2156,7 +2593,15 @@ impl<'a> CoupledWorkspace<'a> {
         Ok((k_eta, k_phi_s, k_body))
     }
 
-    fn solve_body_accel(&self, s: &BodyState, u_dot: f64, a_mat: &[f64; 36], f0: &[f64; 6]) -> [f64; 6] {
+    fn solve_body_accel(
+        &self,
+        s: &BodyState,
+        u_dot: f64,
+        forced_dof: Option<usize>,
+        forced_acc: f64,
+        a_mat: &[f64; 36],
+        f0: &[f64; 6],
+    ) -> [f64; 6] {
         let r = quat_to_rot(s.q);
         let mut tmp = [0.0f64; 9];
         let mut i_w = [0.0f64; 9];
@@ -2209,12 +2654,16 @@ impl<'a> CoupledWorkspace<'a> {
 
         let free_idx: Vec<usize> = (0..6).filter(|&i| self.dof_free[i]).collect();
         let mut a_out = [0.0f64; 6];
+        if let Some(fd) = forced_dof {
+            a_out[fd] = forced_acc;
+        }
         let nf = free_idx.len();
         if nf > 0 {
             let mut sff = vec![0.0f64; nf * nf];
             let mut rf = vec![0.0f64; nf];
             for (ii, &fi) in free_idx.iter().enumerate() {
-                rf[ii] = rhs[fi];
+                rf[ii] = rhs[fi]
+                    - forced_dof.map_or(0.0, |fd| s_mat[fi * 6 + fd] * forced_acc);
                 for (jj, &fj) in free_idx.iter().enumerate() {
                     sff[ii * nf + jj] = s_mat[fi * 6 + fj];
                 }
@@ -2236,7 +2685,7 @@ impl<'a> CoupledWorkspace<'a> {
         s_frame: f64,
     ) -> Result<(), String> {
         let y0 = self.state;
-        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u_spd, u_dot, s_frame, true)?;
+        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u_spd, u_dot, s_frame, true, 0.0)?;
 
         let w_stage = [0.5, 0.5, 1.0];
         let t_off = [0.5 * dt, 0.5 * dt, dt];
@@ -2267,6 +2716,7 @@ impl<'a> CoupledWorkspace<'a> {
                 u_dot,
                 s_frame + u_spd * t_off[st - 1],
                 false,
+                t_off[st - 1],
             )?;
             k_eta[st] = ke;
             k_phi[st] = kp;
@@ -2365,6 +2815,13 @@ impl<'a> CoupledWorkspace<'a> {
             self.vlm_prev_row = self.vlm_head_row;
             self.vlm_head_row = (self.vlm_head_row + 1) % (self.vlm_n_wake_rows as i32);
             self.vlm_has_prev = 1;
+            if self.vlm_has_stage0 {
+                self.vlm_t_prev = self.vlm_t_stage0;
+                self.vlm_vg_prev = self.vlm_vg_stage0;
+                self.vlm_omega_prev = self.vlm_omega_stage0;
+                self.vlm_gamma_prev.copy_from_slice(&self.vlm_gamma_stage0);
+                self.vlm_has_gamma_prev = true;
+            }
         }
         Ok(())
     }

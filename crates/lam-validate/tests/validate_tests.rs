@@ -403,3 +403,33 @@ fn validate_stokes2_hullwave_grad_td_and_vof_swirl_smoke() {
         .expect("order_fit");
     assert!(p_fit >= 1.2, "expected super-linear VOF convergence order, got {p_fit}");
 }
+
+#[test]
+fn validate_vlm_unsteady_and_les_tgv_smoke() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let has_metal = run_metal_benches();
+
+    let out = run_suite(
+        "vlm_unsteady",
+        &ValidateOptions {
+            repo_root: root.clone(),
+            backend: Backend::Cpu,
+            bench_gpu: has_metal,
+            json_out: None,
+        },
+    )
+    .expect("vlm_unsteady run");
+    assert!(out.passed, "vlm_unsteady failed checks: {:#?}", out.checks);
+
+    let (_backend, checks, _res) = lam_validate::les_tgv::run_smoke(&ValidateOptions {
+        repo_root: root,
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("les_tgv smoke run");
+    assert!(
+        checks.iter().all(|c| c.status == "pass"),
+        "les_tgv smoke failed checks: {checks:#?}"
+    );
+}

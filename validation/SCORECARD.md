@@ -94,7 +94,7 @@ All suites combined: 33 ran clean.
 | [hull_cad](#hull_cad) | Code verif. | `lamx validate run hull_cad` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | Code verif. | `lamx validate run prop_cad` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [vof_swirl](#vof_swirl) | Code verif. | `lamx validate run vof_swirl` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
-| [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
+| [les_tgv](#les_tgv) | Code verif. | `lamx validate run les_tgv` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |

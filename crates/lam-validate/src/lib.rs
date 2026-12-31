@@ -10,6 +10,7 @@ pub mod hullwave_grad_td;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
+pub mod les_tgv;
 pub mod m1;
 pub mod mms_consistency;
 pub mod prop_cad;
@@ -17,6 +18,7 @@ pub mod self_propulsion;
 pub mod solution_verification;
 pub mod stokes2;
 pub mod strip;
+pub mod vlm_unsteady;
 pub mod vof_swirl;
 pub mod vv_uq_ensemble;
 
@@ -57,7 +59,9 @@ lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
 lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json
+lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.json
 lamx validate run stokes2
+lamx validate run vlm_unsteady
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -257,6 +261,22 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: Some("lam_vof/convergence_results.json"),
     },
+    SuiteInfo {
+        id: "les_tgv",
+        title: "3D Taylor-Green vortex Re=1600 HRR-D3Q19 Vreman/WALE LES vs spectral DNS (64-128 cubed)",
+        solver: "les",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: Some("lam_les/tgv_validation_results.json"),
+    },
+    SuiteInfo {
+        id: "vlm_unsteady",
+        title: "Unsteady hydrofoil VLM: Newman free-surface A33, Theodorsen plunge/pitch, Sears gust & RK4 coupling",
+        solver: "hullwave",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -426,6 +446,8 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "stokes2" => stokes2::run(opts)?,
         "hullwave_grad_td" => hullwave_grad_td::run(opts)?,
         "vof_swirl" => vof_swirl::run(opts)?,
+        "les_tgv" => les_tgv::run(opts)?,
+        "vlm_unsteady" => vlm_unsteady::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

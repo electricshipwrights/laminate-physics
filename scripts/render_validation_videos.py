@@ -1861,7 +1861,7 @@ def render_les_tgv_video(lam_bin: str):
     """Run live Metal GPU 64^3 Vreman LES 3D Taylor-Green Vortex (Re=1600) and volumetrically raymarch |omega|."""
     print("\n=== Rendering les_tgv (Live Metal GPU 64^3 Vreman LES Taylor-Green Vortex, Re=1600) ===")
     from lam_cache import ensure_cached_kernel
-    from run_les_taylor_green import build_tgv_initial_fields
+    from lbm_sdf_py import build_tgv_initial_fields
 
     N = 64
     n_cells = N * N * N

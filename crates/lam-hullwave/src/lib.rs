@@ -29,8 +29,8 @@ pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
 pub use lam_gen_self_propulsion as self_propulsion_gen;
 
 pub use coupled_forward::{
-    CoupledSeakeepingConfig, CoupledSeakeepingDiagnostics, CoupledSeakeepingReport,
-    CoupledVlmFoilSpec, HullwaveCoupledSolver,
+    CoupledForcedMotion, CoupledSeakeepingConfig, CoupledSeakeepingDiagnostics,
+    CoupledSeakeepingReport, CoupledStepSnapshot, CoupledVlmFoilSpec, HullwaveCoupledSolver,
 };
 pub use foil_vlm::{
     FoilFlowConfig, FoilMultiGrads, FoilMultiMetrics, FoilOptConfig, FoilOptReport,

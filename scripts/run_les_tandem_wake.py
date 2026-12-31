@@ -31,9 +31,8 @@ import numpy as np
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
-from lam_cache import user_work_dir
+from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
-from run_les_taylor_green import compile_cached_target
 
 LES_DIR = os.path.join(ROOT, "lam_les")
 OUT_JSON = os.path.join(LES_DIR, "tandem_wake_results.json")
@@ -192,10 +191,14 @@ def naca_cambered_sdf(
 
 def compile_solver(lam_bin: str, n_cells: int, prefix: str) -> str:
     corpus = os.path.join(LES_DIR, "les.lay")
-    probs = os.path.join(LES_DIR, "problems.json")
-    entry = "les4_d3q19_les_step"
-    return compile_cached_target(
-        lam_bin, corpus, probs, entry, n_cells, prefix, ("sim_metal", "sim_c")
+    return ensure_cached_kernel(
+        lam_bin,
+        corpus,
+        "les4_d3q19_les_step",
+        prefix=prefix,
+        required_bins=("sim_metal", "sim_c"),
+        dims=f"N={n_cells}",
+        build_sim=True,
     )
 
 

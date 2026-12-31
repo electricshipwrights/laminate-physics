@@ -143,6 +143,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         verification_scripts: &[
             "crates/lam-validate/src/hullwave_vlm.rs",
             "crates/lam-validate/src/hullwave_vlm_grad.rs",
+            "crates/lam-validate/src/vlm_unsteady.rs",
         ],
         regression_tests: &[
             "lam_hullwave/problems_vlm.json",
@@ -199,7 +200,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "les5_sdf_diagnostics",
         ],
         verification_scripts: &[
-            "scripts/run_les_taylor_green.py",
+            "crates/lam-validate/src/les_tgv.rs",
             "scripts/validate_lbm_sdf.py",
             "crates/lam-validate/src/solution_verification.rs",
         ],

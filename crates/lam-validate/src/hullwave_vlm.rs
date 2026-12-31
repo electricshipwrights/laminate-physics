@@ -25,7 +25,7 @@ use crate::{CheckLine, ValidateOptions, max_or_nan};
 const RHO_W: f64 = 1000.0;
 const GRAV: f64 = 9.81;
 
-fn v3(x: f64, y: f64, z: f64) -> Vec3_F64 {
+pub(crate) fn v3(x: f64, y: f64, z: f64) -> Vec3_F64 {
     Vec3_F64 { x, y, z }
 }
 
@@ -74,7 +74,7 @@ fn wpanel_to_body_panel(wp: &HwVlmWorldPanel_lay_F64) -> HwVlmPanel_lay_F64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_foil_mesh(
+pub(crate) fn make_foil_mesh(
     chord: f64,
     span: f64,
     nc: usize,
@@ -210,7 +210,7 @@ fn make_long_steady_wake(
         .collect()
 }
 
-fn solve_steady_vlm(
+pub(crate) fn solve_steady_vlm(
     rt: &Runtime,
     k: &HullwaveVlmKernels,
     wpanels: &[HwVlmWorldPanel_lay_F64],
@@ -252,7 +252,7 @@ fn solve_steady_vlm(
     Ok((gamma, wake, fout.circForce))
 }
 
-fn theodorsen_c(k: f64) -> (f64, f64) {
+pub(crate) fn theodorsen_c(k: f64) -> (f64, f64) {
     // High-accuracy Bessel J0, J1 via trapezoidal quadrature & Y0, Y1 via Abramowitz & Stegun series
     let n = 4096usize;
     let dth = PI / (n as f64);
