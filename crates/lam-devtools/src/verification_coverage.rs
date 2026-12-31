@@ -19,7 +19,7 @@ pub const KNOWN_COVERAGE_GAPS: &[(&str, &str)] = &[];
 pub const KNOWN_GRAD_CI_GAPS: &[(&str, &str)] = &[
     (
         "hw_grad_td_evolve_f64",
-        "hullwave_grad_td_grad_test is local_only in Bazel; exercised via crates/lam-hullwave lam_hullwave_test and scripts/validate_hullwave_grad_td.py",
+        "hullwave_grad_td_grad_test is local_only in Bazel; exercised via crates/lam-hullwave lam_hullwave_test and crates/lam-validate/src/hullwave_grad_td.rs",
     ),
     (
         "hw_grad_td_evolve_f32",
@@ -87,7 +87,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hw_grad_td_evolve_f64",
             "hw_grad_td_evolve_f32",
         ],
-        verification_scripts: &["scripts/validate_hullwave_grad_td.py"],
+        verification_scripts: &["crates/lam-validate/src/hullwave_grad_td.rs"],
         regression_tests: &["lam_hullwave/problems_grad_td.json"],
     },
     PipelineCombo {
@@ -214,7 +214,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "vof4_plic_xyz",
             "vof4_plic_zyx",
         ],
-        verification_scripts: &["scripts/run_vof_convergence.py"],
+        verification_scripts: &["crates/lam-validate/src/vof_swirl.rs"],
         regression_tests: &["lam_vof/problems.json"],
     },
     PipelineCombo {

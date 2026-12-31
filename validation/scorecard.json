@@ -4818,7 +4818,7 @@
     "status": "ok",
     "wall_s": 968.8
    },
-   "script": "scripts/validate_hullwave_grad_td.py",
+   "script": "lamx validate run hullwave_grad_td",
    "solver": "hw_ad",
    "status_lines": {
     "fail": 0,
@@ -5705,7 +5705,7 @@
     "status": "ok",
     "wall_s": 54.3
    },
-   "script": "scripts/run_vof_convergence.py",
+   "script": "lamx validate run vof_swirl",
    "solver": "vof",
    "status_lines": {
     "fail": 0,

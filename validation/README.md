@@ -130,9 +130,9 @@ bazel run //crates/lam-scorecard:scorecard -- rescan              # re-read pass
 git add $(bazel run //crates/lam-scorecard:scorecard -- files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
 bazel run //crates/lam-scorecard:scorecard -- check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
 
-# Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 12 ported suites (11 scorecard + hydro_m1)
-# (`m1`, `strip`, `self_propulsion`, `hullwave_grad`, `hullwave_vlm`, `hullwave_vlm_grad`, `hull_cad`, `prop_cad`,
-#  `solution_verification`, `mms_consistency`, `uq_ensemble`, `hydro_m1`)
+# Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 15 ported suites (13 scorecard + hydro_m1, stokes2)
+# (`m1`, `strip`, `self_propulsion`, `hullwave_grad`, `hullwave_grad_td`, `hullwave_vlm`, `hullwave_vlm_grad`,
+#  `hull_cad`, `prop_cad`, `vof_swirl`, `solution_verification`, `mms_consistency`, `uq_ensemble`, `hydro_m1`, `stokes2`)
 bazel build --compilation_mode=opt //crates/lamx:lamx
 bazel-bin/crates/lamx/lamx validate list
 bazel-bin/crates/lamx/lamx validate run hydro_m1

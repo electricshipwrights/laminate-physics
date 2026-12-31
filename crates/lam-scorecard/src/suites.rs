@@ -1017,14 +1017,14 @@ pub const SUITES: &[Suite] = &[
         measurement_level: "",
         applications: &[],
         role: "",
-        extra_sources: &[],
+        extra_sources: &["lam_sdf_brick/sdf_mesh_bake.lay"],
         rust_suite: Some("hullwave_grad"),
     },
     Suite {
         id: "hullwave_grad_td",
         title: "`@grad` time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and finite differences",
         solver: "hw_ad",
-        script: Some("validate_hullwave_grad_td.py"),
+        script: None,
         args: &[],
         no_metal_args: Some(&[]),
         json_flag: "",
@@ -1039,8 +1039,8 @@ pub const SUITES: &[Suite] = &[
         measurement_level: "",
         applications: &[],
         role: "",
-        extra_sources: &[],
-        rust_suite: None,
+        extra_sources: &["lam_sdf_brick/sdf_mesh_bake.lay"],
+        rust_suite: Some("hullwave_grad_td"),
     },
     Suite {
         id: "hullwave_vlm_grad",
@@ -1158,9 +1158,9 @@ pub const SUITES: &[Suite] = &[
         id: "vof_swirl",
         title: "LeVeque 3D swirl advection, 64-128 cubed",
         solver: "vof",
-        script: Some("run_vof_convergence.py"),
-        args: &[],
-        no_metal_args: None,
+        script: None,
+        args: &["--bench-gpu"],
+        no_metal_args: Some(&[]),
         json_flag: "",
         result_path: "lam_vof/convergence_results.json",
         bricks: &[],
@@ -1174,7 +1174,7 @@ pub const SUITES: &[Suite] = &[
         applications: &[],
         role: "",
         extra_sources: &[],
-        rust_suite: None,
+        rust_suite: Some("vof_swirl"),
     },
     Suite {
         id: "les_tgv",
@@ -1458,10 +1458,6 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "validate_vlm_unsteady.py",
         "standalone Newman/Theodorsen/Sears verification for unsteady VLM hydrofoil coupling",
-    ),
-    (
-        "validate_hullwave_stokes2.py",
-        "standalone analytical & steep-wave verification for Stokes-2 + Wheeler wave kinematics",
     ),
 ];
 

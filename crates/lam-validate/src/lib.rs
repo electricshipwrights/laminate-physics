@@ -6,6 +6,7 @@
 
 pub mod hull_cad;
 pub mod hullwave_grad;
+pub mod hullwave_grad_td;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
@@ -14,7 +15,9 @@ pub mod mms_consistency;
 pub mod prop_cad;
 pub mod self_propulsion;
 pub mod solution_verification;
+pub mod stokes2;
 pub mod strip;
+pub mod vof_swirl;
 pub mod vv_uq_ensemble;
 
 pub use lam_vv::e1;
@@ -47,11 +50,14 @@ lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/strip.json
 lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
 lamx validate run hullwave_grad
+lamx validate run hullwave_grad_td
 lamx validate run hullwave_vlm
 lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
+lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json
+lamx validate run stokes2
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -227,6 +233,30 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "stokes2",
+        title: "2nd-order finite-depth Stokes + Wheeler wave kinematics, Zakharov O((kA)^3) BC & cut-cell RHS parity",
+        solver: "hullwave",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hullwave_grad_td",
+        title: "@grad time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and Revolve VJP finite differences",
+        solver: "hw_ad",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "vof_swirl",
+        title: "LeVeque (1996) 3D swirling sphere MYC-PLIC VOF advection & grid convergence (64-128 cubed)",
+        solver: "vof",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: Some("lam_vof/convergence_results.json"),
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -393,6 +423,9 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "mms_consistency" => mms_consistency::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
         "uq_ensemble" => vv_uq_ensemble::run(opts)?,
+        "stokes2" => stokes2::run(opts)?,
+        "hullwave_grad_td" => hullwave_grad_td::run(opts)?,
+        "vof_swirl" => vof_swirl::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
@@ -405,7 +438,12 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
             fs::create_dir_all(parent)
                 .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
-        let body = serde_json::to_string_pretty(&json_result).map_err(|e| e.to_string())?;
+        let body = if id == "vof_swirl" {
+            // Keep large 128x128 slice matrices compact (matching lam_vof/convergence_results.json).
+            serde_json::to_string(&json_result).map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string_pretty(&json_result).map_err(|e| e.to_string())?
+        };
         fs::write(out_path, format!("{body}\n"))
             .map_err(|e| format!("write {}: {e}", out_path.display()))?;
     }

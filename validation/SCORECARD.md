@@ -87,13 +87,13 @@ All suites combined: 33 ran clean.
 | [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `lamx validate run hullwave_grad` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
-| [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | ran | 969 s |  |  |  | 2026-12-29 at `151799a`+ |
+| [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `lamx validate run hullwave_grad_td` | ran | 969 s |  |  |  | 2026-12-29 at `151799a`+ |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `lamx validate run hullwave_vlm_grad` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [self_propulsion](#self_propulsion) | Empirical val. | `lamx validate run self_propulsion` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
 | [strip](#strip) | Empirical val. | `lamx validate run strip` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | Code verif. | `lamx validate run hull_cad` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | Code verif. | `lamx validate run prop_cad` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
+| [vof_swirl](#vof_swirl) | Code verif. | `lamx validate run vof_swirl` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |

@@ -283,6 +283,7 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
             "crates/lam-hullwave/src",
             "crates/lam-hydro/src",
             "crates/lam-opt/src",
+            "crates/lam-sdf/src",
             "crates/lam-artifacts/src",
         ],
         "prop" => &["crates/lam-hullwave/src", "crates/lam-opt/src"],
