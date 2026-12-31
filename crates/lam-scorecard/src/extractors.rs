@@ -28,7 +28,6 @@ pub enum Extractor {
     LesTgv,
     U1Foil,
     KwSst,
-    Cavitation,
     LitViscous,
     LitPass2,
     StretchedGrid,
@@ -56,7 +55,6 @@ impl Extractor {
             Extractor::LesTgv => les_tgv_with_e4(raw, ctx),
             Extractor::U1Foil => u1_foil(raw, ctx),
             Extractor::KwSst => kw_sst(raw, ctx),
-            Extractor::Cavitation => cavitation(raw, ctx),
             Extractor::LitViscous => lit_viscous(raw, ctx),
             Extractor::LitPass2 => lit_pass2(raw, ctx),
             Extractor::StretchedGrid => stretched_grid(raw, ctx),
@@ -1659,63 +1657,6 @@ fn hummingbird(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
                     .with_target_source("scorecard_targets.lift_rel"),
                 );
             }
-        }
-    }
-    Ok(out)
-}
-
-fn cavitation(raw: &JVal, _ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let mut out = Vec::new();
-    for (key, variant) in [("naca0015_les_sweep", "LES"), ("naca0015_sst_check", "SST")] {
-        let Some(sec) = raw.get(key).filter(|v| !v.is_null()) else {
-            continue;
-        };
-        let base = sec.req("baseline_noncav")?;
-        let alpha = fmt_g(sec.req_f64("alpha_deg")?, 6);
-        let c_cells = sec.req("c_cells")?.to_display_str();
-        out.push(
-            check_info(
-                format!("naca0015.wet_cl.{}", variant.to_lowercase()),
-                format!("NACA 0015 at α = {alpha}°, non-cavitating C_L, {c_cells} cells per chord"),
-                base.req_f64("CL")?,
-                None,
-            )
-            .with_ref(REF_ANALYTIC)
-            .with_variant(variant)
-            .with_solver("interfoam"),
-        );
-        for row in sec.req_arr("sweep")? {
-            let sigma = row.req_f64("sigma")?;
-            let Some(cp_mean) = row.opt_f64("Cp_cav_mean") else {
-                continue;
-            };
-            let lc = row.req_f64("Lc_over_c_10_mean")?;
-            let tag = format!("naca0015.s{}.{}", p_f1(sigma), variant.to_lowercase());
-            let ss = fmt_g(sigma, 6);
-            out.push(
-                check_rel(
-                    format!("{tag}.cp"),
-                    format!("NACA 0015 sheet cavity at σ = {ss}: cavity pressure −C_p vs σ"),
-                    -cp_mean,
-                    sigma,
-                    Some(if lc >= 0.15 { 0.03 } else { 0.10 }),
-                )
-                .with_variant(variant)
-                .with_ref(REF_ANALYTIC)
-                .with_solver("interfoam")
-                .with_target_source("validate_cavitation.py sweep_pressure_pinning"),
-            );
-            out.push(
-                check_info(
-                    format!("{tag}.lc"),
-                    format!("NACA 0015 sheet cavity at σ = {ss}: cavity length / chord"),
-                    lc,
-                    None,
-                )
-                .with_ref(REF_ANALYTIC)
-                .with_variant(variant)
-                .with_solver("interfoam"),
-            );
         }
     }
     Ok(out)

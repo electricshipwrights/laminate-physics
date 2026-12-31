@@ -30,7 +30,6 @@ Every empirically calibrated constant or closure parameter across active `.lam` 
 | **Catamaran Tunnel Interference $\beta(s/L)$** | `scripts/validate_hullwave_surface.py` | $\beta(s/L) = 1 + 0.22 / \max(s/L, 0.15)$ | Published + Laminate tuning | Insel & Molland (1992); Molland et al. (1994); PR #226 | Viscous tunnel-interference multiplier calibrated against `southampton_npl_r71.json` ($s/L = 0.2\text{–}0.5$) |
 | **Kato–Ikeda + Bilge-Keel Roll Damping** | `stdlib/roll_damping.lam` | Standard Ikeda (1978) / ITTC 7.5-02-07-04.5 polynomial coefficients | Published | Kato (1958); Ikeda, Himeno & Tanaka (1978); ITTC 7.5-02-07-04.5 | Published formulas implemented verbatim; verified with $B_W$ excluded against `dtmb5415_roll_decay_pmm.json` |
 | **Opt-In Sectional Vertical Cross-Flow Eddy Damping** | `stdlib/roll_damping.lam`, `scripts/roll_damping.py`, `scripts/validate_hullwave_surface.py` | $C_{Dz} = 1.2\,f_1(\sigma)\,\max(1 - 0.55\,r/D, 0)^2 \in [0, 1.20]$, $c_{\text{speed}} = 0.70$ | Published + Laminate tuning | Faltinsen (1990); Ikeda, Himeno & Tanaka (1978) | Opt-in viscous vertical/pitch cross-flow eddy closure (default off; $B_W$ excluded via `VerticalForceLedger`; zero blind-validation tuning) |
-| **Schnerr–Sauer + Reboud Cavitation** | `stdlib/vof.lam`, `lam_interfoam/interfoam.lam` | $n_0 \sim 10^{11}\text{ m}^{-3}$, $\alpha_{\text{nuc}} = 5\times 10^{-4}$, Reboud $n = 10$ | Published | Schnerr & Sauer (2001); Reboud et al. (1998) | Exact published constants; verified on $-C_p = \sigma$ pinning; zero EFD tuning |
 
 ---
 

@@ -11,7 +11,7 @@ use lam_artifacts::{
     SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact, WaveFieldMeta,
 };
 use lam_cfd::{
-    CavitationConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamTurbulence,
+    InterfoamBodyKind, InterfoamPressureSolver, InterfoamTurbulence,
     InterfoamVofScheme, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig,
 };
 use lam_render::{
@@ -863,7 +863,6 @@ pub fn build_interfoam_tank_spec(
     turbulence: InterfoamTurbulence,
     use_pcg: bool,
     vof_scheme: InterfoamVofScheme,
-    cav_sigma: Option<f64>,
     steps: usize,
 ) -> Result<(InterfoamBodyKind, Option<SdfBrickArtifact>, SdfTowingTankConfig), String> {
     let pressure_solver = if use_pcg {
@@ -871,13 +870,6 @@ pub fn build_interfoam_tank_spec(
     } else {
         InterfoamPressureSolver::Mg5
     };
-    let cavitation = cav_sigma.map(|s| CavitationConfig {
-        sigma: s,
-        c_v: 1.0,
-        c_c: 1.0,
-        n0: 1.0e11,
-        alpha_nuc: 5.0e-4,
-    });
     let (body, brick_for_render, mut cfg) = if let Some(art) = brick {
         let c = SdfTowingTankConfig::auto_for_brick(&art, dx, u_inf, stretched, steps);
         (InterfoamBodyKind::Brick(art.clone()), Some(art), c)
@@ -903,8 +895,7 @@ pub fn build_interfoam_tank_spec(
                 let nz = ((0.60 / dx).ceil() as usize).clamp(16, 64);
                 let x0 = -0.35 * (nx as f64) * dx;
                 let y0 = -dx; // root at y = 0 flush with iy = 0 wall face
-                let closed_submerged =
-                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                let closed_submerged = matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
                 let n_below = if closed_submerged {
                     nz / 2
                 } else {
@@ -938,7 +929,6 @@ pub fn build_interfoam_tank_spec(
             turbulence,
             pressure_solver,
             vof_scheme,
-            cavitation,
             steps,
             diag_every: (steps / 4).max(1),
         };
@@ -958,7 +948,6 @@ pub fn build_interfoam_tank_spec(
     cfg.turbulence = turbulence;
     cfg.vof_scheme = vof_scheme;
     cfg.pressure_solver = pressure_solver;
-    cfg.cavitation = cavitation;
     Ok((body, brick_for_render, cfg))
 }
 

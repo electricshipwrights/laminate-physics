@@ -1,5 +1,5 @@
 //! Two-phase VOF free-surface & viscous sharp-GCIBM Navier-Stokes (`lam_interfoam/interfoam.lay`),
-//! including rectilinear stretched grids, Schnerr-Sauer cavitation, and 3D water-tunnel hydrofoil polars.
+//! including rectilinear stretched grids and 3D water-tunnel hydrofoil polars.
 
 use std::collections::BTreeMap;
 
@@ -56,58 +56,6 @@ pub enum InterfoamVofScheme {
     CoupledMules,
     /// Single-phase velocity projection (`if5_sdf_{stretched_,}vel_correct`, freezes `alpha`).
     SinglePhaseFrozen,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct CavitationConfig {
-    /// Cavitation number `sigma = (p_inf - p_v) / (0.5 * rho_w * U^2)`.
-    #[serde(default = "default_cav_sigma")]
-    pub sigma: f64,
-    #[serde(default = "default_one")]
-    pub c_v: f64,
-    #[serde(default = "default_one")]
-    pub c_c: f64,
-    #[serde(default = "default_cav_n0")]
-    pub n0: f64,
-    #[serde(default = "default_cav_anuc")]
-    pub alpha_nuc: f64,
-}
-
-fn default_cav_sigma() -> f64 {
-    1.2
-}
-fn default_one() -> f64 {
-    1.0
-}
-fn default_cav_n0() -> f64 {
-    1.0e11
-}
-fn default_cav_anuc() -> f64 {
-    5.0e-4
-}
-
-impl CavitationConfig {
-    pub fn to_raw(&self, u_inf: f64) -> IfCfg {
-        let q_dyn = (0.5 * 1000.0 * u_inf * u_inf).max(100.0);
-        let dp_cav = q_dyn * self.sigma;
-        let p_reg = 0.01 * q_dyn;
-        IfCfg {
-            _1: ifg::Complex {
-                re: dp_cav as f32,
-                im: p_reg as f32,
-            },
-            _2: ifg::Tuple2_3 {
-                _1: ifg::Complex {
-                    re: self.c_v as f32,
-                    im: self.c_c as f32,
-                },
-                _2: ifg::Complex {
-                    re: self.n0 as f32,
-                    im: self.alpha_nuc as f32,
-                },
-            },
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -206,7 +154,6 @@ pub struct SdfTowingTankConfig {
     pub pressure_solver: InterfoamPressureSolver,
     #[serde(default)]
     pub vof_scheme: InterfoamVofScheme,
-    pub cavitation: Option<CavitationConfig>,
     #[serde(default = "default_tow_steps")]
     pub steps: usize,
     #[serde(default = "default_diag_stride")]
@@ -257,7 +204,6 @@ impl SdfTowingTankConfig {
             turbulence: InterfoamTurbulence::Sst,
             pressure_solver: InterfoamPressureSolver::Mg5,
             vof_scheme: InterfoamVofScheme::MycPlic,
-            cavitation: None,
             steps,
             diag_every: (steps / 4).max(1),
         }
@@ -1027,7 +973,6 @@ impl InterfoamSolver {
                 ys_axis.clone(),
                 zs_axis.clone(),
                 cells.iter().map(|sc| &sc._1),
-                false,
             );
             vf.compute_derived_velocity_fields();
             vf
@@ -1129,7 +1074,7 @@ impl InterfoamSolver {
     }
 
     /// Runs a sharp-GCIBM SDF two-phase towing-tank simulation (`if0_sdf_{stretched_,}two_level_*` +
-    /// `k-omega SST` / LES + 5-level MG / MG-PCG + MYC-PLIC / MULES / Schnerr-Sauer cavitation).
+    /// `k-omega SST` / LES + 5-level MG / MG-PCG + MYC-PLIC / MULES).
     pub fn run_sdf_towing_tank(
         &self,
         body: &InterfoamBodyKind,
@@ -1193,12 +1138,6 @@ impl InterfoamSolver {
         }
         if cfg.dims[0] < 2 || cfg.dims[1] < 1 || cfg.dims[2] < 2 {
             return Err(format!("invalid towing-tank dims {:?}", cfg.dims));
-        }
-        if cfg.stretched && cfg.cavitation.is_some() {
-            return Err(
-                "stretched grid is not supported with Schnerr-Sauer cavitation (set stretched = false)"
-                    .to_string(),
-            );
         }
         let rt = self.runtime();
         let [nx0, ny0, nz0] = cfg.dims;
@@ -1270,8 +1209,7 @@ impl InterfoamSolver {
         let n_cells = nx * ny * nz;
         let dims_raw = pack_dims(dims);
         let dx_ref = stretched_geom.as_ref().map_or(cfg.dx, StretchedGrid3D::min_width);
-        let closed_submerged =
-            matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cfg.cavitation.is_some();
+        let closed_submerged = matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
         let c_alpha = if matches!(cfg.vof_scheme, InterfoamVofScheme::CoupledMules) {
             0.65
         } else {
@@ -1366,7 +1304,6 @@ impl InterfoamSolver {
                 xs_axis.clone(),
                 ys_axis.clone(),
                 zs_axis.clone(),
-                cfg.cavitation.is_some(),
             );
             vf.compute_derived_velocity_fields();
             vf
@@ -1396,7 +1333,6 @@ impl InterfoamSolver {
             emit_frame(0, &grid)?;
         }
 
-        let cav_raw = cfg.cavitation.as_ref().map(|c| c.to_raw(cfg.u_inf));
         for step in 1..=cfg.steps {
             self.step_sdf_grid(
                 &mut grid,
@@ -1407,7 +1343,6 @@ impl InterfoamSolver {
                 cfg.turbulence,
                 cfg.pressure_solver,
                 cfg.vof_scheme,
-                cav_raw,
             )?;
             if step % stride == 0 || step == cfg.steps {
                 f_last = self.read_sdf_grid_forces(&grid, dims_raw, if_cfg)?;
@@ -1671,7 +1606,6 @@ impl InterfoamSolver {
                         cfg.turbulence,
                         InterfoamPressureSolver::Mg5,
                         InterfoamVofScheme::SinglePhaseFrozen,
-                        None,
                     )?;
                 }
                 let fd = self.read_sdf_grid_forces(&grid, dims_raw, if_cfg)?;
@@ -1896,45 +1830,7 @@ impl InterfoamSolver {
         turbulence: InterfoamTurbulence,
         pressure_solver: InterfoamPressureSolver,
         vof_scheme: InterfoamVofScheme,
-        cav: Option<IfCfg>,
     ) -> Result<(), String> {
-        if let Some(cav_cfg) = cav {
-            match turbulence {
-                InterfoamTurbulence::Sst | InterfoamTurbulence::Sa => {
-                    let (g_next, kw_next) = self
-                        .kernels
-                        .if2_sdf_mom_sst_cav_predict(grid, kw, dims_raw, if_cfg, cav_cfg)
-                        .map_err(|e| e.to_string())?;
-                    *grid = g_next;
-                    *kw = kw_next;
-                }
-                InterfoamTurbulence::Les => {
-                    *grid = self
-                        .kernels
-                        .if2_sdf_mom_les_cav_predict(grid, dims_raw, if_cfg, cav_cfg)
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            *grid = self
-                .kernels
-                .if3_sdf_prgh_rhs_init(grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?;
-            *grid = match pressure_solver {
-                InterfoamPressureSolver::Mg5 => self
-                    .kernels
-                    .if4_sdf_prgh_mg_cav(grid, dims_raw, if_cfg, cav_cfg, &mg.s1, &mg.s2, &mg.s3, &mg.s4)
-                    .map_err(|e| e.to_string())?,
-                InterfoamPressureSolver::MgPcg8 => self
-                    .kernels
-                    .if4_sdf_prgh_poisson_pcg_cav(grid, dims_raw, if_cfg, cav_cfg)
-                    .map_err(|e| e.to_string())?,
-            };
-            *grid = self
-                .kernels
-                .if5_sdf_cav_vof_vel_step(grid, dims_raw, if_cfg, cav_cfg)
-                .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
         dispatch_sdf_step!(
             self.kernels, grid, kw, dims_raw, if_cfg, mg, turbulence, pressure_solver, vof_scheme,
             if2_sdf_mom_sst_predict, if2_sdf_mom_les_predict, if2_sdf_mom_sa_predict,
@@ -2079,7 +1975,6 @@ impl InterfoamSolver {
         turbulence: InterfoamTurbulence,
         pressure_solver: InterfoamPressureSolver,
         vof_scheme: InterfoamVofScheme,
-        cavitation: Option<IfCfg>,
     ) -> Result<(), String> {
         match grid {
             SdfGridBuf::Uniform(g) => self.step_uniform_sdf(
@@ -2091,7 +1986,6 @@ impl InterfoamSolver {
                 turbulence,
                 pressure_solver,
                 vof_scheme,
-                cavitation,
             ),
             SdfGridBuf::Stretched(g) => self.step_stretched_sdf(
                 g,
@@ -2178,16 +2072,15 @@ impl SdfGridBuf {
         xs: Vec<f64>,
         ys: Vec<f64>,
         zs: Vec<f64>,
-        with_cavitation: bool,
     ) -> VolumeFieldArtifact {
         match self {
             Self::Uniform(g) => {
                 let cells = g.to_vec();
-                unpack_sdf_volume_field(name, xs, ys, zs, cells.iter(), with_cavitation)
+                unpack_sdf_volume_field(name, xs, ys, zs, cells.iter())
             }
             Self::Stretched(g) => {
                 let cells = g.to_vec();
-                unpack_sdf_volume_field(name, xs, ys, zs, cells.iter().map(|sc| &sc._1), false)
+                unpack_sdf_volume_field(name, xs, ys, zs, cells.iter().map(|sc| &sc._1))
             }
         }
     }
@@ -2388,7 +2281,6 @@ fn unpack_sdf_volume_field<'a>(
     ys: Vec<f64>,
     zs: Vec<f64>,
     cells: impl ExactSizeIterator<Item = &'a IfSdfCell>,
-    with_cavitation: bool,
 ) -> VolumeFieldArtifact {
     let n = cells.len();
     let mut alpha = Vec::with_capacity(n);
@@ -2398,11 +2290,6 @@ fn unpack_sdf_volume_field<'a>(
     let mut chi = Vec::with_capacity(n);
     let mut p_rgh = Vec::with_capacity(n);
     let mut velocity = Vec::with_capacity(n);
-    let mut alpha_v = if with_cavitation {
-        Vec::with_capacity(n)
-    } else {
-        Vec::new()
-    };
     for c in cells {
         let a = c._1._1._1.re;
         let bc_v = c._1._1._2.im;
@@ -2414,14 +2301,6 @@ fn unpack_sdf_volume_field<'a>(
         chi.push(c._1._2.im);
         p_rgh.push(c._2._2._1.x);
         velocity.push([c._2._1.x, c._2._1.y, c._2._1.z]);
-        if with_cavitation {
-            let av = if bc_v > -0.5 && phi_v > 0.0 {
-                (1.0 - a).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            alpha_v.push(av);
-        }
     }
     let mut scalars = BTreeMap::new();
     scalars.insert("alpha".to_string(), alpha);
@@ -2430,9 +2309,6 @@ fn unpack_sdf_volume_field<'a>(
     scalars.insert("phi".to_string(), phi);
     scalars.insert("chi".to_string(), chi);
     scalars.insert("bc".to_string(), bc);
-    if with_cavitation {
-        scalars.insert("alpha_v".to_string(), alpha_v);
-    }
     let mut vectors = BTreeMap::new();
     vectors.insert("velocity".to_string(), velocity);
     VolumeFieldArtifact {

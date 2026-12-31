@@ -1,6 +1,6 @@
 use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, TableArtifact};
 use lam_cfd::{
-    CavitationConfig, D3Q19Populations, DambreakConfig, DambreakPreset, H105SectionSpec,
+    D3Q19Populations, DambreakConfig, DambreakPreset, H105SectionSpec,
     HydrofoilPolarConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver,
     InterfoamTurbulence, InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel,
     LesSolver, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
@@ -679,36 +679,7 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
     assert!(make_wall_bounded_stretched_axis(0.0, 1.0, 0.2, 0.8, 0.0, 2, 2, 1.1, None).is_err());
     assert!(make_wall_bounded_stretched_axis(0.0, 1.0, 0.2, 0.8, 0.05, 2, 2, 0.9, None).is_err());
 
-    // 3. Reject `stretched && cavitation.is_some()`.
-    let bad_cav = SdfTowingTankConfig {
-        dims: [8, 4, 8],
-        grid_origin: [0.0, 0.0, -0.2],
-        dx: 0.05,
-        dt: 0.002,
-        z_ref: 0.0,
-        u_inf: 1.0,
-        pose: SdfPoseSpec::default(),
-        stretched: true,
-        turbulence: InterfoamTurbulence::Sst,
-        pressure_solver: InterfoamPressureSolver::Mg5,
-        vof_scheme: InterfoamVofScheme::MycPlic,
-        cavitation: Some(CavitationConfig {
-            sigma: 1.0,
-            c_v: 1.0,
-            c_c: 1.0,
-            n0: 1.0e11,
-            alpha_nuc: 5.0e-4,
-        }),
-        steps: 1,
-        diag_every: 1,
-    };
-    let err = solver.run_sdf_towing_tank(
-        &InterfoamBodyKind::Brick(build_interfoam_guide_bulkhead_brick()),
-        &bad_cav,
-    );
-    assert!(err.is_err(), "stretched + cavitation must return Err");
-
-    // 4. Verify `LesSdfWakeConfig::auto_for_foil` respects `mount_origin`, `sym_axis`, and `!cap_min`.
+    // 3. Verify `LesSdfWakeConfig::auto_for_foil` respects `mount_origin`, `sym_axis`, and `!cap_min`.
     let amc = SdfFoil3DSpec::amc_naca0009(4.0);
     let wake_amc = LesSdfWakeConfig::auto_for_foil(&amc, 12, 1.0e5, 5);
     assert!(
@@ -753,7 +724,6 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
                 turbulence: InterfoamTurbulence::Sst,
                 pressure_solver: InterfoamPressureSolver::Mg5,
                 vof_scheme: InterfoamVofScheme::SinglePhaseFrozen,
-                cavitation: None,
                 steps: 1,
                 diag_every: 1,
             },
@@ -803,7 +773,6 @@ fn interfoam_dambreak_and_towing_tank_with_frames() {
         turbulence: InterfoamTurbulence::Sst,
         pressure_solver: InterfoamPressureSolver::Mg5,
         vof_scheme: InterfoamVofScheme::MycPlic,
-        cavitation: None,
         steps: 4,
         diag_every: 2,
     };

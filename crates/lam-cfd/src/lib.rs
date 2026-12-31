@@ -7,7 +7,7 @@
 //! - `lam_interfoam`: Sharp fluid-side GCIBM SDF (`if0_sdf_{stretched_,}two_level_*`), Menter (2003)
 //!   `k-omega SST` (`if2_sdf_{stretched_,}mom_sst_predict`) & Vreman LES, sync-free 5-level Exact-Galerkin
 //!   MG (`if4_*_prgh_mg`) & 8-level MG-PCG (`if4_*_prgh_poisson_pcg`), Geometric MYC-PLIC
-//!   (`if5_sdf_{stretched_,}plic_vof_vel_step`), and Schnerr-Sauer cavitation.
+//!   (`if5_sdf_{stretched_,}plic_vof_vel_step`).
 
 pub use lam_gen_interfoam as interfoam_gen;
 pub use lam_gen_les as les_gen;
@@ -21,7 +21,7 @@ pub use foil_sdf::{
     amc_zarruk_efd_polar, far_away_hull_brick,
 };
 pub use interfoam::{
-    CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, HydrofoilPolarPoint,
+    DambreakConfig, DambreakPreset, HydrofoilPolarConfig, HydrofoilPolarPoint,
     HydrofoilPolarSummary, InterfoamBodyKind, InterfoamCflDiag, InterfoamForceDiag,
     InterfoamFrameSnapshot, InterfoamPressureSolver, InterfoamRolloutSummary, InterfoamSolver,
     InterfoamTurbulence, InterfoamVofScheme, SdfTowingTankConfig, StretchedGrid3D,

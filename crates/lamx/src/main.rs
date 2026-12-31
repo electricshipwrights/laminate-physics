@@ -1425,9 +1425,6 @@ enum InterfoamCmd {
         /// VOF / free-surface mode (`plic`, `mules`, `frozen`).
         #[arg(long, default_value = "plic")]
         vof: String,
-        /// Optional Schnerr-Sauer cavitation number `sigma`.
-        #[arg(long)]
-        cav_sigma: Option<f64>,
         #[arg(long, default_value_t = 20)]
         steps: usize,
         #[arg(short, long)]
@@ -5557,7 +5554,6 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             turbulence,
             pcg,
             vof,
-            cav_sigma,
             steps,
             out,
             csv,
@@ -5616,7 +5612,6 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 turb,
                 pcg,
                 vof_scheme,
-                cav_sigma,
                 steps,
             )?;
             let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
@@ -5669,8 +5664,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 } else {
                     None
                 };
-                let closed_submerged =
-                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                let closed_submerged = matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
                 let sdf_opts = SdfRenderOptions {
                     width: video_width,
                     height: video_height,

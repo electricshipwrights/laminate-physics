@@ -3704,113 +3704,6 @@ def generate_problems():
                 for g, d, c in [(s1_grid, s1_dims, s1_cfg), (s2_grid, s2_dims, s2_cfg)]
             ],
         },
-    ])
-
-    # Optional Schnerr-Sauer (2001) cavitation SDF cut-cell milestones:
-    # verify BOTH active vaporization/condensation coupling AND disabled (`cV = cC = 0`) exact parity!
-    cav_active = (20.0, 10.0, 1.0, 1.0, 1.0e11, 5.0e-4)
-    cav_off = (20.0, 10.0, 0.0, 0.0, 1.0e11, 5.0e-4)
-    # Verify exact zero-cavitation parity for MG & PCG against non-cavitating oracles
-    _pcg_off = oracle_if4_sdf_prgh_poisson_pcg_cav(s2_rhs, s2_dims, s2_cfg, cav_off)
-    _pcg_ref = oracle_if4_sdf_prgh_poisson_pcg(s2_rhs, s2_dims, s2_cfg)
-    assert max(abs(a[9] - b[9]) for a, b in zip(_pcg_off, _pcg_ref)) < 1e-13
-    _mg_off = oracle_if4_sdf_prgh_mg_cav(s2_rhs, s2_dims, s2_cfg, cav_off)
-    _mg_ref = oracle_if4_sdf_prgh_mg(s2_rhs, s2_dims, s2_cfg)
-    assert max(abs(a[9] - b[9]) for a, b in zip(_mg_off, _mg_ref)) < 1e-13
-    # Verify exact zero-cavitation parity for Reboud/wall-safe LES & SST predictors
-    _les_off = oracle_if2_sdf_mom_les_cav_predict(s2_grid, s2_dims, s2_cfg, cav_off)
-    _les_ref = oracle_if2_sdf_mom_les_predict(s2_grid, s2_dims, s2_cfg)
-    assert max(abs(a[j] - b[j]) for a, b in zip(_les_off, _les_ref) for j in range(15)) < 1e-14
-    _kw_s2 = [(0.005 + 0.002 * ((i * 7) % 5), 25.0 + 15.0 * ((i * 3) % 7)) for i in range(len(s2_grid))]
-    _sst_off_g, _sst_off_kw = oracle_if2_sdf_mom_sst_cav_predict(s2_grid, _kw_s2, s2_dims, s2_cfg, cav_off)
-    _sst_ref_g, _sst_ref_kw = oracle_if2_sdf_mom_sst_predict(s2_grid, _kw_s2, s2_dims, s2_cfg)
-    assert max(abs(a[j] - b[j]) for a, b in zip(_sst_off_g, _sst_ref_g) for j in range(15)) < 1e-14
-    assert max(abs(a[k] - b[k]) for a, b in zip(_sst_off_kw, _sst_ref_kw) for k in range(2)) < 1e-14
-
-    def make_sdf_cav_tc(fn, cases, with_mg_shapes=False):
-        tcs = []
-        for g, d, c, cv in cases:
-            res = fn(g, d, c, cv)
-            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
-            j_in = [[j_sdf_cell(cell) for cell in g], j_dims(d), j_cfg(c), j_cav_cfg(cv), *extra]
-            j_out = [j_sdf_cell(cell) for cell in res]
-            tcs.append({"in": j_in, "out": j_out})
-        return tcs
-
-    cav_poisson_cases = [
-        (s1_rhs, s1_dims, s1_cfg, cav_active),
-        (s2_rhs, s2_dims, s2_cfg, cav_active),
-        (s2_rhs, s2_dims, s2_cfg, cav_off),
-    ]
-    cav_vof_cases = [
-        (s1_grid, s1_dims, s1_cfg, cav_active),
-        (s2_grid, s2_dims, s2_cfg, cav_active),
-        (s1_grid, s1_dims, s1_cfg, cav_off),
-    ]
-    problems.extend([
-        {
-            "id": "if2_sdf_mom_les_cav_predict",
-            "title": "SDF Cut-Cell Cavitating (Reboud + Wall-Safe TVD) Vreman LES Momentum Predictor",
-            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
-            "description": "Cut-cell Vreman LES momentum predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping and solid-wall upwind slope limiting under cavitation expansion; bit-identical to if2_sdf_mom_les_predict when cV = cC = 0.",
-            "tests": make_sdf_cav_tc(oracle_if2_sdf_mom_les_cav_predict, cav_vof_cases),
-        },
-        {
-            "id": "if2_sdf_mom_sst_cav_predict",
-            "title": "SDF Cut-Cell Cavitating (Reboud + Wall-Safe TVD) Menter k-omega SST Predictor",
-            "effect": "( SdfGrid KwBuf Dims Cfg CavCfg -- (SdfGrid, KwBuf) )",
-            "description": "Cut-cell Menter (2003) k-omega SST momentum predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping and solid-wall upwind slope limiting under cavitation expansion; bit-identical to if2_sdf_mom_sst_predict when cV = cC = 0.",
-            "tol": 5e-5,
-            "g3_budget": "F32 k-omega SST stiff omega_vis & Reboud density-ratio damping across wall-adjacent cavitating cells",
-            "tests": [
-                {
-                    "in": [
-                        [j_sdf_cell(cell) for cell in g],
-                        [jpair(float(k), float(w)) for k, w in kw_g],
-                        j_dims(d),
-                        j_cfg(c),
-                        j_cav_cfg(cv),
-                    ],
-                    "out": jpair(
-                        [j_sdf_cell(cell) for cell in og],
-                        [jpair(float(k), float(w)) for k, w in okw],
-                    ),
-                }
-                for (g, d, c, cv), kw_g in [
-                    ((s1_grid, s1_dims, s1_cfg, cav_active), [(0.0, 0.0)] * len(s1_grid)),
-                    ((s2_grid, s2_dims, s2_cfg, cav_active), _kw_s2),
-                    ((s2_grid, s2_dims, s2_cfg, cav_off), _kw_s2),
-                ]
-                for og, okw in [oracle_if2_sdf_mom_sst_cav_predict(g, kw_g, d, c, cv)]
-            ],
-        },
-        {
-            "id": "if4_sdf_prgh_poisson_pcg_cav",
-            "title": "SDF Cut-Cell Cavitating (Schnerr-Sauer) 8-Level FV MG-PCG Pressure Projection",
-            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
-            "description": "Solves the strictly SPD cut-cell variable-density p_rgh elliptic system with implicit Schnerr-Sauer continuity Robin coupling dCav*(p_rgh - p_rgh_v); reduces identically to if4_sdf_prgh_poisson_pcg when cV = cC = 0.",
-            "tol": 2e-4,
-            "g3_budget": "F32 833:1 cut-cell cavitating MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
-            "tests": make_sdf_cav_tc(oracle_if4_sdf_prgh_poisson_pcg_cav, cav_poisson_cases),
-        },
-        {
-            "id": "if4_sdf_prgh_mg_cav",
-            "title": "SDF Cut-Cell Cavitating (Schnerr-Sauer) Sync-Free 5-Level Exact-Galerkin MG Projection",
-            "effect": "( SdfGrid Dims Cfg CavCfg S1 S2 S3 S4 -- SdfGrid )",
-            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles with implicit Schnerr-Sauer Robin cavitation coupling and zero GPU-CPU waits; reduces identically to if4_sdf_prgh_mg when cV = cC = 0.",
-            "tol": 5e-5,
-            "g3_budget": "F32 833:1 cut-cell cavitating 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
-            "tests": make_sdf_cav_tc(oracle_if4_sdf_prgh_mg_cav, cav_poisson_cases, with_mg_shapes=True),
-        },
-        {
-            "id": "if5_sdf_cav_vof_vel_step",
-            "title": "SDF Cut-Cell Cavitating Non-Solenoidal MULES VOF + Implicit Schnerr-Sauer + Velocity Projection",
-            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
-            "description": "Runs 2 cut-cell non-solenoidal bounded advective MULES + 3D CICSAM subcycles, applies unconditionally [0, 1]-bounded implicit Schnerr-Sauer vaporization/condensation, extrapolates alpha into solid shell cells, corrects velocity, and shifts p_rgh continuously.",
-            "tol": 2e-5,
-            "g3_budget": "F32 Schnerr-Sauer cube-root bubble radius + implicit phase change + 833:1 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz",
-            "tests": make_sdf_cav_tc(oracle_if5_sdf_cav_vof_vel_step, cav_vof_cases),
-        },
         {
             "id": "if6_sdf_cfl_diag",
             "title": "SDF Cut-Cell On-GPU CFL & Velocity/VOF-Clipping Diagnostic Reducer",
@@ -3823,6 +3716,7 @@ def generate_problems():
     # =========================================================================
     # Rectilinear Stretched-Grid Sharp-GCIBM SDF Milestones (`if0..if6_sdf_stretched_*`)
     # =========================================================================
+    _kw_s2 = [(0.005 + 0.002 * ((i * 7) % 5), 25.0 + 15.0 * ((i * 3) % 7)) for i in range(len(s2_grid))]
     import stretched_oracles as so
 
     def j_vec3_s(v):
@@ -4112,11 +4006,6 @@ def generate_problems():
         "if6_sdf_two_phase_forces": (5, 450.0),
         "if6_sdf_forces_moments": (5, 480.0),
         "if6_sdf_cfl_diag": (3, 75.0),
-        "if2_sdf_mom_les_cav_predict": (2, 900.0),
-        "if2_sdf_mom_sst_cav_predict": (2, 1180.0),
-        "if4_sdf_prgh_poisson_pcg_cav": (365, 3200.0),
-        "if4_sdf_prgh_mg_cav": (181, 900.0),
-        "if5_sdf_cav_vof_vel_step": (48, 1900.0),
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
         "if0_sdf_stretched_two_level_craft_geom": (4, 37500.0),
         "if2_sdf_stretched_mom_sa_predict": (2, 1160.0),

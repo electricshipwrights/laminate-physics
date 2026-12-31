@@ -225,20 +225,6 @@
       "citation": "Faltinsen (1990), Sea Loads on Ships and Offshore Structures (cross-flow drag); Ikeda, Himeno & Tanaka (1978) bilge-radius & ikedaF1(sigma) geometry.",
       "laminate_tuning": "Opt-in viscous vertical/pitch cross-flow eddy separation model (default off in HullWave; enforced by VerticalForceLedger with wave radiation B_W excluded); never tuned against any blind_validation dataset.",
       "informed_by_datasets": []
-    },
-    {
-      "id": "schnerr_sauer_reboud_cavitation",
-      "model": "Schnerr & Sauer (2001) cavitation mass transfer + Reboud (1998) eddy-viscosity density damping",
-      "files": ["stdlib/vof.lam", "lam_interfoam/interfoam.lam"],
-      "constants": {
-        "n0_typical_m3": 1e11,
-        "aNuc_typical": 0.0005,
-        "reboud_exponent_n": 10
-      },
-      "origin": "published_literature",
-      "citation": "Schnerr & Sauer (2001), Physical and Numerical Modeling of Unsteady Cavitation Dynamics, ICMF-2001; Reboud, Stutz & Coutier-Delgosha (1998), 3rd Int. Symp. Cavitation.",
-      "laminate_tuning": "Published constants (Reboud n = 10, Schnerr-Sauer bubble radius); verified against exact sheet-cavity pressure pinning (-C_p = sigma) on NACA 0015; no EFD tuning yet.",
-      "informed_by_datasets": []
     }
   ],
   "datasets": [
