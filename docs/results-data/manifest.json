@@ -166,7 +166,7 @@
       "brickId": "tfoil_grad_opt",
       "brickUrl": "results-data/bricks/tfoil_grad_opt.json",
       "traceUrl": "results-data/traces/tfoil_interfoam.6dof.json",
-      "bytesGz": 1346178,
+      "bytesGz": 1749016,
       "defaultCamera": {
         "azimuthDeg": -132,
         "elevationDeg": 16,
@@ -175,35 +175,39 @@
       },
       "defaultWaveScale": 1.5,
       "defaultPlotSeries": "forces",
-      "summary": "Time-stepped 3D two-phase viscous CFD (sharp GCIBM + k-\u03c9 SST + MYC-PLIC) on the 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing vertical strut) at U = 6.0 m/s. Orbit underwater or click Under Keel to inspect the submerged foils through the Beer-Lambert ocean refraction.",
-      "reproCommand": "lamx interfoam tank --brick tfoil_grad_opt.json --stretched --turbulence sst --speed 6.0 --dx 0.065 --steps 120 --frame-every 4 --snapshots-dir snaps",
+      "summary": "Time-stepped 3D two-phase viscous CFD (sharp GCIBM + k-\u03c9 SST + MYC-PLIC) on the 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing vertical strut) at U = 4.5 m/s over 1.12 s. Orbit underwater or click Under Keel to inspect the submerged foils through the Beer-Lambert ocean refraction.",
+      "reproCommand": "lamx interfoam tank --brick tfoil_grad_opt.json --stretched --turbulence sst --speed 4.5 --dx 0.065 --dt 0.0040 --steps 280 --frame-every 7 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Speed / grid",
-          "value": "6.00 m/s \u00b7 133\u00d796\u00d761 stretched"
-        },
-        {
-          "label": "Dynamic lift",
-          "value": "+0.7 N (Fz = 89.6 N)"
+          "value": "4.50 m/s \u00b7 133\u00d796\u00d761 stretched"
         },
         {
           "label": "Total drag Fx",
-          "value": "120.1 N"
+          "value": "67.4 N"
+        },
+        {
+          "label": "Vertical Fz",
+          "value": "89.2 N (dyn +0.3 N)"
         },
         {
           "label": "Courant / vol drift",
-          "value": "Co 0.29 \u00b7 0.0018%"
+          "value": "Co 0.32 \u00b7 0.0040%"
         },
         {
           "label": "Frames / duration",
-          "value": "30 frames \u00b7 0.31 s"
+          "value": "40 frames \u00b7 1.09 s"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-9.7 to +4.1 mm"
         }
       ],
       "tableRow": {
         "geometry": "3-surface T-foil craft (span 1.80 m)",
-        "regime": "U = 6.0 m/s, k-\u03c9 SST + MYC-PLIC",
-        "keyResult": "+0.7 N dynamic lift, Fx = 120.1 N",
-        "grid": "133\u00d796\u00d761 stretched (30f)"
+        "regime": "U = 4.5 m/s, k-\u03c9 SST + MYC-PLIC",
+        "keyResult": "Fx = 67.4 N, Fz = 89.2 N (1.09 s)",
+        "grid": "133\u00d796\u00d761 stretched (40f)"
       }
     },
     {
@@ -268,7 +272,7 @@
       "brickId": "tfoil_grad_opt",
       "brickUrl": "results-data/bricks/tfoil_grad_opt.json",
       "traceUrl": "results-data/traces/tfoil_seakeeping_waves.6dof.json",
-      "bytesGz": 875616,
+      "bytesGz": 1754411,
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 18,
@@ -278,7 +282,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
       "summary": "The same 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing strut) advancing at U = 3.5 m/s through 35 mm Stokes head waves (\u03bb = 3.2 m) on a stretched k-\u03c9 SST + MYC-PLIC GPU wave basin. Switch to Under Keel or Cutaway to inspect the submerged foil sections beneath the passing wave crests.",
-      "reproCommand": "lamx seakeeping tank --brick tfoil_grad_opt.json --stretched --speed 3.5 --wave-amp 0.035 --wave-len 3.2 --nx 64 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+      "reproCommand": "lamx seakeeping tank --brick tfoil_grad_opt.json --stretched --speed 3.5 --wave-amp 0.035 --wave-len 3.2 --nx 64 --ny 32 --nz 24 --steps 800 --frame-every 10 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Speed / waves",
@@ -286,26 +290,30 @@
         },
         {
           "label": "Mean Fx / Fz",
-          "value": "24.0 N / 23.1 N"
+          "value": "25.1 N / 23.1 N"
         },
         {
           "label": "Mean pitch My",
-          "value": "-12.2 N\u00b7m"
+          "value": "-12.7 N\u00b7m"
         },
         {
           "label": "Mass err / max Co",
-          "value": "0.270% \u00b7 Co 0.13"
+          "value": "0.422% \u00b7 Co 0.13"
+        },
+        {
+          "label": "Frames / duration",
+          "value": "80 frames \u00b7 3.95 s"
         },
         {
           "label": "Free surface \u03b7",
-          "value": "-85.6 to +35.1 mm"
+          "value": "-147.2 to +35.2 mm"
         }
       ],
       "tableRow": {
         "geometry": "3-surface T-foil craft (span 1.80 m)",
         "regime": "U = 3.5 m/s, A = 35 mm, \u03bb = 3.2 m head seas",
-        "keyResult": "Mean Fx = 24.0 N, Fz = 23.1 N",
-        "grid": "64\u00d732\u00d724 stretched (40f)"
+        "keyResult": "Mean Fx = 25.1 N, Fz = 23.1 N",
+        "grid": "64\u00d732\u00d724 stretched (80f)"
       }
     },
     {
@@ -319,7 +327,7 @@
       "brickId": "wigley_kajitani",
       "brickUrl": "results-data/bricks/wigley_kajitani.json",
       "traceUrl": "results-data/traces/wigley_vof_towing.6dof.json",
-      "bytesGz": 838101,
+      "bytesGz": 1701288,
       "defaultCamera": {
         "azimuthDeg": -132,
         "elevationDeg": 24,
@@ -329,7 +337,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
       "summary": "Time-stepped 3D stretched two-phase k-\u03c9 SST + MYC-PLIC viscous towing tank on the Wigley monohull at U = 1.73 m/s (Fn = 0.36) with free 2-DOF sinkage and trim \u2014 the direct viscous CFD counterpart to the HullWave steady case.",
-      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 32 --nz 24 --steps 800 --frame-every 10 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Speed / grid",
@@ -337,26 +345,30 @@
         },
         {
           "label": "Mean drag Fx",
-          "value": "10.11 N"
+          "value": "8.81 N"
         },
         {
           "label": "2-DOF squat / pitch",
-          "value": "-9.3 mm / +1.05\u00b0"
+          "value": "-11.4 mm / +1.04\u00b0"
         },
         {
           "label": "Mass err / max Co",
-          "value": "0.0073% \u00b7 Co 0.18"
+          "value": "0.0126% \u00b7 Co 0.18"
+        },
+        {
+          "label": "Frames / duration",
+          "value": "80 frames \u00b7 3.95 s"
         },
         {
           "label": "Free surface \u03b7",
-          "value": "-24.0 to +33.9 mm"
+          "value": "-24.0 to +34.4 mm"
         }
       ],
       "tableRow": {
         "geometry": "Wigley monohull (L = 2.50 m)",
         "regime": "U = 1.73 m/s, calm water, 2-DOF VOF",
-        "keyResult": "Mean Fx = 10.11 N, squat -9.3 mm",
-        "grid": "72\u00d732\u00d724 stretched (40f)"
+        "keyResult": "Mean Fx = 8.81 N, squat -11.4 mm",
+        "grid": "72\u00d732\u00d724 stretched (80f)"
       }
     },
     {
@@ -370,7 +382,7 @@
       "brickId": "wigley_kajitani",
       "brickUrl": "results-data/bricks/wigley_kajitani.json",
       "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
-      "bytesGz": 581811,
+      "bytesGz": 1766210,
       "defaultCamera": {
         "azimuthDeg": -125,
         "elevationDeg": 18,
@@ -379,8 +391,8 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Coupled 2-DOF free heave and pitch in monochromatic Stokes head waves (A = 4.5 cm, \u03bb = 2.8 m, U = 1.1 m/s) over 2.40 s on a stretched k-\u03c9 SST + MYC-PLIC GPU wave basin. Scrub or click the telemetry plot to jump to peak pitch or bow immersion.",
-      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --wave-amp 0.045 --wave-len 2.8 --nx 64 --ny 28 --nz 24 --steps 480 --frame-every 12 --snapshots-dir snaps",
+      "summary": "Coupled 2-DOF free heave and pitch in monochromatic Stokes head waves (A = 4.5 cm, \u03bb = 2.8 m, U = 1.1 m/s) over 9.5 s on a stretched k-\u03c9 SST + MYC-PLIC GPU wave basin. Scrub or click the telemetry plot to jump to peak pitch or bow immersion.",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --wave-amp 0.045 --wave-len 2.8 --nx 64 --ny 28 --nz 24 --steps 1920 --frame-every 16 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Incident waves",
@@ -388,26 +400,30 @@
         },
         {
           "label": "Heave range",
-          "value": "-45.4 to +26.5 mm"
+          "value": "-81.4 to +80.2 mm"
         },
         {
           "label": "Pitch range",
-          "value": "-4.86\u00b0 to +2.57\u00b0"
+          "value": "-7.09\u00b0 to +7.06\u00b0"
         },
         {
           "label": "Mean Fx / Fz",
-          "value": "5.63 N / 429.5 N"
+          "value": "9.81 N / 426.3 N"
         },
         {
           "label": "Mass err / max Co",
-          "value": "0.083% \u00b7 Co 0.13"
+          "value": "0.005% \u00b7 Co 0.16"
+        },
+        {
+          "label": "Frames / duration",
+          "value": "120 frames \u00b7 9.52 s"
         }
       ],
       "tableRow": {
         "geometry": "Wigley monohull (L = 2.50 m)",
         "regime": "U = 1.10 m/s, A = 45 mm, \u03bb = 2.8 m, 2-DOF",
-        "keyResult": "Heave -45..+27 mm, pitch -4.9..+2.6\u00b0",
-        "grid": "64\u00d728\u00d724 stretched (40f)"
+        "keyResult": "Heave -81..+80 mm, pitch -7.1..+7.1\u00b0",
+        "grid": "64\u00d728\u00d724 stretched (120f)"
       }
     },
     {
@@ -421,7 +437,7 @@
       "brickId": "wigley_kajitani",
       "brickUrl": "results-data/bricks/wigley_kajitani.json",
       "traceUrl": "results-data/traces/wigley_seakeeping_jonswap.6dof.json",
-      "bytesGz": 603307,
+      "bytesGz": 1224196,
       "defaultCamera": {
         "azimuthDeg": -135,
         "elevationDeg": 24,
@@ -431,7 +447,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
       "summary": "24-component short-crested 3D directional JONSWAP sea (Hs = 9 cm, Tp = 1.4 s, \u00b120\u00b0 directional spreading) driving free 2-DOF heave and pitch on the stretched VOF GPU wave basin.",
-      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --hs 0.09 --tp 1.4 --spread-deg 20 --nx 64 --ny 28 --nz 24 --steps 320 --frame-every 8 --snapshots-dir snaps",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --hs 0.09 --tp 1.4 --spread-deg 20 --nx 64 --ny 28 --nz 24 --steps 1280 --frame-every 16 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Sea state",
@@ -439,26 +455,30 @@
         },
         {
           "label": "Heave range",
-          "value": "-23.6 to +4.6 mm"
+          "value": "-49.7 to +49.2 mm"
         },
         {
           "label": "Pitch range",
-          "value": "-2.18\u00b0 to +0.62\u00b0"
+          "value": "-6.76\u00b0 to +6.75\u00b0"
         },
         {
           "label": "Mean Fx / Fz",
-          "value": "3.49 N / 421.7 N"
+          "value": "6.07 N / 426.6 N"
         },
         {
           "label": "Mass err / max Co",
-          "value": "0.092% \u00b7 Co 0.11"
+          "value": "0.027% \u00b7 Co 0.14"
+        },
+        {
+          "label": "Frames / duration",
+          "value": "80 frames \u00b7 6.32 s"
         }
       ],
       "tableRow": {
         "geometry": "Wigley monohull (L = 2.50 m)",
         "regime": "JONSWAP Hs = 90 mm, \u00b120\u00b0 spread, 2-DOF",
-        "keyResult": "Heave -24..+5 mm, pitch -2.2..+0.6\u00b0",
-        "grid": "64\u00d728\u00d724 stretched (40f)"
+        "keyResult": "Heave -50..+49 mm, pitch -6.8..+6.7\u00b0",
+        "grid": "64\u00d728\u00d724 stretched (80f)"
       }
     }
   ]

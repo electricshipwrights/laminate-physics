@@ -357,55 +357,55 @@ def main() -> None:
         "--wave-out", str(work / "c3_foilcraft_hw"),
     ])
 
-    print("[4/8] InterFoam 3D VOF CFD: 3-surface @grad T-foil craft (U = 6.0 m/s, k-omega SST)...")
+    print("[4/8] InterFoam 3D VOF CFD: 3-surface @grad T-foil craft (U = 4.5 m/s, k-omega SST, 280 steps)...")
     r_tfoil_if = run_or_load("c4_tfoil_if6", [
         str(lamx), "--json", "interfoam", "tank",
         "--brick", str(tf_brick.with_suffix(".json")),
-        "--stretched", "--turbulence", "sst", "--speed", "6.0", "--dx", "0.065",
-        "--steps", "120", "--frame-every", "4",
+        "--stretched", "--turbulence", "sst", "--speed", "4.5", "--dx", "0.065", "--dt", "0.0040",
+        "--steps", "280", "--frame-every", "7",
         "-o", str(work / "tfoil_if6_table.json"),
         "--snapshots-dir", str(work / "tfoil_if6_snaps"),
     ])
 
-    print("[5/8] Seakeeping VOF CFD: 3-surface T-foil craft in head waves (U = 3.5 m/s)...")
+    print("[5/8] Seakeeping VOF CFD: 3-surface T-foil craft in head waves (U = 3.5 m/s, 800 steps)...")
     r_tfoil_sk = run_or_load("c5_tfoil_sk_waves", [
         str(lamx), "--json", "seakeeping", "tank",
         "--brick", str(tf_brick.with_suffix(".json")),
         "--stretched", "--speed", "3.5", "--wave-amp", "0.035", "--wave-len", "3.2",
         "--nx", "64", "--ny", "32", "--nz", "24",
-        "--steps", "200", "--frame-every", "5",
+        "--steps", "800", "--frame-every", "10",
         "--snapshots-dir", str(work / "tfoil_sk_waves"),
     ])
 
-    print("[6/8] Stretched VOF CFD towing tank: Wigley monohull 2-DOF calm water (Fn = 0.36)...")
+    print("[6/8] Stretched VOF CFD towing tank: Wigley monohull 2-DOF calm water (Fn = 0.36, 800 steps)...")
     r_wigley_vof = run_or_load("c6_wigley_vof_calm", [
         str(lamx), "--json", "seakeeping", "tank",
         "--brick", str(wigley_brick_src),
         "--stretched", "--free-heave-pitch", "--speed", "1.73", "--wave-amp", "0.0",
         "--nx", "72", "--ny", "32", "--nz", "24",
-        "--steps", "200", "--frame-every", "5",
+        "--steps", "800", "--frame-every", "10",
         "--snapshots-dir", str(work / "wigley_vof_calm"),
     ])
 
-    print("[7/8] Seakeeping 2-DOF VOF CFD: Wigley in regular Stokes head waves...")
+    print("[7/8] Seakeeping 2-DOF VOF CFD: Wigley in regular Stokes head waves (1920 steps)...")
     r_wigley_sk_reg = run_or_load("c7_wigley_sk_reg", [
         str(lamx), "--json", "seakeeping", "tank",
         "--brick", str(wigley_brick_src),
         "--stretched", "--free-heave-pitch", "--speed", "1.1",
         "--wave-amp", "0.045", "--wave-len", "2.8",
         "--nx", "64", "--ny", "28", "--nz", "24",
-        "--steps", "480", "--frame-every", "12",
+        "--steps", "1920", "--frame-every", "16",
         "--snapshots-dir", str(work / "wigley_sk_reg480"),
     ])
 
-    print("[8/8] Seakeeping 2-DOF VOF CFD: Wigley in 3D directional JONSWAP sea...")
+    print("[8/8] Seakeeping 2-DOF VOF CFD: Wigley in 3D directional JONSWAP sea (1280 steps)...")
     r_wigley_sk_irreg = run_or_load("c8_wigley_sk_jonswap", [
         str(lamx), "--json", "seakeeping", "tank",
         "--brick", str(wigley_brick_src),
         "--stretched", "--free-heave-pitch", "--speed", "1.1",
         "--hs", "0.09", "--tp", "1.4", "--spread-deg", "20",
         "--nx", "64", "--ny", "28", "--nz", "24",
-        "--steps", "320", "--frame-every", "8",
+        "--steps", "1280", "--frame-every", "16",
         "--snapshots-dir", str(work / "wigley_sk_jonswap"),
     ])
 
@@ -486,7 +486,7 @@ def main() -> None:
         pack_trace,
         work / "tfoil_if6_snaps",
         "tfoil_interfoam",
-        "3-Surface T-Foil Craft — InterFoam VOF CFD (U = 6.0 m/s)",
+        "3-Surface T-Foil Craft — InterFoam VOF CFD (U = 4.5 m/s)",
         "../bricks/tfoil_grad_opt.json",
         work,
         work / "tfoil_if6_table.json",
@@ -617,19 +617,20 @@ def main() -> None:
             "defaultCamera": {"azimuthDeg": -132, "elevationDeg": 16, "distanceScale": 1.45, "cameraMode": "rest"},
             "defaultWaveScale": 1.5,
             "defaultPlotSeries": "forces",
-            "summary": "Time-stepped 3D two-phase viscous CFD (sharp GCIBM + k-ω SST + MYC-PLIC) on the 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing vertical strut) at U = 6.0 m/s. Orbit underwater or click Under Keel to inspect the submerged foils through the Beer-Lambert ocean refraction.",
-            "reproCommand": "lamx interfoam tank --brick tfoil_grad_opt.json --stretched --turbulence sst --speed 6.0 --dx 0.065 --steps 120 --frame-every 4 --snapshots-dir snaps",
+            "summary": "Time-stepped 3D two-phase viscous CFD (sharp GCIBM + k-ω SST + MYC-PLIC) on the 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing vertical strut) at U = 4.5 m/s over 1.12 s. Orbit underwater or click Under Keel to inspect the submerged foils through the Beer-Lambert ocean refraction.",
+            "reproCommand": "lamx interfoam tank --brick tfoil_grad_opt.json --stretched --turbulence sst --speed 4.5 --dx 0.065 --dt 0.0040 --steps 280 --frame-every 7 --snapshots-dir snaps",
             "metrics": [
-                {"label": "Speed / grid", "value": f"6.00 m/s · {'×'.join(map(str, r_tfoil_if['summary']['dims']))} stretched"},
-                {"label": "Dynamic lift", "value": f"+{r_tfoil_if['summary']['dynamic_lift_n']:.1f} N (Fz = {r_tfoil_if['summary']['final_fz_n']:.1f} N)"},
+                {"label": "Speed / grid", "value": f"4.50 m/s · {'×'.join(map(str, r_tfoil_if['summary']['dims']))} stretched"},
                 {"label": "Total drag Fx", "value": f"{r_tfoil_if['summary']['final_fx_n']:.1f} N"},
+                {"label": "Vertical Fz", "value": f"{r_tfoil_if['summary']['final_fz_n']:.1f} N (dyn {r_tfoil_if['summary']['dynamic_lift_n']:+.1f} N)"},
                 {"label": "Courant / vol drift", "value": f"Co {r_tfoil_if['summary']['max_courant']:.2f} · {r_tfoil_if['summary']['vol_drift_pct']:.4f}%"},
                 {"label": "Frames / duration", "value": f"{t_tfoil_if['frames']} frames · {t_tfoil_if['duration_s']:.2f} s"},
+                {"label": "Free surface η", "value": f"{t_tfoil_if['eta_min_mm']:+.1f} to {t_tfoil_if['eta_max_mm']:+.1f} mm"},
             ],
             "tableRow": {
                 "geometry": "3-surface T-foil craft (span 1.80 m)",
-                "regime": "U = 6.0 m/s, k-ω SST + MYC-PLIC",
-                "keyResult": f"+{r_tfoil_if['summary']['dynamic_lift_n']:.1f} N dynamic lift, Fx = {r_tfoil_if['summary']['final_fx_n']:.1f} N",
+                "regime": "U = 4.5 m/s, k-ω SST + MYC-PLIC",
+                "keyResult": f"Fx = {r_tfoil_if['summary']['final_fx_n']:.1f} N, Fz = {r_tfoil_if['summary']['final_fz_n']:.1f} N ({t_tfoil_if['duration_s']:.2f} s)",
                 "grid": f"{'×'.join(map(str, r_tfoil_if['summary']['dims']))} stretched ({t_tfoil_if['frames']}f)",
             },
         },
@@ -680,12 +681,13 @@ def main() -> None:
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "forces",
             "summary": "The same 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing strut) advancing at U = 3.5 m/s through 35 mm Stokes head waves (λ = 3.2 m) on a stretched k-ω SST + MYC-PLIC GPU wave basin. Switch to Under Keel or Cutaway to inspect the submerged foil sections beneath the passing wave crests.",
-            "reproCommand": "lamx seakeeping tank --brick tfoil_grad_opt.json --stretched --speed 3.5 --wave-amp 0.035 --wave-len 3.2 --nx 64 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+            "reproCommand": "lamx seakeeping tank --brick tfoil_grad_opt.json --stretched --speed 3.5 --wave-amp 0.035 --wave-len 3.2 --nx 64 --ny 32 --nz 24 --steps 800 --frame-every 10 --snapshots-dir snaps",
             "metrics": [
                 {"label": "Speed / waves", "value": "3.50 m/s · A = 35 mm, λ = 3.20 m head seas"},
                 {"label": "Mean Fx / Fz", "value": f"{r_tfoil_sk['result']['mean_fx_n']:.1f} N / {r_tfoil_sk['result']['mean_fz_n']:.1f} N"},
                 {"label": "Mean pitch My", "value": f"{r_tfoil_sk['result']['mean_my_nm']:+.1f} N·m"},
                 {"label": "Mass err / max Co", "value": f"{r_tfoil_sk['result']['mass_conservation_rel_err']*100:.3f}% · Co {r_tfoil_sk['result']['max_co']:.2f}"},
+                {"label": "Frames / duration", "value": f"{t_tfoil_sk['frames']} frames · {t_tfoil_sk['duration_s']:.2f} s"},
                 {"label": "Free surface η", "value": f"{t_tfoil_sk['eta_min_mm']:+.1f} to {t_tfoil_sk['eta_max_mm']:+.1f} mm"},
             ],
             "tableRow": {
@@ -711,12 +713,13 @@ def main() -> None:
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "forces",
             "summary": "Time-stepped 3D stretched two-phase k-ω SST + MYC-PLIC viscous towing tank on the Wigley monohull at U = 1.73 m/s (Fn = 0.36) with free 2-DOF sinkage and trim — the direct viscous CFD counterpart to the HullWave steady case.",
-            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 32 --nz 24 --steps 800 --frame-every 10 --snapshots-dir snaps",
             "metrics": [
                 {"label": "Speed / grid", "value": "1.73 m/s (Fn 0.36) · 72×32×24 stretched"},
                 {"label": "Mean drag Fx", "value": f"{r_wigley_vof['result']['mean_fx_n']:.2f} N"},
                 {"label": "2-DOF squat / pitch", "value": f"{vof_h0:+.1f} mm / {vof_p1:+.2f}°"},
                 {"label": "Mass err / max Co", "value": f"{r_wigley_vof['result']['mass_conservation_rel_err']*100:.4f}% · Co {r_wigley_vof['result']['max_co']:.2f}"},
+                {"label": "Frames / duration", "value": f"{t_wigley_vof['frames']} frames · {t_wigley_vof['duration_s']:.2f} s"},
                 {"label": "Free surface η", "value": f"{t_wigley_vof['eta_min_mm']:+.1f} to {t_wigley_vof['eta_max_mm']:+.1f} mm"},
             ],
             "tableRow": {
@@ -741,14 +744,15 @@ def main() -> None:
             "defaultCamera": {"azimuthDeg": -125, "elevationDeg": 18, "distanceScale": 1.65, "cameraMode": "rest"},
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "attitude",
-            "summary": "Coupled 2-DOF free heave and pitch in monochromatic Stokes head waves (A = 4.5 cm, λ = 2.8 m, U = 1.1 m/s) over 2.40 s on a stretched k-ω SST + MYC-PLIC GPU wave basin. Scrub or click the telemetry plot to jump to peak pitch or bow immersion.",
-            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --wave-amp 0.045 --wave-len 2.8 --nx 64 --ny 28 --nz 24 --steps 480 --frame-every 12 --snapshots-dir snaps",
+            "summary": f"Coupled 2-DOF free heave and pitch in monochromatic Stokes head waves (A = 4.5 cm, λ = 2.8 m, U = 1.1 m/s) over {t_wigley_sk_reg['duration_s']:.1f} s on a stretched k-ω SST + MYC-PLIC GPU wave basin. Scrub or click the telemetry plot to jump to peak pitch or bow immersion.",
+            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --wave-amp 0.045 --wave-len 2.8 --nx 64 --ny 28 --nz 24 --steps 1920 --frame-every 16 --snapshots-dir snaps",
             "metrics": [
                 {"label": "Incident waves", "value": "A = 45 mm, λ = 2.80 m (head seas, U = 1.1 m/s)"},
                 {"label": "Heave range", "value": f"{reg_h0:+.1f} to {reg_h1:+.1f} mm"},
                 {"label": "Pitch range", "value": f"{reg_p0:+.2f}° to {reg_p1:+.2f}°"},
                 {"label": "Mean Fx / Fz", "value": f"{r_wigley_sk_reg['result']['mean_fx_n']:.2f} N / {r_wigley_sk_reg['result']['mean_fz_n']:.1f} N"},
                 {"label": "Mass err / max Co", "value": f"{r_wigley_sk_reg['result']['mass_conservation_rel_err']*100:.3f}% · Co {r_wigley_sk_reg['result']['max_co']:.2f}"},
+                {"label": "Frames / duration", "value": f"{t_wigley_sk_reg['frames']} frames · {t_wigley_sk_reg['duration_s']:.2f} s"},
             ],
             "tableRow": {
                 "geometry": "Wigley monohull (L = 2.50 m)",
@@ -773,13 +777,14 @@ def main() -> None:
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "attitude",
             "summary": "24-component short-crested 3D directional JONSWAP sea (Hs = 9 cm, Tp = 1.4 s, ±20° directional spreading) driving free 2-DOF heave and pitch on the stretched VOF GPU wave basin.",
-            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --hs 0.09 --tp 1.4 --spread-deg 20 --nx 64 --ny 28 --nz 24 --steps 320 --frame-every 8 --snapshots-dir snaps",
+            "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --hs 0.09 --tp 1.4 --spread-deg 20 --nx 64 --ny 28 --nz 24 --steps 1280 --frame-every 16 --snapshots-dir snaps",
             "metrics": [
                 {"label": "Sea state", "value": "JONSWAP Hs = 90 mm, Tp = 1.4 s, ±20° spread"},
                 {"label": "Heave range", "value": f"{irr_h0:+.1f} to {irr_h1:+.1f} mm"},
                 {"label": "Pitch range", "value": f"{irr_p0:+.2f}° to {irr_p1:+.2f}°"},
                 {"label": "Mean Fx / Fz", "value": f"{r_wigley_sk_irreg['result']['mean_fx_n']:.2f} N / {r_wigley_sk_irreg['result']['mean_fz_n']:.1f} N"},
                 {"label": "Mass err / max Co", "value": f"{r_wigley_sk_irreg['result']['mass_conservation_rel_err']*100:.3f}% · Co {r_wigley_sk_irreg['result']['max_co']:.2f}"},
+                {"label": "Frames / duration", "value": f"{t_wigley_sk_irreg['frames']} frames · {t_wigley_sk_irreg['duration_s']:.2f} s"},
             ],
             "tableRow": {
                 "geometry": "Wigley monohull (L = 2.50 m)",
