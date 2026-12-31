@@ -1152,38 +1152,7 @@ pub struct BrickBuffersF64 {
     pub geom2: g2::SdfTwoLevelGeom_lay_F64,
 }
 
-macro_rules! pack_sdf_two_level {
-    ($m:ident, $meta:expr) => {{
-        let m = $meta;
-        let v3 = |a: [f64; 3]| $m::Vec3_F64 {
-            x: a[0],
-            y: a[1],
-            z: a[2],
-        };
-        (
-            $m::SdfTwoLevelDims {
-                nx: m.dims[0] as i32,
-                ny: m.dims[1] as i32,
-                nz: m.dims[2] as i32,
-                blockSize: m.block_size as i32,
-                bdx: m.block_dims[0] as i32,
-                bdy: m.block_dims[1] as i32,
-                bdz: m.block_dims[2] as i32,
-                cnx: m.coarse.dims[0] as i32,
-                cny: m.coarse.dims[1] as i32,
-                cnz: m.coarse.dims[2] as i32,
-                symAxis: m.sym_axis,
-            },
-            $m::SdfTwoLevelGeom_lay_F64 {
-                fineOrigin: v3(m.origin),
-                fineSpacing: v3(m.spacing),
-                coarseOrigin: v3(m.coarse.origin),
-                coarseSpacing: v3(m.coarse.spacing),
-                symValue: m.sym_value,
-            },
-        )
-    }};
-}
+use crate::forward_common::pack_brick_meta_f64;
 
 impl BrickBuffersF64 {
     pub fn from_artifact(rt: &Runtime, brick: &SdfBrickArtifact) -> Result<Self, String> {
@@ -1208,8 +1177,8 @@ impl BrickBuffersF64 {
         let pool = rt.buffer_from_slice(pool_f64).map_err(|e| e.to_string())?;
         let slots = rt.buffer_from_slice(slots_i32).map_err(|e| e.to_string())?;
         let coarse = rt.buffer_from_slice(coarse_f64).map_err(|e| e.to_string())?;
-        let (dims0, geom0) = pack_sdf_two_level!(g0, m);
-        let (dims2, geom2) = pack_sdf_two_level!(g2, m);
+        let (dims0, geom0) = pack_brick_meta_f64!(g0, m);
+        let (dims2, geom2) = pack_brick_meta_f64!(g2, m);
         Ok(Self {
             pool,
             slots,

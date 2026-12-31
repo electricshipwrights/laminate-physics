@@ -17,6 +17,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::seakeeping_gen as sk;
+use crate::tank_common::{
+    SkBrickGpu, SkMgScratch, make_sk_cell, pack_sk_cfg, pack_sk_sea, unpack_sk_volume_field,
+};
 
 #[derive(Clone, Debug)]
 pub enum WaveTankHullKind {
@@ -423,36 +426,7 @@ impl SeakeepingWaveTankSolver {
                     };
                     let nu_t = if is_fluid { 1.0e-5f32 } else { 0.0f32 };
 
-                    init_cells.push(sk::Tuple2 {
-                        _1: sk::Tuple2_2 {
-                            _1: sk::Tuple2_3 {
-                                _1: sk::Complex {
-                                    re: alpha,
-                                    im: nu_t,
-                                },
-                                _2: bc,
-                            },
-                            _2: sk::Complex { re: 10.0, im: 0.0 },
-                        },
-                        _2: sk::Tuple2_4 {
-                            _1: sk::Vec3 { x, y, z },
-                            _2: sk::Tuple2_5 {
-                                _1: sk::Vec3 {
-                                    x: u_x,
-                                    y: 0.0,
-                                    z: 0.0,
-                                },
-                                _2: sk::Tuple2_6 {
-                                    _1: sk::Vec3::default(),
-                                    _2: sk::Vec3 {
-                                        x: 1.0,
-                                        y: 1.0,
-                                        z: 1.0,
-                                    },
-                                },
-                            },
-                        },
-                    });
+                    init_cells.push(make_sk_cell(alpha, nu_t, bc, [x, y, z], [u_x, 0.0, 0.0]));
                 }
             }
         }
@@ -464,110 +438,39 @@ impl SeakeepingWaveTankSolver {
             .alloc_zeroed::<sk::Complex>(n)
             .map_err(|e| e.to_string())?;
 
-        let mg_len = |lvl: u32| -> usize {
-            let mut d = [nx, ny, nz];
-            for _ in 0..lvl {
-                d = [d[0].div_ceil(2), d[1].div_ceil(2), d[2].div_ceil(2)];
-            }
-            d[0] * d[1] * d[2]
-        };
-        let s1 = rt
-            .alloc_zeroed::<i32>(mg_len(1))
-            .map_err(|e| e.to_string())?;
-        let s2 = rt
-            .alloc_zeroed::<i32>(mg_len(2))
-            .map_err(|e| e.to_string())?;
-        let s3 = rt
-            .alloc_zeroed::<i32>(mg_len(3))
-            .map_err(|e| e.to_string())?;
-        let s4 = rt
-            .alloc_zeroed::<i32>(mg_len(4))
-            .map_err(|e| e.to_string())?;
-
-        let brick_bufs = match hull {
+        let mg = SkMgScratch::alloc(rt, [nx, ny, nz])?;
+        let brick_gpu = match hull {
             WaveTankHullKind::Analytic { .. } => None,
-            WaveTankHullKind::Brick(art) => {
-                let pool_v = if art.pool.is_empty() {
-                    vec![0.0f32]
-                } else {
-                    art.pool.clone()
-                };
-                let pool_b = rt.buffer_from_slice(&pool_v).map_err(|e| e.to_string())?;
-                let slots_b = rt
-                    .buffer_from_slice(&art.slots)
-                    .map_err(|e| e.to_string())?;
-                let coarse_b = rt
-                    .buffer_from_slice(&art.coarse)
-                    .map_err(|e| e.to_string())?;
-                let m = &art.meta;
-                let bdims = sk::SdfTwoLevelDims {
-                    nx: m.dims[0] as i32,
-                    ny: m.dims[1] as i32,
-                    nz: m.dims[2] as i32,
-                    blockSize: m.block_size as i32,
-                    bdx: m.block_dims[0] as i32,
-                    bdy: m.block_dims[1] as i32,
-                    bdz: m.block_dims[2] as i32,
-                    cnx: m.coarse.dims[0] as i32,
-                    cny: m.coarse.dims[1] as i32,
-                    cnz: m.coarse.dims[2] as i32,
-                    symAxis: m.sym_axis,
-                };
-                let bgeom = sk::SdfTwoLevelGeom_lay_F32 {
-                    fineOrigin: sk::Vec3 {
-                        x: m.origin[0] as f32,
-                        y: m.origin[1] as f32,
-                        z: m.origin[2] as f32,
-                    },
-                    fineSpacing: sk::Vec3 {
-                        x: m.spacing[0] as f32,
-                        y: m.spacing[1] as f32,
-                        z: m.spacing[2] as f32,
-                    },
-                    coarseOrigin: sk::Vec3 {
-                        x: m.coarse.origin[0] as f32,
-                        y: m.coarse.origin[1] as f32,
-                        z: m.coarse.origin[2] as f32,
-                    },
-                    coarseSpacing: sk::Vec3 {
-                        x: m.coarse.spacing[0] as f32,
-                        y: m.coarse.spacing[1] as f32,
-                        z: m.coarse.spacing[2] as f32,
-                    },
-                    symValue: m.sym_value as f32,
-                };
-                Some((pool_b, slots_b, coarse_b, bdims, bgeom))
-            }
+            WaveTankHullKind::Brick(art) => Some(SkBrickGpu::upload(rt, art)?),
         };
 
-        let (k_wave, kx_w, ky_w, om0_w) =
+        let (kx_w, ky_w, om0_w) =
             if cfg.wave.amp_m.abs() > 1.0e-9 && cfg.wave.wavelength_m > 1.0e-4 {
                 let k = 2.0 * PI / cfg.wave.wavelength_m;
                 let dir = cfg.wave.direction_deg.to_radians();
                 let kx = k * dir.cos();
                 let ky = k * dir.sin();
                 let om0 = (9.81 * k * (k * (water_depth as f64)).tanh()).sqrt();
-                (k, kx as f32, ky as f32, om0 as f32)
+                (kx as f32, ky as f32, om0 as f32)
             } else {
-                (0.0, 0.0, 0.0, 0.0)
+                (0.0, 0.0, 0.0)
             };
-        let _ = k_wave;
 
-        let (ana_l, ana_b, ana_t, ana_f, ana_ch) = match hull {
+        let hull_dims = match hull {
             WaveTankHullKind::Analytic {
                 length_m,
                 beam_m,
                 draft_m,
                 freeboard_m,
                 chine,
-            } => (
+            } => [
                 *length_m as f32,
                 *beam_m as f32,
                 *draft_m as f32,
                 *freeboard_m as f32,
                 *chine as f32,
-            ),
-            WaveTankHullKind::Brick(_) => (3.0, 0.6, 0.2, 0.2, 0.0),
+            ],
+            WaveTankHullKind::Brick(_) => [3.0, 0.6, 0.2, 0.2, 0.0],
         };
 
         let mut cg = cfg.cg0;
@@ -585,141 +488,53 @@ impl SeakeepingWaveTankSolver {
                 let amp_eff = (cfg.wave.amp_m * ramp) as f32;
                 let ome = (om0_w as f64) + (kx_w as f64) * cfg.u_inf;
                 let phase = (ome * t_s) as f32;
-                let (sp, cp) = (0.5 * pitch).sin_cos();
-                sk::Tuple2_9 {
-                    _1: sk::Tuple2_10 {
-                        _1: sk::Tuple2_11 {
-                            _1: sk::Complex {
-                                re: cfg.dt as f32,
-                                im: dx,
-                            },
-                            _2: sk::Tuple2_12 {
-                                _1: sk::Complex {
-                                    re: cfg.u_inf as f32,
-                                    im: 1.0,
-                                },
-                                _2: sk::Complex {
-                                    re: 0.78,
-                                    im: 0.42,
-                                },
-                            },
-                        },
-                        _2: sk::Tuple2_13 {
-                            _1: sk::Tuple2_14 {
-                                _1: sk::Tuple2_15 {
-                                    _1: amp_eff,
-                                    _2: sk::Complex { re: kx_w, im: ky_w },
-                                },
-                                _2: sk::Complex {
-                                    re: om0_w,
-                                    im: phase,
-                                },
-                            },
-                            _2: water_depth,
-                        },
-                    },
-                    _2: sk::Tuple2_16 {
-                        _1: sk::Tuple2_17 {
-                            _1: sk::Tuple2_12 {
-                                _1: sk::Complex {
-                                    re: ana_l,
-                                    im: ana_b,
-                                },
-                                _2: sk::Complex {
-                                    re: ana_t,
-                                    im: ana_f,
-                                },
-                            },
-                            _2: sk::Complex {
-                                re: ana_ch,
-                                im: 0.85 * dx,
-                            },
-                        },
-                        _2: sk::Tuple2_18 {
-                            _1: sk::Tuple2_19 {
-                                _1: sk::Vec3 {
-                                    x: cg_cur[0] as f32,
-                                    y: cg_cur[1] as f32,
-                                    z: cg_cur[2] as f32,
-                                },
-                                _2: sk::Tuple2_12 {
-                                    _1: sk::Complex {
-                                        re: cp as f32,
-                                        im: 0.0,
-                                    },
-                                    _2: sk::Complex {
-                                        re: sp as f32,
-                                        im: 0.0,
-                                    },
-                                },
-                            },
-                            _2: sk::Tuple2_6 {
-                                _1: sk::Vec3 {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    z: vz_cur as f32,
-                                },
-                                _2: sk::Vec3 {
-                                    x: 0.0,
-                                    y: wy_cur as f32,
-                                    z: 0.0,
-                                },
-                            },
-                        },
-                    },
-                }
+                pack_sk_cfg(
+                    cfg.dt as f32,
+                    dx,
+                    cfg.u_inf as f32,
+                    amp_eff,
+                    kx_w,
+                    ky_w,
+                    om0_w,
+                    phase,
+                    water_depth,
+                    hull_dims,
+                    0.85 * dx,
+                    cg_cur,
+                    pitch,
+                    vz_cur,
+                    wy_cur,
+                )
             };
 
-        let irreg_comps = match &cfg.irregular_sea {
-            Some(spec) => Some(synthesize_jonswap_components(spec, water_depth as f64)),
-            None => None,
-        };
+        let irreg_comps = cfg
+            .irregular_sea
+            .as_ref()
+            .map(|spec| synthesize_jonswap_components(spec, water_depth as f64));
         let make_sk_sea = |t_s: f64| -> sk::Tuple2_20 {
-            let Some(comps) = &irreg_comps else {
-                return sk::Tuple2_20::default();
-            };
-            let spec = cfg.irregular_sea.as_ref().unwrap();
-            let ramp = if spec.ramp_s > 1.0e-6 {
-                (t_s / spec.ramp_s).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let mut arr = [sk::Tuple2_14::default(); 32];
-            for (slot, c) in arr.iter_mut().zip(comps.iter()) {
-                let ome = c.omega0 + c.kx * cfg.u_inf;
-                let phase = ome * t_s + c.eps;
-                *slot = sk::Tuple2_14 {
-                    _1: sk::Tuple2_15 {
-                        _1: (c.amp * ramp) as f32,
-                        _2: sk::Complex {
-                            re: c.kx as f32,
-                            im: c.ky as f32,
-                        },
-                    },
-                    _2: sk::Complex {
-                        re: c.omega0 as f32,
-                        im: phase as f32,
-                    },
-                };
-            }
-            sk::Tuple2_20 { _1: 1.0, _2: arr }
+            pack_sk_sea(
+                irreg_comps.as_deref(),
+                cfg.irregular_sea.as_ref(),
+                cfg.u_inf,
+                t_s,
+            )
         };
 
         let cfg0 = make_sk_cfg(0.0, cg, pitch_rad, vz, wy);
-        grid = match &brick_bufs {
+        grid = match &brick_gpu {
             None => self
                 .kernels
                 .sk0_sdf_hull(&grid, dims_tup, cfg0)
                 .map_err(|e| e.to_string())?,
-            Some((pool_b, slots_b, coarse_b, bdims, bgeom)) => self
+            Some(bg) => self
                 .kernels
                 .sk0_sdf_two_level_hull(
                     &grid,
-                    pool_b,
-                    slots_b,
-                    coarse_b,
-                    *bdims,
-                    *bgeom,
+                    &bg.pool,
+                    &bg.slots,
+                    &bg.coarse,
+                    bg.dims,
+                    bg.geom,
                     cfg.demihull_offset as f32,
                     cfg0,
                 )
@@ -762,40 +577,13 @@ impl SeakeepingWaveTankSolver {
         let extract_snapshot =
             |grid_buf: &lam_rt::Buffer<sk::Tuple2>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
                 let cells = grid_buf.to_vec();
-                let mut alpha = Vec::with_capacity(n);
-                let mut nu_t = Vec::with_capacity(n);
-                let mut bc = Vec::with_capacity(n);
-                let mut phi = Vec::with_capacity(n);
-                let mut chi = Vec::with_capacity(n);
-                let mut p_rgh = Vec::with_capacity(n);
-                let mut velocity = Vec::with_capacity(n);
-                for c in &cells {
-                    alpha.push(c._1._1._1.re);
-                    nu_t.push(c._1._1._1.im);
-                    bc.push(c._1._1._2);
-                    phi.push(c._1._2.re);
-                    chi.push(c._1._2.im);
-                    p_rgh.push(c._2._2._2._1.x);
-                    velocity.push([c._2._2._1.x, c._2._2._1.y, c._2._2._1.z]);
-                }
-                let mut scalars = BTreeMap::new();
-                scalars.insert("alpha".to_string(), alpha);
-                scalars.insert("p_rgh".to_string(), p_rgh);
-                scalars.insert("nu_t".to_string(), nu_t);
-                scalars.insert("phi".to_string(), phi);
-                scalars.insert("chi".to_string(), chi);
-                scalars.insert("bc".to_string(), bc);
-                let mut vectors = BTreeMap::new();
-                vectors.insert("velocity".to_string(), velocity);
-                let mut vf = VolumeFieldArtifact {
-                    name: "seakeeping_wave_tank".to_string(),
-                    xs: xs_axis.clone(),
-                    ys: ys_axis.clone(),
-                    zs: zs_axis.clone(),
-                    scalars,
-                    vectors,
-                };
-                vf.compute_derived_velocity_fields();
+                let vf = unpack_sk_volume_field(
+                    "seakeeping_wave_tank",
+                    xs_axis.clone(),
+                    ys_axis.clone(),
+                    zs_axis.clone(),
+                    cells.iter(),
+                );
                 let wf = vf.extract_wave_field(0.0, false)?;
                 Ok((vf, wf))
             };
@@ -845,7 +633,9 @@ impl SeakeepingWaveTankSolver {
                     .map_err(|e| e.to_string())?
             } else {
                 self.kernels
-                    .sk4_prgh_mg(&g3, dims_tup, sk_cfg, sk_sea, &s1, &s2, &s3, &s4)
+                    .sk4_prgh_mg(
+                        &g3, dims_tup, sk_cfg, sk_sea, &mg.s1, &mg.s2, &mg.s3, &mg.s4,
+                    )
                     .map_err(|e| e.to_string())?
             };
             grid = self
@@ -891,20 +681,20 @@ impl SeakeepingWaveTankSolver {
                 pitch_rad = (pitch_rad + wy * cfg.dt).clamp(-0.35, 0.35);
                 if step_idx < n_steps || capture_field || frame_every > 0 {
                     let next_cfg = make_sk_cfg(t_s, cg, pitch_rad, vz, wy);
-                    grid = match &brick_bufs {
+                    grid = match &brick_gpu {
                         None => self
                             .kernels
                             .sk0_sdf_hull(&grid, dims_tup, next_cfg)
                             .map_err(|e| e.to_string())?,
-                        Some((pool_b, slots_b, coarse_b, bdims, bgeom)) => self
+                        Some(bg) => self
                             .kernels
                             .sk0_sdf_two_level_hull(
                                 &grid,
-                                pool_b,
-                                slots_b,
-                                coarse_b,
-                                *bdims,
-                                *bgeom,
+                                &bg.pool,
+                                &bg.slots,
+                                &bg.coarse,
+                                bg.dims,
+                                bg.geom,
                                 cfg.demihull_offset as f32,
                                 next_cfg,
                             )

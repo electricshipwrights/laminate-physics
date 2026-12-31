@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::foil_sdf::{
-    SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, far_away_hull_brick,
-    fold_point, pack_interfoam_foils,
+    SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, define_upload_brick,
+    far_away_hull_brick, pack_interfoam_foils,
 };
 use crate::interfoam_gen as ifg;
 
@@ -1149,298 +1149,78 @@ impl InterfoamSolver {
                     .to_string(),
             );
         }
-        if cfg.stretched {
-            return self.run_sdf_towing_tank_stretched_impl(
-                body,
-                cfg,
-                capture_field,
-                frame_every,
-                on_frame,
-            );
-        }
         let rt = self.runtime();
-        let [nx, ny, nz] = cfg.dims;
-        let n_cells = nx * ny * nz;
-        let dims_raw = pack_dims(cfg.dims);
-        let closed_submerged =
-            matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cfg.cavitation.is_some();
-        let c_alpha = if matches!(cfg.vof_scheme, InterfoamVofScheme::CoupledMules) {
-            0.65
-        } else {
-            1.0
-        };
-        let if_cfg = pack_if_cfg(cfg.dt, cfg.dx, cfg.u_inf, c_alpha, 0.78, 0.58);
-        let mg = MgScratch::alloc(rt, cfg.dims)?;
-
-        let sp_in = (nx / 10).clamp(2, 10);
-        let sp_out = (nx / 7).clamp(3, 14);
-        let mut init_cells = Vec::with_capacity(n_cells);
-        for ix in 0..nx {
-            let sp = if ix < sp_in {
-                (((sp_in - ix) as f64) / (sp_in as f64)).powi(2) * 0.65
-            } else if ix >= nx.saturating_sub(sp_out) {
-                (((ix - (nx - sp_out) + 1) as f64) / (sp_out as f64)).powi(2) * 0.65
-            } else {
-                0.0
-            };
-            for iy in 0..ny {
-                let y_wall = ny >= 3 && (iy == 0 || iy == ny - 1);
-                for iz in 0..nz {
-                    let z = cfg.grid_origin[2] + ((iz as f64) + 0.5) * cfg.dx;
-                    let gz = GRAV * (z - cfg.z_ref);
-                    let bc = if iz == 0 || y_wall {
-                        -1.0
-                    } else if iz == nz - 1 && !closed_submerged {
-                        -2.0
-                    } else if iz == nz - 1 {
-                        -1.0
-                    } else {
-                        sp
-                    };
-                    let is_fl = bc > -0.5;
-                    let is_atm = bc < -1.75;
-                    let alpha = if !is_fl {
-                        0.0
-                    } else if closed_submerged {
-                        1.0
-                    } else {
-                        ((cfg.z_ref - z) / cfg.dx + 0.5).clamp(0.0, 1.0)
-                    };
-                    let u0 = if is_fl || is_atm { cfg.u_inf } else { 0.0 };
-                    let nu_t = if is_fl { 1.0e-5 } else { 0.0 };
-                    init_cells.push(make_sdf_cell(
-                        alpha,
-                        nu_t,
-                        gz,
-                        bc,
-                        10.0,
-                        0.0,
-                        [u0, 0.0, 0.0],
-                        0.0,
-                        [1.0, 1.0, 1.0],
-                    ));
-                }
-            }
-        }
-
-        let base_grid = rt.buffer_from_slice(&init_cells).map_err(|e| e.to_string())?;
-        let mut grid = self.bake_uniform_sdf_geom(&base_grid, body, cfg.dims, cfg.grid_origin, cfg.dx, &cfg.pose)?;
-        grid = zero_solid_vel_uniform(rt, &grid)?;
-
-        // Measure exact calm-water hydrostatic buoyancy at rest (`u = 0`).
-        let rest_grid = zero_all_vel_uniform(rt, &grid)?;
-        let f_rest = self.read_sdf_forces(&rest_grid, dims_raw, if_cfg)?;
-
-        let f0 = self.read_sdf_forces(&grid, dims_raw, if_cfg)?;
-        let c0 = self.read_sdf_cfl(&grid, dims_raw, if_cfg)?;
-        let mut kw: Buffer<ifg::Complex> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
-
-        let mut cols = alloc_towing_cols();
-        push_towing_row(&mut cols, 0, cfg.dt, f0, c0, f_rest.fz_n);
-
-        let stride = cfg.diag_every.max(1);
-        let mut f_last = f0;
-        let mut max_co = c0.max_courant;
-        let mut vel_clips = c0.vel_clip_hits;
-        let mut vof_clips = c0.vof_clip_hits;
-
-        let xs_axis: Vec<f64> = (0..nx)
-            .map(|i| cfg.grid_origin[0] + ((i as f64) + 0.5) * cfg.dx)
-            .collect();
-        let ys_axis: Vec<f64> = (0..ny)
-            .map(|j| cfg.grid_origin[1] + ((j as f64) + 0.5) * cfg.dx)
-            .collect();
-        let zs_axis: Vec<f64> = (0..nz)
-            .map(|k| cfg.grid_origin[2] + ((k as f64) + 0.5) * cfg.dx)
-            .collect();
-        let extract_field = |g: &Buffer<ifg::Tuple2_7>| -> VolumeFieldArtifact {
-            let mut vf = unpack_sdf_volume_field(
-                "interfoam_sdf_towing_tank",
-                xs_axis.clone(),
-                ys_axis.clone(),
-                zs_axis.clone(),
-                &g.to_vec(),
-                cfg.cavitation.is_some(),
-            );
-            vf.compute_derived_velocity_fields();
-            vf
-        };
-
-        let mut last_captured_field: Option<VolumeFieldArtifact> = None;
-        if frame_every > 0 && cfg.steps == 0 {
-            let vf = extract_field(&grid);
-            let wf = if closed_submerged {
-                None
-            } else {
-                vf.extract_wave_field(cfg.z_ref, false).ok()
-            };
-            if capture_field {
-                last_captured_field = Some(vf.clone());
-            }
-            on_frame(InterfoamFrameSnapshot {
-                step: 0,
-                t_s: 0.0,
-                z_ref: cfg.z_ref,
-                field: vf,
-                wave: wf,
-            })?;
-        }
-
-        for step in 1..=cfg.steps {
-            self.step_uniform_sdf(
-                &mut grid,
-                &mut kw,
-                dims_raw,
-                if_cfg,
-                &mg,
-                cfg.turbulence,
-                cfg.pressure_solver,
-                cfg.vof_scheme,
-                cfg.cavitation.as_ref().map(|c| c.to_raw(cfg.u_inf)),
+        let [nx0, ny0, nz0] = cfg.dims;
+        let stretched_geom = if cfg.stretched {
+            let lx = (nx0 as f64) * cfg.dx;
+            let ly = (ny0 as f64) * cfg.dx;
+            let lz = (nz0 as f64) * cfg.dx;
+            let [x0, y0, z0] = cfg.grid_origin;
+            let (cx, wx) = make_stretched_axis(
+                nx0,
+                x0 + 0.25 * lx,
+                x0 + 0.70 * lx,
+                cfg.dx,
+                x0 - 0.35 * lx,
+                x0 + 1.55 * lx,
+                None,
+                1.14,
+                None,
             )?;
-            if step % stride == 0 || step == cfg.steps {
-                f_last = self.read_sdf_forces(&grid, dims_raw, if_cfg)?;
-                let cd = self.read_sdf_cfl(&grid, dims_raw, if_cfg)?;
-                max_co = max_co.max(cd.max_courant);
-                vel_clips += cd.vel_clip_hits;
-                vof_clips += cd.vof_clip_hits;
-                push_towing_row(&mut cols, step, cfg.dt, f_last, cd, f_rest.fz_n);
-            }
-            if frame_every > 0 && (step % frame_every == 0 || step == cfg.steps) {
-                let vf = extract_field(&grid);
-                let wf = if closed_submerged {
-                    None
-                } else {
-                    vf.extract_wave_field(cfg.z_ref, false).ok()
-                };
-                if capture_field && step == cfg.steps {
-                    last_captured_field = Some(vf.clone());
-                }
-                on_frame(InterfoamFrameSnapshot {
-                    step,
-                    t_s: (step as f64) * cfg.dt,
-                    z_ref: cfg.z_ref,
-                    field: vf,
-                    wave: wf,
-                })?;
-            }
-        }
-
-        let summary = InterfoamRolloutSummary {
-            backend: rt.backend().to_string(),
-            device_name: rt.device_name().to_string(),
-            dims: cfg.dims,
-            stretched: false,
-            steps: cfg.steps,
-            dt_s: cfg.dt,
-            dx_ref_m: cfg.dx,
-            initial_water_vol_m3: f0.water_vol_m3,
-            final_water_vol_m3: f_last.water_vol_m3,
-            vol_drift_pct: 100.0 * (f_last.water_vol_m3 - f0.water_vol_m3).abs()
-                / f0.water_vol_m3.max(1.0e-12),
-            hydrostatic_fz_n: f_rest.fz_n,
-            final_fx_n: f_last.fx_n,
-            final_fz_n: f_last.fz_n,
-            dynamic_lift_n: f_last.fz_n - f_rest.fz_n,
-            final_ke_j: f_last.kinetic_energy_j,
-            final_px_kg_mps: f_last.px_kg_mps,
-            final_pz_kg_mps: f_last.pz_kg_mps,
-            max_courant: max_co,
-            vel_clip_hits: vel_clips,
-            vof_clip_hits: vof_clips,
-        };
-        let table = make_towing_table("interfoam_sdf_towing_tank", cols, &summary);
-        let field = if capture_field {
-            Some(match last_captured_field {
-                Some(vf) => vf,
-                None => extract_field(&grid),
-            })
+            let (cy, wy) = if y0 >= -1.5 * cfg.dx {
+                // Ceiling-mounted `y = 0` water-tunnel tank (e.g. `amc-naca0009` with `grid_origin[1] = -dx`,
+                // `cap_min = false`): keep interior fluid strictly in `y > 0` with 1 ghost wall cell at `iy = 0`.
+                let y_lo = (y0 + cfg.dx).max(0.0);
+                let y_hi = (y_lo + 1.35 * ly).max(y_lo + 4.0 * cfg.dx);
+                let fine_hi = (y_lo + 0.70 * ly).clamp(y_lo + cfg.dx, y_hi);
+                let n_hi = (ny0.saturating_sub(2) / 3).max(2);
+                make_wall_bounded_stretched_axis(
+                    y_lo,
+                    y_hi,
+                    y_lo,
+                    fine_hi,
+                    cfg.dx,
+                    0,
+                    n_hi,
+                    1.14,
+                    Some(y_lo),
+                )?
+            } else {
+                make_stretched_axis(
+                    ny0,
+                    y0 + 0.30 * ly,
+                    y0 + 0.70 * ly,
+                    cfg.dx,
+                    y0 - 0.35 * ly,
+                    y0 + 1.35 * ly,
+                    None,
+                    1.14,
+                    Some(0.0),
+                )?
+            };
+            let (cz, wz) = make_stretched_axis(
+                nz0,
+                cfg.z_ref - 0.30 * lz,
+                cfg.z_ref + 0.15 * lz,
+                cfg.dx,
+                z0 - 0.25 * lz,
+                z0 + 1.25 * lz,
+                None,
+                1.12,
+                Some(cfg.z_ref),
+            )?;
+            Some(StretchedGrid3D { cx, wx, cy, wy, cz, wz })
         } else {
             None
         };
-        Ok((summary, table, field))
-    }
 
-    fn run_sdf_towing_tank_stretched_impl<F>(
-        &self,
-        body: &InterfoamBodyKind,
-        cfg: &SdfTowingTankConfig,
-        capture_field: bool,
-        frame_every: usize,
-        on_frame: &mut F,
-    ) -> Result<(InterfoamRolloutSummary, TableArtifact, Option<VolumeFieldArtifact>), String>
-    where
-        F: FnMut(InterfoamFrameSnapshot) -> Result<(), String>,
-    {
-        let rt = self.runtime();
-        let [nx, ny, nz] = cfg.dims;
-        let lx = (nx as f64) * cfg.dx;
-        let ly = (ny as f64) * cfg.dx;
-        let lz = (nz as f64) * cfg.dx;
-        let x0 = cfg.grid_origin[0];
-        let y0 = cfg.grid_origin[1];
-        let z0 = cfg.grid_origin[2];
-
-        // Stretch outer margins beyond the fine near-body box (`r > 1.0`) for larger far-field
-        // sponge / clearance budgets at the same `[nx, ny, nz]` cell count.
-        let (cx, wx) = make_stretched_axis(
-            nx,
-            x0 + 0.25 * lx,
-            x0 + 0.70 * lx,
-            cfg.dx,
-            x0 - 0.35 * lx,
-            x0 + 1.55 * lx,
-            None,
-            1.14,
-            None,
-        )?;
-        let (cy, wy) = if y0 >= -1.5 * cfg.dx {
-            // Ceiling-mounted `y = 0` water-tunnel tank (e.g. `amc-naca0009` with `grid_origin[1] = -dx`,
-            // `cap_min = false`): keep interior fluid strictly in `y > 0` with 1 ghost wall cell at `iy = 0`.
-            let y_lo = (y0 + cfg.dx).max(0.0);
-            let y_hi = (y_lo + 1.35 * ly).max(y_lo + 4.0 * cfg.dx);
-            let fine_hi = (y_lo + 0.70 * ly).clamp(y_lo + cfg.dx, y_hi);
-            let n_hi = (ny.saturating_sub(2) / 3).max(2);
-            make_wall_bounded_stretched_axis(
-                y_lo,
-                y_hi,
-                y_lo,
-                fine_hi,
-                cfg.dx,
-                0,
-                n_hi,
-                1.14,
-                Some(y_lo),
-            )?
-        } else {
-            make_stretched_axis(
-                ny,
-                y0 + 0.30 * ly,
-                y0 + 0.70 * ly,
-                cfg.dx,
-                y0 - 0.35 * ly,
-                y0 + 1.35 * ly,
-                None,
-                1.14,
-                Some(0.0),
-            )?
-        };
-        let (cz, wz) = make_stretched_axis(
-            nz,
-            cfg.z_ref - 0.30 * lz,
-            cfg.z_ref + 0.15 * lz,
-            cfg.dx,
-            z0 - 0.25 * lz,
-            z0 + 1.25 * lz,
-            None,
-            1.12,
-            Some(cfg.z_ref),
-        )?;
-        let sgrid_geom = StretchedGrid3D { cx, wx, cy, wy, cz, wz };
-        let dims = sgrid_geom.dims();
-        let n_cells = dims[0] * dims[1] * dims[2];
+        let dims = stretched_geom.as_ref().map_or(cfg.dims, StretchedGrid3D::dims);
+        let [nx, ny, nz] = dims;
+        let n_cells = nx * ny * nz;
         let dims_raw = pack_dims(dims);
-        let dx_ref = sgrid_geom.min_width();
+        let dx_ref = stretched_geom.as_ref().map_or(cfg.dx, StretchedGrid3D::min_width);
+        let closed_submerged =
+            matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cfg.cavitation.is_some();
         let c_alpha = if matches!(cfg.vof_scheme, InterfoamVofScheme::CoupledMules) {
             0.65
         } else {
@@ -1449,73 +1229,92 @@ impl InterfoamSolver {
         let if_cfg = pack_if_cfg(cfg.dt, dx_ref, cfg.u_inf, c_alpha, 0.78, 0.58);
         let mg = MgScratch::alloc(rt, dims)?;
 
-        let sp_in = (dims[0] / 10).clamp(2, 10);
-        let sp_out = (dims[0] / 7).clamp(3, 14);
-        let mut init_cells = Vec::with_capacity(n_cells);
-        for ix in 0..dims[0] {
-            let sp = if ix < sp_in {
-                (((sp_in - ix) as f64) / (sp_in as f64)).powi(2) * 0.65
-            } else if ix >= dims[0].saturating_sub(sp_out) {
-                (((ix - (dims[0] - sp_out) + 1) as f64) / (sp_out as f64)).powi(2) * 0.65
-            } else {
-                0.0
-            };
-            for iy in 0..dims[1] {
-                let y_wall = dims[1] >= 3 && (iy == 0 || iy == dims[1] - 1);
-                for iz in 0..dims[2] {
-                    let z = sgrid_geom.cz[iz];
-                    let dz = sgrid_geom.wz[iz];
-                    let gz = GRAV * (z - cfg.z_ref);
-                    let bc = if iz == 0 || y_wall {
-                        -1.0
-                    } else if iz == dims[2] - 1
-                        && !matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
-                    {
-                        -2.0
-                    } else if iz == dims[2] - 1 {
-                        -1.0
-                    } else {
-                        sp
-                    };
-                    let is_fl = bc > -0.5;
-                    let is_atm = bc < -1.75;
-                    let alpha = if !is_fl {
-                        0.0
-                    } else if matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) {
-                        1.0
-                    } else {
-                        ((cfg.z_ref - z) / dz.max(1.0e-6) + 0.5).clamp(0.0, 1.0)
-                    };
-                    let u0 = if is_fl || is_atm { cfg.u_inf } else { 0.0 };
-                    let nu_t = if is_fl { 1.0e-5 } else { 0.0 };
-                    init_cells.push(ifg::Tuple2_11 {
-                        _1: make_sdf_cell(
-                            alpha,
-                            nu_t,
-                            gz,
-                            bc,
-                            10.0,
-                            0.0,
-                            [u0, 0.0, 0.0],
-                            0.0,
-                            [1.0, 1.0, 1.0],
-                        ),
-                        _2: ifg::Vec3 {
-                            x: sgrid_geom.wx[ix] as f32,
-                            y: sgrid_geom.wy[iy] as f32,
-                            z: dz as f32,
-                        },
-                    });
-                }
-            }
-        }
+        let (xs_axis, ys_axis, zs_axis) = match &stretched_geom {
+            Some(sg) => (sg.cx.clone(), sg.cy.clone(), sg.cz.clone()),
+            None => (
+                (0..nx).map(|i| cfg.grid_origin[0] + ((i as f64) + 0.5) * cfg.dx).collect(),
+                (0..ny).map(|j| cfg.grid_origin[1] + ((j as f64) + 0.5) * cfg.dx).collect(),
+                (0..nz).map(|k| cfg.grid_origin[2] + ((k as f64) + 0.5) * cfg.dx).collect(),
+            ),
+        };
 
-        let mut grid = self.bake_stretched_sdf_geom(&init_cells, &sgrid_geom, 0.0, body, &cfg.pose)?;
-        grid = zero_solid_vel_stretched(rt, &grid)?;
-        let rest_grid = zero_all_vel_stretched(rt, &grid)?;
-        let f_rest = self.read_stretched_forces(&rest_grid, dims_raw, if_cfg)?;
-        let f0 = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
-        let c0 = compute_stretched_cfl(&grid, cfg.dt);
+        let sp_in = (nx / 10).clamp(2, 10);
+        let sp_out = (nx / 7).clamp(3, 14);
+        let cell_at = |ix: usize, iy: usize, iz: usize| -> ifg::Tuple2_7 {
+            let sp = sponge_weight_x(ix, nx, sp_in, sp_out);
+            let y_wall = ny >= 3 && (iy == 0 || iy == ny - 1);
+            let z = zs_axis[iz];
+            let dz = stretched_geom.as_ref().map_or(cfg.dx, |sg| sg.wz[iz]);
+            let gz = GRAV * (z - cfg.z_ref);
+            let bc = if iz == 0 || y_wall {
+                -1.0
+            } else if iz == nz - 1 && !closed_submerged {
+                -2.0
+            } else if iz == nz - 1 {
+                -1.0
+            } else {
+                sp
+            };
+            let is_fl = bc > -0.5;
+            let is_atm = bc < -1.75;
+            let alpha = if !is_fl {
+                0.0
+            } else if closed_submerged {
+                1.0
+            } else {
+                ((cfg.z_ref - z) / dz.max(1.0e-6) + 0.5).clamp(0.0, 1.0)
+            };
+            let u0 = if is_fl || is_atm { cfg.u_inf } else { 0.0 };
+            let nu_t = if is_fl { 1.0e-5 } else { 0.0 };
+            make_sdf_cell(alpha, nu_t, gz, bc, 10.0, 0.0, [u0, 0.0, 0.0], 0.0, [1.0, 1.0, 1.0])
+        };
+
+        let mut grid = match &stretched_geom {
+            Some(sg) => {
+                let mut init_cells = Vec::with_capacity(n_cells);
+                for ix in 0..nx {
+                    for iy in 0..ny {
+                        for iz in 0..nz {
+                            init_cells.push(ifg::Tuple2_11 {
+                                _1: cell_at(ix, iy, iz),
+                                _2: ifg::Vec3 {
+                                    x: sg.wx[ix] as f32,
+                                    y: sg.wy[iy] as f32,
+                                    z: sg.wz[iz] as f32,
+                                },
+                            });
+                        }
+                    }
+                }
+                SdfGridBuf::Stretched(self.bake_stretched_sdf_geom(&init_cells, sg, 0.0, body, &cfg.pose)?)
+            }
+            None => {
+                let mut init_cells = Vec::with_capacity(n_cells);
+                for ix in 0..nx {
+                    for iy in 0..ny {
+                        for iz in 0..nz {
+                            init_cells.push(cell_at(ix, iy, iz));
+                        }
+                    }
+                }
+                let base_grid = rt.buffer_from_slice(&init_cells).map_err(|e| e.to_string())?;
+                SdfGridBuf::Uniform(self.bake_uniform_sdf_geom(
+                    &base_grid,
+                    body,
+                    dims,
+                    cfg.grid_origin,
+                    cfg.dx,
+                    &cfg.pose,
+                )?)
+            }
+        };
+        grid = grid.zero_solid_vel(rt)?;
+
+        // Measure exact calm-water hydrostatic buoyancy at rest (`u = 0`).
+        let rest_grid = grid.zero_all_vel(rt)?;
+        let f_rest = self.read_sdf_grid_forces(&rest_grid, dims_raw, if_cfg)?;
+        let f0 = self.read_sdf_grid_forces(&grid, dims_raw, if_cfg)?;
+        let c0 = self.read_sdf_grid_cfl(&grid, dims_raw, if_cfg, cfg.dt)?;
         let mut kw: Buffer<ifg::Complex> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
 
         let mut cols = alloc_towing_cols();
@@ -1526,43 +1325,50 @@ impl InterfoamSolver {
         let mut max_co = c0.max_courant;
         let mut vel_clips = c0.vel_clip_hits;
         let mut vof_clips = c0.vof_clip_hits;
-        let closed_submerged = matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
-        let extract_field = |g: &Buffer<ifg::Tuple2_11>| -> VolumeFieldArtifact {
-            let cells: Vec<ifg::Tuple2_7> = g.to_vec().into_iter().map(|sc| sc._1).collect();
-            let mut vf = unpack_sdf_volume_field(
-                "interfoam_sdf_stretched_towing_tank",
-                sgrid_geom.cx.clone(),
-                sgrid_geom.cy.clone(),
-                sgrid_geom.cz.clone(),
-                &cells,
-                false,
+        let label = if cfg.stretched {
+            "interfoam_sdf_stretched_towing_tank"
+        } else {
+            "interfoam_sdf_towing_tank"
+        };
+        let extract_field = |g: &SdfGridBuf| -> VolumeFieldArtifact {
+            let mut vf = g.unpack_volume_field(
+                label,
+                xs_axis.clone(),
+                ys_axis.clone(),
+                zs_axis.clone(),
+                cfg.cavitation.is_some(),
             );
             vf.compute_derived_velocity_fields();
             vf
         };
 
         let mut last_captured_field: Option<VolumeFieldArtifact> = None;
-        if frame_every > 0 && cfg.steps == 0 {
-            let vf = extract_field(&grid);
+        let mut emit_frame = |step: usize, g: &SdfGridBuf| -> Result<(), String> {
+            let vf = extract_field(g);
             let wf = if closed_submerged {
                 None
             } else {
                 vf.extract_wave_field(cfg.z_ref, false).ok()
             };
-            if capture_field {
+            if capture_field && step == cfg.steps {
                 last_captured_field = Some(vf.clone());
             }
             on_frame(InterfoamFrameSnapshot {
-                step: 0,
-                t_s: 0.0,
+                step,
+                t_s: (step as f64) * cfg.dt,
                 z_ref: cfg.z_ref,
                 field: vf,
                 wave: wf,
-            })?;
+            })
+        };
+
+        if frame_every > 0 && cfg.steps == 0 {
+            emit_frame(0, &grid)?;
         }
 
+        let cav_raw = cfg.cavitation.as_ref().map(|c| c.to_raw(cfg.u_inf));
         for step in 1..=cfg.steps {
-            self.step_stretched_sdf(
+            self.step_sdf_grid(
                 &mut grid,
                 &mut kw,
                 dims_raw,
@@ -1571,32 +1377,18 @@ impl InterfoamSolver {
                 cfg.turbulence,
                 cfg.pressure_solver,
                 cfg.vof_scheme,
+                cav_raw,
             )?;
             if step % stride == 0 || step == cfg.steps {
-                f_last = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
-                let cd = compute_stretched_cfl(&grid, cfg.dt);
+                f_last = self.read_sdf_grid_forces(&grid, dims_raw, if_cfg)?;
+                let cd = self.read_sdf_grid_cfl(&grid, dims_raw, if_cfg, cfg.dt)?;
                 max_co = max_co.max(cd.max_courant);
                 vel_clips += cd.vel_clip_hits;
                 vof_clips += cd.vof_clip_hits;
                 push_towing_row(&mut cols, step, cfg.dt, f_last, cd, f_rest.fz_n);
             }
             if frame_every > 0 && (step % frame_every == 0 || step == cfg.steps) {
-                let vf = extract_field(&grid);
-                let wf = if closed_submerged {
-                    None
-                } else {
-                    vf.extract_wave_field(cfg.z_ref, false).ok()
-                };
-                if capture_field && step == cfg.steps {
-                    last_captured_field = Some(vf.clone());
-                }
-                on_frame(InterfoamFrameSnapshot {
-                    step,
-                    t_s: (step as f64) * cfg.dt,
-                    z_ref: cfg.z_ref,
-                    field: vf,
-                    wave: wf,
-                })?;
+                emit_frame(step, &grid)?;
             }
         }
 
@@ -1604,7 +1396,7 @@ impl InterfoamSolver {
             backend: rt.backend().to_string(),
             device_name: rt.device_name().to_string(),
             dims,
-            stretched: true,
+            stretched: cfg.stretched,
             steps: cfg.steps,
             dt_s: cfg.dt,
             dx_ref_m: dx_ref,
@@ -1623,7 +1415,7 @@ impl InterfoamSolver {
             vel_clip_hits: vel_clips,
             vof_clip_hits: vof_clips,
         };
-        let table = make_towing_table("interfoam_sdf_stretched_towing_tank", cols, &summary);
+        let table = make_towing_table(label, cols, &summary);
         let field = if capture_field {
             Some(match last_captured_field {
                 Some(vf) => vf,
@@ -1712,10 +1504,17 @@ impl InterfoamSolver {
         let z_half = (3.3 * c_mean).max(0.30);
 
         let mut points = Vec::with_capacity(cfg.alphas_deg.len());
-        let final_dims: [usize; 3];
-        let n_steps_used: usize;
-
-        if cfg.stretched {
+        enum PolarGridSetup {
+            Stretched {
+                sgrid: StretchedGrid3D,
+                base_cells: Vec<ifg::Tuple2_11>,
+            },
+            Uniform {
+                base_grid: Buffer<ifg::Tuple2_7>,
+                dx: f64,
+            },
+        }
+        let (final_dims, dt, sp_in, sp_out, stretched_opt) = if cfg.stretched {
             let dx_fine = 1.6 * dz_fine;
             let dy_fine = (ref_foil.span() / (0.75 * c_cells).max(6.0)).max(dz_fine);
             let n_x_fine = ((1.25 * c_root) / dx_fine).ceil() as usize;
@@ -1754,130 +1553,9 @@ impl InterfoamSolver {
                 1.15,
                 Some(0.0),
             )?;
-            let sgrid = StretchedGrid3D {
-                cx,
-                wx,
-                cy,
-                wy,
-                cz: cz0,
-                wz,
-            };
-            final_dims = sgrid.dims();
-            let [nx, ny, nz] = final_dims;
-            let n_cells = nx * ny * nz;
-            let dt = 0.35 * dx_fine / u_inf;
-            let n_steps = cfg.steps_override.unwrap_or_else(|| {
-                ((cfg.transits.max(0.5) * c_root) / (u_inf * dt)).round() as usize
-            }).max(1);
-            n_steps_used = n_steps;
-
-            let dims_raw = pack_dims(final_dims);
-            let if_cfg = pack_if_cfg(dt, dz_fine, u_inf, 0.0, 0.78, 0.58);
-            let mg = MgScratch::alloc(rt, final_dims)?;
-
-            let sp_in = 8.min(nx / 4).max(2);
-            let sp_out = 10.min(nx / 4).max(2);
-            let mut base_cells = Vec::with_capacity(n_cells);
-            for ix in 0..nx {
-                let sp = if ix < sp_in {
-                    (((sp_in - ix) as f64) / (sp_in as f64)).powi(2) * 0.65
-                } else if ix >= nx - sp_out {
-                    (((ix - (nx - sp_out) + 1) as f64) / (sp_out as f64)).powi(2) * 0.65
-                } else {
-                    0.0
-                };
-                for iy in 0..ny {
-                    for iz in 0..nz {
-                        let bc = if iy == 0 || iy == ny - 1 || iz == 0 || iz == nz - 1 {
-                            -1.0
-                        } else {
-                            sp
-                        };
-                        let fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                        base_cells.push(ifg::Tuple2_11 {
-                            _1: make_sdf_cell(
-                                fl,
-                                1.0e-5 * fl,
-                                -1.0e-3,
-                                bc,
-                                10.0,
-                                0.0,
-                                [u_inf * fl, 0.0, 0.0],
-                                0.0,
-                                [1.0, 1.0, 1.0],
-                            ),
-                            _2: ifg::Vec3 {
-                                x: sgrid.wx[ix] as f32,
-                                y: sgrid.wy[iy] as f32,
-                                z: sgrid.wz[iz] as f32,
-                            },
-                        });
-                    }
-                }
-            }
-
-            for &alpha in &cfg.alphas_deg {
-                let foil = foil_for_alpha(alpha)?;
-                let body = InterfoamBodyKind::Craft {
-                    brick: None,
-                    foils: vec![foil],
-                };
-                let mut cl_sum = 0.0;
-                let mut cd_sum = 0.0;
-                let mut cdv_sum = 0.0;
-                let mut cm_sum = 0.0;
-
-                for &z_off in z_offsets {
-                    let z_shift = z_off * dz_fine;
-                    let mut grid = self.bake_stretched_sdf_geom(
-                        &base_cells,
-                        &sgrid,
-                        z_shift,
-                        &body,
-                        &SdfPoseSpec::default(),
-                    )?;
-                    grid = zero_solid_vel_stretched(rt, &grid)?;
-                    let mut kw: Buffer<ifg::Complex> =
-                        rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
-                    for _ in 0..n_steps {
-                        self.step_stretched_sdf(
-                            &mut grid,
-                            &mut kw,
-                            dims_raw,
-                            if_cfg,
-                            &mg,
-                            cfg.turbulence,
-                            InterfoamPressureSolver::Mg5,
-                            InterfoamVofScheme::SinglePhaseFrozen,
-                        )?;
-                    }
-                    let fd = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
-                    let cz_shifted: Vec<f64> = sgrid.cz.iter().map(|&z| z + z_shift).collect();
-                    let (my, fx_v, _fz_v) = self.eval_stretched_pressure_moment_y(
-                        &grid,
-                        final_dims,
-                        dims_raw,
-                        if_cfg,
-                        &sgrid.cx,
-                        &cz_shifted,
-                    )?;
-                    cl_sum += fd.fz_n / q_s;
-                    cd_sum += fd.fx_n / q_s;
-                    cdv_sum += fx_v / q_s;
-                    cm_sum += my / (q_s * c_mean);
-                }
-
-                let inv_n = 1.0 / (z_offsets.len() as f64);
-                points.push(build_polar_point(
-                    alpha,
-                    cl_sum * inv_n,
-                    cd_sum * inv_n,
-                    cdv_sum * inv_n,
-                    cm_sum * inv_n,
-                    disk_dcd,
-                    efd_slice,
-                ));
-            }
+            let sgrid = StretchedGrid3D { cx, wx, cy, wy, cz: cz0, wz };
+            let dims = sgrid.dims();
+            (dims, 0.35 * dx_fine / u_inf, 8.min(dims[0] / 4).max(2), 10.min(dims[0] / 4).max(2), Some(sgrid))
         } else {
             let dx = dz_fine;
             let nx = (((4.5 * c_root / dx).round() as usize).max(20)).div_ceil(4) * 4;
@@ -1886,121 +1564,150 @@ impl InterfoamSolver {
             // rounded up to a multiple of 16 so all 5 Exact-Galerkin MG levels preserve `z -> -z` symmetry.
             let tunnel_h = (2.0 * z_half).max(4.0 * c_root);
             let nz = (((tunnel_h / dx).round() as usize).max(14) + 2).div_ceil(16) * 16;
-            final_dims = [nx, ny, nz];
-            let n_cells = nx * ny * nz;
-            let dt = 0.35 * dx / u_inf;
-            let n_steps = cfg.steps_override.unwrap_or_else(|| {
-                ((cfg.transits.max(0.5) * c_root) / (u_inf * dt)).round() as usize
-            }).max(1);
-            n_steps_used = n_steps;
+            ([nx, ny, nz], 0.35 * dx / u_inf, (nx / 8).clamp(2, 10), (nx / 6).clamp(3, 14), None)
+        };
+        let [nx, ny, nz] = final_dims;
+        let n_cells = nx * ny * nz;
+        let n_steps_used = cfg.steps_override.unwrap_or_else(|| {
+            ((cfg.transits.max(0.5) * c_root) / (u_inf * dt)).round() as usize
+        }).max(1);
+        let dims_raw = pack_dims(final_dims);
+        let if_cfg = pack_if_cfg(dt, dz_fine, u_inf, 0.0, 0.78, 0.58);
+        let mg = MgScratch::alloc(rt, final_dims)?;
 
-            let dims_raw = pack_dims(final_dims);
-            let if_cfg = pack_if_cfg(dt, dx, u_inf, 0.0, 0.78, 0.58);
-            let mg = MgScratch::alloc(rt, final_dims)?;
-
-            let sp_in = (nx / 8).clamp(2, 10);
-            let sp_out = (nx / 6).clamp(3, 14);
-            let mut base_cells = Vec::with_capacity(n_cells);
-            for ix in 0..nx {
-                let sp = if ix < sp_in {
-                    (((sp_in - ix) as f64) / (sp_in as f64)).powi(2) * 0.65
-                } else if ix >= nx - sp_out {
-                    (((ix - (nx - sp_out) + 1) as f64) / (sp_out as f64)).powi(2) * 0.65
-                } else {
-                    0.0
-                };
-                for iy in 0..ny {
-                    for iz in 0..nz {
-                        let bc = if iy == 0 || iy == ny - 1 || iz == 0 || iz == nz - 1 {
-                            -1.0
-                        } else {
-                            sp
-                        };
-                        let fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                        base_cells.push(make_sdf_cell(
-                            fl,
-                            1.0e-5 * fl,
-                            -1.0e-3,
-                            bc,
-                            10.0,
-                            0.0,
-                            [u_inf * fl, 0.0, 0.0],
-                            0.0,
-                            [1.0, 1.0, 1.0],
-                        ));
+        let polar_cell_at = |ix: usize, iy: usize, iz: usize| -> ifg::Tuple2_7 {
+            let sp = sponge_weight_x(ix, nx, sp_in, sp_out);
+            let bc = if iy == 0 || iy == ny - 1 || iz == 0 || iz == nz - 1 {
+                -1.0
+            } else {
+                sp
+            };
+            let fl = if bc > -0.5 { 1.0 } else { 0.0 };
+            make_sdf_cell(fl, 1.0e-5 * fl, -1.0e-3, bc, 10.0, 0.0, [u_inf * fl, 0.0, 0.0], 0.0, [1.0, 1.0, 1.0])
+        };
+        let setup = match stretched_opt {
+            Some(sgrid) => {
+                let mut base_cells = Vec::with_capacity(n_cells);
+                for ix in 0..nx {
+                    for iy in 0..ny {
+                        for iz in 0..nz {
+                            base_cells.push(ifg::Tuple2_11 {
+                                _1: polar_cell_at(ix, iy, iz),
+                                _2: ifg::Vec3 {
+                                    x: sgrid.wx[ix] as f32,
+                                    y: sgrid.wy[iy] as f32,
+                                    z: sgrid.wz[iz] as f32,
+                                },
+                            });
+                        }
                     }
                 }
+                PolarGridSetup::Stretched { sgrid, base_cells }
             }
-            let base_grid = rt.buffer_from_slice(&base_cells).map_err(|e| e.to_string())?;
-
-            for &alpha in &cfg.alphas_deg {
-                let foil = foil_for_alpha(alpha)?;
-                let body = InterfoamBodyKind::Craft {
-                    brick: None,
-                    foils: vec![foil],
-                };
-                let mut cl_sum = 0.0;
-                let mut cd_sum = 0.0;
-                let mut cdv_sum = 0.0;
-                let mut cm_sum = 0.0;
-
-                for &z_off in z_offsets {
-                    // Place `z = 0` symmetrically on the midplane (`z_off = 0` -> exact `z -> -z` grid symmetry).
-                    let origin = [
-                        -1.8 * c_root,
-                        -dx,
-                        -0.5 * (nz as f64) * dx + z_off * dx,
-                    ];
-                    let mut grid = self.bake_uniform_sdf_geom(
-                        &base_grid,
-                        &body,
-                        final_dims,
-                        origin,
-                        dx,
-                        &SdfPoseSpec::default(),
-                    )?;
-                    grid = zero_solid_vel_uniform(rt, &grid)?;
-                    let mut kw: Buffer<ifg::Complex> =
-                        rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
-                    for _ in 0..n_steps {
-                        self.step_uniform_sdf(
-                            &mut grid,
-                            &mut kw,
-                            dims_raw,
-                            if_cfg,
-                            &mg,
-                            cfg.turbulence,
-                            InterfoamPressureSolver::Mg5,
-                            InterfoamVofScheme::SinglePhaseFrozen,
-                            None,
-                        )?;
+            None => {
+                let mut base_cells = Vec::with_capacity(n_cells);
+                for ix in 0..nx {
+                    for iy in 0..ny {
+                        for iz in 0..nz {
+                            base_cells.push(polar_cell_at(ix, iy, iz));
+                        }
                     }
-                    let fd = self.read_sdf_forces(&grid, dims_raw, if_cfg)?;
-                    let (my, fx_v, _fz_v) = self.eval_uniform_pressure_moment_y(
-                        &grid,
-                        final_dims,
+                }
+                let base_grid = rt.buffer_from_slice(&base_cells).map_err(|e| e.to_string())?;
+                PolarGridSetup::Uniform { base_grid, dx: dz_fine }
+            }
+        };
+
+        for &alpha in &cfg.alphas_deg {
+            let foil = foil_for_alpha(alpha)?;
+            let body = InterfoamBodyKind::Craft {
+                brick: None,
+                foils: vec![foil],
+            };
+            let mut cl_sum = 0.0;
+            let mut cd_sum = 0.0;
+            let mut cdv_sum = 0.0;
+            let mut cm_sum = 0.0;
+
+            for &z_off in z_offsets {
+                let z_shift = z_off * dz_fine;
+                let (mut grid, origin_u) = match &setup {
+                    PolarGridSetup::Stretched { sgrid, base_cells } => (
+                        SdfGridBuf::Stretched(self.bake_stretched_sdf_geom(
+                            base_cells,
+                            sgrid,
+                            z_shift,
+                            &body,
+                            &SdfPoseSpec::default(),
+                        )?),
+                        [0.0; 3],
+                    ),
+                    PolarGridSetup::Uniform { base_grid, dx } => {
+                        // Place `z = 0` symmetrically on the midplane (`z_off = 0` -> exact `z -> -z` grid symmetry).
+                        let origin = [-1.8 * c_root, -dx, -0.5 * (nz as f64) * dx + z_shift];
+                        (
+                            SdfGridBuf::Uniform(self.bake_uniform_sdf_geom(
+                                base_grid,
+                                &body,
+                                final_dims,
+                                origin,
+                                *dx,
+                                &SdfPoseSpec::default(),
+                            )?),
+                            origin,
+                        )
+                    }
+                };
+                grid = grid.zero_solid_vel(rt)?;
+                let mut kw: Buffer<ifg::Complex> =
+                    rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+                for _ in 0..n_steps_used {
+                    self.step_sdf_grid(
+                        &mut grid,
+                        &mut kw,
                         dims_raw,
                         if_cfg,
-                        origin,
-                        dx,
+                        &mg,
+                        cfg.turbulence,
+                        InterfoamPressureSolver::Mg5,
+                        InterfoamVofScheme::SinglePhaseFrozen,
+                        None,
                     )?;
-                    cl_sum += fd.fz_n / q_s;
-                    cd_sum += fd.fx_n / q_s;
-                    cdv_sum += fx_v / q_s;
-                    cm_sum += my / (q_s * c_mean);
                 }
-
-                let inv_n = 1.0 / (z_offsets.len() as f64);
-                points.push(build_polar_point(
-                    alpha,
-                    cl_sum * inv_n,
-                    cd_sum * inv_n,
-                    cdv_sum * inv_n,
-                    cm_sum * inv_n,
-                    disk_dcd,
-                    efd_slice,
-                ));
+                let fd = self.read_sdf_grid_forces(&grid, dims_raw, if_cfg)?;
+                let (my, fx_v, _fz_v) = match (&setup, &grid) {
+                    (PolarGridSetup::Stretched { sgrid, .. }, SdfGridBuf::Stretched(g)) => {
+                        let cz_shifted: Vec<f64> = sgrid.cz.iter().map(|&z| z + z_shift).collect();
+                        self.eval_stretched_pressure_moment_y(
+                            g,
+                            final_dims,
+                            dims_raw,
+                            if_cfg,
+                            &sgrid.cx,
+                            &cz_shifted,
+                        )?
+                    }
+                    (PolarGridSetup::Uniform { dx, .. }, SdfGridBuf::Uniform(g)) => {
+                        self.eval_uniform_pressure_moment_y(g, final_dims, dims_raw, if_cfg, origin_u, *dx)?
+                    }
+                    _ => unreachable!(),
+                };
+                cl_sum += fd.fz_n / q_s;
+                cd_sum += fd.fx_n / q_s;
+                cdv_sum += fx_v / q_s;
+                cm_sum += my / (q_s * c_mean);
             }
+
+            let inv_n = 1.0 / (z_offsets.len() as f64);
+            points.push(build_polar_point(
+                alpha,
+                cl_sum * inv_n,
+                cd_sum * inv_n,
+                cdv_sum * inv_n,
+                cm_sum * inv_n,
+                disk_dcd,
+                efd_slice,
+            ));
         }
 
         let include_efd = is_amc
@@ -2141,7 +1848,7 @@ impl InterfoamSolver {
         }
     }
 
-    fn bake_stretched_sdf_geom(
+    pub fn bake_stretched_sdf_geom(
         &self,
         base_cells: &[ifg::Tuple2_11],
         sgrid: &StretchedGrid3D,
@@ -2150,12 +1857,12 @@ impl InterfoamSolver {
         pose: &SdfPoseSpec,
     ) -> Result<Buffer<ifg::Tuple2_11>, String> {
         let rt = self.runtime();
-        let dims = sgrid.dims();
+        let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
+        let pos_vec = sgrid.cell_centers_vec3(z_shift);
+        let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
+        let dims_raw = pack_dims(sgrid.dims());
         match body {
             InterfoamBodyKind::Brick(brick) => {
-                let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
-                let pos_vec = sgrid.cell_centers_vec3(z_shift);
-                let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
                 let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, brick)?;
                 self.kernels
                     .if0_sdf_stretched_two_level_geom(
@@ -2167,19 +1874,23 @@ impl InterfoamSolver {
                         bdims,
                         bgeom,
                         pose.to_interfoam(),
-                        pack_dims(dims),
+                        dims_raw,
                         0.65,
                     )
                     .map_err(|e| e.to_string())
             }
             InterfoamBodyKind::Craft { brick, foils } => {
-                let mut cells = if let Some(bk) = brick {
-                    let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
-                    let pos_vec = sgrid.cell_centers_vec3(z_shift);
-                    let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
-                    let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, bk)?;
-                    let baked = self
-                        .kernels
+                let fallback;
+                let bk = match brick {
+                    Some(b) => b,
+                    None => {
+                        fallback = far_away_hull_brick();
+                        &fallback
+                    }
+                };
+                let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, bk)?;
+                if foils.is_empty() {
+                    self.kernels
                         .if0_sdf_stretched_two_level_geom(
                             &grid_in,
                             &pos_buf,
@@ -2189,26 +1900,28 @@ impl InterfoamSolver {
                             bdims,
                             bgeom,
                             pose.to_interfoam(),
-                            pack_dims(dims),
+                            dims_raw,
                             0.65,
                         )
-                        .map_err(|e| e.to_string())?;
-                    baked.to_vec()
+                        .map_err(|e| e.to_string())
                 } else {
-                    base_cells.to_vec()
-                };
-                if !foils.is_empty() {
-                    rasterize_foils_onto_stretched_cells(
-                        &mut cells,
-                        sgrid,
-                        z_shift,
-                        brick.as_ref(),
-                        foils,
-                        pose,
-                        0.65,
-                    );
+                    let foils_arr = pack_interfoam_foils(foils);
+                    self.kernels
+                        .if0_sdf_stretched_two_level_craft_geom(
+                            &grid_in,
+                            &pos_buf,
+                            &pool,
+                            &slots,
+                            &coarse,
+                            bdims,
+                            bgeom,
+                            pose.to_interfoam(),
+                            foils_arr,
+                            dims_raw,
+                            0.65,
+                        )
+                        .map_err(|e| e.to_string())
                 }
-                rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
             }
         }
     }
@@ -2539,6 +2252,147 @@ impl InterfoamSolver {
             .map_err(|e| e.to_string())?;
         Ok(unpack_force_diag(d))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_sdf_grid(
+        &self,
+        grid: &mut SdfGridBuf,
+        kw: &mut Buffer<ifg::Complex>,
+        dims_raw: ifg::Tuple2_4,
+        if_cfg: ifg::Tuple2_6,
+        mg: &MgScratch,
+        turbulence: InterfoamTurbulence,
+        pressure_solver: InterfoamPressureSolver,
+        vof_scheme: InterfoamVofScheme,
+        cavitation: Option<ifg::Tuple2_6>,
+    ) -> Result<(), String> {
+        match grid {
+            SdfGridBuf::Uniform(g) => self.step_uniform_sdf(
+                g,
+                kw,
+                dims_raw,
+                if_cfg,
+                mg,
+                turbulence,
+                pressure_solver,
+                vof_scheme,
+                cavitation,
+            ),
+            SdfGridBuf::Stretched(g) => self.step_stretched_sdf(
+                g,
+                kw,
+                dims_raw,
+                if_cfg,
+                mg,
+                turbulence,
+                pressure_solver,
+                vof_scheme,
+            ),
+        }
+    }
+
+    fn read_sdf_grid_forces(
+        &self,
+        grid: &SdfGridBuf,
+        dims: ifg::Tuple2_4,
+        cfg: ifg::Tuple2_6,
+    ) -> Result<InterfoamForceDiag, String> {
+        match grid {
+            SdfGridBuf::Uniform(g) => self.read_sdf_forces(g, dims, cfg),
+            SdfGridBuf::Stretched(g) => self.read_stretched_forces(g, dims, cfg),
+        }
+    }
+
+    fn read_sdf_grid_cfl(
+        &self,
+        grid: &SdfGridBuf,
+        dims: ifg::Tuple2_4,
+        cfg: ifg::Tuple2_6,
+        dt: f64,
+    ) -> Result<InterfoamCflDiag, String> {
+        match grid {
+            SdfGridBuf::Uniform(g) => self.read_sdf_cfl(g, dims, cfg),
+            SdfGridBuf::Stretched(g) => Ok(compute_stretched_cfl(g, dt)),
+        }
+    }
+}
+
+enum SdfGridBuf {
+    Uniform(Buffer<ifg::Tuple2_7>),
+    Stretched(Buffer<ifg::Tuple2_11>),
+}
+
+impl SdfGridBuf {
+    fn zero_solid_vel(&self, rt: &Runtime) -> Result<Self, String> {
+        match self {
+            Self::Uniform(g) => {
+                let mut cells = g.to_vec();
+                for c in &mut cells {
+                    if c._1._2.re <= 0.0 {
+                        c._1._1._1.im = 0.0;
+                        c._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                    }
+                }
+                Ok(Self::Uniform(rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?))
+            }
+            Self::Stretched(g) => {
+                let mut cells = g.to_vec();
+                for sc in &mut cells {
+                    if sc._1._1._2.re <= 0.0 {
+                        sc._1._1._1._1.im = 0.0;
+                        sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                    }
+                }
+                Ok(Self::Stretched(rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?))
+            }
+        }
+    }
+
+    fn zero_all_vel(&self, rt: &Runtime) -> Result<Self, String> {
+        match self {
+            Self::Uniform(g) => {
+                let mut cells = g.to_vec();
+                for c in &mut cells {
+                    c._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                }
+                Ok(Self::Uniform(rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?))
+            }
+            Self::Stretched(g) => {
+                let mut cells = g.to_vec();
+                for sc in &mut cells {
+                    sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                }
+                Ok(Self::Stretched(rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?))
+            }
+        }
+    }
+
+    fn unpack_volume_field(
+        &self,
+        name: &str,
+        xs: Vec<f64>,
+        ys: Vec<f64>,
+        zs: Vec<f64>,
+        with_cavitation: bool,
+    ) -> VolumeFieldArtifact {
+        match self {
+            Self::Uniform(g) => unpack_sdf_volume_field(name, xs, ys, zs, &g.to_vec(), with_cavitation),
+            Self::Stretched(g) => {
+                let cells: Vec<ifg::Tuple2_7> = g.to_vec().into_iter().map(|sc| sc._1).collect();
+                unpack_sdf_volume_field(name, xs, ys, zs, &cells, false)
+            }
+        }
+    }
+}
+
+fn sponge_weight_x(ix: usize, nx: usize, sp_in: usize, sp_out: usize) -> f64 {
+    if ix < sp_in {
+        (((sp_in - ix) as f64) / (sp_in as f64)).powi(2) * 0.65
+    } else if ix >= nx.saturating_sub(sp_out) {
+        (((ix - (nx - sp_out) + 1) as f64) / (sp_out as f64)).powi(2) * 0.65
+    } else {
+        0.0
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -2748,56 +2602,6 @@ fn unpack_cfl_diag(d: ifg::Tuple2_6) -> InterfoamCflDiag {
     }
 }
 
-fn zero_solid_vel_uniform(
-    rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_7>,
-) -> Result<Buffer<ifg::Tuple2_7>, String> {
-    let mut cells = grid.to_vec();
-    for c in &mut cells {
-        if c._1._2.re <= 0.0 {
-            c._1._1._1.im = 0.0;
-            c._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-        }
-    }
-    rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
-}
-
-fn zero_all_vel_uniform(
-    rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_7>,
-) -> Result<Buffer<ifg::Tuple2_7>, String> {
-    let mut cells = grid.to_vec();
-    for c in &mut cells {
-        c._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-    }
-    rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
-}
-
-fn zero_solid_vel_stretched(
-    rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_11>,
-) -> Result<Buffer<ifg::Tuple2_11>, String> {
-    let mut cells = grid.to_vec();
-    for sc in &mut cells {
-        if sc._1._1._2.re <= 0.0 {
-            sc._1._1._1._1.im = 0.0;
-            sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-        }
-    }
-    rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
-}
-
-fn zero_all_vel_stretched(
-    rt: &Runtime,
-    grid: &Buffer<ifg::Tuple2_11>,
-) -> Result<Buffer<ifg::Tuple2_11>, String> {
-    let mut cells = grid.to_vec();
-    for sc in &mut cells {
-        sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-    }
-    rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
-}
-
 fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_11>, dt: f64) -> InterfoamCflDiag {
     let cells = grid.to_vec();
     let mut max_co = 0.0f64;
@@ -2856,262 +2660,6 @@ fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_11>, dt: f64) -> InterfoamCfl
         vel_clip_hits: vel_clips,
         vof_clip_hits: vof_clips,
         max_face_courant: max_face_co,
-    }
-}
-
-fn eval_csg_op(op: i32, acc: f64, d: f64, k: f64) -> f64 {
-    let smax = |a: f64, b: f64, sm_k: f64| -> f64 {
-        if sm_k > 1.0e-12 {
-            let h = (sm_k - (a - b).abs()).max(0.0) / sm_k;
-            a.max(b) + (sm_k / 6.0) * h * h * h
-        } else {
-            a.max(b)
-        }
-    };
-    match op {
-        0 => acc.min(d),
-        1 => {
-            if k > 1.0e-12 {
-                let h = (k - (acc - d).abs()).max(0.0) / k;
-                acc.min(d) - (k / 6.0) * h * h * h
-            } else {
-                acc.min(d)
-            }
-        }
-        2 => acc.max(-d),
-        3 => smax(acc, -d, k),
-        4 => acc.max(d),
-        _ => smax(acc, d, k),
-    }
-}
-
-fn can_skip_csg_phi(op: i32, acc: f64, aabb_dist: f64, k: f64) -> bool {
-    if aabb_dist <= 0.0 {
-        return false;
-    }
-    match op {
-        0 => aabb_dist > acc,
-        1 => aabb_dist > acc + k,
-        2 => aabb_dist > -acc,
-        3 => aabb_dist > -acc + k,
-        _ => false,
-    }
-}
-
-/// Evaluates OBB-culled analytic 3D `SdfFoil3DSpec` signed distance, smoothstep `chi`,
-/// and anisotropic 5x5 east-face open fractions + 5-point segment thin-foil seals on a
-/// rectilinear stretched grid (`IfSdfSCell`), transforming world coordinates through `pose`
-/// and composing with any optional hull `brick` via full CSG ops `0..=5`.
-fn rasterize_foils_onto_stretched_cells(
-    cells: &mut [ifg::Tuple2_11],
-    sgrid: &StretchedGrid3D,
-    z_shift: f64,
-    brick: Option<&SdfBrickArtifact>,
-    foils: &[SdfFoil3DSpec],
-    pose: &SdfPoseSpec,
-    eps_scale: f64,
-) {
-    let [nx, ny, nz] = sgrid.dims();
-    let n_cells = nx * ny * nz;
-    let eval_brick_body = |p_body: [f64; 3]| -> f64 {
-        match brick {
-            Some(bk) => {
-                let folded = fold_point(
-                    p_body,
-                    bk.meta.sym_axis,
-                    bk.meta.sym_value,
-                    pose.demihull_offset,
-                );
-                bk.sample_phi(folded)
-            }
-            None => 10.0,
-        }
-    };
-    let eval_foils_body = |p_body: [f64; 3], cur_acc: f64| -> f64 {
-        let mut acc = cur_acc;
-        for f in foils {
-            if !f.active {
-                continue;
-            }
-            let lb = f.box_lower_bound_phi(p_body);
-            if can_skip_csg_phi(f.csg_op, acc, lb, f.smooth_k) {
-                continue;
-            }
-            let d = f.eval_world_phi(p_body);
-            acc = eval_csg_op(f.csg_op, acc, d, f.smooth_k);
-        }
-        acc
-    };
-    let eval_world = |p_world: [f64; 3]| -> f64 {
-        let p_body = pose.world_to_body(p_world);
-        let base_phi = eval_brick_body(p_body);
-        eval_foils_body(p_body, base_phi)
-    };
-
-    let mut phi = vec![10.0f32; n_cells];
-    for ix in 0..nx {
-        let x = sgrid.cx[ix];
-        for iy in 0..ny {
-            let y = sgrid.cy[iy];
-            for iz in 0..nz {
-                let z = sgrid.cz[iz] + z_shift;
-                let idx = (ix * ny + iy) * nz + iz;
-                let cur = cells[idx]._1._1._2.re as f64;
-                let p_body = pose.world_to_body([x, y, z]);
-                phi[idx] = eval_foils_body(p_body, cur) as f32;
-            }
-        }
-    }
-
-    let su = [-0.4, -0.2, 0.0, 0.2, 0.4];
-    for ix in 0..nx {
-        let x = sgrid.cx[ix];
-        let wx = sgrid.wx[ix];
-        let ix_m1 = (ix + nx - 1) % nx;
-        let ix_p1 = (ix + 1) % nx;
-        let ix_p2 = (ix + 2) % nx;
-        let wx_p = sgrid.wx[ix_p1];
-        for iy in 0..ny {
-            let y = sgrid.cy[iy];
-            let wy = sgrid.wy[iy];
-            let iy_m1 = (iy + ny - 1) % ny;
-            let iy_p1 = (iy + 1) % ny;
-            let iy_p2 = (iy + 2) % ny;
-            let wy_p = sgrid.wy[iy_p1];
-            for iz in 0..nz {
-                let z = sgrid.cz[iz] + z_shift;
-                let wz = sgrid.wz[iz];
-                let iz_m1 = (iz + nz - 1) % nz;
-                let iz_p1 = (iz + 1) % nz;
-                let iz_p2 = (iz + 2) % nz;
-                let wz_p = sgrid.wz[iz_p1];
-
-                let idx = (ix * ny + iy) * nz + iz;
-                let p_c = phi[idx] as f64;
-                let d_min = wx.min(wy).min(wz);
-                let d_max = wx.max(wy).max(wz);
-                let bc = cells[idx]._1._1._1._2.im as f64;
-                let is_fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                let sig = (0.5 - p_c / (2.0 * eps_scale * d_min.max(1.0e-9))).clamp(0.0, 1.0);
-                let chi = sig * sig * (3.0 - 2.0 * sig) * is_fl;
-
-                // Far inside fluid (`p_c > 1.8 * d_max`): all faces are 100% open.
-                if p_c > 1.8 * d_max {
-                    cells[idx]._1._1._2 = ifg::Complex {
-                        re: p_c as f32,
-                        im: chi as f32,
-                    };
-                    cells[idx]._1._2._2._2 = ifg::Vec3 {
-                        x: 1.0,
-                        y: 1.0,
-                        z: 1.0,
-                    };
-                    continue;
-                }
-
-                let eps_tie = 1.0e-4 * d_min;
-                // +x face
-                let x_fc = x + 0.5 * wx;
-                let df_x = wy.min(wz).max(1.0e-6);
-                let mut area_x = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x_fc, y + u * wy, z + v * wz]);
-                        area_x += (0.5 + pf * (5.0 / df_x)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_x = f64::INFINITY;
-                for dx_seg in [-wx / 3.0, -wx / 6.0, 0.0, wx_p / 6.0, wx_p / 3.0] {
-                    fc_x = fc_x.min(eval_world([x_fc + dx_seg, y, z]));
-                }
-                let ox = seal_thin_axis(
-                    area_x * 0.04,
-                    fc_x,
-                    phi[(ix_m1 * ny + iy) * nz + iz] as f64,
-                    p_c,
-                    phi[(ix_p1 * ny + iy) * nz + iz] as f64,
-                    phi[(ix_p2 * ny + iy) * nz + iz] as f64,
-                    eps_tie,
-                );
-
-                // +y face
-                let y_fc = y + 0.5 * wy;
-                let df_y = wx.min(wz).max(1.0e-6);
-                let mut area_y = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x + u * wx, y_fc, z + v * wz]);
-                        area_y += (0.5 + pf * (5.0 / df_y)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_y = f64::INFINITY;
-                for dy_seg in [-wy / 3.0, -wy / 6.0, 0.0, wy_p / 6.0, wy_p / 3.0] {
-                    fc_y = fc_y.min(eval_world([x, y_fc + dy_seg, z]));
-                }
-                let oy = seal_thin_axis(
-                    area_y * 0.04,
-                    fc_y,
-                    phi[(ix * ny + iy_m1) * nz + iz] as f64,
-                    p_c,
-                    phi[(ix * ny + iy_p1) * nz + iz] as f64,
-                    phi[(ix * ny + iy_p2) * nz + iz] as f64,
-                    eps_tie,
-                );
-
-                // +z face
-                let z_fc = z + 0.5 * wz;
-                let df_z = wx.min(wy).max(1.0e-6);
-                let mut area_z = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x + u * wx, y + v * wy, z_fc]);
-                        area_z += (0.5 + pf * (5.0 / df_z)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_z = f64::INFINITY;
-                for dz_seg in [-wz / 3.0, -wz / 6.0, 0.0, wz_p / 6.0, wz_p / 3.0] {
-                    fc_z = fc_z.min(eval_world([x, y, z_fc + dz_seg]));
-                }
-                let oz = seal_thin_axis(
-                    area_z * 0.04,
-                    fc_z,
-                    phi[(ix * ny + iy) * nz + iz_m1] as f64,
-                    p_c,
-                    phi[(ix * ny + iy) * nz + iz_p1] as f64,
-                    phi[(ix * ny + iy) * nz + iz_p2] as f64,
-                    eps_tie,
-                );
-
-                cells[idx]._1._1._2 = ifg::Complex {
-                    re: p_c as f32,
-                    im: chi as f32,
-                };
-                cells[idx]._1._2._2._2 = ifg::Vec3 {
-                    x: ox as f32,
-                    y: oy as f32,
-                    z: oz as f32,
-                };
-            }
-        }
-    }
-}
-
-fn seal_thin_axis(
-    raw_op: f64,
-    fc_min: f64,
-    p_ll: f64,
-    p_l: f64,
-    p_r: f64,
-    p_rr: f64,
-    eps_tie: f64,
-) -> f64 {
-    let thin_between = p_l > 0.0 && p_r > 0.0 && fc_min <= 0.0;
-    let thin_at_l = p_l <= 0.0 && p_ll > 0.0 && p_r > 0.0 && p_r <= p_ll + eps_tie;
-    let thin_at_r = p_r <= 0.0 && p_l > 0.0 && p_rr > 0.0 && p_l <= p_rr + eps_tie;
-    if thin_between || thin_at_l || thin_at_r {
-        0.0
-    } else {
-        raw_op
     }
 }
 
@@ -3231,72 +2779,4 @@ fn make_towing_table(
     }
 }
 
-fn upload_if_brick(
-    rt: &Runtime,
-    brick: &SdfBrickArtifact,
-) -> Result<
-    (
-        Buffer<f32>,
-        Buffer<i32>,
-        Buffer<f32>,
-        ifg::SdfTwoLevelDims,
-        ifg::SdfTwoLevelGeom_lay_F32,
-    ),
-    String,
-> {
-    let pool_slice = if brick.pool.is_empty() {
-        &[0.0f32; 8][..]
-    } else {
-        brick.pool.as_slice()
-    };
-    let slots_slice = if brick.slots.is_empty() {
-        &[-1i32; 1][..]
-    } else {
-        brick.slots.as_slice()
-    };
-    let pool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
-    let slots = rt
-        .buffer_from_slice(slots_slice)
-        .map_err(|e| e.to_string())?;
-    let coarse = rt
-        .buffer_from_slice(&brick.coarse)
-        .map_err(|e| e.to_string())?;
-    let m = &brick.meta;
-    let bdims = ifg::SdfTwoLevelDims {
-        nx: m.dims[0] as i32,
-        ny: m.dims[1] as i32,
-        nz: m.dims[2] as i32,
-        blockSize: m.block_size as i32,
-        bdx: m.block_dims[0] as i32,
-        bdy: m.block_dims[1] as i32,
-        bdz: m.block_dims[2] as i32,
-        cnx: m.coarse.dims[0] as i32,
-        cny: m.coarse.dims[1] as i32,
-        cnz: m.coarse.dims[2] as i32,
-        symAxis: m.sym_axis,
-    };
-    let bgeom = ifg::SdfTwoLevelGeom_lay_F32 {
-        fineOrigin: ifg::Vec3 {
-            x: m.origin[0] as f32,
-            y: m.origin[1] as f32,
-            z: m.origin[2] as f32,
-        },
-        fineSpacing: ifg::Vec3 {
-            x: m.spacing[0] as f32,
-            y: m.spacing[1] as f32,
-            z: m.spacing[2] as f32,
-        },
-        coarseOrigin: ifg::Vec3 {
-            x: m.coarse.origin[0] as f32,
-            y: m.coarse.origin[1] as f32,
-            z: m.coarse.origin[2] as f32,
-        },
-        coarseSpacing: ifg::Vec3 {
-            x: m.coarse.spacing[0] as f32,
-            y: m.coarse.spacing[1] as f32,
-            z: m.coarse.spacing[2] as f32,
-        },
-        symValue: m.sym_value as f32,
-    };
-    Ok((pool, slots, coarse, bdims, bgeom))
-}
+define_upload_brick!(upload_if_brick, ifg);

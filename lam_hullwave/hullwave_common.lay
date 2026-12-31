@@ -50,6 +50,79 @@ case class HwWrench[T: Float](
   moment: Vec3[T],
 )
 
+def hwClampI32(v: I32, lo: I32, hi: I32): I32 =
+  if (v < lo) { lo } else if (v > hi) { hi } else { v }
+
+def hwBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = {
+  val rT = quat.toRotTranspose
+  Mat3(
+    Vec3(rT.r0.x, rT.r1.x, rT.r2.x),
+    Vec3(rT.r0.y, rT.r1.y, rT.r2.y),
+    Vec3(rT.r0.z, rT.r1.z, rT.r2.z),
+  )
+}
+
+// Pure-value active-neighbor 1D central/one-sided finite difference (safe inside per-thread closures).
+def hwFd1dVal[T: Float](
+  hasM: Bool,
+  hasP: Bool,
+  cM:   T,
+  cC:   T,
+  cP:   T,
+  vM:   T,
+  vC:   T,
+  vP:   T,
+): T = {
+  val zeroT: T = 0.0
+  if (hasM && hasP) {
+    (vP - vM) / (cP - cM).max(1.0e-12)
+  } else if (hasP) {
+    (vP - vC) / (cP - cC).max(1.0e-12)
+  } else if (hasM) {
+    (vC - vM) / (cC - cM).max(1.0e-12)
+  } else {
+    zeroT
+  }
+}
+
+def hwFd1dVec3Val[T: Float](
+  hasM: Bool,
+  hasP: Bool,
+  cM:   T,
+  cC:   T,
+  cP:   T,
+  vM:   Vec3[T],
+  vC:   Vec3[T],
+  vP:   Vec3[T],
+): Vec3[T] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  if (hasM && hasP) {
+    val invD = oneT / (cP - cM).max(1.0e-12)
+    Vec3((vP.x - vM.x) * invD, (vP.y - vM.y) * invD, (vP.z - vM.z) * invD)
+  } else if (hasP) {
+    val invD = oneT / (cP - cC).max(1.0e-12)
+    Vec3((vP.x - vC.x) * invD, (vP.y - vC.y) * invD, (vP.z - vC.z) * invD)
+  } else if (hasM) {
+    val invD = oneT / (cC - cM).max(1.0e-12)
+    Vec3((vC.x - vM.x) * invD, (vC.y - vM.y) * invD, (vC.z - vM.z) * invD)
+  } else {
+    Vec3(zeroT, zeroT, zeroT)
+  }
+}
+
+// Project gradient `g0` onto exact Neumann body boundary condition `nB . g = vPt . nB`.
+def hwProjectNormalBcVal[T: Float](
+  g0:  Vec3[T],
+  nB:  Vec3[T],
+  vPt: Vec3[T],
+): Vec3[T] = {
+  val gB = vPt.x * nB.x + vPt.y * nB.y + vPt.z * nB.z
+  val gDot = g0.x * nB.x + g0.y * nB.y + g0.z * nB.z
+  val dNorm = gB - gDot
+  Vec3(g0.x + dNorm * nB.x, g0.y + dNorm * nB.y, g0.z + dNorm * nB.z)
+}
+
 def hwForceBreakdownAdd[T: Float](
   a: HwForceBreakdown[T],
   b: HwForceBreakdown[T],

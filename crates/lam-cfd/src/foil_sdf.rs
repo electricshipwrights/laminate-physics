@@ -8,17 +8,192 @@ use serde::{Deserialize, Serialize};
 
 use crate::{interfoam_gen as ifg, les_gen as lg};
 
-// H105 baseline constants matching `stdlib/sdf_foil.lam`.
-const H_BT: [f64; 6] = [0.095931, 0.101461, 0.207744, 0.141241, 0.214563, 0.105691];
-const H_BNOSE: f64 = 0.199820;
-const H_BC: [f64; 5] = [0.080249, -0.003853, 0.105852, 0.032940, 0.154909];
+// H105 baseline default constants matching `stdlib/sdf_foil.lam`.
 const H_ETA_T0: f64 = 0.379438116534871;
 const H_T0: f64 = 0.125780798001186;
 const H_ETA_C0: f64 = 0.645935633293794;
 const H_F0: f64 = 0.016827654576420;
-const H_PC: [f64; 5] = [0.080249, -0.336408, 1.162842, -1.505696, 0.753922];
-const H_DC: [f64; 6] = [0.080249, -0.833314, 4.497750, -10.674152, 11.298090, -4.523532];
-const H_PT: [f64; 6] = [0.095931, 0.027650, 1.007530, -2.735390, 2.930750, -1.220780];
+
+macro_rules! impl_foil_gen_bindings {
+    ($mod:ident, $to_fn:ident, $pack_fn:ident) => {
+        impl SdfPoseSpec {
+            pub fn $to_fn(&self) -> $mod::SdfPose_lay_F32 {
+                $mod::SdfPose_lay_F32 {
+                    cg: $mod::Vec3 {
+                        x: self.cg[0] as f32,
+                        y: self.cg[1] as f32,
+                        z: self.cg[2] as f32,
+                    },
+                    pivot: $mod::Vec3 {
+                        x: self.pivot[0] as f32,
+                        y: self.pivot[1] as f32,
+                        z: self.pivot[2] as f32,
+                    },
+                    quat: $mod::Quat2x2 {
+                        wx: $mod::Complex {
+                            re: self.quat[0] as f32,
+                            im: self.quat[1] as f32,
+                        },
+                        yz: $mod::Complex {
+                            re: self.quat[2] as f32,
+                            im: self.quat[3] as f32,
+                        },
+                    },
+                    demihullOffset: self.demihull_offset as f32,
+                }
+            }
+        }
+
+        impl H105SectionSpec {
+            pub fn $to_fn(&self) -> $mod::H105Params {
+                $mod::H105Params {
+                    thickness: self.thickness as f32,
+                    xThickness: self.x_thickness as f32,
+                    camber: self.camber as f32,
+                    xCamber: self.x_camber as f32,
+                    leRadius: self.le_radius.unwrap_or(0.0) as f32,
+                    teWedge: self.te_wedge_deg.map_or(0.0, f64::to_radians) as f32,
+                    leCamberAngle: self.le_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
+                    teCamberAngle: self.te_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
+                    teThickness: self.te_thickness as f32,
+                    hasLeRadius: if self.le_radius.is_some() { 1.0 } else { 0.0 },
+                    hasTeWedge: if self.te_wedge_deg.is_some() { 1.0 } else { 0.0 },
+                    hasLeCamberAngle: if self.le_camber_angle_deg.is_some() { 1.0 } else { 0.0 },
+                    hasTeCamberAngle: if self.te_camber_angle_deg.is_some() { 1.0 } else { 0.0 },
+                }
+            }
+        }
+
+        impl SdfFoil3DSpec {
+            pub fn $to_fn(&self) -> $mod::SdfFoil3D_lay_F32 {
+                $mod::SdfFoil3D_lay_F32 {
+                    section: self.section.$to_fn(),
+                    planform: $mod::FoilPlanform_lay_F32 {
+                        spanMin: self.span_min as f32,
+                        spanMax: self.span_max as f32,
+                        chordRoot: self.chord_root as f32,
+                        chordTip: self.chord_tip as f32,
+                        sweepTip: self.sweep_tip as f32,
+                        dihedralTip: self.dihedral_tip as f32,
+                        twistRoot: self.twist_root_deg.to_radians() as f32,
+                        twistTip: self.twist_tip_deg.to_radians() as f32,
+                        dThicknessTip: self.d_thickness_tip as f32,
+                        dCamberTip: self.d_camber_tip as f32,
+                        tipRadius: self.tip_radius as f32,
+                        capMin: LamBool::from(self.cap_min),
+                    },
+                    mountOrigin: $mod::Vec3 {
+                        x: self.mount_origin[0] as f32,
+                        y: self.mount_origin[1] as f32,
+                        z: self.mount_origin[2] as f32,
+                    },
+                    mountQuat: $mod::Quat2x2 {
+                        wx: $mod::Complex {
+                            re: self.mount_quat[0] as f32,
+                            im: self.mount_quat[1] as f32,
+                        },
+                        yz: $mod::Complex {
+                            re: self.mount_quat[2] as f32,
+                            im: self.mount_quat[3] as f32,
+                        },
+                    },
+                    symAxis: self.sym_axis,
+                    symValue: self.sym_value as f32,
+                    demiOff: self.demi_off as f32,
+                    csgOp: self.csg_op,
+                    smoothK: self.smooth_k as f32,
+                    active: LamBool::from(self.active),
+                }
+            }
+        }
+
+        pub fn $pack_fn(foils: &[SdfFoil3DSpec]) -> [$mod::SdfFoil3D_lay_F32; 4] {
+            let mut out = [SdfFoil3DSpec::inactive().$to_fn(); 4];
+            for (i, f) in foils.iter().take(4).enumerate() {
+                out[i] = f.$to_fn();
+            }
+            out
+        }
+    };
+}
+
+macro_rules! define_upload_brick {
+    ($fn_name:ident, $mod:ident) => {
+        fn $fn_name(
+            rt: &Runtime,
+            brick: &SdfBrickArtifact,
+        ) -> Result<
+            (
+                Buffer<f32>,
+                Buffer<i32>,
+                Buffer<f32>,
+                $mod::SdfTwoLevelDims,
+                $mod::SdfTwoLevelGeom_lay_F32,
+            ),
+            String,
+        > {
+            let pool_slice = if brick.pool.is_empty() {
+                &[0.0f32; 8][..]
+            } else {
+                brick.pool.as_slice()
+            };
+            let slots_slice = if brick.slots.is_empty() {
+                &[-1i32; 1][..]
+            } else {
+                brick.slots.as_slice()
+            };
+            let pool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
+            let slots = rt
+                .buffer_from_slice(slots_slice)
+                .map_err(|e| e.to_string())?;
+            let coarse = rt
+                .buffer_from_slice(&brick.coarse)
+                .map_err(|e| e.to_string())?;
+            let m = &brick.meta;
+            let bdims = $mod::SdfTwoLevelDims {
+                nx: m.dims[0] as i32,
+                ny: m.dims[1] as i32,
+                nz: m.dims[2] as i32,
+                blockSize: m.block_size as i32,
+                bdx: m.block_dims[0] as i32,
+                bdy: m.block_dims[1] as i32,
+                bdz: m.block_dims[2] as i32,
+                cnx: m.coarse.dims[0] as i32,
+                cny: m.coarse.dims[1] as i32,
+                cnz: m.coarse.dims[2] as i32,
+                symAxis: m.sym_axis,
+            };
+            let bgeom = $mod::SdfTwoLevelGeom_lay_F32 {
+                fineOrigin: $mod::Vec3 {
+                    x: m.origin[0] as f32,
+                    y: m.origin[1] as f32,
+                    z: m.origin[2] as f32,
+                },
+                fineSpacing: $mod::Vec3 {
+                    x: m.spacing[0] as f32,
+                    y: m.spacing[1] as f32,
+                    z: m.spacing[2] as f32,
+                },
+                coarseOrigin: $mod::Vec3 {
+                    x: m.coarse.origin[0] as f32,
+                    y: m.coarse.origin[1] as f32,
+                    z: m.coarse.origin[2] as f32,
+                },
+                coarseSpacing: $mod::Vec3 {
+                    x: m.coarse.spacing[0] as f32,
+                    y: m.coarse.spacing[1] as f32,
+                    z: m.coarse.spacing[2] as f32,
+                },
+                symValue: m.sym_value as f32,
+            };
+            Ok((pool, slots, coarse, bdims, bgeom))
+        }
+    };
+}
+pub(crate) use define_upload_brick;
+
+impl_foil_gen_bindings!(ifg, to_interfoam, pack_interfoam_foils);
+impl_foil_gen_bindings!(lg, to_les, pack_les_foils);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SdfPoseSpec {
@@ -48,79 +223,7 @@ impl Default for SdfPoseSpec {
     }
 }
 
-impl SdfPoseSpec {
-    /// Transforms a world-space point into craft body coordinates:
-    /// `p_body = pivot + R(quat)^T * (p_world - cg)` (matching `stdlib/sdf_brick.lay`).
-    pub fn world_to_body(&self, p: [f64; 3]) -> [f64; 3] {
-        let [w, x, y, z] = self.quat;
-        let qn = (w * w + x * x + y * y + z * z).sqrt();
-        let q = if qn > 1.0e-12 {
-            [w / qn, x / qn, y / qn, z / qn]
-        } else {
-            [1.0, 0.0, 0.0, 0.0]
-        };
-        let rot_t = quat_to_rot_t(q);
-        let d = [p[0] - self.cg[0], p[1] - self.cg[1], p[2] - self.cg[2]];
-        let r = mat3_mul(rot_t, d);
-        [
-            self.pivot[0] + r[0],
-            self.pivot[1] + r[1],
-            self.pivot[2] + r[2],
-        ]
-    }
 
-    pub fn to_interfoam(&self) -> ifg::SdfPose_lay_F32 {
-        ifg::SdfPose_lay_F32 {
-            cg: ifg::Vec3 {
-                x: self.cg[0] as f32,
-                y: self.cg[1] as f32,
-                z: self.cg[2] as f32,
-            },
-            pivot: ifg::Vec3 {
-                x: self.pivot[0] as f32,
-                y: self.pivot[1] as f32,
-                z: self.pivot[2] as f32,
-            },
-            quat: ifg::Quat2x2 {
-                wx: ifg::Complex {
-                    re: self.quat[0] as f32,
-                    im: self.quat[1] as f32,
-                },
-                yz: ifg::Complex {
-                    re: self.quat[2] as f32,
-                    im: self.quat[3] as f32,
-                },
-            },
-            demihullOffset: self.demihull_offset as f32,
-        }
-    }
-
-    pub fn to_les(&self) -> lg::SdfPose_lay_F32 {
-        lg::SdfPose_lay_F32 {
-            cg: lg::Vec3 {
-                x: self.cg[0] as f32,
-                y: self.cg[1] as f32,
-                z: self.cg[2] as f32,
-            },
-            pivot: lg::Vec3 {
-                x: self.pivot[0] as f32,
-                y: self.pivot[1] as f32,
-                z: self.pivot[2] as f32,
-            },
-            quat: lg::Quat2x2 {
-                wx: lg::Complex {
-                    re: self.quat[0] as f32,
-                    im: self.quat[1] as f32,
-                },
-                yz: lg::Complex {
-                    re: self.quat[2] as f32,
-                    im: self.quat[3] as f32,
-                },
-            },
-            demihullOffset: self.demihull_offset as f32,
-        }
-    }
-}
 
 /// Parametric H105 / NACA 2D foil section specification (unit chord).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -201,58 +304,6 @@ impl H105SectionSpec {
             le_camber_angle_deg: None,
             te_camber_angle_deg: None,
             te_thickness: 0.0,
-        }
-    }
-
-    pub fn to_interfoam(&self) -> ifg::H105Params {
-        ifg::H105Params {
-            thickness: self.thickness as f32,
-            xThickness: self.x_thickness as f32,
-            camber: self.camber as f32,
-            xCamber: self.x_camber as f32,
-            leRadius: self.le_radius.unwrap_or(0.0) as f32,
-            teWedge: self.te_wedge_deg.map_or(0.0, f64::to_radians) as f32,
-            leCamberAngle: self.le_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
-            teCamberAngle: self.te_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
-            teThickness: self.te_thickness as f32,
-            hasLeRadius: if self.le_radius.is_some() { 1.0 } else { 0.0 },
-            hasTeWedge: if self.te_wedge_deg.is_some() { 1.0 } else { 0.0 },
-            hasLeCamberAngle: if self.le_camber_angle_deg.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-            hasTeCamberAngle: if self.te_camber_angle_deg.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-        }
-    }
-
-    pub fn to_les(&self) -> lg::H105Params {
-        lg::H105Params {
-            thickness: self.thickness as f32,
-            xThickness: self.x_thickness as f32,
-            camber: self.camber as f32,
-            xCamber: self.x_camber as f32,
-            leRadius: self.le_radius.unwrap_or(0.0) as f32,
-            teWedge: self.te_wedge_deg.map_or(0.0, f64::to_radians) as f32,
-            leCamberAngle: self.le_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
-            teCamberAngle: self.te_camber_angle_deg.map_or(0.0, f64::to_radians) as f32,
-            teThickness: self.te_thickness as f32,
-            hasLeRadius: if self.le_radius.is_some() { 1.0 } else { 0.0 },
-            hasTeWedge: if self.te_wedge_deg.is_some() { 1.0 } else { 0.0 },
-            hasLeCamberAngle: if self.le_camber_angle_deg.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-            hasTeCamberAngle: if self.te_camber_angle_deg.is_some() {
-                1.0
-            } else {
-                0.0
-            },
         }
     }
 }
@@ -489,252 +540,6 @@ impl SdfFoil3DSpec {
             base
         }
     }
-
-    pub fn to_interfoam(&self) -> ifg::SdfFoil3D_lay_F32 {
-        ifg::SdfFoil3D_lay_F32 {
-            section: self.section.to_interfoam(),
-            planform: ifg::FoilPlanform_lay_F32 {
-                spanMin: self.span_min as f32,
-                spanMax: self.span_max as f32,
-                chordRoot: self.chord_root as f32,
-                chordTip: self.chord_tip as f32,
-                sweepTip: self.sweep_tip as f32,
-                dihedralTip: self.dihedral_tip as f32,
-                twistRoot: self.twist_root_deg.to_radians() as f32,
-                twistTip: self.twist_tip_deg.to_radians() as f32,
-                dThicknessTip: self.d_thickness_tip as f32,
-                dCamberTip: self.d_camber_tip as f32,
-                tipRadius: self.tip_radius as f32,
-                capMin: LamBool::from(self.cap_min),
-            },
-            mountOrigin: ifg::Vec3 {
-                x: self.mount_origin[0] as f32,
-                y: self.mount_origin[1] as f32,
-                z: self.mount_origin[2] as f32,
-            },
-            mountQuat: ifg::Quat2x2 {
-                wx: ifg::Complex {
-                    re: self.mount_quat[0] as f32,
-                    im: self.mount_quat[1] as f32,
-                },
-                yz: ifg::Complex {
-                    re: self.mount_quat[2] as f32,
-                    im: self.mount_quat[3] as f32,
-                },
-            },
-            symAxis: self.sym_axis,
-            symValue: self.sym_value as f32,
-            demiOff: self.demi_off as f32,
-            csgOp: self.csg_op,
-            smoothK: self.smooth_k as f32,
-            active: LamBool::from(self.active),
-        }
-    }
-
-    pub fn to_les(&self) -> lg::SdfFoil3D_lay_F32 {
-        lg::SdfFoil3D_lay_F32 {
-            section: self.section.to_les(),
-            planform: lg::FoilPlanform_lay_F32 {
-                spanMin: self.span_min as f32,
-                spanMax: self.span_max as f32,
-                chordRoot: self.chord_root as f32,
-                chordTip: self.chord_tip as f32,
-                sweepTip: self.sweep_tip as f32,
-                dihedralTip: self.dihedral_tip as f32,
-                twistRoot: self.twist_root_deg.to_radians() as f32,
-                twistTip: self.twist_tip_deg.to_radians() as f32,
-                dThicknessTip: self.d_thickness_tip as f32,
-                dCamberTip: self.d_camber_tip as f32,
-                tipRadius: self.tip_radius as f32,
-                capMin: LamBool::from(self.cap_min),
-            },
-            mountOrigin: lg::Vec3 {
-                x: self.mount_origin[0] as f32,
-                y: self.mount_origin[1] as f32,
-                z: self.mount_origin[2] as f32,
-            },
-            mountQuat: lg::Quat2x2 {
-                wx: lg::Complex {
-                    re: self.mount_quat[0] as f32,
-                    im: self.mount_quat[1] as f32,
-                },
-                yz: lg::Complex {
-                    re: self.mount_quat[2] as f32,
-                    im: self.mount_quat[3] as f32,
-                },
-            },
-            symAxis: self.sym_axis,
-            symValue: self.sym_value as f32,
-            demiOff: self.demi_off as f32,
-            csgOp: self.csg_op,
-            smoothK: self.smooth_k as f32,
-            active: LamBool::from(self.active),
-        }
-    }
-
-    /// Exact analytic 3D signed distance `phi(pos)` [m] (`phi < 0` inside foil, `phi > 0` in fluid)
-    /// matching `stdlib/sdf_foil.lam` (`SdfFoil3D` OBB Lipschitz bound + H105 section foot solver).
-    /// Used when rasterizing analytic 3D hydrofoils onto rectilinear stretched grids (`IfSdfSCell`).
-    pub fn eval_world_phi(&self, pos: [f64; 3]) -> f64 {
-        if !self.active {
-            return 10.0;
-        }
-        let rot_t = quat_to_rot_t(self.mount_quat);
-        let b_fold = fold_point(pos, self.sym_axis, self.sym_value, self.demi_off);
-        let rel = [
-            b_fold[0] - self.mount_origin[0],
-            b_fold[1] - self.mount_origin[1],
-            b_fold[2] - self.mount_origin[2],
-        ];
-        let p_foil = mat3_mul(rot_t, rel);
-
-        let span_len = (self.span_max - self.span_min).max(1.0e-12);
-        let s_raw = (p_foil[1] - self.span_min) / span_len;
-        let s = s_raw.clamp(0.0, 1.0);
-
-        let c = (self.chord_root + (self.chord_tip - self.chord_root) * s).max(1.0e-12);
-        let d_chord = self.chord_tip - self.chord_root;
-        let tw0 = self.twist_root_deg.to_radians();
-        let tw1 = self.twist_tip_deg.to_radians();
-        let a = tw0 + (tw1 - tw0) * s;
-        let d_twist = tw1 - tw0;
-        let x_piv = s * self.sweep_tip + 0.25 * c;
-        let z_piv = s * self.dihedral_tip;
-
-        let (sa, ca) = a.sin_cos();
-        let dxf = p_foil[0] - x_piv;
-        let dzf = p_foil[2] - z_piv;
-        let dxs = dxf * ca - dzf * sa;
-        let dzs = dxf * sa + dzf * ca;
-        let q = [0.25 + dxs / c, dzs / c];
-
-        let mut sec_spec = self.section;
-        sec_spec.thickness += s * self.d_thickness_tip;
-        sec_spec.camber += s * self.d_camber_tip;
-        let coeffs = H105Resolved::from_spec(&sec_spec);
-        let (phi2, g2, u_star) = coeffs.sdf2_with_foot(q);
-
-        // Spanwise slope correction `1 / sqrt(1 + (df/dy)^2)` matching `stdlib/sdf_foil.lam`.
-        let x_surf_u = (q[0] - phi2 * g2[0]) - 0.25;
-        let z_surf_u = q[1] - phi2 * g2[1];
-        let dx_piv_ds = self.sweep_tip + 0.25 * d_chord;
-        let rot_piv_x = -dx_piv_ds * ca + self.dihedral_tip * sa;
-        let rot_piv_z = -dx_piv_ds * sa - self.dihedral_tip * ca;
-        let dp_ds = coeffs.point_deriv_s(&sec_spec, self.d_thickness_tip, self.d_camber_tip, u_star);
-        let v_sec_x = rot_piv_x - c * z_surf_u * d_twist - x_surf_u * d_chord - c * dp_ds[0];
-        let v_sec_z = rot_piv_z + c * x_surf_u * d_twist - z_surf_u * d_chord - c * dp_ds[1];
-        let df_dy_surf = (g2[0] * v_sec_x + g2[1] * v_sec_z) / span_len;
-        let inv_norm = 1.0 / (1.0 + df_dy_surf * df_dy_surf).sqrt();
-        let d_sec = (c * phi2) * inv_norm;
-
-        let d_lo = self.span_min - p_foil[1];
-        let d_hi = p_foil[1] - self.span_max;
-        let d_span = if self.cap_min && d_lo > d_hi {
-            d_lo
-        } else {
-            d_hi
-        };
-
-        let r = self.tip_radius.max(0.0);
-        let ra = d_sec + r;
-        let rb = d_span + r;
-        let pa = ra.max(0.0);
-        let pb = rb.max(0.0);
-        let h = (pa * pa + pb * pb).sqrt();
-        ra.max(rb).min(0.0) + h - r
-    }
-
-    /// Fast Lipschitz OBB lower bound on `phi(pos)` (`<= eval_world_phi(pos)` everywhere outside OBB).
-    pub fn box_lower_bound_phi(&self, pos: [f64; 3]) -> f64 {
-        if !self.active {
-            return 10.0;
-        }
-        let rot_t = quat_to_rot_t(self.mount_quat);
-        let b_fold = fold_point(pos, self.sym_axis, self.sym_value, self.demi_off);
-        let rel = [
-            b_fold[0] - self.mount_origin[0],
-            b_fold[1] - self.mount_origin[1],
-            b_fold[2] - self.mount_origin[2],
-        ];
-        let p_foil = mat3_mul(rot_t, rel);
-
-        let span_len = (self.span_max - self.span_min).max(1.0e-12);
-        let c_max = self.chord_root.max(self.chord_tip).max(1.0e-12);
-        let max_t = self
-            .section
-            .thickness
-            .abs()
-            .max((self.section.thickness + self.d_thickness_tip).abs())
-            + 0.5 * self.section.te_thickness.abs();
-        let max_c = self
-            .section
-            .camber
-            .abs()
-            .max((self.section.camber + self.d_camber_tip).abs());
-        let x_piv0 = 0.25 * self.chord_root;
-        let x_piv1 = self.sweep_tip + 0.25 * self.chord_tip;
-        let z_piv0: f64 = 0.0;
-        let z_piv1 = self.dihedral_tip;
-        let rx = 0.85 * c_max;
-        let rz = (0.18 + 0.85 * max_t + 1.5 * max_c) * c_max;
-        let tw0 = self.twist_root_deg.to_radians();
-        let tw1 = self.twist_tip_deg.to_radians();
-        let d_tw = (tw1 - tw0).abs();
-        let sin_max = if d_tw > 0.5 {
-            1.0
-        } else {
-            tw0.sin().abs().max(tw1.sin().abs())
-        };
-        let ex_half = rx + rz * sin_max;
-        let ez_half = rz + rx * sin_max;
-        let min_x = x_piv0.min(x_piv1) - ex_half;
-        let max_x = x_piv0.max(x_piv1) + ex_half;
-        let min_z = z_piv0.min(z_piv1) - ez_half;
-        let max_z = z_piv0.max(z_piv1) + ez_half;
-
-        let overshoot = |v: f64, lo: f64, hi: f64| -> f64 {
-            if v < lo {
-                v - lo
-            } else if v > hi {
-                v - hi
-            } else {
-                0.0
-            }
-        };
-        let ex = overshoot(p_foil[0], min_x, max_x);
-        let ey = if self.cap_min {
-            overshoot(p_foil[1], self.span_min, self.span_max)
-        } else {
-            (p_foil[1] - self.span_max).max(0.0)
-        };
-        let ez = overshoot(p_foil[2], min_z, max_z);
-        let d2 = ex * ex + ey * ey + ez * ez;
-        if d2 <= 0.0 {
-            return 0.0;
-        }
-        let d_chord = self.chord_tip - self.chord_root;
-        let piv_slope = (self.sweep_tip + 0.25 * d_chord).hypot(self.dihedral_tip);
-        let morph = c_max * (1.2 * self.d_thickness_tip.abs() + 2.5 * self.d_camber_tip.abs());
-        let slope = (piv_slope + 0.90 * d_chord.abs() + 0.90 * c_max * d_tw + morph) / span_len;
-        let inv_lip = 1.0 / (1.0 + slope * slope).sqrt();
-        d2.sqrt() * inv_lip
-    }
-}
-
-pub fn pack_interfoam_foils(foils: &[SdfFoil3DSpec]) -> [ifg::SdfFoil3D_lay_F32; 4] {
-    let mut out = [SdfFoil3DSpec::inactive().to_interfoam(); 4];
-    for (i, f) in foils.iter().take(4).enumerate() {
-        out[i] = f.to_interfoam();
-    }
-    out
-}
-
-pub fn pack_les_foils(foils: &[SdfFoil3DSpec]) -> [lg::SdfFoil3D_lay_F32; 4] {
-    let mut out = [SdfFoil3DSpec::inactive().to_les(); 4];
-    for (i, f) in foils.iter().take(4).enumerate() {
-        out[i] = f.to_les();
-    }
-    out
 }
 
 /// Builds a tiny coarse-only format-v2 `SdfBrickArtifact` far outside the flow domain (`x = 50 m`)
@@ -877,361 +682,3 @@ const AMC_RE_0P6E6: [AmcEfdPoint; 23] = [
     AmcEfdPoint { alpha_deg: 10.5, cl: 0.80417, cd: Some(0.04908), cm: 0.22044 },
 ];
 
-// -----------------------------------------------------------------------------
-// Internal 2nd-order Jet & H105 section foot-finder (`stdlib/sdf_foil.lam`)
-// -----------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct Jet {
-    v: f64,
-    d: f64,
-    dd: f64,
-}
-
-impl Jet {
-    fn var(u: f64) -> Self {
-        Self { v: u, d: 1.0, dd: 0.0 }
-    }
-    fn c(v: f64) -> Self {
-        Self { v, d: 0.0, dd: 0.0 }
-    }
-    fn add(self, o: Self) -> Self {
-        Self { v: self.v + o.v, d: self.d + o.d, dd: self.dd + o.dd }
-    }
-    fn sub(self, o: Self) -> Self {
-        Self { v: self.v - o.v, d: self.d - o.d, dd: self.dd - o.dd }
-    }
-    fn mul(self, o: Self) -> Self {
-        Self {
-            v: self.v * o.v,
-            d: self.d * o.v + self.v * o.d,
-            dd: self.dd * o.v + 2.0 * self.d * o.d + self.v * o.dd,
-        }
-    }
-    fn scale(self, s: f64) -> Self {
-        Self { v: self.v * s, d: self.d * s, dd: self.dd * s }
-    }
-    fn recip(self) -> Self {
-        let r = 1.0 / self.v;
-        let r2 = r * r;
-        Self {
-            v: r,
-            d: -self.d * r2,
-            dd: 2.0 * self.d * self.d * r2 * r - self.dd * r2,
-        }
-    }
-    fn sqrt(self) -> Self {
-        let s = self.v.sqrt();
-        let inv2s = 0.5 / s;
-        let d2s = self.d * inv2s;
-        Self {
-            v: s,
-            d: d2s,
-            dd: self.dd * inv2s - d2s * d2s / s,
-        }
-    }
-}
-
-struct H105Resolved {
-    g_t: f64,
-    s_t: f64,
-    da_le: f64,
-    ds_te: f64,
-    g_c: f64,
-    s_c: f64,
-    dm_le: f64,
-    dm_te: f64,
-    te_thk: f64,
-}
-
-impl H105Resolved {
-    fn from_spec(spec: &H105SectionSpec) -> Self {
-        let g_c = (H_ETA_C0 * (1.0 - spec.x_camber)) / (spec.x_camber * (1.0 - H_ETA_C0));
-        let s_c = spec.camber / H_F0;
-        let t_le = spec
-            .le_camber_angle_deg
-            .map_or(g_c * s_c * H_BC[0], |d| d.to_radians().tan());
-        let t_te = spec
-            .te_camber_angle_deg
-            .map_or(-(s_c * H_BC[4]) / g_c, |d| d.to_radians().tan());
-        let dm_le = t_le / g_c - s_c * H_BC[0];
-        let dm_te = -g_c * t_te - s_c * H_BC[4];
-
-        let g_t = (H_ETA_T0 * (1.0 - spec.x_thickness)) / (spec.x_thickness * (1.0 - H_ETA_T0));
-        let s_t = spec.thickness / H_T0;
-        let cos_le = 1.0 / (1.0 + t_le * t_le).sqrt();
-        let da_le = spec.le_radius.map_or(0.0, |r| {
-            let b0 = (2.0 * r.max(1.0e-12) / cos_le).sqrt();
-            b0 / g_t.sqrt() - s_t * H_BT[0]
-        });
-        let ds_te = spec.te_wedge_deg.map_or(0.0, |w| {
-            let th = (0.5 * w.to_radians()).tan();
-            g_t * (th + 0.5 * spec.te_thickness) - s_t * H_BT[5]
-        });
-        Self {
-            g_t,
-            s_t,
-            da_le,
-            ds_te,
-            g_c,
-            s_c,
-            dm_le,
-            dm_te,
-            te_thk: spec.te_thickness,
-        }
-    }
-
-    fn point_jet(&self, u_val: f64) -> (Jet, Jet) {
-        let u = Jet::var(u_val);
-        let xi = u.mul(u);
-        let den_c = Jet::c(1.0).add(xi.scale(self.g_c - 1.0));
-        let inv_den_c = den_c.recip();
-        let eta_c = xi.scale(self.g_c).mul(inv_den_c);
-        let deta_c = inv_den_c.mul(inv_den_c).scale(self.g_c);
-        let ev = eta_c.v;
-        let om_v = 1.0 - ev;
-        let s_v = (((H_PC[4] * ev + H_PC[3]) * ev + H_PC[2]) * ev + H_PC[1]) * ev + H_PC[0];
-        let ds = eta_c
-            .scale(H_DC[5])
-            .add(Jet::c(H_DC[4]))
-            .mul(eta_c)
-            .add(Jet::c(H_DC[3]))
-            .mul(eta_c)
-            .add(Jet::c(H_DC[2]))
-            .mul(eta_c)
-            .add(Jet::c(H_DC[1]))
-            .mul(eta_c)
-            .add(Jet::c(H_DC[0]));
-        let is_l = ev <= H_ETA_C0;
-        let w = if is_l {
-            eta_c.scale(-1.0 / H_ETA_C0).add(Jet::c(1.0))
-        } else {
-            eta_c
-                .scale(1.0 / (1.0 - H_ETA_C0))
-                .add(Jet::c(-H_ETA_C0 / (1.0 - H_ETA_C0)))
-        };
-        let w2 = w.mul(w);
-        let yc_v = (ev * om_v * s_v) * self.s_c
-            + (if is_l { ev * self.dm_le } else { om_v * self.dm_te }) * (w2.v * w.v);
-        let mod_d = w2
-            .mul(w.scale(4.0).add(Jet::c(-3.0)))
-            .scale(if is_l { self.dm_le } else { -self.dm_te });
-        let dyc = ds.scale(self.s_c).add(mod_d).mul(deta_c);
-        let yc = Jet {
-            v: yc_v,
-            d: dyc.v * xi.d,
-            dd: dyc.d * xi.d + dyc.v * xi.dd,
-        };
-
-        let den_t = Jet::c(1.0).add(xi.scale(self.g_t - 1.0));
-        let inv_den_t = den_t.recip();
-        let eta_t = xi.scale(self.g_t).mul(inv_den_t);
-        let om_t = Jet::c(1.0).sub(eta_t);
-        let sgn = if u_val >= 0.0 { 1.0 } else { -1.0 };
-        let sse = u.mul(inv_den_t.scale(self.g_t).sqrt());
-        let om3 = om_t.mul(om_t).mul(om_t);
-        let s_t_poly = eta_t
-            .scale(H_PT[5])
-            .add(Jet::c(H_PT[4]))
-            .mul(eta_t)
-            .add(Jet::c(H_PT[3]))
-            .mul(eta_t)
-            .add(Jet::c(H_PT[2]))
-            .mul(eta_t)
-            .add(Jet::c(H_PT[1]))
-            .mul(eta_t)
-            .add(Jet::c(H_PT[0]));
-        let y_base = sse
-            .mul(om_t)
-            .mul(s_t_poly)
-            .add(eta_t.mul(om3).mul(om3).scale(sgn * H_BNOSE))
-            .scale(self.s_t)
-            .add(xi.scale(sgn * 0.5 * self.te_thk));
-        let is_lt = eta_t.v <= H_ETA_T0;
-        let wt = if is_lt {
-            eta_t.scale(-1.0 / H_ETA_T0).add(Jet::c(1.0))
-        } else {
-            eta_t
-                .scale(1.0 / (1.0 - H_ETA_T0))
-                .add(Jet::c(-H_ETA_T0 / (1.0 - H_ETA_T0)))
-        };
-        let wt3 = wt.mul(wt).mul(wt);
-        let m_base = if is_lt { sse } else { om_t };
-        let ys = y_base.add(m_base.mul(wt3).scale(if is_lt {
-            self.da_le
-        } else {
-            sgn * self.ds_te
-        }));
-
-        let inv_h = Jet::c(1.0).add(dyc.mul(dyc)).sqrt().recip();
-        let px = xi.sub(ys.mul(dyc).mul(inv_h));
-        let pz = yc.add(ys.mul(inv_h));
-        (px, pz)
-    }
-
-    fn sdf2_with_foot(&self, q: [f64; 2]) -> (f64, [f64; 2], f64) {
-        let mut u_best = 1.0;
-        let mut d2_best = f64::INFINITY;
-        // 8 upper/lower cell seeds + endpoints `u = +-1` + trust-region Newton polish.
-        let seeds = [-1.0, -0.875, -0.625, -0.375, -0.125, 0.125, 0.375, 0.625, 0.875, 1.0];
-        for &u0 in &seeds {
-            let mut u = u0;
-            for _ in 0..10 {
-                let (px, pz) = self.point_jet(u);
-                let dx = px.v - q[0];
-                let dz = pz.v - q[1];
-                let d2 = dx * dx + dz * dz;
-                if d2 < d2_best {
-                    d2_best = d2;
-                    u_best = u;
-                }
-                let f = dx * px.d + dz * pz.d;
-                let df = (px.d * px.d + pz.d * pz.d) + (dx * px.dd + dz * pz.dd);
-                let step = if df > 1.0e-14 {
-                    (-f / df).clamp(-0.25, 0.25)
-                } else {
-                    let gn = (px.d * px.d + pz.d * pz.d).max(1.0e-14);
-                    (-f / gn).clamp(-0.15, 0.15)
-                };
-                u = (u + step).clamp(-1.0, 1.0);
-                if step.abs() < 1.0e-9 {
-                    break;
-                }
-            }
-            let (px, pz) = self.point_jet(u);
-            let d2 = (px.v - q[0]).powi(2) + (pz.v - q[1]).powi(2);
-            if d2 < d2_best {
-                d2_best = d2;
-                u_best = u;
-            }
-        }
-
-        let (px, pz) = self.point_jet(u_best);
-        let dx = q[0] - px.v;
-        let dz = q[1] - pz.v;
-        // Curve parameter `u` runs from lower TE (-1) through LE (0) to upper TE (+1),
-        // so outward unit normal is `(-pz.d, px.d) / |P'|`.
-        let tp_norm = (px.d * px.d + pz.d * pz.d).sqrt().max(1.0e-14);
-        let n_out = [-pz.d / tp_norm, px.d / tp_norm];
-
-        // Closed-form cancellation-free TE segment unit tangent `pU -> pL` and outward normal
-        // matching `h105TeMeta` / `h105Classify` / `h105FinalizeFromFoot` in `stdlib/sdf_foil.lam`.
-        let dyc1 = -(self.s_c * H_BC[4] + self.dm_te) / self.g_c;
-        let inv_h1 = 1.0 / (1.0 + dyc1 * dyc1).sqrt();
-        let t_unit = [dyc1 * inv_h1, -inv_h1];
-        let n_seg = [inv_h1, dyc1 * inv_h1];
-
-        let (phi_c, g_c) = if u_best.abs() > 1.0 - 1.0e-6 {
-            let (pu_x, pu_z) = self.point_jet(1.0);
-            let (pl_x, pl_z) = self.point_jet(-1.0);
-            let nu_len = (pu_x.d * pu_x.d + pu_z.d * pu_z.d).sqrt().max(1.0e-14);
-            let nl_len = (pl_x.d * pl_x.d + pl_z.d * pl_z.d).sqrt().max(1.0e-14);
-            let n_u = [-pu_z.d / nu_len, pu_x.d / nu_len];
-            let n_l = [-pl_z.d / nl_len, pl_x.d / nl_len];
-            let is_u = u_best > 0.0;
-            let (p_te_x, p_te_z, n1) = if is_u {
-                (pu_x.v, pu_z.v, n_u)
-            } else {
-                (pl_x.v, pl_z.v, n_l)
-            };
-            let n2 = if self.te_thk > 0.0 {
-                n_seg
-            } else if is_u {
-                n_l
-            } else {
-                n_u
-            };
-            let dtx = q[0] - p_te_x;
-            let dtz = q[1] - p_te_z;
-            let d_te = (dtx * dtx + dtz * dtz).sqrt();
-            let proj1 = dtx * n1[0] + dtz * n1[1];
-            let proj2 = dtx * n2[0] + dtz * n2[1];
-            let sgn = if proj1 < 0.0 && proj2 < 0.0 {
-                -1.0
-            } else {
-                1.0
-            };
-            let g_te = if d_te > 1.0e-12 {
-                [sgn * dtx / d_te, sgn * dtz / d_te]
-            } else {
-                n1
-            };
-            (sgn * d_te, g_te)
-        } else {
-            (dx * n_out[0] + dz * n_out[1], n_out)
-        };
-
-        if self.te_thk > 0.0 {
-            let (pu_x, pu_z) = self.point_jet(1.0);
-            let qx = q[0] - pu_x.v;
-            let qz = q[1] - pu_z.v;
-            let w = ((qx * t_unit[0] + qz * t_unit[1]) / self.te_thk.max(1.0e-12)).clamp(0.0, 1.0);
-            let phi_seg = qx * n_seg[0] + qz * n_seg[1];
-            if phi_seg.abs() < phi_c.abs() && w > 0.0 && w < 1.0 {
-                return (phi_seg, n_seg, u_best);
-            }
-        }
-        (phi_c, g_c, u_best)
-    }
-
-    fn point_deriv_s(
-        &self,
-        spec: &H105SectionSpec,
-        d_thick_tip: f64,
-        d_camb_tip: f64,
-        u: f64,
-    ) -> [f64; 2] {
-        if d_thick_tip.abs() < 1.0e-14 && d_camb_tip.abs() < 1.0e-14 {
-            return [0.0, 0.0];
-        }
-        let eps = 1.0e-5;
-        let mut s_hi = *spec;
-        s_hi.thickness += eps * d_thick_tip;
-        s_hi.camber += eps * d_camb_tip;
-        let mut s_lo = *spec;
-        s_lo.thickness -= eps * d_thick_tip;
-        s_lo.camber -= eps * d_camb_tip;
-        let (px_hi, pz_hi) = Self::from_spec(&s_hi).point_jet(u);
-        let (px_lo, pz_lo) = Self::from_spec(&s_lo).point_jet(u);
-        [(px_hi.v - px_lo.v) / (2.0 * eps), (pz_hi.v - pz_lo.v) / (2.0 * eps)]
-    }
-}
-
-pub(crate) fn quat_to_rot_t(q: [f64; 4]) -> [[f64; 3]; 3] {
-    let [w, x, y, z] = q;
-    let r00 = 1.0 - 2.0 * (y * y + z * z);
-    let r01 = 2.0 * (x * y - w * z);
-    let r02 = 2.0 * (x * z + w * y);
-    let r10 = 2.0 * (x * y + w * z);
-    let r11 = 1.0 - 2.0 * (x * x + z * z);
-    let r12 = 2.0 * (y * z - w * x);
-    let r20 = 2.0 * (x * z - w * y);
-    let r21 = 2.0 * (y * z + w * x);
-    let r22 = 1.0 - 2.0 * (x * x + y * y);
-    [[r00, r10, r20], [r01, r11, r21], [r02, r12, r22]]
-}
-
-pub(crate) fn mat3_mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
-    ]
-}
-
-pub(crate) fn fold_point(pt: [f64; 3], sym_axis: i32, sym_val: f64, demi: f64) -> [f64; 3] {
-    let mut out = pt;
-    if (0..=2).contains(&sym_axis) {
-        let ax = sym_axis as usize;
-        let d_outer = out[ax] - sym_val;
-        let c1 = if d_outer < 0.0 {
-            sym_val - d_outer
-        } else {
-            out[ax]
-        };
-        let c2 = c1 - demi;
-        let delta = c2 - sym_val;
-        out[ax] = if delta < 0.0 { sym_val - delta } else { c2 };
-    }
-    out
-}
