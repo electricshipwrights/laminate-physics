@@ -800,6 +800,7 @@ def render_two_level_brick(args):
         print(f"Saved {out_png} ({os.path.getsize(out_png)/1024:.1f} KB)")
 
 
+def main():
     ap = argparse.ArgumentParser(description="Apple Metal GPU raymarcher for Laminate format-v2 SDF bricks.")
     ap.add_argument("brick", help="Format-v2 two-level brick base path or .json (e.g. validation/bricks/athena_5365)")
     ap.add_argument("--shots", default="studio,lines,cutcells,cutaway,zebra,diag",
@@ -835,7 +836,6 @@ def render_two_level_brick(args):
     ap.add_argument("--out-dir", default=None, help="Output PNG directory")
     ap.add_argument("--rebuild", action="store_true", help="Force recompile of Laminate Metal runner")
     ap.add_argument("--build-only", action="store_true")
-    ap.add_argument("--run-only", action="store_true")
     args = ap.parse_args()
     render_two_level_brick(args)
 
