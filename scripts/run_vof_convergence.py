@@ -224,15 +224,6 @@ def main():
             )
             build_dirs[n] = bdir
             work_dirs[n] = user_work_dir(f"lam_vof_{n}_{digest}")
-            if n == res_list[-1]:
-                msl_src = os.path.join(bdir, "pipeline.metal")
-                if os.path.exists(msl_src):
-                    with open(msl_src, "r", encoding="utf-8") as fi:
-                        msl = fi.read()
-                    saved_msl = os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")
-                    with open(saved_msl, "w", encoding="utf-8") as fo:
-                        fo.write(msl)
-                    print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
         if need_plic:
             print(f"[Compile] Ensuring Geometric PLIC pipeline for {n}^3 = {n_cells:,} cells ...")
             pdir, pdigest = ensure_cached_pipeline(

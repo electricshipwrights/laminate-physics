@@ -34,16 +34,78 @@ sys.path.insert(0, SCRIPT_DIR)
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from run_les_taylor_green import compile_cached_target
-from run_urans_hydrofoil import eq19_flat, foil_signed_dist
 
 LES_DIR = os.path.join(ROOT, "lam_les")
-URANS_DIR = os.path.join(ROOT, "archive", "lam_urans")
 OUT_JSON = os.path.join(LES_DIR, "tandem_wake_results.json")
 
 U_INF = 0.085
 CHORD = 22.0
 RE_FOIL = 1.0e6
 NU0 = (U_INF * CHORD) / RE_FOIL  # 1.87e-6
+ALPHA_RAD = math.radians(14.0)
+FOIL_X_QC = 23.0
+FOIL_Z_QC = 23.5
+FOIL_Y_MIN = 9.0
+FOIL_Y_MAX = 38.0
+STRUT_Y_MID = 23.5
+STRUT_CHORD = 13.0
+
+
+def foil_signed_dist(x: float, y: float, z: float) -> float:
+    """Analytical SDF (< 0 inside solid) to 3D pitched NACA-4415 hydrofoil + NACA-0012 T-strut."""
+    cos_a, sin_a = math.cos(ALPHA_RAD), math.sin(ALPHA_RAD)
+    dx, dz = x - FOIL_X_QC, z - FOIL_Z_QC
+    xi = dx * cos_a - dz * sin_a + 0.25 * CHORD
+    zeta = dx * sin_a + dz * cos_a
+    c = max(0.0, min(1.0, xi / CHORD))
+    m_cam, p_cam, t_max = 0.04, 0.4, 0.16
+    if c < p_cam:
+        zc = m_cam / (p_cam * p_cam) * (2.0 * p_cam * c - c * c)
+    else:
+        zc = m_cam / ((1.0 - p_cam) ** 2) * ((1.0 - 2.0 * p_cam) + 2.0 * p_cam * c - c * c)
+    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * (c ** 2) + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
+    half_t = max(yt * CHORD, 0.55 * math.sin(math.pi * c))
+    d_xi = -xi if xi < 0.0 else (xi - CHORD if xi > CHORD else 0.0)
+    d_zeta = abs(zeta - zc * CHORD) - half_t
+    d_span = (FOIL_Y_MIN - y) if y < FOIL_Y_MIN else ((y - FOIL_Y_MAX) if y > FOIL_Y_MAX else 0.0)
+    if d_xi <= 0.0 and d_zeta <= 0.0 and d_span <= 0.0:
+        dist_foil = max(d_xi, d_zeta, d_span)
+    else:
+        dist_foil = math.sqrt(max(d_xi, 0.0) ** 2 + max(d_zeta, 0.0) ** 2 + max(d_span, 0.0) ** 2)
+    s_xi = (x - (FOIL_X_QC - 1.5)) + 0.25 * STRUT_CHORD
+    sc = max(0.0, min(1.0, s_xi / STRUT_CHORD))
+    s_yt = 5.0 * 0.15 * (0.2969 * math.sqrt(max(sc, 0.0)) - 0.1260 * sc - 0.3516 * sc * sc + 0.2843 * (sc ** 3) - 0.1015 * (sc ** 4))
+    s_half_w = max(s_yt * STRUT_CHORD, 0.45 * math.sin(math.pi * sc))
+    ds_x = -s_xi if s_xi < 0.0 else (s_xi - STRUT_CHORD if s_xi > STRUT_CHORD else 0.0)
+    ds_y = abs(y - STRUT_Y_MID) - s_half_w
+    ds_z = (FOIL_Z_QC - z) if z < FOIL_Z_QC else 0.0
+    if ds_x <= 0.0 and ds_y <= 0.0 and ds_z <= 0.0:
+        dist_strut = max(ds_x, ds_y, ds_z)
+    else:
+        dist_strut = math.sqrt(max(ds_x, 0.0) ** 2 + max(ds_y, 0.0) ** 2 + max(ds_z, 0.0) ** 2)
+    return min(dist_foil, dist_strut)
+
+
+def eq19_flat(rho: float, ux: float, uy: float, uz: float) -> list[float]:
+    u2 = ux * ux + uy * uy + uz * uz
+    b0 = 1.0 - 1.5 * u2
+    f0 = (1.0 / 3.0) * rho * b0
+    w_ax, w_ed = (1.0 / 18.0) * rho, (1.0 / 36.0) * rho
+
+    def ep(wr: float, cu: float) -> tuple[float, float]:
+        ev, od = wr * (b0 + 4.5 * cu * cu), 3.0 * wr * cu
+        return ev + od, ev - od
+
+    fxp, fxm = ep(w_ax, ux)
+    fyp, fym = ep(w_ax, uy)
+    fzp, fzm = ep(w_ax, uz)
+    xy_pp, xy_mm = ep(w_ed, ux + uy)
+    xy_pm, xy_mp = ep(w_ed, ux - uy)
+    xz_pp, xz_mm = ep(w_ed, ux + uz)
+    xz_pm, xz_mp = ep(w_ed, ux - uz)
+    yz_pp, yz_mm = ep(w_ed, uy + uz)
+    yz_pm, yz_mp = ep(w_ed, uy - uz)
+    return [f0, fxp, fxm, fyp, fym, fzp, fzm, xy_pp, xy_mm, xy_pm, xy_mp, xz_pp, xz_mm, xz_pm, xz_mp, yz_pp, yz_mm, yz_pm, yz_mp]
 
 # Sponge relaxation rates:
 # - SPEED_SPONGE_RATE matches `lam_urans/urans.lam`'s compact 4-cell outlet buffer on 96x48x48.
@@ -115,7 +177,7 @@ def naca_cambered_sdf(
             zc = (m_cam / ((1.0 - p_cam) ** 2)) * ((1.0 - 2.0 * p_cam) + 2.0 * p_cam * c - c * c)
     else:
         zc = 0.0
-    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * c * c + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
+    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * (c ** 2) + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
     half_t = max(yt * chord, min_half_t * math.sin(math.pi * c))
     cam_z = zc * chord
 
@@ -128,15 +190,10 @@ def naca_cambered_sdf(
     return math.sqrt(max(d_xi, 0.0) ** 2 + max(d_zeta, 0.0) ** 2 + max(d_span, 0.0) ** 2)
 
 
-def compile_solver(lam_bin: str, is_urans: bool, n_cells: int, prefix: str) -> str:
-    if is_urans:
-        corpus = os.path.join(URANS_DIR, "urans.lay")
-        probs = os.path.join(URANS_DIR, "problems.json")
-        entry = "u4_d3q19_sa_urans_step"
-    else:
-        corpus = os.path.join(LES_DIR, "les.lay")
-        probs = os.path.join(LES_DIR, "problems.json")
-        entry = "les4_d3q19_les_step"
+def compile_solver(lam_bin: str, n_cells: int, prefix: str) -> str:
+    corpus = os.path.join(LES_DIR, "les.lay")
+    probs = os.path.join(LES_DIR, "problems.json")
+    entry = "les4_d3q19_les_step"
     return compile_cached_target(
         lam_bin, corpus, probs, entry, n_cells, prefix, ("sim_metal", "sim_c")
     )
@@ -161,15 +218,14 @@ def decode_macro_fields(state_f32: np.ndarray, dims: tuple[int, int, int], is_ur
     return rho, ux, uy, uz, nu_t
 
 
-def run_suite_speed221k(lam_bin: str, include_urans: bool = False) -> dict:
+def run_suite_speed221k(lam_bin: str) -> dict:
     """1-to-1 speed, bandwidth & parity benchmark on exact 96x48x48 = 221,184-cell setup."""
     nx, ny, nz = 96, 48, 48
     n_cells = nx * ny * nz
     steps = 1800
     print(f"\n=== Phase 2A: 96x48x48 ({n_cells:,} cells, Re=10^6, alpha=14 deg) Speed & Parity Benchmark ===")
 
-    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_221k") if include_urans else None
-    les_dir = compile_solver(lam_bin, False, n_cells, "lam_p2_les4_221k")
+    les_dir = compile_solver(lam_bin, n_cells, "lam_p2_les4_221k")
 
     # Precompute SDF on 96x48x48
     eq_solid = np.array(eq19_flat(1.0, 0.0, 0.0, 0.0), dtype=np.float32)
@@ -210,8 +266,6 @@ def run_suite_speed221k(lam_bin: str, include_urans: bool = False) -> dict:
         ("vreman_les", False, les_dir, 0.98, 0.07225, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
     ]
-    if include_urans:
-        configs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
     work_dir = user_work_dir("les_tandem_wake")
     for name, is_u, bdir, sig, cv, cw in configs:
         in_bin = os.path.join(work_dir, f"lam_p2_221k_{name}_in.bin")
@@ -812,13 +866,12 @@ def momentum_exchange_forces(state_f32: np.ndarray, dims: tuple[int, int, int], 
     return fx, fy, fz
 
 
-def run_suite_wake_and_tandem(lam_bin: str, include_urans: bool = False) -> dict:
+def run_suite_wake_and_tandem(lam_bin: str) -> dict:
     dims = (144, 48, 48)
     n_cells = dims[0] * dims[1] * dims[2]
     total_steps = WAKE_SPINUP_STEPS + WAKE_AVG_SAMPLES * WAKE_AVG_INTERVAL
 
-    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_332k") if include_urans else None
-    les_dir = compile_solver(lam_bin, False, n_cells, "lam_p2_les4_332k")
+    les_dir = compile_solver(lam_bin, n_cells, "lam_p2_les4_332k")
 
     re_wake = 1.0e5
     nu0_wake = (U_INF * CHORD) / re_wake  # 1.87e-5 -> keeps pure-RLBM urans.lam 100% stable across 2,600 steps!
@@ -835,8 +888,6 @@ def run_suite_wake_and_tandem(lam_bin: str, include_urans: bool = False) -> dict
         ("vreman_les", False, les_dir, 0.98, 0.036, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
     ]
-    if include_urans:
-        wake_cfgs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
     for name, is_u, bdir, sig, cv, cw in wake_cfgs:
         info, (_rho, ux, uy, uz, nu_t), fstats = execute_time_averaged_domain_run(
             bdir, dims, WAKE_SPINUP_STEPS, WAKE_AVG_SAMPLES, WAKE_AVG_INTERVAL,
@@ -944,8 +995,6 @@ def run_suite_wake_and_tandem(lam_bin: str, include_urans: bool = False) -> dict
         ("vreman_les", False, les_dir, 0.98, 0.036, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
     ]
-    if include_urans:
-        wake_cfgs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
     for name, is_u, bdir, sig, cv, cw in wake_cfgs:
         info, _, fstats_td = execute_time_averaged_domain_run(
             bdir, dims, WAKE_SPINUP_STEPS, WAKE_AVG_SAMPLES, WAKE_AVG_INTERVAL,
@@ -995,7 +1044,6 @@ def run_suite_wake_and_tandem(lam_bin: str, include_urans: bool = False) -> dict
 def main():
     ap = argparse.ArgumentParser(description="Run Phase 2 Hydrofoil Tip-Vortex & Tandem Wake Study.")
     ap.add_argument("--suite", default="all", choices=["speed", "wake", "all"])
-    ap.add_argument("--include-urans", action="store_true", help="Also run archived `archive/lam_urans` SA baseline")
     ap.add_argument("--lam-bin", default=None, help="Optional explicit path to lam binary")
     args = ap.parse_args()
 
@@ -1013,9 +1061,9 @@ def main():
             results = {}
 
     if args.suite in ("speed", "all"):
-        results["speed_benchmark_221k"] = run_suite_speed221k(lam_bin, include_urans=args.include_urans)
+        results["speed_benchmark_221k"] = run_suite_speed221k(lam_bin)
     if args.suite in ("wake", "all"):
-        results.update(run_suite_wake_and_tandem(lam_bin, include_urans=args.include_urans))
+        results.update(run_suite_wake_and_tandem(lam_bin))
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)

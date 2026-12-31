@@ -66,7 +66,7 @@
       <a href="#forces">4. Forces &amp; caveats</a>
       <a href="#vv">5. V&amp;V summary</a>
       <a href="#runtimes">6. Runtimes</a>
-      <a href="#legacy">7. Archived &amp; legacy</a>
+      <a href="#legacy">7. Legacy kernels</a>
     </nav>
   </div>
 </header>
@@ -657,23 +657,21 @@
   </div>
 </section>
 
-<!-- 7. ARCHIVED & LEGACY -->
+<!-- 7. LEGACY INTERNAL KERNELS -->
 <section class="band alt" id="legacy">
   <div class="wrap">
-    <h2>7. Archived solvers &amp; legacy internal kernels</h2>
-    <p>Superseded solver packages live under <a href="https://github.com/electricshipwrights/laminate-physics/tree/main/archive"><code>archive/</code></a> (excluded from Bazel). A few legacy internal kernels remain in active <code>.lay</code> files strictly as golden parity oracles.</p>
+    <h2>7. Legacy internal kernels</h2>
+    <p>A few legacy internal kernels remain in active <code>.lay</code> files strictly as golden parity oracles.</p>
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">
         <thead>
           <tr>
-            <th>Legacy Package / Kernel(s)</th>
+            <th>Legacy Kernel(s)</th>
             <th>Status</th>
             <th>Preferred <code>lamx</code> Replacement</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td><code>archive/lam_urans</code></td><td>Archived solver</td><td><code>lamx les</code> or <code>lamx interfoam</code> (<code>k-&omega; SST</code> stretched GCIBM)</td></tr>
-          <tr><td><code>archive/lam_wave_ib</code>, <code>lam_rankine</code>, <code>lam_kochin</code>, <code>lam_ad</code>, <code>lam_froude</code></td><td>Archived solvers</td><td><code>lamx hullwave</code> (3D nonlinear &sigma;-grid + 6-DOF + <code>@grad</code>) &amp; <code>lamx foil</code> / <code>lamx prop</code></td></tr>
           <tr><td><code>if4_*prgh_poisson</code>, <code>sk4_prgh_poisson</code></td><td>Legacy Jacobi Poisson (5&times;&ndash;80&times; slower)</td><td>Sync-free 5-level MG (<code>*_prgh_mg</code>) or 8-level FV MG-PCG (<code>*_poisson_pcg</code>)</td></tr>
           <tr><td><code>if1a/1b_cicsam_*</code>, <code>sk1a/1b_cicsam_*</code>, <code>vof1/2_mules_*</code></td><td>Legacy algebraic VOF (4.2&times;&ndash;5.6&times; more damping)</td><td>Consistent Geometric MYC-PLIC (<code>if1_*plic_advect</code>, <code>sk1_*plic_advect</code>, <code>vof4_plic_*</code>)</td></tr>
           <tr><td>Block-mask <code>if1..if6</code> on curved bodies</td><td>Staircase geometry (14&ndash;20% sphere error)</td><td>Sharp fluid-side GCIBM SDF pipeline (keep block-mask only for axis-aligned dam-break tanks)</td></tr>

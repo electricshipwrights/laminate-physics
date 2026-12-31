@@ -2,7 +2,7 @@
 
 **Legend:** `✓` validated / reliable · `≈` trends / uncalibrated · `◐` partial / restricted · `△` low absolute accuracy · `·` not supported
 
-All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflows](lamx.html)) over one shared geometry pipeline (watertight `.stl` meshes from `lamx cad` / `lamx hull` and format-v2 two-level `SDFBrick`s from `lamx sdf`). The seven active solver modes below progress cleanly across four fidelity tiers — from millisecond hydrostatics to full 3D two-phase viscous CFD. Supporting CAD/SDF libraries (`lam_cad`, `lam_sdf_brick`, `lam_sdf_foil`), passive VOF advection testbeds (`lam_vof`), and archived solvers under [`archive/`](../archive/README.md) are omitted from the matrix. All runtimes were measured on an **Apple M4 Max** (Metal GPU or 1-core `clang -O3` C99).
+All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflows](lamx.html)) over one shared geometry pipeline (watertight `.stl` meshes from `lamx cad` / `lamx hull` and format-v2 two-level `SDFBrick`s from `lamx sdf`). The seven active solver modes below progress cleanly across four fidelity tiers — from millisecond hydrostatics to full 3D two-phase viscous CFD. Supporting CAD/SDF libraries (`lam_cad`, `lam_sdf_brick`, `lam_sdf_foil`) and passive VOF advection testbeds (`lam_vof`) are omitted from the matrix. All runtimes were measured on an **Apple M4 Max** (Metal GPU or 1-core `clang -O3` C99).
 
 ---
 
@@ -127,14 +127,12 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 
 ---
 
-## 7. Archived Solvers & Legacy Internal Kernels
+## 7. Legacy Internal Kernels
 
-Superseded packages live under [`archive/`](../archive/README.md) (excluded from Bazel). A small set of legacy internal kernels remain in active `.lay` files strictly as golden parity oracles; see [`AGENTS.md`](../AGENTS.md) for contributor routing rules.
+A small set of legacy internal kernels remain in active `.lay` files strictly as golden parity oracles; see [`AGENTS.md`](../AGENTS.md) for contributor routing rules.
 
-| Legacy Package / Kernel(s) | Status | Preferred `lamx` Replacement |
+| Legacy Kernel(s) | Status | Preferred `lamx` Replacement |
 |---|---|---|
-| `archive/lam_urans` | Archived solver | `lamx les` (single-phase wakes) or `lamx interfoam` (`k-ω SST` stretched GCIBM) |
-| `archive/lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude` | Archived solvers | `lamx hullwave` (3D nonlinear σ-grid + 6-DOF + `@grad`) & `lamx foil` / `lamx prop` |
 | `if4_*prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
 | `if1a/1b_cicsam_*`, `sk1a/1b_cicsam_*`, `vof1/2_mules_*` | Legacy algebraic VOF (4.2×–5.6× more damping) | Consistent Geometric MYC-PLIC (`if1_*plic_advect`, `sk1_*plic_advect`, `vof4_plic_*`) |
 | Block-mask `if1..if6` on curved bodies | Staircase geometry (14–20% sphere error) | Sharp fluid-side GCIBM SDF pipeline (keep block-mask only for axis-aligned dam-break tanks) |

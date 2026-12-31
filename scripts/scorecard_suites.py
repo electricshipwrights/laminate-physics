@@ -1948,10 +1948,6 @@ SUITES: tuple[Suite, ...] = (
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.
 EXCLUDED: dict[str, str] = {
-    "validate_kelvin_wake.py": "archived solver (archive/lam_kochin)",
-    "validate_rankine_m2.py": "archived solver (archive/lam_rankine)",
-    "validate_wave_ib.py": "archived solver (archive/lam_wave_ib)",
-    "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
     "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
     "run_interfoam_ventilation.py": "throughput showcase with no reference data",
     "validate_vlm_unsteady.py": "standalone Newman/Theodorsen/Sears verification for unsteady VLM hydrofoil coupling",
