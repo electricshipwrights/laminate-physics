@@ -477,83 +477,51 @@ def hwCutCellForcesCore[T: Float, N, NX, NY, NZ, NF](
           val hasXp = ix + 1 < nx && (isTop || aSt.xp > 0.5)
           val pXm = if (hasXm) { if (isTop) phiS((ix - 1) * ny + iy) else ps.xm } else { pc }
           val pXp = if (hasXp) { if (isTop) phiS((ix + 1) * ny + iy) else ps.xp } else { pc }
-          val dPhiDxC = if (hasXm && hasXp) {
-            (pXp - pXm) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-          } else if (hasXp) {
-            (pXp - pc) / (x(ix + 1) - x(ix)).max(1.0e-12)
-          } else if (hasXm) {
-            (pc - pXm) / (x(ix) - x(ix - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val xC = x(ix)
+          val xM = if (ix > 0) { x(ix - 1) } else { xC }
+          val xP = if (ix + 1 < nx) { x(ix + 1) } else { xC }
+          val dPhiDxC = hwFd1dVal(hasXm, hasXp, xM, xC, xP, pXm, pc, pXp)
 
           val hasYm = iy > 0 && (isTop || aSt.ym > 0.5)
           val hasYp = iy + 1 < ny && (isTop || aSt.yp > 0.5)
           val pYm = if (hasYm) { if (isTop) phiS(ix * ny + (iy - 1)) else ps.ym } else { pc }
           val pYp = if (hasYp) { if (isTop) phiS(ix * ny + (iy + 1)) else ps.yp } else { pc }
-          val dPhiDyC = if (hasYm && hasYp) {
-            (pYp - pYm) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-          } else if (hasYp) {
-            (pYp - pc) / (y(iy + 1) - y(iy)).max(1.0e-12)
-          } else if (hasYm) {
-            (pc - pYm) / (y(iy) - y(iy - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val yC = y(iy)
+          val yM = if (iy > 0) { y(iy - 1) } else { yC }
+          val yP = if (iy + 1 < ny) { y(iy + 1) } else { yC }
+          val dPhiDyC = hwFd1dVal(hasYm, hasYp, yM, yC, yP, pYm, pc, pYp)
 
           val hasZm = iz > 0 && aSt.zm > 0.5
           val hasZpAct = (!isTop) && (iz + 1 < nz) && aSt.zp > 0.5
           val hasZpDir = (iz + 2 == nz)
           val hasZp = hasZpAct || hasZpDir
           val pZp = if (hasZpDir) { phiS(ij) } else if (hasZpAct) { ps.zp } else { pc }
-
-          val dPhiDsig = if (hasZm && hasZp) {
-            (pZp - ps.zm) / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
-          } else if (hasZp) {
-            (pZp - pc) / (sig(iz + 1) - sig(iz)).max(1.0e-12)
-          } else if (hasZm) {
-            (pc - ps.zm) / (sig(iz) - sig(iz - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val sC = sig(iz)
+          val sM = if (iz > 0) { sig(iz - 1) } else { sC }
+          val sP = if (iz + 1 < nz) { sig(iz + 1) } else { sC }
+          val dPhiDsig = hwFd1dVal(hasZm, hasZp, sM, sC, sP, ps.zm, pc, pZp)
 
           // Sigma-chain rule to physical Cartesian gradient
           val eC = eta(ij)
           val invD = oneT / (eC + h).max(1.0e-6)
-          val etaX = if (ix > 0 && ix + 1 < nx) {
-            (eta((ix + 1) * ny + iy) - eta((ix - 1) * ny + iy)) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-          } else if (ix + 1 < nx) {
-            (eta((ix + 1) * ny + iy) - eC) / (x(ix + 1) - x(ix)).max(1.0e-12)
-          } else if (ix > 0) {
-            (eC - eta((ix - 1) * ny + iy)) / (x(ix) - x(ix - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
-          val etaY = if (iy > 0 && iy + 1 < ny) {
-            (eta(ix * ny + (iy + 1)) - eta(ix * ny + (iy - 1))) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-          } else if (iy + 1 < ny) {
-            (eta(ix * ny + (iy + 1)) - eC) / (y(iy + 1) - y(iy)).max(1.0e-12)
-          } else if (iy > 0) {
-            (eC - eta(ix * ny + (iy - 1))) / (y(iy) - y(iy - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val eXm = if (ix > 0) { eta((ix - 1) * ny + iy) } else { eC }
+          val eXp = if (ix + 1 < nx) { eta((ix + 1) * ny + iy) } else { eC }
+          val eYm = if (iy > 0) { eta(ij - 1) } else { eC }
+          val eYp = if (iy + 1 < ny) { eta(ij + 1) } else { eC }
+          val etaX = hwFd1dVal(ix > 0, ix + 1 < nx, xM, xC, xP, eXm, eC, eXp)
+          val etaY = hwFd1dVal(iy > 0, iy + 1 < ny, yM, yC, yP, eYm, eC, eYp)
 
-          val sp1 = sig(iz) + oneT
+          val sp1 = sC + oneT
           val gz0 = dPhiDsig * invD
           val sp1Gz0 = sp1 * gz0
-          val gx0 = dPhiDxC - sp1Gz0 * etaX
-          val gy0 = dPhiDyC - sp1Gz0 * etaY
+          val g0 = Vec3(dPhiDxC - sp1Gz0 * etaX, dPhiDyC - sp1Gz0 * etaY, gz0)
 
           // Project normal component onto exact Neumann body boundary condition gB = V(xB) . nB
           val vPt = rigidPointVel(cd.hullXB, xG, uBody, omega)
-          val nB = cd.hullNB
-          val gB = vPt.x * nB.x + vPt.y * nB.y + vPt.z * nB.z
-          val gDot = gx0 * nB.x + gy0 * nB.y + gz0 * nB.z
-          val dNorm = gB - gDot
-          val gx = gx0 + dNorm * nB.x
-          val gy = gy0 + dNorm * nB.y
-          val gz = gz0 + dNorm * nB.z
+          val g = hwProjectNormalBcVal(g0, cd.hullNB, vPt)
+          val gx = g.x
+          val gy = g.y
+          val gz = g.z
 
           // Bernoulli pressure in the frame advancing at +uFrame * e_x:
           //   p = -rho * (dphi/dt - uFrame * phi_x + 0.5 * |grad phi|^2 + g * zB)

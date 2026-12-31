@@ -286,25 +286,6 @@ impl StageClient {
             "load_sdf_brick",
             json!({ "path": abs_json }),
         )?;
-        let pool_id = loaded
-            .get("pool")
-            .or_else(|| loaded.get("buffers").and_then(|b| b.get("pool")))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("load_sdf_brick response missing `pool` buffer id: {loaded}"))?
-            .to_string();
-        let slots_id = loaded
-            .get("slots")
-            .or_else(|| loaded.get("buffers").and_then(|b| b.get("slots")))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("load_sdf_brick response missing `slots` buffer id: {loaded}"))?
-            .to_string();
-        let coarse_id = loaded
-            .get("coarse")
-            .or_else(|| loaded.get("buffers").and_then(|b| b.get("coarse")))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("load_sdf_brick response missing `coarse` buffer id: {loaded}"))?
-            .to_string();
-
         let lookup_buf = |key: &str| -> Option<String> {
             loaded
                 .get(key)
@@ -312,59 +293,31 @@ impl StageClient {
                 .and_then(Value::as_str)
                 .map(ToString::to_string)
         };
-        let alloc_placeholder = || -> Result<String, String> {
-            let (resp, _) = self.call_tool("alloc_buffer", json!({ "dtype": "f32", "length": 1 }))?;
-            resp.get("id")
-                .or_else(|| resp.get("buffer"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))
+        let req_buf = |key: &str| -> Result<String, String> {
+            lookup_buf(key)
+                .ok_or_else(|| format!("load_sdf_brick response missing `{key}` buffer id: {loaded}"))
         };
+        let pool_id = req_buf("pool")?;
+        let slots_id = req_buf("slots")?;
+        let coarse_id = req_buf("coarse")?;
+
         let d_pool_id = match lookup_buf("dPool") {
             Some(id) => id,
-            None => alloc_placeholder()?,
+            None => self.alloc_f32_buf(1)?,
         };
         let d_coarse_id = match lookup_buf("dCoarse") {
             Some(id) => id,
-            None => alloc_placeholder()?,
+            None => self.alloc_f32_buf(1)?,
         };
         let (wave_eta_id, wave_len, wcfg_param) = if let Some(wf) = wave {
             wf.validate()?;
-            let (resp, _) = self.call_tool(
-                "alloc_buffer",
-                json!({ "dtype": "f32", "length": wf.eta.len() }),
-            )?;
-            let wid = resp
-                .get("id")
-                .or_else(|| resp.get("buffer"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))?;
+            let wid = self.alloc_f32_buf(wf.eta.len())?;
             self.call_tool("write_buffer", json!({ "id": wid, "values": wf.eta }))?;
-            let max_amp = opts
-                .wave_max_amp_ref
-                .unwrap_or_else(|| wf.max_abs_eta() as f64)
-                .max(1.0e-5);
-            (
-                wid,
-                wf.eta.len(),
-                json!({
-                    "nx": wf.nx,
-                    "ny": wf.ny,
-                    "originX": wf.origin[0],
-                    "originY": wf.origin[1],
-                    "dx": wf.spacing[0],
-                    "dy": wf.spacing[1],
-                    "maxAmp": max_amp,
-                    "ampScale": opts.wave_amp_scale,
-                    "symY": wf.sym_y,
-                    "active": true,
-                }),
-            )
+            (wid, wf.eta.len(), wave_cfg_json(wf, opts.wave_max_amp_ref, opts.wave_amp_scale))
         } else {
             let wid = match lookup_buf("waveEta") {
                 Some(id) => id,
-                None => alloc_placeholder()?,
+                None => self.alloc_f32_buf(1)?,
             };
             (
                 wid,
@@ -426,7 +379,6 @@ impl StageClient {
             "coarseSpacing": { "x": meta.coarse.spacing[0], "y": meta.coarse.spacing[1], "z": meta.coarse.spacing[2] },
             "symValue": meta.sym_value,
         });
-        let (sp, cp) = (0.5 * opts.pitch_rad).sin_cos();
         let mut args = json!({
             "bundle": "sdf_raymarch",
             "kernel": "render_two_level_sdf",
@@ -442,12 +394,7 @@ impl StageClient {
             "params": {
                 "dims": dims_param,
                 "geom": geom_param,
-                "pose": {
-                    "cg": { "x": opts.cg[0], "y": opts.cg[1], "z": opts.cg[2] },
-                    "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
-                    "quat": { "wx": { "re": cp, "im": 0.0 }, "yz": { "re": sp, "im": 0.0 } },
-                    "demihullOffset": 0.0,
-                },
+                "pose": pose_json(opts.cg, opts.pitch_rad),
                 "wcfg": wcfg_param,
                 "rcfg": {
                     "width": 640, "height": 480, "mode": opts.mode,
@@ -525,6 +472,15 @@ impl StageClient {
         })
     }
 
+    fn alloc_f32_buf(&self, length: usize) -> Result<String, String> {
+        let (resp, _) = self.call_tool("alloc_buffer", json!({ "dtype": "f32", "length": length }))?;
+        resp.get("id")
+            .or_else(|| resp.get("buffer"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))
+    }
+
     /// Updates an open [`SdfViewHandle`] in place with a new wave elevation heightfield and/or
     /// 2-DOF hull pose (`cg`, `pitch_rad`), updating world raymarch bounds (`boxMin`/`boxMax`)
     /// and reusing the GPU `waveEta` buffer whenever sizes match.
@@ -540,17 +496,7 @@ impl StageClient {
         if let Some(wf) = wave {
             wf.validate()?;
             if wf.eta.len() != handle.wave_len {
-                let (resp, _) = self.call_tool(
-                    "alloc_buffer",
-                    json!({ "dtype": "f32", "length": wf.eta.len() }),
-                )?;
-                let wid = resp
-                    .get("id")
-                    .or_else(|| resp.get("buffer"))
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string)
-                    .ok_or_else(|| format!("alloc_buffer response missing `id`: {resp}"))?;
-                handle.wave_eta_id = wid;
+                handle.wave_eta_id = self.alloc_f32_buf(wf.eta.len())?;
                 handle.wave_len = wf.eta.len();
                 handle.open_args["buffers"]["waveEta"] = json!(&handle.wave_eta_id);
             }
@@ -558,31 +504,11 @@ impl StageClient {
                 "write_buffer",
                 json!({ "id": &handle.wave_eta_id, "values": wf.eta }),
             )?;
-            let max_amp = wave_max_amp_ref
-                .unwrap_or_else(|| wf.max_abs_eta() as f64)
-                .max(1.0e-5);
-            handle.open_args["params"]["wcfg"] = json!({
-                "nx": wf.nx,
-                "ny": wf.ny,
-                "originX": wf.origin[0],
-                "originY": wf.origin[1],
-                "dx": wf.spacing[0],
-                "dy": wf.spacing[1],
-                "maxAmp": max_amp,
-                "ampScale": wave_amp_scale,
-                "symY": wf.sym_y,
-                "active": true,
-            });
+            handle.open_args["params"]["wcfg"] = wave_cfg_json(wf, wave_max_amp_ref, wave_amp_scale);
         } else {
             handle.open_args["params"]["wcfg"]["active"] = json!(false);
         }
-        let (sp, cp) = (0.5 * pitch_rad).sin_cos();
-        handle.open_args["params"]["pose"] = json!({
-            "cg": { "x": cg[0], "y": cg[1], "z": cg[2] },
-            "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
-            "quat": { "wx": { "re": cp, "im": 0.0 }, "yz": { "re": sp, "im": 0.0 } },
-            "demihullOffset": 0.0,
-        });
+        handle.open_args["params"]["pose"] = pose_json(cg, pitch_rad);
         let (wmin, wmax) = transformed_world_aabb(handle.local_min, handle.local_max, cg, pitch_rad);
         handle.open_args["params"]["rcfg"]["boxMin"] =
             json!({ "x": wmin[0], "y": wmin[1], "z": wmin[2] });
@@ -592,6 +518,38 @@ impl StageClient {
         let _ = self.call_tool("open_view_kernel", handle.open_args.clone())?;
         Ok(())
     }
+}
+
+fn wave_cfg_json(
+    wf: &lam_artifacts::WaveFieldArtifact,
+    wave_max_amp_ref: Option<f64>,
+    wave_amp_scale: f64,
+) -> Value {
+    let max_amp = wave_max_amp_ref
+        .unwrap_or_else(|| wf.max_abs_eta() as f64)
+        .max(1.0e-5);
+    json!({
+        "nx": wf.nx,
+        "ny": wf.ny,
+        "originX": wf.origin[0],
+        "originY": wf.origin[1],
+        "dx": wf.spacing[0],
+        "dy": wf.spacing[1],
+        "maxAmp": max_amp,
+        "ampScale": wave_amp_scale,
+        "symY": wf.sym_y,
+        "active": true,
+    })
+}
+
+fn pose_json(cg: [f64; 3], pitch_rad: f64) -> Value {
+    let (sp, cp) = (0.5 * pitch_rad).sin_cos();
+    json!({
+        "cg": { "x": cg[0], "y": cg[1], "z": cg[2] },
+        "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "quat": { "wx": { "re": cp, "im": 0.0 }, "yz": { "re": sp, "im": 0.0 } },
+        "demihullOffset": 0.0,
+    })
 }
 
 fn default_cache_dir() -> PathBuf {

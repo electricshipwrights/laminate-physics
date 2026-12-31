@@ -206,6 +206,32 @@ pub struct WaveRenderSummary {
     pub output_path: String,
 }
 
+const PLOT_PAD: u32 = 8;
+
+fn init_plot_canvas(
+    width: u32,
+    height: Option<u32>,
+    colorbar: bool,
+    u_span: f64,
+    v_span: f64,
+) -> (u32, u32, u32, u32, Vec<u8>) {
+    let cbar_w: u32 = if colorbar { 36 } else { 0 };
+    let total_w = width.max(128);
+    let plot_w = total_w.saturating_sub(cbar_w + 2 * PLOT_PAD).max(64);
+    let plot_h = height.unwrap_or_else(|| {
+        let raw = ((plot_w as f64) * (v_span / u_span)).round() as u32;
+        raw.clamp(160, 1440)
+    });
+    let total_h = plot_h + 2 * PLOT_PAD;
+    let mut rgb = vec![15u8; (total_w as usize) * (total_h as usize) * 3];
+    for p in rgb.chunks_exact_mut(3) {
+        p[0] = 15;
+        p[1] = 23;
+        p[2] = 42;
+    }
+    (total_w, total_h, plot_w, plot_h, rgb)
+}
+
 /// Renders an orthogonal 2D slice of a 3D [`VolumeFieldArtifact`] into an in-memory 8-bit sRGB
 /// buffer `(width, height, rgb, summary)` without touching disk.
 pub fn render_volume_slice_rgb(
@@ -261,15 +287,9 @@ pub fn render_volume_slice_rgb(
     let u_span = (u_hi - u_lo).abs().max(1.0e-6);
     let v_span = (v_hi - v_lo).abs().max(1.0e-6);
 
-    let cbar_w: u32 = if opts.colorbar { 36 } else { 0 };
-    let pad: u32 = 8;
-    let total_w = opts.width.max(128);
-    let plot_w = total_w.saturating_sub(cbar_w + 2 * pad).max(64);
-    let plot_h = opts.height.unwrap_or_else(|| {
-        let raw = ((plot_w as f64) * (v_span / u_span)).round() as u32;
-        raw.clamp(160, 1440)
-    });
-    let total_h = plot_h + 2 * pad;
+    let pad = PLOT_PAD;
+    let (total_w, total_h, plot_w, plot_h, mut rgb) =
+        init_plot_canvas(opts.width, opts.height, opts.colorbar, u_span, v_span);
 
     let sample_scalar = |arr: &[f32], u: f64, v: f64| -> f32 {
         let (u0, u1, ut) = locate_1d(u_coords, u);
@@ -387,14 +407,6 @@ pub fn render_volume_slice_rgb(
     };
     let inv_span = 1.0 / (vmax - vmin).abs().max(1.0e-12);
 
-    // Background canvas (#0f172a dark slate frame)
-    let mut rgb = vec![15u8; (total_w as usize) * (total_h as usize) * 3];
-    for p in rgb.chunks_exact_mut(3) {
-        p[0] = 15;
-        p[1] = 23;
-        p[2] = 42;
-    }
-
     let set_px = |buf: &mut [u8], x: u32, y: u32, col: [u8; 3]| {
         if x < total_w && y < total_h {
             let off = ((y as usize) * (total_w as usize) + (x as usize)) * 3;
@@ -494,15 +506,9 @@ pub fn render_wave_field_rgb(
     let x_span = (x_hi - x_lo).abs().max(1.0e-6);
     let y_span = (y_hi - y_lo).abs().max(1.0e-6);
 
-    let cbar_w: u32 = if opts.colorbar { 36 } else { 0 };
-    let pad: u32 = 8;
-    let total_w = opts.width.max(128);
-    let plot_w = total_w.saturating_sub(cbar_w + 2 * pad).max(64);
-    let plot_h = opts.height.unwrap_or_else(|| {
-        let raw = ((plot_w as f64) * (y_span / x_span)).round() as u32;
-        raw.clamp(160, 1440)
-    });
-    let total_h = plot_h + 2 * pad;
+    let pad = PLOT_PAD;
+    let (total_w, total_h, plot_w, plot_h, mut rgb) =
+        init_plot_canvas(opts.width, opts.height, opts.colorbar, x_span, y_span);
 
     let cmap = resolve_cmap(opts.cmap, "eta");
     let lim = opts.vmax.unwrap_or_else(|| max_abs_eta.max(1.0e-6));
@@ -514,13 +520,6 @@ pub fn render_wave_field_rgb(
         (min_eta, max_eta.max(min_eta + 1.0e-6))
     };
     let inv_span = 1.0 / (vmax - vmin).abs().max(1.0e-12);
-
-    let mut rgb = vec![15u8; (total_w as usize) * (total_h as usize) * 3];
-    for p in rgb.chunks_exact_mut(3) {
-        p[0] = 15;
-        p[1] = 23;
-        p[2] = 42;
-    }
 
     let sample_eta = |x: f64, y: f64| -> f32 {
         let y_q = if mirror { y0 + (y - y0).abs() } else { y };

@@ -112,15 +112,28 @@ def read_state_tensor(bin_path, nx, ny, nz):
     return arr
 
 
+def pack_tail_bytes(dims, cfg):
+    nx, ny, nz = dims
+    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
+    return struct.pack(
+        "<9f",
+        float(nx), float(ny), float(nz),
+        float(dt), float(dx), float(u_inf), float(c_alpha), float(omega_j), float(beta_hb),
+    )
+
+
+def write_full_input(path, cells_np, tail_bytes):
+    with open(path, "wb") as f:
+        cells_np.tofile(f)
+        f.write(tail_bytes)
+
+
 def append_static_tail(state_bin, full_in_bin, dims, cfg):
     with open(state_bin, "rb") as f:
         state_bytes = f.read()
-    nx, ny, nz = dims
-    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
-    tail = struct.pack("<9f", float(nx), float(ny), float(nz), float(dt), float(dx), float(u_inf), float(c_alpha), float(omega_j), float(beta_hb))
     with open(full_in_bin, "wb") as f:
         f.write(state_bytes)
-        f.write(tail)
+        f.write(pack_tail_bytes(dims, cfg))
 
 
 def main():

@@ -145,77 +145,12 @@ def hwgSolveSteadyAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
       }.toBuf
       (uStep, phiCur, dxHist, ddHist, u, dStep, betaCur, 0, 1)
     } else {
-      val (dxH, ddH) = View.map(u, xPrev, dxHist, dStep, dPrev, ddHist) { (uc, xp, hDx, dc, dp, hDd) =>
-        val dx = Complex(uc.re - xp.re, uc.im - xp.im)
-        val dd = Complex(dc.re - dp.re, dc.im - dp.im)
-        (
-          hDx.rotate(-1).updated(0, dx),
-          hDd.rotate(-1).updated(0, dd),
-        )
-      }.toBufs
+      val (dxH, ddH) = hwgAndersonShiftComplexHist[NF](u, xPrev, dxHist, dStep, dPrev, ddHist)
       val m = if (depth < 8) { depth + 1 } else { 8 }
-      val gramFlat = (0 until 64).reduce2d(View.zip(fsGrid, ddH), 0.0) { (ij, fd) =>
-        val i = ij / 8
-        val j = ij - i * 8
-        if (i < m && j < m && i <= j) {
-          val (fg, ddh) = fd
-          val w2 = fg.sW * fg.sW
-          val fi = ddh(i)
-          val fj = ddh(j)
-          w2 * (fi.re * fj.re + fi.im * fj.im)
-        } else {
-          0.0
-        }
-      }
-      val traceG = (0 until 8).map { i => gramFlat(i * 8 + i) }.sum.max(1.0e-24)
-      val reg = 1.0e-10 * traceG
-      val rhsVec = (0 until 8).reduce2d(View.zip(fsGrid, ddH, dStep), 0.0) { (i, fds) =>
-        if (i < m) {
-          val (fg, ddh, dc) = fds
-          val w2 = fg.sW * fg.sW
-          val fi = ddh(i)
-          w2 * (fi.re * dc.re + fi.im * dc.im)
-        } else {
-          0.0
-        }
-      }
-      val gMat = (0 until 8).tabulate2d(0 until 8) { (i, j) =>
-        if (i < m && j < m) {
-          val gij = if (i <= j) { gramFlat(i * 8 + j) } else { gramFlat(j * 8 + i) }
-          val dReg = if (i == j) { reg } else { 0.0 }
-          gij + dReg
-        } else {
-          if (i == j) { 1.0 } else { 0.0 }
-        }
-      }
-      val gamma = Solver.luSolve(gMat, rhsVec)
-      val g0 = gamma(0); val g1 = gamma(1); val g2 = gamma(2); val g3 = gamma(3)
-      val g4 = gamma(4); val g5 = gamma(5); val g6 = gamma(6); val g7 = gamma(7)
-      val uStep = u.view.zip(dStep.view).zip(dxH.view.zip(ddH.view)).map { (ud, hPair) =>
-        val (uc, dc) = ud
-        val (dx8, dd8) = hPair
-        val b = betaCur
-        val c0r = if (0 < m) { g0 * (dx8(0).re - b * dd8(0).re) } else { 0.0 }
-        val c0i = if (0 < m) { g0 * (dx8(0).im - b * dd8(0).im) } else { 0.0 }
-        val c1r = if (1 < m) { g1 * (dx8(1).re - b * dd8(1).re) } else { 0.0 }
-        val c1i = if (1 < m) { g1 * (dx8(1).im - b * dd8(1).im) } else { 0.0 }
-        val c2r = if (2 < m) { g2 * (dx8(2).re - b * dd8(2).re) } else { 0.0 }
-        val c2i = if (2 < m) { g2 * (dx8(2).im - b * dd8(2).im) } else { 0.0 }
-        val c3r = if (3 < m) { g3 * (dx8(3).re - b * dd8(3).re) } else { 0.0 }
-        val c3i = if (3 < m) { g3 * (dx8(3).im - b * dd8(3).im) } else { 0.0 }
-        val c4r = if (4 < m) { g4 * (dx8(4).re - b * dd8(4).re) } else { 0.0 }
-        val c4i = if (4 < m) { g4 * (dx8(4).im - b * dd8(4).im) } else { 0.0 }
-        val c5r = if (5 < m) { g5 * (dx8(5).re - b * dd8(5).re) } else { 0.0 }
-        val c5i = if (5 < m) { g5 * (dx8(5).im - b * dd8(5).im) } else { 0.0 }
-        val c6r = if (6 < m) { g6 * (dx8(6).re - b * dd8(6).re) } else { 0.0 }
-        val c6i = if (6 < m) { g6 * (dx8(6).im - b * dd8(6).im) } else { 0.0 }
-        val c7r = if (7 < m) { g7 * (dx8(7).re - b * dd8(7).re) } else { 0.0 }
-        val c7i = if (7 < m) { g7 * (dx8(7).im - b * dd8(7).im) } else { 0.0 }
-        Complex(
-          uc.re - b * dc.re - (c0r + c1r + c2r + c3r + c4r + c5r + c6r + c7r),
-          uc.im - b * dc.im - (c0i + c1i + c2i + c3i + c4i + c5i + c6i + c7i),
-        )
-      }.toBuf
+      val gramFlat = hwgAndersonGramFs[NF](fsGrid, ddH, m)
+      val rhsVec = hwgAndersonRhsFs[NF](fsGrid, ddH, dStep, m)
+      val gamma = hwgAndersonSolveGamma(gramFlat, rhsVec, m, false)
+      val uStep = hwgAndersonApplyComplex[NF](u, dStep, dxH, ddH, gamma, betaCur, m)
       (uStep, phiCur, dxH, ddH, u, dStep, betaCur, m, 1)
     }
     (

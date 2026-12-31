@@ -16,10 +16,9 @@ use lam_artifacts::{
 };
 use lam_cad::{CadImporter, TessellationOptions};
 use lam_cfd::{
-    CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamBodyKind,
-    InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme,
-    LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec, SdfPoseSpec,
-    SdfTowingTankConfig, TaylorGreenConfig,
+    DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamSolver, InterfoamTurbulence,
+    InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec,
+    TaylorGreenConfig,
 };
 use lam_hullwave::{
     CoupledSeakeepingConfig, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver,
@@ -35,7 +34,7 @@ use lam_hydro::{
 use lam_opt::LbfgsConfig;
 use lam_render::{
     ColorMap, FrameLayout, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SliceAxis,
-    SliceRenderOptions, VideoOutputConfig, VideoSequenceWriter, WaveRenderOptions,
+    SliceRenderOptions, VideoOutputConfig, WaveRenderOptions,
     render_volume_slice_png, render_wave_field_png,
 };
 use lam_rt::Runtime;
@@ -51,7 +50,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::BackendArg;
-use crate::sequence::{SnapshotRecorder, render_frame_rgb, render_snapshot_sequence};
+use crate::sequence::{
+    FrameCaptureSink, build_interfoam_tank_spec, export_volume_field_if_requested,
+    make_seakeeping_tank_render_opts, render_snapshot_sequence,
+};
 use crate::serve::LiveServeSession;
 use crate::stage_client::{SdfViewOptions, StageClient};
 
@@ -162,294 +164,109 @@ pub struct WorkflowSpec {
     pub steps: Vec<WorkflowStep>,
 }
 
-fn default_workflow_name() -> String {
-    "workflow".to_string()
+macro_rules! serde_defaults {
+    ($(fn $name:ident() -> $ty:ty = $val:expr;)*) => {
+        $(fn $name() -> $ty { $val })*
+    };
 }
 
-fn default_hull_length() -> f64 {
-    4.0
-}
-fn default_hull_beam() -> f64 {
-    0.8
-}
-fn default_hull_draft() -> f64 {
-    0.25
-}
-fn default_hull_freeboard() -> f64 {
-    0.20
-}
-fn default_u_samples() -> usize {
-    33
-}
-fn default_v_samples() -> usize {
-    21
-}
-fn default_n_stations() -> usize {
-    11
-}
-fn default_mesh_nx() -> usize {
-    24
-}
-fn default_mesh_nz() -> usize {
-    12
-}
-fn default_opt_bands() -> usize {
-    9
-}
-fn default_h_fine() -> f64 {
-    0.05
-}
-fn default_padding() -> f64 {
-    0.15
-}
-fn default_sdf_res() -> usize {
-    48
-}
-fn default_band_cells() -> f64 {
-    3.5
-}
-fn default_heel_max() -> f64 {
-    60.0
-}
-fn default_n_heels() -> usize {
-    25
-}
-fn default_min_scale() -> f64 {
-    0.75
-}
-fn default_max_scale() -> f64 {
-    1.25
-}
-fn default_smoothness() -> f64 {
-    0.05
-}
-fn default_max_iters() -> usize {
-    20
-}
-fn default_plot_x() -> String {
-    "0".to_string()
-}
-fn default_plot_y() -> String {
-    "3".to_string()
-}
-fn default_ssaa() -> u32 {
-    4
-}
-fn default_true() -> bool {
-    true
-}
-fn default_cad_rel_tol() -> f64 {
-    5e-4
-}
-fn default_cad_max_tris() -> usize {
-    4_000_000
-}
-fn default_hw_speed() -> f64 {
-    1.5
-}
-fn default_hw_cpl() -> usize {
-    10
-}
-fn default_hw_nz() -> usize {
-    6
-}
-fn default_foil_span() -> f64 {
-    1.6
-}
-fn default_foil_chord() -> f64 {
-    0.2
-}
-fn default_foil_twist_deg() -> f64 {
-    2.864788975654116
-}
-fn default_foil_depth() -> f64 {
-    0.4
-}
-fn default_foil_u() -> f64 {
-    3.0
-}
-fn default_foil_ns() -> usize {
-    12
-}
-fn default_foil_nc() -> usize {
-    4
-}
-fn default_foil_target_lift() -> f64 {
-    350.0
-}
-fn default_alpha_min() -> f64 {
-    -2.0
-}
-fn default_alpha_max() -> f64 {
-    8.0
-}
-fn default_n_alphas() -> usize {
-    11
-}
-fn default_prop_diam() -> f64 {
-    0.25
-}
-fn default_prop_blades() -> usize {
-    5
-}
-fn default_prop_rps() -> f64 {
-    15.0
-}
-fn default_prop_j() -> f64 {
-    0.90
-}
-fn default_prop_j_min() -> f64 {
-    0.40
-}
-fn default_prop_j_max() -> f64 {
-    1.20
-}
-fn default_prop_n_pts() -> usize {
-    9
-}
-fn default_prop_kt_target() -> f64 {
-    0.28
-}
-fn default_prop_nu() -> usize {
-    21
-}
-fn default_prop_nv() -> usize {
-    15
-}
-fn default_te_min_mm() -> f64 {
-    0.25
-}
-fn default_wake_frac() -> f64 {
-    0.12
-}
-fn default_thrust_ded() -> f64 {
-    0.08
-}
-fn default_eta_r() -> f64 {
-    1.01
-}
-fn default_rho_water() -> f64 {
-    1000.0
-}
-fn default_rho_seawater() -> f64 {
-    1025.0
-}
-fn default_sk_speed() -> f64 {
-    1.085
-}
-fn default_sk_headings() -> Vec<f64> {
-    vec![90.0, 135.0, 180.0]
-}
-fn default_lam_min() -> f64 {
-    0.50
-}
-fn default_lam_max() -> f64 {
-    2.50
-}
-fn default_n_freqs() -> usize {
-    25
-}
-fn default_sk_depth() -> f64 {
-    100.0
-}
-fn default_hs_m() -> f64 {
-    2.5
-}
-fn default_les_tgv_n() -> usize {
-    32
-}
-fn default_les_tgv_u0() -> f64 {
-    0.08
-}
-fn default_les_tgv_re() -> f64 {
-    1600.0
-}
-fn default_les_steps() -> usize {
-    20
-}
-fn default_cfd_foil_preset() -> String {
-    "amc-naca0009".to_string()
-}
-fn default_if_craft_preset() -> String {
-    "h105-tstrut".to_string()
-}
-fn default_cfd_alpha() -> f64 {
-    4.0
-}
-fn default_les_cpc() -> usize {
-    12
-}
-fn default_cfd_dx() -> f64 {
-    0.05
-}
-fn default_les_u_lat() -> f64 {
-    0.075
-}
-fn default_les_wake_re() -> f64 {
-    50_000.0
-}
-fn default_amc_re_wf() -> f64 {
-    1.0e6
-}
-fn default_amc_alphas_wf() -> Vec<f64> {
-    vec![0.0, 2.0, 4.0, 6.0]
-}
-fn default_amc_cpc_wf() -> f64 {
-    24.0
-}
-fn default_amc_transits_wf() -> f64 {
-    5.0
-}
-fn default_tp_s() -> f64 {
-    8.0
-}
-fn default_gamma() -> f64 {
-    3.3
-}
-fn default_heading_deg() -> f64 {
-    135.0
-}
-fn default_spread_s() -> f64 {
-    8.0
-}
-fn default_exposure_hr() -> f64 {
-    2.0
-}
-fn default_zeta_target() -> f64 {
-    0.085
-}
-fn default_og_m() -> f64 {
-    0.04
-}
-fn default_b_bk_m() -> f64 {
-    0.02
-}
-fn default_l_bk_m() -> f64 {
-    0.80
-}
-fn default_td_steps() -> usize {
-    20
-}
-fn default_td_dt() -> f64 {
-    0.02
-}
-fn default_td_dof_mask() -> i32 {
-    20
-}
-fn default_td_wave_len() -> f64 {
-    3.75
-}
-fn default_td_heading_deg() -> f64 {
-    180.0
-}
-fn default_wave_len() -> f64 {
-    2.0
-}
-fn default_tank_dx() -> f64 {
-    0.15
-}
-fn default_tank_steps() -> usize {
-    8
+serde_defaults! {
+    fn default_workflow_name() -> String = "workflow".to_string();
+    fn default_hull_length() -> f64 = 4.0;
+    fn default_hull_beam() -> f64 = 0.8;
+    fn default_hull_draft() -> f64 = 0.25;
+    fn default_hull_freeboard() -> f64 = 0.20;
+    fn default_u_samples() -> usize = 33;
+    fn default_v_samples() -> usize = 21;
+    fn default_n_stations() -> usize = 11;
+    fn default_mesh_nx() -> usize = 24;
+    fn default_mesh_nz() -> usize = 12;
+    fn default_opt_bands() -> usize = 9;
+    fn default_h_fine() -> f64 = 0.05;
+    fn default_padding() -> f64 = 0.15;
+    fn default_sdf_res() -> usize = 48;
+    fn default_band_cells() -> f64 = 3.5;
+    fn default_heel_max() -> f64 = 60.0;
+    fn default_n_heels() -> usize = 25;
+    fn default_min_scale() -> f64 = 0.75;
+    fn default_max_scale() -> f64 = 1.25;
+    fn default_smoothness() -> f64 = 0.05;
+    fn default_max_iters() -> usize = 20;
+    fn default_plot_x() -> String = "0".to_string();
+    fn default_plot_y() -> String = "3".to_string();
+    fn default_ssaa() -> u32 = 4;
+    fn default_true() -> bool = true;
+    fn default_cad_rel_tol() -> f64 = 5e-4;
+    fn default_cad_max_tris() -> usize = 4_000_000;
+    fn default_hw_speed() -> f64 = 1.5;
+    fn default_hw_cpl() -> usize = 10;
+    fn default_hw_nz() -> usize = 6;
+    fn default_foil_span() -> f64 = 1.6;
+    fn default_foil_chord() -> f64 = 0.2;
+    fn default_foil_twist_deg() -> f64 = 2.864788975654116;
+    fn default_foil_depth() -> f64 = 0.4;
+    fn default_foil_u() -> f64 = 3.0;
+    fn default_foil_ns() -> usize = 12;
+    fn default_foil_nc() -> usize = 4;
+    fn default_foil_target_lift() -> f64 = 350.0;
+    fn default_alpha_min() -> f64 = -2.0;
+    fn default_alpha_max() -> f64 = 8.0;
+    fn default_n_alphas() -> usize = 11;
+    fn default_prop_diam() -> f64 = 0.25;
+    fn default_prop_blades() -> usize = 5;
+    fn default_prop_rps() -> f64 = 15.0;
+    fn default_prop_j() -> f64 = 0.90;
+    fn default_prop_j_min() -> f64 = 0.40;
+    fn default_prop_j_max() -> f64 = 1.20;
+    fn default_prop_n_pts() -> usize = 9;
+    fn default_prop_kt_target() -> f64 = 0.28;
+    fn default_prop_nu() -> usize = 21;
+    fn default_prop_nv() -> usize = 15;
+    fn default_te_min_mm() -> f64 = 0.25;
+    fn default_wake_frac() -> f64 = 0.12;
+    fn default_thrust_ded() -> f64 = 0.08;
+    fn default_eta_r() -> f64 = 1.01;
+    fn default_rho_water() -> f64 = 1000.0;
+    fn default_rho_seawater() -> f64 = 1025.0;
+    fn default_sk_speed() -> f64 = 1.085;
+    fn default_sk_headings() -> Vec<f64> = vec![90.0, 135.0, 180.0];
+    fn default_lam_min() -> f64 = 0.50;
+    fn default_lam_max() -> f64 = 2.50;
+    fn default_n_freqs() -> usize = 25;
+    fn default_sk_depth() -> f64 = 100.0;
+    fn default_hs_m() -> f64 = 2.5;
+    fn default_les_tgv_n() -> usize = 32;
+    fn default_les_tgv_u0() -> f64 = 0.08;
+    fn default_les_tgv_re() -> f64 = 1600.0;
+    fn default_les_steps() -> usize = 20;
+    fn default_cfd_foil_preset() -> String = "amc-naca0009".to_string();
+    fn default_if_craft_preset() -> String = "h105-tstrut".to_string();
+    fn default_cfd_alpha() -> f64 = 4.0;
+    fn default_les_cpc() -> usize = 12;
+    fn default_cfd_dx() -> f64 = 0.05;
+    fn default_les_u_lat() -> f64 = 0.075;
+    fn default_les_wake_re() -> f64 = 50_000.0;
+    fn default_amc_re_wf() -> f64 = 1.0e6;
+    fn default_amc_alphas_wf() -> Vec<f64> = vec![0.0, 2.0, 4.0, 6.0];
+    fn default_amc_cpc_wf() -> f64 = 24.0;
+    fn default_amc_transits_wf() -> f64 = 5.0;
+    fn default_tp_s() -> f64 = 8.0;
+    fn default_gamma() -> f64 = 3.3;
+    fn default_heading_deg() -> f64 = 135.0;
+    fn default_spread_s() -> f64 = 8.0;
+    fn default_exposure_hr() -> f64 = 2.0;
+    fn default_zeta_target() -> f64 = 0.085;
+    fn default_og_m() -> f64 = 0.04;
+    fn default_b_bk_m() -> f64 = 0.02;
+    fn default_l_bk_m() -> f64 = 0.80;
+    fn default_td_steps() -> usize = 20;
+    fn default_td_dt() -> f64 = 0.02;
+    fn default_td_dof_mask() -> i32 = 20;
+    fn default_td_wave_len() -> f64 = 3.75;
+    fn default_td_heading_deg() -> f64 = 180.0;
+    fn default_wave_len() -> f64 = 2.0;
+    fn default_tank_dx() -> f64 = 0.15;
+    fn default_tank_steps() -> usize = 8;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -1868,70 +1685,42 @@ struct ArtifactSlot {
     steady_wave_field: Option<SteadyWaveField>,
 }
 
-fn default_mf_dims() -> [usize; 3] {
-    [48, 24, 20]
+serde_defaults! {
+    fn default_mf_dims() -> [usize; 3] = [48, 24, 20];
+    fn default_render_width() -> u32 = 800;
+    fn default_render_height() -> u32 = 480;
+    fn default_render_azimuth() -> f64 = -130.0;
+    fn default_render_elevation() -> f64 = 22.0;
+    fn default_render_distance() -> f64 = 1.85;
+    fn default_one_u32() -> u32 = 1;
+    fn default_one_f64() -> f64 = 1.0;
+    fn default_slice_field() -> String = "alpha".to_string();
+    fn default_slice_width_wf() -> u32 = 960;
+    fn default_rdbu_cmap() -> ColorMap = ColorMap::RdBu;
+    fn default_iso_val() -> f32 = 0.5;
+    fn default_iso_name() -> String = "isosurface".to_string();
+    fn default_frame_every() -> usize = 2;
+    fn default_video_fps() -> u32 = 15;
+    fn default_video_width() -> u32 = 640;
+    fn default_video_height() -> u32 = 380;
+    fn default_hw_max_morph() -> f64 = 0.04;
+    fn default_hw_reg() -> f64 = 10.0;
+    fn default_hw_opt_iters() -> usize = 12;
+    fn default_hw_form_factor() -> f64 = 1.0;
 }
 
-fn default_render_width() -> u32 {
-    800
-}
-fn default_render_height() -> u32 {
-    480
-}
-fn default_render_azimuth() -> f64 {
-    -130.0
-}
-fn default_render_elevation() -> f64 {
-    22.0
-}
-fn default_render_distance() -> f64 {
-    1.85
-}
-fn default_one_u32() -> u32 {
-    1
-}
-fn default_one_f64() -> f64 {
-    1.0
-}
-fn default_slice_field() -> String {
-    "alpha".to_string()
-}
-fn default_slice_width_wf() -> u32 {
-    960
-}
-fn default_rdbu_cmap() -> ColorMap {
-    ColorMap::RdBu
-}
-fn default_iso_val() -> f32 {
-    0.5
-}
-fn default_iso_name() -> String {
-    "isosurface".to_string()
-}
-fn default_frame_every() -> usize {
-    2
-}
-fn default_video_fps() -> u32 {
-    15
-}
-fn default_video_width() -> u32 {
-    640
-}
-fn default_video_height() -> u32 {
-    380
-}
-fn default_hw_max_morph() -> f64 {
-    0.04
-}
-fn default_hw_reg() -> f64 {
-    10.0
-}
-fn default_hw_opt_iters() -> usize {
-    12
-}
-
-fn default_hw_form_factor() -> f64 {
-    1.0
+macro_rules! lazy_solver {
+    ($($method:ident -> $field:ident : $ty:ty [$rt_fn:ident];)*) => {
+        $(
+            fn $method(&mut self) -> Result<&$ty, String> {
+                if self.$field.is_none() {
+                    let rt = self.$rt_fn()?.clone();
+                    self.$field = Some(<$ty>::new(&rt)?);
+                }
+                Ok(self.$field.as_ref().unwrap())
+            }
+        )*
+    };
 }
 
 /// Lazily initializes and reuses CPU and GPU runtimes & compiled solver bundles across all workflow steps.
@@ -2000,140 +1789,32 @@ impl SolverSession {
         Ok(self.rt_gpu_field.as_ref().unwrap())
     }
 
-    fn hydro(&mut self) -> Result<&HydrostaticsSolver, String> {
-        if self.hydro_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.hydro_solver = Some(HydrostaticsSolver::new(&rt)?);
-        }
-        Ok(self.hydro_solver.as_ref().unwrap())
-    }
-
-    fn vbs(&mut self) -> Result<&VbsHullSolver, String> {
-        if self.vbs_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.vbs_solver = Some(VbsHullSolver::new(&rt)?);
-        }
-        Ok(self.vbs_solver.as_ref().unwrap())
-    }
-
-    fn sdf(&mut self) -> Result<&MeshSdfBaker, String> {
-        if self.sdf_baker.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.sdf_baker = Some(MeshSdfBaker::new(&rt)?);
-        }
-        Ok(self.sdf_baker.as_ref().unwrap())
-    }
-
-    fn hullwave_forward(&mut self) -> Result<&HullwaveForwardSolver, String> {
-        if self.hullwave_forward_solver.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.hullwave_forward_solver = Some(HullwaveForwardSolver::new(&rt)?);
-        }
-        Ok(self.hullwave_forward_solver.as_ref().unwrap())
-    }
-
-    fn hullwave_coupled(&mut self) -> Result<&HullwaveCoupledSolver, String> {
-        if self.hullwave_coupled_solver.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.hullwave_coupled_solver = Some(HullwaveCoupledSolver::new(&rt)?);
-        }
-        Ok(self.hullwave_coupled_solver.as_ref().unwrap())
-    }
-
-    fn hullwave(&mut self) -> Result<&HullwaveGradSolver, String> {
-        if self.hullwave_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.hullwave_solver = Some(HullwaveGradSolver::new(&rt)?);
-        }
-        Ok(self.hullwave_solver.as_ref().unwrap())
+    lazy_solver! {
+        hydro -> hydro_solver: HydrostaticsSolver [ensure_fast_f64_rt];
+        vbs -> vbs_solver: VbsHullSolver [ensure_fast_f64_rt];
+        sdf -> sdf_baker: MeshSdfBaker [ensure_gpu_field_rt];
+        hullwave_forward -> hullwave_forward_solver: HullwaveForwardSolver [ensure_gpu_field_rt];
+        hullwave_coupled -> hullwave_coupled_solver: HullwaveCoupledSolver [ensure_gpu_field_rt];
+        hullwave -> hullwave_solver: HullwaveGradSolver [ensure_fast_f64_rt];
+        hullwave_td_f64 -> hullwave_td_solver: HullwaveTdSolver [ensure_fast_f64_rt];
+        hullwave_td_f32 -> hullwave_td_f32_solver: HullwaveTdSolver [ensure_gpu_field_rt];
+        foil -> foil_solver: FoilVlmSolver [ensure_fast_f64_rt];
+        prop -> prop_solver: PropVlmSolver [ensure_fast_f64_rt];
+        self_prop -> self_prop_solver: SelfPropulsionSolver [ensure_fast_f64_rt];
+        strip -> strip_solver: StripSeakeepingSolver [ensure_fast_f64_rt];
+        roll_opt -> roll_opt_solver: HullRollOptSolver [ensure_fast_f64_rt];
+        wave_tank -> wave_tank_solver: SeakeepingWaveTankSolver [ensure_gpu_field_rt];
+        les -> les_solver: LesSolver [ensure_gpu_field_rt];
+        interfoam -> interfoam_solver: InterfoamSolver [ensure_gpu_field_rt];
+        renderer -> renderer: SdfRaymarchRenderer [ensure_gpu_field_rt];
     }
 
     fn hullwave_td(&mut self, use_f32: bool) -> Result<&HullwaveTdSolver, String> {
         if use_f32 {
-            if self.hullwave_td_f32_solver.is_none() {
-                let rt = self.ensure_gpu_field_rt()?.clone();
-                self.hullwave_td_f32_solver = Some(HullwaveTdSolver::new(&rt)?);
-            }
-            Ok(self.hullwave_td_f32_solver.as_ref().unwrap())
+            self.hullwave_td_f32()
         } else {
-            if self.hullwave_td_solver.is_none() {
-                let rt = self.ensure_fast_f64_rt()?.clone();
-                self.hullwave_td_solver = Some(HullwaveTdSolver::new(&rt)?);
-            }
-            Ok(self.hullwave_td_solver.as_ref().unwrap())
+            self.hullwave_td_f64()
         }
-    }
-
-    fn foil(&mut self) -> Result<&FoilVlmSolver, String> {
-        if self.foil_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.foil_solver = Some(FoilVlmSolver::new(&rt)?);
-        }
-        Ok(self.foil_solver.as_ref().unwrap())
-    }
-
-    fn prop(&mut self) -> Result<&PropVlmSolver, String> {
-        if self.prop_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.prop_solver = Some(PropVlmSolver::new(&rt)?);
-        }
-        Ok(self.prop_solver.as_ref().unwrap())
-    }
-
-    fn self_prop(&mut self) -> Result<&SelfPropulsionSolver, String> {
-        if self.self_prop_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.self_prop_solver = Some(SelfPropulsionSolver::new(&rt)?);
-        }
-        Ok(self.self_prop_solver.as_ref().unwrap())
-    }
-
-    fn strip(&mut self) -> Result<&StripSeakeepingSolver, String> {
-        if self.strip_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.strip_solver = Some(StripSeakeepingSolver::new(&rt)?);
-        }
-        Ok(self.strip_solver.as_ref().unwrap())
-    }
-
-    fn roll_opt(&mut self) -> Result<&HullRollOptSolver, String> {
-        if self.roll_opt_solver.is_none() {
-            let rt = self.ensure_fast_f64_rt()?.clone();
-            self.roll_opt_solver = Some(HullRollOptSolver::new(&rt)?);
-        }
-        Ok(self.roll_opt_solver.as_ref().unwrap())
-    }
-
-    fn wave_tank(&mut self) -> Result<&SeakeepingWaveTankSolver, String> {
-        if self.wave_tank_solver.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.wave_tank_solver = Some(SeakeepingWaveTankSolver::new(&rt)?);
-        }
-        Ok(self.wave_tank_solver.as_ref().unwrap())
-    }
-
-    fn les(&mut self) -> Result<&LesSolver, String> {
-        if self.les_solver.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.les_solver = Some(LesSolver::new(&rt)?);
-        }
-        Ok(self.les_solver.as_ref().unwrap())
-    }
-
-    fn interfoam(&mut self) -> Result<&InterfoamSolver, String> {
-        if self.interfoam_solver.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.interfoam_solver = Some(InterfoamSolver::new(&rt)?);
-        }
-        Ok(self.interfoam_solver.as_ref().unwrap())
-    }
-
-    fn renderer(&mut self) -> Result<&SdfRaymarchRenderer, String> {
-        if self.renderer.is_none() {
-            let rt = self.ensure_gpu_field_rt()?.clone();
-            self.renderer = Some(SdfRaymarchRenderer::new(&rt)?);
-        }
-        Ok(self.renderer.as_ref().unwrap())
     }
 }
 
@@ -4453,33 +4134,24 @@ pub fn run_workflow(
                         let wave_ref = irregular_sea
                             .map(|s| 0.5 * s.hs_m)
                             .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
-                        let sdf_opts = SdfRenderOptions {
-                            width: *video_width,
-                            height: *video_height,
-                            ssaa: *ssaa,
-                            show_water: true,
-                            show_lines: true,
-                            wave_amp_scale: *wave_amp_scale,
-                            wave_max_amp_ref: wave_ref,
-                            lock_camera_to_rest_pose: true,
-                            ..SdfRenderOptions::default()
-                        };
-                        let slice_opts = SliceRenderOptions {
-                            field: slice_field.clone(),
-                            axis: SliceAxis::Y,
-                            coord: Some(0.0),
-                            width: *video_width,
-                            ..SliceRenderOptions::default()
-                        };
-                        let mut writer = if want_video {
-                            Some(VideoSequenceWriter::new(vid_cfg)?)
-                        } else {
-                            None
-                        };
-                        let mut recorder = match snapshots_dir {
-                            Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
-                            None => None,
-                        };
+                        let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
+                            *video_width,
+                            *video_height,
+                            *ssaa,
+                            *wave_amp_scale,
+                            wave_ref,
+                            slice_field.clone(),
+                        );
+                        let mut sink = FrameCaptureSink::new(
+                            eff_layout,
+                            renderer_ref,
+                            Some(brick_art),
+                            sdf_opts,
+                            slice_opts,
+                            Some(vid_cfg),
+                            snapshots_dir.as_ref().map(|p| resolve_out(p)),
+                            None,
+                        )?;
                         let (r, t, vf, wf) = solver.run_stretched_simulation_with_frames(
                             brick_art,
                             &tank_grid,
@@ -4487,57 +4159,23 @@ pub fn run_workflow(
                             ws_opt.as_ref(),
                             *steps,
                             *frame_every,
-                            |snap| {
-                                if let Some(rec) = recorder.as_mut() {
-                                    rec.record(
-                                        snap.step,
-                                        snap.t_s,
-                                        0.0,
-                                        snap.cg,
-                                        snap.pitch_rad,
-                                        &snap.field,
-                                        Some(&snap.wave),
-                                    )?;
-                                }
-                                if let Some(wr) = writer.as_mut() {
-                                    let (w, h, rgb) = crate::render_tank_frame(
-                                        eff_layout,
-                                        renderer_ref,
-                                        Some(brick_art),
-                                        &sdf_opts,
-                                        &slice_opts,
-                                        &snap,
-                                    )?;
-                                    wr.push_frame(w, h, rgb)?;
-                                }
-                                Ok(())
-                            },
+                            |snap| sink.push_tank_frame(&snap),
                         )?;
-                        let vid_sum = match writer {
-                            Some(wr) => Some(wr.finish()?),
-                            None => None,
-                        };
-                        let snap_sum = match recorder {
-                            Some(rec) => Some(rec.finish()?),
-                            None => None,
-                        };
-                        let ex = if want_field {
-                            let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                            let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                            let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                            let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                            Some(crate::export_volume_field(
-                                &vf,
-                                Some(&wf),
-                                0.0,
-                                vtr_p.as_deref(),
-                                f_p.as_deref(),
-                                w_p.as_deref(),
-                                iso_p.as_deref(),
-                            )?)
-                        } else {
-                            None
-                        };
+                        let (vid_sum, snap_sum) = sink.finish()?;
+                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                        let ex = export_volume_field_if_requested(
+                            want_field,
+                            &vf,
+                            Some(&wf),
+                            0.0,
+                            vtr_p.as_deref(),
+                            f_p.as_deref(),
+                            w_p.as_deref(),
+                            iso_p.as_deref(),
+                        )?;
                         slot.volume_field = Some(vf);
                         slot.wave_field = Some(wf);
                         (r, t, ex, vid_sum, snap_sum)
@@ -4595,89 +4233,46 @@ pub fn run_workflow(
                     let wave_ref = irregular_sea
                         .map(|s| 0.5 * s.hs_m)
                         .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
-                    let sdf_opts = SdfRenderOptions {
-                        width: *video_width,
-                        height: *video_height,
-                        ssaa: *ssaa,
-                        show_water: true,
-                        show_lines: true,
-                        wave_amp_scale: *wave_amp_scale,
-                        wave_max_amp_ref: wave_ref,
-                        lock_camera_to_rest_pose: true,
-                        ..SdfRenderOptions::default()
-                    };
-                    let slice_opts = SliceRenderOptions {
-                        field: slice_field.clone(),
-                        axis: SliceAxis::Y,
-                        coord: Some(0.0),
-                        width: *video_width,
-                        ..SliceRenderOptions::default()
-                    };
-                    let mut writer = if want_video {
-                        Some(VideoSequenceWriter::new(vid_cfg)?)
-                    } else {
-                        None
-                    };
-                    let mut recorder = match snapshots_dir {
-                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
-                        None => None,
-                    };
+                    let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
+                        *video_width,
+                        *video_height,
+                        *ssaa,
+                        *wave_amp_scale,
+                        wave_ref,
+                        slice_field.clone(),
+                    );
+                    let mut sink = FrameCaptureSink::new(
+                        eff_layout,
+                        renderer_ref,
+                        brick_for_render.as_ref(),
+                        sdf_opts,
+                        slice_opts,
+                        Some(vid_cfg),
+                        snapshots_dir.as_ref().map(|p| resolve_out(p)),
+                        None,
+                    )?;
                     let (r, t, vf, wf) = solver.run_simulation_with_frames(
                         &hull_kind,
                         &cfg,
                         *steps,
                         *frame_every,
-                        |snap| {
-                            if let Some(rec) = recorder.as_mut() {
-                                rec.record(
-                                    snap.step,
-                                    snap.t_s,
-                                    0.0,
-                                    snap.cg,
-                                    snap.pitch_rad,
-                                    &snap.field,
-                                    Some(&snap.wave),
-                                )?;
-                            }
-                            if let Some(wr) = writer.as_mut() {
-                                let (w, h, rgb) = crate::render_tank_frame(
-                                    eff_layout,
-                                    renderer_ref,
-                                    brick_for_render.as_ref(),
-                                    &sdf_opts,
-                                    &slice_opts,
-                                    &snap,
-                                )?;
-                                wr.push_frame(w, h, rgb)?;
-                            }
-                            Ok(())
-                        },
+                        |snap| sink.push_tank_frame(&snap),
                     )?;
-                    let vid_sum = match writer {
-                        Some(wr) => Some(wr.finish()?),
-                        None => None,
-                    };
-                    let snap_sum = match recorder {
-                        Some(rec) => Some(rec.finish()?),
-                        None => None,
-                    };
-                    let ex = if want_field {
-                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                        Some(crate::export_volume_field(
-                            &vf,
-                            Some(&wf),
-                            0.0,
-                            vtr_p.as_deref(),
-                            f_p.as_deref(),
-                            w_p.as_deref(),
-                            iso_p.as_deref(),
-                        )?)
-                    } else {
-                        None
-                    };
+                    let (vid_sum, snap_sum) = sink.finish()?;
+                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let ex = export_volume_field_if_requested(
+                        want_field,
+                        &vf,
+                        Some(&wf),
+                        0.0,
+                        vtr_p.as_deref(),
+                        f_p.as_deref(),
+                        w_p.as_deref(),
+                        iso_p.as_deref(),
+                    )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
                     (r, t, ex, vid_sum, snap_sum)
@@ -5058,70 +4653,43 @@ pub fn run_workflow(
                         width: *video_width,
                         ..SliceRenderOptions::default()
                     };
-                    let dummy_sdf = SdfRenderOptions::default();
-                    let mut writer = if want_video {
-                        Some(VideoSequenceWriter::new(vid_cfg)?)
-                    } else {
-                        None
-                    };
-                    let mut recorder = match snapshots_dir {
-                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
-                        None => None,
-                    };
+                    let mut sink = FrameCaptureSink::new(
+                        FrameLayout::Slice2d,
+                        None,
+                        None,
+                        SdfRenderOptions::default(),
+                        slice_opts,
+                        Some(vid_cfg),
+                        snapshots_dir.as_ref().map(|p| resolve_out(p)),
+                        None,
+                    )?;
                     let (s, t, vf) = solver.run_dambreak_with_frames(&cfg, *frame_every, |snap| {
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.record(
-                                snap.step,
-                                snap.t_s,
-                                snap.z_ref,
-                                [0.0; 3],
-                                0.0,
-                                &snap.field,
-                                snap.wave.as_ref(),
-                            )?;
-                        }
-                        if let Some(wr) = writer.as_mut() {
-                            let (w, h, rgb) = render_frame_rgb(
-                                FrameLayout::Slice2d,
-                                None,
-                                None,
-                                &dummy_sdf,
-                                &slice_opts,
-                                Some(&snap.field),
-                                snap.wave.as_ref(),
-                                [0.0; 3],
-                                0.0,
-                            )?;
-                            wr.push_frame(w, h, rgb)?;
-                        }
-                        Ok(())
-                    })?;
-                    let vid_sum = match writer {
-                        Some(wr) => Some(wr.finish()?),
-                        None => None,
-                    };
-                    let snap_sum = match recorder {
-                        Some(rec) => Some(rec.finish()?),
-                        None => None,
-                    };
-                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
-                    let ex = if want_field {
-                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                        Some(crate::export_volume_field(
-                            &vf,
-                            wf_opt.as_ref(),
+                        sink.push_field_frame(
+                            snap.step,
+                            snap.t_s,
+                            snap.z_ref,
+                            [0.0; 3],
                             0.0,
-                            vtr_p.as_deref(),
-                            f_p.as_deref(),
-                            w_p.as_deref(),
-                            iso_p.as_deref(),
-                        )?)
-                    } else {
-                        None
-                    };
+                            &snap.field,
+                            snap.wave.as_ref(),
+                        )
+                    })?;
+                    let (vid_sum, snap_sum) = sink.finish()?;
+                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
+                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let ex = export_volume_field_if_requested(
+                        want_field,
+                        &vf,
+                        wf_opt.as_ref(),
+                        0.0,
+                        vtr_p.as_deref(),
+                        f_p.as_deref(),
+                        w_p.as_deref(),
+                        iso_p.as_deref(),
+                    )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
                     (s, t, ex, vid_sum, snap_sum)
@@ -5228,110 +4796,29 @@ pub fn run_workflow(
                         "`interfoam.tank` requires finite `u_inf` and `z_ref`".to_string()
                     );
                 }
-                let (body, brick_for_render, mut cfg) = if let Some(b_src) = brick {
-                    let art = get_brick(b_src, &slots)?;
-                    let c = SdfTowingTankConfig::auto_for_brick(&art, *dx, *u_inf, *stretched, *steps);
-                    slot.brick = Some(art.clone());
-                    (InterfoamBodyKind::Brick(art.clone()), Some(art), c)
-                } else {
-                    let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
-                        "h105-tstrut" | "h105" => {
-                            let nx = ((2.4 / *dx).ceil() as usize).clamp(24, 128);
-                            let ny = ((1.2 / *dx).ceil() as usize).clamp(12, 64);
-                            let nz = ((1.4 / *dx).ceil() as usize).clamp(16, 64);
-                            let n_below = ((0.65 * (nz as f64)).round() as usize)
-                                .clamp(3, nz.saturating_sub(2).max(3));
-                            let z0 = *z_ref - (n_below as f64) * *dx;
-                            (
-                                SdfFoil3DSpec::h105_with_tstrut(*alpha_deg),
-                                [nx, ny, nz],
-                                [-0.2, -0.5 * (ny as f64) * *dx, z0],
-                                SdfPoseSpec::default(),
-                            )
-                        }
-                        "amc-naca0009" | "amc0009" => {
-                            let nx = ((0.96 / *dx).ceil() as usize).clamp(24, 128);
-                            let ny = ((0.60 / *dx).ceil() as usize).clamp(12, 64);
-                            let nz = ((0.60 / *dx).ceil() as usize).clamp(16, 64);
-                            let x0 = -0.35 * (nx as f64) * *dx;
-                            let y0 = -*dx;
-                            let closed_submerged =
-                                matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
-                                    || cav_sigma.is_some();
-                            let n_below = if closed_submerged {
-                                nz / 2
-                            } else {
-                                ((0.65 * (nz as f64)).round() as usize)
-                                    .clamp(3, nz.saturating_sub(2).max(3))
-                            };
-                            let z0 = *z_ref - (n_below as f64) * *dx;
-                            let mut pose = SdfPoseSpec::default();
-                            if !closed_submerged && *z_ref < 0.12 {
-                                let submerge = (0.24_f64).min(0.45 * (n_below as f64) * *dx);
-                                pose.cg[2] = *z_ref - submerge;
-                            }
-                            (
-                                vec![SdfFoil3DSpec::amc_naca0009(*alpha_deg)],
-                                [nx, ny, nz],
-                                [x0, y0, z0],
-                                pose,
-                            )
-                        }
-                        other => return Err(format!("unknown craft preset `{other}`")),
-                    };
-                    let c = SdfTowingTankConfig {
-                        dims,
-                        grid_origin,
-                        dx: *dx,
-                        dt: dt.unwrap_or_else(|| (0.25 * *dx / u_inf.abs().max(1.0)).min(0.01)),
-                        z_ref: *z_ref,
-                        u_inf: *u_inf,
-                        pose,
-                        stretched: *stretched,
-                        turbulence: *turbulence,
-                        pressure_solver: if *use_pcg {
-                            InterfoamPressureSolver::MgPcg8
-                        } else {
-                            InterfoamPressureSolver::Mg5
-                        },
-                        vof_scheme: *vof_scheme,
-                        cavitation: cav_sigma.map(|s| CavitationConfig {
-                            sigma: s,
-                            c_v: 1.0,
-                            c_c: 1.0,
-                            n0: 1.0e11,
-                            alpha_nuc: 5.0e-4,
-                        }),
-                        steps: *steps,
-                        diag_every: (*steps / 4).max(1),
-                    };
-                    (
-                        InterfoamBodyKind::Craft {
-                            brick: None,
-                            foils,
-                        },
-                        None,
-                        c,
-                    )
+                let brick_art = match brick {
+                    Some(b_src) => {
+                        let art = get_brick(b_src, &slots)?;
+                        slot.brick = Some(art.clone());
+                        Some(art)
+                    }
+                    None => None,
                 };
-                if let Some(d) = dt {
-                    cfg.dt = *d;
-                }
-                cfg.z_ref = *z_ref;
-                cfg.turbulence = *turbulence;
-                cfg.vof_scheme = *vof_scheme;
-                cfg.pressure_solver = if *use_pcg {
-                    InterfoamPressureSolver::MgPcg8
-                } else {
-                    InterfoamPressureSolver::Mg5
-                };
-                cfg.cavitation = cav_sigma.map(|s| CavitationConfig {
-                    sigma: s,
-                    c_v: 1.0,
-                    c_c: 1.0,
-                    n0: 1.0e11,
-                    alpha_nuc: 5.0e-4,
-                });
+                let (body, brick_for_render, cfg) = build_interfoam_tank_spec(
+                    brick_art,
+                    preset,
+                    *alpha_deg,
+                    *dx,
+                    *dt,
+                    *u_inf,
+                    *z_ref,
+                    *stretched,
+                    *turbulence,
+                    *use_pcg,
+                    *vof_scheme,
+                    *cav_sigma,
+                    *steps,
+                )?;
                 let vid_cfg = VideoOutputConfig {
                     fps: *fps,
                     apng: apng.as_ref().map(|p| resolve_out(p)),
@@ -5396,74 +4883,48 @@ pub fn run_workflow(
                         width: *video_width,
                         ..SliceRenderOptions::default()
                     };
-                    let mut writer = if want_video {
-                        Some(VideoSequenceWriter::new(vid_cfg)?)
-                    } else {
-                        None
-                    };
-                    let mut recorder = match snapshots_dir {
-                        Some(p) => Some(SnapshotRecorder::new(resolve_out(p))?),
-                        None => None,
-                    };
+                    let mut sink = FrameCaptureSink::new(
+                        eff_layout,
+                        renderer_ref,
+                        brick_for_render.as_ref(),
+                        sdf_opts,
+                        slice_opts,
+                        Some(vid_cfg),
+                        snapshots_dir.as_ref().map(|p| resolve_out(p)),
+                        None,
+                    )?;
                     let (s, t, vf) =
                         solver.run_sdf_towing_tank_with_frames(&body, &cfg, *frame_every, |snap| {
-                            if let Some(rec) = recorder.as_mut() {
-                                rec.record(
-                                    snap.step,
-                                    snap.t_s,
-                                    snap.z_ref,
-                                    cfg.pose.cg,
-                                    0.0,
-                                    &snap.field,
-                                    snap.wave.as_ref(),
-                                )?;
-                            }
-                            if let Some(wr) = writer.as_mut() {
-                                let (w, h, rgb) = render_frame_rgb(
-                                    eff_layout,
-                                    renderer_ref,
-                                    brick_for_render.as_ref(),
-                                    &sdf_opts,
-                                    &slice_opts,
-                                    Some(&snap.field),
-                                    snap.wave.as_ref(),
-                                    cfg.pose.cg,
-                                    0.0,
-                                )?;
-                                wr.push_frame(w, h, rgb)?;
-                            }
-                            Ok(())
+                            sink.push_field_frame(
+                                snap.step,
+                                snap.t_s,
+                                snap.z_ref,
+                                cfg.pose.cg,
+                                0.0,
+                                &snap.field,
+                                snap.wave.as_ref(),
+                            )
                         })?;
-                    let vid_sum = match writer {
-                        Some(wr) => Some(wr.finish()?),
-                        None => None,
-                    };
-                    let snap_sum = match recorder {
-                        Some(rec) => Some(rec.finish()?),
-                        None => None,
-                    };
+                    let (vid_sum, snap_sum) = sink.finish()?;
                     let wf_opt = if closed_submerged {
                         None
                     } else {
                         vf.extract_wave_field(cfg.z_ref, false).ok()
                     };
-                    let ex = if want_field {
-                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                        Some(crate::export_volume_field(
-                            &vf,
-                            wf_opt.as_ref(),
-                            cfg.z_ref,
-                            vtr_p.as_deref(),
-                            f_p.as_deref(),
-                            w_p.as_deref(),
-                            iso_p.as_deref(),
-                        )?)
-                    } else {
-                        None
-                    };
+                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
+                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+                    let ex = export_volume_field_if_requested(
+                        want_field,
+                        &vf,
+                        wf_opt.as_ref(),
+                        cfg.z_ref,
+                        vtr_p.as_deref(),
+                        f_p.as_deref(),
+                        w_p.as_deref(),
+                        iso_p.as_deref(),
+                    )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
                     (s, t, ex, vid_sum, snap_sum)

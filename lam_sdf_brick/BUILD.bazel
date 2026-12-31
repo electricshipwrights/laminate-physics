@@ -27,7 +27,6 @@ lam_corpus(
     deps = [
         "//stdlib:core",
         "//stdlib:sdf_brick",
-        "//stdlib:sdf_foil",
         "//stdlib:vec",
     ],
     compile_only = True,

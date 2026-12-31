@@ -9,12 +9,93 @@ use lam_rt::{ActiveBackend, Backend, Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::forward_common::pack_wsig5;
 use crate::grid::{
     BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec, pack_grid_cells_0dof,
     pack_grid_cells_2dof,
 };
 use crate::hullwave_grad_2dof_gen as g2;
 use crate::hullwave_grad_gen as g0;
+
+macro_rules! call_steady_grad_2dof {
+    ($k2:expr, $method:ident, $sb:expr, $tank:expr, $cfg:expr, $mass:expr, $a_wp:expr, $i_l:expr, $bb:expr $(, $extra:expr)*) => {
+        $k2.$method(
+            &$sb.grid,
+            &$sb.fs,
+            &$sb.u0,
+            g2::Complex_F64 { re: 0.0, im: 0.0 },
+            &$sb.x_shape,
+            $sb.wsig,
+            &$sb.a_mat,
+            &$sb.k_inv,
+            &$sb.vy,
+            &$sb.vy_inv,
+            &$sb.nu_m,
+            $tank.h_depth,
+            $cfg.rho,
+            $cfg.grav,
+            $cfg.speed,
+            $cfg.upwind,
+            $cfg.beta_mix,
+            $mass,
+            $a_wp,
+            $i_l,
+            $sb.dims,
+            $cfg.pcg_tol,
+            $cfg.pcg_max_it,
+            $cfg.conv_tol,
+            $cfg.conv_max_it,
+            0.0,
+            0.0,
+            &$bb.pool,
+            &$bb.slots,
+            &$bb.coarse,
+            $bb.dims2,
+            $bb.geom2,
+            $cfg.pose.to_pose2(),
+            $($extra,)*
+        )
+        .map_err(|e| e.to_string())
+    };
+}
+
+macro_rules! call_steady_grad_0dof {
+    ($k0:expr, $method:ident, $sb:expr, $tank:expr, $cfg:expr, $bb:expr $(, $extra:expr)*) => {
+        $k0.$method(
+            &$sb.grid,
+            &$sb.fs,
+            &$sb.u0,
+            &$sb.x_shape,
+            $sb.wsig,
+            &$sb.a_mat,
+            &$sb.k_inv,
+            &$sb.vy,
+            &$sb.vy_inv,
+            &$sb.nu_m,
+            $tank.h_depth,
+            $cfg.rho,
+            $cfg.grav,
+            $cfg.speed,
+            $cfg.upwind,
+            $cfg.beta_mix,
+            $sb.dims,
+            $cfg.pcg_tol,
+            $cfg.pcg_max_it,
+            $cfg.conv_tol,
+            $cfg.conv_max_it,
+            0.0,
+            0.0,
+            &$bb.pool,
+            &$bb.slots,
+            &$bb.coarse,
+            $bb.dims0,
+            $bb.geom0,
+            $cfg.pose.to_pose0(),
+            $($extra,)*
+        )
+        .map_err(|e| e.to_string())
+    };
+}
 
 /// Hull reference attitude in world tank coordinates (`+x` bow, `+y` port, `+z` up).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -894,76 +975,10 @@ impl HullwaveGradSolver {
                 None => resolve_awp_il(brick, cfg),
             };
             let sb = SteadyBufs2::upload(rt, tank, kelvin)?;
-            k2.hw_grad_steady_2dof_wave_drag_f64(
-                &sb.grid,
-                &sb.fs,
-                &sb.u0,
-                g2::Complex_F64 { re: 0.0, im: 0.0 },
-                &sb.x_shape,
-                sb.wsig,
-                &sb.a_mat,
-                &sb.k_inv,
-                &sb.vy,
-                &sb.vy_inv,
-                &sb.nu_m,
-                tank.h_depth,
-                cfg.rho,
-                cfg.grav,
-                cfg.speed,
-                cfg.upwind,
-                cfg.beta_mix,
-                mass,
-                a_wp,
-                i_l,
-                sb.dims,
-                cfg.pcg_tol,
-                cfg.pcg_max_it,
-                cfg.conv_tol,
-                cfg.conv_max_it,
-                0.0,
-                0.0,
-                &bb.pool,
-                &bb.slots,
-                &bb.coarse,
-                bb.dims2,
-                bb.geom2,
-                cfg.pose.to_pose2(),
-            )
-            .map_err(|e| e.to_string())
+            call_steady_grad_2dof!(k2, hw_grad_steady_2dof_wave_drag_f64, sb, tank, cfg, mass, a_wp, i_l, bb)
         } else {
             let sb = SteadyBufs0::upload(rt, tank, kelvin)?;
-            k0.hw_grad_steady_wave_drag_f64(
-                &sb.grid,
-                &sb.fs,
-                &sb.u0,
-                &sb.x_shape,
-                sb.wsig,
-                &sb.a_mat,
-                &sb.k_inv,
-                &sb.vy,
-                &sb.vy_inv,
-                &sb.nu_m,
-                tank.h_depth,
-                cfg.rho,
-                cfg.grav,
-                cfg.speed,
-                cfg.upwind,
-                cfg.beta_mix,
-                sb.dims,
-                cfg.pcg_tol,
-                cfg.pcg_max_it,
-                cfg.conv_tol,
-                cfg.conv_max_it,
-                0.0,
-                0.0,
-                &bb.pool,
-                &bb.slots,
-                &bb.coarse,
-                bb.dims0,
-                bb.geom0,
-                cfg.pose.to_pose0(),
-            )
-            .map_err(|e| e.to_string())
+            call_steady_grad_0dof!(k0, hw_grad_steady_wave_drag_f64, sb, tank, cfg, bb)
         }
     }
 
@@ -1006,44 +1021,9 @@ impl HullwaveGradSolver {
                 None => self.resolve_2dof_mass(tank, brick, cfg)?,
             };
             let sb = SteadyBufs2::upload(rt, tank, kelvin)?;
-            let (rx, grad) = k2
-                .hw_grad_steady_2dof_wave_drag_f64_vjp(
-                    &sb.grid,
-                    &sb.fs,
-                    &sb.u0,
-                    g2::Complex_F64 { re: 0.0, im: 0.0 },
-                    &sb.x_shape,
-                    sb.wsig,
-                    &sb.a_mat,
-                    &sb.k_inv,
-                    &sb.vy,
-                    &sb.vy_inv,
-                    &sb.nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    mass,
-                    a_wp_pre,
-                    i_l_pre,
-                    sb.dims,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    0.0,
-                    0.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims2,
-                    bb.geom2,
-                    cfg.pose.to_pose2(),
-                    1.0,
-                )
-                .map_err(|e| e.to_string())?;
+            let (rx, grad) = call_steady_grad_2dof!(
+                k2, hw_grad_steady_2dof_wave_drag_f64_vjp, sb, tank, cfg, mass, a_wp_pre, i_l_pre, bb, 1.0
+            )?;
 
             let (sinkage, trim_rad) = (grad.d_pcg_max_it, grad.d_conv_tol);
             Ok(SteadyWaveGradResult {
@@ -1057,40 +1037,9 @@ impl HullwaveGradSolver {
             })
         } else {
             let sb = SteadyBufs0::upload(rt, tank, kelvin)?;
-            let (rx, grad) = k0
-                .hw_grad_steady_wave_drag_f64_vjp(
-                    &sb.grid,
-                    &sb.fs,
-                    &sb.u0,
-                    &sb.x_shape,
-                    sb.wsig,
-                    &sb.a_mat,
-                    &sb.k_inv,
-                    &sb.vy,
-                    &sb.vy_inv,
-                    &sb.nu_m,
-                    tank.h_depth,
-                    cfg.rho,
-                    cfg.grav,
-                    cfg.speed,
-                    cfg.upwind,
-                    cfg.beta_mix,
-                    sb.dims,
-                    cfg.pcg_tol,
-                    cfg.pcg_max_it,
-                    cfg.conv_tol,
-                    cfg.conv_max_it,
-                    0.0,
-                    0.0,
-                    &bb.pool,
-                    &bb.slots,
-                    &bb.coarse,
-                    bb.dims0,
-                    bb.geom0,
-                    cfg.pose.to_pose0(),
-                    1.0,
-                )
-                .map_err(|e| e.to_string())?;
+            let (rx, grad) = call_steady_grad_0dof!(
+                k0, hw_grad_steady_wave_drag_f64_vjp, sb, tank, cfg, bb, 1.0
+            )?;
 
             let (fz, my) = (grad.d_pcg_max_it, grad.d_conv_tol);
             Ok(SteadyWaveGradResult {
@@ -1625,23 +1574,11 @@ fn resolve_awp_il(brick: &SdfBrickArtifact, cfg: &SteadyWaveConfig) -> (f64, f64
 }
 
 fn pack_wsig0(w: &[f64; 5]) -> g0::Tuple2_10 {
-    g0::Tuple2_10::new(
-        w[0],
-        g0::Tuple2_11::new(
-            w[1],
-            g0::Tuple2_12::new(w[2], g0::Tuple2_13::new(w[3], w[4])),
-        ),
-    )
+    pack_wsig5!(g0, Tuple2_10, Tuple2_11, Tuple2_12, Tuple2_13, w)
 }
 
 fn pack_wsig2(w: &[f64; 5]) -> g2::Tuple2 {
-    g2::Tuple2::new(
-        w[0],
-        g2::Tuple2_2::new(
-            w[1],
-            g2::Tuple2_3::new(w[2], g2::Tuple2_4::new(w[3], w[4])),
-        ),
-    )
+    pack_wsig5!(g2, Tuple2, Tuple2_2, Tuple2_3, Tuple2_4, w)
 }
 
 fn estimate_brick_length(brick: &SdfBrickArtifact) -> f64 {
