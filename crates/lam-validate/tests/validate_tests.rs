@@ -326,3 +326,36 @@ fn validate_solution_verification_and_mms_consistency() {
         }
     }
 }
+
+#[test]
+fn validate_uq_ensemble_cpu_and_optional_metal() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let has_metal = run_metal_benches();
+    let out = run_suite(
+        "uq_ensemble",
+        &ValidateOptions {
+            repo_root: root,
+            backend: Backend::Cpu,
+            bench_gpu: has_metal,
+            json_out: None,
+        },
+    )
+    .expect("uq_ensemble run");
+    assert!(out.passed, "uq_ensemble failed checks: {:#?}", out.checks);
+    for bm in ["jbc_self_prop", "journee_strip"] {
+        let blk = &out.json_result["benchmarks"][bm];
+        assert!(blk.is_object(), "missing benchmark {bm}");
+        assert!(
+            blk["grad_vs_fd_max_rel_err"].as_f64().unwrap() < 1e-4,
+            "{bm} grad parity too large: {:?}",
+            blk["grad_vs_fd_max_rel_err"]
+        );
+        if has_metal {
+            assert!(
+                blk["gpu_vs_c99_max_diff"].as_f64().unwrap() < 1e-8,
+                "{bm} Metal parity too large: {:?}",
+                blk["gpu_vs_c99_max_diff"]
+            );
+        }
+    }
+}

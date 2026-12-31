@@ -16,6 +16,8 @@ pub mod self_propulsion;
 pub mod solution_verification;
 pub mod strip;
 pub mod vv_convergence;
+pub mod vv_metrics;
+pub mod vv_uq_ensemble;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,7 @@ lamx validate run m1 --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
+lamx validate run uq_ensemble --bench-gpu --json-out /tmp/uq.json
 
 # Run all fast Rust validation suites in a single process
 lamx validate all --tier fast
@@ -210,6 +213,14 @@ pub const SUITES: &[SuiteInfo] = &[
         id: "hydro_m1",
         title: "M1 analytic hydrostatics & Scribanti box-barge GZ gates",
         solver: "hydro",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "uq_ensemble",
+        title: "Input UQ LHS ensembles & @grad sensitivity ranking against E1 (JBC self-propulsion, Journée Wigley IV strip)",
+        solver: "multi",
         tier: "fast",
         supports_gpu_bench: true,
         default_result_path: None,
@@ -379,6 +390,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "solution_verification" => solution_verification::run(opts)?,
         "mms_consistency" => mms_consistency::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
+        "uq_ensemble" => vv_uq_ensemble::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
