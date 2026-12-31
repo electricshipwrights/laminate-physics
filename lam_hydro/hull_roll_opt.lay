@@ -119,52 +119,52 @@ def hroSmoothPos(x: F64, tau: F64): F64 = {
   val pz = Solver.luSolve(sysZ, rhsZ)
   val controls = View.map(px, py, pz) { (x, y, z) => Vec3(x, y, z) }.toBuf
 
-  // 2. Per-station exact waterline-clipped section geometry, 3D wetted surface Jacobian,
-  //    exact waterline crossing half-breadth, and scale-invariant Lehmer-mean beam
-  //    fused into a single zero-gather `reduce2d` over `(NS x NG)` using `shift3d` for `g + 1`
+  // 2. Evaluate `(P, dP/du)` once on the `(NS x NG)` parametric surface grid so each
+  //    `(s, g)` control-net contraction runs once instead of being repeated for `p0`, `p1`,
+  //    and the station keel point `(s, 0)`.
   val nU = nu
-  val uView = View.zip(View.zip(uSamp, uSpans), duSamp)
-  val vSampNext = vSamp.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
-  val vSpansNext = vSpans.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
-  val gView = View.zip(0 until NG, View.zip(View.zip(vSamp, vSpans), View.zip(vSampNext, vSpansNext)))
-  val zSec = (((0.0, 0.0), (0.0, 0.0)), ((0.0, 0.0), (0.0, 0.0)))
-  val secAll = uView.reduce2d(gView, zSec) { (su, gv) =>
-    val ((u, us), duS) = su
-    val (g, ((vA, vsA), (vB, vsB))) = gv
-    val (((u0, u1), (u2, u3)), ((du0, du1), (du2, du3))) = hroCubicBasisDeriv4(
+  val uBasis = View.map(uSamp, uSpans) { (u, us) =>
+    val (ub, udb) = hroCubicBasisDeriv4(
       u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3)
     )
-    val (((va0, va1), (va2, va3)), _) = hroCubicBasisDeriv4(
-      vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3)
+    (us, (ub, udb))
+  }
+  val vBasis = View.map(vSamp, vSpans) { (v, vs) =>
+    val (vb, _) = hroCubicBasisDeriv4(
+      v, vKnots(vs - 2), vKnots(vs - 1), vKnots(vs), vKnots(vs + 1), vKnots(vs + 2), vKnots(vs + 3)
     )
-    val ra0 = (vsA - 3) * nU + (us - 3)
-    val ra1 = (vsA - 2) * nU + (us - 3)
-    val ra2 = (vsA - 1) * nU + (us - 3)
-    val ra3 = vsA * nU + (us - 3)
-    val p0 = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
-             (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
-             (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
-             (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
-    val dpDu0 = (controls(ra0) * du0 + controls(ra0 + 1) * du1 + controls(ra0 + 2) * du2 + controls(ra0 + 3) * du3) * va0 +
-                (controls(ra1) * du0 + controls(ra1 + 1) * du1 + controls(ra1 + 2) * du2 + controls(ra1 + 3) * du3) * va1 +
-                (controls(ra2) * du0 + controls(ra2 + 1) * du1 + controls(ra2 + 2) * du2 + controls(ra2 + 3) * du3) * va2 +
-                (controls(ra3) * du0 + controls(ra3 + 1) * du1 + controls(ra3 + 2) * du2 + controls(ra3 + 3) * du3) * va3
+    (vs, vb)
+  }
+  val surfGrid = uBasis.tabulate2d(vBasis) { (ubRow, vbRow) =>
+    val (us, (((u0, u1), (u2, u3)), ((du0, du1), (du2, du3)))) = ubRow
+    val (vs, ((v0, v1), (v2, v3))) = vbRow
+    val r0 = (vs - 3) * nU + (us - 3)
+    val r1 = (vs - 2) * nU + (us - 3)
+    val r2 = (vs - 1) * nU + (us - 3)
+    val r3 = vs * nU + (us - 3)
+    val c00 = controls(r0);     val c01 = controls(r0 + 1); val c02 = controls(r0 + 2); val c03 = controls(r0 + 3)
+    val c10 = controls(r1);     val c11 = controls(r1 + 1); val c12 = controls(r1 + 2); val c13 = controls(r1 + 3)
+    val c20 = controls(r2);     val c21 = controls(r2 + 1); val c22 = controls(r2 + 2); val c23 = controls(r2 + 3)
+    val c30 = controls(r3);     val c31 = controls(r3 + 1); val c32 = controls(r3 + 2); val c33 = controls(r3 + 3)
+    val p = (c00 * u0 + c01 * u1 + c02 * u2 + c03 * u3) * v0 +
+            (c10 * u0 + c11 * u1 + c12 * u2 + c13 * u3) * v1 +
+            (c20 * u0 + c21 * u1 + c22 * u2 + c23 * u3) * v2 +
+            (c30 * u0 + c31 * u1 + c32 * u2 + c33 * u3) * v3
+    val dpDu = (c00 * du0 + c01 * du1 + c02 * du2 + c03 * du3) * v0 +
+               (c10 * du0 + c11 * du1 + c12 * du2 + c13 * du3) * v1 +
+               (c20 * du0 + c21 * du1 + c22 * du2 + c23 * du3) * v2 +
+               (c30 * du0 + c31 * du1 + c32 * du2 + c33 * du3) * v3
+    (p, dpDu)
+  }
 
-    val (((vb0, vb1), (vb2, vb3)), _) = hroCubicBasisDeriv4(
-      vB, vKnots(vsB - 2), vKnots(vsB - 1), vKnots(vsB), vKnots(vsB + 1), vKnots(vsB + 2), vKnots(vsB + 3)
-    )
-    val rb0 = (vsB - 3) * nU + (us - 3)
-    val rb1 = (vsB - 2) * nU + (us - 3)
-    val rb2 = (vsB - 1) * nU + (us - 3)
-    val rb3 = vsB * nU + (us - 3)
-    val p1 = (controls(rb0) * u0 + controls(rb0 + 1) * u1 + controls(rb0 + 2) * u2 + controls(rb0 + 3) * u3) * vb0 +
-             (controls(rb1) * u0 + controls(rb1 + 1) * u1 + controls(rb1 + 2) * u2 + controls(rb1 + 3) * u3) * vb1 +
-             (controls(rb2) * u0 + controls(rb2 + 1) * u1 + controls(rb2 + 2) * u2 + controls(rb2 + 3) * u3) * vb2 +
-             (controls(rb3) * u0 + controls(rb3 + 1) * u1 + controls(rb3 + 2) * u2 + controls(rb3 + 3) * u3) * vb3
-    val dpDu1 = (controls(rb0) * du0 + controls(rb0 + 1) * du1 + controls(rb0 + 2) * du2 + controls(rb0 + 3) * du3) * vb0 +
-                (controls(rb1) * du0 + controls(rb1 + 1) * du1 + controls(rb1 + 2) * du2 + controls(rb1 + 3) * du3) * vb1 +
-                (controls(rb2) * du0 + controls(rb2 + 1) * du1 + controls(rb2 + 2) * du2 + controls(rb2 + 3) * du3) * vb2 +
-                (controls(rb3) * du0 + controls(rb3 + 1) * du1 + controls(rb3 + 2) * du2 + controls(rb3 + 3) * du3) * vb3
+  // 3. Per-station exact waterline-clipped section geometry, 3D wetted surface Jacobian,
+  //    exact waterline crossing half-breadth, and scale-invariant Lehmer-mean beam
+  val zSec = (((0.0, 0.0), (0.0, 0.0)), ((0.0, 0.0), (0.0, 0.0)))
+  val secAll = View.zip(0 until NS, duSamp).reduce2d(0 until NG, zSec) { (sdu, g) =>
+    val (s, duS) = sdu
+    val gNext = select(g < NG - 1, g + 1, 0)
+    val (p0, dpDu0) = surfGrid(s, g)
+    val (p1, dpDu1) = surfGrid(s, gNext)
 
     // Exact branchless piecewise-linear waterline clipping on `[p0, p1]`
     val s0 = zWl - p0.z
@@ -210,33 +210,14 @@ def hroSmoothPos(x: F64, tau: F64): F64 = {
     (((dArea, dSwet), (dMz, dXAcc)), ((yCross, wCross), (lehNum, lehDen)))
   }
 
-  // 3. Station-level hydrostatics (live `dxS` from `controls.x`) + sectional Ikeda (1977) eddy
-  val vK = vSamp(0)
-  val vsK = vSpans(0)
-  val (((vk0, vk1), (vk2, vk3)), _) = hroCubicBasisDeriv4(
-    vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3)
-  )
-  val stData = View.map(secAll, uSamp, uSpans, duSamp) { (sec, u, us, duS) =>
+  // 4. Station-level hydrostatics (live `dxS` from `controls.x`) + sectional Ikeda (1977) eddy
+  val stData = View.map(0 until NS, secAll, duSamp) { (s, sec, duS) =>
     val (((areaS, sWetS), (mZS, dxWeight)), ((yCrossSum, wCrossSum), (lehNum, lehDen))) = sec
-    val (((u0, u1), (u2, u3)), ((du0, du1), (du2, du3))) = hroCubicBasisDeriv4(
-      u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3)
-    )
-    val rk0 = (vsK - 3) * nU + (us - 3)
-    val rk1 = (vsK - 2) * nU + (us - 3)
-    val rk2 = (vsK - 1) * nU + (us - 3)
-    val rk3 = vsK * nU + (us - 3)
-    val pKeel = (controls(rk0) * u0 + controls(rk0 + 1) * u1 + controls(rk0 + 2) * u2 + controls(rk0 + 3) * u3) * vk0 +
-                (controls(rk1) * u0 + controls(rk1 + 1) * u1 + controls(rk1 + 2) * u2 + controls(rk1 + 3) * u3) * vk1 +
-                (controls(rk2) * u0 + controls(rk2 + 1) * u1 + controls(rk2 + 2) * u2 + controls(rk2 + 3) * u3) * vk2 +
-                (controls(rk3) * u0 + controls(rk3 + 1) * u1 + controls(rk3 + 2) * u2 + controls(rk3 + 3) * u3) * vk3
+    val (pKeel, dpDuKeel) = surfGrid(s, 0)
     val dS = (zWl - pKeel.z).max(1.0e-4)
     val dxS = if (dxWeight > 1.0e-12) {
       dxWeight / dS
     } else {
-      val dpDuKeel = (controls(rk0) * du0 + controls(rk0 + 1) * du1 + controls(rk0 + 2) * du2 + controls(rk0 + 3) * du3) * vk0 +
-                     (controls(rk1) * du0 + controls(rk1 + 1) * du1 + controls(rk1 + 2) * du2 + controls(rk1 + 3) * du3) * vk1 +
-                     (controls(rk2) * du0 + controls(rk2 + 1) * du1 + controls(rk2 + 2) * du2 + controls(rk2 + 3) * du3) * vk2 +
-                     (controls(rk3) * du0 + controls(rk3 + 1) * du1 + controls(rk3 + 2) * du2 + controls(rk3 + 3) * du3) * vk3
       (dpDuKeel.x.abs * duS).max(1.0e-6)
     }
 
