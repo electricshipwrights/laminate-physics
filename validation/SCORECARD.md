@@ -97,7 +97,7 @@ All suites combined: 33 ran clean.
 | [les_tgv](#les_tgv) | Code verif. | `lamx validate run les_tgv` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `lamx validate run les_tandem` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `lamx validate run lbm_sdf` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
+| [sdf_grid](#sdf_grid) | Solution verif. | `lamx validate run sdf_grid` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
 | [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.845 | 2026-12-28 at `e16d838` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.839 | 2026-12-28 at `e16d838` |

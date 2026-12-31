@@ -22,10 +22,12 @@ pub use foil_sdf::{
 };
 pub use interfoam::{
     DambreakConfig, DambreakPreset, HydrofoilPolarConfig, HydrofoilPolarPoint,
-    HydrofoilPolarSummary, InterfoamBodyKind, InterfoamCflDiag, InterfoamForceDiag,
-    InterfoamFrameSnapshot, InterfoamPressureSolver, InterfoamRolloutSummary, InterfoamSolver,
-    InterfoamTurbulence, InterfoamVofScheme, SdfTowingTankConfig, StretchedGrid3D,
-    make_stretched_axis, make_wall_bounded_stretched_axis,
+    HydrofoilPolarSummary, IfCfg, IfDims, IfSdfCell, IfSdfSCell, InterfoamBodyKind,
+    InterfoamCflDiag, InterfoamForceDiag, InterfoamFrameSnapshot, InterfoamPressureSolver,
+    InterfoamRolloutSummary, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme, MgScratch,
+    SdfTowingTankConfig, StretchedGrid3D, build_stretched_cells, make_sdf_cell,
+    make_stretched_axis, make_stretched_axis_free, make_wall_bounded_stretched_axis, pack_dims,
+    pack_if_cfg, zero_all_vel, zero_solid_vel,
 };
 pub use les::{
     D3Q19Populations, LesBodyKind, LesFlowDiag, LesRolloutSummary, LesSdfDiag, LesSdfWakeConfig,

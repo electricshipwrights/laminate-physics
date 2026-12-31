@@ -19,6 +19,7 @@ pub mod m1;
 pub mod mms_consistency;
 pub mod prop_cad;
 pub mod roll_hulme;
+pub mod sdf_grid;
 pub mod self_propulsion;
 pub mod solution_verification;
 pub mod stokes2;
@@ -67,6 +68,7 @@ lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.j
 lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.json
 lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.json
 lamx validate run lbm_sdf --bench-gpu
+lamx validate run sdf_grid --bench-gpu
 lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
@@ -327,6 +329,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "sdf_grid",
+        title: "3D SDF grid-convergence studies A-F (LBM Wigley/H105 & InterFoam two-phase Wigley/H105+T-strut/stretched)",
+        solver: "interfoam",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -503,6 +513,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "roll_hulme" => roll_hulme::run(opts)?,
         "hullwave_cad_seakeeping" => cad_seakeeping::run(opts)?,
         "lit_potential" => lit_potential::run(opts)?,
+        "sdf_grid" => sdf_grid::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
