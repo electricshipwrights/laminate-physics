@@ -228,8 +228,8 @@ lamx run crates/lamx/examples/wigley_study.workflow.toml --serve</code></pre>
     <div>
       <h2>Chaining steps in <code>workflow.toml</code></h2>
       <p>For multi-step studies, put the steps in a short TOML file and run <code>lamx run study.workflow.toml</code> (add <code>--json</code> for structured stdout). Steps share meshes, <code>SDFBrick</code>s, wave fields, and tables in memory via <code>$step_id</code> references, so you only write files to disk where you want them.</p>
-      <p>If you are running on a headless machine over SSH or Tailscale, pass <code>--serve</code> to open a live browser view of frames, slices, and convergence plots while the workflow runs.</p>
-      <p style="margin-top: 14px;"><a href="lamx.html#recipes">Read the 4 checked-in workflow examples and full 40-op reference &rarr;</a></p>
+      <p>If you are running on a headless machine over SSH or Tailscale, pass <code>--serve</code> to open a live browser view of frames, slices, and convergence plots while the workflow runs. You can also set up a local multimodal Qwen3.5 + Pi agent to build, dry-run, execute, and visually inspect workflows for you.</p>
+      <p style="margin-top: 14px;"><a href="lamx.html#recipes">Read the 4 checked-in workflow examples and full 40-op reference &rarr;</a> &nbsp;&middot;&nbsp; <a href="lamx.html#local-agent">Local Qwen + Pi harness &rarr;</a></p>
     </div>
     <div>
       <pre><code>name = "multifidelity_hullwave_to_vof"
@@ -308,7 +308,7 @@ out = "mf_hull_waves.png"</code></pre>
     <div class="four" style="margin-top: 16px;">
       <a class="card card-link" href="lamx.html">
         <h3>CLI &amp; Workflows</h3>
-        <p>Installing <code>lamx</code>, <code>workflow.toml</code> examples, all 40 ops, <code>lamx serve</code>, artifacts, and <code>lamx validate</code>.</p>
+        <p>Installing <code>lamx</code>, <code>workflow.toml</code> examples, all 40 ops, <code>lamx serve</code>, local Qwen + Pi agent setup, and <code>lamx validate</code>.</p>
         <span class="go">Read guide &rarr;</span>
       </a>
       <a class="card card-link" href="solvers.html">
