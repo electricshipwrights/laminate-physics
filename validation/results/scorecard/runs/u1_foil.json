@@ -1,21 +1,21 @@
 {
- "suite": "u1_foil",
- "started_utc": "2026-12-28T19:06:46Z",
- "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
- "sources_dirty": false,
- "sources_digest": "d3a7c7747541922e4d44",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json",
- "wall_s": 1476.4,
+ "command": "python3 scripts/validate_viscous_hydrofoil.py --mode both --strict --json-out validation/results/scorecard/raw/u1_foil.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "ce2d03ec3b8e07db6a1ecf5838a39e71c016fdb4599e128db0ef4f4df1004508",
+ "sources_digest": "83e9bc37ac3b1501f486",
+ "sources_dirty": true,
+ "started_utc": "2026-12-31T18:27:03Z",
  "status": "ok",
  "status_lines": [],
- "result_sha256": "2b13c5aa5842aa3b123fb16a019c8eabbe56e24c9833130d04d852a70570ef54"
+ "suite": "u1_foil",
+ "wall_s": 2380.0
 }

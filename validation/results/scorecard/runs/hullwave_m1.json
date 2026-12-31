@@ -1,20 +1,20 @@
 {
- "suite": "hullwave_m1",
- "started_utc": "2026-12-29T06:03:33Z",
- "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
- "sources_dirty": false,
- "sources_digest": "ad4e2872622816a19837",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_hullwave_m1.py",
- "wall_s": 37.9,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "sources_digest": "f76c57623e05f7eee916",
+ "sources_dirty": true,
+ "started_utc": "2026-12-31T14:08:37Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [],
+ "suite": "hullwave_m1",
+ "wall_s": 30.8
 }

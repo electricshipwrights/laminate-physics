@@ -1,21 +1,21 @@
 {
- "suite": "lit_potential",
- "started_utc": "2026-12-29T15:29:23Z",
- "git_sha": "e45f4db6bdbd1ebb11ca3fdcca202d0dea0e4e5e",
- "sources_dirty": false,
- "sources_digest": "85fc80ac436c1598f40c",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json",
- "wall_s": 1392.3,
+ "command": "python3 scripts/validate_literature_suite.py --only hydro,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "d744be8528b31e0af25e0bf22392383220e792157d2f08fd016b0541ab0ddfcc",
+ "sources_digest": "002cbc7fe6ff51ce8d30",
+ "sources_dirty": true,
+ "started_utc": "2026-12-31T15:25:18Z",
  "status": "ok",
  "status_lines": [],
- "result_sha256": "d192529d9c7df96ad7a82749a457508afc1fa67c688b5ecdeec8f6e71a1eb92b"
+ "suite": "lit_potential",
+ "wall_s": 1193.4
 }

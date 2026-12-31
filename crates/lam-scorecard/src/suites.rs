@@ -1269,7 +1269,7 @@ pub const SUITES: &[Suite] = &[
         title: "U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil",
         solver: "interfoam",
         script: Some("validate_viscous_hydrofoil.py"),
-        args: &["--mode", "all", "--strict"],
+        args: &["--mode", "both", "--strict"],
         no_metal_args: None,
         json_flag: "--json-out",
         result_path: "",

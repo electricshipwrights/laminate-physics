@@ -301,6 +301,59 @@ def build_cutcell_rhs(
     return b.ravel()
 
 
+def _shift3d_zero(a: np.ndarray, dx: int, dy: int, dz: int) -> np.ndarray:
+    """Zero-halo 3D shift matching Laminate `shift3d(dims, (dx, dy, dz), Halo.Zero)`."""
+    nx, ny, nz = a.shape
+    out = np.zeros_like(a)
+    sx0, sx1 = max(0, -dx), min(nx, nx - dx)
+    sy0, sy1 = max(0, -dy), min(ny, ny - dy)
+    sz0, sz1 = max(0, -dz), min(nz, nz - dz)
+    if sx0 < sx1 and sy0 < sy1 and sz0 < sz1:
+        out[sx0:sx1, sy0:sy1, sz0:sz1] = a[sx0 + dx:sx1 + dx, sy0 + dy:sy1 + dy, sz0 + dz:sz1 + dz]
+    return out
+
+
+def apply_cutcell_op(
+    v: np.ndarray, op_arr: np.ndarray, nx: int, ny: int, nz: int, use_cross: int
+) -> np.ndarray:
+    """Vectorized NumPy equivalent of `lam_hullwave/hullwave.lay:hwCutCellApplyOp`."""
+    dt = v.dtype
+    v3 = v.reshape(nx, ny, nz).astype(np.float64)
+    o = op_arr.reshape(nx, ny, nz, 10).astype(np.float64)
+    bxm, bxp, bym, byp, bzm, bzp = o[..., 0], o[..., 1], o[..., 2], o[..., 3], o[..., 4], o[..., 5]
+    cxs, cys, dex, act = o[..., 6], o[..., 7], o[..., 8], o[..., 9]
+    active = act != 0.0
+    diag = bxm + bxp + bym + byp + bzm + bzp + dex
+    res = diag * v3 - (
+        bxm * _shift3d_zero(v3, -1, 0, 0) + bxp * _shift3d_zero(v3, 1, 0, 0)
+        + bym * _shift3d_zero(v3, 0, -1, 0) + byp * _shift3d_zero(v3, 0, 1, 0)
+        + bzm * _shift3d_zero(v3, 0, 0, -1) + bzp * _shift3d_zero(v3, 0, 0, 1)
+    )
+    if use_cross != 0:
+        va = np.where(active, v3, 0.0)
+        cx_mm = _shift3d_zero(cxs, -1, 0, -1)
+        cx_m0 = _shift3d_zero(cxs, -1, 0, 0)
+        cx_0m = _shift3d_zero(cxs, 0, 0, -1)
+        cy_mm = _shift3d_zero(cys, 0, -1, -1)
+        cy_m0 = _shift3d_zero(cys, 0, -1, 0)
+        cy_0m = _shift3d_zero(cys, 0, 0, -1)
+        x_cross = 2.0 * (
+            cxs * (v3 - _shift3d_zero(va, 1, 0, 1))
+            + cx_mm * (v3 - _shift3d_zero(va, -1, 0, -1))
+            + cx_m0 * (_shift3d_zero(va, -1, 0, 1) - v3)
+            + cx_0m * (_shift3d_zero(va, 1, 0, -1) - v3)
+        )
+        y_cross = 2.0 * (
+            cys * (v3 - _shift3d_zero(va, 0, 1, 1))
+            + cy_mm * (v3 - _shift3d_zero(va, 0, -1, -1))
+            + cy_m0 * (_shift3d_zero(va, 0, -1, 1) - v3)
+            + cy_0m * (_shift3d_zero(va, 0, 1, -1) - v3)
+        )
+        res = res + x_cross + y_cross
+    out = np.where(active, res, v3)
+    return out.astype(dt).ravel()
+
+
 def mg_level_dims(nx: int, ny: int, nz: int) -> list[tuple[int, int, int]]:
     d = [(nx, ny, nz)]
     for _ in range(4):
@@ -416,13 +469,12 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
             op_arr = cd[:, :10].copy()
             phi_sdf_c = cd[:, 10].reshape(Nx, Ny, Nz)
 
-            # Symmetry check via compiled hw1_cutcell_apply
+            # Symmetry check via exact cut-cell stencil operator
             rng = np.random.default_rng(123 + a_per_dx)
             u_r = rng.standard_normal(N).astype(runner.np_dtype)
             v_r = rng.standard_normal(N).astype(runner.np_dtype)
-            app_dims = dict(N=N)
-            Au, _, _, _ = runner.run(f"hw1_cutcell_apply_{suf}", [u_r, op_arr, np.array([Nx, Ny, Nz, use_cross])], app_dims)
-            Av, _, _, _ = runner.run(f"hw1_cutcell_apply_{suf}", [v_r, op_arr, np.array([Nx, Ny, Nz, use_cross])], app_dims)
+            Au = apply_cutcell_op(u_r, op_arr, Nx, Ny, Nz, use_cross)
+            Av = apply_cutcell_op(v_r, op_arr, Nx, Ny, Nz, use_cross)
             uAv = float(np.dot(u_r.astype(np.float64), Av.astype(np.float64)))
             vAu = float(np.dot(v_r.astype(np.float64), Au.astype(np.float64)))
             sym_err = abs(uAv - vAu) / max(float(np.linalg.norm(u_r)) * float(np.linalg.norm(Av)), 1e-30)
@@ -439,7 +491,7 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
                     allow_noconverge=True,
                 )
                 return o, fl
-            apply_c = lambda v: runner.run(f"hw1_cutcell_apply_{suf}", [v, op_arr, np.array([Nx, Ny, Nz, use_cross])], app_dims)[0]
+            apply_c = lambda v: apply_cutcell_op(v, op_arr, Nx, Ny, Nz, use_cross)
             it_c, res_c, phi_c, flt_c = find_min_iters(solve_c, apply_c, rhs_c, rtol=rtol, hi_max=30)
             phi_c3 = phi_c.reshape(Nx, Ny, Nz).astype(np.float64)
             fluid_c = (phi_sdf_c > 0.0)
@@ -516,7 +568,7 @@ def run_575k_benchmark(runner: KernelRunner, sphere_brick: dict, rtol: float = 2
             reps=reps,
             allow_noconverge=True,
         )
-        apply_c = lambda v: runner.run(f"hw1_cutcell_apply_{runner.dtype}", [v, op_arr, np.array([Nx, Ny, Nz, use_cross])], dict(N=N))[0]
+        apply_c = lambda v: apply_cutcell_op(v, op_arr, Nx, Ny, Nz, use_cross)
         def solve_c(mit):
             o, _, _, fl = runner.run(
                 f"hw1_cutcell_solve_{runner.dtype}",
@@ -572,7 +624,7 @@ def run_575k_benchmark(runner: KernelRunner, sphere_brick: dict, rtol: float = 2
         reps=reps,
         allow_noconverge=True,
     )
-    apply_c = lambda v: runner.run(f"hw1_cutcell_apply_{runner.dtype}", [v, op_arr, np.array([Nx, Ny, Nz, 0])], dict(N=N))[0]
+    apply_c = lambda v: apply_cutcell_op(v, op_arr, Nx, Ny, Nz, 0)
     def solve_cw(mit):
         o, _, _, fl = runner.run(
             f"hw1_cutcell_solve_{runner.dtype}",

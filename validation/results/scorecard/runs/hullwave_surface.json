@@ -1,20 +1,19 @@
 {
- "suite": "hullwave_surface",
- "started_utc": "2026-12-29T02:22:03Z",
- "git_sha": "750d0f460ea499404968d1727fba32df98a93c77",
- "sources_dirty": false,
- "sources_digest": "fe7e49d014e980e47a5d",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_hullwave_surface.py --json-out validation/results/scorecard/raw/hullwave_surface.json",
- "wall_s": 2346.1,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "14dbad5772cc4458c0f3aa61ef7860a0cc22ba46d33084414bae6e15282b31e5",
+ "sources_digest": "f9a36305c58515037ea3",
+ "sources_dirty": true,
+ "started_utc": "2026-12-31T16:28:32Z",
  "status": "ok",
  "status_lines": [
   {
@@ -42,5 +41,6 @@
    "text": "Test 6.7"
   }
  ],
- "result_sha256": "926dc7455324659e7ac213d540c9ed1610fe3068061e393ed2e0b1249af78129"
+ "suite": "hullwave_surface",
+ "wall_s": 1344.0
 }

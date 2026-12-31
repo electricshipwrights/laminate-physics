@@ -1,49 +1,50 @@
 {
- "suite": "hullwave_vlm_grad",
- "started_utc": "2026-12-29T06:05:24Z",
- "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
- "sources_dirty": false,
- "sources_digest": "b4eea882f152fb078fa7",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hullwave_vlm_grad.py",
- "wall_s": 30.4,
+ "command": "lamx validate run hullwave_vlm_grad",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "99df155314a88b611853",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:47Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Test 1"
+   "text": "Test 1 Elliptic AR=8.06 & image modes: CL_err=1.48% (<3%), CDi_err=3.47% (<5%, e=1.0360), L(wall)=606.2>L(inf)=551.9>L(FS)=506.8"
   },
   {
    "status": "pass",
-   "text": "Test 2"
+   "text": "Test 2 54-coord single-wing FD vs .vjp (3 image modes): max_rel=6.74e-6 (<1e-5)"
   },
   {
    "status": "pass",
-   "text": "Test 3"
+   "text": "Test 3 Prandtl @grad twist opt: Di_drop=27.5% (>20%), Oswald e=1.0654 (>0.985), washout=0.68 deg"
   },
   {
    "status": "pass",
-   "text": "Test 4"
+   "text": "Test 4 45-DOF hydro-structural @grad opt: Mroot_drop=13.9% (>12%), taper=0.78 (<0.85), J=26.96->12.05"
   },
   {
    "status": "pass",
-   "text": "Test 5"
+   "text": "Test 5 Multi-foil parity=0.00e0, downwash_loss=1167.1 N (>117.6), dMy/da_rel=9.01e-11"
   },
   {
    "status": "pass",
-   "text": "Test 6"
+   "text": "Test 6 80-coord 3-surface FD vs .vjp (3 image modes): max_rel=2.25e-6 (<1e-5)"
   },
   {
    "status": "pass",
-   "text": "Test 7"
+   "text": "Test 7 35kt 3-surface T-foil @grad co-design: D_drop=22.5% (>15%), L/D=12.41->16.00, Mroot_drop=15.2%, My=+0.1 N*m, cav=7.60e-8"
   }
- ]
+ ],
+ "suite": "hullwave_vlm_grad",
+ "wall_s": 0.7
 }

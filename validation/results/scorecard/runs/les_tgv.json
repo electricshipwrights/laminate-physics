@@ -1,21 +1,55 @@
 {
- "suite": "les_tgv",
- "started_utc": "2026-12-27T23:52:43Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "d3623bc57a0aa234d5f6",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/run_les_taylor_green.py",
- "wall_s": 102.2,
+ "command": "lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "803e8ab35bb516042aba51ad777c11ce4c040110f087ffa8996009ab6932b56f",
+ "runner": "rust",
+ "sources_digest": "50a263387eb0049d19e5",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:41:08Z",
  "status": "ok",
- "status_lines": [],
- "result_sha256": "b705456833f81b6c8668f9c007f513e5eb9fdb2536da17ee9aec33caead3c53b"
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "TGV 64_hrr_nosgs: RMSE(Ek)=0.00379, peak_eps=0.01163 at t*=8.50, les5_diff=0.00e0"
+  },
+  {
+   "status": "pass",
+   "text": "TGV 64_vreman_les: RMSE(Ek)=0.00444, peak_eps=0.01167 at t*=8.50, les5_diff=0.00e0, parity(25)=3.58e-7"
+  },
+  {
+   "status": "pass",
+   "text": "TGV 64_wale_les: RMSE(Ek)=0.00434, peak_eps=0.01163 at t*=8.50, les5_diff=0.00e0, parity(25)=2.98e-7"
+  },
+  {
+   "status": "pass",
+   "text": "TGV 128_hrr_nosgs: RMSE(Ek)=0.00111, peak_eps=0.01155 at t*=8.50, les5_diff=0.00e0"
+  },
+  {
+   "status": "pass",
+   "text": "TGV 128_vreman_les: RMSE(Ek)=0.00111, peak_eps=0.01162 at t*=8.50, les5_diff=0.00e0, parity(5)=1.79e-7"
+  },
+  {
+   "status": "pass",
+   "text": "TGV 128_wale_les: RMSE(Ek)=0.00110, peak_eps=0.01162 at t*=8.50, les5_diff=0.00e0, parity(5)=2.09e-7"
+  },
+  {
+   "status": "pass",
+   "text": "L1_les_tgv 128_vreman_les: Ek_RMSE/E0=0.0088 (<=0.02), peak_eps_rel=0.0912 (<=0.1), sgs/nosgs=0.993 [scorecard target <=1]"
+  },
+  {
+   "status": "pass",
+   "text": "L1_les_tgv 128_wale_les: Ek_RMSE/E0=0.0088 (<=0.02), peak_eps_rel=0.0914 (<=0.1), sgs/nosgs=0.988 [scorecard target <=1]"
+  }
+ ],
+ "suite": "les_tgv",
+ "wall_s": 37.6
 }

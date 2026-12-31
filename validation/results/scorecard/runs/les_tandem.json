@@ -1,21 +1,47 @@
 {
- "suite": "les_tandem",
- "started_utc": "2026-12-27T23:54:26Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "f33e53c120d0e8e9997f",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/run_les_tandem_wake.py",
- "wall_s": 38.0,
+ "command": "lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "9c39ee3560bc755a018f6c848159b0001b310091514bd08246fb6744171239e0",
+ "runner": "rust",
+ "sources_digest": "11079841e42bd21ef638",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:41:46Z",
  "status": "ok",
- "status_lines": [],
- "result_sha256": "37638cc3797fde635fe3a8b6dda1dd3089e97f165b431d3e8b5d9c1edf73c22b"
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Phase 2A speed221k vreman_les: 0.4030 ms/step (548.8 MLUPS), Pz=-31.23, parity25=3.28e-7"
+  },
+  {
+   "status": "pass",
+   "text": "Phase 2A speed221k wale_les: 0.4144 ms/step (533.8 MLUPS), Pz=-36.05, parity25=3.28e-7"
+  },
+  {
+   "status": "pass",
+   "text": "Phase 2B wake332k vreman_les: CL=0.0987+/-0.0091, CD=0.2065, eps_stab=2.35 deg"
+  },
+  {
+   "status": "pass",
+   "text": "Phase 2B wake332k wale_les: CL=0.0996+/-0.0097, CD=0.2063, eps_stab=2.36 deg"
+  },
+  {
+   "status": "pass",
+   "text": "Phase 2C tandem332k vreman_les: CL_main=0.0973, CL_stab=0.1357 (iso=0.1878, downwash_loss=27.7%)"
+  },
+  {
+   "status": "pass",
+   "text": "Phase 2C tandem332k wale_les: CL_main=0.0981, CL_stab=0.1351 (iso=0.1878, downwash_loss=28.0%)"
+  }
+ ],
+ "suite": "les_tandem",
+ "wall_s": 11.4
 }

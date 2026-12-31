@@ -3,6 +3,7 @@ exports_files([
     "laminate.toml",
     "requirements.txt",
     ".github/workflows/ci.yml",
+    "docs/scorecard.html",
 ])
 
 # Convenience aliases for the unified cross-platform Rust CLI (`lamx`).

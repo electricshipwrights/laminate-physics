@@ -29,6 +29,7 @@ pub const RAW_DIR: &str = "validation/results/scorecard/raw";
 pub const LOGS_DIR: &str = "validation/results/scorecard/logs";
 pub const SCORECARD_JSON: &str = "validation/scorecard.json";
 pub const SCORECARD_MD: &str = "validation/SCORECARD.md";
+pub const SCORECARD_HTML: &str = "docs/scorecard.html";
 pub const BASELINES: &str = "validation/baselines.json";
 pub const SCHEMA: i64 = 7;
 pub const CALIBRATION_MANIFEST: &str = "validation/CALIBRATION_MANIFEST.json";
@@ -2945,6 +2946,517 @@ then the median absolute error over the cases where every pipeline in that row p
     Ok(lines.join("\n"))
 }
 
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn html_solver_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len() + 16);
+    let mut in_code = false;
+    for ch in title.chars() {
+        if ch == '`' {
+            if in_code {
+                out.push_str("</code>");
+            } else {
+                out.push_str("<code>");
+            }
+            in_code = !in_code;
+        } else {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                _ => out.push(ch),
+            }
+        }
+    }
+    out
+}
+
+fn fmt_html_v_cell(vals: &[f64], bold: bool) -> String {
+    if vals.is_empty() {
+        return r#"<td class="num v-empty">&mdash;</td>"#.to_string();
+    }
+    let mean = vals.iter().sum::<f64>() / (vals.len() as f64);
+    let cls = if mean >= 0.90 {
+        "v-hi"
+    } else if mean >= 0.80 {
+        "v-mid"
+    } else {
+        "v-lo"
+    };
+    let n = vals.len();
+    if bold {
+        format!(r#"<td class="num {cls}"><strong>{mean:.3}</strong> <span class="vn">({n})</span></td>"#)
+    } else {
+        format!(r#"<td class="num {cls}">{mean:.3} <span class="vn">({n})</span></td>"#)
+    }
+}
+
+fn fmt_html_tally_cell(t: Option<&Value>, bold: bool) -> String {
+    let Some(c) = t else {
+        return r#"<td class="num v-empty">&mdash;</td>"#.to_string();
+    };
+    let met = c.get("met").and_then(|v| v.as_u64()).unwrap_or(0);
+    let tot = c.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+    if tot == 0 {
+        return r#"<td class="num v-empty">&mdash;</td>"#.to_string();
+    }
+    if bold {
+        format!(r#"<td class="num"><strong>{met} / {tot}</strong></td>"#)
+    } else {
+        format!(r#"<td class="num">{met} / {tot}</td>"#)
+    }
+}
+
+/// Renders standalone flat plain-page `docs/scorecard.html` from `validation/scorecard.json`.
+pub fn render_html(card: &Value) -> Result<String, String> {
+    let schema_ver = card.get("schema").and_then(|v| v.as_i64()).unwrap_or(1);
+    if schema_ver < SCHEMA {
+        return Err(format!(
+            "validation/scorecard.json has schema {schema_ver} (< {SCHEMA}); run `bazel run //crates/lam-scorecard:scorecard -- score` to regenerate it before rendering."
+        ));
+    }
+    let summary = &card["summary"];
+    let suites = card["suites"].as_array().ok_or("missing suites array")?;
+
+    // Aggregate continuous V across empirical splits, measurement levels, and verification buckets.
+    let mut emp_v_all: Vec<f64> = Vec::new();
+    let mut emp_v_by_solver: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut emp_v_by_split: BTreeMap<&str, Vec<f64>> =
+        VAL_SPLITS.iter().map(|&s| (s, Vec::new())).collect();
+    let mut emp_v_by_solver_split: BTreeMap<String, BTreeMap<String, Vec<f64>>> = BTreeMap::new();
+    let mut emp_v_by_meas: BTreeMap<&str, Vec<f64>> =
+        MEAS_LEVELS.iter().map(|&m| (m, Vec::new())).collect();
+    let mut emp_v_by_solver_meas: BTreeMap<String, BTreeMap<String, Vec<f64>>> = BTreeMap::new();
+
+    let mut ver_v_by_bucket: BTreeMap<&str, Vec<f64>> =
+        VERIF_BUCKETS.iter().map(|&b| (b, Vec::new())).collect();
+    let mut ver_v_by_solver_bucket: BTreeMap<String, BTreeMap<String, Vec<f64>>> = BTreeMap::new();
+
+    for s in suites {
+        let s_solver = s.get("solver").and_then(|v| v.as_str()).unwrap_or("");
+        let s_split = s.get("val_split").and_then(|v| v.as_str()).unwrap_or("");
+        let s_meas = s.get("measurement_level").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(checks) = s.get("checks").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for c in checks {
+            let solver = c.get("solver").and_then(|v| v.as_str()).unwrap_or(s_solver);
+            let vv = check_vv(c);
+            let vm = c
+                .get("v_metric")
+                .and_then(|v| v.as_f64())
+                .or_else(|| check_validation_metric(c));
+            let Some(v) = vm.filter(|x| x.is_finite()) else {
+                continue;
+            };
+            if vv == VV_VALIDATION {
+                emp_v_all.push(v);
+                emp_v_by_solver.entry(solver.to_string()).or_default().push(v);
+                let split_v = c
+                    .get("val_split")
+                    .and_then(|x| x.as_str())
+                    .filter(|x| !x.is_empty())
+                    .unwrap_or(s_split);
+                if let Some(vec) = emp_v_by_split.get_mut(split_v) {
+                    vec.push(v);
+                    emp_v_by_solver_split
+                        .entry(solver.to_string())
+                        .or_default()
+                        .entry(split_v.to_string())
+                        .or_default()
+                        .push(v);
+                }
+                let meas_v = c
+                    .get("measurement_level")
+                    .and_then(|x| x.as_str())
+                    .filter(|x| !x.is_empty())
+                    .unwrap_or(s_meas);
+                if let Some(vec) = emp_v_by_meas.get_mut(meas_v) {
+                    vec.push(v);
+                    emp_v_by_solver_meas
+                        .entry(solver.to_string())
+                        .or_default()
+                        .entry(meas_v.to_string())
+                        .or_default()
+                        .push(v);
+                }
+            } else if let Some(vb) = verif_bucket(c)
+                && let Some(vec) = ver_v_by_bucket.get_mut(vb)
+            {
+                vec.push(v);
+                ver_v_by_solver_bucket
+                    .entry(solver.to_string())
+                    .or_default()
+                    .entry(vb.to_string())
+                    .or_default()
+                    .push(v);
+            }
+        }
+    }
+
+    let val = &summary["validation"];
+    let verif = &summary["verification"];
+    let overall_v_str = if emp_v_all.is_empty() {
+        "&mdash;".to_string()
+    } else {
+        let m = emp_v_all.iter().sum::<f64>() / (emp_v_all.len() as f64);
+        format!("{m:.3} (n = {})", emp_v_all.len())
+    };
+    let emp_met = val["total"]["met"].as_u64().unwrap_or(0);
+    let emp_tot = val["total"]["total"].as_u64().unwrap_or(0);
+    let blind_vals = emp_v_by_split.get(SPLIT_BLIND).map(|v| v.as_slice()).unwrap_or(&[]);
+    let blind_v_str = if blind_vals.is_empty() {
+        "&mdash;".to_string()
+    } else {
+        let m = blind_vals.iter().sum::<f64>() / (blind_vals.len() as f64);
+        format!("{m:.3} (n = {})", blind_vals.len())
+    };
+
+    let mut out = String::with_capacity(32 * 1024);
+    out.push_str(
+r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mean V Scorecard — Laminate Physics (lamx)</title>
+<link rel="stylesheet" href="site.css">
+<style>
+  .v-hi { color: var(--ok-fg); }
+  .v-mid { color: var(--ink); }
+  .v-lo { color: var(--warn-fg); }
+  .v-empty { color: var(--mut); }
+  .vn { font-size: 12px; color: var(--mut); font-weight: 400; }
+  .tot-row td { border-top: 2px solid var(--line-strong); border-bottom: none; font-weight: 600; }
+  .st-ok { color: var(--ok-fg); font-weight: 600; }
+  .st-bad { color: var(--bad-fg); font-weight: 600; }
+  .st-mut { color: var(--mut); }
+  .scale-note { font-size: 14px; color: var(--mut); margin-top: 10px; }
+  .scale-note code { font-size: 12.5px; }
+</style>
+</head>
+<body>
+<!-- Generated by `bazel run //crates/lam-scorecard:scorecard -- render` from validation/scorecard.json. Do not edit by hand. -->
+
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="results.html">Results</a>
+      <a href="scorecard.html" class="active" aria-current="page">Scorecard</a>
+      <a href="validation.html">V&amp;V</a>
+      <a href="hydro-architecture.html">Architecture</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+
+<header class="page-head">
+  <div class="wrap">
+    <h1>Mean V validation scorecard</h1>
+    <p class="lead">Continuous validation metric <code>V = 1 &minus; (1/n) &sum; tanh(|y<sub>i</sub> &minus; Y<sub>i</sub>| / s<sub>i</sub>) &isin; [0, 1]</code> (Oberkampf &amp; Trucano 2002, Eq. 16) across every solver, validation split, and measurement level. Generated directly from <code>validation/scorecard.json</code> by <code>bazel run //crates/lam-scorecard:scorecard -- render</code>.</p>
+"#
+    );
+    out.push_str(&format!(
+        "    <p class=\"scale-note\">Current empirical validation: <strong>Mean V = {overall_v_str}</strong> overall (held-out blind: <strong>{blind_v_str}</strong>; qualification gates met: <strong>{emp_met} / {emp_tot}</strong>). Quick scale: <code>1.00</code> exact &middot; <code>0.95</code> &approx; 5% error &middot; <code>0.90</code> &approx; 10% &middot; <code>0.85</code> &approx; 15% &middot; <code>0.78</code> &approx; 22%. Errors never cancel across signs.</p>\n"
+    ));
+    out.push_str(
+r##"    <nav class="toc-links" aria-label="Sections">
+      <a href="#empirical-grid">Empirical Mean V grid</a>
+      <a href="#verification-grid">Verification Mean V grid</a>
+      <a href="#suites">Per-suite breakdown</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section class="band" id="empirical-grid">
+  <div class="wrap">
+    <h2>Empirical validation Mean V grid (physical experiments only)</h2>
+    <p>Each cell shows <code>Mean V (n)</code> against physical towing-tank, water-tunnel, and wind-tunnel experiments, split into held-out <strong>Blind EFD</strong> (frozen parameters, never tuned) vs. <strong>Calibration / Dev</strong>, and by measurement specificity from global forces (<code>L<sub>1</sub></code>) down to local wake velocity fields (<code>L<sub>5</sub></code>); bound-only checks without a scalar reference (such as current <code>L<sub>3</sub></code> surface/wave checks) show <code>&mdash;</code> for <code>Mean V</code> while still counting in <strong>Gates met</strong>. See <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> for dataset provenance and <a href="validation.html">V&amp;V</a> for methodology.</p>
+    <div class="table-wrap" style="margin-top: 14px;">
+      <table>
+        <thead>
+          <tr>
+            <th>Solver</th>
+            <th class="num">Overall Mean V (n)</th>
+            <th class="num">Blind EFD</th>
+            <th class="num">Calibration / Dev</th>
+            <th class="num">L<sub>1</sub> Global</th>
+            <th class="num">L<sub>2</sub> Comp.</th>
+            <th class="num">L<sub>3</sub> Surf/Wave</th>
+            <th class="num">L<sub>4</sub> Shear</th>
+            <th class="num">L<sub>5</sub> Field</th>
+            <th class="num">Gates met</th>
+          </tr>
+        </thead>
+        <tbody>
+"##
+    );
+
+    for &(solver, title) in SOLVER_ORDER {
+        if solver == "multi" {
+            continue;
+        }
+        let Some(tally_cell) = val["by_solver"].get(solver).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let all_vals = emp_v_by_solver.get(solver).map(|v| v.as_slice()).unwrap_or(&[]);
+        let sp_map = emp_v_by_solver_split.get(solver);
+        let b_vals = sp_map
+            .and_then(|m| m.get(SPLIT_BLIND))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let c_vals = sp_map
+            .and_then(|m| m.get(SPLIT_CALIBRATION))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let m_map = emp_v_by_solver_meas.get(solver);
+
+        out.push_str("          <tr>");
+        out.push_str(&format!("<td>{}</td>", html_solver_title(title)));
+        out.push_str(&fmt_html_v_cell(all_vals, true));
+        out.push_str(&fmt_html_v_cell(b_vals, false));
+        out.push_str(&fmt_html_v_cell(c_vals, false));
+        for &ml in MEAS_LEVELS {
+            let mv = m_map.and_then(|m| m.get(ml)).map(|v| v.as_slice()).unwrap_or(&[]);
+            out.push_str(&fmt_html_v_cell(mv, false));
+        }
+        out.push_str(&fmt_html_tally_cell(Some(tally_cell), false));
+        out.push_str("</tr>\n");
+    }
+
+    // Empirical totals row
+    out.push_str("          <tr class=\"tot-row\"><td>All empirical validation</td>");
+    out.push_str(&fmt_html_v_cell(&emp_v_all, true));
+    out.push_str(&fmt_html_v_cell(
+        emp_v_by_split.get(SPLIT_BLIND).map(|v| v.as_slice()).unwrap_or(&[]),
+        true,
+    ));
+    out.push_str(&fmt_html_v_cell(
+        emp_v_by_split.get(SPLIT_CALIBRATION).map(|v| v.as_slice()).unwrap_or(&[]),
+        true,
+    ));
+    for &ml in MEAS_LEVELS {
+        out.push_str(&fmt_html_v_cell(
+            emp_v_by_meas.get(ml).map(|v| v.as_slice()).unwrap_or(&[]),
+            true,
+        ));
+    }
+    out.push_str(&fmt_html_tally_cell(Some(&val["total"]), true));
+    out.push_str("</tr>\n");
+    out.push_str(
+r#"        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="verification-grid">
+  <div class="wrap">
+    <h2>Verification Mean V &amp; gates grid (code &amp; 3-grid solution verification)</h2>
+    <p>Checks against exact analytical solutions, spectral DNS, cross-code references (OpenFOAM v2512, Capytaine, strip theory), and formal 3-grid Roache GCI convergence. Kept strictly separate from empirical towing-tank validation above.</p>
+    <div class="table-wrap" style="margin-top: 14px;">
+      <table>
+        <thead>
+          <tr>
+            <th>Solver</th>
+            <th class="num">Analytic / DNS Mean V (n)</th>
+            <th class="num">Analytic Gates</th>
+            <th class="num">Cross-Code Mean V (n)</th>
+            <th class="num">Cross-Code Gates</th>
+            <th class="num">3-Grid GCI Mean V (n)</th>
+            <th class="num">GCI Gates</th>
+          </tr>
+        </thead>
+        <tbody>
+"#
+    );
+
+    for &(solver, title) in SOLVER_ORDER {
+        if solver == "multi" {
+            continue;
+        }
+        let Some(cells) = verif["by_solver"].get(solver).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        if cells.is_empty() {
+            continue;
+        }
+        let vmap = ver_v_by_solver_bucket.get(solver);
+        out.push_str("          <tr>");
+        out.push_str(&format!("<td>{}</td>", html_solver_title(title)));
+        for &bk in VERIF_BUCKETS {
+            let vals = vmap.and_then(|m| m.get(bk)).map(|v| v.as_slice()).unwrap_or(&[]);
+            out.push_str(&fmt_html_v_cell(vals, false));
+            out.push_str(&fmt_html_tally_cell(cells.get(bk), false));
+        }
+        out.push_str("</tr>\n");
+    }
+
+    let vt = &verif["totals"];
+    out.push_str("          <tr class=\"tot-row\"><td>All verification</td>");
+    for &bk in VERIF_BUCKETS {
+        let vals = ver_v_by_bucket.get(bk).map(|v| v.as_slice()).unwrap_or(&[]);
+        out.push_str(&fmt_html_v_cell(vals, true));
+        out.push_str(&fmt_html_tally_cell(vt.get(bk), true));
+    }
+    out.push_str("</tr>\n");
+    out.push_str(
+r#"        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="suites">
+  <div class="wrap">
+    <h2>Per-suite scorecard</h2>
+    <p>Every registered validation runner in <code>crates/lam-scorecard</code>. Click a suite name for the full check-by-check table in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>validation/SCORECARD.md</code></a>.</p>
+    <div class="table-wrap" style="margin-top: 14px;">
+      <table>
+        <thead>
+          <tr>
+            <th>Suite</th>
+            <th>V&amp;V</th>
+            <th>Split</th>
+            <th>Run</th>
+            <th class="num">Gates met</th>
+            <th class="num">Mean V (n)</th>
+            <th class="num">Wall time</th>
+            <th>Measured at</th>
+          </tr>
+        </thead>
+        <tbody>
+"#
+    );
+
+    for s in suites {
+        let sid = s["id"].as_str().unwrap_or("");
+        let run = &s["run"];
+        let svv = s.get("vv").and_then(|v| v.as_str()).unwrap_or(VV_CODE);
+        let ssplit = s.get("val_split").and_then(|v| v.as_str()).unwrap_or("");
+        let split_label = if svv == VV_VALIDATION && !ssplit.is_empty() {
+            val_split_short(ssplit)
+        } else {
+            "—"
+        };
+        let rstat = run.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let (r_cls, r_txt) = match rstat {
+            "ok" => ("st-ok", "ran"),
+            "failed" => ("st-bad", "failed"),
+            "timeout" => ("st-bad", "timed out"),
+            "skipped" => ("st-mut", "skipped"),
+            _ => ("st-mut", "not run"),
+        };
+        let checks = s["checks"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        let scored: Vec<&Value> = checks
+            .iter()
+            .filter(|c| c.get("status").and_then(|v| v.as_str()) != Some("info"))
+            .collect();
+        let met = scored
+            .iter()
+            .filter(|c| c.get("status").and_then(|v| v.as_str()) == Some("met"))
+            .count();
+        let gates_html = if scored.is_empty() {
+            r#"<td class="num v-empty">&mdash;</td>"#.to_string()
+        } else {
+            format!(r#"<td class="num">{met} / {}</td>"#, scored.len())
+        };
+        let vm_d = s.get("validation_metrics");
+        let (vm_mean, vm_n) = if svv == VV_VALIDATION {
+            let m = vm_d.and_then(|m| m.get("v_emp_mean").and_then(|v| v.as_f64()));
+            let n = vm_d.and_then(|m| m.get("n_emp_v").and_then(|v| v.as_u64()));
+            match (m, n) {
+                (Some(mv), Some(nv)) => (Some(mv), nv),
+                _ => (
+                    vm_d.and_then(|m| m.get("v_mean").and_then(|v| v.as_f64())),
+                    vm_d.and_then(|m| m.get("n_v").and_then(|v| v.as_u64())).unwrap_or(0),
+                ),
+            }
+        } else {
+            (
+                vm_d.and_then(|m| m.get("v_mean").and_then(|v| v.as_f64())),
+                vm_d.and_then(|m| m.get("n_v").and_then(|v| v.as_u64())).unwrap_or(0),
+            )
+        };
+        let v_html = match vm_mean {
+            Some(m) if vm_n > 0 => {
+                let cls = if m >= 0.90 { "v-hi" } else if m >= 0.80 { "v-mid" } else { "v-lo" };
+                format!(r#"<td class="num {cls}">{m:.3} <span class="vn">({vm_n})</span></td>"#)
+            }
+            Some(m) => {
+                let cls = if m >= 0.90 { "v-hi" } else if m >= 0.80 { "v-mid" } else { "v-lo" };
+                format!(r#"<td class="num {cls}">{m:.3}</td>"#)
+            }
+            None => r#"<td class="num v-empty">&mdash;</td>"#.to_string(),
+        };
+        let wall = match run.get("wall_s").and_then(|v| v.as_f64()) {
+            Some(w) => format!("{w:.0} s"),
+            None => "&mdash;".to_string(),
+        };
+        let when = match run.get("git_sha").and_then(|v| v.as_str()).filter(|x| !x.is_empty()) {
+            Some(sha) => {
+                let date = run.get("started_utc").and_then(|v| v.as_str()).unwrap_or("");
+                let d10 = date.get(..10).unwrap_or(date);
+                let s7 = sha.get(..7).unwrap_or(sha);
+                let plus = if run.get("sources_dirty").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    "+"
+                } else {
+                    ""
+                };
+                format!("{d10} <code>{s7}</code>{plus}")
+            }
+            None => "&mdash;".to_string(),
+        };
+        let esc_id = html_escape(sid);
+        out.push_str(&format!(
+            "          <tr><td><a href=\"https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md#{esc_id}\"><code>{esc_id}</code></a></td><td>{}</td><td>{}</td><td class=\"{r_cls}\">{r_txt}</td>{gates_html}{v_html}<td class=\"num\">{wall}</td><td>{when}</td></tr>\n",
+            html_escape(vv_short(svv)),
+            html_escape(split_label),
+        ));
+    }
+
+    out.push_str(
+r#"        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>Laminate Physics &middot; Auto-generated from <code>validation/scorecard.json</code></span>
+    <span><a href="index.html">Overview</a> &middot; <a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="results.html">Results</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md">SCORECARD.md</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
+"#
+    );
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Registry audit, stale, diff, list, files, check
 // ---------------------------------------------------------------------------------------------
@@ -3323,6 +3835,18 @@ pub fn cmd_render(cfg: &Config) -> i32 {
         return 2;
     }
     println!("wrote {SCORECARD_MD}");
+    let html = match render_html(&card) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            return 2;
+        }
+    };
+    if let Err(e) = cfg.write_text_atomic(SCORECARD_HTML, &html) {
+        eprintln!("ERROR: {e}");
+        return 2;
+    }
+    println!("wrote {SCORECARD_HTML}");
     0
 }
 
@@ -3342,6 +3866,17 @@ pub fn cmd_check(cfg: &Config) -> i32 {
                         if md != expected_md {
                             problems.push(format!(
                                 "{SCORECARD_MD} does not match {SCORECARD_JSON}; run `bazel run //crates/lam-scorecard:scorecard -- render`"
+                            ));
+                        }
+                    }
+                    Err(e) => problems.push(e),
+                }
+                let html = fs::read_to_string(cfg.abs(SCORECARD_HTML)).unwrap_or_default();
+                match render_html(&recorded) {
+                    Ok(expected_html) => {
+                        if html != expected_html {
+                            problems.push(format!(
+                                "{SCORECARD_HTML} does not match {SCORECARD_JSON}; run `bazel run //crates/lam-scorecard:scorecard -- render`"
                             ));
                         }
                     }
@@ -3367,7 +3902,7 @@ pub fn cmd_check(cfg: &Config) -> i32 {
     }
     if problems.is_empty() {
         println!(
-            "scorecard OK: {} suites registered, {} runners excluded, {SCORECARD_JSON} and {SCORECARD_MD} in sync.",
+            "scorecard OK: {} suites registered, {} runners excluded, {SCORECARD_JSON}, {SCORECARD_MD}, and {SCORECARD_HTML} in sync.",
             cfg.suites.len(),
             cfg.excluded.len()
         );
@@ -3650,6 +4185,7 @@ pub fn scorecard_files(cfg: &Config) -> Vec<String> {
     let mut out = vec![
         SCORECARD_JSON.to_string(),
         SCORECARD_MD.to_string(),
+        SCORECARD_HTML.to_string(),
         RUNS_DIR.to_string(),
         RAW_DIR.to_string(),
     ];

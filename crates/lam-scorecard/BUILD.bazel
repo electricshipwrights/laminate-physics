@@ -49,6 +49,7 @@ rust_test(
     data = [
         ":check_validation_targets",
         ":scorecard",
+        "//:docs/scorecard.html",
         "//:laminate.toml",
         "//bazel:verification_coverage_data",
         "//lam_interfoam:les_validation_results.json",

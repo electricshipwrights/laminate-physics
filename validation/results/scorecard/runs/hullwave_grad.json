@@ -1,45 +1,50 @@
 {
- "suite": "hullwave_grad",
- "started_utc": "2026-12-29T06:00:02Z",
- "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
- "sources_dirty": false,
- "sources_digest": "66079b60e925d8801eb3",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hullwave_grad.py",
- "wall_s": 210.8,
+ "command": "lamx validate run hullwave_grad",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "b0ddd12bf354aef579d6",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:44:32Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Test 5.1 (all 4 surface-piercing Laplace & Anderson steady solves converged)"
+   "text": "5.1a d'Alembert calm-water Wigley check: |Rx|/Fz=3.90e-5 (<1e-4, |Rx|=1.678e-2 N), buoyancy Fz=430.35 N"
   },
   {
    "status": "pass",
-   "text": "Test 5.2 (surface-piercing Wigley d'Alembert == 0 & multi-grid Anderson convergence)"
+   "text": "5.1b Surface-piercing spheroid stress check: |Rx|/Fz=3.03e-4 (<1e-3), Fz=490.2 N, Rw=1.528 N"
   },
   {
    "status": "pass",
-   "text": "Test 5.3 (SP 7x6x6 & Wigley 65x32x10 pose FD spot-checks passed)"
+   "text": "5.2 0-DOF steady wave drag & @grad dRw/dz FD check: Rw=0.784 N, rel_err=2.89e-4"
   },
   {
    "status": "pass",
-   "text": "Test 5.4 (3 micro-brackets & cg.y = 16 mm regression verified)"
+   "text": "5.3 2-DOF free sinkage+trim & @grad dRw/dMass FD check: Rw=0.551 N, z=-0.00 mm, trim=-0.101 deg, rel_err=2.04e-5"
   },
   {
    "status": "pass",
-   "text": "Test 5.5 (2-DOF free-trim equilibrium, coupled @grad FD, and constant-displacement shape opt verified)"
+   "text": "5.4 2-DOF @grad SDF shape optimization: Rw 0.551 -> 0.311 N (+43.58%), mode FD rel_err=3.61e-3"
   },
   {
    "status": "pass",
-   "text": "Test 5.6 (primal=8.95 ms, vjp=20.09 ms, R_inv=6.228 -> R_tot=8.312 N)"
+   "text": "5.5 Waterline cell-flip continuity & FTC sweep: micro_dR=+1.33e-6 N (err=3.47e-12), FTC_x=5.41e-4 N (seg=1.04e-4), FTC_y=8.75e-5 N (seg=3.24e-4) (<5e-3)"
+  },
+  {
+   "status": "pass",
+   "text": "5.6 2-DOF transom + ITTC-78 viscous & cat demihull @grad FD: R_inv=-4.665 -> R_tot=-3.939 N, max_rel_err=2.61e-8 (<1e-4; cBase=2.6e-8 [g=+2.49e-1], 1+k=8.1e-11, cg.x=4.7e-10, demi=9.5e-9)"
   }
- ]
+ ],
+ "suite": "hullwave_grad",
+ "wall_s": 16.1
 }

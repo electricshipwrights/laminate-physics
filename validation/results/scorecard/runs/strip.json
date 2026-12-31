@@ -1,21 +1,51 @@
 {
- "suite": "strip",
- "started_utc": "2026-12-27T23:51:17Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "8782839e6c0659745821",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_seakeeping_strip.py --bench-gpu",
- "wall_s": 11.2,
+ "command": "lamx validate run strip --bench-gpu --json-out validation/results/seakeeping_strip_validation.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "950e0b678e862bf92f0ddc3153c9a1db69b8af71feca57d0ae4f55949cfbc776",
+ "runner": "rust",
+ "sources_digest": "42ecc3501443ed09f619",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:48Z",
  "status": "ok",
- "status_lines": [],
- "result_sha256": "cfbd53bb8939d773e5b1ac428f2b8d7406681d95064f677cb30790db8509c345"
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Long beam-sea limits (zG=-0.0675 m): heave=1.00008, roll/(kA)=1.00270, sway/orb=0.99852, sigma_aw_x=2.22e-25"
+  },
+  {
+   "status": "pass",
+   "text": "Unclamped following/overtaking omega_e: +0.1663 (exp +0.1663), -0.1130 (exp -0.1130) rad/s"
+  },
+  {
+   "status": "pass",
+   "text": "JONSWAP w=1e-6 sDens=0.0e0 & shallow dispersion (w=1e-4, h=0.05 m) rel_err=1.69e-12"
+  },
+  {
+   "status": "pass",
+   "text": "Journée Wigley IV (Fn=0.20): vol_err=0.000% (<0.5%), mean_heave_err(>=1L)=2.10% (<12%), mean_pitch_err=21.27%"
+  },
+  {
+   "status": "pass",
+   "text": "ITTC S-175 24-sta MGF (Fn=0.275): vol=23982.5 m^3 vs Capytaine 23973.2 (0.039% < 1.5%)"
+  },
+  {
+   "status": "pass",
+   "text": "S-175 short-crested SS-6 (432 bins, 13.85 ms): Hs=5.000000 m, parity=4.44e-16, beam_Raw_x=6.23e-10 N"
+  },
+  {
+   "status": "pass",
+   "text": "1,024-pt RAO polar Metal GPU=82.322 ms vs C99=116.047 ms (max_diff=4.77e-10 < 1e-9)"
+  }
+ ],
+ "suite": "strip",
+ "wall_s": 2.9
 }

@@ -45,6 +45,7 @@
       <a href="lamx.html">CLI &amp; Workflows</a>
       <a href="solvers.html">Capabilities</a>
       <a href="results.html">Results</a>
+      <a href="scorecard.html">Scorecard</a>
       <a href="validation.html" class="active" aria-current="page">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
       <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
@@ -56,7 +57,7 @@
   <div class="wrap">
     <h1>Verification &amp; validation</h1>
     <p class="lead">Following ASME V&amp;V 20 and Oberkampf &amp; Trucano (2002), total comparison error decomposes as <code>&Delta; = E<sub>1</sub> + E<sub>2</sub> + E<sub>3</sub> + E<sub>4</sub></code>. We keep <strong>verification</strong> (checking our equations and discretization against exact solutions, MMS, DNS, 3-grid convergence, and other codes) strictly separate from <strong>empirical validation</strong> (checking against physical towing-tank and wind-tunnel experiments, split into held-out blind tests vs. calibration/dev datasets).</p>
-    <p class="lead">Current scorecard summary: 97/107 analytic/DNS checks, 23/23 three-grid GCI checks, 263/265 active kernels mapped in SQE specs, 92/178 held-out blind empirical targets met across 22 datasets, and Mean V = 0.784 across 406 empirical checks (220/384 met overall).</p>
+    <p class="lead">Current scorecard summary (see the standalone <a href="scorecard.html">Mean V Scorecard</a>): 84/88 analytic/DNS checks (Mean V = 0.979), 23/23 three-grid GCI checks (Mean V = 0.990), 100% of active kernels mapped in SQE specs, 92/154 held-out blind empirical targets met across 22 datasets (Mean V = 0.837), and Mean V = 0.836 across 334 empirical checks (202/292 met overall).</p>
     <nav class="toc-links" aria-label="Sections">
       <a href="#verification">1. Verification (E<sub>3</sub>, E<sub>4</sub>)</a>
       <a href="#cross-code">Hummingbird cross-code</a>
@@ -82,17 +83,17 @@
       <div class="card">
         <div class="eyebrow"><span class="badge b-gpu">Code Verif. &middot; E<sub>3</sub></span></div>
         <h3>Exact, MMS, DNS &amp; <code>@grad</code></h3>
-        <p><strong>97 / 107</strong> analytic &amp; DNS checks met, <strong>40 / 40</strong> MMS &amp; consistency gates (<code>mms_consistency</code>), <strong>54 / 56</strong> <code>@grad</code> CI FD/VJP checks, and <strong>263 / 265</strong> active kernels audited on every PR by <code>//bazel:verification_coverage_test</code>.</p>
+        <p><strong>84 / 88</strong> analytic &amp; DNS checks met (Mean V = 0.979), <strong>40 / 40</strong> MMS &amp; consistency gates (<code>mms_consistency</code>), exhaustive <code>@grad</code> CI FD/VJP checks, and <strong>100%</strong> of active kernels audited on every PR by <code>//crates/lam-devtools:verification_coverage_test</code>.</p>
       </div>
       <div class="card">
         <div class="eyebrow"><span class="badge b-sol">Solution Verif. &middot; E<sub>4</sub></span></div>
         <h3>3-Grid Convergence &amp; Roache GCI</h3>
-        <p><strong>23 / 23</strong> formal convergence targets met (<code>solution_verification</code> 21/21, Mean V = 0.984, plus <code>vof_swirl</code> 1/1 and <code>mms_consistency</code> 1/1), measuring observed order <code>p&#771;</code>, deterministic Roache GCI <code>E<sub>4</sub></code>, and iterative/timestep sensitivity.</p>
+        <p><strong>23 / 23</strong> formal convergence targets met (<code>solution_verification</code> 21/21, Mean V = 0.990, plus <code>vof_swirl</code> 1/1 and <code>mms_consistency</code> 1/1), measuring observed order <code>p&#771;</code>, deterministic Roache GCI <code>E<sub>4</sub></code>, and iterative/timestep sensitivity.</p>
       </div>
       <div class="card">
         <div class="eyebrow"><span class="badge b-gpu">Cross-Code &middot; E<sub>3</sub></span></div>
         <h3>OpenFOAM, Ventus &amp; Capytaine</h3>
-        <p><strong>28 / 42</strong> cross-code targets met, anchored by the <a href="#cross-code"><strong>Hummingbird (NACRA F18) OpenFOAM v2512 &amp; Ventus Campaign</strong></a> (17/30 scored targets met; calm drag within &minus;1.2%..&minus;1.7%, 8-case wave sweep in ~46 s on Metal GPU).</p>
+        <p><strong>22 / 32</strong> cross-code targets met (Mean V = 0.896), anchored by the <a href="#cross-code"><strong>Hummingbird (NACRA F18) OpenFOAM v2512 &amp; Ventus Campaign</strong></a> (20/30 scored targets met, Mean V = 0.893; calm drag within &minus;5.7%..&minus;6.5%, 8-case wave sweep in ~46 s on Metal GPU).</p>
       </div>
     </div>
 
@@ -112,16 +113,16 @@
           <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">4 / 4</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
           <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">5 / 5</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
           <tr><td><strong>VOF Interface Advection</strong> (<code>lam_vof</code> testbed)</td><td class="num">3 / 3</td><td class="num">&mdash;</td><td class="num">1 / 1</td></tr>
-          <tr><td><strong>Single-Phase LES</strong> (<code>lamx les</code>)</td><td class="num">4 / 6</td><td class="num">&mdash;</td><td class="num">4 / 4</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">52 / 59</td><td class="num">6 / 6</td><td class="num">6 / 6</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">9 / 10</td><td class="num">13 / 27</td><td class="num">6 / 6</td></tr>
-          <tr><td><strong>All Verification</strong></td><td class="num"><strong>97 / 107</strong></td><td class="num"><strong>28 / 42</strong></td><td class="num"><strong>23 / 23</strong></td></tr>
+          <tr><td><strong>Single-Phase LES</strong> (<code>lamx les</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">4 / 4</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">46 / 50</td><td class="num">4 / 4</td><td class="num">6 / 6</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">&mdash;</td><td class="num">9 / 19</td><td class="num">6 / 6</td></tr>
+          <tr><td><strong>All Verification</strong></td><td class="num"><strong>84 / 88</strong></td><td class="num"><strong>22 / 32</strong></td><td class="num"><strong>23 / 23</strong></td></tr>
         </tbody>
       </table>
     </div>
 
     <h3 id="cross-code" style="margin-top: 28px; scroll-margin-top: 24px;">Cross-code verification spotlight: Hummingbird (NACRA F18) vs. OpenFOAM v2512 &amp; Ventus</h3>
-    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation. Latest scorecard run meets <strong>17 / 30</strong> scored targets (Mean V = 0.885); the misses are bare-hull wave added resistance (&minus;21.3% vs. &plusmn;20% gate) and 12/16 tight &plusmn;10% foiling wave motion checks.</p>
+    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation. Latest scorecard run meets <strong>20 / 30</strong> scored targets (Mean V = 0.893, 27/27 regression checks pass); the misses are bare-hull wave added resistance and 9/16 tight &plusmn;10% foiling wave motion checks.</p>
     <div class="table-wrap" style="margin-top: 10px;">
       <table class="stack">
         <thead>
@@ -130,10 +131,10 @@
         <tbody>
           <tr><td><code>HB-1</code></td><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td>V<sub>demi</sub> = 0.2536 m<sup>3</sup> (520.2 kg), LCB 2.809 m, BM<sub>L</sub> 11.78 m</td><td>Scorecard panel mesh: V within <strong>3.65%</strong>, LCB <strong>0.017%</strong>, BM<sub>L</sub> <strong>3.77%</strong> (all &le;5% gate)</td><td class="num">&lt; 5 ms</td></tr>
           <tr><td><code>HB-3b</code></td><td><strong>Potential Flow</strong> (<code>lamx hullwave</code>)</td><td>V<sub>cat</sub> = 0.5072 m<sup>3</sup>; 3 free 2-DOF trims (395.5 / 412.1 / 410.2 N; +1.36&deg; / +0.17&deg; / +0.19&deg;)</td><td>V within <strong>0.0%</strong>; drag within <strong>+5.7%..+8.2%</strong> (4/4 met), trim within <strong>0.20&deg;&ndash;0.24&deg;</strong></td><td class="num">7&ndash;11 s / case</td></tr>
-          <tr><td><code>HB-5</code></td><td><strong>Two-Phase VOF</strong> (<code>lamx interfoam</code>)</td><td>2.83M fine <code>interFoam</code> calm drag 374.79 N (145.5 p + 229.3 v)</td><td>Sharp GCIBM (8 cm): <strong>&minus;1.2% SA</strong> (370.4 N) &amp; <strong>&minus;1.7% LES</strong> (368.5 N); <code>k-&omega; SST</code> suite: <strong>&minus;1.8%</strong> (367.9 N)</td><td class="num">~0.85 s GPU</td></tr>
-          <tr><td><code>HB-7</code></td><td><strong>6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td>Head waves (H = 0.36 m, T = 2.4 s): bare heave RAO 1.128, pitch RAO 0.820, &Delta;F<sub>x</sub> 316.2 N</td><td>Bare: heave RAO <strong>1.066 (&minus;5.5%)</strong>, pitch RAO <strong>0.827 (+0.9%)</strong>; &Delta;F<sub>x</sub> 248.8 N (&minus;21.3%, misses &plusmn;20%)</td><td class="num">5.2&ndash;5.5 s / run</td></tr>
-          <tr><td><code>HB-8</code></td><td><strong>6-DOF Parametric Sweep</strong> (<code>lamx seakeeping tank</code>)</td><td>6 calm foil LCG runs (2.683&deg;/m) + 8 head-wave runs (~26.4 h on 96 CPU ranks)</td><td>Calm slope <strong>2.889&deg;/m (+7.7%)</strong>; 8 wave runs: <strong>4/16</strong> heave/pitch within &plusmn;10% (all 24 pax RMS within 0.00&ndash;0.05 g)</td><td class="num">~46 s total (~2,000&times;)</td></tr>
-          <tr><td><code>HB-9</code></td><td><strong>3D T-Foil Polar</strong> (<code>lamx interfoam</code>)</td><td><code>simpleFoam</code> 5-angle polar (&minus;5&deg;..+5&deg;, Re<sub>c</sub> = 1.15&times;10<sup>6</sup>, slope 484.3 N/deg)</td><td>Sharp GCIBM (8 mm): <strong>99.3% SA</strong> (480.8) / <strong>93.4% LES</strong> (452.4 N/deg) slope, 4/4 z-shifts pass</td><td class="num">3.6 s / angle</td></tr>
+          <tr><td><code>HB-5</code></td><td><strong>Two-Phase VOF</strong> (<code>lamx interfoam</code>)</td><td>2.83M fine <code>interFoam</code> calm drag 374.79 N (145.5 p + 229.3 v)</td><td>Sharp GCIBM stretched (8 cm): <strong>&minus;5.7% <code>k-&omega; SST</code></strong> (353.3 N) &amp; <strong>&minus;6.5% LES</strong> (350.5 N)</td><td class="num">~0.85 s GPU</td></tr>
+          <tr><td><code>HB-7</code></td><td><strong>6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td>Head waves (H = 0.36 m, T = 2.4 s): bare heave RAO 1.128, pitch RAO 0.820, &Delta;F<sub>x</sub> 316.2 N</td><td>Bare: heave RAO <strong>1.057 (&minus;6.3%)</strong>, pitch RAO <strong>0.808 (&minus;1.5%)</strong>; &Delta;F<sub>x</sub> 230.5 N (&minus;27.1%, misses &plusmn;20%)</td><td class="num">5.2&ndash;5.5 s / run</td></tr>
+          <tr><td><code>HB-8</code></td><td><strong>6-DOF Parametric Sweep</strong> (<code>lamx seakeeping tank</code>)</td><td>6 calm foil LCG runs (2.683&deg;/m) + 8 head-wave runs (~26.4 h on 96 CPU ranks)</td><td>Calm slope <strong>2.908&deg;/m (+8.4%)</strong>; 8 wave runs: <strong>7/16</strong> heave/pitch within &plusmn;10% (all 24 pax RMS within 0.00&ndash;0.05 g)</td><td class="num">~46 s total (~2,000&times;)</td></tr>
+          <tr><td><code>HB-9</code></td><td><strong>3D T-Foil Polar</strong> (<code>lamx interfoam</code>)</td><td><code>simpleFoam</code> 5-angle polar (&minus;5&deg;..+5&deg;, Re<sub>c</sub> = 1.15&times;10<sup>6</sup>, slope 484.3 N/deg)</td><td>Sharp GCIBM stretched (8 mm): <strong>92.2% LES</strong> slope &amp; <code>k-&omega; SST</code> polar, 4/4 z-shifts pass</td><td class="num">3.6 s / angle</td></tr>
         </tbody>
       </table>
     </div>
@@ -175,20 +176,20 @@
           <tr>
             <td><strong>Tier 1 &middot; Unit Problems</strong></td>
             <td>Single-physics elements</td>
-            <td class="num"><strong>3 / 41</strong></td>
-            <td>2 empirical suites. Directly exposes the thin-TE 2D Cartesian foil drag gap at the base of the pyramid.</td>
+            <td class="num"><strong>14 / 29</strong></td>
+            <td>Stretched 2D NACA 0012/2412 &amp; 3D Helmbold/AMC hydrofoils (<code>u1_foil</code> Mean V = 0.806 empirical; zero-AoA drag within &minus;2.4..+15%, higher-AoA drag gap still open).</td>
           </tr>
           <tr>
             <td><strong>Tier 2 &middot; Benchmark Cases</strong></td>
             <td>2&ndash;3 coupled physics</td>
-            <td class="num"><strong>211 / 335</strong></td>
-            <td>13 suites across NPL, Athena, Series 60, KCS, DTMB 5415, SUBOFF, SWATH, AMC 0009, Journ&eacute;e, Fridsma &amp; MARIN.</td>
+            <td class="num"><strong>180 / 255</strong></td>
+            <td>10 suites across NPL, Athena, Series 60, KCS, DTMB 5415, SUBOFF, SWATH, AMC 0009, Journ&eacute;e, Fridsma &amp; MARIN.</td>
           </tr>
           <tr>
             <td><strong>Tier 3 &middot; Subsystem Cases</strong></td>
             <td>&ge;3 coupled physics</td>
-            <td class="num"><strong>6 / 8</strong></td>
-            <td>3 suites: Tokyo 2015 JBC self-propulsion, Catamaran + Hull Vane HV1&ndash;HV8, and ONRT 5613.</td>
+            <td class="num"><strong>8 / 8</strong></td>
+            <td>3 suites: Tokyo 2015 JBC self-propulsion, Catamaran + Hull Vane HV1&ndash;HV8, and ONRT 5613 (all 8/8 targets met).</td>
           </tr>
           <tr>
             <td><strong>Tier 4 &middot; Complete System</strong></td>
@@ -336,13 +337,13 @@
           </tr>
         </thead>
         <tbody>
-          <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">6 / 6</td><td class="num">0.970 (6)</td></tr>
-          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">24 / 44</td><td class="num">50 / 51</td><td class="num">74 / 95</td><td class="num">0.804 (144)</td></tr>
+          <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">6 / 6</td><td class="num">0.994 (6)</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">26 / 44</td><td class="num">50 / 51</td><td class="num">76 / 95</td><td class="num">0.806 (144)</td></tr>
           <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">6 / 6</td><td class="num">0.996 (4)</td></tr>
-          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">7 / 30</td><td class="num">&mdash;</td><td class="num">7 / 30</td><td class="num">0.738 (30)</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">31 / 51</td><td class="num">61 / 128</td><td class="num">92 / 179</td><td class="num">0.772 (164)</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">18 / 41</td><td class="num">17 / 27</td><td class="num">35 / 68</td><td class="num">0.761 (58)</td></tr>
-          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>92 / 178</strong></td><td class="num"><strong>128 / 206</strong></td><td class="num"><strong>220 / 384</strong></td><td class="num"><strong>0.784 (406)</strong></td></tr>
+          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">15 / 30</td><td class="num">&mdash;</td><td class="num">15 / 30</td><td class="num">0.832 (30)</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">19 / 27</td><td class="num">55 / 77</td><td class="num">74 / 104</td><td class="num">0.872 (98)</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">20 / 41</td><td class="num">5 / 10</td><td class="num">25 / 51</td><td class="num">0.820 (52)</td></tr>
+          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>92 / 154</strong></td><td class="num"><strong>110 / 138</strong></td><td class="num"><strong>202 / 292</strong></td><td class="num"><strong>0.836 (334)</strong></td></tr>
         </tbody>
       </table>
     </div>
@@ -354,7 +355,7 @@
 <section class="band alt" id="specificity">
   <div class="wrap">
     <h2>4. Measurement specificity (<code>L<sub>1</sub></code>&ndash;<code>L<sub>5</sub></code>) &amp; <code>(E<sub>4</sub>, E<sub>1</sub>, V)</code> uncertainty metrics</h2>
-    <p>Global force agreement can mask cancelling local errors. Following Oberkampf &amp; Trucano (&sect;4.3 Guideline 5), every empirical check is tagged from global forces (<code>L<sub>1</sub></code>) down to local wake velocity planes (<code>L<sub>5</sub></code>), paired with the continuous metric <code>V = 1 &minus; tanh(|e|) &isin; [0, 1]</code>, 95% experimental uncertainty whiskers (<code>E<sub>1</sub></code>), and ASME V&amp;V 20 UQ ensembles (<code>uq_ensemble</code>: <strong>8 / 11</strong> targets met, Mean V = 0.815).</p>
+    <p>Global force agreement can mask cancelling local errors. Following Oberkampf &amp; Trucano (&sect;4.3 Guideline 5), every empirical check is tagged from global forces (<code>L<sub>1</sub></code>) down to local wake velocity planes (<code>L<sub>5</sub></code>), paired with the continuous metric <code>V = 1 &minus; tanh(|e|) &isin; [0, 1]</code> (see the full <a href="scorecard.html">Mean V Scorecard</a>), 95% experimental uncertainty whiskers (<code>E<sub>1</sub></code>), and ASME V&amp;V 20 UQ ensembles (<code>uq_ensemble</code>: <strong>9 / 11</strong> targets met, Mean V = 0.876).</p>
 
     <div class="table-wrap" style="margin-top: 16px;">
       <table class="stack">
@@ -370,12 +371,12 @@
         </thead>
         <tbody>
           <tr><td><strong>Hydrostatics</strong> (<code>lamx hydro</code>)</td><td class="num">6 / 6</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
-          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">55 / 69</td><td class="num">12 / 19</td><td class="num">7 / 7</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Potential Flow &mdash; Hull Wave &amp; 6-DOF</strong> (<code>lamx hullwave</code>, <code>foil</code>)</td><td class="num">57 / 69</td><td class="num">12 / 19</td><td class="num">7 / 7</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
           <tr><td><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong> (<code>lamx prop</code>, <code>self-prop</code>)</td><td class="num">2 / 2</td><td class="num">4 / 4</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
-          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">7 / 30</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">80 / 114</td><td class="num">4 / 45</td><td class="num">5 / 15</td><td class="num">1 / 2</td><td class="num">2 / 3</td></tr>
-          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">35 / 68</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
-          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>185 / 289</strong></td><td class="num"><strong>20 / 68</strong></td><td class="num"><strong>12 / 22</strong></td><td class="num"><strong>1 / 2</strong></td><td class="num"><strong>2 / 3</strong></td></tr>
+          <tr><td><strong>Strip Theory &amp; Roll Co-Design</strong> (<code>lamx seakeeping rao|roll-opt</code>)</td><td class="num">15 / 30</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong> (<code>lamx interfoam</code>)</td><td class="num">47 / 60</td><td class="num">16 / 33</td><td class="num">6 / 6</td><td class="num">2 / 2</td><td class="num">3 / 3</td></tr>
+          <tr><td><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong> (<code>lamx seakeeping tank</code>)</td><td class="num">25 / 51</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+          <tr><td><strong>All Empirical Validation</strong></td><td class="num"><strong>152 / 218</strong></td><td class="num"><strong>32 / 56</strong></td><td class="num"><strong>13 / 13</strong></td><td class="num"><strong>2 / 2</strong></td><td class="num"><strong>3 / 3</strong></td></tr>
         </tbody>
       </table>
     </div>
@@ -497,7 +498,7 @@
   <div class="wrap two">
     <div>
       <h2>7. Running V&amp;V suites locally</h2>
-      <p>Twelve core suites run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>crates/lam-scorecard</code>) manages all verification and empirical suites, detects stale inputs by content hash, and enforces blind-validation manifest integrity.</p>
+      <p>Twenty-three core suites (15 fast + 8 full) run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>crates/lam-scorecard</code>) manages all 33 verification and empirical suites, detects stale inputs by content hash, generates <a href="scorecard.html"><code>docs/scorecard.html</code></a>, and enforces blind-validation manifest integrity.</p>
       <p style="margin-top:12px;"><strong>Ledger &amp; archives:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md">61 source archives</a>.</p>
     </div>
     <div>
@@ -520,7 +521,7 @@ bazel test //bazel:verification_coverage_test</code></pre>
 <footer class="site-foot">
   <div class="wrap">
     <span>Laminate Physics &middot; Verification &amp; Validation (ASME V&amp;V 20)</span>
-    <span><a href="index.html">Overview</a> &middot; <a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="hydro-architecture.html">Architecture</a></span>
+    <span><a href="index.html">Overview</a> &middot; <a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="scorecard.html">Scorecard</a> &middot; <a href="hydro-architecture.html">Architecture</a></span>
   </div>
 </footer>
 

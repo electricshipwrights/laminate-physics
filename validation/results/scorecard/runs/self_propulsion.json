@@ -1,21 +1,43 @@
 {
- "suite": "self_propulsion",
- "started_utc": "2026-12-29T06:05:54Z",
- "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
- "sources_dirty": false,
- "sources_digest": "e5030356681145265525",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_self_propulsion.py --bench-gpu",
- "wall_s": 4.3,
+ "command": "lamx validate run self_propulsion --bench-gpu --json-out validation/results/self_propulsion_lamp.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "9e9db19036aae885566b75d698cb2ae6b9cce983925bbfaf4d3076bd5e6d1c22",
+ "runner": "rust",
+ "sources_digest": "7f829937830d8ebbba13",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:48Z",
  "status": "ok",
- "status_lines": [],
- "result_sha256": "a5a098e8acff01d1be041e76c12f44d4668aacb85736335bbe11b95f6eb4f09d"
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "JBC Case 1.5a: n_SP=7.8373 rps (EFD 7.80), KT=0.2178 (EFD 0.217), bal_err=0.00e0 N, peW/pdW err=1.11e-16"
+  },
+  {
+   "status": "pass",
+   "text": "VP1304 vs @grad Opt-B powering (U=1.8..3.4 m/s): Opt-B lowers P_D at all 9 speeds (-4.5% at 3.4 m/s)"
+  },
+  {
+   "status": "pass",
+   "text": "202,752-cell actuator-disk conservation: T_err=2.27e-16 (sw=2.27e-16), Q_err=1.30e-16 (sw=1.30e-16)"
+  },
+  {
+   "status": "pass",
+   "text": "Closed-loop PI governor (dt=0.02 vs 0.005 s): n_err=1.43e-7/1.61e-7, dt_inv(1s)=0.0061 rps"
+  },
+  {
+   "status": "pass",
+   "text": "202,752-cell Metal GPU sp_disk_inject_f64: GPU=0.465 ms vs C99=0.271 ms (max_diff=3.00e-15 < 1e-12)"
+  }
+ ],
+ "suite": "self_propulsion",
+ "wall_s": 0.3
 }

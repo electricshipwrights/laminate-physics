@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lam_scorecard::engine::{
     BASELINES, CALIBRATION_MANIFEST, Config, MAX_TAIL_LINES, RUNS_DIR, SCHEMA, SCORECARD_JSON,
-    SCORECARD_MD, baseline_sections, build_scorecard, closure_comparison, cmd_check, cmd_render,
+    SCORECARD_HTML, SCORECARD_MD, baseline_sections, build_scorecard, closure_comparison,
+    cmd_check, cmd_render, render_html,
     cmd_score, failure_tail, format_diff, format_list, json_eq_py, lamx_stale_sources,
     parse_status_lines, registry_problems, render, run_suite, score_suite_with_custom, scrub,
     source_files, sources_digest, stale_suites, summarize,
@@ -177,6 +178,33 @@ fn registry_is_complete_and_live_scorecard_in_sync() {
     let rendered = render(&recorded).expect("render SCORECARD.md");
     let on_disk_md = fs::read_to_string(cfg.abs(SCORECARD_MD)).expect("read SCORECARD.md");
     assert_eq!(rendered, on_disk_md, "rendered SCORECARD.md differs from disk");
+    let rendered_html = render_html(&recorded).expect("render docs/scorecard.html");
+    let on_disk_html = fs::read_to_string(cfg.abs(SCORECARD_HTML)).expect("read docs/scorecard.html");
+    assert_eq!(rendered_html, on_disk_html, "rendered docs/scorecard.html differs from disk");
+
+    // Verify per-suite rows in docs/scorecard.html use empirical-only v_emp_mean (n_emp_v)
+    // for mixed empirical+verification suites (matching SCORECARD.md).
+    let suites = recorded["suites"].as_array().unwrap();
+    let mut checked_mixed = 0usize;
+    for s in suites {
+        if s["vv"].as_str() != Some(VV_VALIDATION) {
+            continue;
+        }
+        let vm = &s["validation_metrics"];
+        let Some(ve) = vm.get("v_emp_mean").and_then(|v| v.as_f64()) else { continue };
+        let Some(ne) = vm.get("n_emp_v").and_then(|v| v.as_u64()) else { continue };
+        let n_all = vm.get("n_v").and_then(|v| v.as_u64()).unwrap_or(0);
+        if ne > 0 && n_all != ne {
+            let sid = s["id"].as_str().unwrap();
+            let needle = format!(">{ve:.3} <span class=\"vn\">({ne})</span></td>");
+            assert!(
+                rendered_html.contains(&needle),
+                "expected docs/scorecard.html to report empirical-only {ve:.3} ({ne}) for mixed suite `{sid}`"
+            );
+            checked_mixed += 1;
+        }
+    }
+    assert!(checked_mixed > 0, "expected at least one mixed empirical+verification suite");
 
     let val = &live["summary"]["validation"];
     let by_sp = &val["by_split"];

@@ -1,110 +1,79 @@
 {
- "suite": "mms_consistency",
- "started_utc": "2026-12-29T21:46:57Z",
- "git_sha": "a86d6e9a47bc5c765cb5a99fc56cd7501ec13324",
- "sources_dirty": true,
- "sources_digest": "92e0732c7de2125d21d5",
- "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_mms_and_consistency.py --backend c --json-out validation/results/scorecard/raw/mms_consistency.json",
- "wall_s": 73.3,
+ "command": "lamx validate run mms_consistency --json-out validation/results/scorecard/raw/mms_consistency.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "092c3ec564c2bb8ed7afc6072277334431be4bcbda3f3e10efb25ec11bcf4d32",
+ "runner": "rust",
+ "sources_digest": "a8621d5fa10188ffc308",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:42:05Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "uniform_periodic : p L2=1.288e-02->3.215e-03->8.036e-04 (p~=2.00, 2.00) | u L2=2.391e-02->6.037e-03->1.513e-03 (p~=1.99, 2.00)"
+   "text": "interfoam_proj.uniform_periodic: p~=2.00, u~=2.00, p_L2=8.04e-4"
   },
   {
    "status": "pass",
-   "text": "stretched_periodic : p L2=1.519e-02->3.811e-03->9.538e-04 (p~=1.99, 2.00) | u L2=2.619e-02->6.652e-03->1.670e-03 (p~=1.98, 1.99)"
+   "text": "interfoam_proj.stretched_periodic: p~=2.00, u~=1.99, p_L2=9.54e-4"
   },
   {
    "status": "pass",
-   "text": "closed_wall_neumann : p L2=3.215e-03->8.036e-04->2.018e-04 (p~=2.00, 1.99) | u L2=3.018e-03->7.565e-04->1.895e-04 (p~=2.00, 2.00)"
+   "text": "interfoam_proj.closed_wall_neumann: p~=1.99, u~=2.00"
   },
   {
    "status": "pass",
-   "text": "uniform mom_les_predict : L2=4.155e-02->1.359e-02->4.650e-03 (p~=1.61, 1.55)"
+   "text": "interfoam_mom.uniform: les=1.55, visc=1.99, sst_diff=1.96, sst_prod=2.00, sst_adv=0.99"
   },
   {
    "status": "pass",
-   "text": "uniform mom_visc rank-1 : L2=4.998e-02->1.270e-02->3.190e-03 (p~=1.98, 1.99, max_nu_sgs=2.8e-16)"
+   "text": "interfoam_mom.stretched: les=1.59, visc=2.00, sst_diff=1.97, sst_prod=2.00, sst_adv=0.99"
   },
   {
    "status": "pass",
-   "text": "uniform sst diff/F1 : L2=3.472e-03->8.809e-04->2.270e-04 (p~=1.98, 1.96, F1=[0.21,0.99])"
+   "text": "interfoam_mom.tgv_temporal: q~=0.96, L2=1.256e-3"
   },
   {
    "status": "pass",
-   "text": "uniform sst prod/LF/F2 : L2=5.875e-02->1.476e-02->3.680e-03 (p~=1.99, 2.00, LF_frac=27.7%)"
+   "text": "hullwave_laplace.uniform_wavy_sigma: L2 p~=2.00, Linf p~=2.00, L2=3.13e-4"
   },
   {
    "status": "pass",
-   "text": "uniform sst upwind adv : L2=4.920e-01->2.522e-01->1.269e-01 (p~=0.96, 0.99)"
+   "text": "hullwave_laplace.stretched_wavy_sigma: L2 p~=2.00, Linf p~=1.99, L2=2.19e-4"
   },
   {
    "status": "pass",
-   "text": "stretched mom_les_predict : L2=3.164e-02->9.764e-03->3.249e-03 (p~=1.70, 1.59)"
+   "text": "hullwave_fs_wls.zakharov_fs_rhs: dEta~=3.72, dPhi~=3.73, w~=3.74 (>= 3.7)"
   },
   {
    "status": "pass",
-   "text": "stretched mom_visc rank-1 : L2=5.518e-02->1.408e-02->3.517e-03 (p~=1.97, 2.00, max_nu_sgs=3.4e-16)"
+   "text": "hullwave_fs_wls.harmonic_wls: phi~=3.68 (>=3), grad~=2.41 (>=2)"
   },
   {
    "status": "pass",
-   "text": "stretched sst diff/F1 : L2=3.689e-03->9.438e-04->2.414e-04 (p~=1.97, 1.97, F1=[0.21,0.99])"
+   "text": "consistency.hullwave_symmetry_plane: wavy=1.23e-14, mir=2.11e-15, hf=4.67e-4"
   },
   {
    "status": "pass",
-   "text": "stretched sst prod/LF/F2 : L2=6.280e-02->1.566e-02->3.917e-03 (p~=2.00, 2.00, LF_frac=29.6%)"
+   "text": "consistency.hullwave_domain_size: trunc L2=2.85e-1->4.08e-2->7.81e-3 (< 1e-2)"
   },
   {
    "status": "pass",
-   "text": "stretched sst upwind adv : L2=4.986e-01->2.561e-01->1.290e-01 (p~=0.96, 0.99)"
+   "text": "consistency.interfoam_reflection_symmetry: ux=8.14e-8, uy=6.10e-8, uz=4.07e-8, p=5.80e-7"
   },
   {
    "status": "pass",
-   "text": "tgv temporal order : self-conv ||u4-u8||=1.466e-03, ||u8-u16||=7.544e-04 (q~=0.96) | bounded TGV L2=1.485e-03"
-  },
-  {
-   "status": "pass",
-   "text": "uniform_wavy_sigma : L2=5.021e-03->1.254e-03->3.132e-04 (p~=2.00, 2.00) | Linf=2.963e-04 (p~=2.00)"
-  },
-  {
-   "status": "pass",
-   "text": "stretched_wavy_sigma : L2=3.529e-03->8.783e-04->2.193e-04 (p~=2.01, 2.00) | Linf=2.607e-04 (p~=1.99)"
-  },
-  {
-   "status": "pass",
-   "text": "hw_fs_rhs_f64 : dEta L2=4.05e-03->2.78e-05 (p~=3.72) | dPhi L2=7.54e-03->5.05e-05 (p~=3.73) | w L2=4.24e-03->2.84e-05 (p~=3.74)"
-  },
-  {
-   "status": "pass",
-   "text": "hw_wls_eval_f64 : phi L2=3.14e-02->2.85e-03->2.23e-04 (p~=3.68) | grad L2=9.79e-02->2.07e-02->3.90e-03 (p~=2.41)"
-  },
-  {
-   "status": "pass",
-   "text": "hullwave y=0 symmetry : wavy half-vs-full=1.25e-14, sphere mirror=7.43e-15, sphere half-vs-full=4.67e-04"
-  },
-  {
-   "status": "pass",
-   "text": "hullwave domain size : W=[0.5, 0.8, 1.1] vs 1.5 m -> trunc L2=2.848e-01->4.082e-02->7.811e-03"
-  },
-  {
-   "status": "pass",
-   "text": "interfoam y=0 mirror : ux=3.37e-07, uy_anti=2.53e-07, uz=2.53e-07, p=1.46e-06"
-  },
-  {
-   "status": "pass",
-   "text": "interfoam 3-offset : unif buoy err=1.50% (spread 0.24%), |Fx_rest|=7.11e-15 N | str buoy err=1.80% (spread 0.15%), |Fx_rest|=5.33e-15 N | Fx_run spread=8.0%"
+   "text": "consistency.interfoam_gcibm_3offset: unif_err=1.50% (spr=0.24%), str_err=1.80% (spr=0.15%), rest_fx=(9.10e-15,5.33e-15)"
   }
  ],
- "result_sha256": "44a6954ba081d5e88a2f896f441843c0f37000b7ef739570be4072faf8d852a3"
+ "suite": "mms_consistency",
+ "wall_s": 0.5
 }
