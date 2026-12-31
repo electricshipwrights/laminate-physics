@@ -197,6 +197,31 @@ struct Layer {
     visible: bool,
 }
 
+fn require_major(major: impl Into<i32>, allowed: &[i32], label: &str) -> Result<(), CadError> {
+    let major = major.into();
+    if allowed.contains(&major) {
+        Ok(())
+    } else {
+        Err(CadError::UnsupportedFormat(format!(
+            "3DM {label} version {major}"
+        )))
+    }
+}
+
+fn read_array<T>(
+    a: &mut Rhino3dmArchive<'_>,
+    elem_size: usize,
+    mut f: impl FnMut(&mut Rhino3dmArchive<'_>) -> Result<T, CadError>,
+) -> Result<Vec<T>, CadError> {
+    a.array_chunk(elem_size, |a, n, _| {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(f(a)?);
+        }
+        Ok(out)
+    })
+}
+
 fn layer(a: &mut Rhino3dmArchive<'_>, id: Rhino3dmUuid) -> Result<Layer, CadError> {
     if id != Class::LAYER {
         return Err(CadError::Malformed(
@@ -204,11 +229,7 @@ fn layer(a: &mut Rhino3dmArchive<'_>, id: Rhino3dmUuid) -> Result<Layer, CadErro
         ));
     }
     let (major, minor) = a.class_version()?;
-    if major != 1 {
-        return Err(CadError::UnsupportedFormat(format!(
-            "3DM layer version {major}"
-        )));
-    }
+    require_major(major, &[1], "layer")?;
     let mode = a.i32()?;
     let index = a.i32()?;
     // IGES level, material, obsolete, colour, obsolete line style.
@@ -241,28 +262,16 @@ fn instance_definition(
     }
     if legacy {
         let (major, _) = a.class_version()?;
-        if major != 1 {
-            return Err(CadError::UnsupportedFormat(format!(
-                "3DM block version {major}"
-            )));
-        }
+        require_major(major, &[1], "block")?;
         let def_id = a.uuid()?;
         let members = a.uuid_array()?;
         return Ok((def_id, members));
     }
     a.versioned_chunk(Rhino3dmCode::ANONYMOUS, |a, major, _| {
-        if major != 1 {
-            return Err(CadError::UnsupportedFormat(format!(
-                "3DM block version {major}"
-            )));
-        }
+        require_major(major, &[1], "block")?;
         let mut def_id = Rhino3dmUuid::NIL;
         a.versioned_chunk(Rhino3dmCode::MODEL_ATTRIBUTES, |a, major, _| {
-            if major != 1 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM component attributes version {major}"
-                )));
-            }
+            require_major(major, &[1], "component attributes")?;
             if a.u8()? == 1 {
                 a.skip(12)?; // model serial numbers
             }
@@ -357,11 +366,7 @@ fn attributes(a: &mut Rhino3dmArchive<'_>, item: &mut Item) -> Result<(), CadErr
     let (major, minor) = a.class_version()?;
     // openNURBS's own test: archives from early in Rhino 5's development carry version 5, not 50.
     if a.version >= 5 && a.writer_at_least(200_712_190) {
-        if major != 2 {
-            return Err(CadError::UnsupportedFormat(format!(
-                "3DM attributes version {major}"
-            )));
-        }
+        require_major(major, &[2], "attributes")?;
         item.id = a.uuid()?;
         item.layer = a.i32()?;
         let mut field = a.u8()?;
@@ -383,11 +388,7 @@ fn attributes(a: &mut Rhino3dmArchive<'_>, item: &mut Item) -> Result<(), CadErr
         }
         return Ok(());
     }
-    if major != 1 {
-        return Err(CadError::UnsupportedFormat(format!(
-            "3DM attributes version {major}"
-        )));
-    }
+    require_major(major, &[1], "attributes")?;
     item.id = a.uuid()?;
     item.layer = a.i32()?;
     // Material, colour, obsolete line style, wire density.
@@ -503,11 +504,7 @@ fn object(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<Object, C
         )),
         Class::INSTANCE_REF => {
             let (major, _) = a.class_version()?;
-            if major != 1 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM block instance version {major}"
-                )));
-            }
+            require_major(major, &[1], "block instance")?;
             let definition = a.uuid()?;
             let m = a.doubles(16)?;
             let placement = Affine::new(
@@ -772,11 +769,7 @@ fn curve_object(a: &mut Rhino3dmArchive<'_>) -> Result<Curve, CadError> {
 fn curve(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<Curve, CadError> {
     let id = Class::resolve(raw_id);
     let (major, _) = a.class_version()?;
-    if major != 1 {
-        return Err(CadError::UnsupportedFormat(format!(
-            "3DM curve version {major}"
-        )));
-    }
+    require_major(major, &[1], "curve")?;
     match id {
         Class::NURBS_CURVE => {
             let dim = a.i32()?;
@@ -896,11 +889,7 @@ fn surface(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<NurbsSur
     let (major, minor) = a.class_version()?;
     match id {
         Class::NURBS_SURFACE => {
-            if major != 1 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM surface version {major}"
-                )));
-            }
+            require_major(major, &[1], "surface")?;
             let dim = a.i32()?;
             let rational = a.i32()? != 0;
             let order_u = a.i32()?;
@@ -949,11 +938,7 @@ fn surface(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<NurbsSur
             Ok(s)
         }
         Class::PLANE_SURFACE => {
-            if major != 1 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM plane version {major}"
-                )));
-            }
+            require_major(major, &[1], "plane")?;
             let frame = plane(a)?;
             let du = a.interval()?;
             let dv = a.interval()?;
@@ -988,11 +973,7 @@ fn surface(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<NurbsSur
             )
         }
         Class::REV_SURFACE => {
-            if major != 1 && major != 2 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM revolve version {major}"
-                )));
-            }
+            require_major(major, &[1, 2], "revolve")?;
             let from = a.point()?;
             let to = a.point()?;
             let angle = a.interval()?;
@@ -1044,11 +1025,7 @@ fn surface(a: &mut Rhino3dmArchive<'_>, raw_id: Rhino3dmUuid) -> Result<NurbsSur
             }
         }
         Class::SUM_SURFACE => {
-            if major != 1 {
-                return Err(CadError::UnsupportedFormat(format!(
-                    "3DM sum surface version {major}"
-                )));
-            }
+            require_major(major, &[1], "sum surface")?;
             let base = a.point()?;
             a.skip(48)?;
             let c0 = curve_object(a)?.single()?;
@@ -1113,22 +1090,17 @@ fn object_array<T>(
     mut read_fn: impl FnMut(&mut Rhino3dmArchive<'_>, Rhino3dmUuid) -> Result<T, CadError>,
 ) -> Result<Vec<Option<T>>, CadError> {
     let mut notes = Vec::new();
-    let out = a.array_chunk(4, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            if a.i32()? != 1 {
-                out.push(None);
-                continue;
-            }
-            match a.object(&mut read_fn) {
-                Ok(v) => out.push(Some(v)),
-                Err(e) => {
-                    notes.push(e.to_string());
-                    out.push(None);
-                }
+    let out = read_array(a, 4, |a| {
+        if a.i32()? != 1 {
+            return Ok(None);
+        }
+        match a.object(&mut read_fn) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                notes.push(e.to_string());
+                Ok(None)
             }
         }
-        Ok(out)
     })?;
     problems.extend(notes);
     Ok(out)
@@ -1145,98 +1117,78 @@ fn brep(a: &mut Rhino3dmArchive<'_>) -> Result<Brep, CadError> {
     b.curves_2d = object_array(a, &mut b.problems, curve)?;
     b.curves_3d = object_array(a, &mut b.problems, curve)?;
     b.surfaces = object_array(a, &mut b.problems, surface)?;
-    b.vertices = a.array_chunk(40, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            a.skip(4)?;
-            let p = a.point()?;
-            let _ = a.int_array()?;
-            a.skip(8)?;
-            out.push(p);
-        }
-        Ok(out)
+    b.vertices = read_array(a, 40, |a| {
+        a.skip(4)?;
+        let p = a.point()?;
+        let _ = a.int_array()?;
+        a.skip(8)?;
+        Ok(p)
     })?;
     let modern = a.version >= 3 && a.writer_at_least(200_206_180);
-    b.edges = a.array_chunk(48, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            a.skip(4)?;
-            let curve = a.i32()?;
-            let reversed = a.i32()? != 0;
-            let range = a.interval()?;
-            let v0 = a.i32()?;
-            let v1 = a.i32()?;
-            let _ = a.int_array()?;
-            a.skip(8)?;
-            if modern {
-                a.skip(16)?;
-            }
-            out.push(BrepEdge {
-                curve,
-                reversed,
-                range,
-                vertices: (v0, v1),
-            });
-        }
-        Ok(out)
-    })?;
-    b.trims = a.array_chunk(132, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            a.skip(4)?;
-            let curve = a.i32()?;
-            let range = a.interval()?;
-            let edge = a.i32()?;
-            a.skip(8)?;
-            let reversed_3d = a.i32()? != 0;
-            let trim_type = a.i32()?;
-            a.skip(4 + 4 + 16)?; // iso, loop, tolerances
-            let mut curve_reversed = false;
-            if modern {
-                a.skip(16)?;
-                curve_reversed = a.u8()? == 1;
-                a.skip(7 + 24)?;
-            } else {
-                a.skip(48)?;
-            }
+    b.edges = read_array(a, 48, |a| {
+        a.skip(4)?;
+        let curve = a.i32()?;
+        let reversed = a.i32()? != 0;
+        let range = a.interval()?;
+        let v0 = a.i32()?;
+        let v1 = a.i32()?;
+        let _ = a.int_array()?;
+        a.skip(8)?;
+        if modern {
             a.skip(16)?;
-            out.push(BrepTrim {
-                curve,
-                range,
-                edge,
-                reversed_3d,
-                trim_type,
-                curve_reversed,
-            });
         }
-        Ok(out)
+        Ok(BrepEdge {
+            curve,
+            reversed,
+            range,
+            vertices: (v0, v1),
+        })
     })?;
-    b.loops = a.array_chunk(16, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            a.skip(4)?;
-            let trims = a.int_array()?;
-            let loop_type = a.i32()?;
-            a.skip(4)?;
-            out.push(BrepLoop { trims, loop_type });
+    b.trims = read_array(a, 132, |a| {
+        a.skip(4)?;
+        let curve = a.i32()?;
+        let range = a.interval()?;
+        let edge = a.i32()?;
+        a.skip(8)?;
+        let reversed_3d = a.i32()? != 0;
+        let trim_type = a.i32()?;
+        a.skip(4 + 4 + 16)?; // iso, loop, tolerances
+        let mut curve_reversed = false;
+        if modern {
+            a.skip(16)?;
+            curve_reversed = a.u8()? == 1;
+            a.skip(7 + 24)?;
+        } else {
+            a.skip(48)?;
         }
-        Ok(out)
+        a.skip(16)?;
+        Ok(BrepTrim {
+            curve,
+            range,
+            edge,
+            reversed_3d,
+            trim_type,
+            curve_reversed,
+        })
     })?;
-    b.faces = a.array_chunk(20, |a, n, _| {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            a.skip(4)?;
-            let loops = a.int_array()?;
-            let surface = a.i32()?;
-            let reversed = a.i32()? != 0;
-            a.skip(4)?;
-            out.push(BrepFace {
-                loops,
-                surface,
-                reversed,
-            });
-        }
-        Ok(out)
+    b.loops = read_array(a, 16, |a| {
+        a.skip(4)?;
+        let trims = a.int_array()?;
+        let loop_type = a.i32()?;
+        a.skip(4)?;
+        Ok(BrepLoop { trims, loop_type })
+    })?;
+    b.faces = read_array(a, 20, |a| {
+        a.skip(4)?;
+        let loops = a.int_array()?;
+        let surface = a.i32()?;
+        let reversed = a.i32()? != 0;
+        a.skip(4)?;
+        Ok(BrepFace {
+            loops,
+            surface,
+            reversed,
+        })
     })?;
     a.skip(48)?;
     if minor >= 1 {
@@ -1266,11 +1218,7 @@ struct Extrusion {
 
 fn extrusion(a: &mut Rhino3dmArchive<'_>) -> Result<Extrusion, CadError> {
     a.versioned_chunk(Rhino3dmCode::ANONYMOUS, |a, major, minor| {
-        if major != 1 {
-            return Err(CadError::UnsupportedFormat(format!(
-                "3DM extrusion version {major}"
-            )));
-        }
+        require_major(major, &[1], "extrusion")?;
         let profile = curve_object(a)?;
         let from = a.point()?;
         let to = a.point()?;
@@ -1307,13 +1255,36 @@ fn extrusion(a: &mut Rhino3dmArchive<'_>) -> Result<Extrusion, CadError> {
 
 // MARK: Meshes
 
+fn read_compressed_points<const STRIDE: usize>(
+    a: &mut Rhino3dmArchive<'_>,
+    count: usize,
+    overflow_msg: &str,
+    strict: bool,
+    decode: impl Fn(&[u8]) -> V3,
+) -> Result<Option<Vec<V3>>, CadError> {
+    let expected = count
+        .checked_mul(STRIDE)
+        .ok_or_else(|| CadError::Malformed(overflow_msg.to_string()))?;
+    let raw = match a.compressed_buffer_bounded(true, expected)? {
+        Some(r) => r,
+        None if strict => Vec::new(),
+        None => return Ok(None),
+    };
+    if raw.len() != expected {
+        if strict {
+            return Err(CadError::Malformed(format!(
+                "3DM: mesh vertex buffer length {} != expected {expected}",
+                raw.len()
+            )));
+        }
+        return Ok(None);
+    }
+    Ok(Some(raw.chunks_exact(STRIDE).map(decode).collect()))
+}
+
 fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
     let (major, minor) = a.class_version()?;
-    if major != 1 && major != 3 {
-        return Err(CadError::UnsupportedFormat(format!(
-            "3DM mesh version {major}"
-        )));
-    }
+    require_major(major, &[1, 3], "mesh")?;
     let vertex_count = a.i32()?;
     let face_count = a.i32()?;
     // Texture and surface domains, scale, boxes, closed flag.
@@ -1349,24 +1320,16 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
     if face_count_u == 0 {
         return Ok(Vec::new());
     }
+    let read_idx = |a: &mut Rhino3dmArchive<'_>| -> Result<i32, CadError> {
+        Ok(match width {
+            1 => i32::from(a.u8()?),
+            2 => i32::from(a.u16()?),
+            _ => a.i32()?,
+        })
+    };
     let mut quads = Vec::with_capacity(face_count_u);
     for _ in 0..face_count_u {
-        let q = match width {
-            1 => (
-                i32::from(a.u8()?),
-                i32::from(a.u8()?),
-                i32::from(a.u8()?),
-                i32::from(a.u8()?),
-            ),
-            2 => (
-                i32::from(a.u16()?),
-                i32::from(a.u16()?),
-                i32::from(a.u16()?),
-                i32::from(a.u16()?),
-            ),
-            _ => (a.i32()?, a.i32()?, a.i32()?, a.i32()?),
-        };
-        quads.push(q);
+        quads.push((read_idx(a)?, read_idx(a)?, read_idx(a)?, read_idx(a)?));
     }
     let mut points = Vec::new();
     if major == 1 {
@@ -1378,33 +1341,27 @@ fn mesh(a: &mut Rhino3dmArchive<'_>) -> Result<Vec<Triangle>, CadError> {
         }
         points.reserve(n);
         for _ in 0..n {
-            let x = f64::from(a.f32()?);
-            let y = f64::from(a.f32()?);
-            let z = f64::from(a.f32()?);
-            points.push(V3::new(x, y, z));
+            points.push(V3::new(
+                f64::from(a.f32()?),
+                f64::from(a.f32()?),
+                f64::from(a.f32()?),
+            ));
         }
     } else if vertex_count_u > 0 {
-        let expected_raw = vertex_count_u
-            .checked_mul(12)
-            .ok_or_else(|| CadError::Malformed("3DM: mesh vertex byte size overflow".to_string()))?;
-        let raw = a
-            .compressed_buffer_bounded(true, expected_raw)?
-            .unwrap_or_default();
-        if raw.len() != expected_raw {
-            return Err(CadError::Malformed(format!(
-                "3DM: mesh vertex buffer length {} != expected {expected_raw}",
-                raw.len()
-            )));
-        }
-        points = raw
-            .chunks_exact(12)
-            .map(|c| {
-                let x = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                let y = f32::from_le_bytes([c[4], c[5], c[6], c[7]]);
-                let z = f32::from_le_bytes([c[8], c[9], c[10], c[11]]);
-                V3::new(f64::from(x), f64::from(y), f64::from(z))
-            })
-            .collect();
+        points = read_compressed_points::<12>(
+            a,
+            vertex_count_u,
+            "3DM: mesh vertex byte size overflow",
+            true,
+            |c| {
+                V3::new(
+                    f64::from(f32::from_le_bytes(c[0..4].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(c[4..8].try_into().unwrap())),
+                    f64::from(f32::from_le_bytes(c[8..12].try_into().unwrap())),
+                )
+            },
+        )?
+        .unwrap_or_default();
         // Newer files also carry the vertices in double precision, after the per-vertex extras.
         if let Ok(Some(exact)) = double_vertices(a, minor, vertex_count_u) {
             if exact.len() == points.len() {
@@ -1467,25 +1424,19 @@ fn double_vertices(
         if major != 1 || (a.u32()? as usize) != vertex_count {
             return Ok(None);
         }
-        let expected_raw = vertex_count
-            .checked_mul(24)
-            .ok_or_else(|| CadError::Malformed("3DM: double vertex byte size overflow".to_string()))?;
-        let Some(raw) = a.compressed_buffer_bounded(true, expected_raw)? else {
-            return Ok(None);
-        };
-        if raw.len() != expected_raw {
-            return Ok(None);
-        }
-        let pts = raw
-            .chunks_exact(24)
-            .map(|c| {
-                let x = f64::from_le_bytes(c[0..8].try_into().unwrap());
-                let y = f64::from_le_bytes(c[8..16].try_into().unwrap());
-                let z = f64::from_le_bytes(c[16..24].try_into().unwrap());
-                V3::new(x, y, z)
-            })
-            .collect();
-        Ok(Some(pts))
+        read_compressed_points::<24>(
+            a,
+            vertex_count,
+            "3DM: double vertex byte size overflow",
+            false,
+            |c| {
+                V3::new(
+                    f64::from_le_bytes(c[0..8].try_into().unwrap()),
+                    f64::from_le_bytes(c[8..16].try_into().unwrap()),
+                    f64::from_le_bytes(c[16..24].try_into().unwrap()),
+                )
+            },
+        )
     })
 }
 
@@ -1589,12 +1540,16 @@ impl Scene {
         match &item.object {
             Object::Brep(b) => e.add_brep(b, &item.name, layer, index, transform),
             Object::Surface(s) => {
-                let mut face = CadFace::new(s.clone());
-                face.name = item.name.clone();
-                face.layer = layer;
-                face.body = -1;
-                face.source_id = index as i64;
-                e.model.add_face(face.transformed(transform));
+                e.emit_face(
+                    CadFace::new(s.clone()),
+                    FaceAttrs {
+                        name: &item.name,
+                        layer,
+                        body: -1,
+                        source_id: index as i64,
+                        transform,
+                    },
+                );
             }
             Object::Extrusion(x) => e.add_extrusion(x, &item.name, layer, index, transform),
             Object::Mesh(triangles) => {
@@ -1679,6 +1634,75 @@ struct Emitter {
     mesh_triangles: usize,
 }
 
+#[derive(Clone, Copy)]
+struct FaceAttrs<'a> {
+    name: &'a str,
+    layer: i32,
+    body: i32,
+    source_id: i64,
+    transform: Affine,
+}
+
+impl Brep {
+    fn get_opt<'a, T>(&self, slice: &'a [Option<T>], idx: i32, missing: &str) -> Result<&'a T, CadError> {
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| slice.get(i))
+            .and_then(Option::as_ref)
+            .ok_or_else(|| {
+                CadError::UnsupportedFormat(
+                    self.problems
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| missing.to_string()),
+                )
+            })
+    }
+}
+
+fn get_idx<'a, T>(slice: &'a [T], idx: i32, what: &str) -> Result<&'a T, CadError> {
+    usize::try_from(idx)
+        .ok()
+        .and_then(|i| slice.get(i))
+        .ok_or_else(|| CadError::Malformed(format!("3DM: {what} index out of range")))
+}
+
+fn curve_to_edges(
+    c: &Curve,
+    range: (f64, f64),
+    reversed: bool,
+    is_uv: bool,
+    edge_key: Option<i64>,
+    ends: Option<(Option<V3>, Option<V3>)>,
+) -> Result<Vec<CadEdge>, CadError> {
+    let mut out: Vec<CadEdge> = c
+        .pieces(range.0, range.1)?
+        .into_iter()
+        .map(|(crv, p1, p2)| CadEdge {
+            geometry: if is_uv {
+                EdgeGeometry::UvCurve(crv)
+            } else {
+                EdgeGeometry::XyzCurve(crv)
+            },
+            t0: Some(p1),
+            t1: Some(p2),
+            reversed,
+            edge_key,
+            start_vertex: None,
+            end_vertex: None,
+        })
+        .collect();
+    if let Some((start_v, end_v)) = ends {
+        out[0].start_vertex = start_v;
+        let last = out.len() - 1;
+        out[last].end_vertex = end_v;
+    }
+    if reversed {
+        out.reverse();
+    }
+    Ok(out)
+}
+
 impl Emitter {
     const MAX_INSTANCES: usize = 200_000;
 
@@ -1686,6 +1710,14 @@ impl Emitter {
         let b = self.bodies;
         self.bodies += 1;
         b
+    }
+
+    fn emit_face(&mut self, mut face: CadFace, attrs: FaceAttrs<'_>) {
+        face.name = attrs.name.to_string();
+        face.layer = attrs.layer;
+        face.body = attrs.body;
+        face.source_id = attrs.source_id;
+        self.model.add_face(face.transformed(attrs.transform));
     }
 
     fn add_brep(
@@ -1696,58 +1728,35 @@ impl Emitter {
         index: usize,
         transform: Affine,
     ) {
-        let body = self.next_body();
+        let attrs = FaceAttrs {
+            name,
+            layer,
+            body: self.next_body(),
+            source_id: index as i64,
+            transform,
+        };
         for f in &b.faces {
-            match Self::build_brep_face(b, f, name, layer, body, index, transform) {
-                Ok(face) => self.model.add_face(face),
+            match Self::build_brep_face(b, f) {
+                Ok(face) => self.emit_face(face, attrs),
                 Err(err) => self.model.skip(format!("3DM face: {err}")),
             }
         }
     }
 
-    fn build_brep_face(
-        b: &Brep,
-        f: &BrepFace,
-        name: &str,
-        layer: i32,
-        body: i32,
-        index: usize,
-        transform: Affine,
-    ) -> Result<CadFace, CadError> {
-        let surface = if f.surface >= 0 && (f.surface as usize) < b.surfaces.len() {
-            b.surfaces[f.surface as usize].as_ref()
-        } else {
-            None
-        }
-        .ok_or_else(|| {
-            CadError::UnsupportedFormat(
-                b.problems
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "3DM face without a surface".to_string()),
-            )
-        })?;
+    fn build_brep_face(b: &Brep, f: &BrepFace) -> Result<CadFace, CadError> {
+        let surface = b.get_opt(&b.surfaces, f.surface, "3DM face without a surface")?;
 
         let mut loops: Vec<Vec<CadEdge>> = Vec::new();
         for &li in &f.loops {
-            if li < 0 || (li as usize) >= b.loops.len() {
-                return Err(CadError::Malformed(
-                    "3DM: loop index out of range".to_string(),
-                ));
-            }
-            let lp = &b.loops[li as usize];
+            let lp = get_idx(&b.loops, li, "loop")?;
             // Slits and curve-on-surface / point-on-surface loops bound no area.
             if lp.loop_type >= 3 {
                 continue;
             }
             let mut edges: Vec<CadEdge> = Vec::new();
             for &ti in &lp.trims {
-                if ti < 0 || (ti as usize) >= b.trims.len() {
-                    return Err(CadError::Malformed(
-                        "3DM: trim index out of range".to_string(),
-                    ));
-                }
-                edges.extend(Self::trim_edges(b, &b.trims[ti as usize])?);
+                let tr = get_idx(&b.trims, ti, "trim")?;
+                edges.extend(Self::trim_edges(b, tr)?);
             }
             if !edges.is_empty() {
                 loops.push(edges);
@@ -1758,12 +1767,8 @@ impl Emitter {
         face.loops = loops;
         face.flip = f.reversed != (b.solid == 2);
         face.trim_side = TrimSide::LeftInUv;
-        face.name = name.to_string();
-        face.layer = layer;
-        face.body = body;
         face.oriented = b.solid != 0;
-        face.source_id = index as i64;
-        Ok(face.transformed(transform))
+        Ok(face)
     }
 
     /// The boundary pieces one trim contributes, in loop order. Trims with an edge use its 3D
@@ -1772,86 +1777,26 @@ impl Emitter {
         if t.trim_type == 4 {
             return Ok(Vec::new());
         }
-        if t.edge >= 0 && (t.edge as usize) < b.edges.len() {
-            let e = &b.edges[t.edge as usize];
-            let c = if e.curve >= 0 && (e.curve as usize) < b.curves_3d.len() {
-                b.curves_3d[e.curve as usize].as_ref()
-            } else {
-                None
-            }
-            .ok_or_else(|| {
-                CadError::UnsupportedFormat(
-                    b.problems
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "3DM edge without a curve".to_string()),
-                )
-            })?;
-            let vertex = |i: i32| -> Option<V3> {
-                if i >= 0 && (i as usize) < b.vertices.len() {
-                    Some(b.vertices[i as usize])
-                } else {
-                    None
-                }
-            };
+        if let Some(e) = usize::try_from(t.edge).ok().and_then(|i| b.edges.get(i)) {
+            let c = b.get_opt(&b.curves_3d, e.curve, "3DM edge without a curve")?;
+            let vertex = |i: i32| usize::try_from(i).ok().and_then(|j| b.vertices.get(j).copied());
             let ends = if e.reversed {
                 (vertex(e.vertices.1), vertex(e.vertices.0))
             } else {
                 (vertex(e.vertices.0), vertex(e.vertices.1))
             };
-            let backwards = e.reversed != t.reversed_3d;
-            let mut out: Vec<CadEdge> = c
-                .pieces(e.range.0, e.range.1)?
-                .into_iter()
-                .map(|(crv, p1, p2)| CadEdge {
-                    geometry: EdgeGeometry::XyzCurve(crv),
-                    t0: Some(p1),
-                    t1: Some(p2),
-                    reversed: backwards,
-                    edge_key: Some(i64::from(t.edge)),
-                    start_vertex: None,
-                    end_vertex: None,
-                })
-                .collect();
-            out[0].start_vertex = ends.0;
-            let last = out.len() - 1;
-            out[last].end_vertex = ends.1;
-            if backwards {
-                out.reverse();
-            }
-            return Ok(out);
+            return curve_to_edges(
+                c,
+                e.range,
+                e.reversed != t.reversed_3d,
+                false,
+                Some(i64::from(t.edge)),
+                Some(ends),
+            );
         }
 
-        let c = if t.curve >= 0 && (t.curve as usize) < b.curves_2d.len() {
-            b.curves_2d[t.curve as usize].as_ref()
-        } else {
-            None
-        }
-        .ok_or_else(|| {
-            CadError::UnsupportedFormat(
-                b.problems
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "3DM trim without a curve".to_string()),
-            )
-        })?;
-        let mut out: Vec<CadEdge> = c
-            .pieces(t.range.0, t.range.1)?
-            .into_iter()
-            .map(|(crv, p1, p2)| CadEdge {
-                geometry: EdgeGeometry::UvCurve(crv),
-                t0: Some(p1),
-                t1: Some(p2),
-                reversed: t.curve_reversed,
-                edge_key: None,
-                start_vertex: None,
-                end_vertex: None,
-            })
-            .collect();
-        if t.curve_reversed {
-            out.reverse();
-        }
-        Ok(out)
+        let c = b.get_opt(&b.curves_2d, t.curve, "3DM trim without a curve")?;
+        curve_to_edges(c, t.range, t.curve_reversed, true, None, None)
     }
 
     fn add_extrusion(
@@ -1862,21 +1807,19 @@ impl Emitter {
         index: usize,
         transform: Affine,
     ) {
-        let body = self.next_body();
-        if let Err(err) = self.build_extrusion(x, name, layer, body, index, transform) {
+        let attrs = FaceAttrs {
+            name,
+            layer,
+            body: self.next_body(),
+            source_id: index as i64,
+            transform,
+        };
+        if let Err(err) = self.build_extrusion(x, attrs) {
             self.model.skip(format!("3DM extrusion: {err}"));
         }
     }
 
-    fn build_extrusion(
-        &mut self,
-        x: &Extrusion,
-        name: &str,
-        layer: i32,
-        body: i32,
-        index: usize,
-        transform: Affine,
-    ) -> Result<(), CadError> {
+    fn build_extrusion(&mut self, x: &Extrusion, attrs: FaceAttrs<'_>) -> Result<(), CadError> {
         let axis = x.to - x.from;
         if !(length(axis) > 0.0
             && length(x.up) > 0.0
@@ -1933,7 +1876,7 @@ impl Emitter {
             m.composed(rot).composed(scale)
         };
 
-        let ends = (placement(x.t.0, x.miter.0), placement(x.t.1, x.miter.1));
+        let ends = [placement(x.t.0, x.miter.0), placement(x.t.1, x.miter.1)];
         let lifted = |c: &NurbsCurve, m: Affine| -> Result<NurbsCurve, CadError> {
             NurbsCurve::new(
                 c.degree,
@@ -1949,42 +1892,31 @@ impl Emitter {
             _ => std::slice::from_ref(&x.profile),
         };
 
-        let mut caps: (Vec<Vec<CadEdge>>, Vec<Vec<CadEdge>>) = (Vec::new(), Vec::new());
-        let mut cap_points: (Vec<V3>, Vec<V3>) = (Vec::new(), Vec::new());
+        let mut caps: [Vec<Vec<CadEdge>>; 2] = [Vec::new(), Vec::new()];
+        let mut cap_points: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
         let mut all_closed = true;
 
         for profile in profiles {
             let d = profile.domain();
             let parts = profile.pieces(d.0, d.1)?;
-            let mut loop_0: Vec<CadEdge> = Vec::new();
-            let mut loop_1: Vec<CadEdge> = Vec::new();
+            let mut end_loops: [Vec<CadEdge>; 2] = [Vec::new(), Vec::new()];
             for (c, t0, t1) in &parts {
-                let c0 = lifted(c, ends.0)?;
-                let c1 = lifted(c, ends.1)?;
+                let c0 = lifted(c, ends[0])?;
+                let c1 = lifted(c, ends[1])?;
                 let mut s = Analytic::ruled(&c0, &c1)?;
                 s.detect_closure(1e-7);
                 if x.is_transposed {
                     s = transposed(&s)?;
                 }
-                let mut wall = CadFace::new(s);
-                wall.name = name.to_string();
-                wall.layer = layer;
-                wall.body = body;
-                wall.source_id = index as i64;
-                self.model.add_face(wall.transformed(transform));
+                self.emit_face(CadFace::new(s), attrs);
 
-                cap_points.0.extend_from_slice(&c0.ctrl);
-                cap_points.1.extend_from_slice(&c1.ctrl);
-
-                let mut e0 = CadEdge::new(EdgeGeometry::XyzCurve(c0));
-                e0.t0 = Some(*t0);
-                e0.t1 = Some(*t1);
-                loop_0.push(e0);
-
-                let mut e1 = CadEdge::new(EdgeGeometry::XyzCurve(c1));
-                e1.t0 = Some(*t0);
-                e1.t1 = Some(*t1);
-                loop_1.push(e1);
+                for (k, crv) in [c0, c1].into_iter().enumerate() {
+                    cap_points[k].extend_from_slice(&crv.ctrl);
+                    let mut edge = CadEdge::new(EdgeGeometry::XyzCurve(crv));
+                    edge.t0 = Some(*t0);
+                    edge.t1 = Some(*t1);
+                    end_loops[k].push(edge);
+                }
             }
             let start = parts[0].0.evaluate(parts[0].1);
             let last_part = &parts[parts.len() - 1];
@@ -1998,8 +1930,9 @@ impl Emitter {
             if length(end - start) > 1e-9 * size.max(1e-300) {
                 all_closed = false;
             }
-            caps.0.push(loop_0);
-            caps.1.push(loop_1);
+            for (k, lp) in end_loops.into_iter().enumerate() {
+                caps[k].push(lp);
+            }
         }
 
         if !all_closed {
@@ -2012,23 +1945,14 @@ impl Emitter {
             if !wanted {
                 continue;
             }
-            let m = if k == 0 { ends.0 } else { ends.1 };
+            let m = ends[k];
             let ex = m.vector(V3::new(1.0, 0.0, 0.0));
             let ey = m.vector(V3::new(0.0, 1.0, 0.0));
             let frame = Frame::from_axis(m.point(V3::ZERO), cross(ex, ey), Some(ex));
-            let boundary = if k == 0 { &cap_points.0 } else { &cap_points.1 };
-            let s = Analytic::bounded_plane(frame, boundary, 0.05)?;
+            let s = Analytic::bounded_plane(frame, &cap_points[k], 0.05)?;
             let mut face = CadFace::new(s);
-            face.loops = if k == 0 {
-                std::mem::take(&mut caps.0)
-            } else {
-                std::mem::take(&mut caps.1)
-            };
-            face.name = name.to_string();
-            face.layer = layer;
-            face.body = body;
-            face.source_id = index as i64;
-            self.model.add_face(face.transformed(transform));
+            face.loops = std::mem::take(&mut caps[k]);
+            self.emit_face(face, attrs);
         }
         Ok(())
     }
