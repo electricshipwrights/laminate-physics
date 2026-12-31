@@ -436,7 +436,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
   val vA2Safe = vA * vA + 1.0e-4
   val cTh = (8.0 * tPos) / (rho * pi * diam * diam * vA2Safe)
   val uA = 0.5 * vA * ((1.0 + cTh).sqrt - 1.0)
-  val vxLoc = vA + 0.5 * uA
+  val vxLoc = vA + uA
 
   val (dTViscB0, dQViscB0) = panels.view.map { p =>
     val ir = p.ir

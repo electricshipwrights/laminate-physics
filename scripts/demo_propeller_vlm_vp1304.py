@@ -344,7 +344,7 @@ def run_open_water_point(
     dQ_visc = 0.0
     for pid in range(nb):
         r_m, c_m, tc_m, dA = visc_meta[pid]
-        vx_loc = V_A + 0.5 * u_a_final
+        vx_loc = V_A + u_a_final
         vt_loc = omega_mag * r_m
         v_rel = math.hypot(vx_loc, vt_loc)
         re_r = max(v_rel * c_m / nu, 5.0e4)
