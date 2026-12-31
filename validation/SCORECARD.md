@@ -74,7 +74,7 @@ All suites combined: 33 ran clean.
 | Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |
 |---|---|---|---|---:|---:|---:|---:|---|
 | [m1](#m1) | Code verif. | `lamx validate run m1` | ran | 35 s | 31 / 0 |  |  | 2026-12-27 at `7c46fb1` |
-| [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 0.824 | 2026-12-29 at `e45f4db` |
+| [lit_potential](#lit_potential) | Empirical val. | `lamx validate run lit_potential` | ran | 1392 s |  | 50 / 50 | 0.824 | 2026-12-29 at `e45f4db` |
 | [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 0.885 | 2026-12-29 at `fff40db` |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  |  | 2026-12-29 at `fff40db` |

@@ -212,6 +212,38 @@ pub fn transom_dry_frac_doctors(u: f64, transom_depth: f64, grav: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// ITTC-1978 viscous form factor `(1 + k)` from hull particulars:
+/// - Monohulls (`n_hulls <= 1`): Holtrop & Mennen (1982, ISP 29) `(1 + k_1)` regression.
+/// - Catamarans (`n_hulls >= 2`): Insel & Molland (1992, Trans. RINA 134 Eq. 11) demihull form
+///   factor scaled by the Molland, Wellicome & Couser (1994, Report 71) spacing-aware tunnel
+///   interference factor `beta(s/L) = 1 + 0.22 / max(s/L, 0.15)`.
+pub fn ittc78_form_factor_1pk(
+    length: f64,
+    b_hull: f64,
+    draft: f64,
+    v_total: f64,
+    n_hulls: usize,
+    s_over_l: Option<f64>,
+) -> f64 {
+    let v1 = (v_total / (n_hulls.max(1) as f64)).max(1.0e-12);
+    if n_hulls >= 2 {
+        let slend = length / v1.cbrt();
+        let k1 = (2.76 * slend.powf(-0.40) - 1.0).max(0.06);
+        let s_eff = s_over_l.unwrap_or(0.30).max(0.15);
+        let beta = 1.0 + 0.22 / s_eff;
+        return 1.0 + beta * k1;
+    }
+    let cb = (v1 / (length * b_hull * draft).max(1.0e-12)).clamp(0.30, 0.85);
+    let cp = (cb / 0.96).min(0.85);
+    let lr = length * (1.0 - cp).max(0.15);
+    0.93 + 0.487118
+        * (b_hull / length).powf(1.06806)
+        * (draft / length).powf(0.46106)
+        * (length / lr).powf(0.121563)
+        * (length.powi(3) / v1).powf(0.36486)
+        * (1.0 - cp).powf(-0.604247)
+}
+
 /// Converts a closed outward-CCW [`MeshArtifact`] into packed body-frame [`surf::HwSurfTri_lay_F32`]
 /// triangles with automatic deck (`flags & 1`) and stern-transom (`flags & 2`) tagging.
 ///
@@ -528,7 +560,10 @@ impl HullwaveForwardSolver {
         };
 
         let t_tr0 = ws.last_hyd.transomDepth as f64;
-        let (mut dry_frac, sep_frac) = if ws.surf.has_transom {
+        // Always propagate surface transom_mode to `hw_surf_forces` whenever a surface mesh is
+        // present (matching `validate_hullwave_surface.py:3338-3345`); `ws.surf.has_transom`
+        // only gates cut-cell Neumann source detachment on the 3D grid.
+        let (mut dry_frac, sep_frac) = if ws.surf.nt > 0 {
             match cfg.transom_mode {
                 TransomMode::Dry => (1.0, 1.0),
                 TransomMode::Wet => (0.0, 0.0),
@@ -708,7 +743,7 @@ impl HullwaveForwardSolver {
             last_outer = outer;
             let (mut r, mut f, _) = eval_u(&mut ws, &u, &c_inv, false, false)?;
             last_flips = ws.last_wp_flips;
-            if ws.surf.has_transom && cfg.transom_mode == TransomMode::Auto {
+            if ws.surf.nt > 0 && cfg.transom_mode == TransomMode::Auto {
                 let new_dry =
                     transom_dry_frac_doctors(u_spd, ws.last_hyd.transomDepth as f64, grav);
                 if (new_dry - dry_frac).abs() > 1.0e-4 {
@@ -918,7 +953,7 @@ impl HullwaveForwardSolver {
             false,
             use_frozen_final,
         )?;
-        if ws.surf.has_transom && cfg.transom_mode == TransomMode::Auto {
+        if ws.surf.nt > 0 && cfg.transom_mode == TransomMode::Auto {
             let new_dry =
                 transom_dry_frac_doctors(u_spd, ws.last_hyd.transomDepth as f64, grav);
             if (new_dry - dry_frac).abs() > 1.0e-4 {

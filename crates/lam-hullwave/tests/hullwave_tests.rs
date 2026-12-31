@@ -17,9 +17,12 @@ use lam_hullwave::{
     HullwaveCoupledSolver, HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver,
     PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
     SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec, TdObjectiveWeights,
-    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode, hullwave_vlm_grad_gen as vg,
-    make_catamaran_surf_tris, pack_surf_tris_from_mesh, pack_surf_tris_from_mesh_with_thresh,
-    prop_vlm_grad_gen as pv, self_propulsion_gen as sp, transom_dry_frac_doctors,
+    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode, bake_offset_hull_brick,
+    build_catamaran_grid, build_scaled_isotropic_grid, build_wigley_grid_face_aligned,
+    extract_offset_table_from_brick, hullwave_vlm_grad_gen as vg, ittc78_form_factor_1pk,
+    make_catamaran_surf_tris, offset_table_to_mesh, pack_surf_tris_from_mesh,
+    pack_surf_tris_from_mesh_with_thresh, prop_vlm_grad_gen as pv, self_propulsion_gen as sp,
+    transom_dry_frac_doctors,
 };
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
@@ -2826,4 +2829,125 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
         "step 0 with cosine speed_ramp_t should evaluate nonzero stage-4 u_dot force (got fx={})",
         ramp_tbl.rows[0][7]
     );
+}
+
+#[test]
+fn steady_grid_builders_form_factor_and_offset_hull_baker() {
+    // 1. Face-aligned Wigley grid puts x=+-1.0 and y=0.0 strictly on cell faces (no node on y=0).
+    let (xw, yw, sigw, hw) = build_wigley_grid_face_aligned(0.04);
+    assert!(xw.len() > 90 && yw.len() > 40 && sigw.len() > 12);
+    assert!((hw - 0.8).abs() < 1e-12);
+    assert!(yw.iter().all(|&y| y.abs() > 1e-6), "no node on y=0 symmetry plane");
+    assert!((*xw.first().unwrap() + 4.5).abs() < 1e-12);
+    assert!((*xw.last().unwrap() - 2.6).abs() < 1e-12);
+
+    // 2. Scaled isotropic grid scales length & deepens tank smoothly for high Froude numbers.
+    let gs_low = build_scaled_isotropic_grid(4.0, 0.02, 0.40, Some(0.25));
+    let gs_high = build_scaled_isotropic_grid(4.0, 0.02, 0.40, Some(0.70));
+    assert!((gs_low.h_depth - 1.6).abs() < 1e-9);
+    assert!(gs_high.h_depth > gs_low.h_depth * 2.0, "high Fn deepens tank");
+
+    // 3. Catamaran grid keeps symmetry planes y=0 and y=+-demihull_offset strictly off nodes.
+    let gc = build_catamaran_grid(1.6, 0.24, 0.144, 0.02, 0.40, Some(0.50));
+    assert!(gc.y.iter().all(|&y| y.abs() > 1e-6));
+    assert!(*gc.y.last().unwrap() > 0.24 + 1.6);
+
+    // 4. ITTC-78 form factor 1+k (Holtrop & Mennen monohull + Insel & Molland catamaran).
+    let k_mono = ittc78_form_factor_1pk(4.0, 0.533, 0.213, 0.227, 1, None);
+    assert!((k_mono - 1.15).abs() < 0.15, "monohull 1+k={k_mono}");
+    let k_cat = ittc78_form_factor_1pk(1.6, 0.144, 0.08, 0.0164, 2, Some(0.30));
+    assert!(k_cat > 1.2 && k_cat < 1.8, "catamaran 1+k={k_cat}");
+
+    // 5. Pure-Rust offset table baker + extraction round-trip on analytical Wigley hull.
+    let l = 2.0f64;
+    let b = 0.2f64;
+    let t = 0.125f64;
+    let nx = 21usize;
+    let nz = 11usize;
+    let xs: Vec<f64> = (0..nx)
+        .map(|i| -0.5 * l + l * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let zs: Vec<f64> = (0..nz)
+        .map(|k| -t + (t + 0.05) * (k as f64) / ((nz - 1) as f64))
+        .collect();
+    let mut half_beams = vec![0.0f64; nx * nz];
+    for (i, &x) in xs.iter().enumerate() {
+        let u = (2.0 * x / l).clamp(-1.0, 1.0);
+        let fx = (1.0 - u * u).max(0.0);
+        for (k, &z) in zs.iter().enumerate() {
+            let v = (z.min(0.0) / t).clamp(-1.0, 0.0);
+            let fz = (1.0 - v * v).max(0.0);
+            half_beams[i * nz + k] = 0.5 * b * fx * fz;
+        }
+    }
+    let mesh = offset_table_to_mesh("wigley_unit", &xs, &zs, &half_beams, None).unwrap();
+    assert!(!mesh.tris.is_empty());
+    let brick = bake_offset_hull_brick(&xs, &zs, &half_beams, 0.02, 2).unwrap();
+    // Centerline interior point must be strictly negative (no y=0 winding-number sign flip!)
+    let phi_in = brick.sample_phi([0.0, 0.0, -0.05]);
+    assert!(
+        phi_in < -0.04,
+        "interior centerline SDF should be negative, got {phi_in}"
+    );
+    // Exterior point outside beam must be positive
+    let phi_out = brick.sample_phi([0.0, 0.25, -0.05]);
+    assert!(
+        phi_out > 0.10,
+        "exterior SDF should be positive, got {phi_out}"
+    );
+    // Reject invalid inputs cleanly
+    assert!(bake_offset_hull_brick(&xs, &zs, &half_beams, 0.0, 2).is_err());
+    assert!(bake_offset_hull_brick(&xs, &zs, &half_beams, 0.02, 0).is_err());
+
+    // Extract offset table back from baked brick and verify midship beam matches within 5 mm.
+    let (ex_x, ex_z, ex_hb) = extract_offset_table_from_brick(&brick, 11, 15).unwrap();
+    assert_eq!(ex_x.len(), 11);
+    let k_wl = ex_z
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .unwrap()
+        .0;
+    let hb_mid = ex_hb[5 * ex_z.len() + k_wl];
+    assert!(
+        (hb_mid - 0.5 * b).abs() < 0.005,
+        "extracted midship half-beam {hb_mid} vs expected {}",
+        0.5 * b
+    );
+
+    // 6. Verify TransomMode::Auto propagates sep_frac=1.0 to hw_surf_forces even when
+    //    `has_transom == false` (cruiser-stern hull), while TransomMode::Wet sets (0.0, 0.0).
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let fwd = HullwaveForwardSolver::new(&rt).expect("forward solver");
+    let tank_small = TankGridSpec::uniform(-2.0, 2.0, 15, -1.0, 1.0, 9, 7, 0.8, 0.5);
+    let mut cfg_auto = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: 1.0,
+            free_2dof: false,
+            ..SteadyWaveConfig::default()
+        },
+        transom_mode: TransomMode::Auto,
+        max_outer: 1,
+        max_inner: 1,
+        max_pcg_it: 20,
+        use_surface_forces: true,
+        ..ForwardSteadyConfig::default()
+    };
+    let rep_auto = fwd
+        .eval_steady(&tank_small, &brick, Some(&mesh), &cfg_auto)
+        .expect("auto transom steady eval");
+    assert!(
+        !rep_auto.diagnostics.has_transom,
+        "pointed Wigley hull should have has_transom=false"
+    );
+    assert!(
+        (rep_auto.diagnostics.transom_sep_frac - 1.0).abs() < 1e-12,
+        "TransomMode::Auto must propagate sep_frac=1.0 even when has_transom=false"
+    );
+    cfg_auto.transom_mode = TransomMode::Wet;
+    let rep_wet = fwd
+        .eval_steady(&tank_small, &brick, Some(&mesh), &cfg_auto)
+        .expect("wet transom steady eval");
+    assert_eq!(rep_wet.diagnostics.transom_dry_frac, 0.0);
+    assert_eq!(rep_wet.diagnostics.transom_sep_frac, 0.0);
 }

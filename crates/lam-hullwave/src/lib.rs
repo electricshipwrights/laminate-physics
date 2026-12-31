@@ -38,12 +38,16 @@ pub use foil_vlm::{
     FoilFlowConfig, FoilMultiGrads, FoilMultiMetrics, FoilOptConfig, FoilOptReport,
     FoilSurfaceSpec, FoilSystemSpec, FoilVlmSolver, FoilWingGrads, FoilWingMetrics, FoilWingSpec,
 };
-pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec, radial_sponge};
+pub use grid::{
+    BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec, build_catamaran_grid,
+    build_scaled_isotropic_grid, build_wigley_grid_face_aligned, radial_sponge,
+};
 pub use roll_damping::{
     HullSection, JonswapDiscretization, JonswapSeaResult, JonswapSeaSpec, RollDampingBreakdown,
     RollDampingParams, RollForceLedger, VerticalForceLedger, bake_analytic_sphere_brick,
-    compute_hull_roll_damping, dispersion_wavenumber, extract_offset_mesh_from_brick,
-    extract_sections_from_mesh, jonswap_spectrum, make_sphere_mesh, resample_two_level_brick,
+    bake_offset_hull_brick, compute_hull_roll_damping, dispersion_wavenumber,
+    extract_offset_mesh_from_brick, extract_offset_table_from_brick, extract_sections_from_mesh,
+    jonswap_spectrum, make_sphere_mesh, offset_table_to_mesh, resample_two_level_brick,
     scale_recenter_flip_x_brick, synthesize_ace_preset_td_waves, synthesize_jonswap_td_waves,
 };
 pub use propeller::{
@@ -60,8 +64,8 @@ pub use self_propulsion::{
 };
 pub use steady_forward::{
     ForwardPolarConfig, ForwardSteadyConfig, ForwardSteadyDiagnostics, ForwardSteadyReport,
-    HullwaveForwardSolver, TransomMode, make_catamaran_surf_tris, pack_surf_tris_from_mesh,
-    pack_surf_tris_from_mesh_with_thresh, transom_dry_frac_doctors,
+    HullwaveForwardSolver, TransomMode, ittc78_form_factor_1pk, make_catamaran_surf_tris,
+    pack_surf_tris_from_mesh, pack_surf_tris_from_mesh_with_thresh, transom_dry_frac_doctors,
 };
 pub use wave_drag::{
     HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,
