@@ -3,9 +3,50 @@
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::ffi::CStr;
 
 use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, VolumeFieldArtifact};
-use lam_rt::{Buffer, Runtime};
+use lam_rt::{Buffer, LoadedBundle, Runtime};
+
+unsafe extern "C" {
+    fn lam_rust_bundle_seakeeping() -> *const lam_rt::ffi::LamRustBundleDesc;
+}
+
+#[cfg(target_os = "macos")]
+struct AutoreleasePool(*mut std::ffi::c_void);
+
+#[cfg(target_os = "macos")]
+impl AutoreleasePool {
+    #[inline]
+    fn new() -> Self {
+        unsafe extern "C" {
+            fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+        }
+        Self(unsafe { objc_autoreleasePoolPush() })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AutoreleasePool {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+        }
+        unsafe { objc_autoreleasePoolPop(self.0) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct AutoreleasePool;
+
+#[cfg(not(target_os = "macos"))]
+impl AutoreleasePool {
+    #[inline]
+    fn new() -> Self {
+        Self
+    }
+}
 
 use crate::seakeeping_gen as sk;
 use crate::wave_tank::{
@@ -29,6 +70,9 @@ pub(crate) struct SkBrickGpu {
 
 impl SkBrickGpu {
     pub fn upload(rt: &Runtime, art: &SdfBrickArtifact) -> Result<Self, String> {
+        if art.slots.is_empty() || art.coarse.is_empty() {
+            return Err("SkBrickGpu::upload: brick slots and coarse grids must be non-empty".to_string());
+        }
         let pool_v = if art.pool.is_empty() {
             vec![0.0f32]
         } else {
@@ -700,4 +744,842 @@ pub(crate) fn unpack_sk_volume_field<'a>(
     };
     vf.compute_derived_velocity_fields();
     vf
+}
+
+/// Returns a copy of `brick` with its fine and coarse origins shifted by `(dx, dy, dz)` [m]
+/// (matching `scripts/sdf_brick_py.py:shift_brick_origin`).
+pub fn shift_brick_origin(brick: &SdfBrickArtifact, dx: f64, dy: f64, dz: f64) -> SdfBrickArtifact {
+    let mut out = brick.clone();
+    out.meta.origin[0] += dx;
+    out.meta.origin[1] += dy;
+    out.meta.origin[2] += dz;
+    out.meta.coarse.origin[0] += dx;
+    out.meta.coarse.origin[1] += dy;
+    out.meta.coarse.origin[2] += dz;
+    out
+}
+
+/// Converts intrinsic ZYX Euler angles `(roll, pitch, yaw)` [rad] to unit quaternion `[qw, qx, qy, qz]`.
+pub fn euler_zyx_to_quat(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
+    let (sr, cr) = (0.5 * roll).sin_cos();
+    let (sp, cp) = (0.5 * pitch).sin_cos();
+    let (sy, cy) = (0.5 * yaw).sin_cos();
+    [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ]
+}
+
+/// Full 6-DOF `SkCfg` packer accepting arbitrary unit quaternion `quat = [qw, qx, qy, qz]`
+/// and 3D linear/angular velocities `vel`, `omega`.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_sk_cfg_full(
+    dt: f32,
+    dx_ref: f32,
+    u_val: f32,
+    amp_eff: f32,
+    kx: f32,
+    ky: f32,
+    om0: f32,
+    phase: f32,
+    water_depth: f32,
+    hull_dims: [f32; 5],
+    eps_sdf: f32,
+    cg: [f64; 3],
+    quat: [f64; 4],
+    vel: [f64; 3],
+    omega: [f64; 3],
+) -> SkCfg {
+    SkCfg {
+        _1: sk::Tuple2_9 {
+            _1: sk::Tuple2_10 {
+                _1: sk::Complex { re: dt, im: dx_ref },
+                _2: sk::Tuple2_11 {
+                    _1: sk::Complex {
+                        re: u_val,
+                        im: 1.0,
+                    },
+                    _2: sk::Complex { re: 0.78, im: 0.42 },
+                },
+            },
+            _2: sk::Tuple2_12 {
+                _1: sk::Tuple2_13 {
+                    _1: sk::Tuple2_14 {
+                        _1: amp_eff,
+                        _2: sk::Complex { re: kx, im: ky },
+                    },
+                    _2: sk::Complex { re: om0, im: phase },
+                },
+                _2: water_depth,
+            },
+        },
+        _2: sk::Tuple2_15 {
+            _1: sk::Tuple2_16 {
+                _1: sk::Tuple2_11 {
+                    _1: sk::Complex {
+                        re: hull_dims[0],
+                        im: hull_dims[1],
+                    },
+                    _2: sk::Complex {
+                        re: hull_dims[2],
+                        im: hull_dims[3],
+                    },
+                },
+                _2: sk::Complex {
+                    re: hull_dims[4],
+                    im: eps_sdf,
+                },
+            },
+            _2: sk::Tuple2_17 {
+                _1: sk::Tuple2_18 {
+                    _1: sk::Vec3 {
+                        x: cg[0] as f32,
+                        y: cg[1] as f32,
+                        z: cg[2] as f32,
+                    },
+                    _2: sk::Tuple2_11 {
+                        _1: sk::Complex {
+                            re: quat[0] as f32,
+                            im: quat[1] as f32,
+                        },
+                        _2: sk::Complex {
+                            re: quat[2] as f32,
+                            im: quat[3] as f32,
+                        },
+                    },
+                },
+                _2: sk::Tuple2_7 {
+                    _1: sk::Vec3 {
+                        x: vel[0] as f32,
+                        y: vel[1] as f32,
+                        z: vel[2] as f32,
+                    },
+                    _2: sk::Vec3 {
+                        x: omega[0] as f32,
+                        y: omega[1] as f32,
+                        z: omega[2] as f32,
+                    },
+                },
+            },
+        },
+    }
+}
+
+fn resolve_sk_kernel_index(
+    desc: *const lam_rt::ffi::LamRustBundleDesc,
+    qual_name: &str,
+) -> Result<u32, String> {
+    let manifest_c = unsafe {
+        let d = desc.as_ref().ok_or("null LamRustBundleDesc for seakeeping")?;
+        if d.manifest_json.is_null() {
+            return Err("null manifest_json in seakeeping bundle".to_string());
+        }
+        CStr::from_ptr(d.manifest_json)
+    };
+    let manifest_str = manifest_c.to_str().map_err(|e| e.to_string())?;
+    let val: serde_json::Value = serde_json::from_str(manifest_str).map_err(|e| e.to_string())?;
+    val["kernels"][qual_name]["index"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| format!("missing kernel index for `{qual_name}` in seakeeping manifest"))
+}
+
+/// Configuration for [`SkStretchedFsiRunner::run_implicit_fsi`], matching
+/// `scripts/seakeeping_helpers.py:make_implicit_fsi_metal_src`.
+#[derive(Clone, Debug)]
+pub struct SkImplicitFsiConfig {
+    pub steps: usize,
+    pub dof_mask: u32,
+    pub dt: f64,
+    pub dx_ref: f64,
+    pub u_inf: f64,
+    pub w_amp_target: f64,
+    pub w_kx: f64,
+    pub w_ky: f64,
+    pub w_om0: f64,
+    pub omega_e: f64,
+    pub water_depth: f64,
+    pub hull_dims: [f64; 5],
+    pub eps_sdf: f64,
+    pub z_cg0: f64,
+    pub mass_full: f64,
+    pub i44_full: f64,
+    pub i55_full: f64,
+    pub fz_tare: f64,
+    pub my_tare: f64,
+    pub init_roll_rad: f64,
+    pub init_pitch_rad: f64,
+    pub init_yaw_rad: f64,
+    pub gamma_r: f64,
+    pub ramp_steps: usize,
+    /// Step index (`0`-based) at which free motion begins; `None` keeps body fixed (`free_step = -1`).
+    pub free_step: Option<usize>,
+    pub fsi_iters: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SkImplicitFsiRow {
+    pub step: usize,
+    pub t_s: f64,
+    pub heave_m: f64,
+    pub roll_deg: f64,
+    pub pitch_deg: f64,
+    pub fx_n: f64,
+    pub fy_n: f64,
+    pub fz_n: f64,
+    pub mx_nm: f64,
+    pub my_nm: f64,
+    pub mz_nm: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SkImplicitFsiTrace {
+    pub rows: Vec<SkImplicitFsiRow>,
+    pub clamp_hits: usize,
+    pub fsi_avg_iters: f64,
+    pub fsi_max_resid: f64,
+    pub fsi_unconverged: usize,
+}
+
+fn trap_clamp_dof(
+    x0: f64,
+    v0: f64,
+    a: f64,
+    dt: f64,
+    lo: f64,
+    hi: f64,
+    hits: Option<&mut usize>,
+) -> (f64, f64) {
+    let mut vn = v0 + dt * a;
+    let mut xn = x0 + 0.5 * dt * (v0 + vn);
+    let mut clamped = false;
+    if xn > hi {
+        xn = hi;
+        if vn > 0.0 {
+            vn = 0.0;
+        }
+        clamped = true;
+    } else if xn < lo {
+        xn = lo;
+        if vn < 0.0 {
+            vn = 0.0;
+        }
+        clamped = true;
+    }
+    if clamped && let Some(h) = hits {
+        *h += 1;
+    }
+    (xn, vn)
+}
+
+/// Static-bundle stretched-grid seakeeping runner (`sk0 -> sk2 -> sk3 -> sk4_mg -> sk5 -> sk6`)
+/// with zero-allocation GPU buffer ping-pong for `slice_hull`/`step_fluid_n`, per-step macOS
+/// `AutoreleasePool` draining, and implicit added-mass FSI (`run_implicit_fsi`).
+pub struct SkStretchedFsiRunner {
+    rt: Runtime,
+    kernels: sk::SeakeepingKernels,
+    bundle: LoadedBundle,
+    k_sk0: u32,
+    k_sk2: u32,
+    k_sk3: u32,
+    k_sk4_mg: u32,
+    k_sk5: u32,
+    dims: [usize; 3],
+    dims_raw: SkDims,
+    brick: SkBrickGpu,
+    demihull_offset: f32,
+    mg: SkMgScratch,
+    grid_scratch: Buffer<SkSCell>,
+    kw_scratch: Buffer<sk::Complex>,
+}
+
+impl SkStretchedFsiRunner {
+    pub fn new(
+        rt: &Runtime,
+        brick: &SdfBrickArtifact,
+        dims: [usize; 3],
+        demihull_offset: f64,
+    ) -> Result<Self, String> {
+        let n_cells = dims[0]
+            .checked_mul(dims[1])
+            .and_then(|v| v.checked_mul(dims[2]))
+            .ok_or_else(|| format!("SkStretchedFsiRunner dims overflow: {dims:?}"))?;
+        if n_cells == 0 {
+            return Err(format!("SkStretchedFsiRunner requires non-empty dims, got {dims:?}"));
+        }
+        let _ = i32::try_from(n_cells)
+            .map_err(|_| format!("SkStretchedFsiRunner cell count {n_cells} overflows i32"))?;
+        if !demihull_offset.is_finite() || demihull_offset < 0.0 {
+            return Err(format!(
+                "SkStretchedFsiRunner: invalid demihull_offset {demihull_offset}"
+            ));
+        }
+        let kernels = sk::SeakeepingKernels::new(rt).map_err(|e| e.to_string())?;
+        let desc = unsafe { lam_rust_bundle_seakeeping() };
+        let bundle = unsafe { rt.load_static_bundle(desc) }.map_err(|e| e.to_string())?;
+        let k_sk0 =
+            resolve_sk_kernel_index(desc, "cfd.seakeeping.sk0_sdf_stretched_two_level_hull")?;
+        let k_sk2 = resolve_sk_kernel_index(
+            desc,
+            "cfd.seakeeping.sk2_stretched_mom_sst_hybrid_predict",
+        )?;
+        let k_sk3 = resolve_sk_kernel_index(desc, "cfd.seakeeping.sk3_stretched_prgh_rhs_init")?;
+        let k_sk4_mg = resolve_sk_kernel_index(desc, "cfd.seakeeping.sk4_stretched_prgh_mg")?;
+        let k_sk5 = resolve_sk_kernel_index(desc, "cfd.seakeeping.sk5_stretched_vof_vel_step")?;
+
+        let brick_gpu = SkBrickGpu::upload(rt, brick)?;
+        let mg = SkMgScratch::alloc(rt, dims)?;
+        for (label, len) in [
+            ("brick.pool", brick_gpu.pool.len()),
+            ("brick.slots", brick_gpu.slots.len()),
+            ("brick.coarse", brick_gpu.coarse.len()),
+            ("mg.s1", mg.s1.len()),
+            ("mg.s2", mg.s2.len()),
+            ("mg.s3", mg.s3.len()),
+            ("mg.s4", mg.s4.len()),
+        ] {
+            if i32::try_from(len).is_err() {
+                return Err(format!(
+                    "SkStretchedFsiRunner: `{label}` length {len} overflows i32"
+                ));
+            }
+        }
+        let grid_scratch = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+        let kw_scratch = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            rt: rt.clone(),
+            kernels,
+            bundle,
+            k_sk0,
+            k_sk2,
+            k_sk3,
+            k_sk4_mg,
+            k_sk5,
+            dims,
+            dims_raw: pack_sk_dims(dims),
+            brick: brick_gpu,
+            demihull_offset: demihull_offset as f32,
+            mg,
+            grid_scratch,
+            kw_scratch,
+        })
+    }
+
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+
+    fn n_cells(&self) -> usize {
+        self.dims[0] * self.dims[1] * self.dims[2]
+    }
+
+    /// Slices the two-level hull SDF into `grid` in-place via zero-alloc ping-pong.
+    pub fn slice_hull(&mut self, grid: &mut Buffer<SkSCell>, sk_cfg: SkCfg) -> Result<(), String> {
+        let n = self.n_cells();
+        if grid.len() != n {
+            return Err(format!(
+                "SkStretchedFsiRunner::slice_hull: grid len {} != expected {n}",
+                grid.len()
+            ));
+        }
+        let dims_sk0 = [
+            i32::try_from(n).map_err(|_| "N overflow")?,
+            i32::try_from(self.brick.pool.len()).map_err(|_| "P overflow")?,
+            i32::try_from(self.brick.slots.len()).map_err(|_| "S overflow")?,
+            i32::try_from(self.brick.coarse.len()).map_err(|_| "C overflow")?,
+        ];
+        let sc_sk0: [*const u8; 4] = [
+            (&self.brick.dims as *const sk::SdfTwoLevelDims as *const u8),
+            (&self.brick.geom as *const sk::SdfTwoLevelGeom_lay_F32 as *const u8),
+            (&self.demihull_offset as *const f32 as *const u8),
+            (&sk_cfg as *const SkCfg as *const u8),
+        ];
+        let _pool = AutoreleasePool::new();
+        unsafe {
+            self.bundle
+                .call_primal(
+                    self.k_sk0,
+                    &dims_sk0,
+                    &[
+                        grid.raw(),
+                        self.brick.pool.raw(),
+                        self.brick.slots.raw(),
+                        self.brick.coarse.raw(),
+                    ],
+                    &sc_sk0,
+                    &mut [self.grid_scratch.raw_mut()],
+                    &[],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        std::mem::swap(grid, &mut self.grid_scratch);
+        Ok(())
+    }
+
+    /// Executes `steps` fluid-only stretched SST+MG+VOF steps (`sk2 -> sk3 -> sk4_mg -> sk5`)
+    /// with zero per-step GPU allocations.
+    pub fn step_fluid_n(
+        &mut self,
+        grid: &mut Buffer<SkSCell>,
+        kw: &mut Buffer<sk::Complex>,
+        sk_cfg: SkCfg,
+        sk_sea: SkSea,
+        steps: usize,
+    ) -> Result<(), String> {
+        let n = self.n_cells();
+        if grid.len() != n || kw.len() != n {
+            return Err(format!(
+                "SkStretchedFsiRunner::step_fluid_n: grid ({}) / kw ({}) mismatch expected {n}",
+                grid.len(),
+                kw.len()
+            ));
+        }
+        let dim_n = i32::try_from(n).map_err(|_| "N overflow")?;
+        let dims_1 = [dim_n];
+        let dims_mg = [
+            dim_n,
+            i32::try_from(self.mg.s1.len()).map_err(|_| "s1 overflow")?,
+            i32::try_from(self.mg.s2.len()).map_err(|_| "s2 overflow")?,
+            i32::try_from(self.mg.s3.len()).map_err(|_| "s3 overflow")?,
+            i32::try_from(self.mg.s4.len()).map_err(|_| "s4 overflow")?,
+        ];
+        let sc_args: [*const u8; 3] = [
+            (&self.dims_raw as *const SkDims as *const u8),
+            (&sk_cfg as *const SkCfg as *const u8),
+            (&sk_sea as *const SkSea as *const u8),
+        ];
+        for _ in 0..steps {
+            let _pool = AutoreleasePool::new();
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_sk2,
+                        &dims_1,
+                        &[grid.raw(), kw.raw()],
+                        &sc_args,
+                        &mut [self.grid_scratch.raw_mut(), self.kw_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut self.grid_scratch);
+            std::mem::swap(kw, &mut self.kw_scratch);
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_sk3,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [self.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut self.grid_scratch);
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_sk4_mg,
+                        &dims_mg,
+                        &[
+                            grid.raw(),
+                            self.mg.s1.raw(),
+                            self.mg.s2.raw(),
+                            self.mg.s3.raw(),
+                            self.mg.s4.raw(),
+                        ],
+                        &sc_args,
+                        &mut [self.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut self.grid_scratch);
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_sk5,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [self.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut self.grid_scratch);
+        }
+        Ok(())
+    }
+
+    pub fn eval_forces(&self, grid: &Buffer<SkSCell>, sk_cfg: SkCfg) -> Result<SkWrench8, String> {
+        let n = self.n_cells();
+        if grid.len() != n {
+            return Err(format!(
+                "SkStretchedFsiRunner::eval_forces: grid len {} != expected {n}",
+                grid.len()
+            ));
+        }
+        self.kernels
+            .sk6_stretched_forces_moments_hybrid(grid, self.dims_raw, sk_cfg)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Runs the coupled stretched 3-DOF (heave / roll / pitch) implicit added-mass FSI time-stepping
+    /// loop matching `scripts/seakeeping_helpers.py:make_implicit_fsi_metal_src`.
+    pub fn run_implicit_fsi(
+        &mut self,
+        init_cells: &[SkSCell],
+        cfg: &SkImplicitFsiConfig,
+    ) -> Result<SkImplicitFsiTrace, String> {
+        let n = self.n_cells();
+        if init_cells.len() != n {
+            return Err(format!(
+                "run_implicit_fsi: init_cells len {} != expected {n}",
+                init_cells.len()
+            ));
+        }
+        if (cfg.dof_mask & !(4 | 8 | 16)) != 0 {
+            return Err(format!(
+                "run_implicit_fsi: unsupported dof_mask bits 0x{:x} (only 4|8|16 supported)",
+                cfg.dof_mask
+            ));
+        }
+        if !cfg.dt.is_finite()
+            || cfg.dt <= 0.0
+            || !cfg.dx_ref.is_finite()
+            || cfg.dx_ref <= 0.0
+            || !cfg.eps_sdf.is_finite()
+            || cfg.eps_sdf <= 0.0
+            || !cfg.water_depth.is_finite()
+            || cfg.water_depth <= 0.0
+            || !cfg.mass_full.is_finite()
+            || cfg.mass_full <= 0.0
+            || !cfg.i44_full.is_finite()
+            || cfg.i44_full <= 0.0
+            || !cfg.i55_full.is_finite()
+            || cfg.i55_full <= 0.0
+            || !cfg.gamma_r.is_finite()
+            || cfg.gamma_r <= 0.0
+            || cfg.gamma_r > 1.0
+            || ![
+                cfg.u_inf,
+                cfg.w_amp_target,
+                cfg.w_kx,
+                cfg.w_ky,
+                cfg.w_om0,
+                cfg.omega_e,
+                cfg.z_cg0,
+                cfg.fz_tare,
+                cfg.my_tare,
+                cfg.init_roll_rad,
+                cfg.init_pitch_rad,
+                cfg.init_yaw_rad,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+            || !cfg.hull_dims.into_iter().all(f64::is_finite)
+        {
+            return Err(
+                "run_implicit_fsi: invalid non-finite or out-of-range SkImplicitFsiConfig"
+                    .to_string(),
+            );
+        }
+
+        let mut grid = self
+            .rt
+            .buffer_from_slice(init_cells)
+            .map_err(|e| e.to_string())?;
+        let mut kw: Buffer<sk::Complex> =
+            self.rt.alloc_zeroed(n).map_err(|e| e.to_string())?;
+        let sk_sea = SkSea::default();
+
+        let l_hull = cfg.hull_dims[0];
+        let b_hull = cfg.hull_dims[1];
+        let hull_f32 = [
+            cfg.hull_dims[0] as f32,
+            cfg.hull_dims[1] as f32,
+            cfg.hull_dims[2] as f32,
+            cfg.hull_dims[3] as f32,
+            cfg.hull_dims[4] as f32,
+        ];
+        let z_cg0 = cfg.z_cg0;
+        let mut z_cg = z_cg0;
+        let mut roll = cfg.init_roll_rad;
+        let mut pitch = cfg.init_pitch_rad;
+        let yaw = cfg.init_yaw_rad;
+        let mut vz = 0.0_f64;
+        let mut wx = 0.0_f64;
+        let mut wy = 0.0_f64;
+        let mut az_eff = 0.0_f64;
+        let mut ax_eff = 0.0_f64;
+        let mut ay_eff = 0.0_f64;
+        let z_lim = (0.45 * l_hull).max(0.25);
+        let av_z = cfg
+            .mass_full
+            .max((PI / 8.0) * 1000.0 * b_hull * b_hull * l_hull);
+        let av_x = 0.25 * cfg.i44_full;
+        let av_y = cfg
+            .i55_full
+            .max((PI / 96.0) * 1000.0 * b_hull * b_hull * l_hull * l_hull * l_hull);
+
+        let mut cur_amp = if cfg.ramp_steps > 0 {
+            0.0
+        } else {
+            cfg.w_amp_target
+        };
+        let mut cur_phase = 0.0_f64;
+        let mut clamp_hits = 0usize;
+        let mut fsi_steps = 0usize;
+        let mut fsi_total_iters = 0usize;
+        let mut fsi_unconverged = 0usize;
+        let mut fsi_max_resid = 0.0_f64;
+        let mut rows = Vec::with_capacity(cfg.steps);
+
+        for step in 0..cfg.steps {
+            let t_next = ((step + 1) as f64) * cfg.dt;
+            let ramp = if cfg.ramp_steps > 0 && step < cfg.ramp_steps {
+                ((step + 1) as f64) / (cfg.ramp_steps as f64)
+            } else {
+                1.0
+            };
+            let is_free = cfg.free_step.is_some_and(|fs| step >= fs) && cfg.dof_mask != 0;
+            let use_implicit_fsi = is_free && cfg.fsi_iters > 1;
+            let n_fsi = if use_implicit_fsi { cfg.fsi_iters } else { 1 };
+
+            let (z0, r0, p0) = (z_cg, roll, pitch);
+            let (vz0, wx0, wy0) = (vz, wx, wy);
+            let (mut az_k, mut ax_k, mut ay_k) = (az_eff, ax_eff, ay_eff);
+            let mut iters_used = 0usize;
+            let mut converged = false;
+            let mut last_rmax = 0.0_f64;
+            let mut last_w = SkWrench8::default();
+
+            let (backup_grid, backup_kw) = if use_implicit_fsi {
+                (Some(grid.to_vec()), Some(kw.to_vec()))
+            } else {
+                (None, None)
+            };
+
+            for it in 0..n_fsi {
+                let _pool = AutoreleasePool::new();
+                if use_implicit_fsi && it > 0 {
+                    grid = self
+                        .rt
+                        .buffer_from_slice(backup_grid.as_ref().unwrap())
+                        .map_err(|e| e.to_string())?;
+                    kw = self
+                        .rt
+                        .buffer_from_slice(backup_kw.as_ref().unwrap())
+                        .map_err(|e| e.to_string())?;
+                }
+
+                let (z_t, vz_t, r_t, wx_t, p_t, wy_t) = if use_implicit_fsi {
+                    let (zt, vzt) = if (cfg.dof_mask & 4) != 0 {
+                        trap_clamp_dof(z0, vz0, az_k, cfg.dt, z_cg0 - z_lim, z_cg0 + z_lim, None)
+                    } else {
+                        (z0, 0.0)
+                    };
+                    let (rt_a, wxt) = if (cfg.dof_mask & 8) != 0 {
+                        trap_clamp_dof(r0, wx0, ax_k, cfg.dt, -0.70, 0.70, None)
+                    } else {
+                        (r0, 0.0)
+                    };
+                    let (pt_a, wyt) = if (cfg.dof_mask & 16) != 0 {
+                        trap_clamp_dof(p0, wy0, ay_k, cfg.dt, -0.65, 0.65, None)
+                    } else {
+                        (p0, 0.0)
+                    };
+                    (zt, vzt, rt_a, wxt, pt_a, wyt)
+                } else {
+                    (z_cg, vz, roll, wx, pitch, wy)
+                };
+
+                let q = euler_zyx_to_quat(r_t, p_t, yaw);
+                let sk_cfg = pack_sk_cfg_full(
+                    cfg.dt as f32,
+                    cfg.dx_ref as f32,
+                    cfg.u_inf as f32,
+                    cur_amp as f32,
+                    cfg.w_kx as f32,
+                    cfg.w_ky as f32,
+                    cfg.w_om0 as f32,
+                    cur_phase as f32,
+                    cfg.water_depth as f32,
+                    hull_f32,
+                    cfg.eps_sdf as f32,
+                    [0.0, 0.0, z_t],
+                    q,
+                    [0.0, 0.0, vz_t],
+                    [wx_t, wy_t, 0.0],
+                );
+
+                self.slice_hull(&mut grid, sk_cfg)?;
+                self.step_fluid_n(&mut grid, &mut kw, sk_cfg, sk_sea, 1)?;
+                last_w = self.eval_forces(&grid, sk_cfg)?;
+                let it_forces = [
+                    last_w._2._1.x as f64,
+                    last_w._2._1.y as f64,
+                    last_w._2._1.z as f64,
+                    last_w._2._2.x as f64,
+                    last_w._2._2.y as f64,
+                    last_w._2._2.z as f64,
+                ];
+                if !it_forces.into_iter().all(f64::is_finite) {
+                    return Err(format!(
+                        "run_implicit_fsi produced non-finite forces at step {} iter {}",
+                        step + 1,
+                        it + 1
+                    ));
+                }
+
+                if use_implicit_fsi {
+                    let fz = it_forces[2];
+                    let mx = it_forces[3];
+                    let my = it_forces[4];
+                    let az_n = if (cfg.dof_mask & 4) != 0 {
+                        (fz - cfg.fz_tare + av_z * az_k) / (cfg.mass_full + av_z)
+                    } else {
+                        0.0
+                    };
+                    let ax_n = if (cfg.dof_mask & 8) != 0 {
+                        (mx + av_x * ax_k) / (cfg.i44_full + av_x)
+                    } else {
+                        0.0
+                    };
+                    let ay_n = if (cfg.dof_mask & 16) != 0 {
+                        (my - cfg.my_tare + av_y * ay_k) / (cfg.i55_full + av_y)
+                    } else {
+                        0.0
+                    };
+                    let dz_r = (az_n - az_k).abs() / (az_n.abs() + 0.1);
+                    let dx_r = (ax_n - ax_k).abs() / (ax_n.abs() + 0.1);
+                    let dy_r = (ay_n - ay_k).abs() / (ay_n.abs() + 0.1);
+                    if ![az_n, ax_n, ay_n, dz_r, dx_r, dy_r]
+                        .into_iter()
+                        .all(f64::is_finite)
+                    {
+                        return Err(format!(
+                            "run_implicit_fsi produced non-finite FSI update at step {} iter {}",
+                            step + 1,
+                            it + 1
+                        ));
+                    }
+                    let rmax = dz_r.max(dx_r).max(dy_r);
+                    iters_used = it + 1;
+                    last_rmax = rmax;
+                    az_k = az_n;
+                    ax_k = ax_n;
+                    ay_k = ay_n;
+                    if it >= 1 && rmax < 0.02 {
+                        converged = true;
+                        break;
+                    }
+                }
+            }
+
+            if use_implicit_fsi {
+                fsi_steps += 1;
+                fsi_total_iters += iters_used;
+                if last_rmax > fsi_max_resid {
+                    fsi_max_resid = last_rmax;
+                }
+                if !converged {
+                    fsi_unconverged += 1;
+                }
+            }
+
+            let fx = last_w._2._1.x as f64;
+            let fy = last_w._2._1.y as f64;
+            let fz = last_w._2._1.z as f64;
+            let mx = last_w._2._2.x as f64;
+            let my = last_w._2._2.y as f64;
+            let mz = last_w._2._2.z as f64;
+            if ![fx, fy, fz, mx, my, mz].into_iter().all(f64::is_finite) {
+                return Err(format!(
+                    "run_implicit_fsi produced non-finite forces at step {}",
+                    step + 1
+                ));
+            }
+
+            if is_free {
+                if use_implicit_fsi {
+                    az_eff = az_k;
+                    ax_eff = ax_k;
+                    ay_eff = ay_k;
+                } else {
+                    if (cfg.dof_mask & 4) != 0 {
+                        az_eff = cfg.gamma_r * ((fz - cfg.fz_tare) / cfg.mass_full)
+                            + (1.0 - cfg.gamma_r) * az_eff;
+                    }
+                    if (cfg.dof_mask & 8) != 0 {
+                        ax_eff = cfg.gamma_r * (mx / cfg.i44_full) + (1.0 - cfg.gamma_r) * ax_eff;
+                    }
+                    if (cfg.dof_mask & 16) != 0 {
+                        ay_eff = cfg.gamma_r * ((my - cfg.my_tare) / cfg.i55_full)
+                            + (1.0 - cfg.gamma_r) * ay_eff;
+                    }
+                }
+                if (cfg.dof_mask & 4) != 0 {
+                    (z_cg, vz) = trap_clamp_dof(
+                        z0,
+                        vz0,
+                        az_eff,
+                        cfg.dt,
+                        z_cg0 - z_lim,
+                        z_cg0 + z_lim,
+                        Some(&mut clamp_hits),
+                    );
+                }
+                if (cfg.dof_mask & 8) != 0 {
+                    (roll, wx) =
+                        trap_clamp_dof(r0, wx0, ax_eff, cfg.dt, -0.70, 0.70, Some(&mut clamp_hits));
+                }
+                if (cfg.dof_mask & 16) != 0 {
+                    (pitch, wy) =
+                        trap_clamp_dof(p0, wy0, ay_eff, cfg.dt, -0.65, 0.65, Some(&mut clamp_hits));
+                }
+            }
+
+            cur_amp = cfg.w_amp_target * ramp;
+            cur_phase = cfg.omega_e * t_next;
+            if ![z_cg, vz, roll, wx, pitch, wy].into_iter().all(f64::is_finite) {
+                return Err(format!(
+                    "run_implicit_fsi produced non-finite kinematics at step {}",
+                    step + 1
+                ));
+            }
+
+            rows.push(SkImplicitFsiRow {
+                step: step + 1,
+                t_s: t_next,
+                heave_m: z_cg - z_cg0,
+                roll_deg: roll.to_degrees(),
+                pitch_deg: pitch.to_degrees(),
+                fx_n: fx,
+                fy_n: fy,
+                fz_n: fz,
+                mx_nm: mx,
+                my_nm: my,
+                mz_nm: mz,
+            });
+        }
+
+        let fsi_avg_iters = if fsi_steps > 0 {
+            (fsi_total_iters as f64) / (fsi_steps as f64)
+        } else {
+            1.0
+        };
+        Ok(SkImplicitFsiTrace {
+            rows,
+            clamp_hits,
+            fsi_avg_iters,
+            fsi_max_resid,
+            fsi_unconverged,
+        })
+    }
 }

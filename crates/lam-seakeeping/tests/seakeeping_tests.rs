@@ -771,3 +771,213 @@ fn multifidelity_sponge_taper_velocity_cap_and_edge_guards() {
     assert_eq!(ittc57_friction_drag(0.0, 3.0, 1.39, 1000.0, 1.004e-6), (0.0, 0.0));
     assert!(ittc57_friction_drag(1.0, 3.0, 1.39, 1000.0, 0.0).0.is_nan());
 }
+
+#[test]
+fn stretched_fsi_runner_parity_and_validation() {
+    use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
+    use lam_rt::{Backend, Runtime};
+    use lam_seakeeping::{
+        SkImplicitFsiConfig, SkSCell, SkSea, SkStretchedFsiRunner, euler_zyx_to_quat,
+        make_sk_scell, pack_sk_cfg_full, pack_sk_dims, seakeeping_gen as sk, shift_brick_origin,
+    };
+
+    // 1. shift_brick_origin & euler_zyx_to_quat
+    let brick = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [2, 2, 2],
+            origin: [1.0, 0.0, -0.2],
+            spacing: [0.5, 0.5, 0.5],
+            block_size: 2,
+            block_dims: [1, 1, 1],
+            active_blocks: 0,
+            sym_axis: 1,
+            sym_value: 0.0,
+            band: 1.0,
+            coarse: SdfCoarseMeta {
+                dims: [2, 2, 2],
+                origin: [0.5, 0.0, -0.5],
+                spacing: [1.0, 1.0, 1.0],
+            },
+        },
+        slots: vec![-1],
+        pool: vec![1.0; 64],
+        coarse: vec![1.0; 64],
+    };
+    let shifted = shift_brick_origin(&brick, -0.5, 0.0, 0.1);
+    assert!((shifted.meta.origin[0] - 0.5).abs() < 1e-12);
+    assert!((shifted.meta.coarse.origin[2] - (-0.4)).abs() < 1e-12);
+    let q = euler_zyx_to_quat(0.0, 0.2, 0.0);
+    assert!((q[0] - 0.1_f64.cos()).abs() < 1e-12 && (q[2] - 0.1_f64.sin()).abs() < 1e-12);
+
+    // 2. Bit-for-bit parity of SkStretchedFsiRunner (sk0 + step_fluid_n) vs direct SeakeepingKernels
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let dims = [8usize, 4, 6];
+    let n = dims[0] * dims[1] * dims[2];
+    let mut cells = Vec::with_capacity(n);
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let wall = iy == 0 || iy == dims[1] - 1 || iz == 0;
+                let top = iz == dims[2] - 1;
+                let bc = if top { -2.0 } else if wall { -1.25 } else { 0.0 };
+                let fl = if bc > -1.125 { 1.0 } else { 0.0 };
+                let z = ((iz as f32) - 2.5) * 0.1;
+                let alpha = (0.5 - z / 0.1).clamp(0.0, 1.0) * fl;
+                cells.push(make_sk_scell(
+                    alpha,
+                    1e-5 * fl,
+                    bc,
+                    [(ix as f32) * 0.1, (iy as f32) * 0.1, z],
+                    [if fl > 0.0 || bc < -1.75 { 0.5 } else { 0.0 }, 0.0, 0.0],
+                    [0.1, 0.1, 0.1],
+                ));
+            }
+        }
+    }
+    let sk_cfg = pack_sk_cfg_full(
+        0.002,
+        0.1,
+        0.5,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.3,
+        [1.0, 0.2, 0.1, 0.1, 0.0],
+        0.085,
+        [0.0; 3],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let mut runner = SkStretchedFsiRunner::new(&rt, &shifted, dims, 0.0).expect("runner");
+    let mut g_pp = rt.buffer_from_slice(&cells).unwrap();
+    let mut kw_pp = rt.alloc_zeroed::<sk::Complex>(n).unwrap();
+    runner.slice_hull(&mut g_pp, sk_cfg).unwrap();
+    runner
+        .step_fluid_n(&mut g_pp, &mut kw_pp, sk_cfg, SkSea::default(), 2)
+        .unwrap();
+
+    // Reference direct kernel calls
+    let k = sk::SeakeepingKernels::new(&rt).unwrap();
+    let pool = rt.buffer_from_slice(&shifted.pool).unwrap();
+    let slots = rt.buffer_from_slice(&shifted.slots).unwrap();
+    let coarse = rt.buffer_from_slice(&shifted.coarse).unwrap();
+    let bdims = sk::SdfTwoLevelDims {
+        nx: 2, ny: 2, nz: 2, blockSize: 2, bdx: 1, bdy: 1, bdz: 1, cnx: 2, cny: 2, cnz: 2, symAxis: 1,
+    };
+    let bgeom = sk::SdfTwoLevelGeom_lay_F32 {
+        fineOrigin: sk::Vec3 { x: 0.5, y: 0.0, z: -0.1 },
+        fineSpacing: sk::Vec3 { x: 0.5, y: 0.5, z: 0.5 },
+        coarseOrigin: sk::Vec3 { x: 0.0, y: 0.0, z: -0.4 },
+        coarseSpacing: sk::Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+        symValue: 0.0,
+    };
+    let d_raw = pack_sk_dims(dims);
+    let g0 = rt.buffer_from_slice(&cells).unwrap();
+    let mut g_ref = k
+        .sk0_sdf_stretched_two_level_hull(&g0, &pool, &slots, &coarse, bdims, bgeom, 0.0, sk_cfg)
+        .unwrap();
+    let mut kw_ref = rt.alloc_zeroed::<sk::Complex>(n).unwrap();
+    let d1 = [dims[0].div_ceil(2), dims[1].div_ceil(2), dims[2].div_ceil(2)];
+    let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
+    let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
+    let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+    let s1 = rt.alloc_zeroed::<i32>((d1[0] * d1[1] * d1[2]).max(1)).unwrap();
+    let s2 = rt.alloc_zeroed::<i32>((d2[0] * d2[1] * d2[2]).max(1)).unwrap();
+    let s3 = rt.alloc_zeroed::<i32>((d3[0] * d3[1] * d3[2]).max(1)).unwrap();
+    let s4 = rt.alloc_zeroed::<i32>((d4[0] * d4[1] * d4[2]).max(1)).unwrap();
+    for _ in 0..2 {
+        (g_ref, kw_ref) = k
+            .sk2_stretched_mom_sst_hybrid_predict(&g_ref, &kw_ref, d_raw, sk_cfg, SkSea::default())
+            .unwrap();
+        g_ref = k.sk3_stretched_prgh_rhs_init(&g_ref, d_raw, sk_cfg, SkSea::default()).unwrap();
+        g_ref = k
+            .sk4_stretched_prgh_mg(&g_ref, d_raw, sk_cfg, SkSea::default(), &s1, &s2, &s3, &s4)
+            .unwrap();
+        g_ref = k.sk5_stretched_vof_vel_step(&g_ref, d_raw, sk_cfg, SkSea::default()).unwrap();
+    }
+    let a = g_pp.to_vec();
+    let b = g_ref.to_vec();
+    let a_bytes = unsafe {
+        std::slice::from_raw_parts(a.as_ptr() as *const u8, a.len() * std::mem::size_of::<SkSCell>())
+    };
+    let b_bytes = unsafe {
+        std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * std::mem::size_of::<SkSCell>())
+    };
+    assert_eq!(a_bytes, b_bytes, "SkStretchedFsiRunner bit-for-bit parity mismatch");
+    let w_pp = runner.eval_forces(&g_pp, sk_cfg).expect("runner eval_forces");
+    let w_ref = k
+        .sk6_stretched_forces_moments_hybrid(&g_ref, d_raw, sk_cfg)
+        .expect("ref sk6");
+    assert_eq!(w_pp._2._1.x.to_bits(), w_ref._2._1.x.to_bits());
+    assert_eq!(w_pp._2._1.z.to_bits(), w_ref._2._1.z.to_bits());
+    assert_eq!(w_pp._2._2.y.to_bits(), w_ref._2._2.y.to_bits());
+
+    // 3. Implicit FSI smoke (heave+pitch, roll-only, explicit fsi_iters=0) + error-path checks
+    let base_cfg = SkImplicitFsiConfig {
+        steps: 2,
+        dof_mask: 20,
+        dt: 0.002,
+        dx_ref: 0.1,
+        u_inf: 0.5,
+        w_amp_target: 0.0,
+        w_kx: 0.0,
+        w_ky: 0.0,
+        w_om0: 0.0,
+        omega_e: 0.0,
+        water_depth: 0.3,
+        hull_dims: [1.0, 0.2, 0.1, 0.1, 0.0],
+        eps_sdf: 0.085,
+        z_cg0: 0.0,
+        mass_full: 10.0,
+        i44_full: 1.0,
+        i55_full: 1.0,
+        fz_tare: 0.0,
+        my_tare: 0.0,
+        init_roll_rad: 0.0,
+        init_pitch_rad: 0.0,
+        init_yaw_rad: 0.0,
+        gamma_r: 1.0,
+        ramp_steps: 0,
+        free_step: Some(0),
+        fsi_iters: 2,
+    };
+    let trace = runner
+        .run_implicit_fsi(&cells, &base_cfg)
+        .expect("implicit FSI smoke");
+    assert_eq!(trace.rows.len(), 2);
+
+    let mut roll_cfg = base_cfg.clone();
+    roll_cfg.dof_mask = 8;
+    roll_cfg.init_roll_rad = -0.1;
+    let roll_tr = runner.run_implicit_fsi(&cells, &roll_cfg).expect("roll DOF smoke");
+    assert_eq!(roll_tr.rows.len(), 2);
+
+    let mut explicit_cfg = base_cfg.clone();
+    explicit_cfg.fsi_iters = 0;
+    explicit_cfg.gamma_r = 0.5;
+    let exp_tr = runner
+        .run_implicit_fsi(&cells, &explicit_cfg)
+        .expect("explicit FSI smoke");
+    assert_eq!(exp_tr.rows.len(), 2);
+
+    // Invalid runner / config inputs must error cleanly.
+    assert!(SkStretchedFsiRunner::new(&rt, &shifted, [0, 4, 6], 0.0).is_err());
+    assert!(SkStretchedFsiRunner::new(&rt, &shifted, dims, -0.1).is_err());
+    let mut bad_brick = shifted.clone();
+    bad_brick.slots.clear();
+    assert!(SkStretchedFsiRunner::new(&rt, &bad_brick, dims, 0.0).is_err());
+    let mut bad_dof = base_cfg.clone();
+    bad_dof.dof_mask = 1;
+    assert!(runner.run_implicit_fsi(&cells, &bad_dof).is_err());
+    let mut bad_gamma = base_cfg.clone();
+    bad_gamma.gamma_r = 0.0;
+    assert!(runner.run_implicit_fsi(&cells, &bad_gamma).is_err());
+    let mut bad_dt = base_cfg.clone();
+    bad_dt.dt = 0.0;
+    assert!(runner.run_implicit_fsi(&cells, &bad_dt).is_err());
+    assert!(runner.run_implicit_fsi(&cells[..n - 1], &base_cfg).is_err());
+}

@@ -13,8 +13,9 @@ pub use lam_gen_hull_roll_opt as hull_roll_opt_gen;
 pub use lam_gen_seakeeping as seakeeping_gen;
 pub use lam_gen_seakeeping_strip as seakeeping_strip_gen;
 pub use tank_common::{
-    SkCell, SkCfg, SkDims, SkSCell, SkSea, SkWrench8, make_sk_cell, make_sk_scell, pack_sk_cfg,
-    pack_sk_dims,
+    SkCell, SkCfg, SkDims, SkImplicitFsiConfig, SkImplicitFsiRow, SkImplicitFsiTrace, SkSCell,
+    SkSea, SkStretchedFsiRunner, SkWrench8, euler_zyx_to_quat, make_sk_cell, make_sk_scell,
+    pack_sk_cfg, pack_sk_cfg_full, pack_sk_dims, shift_brick_origin,
 };
 
 pub use roll_opt::{

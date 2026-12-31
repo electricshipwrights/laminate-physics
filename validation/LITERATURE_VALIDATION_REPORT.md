@@ -4,7 +4,7 @@
 
 Comprehensive live validation of all **7 Laminate hydrodynamic solvers** (`lam_hydro`, `lam_kochin`, `lam_rankine`, `lam_wave_ib`, `lam_hullwave` M6 Surface+WLS & VLM, `lam_interfoam` SA/LES, and `lam_seakeeping`) against the **28 primary empirical datasets** in [`validation/literature/CATALOG.md`](literature/CATALOG.md) (43 raw source archives preserved in [`validation/sources/`](sources/LICENSE_AUDIT.md)) and all **24 baked two-level SDF bricks** (`validation/bricks/`).
 
-Reproduced on Apple Silicon (C99 `-O3` + Metal GPU) via `lamx validate run lit_potential --bench-gpu` (formerly `scripts/validate_literature_suite.py`), [`scripts/validate_literature_viscous.py`](../scripts/validate_literature_viscous.py), and [`scripts/validate_literature_pass2.py`](../scripts/validate_literature_pass2.py).
+Reproduced on Apple Silicon (C99 `-O3` + Metal GPU) via `lamx validate run lit_potential --bench-gpu` (formerly `scripts/validate_literature_suite.py`), [`scripts/validate_literature_viscous.py`](../scripts/validate_literature_viscous.py), and `lamx validate run lit_pass2 --bench-gpu` (formerly `scripts/validate_literature_pass2.py`).
 
 ---
 
@@ -141,7 +141,7 @@ Section parameters derived directly from `wadlin_1955_naca1232.json` Table I (`t
 
 ---
 
-## Pass 2 Multi-Solver Validation (`scripts/validate_literature_pass2.py`)
+## Pass 2 Multi-Solver Validation (`lamx validate run lit_pass2`)
 
 Pass 2 expands coverage into **3D lifting wings & marine rudders** (`lam_hullwave` VLM), **twin-hull SWATH interference** (Glasgow SWATH 3 single-strut vs SWATH 1 tandem-strut), **6-DOF roll decay, SIMMAN 2008 static drift, and full-appendage direct-mesh seakeeping** (`ONRT 5613`), and **warped/stepped high-speed planing** (`DTMB Series 62 Model 4667-1` and watertight STL `USNA N15`).
 
