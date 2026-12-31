@@ -183,8 +183,8 @@
         "hw_fs_rhs_f64",
         "hw_wls_eval_f64"
       ],
-      "runner": "scripts/validate_mms_and_consistency.py",
-      "runner_args": ["--backend", "c"],
+      "runner": "crates/lam-validate/src/mms_consistency.rs",
+      "runner_args": ["validate", "run", "mms_consistency"],
       "scorecard_suite": "mms_consistency",
       "reference_type": "manufactured_solution",
       "reference_citation": "Oberkampf & Trucano (2002, SAND2002-0529 Section 3.4.3) MMS spatial/temporal order verification and BC/symmetry/domain-size/sub-cell shift consistency tests.",

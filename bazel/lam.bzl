@@ -860,6 +860,84 @@ lam_py_binary = rule(
     attrs = _LAM_PY_ATTRS,
 )
 
+def _lam_fixture_check_test_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    runner = ctx.executable._runner
+    direct_files = [
+        ctx.file._laminate_toml,
+        ctx.file._host_fingerprint,
+        ctx.executable._python3,
+        runner,
+    ] + ctx.files.data
+    body = [
+        'export PYTHON3_BIN="$WS/{py}"'.format(py = ctx.executable._python3.short_path),
+        'export LAMINATE_CACHE_DIR="${TEST_TMPDIR:-${TMPDIR:-/tmp}}/lam_cache"',
+        'export PYTHONDONTWRITEBYTECODE=1',
+    ]
+    if ctx.attr.needs_lam:
+        lam_bin = ctx.executable._lam
+        direct_files.append(lam_bin)
+        body.append('export LAM_BIN="$WS/{lam}"'.format(lam = lam_bin.short_path))
+    else:
+        body.append('export LAM_BIN=""')
+
+    extra_args = " ".join([_shell_quote(a) for a in ctx.attr.tool_args])
+    cmd = 'exec "$WS/{runner}"'.format(runner = runner.short_path)
+    if extra_args:
+        cmd += " " + extra_args
+    cmd += ' "$@"'
+    body.append(cmd)
+
+    _write_runfiles_launcher(ctx, exe, body)
+
+    runfiles_depset = depset(
+        direct = direct_files,
+        transitive = [_collect_lam_srcs(ctx.attr.lam_deps)],
+    )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
+    )
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = runfiles,
+    )]
+
+lam_fixture_check_test = rule(
+    implementation = _lam_fixture_check_test_impl,
+    test = True,
+    attrs = {
+        "tool_args": attr.string_list(default = []),
+        "data": attr.label_list(allow_files = True),
+        "lam_deps": attr.label_list(providers = [LamLibraryInfo]),
+        "needs_lam": attr.bool(default = True),
+        "_runner": attr.label(
+            default = Label("//crates/lam-devtools:check_fixtures"),
+            executable = True,
+            cfg = "target",
+        ),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
 # ---------------------------------------------------------------------------
 # 6. High-level macro: lam_corpus
 # ---------------------------------------------------------------------------

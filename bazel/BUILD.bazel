@@ -58,6 +58,7 @@ filegroup(
     name = "verification_coverage_data",
     srcs = [
         "//:.github/workflows/ci.yml",
+        "//crates/lam-hydro:hydro_tests_srcs",
         "//crates/lam-render:render_srcs",
         "//crates/lam-validate:validate_srcs",
         "//stdlib:build_sync_srcs",

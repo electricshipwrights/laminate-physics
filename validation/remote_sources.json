@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Checksum-verified upstream manifest for open hydrodynamic validation archives fetched directly from canonical public repositories (4TU.ResearchData, Mendeley Data, Zenodo, University of Edinburgh DataShare, University of Southampton ePrints, US DOE MHKDR, Internet Archive IIHR, GitLab LHEEA). Small open-licensed tabular archives (`archive_in_repo: true`) are committed under `validation/sources/`; oversized (>50 MB) archives and PDFs remain external and are fetched on demand via `scripts/fetch_remote_sources.py`.",
+  "description": "Checksum-verified upstream manifest for open hydrodynamic validation archives fetched directly from canonical public repositories (4TU.ResearchData, Mendeley Data, Zenodo, University of Edinburgh DataShare, University of Southampton ePrints, US DOE MHKDR, Internet Archive IIHR, GitLab LHEEA). Small open-licensed tabular archives (`archive_in_repo: true`) are committed under `validation/sources/`; oversized (>50 MB) archives and PDFs remain external and are fetched on demand via `bazel run //crates/lam-devtools:fetch_remote_sources`.",
   "datasets": {
     "dsyhs_raw": {
       "title": "Delft Systematic Yacht Hull Series (DSYHS) — Added Resistance in Waves (RAW) Coefficients",

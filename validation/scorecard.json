@@ -4940,7 +4940,7 @@
     "status": "ok",
     "wall_s": 4.3
    },
-   "script": "scripts/validate_self_propulsion.py",
+   "script": "lamx validate run self_propulsion",
    "solver": "prop",
    "status_lines": {
     "fail": 0,
@@ -5564,7 +5564,7 @@
     "status": "ok",
     "wall_s": 11.2
    },
-   "script": "scripts/validate_seakeeping_strip.py",
+   "script": "lamx validate run strip",
    "solver": "strip",
    "status_lines": {
     "fail": 0,
@@ -5629,7 +5629,7 @@
     "status": "ok",
     "wall_s": 2.5
    },
-   "script": "scripts/validate_prop_cad_and_sdf_bake.py",
+   "script": "lamx validate run prop_cad",
    "solver": "geometry",
    "status_lines": {
     "fail": 0,
@@ -13981,7 +13981,7 @@
     "status": "ok",
     "wall_s": 73.3
    },
-   "script": "scripts/validate_mms_and_consistency.py",
+   "script": "lamx validate run mms_consistency",
    "solver": "multi",
    "status_lines": {
     "fail": 0,

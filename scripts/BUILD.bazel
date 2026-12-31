@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
+load("//bazel:lam.bzl", "lam_fixture_check_test", "lam_py_binary", "lam_py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -29,22 +29,6 @@ lam_py_test(
     script = "test_seakeeping_fsi_quadrature.py",
     data = [":all_scripts"],
     size = "small",
-)
-
-lam_py_test(
-    name = "test_hydro_p1_9",
-    script = "test_hydro_p1_9.py",
-    data = [":all_scripts"],
-    lam_deps = ["//lam_hydro:hydrostatics_lib"],
-    prebuilt = [
-        "//lam_hydro:hydro_mesh_eval_f64",
-        "//lam_hydro:hydro_mesh_eq_1dof_f64",
-        "//lam_hydro:hydro_mesh_eq_2dof_f64",
-        "//lam_hydro:hydro_mesh_gz_curve_f64",
-        "//lam_hydro:hydro_mesh_stability_f64",
-    ],
-    size = "medium",
-    tags = ["focused", "c99"],
 )
 
 lam_py_test(
@@ -103,7 +87,6 @@ lam_py_test(
         ":all_scripts",
         "//lam_cad:problems_hull_cad.json",
         "//validation:literature",
-        "//validation:remote_manifest_and_sources",
     ],
     needs_lam = False,
     size = "small",
@@ -164,10 +147,9 @@ _FIXTURE_CHECKS = [
 ]
 
 [
-    lam_py_test(
+    lam_fixture_check_test(
         name = "check_fixture_" + slug,
-        script = "check_fixtures.py",
-        script_args = ["--only", fix_rel],
+        tool_args = ["--only", fix_rel],
         data = [":all_scripts"] + data_labels,
         lam_deps = lam_deps,
         needs_lam = needs_lam,
@@ -178,14 +160,12 @@ _FIXTURE_CHECKS = [
     for slug, fix_rel, data_labels, lam_deps, needs_lam, size, timeout in _FIXTURE_CHECKS
 ]
 
-lam_py_test(
+lam_fixture_check_test(
     name = "check_fixtures_registry_test",
-    script = "check_fixtures.py",
-    script_args = [
+    tool_args = [
         "--verify-registered",
         ",".join([fix_rel for _, fix_rel, _, _, _, _, _ in _FIXTURE_CHECKS]),
     ],
-    data = [":all_scripts"],
     needs_lam = False,
     size = "small",
     tags = ["fast", "fixtures"],

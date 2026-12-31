@@ -11,12 +11,10 @@ Focused verification suite for:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
 import sys
-import tempfile
 import unittest
 
 import numpy as np
@@ -27,7 +25,6 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import roll_damping as rd  # noqa: E402
 import irregular_sea as isea  # noqa: E402
 from bake_cad_bricks import check_mesh_manifold, to_body_frame  # noqa: E402
-import fetch_remote_sources as frs  # noqa: E402
 import gen_hull_roll_opt as ghro  # noqa: E402
 
 
@@ -538,30 +535,8 @@ class TestRollDampingAndClosure(unittest.TestCase):
         r_weld = check_mesh_manifold(box_jitter, z_wl=0.0, weld_tol=2e-6)
         self.assertTrue(r_weld["is_watertight_manifold"])
 
-    def test_fetch_remote_sources_hardening_and_hull_roll_opt_scale_invariance(self):
-        # 1. Path traversal & URL scheme guards in fetch_remote_sources.py
-        with self.assertRaises(ValueError):
-            frs.safe_resolve_under("/tmp/root", "../escape.bin")
-        with self.assertRaises(ValueError):
-            frs.safe_resolve_under("/tmp/root", "/etc/passwd")
-        with self.assertRaises(ValueError):
-            frs.validate_https_url("http://example.com/a.zip")
-        with self.assertRaises(ValueError):
-            frs.validate_https_url("file:///etc/passwd")
-        self.assertEqual(frs.validate_https_url("https://zenodo.org/records/1"), "https://zenodo.org/records/1")
-
-        with tempfile.TemporaryDirectory() as td:
-            p = os.path.join(td, "sample.bin")
-            payload = b"laminate-physics-test-bytes"
-            with open(p, "wb") as fh:
-                fh.write(payload)
-            digest_upper = hashlib.sha256(payload).hexdigest().upper()
-            ok, _ = frs.verify_entry(p, {"size": len(payload), "sha256": digest_upper})
-            self.assertTrue(ok)
-            ok_sz_bad, _ = frs.verify_entry(p, {"size": len(payload) + 1})
-            self.assertFalse(ok_sz_bad)
-
-        # 2. Scale invariance & x-target sensitivity in gen_hull_roll_opt.eval_hull_vbs_roll_hydro_py
+    def test_hull_roll_opt_scale_invariance(self):
+        # Scale invariance & x-target sensitivity in gen_hull_roll_opt.eval_hull_vbs_roll_hydro_py
         prob = ghro.build_variational_hull_problem()
         phys1 = (((1000.0, 1.0e-3), (0.0, 0.85)), ((0.0, 0.05), ((0.035, 1.20), (math.radians(10.0), 0.36))))
         ((v1, s1), ((bmt1, _), ((_, _), (z1, _)))) = ghro.eval_hull_vbs_roll_hydro_py(prob, prob["targets"], phys1)
@@ -585,20 +560,8 @@ class TestRollDampingAndClosure(unittest.TestCase):
         ((vx, _), _) = ghro.eval_hull_vbs_roll_hydro_py(prob, tx, phys1)
         self.assertGreater(vx, v1)
 
-    def test_new_validation_datasets_and_remote_manifest(self):
-        # 1. Verify all repo-archived entries in validation/remote_sources.json match SHA-256
-        manifest_path = os.path.join(ROOT, "validation", "remote_sources.json")
-        with open(manifest_path, encoding="utf-8") as fh:
-            manifest = json.load(fh)
-        repo_entries = {k: v for k, v in manifest["datasets"].items() if v.get("archive_in_repo")}
-        self.assertGreaterEqual(len(repo_entries), 3)
-        for name, entry in repo_entries.items():
-            repo_dir = os.path.join(ROOT, entry["repo_dir"])
-            for fspec in entry["files"]:
-                abspath = os.path.join(repo_dir, fspec["name"])
-                ok, msg = frs.verify_entry(abspath, fspec)
-                self.assertTrue(ok, f"Repo archive verification failed for {name}/{fspec['name']}: {msg}")
-
+    def test_new_validation_datasets(self):
+        # Note: remote_sources.json SHA-256 verification now lives in crates/lam-devtools/tests/devtools_tests.rs
         lit_dir = os.path.join(ROOT, "validation", "literature")
 
         # 2. Hulme (1982) hemisphere

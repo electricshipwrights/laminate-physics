@@ -72,7 +72,7 @@ bazel test --config=focused //...
 # HullWave @grad / VLM / VLM @grad / Wadlin EFD, and CAD foiling co-design STEP)
 bazel test --config=validation //...
 
-# Fixture generator reproducibility (`scripts/check_fixtures.py`)
+# Fixture generator reproducibility (`//crates/lam-devtools:check_fixtures`)
 bazel test --config=fixtures //...
 
 # Everything GitHub Actions CI runs (excludes macOS-only Metal and local-only `hullwave_grad_td_grad_test`)
@@ -83,7 +83,7 @@ bazel test --config=ci-fast //...
 
 # Single package (only tests affected targets in that solver)
 bazel test //lam_hydro/...
-bazel test //lam_hydro:hydrostatics_c_test //scripts:test_hydro_p1_9
+bazel test //lam_hydro:hydrostatics_c_test //crates/lam-hydro:hydro_p1_9_test
 ```
 
 ## Rust Workspace (`lamx`) & Lam Studio `.lamp` Plugins
