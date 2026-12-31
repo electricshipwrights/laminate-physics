@@ -1048,18 +1048,8 @@ HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_pr
 
 
 def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
-    b = dict(brick)
-    b["fine_origin"] = (
-        float(brick["fine_origin"][0]) - lcg_m,
-        float(brick["fine_origin"][1]),
-        float(brick["fine_origin"][2]) - vcg_m,
-    )
-    b["coarse_origin"] = (
-        float(brick["coarse_origin"][0]) - lcg_m,
-        float(brick["coarse_origin"][1]),
-        float(brick["coarse_origin"][2]) - vcg_m,
-    )
-    return b
+    from sdf_brick_py import shift_brick_origin
+    return shift_brick_origin(brick, -lcg_m, 0.0, -vcg_m)
 
 
 def _make_hb_seakeeping_metal_src(

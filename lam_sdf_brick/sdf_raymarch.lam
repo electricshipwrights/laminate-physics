@@ -104,12 +104,6 @@ def cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, j
   (eye, rd)
 }
 
-// Backward-compatible unjittered camera ray helper.
-def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
-  val (fwd, (right, camUp)) = cameraBasis(eye, lookAt, upHint)
-  cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, 0.5, 0.5)
-}
-
 // Camera-relative 3-point studio light rig `(lKey, (lFill, lRim))`.
 def studioLights(fwd, right, upHint) = {
   val up = v3Norm(upHint)
@@ -959,13 +953,4 @@ def rmDdaAdvance(vs, ro, rd, boxMin, dx, epsSdf, sliceN, sliceOffset, cCtr, phiC
       (nIjk, (nTstate, (false, (0.0, (true, nfN)))))
     }
   }
-}
-
-// Safe reciprocal spacing for optional craft component bricks (returns 0 for inactive components).
-def rmSafeInvSpacing(active, sp) = {
-  Vec3(
-    select(active, 1.0 / select(active, sp.x, 1.0), 0.0),
-    select(active, 1.0 / select(active, sp.y, 1.0), 0.0),
-    select(active, 1.0 / select(active, sp.z, 1.0), 0.0),
-  )
 }

@@ -135,24 +135,13 @@ case class HwVlmForceOut[T: Float](
 // 0. Pure Value Helpers (Stratified: Zero `Buf` Arguments)
 // ============================================================================
 
-def hwVlmClampI32(v: I32, lo: I32, hi: I32): I32 = {
-  if (v < lo) { lo } else if (v > hi) { hi } else { v }
-}
-
 // Exact non-negative integer decode for `0 <= v < 4096` (used for `reduce2d` neighbor index lookup).
 def hwVlmRoundI32(v: F64): I32 = {
   (v + 0.5).floorI32
 }
 
 // World-from-body rotation matrix `R` matching `sdf_brick.lam` and `hullwave_surface.lay`.
-def hwVlmBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = {
-  val rT = quat.toRotTranspose
-  Mat3(
-    Vec3(rT.r0.x, rT.r1.x, rT.r2.x),
-    Vec3(rT.r0.y, rT.r1.y, rT.r2.y),
-    Vec3(rT.r0.z, rT.r1.z, rT.r2.z),
-  )
-}
+def hwVlmBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = hwBodyToWorldRot(quat)
 
 // Precompute Biot-Savart constants for directed segment `a -> b` with net circulation `g`.
 def hwVlmPrepEdge[T: Float](
@@ -1144,26 +1133,64 @@ def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
 //    cells where `act == 0` and `phiR == 0`).
 // ============================================================================
 
-def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
-  pts:    Buf[Vec3[T], NP],
-  phiR:   Buf[T, N],
-  phiTop: Buf[T, NF],
-  useTop: I32,
-  eta:    Buf[T, NF],
-  x:      Buf[T, NX],
-  y:      Buf[T, NY],
-  sig:    Buf[T, NZ],
-  h:      T,
-  dims:   (I32, I32, I32),
-): Buf[Vec3[T], NP] = {
+// Pure-value sigma-chain trilinear potential gradient inside enclosing cell (zero `Buf` args).
+def hwVlmTrilinSigmaGradVal[T: Float](
+  f000: T, f100: T, f010: T, f110: T,
+  f001: T, f101: T, f011: T, f111: T,
+  tx: T, ty: T, tz: T,
+  dx: T, dy: T, ds: T,
+  etaX: T, etaY: T, dCol: T, sigP: T,
+): Vec3[T] = {
+  val oneT: T = 1.0
+  val omx = oneT - tx
+  val omy = oneT - ty
+  val omz = oneT - tz
+  val dPhiDxS = (
+    omy * omz * (f100 - f000) +
+    ty  * omz * (f110 - f010) +
+    omy * tz  * (f101 - f001) +
+    ty  * tz  * (f111 - f011)
+  ) / dx
+  val dPhiDyS = (
+    omx * omz * (f010 - f000) +
+    tx  * omz * (f110 - f100) +
+    omx * tz  * (f011 - f001) +
+    tx  * tz  * (f111 - f101)
+  ) / dy
+  val dPhiDs = (
+    omx * omy * (f001 - f000) +
+    tx  * omy * (f101 - f100) +
+    omx * ty  * (f011 - f010) +
+    tx  * ty  * (f111 - f110)
+  ) / ds
+  val uz = dPhiDs / dCol
+  val sp1 = sigP + oneT
+  Vec3(dPhiDxS - sp1 * etaX * uz, dPhiDyS - sp1 * etaY * uz, uz)
+}
+
+case class HwVlmSigmaLoc[T: Float](
+  ix: I32, iy: I32, iz: I32,
+  tx: T, ty: T, tz: T,
+  dx: T, dy: T, ds: T,
+  etaX: T, etaY: T, dCol: T, sigP: T,
+)
+
+// Lazy View locating every query point in `(x, y, sig)` + bilinear `eta` / `(etaX, etaY)` (fuses zero-DRAM).
+def hwVlmLocateSigmaView[T: Float, NP, NX, NY, NZ, NF](
+  pts:  Buf[Vec3[T], NP],
+  eta:  Buf[T, NF],
+  x:    Buf[T, NX],
+  y:    Buf[T, NY],
+  sig:  Buf[T, NZ],
+  h:    T,
+  dims: (I32, I32, I32),
+): View[HwVlmSigmaLoc[T], NP] = {
   val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val hiX = nx - 1
   val hiY = ny - 1
   val hiZ = nz - 1
   val zeroT: T = 0.0
   val oneT: T = 1.0
-
   pts.view.map { p =>
     val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
       val (lo, hi) = st
@@ -1179,8 +1206,8 @@ def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
         if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
       } else { st }
     }
-    val ix = hwVlmClampI32(loX, 0, nx - 2)
-    val iy = hwVlmClampI32(loY, 0, ny - 2)
+    val ix = hwClampI32(loX, 0, nx - 2)
+    val iy = hwClampI32(loY, 0, ny - 2)
     val dx = (x(ix + 1) - x(ix)).max(1.0e-12)
     val dy = (y(iy + 1) - y(iy)).max(1.0e-12)
     val tx = ((p.x - x(ix)) / dx).clamp(zeroT, oneT)
@@ -1209,51 +1236,48 @@ def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
         if (sig(mid) <= sigP) { (mid, hi) } else { (lo, mid) }
       } else { st }
     }
-    val iz = hwVlmClampI32(loZ, 0, nz - 2)
+    val iz = hwClampI32(loZ, 0, nz - 2)
     val ds = (sig(iz + 1) - sig(iz)).max(1.0e-12)
     val tz = ((sigP - sig(iz)) / ds).clamp(zeroT, oneT)
+    HwVlmSigmaLoc(ix, iy, iz, tx, ty, tz, dx, dy, ds, etaX, etaY, dCol, sigP)
+  }
+}
 
+def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
+  pts:    Buf[Vec3[T], NP],
+  phiR:   Buf[T, N],
+  phiTop: Buf[T, NF],
+  useTop: I32,
+  eta:    Buf[T, NF],
+  x:      Buf[T, NX],
+  y:      Buf[T, NY],
+  sig:    Buf[T, NZ],
+  h:      T,
+  dims:   (I32, I32, I32),
+): Buf[Vec3[T], NP] = {
+  val (_, ny, nz) = dims
+  val nyz = ny * nz
+  val hiZ = nz - 1
+
+  hwVlmLocateSigmaView(pts, eta, x, y, sig, h, dims).map { loc =>
+    val ix = loc.ix; val iy = loc.iy; val iz = loc.iz
+    val ij00 = ix * ny + iy
+    val ij10 = (ix + 1) * ny + iy
+    val ij01 = ix * ny + (iy + 1)
+    val ij11 = (ix + 1) * ny + (iy + 1)
     val c00 = ix * nyz + iy * nz
     val c10 = (ix + 1) * nyz + iy * nz
     val c01 = ix * nyz + (iy + 1) * nz
     val c11 = (ix + 1) * nyz + (iy + 1) * nz
-    val f000 = phiR(c00 + iz)
-    val f100 = phiR(c10 + iz)
-    val f010 = phiR(c01 + iz)
-    val f110 = phiR(c11 + iz)
     val topHi = (iz + 1 == hiZ) && (useTop != 0)
-    val f001 = if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) }
-    val f101 = if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) }
-    val f011 = if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) }
-    val f111 = if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) }
-
-    val omx = oneT - tx
-    val omy = oneT - ty
-    val omz = oneT - tz
-    val dPhiDxS = (
-      omy * omz * (f100 - f000) +
-      ty  * omz * (f110 - f010) +
-      omy * tz  * (f101 - f001) +
-      ty  * tz  * (f111 - f011)
-    ) / dx
-    val dPhiDyS = (
-      omx * omz * (f010 - f000) +
-      tx  * omz * (f110 - f100) +
-      omx * tz  * (f011 - f001) +
-      tx  * tz  * (f111 - f101)
-    ) / dy
-    val dPhiDs = (
-      omx * omy * (f001 - f000) +
-      tx  * omy * (f101 - f100) +
-      omx * ty  * (f011 - f010) +
-      tx  * ty  * (f111 - f110)
-    ) / ds
-
-    val uz = dPhiDs / dCol
-    val sp1 = sigP + oneT
-    val ux = dPhiDxS - sp1 * etaX * uz
-    val uy = dPhiDyS - sp1 * etaY * uz
-    Vec3(ux, uy, uz)
+    hwVlmTrilinSigmaGradVal(
+      phiR(c00 + iz), phiR(c10 + iz), phiR(c01 + iz), phiR(c11 + iz),
+      if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) },
+      if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) },
+      if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) },
+      if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) },
+      loc.tx, loc.ty, loc.tz, loc.dx, loc.dy, loc.ds, loc.etaX, loc.etaY, loc.dCol, loc.sigP,
+    )
   }.toBuf
 }
 
@@ -1328,58 +1352,15 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
   val hiX = nx - 1
   val hiY = ny - 1
   val hiZ = nz - 1
-  val zeroT: T = 0.0
-  val oneT: T = 1.0
 
-  pts.view.map { p =>
-    val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
-      val (lo, hi) = st
-      if (hi - lo > 1) {
-        val mid = (lo + hi) / 2
-        if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
-      } else { st }
-    }
-    val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
-      val (lo, hi) = st
-      if (hi - lo > 1) {
-        val mid = (lo + hi) / 2
-        if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
-      } else { st }
-    }
-    val ix = hwVlmClampI32(loX, 0, nx - 2)
-    val iy = hwVlmClampI32(loY, 0, ny - 2)
-    val dx = (x(ix + 1) - x(ix)).max(1.0e-12)
-    val dy = (y(iy + 1) - y(iy)).max(1.0e-12)
-    val tx = ((p.x - x(ix)) / dx).clamp(zeroT, oneT)
-    val ty = ((p.y - y(iy)) / dy).clamp(zeroT, oneT)
-
+  View.map(pts, hwVlmLocateSigmaView(pts, eta, x, y, sig, h, dims)) { (p, loc) =>
+    val ix = loc.ix; val iy = loc.iy; val iz = loc.iz
+    val dx = loc.dx; val dy = loc.dy; val ds = loc.ds
+    val dCol = loc.dCol
     val ij00 = ix * ny + iy
     val ij10 = (ix + 1) * ny + iy
     val ij01 = ix * ny + (iy + 1)
     val ij11 = (ix + 1) * ny + (iy + 1)
-    val e00 = eta(ij00)
-    val e10 = eta(ij10)
-    val e01 = eta(ij01)
-    val e11 = eta(ij11)
-    val ex0 = e00 + tx * (e10 - e00)
-    val ex1 = e01 + tx * (e11 - e01)
-    val etaP = ex0 + ty * (ex1 - ex0)
-    val etaX = ((oneT - ty) * (e10 - e00) + ty * (e11 - e01)) / dx
-    val etaY = ((oneT - tx) * (e01 - e00) + tx * (e11 - e10)) / dy
-
-    val dCol = (etaP + h).max(1.0e-6)
-    val sigP = ((p.z + h) / dCol - oneT).clamp(sig(0), sig(hiZ))
-    val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
-      val (lo, hi) = st
-      if (hi - lo > 1) {
-        val mid = (lo + hi) / 2
-        if (sig(mid) <= sigP) { (mid, hi) } else { (lo, mid) }
-      } else { st }
-    }
-    val iz = hwVlmClampI32(loZ, 0, nz - 2)
-    val ds = (sig(iz + 1) - sig(iz)).max(1.0e-12)
-    val tz = ((sigP - sig(iz)) / ds).clamp(zeroT, oneT)
-
     val c00 = ix * nyz + iy * nz
     val c10 = (ix + 1) * nyz + iy * nz
     val c01 = ix * nyz + (iy + 1) * nz
@@ -1397,42 +1378,14 @@ def hwVlmInterpGridVelCutCore[T: Float, NP, N, NX, NY, NZ, NF](
     val allOk = ok000 && ok100 && ok010 && ok110 && ok001 && ok101 && ok011 && ok111
 
     if (allOk) {
-      val f000 = phiR(c00 + iz)
-      val f100 = phiR(c10 + iz)
-      val f010 = phiR(c01 + iz)
-      val f110 = phiR(c11 + iz)
-      val f001 = if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) }
-      val f101 = if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) }
-      val f011 = if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) }
-      val f111 = if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) }
-
-      val omx = oneT - tx
-      val omy = oneT - ty
-      val omz = oneT - tz
-      val dPhiDxS = (
-        omy * omz * (f100 - f000) +
-        ty  * omz * (f110 - f010) +
-        omy * tz  * (f101 - f001) +
-        ty  * tz  * (f111 - f011)
-      ) / dx
-      val dPhiDyS = (
-        omx * omz * (f010 - f000) +
-        tx  * omz * (f110 - f100) +
-        omx * tz  * (f011 - f001) +
-        tx  * tz  * (f111 - f101)
-      ) / dy
-      val dPhiDs = (
-        omx * omy * (f001 - f000) +
-        tx  * omy * (f101 - f100) +
-        omx * ty  * (f011 - f010) +
-        tx  * ty  * (f111 - f110)
-      ) / ds
-
-      val uz = dPhiDs / dCol
-      val sp1 = sigP + oneT
-      val ux = dPhiDxS - sp1 * etaX * uz
-      val uy = dPhiDyS - sp1 * etaY * uz
-      Vec3(ux.toF64, uy.toF64, uz.toF64)
+      hwVlmTrilinSigmaGradVal(
+        phiR(c00 + iz), phiR(c10 + iz), phiR(c01 + iz), phiR(c11 + iz),
+        if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) },
+        if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) },
+        if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) },
+        if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) },
+        loc.tx, loc.ty, loc.tz, dx, dy, ds, loc.etaX, loc.etaY, dCol, loc.sigP,
+      ).toF64
     } else {
       // Cell-centered 4x4x4 neighborhood [ix-1..ix+2] x [iy-1..iy+2] x [iz-1..iz+2]:
       // guarantees >= 2 active fluid planes along every axis even against thick planar

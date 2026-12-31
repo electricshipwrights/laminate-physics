@@ -40,34 +40,11 @@ NS_ROOT = os.path.abspath(os.path.join(ROOT, "..", "network-surface"))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
+from lam_sim import Vec3F64, _clang_cmd, compile_c_so, enc_i32, enc_pair, enc_v3
 from export_propeller_cad_and_verify import write_binary_stl_and_audit
 
 
-def _clang_cmd() -> list[str]:
-    if sys.platform == "darwin":
-        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-        return ["/Library/Developer/CommandLineTools/usr/bin/clang", "-isysroot", sdk]
-    return ["clang"]
-
-
-def enc_i32(n: int) -> dict:
-    return {"int": int(n)}
-
-
-def enc_pair(xs: list) -> dict:
-    acc = xs[-1]
-    for x in reversed(xs[:-1]):
-        acc = {"pair": [x, acc]}
-    return acc
-
-
-def enc_v3(v) -> dict:
-    return enc_pair([float(v[0]), float(v[1]), float(v[2])])
-
-
 # ---- C99 ctypes structs matching `lam_cad/hull_cad.lay` ----
-class Vec3F64(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
 
 
 class Vec3F32C(ctypes.Structure):
@@ -129,16 +106,6 @@ class VbsSdfBakeParamsC(ctypes.Structure):
         ("capTransom", ctypes.c_int32),
         ("capBow", ctypes.c_int32),
     ]
-
-
-def compile_c_so(lam_bin: str, corpus: str, entry: str, work_dir: str) -> ctypes.CDLL:
-    ed = os.path.join(work_dir, entry.replace(".", "_"))
-    os.makedirs(ed, exist_ok=True)
-    subprocess.run([lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", ed], check=True, capture_output=True, text=True)
-    so_ext = ".dylib" if sys.platform == "darwin" else ".so"
-    so_path = os.path.join(ed, f"lib{entry.replace('.', '_')}{so_ext}")
-    subprocess.run([*_clang_cmd(), "-O3", "-ffp-contract=off", "-shared", "-fPIC", os.path.join(ed, "kernel.c"), "-o", so_path, "-lm"], check=True)
-    return ctypes.CDLL(so_path)
 
 
 def non_empty_spans(knots: np.ndarray, degree: int = 3) -> np.ndarray:

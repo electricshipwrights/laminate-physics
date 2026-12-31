@@ -984,6 +984,7 @@ pub struct SdfBrickMeta {
     pub spacing: [f64; 3],
     pub block_size: usize,
     pub block_dims: [usize; 3],
+    #[serde(alias = "activeBlockCount")]
     pub active_blocks: usize,
     pub sym_axis: i32,
     pub sym_value: f64,

@@ -43,26 +43,20 @@ from typing import Any
 
 import numpy as np
 
-_trapz = getattr(np, "trapezoid", np.trapz)
+_trapz = getattr(np, "trapezoid", None) or np.trapz
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
+from lam_sim import _clang_cmd, compile_c_so as _compile_c_so_corpus, enc_struct  # noqa: E402
 import run_seakeeping_waves as rsw  # noqa: E402
 
 CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping_strip.lay")
 PROBLEMS_OUT = os.path.join(ROOT, "lam_seakeeping", "problems_strip.json")
 RESULTS_OUT = os.path.join(ROOT, "validation", "results", "seakeeping_strip_validation.json")
 SVG_OUT = os.path.join(ROOT, "docs", "seakeeping_strip_validation.svg")
-
-
-def _clang_cmd() -> list[str]:
-    if sys.platform == "darwin":
-        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-        return ["/Library/Developer/CommandLineTools/usr/bin/clang", "-isysroot", sdk]
-    return ["clang"]
 
 
 # ============================================================================
@@ -191,14 +185,7 @@ class StripSpectralRespC(ctypes.Structure):
 
 
 def compile_c_so(lam_bin: str, entry: str, work_dir: str) -> ctypes.CDLL:
-    d = os.path.join(work_dir, entry)
-    os.makedirs(d, exist_ok=True)
-    subprocess.run([lam_bin, "compile", "-corpus", CORPUS, "-entry", entry, "-out", d],
-                   check=True, capture_output=True, text=True)
-    so = os.path.join(d, f"{entry}.so")
-    subprocess.run(_clang_cmd() + ["-O3", "-shared", "-fPIC", "-ffp-contract=off",
-                                   os.path.join(d, "kernel.c"), "-lm", "-o", so], check=True)
-    return ctypes.CDLL(so)
+    return _compile_c_so_corpus(lam_bin, CORPUS, entry, work_dir)
 
 
 class SeakeepingStripCLib:
@@ -676,55 +663,6 @@ int main(int argc, char** argv) {{
 # 4. Deterministic Compact CI Fixtures (`lam_seakeeping/problems_strip.json`)
 # ============================================================================
 
-def enc_pair(xs: list[Any]) -> Any:
-    acc = xs[-1]
-    for x in reversed(xs[:-1]):
-        acc = {"pair": [x, acc]}
-    return acc
-
-
-def enc_station(s: StripStationC) -> Any:
-    return enc_pair([s.x, s.dx, s.b, s.draft, s.area, s.zB])
-
-
-def enc_vessel(v: StripVesselParamsC) -> Any:
-    return enc_pair([
-        v.rho, v.g, v.lengthL, v.beamB, v.draftT, v.kg,
-        v.kxx, v.kyy, v.kzz, v.chineFactor, v.xBow, v.zBowDraft, v.vSlamCrit, v.uRefDamp,
-    ])
-
-
-def enc_hydro(h: StripHydroC) -> Any:
-    return enc_pair([h.vol, h.mass, h.xB, h.zB, h.aWp, h.xF, h.c33, h.c35, h.c55, h.c44, h.i44, h.i55, h.i66])
-
-
-def enc_query(q: StripWaveQueryC) -> Any:
-    return enc_pair([q.omega0, q.k, q.betaRad, q.u0, q.depthH, q.omegaMoor])
-
-
-def enc_rao(r: StripRaoHitC) -> Any:
-    return enc_pair([
-        r.omegaE, r.surgeRao, r.swayRao, r.heaveRao, r.rollRao, r.pitchRao, r.yawRao,
-        r.heavePhaseRad, r.pitchPhaseRad, r.rollPhaseRad, r.rawPerA2, r.sigmaAwX, r.sigmaAwY,
-        r.zRelBowRao, r.vRelBowRao, r.zBowRao,
-    ])
-
-
-def enc_spec_params(p: StripSpecParamsC) -> Any:
-    return enc_pair([p.hs, p.tp, p.gamma, p.betaMeanRad, p.spreadS, p.u0, p.depthH, p.g])
-
-
-def enc_spec_bin(b: StripSpecBinC) -> Any:
-    return enc_pair([b.omega0, b.k, b.betaRad, b.omegaE, b.sDens, b.weightE])
-
-
-def enc_spec_resp(r: StripSpectralRespC) -> Any:
-    return enc_pair([
-        r.rmsSurge, r.rmsSway, r.rmsHeave, r.rmsRollDeg, r.rmsPitchDeg, r.rmsYawDeg,
-        r.rmsBowAccelG, r.rawMeanN, r.m0RelBow, r.m2RelBow, r.pBowEmerge, r.pSlam,
-    ])
-
-
 def generate_ci_fixtures(clib: SeakeepingStripCLib, out_path: str) -> None:
     """Emit compact, deterministic CI fixtures covering all 4 kernels & all 3 `@grad` VJPs."""
     # Compact 8-station Wigley hull (`NS = 8`) for fast exhaustive G4 central-FD `@grad` checks
@@ -765,37 +703,37 @@ def generate_ci_fixtures(clib: SeakeepingStripCLib, out_path: str) -> None:
     problems = [
         {
             "id": "strip_hydrostatics_f64",
-            "tests": [{"in": [[enc_station(s) for s in stations], enc_vessel(vessel)], "out": enc_hydro(hydro)}],
+            "tests": [{"in": [[enc_struct(s) for s in stations], enc_struct(vessel)], "out": enc_struct(hydro)}],
         },
         {
             "id": "strip_rao_6dof_f64",
             "tests": [{
                 "in": [
-                    [enc_station(s) for s in stations],
-                    enc_hydro(hydro),
-                    enc_vessel(vessel),
-                    [enc_query(q) for q in queries],
+                    [enc_struct(s) for s in stations],
+                    enc_struct(hydro),
+                    enc_struct(vessel),
+                    [enc_struct(q) for q in queries],
                 ],
-                "out": [enc_rao(r) for r in raos],
+                "out": [enc_struct(r) for r in raos],
             }],
         },
         {
             "id": "strip_jonswap_grid_f64",
             "tests": [{
-                "in": [om_g.tolist(), bt_g.tolist(), do_g.tolist(), db_g.tolist(), enc_spec_params(sp_p)],
-                "out": [enc_spec_bin(b) for b in bins],
+                "in": [om_g.tolist(), bt_g.tolist(), do_g.tolist(), db_g.tolist(), enc_struct(sp_p)],
+                "out": [enc_struct(b) for b in bins],
             }],
         },
         {
             "id": "strip_spectral_response_f64",
             "tests": [{
                 "in": [
-                    [enc_rao(r) for r in raos],
-                    [enc_query(q) for q in queries],
+                    [enc_struct(r) for r in raos],
+                    [enc_struct(q) for q in queries],
                     w_e.tolist(),
-                    enc_vessel(vessel),
+                    enc_struct(vessel),
                 ],
-                "out": enc_spec_resp(spec_resp),
+                "out": enc_struct(spec_resp),
             }],
         },
     ]

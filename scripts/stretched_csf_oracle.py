@@ -7,32 +7,16 @@ from __future__ import annotations
 
 import math
 import stretched_oracles as so
-
-
-def clamp_py(v: float, lo: float, hi: float) -> float:
-    return lo if v < lo else (hi if v > hi else v)
-
-
-def lerp_py(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
-
-
-def rho_of(a: float) -> float:
-    return a * 998.8 + 1.2
-
-
-def shift3d(arr, dims, delta):
-    nx, ny, nz = dims
-    dx, dy, dz = delta
-    out = [None] * (nx * ny * nz)
-    for ix in range(nx):
-        sx = (ix + dx) % nx
-        for iy in range(ny):
-            sy = (iy + dy) % ny
-            for iz in range(nz):
-                sz = (iz + dz) % nz
-                out[(ix * ny + iy) * nz + iz] = arr[(sx * ny + sy) * nz + sz]
-    return out
+from csf_oracle import (
+    _col_sum9_axis,
+    _select_best_hf_curv,
+    _smooth_1d,
+    _smooth_3d,
+    clamp_py,
+    lerp_py,
+    rho_of,
+    shift3d,
+)
 
 
 def csf_stretched_face_curv_py(
@@ -110,51 +94,6 @@ def projected_stretched_face_flux_full_csf_py(
     return (dt_proj * area_f / dx_ref3) * u_proj
 
 
-def _smooth_1d(f, fm, dims, delta):
-    neg1 = (-delta[0], -delta[1], -delta[2])
-    f_m = shift3d(f, dims, neg1)
-    f_p = shift3d(f, dims, delta)
-    m_m = shift3d(fm, dims, neg1)
-    m_p = shift3d(fm, dims, delta)
-    return [
-        0.25 * (am if mm > 0.5 else fc) + 0.5 * fc + 0.25 * (ap if mp > 0.5 else fc)
-        for fc, am, ap, mm, mp in zip(f, f_m, f_p, m_m, m_p)
-    ]
-
-
-def _smooth_3d(f, fm, dims):
-    fx = _smooth_1d(f, fm, dims, (1, 0, 0))
-    fy = _smooth_1d(fx, fm, dims, (0, 1, 0))
-    return _smooth_1d(fy, fm, dims, (0, 0, 1))
-
-
-def _col_sum9_stretched_axis(alpha, s3, dims, delta):
-    ax_len = dims[0] if delta[0] != 0 else (dims[1] if delta[1] != 0 else dims[2])
-    has_9 = ax_len >= 9
-    m3 = (-3 * delta[0], -3 * delta[1], -3 * delta[2])
-    p3 = (3 * delta[0], 3 * delta[1], 3 * delta[2])
-    m4 = (-4 * delta[0], -4 * delta[1], -4 * delta[2])
-    p4 = (4 * delta[0], 4 * delta[1], 4 * delta[2])
-    s_m3 = shift3d(s3, dims, m3)
-    s_p3 = shift3d(s3, dims, p3)
-    a_m4 = shift3d(alpha, dims, m4)
-    a_p4 = shift3d(alpha, dims, p4)
-    eps = 1.0e-4
-    one_m_eps = 1.0 - eps
-    out = []
-    for sc, sm3, sp3, am4, ap4 in zip(s3, s_m3, s_p3, a_m4, a_p4):
-        h9 = sm3[0] + sc[0] + sp3[0]
-        m9 = sm3[1] + sc[1] + sp3[1]
-        if has_9 and m9 >= 8.5 and am4 >= one_m_eps and ap4 <= eps:
-            d = 1.0
-        elif has_9 and m9 >= 8.5 and am4 <= eps and ap4 >= one_m_eps:
-            d = -1.0
-        else:
-            d = 0.0
-        out.append((h9, d))
-    return out
-
-
 def _hf_curv_stretched_axis(h9, dxyz, dims, d1, d2, ax_u: int, ax_v: int):
     mm = shift3d(h9, dims, (-d1[0] - d2[0], -d1[1] - d2[1], -d1[2] - d2[2]))
     m0 = shift3d(h9, dims, (-d1[0], -d1[1], -d1[2]))
@@ -230,9 +169,9 @@ def oracle_csf_stretched_curvature_3d(alpha, dxyz, fluid_mask, dims, eps_grad: f
         if_tag.append(1.0 if is_if else 0.0)
         a_sm1x.append(0.25 * fxm + 0.5 * ac + 0.25 * fxp)
 
-    h9x = _col_sum9_stretched_axis(alpha, s3x, dims, (1, 0, 0))
-    h9y = _col_sum9_stretched_axis(alpha, s3y, dims, (0, 1, 0))
-    h9z = _col_sum9_stretched_axis(alpha, s3z, dims, (0, 0, 1))
+    h9x = _col_sum9_axis(alpha, s3x, dims, (1, 0, 0))
+    h9y = _col_sum9_axis(alpha, s3y, dims, (0, 1, 0))
+    h9z = _col_sum9_axis(alpha, s3z, dims, (0, 0, 1))
 
     a_sm1y = _smooth_1d(a_sm1x, fluid_mask, dims, (0, 1, 0))
     a_sm1 = _smooth_1d(a_sm1y, fluid_mask, dims, (0, 0, 1))
@@ -265,22 +204,7 @@ def oracle_csf_stretched_curvature_3d(alpha, dxyz, fluid_mask, dims, eps_grad: f
     hf_y = _hf_curv_stretched_axis(h9y, dxyz, dims, (1, 0, 0), (0, 0, 1), 0, 2)
     hf_z = _hf_curv_stretched_axis(h9z, dxyz, dims, (1, 0, 0), (0, 1, 0), 0, 1)
 
-    hf_best = []
-    for nc, kx, ky, kz, tag in zip(n_hat, hf_x, hf_y, hf_z, if_tag):
-        if tag <= 0.5:
-            hf_best.append((0.0, 0.0))
-        else:
-            wx = abs(nc[0]) + 1.0e-6 if kx[1] > 0.5 else -1.0
-            wy = abs(nc[1]) + 1.0e-6 if ky[1] > 0.5 else -1.0
-            wz = abs(nc[2]) + 1.0e-6 if kz[1] > 0.5 else -1.0
-            if wx > 0.0 and wx >= wy and wx >= wz:
-                hf_best.append((kx[0], 1.0))
-            elif wy > 0.0 and wy >= wz:
-                hf_best.append((ky[0], 1.0))
-            elif wz > 0.0:
-                hf_best.append((kz[0], 1.0))
-            else:
-                hf_best.append((0.0, 0.0))
+    hf_best = _select_best_hf_curv(n_hat, hf_x, hf_y, hf_z, if_tag)
 
     nxm, nxp = shift3d(n_hat, dims, (-1, 0, 0)), shift3d(n_hat, dims, (1, 0, 0))
     nym, nyp = shift3d(n_hat, dims, (0, -1, 0)), shift3d(n_hat, dims, (0, 1, 0))

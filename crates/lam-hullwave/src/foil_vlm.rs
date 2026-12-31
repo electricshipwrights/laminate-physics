@@ -586,6 +586,61 @@ fn pack_multifoil_surfaces(sys: &FoilSystemSpec) -> Result<PackedMultiFoil, Stri
     Ok(p)
 }
 
+macro_rules! call_multifoil_kernel {
+    ($k:expr, $method:ident, $b:expr, $flow:expr $(, $extra:expr)*) => {
+        $k.$method(
+            &$b.x_c4,
+            &$b.y_c4,
+            &$b.z_c4,
+            &$b.chord,
+            &$b.twist,
+            &$b.camber,
+            &$b.roll,
+            &$b.thick,
+            &$b.panel_st0,
+            &$b.panel_strip,
+            &$b.panel_surf,
+            &$b.panel_up,
+            &$b.panel_is_te,
+            &$b.panel_e0,
+            &$b.panel_e1,
+            &$b.panel_e3,
+            &$b.panel_s0,
+            &$b.panel_s1,
+            &$b.edge_panel,
+            &$b.edge_kind,
+            &$b.te_panel_idx,
+            &$b.strip_st0,
+            $flow.u_inf,
+            $flow.alpha_deg.to_radians(),
+            $flow.beta_deg.to_radians(),
+            $flow.rho,
+            $flow.nu_cst,
+            $flow.g_acc,
+            $flow.sigma_surf,
+            $flow.core_eps,
+            $flow.wake_len,
+            $flow.image_mode,
+            $flow.z_img,
+            $flow.x_ref,
+            $flow.z_ref,
+            $($extra,)*
+        )
+        .map_err(|e| e.to_string())
+    };
+}
+
+struct UploadedWingBuffers {
+    ns: usize,
+    y: lam_rt::Buffer<f64>,
+    chord: lam_rt::Buffer<f64>,
+    twist: lam_rt::Buffer<f64>,
+    camber: lam_rt::Buffer<f64>,
+    sweep: lam_rt::Buffer<f64>,
+    dihedral: lam_rt::Buffer<f64>,
+    shape: lam_rt::Buffer<i32>,
+}
+
 struct UploadedMultiFoil {
     x_c4: lam_rt::Buffer<f64>,
     y_c4: lam_rt::Buffer<f64>,
@@ -649,52 +704,52 @@ impl FoilVlmSolver {
         }
     }
 
+    fn validate_wing_flow(flow: &FoilFlowConfig, ctx: &str) -> Result<(), String> {
+        Self::validate_multifoil_flow(flow)?;
+        if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
+            return Err(format!(
+                "{ctx} does not support non-zero inflow angles (alpha_deg={}, beta_deg={}); use eval_multifoil(&FoilSystemSpec::from_wing(..), flow)",
+                flow.alpha_deg, flow.beta_deg
+            ));
+        }
+        Ok(())
+    }
+
+    fn upload_wing_buffers(&self, wing: &FoilWingSpec) -> Result<UploadedWingBuffers, String> {
+        let ns = wing.validate()?;
+        let nb = wing.nc * ns;
+        let rt = self.runtime();
+        Ok(UploadedWingBuffers {
+            ns,
+            y: rt.buffer_from_slice(&wing.y_stat).map_err(|e| e.to_string())?,
+            chord: rt.buffer_from_slice(&wing.chord).map_err(|e| e.to_string())?,
+            twist: rt.buffer_from_slice(&wing.twist).map_err(|e| e.to_string())?,
+            camber: rt.buffer_from_slice(&wing.camber).map_err(|e| e.to_string())?,
+            sweep: rt.buffer_from_slice(&wing.sweep).map_err(|e| e.to_string())?,
+            dihedral: rt.buffer_from_slice(&wing.dihedral).map_err(|e| e.to_string())?,
+            shape: rt.alloc_zeroed::<i32>(nb).map_err(|e| e.to_string())?,
+        })
+    }
+
     pub fn eval_wing(
         &self,
         wing: &FoilWingSpec,
         flow: &FoilFlowConfig,
     ) -> Result<FoilWingMetrics, String> {
-        let ns = wing.validate()?;
-        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
-            return Err(format!("invalid flow.u_inf={} (must be finite and > 0)", flow.u_inf));
-        }
-        if !flow.rho.is_finite() || flow.rho <= 0.0 {
-            return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
-        }
-        if !flow.alpha_deg.is_finite()
-            || !flow.beta_deg.is_finite()
-            || flow.alpha_deg.abs() > 1e-12
-            || flow.beta_deg.abs() > 1e-12
-        {
-            return Err(format!(
-                "eval_wing does not support non-zero/non-finite inflow angles (alpha_deg={}, beta_deg={}); use eval_multifoil(&FoilSystemSpec::from_wing(..), flow)",
-                flow.alpha_deg, flow.beta_deg
-            ));
-        }
-        let nb = wing.nc * ns;
-        let rt = self.runtime();
-        let y_buf = rt.buffer_from_slice(&wing.y_stat).map_err(|e| e.to_string())?;
-        let c_buf = rt.buffer_from_slice(&wing.chord).map_err(|e| e.to_string())?;
-        let t_buf = rt.buffer_from_slice(&wing.twist).map_err(|e| e.to_string())?;
-        let m_buf = rt.buffer_from_slice(&wing.camber).map_err(|e| e.to_string())?;
-        let s_buf = rt.buffer_from_slice(&wing.sweep).map_err(|e| e.to_string())?;
-        let d_buf = rt
-            .buffer_from_slice(&wing.dihedral)
-            .map_err(|e| e.to_string())?;
-        let shape_buf = rt.alloc_zeroed::<i32>(nb).map_err(|e| e.to_string())?;
-
+        Self::validate_wing_flow(flow, "eval_wing")?;
+        let b = self.upload_wing_buffers(wing)?;
         let out = self
             .kernels
             .hw_vlm_grad_steady_forces_f64(
-                &y_buf,
-                &c_buf,
-                &t_buf,
-                &m_buf,
-                &s_buf,
-                &d_buf,
-                &shape_buf,
+                &b.y,
+                &b.chord,
+                &b.twist,
+                &b.camber,
+                &b.sweep,
+                &b.dihedral,
+                &b.shape,
                 wing.nc as i32,
-                ns as i32,
+                b.ns as i32,
                 flow.u_inf,
                 flow.rho,
                 flow.core_eps,
@@ -714,47 +769,20 @@ impl FoilVlmSolver {
         flow: &FoilFlowConfig,
         seed: vg::HwVlmGradMetrics,
     ) -> Result<(FoilWingMetrics, FoilWingGrads), String> {
-        let ns = wing.validate()?;
-        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 {
-            return Err(format!("invalid flow.u_inf={} (must be finite and > 0)", flow.u_inf));
-        }
-        if !flow.rho.is_finite() || flow.rho <= 0.0 {
-            return Err(format!("invalid flow.rho={} (must be finite and > 0)", flow.rho));
-        }
-        if !flow.alpha_deg.is_finite()
-            || !flow.beta_deg.is_finite()
-            || flow.alpha_deg.abs() > 1e-12
-            || flow.beta_deg.abs() > 1e-12
-        {
-            return Err(format!(
-                "eval_wing_vjp does not support non-zero/non-finite inflow angles (alpha_deg={}, beta_deg={})",
-                flow.alpha_deg, flow.beta_deg
-            ));
-        }
-        let nb = wing.nc * ns;
-        let rt = self.runtime();
-        let y_buf = rt.buffer_from_slice(&wing.y_stat).map_err(|e| e.to_string())?;
-        let c_buf = rt.buffer_from_slice(&wing.chord).map_err(|e| e.to_string())?;
-        let t_buf = rt.buffer_from_slice(&wing.twist).map_err(|e| e.to_string())?;
-        let m_buf = rt.buffer_from_slice(&wing.camber).map_err(|e| e.to_string())?;
-        let s_buf = rt.buffer_from_slice(&wing.sweep).map_err(|e| e.to_string())?;
-        let d_buf = rt
-            .buffer_from_slice(&wing.dihedral)
-            .map_err(|e| e.to_string())?;
-        let shape_buf = rt.alloc_zeroed::<i32>(nb).map_err(|e| e.to_string())?;
-
+        Self::validate_wing_flow(flow, "eval_wing_vjp")?;
+        let b = self.upload_wing_buffers(wing)?;
         let (out, g) = self
             .kernels
             .hw_vlm_grad_steady_forces_f64_vjp(
-                &y_buf,
-                &c_buf,
-                &t_buf,
-                &m_buf,
-                &s_buf,
-                &d_buf,
-                &shape_buf,
+                &b.y,
+                &b.chord,
+                &b.twist,
+                &b.camber,
+                &b.sweep,
+                &b.dihedral,
+                &b.shape,
                 wing.nc as i32,
-                ns as i32,
+                b.ns as i32,
                 flow.u_inf,
                 flow.rho,
                 flow.core_eps,
@@ -790,32 +818,24 @@ impl FoilVlmSolver {
         flow: &FoilFlowConfig,
         cfg: &FoilOptConfig,
     ) -> Result<(FoilWingSpec, FoilOptReport), String> {
-        let ns = base_wing.validate()?;
-        let n_st = ns + 1;
-        let nb = base_wing.nc * ns;
         let l0 = cfg.target_lift_n;
         if l0.abs() < 1.0e-6 {
             return Err("target_lift_n must be non-zero".to_string());
         }
-
+        if !cfg.min_twist_deg.is_finite()
+            || !cfg.max_twist_deg.is_finite()
+            || cfg.min_twist_deg > cfg.max_twist_deg
+        {
+            return Err(format!(
+                "invalid twist bounds [{}, {}] deg (require finite min <= max)",
+                cfg.min_twist_deg, cfg.max_twist_deg
+            ));
+        }
+        Self::validate_wing_flow(flow, "optimize_wing_twist")?;
+        let b = self.upload_wing_buffers(base_wing)?;
+        let ns = b.ns;
+        let n_st = ns + 1;
         let rt = self.runtime();
-        let y_buf = rt
-            .buffer_from_slice(&base_wing.y_stat)
-            .map_err(|e| e.to_string())?;
-        let c_buf = rt
-            .buffer_from_slice(&base_wing.chord)
-            .map_err(|e| e.to_string())?;
-        let m_buf = rt
-            .buffer_from_slice(&base_wing.camber)
-            .map_err(|e| e.to_string())?;
-        let s_buf = rt
-            .buffer_from_slice(&base_wing.sweep)
-            .map_err(|e| e.to_string())?;
-        let d_buf = rt
-            .buffer_from_slice(&base_wing.dihedral)
-            .map_err(|e| e.to_string())?;
-        let shape_buf = rt.alloc_zeroed::<i32>(nb).map_err(|e| e.to_string())?;
-
         let init_metrics = self.eval_wing(base_wing, flow)?;
 
         let eval_obj_and_grad = |tw: &[f64]| -> Result<(f64, Vec<f64>), String> {
@@ -823,13 +843,13 @@ impl FoilVlmSolver {
             let (out, tape) = self
                 .kernels
                 .hw_vlm_grad_steady_forces_f64_fwd(
-                    &y_buf,
-                    &c_buf,
+                    &b.y,
+                    &b.chord,
                     &t_buf,
-                    &m_buf,
-                    &s_buf,
-                    &d_buf,
-                    &shape_buf,
+                    &b.camber,
+                    &b.sweep,
+                    &b.dihedral,
+                    &b.shape,
                     base_wing.nc as i32,
                     ns as i32,
                     flow.u_inf,
@@ -871,31 +891,6 @@ impl FoilVlmSolver {
             Ok((obj, g_tw))
         };
 
-        if !cfg.min_twist_deg.is_finite()
-            || !cfg.max_twist_deg.is_finite()
-            || cfg.min_twist_deg > cfg.max_twist_deg
-        {
-            return Err(format!(
-                "invalid twist bounds [{}, {}] deg (require finite min <= max)",
-                cfg.min_twist_deg, cfg.max_twist_deg
-            ));
-        }
-        if !flow.u_inf.is_finite() || flow.u_inf <= 0.0 || !flow.rho.is_finite() || flow.rho <= 0.0 {
-            return Err(format!(
-                "invalid flow config (u_inf={}, rho={})",
-                flow.u_inf, flow.rho
-            ));
-        }
-        if !flow.alpha_deg.is_finite()
-            || !flow.beta_deg.is_finite()
-            || flow.alpha_deg.abs() > 1e-12
-            || flow.beta_deg.abs() > 1e-12
-        {
-            return Err(format!(
-                "optimize_wing_twist requires alpha_deg=0, beta_deg=0 (got alpha_deg={}, beta_deg={})",
-                flow.alpha_deg, flow.beta_deg
-            ));
-        }
         // Start from a sensible initial incidence if base twist is zero everywhere
         let mut tw0 = base_wing.twist.clone();
         if tw0.iter().all(|v| v.abs() < 1.0e-6) {
@@ -1058,46 +1053,7 @@ impl FoilVlmSolver {
     ) -> Result<FoilMultiMetrics, String> {
         Self::validate_multifoil_flow(flow)?;
         let b = self.upload_multifoil_buffers(sys)?;
-        let out = self
-            .kernels
-            .hw_vlm_grad_multifoil_f64(
-                &b.x_c4,
-                &b.y_c4,
-                &b.z_c4,
-                &b.chord,
-                &b.twist,
-                &b.camber,
-                &b.roll,
-                &b.thick,
-                &b.panel_st0,
-                &b.panel_strip,
-                &b.panel_surf,
-                &b.panel_up,
-                &b.panel_is_te,
-                &b.panel_e0,
-                &b.panel_e1,
-                &b.panel_e3,
-                &b.panel_s0,
-                &b.panel_s1,
-                &b.edge_panel,
-                &b.edge_kind,
-                &b.te_panel_idx,
-                &b.strip_st0,
-                flow.u_inf,
-                flow.alpha_deg.to_radians(),
-                flow.beta_deg.to_radians(),
-                flow.rho,
-                flow.nu_cst,
-                flow.g_acc,
-                flow.sigma_surf,
-                flow.core_eps,
-                flow.wake_len,
-                flow.image_mode,
-                flow.z_img,
-                flow.x_ref,
-                flow.z_ref,
-            )
-            .map_err(|e| e.to_string())?;
+        let out = call_multifoil_kernel!(self.kernels, hw_vlm_grad_multifoil_f64, b, flow)?;
         Ok(self.build_multi_metrics(out, flow))
     }
 
@@ -1111,47 +1067,8 @@ impl FoilVlmSolver {
     ) -> Result<(FoilMultiMetrics, FoilMultiGrads), String> {
         Self::validate_multifoil_flow(flow)?;
         let b = self.upload_multifoil_buffers(sys)?;
-        let (out, g) = self
-            .kernels
-            .hw_vlm_grad_multifoil_f64_vjp(
-                &b.x_c4,
-                &b.y_c4,
-                &b.z_c4,
-                &b.chord,
-                &b.twist,
-                &b.camber,
-                &b.roll,
-                &b.thick,
-                &b.panel_st0,
-                &b.panel_strip,
-                &b.panel_surf,
-                &b.panel_up,
-                &b.panel_is_te,
-                &b.panel_e0,
-                &b.panel_e1,
-                &b.panel_e3,
-                &b.panel_s0,
-                &b.panel_s1,
-                &b.edge_panel,
-                &b.edge_kind,
-                &b.te_panel_idx,
-                &b.strip_st0,
-                flow.u_inf,
-                flow.alpha_deg.to_radians(),
-                flow.beta_deg.to_radians(),
-                flow.rho,
-                flow.nu_cst,
-                flow.g_acc,
-                flow.sigma_surf,
-                flow.core_eps,
-                flow.wake_len,
-                flow.image_mode,
-                flow.z_img,
-                flow.x_ref,
-                flow.z_ref,
-                seed,
-            )
-            .map_err(|e| e.to_string())?;
+        let (out, g) =
+            call_multifoil_kernel!(self.kernels, hw_vlm_grad_multifoil_f64_vjp, b, flow, seed)?;
         let metrics = self.build_multi_metrics(out, flow);
         let grads = FoilMultiGrads {
             d_x_c4: g.d_x_c4.to_vec(),

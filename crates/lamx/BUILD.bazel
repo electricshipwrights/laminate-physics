@@ -18,6 +18,10 @@ rust_binary(
     compile_data = [
         "SKILL.md",
         "src/serve_ui.html",
+        "//web/sdf-raymarch:src/shaders.js",
+        "//web/sdf-raymarch:src/sdf_brick.js",
+        "//web/sdf-raymarch:src/raymarch_gl.js",
+        "//web/sdf-raymarch:src/trace_6dof.js",
     ],
     data = [
         "//validation:validate_data",

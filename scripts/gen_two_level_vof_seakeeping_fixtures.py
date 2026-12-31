@@ -206,6 +206,45 @@ def build_uniform_smooth_grid_3x3x3(brick, cg, piv, rot_t, demi, eps_sdf):
     return (nx, ny, nz), dx, pts, bc_tag, fm, chi, n_fine, n_coarse
 
 
+def _brick_f32_view(brick: dict) -> dict:
+    b32 = dict(brick)
+    b32["pool_f64"] = brick["pool_f32"].astype(np.float64)
+    b32["coarse_f64"] = brick["coarse_f32"].astype(np.float64)
+    for k in ("fine_origin", "fine_spacing", "coarse_origin", "coarse_spacing"):
+        b32[k] = tuple(float(np.float32(x)) for x in brick[k])
+    b32["sym_value"] = float(np.float32(brick["sym_value"]))
+    return b32
+
+
+def _quad_sk0_cell(sample_phi_fn, pos, bc: float, dx: float, band_mult: float):
+    phi = sample_phi_fn(pos)
+    is_fluid = 1.0 if bc > -1.125 else 0.0
+    if bc < -1.75 or phi >= band_mult * dx:
+        return phi, 0.0, (1.0, 1.0, 1.0), is_fluid
+    if phi <= -band_mult * dx:
+        return phi, is_fluid, (0.0, 0.0, 0.0), is_fluid
+    acc = [0.0, 0.0, 0.0]
+    for n_s in range(75):
+        ax = n_s // 25
+        r_s = n_s % 25
+        u_s = ((r_s // 5) - 2) * 0.2
+        v_s = ((r_s % 5) - 2) * 0.2
+        off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
+        pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
+        acc[ax] += min(max(0.5 + sample_phi_fn(pt) * (5.0 / dx), 0.0), 1.0)
+    op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+    if is_fluid <= 0.5:
+        return phi, 0.0, op, is_fluid
+    inv3 = 1.0 / 3.0
+    c_sum = 0.0
+    for ix in (0, -1, 1):
+        for iz in (0, -1, 1):
+            for iy in (0, -1, 1):
+                pt = (pos[0] + ix * inv3 * dx, pos[1] + iy * inv3 * dx, pos[2] + iz * inv3 * dx)
+                c_sum += min(max(0.5 - sample_phi_fn(pt) * (3.0 / dx), 0.0), 1.0)
+    return phi, (c_sum / 27.0) * is_fluid, op, is_fluid
+
+
 def build_sk0_two_level_tests(existing_sk_probs):
     """Builds 2 `sk0_sdf_two_level_hull` tests (monohull + catamaran) reusing the grids & configs of
     `sk0_sdf_brick_hull`, verifying that both tests cross the hull surface (`0 < chi < 1`) and hit the fine pool."""
@@ -267,14 +306,8 @@ def build_sk0_two_level_tests(existing_sk_probs):
         rot_t32 = quat_to_rot_transpose(q32)
         demi32 = float(np.float32(demi_off))
 
-        b32 = dict(brick)
-        b32["pool_f64"] = brick["pool_f32"].astype(np.float64)
-        b32["coarse_f64"] = brick["coarse_f32"].astype(np.float64)
-        b32["fine_origin"] = tuple(float(np.float32(x)) for x in brick["fine_origin"])
-        b32["fine_spacing"] = tuple(float(np.float32(x)) for x in brick["fine_spacing"])
-        b32["coarse_origin"] = tuple(float(np.float32(x)) for x in brick["coarse_origin"])
-        b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in brick["coarse_spacing"])
-        b32["sym_value"] = float(np.float32(brick["sym_value"]))
+        b32 = _brick_f32_view(brick)
+        sample_hull = lambda p: sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, p)[0]
 
         grid_out = copy.deepcopy(grid_in)
         n_partial = 0
@@ -284,38 +317,7 @@ def build_sk0_two_level_tests(existing_sk_probs):
         for cell in grid_out:
             bc = float(cell["pair"][0]["pair"][0]["pair"][1])
             pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
-            phi, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pos)
-            is_fluid = 1.0 if bc > -1.125 else 0.0
-            if bc < -1.75 or phi >= 1.05 * dx:
-                op = (1.0, 1.0, 1.0)
-                chi_new = 0.0
-            elif phi <= -1.05 * dx:
-                op = (0.0, 0.0, 0.0)
-                chi_new = is_fluid
-            else:
-                acc = [0.0, 0.0, 0.0]
-                for n_s in range(75):
-                    ax = n_s // 25
-                    r_s = n_s % 25
-                    u_s = ((r_s // 5) - 2) * 0.2
-                    v_s = ((r_s % 5) - 2) * 0.2
-                    off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
-                    pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
-                    ph_s, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pt)
-                    acc[ax] += min(max(0.5 + ph_s * (5.0 / dx), 0.0), 1.0)
-                op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
-                if is_fluid <= 0.5:
-                    chi_new = 0.0
-                else:
-                    inv3 = 1.0 / 3.0
-                    c_sum = 0.0
-                    for ix in (0, -1, 1):
-                        for iz in (0, -1, 1):
-                            for iy in (0, -1, 1):
-                                pt = (pos[0] + ix * inv3 * dx, pos[1] + iy * inv3 * dx, pos[2] + iz * inv3 * dx)
-                                ph_c, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pt)
-                                c_sum += min(max(0.5 - ph_c * (3.0 / dx), 0.0), 1.0)
-                    chi_new = (c_sum / 27.0) * is_fluid
+            phi, chi_new, op, is_fluid = _quad_sk0_cell(sample_hull, pos, bc, dx, 1.05)
             cell["pair"][0]["pair"][1]["pair"][0] = float(phi)
             cell["pair"][0]["pair"][1]["pair"][1] = float(chi_new)
             cell["pair"][1]["pair"][1]["pair"][1]["pair"][1] = vec3(op)
@@ -391,14 +393,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         sym_axis=1,
         sym_value=0.0,
     )
-    b32 = dict(brick)
-    b32["pool_f64"] = brick["pool_f32"].astype(np.float64)
-    b32["coarse_f64"] = brick["coarse_f32"].astype(np.float64)
-    b32["fine_origin"] = tuple(float(np.float32(x)) for x in brick["fine_origin"])
-    b32["fine_spacing"] = tuple(float(np.float32(x)) for x in brick["fine_spacing"])
-    b32["coarse_origin"] = tuple(float(np.float32(x)) for x in brick["coarse_origin"])
-    b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in brick["coarse_spacing"])
-    b32["sym_value"] = float(np.float32(brick["sym_value"]))
+    b32 = _brick_f32_view(brick)
 
     q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
     main_wing = Foil3D(
@@ -425,42 +420,13 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
 
     grid_out = copy.deepcopy(grid_in)
     n_foil_changed = 0
+    rot_t32 = quat_to_rot_transpose(q32)
+    sample_craft = lambda p: eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, p, use_obb_skip=True)[0]
     for cell in grid_out:
         bc = float(cell["pair"][0]["pair"][0]["pair"][1])
         pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
-        phi_craft, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pos, use_obb_skip=True)
-        phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), quat_to_rot_transpose(q32), demi32, pos)
-        is_fluid = 1.0 if bc > -1.125 else 0.0
-        if bc < -1.75 or phi_craft >= 1.25 * dx:
-            op = (1.0, 1.0, 1.0)
-            chi_craft = 0.0
-        elif phi_craft <= -1.25 * dx:
-            op = (0.0, 0.0, 0.0)
-            chi_craft = is_fluid
-        else:
-            acc = [0.0, 0.0, 0.0]
-            for n_s in range(75):
-                ax = n_s // 25
-                r_s = n_s % 25
-                u_s = ((r_s // 5) - 2) * 0.2
-                v_s = ((r_s % 5) - 2) * 0.2
-                off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
-                pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
-                ph_s, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pt, use_obb_skip=True)
-                acc[ax] += min(max(0.5 + ph_s * (5.0 / dx), 0.0), 1.0)
-            op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
-            if is_fluid <= 0.5:
-                chi_craft = 0.0
-            else:
-                inv3 = 1.0 / 3.0
-                c_sum = 0.0
-                for ix in (0, -1, 1):
-                    for iz in (0, -1, 1):
-                        for iy in (0, -1, 1):
-                            pt = (pos[0] + ix * inv3 * dx, pos[1] + iy * inv3 * dx, pos[2] + iz * inv3 * dx)
-                            ph_c, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pt, use_obb_skip=True)
-                            c_sum += min(max(0.5 - ph_c * (3.0 / dx), 0.0), 1.0)
-                chi_craft = (c_sum / 27.0) * is_fluid
+        phi_craft, chi_craft, op, _ = _quad_sk0_cell(sample_craft, pos, bc, dx, 1.25)
+        phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pos)
         if abs(phi_craft - phi_hull) > 1e-3:
             n_foil_changed += 1
         cell["pair"][0]["pair"][1]["pair"][0] = float(phi_craft)

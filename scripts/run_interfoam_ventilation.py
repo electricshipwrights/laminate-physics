@@ -27,7 +27,12 @@ from lam_cache import (
 )
 from lam_cli import find_lam_bin
 from lam_sim import eval_volume_drift, parse_fault_bits
-import re
+from run_interfoam_dambreak import (
+    pack_tail_bytes,
+    parse_pipe_metrics,
+    read_state_tensor,
+    write_full_input,
+)
 import struct
 import subprocess
 import numpy as np
@@ -42,52 +47,6 @@ DISP_PER_STEP = 17
 GRAV = 9.81
 RHO_A = 1.2
 DRHO = 998.8
-
-
-def parse_pipe_metrics(stdout):
-    m = re.search(
-        r"steps=(\d+)\s+dispatches_per_step=(\d+)\s+cells=(\d+)\s+"
-        r"(?:total_ms=([\d.]+)|gpu_ms=([\d.]+)\s+wall_ms=([\d.]+))\s+"
-        r"ms_per_step=([\d.]+)\s+MCUPS=([\d.]+)\s+MDUPS=([\d.]+)",
-        stdout,
-    )
-    if not m:
-        raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
-    flt = parse_fault_bits(stdout, "pipe")
-    return {
-        "steps": int(m.group(1)),
-        "dispatches_per_step": int(m.group(2)),
-        "cells": int(m.group(3)),
-        "total_or_gpu_ms": float(m.group(4) or m.group(5)),
-        "wall_ms": float(m.group(6) or m.group(4)),
-        "ms_per_step": float(m.group(7)),
-        "mcups": float(m.group(8)),
-        "mdups": float(m.group(9)),
-        "fault": flt,
-    }
-
-
-def pack_tail_bytes(dims, cfg):
-    nx, ny, nz = dims
-    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
-    return struct.pack(
-        "<9f",
-        float(nx), float(ny), float(nz),
-        float(dt), float(dx), float(u_inf), float(c_alpha), float(omega_j), float(beta_hb),
-    )
-
-
-def write_full_input(path, cells_np, tail_bytes):
-    with open(path, "wb") as f:
-        cells_np.tofile(f)
-        f.write(tail_bytes)
-
-
-def read_state_tensor(bin_path, nx, ny, nz):
-    n_floats = nx * ny * nz * 10
-    with open(bin_path, "rb") as f:
-        raw = f.read(n_floats * 4)
-    return np.frombuffer(raw, dtype=np.float32).reshape((nx, ny, nz, 10))
 
 
 def build_1m_towing_state(nx=192, ny=72, nz=80, dx=0.020, u_inf=1.85, h_over_c=0.28):

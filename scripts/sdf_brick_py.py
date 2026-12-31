@@ -497,3 +497,14 @@ def sample_two_level_brick_py(brick: dict, cg, pivot, rot_t, demi_off: float, po
     gwy = r1[1] * gbx + r2[1] * gby + r3[1] * gbz
     gwz = r1[2] * gbx + r2[2] * gby + r3[2] * gbz
     return phi, (gwx, gwy, gwz)
+
+
+def shift_brick_origin(brick: dict, dx: float, dy: float, dz: float) -> dict:
+    """Return a shallow copy of a two-level SDF brick with fine/coarse origins shifted by `(dx, dy, dz)`."""
+    out = dict(brick)
+    fo = brick["fine_origin"]
+    co = brick["coarse_origin"]
+    out["fine_origin"] = (float(fo[0]) + dx, float(fo[1]) + dy, float(fo[2]) + dz)
+    out["coarse_origin"] = (float(co[0]) + dx, float(co[1]) + dy, float(co[2]) + dz)
+    return out
+

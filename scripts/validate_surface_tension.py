@@ -55,6 +55,48 @@ class LamCfg(ctypes.Structure):
     ]
 
 
+def compile_interfoam_ctypes_lib(
+    lam_bin: str,
+    corpus: str,
+    entries: tuple[str, ...],
+    build_dir: str,
+    extra_srcs: tuple[str, ...] = (),
+) -> tuple[dict[str, ctypes.CDLL], dict[str, ctypes.CFUNCTYPE]]:
+    """Compile and cache interFoam C99 kernels as shared libraries and return ctypes handles."""
+    os.makedirs(build_dir, exist_ok=True)
+    src_files = (
+        os.path.join(ROOT, "stdlib", "vof.lam"),
+        os.path.join(ROOT, "stdlib", "vof.lay"),
+        os.path.join(ROOT, "lam_interfoam", "interfoam.lam"),
+        os.path.join(ROOT, "lam_interfoam", "interfoam.lay"),
+        *extra_srcs,
+    )
+    newest_src = max(os.path.getmtime(p) for p in src_files if os.path.isfile(p))
+    libs: dict[str, ctypes.CDLL] = {}
+    fns: dict[str, ctypes.CFUNCTYPE] = {}
+    for entry in entries:
+        kdir = os.path.join(build_dir, entry)
+        so_path = os.path.join(kdir, f"lib{entry}.dylib")
+        kc_path = os.path.join(kdir, "kernel.c")
+        stale = (not os.path.isfile(so_path)) or (os.path.getmtime(so_path) < newest_src)
+        if stale:
+            os.makedirs(kdir, exist_ok=True)
+            subprocess.run(
+                [lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", kdir],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            subprocess.run(
+                ["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", kc_path, "-lm", "-o", so_path],
+                check=True,
+            )
+        lib = ctypes.CDLL(so_path)
+        libs[entry] = lib
+        fns[entry] = getattr(lib, f"lam_cfd__interfoam__{entry}")
+    return libs, fns
+
+
 class CsfKernelLib:
     """Compiles & loads the C99 interFoam + CSF kernels into a single ctypes handle."""
 
@@ -77,40 +119,12 @@ class CsfKernelLib:
         self.lam = find_lam_bin()
         self.corpus = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
         self.build_dir = build_dir or os.path.join(tempfile.gettempdir(), "lam_csf_verify")
-        os.makedirs(self.build_dir, exist_ok=True)
-        self.libs: dict[str, ctypes.CDLL] = {}
-        self.fns: dict[str, ctypes.CFUNCTYPE] = {}
-        self._compile_all()
-
-    def _compile_all(self):
-        src_files = (
-            os.path.join(ROOT, "stdlib", "vof.lam"),
-            os.path.join(ROOT, "stdlib", "vof.lay"),
-            os.path.join(ROOT, "lam_interfoam", "interfoam.lam"),
-            os.path.join(ROOT, "lam_interfoam", "interfoam.lay"),
+        self.libs, self.fns = compile_interfoam_ctypes_lib(
+            self.lam, self.corpus, self.KERNELS, self.build_dir
         )
-        newest_src = max(os.path.getmtime(p) for p in src_files if os.path.isfile(p))
-        for entry in self.KERNELS:
-            kdir = os.path.join(self.build_dir, entry)
-            so_path = os.path.join(kdir, f"lib{entry}.dylib")
-            kc_path = os.path.join(kdir, "kernel.c")
-            stale = (not os.path.isfile(so_path)) or (os.path.getmtime(so_path) < newest_src)
-            if stale:
-                os.makedirs(kdir, exist_ok=True)
-                subprocess.run(
-                    [self.lam, "compile", "-corpus", self.corpus, "-entry", entry, "-out", kdir],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                )
-                subprocess.run(
-                    ["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", kc_path, "-lm", "-o", so_path],
-                    check=True,
-                )
-            lib = ctypes.CDLL(so_path)
-            sym = getattr(lib, f"lam_cfd__interfoam__{entry}")
-            self.libs[entry] = lib
-            self.fns[entry] = sym
+        self._bind_argtypes()
+
+    def _bind_argtypes(self):
 
         c_dp = ctypes.POINTER(ctypes.c_double)
         c_u32p = ctypes.POINTER(ctypes.c_uint32)
