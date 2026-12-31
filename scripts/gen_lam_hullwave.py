@@ -2,17 +2,14 @@
 """
 Deterministic fixture generator for `lam_hullwave/problems.json` (Issue #87 Milestone 1).
 
-Generates compact, physically valid 3D wavy-free-surface sphere-in-box golden fixtures for all 14
+Generates compact, physically valid 3D wavy-free-surface sphere-in-box golden fixtures for all 8
 entry kernels in `lam_hullwave/hullwave.lay` (both F32 and F64):
   - hw_mg_coarsen_{f32,f64}
   - hw1_cutcell_assemble_{f32,f64}
   - hw1_cutcell_apply_{f32,f64}
   - hw1_cutcell_solve_{f32,f64}
-  - hw2_ghost_classify_project_{f32,f64}
-  - hw2_ghost_apply_{f32,f64}
-  - hw2_ghost_solve_{f32,f64}
 
-Cross-validates symmetry (PCG operator), residual convergence (both solvers), and SDF oracle parity
+Cross-validates symmetry (PCG operator), residual convergence, and SDF oracle parity
 before writing `lam_hullwave/problems.json`.
 """
 from __future__ import annotations
@@ -33,7 +30,6 @@ from validate_hullwave_m1 import (
     CENTER,
     H_DEPTH,
     KernelRunner,
-    assemble_ghost_system_from_geom,
     build_cutcell_rhs,
     build_mg_hierarchy_gpu,
     dipole_grad,
@@ -41,7 +37,6 @@ from validate_hullwave_m1 import (
     mg_level_dims,
     pack_brick_meta,
     pack_mg_level0_cutcell,
-    pack_mg_level0_ghost,
 )
 
 
@@ -143,34 +138,6 @@ def encode_cutcell_op(row, as_f32: bool):
         jflt(row[7], as_f32),
         jflt(row[8], as_f32),
         jflt(row[9], as_f32),
-    )
-
-
-def encode_ghost_geom(row, as_f32: bool):
-    return rtuple(
-        jint(round(float(row[0]))),
-        jflt(row[1], as_f32),
-        jvec3(row[2:5], as_f32),
-        jvec3(row[5:8], as_f32),
-    )
-
-
-def encode_ghost_fop(row, as_f32: bool):
-    return rtuple(
-        jcplx(row[0], row[1], as_f32),
-        jcplx(row[2], row[3], as_f32),
-        jcplx(row[4], row[5], as_f32),
-        jflt(row[6], as_f32),
-        jflt(row[7], as_f32),
-        jflt(row[8], as_f32),
-        jcplx(row[9], row[10], as_f32),
-        jcplx(row[11], row[12], as_f32),
-        jcplx(row[13], row[14], as_f32),
-        jflt(row[15], as_f32),
-        jflt(row[16], as_f32),
-        jint(round(float(row[17]))),
-        jint(round(float(row[18]))),
-        jflt(row[19], as_f32),
     )
 
 
@@ -391,118 +358,16 @@ def main():
                 prob_cs["g3_budget"] = "F32 5-level Trilinear-GMG PCG iterative solve to rtol=1e-6 across VM/C99/Metal"
             problems.append(prob_cs)
 
-            # 5. hw2_ghost_classify_project
-            g_geom, _, _, _ = runner.run(
-                f"hw2_ghost_classify_project_{dtype}",
-                [x, y, sig, eta.ravel(), grid_shape, np.array([H_DEPTH]), np.array([Nx, Ny, Nz]), b_pool, b_slots, b_coarse, b_meta],
-                asm_dims,
-            )
-            gg = g_geom.reshape(N, 8)
-            prob_gp = {
-                "id": f"hw2_ghost_classify_project_{dtype}",
-                "tol": 1e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": j_grid_args + j_brick_args,
-                    "out": [encode_ghost_geom(gg[i], as_f32) for i in range(N)],
-                }],
-            }
-            if as_f32:
-                prob_gp["g3_budget"] = "F32 two-level SDF brick ghost classification & thin-bow-guarded Newton projection (~1e-6 rel)"
-            problems.append(prob_gp)
-
-            # 6. hw2_ghost_apply
-            gg3 = g_geom.reshape(Nx, Ny, Nz, 8)
-            cls = np.rint(gg3[..., 0]).astype(np.int32)
-            xB_g = gg3[..., 2:5].astype(np.float64)
-            nB_g = gg3[..., 5:8].astype(np.float64)
-            fop, g_diag, g_idx, g_val, rhs_g, ng = assemble_ghost_system_from_geom(
-                x, y, sig, eta, H_DEPTH, cls, xB_g, nB_g, phi_D,
-                gB_fn=lambda xb, nb: float(np.dot(dipole_grad(xb), nb)),
-                wall_grad_fn=dipole_grad,
-                k_max=k_max,
-            )
-            g_dims = dict(N=N, NG=ng, NGK=ng * k_max)
-            Agv, _, _, _ = runner.run(
-                f"hw2_ghost_apply_{dtype}",
-                [v_cast, fop, g_diag, g_idx, g_val, np.array([Nx, Ny, Nz, k_max, use_cross])],
-                g_dims,
-            )
-            j_fop = [encode_ghost_fop(fop[i], as_f32) for i in range(N)]
-            j_gdiag = encode_float_buf(g_diag, as_f32)
-            j_gidx = encode_int_buf(g_idx)
-            j_gval = encode_float_buf(g_val, as_f32)
-            prob_ga = {
-                "id": f"hw2_ghost_apply_{dtype}",
-                "tol": 1e-5 if as_f32 else 1e-8,
-                "tests": [{
-                    "in": [encode_float_buf(v_cast, as_f32), j_fop, j_gdiag, j_gidx, j_gval, j_dims, jint(k_max), jint(use_cross)],
-                    "out": encode_float_buf(Agv, as_f32),
-                }],
-            }
-            if as_f32:
-                prob_ga["g3_budget"] = "F32 15-point fluid + fixed-K=48 ghost-row gather matvec (~1e-6 rel across VM/C99/Metal)"
-            problems.append(prob_ga)
-
-            # 7. hw2_ghost_solve + residual cross-check
-            mgs_g, _, _ = build_mg_hierarchy_gpu(runner, pack_mg_level0_ghost(fop), (Nx, Ny, Nz), dtype)
-            phi_g, _, _, _ = runner.run(
-                f"hw2_ghost_solve_{dtype}",
-                [fop, *mgs_g, g_diag, g_idx, g_val, rhs_g, x0, np.array([Nx, Ny, Nz, k_max, use_cross]), np.array([solve_tol]), np.array([max_it])],
-                dict(N=N, **mg_dims, NG=ng, NGK=ng * k_max),
-            )
-            Aphi_g, _, _, _ = runner.run(
-                f"hw2_ghost_apply_{dtype}",
-                [phi_g, fop, g_diag, g_idx, g_val, np.array([Nx, Ny, Nz, k_max, use_cross])],
-                g_dims,
-            )
-            res_g = float(np.linalg.norm(Aphi_g.astype(np.float64) - rhs_g.astype(np.float64))) / float(np.linalg.norm(rhs_g))
-            print(f"  [{dtype}] ghost_solve residual   = {res_g:.3e} (NG={ng})")
-            assert res_g < (5e-5 if as_f32 else 1e-9)
-
-            prob_gs = {
-                "id": f"hw2_ghost_solve_{dtype}",
-                "tol": 1e-4 if as_f32 else 1e-7,
-                "tests": [{
-                    "in": [
-                        j_fop,
-                        [encode_mg_cell(mgs_g[0][i], as_f32) for i in range(mg_dims["N1"])],
-                        [encode_mg_cell(mgs_g[1][i], as_f32) for i in range(mg_dims["N2"])],
-                        [encode_mg_cell(mgs_g[2][i], as_f32) for i in range(mg_dims["N3"])],
-                        [encode_mg_cell(mgs_g[3][i], as_f32) for i in range(mg_dims["N4"])],
-                        j_gdiag,
-                        j_gidx,
-                        j_gval,
-                        encode_float_buf(rhs_g, as_f32),
-                        encode_float_buf(x0, as_f32),
-                        j_dims,
-                        jint(k_max),
-                        jint(use_cross),
-                        float(solve_tol),
-                        jint(max_it),
-                    ],
-                    "out": encode_float_buf(phi_g, as_f32),
-                }],
-            }
-            if as_f32:
-                prob_gs["g3_budget"] = "F32 5-level Staircase-GMG + local band BiCGSTAB iterative solve to rtol=1e-6 across VM/C99/Metal"
-            problems.append(prob_gs)
-
     out_path = os.path.join(ROOT, "lam_hullwave", "problems.json")
     perf_budgets = {
         "hw1_cutcell_assemble_f32": (5, 3181.56),
         "hw1_cutcell_apply_f32": (2, 83.64),
         "hw_mg_coarsen_f32": (3, 1061.19),
         "hw1_cutcell_solve_f32": (197, 1401.59),
-        "hw2_ghost_classify_project_f32": (3, 460.26),
-        "hw2_ghost_apply_f32": (3, 59.94),
-        "hw2_ghost_solve_f32": (301, 2082.23),
         "hw1_cutcell_assemble_f64": (5, 10849.71),
         "hw1_cutcell_apply_f64": (2, 326.74),
         "hw_mg_coarsen_f64": (3, 3467.28),
         "hw1_cutcell_solve_f64": (329, 8871.73),
-        "hw2_ghost_classify_project_f64": (3, 1665.87),
-        "hw2_ghost_apply_f64": (3, 159.58),
-        "hw2_ghost_solve_f64": (479, 10108.93),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
