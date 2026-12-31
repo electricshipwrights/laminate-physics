@@ -102,7 +102,7 @@ All suites combined: 33 ran clean.
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 2590 s |  | 58 / 87 | 0.875 | 2026-12-31 at `1623d91` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 496 s |  | 31 / 46 | 0.858 | 2026-12-31 at `1623d91` |
 | [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 323 s | 18 / 0 | 8 / 12 | 0.878 | 2026-12-31 at `1623d91` |
-| [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 147 s | 1 / 0 | 11 / 11 | 0.944 | 2026-12-31 at `1623d91` |
+| [local_fields](#local_fields) | Empirical val. | `lamx validate run local_fields` | ran | 147 s | 1 / 0 | 11 / 11 | 0.944 | 2026-12-31 at `1623d91` |
 | [mms_consistency](#mms_consistency) | Code verif. | `lamx validate run mms_consistency` | ran | 0 s | 14 / 0 | 40 / 40 |  | 2026-12-31 at `1623d91` |
 | [solution_verification](#solution_verification) | Solution verif. | `lamx validate run solution_verification` | ran | 8 s | 9 / 0 | 21 / 21 | 0.990 | 2026-12-31 at `1623d91` |
 | [uq_ensemble](#uq_ensemble) | Empirical val. | `lamx validate run uq_ensemble` | ran | 7 s | 9 / 0 | 9 / 11 | 0.876 | 2026-12-31 at `1623d91` |

@@ -1096,3 +1096,212 @@ fn interfoam_make_stretched_axis_free_and_zero_alloc_step_parity() {
         "short kw buffer must be rejected"
     );
 }
+
+#[test]
+fn foil_chord_axis_suboff_naca4_and_frozen_vof_projection() {
+    use lam_cfd::interfoam::{
+        IfSdfSCell, MgScratch, bake_suboff_brick, build_naca4_stretched_geom_2d,
+        make_foil_chord_axis, make_sdf_cell, naca4_contour, pack_dims, pack_if_cfg,
+        suboff_radius_m,
+    };
+
+    // 1. Dual-refined foil chord axis (NACA 0012 c=0.5m, align_mult=16) + error paths.
+    let chord = 0.5;
+    let (cx, wx, fx) = make_foil_chord_axis(
+        -0.30 * chord,
+        -0.08 * chord,
+        chord / 48.0,
+        0.55 * chord,
+        0.85 * chord,
+        chord / 32.0,
+        -3.0 * chord,
+        5.0 * chord,
+        Some(chord / 18.0),
+        1.10,
+        1.18,
+        16,
+    )
+    .expect("make_foil_chord_axis");
+    assert_eq!(cx.len(), wx.len());
+    assert_eq!(fx.len(), cx.len() + 1);
+    assert_eq!(cx.len() % 16, 0);
+    assert!(fx[0] <= -3.0 * chord + 1.0e-12);
+    assert!(*fx.last().unwrap() >= 5.0 * chord - 1.0e-12);
+    for w in wx.windows(2) {
+        let r = (w[1] / w[0]).max(w[0] / w[1]);
+        assert!(r <= 1.18 + 1.0e-3, "stretch ratio {r} exceeded max_ratio");
+    }
+    assert!(
+        make_foil_chord_axis(0.1, 0.0, 0.01, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, 16).is_err()
+    );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, -0.01, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, 16)
+            .is_err()
+    );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, 0.01, 0.5, 0.8, 0.01, -1.0, 2.0, Some(-1.0), 1.1, 1.2, 16)
+            .is_err()
+    );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, 1.0e-12, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, 16)
+            .is_err(),
+        "huge LE cell count must return Err instead of OOM"
+    );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, 0.01, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, usize::MAX)
+            .is_err(),
+        "huge align_mult must return Err instead of overflowing"
+    );
+
+    // 2. DARPA SUBOFF AFF-1 analytical radius & pure-Rust two-level SDF brick baker.
+    assert!(suboff_radius_m(-0.01) == 0.0 && suboff_radius_m(4.4) == 0.0);
+    assert!((suboff_radius_m(2.0) - 0.2540).abs() < 1.0e-6);
+    assert!(suboff_radius_m(0.5) > 0.15 && suboff_radius_m(0.5) < 0.2540);
+    assert!(suboff_radius_m(4.2) > 0.0 && suboff_radius_m(4.2) < 0.06);
+    assert!(bake_suboff_brick(0.0).is_err());
+    assert!(bake_suboff_brick(-0.02).is_err());
+    let brick = bake_suboff_brick(0.04).expect("bake_suboff_brick");
+    assert_eq!(brick.meta.format_version, 2);
+    assert_eq!(brick.meta.sym_axis, 1);
+    assert!(brick.meta.active_blocks > 0);
+    // Inside parallel midbody: centerline has quadratic B-spline cone smoothing of `sqrt(y^2+z^2)`
+    let phi_mid = brick.sample_phi([2.0, 0.0, 0.0]);
+    assert!(
+        phi_mid < -0.20 && phi_mid > -0.27,
+        "expected SUBOFF centerline phi in (-0.27, -0.20), got {phi_mid}"
+    );
+    // On the smooth parallel-midbody cylinder surface (r = 0.2540 m) -> fine narrow-band phi ~ 0
+    let phi_surf = brick.sample_phi([2.0, 0.2540, 0.0]);
+    assert!(
+        phi_surf.abs() < 2.0e-3,
+        "expected SUBOFF surface phi ~ 0, got {phi_surf}"
+    );
+    // Outside radial surface (x=2.0, y=0.5, z=0) -> phi ~ +0.246 m
+    let phi_out = brick.sample_phi([2.0, 0.5, 0.0]);
+    assert!(
+        (phi_out - (0.5 - 0.2540)).abs() < 5.0e-3,
+        "expected SUBOFF outside phi ~ +0.246, got {phi_out}"
+    );
+
+    // 3. NACA 0012 contour + 2D stretched SDF/open-area builder (including error checks).
+    let (px, pz) = naca4_contour(0.0, 0.0, 0.12, 32);
+    assert_eq!(px.len(), pz.len());
+    assert!((px[0] - 1.0).abs() < 1.0e-12 && pz[0].abs() < 1.0e-12);
+    let max_t = pz.iter().copied().fold(0.0_f64, |a, b| a.max(b.abs()));
+    assert!((max_t - 0.06).abs() < 1.0e-3, "NACA 0012 half-thickness {max_t}");
+
+    let (cz, wz) = make_wall_bounded_stretched_axis(-0.5, 0.5, -0.1, 0.1, 0.025, 4, 4, 1.2, Some(0.0))
+        .unwrap();
+    let (phi2, ox2, oy2, oz2) =
+        build_naca4_stretched_geom_2d(&cx, &wx, &cz, &wz, 0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .expect("build_naca4_stretched_geom_2d");
+    assert_eq!(phi2.len(), cx.len() * cz.len());
+    assert!(phi2.iter().any(|&v| v < -0.01), "expected solid foil interior cells");
+    assert!(phi2.iter().any(|&v| v > 0.2), "expected far-field fluid cells");
+    assert!(ox2.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    assert!(oy2.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    assert!(oz2.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    assert!(
+        build_naca4_stretched_geom_2d(&cx[..1], &wx[..1], &cz, &wz, 0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err()
+    );
+    assert!(
+        build_naca4_stretched_geom_2d(&cx, &wx, &cz, &wz, -0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err()
+    );
+    assert!(
+        build_naca4_stretched_geom_2d(&cx, &wx, &cz, &wz, 0.05, 0.02, 1.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err(),
+        "camber m > 0 with p >= 1 must return Err"
+    );
+    let mut bad_wx = wx.clone();
+    bad_wx[0] = 0.0;
+    assert!(
+        build_naca4_stretched_geom_2d(&cx, &bad_wx, &cz, &wz, 0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err(),
+        "zero cell width must return Err"
+    );
+    let sdf_nan = lam_cfd::interfoam::Naca4Sdf2D::new(0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0);
+    assert!(
+        sdf_nan.eval(f64::NAN, 0.0).is_nan() && sdf_nan.eval(0.0, f64::NAN).is_nan(),
+        "Naca4Sdf2D::eval must propagate NaN instead of returning 0.0"
+    );
+
+    // 4. project_frozen_vof_n bit-for-bit parity vs direct if3 -> if4_mg -> if5_vel + error checks.
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = InterfoamSolver::new(&rt).expect("InterfoamSolver");
+    let dims = [8usize, 4, 6];
+    let n = dims[0] * dims[1] * dims[2];
+    let mut cells = Vec::with_capacity(n);
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let wall = ix == 0 || ix == dims[0] - 1 || iz == 0 || iz == dims[2] - 1;
+                let alpha = if iz < 3 { 1.0 } else { 0.0 };
+                let u0 = if wall { 0.0 } else { 0.8 + 0.05 * (iy as f64) };
+                cells.push(IfSdfSCell {
+                    _1: make_sdf_cell(
+                        alpha,
+                        1.0e-5,
+                        9.81 * (((iz as f64) + 0.5) * 0.1 - 0.3),
+                        if wall { -1.0 } else { 0.0 },
+                        0.2,
+                        0.0,
+                        [u0, 0.0, 0.0],
+                        0.0,
+                        [1.0; 3],
+                    ),
+                    _2: ifg::Vec3 { x: 0.1, y: 0.1, z: 0.1 },
+                });
+            }
+        }
+    }
+    let dims_raw = pack_dims(dims);
+    let if_cfg = pack_if_cfg(0.002, 0.1, 0.8, 0.0, 0.82, 0.60);
+    let mut mg = MgScratch::alloc_with_sst(&rt, dims, false).unwrap();
+    let mut g_pp = rt.buffer_from_slice(&cells).unwrap();
+    solver
+        .project_frozen_vof_n(&mut g_pp, dims_raw, if_cfg, &mut mg, 2)
+        .expect("project_frozen_vof_n");
+
+    let mut g_ref = rt.buffer_from_slice(&cells).unwrap();
+    let d1 = [dims[0].div_ceil(2), dims[1].div_ceil(2), dims[2].div_ceil(2)];
+    let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
+    let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
+    let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+    let s1 = rt.alloc_zeroed::<i32>((d1[0] * d1[1] * d1[2]).max(1)).unwrap();
+    let s2 = rt.alloc_zeroed::<i32>((d2[0] * d2[1] * d2[2]).max(1)).unwrap();
+    let s3 = rt.alloc_zeroed::<i32>((d3[0] * d3[1] * d3[2]).max(1)).unwrap();
+    let s4 = rt.alloc_zeroed::<i32>((d4[0] * d4[1] * d4[2]).max(1)).unwrap();
+    for _ in 0..2 {
+        g_ref = solver
+            .kernels()
+            .if3_sdf_stretched_prgh_rhs_init(&g_ref, dims_raw, if_cfg)
+            .unwrap();
+        g_ref = solver
+            .kernels()
+            .if4_sdf_stretched_prgh_mg(&g_ref, dims_raw, if_cfg, &s1, &s2, &s3, &s4)
+            .unwrap();
+        g_ref = solver
+            .kernels()
+            .if5_sdf_stretched_vel_correct(&g_ref, dims_raw, if_cfg)
+            .unwrap();
+    }
+    let a = g_pp.to_vec();
+    let b = g_ref.to_vec();
+    let a_bytes = unsafe {
+        std::slice::from_raw_parts(a.as_ptr() as *const u8, a.len() * std::mem::size_of::<IfSdfSCell>())
+    };
+    let b_bytes = unsafe {
+        std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * std::mem::size_of::<IfSdfSCell>())
+    };
+    assert_eq!(a_bytes, b_bytes, "project_frozen_vof_n bit-for-bit parity mismatch");
+
+    let mut mg_bad = MgScratch::alloc_with_sst(&rt, [16, 3, 4], false).unwrap();
+    assert!(
+        solver
+            .project_frozen_vof_n(&mut g_pp, dims_raw, if_cfg, &mut mg_bad, 1)
+            .is_err(),
+        "project_frozen_vof_n must reject mismatched 3D MgScratch dims"
+    );
+}

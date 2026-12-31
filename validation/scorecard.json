@@ -11378,7 +11378,7 @@
     "status": "ok",
     "wall_s": 146.9
    },
-   "script": "scripts/validate_local_fields.py",
+   "script": "lamx validate run local_fields",
    "solver": "interfoam",
    "status_lines": {
     "fail": 0,

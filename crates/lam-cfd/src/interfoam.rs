@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 
-use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, WaveFieldArtifact};
+use lam_artifacts::{
+    SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, TableArtifact, VolumeFieldArtifact,
+    WaveFieldArtifact,
+};
 use lam_rt::{Buffer, LoadedBundle, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -707,6 +710,788 @@ pub fn make_stretched_axis_free(
         }
     }
     Ok((centers, widths, faces))
+}
+
+/// 1-to-1 Rust port of `scripts/stretched_grid.py:make_foil_chord_axis`: dual-refined LE & TE
+/// chord axis with smooth mid-chord bridge, upstream/downstream geometric ramps, and optional
+/// alignment to `align_mult` (e.g. `16` for 5-level Exact-Galerkin MG).
+#[allow(clippy::too_many_arguments)]
+pub fn make_foil_chord_axis(
+    x_le_lo: f64,
+    x_le_hi: f64,
+    dx_le: f64,
+    x_te_lo: f64,
+    x_te_hi: f64,
+    dx_te: f64,
+    lo_target: f64,
+    hi_target: f64,
+    dx_mid_max: Option<f64>,
+    r_mid: f64,
+    max_ratio: f64,
+    align_mult: usize,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    for (name, val) in [
+        ("x_le_lo", x_le_lo),
+        ("x_le_hi", x_le_hi),
+        ("dx_le", dx_le),
+        ("x_te_lo", x_te_lo),
+        ("x_te_hi", x_te_hi),
+        ("dx_te", dx_te),
+        ("lo_target", lo_target),
+        ("hi_target", hi_target),
+        ("r_mid", r_mid),
+        ("max_ratio", max_ratio),
+    ] {
+        if !val.is_finite() {
+            return Err(format!("make_foil_chord_axis: {name} must be finite"));
+        }
+    }
+    if dx_le <= 0.0 || dx_te <= 0.0 {
+        return Err("make_foil_chord_axis: dx_le and dx_te must be positive".to_string());
+    }
+    if !(x_le_hi > x_le_lo && x_te_lo > x_le_hi && x_te_hi > x_te_lo) {
+        return Err("make_foil_chord_axis: require x_le_lo < x_le_hi < x_te_lo < x_te_hi".to_string());
+    }
+    if !(r_mid >= 1.0 && r_mid <= max_ratio && max_ratio > 1.0) {
+        return Err(format!(
+            "make_foil_chord_axis: expected 1.0 <= r_mid ({r_mid}) <= max_ratio ({max_ratio}) and max_ratio > 1.0"
+        ));
+    }
+    let cap = match dx_mid_max {
+        Some(v) if v.is_finite() && v > 0.0 => v,
+        Some(v) => return Err(format!("make_foil_chord_axis: invalid dx_mid_max {v}")),
+        None => f64::INFINITY,
+    };
+    const MAX_SEG_CELLS: usize = 100_000;
+    const MAX_TOTAL_CELLS: usize = 250_000;
+    if align_mult > MAX_SEG_CELLS {
+        return Err(format!(
+            "make_foil_chord_axis: align_mult ({align_mult}) exceeds safety cap ({MAX_SEG_CELLS})"
+        ));
+    }
+    let checked_count = |raw: f64, lo: usize, label: &str| -> Result<usize, String> {
+        if !raw.is_finite() || raw < 0.0 || raw > (MAX_SEG_CELLS as f64) {
+            return Err(format!(
+                "make_foil_chord_axis: {label} cell count ({raw}) exceeds safety cap"
+            ));
+        }
+        Ok((raw as usize).max(lo))
+    };
+    let n_le = checked_count(((x_le_hi - x_le_lo) / dx_le).round(), 2, "LE")?;
+    let n_te = checked_count(((x_te_hi - x_te_lo) / dx_te).round(), 2, "TE")?;
+    let h_le = (x_le_hi - x_le_lo) / (n_le as f64);
+    let h_te = (x_te_hi - x_te_lo) / (n_te as f64);
+    let l_mid = x_te_lo - x_le_hi;
+
+    let mut left_w = Vec::new();
+    let mut right_w = Vec::new();
+    let mut cur_l = h_le;
+    let mut cur_r = h_te;
+    let mut cur_sum = 0.0_f64;
+    while cur_sum + (cur_l.min(cur_r) * r_mid).min(cap) <= l_mid {
+        if cur_l <= cur_r {
+            cur_l = (cur_l * r_mid).min(cap);
+            left_w.push(cur_l);
+            cur_sum += cur_l;
+        } else {
+            cur_r = (cur_r * r_mid).min(cap);
+            right_w.push(cur_r);
+            cur_sum += cur_r;
+        }
+        if left_w.len() + right_w.len() > MAX_SEG_CELLS {
+            return Err("make_foil_chord_axis: mid-chord cell count exceeded safety cap".to_string());
+        }
+    }
+    let w_mid: Vec<f64> = if left_w.is_empty() && right_w.is_empty() {
+        let n_m = checked_count((l_mid / h_le.max(h_te)).ceil(), 1, "mid-chord")?;
+        vec![l_mid / (n_m as f64); n_m]
+    } else {
+        let mut raw_mid = left_w.clone();
+        raw_mid.extend(right_w.iter().rev().copied());
+        loop {
+            let s: f64 = raw_mid.iter().sum();
+            let scale = l_mid / s;
+            let r_end_l = (raw_mid[0] * scale / h_le).max(h_le / (raw_mid[0] * scale));
+            let last_v = *raw_mid.last().unwrap();
+            let r_end_r = (last_v * scale / h_te).max(h_te / (last_v * scale));
+            if r_end_l.max(r_end_r) <= max_ratio + 1.0e-6 {
+                break;
+            }
+            let peak = cur_l.max(cur_r).min(cap);
+            let next_scale = l_mid / (s + peak);
+            if (h_le / (raw_mid[0] * next_scale)).max(h_te / (last_v * next_scale))
+                > max_ratio + 1.0e-6
+            {
+                let small_peak = h_le.min(h_te).max(l_mid - s);
+                raw_mid.insert(left_w.len(), small_peak);
+                break;
+            }
+            raw_mid.insert(left_w.len(), peak);
+            if raw_mid.len() > MAX_SEG_CELLS {
+                return Err("make_foil_chord_axis: bridge insertion exceeded safety cap".to_string());
+            }
+        }
+        let s: f64 = raw_mid.iter().sum();
+        let sc = l_mid / s;
+        raw_mid.into_iter().map(|v| v * sc).collect()
+    };
+
+    let mut w_up_list = Vec::new();
+    let mut cur = h_le;
+    let mut up_sum = 0.0_f64;
+    while x_le_lo - up_sum > lo_target {
+        cur *= max_ratio;
+        if !cur.is_finite() {
+            return Err("make_foil_chord_axis: upstream ramp overflowed".to_string());
+        }
+        w_up_list.push(cur);
+        up_sum += cur;
+        if !up_sum.is_finite() || w_up_list.len() > MAX_SEG_CELLS {
+            return Err("make_foil_chord_axis: upstream ramp exceeded safety cap".to_string());
+        }
+    }
+    w_up_list.reverse();
+
+    let mut w_dn_list = Vec::new();
+    cur = h_te;
+    let mut dn_sum = 0.0_f64;
+    while x_te_hi + dn_sum < hi_target {
+        cur *= max_ratio;
+        if !cur.is_finite() {
+            return Err("make_foil_chord_axis: downstream ramp overflowed".to_string());
+        }
+        w_dn_list.push(cur);
+        dn_sum += cur;
+        if !dn_sum.is_finite() || w_dn_list.len() > MAX_SEG_CELLS {
+            return Err("make_foil_chord_axis: downstream ramp exceeded safety cap".to_string());
+        }
+    }
+
+    let n_cur = w_up_list
+        .len()
+        .checked_add(n_le)
+        .and_then(|v| v.checked_add(w_mid.len()))
+        .and_then(|v| v.checked_add(n_te))
+        .and_then(|v| v.checked_add(w_dn_list.len()))
+        .ok_or_else(|| "make_foil_chord_axis: cell count overflow".to_string())?;
+    let n_wake_pad = if align_mult > 1 {
+        (align_mult - (n_cur % align_mult)) % align_mult
+    } else {
+        0
+    };
+    let n_total = n_cur
+        .checked_add(n_wake_pad)
+        .ok_or_else(|| "make_foil_chord_axis: total cell count overflow".to_string())?;
+    if n_total > MAX_TOTAL_CELLS {
+        return Err(format!(
+            "make_foil_chord_axis: total cell count ({n_total}) exceeds safety cap ({MAX_TOTAL_CELLS})"
+        ));
+    }
+
+    let mut widths = Vec::with_capacity(n_total);
+    widths.extend_from_slice(&w_up_list);
+    widths.extend(std::iter::repeat_n(h_le, n_le));
+    widths.extend_from_slice(&w_mid);
+    widths.extend(std::iter::repeat_n(h_te, n_te));
+    widths.extend(std::iter::repeat_n(h_te, n_wake_pad));
+    widths.extend_from_slice(&w_dn_list);
+
+    let mut faces = Vec::with_capacity(widths.len() + 1);
+    let mut x_cur = x_le_lo - up_sum;
+    if !x_cur.is_finite() {
+        return Err("make_foil_chord_axis: starting face coordinate is non-finite".to_string());
+    }
+    faces.push(x_cur);
+    let mut centers = Vec::with_capacity(widths.len());
+    for &w in &widths {
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("make_foil_chord_axis: invalid width {w}"));
+        }
+        let c = x_cur + 0.5 * w;
+        x_cur += w;
+        if !c.is_finite() || !x_cur.is_finite() {
+            return Err("make_foil_chord_axis: accumulated face/center coordinate is non-finite".to_string());
+        }
+        centers.push(c);
+        faces.push(x_cur);
+    }
+    for pair in widths.windows(2) {
+        let ratio = (pair[1] / pair[0]).max(pair[0] / pair[1]);
+        if !ratio.is_finite() || ratio > max_ratio + 1.0e-3 {
+            return Err(format!(
+                "make_foil_chord_axis infeasible: max stretch ratio {ratio:.4} > {max_ratio}"
+            ));
+        }
+    }
+    Ok((centers, widths, faces))
+}
+
+/// Exact Groves et al. (1989) Table 1 axisymmetric bare-hull radius `r(x)` [m] for DARPA SUBOFF AFF-1
+/// (`0 <= x <= 4.3561 m`).
+pub fn suboff_radius_m(x_m: f64) -> f64 {
+    const FT: f64 = 0.3048;
+    const RMAX: f64 = 5.0 / 6.0;
+    let x = x_m / FT;
+    if !(0.0..=14.2916666667).contains(&x) {
+        return 0.0;
+    }
+    let r_ft = if x <= 10.0 / 3.0 {
+        let t = 0.3 * x - 1.0;
+        let t3 = t * t * t;
+        let t4 = t3 * t;
+        let val = 1.126395101 * x * t4 + 0.442874707 * x * x * t3 + 1.0 - t4 * (1.2 * x + 1.0);
+        RMAX * val.max(0.0).powf(1.0 / 2.1)
+    } else if x <= 10.6458333333 {
+        RMAX
+    } else if x <= 13.9791666667 {
+        let xi = (13.9791666667 - x) / (10.0 / 3.0);
+        let r_h = 0.1175_f64;
+        let k0 = 10.0_f64;
+        let k1 = 44.6244_f64;
+        let rh2 = r_h * r_h;
+        let xi2 = xi * xi;
+        let xi3 = xi2 * xi;
+        let xi4 = xi3 * xi;
+        let xi5 = xi4 * xi;
+        let xi6 = xi5 * xi;
+        let val = rh2
+            + r_h * k0 * xi2
+            + (20.0 - 20.0 * rh2 - 4.0 * r_h * k0 - (1.0 / 3.0) * k1) * xi3
+            + (-45.0 + 45.0 * rh2 + 6.0 * r_h * k0 + k1) * xi4
+            + (36.0 - 36.0 * rh2 - 4.0 * r_h * k0 - k1) * xi5
+            + (-10.0 + 10.0 * rh2 + r_h * k0 + (1.0 / 3.0) * k1) * xi6;
+        RMAX * val.max(0.0).sqrt()
+    } else {
+        let s = (x - 13.9791666667) / 0.3125;
+        RMAX * 0.1175 * (1.0 - s * s).max(0.0).sqrt()
+    };
+    r_ft * FT
+}
+
+/// Pure-Rust analytical two-level `SDFBrickArtifact` baker for DARPA SUBOFF AFF-1
+/// (`x in [0, 4.3561 m]`, axis `y = z = 0`, `sym_axis = 1`), matching
+/// `validate_literature_viscous.py:bake_suboff_brick`.
+pub fn bake_suboff_brick(h_fine: f64) -> Result<SdfBrickArtifact, String> {
+    if !h_fine.is_finite() || h_fine <= 0.0 {
+        return Err(format!("bake_suboff_brick: h_fine must be finite and positive, got {h_fine}"));
+    }
+    const L: f64 = 4.3561;
+    const RMAX: f64 = 0.2540;
+    const N_PROF: usize = 801;
+    let xs_prof: Vec<f64> = (0..N_PROF)
+        .map(|i| L * (i as f64) / ((N_PROF - 1) as f64))
+        .collect();
+    let rs_prof: Vec<f64> = xs_prof.iter().map(|&x| suboff_radius_m(x)).collect();
+    let mut segs = Vec::with_capacity(N_PROF - 1);
+    for i in 0..(N_PROF - 1) {
+        let ax = xs_prof[i];
+        let ar = rs_prof[i];
+        let dx = xs_prof[i + 1] - ax;
+        let dr = rs_prof[i + 1] - ar;
+        let len2 = (dx * dx + dr * dr).max(1.0e-24);
+        segs.push((ax, ar, dx, dr, len2));
+    }
+    let dx_step = L / ((N_PROF - 1) as f64);
+
+    let signed_dist = |x: f64, y: f64, z: f64| -> f64 {
+        let pr = y.hypot(z);
+        let r_interp = if !(0.0..=L).contains(&x) {
+            0.0
+        } else {
+            let f = (x / dx_step).clamp(0.0, (N_PROF - 1) as f64);
+            let i0 = (f.floor() as usize).min(N_PROF - 2);
+            let t = f - (i0 as f64);
+            rs_prof[i0] + t * (rs_prof[i0 + 1] - rs_prof[i0])
+        };
+        let inside = (0.0..=L).contains(&x) && pr < r_interp;
+        // Exact distance to 2D axisymmetric profile segments in `(x, r)` half-plane
+        let mut d2_min = f64::INFINITY;
+        for &(ax, ar, dx, dr, len2) in &segs {
+            let t = (((x - ax) * dx + (pr - ar) * dr) / len2).clamp(0.0, 1.0);
+            let ex = x - (ax + t * dx);
+            let er = pr - (ar + t * dr);
+            let d2 = ex * ex + er * er;
+            if d2 < d2_min {
+                d2_min = d2;
+            }
+        }
+        let d = d2_min.sqrt();
+        if inside { -d } else { d }
+    };
+
+    let checked_dim = |extent: f64, h: f64, label: &str| -> Result<usize, String> {
+        let raw = (extent / h).ceil();
+        if !raw.is_finite() || raw < 0.0 || raw > 2047.0 {
+            return Err(format!("suboff {label} dim exceeds safety cap"));
+        }
+        Ok(((raw as usize) + 1).max(4))
+    };
+
+    let pad_f = 4.25 * h_fine;
+    let f_ox = -pad_f;
+    let f_oy = 0.0_f64;
+    let f_oz = -RMAX - pad_f;
+    let nx = checked_dim((L + pad_f) - f_ox, h_fine, "fine x")?;
+    let ny = checked_dim((RMAX + pad_f) - f_oy, h_fine, "fine y")?;
+    let nz = checked_dim((RMAX + pad_f) - f_oz, h_fine, "fine z")?;
+    let total_fine = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nz))
+        .ok_or_else(|| "suboff fine dims overflow".to_string())?;
+    if total_fine > 64_000_000 {
+        return Err(format!("suboff fine grid ({total_fine} nodes) exceeds 64M cap"));
+    }
+
+    let bs = 8usize;
+    let be = bs + 2;
+    let blk_len = be * be * be;
+    let bdx = nx.div_ceil(bs);
+    let bdy = ny.div_ceil(bs);
+    let bdz = nz.div_ceil(bs);
+    let band = 3.2 * h_fine;
+    let act_band = band + h_fine;
+
+    let mut fine_vals = vec![0.0_f32; total_fine];
+    for ix in 0..nx {
+        let x = f_ox + (ix as f64) * h_fine;
+        for iy in 0..ny {
+            let y = f_oy + (iy as f64) * h_fine;
+            let row = (ix * ny + iy) * nz;
+            for iz in 0..nz {
+                let z = f_oz + (iz as f64) * h_fine;
+                fine_vals[row + iz] = signed_dist(x, y, z) as f32;
+            }
+        }
+    }
+
+    let mut slots = vec![-1i32; bdx * bdy * bdz];
+    let mut pool: Vec<f32> = Vec::new();
+    let mut active_blocks = 0usize;
+    let mut blk = vec![0.0_f32; blk_len];
+    for bx in 0..bdx {
+        let ix_end = ((bx + 1) * bs).min(nx);
+        for by in 0..bdy {
+            let iy_end = ((by + 1) * bs).min(ny);
+            for bz in 0..bdz {
+                let iz_end = ((bz + 1) * bs).min(nz);
+                let mut hit = false;
+                'scan: for ix in (bx * bs)..ix_end {
+                    for iy in (by * bs)..iy_end {
+                        let row = (ix * ny + iy) * nz;
+                        for iz in (bz * bs)..iz_end {
+                            if (fine_vals[row + iz].abs() as f64) <= act_band {
+                                hit = true;
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    continue;
+                }
+                for lx in 0..be {
+                    let gx = (bx * bs + lx) as isize - 1;
+                    let x = f_ox + (gx as f64) * h_fine;
+                    for ly in 0..be {
+                        let gy = (by * bs + ly) as isize - 1;
+                        let y = f_oy + (gy as f64) * h_fine;
+                        for lz in 0..be {
+                            let gz = (bz * bs + lz) as isize - 1;
+                            let val = if gx >= 0
+                                && (gx as usize) < nx
+                                && gy >= 0
+                                && (gy as usize) < ny
+                                && gz >= 0
+                                && (gz as usize) < nz
+                            {
+                                fine_vals[((gx as usize) * ny + (gy as usize)) * nz + (gz as usize)]
+                            } else {
+                                let z = f_oz + (gz as f64) * h_fine;
+                                signed_dist(x, y, z) as f32
+                            };
+                            blk[(lx * be + ly) * be + lz] = val;
+                        }
+                    }
+                }
+                slots[(bx * bdy + by) * bdz + bz] = active_blocks as i32;
+                pool.extend_from_slice(&blk);
+                active_blocks += 1;
+            }
+        }
+    }
+    if pool.is_empty() {
+        pool.resize(blk_len, 1.0);
+    }
+
+    let h_c = 2.0 * h_fine;
+    let pad_c = 2.0 * h_c;
+    let c_ox = f_ox - pad_c;
+    let c_oy = 0.0_f64;
+    let c_oz = f_oz - pad_c;
+    let f_x_end = f_ox + ((nx - 1) as f64) * h_fine;
+    let f_y_end = f_oy + ((ny - 1) as f64) * h_fine;
+    let f_z_end = f_oz + ((nz - 1) as f64) * h_fine;
+    let cnx = checked_dim((f_x_end + pad_c) - c_ox, h_c, "coarse x")?;
+    let cny = checked_dim((f_y_end + pad_c) - c_oy, h_c, "coarse y")?;
+    let cnz = checked_dim((f_z_end + pad_c) - c_oz, h_c, "coarse z")?;
+    let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
+    let total_coarse = pcx
+        .checked_mul(pcy)
+        .and_then(|v| v.checked_mul(pcz))
+        .ok_or_else(|| "suboff coarse dims overflow".to_string())?;
+    if total_coarse > 64_000_000 {
+        return Err(format!("suboff coarse grid ({total_coarse} nodes) exceeds 64M cap"));
+    }
+    let mut coarse = vec![0.0_f32; total_coarse];
+    for ix in 0..pcx {
+        let x = c_ox + ((ix as isize) - 1) as f64 * h_c;
+        for iy in 0..pcy {
+            let y = c_oy + ((iy as isize) - 1) as f64 * h_c;
+            for iz in 0..pcz {
+                let z = c_oz + ((iz as isize) - 1) as f64 * h_c;
+                coarse[(ix * pcy + iy) * pcz + iz] = signed_dist(x, y, z) as f32;
+            }
+        }
+    }
+
+    let out = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [nx, ny, nz],
+            origin: [f_ox, f_oy, f_oz],
+            spacing: [h_fine, h_fine, h_fine],
+            sym_axis: 1,
+            sym_value: 0.0,
+            block_size: bs,
+            block_dims: [bdx, bdy, bdz],
+            active_blocks,
+            band,
+            coarse: SdfCoarseMeta {
+                dims: [cnx, cny, cnz],
+                origin: [c_ox, c_oy, c_oz],
+                spacing: [h_c, h_c, h_c],
+            },
+        },
+        pool,
+        slots,
+        coarse,
+    };
+    out.validate()?;
+    Ok(out)
+}
+
+/// Closed-TE NACA 4-digit contour `(px, pz)` in chord units `[0, 1]`, cosine-clustered at LE & TE.
+pub fn naca4_contour(m: f64, p: f64, t: f64, n_side: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = n_side.max(8);
+    let mut xu = Vec::with_capacity(n);
+    let mut zu = Vec::with_capacity(n);
+    let mut xl = Vec::with_capacity(n);
+    let mut zl = Vec::with_capacity(n);
+    for i in 0..n {
+        let beta = std::f64::consts::PI * (i as f64) / ((n - 1) as f64);
+        let xc = 0.5 * (1.0 - beta.cos());
+        let yt = if i == 0 || i == n - 1 {
+            0.0
+        } else {
+            5.0 * t
+                * (0.2969 * xc.max(0.0).sqrt()
+                    - 0.1260 * xc
+                    - 0.3516 * xc * xc
+                    + 0.2843 * xc * xc * xc
+                    - 0.1036 * xc * xc * xc * xc)
+        };
+        let (yc, dyc) = if m > 0.0 && p > 0.0 && i > 0 && i < n - 1 {
+            if xc < p {
+                ((m / (p * p)) * (2.0 * p * xc - xc * xc), (2.0 * m / (p * p)) * (p - xc))
+            } else {
+                let q = 1.0 - p;
+                (
+                    (m / (q * q)) * ((1.0 - 2.0 * p) + 2.0 * p * xc - xc * xc),
+                    (2.0 * m / (q * q)) * (p - xc),
+                )
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        let th = dyc.atan();
+        let (st, ct) = th.sin_cos();
+        xu.push(xc - yt * st);
+        zu.push(yc + yt * ct);
+        xl.push(xc + yt * st);
+        zl.push(yc - yt * ct);
+    }
+    let mut px = Vec::with_capacity(2 * n);
+    let mut pz = Vec::with_capacity(2 * n);
+    for i in (0..n).rev() {
+        px.push(xu[i]);
+        pz.push(zu[i]);
+    }
+    for i in 1..n {
+        px.push(xl[i]);
+        pz.push(zl[i]);
+    }
+    px.push(xu[n - 1]);
+    pz.push(zu[n - 1]);
+    (px, pz)
+}
+
+/// Precomputed NACA 4-digit 2D contour for fast exact narrow-band signed-distance evaluation.
+pub struct Naca4Sdf2D {
+    segs: Vec<(f64, f64, f64, f64, f64, f64, f64)>, // (ax, az, bx, bz, ex, ez, inv_e2)
+    chord: f64,
+    ca: f64,
+    sa: f64,
+    x_qc: f64,
+    z_qc: f64,
+}
+
+impl Naca4Sdf2D {
+    pub fn new(m: f64, p: f64, t: f64, chord: f64, alpha_deg: f64, x_qc: f64, z_qc: f64) -> Self {
+        assert!(
+            chord.is_finite() && chord > 0.0,
+            "Naca4Sdf2D::new requires finite chord > 0 (got {chord})"
+        );
+        assert!(
+            t.is_finite() && t > 0.0 && m.is_finite() && m >= 0.0 && p.is_finite(),
+            "Naca4Sdf2D::new requires finite t > 0, m >= 0, p (got m={m}, p={p}, t={t})"
+        );
+        if m > 0.0 {
+            assert!(
+                p > 0.0 && p < 1.0,
+                "Naca4Sdf2D::new requires 0 < p < 1 when camber m > 0 (got p={p})"
+            );
+        }
+        assert!(
+            alpha_deg.is_finite() && x_qc.is_finite() && z_qc.is_finite(),
+            "Naca4Sdf2D::new requires finite alpha_deg, x_qc, z_qc"
+        );
+        let (px, pz) = naca4_contour(m, p, t, 160);
+        let mut segs = Vec::with_capacity(px.len().saturating_sub(1));
+        for i in 0..px.len().saturating_sub(1) {
+            let ax = px[i];
+            let az = pz[i];
+            let bx = px[i + 1];
+            let bz = pz[i + 1];
+            let ex = bx - ax;
+            let ez = bz - az;
+            let e2 = (ex * ex + ez * ez).max(1.0e-24);
+            segs.push((ax, az, bx, bz, ex, ez, 1.0 / e2));
+        }
+        let (sa, ca) = alpha_deg.to_radians().sin_cos();
+        Self {
+            segs,
+            chord,
+            ca,
+            sa,
+            x_qc,
+            z_qc,
+        }
+    }
+
+    #[inline]
+    pub fn eval(&self, x: f64, z: f64) -> f64 {
+        if !x.is_finite() || !z.is_finite() {
+            return f64::NAN;
+        }
+        let xw = x - self.x_qc;
+        let zw = z - self.z_qc;
+        let xb = (xw * self.ca - zw * self.sa) / self.chord + 0.25;
+        let zb = (xw * self.sa + zw * self.ca) / self.chord;
+        if !xb.is_finite() || !zb.is_finite() {
+            return f64::NAN;
+        }
+        if !(-0.15..=1.15).contains(&xb) || zb.abs() > 0.25 {
+            let dx_box = (-xb).max(xb - 1.0).max(0.0);
+            let dz_box = (zb.abs() - 0.15).max(0.0);
+            return dx_box.hypot(dz_box) * self.chord;
+        }
+        let mut d2_min = f64::INFINITY;
+        let mut inside = false;
+        for &(ax, az, bx, bz, ex, ez, inv_e2) in &self.segs {
+            let wx = xb - ax;
+            let wz = zb - az;
+            let proj = ((wx * ex + wz * ez) * inv_e2).clamp(0.0, 1.0);
+            let dx = wx - proj * ex;
+            let dz = wz - proj * ez;
+            let d2 = dx * dx + dz * dz;
+            if d2 < d2_min {
+                d2_min = d2;
+            }
+            if (az > zb) != (bz > zb) {
+                let denom = if (bz - az).abs() > 1.0e-15 { bz - az } else { 1.0e-15 };
+                if xb < (bx - ax) * (zb - az) / denom + ax {
+                    inside = !inside;
+                }
+            }
+        }
+        let d = d2_min.sqrt() * self.chord;
+        if inside { -d } else { d }
+    }
+}
+
+/// Exact 2D stretched `(phi2, ox2, oy2, oz2)` (row-major `nx * nz`) for a span-extruded NACA
+/// 4-digit section, matching `validate_viscous_hydrofoil.py:_sdf_stretched_geom_2d` (anisotropic
+/// 5x5 east-face quadrature + 5-point segment thin-foil sealing).
+#[allow(clippy::too_many_arguments)]
+pub fn build_naca4_stretched_geom_2d(
+    xs: &[f64],
+    wx: &[f64],
+    zs: &[f64],
+    wz: &[f64],
+    dy: f64,
+    m: f64,
+    p: f64,
+    t: f64,
+    chord: f64,
+    alpha_deg: f64,
+    x_qc: f64,
+    z_qc: f64,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    let nx = xs.len();
+    let nz = zs.len();
+    if nx < 2 || nz < 2 || wx.len() != nx || wz.len() != nz {
+        return Err(format!(
+            "build_naca4_stretched_geom_2d: expected nx>=2, nz>=2 and matching widths (got xs={}, wx={}, zs={}, wz={})",
+            xs.len(),
+            wx.len(),
+            zs.len(),
+            wz.len()
+        ));
+    }
+    if !dy.is_finite()
+        || dy <= 0.0
+        || !chord.is_finite()
+        || chord <= 0.0
+        || !t.is_finite()
+        || t <= 0.0
+        || !m.is_finite()
+        || m < 0.0
+        || !p.is_finite()
+        || (m > 0.0 && !(p > 0.0 && p < 1.0))
+        || !alpha_deg.is_finite()
+        || !x_qc.is_finite()
+        || !z_qc.is_finite()
+    {
+        return Err("build_naca4_stretched_geom_2d: invalid non-finite or out-of-range parameters".to_string());
+    }
+    let n2 = nx
+        .checked_mul(nz)
+        .ok_or_else(|| "build_naca4_stretched_geom_2d: nx*nz overflow".to_string())?;
+    if n2 > 64_000_000 {
+        return Err(format!(
+            "build_naca4_stretched_geom_2d: 2D grid ({n2} cells) exceeds 64M cap"
+        ));
+    }
+    if xs.iter().any(|v| !v.is_finite()) || zs.iter().any(|v| !v.is_finite()) {
+        return Err("build_naca4_stretched_geom_2d: xs/zs must all be finite".to_string());
+    }
+    if wx.iter().any(|&v| !v.is_finite() || v <= 0.0)
+        || wz.iter().any(|&v| !v.is_finite() || v <= 0.0)
+    {
+        return Err("build_naca4_stretched_geom_2d: wx/wz must all be finite and > 0".to_string());
+    }
+    let sdf = Naca4Sdf2D::new(m, p, t, chord, alpha_deg, x_qc, z_qc);
+    let idx = |i: usize, k: usize| i * nz + k;
+    let mut phi2 = vec![0.0_f64; nx * nz];
+    for i in 0..nx {
+        for k in 0..nz {
+            phi2[idx(i, k)] = sdf.eval(xs[i], zs[k]);
+        }
+    }
+    const SU: [f64; 5] = [-0.4, -0.2, 0.0, 0.2, 0.4];
+    let mut area_x = vec![0.0_f64; nx * nz];
+    let mut fc_x = vec![f64::INFINITY; nx * nz];
+    let mut area_y = vec![0.0_f64; nx * nz];
+    let mut area_z = vec![0.0_f64; nx * nz];
+    let mut fc_z = vec![f64::INFINITY; nx * nz];
+
+    for i in 0..nx {
+        let ip = (i + 1) % nx;
+        let xfc = xs[i] + 0.5 * wx[i];
+        let seg_dxs = [-wx[i] / 3.0, -wx[i] / 6.0, 0.0, wx[ip] / 6.0, wx[ip] / 3.0];
+        for k in 0..nz {
+            let kp = (k + 1) % nz;
+            let zfc = zs[k] + 0.5 * wz[k];
+            let id = idx(i, k);
+
+            let df_x = dy.min(wz[k]).max(1.0e-6);
+            let mut ax = 0.0_f64;
+            for &sv in &SU {
+                let v = sdf.eval(xfc, zs[k] + sv * wz[k]);
+                ax += 5.0 * (0.5 + v * (5.0 / df_x)).clamp(0.0, 1.0);
+            }
+            area_x[id] = ax;
+            let mut fcx = f64::INFINITY;
+            for &sdx in &seg_dxs {
+                fcx = fcx.min(sdf.eval(xfc + sdx, zs[k]));
+            }
+            fc_x[id] = fcx;
+
+            let df_y = wx[i].min(wz[k]).max(1.0e-6);
+            let mut ay = 0.0_f64;
+            for &su in &SU {
+                for &sv in &SU {
+                    let v = sdf.eval(xs[i] + su * wx[i], zs[k] + sv * wz[k]);
+                    ay += (0.5 + v * (5.0 / df_y)).clamp(0.0, 1.0);
+                }
+            }
+            area_y[id] = ay;
+
+            let df_z = wx[i].min(dy).max(1.0e-6);
+            let mut az = 0.0_f64;
+            for &su in &SU {
+                let v = sdf.eval(xs[i] + su * wx[i], zfc);
+                az += 5.0 * (0.5 + v * (5.0 / df_z)).clamp(0.0, 1.0);
+            }
+            area_z[id] = az;
+            let seg_dzs = [-wz[k] / 3.0, -wz[k] / 6.0, 0.0, wz[kp] / 6.0, wz[kp] / 3.0];
+            let mut fcz = f64::INFINITY;
+            for &sdz in &seg_dzs {
+                fcz = fcz.min(sdf.eval(xs[i], zfc + sdz));
+            }
+            fc_z[id] = fcz;
+        }
+    }
+
+    let mut ox2 = vec![0.0_f64; nx * nz];
+    let mut oy2 = vec![0.0_f64; nx * nz];
+    let mut oz2 = vec![0.0_f64; nx * nz];
+    for i in 0..nx {
+        let im = (i + nx - 1) % nx;
+        let ip = (i + 1) % nx;
+        let ip2 = (i + 2) % nx;
+        for k in 0..nz {
+            let km = (k + nz - 1) % nz;
+            let kp = (k + 1) % nz;
+            let kp2 = (k + 2) % nz;
+            let id = idx(i, k);
+            let dmin = wx[i].min(wz[k]).min(dy);
+            let eps_tie = 1.0e-4 * dmin;
+            let pl = phi2[id];
+
+            // +x face seal
+            let pll_x = phi2[idx(im, k)];
+            let pr_x = phi2[idx(ip, k)];
+            let prr_x = phi2[idx(ip2, k)];
+            let seal_x = (pl > 0.0 && pr_x > 0.0 && fc_x[id] <= 0.0)
+                || (pl <= 0.0 && pll_x > 0.0 && pr_x > 0.0 && pr_x <= pll_x + eps_tie)
+                || (pr_x <= 0.0 && pl > 0.0 && prr_x > 0.0 && pl <= prr_x + eps_tie);
+            ox2[id] = if seal_x { 0.0 } else { area_x[id] / 25.0 };
+
+            // +y face (periodic extrusion)
+            oy2[id] = area_y[id] / 25.0;
+
+            // +z face seal
+            let pll_z = phi2[idx(i, km)];
+            let pr_z = phi2[idx(i, kp)];
+            let prr_z = phi2[idx(i, kp2)];
+            let seal_z = (pl > 0.0 && pr_z > 0.0 && fc_z[id] <= 0.0)
+                || (pl <= 0.0 && pll_z > 0.0 && pr_z > 0.0 && pr_z <= pll_z + eps_tie)
+                || (pr_z <= 0.0 && pl > 0.0 && prr_z > 0.0 && pl <= prr_z + eps_tie);
+            oz2[id] = if seal_z { 0.0 } else { area_z[id] / 25.0 };
+        }
+    }
+    Ok((phi2, ox2, oy2, oz2))
 }
 
 fn h0_floor(h: f64) -> f64 {
@@ -2249,6 +3034,125 @@ impl InterfoamSolver {
                 self.bundle
                     .call_primal(
                         k_if5,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [mg.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+        }
+        Ok(())
+    }
+
+    /// Executes `steps` frozen-VOF initial pressure-projection sweeps (`if3 -> if4_mg -> if5_vel`)
+    /// with zero per-step GPU allocations (matching `sched_init` in KCS / stretched hull runners).
+    ///
+    /// Precondition: `grid` and `mg` must be allocated on `self.runtime()`.
+    pub fn project_frozen_vof_n(
+        &self,
+        grid: &mut Buffer<IfSdfSCell>,
+        dims_raw: IfDims,
+        if_cfg: IfCfg,
+        mg: &mut MgScratch,
+        steps: usize,
+    ) -> Result<(), String> {
+        let n = grid.len();
+        if n == 0 {
+            return Err("project_frozen_vof_n: grid buffer must be non-empty".to_string());
+        }
+        if dims_raw._1 <= 0 || dims_raw._2._1 <= 0 || dims_raw._2._2 <= 0 {
+            return Err(format!(
+                "project_frozen_vof_n: invalid dims ({}, {}, {})",
+                dims_raw._1, dims_raw._2._1, dims_raw._2._2
+            ));
+        }
+        let nx = dims_raw._1 as usize;
+        let ny = dims_raw._2._1 as usize;
+        let nz = dims_raw._2._2 as usize;
+        let expected_n = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| "project_frozen_vof_n: dims overflow".to_string())?;
+        if expected_n != n || mg.dims != [nx, ny, nz] || mg.grid_scratch.len() != n {
+            return Err(format!(
+                "project_frozen_vof_n: dims [{nx},{ny},{nz}] mismatch grid/MgScratch"
+            ));
+        }
+        let d1 = [nx.div_ceil(2), ny.div_ceil(2), nz.div_ceil(2)];
+        let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
+        let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
+        let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+        let req_s1 = (d1[0] * d1[1] * d1[2]).max(1);
+        let req_s2 = (d2[0] * d2[1] * d2[2]).max(1);
+        let req_s3 = (d3[0] * d3[1] * d3[2]).max(1);
+        let req_s4 = (d4[0] * d4[1] * d4[2]).max(1);
+        if mg.s1.len() != req_s1
+            || mg.s2.len() != req_s2
+            || mg.s3.len() != req_s3
+            || mg.s4.len() != req_s4
+        {
+            return Err(format!(
+                "project_frozen_vof_n: MgScratch coarse buffers [{},{},{},{}] != expected [{req_s1},{req_s2},{req_s3},{req_s4}]",
+                mg.s1.len(),
+                mg.s2.len(),
+                mg.s3.len(),
+                mg.s4.len()
+            ));
+        }
+        let dim_n = i32::try_from(n).map_err(|_| "project_frozen_vof_n: N overflow")?;
+        let dims_1 = [dim_n];
+        let dims_mg = [
+            dim_n,
+            i32::try_from(mg.s1.len()).map_err(|_| "s1 len overflow")?,
+            i32::try_from(mg.s2.len()).map_err(|_| "s2 len overflow")?,
+            i32::try_from(mg.s3.len()).map_err(|_| "s3 len overflow")?,
+            i32::try_from(mg.s4.len()).map_err(|_| "s4 len overflow")?,
+        ];
+        let sc_args: [*const u8; 2] = [
+            (&dims_raw as *const IfDims as *const u8),
+            (&if_cfg as *const IfCfg as *const u8),
+        ];
+        for _ in 0..steps {
+            let _pool = AutoreleasePool::new();
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_if3_rhs,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [mg.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_if4_mg,
+                        &dims_mg,
+                        &[
+                            grid.raw(),
+                            mg.s1.raw(),
+                            mg.s2.raw(),
+                            mg.s3.raw(),
+                            mg.s4.raw(),
+                        ],
+                        &sc_args,
+                        &mut [mg.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_if5_vel,
                         &dims_1,
                         &[grid.raw()],
                         &sc_args,

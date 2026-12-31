@@ -15,6 +15,7 @@ pub mod lbm_sdf;
 pub mod les_tandem;
 pub mod les_tgv;
 pub mod lit_potential;
+pub mod local_fields;
 pub mod m1;
 pub mod mms_consistency;
 pub mod prop_cad;
@@ -69,6 +70,7 @@ lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.
 lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.json
 lamx validate run lbm_sdf --bench-gpu
 lamx validate run sdf_grid --bench-gpu
+lamx validate run local_fields --bench-gpu
 lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
@@ -337,6 +339,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "local_fields",
+        title: "Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits",
+        solver: "interfoam",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -514,6 +524,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "hullwave_cad_seakeeping" => cad_seakeeping::run(opts)?,
         "lit_potential" => lit_potential::run(opts)?,
         "sdf_grid" => sdf_grid::run(opts)?,
+        "local_fields" => local_fields::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
