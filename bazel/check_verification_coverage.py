@@ -71,9 +71,7 @@ SUPERSEDED_KERNELS: dict[str, str] = {
 # Explicit, auditable allowlist of active kernels that currently lack automated golden/unit test
 # coverage. CI fails if any UNLISTED active kernel lacks coverage OR if a listed kernel gains
 # coverage (forcing this allowlist to shrink monotonically as gaps are closed).
-KNOWN_COVERAGE_GAPS: dict[str, str] = {
-    "render_sdf_craft": "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet",
-}
+KNOWN_COVERAGE_GAPS: dict[str, str] = {}
 
 # Explicit, auditable allowlist of active `@grad` kernels not yet executed in Linux CI `@grad` jobs.
 # CI fails if any UNLISTED `@grad` kernel lacks CI `@grad` coverage OR if a listed kernel gains it.
