@@ -134,6 +134,5 @@ A small set of legacy internal kernels remain in active `.lay` files strictly as
 | Legacy Kernel(s) | Status | Preferred `lamx` Replacement |
 |---|---|---|
 | `if4_*prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
-| `if1a/1b_cicsam_*`, `sk1a/1b_cicsam_*`, `vof1/2_mules_*` | Legacy algebraic VOF (4.2×–5.6× more damping) | Consistent Geometric MYC-PLIC (`if1_*plic_advect`, `sk1_*plic_advect`, `vof4_plic_*`) |
 | Block-mask `if1..if6` on curved bodies | Staircase geometry (14–20% sphere error) | Sharp fluid-side GCIBM SDF pipeline (keep block-mask only for axis-aligned dam-break tanks) |
-| `if2_sdf_*mom_sa_predict`, `sk2_*mom_sa_predict` on irregular waves / high-AoA foils | Attached-flow baseline | Menter `k-ω SST` (`*_mom_sst_*`) and Stage-2 Hybrid stretched kernels |
+| `if2_sdf_*mom_sa_predict`, `sk2_mom_sa_predict` on irregular waves / high-AoA foils | Attached-flow baseline | Menter `k-ω SST` (`*_mom_sst_*`) and Stage-2 Hybrid stretched kernels |

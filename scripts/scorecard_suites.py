@@ -1729,32 +1729,6 @@ SUITES: tuple[Suite, ...] = (
     Suite("les_tandem", "Tandem foil tip-vortex wake", "les", "run_les_tandem_wake.py", result_path="lam_les/tandem_wake_results.json", vv=VV_CODE),
     Suite("lbm_sdf", "LBM on SDF cut cells: sphere drag, H105 foil", "les", "validate_lbm_sdf.py", vv=VV_CODE),
     # --- Rung 4: two-phase viscous ----------------------------------------------------------
-    Suite(
-        "interfoam_les",
-        "Stokes wave retention and SPHERIC Test 2 / MARIN dam break",
-        "interfoam",
-        "run_interfoam_les_validation.py",
-        args=("--suite", "all", "--include-plic"),
-        result_path="lam_interfoam/les_validation_results.json",
-        extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
-        vv=VV_VALIDATION,
-        val_tier=VAL_TIER_BENCHMARK,
-        val_split=SPLIT_CALIBRATION,
-        measurement_level=MEAS_L3_SURFACE_WAVE,
-        applications=(APP_MONOHULL,),
-    ),
-    Suite(
-        "interfoam_dambreak",
-        "Dam break with column vs Martin and Moyce",
-        "interfoam",
-        "run_interfoam_dambreak.py",
-        result_path="lam_interfoam/dambreak_results.json",
-        vv=VV_VALIDATION,
-        val_tier=VAL_TIER_UNIT,
-        val_split=SPLIT_BLIND,
-        measurement_level=MEAS_L3_SURFACE_WAVE,
-        applications=(APP_MONOHULL,),
-    ),
     Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",), vv=VV_CODE),
     Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), vv=VV_SOLUTION, extra_sources=("lam_les",)),
     Suite(
@@ -1949,15 +1923,8 @@ SUITES: tuple[Suite, ...] = (
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.
 EXCLUDED: dict[str, str] = {
-    "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
-    "run_interfoam_ventilation.py": "throughput showcase with no reference data",
     "validate_vlm_unsteady.py": "standalone Newman/Theodorsen/Sears verification for unsteady VLM hydrofoil coupling",
     "validate_hullwave_stokes2.py": "standalone analytical & steep-wave verification for Stokes-2 + Wheeler wave kinematics",
-    "validate_apg_wall_law.py": "unit/verification suite for Townsend/Mellor/Stratford APG wall-law & stretched SST Newton's 3rd law (no EFD scorecard entry)",
-    "validate_transition_flatplate.py": "standalone zero-ULP, Newton 3rd law & Blasius-to-turbulent verification for wall transition",
-    "validate_stretched_cavitation.py": "standalone 0-ULP, uniform-limit & 4:1 stretched-grid verification for Schnerr-Sauer cavitation",
-    "validate_surface_tension.py": "standalone analytical & multi-step verification for balanced-force CSF surface tension",
-    "validate_stretched_surface_tension.py": "standalone C99 unit/physics verification suite for opt-in stretched-grid balanced-force CSF surface tension",
 }
 
 

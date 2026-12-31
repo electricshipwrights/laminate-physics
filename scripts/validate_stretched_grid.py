@@ -49,7 +49,7 @@ from lam_sim import (
     parse_metal_abi,
     parse_schedule,
 )
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D
 from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
@@ -209,11 +209,9 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     if_kw[..., 1] = np.where(if_st[..., 3] > -0.5, 35.0 + 10.0 * np.abs(rng.standard_normal(dims)), 0.0)
 
     if_kernels = [
-        ("if1_sdf_stretched_plic_advect", False, False),
         ("if2_sdf_stretched_mom_sa_predict", False, False),
         ("if2_sdf_stretched_mom_les_predict", False, False),
         ("if2_sdf_stretched_mom_sst_predict", False, True),
-        ("if2_sdf_stretched_mom_sst_visc", False, True),
         ("if3_sdf_stretched_prgh_rhs_init", False, False),
         ("if4_sdf_stretched_prgh_mg", True, False),
         ("if4_sdf_stretched_prgh_poisson_pcg", False, False),
@@ -337,14 +335,10 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     sk_tail_sea = _pack_sk_tail(dims, sk_cfg31, with_sea=True)
     sk_tail_nosea = _pack_sk_tail(dims, sk_cfg31, with_sea=False)
     sk_kernels = [
-        ("sk1_stretched_plic_advect", False, True, False),
-        ("sk2_stretched_mom_sa_predict", False, True, False),
         ("sk2_stretched_mom_sst_predict", False, True, True),
-        ("sk2_stretched_mom_sst_visc", False, True, True),
         ("sk3_stretched_prgh_rhs_init", False, True, False),
         ("sk4_stretched_prgh_mg", True, True, False),
         ("sk4_stretched_prgh_poisson_pcg", False, True, False),
-        ("sk5_stretched_vel_correct", False, True, False),
         ("sk5_stretched_vof_vel_step", False, True, False),
         ("sk6_stretched_forces_moments", False, False, False),
     ]
@@ -396,7 +390,7 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
         (
             "SK-Stretched-SST",
             SK_CORPUS,
-            "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vel_correct:1",
+            "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1",
             sk_st,
             sk_tail_sea,
             SK_SCELL_FLOATS,
@@ -459,7 +453,7 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     interior_mask = np.zeros(dims, dtype=bool)
     interior_mask[2:-2, 2:-2, 2:-2] = True
     active_n3 = interior_mask & (r_n3 > 0.0)
-    for sst_k in ("if2_sdf_stretched_mom_sst_predict", "if2_sdf_stretched_mom_sst_visc"):
+    for sst_k in ("if2_sdf_stretched_mom_sst_predict",):
         k_s = os.path.join(work_dir, f"par_{sst_k}")
         ip_n3, op_n3 = os.path.join(k_s, "in_n3.bin"), os.path.join(k_s, "out_n3.bin")
         with open(ip_n3, "wb") as f:
@@ -598,7 +592,6 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     sk_tail_u = _pack_sk_tail(dims, sk_cfg_u, with_sea=True)
     for u_name, s_name, has_kw_u, tol_u in [
         ("sk2_mom_sst_predict", "sk2_stretched_mom_sst_predict", True, 1e-5),
-        ("sk1_plic_advect", "sk1_stretched_plic_advect", False, 1e-5),
     ]:
         k_uni = os.path.join(work_dir, f"uni_{u_name}")
         compile_kernel(lam_bin, SK_CORPUS, u_name, k_uni, dims=f"N={n_cells}", build_sim=False, build_metal=False)
@@ -725,8 +718,8 @@ def run_suite_hydrostatic(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     # 2b2. `lam_interfoam` stretched SST + consistent MYC-PLIC rest & sloshing (100 steps each)
     pdir_sst = os.path.join(work_dir, "hyd_if_pipe_sst_plic")
     sched_if_sst = (
-        "if1_sdf_stretched_plic_advect:1,if2_sdf_stretched_mom_sst_visc:1,"
-        "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
+        "if2_sdf_stretched_mom_sst_predict:1,"
+        "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     )
     ifs_c, ifs_m = compile_pipeline(lam_bin, IF_CORPUS, sched_if_sst, n_cells, pdir_sst, build_metal=use_metal)
     ifs_bin = ifs_m if use_metal else ifs_c
@@ -788,7 +781,7 @@ def run_suite_hydrostatic(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     skp_dir = os.path.join(work_dir, "hyd_sk_pipe")
     compile_kernel(lam_bin, SK_CORPUS, "sk0_sdf_stretched_two_level_hull", sk0_dir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False, build_metal=use_metal)
     compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments", sk6_dir, dims=f"N={n_cells}", build_sim=False, build_metal=use_metal)
-    sched_sk = "sk2_stretched_mom_sa_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
+    sched_sk = "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     sk_c, sk_m = compile_pipeline(lam_bin, SK_CORPUS, sched_sk, n_cells, skp_dir, build_metal=use_metal)
     sk_bin = sk_m if use_metal else sk_c
     sk0_bin = os.path.join(sk0_dir, "bench_metal" if use_metal else "bench_c")
@@ -840,8 +833,8 @@ def run_suite_hydrostatic(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     # 2d. `lam_seakeeping` stretched SST + consistent MYC-PLIC hydrostatic equilibrium (100 steps)
     skp_sst_dir = os.path.join(work_dir, "hyd_sk_pipe_sst_plic")
     sched_sk_sst = (
-        "sk1_stretched_plic_advect:1,sk2_stretched_mom_sst_visc:1,"
-        "sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vel_correct:1"
+        "sk2_stretched_mom_sst_hybrid_predict:1,"
+        "sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     )
     sks_c, sks_m = compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells, skp_sst_dir, build_metal=use_metal)
     sks_bin = sks_m if use_metal else sks_c
@@ -1117,11 +1110,11 @@ def _compile_stretched_sk_2dof_runner(lam_bin: str, work_dir: str, nx: int, ny: 
     os.makedirs(rdir, exist_ok=True)
     sk0_info = _compile_stretched_sk0_module(lam_bin, n_cells, os.path.join(rdir, "sk0s"))
     stages = [
-        "sk2_stretched_mom_sa_predict",
+        "sk2_stretched_mom_sst_hybrid_predict",
         "sk3_stretched_prgh_rhs_init",
         "sk4_stretched_prgh_mg",
         "sk5_stretched_vof_vel_step",
-        "sk6_stretched_forces_moments",
+        "sk6_stretched_forces_moments_hybrid",
     ]
     mods = compile_kernel_modules(lam_bin, SK_CORPUS, stages, n_cells, os.path.join(rdir, "mods"), build_metal=True)
     state_floats = SK_SCELL_FLOATS * n_cells

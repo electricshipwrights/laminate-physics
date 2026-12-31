@@ -56,14 +56,6 @@ SUPERSEDED_KERNELS: dict[str, str] = {
     "if4_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_prgh_mg / if4_prgh_poisson_pcg)",
     "if4_sdf_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_sdf_prgh_mg / if4_sdf_prgh_poisson_pcg)",
     "sk4_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by sk4_prgh_mg / sk4_prgh_poisson_pcg)",
-    "if1a_cicsam_limiters": "Split-step CICSAM-MULES baseline (superseded by if1_plic_advect / if5_vof_vel_step)",
-    "if1b_cicsam_advance": "Split-step CICSAM-MULES baseline (superseded by if1_plic_advect / if5_vof_vel_step)",
-    "if1a_sdf_cicsam_limiters": "Split-step CICSAM-MULES baseline (superseded by if5_sdf_plic_vof_vel_step / if5_sdf_vof_vel_step)",
-    "if1b_sdf_cicsam_advance": "Split-step CICSAM-MULES baseline (superseded by if5_sdf_plic_vof_vel_step / if5_sdf_vof_vel_step)",
-    "sk1a_cicsam_limiters": "Split-step CICSAM-MULES baseline (superseded by sk1_plic_advect / sk5_vof_vel_step)",
-    "sk1b_cicsam_advance": "Split-step CICSAM-MULES baseline (superseded by sk1_plic_advect / sk5_vof_vel_step)",
-    "sk0_sdf_brick_hull": "Format-v1 single-level dense SDF brick init (superseded by sk0_sdf_two_level_hull)",
-    "sk0_sdf_brick_craft": "Format-v1 single-level dense SDF brick init (superseded by sk0_sdf_two_level_craft)",
 }
 
 # Explicit, auditable allowlist of active kernels that currently lack automated golden/unit test
@@ -103,7 +95,7 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         "interfoam_stretched_sst_plic_mg",
         "lam_interfoam",
         "Rectilinear stretched SDF + k-omega SST + MYC-PLIC + MG / MG-PCG",
-        ("if0_sdf_stretched_two_level_geom", "if2_sdf_stretched_mom_sst_predict", "if1_sdf_stretched_plic_advect", "if3_sdf_stretched_prgh_rhs_init", "if4_sdf_stretched_prgh_mg", "if4_sdf_stretched_prgh_poisson_pcg", "if5_sdf_stretched_vel_correct", "if6_sdf_stretched_two_phase_forces"),
+        ("if0_sdf_stretched_two_level_geom", "if2_sdf_stretched_mom_sst_predict", "if3_sdf_stretched_prgh_rhs_init", "if4_sdf_stretched_prgh_mg", "if4_sdf_stretched_prgh_poisson_pcg", "if5_sdf_stretched_plic_vof_vel_step", "if6_sdf_stretched_two_phase_forces"),
         ("scripts/validate_stretched_grid.py", "scripts/validate_mms_and_consistency.py"),
         ("lam_interfoam/problems.json",),
     ),
@@ -135,7 +127,7 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
         "seakeeping_stretched_hybrid_sst_plic",
         "lam_seakeeping",
         "Rectilinear stretched two-phase 6-DOF seakeeping (SST + PLIC + hybrid GCIBM)",
-        ("sk0_sdf_stretched_two_level_hull", "sk1_stretched_plic_advect", "sk2_stretched_mom_sst_predict", "sk2_stretched_mom_sst_hybrid_predict", "sk3_stretched_prgh_rhs_init", "sk4_stretched_prgh_mg", "sk4_stretched_prgh_poisson_pcg", "sk5_stretched_vel_correct", "sk6_stretched_forces_moments", "sk6_stretched_forces_moments_hybrid"),
+        ("sk0_sdf_stretched_two_level_hull", "sk2_stretched_mom_sst_predict", "sk2_stretched_mom_sst_hybrid_predict", "sk3_stretched_prgh_rhs_init", "sk4_stretched_prgh_mg", "sk4_stretched_prgh_poisson_pcg", "sk5_stretched_vof_vel_step", "sk6_stretched_forces_moments", "sk6_stretched_forces_moments_hybrid"),
         ("scripts/validate_stretched_grid.py",),
         ("lam_seakeeping/problems.json",),
     ),

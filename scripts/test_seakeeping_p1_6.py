@@ -329,8 +329,8 @@ def test_wave_kinematics(lam_bin, work_dir):
     compile_kernel(lam_bin, SK_CORPUS, "sk3_prgh_rhs_init", sk3_dir, dims=f"N={n_cells}", build_metal=False)
     sk3_bin = os.path.join(sk3_dir, "bench_c")
 
-    sk1b_dir = os.path.join(work_dir, "t3_sk1b")
-    compile_kernel(lam_bin, SK_CORPUS, "sk1b_cicsam_advance", sk1b_dir, dims=f"N={n_cells}", build_metal=False)
+    sk1b_dir = os.path.join(work_dir, "t3_sk5")
+    compile_kernel(lam_bin, SK_CORPUS, "sk5_vof_vel_step", sk1b_dir, dims=f"N={n_cells}", build_metal=False)
     sk1b_bin = os.path.join(sk1b_dir, "bench_c")
 
     def eval_wave_cell(tag, wk, depth, amp, psi, z_pt):
