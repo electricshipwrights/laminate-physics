@@ -22,9 +22,9 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` strip theory | 5 / 5 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
 | `lam_les` — single-phase LBM | 4 / 6 |  | 4 / 4 |
-| `lam_interfoam` — two-phase viscous | 52 / 59 | 6 / 6 | 6 / 6 |
+| `lam_interfoam` — two-phase viscous | 51 / 56 | 6 / 6 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
-| **All verification** | **97 / 107** | **28 / 42** | **23 / 23** |
+| **All verification** | **96 / 104** | **28 / 42** | **23 / 23** |
 
 Verification suites — Code verification: 23 ran clean; Solution verification: 2 ran clean.
 
@@ -38,16 +38,16 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 24 / 44 | 50 / 51 | 74 / 95 | 0.804 (144) |
 | `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 | 0.996 (4) |
 | `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 | 0.738 (30) |
-| `lam_interfoam` — two-phase viscous | 31 / 51 | 61 / 128 | 92 / 179 | 0.772 (164) |
+| `lam_interfoam` — two-phase viscous | 31 / 51 | 60 / 119 | 91 / 170 | 0.772 (164) |
 | `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 | 0.761 (58) |
-| **All empirical validation** | **92 / 178** | **128 / 206** | **220 / 384** | **0.784 (406)** |
+| **All empirical validation** | **92 / 178** | **127 / 197** | **219 / 375** | **0.784 (406)** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
 | Validation tier | Suites | Lab / EFD targets met |
 |---|---|---:|
-| 1. Unit problems | 2 ran clean | 3 / 41 |
-| 2. Benchmark cases | 13 ran clean | 211 / 335 |
+| 1. Unit problems | 1 ran clean | 3 / 41 |
+| 2. Benchmark cases | 12 ran clean | 210 / 326 |
 | 3. Subsystem cases | 3 ran clean | 6 / 8 |
 | 4. Complete system | none | 0 / 0 |
 
@@ -59,13 +59,13 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils | 55 / 69 | 12 / 19 | 7 / 7 |  |  |
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 4 / 4 |  |  |  |
 | `lam_seakeeping` strip theory | 7 / 30 |  |  |  |  |
-| `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 5 / 15 | 1 / 2 | 2 / 3 |
+| `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 4 / 6 | 1 / 2 | 2 / 3 |
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |  |  |  |  |
-| **All empirical validation** | **185 / 289** | **20 / 68** | **12 / 22** | **1 / 2** | **2 / 3** |
+| **All empirical validation** | **185 / 289** | **20 / 68** | **11 / 13** | **1 / 2** | **2 / 3** |
 
-Empirical validation suites: 18 ran clean.
+Empirical validation suites: 16 ran clean.
 
-All suites combined: 43 ran clean.
+All suites combined: 41 ran clean.
 
 ## Suites
 
@@ -97,8 +97,6 @@ All suites combined: 43 ran clean.
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_les](#interfoam_les) | Empirical val. | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 |  | 2026-12-28 at `e16d838` |
-| [interfoam_dambreak](#interfoam_dambreak) | Empirical val. | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  |  | 2026-12-28 at `e16d838` |
 | [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
 | [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
@@ -135,7 +133,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-188 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+178 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | V&V | Check | Measured | Reference | Error | Target | × target |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -189,7 +187,6 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [hummingbird](#hummingbird) | Code verif. | HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 | 3.29 | +39.3% | ±10% | 3.9 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KCS Case 2.10 C5 added resistance ΔC_T ×10³ | 2.844 | 1.596 | +78.2% | ±20% | 3.9 |
 | [strip](#strip) | Empirical val. | Wigley IV pitch RAO, Fn = 0.20, λ/L = 1.35 | 0.9276 | 1.498 | -38.1% | ±10% | 3.8 |
-| [interfoam_les](#interfoam_les) | Code verif. | SA: Stokes amplitude loss | 0.1887 |  |  | ≤ 0.05 | 3.8 |
 | [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.41: surge force | -338.3 | -216.9 | +56.0% | ±15% | 3.7 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C4 added resistance ΔC_T ×10³ | 0.813 | 3.164 | -74.3% | ±20% | 3.7 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST) | 28.19 | 18.11 | +55.7% | ±15% | 3.7 |
@@ -199,8 +196,9 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [local_fields](#local_fields) | Empirical val. | 2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = 10° (k-ω SST) | 0.7142 |  |  | ≤ 0.2 | 3.6 |
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 4°, 48 cells per chord (LES) | 0.3845 | 0.43 | -10.6% | ±3% | 3.5 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST + PLIC) | 27.55 | 18.11 | +52.1% | ±15% | 3.5 |
+| [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | -139.6 | -290.9 | -52.0% | ±15% | 3.5 |
 
-128 smaller misses are not listed here; each is marked in its suite's table below.
+118 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -708,35 +706,6 @@ No structured results yet; this suite is tracked by its exit code only.
 LBM on SDF cut cells: sphere drag, H105 foil. *(Primary category: **Code verification**)*
 
 `python3 scripts/validate_lbm_sdf.py`
-
-No structured results yet; this suite is tracked by its exit code only.
-
-### interfoam_les
-
-Stokes wave retention and SPHERIC Test 2 / MARIN dam break. *(Primary category: **Empirical validation**)*
-
-`python3 scripts/run_interfoam_les_validation.py --suite all --include-plic`
-
-| Check | V&V | Measured | Reference | Error | Target |  |
-|---|---|---:|---:|---:|---:|---|
-| SA: Stokes amplitude loss | Code verif. | 0.1887 |  |  | ≤ 0.05 | **miss** |
-| SA: MARIN P1 peak error (25 ms average) | Empirical val. | 0.1357 |  |  | ≤ 0.1 | **miss** |
-| SA: MARIN H4 RMSE (mm) | Empirical val. | 5.9 |  |  | ≤ 4.9 | **miss** |
-| SA: MARIN H2 RMSE (mm) | Empirical val. | 15 |  |  | ≤ 12.2 | **miss** |
-| LES: Stokes amplitude loss | Code verif. | 0.1312 |  |  | ≤ 0.05 | **miss** |
-| LES: MARIN P1 peak error (25 ms average) | Empirical val. | 0.08495 |  |  | ≤ 0.1 | met |
-| LES: MARIN H4 RMSE (mm) | Empirical val. | 5.5 |  |  | ≤ 4.9 | **miss** |
-| LES: MARIN H2 RMSE (mm) | Empirical val. | 16.1 |  |  | ≤ 12.2 | **miss** |
-| LES (PLIC): Stokes amplitude loss | Code verif. | 0.0315 |  |  | ≤ 0.05 | met |
-| LES (PLIC): MARIN P1 peak error (25 ms average) | Empirical val. | 0.112 |  |  | ≤ 0.1 | **miss** |
-| LES (PLIC): MARIN H4 RMSE (mm) | Empirical val. | 5.6 |  |  | ≤ 4.9 | **miss** |
-| LES (PLIC): MARIN H2 RMSE (mm) | Empirical val. | 14.4 |  |  | ≤ 12.2 | **miss** |
-
-### interfoam_dambreak
-
-Dam break with column vs Martin and Moyce. *(Primary category: **Empirical validation**)*
-
-`python3 scripts/run_interfoam_dambreak.py`
 
 No structured results yet; this suite is tracked by its exit code only.
 

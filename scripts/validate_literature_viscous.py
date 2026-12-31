@@ -46,7 +46,7 @@ from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, 
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_fault_bits, parse_schedule
 from lbm_sdf_py import euler_to_quat
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D
 from stretched_grid import make_stretched_axis, make_stretched_grid_3d
@@ -997,11 +997,11 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
 SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
 
 SK_STRETCHED_STAGES = [
-    "sk2_stretched_mom_sa_predict",
+    "sk2_stretched_mom_sst_hybrid_predict",
     "sk3_stretched_prgh_rhs_init",
     "sk4_stretched_prgh_mg",
     "sk5_stretched_vof_vel_step",
-    "sk6_stretched_forces_moments",
+    "sk6_stretched_forces_moments_hybrid",
 ]
 
 

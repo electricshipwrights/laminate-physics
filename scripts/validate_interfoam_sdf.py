@@ -37,7 +37,7 @@ from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compile_pipeline
 from lbm_sdf_py import euler_to_quat
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D
 from validate_lbm_sdf import (
@@ -51,8 +51,8 @@ from validate_lbm_sdf import (
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 BUILD_ROOT = user_work_dir("if_sdf_val")
 
-SCHED_VOX_SA = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
-SCHED_VOX_LES = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
+SCHED_VOX_SA = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
+SCHED_VOX_LES = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
 SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_SST = "if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"

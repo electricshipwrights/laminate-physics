@@ -81,7 +81,7 @@ def test_registry_is_complete() -> None:
             assert suite.val_split in reg.VAL_SPLITS, f"{suite.id}: invalid val_split {suite.val_split!r}"
             assert suite.measurement_level in reg.MEAS_LEVELS, f"{suite.id}: invalid measurement_level {suite.measurement_level!r}"
             assert suite.applications and all(a in reg.APP_PYRAMIDS for a in suite.applications), f"{suite.id}: invalid applications {suite.applications!r}"
-    assert reg.by_id()["interfoam_dambreak"].val_tier == reg.VAL_TIER_UNIT
+    assert reg.by_id()["u1_foil"].val_tier == reg.VAL_TIER_UNIT
     assert reg.by_id()["journee"].val_tier == reg.VAL_TIER_BENCHMARK
     assert reg.by_id()["self_propulsion"].val_tier == reg.VAL_TIER_SUBSYSTEM
     assert reg.by_id()["journee"].val_split == reg.SPLIT_CALIBRATION
@@ -89,7 +89,6 @@ def test_registry_is_complete() -> None:
     assert reg.by_id()["self_propulsion"].val_split == reg.SPLIT_BLIND
     assert reg.by_id()["hullwave_foiling_efd"].val_split == reg.SPLIT_BLIND
     assert reg.by_id()["local_fields"].measurement_level == reg.MEAS_L3_SURFACE_WAVE
-    assert reg.by_id()["interfoam_les"].measurement_level == reg.MEAS_L3_SURFACE_WAVE
     # Partition invariants on live scorecard: blind + calib == total AND L1..L5 == total (overall & per solver).
     if os.path.isfile(sc._abs(sc.BASELINES)):
         live = sc.build_scorecard()

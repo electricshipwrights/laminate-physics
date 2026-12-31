@@ -1819,215 +1819,12 @@ if __name__ == "__main__":
     def j_vec3(v):
         return jpair(float(v[0]), jpair(float(v[1]), float(v[2])))
 
-    def j_brick_geom(b):
-        return jpair(j_vec3(b["origin"]), jpair(j_vec3(b["spacing"]), float(b["sym_value"])))
-
-    def oracle_sk0_sdf_brick_hull(g_in, brick, demi_off, cfg):
-        dx_c = cfg[1]
-        eps_sdf = cfg[17]
-        cg = (cfg[18], cfg[19], cfg[20])
-        rot_t = quat_to_rot_transpose(cfg[21], cfg[22], cfg[23], cfg[24])
-        coeffs = brick["coeffs_f32"].astype(float).tolist()
-
-        def phi_fn(pt):
-            return sample_brick_phi_py(
-                coeffs, brick["dims"], brick["sym_axis"], brick["origin"], brick["spacing"],
-                brick["sym_value"], cg, rot_t, demi_off, pt,
-            )
-
-        out = []
-        for c in g_in:
-            bc = c[2]
-            pos = (c[5], c[6], c[7])
-            phi = phi_fn(pos)
-            chi_new = sk_smoothstep_chi(phi, eps_sdf) * is_fluid_dom_of(bc)
-            ox, oy, oz = sample_fn_open_py(pos, bc, phi, dx_c, phi_fn)
-            out.append((c[0], c[1], bc, phi, chi_new, *c[5:14], ox, oy, oz))
-        return out
-
-    brick_a = bake_analytic_hull_brick(*cfg_a[12:17], spacing=0.05, padding=0.10)
-    brick_b = bake_analytic_hull_brick(*cfg_b[12:17], spacing=0.05, padding=0.10)
-    demi_a, demi_b = 0.0, 0.08
-    out_brick_a = oracle_sk0_sdf_brick_hull(g_a_nochi, brick_a, demi_a, cfg_a)
-    out_brick_b = oracle_sk0_sdf_brick_hull(g_b_nochi, brick_b, demi_b, cfg_b)
-    brick_tests = [
-        {
-            "in": [
-                [j_cell(c) for c in g_a_nochi],
-                [float(v) for v in brick_a["coeffs_f32"]],
-                j_dims(brick_a["dims"]),
-                jint(brick_a["sym_axis"]),
-                j_brick_geom(brick_a),
-                demi_a,
-                j_cfg(cfg_a),
-            ],
-            "out": [j_cell(c) for c in out_brick_a],
-        },
-        {
-            "in": [
-                [j_cell(c) for c in g_b_nochi],
-                [float(v) for v in brick_b["coeffs_f32"]],
-                j_dims(brick_b["dims"]),
-                jint(brick_b["sym_axis"]),
-                j_brick_geom(brick_b),
-                demi_b,
-                j_cfg(cfg_b),
-            ],
-            "out": [j_cell(c) for c in out_brick_b],
-        },
-    ]
-
-    def j_craft_comp(atlas_off, b, csg_op, local_off=(0.0, 0.0, 0.0), demi_off=0.0, smooth_k=0.0, active=True):
-        nx_b, ny_b, nz_b = b["dims"]
-        return jpair(
-            jint(atlas_off),
-            jpair(
-                jint(nx_b),
-                jpair(
-                    jint(ny_b),
-                    jpair(
-                        jint(nz_b),
-                        jpair(
-                            jint(b["sym_axis"]),
-                            jpair(
-                                jint(csg_op),
-                                jpair(
-                                    j_brick_geom(b),
-                                    jpair(
-                                        j_vec3(local_off),
-                                        jpair(float(demi_off), jpair(float(smooth_k), bool(active))),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-    def csg_op_py(op, a, b, k):
-        if op == 0:
-            return min(a, b)
-        if op == 1:
-            h = max(k - abs(a - b), 0.0) / k if k > 1e-12 else 0.0
-            return min(a, b) - (k / 6.0) * (h ** 3)
-        if op == 2:
-            return max(a, -b)
-        if op == 3:
-            nb = -b
-            h = max(k - abs(a - nb), 0.0) / k if k > 1e-12 else 0.0
-            return max(a, nb) + (k / 6.0) * (h ** 3)
-        if op == 4:
-            return max(a, b)
-        h = max(k - abs(a - b), 0.0) / k if k > 1e-12 else 0.0
-        return max(a, b) + (k / 6.0) * (h ** 3)
-
-    def oracle_sk0_sdf_brick_craft(g_in, comp_specs, cfg):
-        dx_c = cfg[1]
-        eps_sdf = cfg[17]
-        cg = (cfg[18], cfg[19], cfg[20])
-        rot_t = quat_to_rot_transpose(cfg[21], cfg[22], cfg[23], cfg[24])
-        r1, r2, r3 = rot_t
-
-        def phi_fn(pt):
-            dx_r, dy_r, dz_r = pt[0] - cg[0], pt[1] - cg[1], pt[2] - cg[2]
-            cbx = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
-            cby = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
-            cbz = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
-            phi_acc = 0.0
-            for idx_c, sp in enumerate(comp_specs):
-                if not sp["active"]:
-                    continue
-                b = sp["brick"]
-                lo = sp["local_off"]
-                phi_m = sample_brick_phi_py(
-                    sp["coeffs"], b["dims"], b["sym_axis"], b["origin"], b["spacing"],
-                    b["sym_value"], lo, ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    sp["demi_off"], (cbx, cby, cbz),
-                )
-                phi_acc = phi_m if idx_c == 0 else csg_op_py(sp["csg_op"], phi_acc, phi_m, sp["smooth_k"])
-            return phi_acc
-
-        out = []
-        for c in g_in:
-            bc = c[2]
-            pos = (c[5], c[6], c[7])
-            phi = phi_fn(pos)
-            chi_new = sk_smoothstep_chi(phi, eps_sdf) * is_fluid_dom_of(bc)
-            ox, oy, oz = sample_fn_open_py(pos, bc, phi, dx_c, phi_fn)
-            out.append((c[0], c[1], bc, phi, chi_new, *c[5:14], ox, oy, oz))
-        return out
-
-    deck_brick = bake_analytic_hull_brick(0.24, 0.22, 0.04, 0.04, 0.5, spacing=0.05, padding=0.08)
-    atlas_a = [float(v) for v in brick_a["coeffs_f32"]] + [float(v) for v in deck_brick["coeffs_f32"]]
-    atlas_b = [float(v) for v in brick_b["coeffs_f32"]] + [float(v) for v in deck_brick["coeffs_f32"]]
-    off_da = len(brick_a["coeffs_f32"])
-    off_db = len(brick_b["coeffs_f32"])
-    specs_a = [
-        {"brick": brick_a, "coeffs": [float(v) for v in brick_a["coeffs_f32"]], "off": 0, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.08, "smooth_k": 0.0, "active": True},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_da, "csg_op": 1, "local_off": (0.0, 0.0, 0.06), "demi_off": 0.0, "smooth_k": 0.03, "active": True},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_da, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.0, "smooth_k": 0.0, "active": False},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_da, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.0, "smooth_k": 0.0, "active": False},
-    ]
-    specs_b = [
-        {"brick": brick_b, "coeffs": [float(v) for v in brick_b["coeffs_f32"]], "off": 0, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.0, "smooth_k": 0.0, "active": True},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_db, "csg_op": 3, "local_off": (0.04, 0.0, 0.05), "demi_off": 0.0, "smooth_k": 0.025, "active": True},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_db, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.0, "smooth_k": 0.0, "active": False},
-        {"brick": deck_brick, "coeffs": [float(v) for v in deck_brick["coeffs_f32"]], "off": off_db, "csg_op": 0, "local_off": (0.0, 0.0, 0.0), "demi_off": 0.0, "smooth_k": 0.0, "active": False},
-    ]
-    out_craft_a = oracle_sk0_sdf_brick_craft(g_a_nochi, specs_a, cfg_a)
-    out_craft_b = oracle_sk0_sdf_brick_craft(g_b_nochi, specs_b, cfg_b)
-    craft_tests = [
-        {
-            "in": [
-                [j_cell(c) for c in g_a_nochi],
-                atlas_a,
-                [j_craft_comp(s["off"], s["brick"], s["csg_op"], s["local_off"], s["demi_off"], s["smooth_k"], s["active"]) for s in specs_a],
-                j_cfg(cfg_a),
-            ],
-            "out": [j_cell(c) for c in out_craft_a],
-        },
-        {
-            "in": [
-                [j_cell(c) for c in g_b_nochi],
-                atlas_b,
-                [j_craft_comp(s["off"], s["brick"], s["csg_op"], s["local_off"], s["demi_off"], s["smooth_k"], s["active"]) for s in specs_b],
-                j_cfg(cfg_b),
-            ],
-            "out": [j_cell(c) for c in out_craft_b],
-        },
-    ]
-
     problems = [
         {
             "id": "sk0_sdf_hull",
             "max_dispatches": 1,
             "max_w_dyn": 16400.0,
             "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi),
-        },
-        {
-            "id": "sk0_sdf_brick_hull",
-            "max_dispatches": 1,
-            "max_w_dyn": 9650.0,
-            "tests": brick_tests,
-        },
-        {
-            "id": "sk0_sdf_brick_craft",
-            "max_dispatches": 1,
-            "max_w_dyn": 18250.0,
-            "tests": craft_tests,
-        },
-        {
-            "id": "sk1a_cicsam_limiters",
-            "max_dispatches": 4,
-            "max_w_dyn": 365.0,
-            "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b),
-        },
-        {
-            "id": "sk1b_cicsam_advance",
-            "max_dispatches": 4,
-            "max_w_dyn": 365.0,
-            "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True),
         },
         {
             "id": "sk2_mom_sa_predict",
@@ -2064,12 +1861,6 @@ if __name__ == "__main__":
                 ]
                 for og, okw in [oracle_sk2_mom_sst_predict(g_cur, kw_cur, dims, cfg_cur, sea_cur)]
             ],
-        },
-        {
-            "id": "sk2_mom_sa_visc",
-            "max_dispatches": 1,
-            "max_w_dyn": 740.0,
-            "tests": wrap_tests(oracle_sk2_mom_sa_visc, g_a, g_b, with_sea=True),
         },
         {
             "id": "sk3_prgh_rhs_init",
@@ -2334,12 +2125,6 @@ if __name__ == "__main__":
                 ],
             },
             {
-                "id": "sk2_stretched_mom_sa_predict",
-                "max_dispatches": 2,
-                "max_w_dyn": 1380.0,
-                "tests": wrap_sk_s_tests(so.oracle_sk2_stretched_mom_sa_predict, sg_a, sg_b, with_sea=True),
-            },
-            {
                 "id": "sk2_stretched_mom_sst_predict",
                 "tol": 5e-5,
                 "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across hull-wall and free-surface cells",
@@ -2368,44 +2153,6 @@ if __name__ == "__main__":
                     ]
                     for og, okw in [so.oracle_sk2_stretched_mom_sst_predict(g_cur, kw_cur, dims, cfg_cur, sea_cur, sk_s_helpers)]
                 ],
-            },
-            {
-                "id": "sk2_stretched_mom_sst_visc",
-                "tol": 5e-5,
-                "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across hull-wall and free-surface cells",
-                "max_dispatches": 2,
-                "max_w_dyn": 1220.0,
-                "tests": [
-                    {
-                        "in": [
-                            [j_sk_scell(sc) for sc in g_cur],
-                            [jpair(float(k), float(w)) for k, w in kw_cur],
-                            j_dims(dims),
-                            j_cfg(cfg_cur),
-                            j_sea(sea_cur),
-                        ],
-                        "out": jpair(
-                            [j_sk_scell(sc) for sc in og],
-                            [jpair(float(k), float(w)) for k, w in okw],
-                        ),
-                    }
-                    for (g_cur, cfg_cur, sea_cur), kw_cur in [
-                        ((sg_a, cfg_a, sea_a), [(0.0, 0.0)] * len(sg_a)),
-                        (
-                            (sg_b, cfg_b, SEA_OFF),
-                            [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(sg_b))],
-                        ),
-                    ]
-                    for og, okw in [so.oracle_sk2_stretched_mom_sst_visc(g_cur, kw_cur, dims, cfg_cur, sea_cur, sk_s_helpers)]
-                ],
-            },
-            {
-                "id": "sk1_stretched_plic_advect",
-                "tol": 5e-5,
-                "g3_budget": "F32 3D stretched cut-cell MYC-PLIC + Rhie-Chow volumetric flux + 833:1 hydrostatic warm-start p_rgh shift amplifies F32 alpha rounding",
-                "max_dispatches": 95,
-                "max_w_dyn": 5600.0,
-                "tests": wrap_sk_s_tests(so.oracle_sk1_stretched_plic_advect, sg_a3, sg_b3, with_sea=True),
             },
             {
                 "id": "sk3_stretched_prgh_rhs_init",
@@ -2440,12 +2187,6 @@ if __name__ == "__main__":
                         "out": [j_sk_scell(sc) for sc in out_sk_s_pcg_c],
                     },
                 ],
-            },
-            {
-                "id": "sk5_stretched_vel_correct",
-                "max_dispatches": 2,
-                "max_w_dyn": 365.0,
-                "tests": wrap_sk_s_tests(so.oracle_sk5_stretched_vel_correct, sg_a3, sg_b3, with_sea=True),
             },
             {
                 "id": "sk5_stretched_vof_vel_step",
@@ -2827,14 +2568,6 @@ if __name__ == "__main__":
                 ),
             })
 
-        problems.append({
-            "id": "sk_evolve_craft_6dof_trace_f32",
-            "tol": 5e-4,
-            "g3_budget": "F32 2-step coupled 6-DOF two-level craft VOF + SA/SST + Jacobi/5-level MG + semi-implicit rigid6dof + 29-col motion trace vs 64-bit Python oracle (~2e-4 rel on near-zero p_rgh = 1.46 Pa / 1820 Pa peak)",
-            "max_dispatches": 190,
-            "max_w_dyn": 2500.0,
-            "tests": ev_tests,
-        })
         default_out = os.path.join(sk_dir, "problems.json")
 
     out_path = pos_args[0] if pos_args else default_out

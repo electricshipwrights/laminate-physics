@@ -246,8 +246,8 @@ def _quad_sk0_cell(sample_phi_fn, pos, bc: float, dx: float, band_mult: float):
 
 def build_sk0_two_level_tests(existing_sk_probs):
     """Builds 2 `sk0_sdf_two_level_hull` tests (monohull + catamaran) reusing the grids & configs of
-    `sk0_sdf_brick_hull`, verifying that both tests cross the hull surface (`0 < chi < 1`) and hit the fine pool."""
-    ref_entry = next(p for p in existing_sk_probs if p["id"] == "sk0_sdf_brick_hull")
+    `sk0_sdf_hull`, verifying that both tests cross the hull surface (`0 < chi < 1`) and hit the fine pool."""
+    ref_entry = next(p for p in existing_sk_probs if p["id"] == "sk0_sdf_hull")
     mono_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, 2.0, 0.30, 0.22, 0.14, 0.25)
     # Catamaran demihull with demi_off = 0.08 so the ref grid y in [-0.12, 0.12] cuts across both demihulls
     cat_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, 2.0, 0.14, 0.22, 0.14, 0.25)
@@ -291,7 +291,7 @@ def build_sk0_two_level_tests(existing_sk_probs):
     for t_idx, (brick, demi_off) in enumerate(specs):
         ref_t = ref_entry["tests"][t_idx]
         grid_in = copy.deepcopy(ref_t["in"][0])
-        cfg = copy.deepcopy(ref_t["in"][6])
+        cfg = copy.deepcopy(ref_t["in"][2])
 
         # Extract dx, epsSdf, cg, quat from SkCfg = ((sim6, wave6), (geom6, (pose7, vel6)))
         dx = float(np.float32(cfg["pair"][0]["pair"][0]["pair"][0]["pair"][1]))
@@ -364,10 +364,10 @@ def build_sk0_two_level_tests(existing_sk_probs):
 
 def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
     """Golden fixture for `sk0_sdf_two_level_craft` (TwoLevelBrick hull + analytic 3D H105 hydrofoil/strut CSG)."""
-    ref_entry = next(p for p in existing_sk_problems if p["id"] == "sk0_sdf_brick_hull")
+    ref_entry = next(p for p in existing_sk_problems if p["id"] == "sk0_sdf_hull")
     ref_t = ref_entry["tests"][0]
     grid_in = copy.deepcopy(ref_t["in"][0])
-    cfg = copy.deepcopy(ref_t["in"][6])
+    cfg = copy.deepcopy(ref_t["in"][2])
 
     dx = float(np.float32(cfg["pair"][0]["pair"][0]["pair"][0]["pair"][1]))
     hull19 = cfg["pair"][1]

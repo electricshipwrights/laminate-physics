@@ -2387,3 +2387,28 @@ def eval_marin_accuracy_gate(
         "v1_passed": len(v1_gaps) == 0,
         "v1_gaps": v1_gaps,
     }
+
+
+def parse_pipe_metrics(stdout: str) -> dict:
+    """Parse standard `pipe_c` / `pipe_metal` timing & throughput stdout and assert zero fault bits."""
+    m = re.search(
+        r"steps=(\d+)\s+dispatches_per_step=(\d+)\s+cells=(\d+)\s+"
+        r"(?:total_ms=([\d.]+)|gpu_ms=([\d.]+)\s+wall_ms=([\d.]+))\s+"
+        r"ms_per_step=([\d.]+)\s+MCUPS=([\d.]+)\s+MDUPS=([\d.]+)",
+        stdout,
+    )
+    if not m:
+        raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
+    flt = parse_fault_bits(stdout, "pipe")
+    return {
+        "steps": int(m.group(1)),
+        "dispatches_per_step": int(m.group(2)),
+        "cells": int(m.group(3)),
+        "total_or_gpu_ms": float(m.group(4) or m.group(5)),
+        "wall_ms": float(m.group(6) or m.group(4)),
+        "ms_per_step": float(m.group(7)),
+        "mcups": float(m.group(8)),
+        "mdups": float(m.group(9)),
+        "fault": flt,
+    }
+

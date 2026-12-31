@@ -53,7 +53,7 @@ from lam_sim import (
     parse_fault_bits,
     parse_schedule,
 )
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_interfoam_sdf import (
     CORPUS as IF_CORPUS,

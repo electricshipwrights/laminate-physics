@@ -366,7 +366,7 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     print("\n=== HB-5: Hummingbird 3D Two-Phase VOF SDF + Spalding (`lam_interfoam`, Metal GPU, U = 6.0 m/s) ===")
     from gen_lam_interfoam import pack_sdf_input_binary
     from lam_sim import compile_pipeline
-    from run_interfoam_dambreak import parse_pipe_metrics
+    from lam_sim import parse_pipe_metrics
     from validate_interfoam_sdf import (
         CORPUS,
         SCHED_SDF_LES,
@@ -1392,7 +1392,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     import struct as _struct
     from lam_sim import compile_pipeline
     from lbm_sdf_py import euler_to_quat
-    from run_interfoam_dambreak import parse_pipe_metrics
+    from lam_sim import parse_pipe_metrics
     from sdf_foil_py import Foil3D
     from validate_interfoam_sdf import (
         CORPUS as IF_CORPUS,

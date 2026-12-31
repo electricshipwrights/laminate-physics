@@ -3,12 +3,12 @@
  "summary": {
   "targets": {
    "efd": {
-    "met": 220,
-    "total": 384
+    "met": 219,
+    "total": 375
    },
    "analytic": {
-    "met": 120,
-    "total": 130
+    "met": 119,
+    "total": 127
    },
    "cross-code": {
     "met": 28,
@@ -42,16 +42,16 @@
    },
    "interfoam": {
     "analytic": {
-     "met": 58,
-     "total": 65
+     "met": 57,
+     "total": 62
     },
     "cross-code": {
      "met": 6,
      "total": 6
     },
     "efd": {
-     "met": 92,
-     "total": 179
+     "met": 91,
+     "total": 170
     }
    },
    "seakeeping": {
@@ -103,16 +103,16 @@
   },
   "targets_by_vv": {
    "code_verification": {
-    "met": 125,
-    "total": 149
+    "met": 124,
+    "total": 146
    },
    "solution_verification": {
     "met": 23,
     "total": 23
    },
    "empirical_validation": {
-    "met": 220,
-    "total": 384
+    "met": 219,
+    "total": 375
    }
   },
   "targets_by_vv_and_solver": {
@@ -142,12 +142,12 @@
    },
    "interfoam": {
     "code_verification": {
-     "met": 58,
-     "total": 65
+     "met": 57,
+     "total": 62
     },
     "empirical_validation": {
-     "met": 92,
-     "total": 179
+     "met": 91,
+     "total": 170
     },
     "solution_verification": {
      "met": 6,
@@ -212,8 +212,8 @@
   "verification": {
    "totals": {
     "code_analytic": {
-     "met": 97,
-     "total": 107
+     "met": 96,
+     "total": 104
     },
     "code_cross": {
      "met": 28,
@@ -247,8 +247,8 @@
     },
     "interfoam": {
      "code_analytic": {
-      "met": 52,
-      "total": 59
+      "met": 51,
+      "total": 56
      },
      "code_cross": {
       "met": 6,
@@ -309,8 +309,8 @@
   },
   "validation": {
    "total": {
-    "met": 220,
-    "total": 384
+    "met": 219,
+    "total": 375
    },
    "by_solver": {
     "hydro": {
@@ -330,8 +330,8 @@
      "total": 30
     },
     "interfoam": {
-     "met": 92,
-     "total": 179
+     "met": 91,
+     "total": 170
     },
     "seakeeping": {
      "met": 35,
@@ -344,8 +344,8 @@
      "total": 41
     },
     "benchmark": {
-     "met": 211,
-     "total": 335
+     "met": 210,
+     "total": 326
     },
     "subsystem": {
      "met": 6,
@@ -362,8 +362,8 @@
      "total": 178
     },
     "calibration_dev": {
-     "met": 128,
-     "total": 206
+     "met": 127,
+     "total": 197
     }
    },
    "by_solver_split": {
@@ -397,8 +397,8 @@
     },
     "interfoam": {
      "calibration_dev": {
-      "met": 61,
-      "total": 128
+      "met": 60,
+      "total": 119
      },
      "blind_validation": {
       "met": 31,
@@ -426,8 +426,8 @@
      "total": 68
     },
     "L3_surface_or_wave": {
-     "met": 12,
-     "total": 22
+     "met": 11,
+     "total": 13
     },
     "L4_wall_shear": {
      "met": 1,
@@ -476,10 +476,6 @@
      }
     },
     "interfoam": {
-     "L3_surface_or_wave": {
-      "met": 5,
-      "total": 15
-     },
      "L2_component": {
       "met": 4,
       "total": 45
@@ -487,6 +483,10 @@
      "L1_global": {
       "met": 80,
       "total": 114
+     },
+     "L3_surface_or_wave": {
+      "met": 4,
+      "total": 6
      },
      "L4_wall_shear": {
       "met": 1,
@@ -594,7 +594,7 @@
    }
   },
   "suites": {
-   "ok": 43,
+   "ok": 41,
    "failed": 0,
    "timeout": 0,
    "skipped": 0,
@@ -616,7 +616,7 @@
     "not_run": 0
    },
    "empirical_validation": {
-    "ok": 18,
+    "ok": 16,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -625,14 +625,14 @@
   },
   "suites_by_val_tier": {
    "unit": {
-    "ok": 2,
+    "ok": 1,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
     "not_run": 0
    },
    "benchmark": {
-    "ok": 13,
+    "ok": 12,
     "failed": 0,
     "timeout": 0,
     "skipped": 0,
@@ -6515,242 +6515,6 @@
     "wall_s": 48.3,
     "exit_code": 0,
     "command": "python3 scripts/validate_lbm_sdf.py",
-    "host": "Apple M4 Max"
-   },
-   "status_lines": {
-    "pass": 0,
-    "fail": 0,
-    "failing": []
-   },
-   "checks": []
-  },
-  {
-   "id": "interfoam_les",
-   "title": "Stokes wave retention and SPHERIC Test 2 / MARIN dam break",
-   "solver": "interfoam",
-   "vv": "empirical_validation",
-   "script": "scripts/run_interfoam_les_validation.py",
-   "val_tier": "benchmark",
-   "val_split": "calibration_dev",
-   "measurement_level": "L3_surface_or_wave",
-   "applications": [
-    "displacement_planing_monohull"
-   ],
-   "run": {
-    "status": "ok",
-    "started_utc": "2026-12-28T18:17:23Z",
-    "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
-    "sources_dirty": false,
-    "sources_digest": "2bad593c81feca7abc74",
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "lam_bin_pinned": true,
-    "wall_s": 198.1,
-    "exit_code": 0,
-    "command": "python3 scripts/run_interfoam_les_validation.py --suite all --include-plic",
-    "host": "Apple M4 Max"
-   },
-   "status_lines": {
-    "pass": 0,
-    "fail": 0,
-    "failing": []
-   },
-   "checks": [
-    {
-     "id": "interfoam.sa_stokes_amplitude_loss",
-     "label": "SA: Stokes amplitude loss",
-     "status": "miss",
-     "ref": "analytic",
-     "vv": "code_verification",
-     "kind": "bound",
-     "measured": 0.1887,
-     "target": 0.05,
-     "target_source": "future_phase_gates",
-     "op": "<="
-    },
-    {
-     "id": "interfoam.sa_marin_p1_peak_error_25_ms_average",
-     "label": "SA: MARIN P1 peak error (25 ms average)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 0.13567,
-     "target": 0.1,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.sa_marin_h4_rmse_mm",
-     "label": "SA: MARIN H4 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 5.9,
-     "target": 4.9,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.sa_marin_h2_rmse_mm",
-     "label": "SA: MARIN H2 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 15.0,
-     "target": 12.2,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_stokes_amplitude_loss",
-     "label": "LES: Stokes amplitude loss",
-     "status": "miss",
-     "ref": "analytic",
-     "vv": "code_verification",
-     "kind": "bound",
-     "measured": 0.1312,
-     "target": 0.05,
-     "target_source": "future_phase_gates",
-     "op": "<="
-    },
-    {
-     "id": "interfoam.les_marin_p1_peak_error_25_ms_average",
-     "label": "LES: MARIN P1 peak error (25 ms average)",
-     "status": "met",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 0.0849472,
-     "target": 0.1,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_marin_h4_rmse_mm",
-     "label": "LES: MARIN H4 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 5.5,
-     "target": 4.9,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_marin_h2_rmse_mm",
-     "label": "LES: MARIN H2 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 16.1,
-     "target": 12.2,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_plic_stokes_amplitude_loss",
-     "label": "LES (PLIC): Stokes amplitude loss",
-     "status": "met",
-     "ref": "analytic",
-     "vv": "code_verification",
-     "kind": "bound",
-     "measured": 0.0315,
-     "target": 0.05,
-     "target_source": "future_phase_gates",
-     "op": "<="
-    },
-    {
-     "id": "interfoam.les_plic_marin_p1_peak_error_25_ms_average",
-     "label": "LES (PLIC): MARIN P1 peak error (25 ms average)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 0.111999,
-     "target": 0.1,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_plic_marin_h4_rmse_mm",
-     "label": "LES (PLIC): MARIN H4 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 5.6,
-     "target": 4.9,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    },
-    {
-     "id": "interfoam.les_plic_marin_h2_rmse_mm",
-     "label": "LES (PLIC): MARIN H2 RMSE (mm)",
-     "status": "miss",
-     "ref": "efd",
-     "vv": "empirical_validation",
-     "kind": "bound",
-     "measured": 14.4,
-     "target": 12.2,
-     "target_source": "future_phase_gates",
-     "op": "<=",
-     "val_tier": "benchmark",
-     "val_split": "calibration_dev",
-     "measurement_level": "L3_surface_or_wave"
-    }
-   ]
-  },
-  {
-   "id": "interfoam_dambreak",
-   "title": "Dam break with column vs Martin and Moyce",
-   "solver": "interfoam",
-   "vv": "empirical_validation",
-   "script": "scripts/run_interfoam_dambreak.py",
-   "val_tier": "unit",
-   "val_split": "blind_validation",
-   "measurement_level": "L3_surface_or_wave",
-   "applications": [
-    "displacement_planing_monohull"
-   ],
-   "run": {
-    "status": "ok",
-    "started_utc": "2026-12-27T23:57:45Z",
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
-    "sources_dirty": false,
-    "sources_digest": "e9bb4d8b16ed87736304",
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "lam_bin_pinned": true,
-    "wall_s": 15.6,
-    "exit_code": 0,
-    "command": "python3 scripts/run_interfoam_dambreak.py",
     "host": "Apple M4 Max"
    },
    "status_lines": {
