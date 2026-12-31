@@ -1054,6 +1054,109 @@ vec3 shadeWaterSurface(
   return mix(wCol, horCol, fog * 0.90);
 }
 
+vec3 underwaterBgColor(vec3 rd, vec3 lSun) {
+  vec3 r = v3Norm(rd);
+  vec3 shallowCol = vec3(0.032, 0.165, 0.255);
+  vec3 midCol     = vec3(0.012, 0.078, 0.155);
+  vec3 abyssCol   = vec3(0.004, 0.024, 0.062);
+  float up = clamp(r.z, -1.0, 1.0);
+  vec3 grad = (up >= 0.0)
+    ? mix(midCol, shallowCol, smoothstep01(up / 0.55))
+    : mix(midCol, abyssCol, smoothstep01((-up) / 0.70));
+  float cosS = max(dot(r, lSun), 0.0);
+  vec3 sunScatter = vec3(0.025, 0.12, 0.16) * (cosS * cosS * cosS * cosS);
+  return grad + sunScatter;
+}
+
+vec3 shadeWaterUnderside(
+  vec3 col, vec3 ro, vec3 rd, vec3 wp, vec3 nWaveMacro, vec3 lSun, float tWater, float tObj, bool hasHit,
+  float phiHullAtW, vec3 reflCol, bool hasRefl, float reflFade, float sceneScale, float pxWorld,
+  bool hasWaves, float waveMaxAmp, bool showGrid
+) {
+  vec2 mGrad = waterMicroGrad(wp, sceneScale, pxWorld);
+  float microAmt = hasWaves ? 0.65 : 0.55;
+  float macroBoost = hasWaves ? 1.85 : 1.0;
+  vec3 nUp = v3Norm(vec3(
+    macroBoost * nWaveMacro.x - microAmt * mGrad.x,
+    macroBoost * nWaveMacro.y - microAmt * mGrad.y,
+    nWaveMacro.z
+  ));
+  vec3 nDown = -nUp;
+
+  // Water (n=1.333) -> Air (n=1.0) refraction (Snell's window + Total Internal Reflection)
+  vec3 refrAir = refract(rd, nDown, 1.333);
+  bool hasWindow = dot(refrAir, refrAir) > 1e-4;
+
+  // Reflected underwater environment (visible strongly outside Snell's window via TIR)
+  vec3 reflDir = v3Norm(rd - nDown * (2.0 * dot(rd, nDown)));
+  vec3 uwRefl = underwaterBgColor(reflDir, lSun);
+  float elevNorm = hasWaves ? clamp(wp.z / max(waveMaxAmp, 1e-4), -1.0, 1.0) : 0.0;
+  float slopeTint = clamp(1.0 - nUp.z, 0.0, 1.0);
+  // Subtle silvery-teal wave underside relief so crests & troughs read clearly under TIR
+  vec3 tirBody = uwRefl * (1.15 + 0.55 * max(dot(nUp, lSun), 0.0))
+    + vec3(0.03, 0.17, 0.22) * (0.28 + 0.45 * clamp(elevNorm * 0.5 + 0.5, 0.0, 1.0) + 0.65 * slopeTint);
+  if (hasRefl) {
+    tirBody = mix(tirBody, reflCol * vec3(0.65, 0.88, 0.94), reflFade * 0.72);
+  }
+
+  vec3 surfCol;
+  if (hasWindow) {
+    vec3 refrDir = v3Norm(refrAir);
+    float cosT = clamp(dot(refrDir, nUp), 0.0, 1.0);
+    float om = 1.0 - cosT;
+    float om2 = om * om;
+    float fres = clamp(0.020 + 0.980 * (om * om2 * om2), 0.0, 1.0);
+
+    vec3 skyThrough = oceanSkyColor(refrDir, lSun);
+    // Keep above-water hull/strut visible through Snell's window
+    vec3 aboveCol = hasHit ? mix(col, skyThrough, 0.12) : skyThrough;
+    // Slight teal tint from crossing the air-water interface
+    aboveCol *= vec3(0.88, 0.97, 1.0);
+
+    // Bright refracted sun shimmer through ripples inside Snell's window
+    float sunAlign = max(dot(refrDir, lSun), 0.0);
+    float s2 = sunAlign * sunAlign;
+    float s8 = s2 * s2 * s2 * s2;
+    vec3 sunGlint = vec3(1.4, 1.3, 1.1) * (0.35 * s8 * s8);
+
+    surfCol = mix(aboveCol + sunGlint, tirBody, fres);
+  } else {
+    // Total internal reflection outside ~48.6 deg critical angle
+    vec3 sunSpec = vec3(0.45, 0.85, 0.95) * (ggxSpecular(nDown, -rd, v3Norm(vec3(lSun.x, lSun.y, -abs(lSun.z))), 0.16) * 0.55);
+    surfCol = tirBody + sunSpec;
+  }
+
+  // Backlit waterline & crest foam visible from below
+  float fNoise = waterFoamNoise(wp, sceneScale);
+  float wlBand = max(0.020 * sceneScale, 1.5 * pxWorld);
+  float wlProx = 1.0 - smoothstep01(abs(phiHullAtW) / wlBand);
+  float wlFoam = clamp(wlProx * (0.40 + 0.60 * fNoise) * 0.72, 0.0, 1.0);
+  float crestFoam = 0.0;
+  if (hasWaves) {
+    float macroSlope = sqrt(max(1.0 - clamp(nWaveMacro.z, 0.0, 1.0), 0.0));
+    crestFoam = smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.45;
+  }
+  float foamAmt = clamp(max(wlFoam, crestFoam), 0.0, 0.85);
+  vec3 foamBelow = vec3(0.76, 0.90, 0.96) * (0.55 + 0.45 * max(dot(nUp, lSun), 0.0));
+  vec3 withFoam = mix(surfCol, foamBelow, foamAmt);
+
+  if (showGrid && !hasWaves) {
+    float gridSp = clamp(0.12 * sceneScale, 0.10, 1.0);
+    float fx = fract(wp.x / gridSp);
+    float fy = fract(wp.y / gridSp);
+    float gd = min(min(fx, 1.0 - fx), min(fy, 1.0 - fy)) * gridSp;
+    float gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.16;
+    withFoam = mix(withFoam, vec3(0.42, 0.78, 0.90), gl);
+  }
+
+  // Gentle underwater Beer-Lambert absorption & distance fog from camera to surface
+  float uwDist = max(tWater, 0.0) / max(sceneScale, 0.5);
+  vec3 tr = exp(vec3(-0.36, -0.14, -0.08) * uwDist);
+  vec3 uwFogCol = underwaterBgColor(vec3(rd.x, rd.y, max(rd.z, 0.02)), lSun);
+  float fog = 1.0 - exp(-tWater / max(18.0 * sceneScale, 30.0));
+  return mix(uwFogCol + (withFoam - uwFogCol) * tr, uwFogCol, fog * 0.82);
+}
+
 vec3 shadeStudioFloor(vec3 col, vec3 fp, vec3 rd, float tFloor, float phiHullAtF, float sceneScale, float pxWorld) {
   vec3 floorBase = vec3(0.52, 0.61, 0.70);
   float shSoft = max(0.20 * sceneScale, 0.15);
@@ -1303,7 +1406,11 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
   }
 
   // --- Stage 2 & 3: Analytical C1 normal + AO + IQ soft shadows + Mode 0..5 shading ---
-  vec3 baseCol = (uShowWater != 0) ? oceanSkyColor(rd, lSun) : skyColor(rd);
+  float etaEye = hasWaveField ? sampleWaveEta(ro.x, ro.y) : 0.0;
+  bool camUnderwater = (uShowWater != 0) && (ro.z < etaEye);
+  vec3 baseCol = (uShowWater != 0)
+    ? (camUnderwater ? underwaterBgColor(rd, lSun) : oceanSkyColor(rd, lSun))
+    : skyColor(rd);
   float tVis = hit ? tHit : 1e9;
   bool hasOb = hit;
 
@@ -1491,18 +1598,22 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
 
   if (uShowWater != 0) {
     isWaterSurf = true;
+    float sideSign = camUnderwater ? -1.0 : 1.0;
+    bool headsToSurf = camUnderwater
+      ? (rd.z > 1e-5 || (hasWaveField && ro.z > -waveMaxEff))
+      : (rd.z < -1e-5 || (hasWaveField && ro.z < waveMaxEff));
     if (hasWaveField) {
       vec2 slab = rayZSlabHit(ro, rd, -waveMaxEff, waveMaxEff);
       float tS0 = slab.x;
       float tS1 = min(min(slab.y, tObj), maxWaterT);
-      if (rd.z < -1e-5 && tS1 >= tS0) {
+      if (headsToSurf && tS1 >= tS0) {
         float tw = tS0;
         float twPrev = tS0;
         bool wFound = false;
         for (int ws = 0; ws < 64; ws++) {
           if (tw > tS1) {
             vec3 pwEnd = ro + rd * tS1;
-            if (pwEnd.z - sampleWaveEta(pwEnd.x, pwEnd.y) <= 0.0) {
+            if (sideSign * (pwEnd.z - sampleWaveEta(pwEnd.x, pwEnd.y)) <= 0.0) {
               tw = tS1;
               wFound = true;
             }
@@ -1510,21 +1621,24 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
           }
           vec3 pw = ro + rd * tw;
           float eta = sampleWaveEta(pw.x, pw.y);
-          float dz = pw.z - eta;
+          float dz = sideSign * (pw.z - eta);
           if (dz <= 0.0) {
             wFound = true;
             break;
           }
-          float stepW = clamp(dz * 0.65 / max(-rd.z, 0.12), 0.35 * hWave, 2.5 * hWave);
+          float stepW = clamp(dz * 0.65 / max(abs(rd.z), 0.12), 0.35 * hWave, 2.5 * hWave);
           twPrev = tw;
           tw += stepW;
         }
         if (!wFound) {
-          float twCalm = -ro.z / rd.z;
-          if (twCalm >= tS0 && twCalm <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj) {
-            hasSurf = true;
-            tSurf = twCalm;
-            nWave = vec3(0.0, 0.0, 1.0);
+          bool calmHeading = camUnderwater ? (rd.z > 1e-5 && ro.z < 0.0) : (rd.z < -1e-5 && ro.z > 0.0);
+          if (calmHeading) {
+            float twCalm = -ro.z / rd.z;
+            if (twCalm >= tS0 && twCalm <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj) {
+              hasSurf = true;
+              tSurf = twCalm;
+              nWave = vec3(0.0, 0.0, 1.0);
+            }
           }
         } else {
           float tLo = twPrev;
@@ -1532,7 +1646,7 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
           for (int b = 0; b < 4; b++) {
             float tMid = 0.5 * (tLo + tHi);
             vec3 pm = ro + rd * tMid;
-            if (pm.z - sampleWaveEta(pm.x, pm.y) > 0.0) {
+            if (sideSign * (pm.z - sampleWaveEta(pm.x, pm.y)) > 0.0) {
               tLo = tMid;
             } else {
               tHi = tMid;
@@ -1547,7 +1661,7 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
           }
         }
       }
-    } else if (rd.z < -1e-5) {
+    } else if (camUnderwater ? (rd.z > 1e-5) : (rd.z < -1e-5)) {
       float tw = -ro.z / rd.z;
       if (tw > 0.0 && tw < maxWaterT && tw < tObj) {
         hasSurf = true;
@@ -1570,14 +1684,16 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
     float phiSurf = evalCoarsePhiWorld(sp);
     float pxWorld = pixelWorldSize(tSurf, uTanHalfFov, height);
     if (isWaterSurf) {
-      // Fast 36-step coarse-only planar hull reflection on wavy water surface
-      vec3 rdRefl = v3Norm(rd - nWave * (2.0 * dot(rd, nWave)));
-      vec3 roRefl = sp + vec3(0.0, 0.0, 0.002 * sceneScale);
+      // Fast 36-step coarse-only planar hull reflection on wavy water surface (from above or below)
+      vec3 nReflect = camUnderwater ? -nWave : nWave;
+      vec3 rdRefl = v3Norm(rd - nReflect * (2.0 * dot(rd, nReflect)));
+      vec3 roRefl = sp + nReflect * (0.002 * sceneScale);
       vec2 rSpan = rayBoxHit(roRefl, rdRefl, uBoxMin, uBoxMax);
       bool hasRefl = false;
       vec3 reflCol = vec3(0.0);
       float reflFade = 0.0;
-      if (rdRefl.z > -0.15 && rSpan.y >= rSpan.x) {
+      bool reflAimed = camUnderwater ? (rdRefl.z < 0.15) : (rdRefl.z > -0.15);
+      if (reflAimed && rSpan.y >= rSpan.x) {
         float tr = rSpan.x;
         for (int rs = 0; rs < 36; rs++) {
           if (tr > rSpan.y) break;
@@ -1594,14 +1710,28 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
           tr += max(phiR * 0.80, 0.002 * sceneScale);
         }
       }
-      finalLin = shadeWaterSurface(
-        baseCol, ro, rd, sp, nWave, lSun, tSurf, tObj, hasOb,
-        phiSurf, reflCol, hasRefl, reflFade, sceneScale, pxWorld,
-        hasWaveField, waveMaxEff, uShowLines != 0
-      );
+      if (camUnderwater) {
+        finalLin = shadeWaterUnderside(
+          baseCol, ro, rd, sp, nWave, lSun, tSurf, tObj, hasOb,
+          phiSurf, reflCol, hasRefl, reflFade, sceneScale, pxWorld,
+          hasWaveField, waveMaxEff, uShowLines != 0
+        );
+      } else {
+        finalLin = shadeWaterSurface(
+          baseCol, ro, rd, sp, nWave, lSun, tSurf, tObj, hasOb,
+          phiSurf, reflCol, hasRefl, reflFade, sceneScale, pxWorld,
+          hasWaveField, waveMaxEff, uShowLines != 0
+        );
+      }
     } else {
       finalLin = shadeStudioFloor(baseCol, sp, rd, tSurf, phiSurf, sceneScale, pxWorld);
     }
+  } else if (camUnderwater && hasOb) {
+    // Camera and hit hull/foil are both underwater: apply light Beer-Lambert water tint
+    float uwDist = max(tObj, 0.0) / max(sceneScale, 0.5);
+    vec3 tr = exp(vec3(-0.42, -0.15, -0.09) * uwDist);
+    vec3 uwCol = underwaterBgColor(rd, lSun);
+    finalLin = uwCol + (baseCol - uwCol) * tr;
   }
   return finalLin;
 }
