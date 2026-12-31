@@ -40,7 +40,6 @@ from validate_lbm_sdf import (
     pack_pose_f32,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
-    pack_urans_state,
     run_lbm_sim,
     run_sdf_diag_metal,
 )
@@ -56,7 +55,6 @@ from validate_interfoam_sdf import (
 )
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
-URANS_CORPUS = os.path.join(ROOT, "archive", "lam_urans", "urans.lay")
 IF_CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 BUILD_ROOT = user_work_dir("sdf_grid_conv")
 
@@ -354,7 +352,6 @@ def main():
     ap.add_argument("--strict", action="store_true", help="Also fail on tracked known failures (e.g. 2x LBM H105 leading-edge slip drag)")
     ap.add_argument("--skip-study-e", action="store_true", help="Skip the settled 3x foil run, which takes several minutes")
     ap.add_argument("--skip-study-f", action="store_true", help="Skip the settled wide-tank hull run")
-    ap.add_argument("--include-urans", action="store_true", help="Also run archived `archive/lam_urans` in Studies A & B")
     args = ap.parse_args()
 
     os.makedirs(BUILD_ROOT, exist_ok=True)
@@ -369,11 +366,6 @@ def main():
         ("les5_sdf", LES_CORPUS, "les5_sdf_diagnostics", False),
         ("if6_sdf", IF_CORPUS, "if6_sdf_two_phase_forces", False),
     ]
-    if args.include_urans:
-        kernel_specs.extend([
-            ("u4_sdf", URANS_CORPUS, "u4_sdf_d3q19_sa_urans_step", True),
-            ("u5_sdf", URANS_CORPUS, "u5_sdf_diagnostics", False),
-        ])
     for key, corpus, entry, is_sim in kernel_specs:
         d = os.path.join(BUILD_ROOT, key)
         compile_kernel(lam_bin, corpus, entry, d, dims="N=1", build_sim=is_sim, allow_cli_dims=True)
@@ -432,11 +424,9 @@ def main():
         mass0 = float(n_w - n_sol)
 
         lbm_models = [("LES", "les4_sdf", False)]
-        if args.include_urans:
-            lbm_models.append(("URANS", "u4_sdf", True))
         for mlabel, key, is_u in lbm_models:
-            stride = 20 if is_u else 23
-            st0 = pack_urans_state(dims_w, is_sol, u_w, nu_w) if is_u else pack_les_state(dims_w, is_sol, u_w)
+            stride = 23
+            st0 = pack_les_state(dims_w, is_sol, u_w)
             inf_su, out = run_lbm_sim(dirs[key], "sim_metal", st0, geom_wig, dims_w, su_steps, nu_w, u_w, 0.12, is_u)
             cur = out.reshape(dims_w + (stride,))
             tot_gpu, tot_steps = inf_su["gpu_ms"], inf_su["steps"]
@@ -517,11 +507,9 @@ def main():
         q_s = 0.5 * (u_foil ** 2) * (c_cells * b_cells)
 
         lbm_models = [("LES", "les4_sdf", False)]
-        if args.include_urans:
-            lbm_models.append(("URANS", "u4_sdf", True))
         for mlabel, key, is_u in lbm_models:
-            stride = 20 if is_u else 23
-            st0 = pack_urans_state(dims_f, is_sol, u_foil, nu_f) if is_u else pack_les_state(dims_f, is_sol, u_foil)
+            stride = 23
+            st0 = pack_les_state(dims_f, is_sol, u_foil)
             inf_su, out = run_lbm_sim(dirs[key], "sim_metal", st0, geom_f, dims_f, su_steps, nu_f, u_foil, 0.12, is_u)
             cur = out.reshape(dims_f + (stride,))
             tot_gpu, tot_steps = inf_su["gpu_ms"], inf_su["steps"]

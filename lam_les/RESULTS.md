@@ -10,7 +10,7 @@
 | Active Kernels (`9` entrypoints) | `5` uniform staircase kernels (`les1_d3q19_moments_eq`, `les2_vreman_wale_sgs`, `les3_hrr_d3q19_collide`, `les4_d3q19_les_step`, `les5_flow_diagnostics`) + `4` two-level SDF cut-cell + Spalding wall-model kernels (`les0_sdf_two_level_geom`, `les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`) |
 | Memory Footprint per Step | `19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W (uniform `les4`), `0` local array spills |
 | Multi-Backend Verification (`lam_les/problems.json`) | **`9/9` entrypoints (`19/19` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
-| Superseded URANS Comparison Baseline | `urans.{lam,lay}` referenced in the historical v1 TGV and tandem-wake tables below has been archived under [`archive/lam_urans/`](../archive/lam_urans/) (PR #201) |
+| Superseded URANS Comparison Baseline | Historical `urans.{lam,lay}` referenced in the v1 TGV and tandem-wake tables below was retired and removed |
 
 ### Key Algorithmic & `float32`-Stability Innovations
 1. **Scale-Normalized Vreman (2004) & WALE (1999) Tensor Invariants (`@les2_vreman_wale_sgs`, `0` PDE Transport, `0` Wall Distance $d_w$)**:

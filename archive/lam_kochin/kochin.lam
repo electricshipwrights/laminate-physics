@@ -1,4 +1,0 @@
-// Companion `.lam` half of `hydro.kochin` (delegates shared plies to `lam_kochin.kochin_core`).
-package hydro.kochin
-
-import lam_kochin.kochin_core.*

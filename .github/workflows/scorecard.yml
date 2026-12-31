@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Only the scorecard and the result files it is scored from. Runners also rewrite a few tracked
-          # files it does not use (a generated Metal snapshot's version stamp, timing figures); those stay out.
+          # files it does not use (timing figures); those stay out.
           python3 scripts/scorecard.py files | xargs git add --
           if git diff --cached --quiet; then
             echo "Nothing changed."

@@ -138,9 +138,9 @@ bazel-bin/crates/lamx/lamx validate run hydro_m1
 bazel-bin/crates/lamx/lamx validate all
 ```
 
-- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently. Runners for the archived solvers are excluded.
+- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
 - **`run`** is the only command that executes a solver. For each suite it records the exit code, wall time, commit, compiler pin, a hash of the suite's inputs, and the `[PASS]` / `[FAIL]` lines of the log in `validation/results/scorecard/runs/`. A runner that takes `--json-out` writes to `validation/results/scorecard/raw/`; the others keep writing their own result file (for example `lam_seakeeping/seakeeping_results.json`), whose hash is recorded.
-- **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (the version stamp in `lam_vof/generated_vof3d_pipeline.metal`, timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
+- **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
 - **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard.py run` instead of calling the runner directly.
 - **Targets** are accuracy goals, not regression bounds. They come from `future_phase_gates` in [`baselines.json`](baselines.json), and from `scorecard_targets` there for quantities with no gate of their own. Missing a target never fails a runner. Regression bounds stay where they were, enforced by each runner and visible in the scorecard as its exit status and log lines.
 - **Stale** means the content of a suite's inputs has changed since it was measured: its solver `.lam` / `.lay` sources, the runner and every script it imports, the compiler pin, the literature files it names, and the `baselines.json` sections it reads. The scorecard keeps showing the last measurement until the suite is re-run.
@@ -157,9 +157,8 @@ python3 scripts/run_validation.py
 # 64-bit C99 oracle only (e.g., headless/Linux CI)
 python3 scripts/run_validation.py --backend c
 
-# Run targeted active subset (`hydro`); opt into archived `analytic,kochin,ad` via `--include-archived`
+# Run targeted active subset (`hydro`)
 python3 scripts/run_validation.py --only hydro
-python3 scripts/run_validation.py --include-archived
 
 # Formal Code Verification (A2: MMS for `interfoam` & `hullwave` + BC/symmetry/domain/shift consistency, 40/40 targets)
 python3 scripts/validate_mms_and_consistency.py --backend c
@@ -194,7 +193,6 @@ python3 scripts/validate_literature_pass2.py --only swath,drift_roll
 python3 scripts/validate_hummingbird.py                        # HB-1 only (C99 `hydro_mesh_eval`, default subset)
 python3 scripts/validate_hummingbird.py --all --backend metal  # all active suites: hydro, hullwave, interfoam, seakeeping, parametric, foil_polar
 python3 scripts/validate_hummingbird.py --only parametric --backend metal  # HB-8 only (~46 s cached GPU)
-python3 scripts/validate_hummingbird.py --all --include-archived --backend metal  # also include archived HB-2/3/4/6 (`kochin,rankine,wave_ib,trim2dof`)
 
 # Regenerate the 5 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
@@ -204,7 +202,7 @@ python3 scripts/gen_validation_meshes.py
 
 ## Phase 1 (M1) Verification Scorecard (`scripts/run_validation.py`, `lamx validate run hydro_m1`)
 
-Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 defaults to `hydro` (following PR #256's replacement of legacy 8-vertex `m1_hull_hydro_bml` with exact closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` and archiving of `lam_kochin`, `lam_ad`, and `lam_froude`; historical `A1–A4`, `K1–K4`, and `AD1` results are preserved under **Archived Solvers** below):
+Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 runs closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` hydrostatics:
 
 | ID | Benchmark | Reference Type | Kernels | Accuracy / Gate Check (C99) | Metal vs C99 Parity (G2) |
 |---|---|---|---|---|---|
@@ -228,15 +226,6 @@ Cross-code CFD verification benchmark (classified under `code_verification` in `
 | **HB-7** | `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`, Metal GPU, `176×32×36`, `dx=10 cm`, 2-DOF calm + regular head waves $H=0.36\text{ m}, T=2.4\text{ s}$) | `w6_free` (`+1.36°`); `wv_fwd_waves` (2.83M, ~11.2 h on 96 ranks): heave `406 mm` (`RAO 1.128`), pitch `11.81°` (`RAO 0.820`), $a_z$ `0.632 g`, $\Delta F_x$ `+316 N`; `wv_foil_waves`: pitch `3.28°` (`-72%`), mean `-0.26°` | Calm `w6_free`: `+1.24°`; **Bare waves**: heave **`383 mm` (`RAO 1.063`, `-5.8%`)**, pitch **`11.92°` (`RAO 0.827`, `+1.0%`)**, $a_z$ **`0.624 g` (`-1.3%`)**, $\Delta F_x$ **`+246 N` (`-22.2%`, gate `25%`)**; **Foil waves**: pitch **`3.93°` (`-67%`)**, mean **`-0.17°`**, $a_z$ **`0.510 g`** | **`~2.6 s`** calm / **`5.16–5.50 s`** per 8 s wave run (`59–63 MCUPS`, **~7,500× faster** wall-clock vs 96-rank fine OF, **~8,900×** vs Ventus H100) | **PASS** |
 | **HB-8** | `lam_seakeeping` parametric design sweep (6 calm foil LCG runs + all 8 OpenFOAM parametric head-wave runs: foil scale, $k_{yy}$, foil lever arm, $10\text{ m/s}$) | Calm `×1.25` slope `2.68°/m`; 8 head-wave runs (~26.4 h on 96 ranks): pax $a_z$ `0.28–0.54 g`, peak foil up `2,162–4,533 N`, $k_{yy}=0.86$ worsens aft pax `0.36→0.41 g` | **Calm foil**: `×1.25` pitch err **`0.022°–0.097°`**, slope **`2.86°/m` (`+6.4%`)**; **8 wave runs**: all 24 CoM/fwd/aft pax RMS within **`0.00–0.05 g`** (aft pax `0.40→0.46 g` on $k_{yy}=0.86$, `0.38/0.38/0.37 g` vs `0.37` at $10\text{ m/s}$ on `U10_l065`), peak foil lift within **`-0.5%` to `+14.4%`** (`+12.1%` baseline) | **`~2.6 s`** per $6\text{ m/s}$ calm run + **`~46 s`** (all 8 wave runs, `47–64 MCUPS`, **~2,000× faster** than 8× 3.3 h OpenFOAM) | **PASS** |
 | **HB-9** | Isolated 3D T-foil + strut polar (`lam_interfoam` post-#200 sharp-GCIBM `if5_sdf_vel_correct` LES & SA on fixed `0.90×1.08×0.72 m` box: `8 mm` `112×136×90` default, `5 mm` `5.60M` preset; plus `lam_les` Vreman LBM `6 mm` diagnostic) | `simpleFoam` 5-angle polar (`-5°..+5°`, $Re_c=1.15\times 10^6$): design `+0.705°` lift `648.6 N` (tripped `632.4 N`), total drag `69.5 N`, lift slope `484.3 N/deg` | **Sharp-GCIBM FVM (`8 mm` default):** `z=0` lift slope **`480.8 N/deg` (`99.3%`) SA** / **`452.4 N/deg` (`93.4%`) LES** and `z=0` design lift **`+702.7 N` (`+8.3%`) SA** / **`+698.4 N` (`+7.7%`) LES** (`hummingbird.json`); **`4/4` vertical grid shifts pass** in `[340, 550]` N/deg; PR #200 4-shift `z=0..0.75 dx` span `285 N` LES (`+714..+1,000 N`) / `255 N` SA (`+718..+973 N`), mean drag `137.4 / 139.9 N` (`~2×` OF on uniform 8 mm); **`5 mm` preset:** shift span drops to **`117 N` LES / `103 N` SA**, drag `84.7..109.3 N`; **LBM Vreman-LES `6 mm`** diag: `140.1 N/deg` (`29%`) | **`3.6–3.7 s`** GPU/angle FVM `8 mm` (`134–136 MCUPS`) / **`~5.9 s`** GPU/angle LBM (`~1,260 MLUPS`) | **PASS** (`4/4` shifts & slope gate) |
-
-### Archived Hummingbird Cross-Checks (`--include-archived` only; superseded by `HB-3b`)
-
-| ID | Archived Solver | OpenFOAM v2512 Reference | Historical Measured Result | Status |
-|---|---|---|---|---|
-| **HB-2** | `lam_kochin` *(archived)* (`k1` + `k4`, `730` cat panels, $6\text{ m/s}$) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$ | $R_{w,\text{cat}}=116.47\text{ N}$ ($\tau=1.254$, `-20.0%` vs $F_{x,p}$); $R_w+R_{f,\text{ITTC57}}=390.26\text{ N}$ (`+4.1%` vs $F_x$) | Archived record |
-| **HB-3** | `lam_rankine` *(archived)* (`r4`, `M=960` cat BEM, $6\text{ m/s}$) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_{w,\text{cat}}=54.81\text{ N}$ ($\tau=0.615$); $R_w+R_f=328.61\text{ N}$ (`-12.3%`); $F_{z,\text{dyn}}=-890.5\text{ N}$ | Archived record |
-| **HB-4** | `lam_wave_ib` *(archived)* (`wave_ib_forces_f64`, `138×33×26` SDF brick) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_p=78.59\text{ N}$ ($\tau_p=1.010$), $R_W=51.92\text{ N}$ ($\tau_W=1.042$); $R_p+R_f=352.38\text{ N}$ (`-6.0%`); $F_{z,\text{dyn}}=-625.4\text{ N}$ (`+10.7%`) | Archived record |
-| **HB-6** | Coupled 2-DOF calm trim (`lam_rankine` + `lam_wave_ib` *(archived)* ↔ `lam_hydro`, 3 LCG/thrust cases) | `w6_free` (`+1.36°`), `w6_lcg2589` (`+0.17°`), `w6_fwd_T400` (`+0.19°`) | **`lam_rankine`**: `+1.07°` (`-0.29°`), `+0.10°` (`-0.07°`), `+0.13°` (`-0.06°`); **`lam_wave_ib`**: `+1.40°` (`+0.04°`), `-0.06°` (`-0.23°`), `-0.03°` (`-0.22°`) | Archived record |
 
 ---
 
@@ -265,55 +254,3 @@ Live Apple Silicon Metal GPU & `@grad` validation benchmarks recorded in `valida
 - **DSYHS Added Resistance in Head Seas (`validation/literature/dsyhs_raw_added_resistance.json`, `Fn = 0.25, λ/Lwl = 1.5, A = 14 mm`):** 100% WLS across both yachts; preserves the `Sysser16 > Sysser01` hull-form ranking (`Sysser01 Raw_nd = 0.2444` vs TU Delft `0.1935`; `Sysser16 Raw_nd = 0.5246` vs `0.2815`).
 - **ACE Southern Ocean Equal-Energy JONSWAP 6-DOF Resonant Roll (`validation/literature/ace_full_scale_sea_state.json`, `q = 0.50 @ 1:46.6`, `Hs = 41.8 mm, Tp = 1.471 s`, `24` equal-energy components, `β = 65°, Fr = 0.069`):** Monotonic resonant roll suppression with invariant heave (`5.4 mm`) and pitch (`0.42°`) — `pot_only`: `4.21°` RMS (`8.94°` max) → `BH + Kato/Ikeda`: `3.84°` (`8.03°` max) → `BK + Kato/Ikeda`: `3.58°` (`-15.0%` RMS, `7.40°` max).
 - **End-to-End `@grad` Variational B-Spline Hull + Bilge-Keel Co-Design (`lam_hydro/hull_roll_opt.lay`, `scripts/gen_hull_roll_opt.py`):** Verified across VM, C99, Rust, and exhaustive 1,331-coord central-FD `@grad` tests (`med_rel = 2.26e-10`, `max_rel = 8.38e-08`); live compiled C99 `@grad` VJP optimization (`VJP vs FD max_rel = 3.35e-10`) raises live hydrostatic roll damping ratio 3.8× (`ζ: 0.0224 → 0.0844` vs target `0.085`, `BM_T: 0.2775 → 0.1938 m`) while preserving displacement (`+0.20%`).
-
----
-
-## Archived Solvers
-
-Six archived solvers live under `archive/`: **`lam_rankine`**, **`lam_wave_ib`**, **`lam_urans`**, **`lam_kochin`**, **`lam_ad`**, and **`lam_froude`** (plus `archive/stdlib/panels.{lam,lay}`; see [`AGENTS.md`](../AGENTS.md)). Their runners still work as historical opt-in records, but they are not part of the active scorecard, and the historical tables below are not re-measured.
-
-```bash
-# Archived Phase 1 Froude panel, thin-ship Kochin & Kochin AD suites (`A1–A4`, `K1–K4`, `AD1`)
-python3 scripts/run_validation.py --include-archived
-python3 scripts/run_validation.py --only analytic,kochin,ad
-
-# Phase 2 (M2) free-surface Rankine BEM and coupled sinkage-trim equilibrium (`future_phase_gates.M2_rankine_fs`, `m2_regression_bounds`)
-# Exit codes: 2 on regression vs recorded baseline bounds, 1 on roadmap-gate gap only, 0 on all pass
-python3 scripts/validate_rankine_m2.py
-python3 scripts/validate_rankine_m2.py --mode regression
-python3 scripts/validate_rankine_m2.py --backend metal --only kelvin,wigley
-
-# 3D cut-cell SDF brick wave solver (`future_phase_gates.W1_wave_ib`)
-python3 scripts/validate_wave_ib.py
-python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-bricks
-
-# Archived Hummingbird suites (`HB-2`, `HB-3`, `HB-4`, `HB-6`)
-python3 scripts/validate_hummingbird.py --include-archived
-```
-
-### Archived Phase 1 Froude Panel, Thin-Ship Kochin & Reverse-AD Record (`lam_froude`, `lam_kochin`, `lam_ad`)
-
-| ID | Benchmark | Reference Type | Archived Kernels | Historical Result (C99) | Metal vs C99 Parity |
-|---|---|---|---|---|---|
-| **A1** | Single-panel exact Kochin Fourier–Laplace integral | Independent exact | `k1_quad_gauss9`, `k3_kochin_spectrum` | `3.25e-8` (gate `< 1e-7`, 3×3 GL order) | `1.22e-13` (`df64`) |
-| **A2** | Single-panel exact Hess–Smith / Katz–Plotkin square $B, C$ | Independent exact | `f7_quad_1img` (`archive/lam_froude`) | Near-field `7.45e-14` (`< 1e-11`); far-field `1.11e-3` (`< 2e-3`, $O(a^2/h^2)$ blend) | `5.74e-7` (`f32`) |
-| **A3** | Method-of-Images analytic BCs (rigid lid, $\phi=0$ free surface, $y$-symmetry) | Independent exact | `f2_katz_plotkin_4img` (`archive/lam_froude`) | On-axis lid `1.91e-16`, FS `1.46e-15`; off-axis $\phi_{\text{fs}}(0)=3.47\text{e-}18$, $\partial_z\phi_{\text{lid}}(0)=1.73\text{e-}14$, $y$-sym `0.00` | `f32` (`< 5e-6`) |
-| **A4** | Extreme G2 geometries (near-waterline, `AR=50` foil, transom corner) | Numerical robustness | `f7_quad_1img` (`archive/lam_froude`) | `fault = 0x0`, finite outputs | `1.08e-7`–`2.41e-6` (`f32`) |
-| **K1** | Thin Wigley ($B/L=0.02$) vs exact Michell (1898) integral (6 $F_n$) | Independent exact | `k1_quad_gauss9`, `k4_wave_resistance` | **`0.380%`** max (`-0.380%` to `+0.040%`, gate `<= 0.60%`) | `3.49e-14` (`df64`) |
-| **K2** | Standard Wigley ($L=2.5\text{ m}$) vs Kajitani et al. (1983) / ITTC | Port-regression vs Chine + EFD trend | `k1_quad_gauss9`, `k4_wave_resistance` | `1.062%` max vs Chine baseline (`<= 2.0%`); thin-ship EFD ratio `0.91–1.48×` | `3.79e-14` (`df64`) |
-| **K3** | Wigley Catamaran interference $\tau$ (Insel & Molland 1992 geometry, 15 cases) | Port-regression vs Chine | `k1_quad_gauss9`, `k4_wave_resistance` | `0.043%` max vs Chine baseline (`<= 0.50%`, all 15 match to 3 decimals) | `1.12e-14` (`df64`) |
-| **K4** | Digitized Southampton NPL 4b Catamaran sweep (Report 71, 5 cases) | Port-regression vs Chine + EFD (Report 71) | `k1_quad_gauss9`, `k4_wave_resistance` | `1.865%` max vs Chine (`<= 2.0%`); **`10.31%`** max vs EFD (`<= 15.0%`) | `7.24e-15` (`df64`) |
-| **AD1** | Thin Wigley end-to-end mesh wave-drag & 8,064-coord reverse AD | Self-consistency + central FD | `kochinMeshRw`, `ad0`/`ad1`/`ad2` | `0.00` primal parity vs `k4`; `5.07e-7` central-FD max rel (`< 1e-5`) | `9.04e-15` / `6.04e-11` (`df64`) |
-
-### Phase 2 (M2) Verification Scorecard (`scripts/validate_rankine_m2.py`)
-
-`scripts/validate_rankine_m2.py` reads and enforces both the roadmap gates in `validation/baselines.json` (`future_phase_gates.M2_rankine_fs`) and tighter per-point regression bounds (`m2_regression_bounds`), distinguishing new regressions (exit `2`) from known gaps to the roadmap gates (exit `1`, or exit `0` under `--mode regression`). Measured on 64-bit C99 against current sources (overall status: **FAIL — 16 roadmap gate gaps, 0 regressions**):
-
-| ID | Benchmark | Recorded Gate (`baselines.json`) | Measured Result (64-bit C99) | Gate Status |
-|---|---|---|---|---|
-| **M2-1** | Lord Kelvin (1887) 3D ship-wave dispersion & bow/midship signature ($L=4\text{ m}$, `M=1,088`) | $\lambda$ rel err `<= 3.0%` | $F_n=0.289$: `2.40%` (`PASS`); $F_n=0.354$: `3.40%` (`GAP`); bow crest `+28.5/+37.4 mm`, midship trough `-14.0/-26.2 mm` | **FAIL** (1/2) |
-| **M2-2** | Kajitani et al. (1983) / 17th ITTC Wigley wave resistance ($L=2.5\text{ m}$, 6 $F_n$, `M=784`) | $C_w$ vs EFD `<= 15.0%` / pt | $C_w \times 10^3 = 0.693 \to 2.234$ (`0.673–0.855×` EFD; rel err `14.51%`–`32.72%`; only $F_n=0.354$ within 15%), squat `-13.3..-43.3 N` | **FAIL** (5/6) |
-| **M2-3** | Lamb (1932) / Duncan (1983) submerged NACA0012 trailing wave train ($h/c=1.034$) | $\lambda \le 3.0\%$, amplitude $\le 10.0\%$ (2D Lamb ref) | $\lambda=0.4094$ vs $0.4101\text{ m}$ (`0.15%`, `PASS`); 3D centerline $A=2.207\text{ mm}$ vs 2D infinite-span Lamb $3.143\text{ mm}$ (`29.79%`, `GAP` — includes known 3D lateral-spreading offset vs 2D reference) | **FAIL** (amp) |
-| **M2-4** | Southampton NPL 4b Catamaran multi-block interference $\tau(S/L)$ at $F_n=0.50$ (Report 71) | $\tau$ vs EFD `<= 10.0%` / pt | `s0.2`: `1.359` vs `1.563` (`13.04%`, `GAP`); `s0.3`: `1.396` vs `1.423` (`1.91%`, `PASS`); `s0.4`: `1.163` vs `1.285` (`9.49%`, `PASS`); `s0.5`: `1.001` vs `1.221` (`18.05%`, `GAP`) | **FAIL** (2/4) |
-| **M2-5** | R/V Athena Model 5365 (Jenkins 1984) hydrostatics & Rankine resistance/trim | $C_T$ vs EFD `<= 2.0%` / pt | Hydrostatics `PASS` ($C_{b,\text{mid}}=0.4632$ vs $0.4775$, `2.99%`; `m2` equilibrium state `(zwl=9.6e-14, theta=2.6e-14, GZ=-2.1e-18)`); $C_T$ err `34.95%` ($F_n=0.28$), `15.81%` ($0.48$), `14.70%` ($0.65$); trim `-0.061° -> +1.139°` vs EFD `+0.069° -> +2.017°` | **FAIL** (3/3 $C_T$) |
-| **M2-6** | Series 64 Model 5s (Wellicome et al. 1999, Report 106) coupled sinkage–trim equilibrium | Trim vs EFD `<= 0.05°` / pt | Coupled `m2` sinkage: `+3.61%`, `-1.14%`, `-9.31%`, `-8.35% T` vs EFD `+1.80%`, `+6.76%`, `+6.86%`, `+6.03% T` (wrong sign at 3/4 speeds; no recorded sinkage gate, regression-bounded); `m2` trim `-0.068°`, `+0.300°`, `+0.681°`, `+0.583°` vs EFD `+0.499°`, `+1.254°`, `+1.468°`, `+1.684°` (`|dTrim| = 0.567°–1.101°`); `r5` at $F_n=0.30$: sink `+1.84% T`, trim `-0.054°` | **FAIL** (4/4 trim) |

@@ -4,18 +4,7 @@ This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solv
 
 ## Preferred vs. Superseded Solvers & Internal Techniques
 
-New features, benchmarks, demos, and optimization workflows MUST build on the **Preferred** pipelines and kernels below. **Superseded** solvers live under `archive/` (excluded from Bazel via `.bazelignore`). **Superseded internal kernels** remain in active `.lay` files solely for golden parity oracles and legacy regression baselines—do not add new callers to them.
-
-### Archived Solver Packages (`archive/`)
-
-| Superseded Package | Why Superseded | Preferred Replacement |
-|---|---|---|
-| `archive/lam_urans` | Slower and lower accuracy than `lam_les` / `lam_interfoam`; uncalibrated coarse-grid drag | `lam_les` (single-phase 3D wakes/TGV) or `lam_interfoam` SDF + `if2_sdf_mom_sst_predict` (EFD-validated viscous hulls & foils) |
-| `archive/lam_wave_ib` | Linearized Dawson free surface, `nx ≤ 512` cap, 20–38% upwind damping | `lam_hullwave` (3D nonlinear σ-grid, 6-DOF, WLS, dry-transom BC, VLM foils) + `lam_hullwave/hullwave_grad{,_2dof}.lay` (`@grad`) |
-| `archive/lam_rankine` | Linearized Dawson panel BEM; requires surface-panel meshing; breaks down at `Fn ≥ 0.45` | `lam_hullwave` + `lam_hullwave/hullwave_grad{,_2dof}.lay` (operates directly on two-level SDF bricks) |
-| `archive/lam_kochin` | Linearized thin-ship (Michell/Havelock) wave resistance at fixed attitude; breaks down 2–5× on non-slender hulls | `lam_hullwave` (3D nonlinear σ-grid, free 2-DOF sinkage+trim, wet-to-dry transom BC, catamaran tunnels) |
-| `archive/lam_ad` | Thin-ship `@grad` mesh-vertex wave drag (`kochin_ad.lay`); same linearized fixed-attitude limits | `lam_hullwave/hullwave_grad{,_2dof,_foiling}.lay` + `lam_cad/hull_cad.lay` (`@grad` nonlinear 2-DOF hull & foiling co-design) |
-| `archive/lam_froude` (and `archive/stdlib/panels.{lam,lay}`) | Quad panel/wake influence matrix assembly only (not a standalone flow solver; no active callers) | `lam_hullwave` (3D nonlinear σ-grid potential flow on SDF bricks) & `lam_hullwave/hullwave_vlm*` / `prop_vlm_grad` (lifting foils & propellers) |
+New features, benchmarks, demos, and optimization workflows MUST build on the **Preferred** pipelines and kernels below. **Superseded internal kernels** remain in active `.lay` files solely for golden parity oracles and legacy regression baselines—do not add new callers to them.
 
 ### Superseded Internal Kernels (Active `.lay` Files)
 
@@ -46,6 +35,5 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 - **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `python3 bazel/check_verification_coverage.py` (enforces active kernel coverage, `@grad` CI coverage, and strong-sense specs).
 - **Automated V&V scorecard (PR #205):** Run `python3 scripts/scorecard.py check` to verify scorecard schema/staleness, and regenerate `validation/SCORECARD.md` via `python3 scripts/scorecard.py render` after recording new suite runs.
 - **Rust CLI & crates (`crates/`):** Run `bazel test -c opt --config=rust //...` after Rust changes, and keep `crates/lamx/SKILL.md`, `lamx guide`, and `docs/lamx.html` synchronized whenever `lamx` CLI commands, flags, or `workflow.toml` ops change.
-- **Metal shader snapshots:** Whenever any `.lam` or `.lay` file in a snapshotted corpus changes (including comments), regenerate with the CI-pinned `lam` compiler from `laminate.toml` (`python3 scripts/regen_metal_snapshots.py`) and verify `python3 scripts/regen_metal_snapshots.py --check`.
 - **Docs style & parity:** Keep documentation flat, plain, friendly, and matter-of-fact — no dark/gradient hero headers, no KPI/number stat-card strips, and no marketing prose. Keep `docs/SOLVERS.md` and `docs/solvers.html` in exact 1-to-1 symbol parity, keep the hub cards in `docs/validation.html` synchronized with the 6 dossier pages in `docs/validation/*.html`, and keep `docs/hydro-architecture.html` synchronized whenever shared `stdlib` layers or multi-fidelity HullWave→VOF / Stage-2 hybrid pipelines change.
 - **Calibration vs. Blind Validation independence:** Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4), every empirical dataset in `validation/literature/` and every empirical suite in `scripts/scorecard_suites.py` is classified as `calibration_dev` or `blind_validation` in `validation/CALIBRATION_MANIFEST.json` / `.md` (audited by `python3 scripts/scorecard.py check`). **Never tune solver constants, closure switches, wall-function caps, GCIBM smoothing widths, transom thresholds, or grid placements against `blind_validation` benchmarks.** If a `blind_validation` case is ever used for parameter tuning, it MUST be permanently reclassified to `calibration_dev` in `validation/CALIBRATION_MANIFEST.json`, `validation/CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR.

@@ -52,8 +52,6 @@ Every stage exchanges typed artifacts (`MeshArtifact`, two-level `SdfBrickArtifa
 | **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA, optional Schnerr–Sauer cavitation | `lam_interfoam/interfoam.lay` |
 | **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — 6-DOF Wave Basin** | `lamx seakeeping tank`, `lamx seakeeping multifidelity` | 3D 6-DOF vessel-in-waves VOF (regular Stokes & 60 s JONSWAP), Stage-2 hybrid stretched grids, and HullWave→VOF warm-start | `lam_seakeeping/seakeeping.lay` |
 
-*(Superseded legacy solvers — `lam_urans`, `lam_wave_ib`, `lam_rankine`, `lam_kochin`, `lam_ad`, `lam_froude` — live under [`archive/`](archive/README.md) and are excluded from Bazel. See [`AGENTS.md`](AGENTS.md) for preferred vs. legacy routing.)*
-
 ### Visualization: `render`, `serve`, and `view`
 
 - **`lamx render`** — headless PNG / APNG / storyboard renders (waterline slices, iso-surfaces, SDF raymarching, force/motion plots) and `.vtr` / `.pvd` exports for ParaView.
