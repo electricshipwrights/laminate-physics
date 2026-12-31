@@ -374,12 +374,43 @@ async function fetchCachedTrace(url) {
   }
 }
 
+function fmtSolveTime(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '—';
+  if (sec < 1.0) return `${Math.round(sec * 1000)} ms`;
+  if (sec < 10.0) return `${sec.toFixed(2)} s`;
+  return `${sec.toFixed(1)} s`;
+}
+
 function renderCaseDetails(c, brickMeta) {
   $('caseTitle').textContent = c.title;
   $('caseBadge').textContent = c.categoryLabel;
   $('caseSolver').textContent = c.solver;
   $('caseSummary').textContent = c.summary;
   $('reproCmd').textContent = c.reproCommand;
+
+  // Prominent runtime banner above viewport
+  $('runtimeValue').textContent = fmtSolveTime(c.solveWallS);
+  const metaParts = [];
+  if (c.simDurationS && c.simDurationS > 0) {
+    const rtRatio = c.solveWallS > 0 ? (c.simDurationS / c.solveWallS) : 0;
+    metaParts.push(`${c.simDurationS.toFixed(2)} s simulated`);
+    if (rtRatio > 0) metaParts.push(`${rtRatio >= 1 ? rtRatio.toFixed(1) + '× realtime' : (1 / rtRatio).toFixed(1) + '× slower than realtime'}`);
+  } else {
+    metaParts.push('steady equilibrium');
+  }
+  if (c.tankWidthM) metaParts.push(`${c.tankWidthM.toFixed(1)} m wide tank`);
+  metaParts.push(state.manifest?.backend ?? 'Apple Metal');
+  $('runtimeMeta').textContent = metaParts.join(' · ');
+
+  const cmpBtn = $('compareBtn');
+  if (c.compareWith && c.compareLabel) {
+    cmpBtn.textContent = c.compareLabel;
+    cmpBtn.dataset.targetCase = c.compareWith;
+    cmpBtn.hidden = false;
+  } else {
+    cmpBtn.hidden = true;
+    delete cmpBtn.dataset.targetCase;
+  }
 
   const dl = $('caseMetrics');
   dl.innerHTML = '';
@@ -414,10 +445,22 @@ function syncCaseButtons() {
   }
 }
 
-async function selectCase(caseId, { updateUrl = true, scrollIntoView = false } = {}) {
+async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, preserveViewAndTime = false } = {}) {
   if (!state.manifest) return;
   const c = state.manifest.cases.find((x) => x.id === caseId) ?? state.manifest.cases[0];
   if (!c) return;
+
+  const savedCam = preserveViewAndTime
+    ? {
+        azimuthDeg: state.azimuthDeg,
+        elevationDeg: state.elevationDeg,
+        distanceScale: state.distanceScale,
+        cameraMode: state.cameraMode,
+        panOffset: [...state.panOffset],
+        simTime: state.simTime,
+        playing: state.playing,
+      }
+    : null;
 
   const reqId = ++state.loadReqId;
   state.activeCase = c;
@@ -452,13 +495,21 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false } =
     state.trace = trace;
     state.demihullOffset = trace.demihullOffset ?? 0.0;
 
-    // Reset camera & wave scale to case defaults
-    const cam = c.defaultCamera ?? {};
-    state.azimuthDeg = cam.azimuthDeg ?? -132;
-    state.elevationDeg = cam.elevationDeg ?? 24;
-    state.distanceScale = cam.distanceScale ?? 1.65;
-    state.cameraMode = cam.cameraMode ?? 'rest';
-    state.panOffset = [0, 0, 0];
+    // Reset camera & wave scale to case defaults (unless doing paired A/B flip)
+    if (savedCam) {
+      state.azimuthDeg = savedCam.azimuthDeg;
+      state.elevationDeg = savedCam.elevationDeg;
+      state.distanceScale = savedCam.distanceScale;
+      state.cameraMode = savedCam.cameraMode;
+      state.panOffset = savedCam.panOffset;
+    } else {
+      const cam = c.defaultCamera ?? {};
+      state.azimuthDeg = cam.azimuthDeg ?? -132;
+      state.elevationDeg = cam.elevationDeg ?? 24;
+      state.distanceScale = cam.distanceScale ?? 1.65;
+      state.cameraMode = cam.cameraMode ?? 'rest';
+      state.panOffset = [0, 0, 0];
+    }
     state.waveAmpScale = c.defaultWaveScale ?? 1.0;
     $('waveAmpSlider').value = String(state.waveAmpScale);
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
@@ -472,7 +523,7 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false } =
     const isTransient = trace.frames.length > 1;
     const urlParams = new URLSearchParams(window.location.search);
     const startPaused = urlParams.get('paused') === '1';
-    state.playing = isTransient && !startPaused;
+    state.playing = savedCam ? (isTransient && savedCam.playing) : (isTransient && !startPaused);
     const reqQuality = urlParams.get('quality');
     if (reqQuality && ['auto', '0.65', '1', '2'].includes(reqQuality)) {
       state.quality = reqQuality;
@@ -487,19 +538,24 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false } =
       $('dxRow').hidden = reqMode !== 'cutcell';
     }
     const reqCam = urlParams.get('cam');
-    if (reqCam) {
+    if (reqCam && !savedCam) {
       const parts = reqCam.split(',').map(Number);
       if (parts.length === 3 && parts.every(Number.isFinite)) {
         [state.azimuthDeg, state.elevationDeg, state.distanceScale] = parts;
       }
     }
-    state.simTime = isTransient && startPaused
-      ? trace.frames[Math.floor(trace.frames.length * 0.65)].t_s
-      : (trace.frames[0]?.t_s ?? 0.0);
+    const t0 = trace.frames[0]?.t_s ?? 0.0;
     const dur = traceDuration(trace);
+    if (savedCam && isTransient) {
+      state.simTime = Math.max(t0, Math.min(t0 + dur, savedCam.simTime));
+    } else {
+      state.simTime = isTransient && startPaused
+        ? trace.frames[Math.floor(trace.frames.length * 0.65)].t_s
+        : t0;
+    }
     const slider = $('timeSlider');
-    slider.min = String(state.simTime);
-    slider.max = String(state.simTime + Math.max(dur, 1e-4));
+    slider.min = String(t0);
+    slider.max = String(t0 + Math.max(dur, 1e-4));
     slider.value = String(state.simTime);
 
     $('playbackControls').hidden = !isTransient;
@@ -551,9 +607,10 @@ function buildCasePickerAndTable(manifest) {
       c.tableRow.regime,
       c.tableRow.keyResult,
       c.tableRow.grid,
+      fmtSolveTime(c.solveWallS),
       fmtKB((b?.bytes_gz ?? 0) + c.bytesGz),
     ];
-    const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid', 'Size (gz)'];
+    const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid / Tank', 'Solve time', 'Size (gz)'];
     cols.forEach((val, idx) => {
       const td = document.createElement('td');
       td.dataset.l = labels[idx];
@@ -573,7 +630,7 @@ function buildCasePickerAndTable(manifest) {
         td.append(code);
       } else {
         td.textContent = val;
-        if (idx === 6) td.className = 'num';
+        if (idx === 6 || idx === 7) td.className = 'num';
       }
       tr.append(td);
     });
@@ -647,6 +704,14 @@ function bindUI() {
     state.distanceScale = cam.distanceScale ?? 1.65;
     state.panOffset = [0, 0, 0];
     requestRender(false);
+  });
+
+  // Paired A/B comparison toggle (preserves exact camera angle & simulation timestamp)
+  $('compareBtn').addEventListener('click', () => {
+    const target = $('compareBtn').dataset.targetCase;
+    if (target) {
+      selectCase(target, { preserveViewAndTime: true });
+    }
   });
 
   // Category filter buttons

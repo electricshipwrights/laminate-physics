@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    328,
+    56,
+    112
+  ],
+  "origin": [
+    -1.3,
+    0.0,
+    -0.425
+  ],
+  "spacing": [
+    0.008,
+    0.008,
+    0.008
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    41,
+    7,
+    14
+  ],
+  "activeBlocks": 315,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.028,
+  "coarse": {
+    "dims": [
+      164,
+      28,
+      56
+    ],
+    "origin": [
+      -1.3,
+      0.0,
+      -0.425
+    ],
+    "spacing": [
+      0.016049079754601226,
+      0.016296296296296295,
+      0.016145454545454546
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "wigley_2m",
+    "L_m": 2.0,
+    "B_m": 0.2,
+    "T_m": 0.125,
+    "note": "2.0 m bare Wigley monohull (hull-borne baseline for paired heavy-seas A/B)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "wigley_2m.blocks.bin.gz",
+    "pool": "wigley_2m.pool.bin.gz",
+    "coarse": "wigley_2m.coarse.bin.gz"
+  }
+}

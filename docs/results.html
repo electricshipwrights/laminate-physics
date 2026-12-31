@@ -66,6 +66,49 @@
     border-radius: 12px;
     overflow: hidden;
   }
+  .runtime-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 11px 14px;
+    background: var(--pale);
+    border-bottom: 1px solid var(--line);
+  }
+  .runtime-primary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 12px;
+  }
+  .runtime-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mut);
+  }
+  .runtime-value {
+    font: 700 18px/1.15 var(--mono);
+    color: var(--ink);
+  }
+  .runtime-meta {
+    font: 12.5px/1.3 var(--mono);
+    color: var(--mut);
+  }
+  .compare-btn {
+    font: 600 13px/1.2 var(--sans);
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .compare-btn:hover { filter: brightness(0.96); }
+  .compare-btn[hidden] { display: none; }
   .canvas-stage {
     position: relative;
     width: 100%;
@@ -366,6 +409,15 @@
 
     <div class="viewer-grid">
       <div class="stage-shell">
+        <div class="runtime-bar" aria-live="polite">
+          <div class="runtime-primary">
+            <span class="runtime-label">Simulation runtime</span>
+            <span class="runtime-value" id="runtimeValue">—</span>
+            <span class="runtime-meta" id="runtimeMeta"></span>
+          </div>
+          <button id="compareBtn" class="compare-btn" type="button" hidden></button>
+        </div>
+
         <div class="canvas-stage" id="canvasStage">
           <canvas id="glCanvas"></canvas>
           <div class="stage-badge-top" id="sceneTag">—</div>
@@ -519,7 +571,8 @@
             <th>Geometry</th>
             <th>Regime</th>
             <th>Key result</th>
-            <th>Grid</th>
+            <th>Grid / Tank</th>
+            <th class="num">Solve time</th>
             <th class="num">Size (gz)</th>
           </tr>
         </thead>
