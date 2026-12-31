@@ -104,12 +104,6 @@ def cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, j
   (eye, rd)
 }
 
-// Backward-compatible unjittered camera ray helper.
-def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
-  val (fwd, (right, camUp)) = cameraBasis(eye, lookAt, upHint)
-  cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, 0.5, 0.5)
-}
-
 // Camera-relative 3-point studio light rig `(lKey, (lFill, lRim))`.
 def studioLights(fwd, right, upHint) = {
   val up = v3Norm(upHint)

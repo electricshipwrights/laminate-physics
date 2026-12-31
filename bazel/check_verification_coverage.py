@@ -73,7 +73,6 @@ SUPERSEDED_KERNELS: dict[str, str] = {
 # coverage (forcing this allowlist to shrink monotonically as gaps are closed).
 KNOWN_COVERAGE_GAPS: dict[str, str] = {
     "render_sdf_craft": "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet",
-    "render_two_level_craft": "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet",
 }
 
 # Explicit, auditable allowlist of active `@grad` kernels not yet executed in Linux CI `@grad` jobs.
