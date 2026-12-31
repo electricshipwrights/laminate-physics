@@ -233,7 +233,7 @@ def rigid6StepRaw(
   val mOm = 1.25 * mass * omMoor
   val kXY = mOm * omMoor
   val cXY = 0.84 * mOm
-  val omRot = select(rotMask != 0, omMoor, 0.0)
+  val omRot = select((rotMask / 4) != 0, omMoor, 0.0)
   val mzMoor = if (omRot > 0.0) {
     val izOm = 1.25 * inertiaB.z * omRot
     izOm * omRot * quatYaw(quat) + 0.84 * izOm * omega.z
