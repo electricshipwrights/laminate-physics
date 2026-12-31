@@ -243,7 +243,7 @@ Live Apple Silicon Metal GPU validation of `lam_seakeeping` (`sk0_sdf_two_level_
 
 ---
 
-## Potential-Flow Radiation, Viscous Roll Damping & `@grad` Hull Co-Design (`scripts/validate_roll_damping_and_hulme.py`, `lam_hydro/hull_roll_opt.lay`)
+## Potential-Flow Radiation, Viscous Roll Damping & `@grad` Hull Co-Design (`lamx validate run roll_hulme`, `lam_hydro/hull_roll_opt.lay`)
 
 Live Apple Silicon Metal GPU & `@grad` validation benchmarks recorded in `validation/baselines.json` (`hullwave_radiation_and_roll_damping_gpu`):
 

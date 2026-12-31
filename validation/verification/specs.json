@@ -139,8 +139,8 @@
         "hw_surf_forces_f32",
         "hw_wls_eval_f32"
       ],
-      "runner": "scripts/validate_roll_damping_and_hulme.py",
-      "runner_args": ["--only", "hulme"],
+      "runner": "crates/lam-validate/src/roll_hulme.rs",
+      "runner_args": ["validate", "run", "roll_hulme", "--bench-gpu"],
       "scorecard_suite": "roll_hulme",
       "reference_type": "semi_analytic_table",
       "reference_citation": "Hulme (1982), JFM 121:443-463, exact 4-decimal multipole expansion tables for a floating hemisphere in deep water (validation/literature/hulme_1982_hemisphere.json).",

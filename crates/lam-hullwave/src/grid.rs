@@ -610,6 +610,58 @@ pub fn relaxation_coeff(
     nu
 }
 
+/// Smoothstep boundary sponge damping rate `nu_max * s^2 * (3 - 2*s)` [1/s].
+pub fn smoothstep_relaxation_coeff(
+    x: &[f64],
+    y: &[f64],
+    nu_max: f64,
+    xmin: f64,
+    xmax: f64,
+    ymin: f64,
+    ymax: f64,
+) -> Vec<f64> {
+    let (nx, ny) = (x.len(), y.len());
+    let (x0, x1) = (x[0], x[nx - 1]);
+    let (y0, y1) = (y[0], y[ny - 1]);
+    let ramp = |d: f64, w: f64| -> f64 {
+        if w > 0.0 {
+            (1.0 - d / w).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let mut nu = vec![0.0; nx * ny];
+    for ix in 0..nx {
+        let rx = ramp(x[ix] - x0, xmin).max(ramp(x1 - x[ix], xmax));
+        for iy in 0..ny {
+            let ry = if ny > 1 {
+                ramp(y[iy] - y0, ymin).max(ramp(y1 - y[iy], ymax))
+            } else {
+                0.0
+            };
+            let s = rx.max(ry);
+            nu[ix * ny + iy] = nu_max * s * s * (3.0 - 2.0 * s);
+        }
+    }
+    nu
+}
+
+/// Smoothstep radial boundary sponge damping rate `nu[ix * ny + iy]` [1/s] over `r in [r_in, r_out]`.
+pub fn radial_sponge(x: &[f64], y: &[f64], r_in: f64, r_out: f64, nu_max: f64) -> Vec<f64> {
+    let (nx, ny) = (x.len(), y.len());
+    let span = (r_out - r_in).max(1.0e-6);
+    let mut nu = vec![0.0; nx * ny];
+    for ix in 0..nx {
+        let xv = x[ix];
+        for iy in 0..ny {
+            let r = xv.hypot(y[iy]);
+            let s = ((r - r_in) / span).clamp(0.0, 1.0);
+            nu[ix * ny + iy] = nu_max * s * s * (3.0 - 2.0 * s);
+        }
+    }
+    nu
+}
+
 /// Cyclic Jacobi symmetric eigensolver (`A = Q * diag(evals) * Q^T`), sorted ascending by eigenvalue.
 fn jacobi_symmetric_eigen(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut a = a_in.to_vec();

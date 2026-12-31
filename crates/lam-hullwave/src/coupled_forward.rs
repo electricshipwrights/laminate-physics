@@ -15,14 +15,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::forward_common::{
-    ForwardGridGpu, ForwardSurfaceGpu, cpl_dims_tup, cpl_v3, cutcell_hw_to_cpl,
+    AutoreleasePool, ForwardGridGpu, ForwardSurfaceGpu, cpl_dims_tup, cpl_v3, cutcell_hw_to_cpl,
     cutcell_hw_to_rk4, cutcell_hw_to_surf, cutcell_hw_to_vlm, default_gmg_max_it,
     default_gmg_rtol, default_radius_factor, default_true, euler_zyx_to_quat, eval_wls_split,
     hw_sdf_pose, quat_deriv, quat_normalize, quat_to_euler_zyx_deg_unyawed, quat_to_rot,
     quat_yaw_unyawed, rk4_dims_tup, rk4_sdf_pose, rk4_v3, solve_small_linear, surf_dims_tup,
     surf_quat, surf_v3, unyaw_quat, vlm_eval_forces_f32, vlm_quat, vlm_transform_f32, vlm_v3,
 };
-use crate::grid::{HullBrickMetrics, TankGridSpec, build_wsig, relaxation_coeff};
+use crate::grid::{
+    HullBrickMetrics, TankGridSpec, build_wsig, radial_sponge, relaxation_coeff,
+    smoothstep_relaxation_coeff,
+};
 use crate::hullwave_coupled_gen as cpl;
 use crate::hullwave_gen as hw;
 use crate::hullwave_rk4_gen as rk4;
@@ -304,6 +307,12 @@ pub struct CoupledSeakeepingConfig {
     /// Optional prescribed harmonic translational motion along a constrained DOF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forced_motion: Option<CoupledForcedMotion>,
+    /// Optional smoothstep radial sponge `[r_in, r_out]` [m] overriding rectangular boundary sponges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radial_sponge: Option<[f64; 2]>,
+    /// Use smoothstep `s^2*(3 - 2*s)` instead of cubic `s^3` for rectangular boundary sponges.
+    #[serde(default)]
+    pub smoothstep_sponge: bool,
 }
 
 fn default_rho() -> f64 {
@@ -345,8 +354,21 @@ impl Default for CoupledSeakeepingConfig {
             yaw180: false,
             has_hull: true,
             forced_motion: None,
+            radial_sponge: None,
+            smoothstep_sponge: false,
         }
     }
+}
+
+/// Calm-water hydrostatic force, moment, displaced volume, and wetted area evaluated on a
+/// waterline-clipped surface triangle mesh (`hw_surf_clip_f32` + `hw_surf_hydrostatics_f32`).
+#[derive(Clone, Copy, Debug)]
+pub struct CalmMeshHydrostatics {
+    pub force: [f64; 3],
+    pub moment: [f64; 3],
+    pub volume_m3: f64,
+    pub wetted_area_m2: f64,
+    pub lcb_m: f64,
 }
 
 /// Per-step diagnostic snapshot emitted to observers after each RK4 step.
@@ -416,6 +438,76 @@ impl HullwaveCoupledSolver {
         self.hw_k.runtime()
     }
 
+    /// Evaluates exact calm-water (`eta = 0`) waterline-clipped mesh hydrostatics using the
+    /// compiled `hw_surf_clip_f32` and `hw_surf_hydrostatics_f32` kernels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn calm_water_mesh_hydrostatics(
+        &self,
+        mesh: &MeshArtifact,
+        yaw180: bool,
+        cg: [f64; 3],
+        pivot: [f64; 3],
+        quat: [f64; 4],
+        rho: f64,
+        grav: f64,
+    ) -> Result<CalmMeshHydrostatics, String> {
+        let _pool = AutoreleasePool::new();
+        let rt = self.runtime();
+        let tris = crate::steady_forward::pack_surf_tris_from_mesh(mesh, yaw180);
+        if tris.is_empty() {
+            return Err("calm_water_mesh_hydrostatics requires a non-empty mesh".to_string());
+        }
+        let nt = tris.len();
+        let nt2 = 2 * nt;
+        let audit = mesh.audit();
+        let x_pad = 0.25 * (audit.bbox_max[0] - audit.bbox_min[0]).abs().max(0.5);
+        let y_pad = 0.25 * (audit.bbox_max[1] - audit.bbox_min[1]).abs().max(0.5);
+        let (x0, x1) = (audit.bbox_min[0] - x_pad + cg[0], audit.bbox_max[0] + x_pad + cg[0]);
+        let (y0, y1) = (audit.bbox_min[1] - y_pad + cg[1], audit.bbox_max[1] + y_pad + cg[1]);
+        let (nx, ny) = (41usize, 21usize);
+        let xs: Vec<f32> = (0..nx)
+            .map(|i| (x0 + (x1 - x0) * (i as f64) / ((nx - 1) as f64)) as f32)
+            .collect();
+        let ys: Vec<f32> = (0..ny)
+            .map(|i| (y0 + (y1 - y0) * (i as f64) / ((ny - 1) as f64)) as f32)
+            .collect();
+        let btris = rt.buffer_from_slice(&tris).map_err(|e| e.to_string())?;
+        let beta = rt.alloc_zeroed::<f32>(nx * ny).map_err(|e| e.to_string())?;
+        let bx = rt.buffer_from_slice(&xs).map_err(|e| e.to_string())?;
+        let by = rt.buffer_from_slice(&ys).map_err(|e| e.to_string())?;
+        let bshape = rt.alloc_zeroed::<i32>(nt2).map_err(|e| e.to_string())?;
+        let bwet = self
+            .surf_k
+            .hw_surf_clip_f32(
+                &btris,
+                &beta,
+                &bx,
+                &by,
+                &bshape,
+                surf_v3(cg),
+                surf_v3(pivot),
+                surf_quat(quat),
+                surf::Tuple2 {
+                    _1: nx as i32,
+                    _2: ny as i32,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let hyd = self
+            .surf_k
+            .hw_surf_hydrostatics_f32(&bwet, surf_v3(cg), rho as f32, grav as f32)
+            .map_err(|e| e.to_string())?;
+        let fz = hyd.force.z as f64;
+        let my = hyd.moment.y as f64;
+        Ok(CalmMeshHydrostatics {
+            force: [hyd.force.x as f64, hyd.force.y as f64, fz],
+            moment: [hyd.moment.x as f64, my, hyd.moment.z as f64],
+            volume_m3: hyd.volume as f64,
+            wetted_area_m2: hyd.wettedArea as f64,
+            lcb_m: cg[0] - my / fz.abs().max(1.0e-12),
+        })
+    }
+
     /// Runs a forward 4-stage RK4 coupled 6-DOF seakeeping rollout on Apple Metal GPU or C99 CPU,
     /// returning the canonical [`CoupledSeakeepingReport`] and per-step [`TableArtifact`].
     ///
@@ -453,6 +545,7 @@ impl HullwaveCoupledSolver {
     where
         F: FnMut(CoupledStepSnapshot),
     {
+        let _pool = AutoreleasePool::new();
         tank.validate()?;
         if !cfg.dt.is_finite() || cfg.dt <= 0.0 {
             return Err(format!("dt must be positive and finite, got {}", cfg.dt));
@@ -497,6 +590,13 @@ impl HullwaveCoupledSolver {
             return Err(format!(
                 "roll_damp_quad must be non-negative and finite, got {}",
                 cfg.roll_damp_quad
+            ));
+        }
+        if let Some([r_in, r_out]) = cfg.radial_sponge
+            && (!r_in.is_finite() || !r_out.is_finite() || r_in < 0.0 || r_out <= r_in)
+        {
+            return Err(format!(
+                "radial_sponge must satisfy 0 <= r_in < r_out (got [{r_in}, {r_out}])"
             ));
         }
         if !rigid.mass_kg.is_finite() || rigid.mass_kg < 0.0 {
@@ -897,15 +997,29 @@ impl<'a> CoupledWorkspace<'a> {
         let nf = nx * ny;
 
         let wsig_f64 = build_wsig(&tank.sig)?;
-        let nu = relaxation_coeff(
-            &tank.x,
-            &tank.y,
-            tank.nu_max,
-            tank.sponge_xmin,
-            tank.sponge_xmax,
-            tank.sponge_ymin,
-            tank.sponge_ymax,
-        );
+        let nu = if let Some([r_in, r_out]) = cfg.radial_sponge {
+            radial_sponge(&tank.x, &tank.y, r_in, r_out, tank.nu_max)
+        } else if cfg.smoothstep_sponge {
+            smoothstep_relaxation_coeff(
+                &tank.x,
+                &tank.y,
+                tank.nu_max,
+                tank.sponge_xmin,
+                tank.sponge_xmax,
+                tank.sponge_ymin,
+                tank.sponge_ymax,
+            )
+        } else {
+            relaxation_coeff(
+                &tank.x,
+                &tank.y,
+                tank.nu_max,
+                tank.sponge_xmin,
+                tank.sponge_xmax,
+                tank.sponge_ymin,
+                tank.sponge_ymax,
+            )
+        };
         let g = ForwardGridGpu::new(rt, tank, brick, &nu, wsig_f64)?;
         let bzero_nf_i32 = rt.alloc_zeroed::<i32>(nf).map_err(|e| e.to_string())?;
         let surf = ForwardSurfaceGpu::new(
@@ -1566,6 +1680,7 @@ impl<'a> CoupledWorkspace<'a> {
         save_filled_y0: bool,
         vlm_stage_dt: f64,
     ) -> Result<(Vec<f32>, Vec<f32>, BodyState), String> {
+        let _pool = AutoreleasePool::new();
         let rt = self.solver.runtime();
         let mut s = *st_in;
         let mut forced_acc = 0.0_f64;
@@ -2684,6 +2799,7 @@ impl<'a> CoupledWorkspace<'a> {
         u_dot: f64,
         s_frame: f64,
     ) -> Result<(), String> {
+        let _pool = AutoreleasePool::new();
         let y0 = self.state;
         let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u_spd, u_dot, s_frame, true, 0.0)?;
 

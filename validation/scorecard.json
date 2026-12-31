@@ -4764,7 +4764,7 @@
     "status": "ok",
     "wall_s": 3767.3
    },
-   "script": "scripts/validate_roll_damping_and_hulme.py",
+   "script": "lamx validate run roll_hulme",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,

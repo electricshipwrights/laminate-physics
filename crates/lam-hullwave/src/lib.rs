@@ -9,6 +9,7 @@ pub mod foil_vlm;
 mod forward_common;
 pub mod grid;
 pub mod propeller;
+pub mod roll_damping;
 pub mod seakeeping_td;
 pub mod self_propulsion;
 pub mod steady_forward;
@@ -29,14 +30,22 @@ pub use lam_gen_prop_vlm_grad as prop_vlm_grad_gen;
 pub use lam_gen_self_propulsion as self_propulsion_gen;
 
 pub use coupled_forward::{
-    CoupledForcedMotion, CoupledSeakeepingConfig, CoupledSeakeepingDiagnostics,
-    CoupledSeakeepingReport, CoupledStepSnapshot, CoupledVlmFoilSpec, HullwaveCoupledSolver,
+    CalmMeshHydrostatics, CoupledForcedMotion, CoupledSeakeepingConfig,
+    CoupledSeakeepingDiagnostics, CoupledSeakeepingReport, CoupledStepSnapshot,
+    CoupledVlmFoilSpec, HullwaveCoupledSolver,
 };
 pub use foil_vlm::{
     FoilFlowConfig, FoilMultiGrads, FoilMultiMetrics, FoilOptConfig, FoilOptReport,
     FoilSurfaceSpec, FoilSystemSpec, FoilVlmSolver, FoilWingGrads, FoilWingMetrics, FoilWingSpec,
 };
-pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec};
+pub use grid::{BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec, radial_sponge};
+pub use roll_damping::{
+    HullSection, JonswapDiscretization, JonswapSeaResult, JonswapSeaSpec, RollDampingBreakdown,
+    RollDampingParams, RollForceLedger, VerticalForceLedger, bake_analytic_sphere_brick,
+    compute_hull_roll_damping, dispersion_wavenumber, extract_offset_mesh_from_brick,
+    extract_sections_from_mesh, jonswap_spectrum, make_sphere_mesh, scale_recenter_flip_x_brick,
+    synthesize_ace_preset_td_waves, synthesize_jonswap_td_waves,
+};
 pub use propeller::{
     PropCurveFit, PropEvalConfig, PropMetrics, PropOptConfig, PropOptReport, PropPolarConfig,
     PropPolarSummary, PropSpec, PropVlmSolver,
