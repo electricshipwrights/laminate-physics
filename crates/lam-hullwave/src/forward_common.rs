@@ -378,6 +378,51 @@ macro_rules! pack_brick_meta_f32 {
         )
     }};
 }
+pub(crate) use pack_brick_meta_f32;
+
+macro_rules! pack_brick_meta_f64 {
+    ($m:ident, $meta:expr) => {{
+        let m = $meta;
+        let v3 = |a: [f64; 3]| $m::Vec3_F64 {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        };
+        (
+            $m::SdfTwoLevelDims {
+                nx: m.dims[0] as i32,
+                ny: m.dims[1] as i32,
+                nz: m.dims[2] as i32,
+                blockSize: m.block_size as i32,
+                bdx: m.block_dims[0] as i32,
+                bdy: m.block_dims[1] as i32,
+                bdz: m.block_dims[2] as i32,
+                cnx: m.coarse.dims[0] as i32,
+                cny: m.coarse.dims[1] as i32,
+                cnz: m.coarse.dims[2] as i32,
+                symAxis: m.sym_axis,
+            },
+            $m::SdfTwoLevelGeom_lay_F64 {
+                fineOrigin: v3(m.origin),
+                fineSpacing: v3(m.spacing),
+                coarseOrigin: v3(m.coarse.origin),
+                coarseSpacing: v3(m.coarse.spacing),
+                symValue: m.sym_value,
+            },
+        )
+    }};
+}
+pub(crate) use pack_brick_meta_f64;
+
+macro_rules! pack_wsig5 {
+    ($m:ident, $t0:ident, $t1:ident, $t2:ident, $t3:ident, $w:expr) => {
+        $m::$t0::new(
+            $w[0],
+            $m::$t1::new($w[1], $m::$t2::new($w[2], $m::$t3::new($w[3], $w[4]))),
+        )
+    };
+}
+pub(crate) use pack_wsig5;
 
 // ============================================================================
 // Shared Static Tank + Brick GPU Workspace (`ForwardGridGpu`)
@@ -517,6 +562,189 @@ impl ForwardGridGpu {
             bzero_n,
             bzero_nf,
         })
+    }
+
+    pub(crate) fn waterplane_fill_f32(
+        &self,
+        rk4_k: &rk4::HullwaveRk4Kernels,
+        beta: &Buffer<f32>,
+        bphi_s: &Buffer<f32>,
+        rk4_pose: rk4::SdfPose_lay_F32,
+    ) -> Result<Buffer<rk4::HwWaterplaneNode_lay_F32>, String> {
+        rk4_k
+            .hw_fs_waterplane_fill_f32(
+                beta,
+                bphi_s,
+                &self.bx,
+                &self.by,
+                rk4::Tuple2 {
+                    _1: self.nx as i32,
+                    _2: self.ny as i32,
+                },
+                &self.bpool,
+                &self.bslots,
+                &self.bcoarse,
+                self.rk4_bdims,
+                self.rk4_bgeom,
+                rk4_pose,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn assemble_cutcell_f32(
+        &self,
+        hw_k: &hw::HullwaveKernels,
+        beta: &Buffer<f32>,
+        h_depth: f64,
+        hw_pose: hw::SdfPose_lay_F32,
+    ) -> Result<Vec<hw::HwCutCellData_lay_F32>, String> {
+        let bcut_hw = hw_k
+            .hw1_cutcell_assemble_f32(
+                &self.bx,
+                &self.by,
+                &self.bsig,
+                beta,
+                &self.bgrid_shape,
+                h_depth as f32,
+                hw_dims_tup(self.nx, self.ny, self.nz),
+                &self.bpool,
+                &self.bslots,
+                &self.bcoarse,
+                self.hw_bdims,
+                self.hw_bgeom,
+                hw_pose,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(bcut_hw.to_vec())
+    }
+
+    pub(crate) fn assemble_cutcell_and_gmg(
+        &self,
+        rt: &Runtime,
+        hw_k: &hw::HullwaveKernels,
+        beta: &Buffer<f32>,
+        h_depth: f64,
+        hw_pose: hw::SdfPose_lay_F32,
+    ) -> Result<
+        (
+            Vec<hw::HwCutCellData_lay_F32>,
+            Buffer<hw::HwCutCellOp_lay_F32>,
+            Vec<Buffer<hw::HwMgCell_lay_F32>>,
+        ),
+        String,
+    > {
+        let cut_hw_vec = self.assemble_cutcell_f32(hw_k, beta, h_depth, hw_pose)?;
+        let (op_vec, mg0_vec) = unpack_cutcell_for_solve(&cut_hw_vec);
+        let bop = rt.buffer_from_slice(&op_vec).map_err(|e| e.to_string())?;
+        let bmg0 = rt.buffer_from_slice(&mg0_vec).map_err(|e| e.to_string())?;
+        let mgs = self.coarsen_gmg_levels(hw_k, &bmg0)?;
+        Ok((cut_hw_vec, bop, mgs))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn eval_fs_rhs_f32(
+        &self,
+        rt: &Runtime,
+        rk4_k: &rk4::HullwaveRk4Kernels,
+        phi_warm: &[f32],
+        bphi_opt: Option<&Buffer<f32>>,
+        eta_filled: &[f32],
+        phi_s_top_override: Option<&[f32]>,
+        vlm_fs_opt: Option<&[vlm::HwVlmField_lay_F32]>,
+        bcut_rk4: &Buffer<rk4::HwCutCellData_lay_F32>,
+        bwp_rk4: &Buffer<rk4::HwWaterplaneNode_lay_F32>,
+        beta_t: &Buffer<f32>,
+        bphi_t: &Buffer<f32>,
+        h_depth: f64,
+        grav: f64,
+        u_spd: f64,
+        upwind: f64,
+    ) -> Result<Buffer<rk4::Vec3>, String> {
+        let nf = self.nx * self.ny;
+        let nz = self.nz;
+        let bphi_owned = if let Some(vlm_fs_vec) = vlm_fs_opt {
+            let mut phi_fs_vec = phi_warm.to_vec();
+            for ij in 0..nf {
+                let pv = vlm_fs_vec[ij].phi;
+                let wv = vlm_fs_vec[ij].vel.z;
+                let dcol = if phi_s_top_override.is_some() {
+                    ((h_depth as f32) + eta_filled[ij]).max(1.0e-6)
+                } else {
+                    (h_depth as f32) + eta_filled[ij]
+                };
+                let base = ij * nz;
+                if let Some(phi_s_top) = phi_s_top_override {
+                    phi_fs_vec[base + (nz - 1)] = phi_s_top[ij];
+                }
+                for k in 1..=4.min(nz - 1) {
+                    let iz = nz - 1 - k;
+                    phi_fs_vec[base + iz] += pv + dcol * self.sig_f32[iz] * wv;
+                }
+            }
+            Some(rt.buffer_from_slice(&phi_fs_vec).map_err(|e| e.to_string())?)
+        } else if bphi_opt.is_none() {
+            Some(rt.buffer_from_slice(phi_warm).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let bphi_for_fs = bphi_owned.as_ref().or(bphi_opt).unwrap();
+        rk4_k
+            .hw_fs_rhs_f32(
+                bphi_for_fs,
+                bcut_rk4,
+                bwp_rk4,
+                &self.bnu,
+                beta_t,
+                bphi_t,
+                &self.bx,
+                &self.by,
+                &self.bsig,
+                &self.bsx_idx,
+                &self.bsx_d1,
+                &self.bsx_d4,
+                &self.bsy_idx,
+                &self.bsy_d1,
+                &self.bsy_d4,
+                self.wsig[0],
+                self.wsig[1],
+                self.wsig[2],
+                self.wsig[3],
+                self.wsig[4],
+                h_depth as f32,
+                grav as f32,
+                u_spd as f32,
+                upwind as f32,
+                rk4_dims_tup(self.nx, self.ny, self.nz),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn vlm_interp_grid_vel_cut_f32(
+        &self,
+        vlm_k: &vlm::HullwaveVlmKernels,
+        bpts: &Buffer<vlm::Vec3>,
+        bphi: &Buffer<f32>,
+        bphi_s: &Buffer<f32>,
+        bcut_vlm: &Buffer<vlm::HwCutCellData_lay_F32>,
+        beta: &Buffer<f32>,
+        h_depth: f64,
+    ) -> Result<Buffer<vlm::Vec3>, String> {
+        vlm_k
+            .hw_vlm_interp_grid_vel_cut_f32(
+                bpts,
+                bphi,
+                bphi_s,
+                1,
+                bcut_vlm,
+                beta,
+                &self.bx,
+                &self.by,
+                &self.bsig,
+                h_depth as f32,
+                vlm_dims_tup(self.nx, self.ny, self.nz),
+            )
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn coarsen_gmg_levels(
@@ -757,6 +985,103 @@ impl ForwardSurfaceGpu {
             transom_z_min,
         })
     }
+
+    pub(crate) fn clip_f32(
+        &self,
+        surf_k: &surf::HullwaveSurfaceKernels,
+        grid: &ForwardGridGpu,
+        beta: &Buffer<f32>,
+        x_g: [f64; 3],
+        pivot: [f64; 3],
+        q: [f64; 4],
+    ) -> Result<Buffer<surf::HwWetTri_lay_F32>, String> {
+        let btris = self.btris.as_ref().unwrap();
+        let bshape_nt2 = self.bshape_nt2.as_ref().unwrap();
+        surf_k
+            .hw_surf_clip_f32(
+                btris,
+                beta,
+                &grid.bx,
+                &grid.by,
+                bshape_nt2,
+                surf_v3(x_g),
+                surf_v3(pivot),
+                surf_quat(q),
+                surf::Tuple2 {
+                    _1: grid.nx as i32,
+                    _2: grid.ny as i32,
+                },
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn count_wet_ok(
+        &self,
+        bwet: &Buffer<surf::HwWetTri_lay_F32>,
+        wls_vec: &[surf::HwWlsResult_lay_F32],
+    ) -> (usize, usize) {
+        let wet_vec = bwet.to_vec();
+        let mut nwet = 0usize;
+        let mut nok = 0usize;
+        for k in 0..self.nt2 {
+            if wet_vec[k].area > 1.0e-14 {
+                nwet += 1;
+                if wls_vec[k].ok != 0 {
+                    nok += 1;
+                }
+            }
+        }
+        (nwet, nok)
+    }
+}
+
+pub(crate) fn vlm_transform_f32(
+    vlm_k: &vlm::HullwaveVlmKernels,
+    bpanels: &Buffer<vlm::HwVlmPanel_lay_F32>,
+    x_g: [f64; 3],
+    pivot: [f64; 3],
+    q: [f64; 4],
+    yaw180: bool,
+) -> Result<Buffer<vlm::HwVlmWorldPanel_lay_F32>, String> {
+    let q_vlm = unyaw_quat(q, yaw180);
+    let vlm_pivot = if yaw180 {
+        [-pivot[0], -pivot[1], pivot[2]]
+    } else {
+        pivot
+    };
+    vlm_k
+        .hw_vlm_transform_f32(bpanels, vlm_v3(x_g), vlm_v3(vlm_pivot), vlm_quat(q_vlm))
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vlm_eval_forces_f32(
+    vlm_k: &vlm::HullwaveVlmKernels,
+    bwp: &Buffer<vlm::HwVlmWorldPanel_lay_F32>,
+    bg: &Buffer<f32>,
+    bgdot: &Buffer<f32>,
+    bwk: &Buffer<vlm::HwVlmRing_lay_F32>,
+    buext: &Buffer<vlm::Vec3>,
+    x_g: [f64; 3],
+    u_body: [f64; 3],
+    omega: [f64; 3],
+    rho: f64,
+) -> Result<vlm::HwVlmForceOut_lay_F32, String> {
+    vlm_k
+        .hw_vlm_forces_f32(
+            bwp,
+            bg,
+            bgdot,
+            bwk,
+            buext,
+            vlm_v3(x_g),
+            vlm_v3(u_body),
+            vlm_v3(omega),
+            rho as f32,
+            0,
+            0.0,
+        )
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================================

@@ -17,8 +17,8 @@ use crate::coupled_forward::CoupledVlmFoilSpec;
 use crate::forward_common::{
     ForwardGridGpu, ForwardSurfaceGpu, cutcell_hw_to_rk4, cutcell_hw_to_surf, cutcell_hw_to_vlm,
     default_gmg_max_it, default_gmg_rtol, default_radius_factor, default_true, eval_wls_split,
-    hw_dims_tup, hw_sdf_pose, rk4_dims_tup, rk4_sdf_pose, surf_dims_tup,
-    unpack_cutcell_for_solve, unyaw_quat, vlm_dims_tup, vlm_quat, vlm_v3,
+    hw_sdf_pose, rk4_dims_tup, rk4_sdf_pose, surf_dims_tup, vlm_eval_forces_f32,
+    vlm_transform_f32, vlm_v3,
 };
 use crate::grid::{HullBrickMetrics, KelvinTables, TankGridSpec, invert_dense};
 use crate::hullwave_gen as hw;
@@ -1759,25 +1759,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         } else {
             let rk4_pose = rk4_sdf_pose(x_g, piv, [qw, qx, qy, qz], pose.demihull_offset);
             let bwp = self
-                .solver
-                .rk4_k
-                .hw_fs_waterplane_fill_f32(
-                    &beta_raw,
-                    &bphi_s_raw,
-                    &self.g.bx,
-                    &self.g.by,
-                    rk4::Tuple2 {
-                        _1: self.nx as i32,
-                        _2: self.ny as i32,
-                    },
-                    &self.g.bpool,
-                    &self.g.bslots,
-                    &self.g.bcoarse,
-                    self.g.rk4_bdims,
-                    self.g.rk4_bgeom,
-                    rk4_pose,
-                )
-                .map_err(|e| e.to_string())?;
+                .g
+                .waterplane_fill_f32(&self.solver.rk4_k, &beta_raw, &bphi_s_raw, rk4_pose)?;
             let wp_r = bwp.to_vec();
             let mut ef = vec![0.0f32; self.nf];
             let mut pf = vec![0.0f32; self.nf];
@@ -1806,35 +1789,11 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let bwp_rk4 = rt.buffer_from_slice(&wp_rk4).map_err(|e| e.to_string())?;
         let bwp_st = rt.buffer_from_slice(&wp_st).map_err(|e| e.to_string())?;
 
-        // 2. Assemble 15-point GCL cut-cell sigma-Laplace operator
+        // 2 & 3. Assemble 15-point GCL cut-cell sigma-Laplace operator + 5-level GMG hierarchy
         let hw_pose = hw_sdf_pose(x_g, piv, [qw, qx, qy, qz], pose.demihull_offset);
-        let bcut_hw = self
-            .solver
-            .hw_k
-            .hw1_cutcell_assemble_f32(
-                &self.g.bx,
-                &self.g.by,
-                &self.g.bsig,
-                &beta,
-                &self.g.bgrid_shape,
-                self.h_depth as f32,
-                hw_dims_tup(self.nx, self.ny, self.nz),
-                &self.g.bpool,
-                &self.g.bslots,
-                &self.g.bcoarse,
-                self.g.hw_bdims,
-                self.g.hw_bgeom,
-                hw_pose,
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut cut_hw_vec = bcut_hw.to_vec();
-
-        // 3. Unpack cut-cell operator + build 5-level symmetric GMG hierarchy (L0 -> L1..L4)
-        let (op_vec, mg0_vec) = unpack_cutcell_for_solve(&cut_hw_vec);
-        let bop = rt.buffer_from_slice(&op_vec).map_err(|e| e.to_string())?;
-        let bmg0 = rt.buffer_from_slice(&mg0_vec).map_err(|e| e.to_string())?;
-        let mgs = self.g.coarsen_gmg_levels(&self.solver.hw_k, &bmg0)?;
+        let (mut cut_hw_vec, bop, mgs) =
+            self.g
+                .assemble_cutcell_and_gmg(rt, &self.solver.hw_k, &beta, self.h_depth, hw_pose)?;
 
         // 4. Detach ventilated stern-transom cut-cell Neumann source (Doctors 2003)
         if self.surf.has_transom && self.transom_dry_frac > 1.0e-6 {
@@ -1969,17 +1928,14 @@ impl<'a> ForwardSteadyWorkspace<'a> {
 
         if self.has_vlm {
             let bpanels = self.bvlm_panels.as_ref().unwrap();
-            let q_vlm = unyaw_quat([qw, qx, qy, qz], self.base_pose.yaw180);
-            let vlm_pivot = if self.base_pose.yaw180 {
-                [-piv[0], -piv[1], piv[2]]
-            } else {
-                piv
-            };
-            let bwp = self
-                .solver
-                .vlm_k
-                .hw_vlm_transform_f32(bpanels, vlm_v3(x_g), vlm_v3(vlm_pivot), vlm_quat(q_vlm))
-                .map_err(|e| e.to_string())?;
+            let bwp = vlm_transform_f32(
+                &self.solver.vlm_k,
+                bpanels,
+                x_g,
+                piv,
+                [qw, qx, qy, qz],
+                self.base_pose.yaw180,
+            )?;
             let wp_vec = bwp.to_vec();
             let pts: Vec<vlm::Vec3> = wp_vec.iter().map(|p| p.xc).collect();
             let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
@@ -2056,7 +2012,6 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             let bcut_vlm = rt
                 .buffer_from_slice(&cut_vlm_vec)
                 .map_err(|e| e.to_string())?;
-            let dims_vlm = vlm_dims_tup(self.nx, self.ny, self.nz);
             let u_body_vlm = vlm_v3([self.u_frame, 0.0, 0.0]);
             let zero_v3_vlm = vlm_v3([0.0, 0.0, 0.0]);
 
@@ -2073,22 +2028,15 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     let bps_prev = rt
                         .buffer_from_slice(&self.phi_s_r_warm)
                         .map_err(|e| e.to_string())?;
-                    self.solver
-                        .vlm_k
-                        .hw_vlm_interp_grid_vel_cut_f32(
-                            &bpts,
-                            &bphi_prev,
-                            &bps_prev,
-                            1,
-                            &bcut_vlm,
-                            &beta,
-                            &self.g.bx,
-                            &self.g.by,
-                            &self.g.bsig,
-                            self.h_depth as f32,
-                            dims_vlm,
-                        )
-                        .map_err(|e| e.to_string())?
+                    self.g.vlm_interp_grid_vel_cut_f32(
+                        &self.solver.vlm_k,
+                        &bpts,
+                        &bphi_prev,
+                        &bps_prev,
+                        &bcut_vlm,
+                        &beta,
+                        self.h_depth,
+                    )?
                 } else {
                     rt.buffer_from_slice(&vec![zero_v3_vlm; self.vlm_nb])
                         .map_err(|e| e.to_string())?
@@ -2248,23 +2196,15 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 .buffer_from_slice(&self.phi_warm)
                 .map_err(|e| e.to_string())?;
             let bps_r_ref = bphi_s_r_opt.as_ref().unwrap();
-            let buext_final = self
-                .solver
-                .vlm_k
-                .hw_vlm_interp_grid_vel_cut_f32(
-                    &bpts,
-                    &bphi_r,
-                    bps_r_ref,
-                    1,
-                    &bcut_vlm,
-                    &beta,
-                    &self.g.bx,
-                    &self.g.by,
-                    &self.g.bsig,
-                    self.h_depth as f32,
-                    dims_vlm,
-                )
-                .map_err(|e| e.to_string())?;
+            let buext_final = self.g.vlm_interp_grid_vel_cut_f32(
+                &self.solver.vlm_k,
+                &bpts,
+                &bphi_r,
+                bps_r_ref,
+                &bcut_vlm,
+                &beta,
+                self.h_depth,
+            )?;
             let uext_vec = buext_final.to_vec();
             self.last_foil_upwash = if !uext_vec.is_empty() {
                 uext_vec.iter().map(|v| v.z as f64).sum::<f64>() / (uext_vec.len() as f64)
@@ -2304,61 +2244,23 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             .map_err(|e| e.to_string())?;
 
         // 6. Zakharov free-surface RHS + area-weighted steady residual
-        // When `has_vlm`, inject top-4 sigma-layer singular potential `phi_v + (h+eta)*sig*w_v`
-        // into a temporary `bphi_fs` copy so `hw_fs_rhs_f32` sees exact total `d(phi)/d(sigma)`
-        // without polluting smooth `self.phi_warm` (`phi_r`).
-        let bphi_fs_tmp = if self.has_vlm {
-            let mut phi_fs_vec = self.phi_warm.clone();
-            let nz = self.nz;
-            for ij in 0..self.nf {
-                let pv = vlm_fs_vec[ij].phi;
-                let wv = vlm_fs_vec[ij].vel.z;
-                let dcol = ((self.h_depth as f32) + eta_filled[ij]).max(1.0e-6);
-                let base = ij * nz;
-                phi_fs_vec[base + (nz - 1)] = phi_s_filled[ij];
-                for k in 1..=4 {
-                    if k < nz {
-                        let idx = base + (nz - 1 - k);
-                        phi_fs_vec[idx] += pv + dcol * self.g.sig_f32[nz - 1 - k] * wv;
-                    }
-                }
-            }
-            Some(rt.buffer_from_slice(&phi_fs_vec).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        let bphi_for_fs = bphi_fs_tmp.as_ref().unwrap_or(&bphi);
-        let bfs_out = self
-            .solver
-            .rk4_k
-            .hw_fs_rhs_f32(
-                bphi_for_fs,
-                &bcut_rk4,
-                &bwp_rk4,
-                &self.g.bnu,
-                &self.beta_t,
-                &self.bphi_t,
-                &self.g.bx,
-                &self.g.by,
-                &self.g.bsig,
-                &self.g.bsx_idx,
-                &self.g.bsx_d1,
-                &self.g.bsx_d4,
-                &self.g.bsy_idx,
-                &self.g.bsy_d1,
-                &self.g.bsy_d4,
-                self.g.wsig[0],
-                self.g.wsig[1],
-                self.g.wsig[2],
-                self.g.wsig[3],
-                self.g.wsig[4],
-                self.h_depth as f32,
-                self.grav as f32,
-                self.u_frame as f32,
-                self.upwind as f32,
-                dims_rk4,
-            )
-            .map_err(|e| e.to_string())?;
+        let bfs_out = self.g.eval_fs_rhs_f32(
+            rt,
+            &self.solver.rk4_k,
+            &self.phi_warm,
+            Some(&bphi),
+            &eta_filled,
+            Some(&phi_s_filled),
+            if self.has_vlm { Some(&vlm_fs_vec) } else { None },
+            &bcut_rk4,
+            &bwp_rk4,
+            &self.beta_t,
+            &self.bphi_t,
+            self.h_depth,
+            self.grav,
+            self.u_frame,
+            self.upwind,
+        )?;
 
         let fs_st_vec: Vec<st::Vec3> = bfs_out
             .to_vec()
@@ -2429,49 +2331,16 @@ impl<'a> ForwardSteadyWorkspace<'a> {
 
             let mut surf_moment = [0.0f64; 3];
             if self.surf.nt > 0 {
-                let btris = self.surf.btris.as_ref().unwrap();
-                let bshape_nt2 = self.surf.bshape_nt2.as_ref().unwrap();
                 let bshape_r = self.surf.bshape_r.as_ref().unwrap();
                 let bshape_a = self.surf.bshape_a.as_ref().unwrap();
-
                 let xg_s = surf::Vec3 {
                     x: x_g[0] as f32,
                     y: x_g[1] as f32,
                     z: x_g[2] as f32,
                 };
-                let piv_s = surf::Vec3 {
-                    x: piv[0] as f32,
-                    y: piv[1] as f32,
-                    z: piv[2] as f32,
-                };
-                let q_s = surf::Quat2x2 {
-                    wx: surf::Complex {
-                        re: qw as f32,
-                        im: qx as f32,
-                    },
-                    yz: surf::Complex {
-                        re: qy as f32,
-                        im: qz as f32,
-                    },
-                };
                 let bwet = self
-                    .solver
-                    .surf_k
-                    .hw_surf_clip_f32(
-                        btris,
-                        &beta,
-                        &self.g.bx,
-                        &self.g.by,
-                        bshape_nt2,
-                        xg_s,
-                        piv_s,
-                        q_s,
-                        surf::Tuple2 {
-                            _1: self.nx as i32,
-                            _2: self.ny as i32,
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
+                    .surf
+                    .clip_f32(&self.solver.surf_k, &self.g, &beta, x_g, piv, [qw, qx, qy, qz])?;
 
                 self.last_hyd = self
                     .solver
@@ -2572,17 +2441,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     sfb.moment.z as f64,
                 ];
 
-                let wet_vec = bwet.to_vec();
-                let mut nwet = 0usize;
-                let mut nok = 0usize;
-                for k in 0..self.surf.nt2 {
-                    if wet_vec[k].area > 1.0e-14 {
-                        nwet += 1;
-                        if wls_vec[k].ok != 0 {
-                            nok += 1;
-                        }
-                    }
-                }
+                let (nwet, nok) = self.surf.count_wet_ok(&bwet, &wls_vec);
                 self.last_n_wet = nwet;
                 self.last_n_ok = nok;
             }
@@ -2603,23 +2462,18 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     buext_vlm.as_ref(),
                     self.bvlm_zero_nb.as_ref(),
                 ) {
-                    let f_vlm = self
-                        .solver
-                        .vlm_k
-                        .hw_vlm_forces_f32(
-                            bwp,
-                            bg,
-                            bzero_nb,
-                            bwk,
-                            buext,
-                            vlm_v3(x_g),
-                            vlm_v3([self.u_frame, 0.0, 0.0]),
-                            vlm_v3([0.0, 0.0, 0.0]),
-                            self.rho as f32,
-                            0,
-                            0.0,
-                        )
-                        .map_err(|e| e.to_string())?;
+                    let f_vlm = vlm_eval_forces_f32(
+                        &self.solver.vlm_k,
+                        bwp,
+                        bg,
+                        bzero_nb,
+                        bwk,
+                        buext,
+                        x_g,
+                        [self.u_frame, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        self.rho,
+                    )?;
                     self.last_foil_force = [
                         f_vlm.force.x as f64,
                         f_vlm.force.y as f64,
