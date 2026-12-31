@@ -950,7 +950,8 @@
     <h2>Zero-Translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> Projection &amp; Warm-Start</h2>
     <p>
       Because every canonical hull brick in <code>validation/bricks/*</code> uses one frame
-      (<code>forward: &minus;x, starboard: +y, up: +z</code>), <code>scripts/multifidelity_hull.py</code> runs the
+      (<code>forward: &minus;x, starboard: +y, up: +z</code>), <code>lamx seakeeping multifidelity</code>
+      (<code>crates/lam-seakeeping/src/stretched_tank.rs</code>) runs the
       exact same brick through both solvers with zero re-baking, then projects the converged 3D potential-flow
       solution into VOF&rsquo;s stretched grid in ~45&ndash;50 ms.
     </p>
@@ -1186,7 +1187,7 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Zero-translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> field projector, <code>yaw180</code> &amp; <code>tare_static</code> steady solver extensions, Stage-2 Hybrid warm-start runner, and Bazel unit test suite</td>
-            <td>CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync &amp; verification coverage PASS</td>
+            <td>CI green; <code>//crates/lam-seakeeping:lam_seakeeping_test</code> PASS; Bazel build sync &amp; verification coverage PASS</td>
           </tr>
           <tr>
             <td><strong>Headless Render</strong></td>
@@ -1214,7 +1215,7 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/249">#249</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/251">#251</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/253">#253</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/259">#259</a> / <a href="https://github.com/electricshipwrights/laminate-physics/pull/260">#260</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Formal separation of Code/Solution Verification from Empirical Validation: MMS &amp; consistency suite, 3-grid Roache GCI (<code>E<sub>4</sub></code>), active kernel SQE coverage matrix, and Oberkampf &amp; Trucano 4-tier Validation Hierarchies &amp; PIRT tables (<code>validation/VV_HIERARCHY.md</code>)</td>
-            <td><code>bazel/check_verification_coverage.py</code> (263/265 active kernels, 54/56 <code>@grad</code> CI, 15 pipelines, 7 strong-sense specs); <code>validate_mms_and_consistency.py</code>; <code>validate_solution_verification.py</code></td>
+            <td><code>//bazel:verification_coverage_test</code> (263/265 active kernels, 54/56 <code>@grad</code> CI, 15 pipelines, 7 strong-sense specs); <code>lamx validate run mms_consistency</code>; <code>lamx validate run solution_verification</code></td>
           </tr>
           <tr>
             <td><strong>Phase 6 (Catamaran)</strong></td>
@@ -1229,13 +1230,9 @@
 
     <div class="grid-2" style="margin-top: 18px;">
       <div>
-        <h3>Run Multi-Fidelity Workflow (Python / Metal GPU)</h3>
-        <pre><code># Run Wigley IV (Fn=0.20), asymmetric NPL 4b (Fn=0.45) &amp; NPL 4b catamaran:
-# Fidelity 1 (lam_hullwave) -&gt; 45 ms projection -&gt; Cold vs Warm VOF
-python3 scripts/multifidelity_hull.py --cases wigley4,npl4b,npl4b_cat --vof-steps 800
-
-# Run fast deterministic CPU bridge &amp; chain-rule unit tests
-python3 scripts/test_multifidelity_phase4.py</code></pre>
+        <h3>Run Multi-Fidelity Unit &amp; Bridge Tests (Rust)</h3>
+        <pre><code># Fast deterministic CPU bridge, dual-focus catamaran &amp; chain-rule unit tests
+bazel test -c opt //crates/lam-seakeeping:lam_seakeeping_test</code></pre>
       </div>
       <div>
         <h3>Run Native Rust <code>lamx</code> Multi-Fidelity &amp; <code>workflow.toml</code></h3>
@@ -1262,19 +1259,18 @@ lamx --json seakeeping multifidelity wigley.sdf --speed 1.2 --steps 40 \
     <div class="grid-2" style="margin-top: 18px;">
       <div>
         <h3>Verify Build, Coverage &amp; Strict-Perf Gates</h3>
-        <pre><code>python3 bazel/check_build_sync.py
-python3 bazel/check_verification_coverage.py
+        <pre><code>bazel test //bazel:build_graph_sync_test //bazel:verification_coverage_test
 lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
           -problems lam_seakeeping/problems.json</code></pre>
       </div>
       <div>
         <h3>Continuous V&amp;V Verification &amp; Hierarchy Gates</h3>
         <pre><code># Active kernel SQE matrix (263/265 kernels, 54/56 @grad CI, 15 pipelines, 7 specs)
-python3 bazel/check_verification_coverage.py
+bazel test //bazel:verification_coverage_test
 
 # Code &amp; solution verification (MMS, BC/symmetry consistency, 3-grid Roache GCI)
-python3 scripts/validate_mms_and_consistency.py
-python3 scripts/validate_solution_verification.py
+lamx validate run mms_consistency
+lamx validate run solution_verification
 # Application pyramids &amp; PIRTs: validation/VV_HIERARCHY.md (PR #260)</code></pre>
       </div>
     </div>

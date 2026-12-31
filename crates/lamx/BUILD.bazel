@@ -1,9 +1,7 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
-load("//bazel:lam.bzl", "lam_py_binary")
 
 exports_files([
     "SKILL.md",
-    "pack_dist.py",
 ])
 
 rust_binary(
@@ -54,28 +52,28 @@ genrule(
     srcs = [
         ":lamx",
         "SKILL.md",
-        "pack_dist.py",
         "//validation:validate_data",
     ],
     outs = ["lamx-dist.tar.gz"],
-    cmd = "$(location @lam_host_toolchain//:python3.sh) $(location pack_dist.py) --lamx-bin $(location :lamx) --skill-md $(location SKILL.md) --out $@ $(locations //validation:validate_data)",
+    cmd = "$(location //crates/lam-devtools:pack_dist) --lamx-bin $(location :lamx) --skill-md $(location SKILL.md) --out $@ $(locations //validation:validate_data)",
     tools = [
-        "@lam_host_toolchain//:python3.sh",
+        "//crates/lam-devtools:pack_dist",
     ],
     visibility = ["//visibility:public"],
 )
 
-lam_py_binary(
+rust_binary(
     name = "install_lamx",
-    script = "//scripts:install_lamx.py",
-    needs_lam = False,
+    srcs = ["//crates/lam-devtools:src/bin/install_lamx.rs"],
     data = [
         ":lamx_dist",
     ],
-    env = {
-        "LAMX_DIST_TAR": "crates/lamx/lamx-dist.tar.gz",
-    },
+    edition = "2024",
     visibility = ["//visibility:public"],
+    deps = [
+        "//crates/lam-devtools:lam_devtools",
+        "@crates//:serde_json",
+    ],
 )
 
 filegroup(
@@ -90,10 +88,10 @@ rust_test(
     srcs = ["tests/e2e_slice.rs"],
     data = [
         ":examples",
+        ":install_lamx",
         ":lamx",
         ":lamx_dist",
         "//lam_cad:fixtures",
-        "//scripts:install_lamx.py",
         "//scripts:install_lamx.sh",
         "//validation:validate_data",
     ],
@@ -101,7 +99,7 @@ rust_test(
     env = {
         "LAMX_BIN": "$(rootpath :lamx)",
         "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
-        "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
+        "LAMX_INSTALL_BIN": "$(rootpath :install_lamx)",
         "LAMX_INSTALL_SH": "$(rootpath //scripts:install_lamx.sh)",
     },
     tags = [
@@ -129,10 +127,10 @@ rust_test(
     srcs = ["tests/e2e_slice.rs"],
     data = [
         ":examples",
+        ":install_lamx",
         ":lamx",
         ":lamx_dist",
         "//lam_cad:fixtures",
-        "//scripts:install_lamx.py",
         "//scripts:install_lamx.sh",
         "//validation:validate_data",
     ],
@@ -140,7 +138,7 @@ rust_test(
     env = {
         "LAMX_BIN": "$(rootpath :lamx)",
         "LAMX_DIST_TAR": "$(rootpath :lamx_dist)",
-        "LAMX_INSTALL_SCRIPT": "$(rootpath //scripts:install_lamx.py)",
+        "LAMX_INSTALL_BIN": "$(rootpath :install_lamx)",
         "LAMX_INSTALL_SH": "$(rootpath //scripts:install_lamx.sh)",
         "LAMX_REQUIRE_METAL": "1",
     },

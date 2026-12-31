@@ -1569,15 +1569,14 @@ tp_s = 1.5
     assert!(doc_json["validation_data_root"].as_str().is_some());
     assert!(doc_json["skill_embedded_bytes"].as_u64().unwrap() > 500);
 
-    // Unpack `lamx-dist.tar.gz` via `scripts/install_lamx.py` into an isolated temp prefix
+    // Unpack `lamx-dist.tar.gz` via the Rust `install_lamx` binary into an isolated temp prefix
     // (exercising both the built-in strict doctor smoke check and `--install-skill agents`).
     let dist_tar = std::env::var("LAMX_DIST_TAR").expect("LAMX_DIST_TAR env");
-    let install_script = std::env::var("LAMX_INSTALL_SCRIPT").expect("LAMX_INSTALL_SCRIPT env");
+    let install_bin = std::env::var("LAMX_INSTALL_BIN").expect("LAMX_INSTALL_BIN env");
     let prefix = tmp.join("standalone_prefix");
-    let r_inst = Command::new("python3")
+    let r_inst = Command::new(&install_bin)
         .env("HOME", &fake_home)
         .args([
-            &install_script,
             "--dist-tar",
             &dist_tar,
             "--prefix",
@@ -1589,7 +1588,7 @@ tp_s = 1.5
         .unwrap();
     assert!(
         r_inst.status.success(),
-        "install_lamx.py failed:\nstdout={}\nstderr={}",
+        "install_lamx failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&r_inst.stdout),
         String::from_utf8_lossy(&r_inst.stderr)
     );

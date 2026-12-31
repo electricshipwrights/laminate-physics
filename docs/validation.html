@@ -81,7 +81,7 @@
       <div class="card">
         <div class="eyebrow"><span class="badge b-gpu">Code Verif. &middot; E<sub>3</sub></span></div>
         <h3>Exact, MMS, DNS &amp; <code>@grad</code></h3>
-        <p><strong>97 / 107</strong> analytic &amp; DNS checks met, <strong>40 / 40</strong> MMS &amp; consistency gates (<code>mms_consistency</code>), <strong>54 / 56</strong> <code>@grad</code> CI FD/VJP checks, and <strong>263 / 265</strong> active kernels audited on every PR by <code>check_verification_coverage.py</code>.</p>
+        <p><strong>97 / 107</strong> analytic &amp; DNS checks met, <strong>40 / 40</strong> MMS &amp; consistency gates (<code>mms_consistency</code>), <strong>54 / 56</strong> <code>@grad</code> CI FD/VJP checks, and <strong>263 / 265</strong> active kernels audited on every PR by <code>//bazel:verification_coverage_test</code>.</p>
       </div>
       <div class="card">
         <div class="eyebrow"><span class="badge b-sol">Solution Verif. &middot; E<sub>4</sub></span></div>
@@ -509,7 +509,7 @@ lamx validate run solution_verification
 
 # Audit scorecard schema, blind-validation rules &amp; SQE kernel coverage
 python3 scripts/scorecard.py check
-python3 bazel/check_verification_coverage.py</code></pre>
+bazel test //bazel:verification_coverage_test</code></pre>
     </div>
   </div>
 </section>

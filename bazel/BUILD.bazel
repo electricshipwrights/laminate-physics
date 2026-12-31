@@ -1,14 +1,10 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("//bazel:lam.bzl", "lam_objc_static_lib", "lam_py_test")
+load("//bazel:lam.bzl", "lam_objc_static_lib")
 
 exports_files([
     "lam.bzl",
     "lam_repo.bzl",
     "lam_build_tool.py",
-    "lam_rust_archive.py",
-    "lam_test_runner.py",
-    "check_build_sync.py",
-    "check_verification_coverage.py",
 ])
 
 lam_objc_static_lib(
@@ -33,14 +29,9 @@ rust_library(
     }),
 )
 
-lam_py_test(
-    name = "build_graph_sync_test",
-    script = "check_build_sync.py",
-    needs_lam = False,
-    size = "small",
-    tags = ["fast"],
-    data = [
-        "//stdlib:build_sync_srcs",
+filegroup(
+    name = "build_sync_data",
+    srcs = [
         "//lam_cad:build_sync_srcs",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",
@@ -51,16 +42,24 @@ lam_py_test(
         "//lam_seakeeping:build_sync_srcs",
         "//lam_vof:build_sync_srcs",
         "//scripts:build_sync_srcs",
+        "//stdlib:build_sync_srcs",
     ],
+    visibility = ["//crates/lam-devtools:__pkg__"],
+)
+
+alias(
+    name = "build_graph_sync_test",
+    actual = "//crates/lam-devtools:build_graph_sync_test",
+    visibility = ["//visibility:public"],
 )
 
 # Code-verification SQE coverage matrix & strong-sense verification benchmark spec audit (Issue #237).
 filegroup(
     name = "verification_coverage_data",
     srcs = [
-        "check_verification_coverage.py",
         "//:.github/workflows/ci.yml",
         "//crates/lam-render:render_srcs",
+        "//crates/lam-validate:validate_srcs",
         "//stdlib:build_sync_srcs",
         "//stdlib:problems.json",
         "//lam_cad:build_sync_srcs",
@@ -104,11 +103,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-lam_py_test(
+alias(
     name = "verification_coverage_test",
-    script = "check_verification_coverage.py",
-    needs_lam = False,
-    size = "small",
-    tags = ["fast"],
-    data = [":verification_coverage_data"],
+    actual = "//crates/lam-devtools:verification_coverage_test",
+    visibility = ["//visibility:public"],
 )

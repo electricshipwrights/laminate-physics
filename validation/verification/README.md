@@ -14,7 +14,7 @@ Oberkampf & Trucano distinguish informal sanity checks from **strong-sense verif
 4. **Unambiguous quantitative pass/fail acceptance criteria:** explicit metric, inequality operator, numeric threshold, units, and physical/numerical basis — plus hardware/precision parity gates (C99 vs. Metal, `@grad` vs. FD, VM vs. C99).
 5. **Versioned freeze policy:** `specs.json` carries `schema` and `spec_version`. Never silently relax a threshold to mask a regression; any intentional specification change must bump `spec_version` and explain the numerical rationale in the commit/PR.
 
-All entries in `specs.json` are statically audited on every PR by [`bazel/check_verification_coverage.py`](../../bazel/check_verification_coverage.py) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists under `scripts/`, every `scorecard_suite` is registered in `scripts/scorecard_suites.py`, and every strong-sense field is populated.
+All entries in `specs.json` are statically audited on every PR by [`crates/lam-devtools/src/verification_coverage.rs`](../../crates/lam-devtools/src/verification_coverage.rs) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists in the repository, every `scorecard_suite` is registered in [`crates/lam-scorecard/src/suites.rs`](../../crates/lam-scorecard/src/suites.rs), and every strong-sense field is populated.
 
 ## Canonical Benchmark Index (`specs.json` v1.3.0)
 
@@ -26,7 +26,7 @@ All entries in `specs.json` are statically audited on every PR by [`bazel/check_
 | **les_tgv** | 3D Taylor–Green vortex $Re=1600$ vs spectral DNS | `code_verification` | `algorithm_verification` | `spectral_dns` | `scripts/run_les_taylor_green.py` | `les_tgv` |
 | **hulme_1982** | Hulme (1982) floating hemisphere finite-frequency radiation | `code_verification` | `algorithm_verification` | `semi_analytic_table` | `scripts/validate_roll_damping_and_hulme.py --only hulme` | `roll_hulme` |
 | **mms_a2** | A2 MMS (`interfoam` & `hullwave`) & BC/symmetry/domain/shift consistency | `code_verification` | `algorithm_verification` | `manufactured_solution` | `scripts/validate_mms_and_consistency.py --backend c` | `mms_consistency` |
-| **soln_verif_a3** | A3 formal 3-grid solution verification ($\tilde{p}$, GCI $E_4$, iter/dt sensitivity) | `solution_verification` | `algorithm_verification` | `grid_convergence` | `scripts/validate_solution_verification.py --backend c` | `solution_verification` |
+| **soln_verif_a3** | A3 formal 3-grid solution verification ($\tilde{p}$, GCI $E_4$, iter/dt sensitivity) | `solution_verification` | `algorithm_verification` | `grid_convergence` | `lamx validate run solution_verification` (`crates/lam-validate/src/solution_verification.rs`) | `solution_verification` |
 
 ## Template for New Strong-Sense Verification Benchmarks
 

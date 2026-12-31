@@ -1218,7 +1218,7 @@ enum SeakeepingCmd {
         #[command(flatten)]
         live_serve: LiveServeArgs,
     },
-    /// Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow (replaces `scripts/multifidelity_hull.py`).
+    /// Multi-fidelity HullWave -> Stage-2 Stretched Hybrid VOF warm-start workflow.
     Multifidelity {
         brick: PathBuf,
         /// Optional closed outward hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 WLS & dry-transom BC in Fidelity-1 HullWave.
@@ -1238,6 +1238,9 @@ enum SeakeepingCmd {
         dx_core: Option<f64>,
         #[arg(long)]
         dt: Option<f64>,
+        /// Half-spacing `s/2` [m] between twin catamaran demihull centerplanes (`0` = monohull; `> 0` builds a dual-focus transverse grid).
+        #[arg(long, default_value_t = 0.0)]
+        demihull_offset: f64,
         #[arg(long, default_value_t = 10)]
         hw_cells_per_len: usize,
         #[arg(long, default_value_t = 6)]
@@ -1340,7 +1343,7 @@ enum LesCmd {
 
 #[derive(Subcommand)]
 enum InterfoamCmd {
-    /// Run axis-aligned block-mask two-phase VOF dam-break / falling-block (`if1_plic_advect` + `if4_prgh_mg`).
+    /// Run axis-aligned two-phase VOF dam-break / falling-block (`if5_sdf_stretched_plic_vof_vel_step` + `if4_sdf_stretched_prgh_mg`).
     Dambreak {
         /// Preset (`marin`, `falling-block`).
         #[arg(long, default_value = "marin")]
@@ -4928,6 +4931,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             nz,
             dx_core,
             dt,
+            demihull_offset,
             hw_cells_per_len,
             hw_nz,
             transom_mode,
@@ -4968,6 +4972,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     dims: [nx, ny, nz],
                     dx_core,
                     dt,
+                    demihull_offset,
                     hw_cells_per_len,
                     hw_nz,
                     transom_mode: tmode,
@@ -5031,6 +5036,7 @@ pub(crate) struct MultifidelityParams {
     pub dims: [usize; 3],
     pub dx_core: Option<f64>,
     pub dt: Option<f64>,
+    pub demihull_offset: f64,
     pub hw_cells_per_len: usize,
     pub hw_nz: usize,
     pub transom_mode: TransomMode,
@@ -5060,14 +5066,20 @@ pub(crate) fn run_multifidelity_pipeline(
     String,
 > {
     let (l_est, _, _, _) = estimate_brick_dimensions(brick);
-    let tank_vof = StretchedTankGrid::auto_for_brick(brick, p.dims, p.dx_core)?;
+    let tank_vof = StretchedTankGrid::auto_for_brick_with_offset(
+        brick,
+        p.dims,
+        p.dx_core,
+        p.demihull_offset,
+    )?;
 
     // Fidelity 1: Forward Metal/CPU 5-level GMG (+ optional M6 WLS) HullWave steady nonlinear potential flow
-    let hw_tank = TankGridSpec::auto_for_brick(
+    let hw_tank = TankGridSpec::auto_for_brick_with_offset(
         brick,
         p.hw_cells_per_len,
         p.hw_nz,
         Some(tank_vof.water_depth),
+        p.demihull_offset,
     );
     let hw_cfg = ForwardSteadyConfig {
         steady: SteadyWaveConfig {
@@ -5077,6 +5089,7 @@ pub(crate) fn run_multifidelity_pipeline(
             wetted_area_m2: p.wetted_area_m2,
             waterline_length_m: Some(l_est),
             pose: HullPoseSpec {
+                demihull_offset: p.demihull_offset,
                 yaw180: p.yaw180,
                 ..HullPoseSpec::default()
             },
@@ -5107,6 +5120,7 @@ pub(crate) fn run_multifidelity_pipeline(
     let (free_hp, free_hp_auto) =
         resolve_free_heave_pitch(p.free_2dof, p.mass_kg, p.iyy_kg_m2, l_est)?;
     let mut vof_cfg = StretchedWaveTankConfig::auto_for_brick(brick, p.dims, p.speed, p.dx_core);
+    vof_cfg.demihull_offset = p.demihull_offset;
     vof_cfg.dt = p.dt;
     vof_cfg.use_hybrid = p.use_hybrid;
     vof_cfg.use_pcg = p.use_pcg;
@@ -5134,7 +5148,11 @@ pub(crate) fn run_multifidelity_pipeline(
     let fx_series = |tbl: &TableArtifact| -> Vec<f64> {
         tbl.rows.iter().filter_map(|r| r.get(4).copied()).collect()
     };
+    let heave_series = |tbl: &TableArtifact| -> Vec<f64> {
+        tbl.rows.iter().filter_map(|r| r.get(12).copied()).collect()
+    };
     let warm_fx = fx_series(&warm_tbl);
+    let warm_heave = heave_series(&warm_tbl);
     let win = (p.steps / 4).clamp(4, 30);
     let warm_settle = measure_settling_step(&warm_fx, 0.05, 0.25, win);
 
@@ -5145,27 +5163,51 @@ pub(crate) fn run_multifidelity_pipeline(
         let (cold_res, cold_tbl) =
             vof_solver.run_stretched_simulation(brick, &tank_vof, &cold_cfg, None, p.steps)?;
         let cold_fx = fx_series(&cold_tbl);
+        let cold_heave = heave_series(&cold_tbl);
         let cold_settle = measure_settling_step(&cold_fx, 0.05, 0.25, win);
         let tail = (p.steps / 4).max(1);
         let tail_mean = |v: &[f64]| -> f64 {
             let n = v.len();
+            if n == 0 {
+                return 0.0;
+            }
             let k = tail.min(n).max(1);
             v[n - k..].iter().sum::<f64>() / (k as f64)
         };
         let early_rms = |v: &[f64], target: f64| -> f64 {
-            let end = (v.len() / 2).max(1);
+            let end = (v.len() / 2).max(1).min(v.len());
+            if end == 0 {
+                return 0.0;
+            }
             let s: f64 = v[..end].iter().map(|x| (x - target).powi(2)).sum();
             (s / (end as f64)).sqrt()
         };
+        let early_overshoot_mm = |v: &[f64]| -> f64 {
+            let end = (v.len() / 2).max(1).min(v.len());
+            if end == 0 {
+                return 0.0;
+            }
+            let tgt = tail_mean(v);
+            v[..end]
+                .iter()
+                .map(|x| (x - tgt).abs() * 1000.0)
+                .fold(0.0_f64, f64::max)
+        };
         let w_rms = early_rms(&warm_fx, tail_mean(&warm_fx));
         let c_rms = early_rms(&cold_fx, tail_mean(&cold_fx));
+        let w_heave_os = early_overshoot_mm(&warm_heave);
+        let c_heave_os = early_overshoot_mm(&cold_heave);
+        let settle_speedup = (cold_settle as f64) / (warm_settle.max(1) as f64);
         Some(json!({
             "vof_cold": cold_res,
             "cold_settle_step": cold_settle,
             "warm_settle_step": warm_settle,
+            "settle_speedup": settle_speedup,
             "cold_early_fx_rms_n": c_rms,
             "warm_early_fx_rms_n": w_rms,
             "early_fx_rms_ratio": w_rms / c_rms.max(1.0e-9),
+            "cold_early_heave_overshoot_mm": c_heave_os,
+            "warm_early_heave_overshoot_mm": w_heave_os,
         }))
     } else {
         None

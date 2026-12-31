@@ -1,5 +1,11 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
+filegroup(
+    name = "validate_srcs",
+    srcs = glob(["src/**/*.rs", "tests/**/*.rs"]),
+    visibility = ["//visibility:public"],
+)
+
 rust_library(
     name = "lam_validate",
     srcs = glob(["src/*.rs"]),

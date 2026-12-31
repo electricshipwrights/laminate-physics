@@ -78,30 +78,10 @@ jobs:
 
       - name: Verify Bazel build-graph sync, verification coverage, scorecard & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test //bazel:verification_coverage_test //scripts:check_fixtures_registry_test
-          python3 scripts/scorecard.py check
+          bazel test //bazel:build_graph_sync_test //bazel:verification_coverage_test //crates/lam-vv:lam_vv_test //crates/lam-scorecard:lam_scorecard_test //scripts:check_fixtures_registry_test
+          bazel run //crates/lam-scorecard:scorecard -- check
           # Informational: suites whose inputs changed since they were measured (re-measuring needs Apple Metal).
-          python3 scripts/scorecard.py stale
-          python3 - <<'PY'
-          import re, subprocess, sys
-          detected = sorted(
-              ln.strip()
-              for ln in subprocess.check_output(
-                  ["bazel", "query", 'kind("lam_grad_test", //...) except attr(tags, "local_only", //...)'],
-                  text=True,
-              ).splitlines()
-              if ln.strip()
-          )
-          ci_text = open(".github/workflows/ci.yml", encoding="utf-8").read()
-          matrix = sorted(re.findall(r"^\s+target:\s*(//\S+)\s*$", ci_text, re.M))
-          assert matrix, "Could not find grad matrix targets in .github/workflows/ci.yml"
-          if detected != matrix:
-              print("ERROR: ci.yml grad matrix is out of sync with Bazel lam_grad_test targets!", file=sys.stderr)
-              print("  detected:", detected, file=sys.stderr)
-              print("  ci.yml:  ", matrix, file=sys.stderr)
-              sys.exit(1)
-          print(f"ci.yml grad matrix matches all {len(detected)} CI Bazel @grad targets.")
-          PY
+          bazel run //crates/lam-scorecard:scorecard -- stale
 
   check-primal:
     name: "Primal checks (${{ matrix.shard }})"

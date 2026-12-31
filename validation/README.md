@@ -103,11 +103,11 @@ Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates
 | **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `python3 scripts/scorecard.py list --role algorithm_verification` |
 | **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `python3 scripts/scorecard.py list --role empirical_validation` |
 
-Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`bazel/check_verification_coverage.py`](../bazel/check_verification_coverage.py):
+Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`crates/lam-devtools/src/verification_coverage.rs`](../crates/lam-devtools/src/verification_coverage.rs):
 
 ```bash
-python3 bazel/check_verification_coverage.py --report   # full active-kernel, @grad, pipeline & spec coverage matrix
-bazel test //bazel:verification_coverage_test           # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
+bazel run //crates/lam-devtools:check_verification_coverage -- --report   # full active-kernel, @grad, pipeline & spec coverage matrix
+bazel test //bazel:verification_coverage_test                             # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
 ```
 
 ---
@@ -117,18 +117,18 @@ bazel test //bazel:verification_coverage_test           # CI SQE gate (fails on 
 [`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver, split into **Verification (Code & Solution Verification)** and **Empirical Validation (Physical Experiments)**: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement. For the dedicated 3D water-tunnel & viscous hydrofoil comparison study (`U1_urans_foil` & Zarruk et al. 2014 AMC NACA 0009 vs. body-fitted OpenFOAM `k-ω SST`), see [`HYDROFOIL_VALIDATION_REPORT.md`](HYDROFOIL_VALIDATION_REPORT.md).
 
 ```bash
-python3 scripts/scorecard.py all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
-python3 scripts/scorecard.py all --stale         # only the suites whose inputs changed since they were measured
-python3 scripts/scorecard.py all --tier fast     # the suites that need no GPU
-python3 scripts/scorecard.py all --only journee  # one suite (ids: `python3 scripts/scorecard.py list`)
-python3 scripts/scorecard.py all --runner auto   # use native Rust `lamx validate` automatically for the 10 scorecard-backed suites (or `--runner rust` to require `lamx`)
-python3 scripts/scorecard.py list --vv solution_verification   # filter suites by Oberkampf & Trucano V&V category (`code_verification`, `solution_verification`, `empirical_validation`)
-python3 scripts/scorecard.py list --role algorithm_verification # filter suites by SQE test role (`algorithm_verification`, `regression_stability`, `empirical_validation`)
-python3 scripts/scorecard.py stale               # what is out of date, and why
-python3 scripts/scorecard.py diff OLD.json       # checks that moved or flipped against an earlier validation/scorecard.json
-python3 scripts/scorecard.py rescan              # re-read pass / fail lines from the kept logs after changing the log scraper
-git add $(python3 scripts/scorecard.py files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
-python3 scripts/scorecard.py check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
+bazel run //crates/lam-scorecard:scorecard -- all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
+bazel run //crates/lam-scorecard:scorecard -- all --stale         # only the suites whose inputs changed since they were measured
+bazel run //crates/lam-scorecard:scorecard -- all --tier fast     # the suites that need no GPU
+bazel run //crates/lam-scorecard:scorecard -- all --only journee  # one suite (ids: `bazel run //crates/lam-scorecard:scorecard -- list`)
+bazel run //crates/lam-scorecard:scorecard -- all --runner auto   # use native Rust `lamx validate` automatically for the Rust-backed suites (or `--runner rust` to require `lamx`)
+bazel run //crates/lam-scorecard:scorecard -- list --vv solution_verification   # filter suites by Oberkampf & Trucano V&V category (`code_verification`, `solution_verification`, `empirical_validation`)
+bazel run //crates/lam-scorecard:scorecard -- list --role algorithm_verification # filter suites by SQE test role (`algorithm_verification`, `regression_stability`, `empirical_validation`)
+bazel run //crates/lam-scorecard:scorecard -- stale               # what is out of date, and why
+bazel run //crates/lam-scorecard:scorecard -- diff OLD.json       # checks that moved or flipped against an earlier validation/scorecard.json
+bazel run //crates/lam-scorecard:scorecard -- rescan              # re-read pass / fail lines from the kept logs after changing the log scraper
+git add $(bazel run //crates/lam-scorecard:scorecard -- files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
+bazel run //crates/lam-scorecard:scorecard -- check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
 
 # Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 11 ported suites (10 scorecard + hydro_m1)
 # (`strip`, `self_propulsion`, `hullwave_grad`, `hullwave_vlm_grad`, `hull_cad`, `prop_cad`, `hydro_m1`)
@@ -138,10 +138,10 @@ bazel-bin/crates/lamx/lamx validate run hydro_m1
 bazel-bin/crates/lamx/lamx validate all
 ```
 
-- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
+- **Suites** are declared in [`crates/lam-scorecard/src/suites.rs`](../crates/lam-scorecard/src/suites.rs): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and an extractor that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
 - **`run`** is the only command that executes a solver. For each suite it records the exit code, wall time, commit, compiler pin, a hash of the suite's inputs, and the `[PASS]` / `[FAIL]` lines of the log in `validation/results/scorecard/runs/`. A runner that takes `--json-out` writes to `validation/results/scorecard/raw/`; the others keep writing their own result file (for example `lam_seakeeping/seakeeping_results.json`), whose hash is recorded.
-- **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
-- **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard.py run` instead of calling the runner directly.
+- **Committing a run.** `scorecard files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
+- **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard run` instead of calling the runner directly.
 - **Targets** are accuracy goals, not regression bounds. They come from `future_phase_gates` in [`baselines.json`](baselines.json), and from `scorecard_targets` there for quantities with no gate of their own. Missing a target never fails a runner. Regression bounds stay where they were, enforced by each runner and visible in the scorecard as its exit status and log lines.
 - **Stale** means the content of a suite's inputs has changed since it was measured: its solver `.lam` / `.lay` sources, the runner and every script it imports, the compiler pin, the literature files it names, and the `baselines.json` sections it reads. The scorecard keeps showing the last measurement until the suite is re-run.
 - **Closures.** The hull-drag runners report every case with SA, Vreman LES, k-ω SST, and k-ω SST with geometric PLIC side by side, so the pipeline `AGENTS.md` prefers is measured next to the ones it replaced.
@@ -164,16 +164,15 @@ python3 scripts/run_validation.py --only hydro
 python3 scripts/validate_mms_and_consistency.py --backend c
 
 # Formal 3-Grid Solution Verification (A3: observed order p~, Roache GCI E4, iterative & temporal sensitivity, 21/21 targets)
-python3 scripts/validate_solution_verification.py --backend c
+lamx validate run solution_verification
 
-# Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (Metal GPU)
-python3 scripts/multifidelity_hull.py --cases wigley4,npl4b
-python3 scripts/multifidelity_hull.py --cases wigley4 --waves
+# Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (native Rust)
+lamx seakeeping multifidelity validation/bricks/wigley_kajitani.json --speed 1.085 --steps 40 --free-2dof --compare-cold -o /tmp/mf.table.json
 
 # Score six recorded result files (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates`.
 # The scorecard includes these targets; this prints them on their own. Runs no solver.
 # Exit codes: 1 if any target is missed, 2 if results cannot be read, 0 if all targets are met
-python3 scripts/check_validation_targets.py
+bazel run //crates/lam-scorecard:check_validation_targets
 
 # Journée (1992, DUT Report 0909) Wigley Model IV (a2 = 0.2) deep-water head-wave EFD validation (`S1_seakeeping`, Metal GPU)
 python3 scripts/validate_seakeeping_journee.py --strict
