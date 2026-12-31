@@ -121,12 +121,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     checks.push(CheckLine::check(h2a_ok, h2a_msg));
 
     let gm0_sc = b_sc["GM0_exact_m"].as_f64().unwrap();
+    let heels_deg = [5.0_f64, 10.0, 15.0, 20.0, 25.0];
+    let gz_curve = solver.eval_gz_curve_tris_f64(&box_tris, 0.0, 0.0, 0.0, v_sc, &heels_deg)?;
+    let gz_curve_gpu = if let Some((_, ref gs)) = gpu_solver {
+        Some(gs.eval_gz_curve_tris_f64(&box_tris, 0.0, 0.0, 0.0, v_sc, &heels_deg)?)
+    } else {
+        None
+    };
     let mut max_gz_rel = 0.0_f64;
+    let mut max_eq_vs_curve = 0.0_f64;
     let mut h2b_gpu_par = 0.0_f64;
     let mut gz_rows = Vec::new();
-    for heel_deg in [5.0_f64, 10.0, 15.0, 20.0, 25.0] {
+    for (idx, &heel_deg) in heels_deg.iter().enumerate() {
         let phi = heel_deg.to_radians();
         let gz_exact = phi.sin() * (gm0_sc + 0.5 * bmt_sc * phi.tan().powi(2));
+        let gz_c = gz_curve[idx].gz;
         let eq_cfg = EquilibriumConfig {
             heel_deg,
             lcg: 0.0,
@@ -138,24 +147,35 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             pitch_deg0: 0.0,
         };
         let eq = solver.solve_equilibrium_2dof_tris_f64(&box_tris, &eq_cfg)?;
+        max_eq_vs_curve = max_or_nan(max_eq_vs_curve, (eq.gz - gz_c).abs() / gz_exact);
         if let Some((_, ref gs)) = gpu_solver {
             let eq_g = gs.solve_equilibrium_2dof_tris_f64(&box_tris, &eq_cfg)?;
-            h2b_gpu_par = max_or_nan(h2b_gpu_par, (eq_g.gz - eq.gz).abs() / gz_exact);
+            let gz_g = gz_curve_gpu.as_ref().unwrap()[idx].gz;
+            h2b_gpu_par = max_or_nan(
+                h2b_gpu_par,
+                max_or_nan(
+                    (eq_g.gz - eq.gz).abs() / gz_exact,
+                    (gz_g - gz_c).abs() / gz_exact,
+                ),
+            );
         }
-        let rel = (eq.gz - gz_exact).abs() / gz_exact;
+        let rel = max_or_nan((gz_c - gz_exact).abs() / gz_exact, (eq.gz - gz_exact).abs() / gz_exact);
         max_gz_rel = max_or_nan(max_gz_rel, rel);
         gz_rows.push(json!({
             "heel_deg": heel_deg,
-            "gz_pred": eq.gz,
+            "gz_curve": gz_c,
+            "gz_eq_2dof": eq.gz,
             "gz_scribanti": gz_exact,
             "rel_err": rel,
         }));
     }
     let h2b_ok = max_gz_rel.is_finite()
         && max_gz_rel < scribanti_tol
+        && max_eq_vs_curve.is_finite()
+        && max_eq_vs_curve < 1.0e-12
         && (!opts.bench_gpu || (h2b_gpu_par.is_finite() && h2b_gpu_par < 1.0e-5));
     let h2b_msg = format!(
-        "H2b Scribanti wall-sided GZ (5-25 deg): max_rel_err={max_gz_rel:.2e} (<{scribanti_tol:.1e}){}",
+        "H2b Scribanti wall-sided GZ (5-25 deg, gz_curve & eq_2dof): max_rel_err={max_gz_rel:.2e} (<{scribanti_tol:.1e}), eq_vs_curve={max_eq_vs_curve:.2e}{}",
         if opts.bench_gpu {
             format!(", metal_parity={h2b_gpu_par:.2e}")
         } else {

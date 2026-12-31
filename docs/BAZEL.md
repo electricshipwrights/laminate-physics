@@ -118,8 +118,8 @@ Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` 
 # Build prebuilt kernels directly
 bazel build //lam_hydro:hydro_mesh_eq_2dof_f64
 
-# Run M1 validation interactively using cached prebuilt kernels
-bazel run //scripts:run_validation -- --backend c --only hydro
+# Run M1 validation interactively via the native Rust CLI
+bazel run -c opt //:lamx -- validate run m1
 ```
 
 ## Developing Against a Local `lam` Compiler

@@ -279,7 +279,12 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
     match solver {
         "hydro" => &["crates/lam-hydro/src", "crates/lam-opt/src", "crates/lam-artifacts/src"],
         "hullwave" => &["crates/lam-hullwave/src"],
-        "hw_ad" => &["crates/lam-hullwave/src", "crates/lam-hydro/src", "crates/lam-opt/src"],
+        "hw_ad" => &[
+            "crates/lam-hullwave/src",
+            "crates/lam-hydro/src",
+            "crates/lam-opt/src",
+            "crates/lam-artifacts/src",
+        ],
         "prop" => &["crates/lam-hullwave/src", "crates/lam-opt/src"],
         "strip" => &["crates/lam-seakeeping/src", "crates/lam-opt/src"],
         "les" | "interfoam" => &["crates/lam-cfd/src"],
@@ -289,6 +294,7 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
             "crates/lam-hullwave/src",
             "crates/lam-sdf/src",
             "crates/lam-cad/src",
+            "crates/lam-artifacts/src",
         ],
         "multi" => &[
             "crates/lam-cfd/src",

@@ -1,6 +1,6 @@
 # Laminate Physics — Hydrodynamic Literature & Analytic Validation Suite
 
-Independent physical validation reference data, deterministic fixed-grid panel meshes, recorded baseline constants, and automated verification runner ([`scripts/run_validation.py`](../scripts/run_validation.py)) supporting the Laminate v2 adoption gates (**M1**, and reference data for **M2 / V1 / S1 / U1**).
+Independent physical validation reference data, deterministic fixed-grid panel meshes, recorded baseline constants, and automated verification runner ([`crates/lam-validate/src/m1.rs`](../crates/lam-validate/src/m1.rs), `lamx validate run m1`) supporting the Laminate v2 adoption gates (**M1**, and reference data for **M2 / V1 / S1 / U1**).
 
 ## Repository Visibility & Provenance Policy
 
@@ -130,8 +130,9 @@ bazel run //crates/lam-scorecard:scorecard -- rescan              # re-read pass
 git add $(bazel run //crates/lam-scorecard:scorecard -- files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
 bazel run //crates/lam-scorecard:scorecard -- check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
 
-# Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 11 ported suites (10 scorecard + hydro_m1)
-# (`strip`, `self_propulsion`, `hullwave_grad`, `hullwave_vlm_grad`, `hull_cad`, `prop_cad`, `hydro_m1`)
+# Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 12 ported suites (11 scorecard + hydro_m1)
+# (`m1`, `strip`, `self_propulsion`, `hullwave_grad`, `hullwave_vlm`, `hullwave_vlm_grad`, `hull_cad`, `prop_cad`,
+#  `solution_verification`, `mms_consistency`, `uq_ensemble`, `hydro_m1`)
 bazel build --compilation_mode=opt //crates/lamx:lamx
 bazel-bin/crates/lamx/lamx validate list
 bazel-bin/crates/lamx/lamx validate run hydro_m1
@@ -196,7 +197,7 @@ python3 scripts/gen_validation_meshes.py
 
 ---
 
-## Phase 1 (M1) Verification Scorecard (`scripts/run_validation.py`, `lamx validate run hydro_m1`)
+## Phase 1 (M1) Verification Scorecard (`lamx validate run m1`, `lamx validate run hydro_m1`)
 
 Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 runs closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` hydrostatics:
 
