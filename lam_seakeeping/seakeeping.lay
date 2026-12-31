@@ -2141,6 +2141,59 @@ kernel def sk4_prgh_poisson[N](
 // (folding the exact fixed-point wave-maker and beach sponge Robin penalties directly into the SPD
 // operator and RHS, plus automatic reference-cell pinning on pure-Neumann closed tanks) to V1 tolerance
 // (`tol = 5e-7`, `maxIt = 150`).
+def sk4PrghSystemCell(
+  st:          Stencil6[SkCell],
+  dx:          F32,
+  omegaEff:    F32,
+  epsReg:      F32,
+  requireOpen: Bool,
+  cfg:         SkCfg,
+  sea:         SkSea,
+): (F32, (Complex[F32], Complex[F32], Complex[F32]), (F32, F32)) = {
+  val c = st.c
+  val phi = c._1._2.re
+  val bc = c._1._1._2
+  val rhoC = rhoOf(c._1._1._1.re)
+  val rawXm = skFaceOpenP(st.xm, c, dx, 0)
+  val rawXp = skFaceOpenP(c, st.xp, dx, 0)
+  val rawYm = skFaceOpenP(st.ym, c, dx, 1)
+  val rawYp = skFaceOpenP(c, st.yp, dx, 1)
+  val rawZm = skFaceOpenP(st.zm, c, dx, 2)
+  val rawZp = skFaceOpenP(c, st.zp, dx, 2)
+  val opXm = if (requireOpen) select(rawXm > 1.0e-6, rawXm, 0.0) else rawXm
+  val opXp = if (requireOpen) select(rawXp > 1.0e-6, rawXp, 0.0) else rawXp
+  val opYm = if (requireOpen) select(rawYm > 1.0e-6, rawYm, 0.0) else rawYm
+  val opYp = if (requireOpen) select(rawYp > 1.0e-6, rawYp, 0.0) else rawYp
+  val opZm = if (requireOpen) select(rawZm > 1.0e-6, rawZm, 0.0) else rawZm
+  val opZp = if (requireOpen) select(rawZp > 1.0e-6, rawZp, 0.0) else rawZp
+  val bx = Complex(invRhoAvg(rhoC, rhoOf(st.xm._1._1._1.re)) * opXm, invRhoAvg(rhoC, rhoOf(st.xp._1._1._1.re)) * opXp)
+  val by = Complex(invRhoAvg(rhoC, rhoOf(st.ym._1._1._1.re)) * opYm, invRhoAvg(rhoC, rhoOf(st.yp._1._1._1.re)) * opYp)
+  val bz = Complex(invRhoAvg(rhoC, rhoOf(st.zm._1._1._1.re)) * opZm, invRhoAvg(rhoC, rhoOf(st.zp._1._1._1.re)) * opZp)
+  val ac: F32 = if (requireOpen) {
+    val openSum = opXm + opXp + opYm + opYp + opZm + opZp
+    select(isFluidDomOf(bc) > 0.5 && phi > -0.45 * dx && openSum > 0.0, 1.0, 0.0)
+  } else {
+    isFluidDomOf(bc) * select(phi > -0.45 * dx, 1.0, 0.0)
+  }
+  val spIn = spInOf(bc)
+  val wIn = 0.5 * spIn
+  val wOut = 0.5 * spOutOf(bc)
+  val cK = (1.0 - wOut) * (1.0 - wIn)
+  val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+  val gamma = ac * ((1.0 - cK) / (cK * omegaEff)) * bTot
+  val rhsVal = if (ac > 0.5) {
+    val rhsSp = if (spIn > 0.0) {
+      (wIn / ((1.0 - wIn) * omegaEff)) * bTot * stokesWavePrgh(c._2._1, cfg, sea, spIn)
+    } else {
+      0.0
+    }
+    -c._2._2._2._1.z + rhsSp
+  } else {
+    0.0
+  }
+  (ac, (bx, by, bz), (gamma, rhsVal))
+}
+
 kernel def sk4_prgh_poisson_pcg[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
@@ -2150,49 +2203,16 @@ kernel def sk4_prgh_poisson_pcg[N](
   val dx = cfg._1._1._1.im
   val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-9
-  val dPin: F32 = 1.0
-  // Fused 6-tuple `.toBufs` assembly of `active`, face mobilities `(betaX, betaY, betaZ)`, exact fixed-point
-  // wave-maker/beach Robin penalty `diagExtra`, and `rhsRaw`:
-  //   `(bTot + gamma) * p - sum(beta_f p_f) = -rhs + rhsSp`,
-  // where `wIn = 0.5*spIn`, `wOut = 0.5*spOut`, `cK = (1 - wOut)*(1 - wIn) in [0.25, 1.0]`,
-  // `gamma = ((1 - cK) / (cK * omegaEff)) * bTot >= 0`, `rhsSp = (wIn / ((1 - wIn) * omegaEff)) * bTot * prghWave`.
   val (active, betaX, betaY, betaZ, diagExtra, rhsRaw) = grid.stencil6(dims, Halo.Periodic).map { st =>
-    val c = st.c
-    val phi = c._1._2.re
-    val bc = c._1._1._2
-    val ac = isFluidDomOf(bc) * select(phi > -0.45 * dx, 1.0, 0.0)
-    val rhoC = rhoOf(c._1._1._1.re)
-    val bx = Complex(
-      invRhoAvg(rhoC, rhoOf(st.xm._1._1._1.re)) * skFaceOpenP(st.xm, c, dx, 0),
-      invRhoAvg(rhoC, rhoOf(st.xp._1._1._1.re)) * skFaceOpenP(c, st.xp, dx, 0),
-    )
-    val by = Complex(
-      invRhoAvg(rhoC, rhoOf(st.ym._1._1._1.re)) * skFaceOpenP(st.ym, c, dx, 1),
-      invRhoAvg(rhoC, rhoOf(st.yp._1._1._1.re)) * skFaceOpenP(c, st.yp, dx, 1),
-    )
-    val bz = Complex(
-      invRhoAvg(rhoC, rhoOf(st.zm._1._1._1.re)) * skFaceOpenP(st.zm, c, dx, 2),
-      invRhoAvg(rhoC, rhoOf(st.zp._1._1._1.re)) * skFaceOpenP(c, st.zp, dx, 2),
-    )
-    val spIn = spInOf(bc)
-    val wIn = 0.5 * spIn
-    val wOut = 0.5 * spOutOf(bc)
-    val cK = (1.0 - wOut) * (1.0 - wIn)
-    val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
-    val gamma = ac * ((1.0 - cK) / (cK * omegaEff)) * bTot
-    val prghWave = stokesWavePrgh(c._2._1, cfg, sea, spIn)
-    val rhsSp = ac * (wIn / ((1.0 - wIn) * omegaEff)) * bTot * prghWave
-    val rRaw = (-c._2._2._2._1.z + rhsSp) * ac
+    val (ac, (bx, by, bz), (gamma, rRaw)) = sk4PrghSystemCell(st, dx, omegaEff, epsReg, false, cfg, sea)
     (ac, bx, by, bz, gamma, rRaw)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val pInit = grid.view.map { c => c._2._2._2._1.x }.toBuf
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (c, pNext) =>
-    val pos = c._2._1
     val pOld = c._2._2._2._1.x
     val rhs = c._2._2._2._1.z
-    (c._1, (pos, (c._2._2._1, (Vec3(pNext, pOld, rhs), c._2._2._2._2))))
+    (c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, pOld, rhs), c._2._2._2._2))))
   }.toBuf
 }
 
@@ -2213,52 +2233,15 @@ def sk4PrghMgPass[N, N1, N2, N3, N4](
   val dx = sim6._1.im
   val omegaEff: F32 = ((1.0 + sim6._2._2.im) * sim6._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra, b0, p0) = grid.stencil6(dims, Halo.Periodic).map { st =>
-    val c = st.c
-    val phi = c._1._2.re
-    val bc = c._1._1._2
-    val rhoC = rhoOf(c._1._1._1.re)
-    val rawXm = skFaceOpenP(st.xm, c, dx, 0)
-    val rawXp = skFaceOpenP(c, st.xp, dx, 0)
-    val rawYm = skFaceOpenP(st.ym, c, dx, 1)
-    val rawYp = skFaceOpenP(c, st.yp, dx, 1)
-    val rawZm = skFaceOpenP(st.zm, c, dx, 2)
-    val rawZp = skFaceOpenP(c, st.zp, dx, 2)
-    val opXm = select(rawXm > 1.0e-6, rawXm, 0.0)
-    val opXp = select(rawXp > 1.0e-6, rawXp, 0.0)
-    val opYm = select(rawYm > 1.0e-6, rawYm, 0.0)
-    val opYp = select(rawYp > 1.0e-6, rawYp, 0.0)
-    val opZm = select(rawZm > 1.0e-6, rawZm, 0.0)
-    val opZp = select(rawZp > 1.0e-6, rawZp, 0.0)
-    val openSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bx = Complex(invRhoAvg(rhoC, rhoOf(st.xm._1._1._1.re)) * opXm, invRhoAvg(rhoC, rhoOf(st.xp._1._1._1.re)) * opXp)
-    val by = Complex(invRhoAvg(rhoC, rhoOf(st.ym._1._1._1.re)) * opYm, invRhoAvg(rhoC, rhoOf(st.yp._1._1._1.re)) * opYp)
-    val bz = Complex(invRhoAvg(rhoC, rhoOf(st.zm._1._1._1.re)) * opZm, invRhoAvg(rhoC, rhoOf(st.zp._1._1._1.re)) * opZp)
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val isActive = isFluidDomOf(bc) > 0.5 && phi > -0.45 * dx && openSum > 0.0
-    val ac: F32 = select(isActive, 1.0, 0.0)
-    val spIn = spInOf(bc)
-    val wIn = 0.5 * spIn
-    val wOut = 0.5 * spOutOf(bc)
-    val cK = (1.0 - wOut) * (1.0 - wIn)
-    val gamma = ac * ((1.0 - cK) / (cK * omegaEff)) * bFaceSum
-    val (bInit, pInit) = if (isActive) {
-      val rhsSp = if (spIn > 0.0) {
-        (wIn / ((1.0 - wIn) * omegaEff)) * bFaceSum * stokesWavePrgh(c._2._1, cfg, sea, spIn)
-      } else {
-        0.0
-      }
-      (-c._2._2._2._1.z + rhsSp, c._2._2._2._1.x)
-    } else {
-      (0.0, 0.0)
-    }
+    val (ac, (bx, by, bz), (gamma, bInit)) = sk4PrghSystemCell(st, dx, omegaEff, 0.0, true, cfg, sea)
+    val pInit = if (ac > 0.5) st.c._2._2._2._1.x else 0.0
     (ac, bx, by, bz, gamma, bInit, pInit)
   }.toBufs
   val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
   View.map(grid, pSolved, active) { (c, pSol, ac) =>
-    val pos = c._2._1
     val pOld = c._2._2._2._1.x
     val rhs = c._2._2._2._1.z
-    (c._1, (pos, (c._2._2._1, (Vec3(pSol * ac, pOld, rhs), c._2._2._2._2))))
+    (c._1, (c._2._1, (c._2._2._1, (Vec3(pSol * ac, pOld, rhs), c._2._2._2._2))))
   }.toBuf
 }
 
@@ -2920,6 +2903,47 @@ kernel def sk3_stretched_prgh_rhs_init[N](
   grid.stencil6(dims, Halo.Periodic).map { st => sk3StretchedPrghRhsCell(st, cfg, sea) }.toBuf
 }
 
+def sk4StretchedPrghSystemCell(
+  st:       Stencil6[SkSCell],
+  dxRef:    F32,
+  omegaEff: F32,
+  epsReg:   F32,
+  cfg:      SkCfg,
+  sea:      SkSea,
+): (F32, (Complex[F32], Complex[F32], Complex[F32]), (F32, F32)) = {
+  val c = st.c._1
+  val dC = st.c._2
+  val bc = c._1._1._2
+  val alphaC = c._1._1._1.re
+  val rhoC = rhoOf(alphaC)
+  val invRhoC = 1.0 / rhoC
+  val actP = skSActP(st.c)
+  val openC = c._2._2._2._2
+  val ax = dC.y * dC.z
+  val ay = dC.x * dC.z
+  val az = dC.x * dC.y
+  val bx = Complex(
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.xm._1, actP * skSActP(st.xm) * st.xm._1._2._2._2._2.x) * cutFaceGeomFactor(ax, cutFaceDist(st.xm._2.x, dC.x), dxRef),
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.xp._1, actP * skSActP(st.xp) * openC.x) * cutFaceGeomFactor(ax, cutFaceDist(dC.x, st.xp._2.x), dxRef),
+  )
+  val by = Complex(
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.ym._1, actP * skSActP(st.ym) * st.ym._1._2._2._2._2.y) * cutFaceGeomFactor(ay, cutFaceDist(st.ym._2.y, dC.y), dxRef),
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.yp._1, actP * skSActP(st.yp) * openC.y) * cutFaceGeomFactor(ay, cutFaceDist(dC.y, st.yp._2.y), dxRef),
+  )
+  val bz = Complex(
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.zm._1, actP * skSActP(st.zm) * st.zm._1._2._2._2._2.z) * cutFaceGeomFactor(az, cutFaceDist(st.zm._2.z, dC.z), dxRef),
+    sk4FaceBeta(alphaC, rhoC, invRhoC, st.zp._1, actP * skSActP(st.zp) * openC.z) * cutFaceGeomFactor(az, cutFaceDist(dC.z, st.zp._2.z), dxRef),
+  )
+  val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+  val ac: F32 = select(bc > -1.125 && c._1._2.re > -0.45 * cutCellMinWidth(dC) && bFaceSum > 0.0, 1.0, 0.0)
+  val wIn = 0.5 * spInOf(bc)
+  val wOut = 0.5 * spOutOf(bc)
+  val w = wIn + wOut
+  val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
+  val rWav = if (ac > 0.5 && wIn > 0.0) dEx * stokesWavePrgh(c._2._1, cfg, sea, bc.min(1.0)) else 0.0
+  (ac, (bx, by, bz), (dEx, rWav))
+}
+
 kernel def sk4_stretched_prgh_mg[N, N1, N2, N3, N4](
   grid: Buf[SkSCell, N],
   dims: (I32, I32, I32),
@@ -2933,36 +2957,7 @@ kernel def sk4_stretched_prgh_mg[N, N1, N2, N3, N4](
   val dxRef = cfg._1._1._1.im
   val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra, rhsWave) = grid.stencil6(dims, Halo.Periodic).map { st =>
-    val c = st.c._1
-    val dC = st.c._2
-    val bc = c._1._1._2
-    val alphaC = c._1._1._1.re
-    val rhoC = rhoOf(alphaC)
-    val invRhoC = 1.0 / rhoC
-    val actP = skSActP(st.c)
-    val openC = c._2._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val bx = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xm._1, actP * skSActP(st.xm) * st.xm._1._2._2._2._2.x) * cutFaceGeomFactor(ax, cutFaceDist(st.xm._2.x, dC.x), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xp._1, actP * skSActP(st.xp) * openC.x) * cutFaceGeomFactor(ax, cutFaceDist(dC.x, st.xp._2.x), dxRef),
-    )
-    val by = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.ym._1, actP * skSActP(st.ym) * st.ym._1._2._2._2._2.y) * cutFaceGeomFactor(ay, cutFaceDist(st.ym._2.y, dC.y), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.yp._1, actP * skSActP(st.yp) * openC.y) * cutFaceGeomFactor(ay, cutFaceDist(dC.y, st.yp._2.y), dxRef),
-    )
-    val bz = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zm._1, actP * skSActP(st.zm) * st.zm._1._2._2._2._2.z) * cutFaceGeomFactor(az, cutFaceDist(st.zm._2.z, dC.z), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zp._1, actP * skSActP(st.zp) * openC.z) * cutFaceGeomFactor(az, cutFaceDist(dC.z, st.zp._2.z), dxRef),
-    )
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(bc > -1.125 && c._1._2.re > -0.45 * cutCellMinWidth(dC) && bFaceSum > 0.0, 1.0, 0.0)
-    val wIn = 0.5 * spInOf(bc)
-    val wOut = 0.5 * spOutOf(bc)
-    val w = wIn + wOut
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
-    val rWav = if (ac > 0.5 && wIn > 0.0) dEx * stokesWavePrgh(c._2._1, cfg, sea, bc.min(1.0)) else 0.0
+    val (ac, (bx, by, bz), (dEx, rWav)) = sk4StretchedPrghSystemCell(st, dxRef, omegaEff, 0.0, cfg, sea)
     (ac, bx, by, bz, dEx, rWav)
   }.toBufs
   val (b0, p0) = View.map(grid, active, rhsWave) { (sc, ac, rw) =>
@@ -2986,46 +2981,15 @@ kernel def sk4_stretched_prgh_poisson_pcg[N](
   val dxRef = cfg._1._1._1.im
   val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
   val (active, betaX, betaY, betaZ, diagExtra, rhsWave) = grid.stencil6(dims, Halo.Periodic).map { st =>
-    val c = st.c._1
-    val dC = st.c._2
-    val bc = c._1._1._2
-    val alphaC = c._1._1._1.re
-    val rhoC = rhoOf(alphaC)
-    val invRhoC = 1.0 / rhoC
-    val actP = skSActP(st.c)
-    val openC = c._2._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val bx = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xm._1, actP * skSActP(st.xm) * st.xm._1._2._2._2._2.x) * cutFaceGeomFactor(ax, cutFaceDist(st.xm._2.x, dC.x), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xp._1, actP * skSActP(st.xp) * openC.x) * cutFaceGeomFactor(ax, cutFaceDist(dC.x, st.xp._2.x), dxRef),
-    )
-    val by = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.ym._1, actP * skSActP(st.ym) * st.ym._1._2._2._2._2.y) * cutFaceGeomFactor(ay, cutFaceDist(st.ym._2.y, dC.y), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.yp._1, actP * skSActP(st.yp) * openC.y) * cutFaceGeomFactor(ay, cutFaceDist(dC.y, st.yp._2.y), dxRef),
-    )
-    val bz = Complex(
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zm._1, actP * skSActP(st.zm) * st.zm._1._2._2._2._2.z) * cutFaceGeomFactor(az, cutFaceDist(st.zm._2.z, dC.z), dxRef),
-      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zp._1, actP * skSActP(st.zp) * openC.z) * cutFaceGeomFactor(az, cutFaceDist(dC.z, st.zp._2.z), dxRef),
-    )
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(bc > -1.125 && c._1._2.re > -0.45 * cutCellMinWidth(dC) && bFaceSum > 0.0, 1.0, 0.0)
-    val wIn = 0.5 * spInOf(bc)
-    val wOut = 0.5 * spOutOf(bc)
-    val w = wIn + wOut
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
-    val rWav = if (ac > 0.5 && wIn > 0.0) dEx * stokesWavePrgh(c._2._1, cfg, sea, bc.min(1.0)) else 0.0
+    val (ac, (bx, by, bz), (dEx, rWav)) = sk4StretchedPrghSystemCell(st, dxRef, omegaEff, epsReg, cfg, sea)
     (ac, bx, by, bz, dEx, rWav)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (rhsRaw, pInit) = View.map(grid, rhsWave) { (sc, rw) =>
     val c = sc._1
     (-c._2._2._2._1.z + rw, c._2._2._2._1.x)
   }.toBufs
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (sc, pNext) =>
     val c = sc._1
     ((c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, c._2._2._2._1.x, c._2._2._2._1.z), c._2._2._2._2)))), sc._2)

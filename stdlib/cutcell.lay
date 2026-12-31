@@ -16,9 +16,6 @@ val BcDirichletInlet: I32 = 4
 // Per-cell BC mask conversions from discrete `bcTag: I32` (non-differentiable topology flags).
 def cutIsFluidDom[T: Float](tag: I32): T = select(tag == BcFluid || tag == BcOpenOutlet || tag == BcDirichletInlet, 1.0, 0.0)
 def cutNotWall[T: Float](tag: I32): T = select(tag == BcWall, 0.0, 1.0)
-def cutIsAtmosphere[T: Float](tag: I32): T = select(tag == BcAtmosphere, 1.0, 0.0)
-def cutIsOpenOutlet[T: Float](tag: I32): T = select(tag == BcOpenOutlet, 1.0, 0.0)
-def cutIsDirichletInlet[T: Float](tag: I32): T = select(tag == BcDirichletInlet, 1.0, 0.0)
 
 // C^2-smooth split of signed relaxation strength `spongeW in [-1, 1]` into quintic smoothstep weights:
 //   - `wWave = smooth5(spongeW)` (incident wave-maker relaxation, active for `spongeW > 0`)
@@ -63,46 +60,6 @@ def cutFaceApertures[T: Float, N](
   cutFaceAperturesView(chi, mask, dims).toBufs
 }
 
-// Fused 2-dispatch cut-cell geometry prep for FSI steps (static setup or per-step 6-DOF):
-//   - Pass 1 (4-tuple `.toBufs`): `(apX, apY, apZ, gradChi)` from `(chi, fm)` `Halo.Zero` `stencil6`,
-//   - Pass 2 (5-tuple `.toBufs`): `(apPX, apPY, apPZ, brinkDenom, inFluxW)` from `(chi, nw, inMask)`.
-// Collapses 11 per-axis/scalar dispatches (`ap`, `apP`, `gradChiX/Y/Z`, `brinkDenom`, `inFluxW`) into 2.
-def cutGeomStepPrep[T: Float, N](
-  chi:        Buf[T, N],
-  fm:         Buf[T, N],
-  nw:         Buf[T, N],
-  inMask:     Buf[T, N],
-  dims:       (I32, I32, I32),
-  inv2Dx:     T,
-  dt:         T,
-  gammaBrink: T,
-  uInf:       T,
-): (CutFace3[T, N], (CutFace3[T, N], (Buf[Vec3[T], N], (Buf[T, N], Buf[T, N])))) = {
-  val cSt = chi.stencil6(dims, Halo.Zero)
-  val (apX, apY, apZ, gradChi) = View.map(cSt, fm.stencil6(dims, Halo.Zero)) { (c, f) =>
-    val ax = Complex(f.c * f.xm * (1.0 - 0.5 * (c.c + c.xm)), f.c * f.xp * (1.0 - 0.5 * (c.c + c.xp)))
-    val ay = Complex(f.c * f.ym * (1.0 - 0.5 * (c.c + c.ym)), f.c * f.yp * (1.0 - 0.5 * (c.c + c.yp)))
-    val az = Complex(f.c * f.zm * (1.0 - 0.5 * (c.c + c.zm)), f.c * f.zp * (1.0 - 0.5 * (c.c + c.zp)))
-    val gChi = Vec3(
-      f.c * inv2Dx * (f.xp * (c.xp - c.c) + f.xm * (c.c - c.xm)),
-      f.c * inv2Dx * (f.yp * (c.yp - c.c) + f.ym * (c.c - c.ym)),
-      f.c * inv2Dx * (f.zp * (c.zp - c.c) + f.zm * (c.c - c.zm)),
-    )
-    (ax, ay, az, gChi)
-  }.toBufs
-
-  val (apPX, apPY, apPZ, brinkDenom, inFluxW) = View.map(cSt, nw.stencil6(dims, Halo.Zero), inMask) { (c, n, im) =>
-    val apx = Complex(n.c * n.xm * (1.0 - 0.5 * (c.c + c.xm)), n.c * n.xp * (1.0 - 0.5 * (c.c + c.xp)))
-    val apy = Complex(n.c * n.ym * (1.0 - 0.5 * (c.c + c.ym)), n.c * n.yp * (1.0 - 0.5 * (c.c + c.yp)))
-    val apz = Complex(n.c * n.zm * (1.0 - 0.5 * (c.c + c.zm)), n.c * n.zp * (1.0 - 0.5 * (c.c + c.zp)))
-    val den = 1.0 + dt * gammaBrink * (2.0 * c.c - 1.0).smooth5
-    val ifw = im * (1.0 - n.xm) * (1.0 - c.c) * uInf
-    (apx, apy, apz, den, ifw)
-  }.toBufs
-
-  ((apX, apY, apZ), ((apPX, apPY, apPZ), (gradChi, (brinkDenom, inFluxW))))
-}
-
 // Boundary-aware pressure-gradient normalization (`1.0` in interior, `2.0` when one side is a sealed wall)
 // so hydrostatic balance holds to machine precision without dividing by cut-cell `chi`.
 def cutGradScaleView[T: Float, N](
@@ -116,13 +73,6 @@ def cutGradScaleView[T: Float, N](
       2.0 / (n.c * (n.zm + n.zp)).max(1.0),
     )
   }
-}
-
-def cutGradScale[T: Float, N](
-  nw:   Buf[T, N],
-  dims: (I32, I32, I32),
-): Buf[Vec3[T], N] = {
-  cutGradScaleView(nw, dims).toBuf
 }
 
 // 3D cut-cell face-aperture Laplacian `div(a_f * grad(f))` from precomputed face apertures `ap`.
@@ -140,15 +90,6 @@ def cutLapFromApView[T: Float, N](
         + az.im * (fs.zp - fs.c) - az.re * (fs.c - fs.zm)
     )
   }
-}
-
-def cutLapFromAp[T: Float, N](
-  f:      Buf[T, N],
-  ap:     CutFace3[T, N],
-  dims:   (I32, I32, I32),
-  invDx2: T,
-): Buf[T, N] = {
-  cutLapFromApView(f, ap, dims, invDx2).toBuf
 }
 
 // 3D cut-cell smooth-upwind non-conservative advection `(u · grad) q` directly over `vel` (no face-velocity buffers).
@@ -170,19 +111,9 @@ def cutAdvectUpwindView[T: Float, N](
   }
 }
 
-def cutAdvectUpwind[T: Float, N](
-  q:     Buf[T, N],
-  vel:   Buf[Vec3[T], N],
-  ap:    CutFace3[T, N],
-  dims:  (I32, I32, I32),
-  invDx: T,
-): Buf[T, N] = {
-  cutAdvectUpwindView(q, vel, ap, dims, invDx).toBuf
-}
-
 // Boundary-aware C-infinity smoothed cell-centered VOF interface normal:
 // `nHat = grad_ap(alpha) / sqrt(|grad_ap(alpha)|^2 + epsN^2)`, with `epsN = 1e-4 * invDx`.
-// Uses cut-cell face apertures `ap` and fluid-domain gradient normalization `gScaleFm = cutGradScale(fm, dims)`
+// Uses cut-cell face apertures `ap` and fluid-domain gradient normalization `gScaleFm = cutGradScaleView(fm, dims)`
 // so solid walls, atmosphere boundaries, and immersed hull cut cells do not create spurious normals.
 def cutVofNormal[T: Float, N](
   alpha:    Buf[T, N],
@@ -200,35 +131,6 @@ def cutVofNormal[T: Float, N](
     val invMag = (gx * gx + gy * gy + gz * gz + epsN2).rsqrt
     Vec3(gx * invMag, gy * invMag, gz * invMag)
   }.toBuf
-}
-
-// Conservative C-infinity smooth donor-acceptor Weller / Olsson-Kreiss VOF compressive face flux
-// across face `(L -> R)`:
-// `F_c = cAlphaSmooth * (v_c^+ * p_+(aL) * p_+(1 - aR) + v_c^- * p_+(aR) * p_+(1 - aL))`,
-// where `v_c = |u_f|_smooth * 0.5 * (nL + nR)`, `u_f = 0.5 * (uL + uR)`, and `p_+ = cutPosSmooth`.
-// Strictly symmetric on `(L, R)` for exact discrete volume conservation, C-infinity everywhere
-// (no kinks at `alpha = 0, 1`, `u = 0`, or `cAlphaSmooth = 0`), vanishes on sharp 1-cell interfaces
-// and uniform fields, guarantees `[0, 1]` boundedness under CFL, and equals exact `0.0` when `cAlphaSmooth == 0.0`.
-def cutVofCompressFaceFlux[T: Float](
-  aL:           T,
-  aR:           T,
-  uL:           Vec3[T],
-  uR:           Vec3[T],
-  nL:           T,
-  nR:           T,
-  cAlphaSmooth: T,
-): T = {
-  val ufx = 0.5 * (uL.x + uR.x)
-  val ufy = 0.5 * (uL.y + uR.y)
-  val ufz = 0.5 * (uL.z + uR.z)
-  val uMag = (ufx * ufx + ufy * ufy + ufz * ufz + 1.0e-12).sqrt
-  val vc = uMag * 0.5 * (nL + nR)
-  val vcMag = (vc * vc + 1.0e-12).sqrt
-  val vcPos = 0.5 * (vc + vcMag)
-  val vcNeg = 0.5 * (vc - vcMag)
-  val fPos = cutPosSmooth(aL) * cutPosSmooth(1.0 - aR)
-  val fNeg = cutPosSmooth(aR) * cutPosSmooth(1.0 - aL)
-  cAlphaSmooth * (vcPos * fPos + vcNeg * fNeg)
 }
 
 // Unit-`cAlphaSmooth` compressive face flux reusing precomputed `cutPosSmooth(a)` and `cutPosSmooth(1 - a)`
@@ -307,68 +209,6 @@ def cutVofStepView[T: Float, N](
   }
 }
 
-// Fused 3D cut-cell nonlinear momentum predictor view: `u + dt * (-(u · grad) u + nu * div(ap * grad(u)))`.
-// Reads `vel.stencil6(dims, Halo.Zero)` once and shares the 6 smooth-upwind face weights across all three
-// velocity components (eliminating `ux/uy/uz`, `faceU`, `advUx/y/z`, and `lapUx/y/z` buffers and cutting
-// upwind `sqrt` calls 3x). Returns a zero-DRAM `View` so callers fuse Brinkman + sponge + inlet BCs in 1 dispatch.
-def cutMomPredictView[T: Float, N](
-  vel:    Buf[Vec3[T], N],
-  ap:     CutFace3[T, N],
-  dims:   (I32, I32, I32),
-  invDx:  T,
-  invDx2: T,
-  dt:     T,
-  nu:     T,
-): View[Vec3[T], N] = {
-  View.map(vel.stencil6(dims, Halo.Zero), ap._1, ap._2, ap._3) { (u, ax, ay, az) =>
-    val ui = u.c
-    val wxm = ax.re * cutPosSmooth(0.5 * (ui.x + u.xm.x))
-    val wxp = ax.im * cutNegSmooth(0.5 * (ui.x + u.xp.x))
-    val wym = ay.re * cutPosSmooth(0.5 * (ui.y + u.ym.y))
-    val wyp = ay.im * cutNegSmooth(0.5 * (ui.y + u.yp.y))
-    val wzm = az.re * cutPosSmooth(0.5 * (ui.z + u.zm.z))
-    val wzp = az.im * cutNegSmooth(0.5 * (ui.z + u.zp.z))
-
-    val advX = invDx * (
-      wxm * (ui.x - u.xm.x) + wxp * (u.xp.x - ui.x)
-        + wym * (ui.x - u.ym.x) + wyp * (u.yp.x - ui.x)
-        + wzm * (ui.x - u.zm.x) + wzp * (u.zp.x - ui.x)
-    )
-    val advY = invDx * (
-      wxm * (ui.y - u.xm.y) + wxp * (u.xp.y - ui.y)
-        + wym * (ui.y - u.ym.y) + wyp * (u.yp.y - ui.y)
-        + wzm * (ui.y - u.zm.y) + wzp * (u.zp.y - ui.y)
-    )
-    val advZ = invDx * (
-      wxm * (ui.z - u.xm.z) + wxp * (u.xp.z - ui.z)
-        + wym * (ui.z - u.ym.z) + wyp * (u.yp.z - ui.z)
-        + wzm * (ui.z - u.zm.z) + wzp * (u.zp.z - ui.z)
-    )
-
-    val lapX = invDx2 * (
-      ax.im * (u.xp.x - ui.x) - ax.re * (ui.x - u.xm.x)
-        + ay.im * (u.yp.x - ui.x) - ay.re * (ui.x - u.ym.x)
-        + az.im * (u.zp.x - ui.x) - az.re * (ui.x - u.zm.x)
-    )
-    val lapY = invDx2 * (
-      ax.im * (u.xp.y - ui.y) - ax.re * (ui.y - u.xm.y)
-        + ay.im * (u.yp.y - ui.y) - ay.re * (ui.y - u.ym.y)
-        + az.im * (u.zp.y - ui.y) - az.re * (ui.y - u.zm.y)
-    )
-    val lapZ = invDx2 * (
-      ax.im * (u.xp.z - ui.z) - ax.re * (ui.z - u.xm.z)
-        + ay.im * (u.yp.z - ui.z) - ay.re * (ui.z - u.ym.z)
-        + az.im * (u.zp.z - ui.z) - az.re * (ui.z - u.zm.z)
-    )
-
-    Vec3(
-      ui.x + dt * (-advX + nu * lapX),
-      ui.y + dt * (-advY + nu * lapY),
-      ui.z + dt * (-advZ + nu * lapZ),
-    )
-  }
-}
-
 // Symmetric variable-density face mobilities `betaX/Y/Z` across all three axes in 1 `.toBufs` dispatch:
 // `beta_{ij} = apP_{ij} * 2 / (rhoEff_i + rhoEff_j)` with fluid-side density on open fluid-atmosphere faces
 // (`fm_j == 0 => use rhoEff_i`). Reads `fm.stencil6(dims, Halo.Zero)` directly.
@@ -425,64 +265,6 @@ def cutFaceBuoyancy[T: Float, N](
   }.toBufs
 }
 
-// Piezometric `p_rgh` pressure-Poisson RHS with moving-hull piston face fluxes in 1 dispatch:
-// `rhs = -pFree / dt * div(a_f * u*_f + a_hull_f * u_b,f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`,
-// where `a_hull_f = nw_i * nw_j - a_f` is the solid-body face fraction on non-wall faces (zero on fixed
-// tank walls and open fluid faces) and `u_b,f = 0.5 * (u_b,i + u_b,j)` is the rigid-body face velocity.
-// Reads `Halo.Zero` `stencil6` directly on `velStar`, `velBody`, `fm`, and `nw` (zero intermediate buffers).
-def cutPrghRhsMoving[T: Float, N](
-  velStar: Buf[Vec3[T], N],
-  velBody: Buf[Vec3[T], N],
-  pFree:   Buf[T, N],
-  nw:      Buf[T, N],
-  inFluxW: Buf[T, N],
-  apP:     CutFace3[T, N],
-  beta:    CutFace3[T, N],
-  buoy:    CutFace3[T, N],
-  fm:      Buf[T, N],
-  dims:    (I32, I32, I32),
-  invDx:   T,
-  dt:      T,
-): Buf[T, N] = {
-  val invDt = 1.0 / dt
-  val dtOverDx = dt * invDx
-  View.map(
-    velStar.stencil6(dims, Halo.Zero),
-    velBody.stencil6(dims, Halo.Zero),
-    fm.stencil6(dims, Halo.Zero),
-    nw.stencil6(dims, Halo.Zero),
-    pFree,
-    inFluxW,
-    apP._1,
-    apP._2,
-    apP._3,
-    beta._1,
-    beta._2,
-    beta._3,
-    buoy._1,
-    buoy._2,
-    buoy._3,
-  ) { (u, b, f, n, pf, ifw, ax, ay, az, bx, by, bz, qx, qy, qz) =>
-    val ui = u.c
-    val ubi = b.c
-    val nwi = n.c
-    val hxE = nwi * n.xp - ax.im
-    val hxW = nwi * n.xm - ax.re
-    val hyN = nwi * n.yp - ay.im
-    val hyS = nwi * n.ym - ay.re
-    val hzT = nwi * n.zp - az.im
-    val hzB = nwi * n.zm - az.re
-    val flxE = ax.im * (ui.x + 0.5 * f.xp * (u.xp.x - ui.x)) + hxE * (0.5 * (ubi.x + b.xp.x)) + dtOverDx * bx.im * qx.im
-    val flxW = ax.re * (ui.x + 0.5 * f.xm * (u.xm.x - ui.x)) + hxW * (0.5 * (b.xm.x + ubi.x)) + dtOverDx * bx.re * qx.re + ifw
-    val flyN = ay.im * (ui.y + 0.5 * f.yp * (u.yp.y - ui.y)) + hyN * (0.5 * (ubi.y + b.yp.y)) + dtOverDx * by.im * qy.im
-    val flyS = ay.re * (ui.y + 0.5 * f.ym * (u.ym.y - ui.y)) + hyS * (0.5 * (b.ym.y + ubi.y)) + dtOverDx * by.re * qy.re
-    val flzT = az.im * (ui.z + 0.5 * f.zp * (u.zp.z - ui.z)) + hzT * (0.5 * (ubi.z + b.zp.z)) + dtOverDx * bz.im * qz.im
-    val flzB = az.re * (ui.z + 0.5 * f.zm * (u.zm.z - ui.z)) + hzB * (0.5 * (b.zm.z + ubi.z)) + dtOverDx * bz.re * qz.re
-    val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
-    pf * (-invDt * divUs)
-  }.toBuf
-}
-
 // Piezometric `p_rgh` pressure-Poisson RHS:
 // `rhs = -pFree / dt * div(a_f * u*_f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`.
 // Reads `Halo.Zero` `stencil6` directly on `velStar` and `fm` (zero intermediate buffers).
@@ -525,21 +307,6 @@ def cutPrghRhsView[T: Float, N](
     val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
     pf * (-invDt * divUs)
   }
-}
-
-def cutPrghRhs[T: Float, N](
-  velStar: Buf[Vec3[T], N],
-  pFree:   Buf[T, N],
-  inFluxW: Buf[T, N],
-  apP:     CutFace3[T, N],
-  beta:    CutFace3[T, N],
-  buoy:    CutFace3[T, N],
-  fm:      Buf[T, N],
-  dims:    (I32, I32, I32),
-  invDx:   T,
-  dt:      T,
-): Buf[T, N] = {
-  cutPrghRhsView(velStar, pFree, inFluxW, apP, beta, buoy, fm, dims, invDx, dt).toBuf
 }
 
 // Strictly symmetric positive-definite (SPD) variable-density cut-cell pressure-Poisson operator
@@ -590,36 +357,6 @@ def cutPoissonDiagView[T: Float, N](
     val dFree = invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg
     pf * dFree + (1.0 - pf) * dPin
   }
-}
-
-def cutPoissonDiag[T: Float, N](
-  pFree:    Buf[T, N],
-  beta:     CutFace3[T, N],
-  invDx2:   T,
-  sigmaReg: T,
-  dPin:     T,
-): Buf[T, N] = {
-  cutPoissonDiagView(pFree, beta, invDx2, sigmaReg, dPin).toBuf
-}
-
-// Periodic-halo SPD variable-density Poisson operator `A(v)` for packed forward solvers (`interFoam` / `seakeeping`).
-// Matches `if4_prgh_poisson` / `sk4_prgh_poisson` (`(bTot + diagExtra) * p - sum(beta_f * p_nbr) = -rhs + rhsSp` on active fluid cells).
-def cutPoissonApplyPeriodic[T: Float, N](
-  v:         Buf[T, N],
-  active:    Buf[T, N],
-  beta:      CutFace3[T, N],
-  diagExtra: Buf[T, N],
-  dims:      (I32, I32, I32),
-  epsReg:    T,
-  dPin:      T,
-): Buf[T, N] = {
-  val vm = View.map(v, active) { (vi, ac) => vi * ac }
-  View.map(v, active, diagExtra, vm.stencil6(dims, Halo.Periodic), beta._1, beta._2, beta._3) { (vi, ac, dEx, vmSt, bx, by, bz) =>
-    val vmi = vmSt.c
-    val bSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg + dEx
-    val avAct = bSum * vmi - (bx.re * vmSt.xm + bx.im * vmSt.xp + by.re * vmSt.ym + by.im * vmSt.yp + bz.re * vmSt.zm + bz.im * vmSt.zp)
-    ac * avAct + (1.0 - ac) * (dPin * vi)
-  }.toBuf
 }
 
 // Detects pure-Neumann closed domains (zero external Dirichlet/sponge coupling) and pins the first
@@ -685,38 +422,7 @@ def cutPinClosedDomainPeriodic[T: Float, N](
 //   `._2._2`: `Buf[Vec3[T], N]` packing `(invDiag, diagExtra, active)` per cell
 type CutMgLevel[T: Float, N] = ((I32, I32, I32), (CutFace3[T, N], Buf[Vec3[T], N]))
 
-// Builds fine level `L0` for `Halo.Zero` (`cutPoissonApply`) in 1 fused 4-tuple `.toBufs` dispatch.
-def cutMgBuildLevel0Zero[T: Float, N](
-  pFree:    Buf[T, N],
-  beta:     CutFace3[T, N],
-  dims:     (I32, I32, I32),
-  invDx2:   T,
-  sigmaReg: T,
-  dPin:     T,
-): CutMgLevel[T, N] = {
-  val (cX, cY, cZ, diagInfo) = View.map(
-    pFree.stencil6(dims, Halo.Zero),
-    beta._1,
-    beta._2,
-    beta._3,
-  ) { (a, bx, by, bz) =>
-    val ac = a.c
-    val cx = Complex(invDx2 * bx.re * ac * a.xm, invDx2 * bx.im * ac * a.xp)
-    val cy = Complex(invDx2 * by.re * ac * a.ym, invDx2 * by.im * ac * a.yp)
-    val cz = Complex(invDx2 * bz.re * ac * a.zm, invDx2 * bz.im * ac * a.zp)
-    val dexAct = invDx2 * (
-      bx.re * (1.0 - a.xm) + bx.im * (1.0 - a.xp)
-        + by.re * (1.0 - a.ym) + by.im * (1.0 - a.yp)
-        + bz.re * (1.0 - a.zm) + bz.im * (1.0 - a.zp)
-    ) + sigmaReg
-    val dex = ac * dexAct + (1.0 - ac) * dPin
-    val diag = ac * (invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg) + (1.0 - ac) * dPin
-    (cx, cy, cz, Vec3(1.0 / diag, dex, ac))
-  }.toBufs
-  (dims, ((cX, cY, cZ), diagInfo))
-}
-
-// Builds fine level `L0` for `Halo.Periodic` (`cutPoissonApplyPeriodic`) in 1 fused 4-tuple `.toBufs` dispatch.
+// Builds fine level `L0` for `Halo.Periodic` (`cutMgApplyLevel0Periodic`) in 1 fused 4-tuple `.toBufs` dispatch.
 def cutMgBuildLevel0Periodic[T: Float, N](
   active:    Buf[T, N],
   beta:      CutFace3[T, N],
@@ -746,23 +452,6 @@ def cutMgBuildLevel0Periodic[T: Float, N](
   (dims, ((cX, cY, cZ), diagInfo))
 }
 
-// Single-dispatch level-0 SPD Poisson matvec `A(v)` directly from prebuilt `CutMgLevel` (`Halo.Zero`).
-// Reuses pre-masked couplings `(cX, cY, cZ)` and `diagInfo.y` (`dex`) in difference form
-// `sum(c_f * (v_i - v_nbr)) + dex * v_i` (zero `vm` buffer, zero `pFree` reads, cancellation-free).
-def cutMgApplyLevel0Zero[T: Float, N](
-  lvl: CutMgLevel[T, N],
-  v:   Buf[T, N],
-): Buf[T, N] = {
-  val (dims, ((cX, cY, cZ), diagInfo)) = lvl
-  View.map(v.stencil6(dims, Halo.Zero), cX, cY, cZ, diagInfo) { (vs, bx, by, bz, di) =>
-    val vi = vs.c
-    bx.re * (vi - vs.xm) + bx.im * (vi - vs.xp)
-      + by.re * (vi - vs.ym) + by.im * (vi - vs.yp)
-      + bz.re * (vi - vs.zm) + bz.im * (vi - vs.zp)
-      + di.y * vi
-  }.toBuf
-}
-
 // Single-dispatch level-0 SPD Poisson matvec `A(v)` directly from prebuilt `CutMgLevel` (`Halo.Periodic`).
 def cutMgApplyLevel0Periodic[T: Float, N](
   lvl: CutMgLevel[T, N],
@@ -778,14 +467,14 @@ def cutMgApplyLevel0Periodic[T: Float, N](
   }.toBuf
 }
 
-// 2x2x2 coarsening of a `CutMgLevel` in 1 fused 4-tuple `.toBufs` dispatch with configurable exterior
-// face scale `faceScale` (`1.0` = Exact-Galerkin `P^T A P`, `0.5` = exact finite-volume `A_face / (2 dx_f)`
-// scaling that eliminates `2^L` smooth-mode over-stiffening while preserving bitwise face symmetry and
-// unconditional strict SPD of every symmetric V-cycle).
-def cutMgCoarsenScaled[T: Float, N](
-  lvl:       CutMgLevel[T, N],
-  faceScale: T,
-): CutMgLevel[T, N] = {
+// Unified 2x2x2 coarsening of a `CutMgLevel` (both full-`[N]` FV-scaled and right-sized `[NC]`
+// parity-encoded Exact-Galerkin hierarchies) in 1 fused 4-tuple `.toBufs` dispatch.
+def cutMgCoarsenCore[T: Float, NF, NC](
+  lvl:          CutMgLevel[T, NF],
+  faceScale:    T,
+  encodeParity: I32,
+  shapeC:       View[I32, NC],
+): CutMgLevel[T, NC] = {
   val (dims, ((cX, cY, cZ), diagInfo)) = lvl
   val nx = dims._1
   val ny = dims._2
@@ -800,9 +489,10 @@ def cutMgCoarsenScaled[T: Float, N](
   val oneT: T = 1.0
   val zeroC = Complex(zeroT, zeroT)
   val zeroV = Vec3(zeroT, zeroT, zeroT)
-  val inactV = Vec3(oneT, oneT, zeroT)
+  val inactV = if (encodeParity != 0) zeroV else Vec3(oneT, oneT, zeroT)
+  val invTol: T = if (encodeParity != 0) 1.0e-12 else zeroT
 
-  val (cX2, cY2, cZ2, diagInfo2) = (0 until N).map { idx =>
+  val (cX2, cY2, cZ2, diagInfo2) = View.map(0 until NC, shapeC) { (idx, _) =>
     if (idx < nc2) {
       val cx = idx / nyz2
       val rem = idx - cx * nyz2
@@ -839,14 +529,14 @@ def cutMgCoarsenScaled[T: Float, N](
       val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
       val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
 
-      val a000 = d000.z > 0.5
-      val a001 = d001.z > 0.5
-      val a010 = d010.z > 0.5
-      val a011 = d011.z > 0.5
-      val a100 = d100.z > 0.5
-      val a101 = d101.z > 0.5
-      val a110 = d110.z > 0.5
-      val a111 = d111.z > 0.5
+      val a000 = d000.z != zeroT
+      val a001 = d001.z != zeroT
+      val a010 = d010.z != zeroT
+      val a011 = d011.z != zeroT
+      val a100 = d100.z != zeroT
+      val a101 = d101.z != zeroT
+      val a110 = d110.z != zeroT
+      val a111 = d111.z != zeroT
 
       if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
         val bx = if (nx2 > 1) {
@@ -896,11 +586,20 @@ def cutMgCoarsenScaled[T: Float, N](
           zeroC
         }
 
-        val dexC = d000.y * d000.z + d001.y * d001.z + d010.y * d010.z + d011.y * d011.z +
-          d100.y * d100.z + d101.y * d101.z + d110.y * d110.z + d111.y * d111.z
+        val dexC =
+          (if (a000) d000.y else zeroT) + (if (a001) d001.y else zeroT) +
+          (if (a010) d010.y else zeroT) + (if (a011) d011.y else zeroT) +
+          (if (a100) d100.y else zeroT) + (if (a101) d101.y else zeroT) +
+          (if (a110) d110.y else zeroT) + (if (a111) d111.y else zeroT)
         val diagC = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
-        val invDC = if (diagC > zeroT) { oneT / diagC } else { zeroT }
-        (bx, by, bz, Vec3(invDC, dexC, oneT))
+        val invDC = if (diagC > invTol) { oneT / diagC } else { zeroT }
+        val actOut = if (encodeParity != 0) {
+          val s = cx + cy + cz
+          select((s - (s / 2) * 2) == 0, oneT, -oneT)
+        } else {
+          oneT
+        }
+        (bx, by, bz, Vec3(invDC, dexC, actOut))
       } else {
         (zeroC, zeroC, zeroC, inactV)
       }
@@ -912,20 +611,12 @@ def cutMgCoarsenScaled[T: Float, N](
   ((nx2, ny2, nz2), ((cX2, cY2, cZ2), diagInfo2))
 }
 
-// Exact Galerkin 2x2x2 coarsening `A_c = P^T A P` (`faceScale = 1.0`).
-def cutMgCoarsen[T: Float, N](
-  lvl: CutMgLevel[T, N],
-): CutMgLevel[T, N] = {
-  val oneT: T = 1.0
-  cutMgCoarsenScaled(lvl, oneT)
-}
-
 // Finite-volume 2x2x2 coarsening (`faceScale = 0.5`, exact `A_face / (2 dx_f)` scaling for deep V-cycles).
 def cutMgCoarsenFV[T: Float, N](
   lvl: CutMgLevel[T, N],
 ): CutMgLevel[T, N] = {
   val halfT: T = 0.5
-  cutMgCoarsenScaled(lvl, halfT)
+  cutMgCoarsenCore(lvl, halfT, 0, (0 until N).map { i => i })
 }
 
 // One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep on `lvl`.
@@ -1049,16 +740,15 @@ def cutMgRbInitRedBlack[T: Float, N](
   }.toBuf
 }
 
-// Fused fine residual + 2x2x2 box-sum restriction `r_c = R * (r - A_lvl(z))` in 1 dispatch
-// using Exact-Galerkin 2x2x2 interior-face cancellation: all 12 interior faces inside each coarse box
-// satisfy `c_{ij}(z_i - z_j) + c_{ji}(z_j - z_i) == 0` identically, leaving only the <= 8 diagonal/RHS
-// terms and <= 24 exterior box-boundary faces (0 div/mod octant loop, cancellation-free difference form).
-def cutMgResidualRestrict[T: Float, N](
-  lvl:      CutMgLevel[T, N],
-  r:        Buf[T, N],
-  z:        Buf[T, N],
+// Unified fused fine residual + 2x2x2 box-sum restriction `r_c = R * (r - A_lvl(z))` in 1 dispatch
+// using Exact-Galerkin 2x2x2 interior-face cancellation (works for both full-`[N]` and right-sized `[NC]`).
+def cutMgResidualRestrictCore[T: Float, NF, NC](
+  lvl:      CutMgLevel[T, NF],
+  r:        Buf[T, NF],
+  z:        Buf[T, NF],
   periodic: I32,
-): Buf[T, N] = {
+  shapeC:   View[I32, NC],
+): Buf[T, NC] = {
   val (dims, ((cX, cY, cZ), diagInfo)) = lvl
   val nx = dims._1
   val ny = dims._2
@@ -1074,7 +764,7 @@ def cutMgResidualRestrict[T: Float, N](
   val lastZ = nz - 1
   val zeroT: T = 0.0
   val zeroV = Vec3(zeroT, zeroT, zeroT)
-  (0 until N).map { idx =>
+  View.map(0 until NC, shapeC) { (idx, _) =>
     if (idx < nc2) {
       val cx = idx / nyz2
       val rem = idx - cx * nyz2
@@ -1111,14 +801,14 @@ def cutMgResidualRestrict[T: Float, N](
       val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
       val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
 
-      val a000 = d000.z > 0.5
-      val a001 = d001.z > 0.5
-      val a010 = d010.z > 0.5
-      val a011 = d011.z > 0.5
-      val a100 = d100.z > 0.5
-      val a101 = d101.z > 0.5
-      val a110 = d110.z > 0.5
-      val a111 = d111.z > 0.5
+      val a000 = d000.z != zeroT
+      val a001 = d001.z != zeroT
+      val a010 = d010.z != zeroT
+      val a011 = d011.z != zeroT
+      val a100 = d100.z != zeroT
+      val a101 = d101.z != zeroT
+      val a110 = d110.z != zeroT
+      val a111 = d111.z != zeroT
 
       if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
         val z000 = if (a000) z(i000) else zeroT
@@ -1242,6 +932,15 @@ def cutMgResidualRestrict[T: Float, N](
       zeroT
     }
   }.toBuf
+}
+
+def cutMgResidualRestrict[T: Float, N](
+  lvl:      CutMgLevel[T, N],
+  r:        Buf[T, N],
+  z:        Buf[T, N],
+  periodic: I32,
+): Buf[T, N] = {
+  cutMgResidualRestrictCore(lvl, r, z, periodic, (0 until N).map { i => i })
 }
 
 // Fused active-masked piecewise-constant prolongation (`z + P * e_c`) + post-smooth Black half-sweep
@@ -1348,32 +1047,6 @@ def cutMgCoarseSolve2[T: Float, N](
   cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, z1, r, periodic, 1), r, periodic, 0)
 }
 
-// Symmetric coarsest-grid RB-GS solve: `Red(from 0) -> (Black -> Red)^4` (4 full symmetric sweeps, 8 dispatches).
-def cutMgCoarseSolve4[T: Float, N](
-  lvl:      CutMgLevel[T, N],
-  r:        Buf[T, N],
-  periodic: I32,
-): Buf[T, N] = {
-  val z0 = cutMgRbInitRedBlack(lvl, r, periodic)
-  val z3 = Solver.loop(z0, 3) { (zCur, _) =>
-    cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, zCur, r, periodic, 0), r, periodic, 1)
-  }
-  cutMgRbHalfSweep(lvl, z3, r, periodic, 0)
-}
-
-// Symmetric coarsest-grid RB-GS solve: `Red(from 0) -> (Black -> Red)^6` (6 full symmetric sweeps, 12 dispatches).
-def cutMgCoarseSolve6[T: Float, N](
-  lvl:      CutMgLevel[T, N],
-  r:        Buf[T, N],
-  periodic: I32,
-): Buf[T, N] = {
-  val z0 = cutMgRbInitRedBlack(lvl, r, periodic)
-  val z5 = Solver.loop(z0, 5) { (zCur, _) =>
-    cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, zCur, r, periodic, 0), r, periodic, 1)
-  }
-  cutMgRbHalfSweep(lvl, z5, r, periodic, 0)
-}
-
 // Symmetric `nu = 2` RB-GS pre-smooth from zero: `InitRB(R->B) -> R -> B` (3 dispatches).
 def cutMgPreSmooth2[T: Float, N](
   lvl:      CutMgLevel[T, N],
@@ -1394,75 +1067,6 @@ def cutMgPostSmooth2[T: Float, N](
 ): Buf[T, N] = {
   val e1 = cutMgRbHalfSweep(lvl, cutMgProlongRbBlack(lvl, z, ec, r, periodic), r, periodic, 0)
   cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, e1, r, periodic, 1), r, periodic, 0)
-}
-
-// Strictly symmetric SPD 3-level Exact-Galerkin Geometric Multigrid V-Cycle preconditioner (`L0 -> L1 -> L2 -> L1 -> L0`).
-// Fused sweeps (`InitRedBlack`, `ResidualRestrict`, `ProlongRbBlack`) execute in 12 dispatches/iter (down from 19,
-// or 9 dispatches/iter when L2 is 1x1x1) while preserving machine-precision SPD symmetry for `Solver.pcg`.
-def cutMgVcycle3[T: Float, N](
-  l0:       CutMgLevel[T, N],
-  l1:       CutMgLevel[T, N],
-  l2:       CutMgLevel[T, N],
-  r0:       Buf[T, N],
-  periodic: I32,
-): Buf[T, N] = {
-  // Level 0 pre-smooth (R -> B) & fused residual+restrict to L1
-  val z0a = cutMgRbInitRedBlack(l0, r0, periodic)
-  val r1 = cutMgResidualRestrict(l0, r0, z0a, periodic)
-  // Level 1 pre-smooth (R -> B) & fused residual+restrict to L2
-  val z1a = cutMgRbInitRedBlack(l1, r1, periodic)
-  val r2 = cutMgResidualRestrict(l1, r1, z1a, periodic)
-  // Level 2 coarsest symmetric RB-GS solve (exact 1-dispatch diagonal solve when L2 is 1x1x1)
-  val (d2, _) = l2
-  val nc2 = d2._1 * d2._2 * d2._3
-  val e2 = if (nc2 <= 1) {
-    cutMgRbInitRedBlack(l2, r2, periodic)
-  } else {
-    cutMgCoarseSolve2(l2, r2, periodic)
-  }
-  // Level 1 fused prolong+Black -> Red post-smooth
-  val e1 = cutMgRbHalfSweep(l1, cutMgProlongRbBlack(l1, z1a, e2, r1, periodic), r1, periodic, 0)
-  // Level 0 fused prolong+Black -> Red post-smooth
-  cutMgRbHalfSweep(l0, cutMgProlongRbBlack(l0, z0a, e1, r0, periodic), r0, periodic, 0)
-}
-
-// Strictly symmetric SPD 4-level Exact-Galerkin Geometric Multigrid V-Cycle preconditioner (`L0 -> L1 -> L2 -> L3 -> L2 -> L1 -> L0`).
-// Fused sweeps execute in 20 dispatches/iter (13 when L3 is 1x1x1, 9 when L2 is 1x1x1) with exact SPD symmetry.
-def cutMgVcycle4[T: Float, N](
-  l0:       CutMgLevel[T, N],
-  l1:       CutMgLevel[T, N],
-  l2:       CutMgLevel[T, N],
-  l3:       CutMgLevel[T, N],
-  r0:       Buf[T, N],
-  periodic: I32,
-): Buf[T, N] = {
-  // Level 0 pre-smooth (R -> B) & fused residual+restrict to L1
-  val z0a = cutMgRbInitRedBlack(l0, r0, periodic)
-  val r1 = cutMgResidualRestrict(l0, r0, z0a, periodic)
-  // Level 1 pre-smooth (R -> B) & fused residual+restrict to L2
-  val z1a = cutMgRbInitRedBlack(l1, r1, periodic)
-  val r2 = cutMgResidualRestrict(l1, r1, z1a, periodic)
-  // Level 2 (exact 1-dispatch diagonal solve when L2 is already 1x1x1, else recurse to L3)
-  val (d2, _) = l2
-  val nc2 = d2._1 * d2._2 * d2._3
-  val e2 = if (nc2 <= 1) {
-    cutMgRbInitRedBlack(l2, r2, periodic)
-  } else {
-    val z2a = cutMgRbInitRedBlack(l2, r2, periodic)
-    val r3 = cutMgResidualRestrict(l2, r2, z2a, periodic)
-    val (d3, _) = l3
-    val nc3 = d3._1 * d3._2 * d3._3
-    val e3 = if (nc3 <= 1) {
-      cutMgRbInitRedBlack(l3, r3, periodic)
-    } else {
-      cutMgCoarseSolve4(l3, r3, periodic)
-    }
-    cutMgRbHalfSweep(l2, cutMgProlongRbBlack(l2, z2a, e3, r2, periodic), r2, periodic, 0)
-  }
-  // Level 1 fused prolong+Black -> Red post-smooth
-  val e1 = cutMgRbHalfSweep(l1, cutMgProlongRbBlack(l1, z1a, e2, r1, periodic), r1, periodic, 0)
-  // Level 0 fused prolong+Black -> Red post-smooth
-  cutMgRbHalfSweep(l0, cutMgProlongRbBlack(l0, z0a, e1, r0, periodic), r0, periodic, 0)
 }
 
 // Strictly symmetric SPD branch-free 8-level V(2,2) Geometric Multigrid preconditioner (`L0..L7`).
@@ -1562,180 +1166,12 @@ def cutMgBuildLevel0PeriodicS[T: Float, N](
   (dims, ((cX, cY, cZ), diagInfo))
 }
 
-def cutMgBuildLevel0ZeroS[T: Float, N](
-  pFree:    Buf[T, N],
-  beta:     CutFace3[T, N],
-  dims:     (I32, I32, I32),
-  invDx2:   T,
-  sigmaReg: T,
-): CutMgLevelS[T, N] = {
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
-  val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val zC = Complex(zeroT, zeroT)
-  val zV = Vec3(zeroT, zeroT, zeroT)
-  val (cX, cY, cZ, diagInfo) = View.map(
-    0 until N,
-    pFree.stencil6(dims, Halo.Zero),
-    beta._1,
-    beta._2,
-    beta._3,
-  ) { (idx, a, bx, by, bz) =>
-    if (a.c > 0.5) {
-      val cx = idx / nyz
-      val rem = idx - cx * nyz
-      val cy = rem / nz
-      val cz = rem - cy * nz
-      val s = cx + cy + cz
-      val aSgn = select((s - (s / 2) * 2) == 0, oneT, -oneT)
-      val cxC = Complex(invDx2 * bx.re * a.xm, invDx2 * bx.im * a.xp)
-      val cyC = Complex(invDx2 * by.re * a.ym, invDx2 * by.im * a.yp)
-      val czC = Complex(invDx2 * bz.re * a.zm, invDx2 * bz.im * a.zp)
-      val dexAct = invDx2 * (
-        bx.re * (oneT - a.xm) + bx.im * (oneT - a.xp) +
-        by.re * (oneT - a.ym) + by.im * (oneT - a.yp) +
-        bz.re * (oneT - a.zm) + bz.im * (oneT - a.zp)
-      ) + sigmaReg
-      val diag = invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg
-      val invD = if (diag > 1.0e-12) { oneT / diag } else { zeroT }
-      (cxC, cyC, czC, Vec3(invD, dexAct, aSgn))
-    } else {
-      (zC, zC, zC, zV)
-    }
-  }.toBufs
-  (dims, ((cX, cY, cZ), diagInfo))
-}
-
 def cutMgCoarsenSized[T: Float, NF, NC](
   lvl:    CutMgLevelS[T, NF],
   shapeC: Buf[I32, NC],
 ): CutMgLevelS[T, NC] = {
-  val (dims, ((cX, cY, cZ), diagInfo)) = lvl
-  val nx = dims._1
-  val ny = dims._2
-  val nz = dims._3
-  val nyz = ny * nz
-  val nx2 = (nx + 1) / 2
-  val ny2 = (ny + 1) / 2
-  val nz2 = (nz + 1) / 2
-  val nyz2 = ny2 * nz2
-  val nc2 = nx2 * nyz2
-  val zeroT: T = 0.0
   val oneT: T = 1.0
-  val zeroC = Complex(zeroT, zeroT)
-  val zeroV = Vec3(zeroT, zeroT, zeroT)
-  val keepShape = shapeC.size
-
-  val (cX2, cY2, cZ2, diagInfo2) = (0 until NC).map { idx =>
-    if (idx < nc2 && keepShape >= 0) {
-      val cx = idx / nyz2
-      val rem = idx - cx * nyz2
-      val cy = rem / nz2
-      val cz = rem - cy * nz2
-      val x0 = cx * 2
-      val x1 = x0 + 1
-      val y0 = cy * 2
-      val y1 = y0 + 1
-      val z0 = cz * 2
-      val z1 = z0 + 1
-      val hasX1 = x1 < nx
-      val hasY1 = y1 < ny
-      val hasZ1 = z1 < nz
-      val x0Off = x0 * nyz
-      val x1Off = x0Off + nyz
-      val y0Off = y0 * nz
-      val y1Off = y0Off + nz
-      val i000 = x0Off + y0Off + z0
-      val i001 = i000 + 1
-      val i010 = x0Off + y1Off + z0
-      val i011 = i010 + 1
-      val i100 = x1Off + y0Off + z0
-      val i101 = i100 + 1
-      val i110 = x1Off + y1Off + z0
-      val i111 = i110 + 1
-
-      val d000 = diagInfo(i000)
-      val d001 = if (hasZ1) diagInfo(i001) else zeroV
-      val d010 = if (hasY1) diagInfo(i010) else zeroV
-      val d011 = if (hasY1 && hasZ1) diagInfo(i011) else zeroV
-      val d100 = if (hasX1) diagInfo(i100) else zeroV
-      val d101 = if (hasX1 && hasZ1) diagInfo(i101) else zeroV
-      val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
-      val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
-
-      val a000 = d000.z != zeroT
-      val a001 = d001.z != zeroT
-      val a010 = d010.z != zeroT
-      val a011 = d011.z != zeroT
-      val a100 = d100.z != zeroT
-      val a101 = d101.z != zeroT
-      val a110 = d110.z != zeroT
-      val a111 = d111.z != zeroT
-
-      if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
-        val bx = if (nx2 > 1) {
-          val m00 = if (a000) cX(i000).re else zeroT
-          val m01 = if (a001) cX(i001).re else zeroT
-          val m10 = if (a010) cX(i010).re else zeroT
-          val m11 = if (a011) cX(i011).re else zeroT
-          val p00i = if (hasX1) i100 else i000
-          val p10i = if (hasX1) i110 else i010
-          val p00 = if (if (hasX1) a100 else a000) cX(p00i).im else zeroT
-          val p01 = if (if (hasX1) a101 else a001) cX(p00i + 1).im else zeroT
-          val p10 = if (if (hasX1) a110 else a010) cX(p10i).im else zeroT
-          val p11 = if (if (hasX1) a111 else a011) cX(p10i + 1).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
-        } else {
-          zeroC
-        }
-
-        val by = if (ny2 > 1) {
-          val m00 = if (a000) cY(i000).re else zeroT
-          val m01 = if (a001) cY(i001).re else zeroT
-          val m10 = if (a100) cY(i100).re else zeroT
-          val m11 = if (a101) cY(i101).re else zeroT
-          val p00i = if (hasY1) i010 else i000
-          val p10i = if (hasY1) i110 else i100
-          val p00 = if (if (hasY1) a010 else a000) cY(p00i).im else zeroT
-          val p01 = if (if (hasY1) a011 else a001) cY(p00i + 1).im else zeroT
-          val p10 = if (if (hasY1) a110 else a100) cY(p10i).im else zeroT
-          val p11 = if (if (hasY1) a111 else a101) cY(p10i + 1).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
-        } else {
-          zeroC
-        }
-
-        val bz = if (nz2 > 1) {
-          val m00 = if (a000) cZ(i000).re else zeroT
-          val m01 = if (a010) cZ(i010).re else zeroT
-          val m10 = if (a100) cZ(i100).re else zeroT
-          val m11 = if (a110) cZ(i110).re else zeroT
-          val dzHi = if (hasZ1) 1 else 0
-          val p00 = if (if (hasZ1) a001 else a000) cZ(i000 + dzHi).im else zeroT
-          val p01 = if (if (hasZ1) a011 else a010) cZ(i010 + dzHi).im else zeroT
-          val p10 = if (if (hasZ1) a101 else a100) cZ(i100 + dzHi).im else zeroT
-          val p11 = if (if (hasZ1) a111 else a110) cZ(i110 + dzHi).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
-        } else {
-          zeroC
-        }
-
-        val dexC = d000.y + d001.y + d010.y + d011.y + d100.y + d101.y + d110.y + d111.y
-        val diagC = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
-        val invDC = if (diagC > 1.0e-12) { oneT / diagC } else { zeroT }
-        val s = cx + cy + cz
-        val aSgnC = select((s - (s / 2) * 2) == 0, oneT, -oneT)
-        (bx, by, bz, Vec3(invDC, dexC, aSgnC))
-      } else {
-        (zeroC, zeroC, zeroC, zeroV)
-      }
-    } else {
-      (zeroC, zeroC, zeroC, zeroV)
-    }
-  }.toBufs
-
-  ((nx2, ny2, nz2), ((cX2, cY2, cZ2), diagInfo2))
+  cutMgCoarsenCore(lvl, oneT, 1, shapeC.view)
 }
 
 def cutMgRbHalfSweepS[T: Float, NL](
@@ -1835,190 +1271,7 @@ def cutMgResidualRestrictSized[T: Float, NF, NC](
   shapeC:   Buf[I32, NC],
   periodic: I32,
 ): Buf[T, NC] = {
-  val (dims, ((cX, cY, cZ), diagInfo)) = lvl
-  val nx = dims._1
-  val ny = dims._2
-  val nz = dims._3
-  val nyz = ny * nz
-  val nx2 = (nx + 1) / 2
-  val ny2 = (ny + 1) / 2
-  val nz2 = (nz + 1) / 2
-  val nyz2 = ny2 * nz2
-  val nc2 = nx2 * nyz2
-  val lastXOff = (nx - 1) * nyz
-  val lastYOff = (ny - 1) * nz
-  val lastZ = nz - 1
-  val zeroT: T = 0.0
-  val zeroV = Vec3(zeroT, zeroT, zeroT)
-  val keepShape = shapeC.size
-  (0 until NC).map { idx =>
-    if (idx < nc2 && keepShape >= 0) {
-      val cx = idx / nyz2
-      val rem = idx - cx * nyz2
-      val cy = rem / nz2
-      val cz = rem - cy * nz2
-      val x0 = cx * 2
-      val x1 = x0 + 1
-      val y0 = cy * 2
-      val y1 = y0 + 1
-      val z0 = cz * 2
-      val z1 = z0 + 1
-      val hasX1 = x1 < nx
-      val hasY1 = y1 < ny
-      val hasZ1 = z1 < nz
-      val x0Off = x0 * nyz
-      val x1Off = x0Off + nyz
-      val y0Off = y0 * nz
-      val y1Off = y0Off + nz
-      val i000 = x0Off + y0Off + z0
-      val i001 = i000 + 1
-      val i010 = x0Off + y1Off + z0
-      val i011 = i010 + 1
-      val i100 = x1Off + y0Off + z0
-      val i101 = i100 + 1
-      val i110 = x1Off + y1Off + z0
-      val i111 = i110 + 1
-
-      val d000 = diagInfo(i000)
-      val d001 = if (hasZ1) diagInfo(i001) else zeroV
-      val d010 = if (hasY1) diagInfo(i010) else zeroV
-      val d011 = if (hasY1 && hasZ1) diagInfo(i011) else zeroV
-      val d100 = if (hasX1) diagInfo(i100) else zeroV
-      val d101 = if (hasX1 && hasZ1) diagInfo(i101) else zeroV
-      val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
-      val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
-
-      val a000 = d000.z != zeroT
-      val a001 = d001.z != zeroT
-      val a010 = d010.z != zeroT
-      val a011 = d011.z != zeroT
-      val a100 = d100.z != zeroT
-      val a101 = d101.z != zeroT
-      val a110 = d110.z != zeroT
-      val a111 = d111.z != zeroT
-
-      if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
-        val z000 = if (a000) z(i000) else zeroT
-        val z001 = if (a001) z(i001) else zeroT
-        val z010 = if (a010) z(i010) else zeroT
-        val z011 = if (a011) z(i011) else zeroT
-        val z100 = if (a100) z(i100) else zeroT
-        val z101 = if (a101) z(i101) else zeroT
-        val z110 = if (a110) z(i110) else zeroT
-        val z111 = if (a111) z(i111) else zeroT
-
-        val diagRes =
-          (if (a000) r(i000) - d000.y * z000 else zeroT) +
-          (if (a001) r(i001) - d001.y * z001 else zeroT) +
-          (if (a010) r(i010) - d010.y * z010 else zeroT) +
-          (if (a011) r(i011) - d011.y * z011 else zeroT) +
-          (if (a100) r(i100) - d100.y * z100 else zeroT) +
-          (if (a101) r(i101) - d101.y * z101 else zeroT) +
-          (if (a110) r(i110) - d110.y * z110 else zeroT) +
-          (if (a111) r(i111) - d111.y * z111 else zeroT)
-
-        val fluxX = if (nx2 > 1) {
-          val fXM = if (x0 > 0 || periodic != 0) {
-            val xMOff = if (x0 > 0) x0Off - nyz else lastXOff
-            val xm00 = xMOff + y0Off + z0
-            val xm10 = xMOff + y1Off + z0
-            val m00 = if (a000) cX(i000).re * (z000 - z(xm00)) else zeroT
-            val m01 = if (a001) cX(i001).re * (z001 - z(xm00 + 1)) else zeroT
-            val m10 = if (a010) cX(i010).re * (z010 - z(xm10)) else zeroT
-            val m11 = if (a011) cX(i011).re * (z011 - z(xm10 + 1)) else zeroT
-            m00 + m01 + m10 + m11
-          } else {
-            zeroT
-          }
-          val hasXPIn = x1 + 1 < nx
-          val fXP = if (hasXPIn || periodic != 0) {
-            val xPOff = if (hasXPIn) x1Off + nyz else 0
-            val xp00 = xPOff + y0Off + z0
-            val xp10 = xPOff + y1Off + z0
-            val p00i = if (hasX1) i100 else i000
-            val p10i = if (hasX1) i110 else i010
-            val p00 = if (if (hasX1) a100 else a000) cX(p00i).im * ((if (hasX1) z100 else z000) - z(xp00)) else zeroT
-            val p01 = if (if (hasX1) a101 else a001) cX(p00i + 1).im * ((if (hasX1) z101 else z001) - z(xp00 + 1)) else zeroT
-            val p10 = if (if (hasX1) a110 else a010) cX(p10i).im * ((if (hasX1) z110 else z010) - z(xp10)) else zeroT
-            val p11 = if (if (hasX1) a111 else a011) cX(p10i + 1).im * ((if (hasX1) z111 else z011) - z(xp10 + 1)) else zeroT
-            p00 + p01 + p10 + p11
-          } else {
-            zeroT
-          }
-          fXM + fXP
-        } else {
-          zeroT
-        }
-
-        val fluxY = if (ny2 > 1) {
-          val fYM = if (y0 > 0 || periodic != 0) {
-            val yMOff = if (y0 > 0) y0Off - nz else lastYOff
-            val ym00 = x0Off + yMOff + z0
-            val ym10 = x1Off + yMOff + z0
-            val m00 = if (a000) cY(i000).re * (z000 - z(ym00)) else zeroT
-            val m01 = if (a001) cY(i001).re * (z001 - z(ym00 + 1)) else zeroT
-            val m10 = if (a100) cY(i100).re * (z100 - z(ym10)) else zeroT
-            val m11 = if (a101) cY(i101).re * (z101 - z(ym10 + 1)) else zeroT
-            m00 + m01 + m10 + m11
-          } else {
-            zeroT
-          }
-          val hasYPIn = y1 + 1 < ny
-          val fYP = if (hasYPIn || periodic != 0) {
-            val yPOff = if (hasYPIn) y1Off + nz else 0
-            val yp00 = x0Off + yPOff + z0
-            val yp10 = x1Off + yPOff + z0
-            val p00i = if (hasY1) i010 else i000
-            val p10i = if (hasY1) i110 else i100
-            val p00 = if (if (hasY1) a010 else a000) cY(p00i).im * ((if (hasY1) z010 else z000) - z(yp00)) else zeroT
-            val p01 = if (if (hasY1) a011 else a001) cY(p00i + 1).im * ((if (hasY1) z011 else z001) - z(yp00 + 1)) else zeroT
-            val p10 = if (if (hasY1) a110 else a100) cY(p10i).im * ((if (hasY1) z110 else z100) - z(yp10)) else zeroT
-            val p11 = if (if (hasY1) a111 else a101) cY(p10i + 1).im * ((if (hasY1) z111 else z101) - z(yp10 + 1)) else zeroT
-            p00 + p01 + p10 + p11
-          } else {
-            zeroT
-          }
-          fYM + fYP
-        } else {
-          zeroT
-        }
-
-        val fluxZ = if (nz2 > 1) {
-          val fZM = if (z0 > 0 || periodic != 0) {
-            val zM = if (z0 > 0) z0 - 1 else lastZ
-            val m00 = if (a000) cZ(i000).re * (z000 - z(x0Off + y0Off + zM)) else zeroT
-            val m01 = if (a010) cZ(i010).re * (z010 - z(x0Off + y1Off + zM)) else zeroT
-            val m10 = if (a100) cZ(i100).re * (z100 - z(x1Off + y0Off + zM)) else zeroT
-            val m11 = if (a110) cZ(i110).re * (z110 - z(x1Off + y1Off + zM)) else zeroT
-            m00 + m01 + m10 + m11
-          } else {
-            zeroT
-          }
-          val hasZPIn = z1 + 1 < nz
-          val fZP = if (hasZPIn || periodic != 0) {
-            val zP = if (hasZPIn) z1 + 1 else 0
-            val dzHi = if (hasZ1) 1 else 0
-            val p00 = if (if (hasZ1) a001 else a000) cZ(i000 + dzHi).im * ((if (hasZ1) z001 else z000) - z(x0Off + y0Off + zP)) else zeroT
-            val p01 = if (if (hasZ1) a011 else a010) cZ(i010 + dzHi).im * ((if (hasZ1) z011 else z010) - z(x0Off + y1Off + zP)) else zeroT
-            val p10 = if (if (hasZ1) a101 else a100) cZ(i100 + dzHi).im * ((if (hasZ1) z101 else z100) - z(x1Off + y0Off + zP)) else zeroT
-            val p11 = if (if (hasZ1) a111 else a110) cZ(i110 + dzHi).im * ((if (hasZ1) z111 else z110) - z(x1Off + y1Off + zP)) else zeroT
-            p00 + p01 + p10 + p11
-          } else {
-            zeroT
-          }
-          fZM + fZP
-        } else {
-          zeroT
-        }
-
-        diagRes - (fluxX + fluxY + fluxZ)
-      } else {
-        zeroT
-      }
-    } else {
-      zeroT
-    }
-  }.toBuf
+  cutMgResidualRestrictCore(lvl, r, z, periodic, shapeC.view)
 }
 
 def cutMgProlongRbBlackSized[T: Float, NF, NC](
@@ -2220,59 +1473,6 @@ def cutMgSolvePeriodicPcg8[T: Float, N](
   (pMasked, activeEff)
 }
 
-// Matched face-mobility `p_rgh` velocity correction view:
-// `u_corr = fm * (u* - dt * gScale * grad_beta(p_rgh - buoy))`.
-// Returns a zero-DRAM `View` so callers can fuse inlet/sponge/body velocity BCs in the same dispatch.
-def cutPrghVelCorrectView[T: Float, N](
-  velStar: Buf[Vec3[T], N],
-  pNext:   Buf[T, N],
-  gScale:  Buf[Vec3[T], N],
-  beta:    CutFace3[T, N],
-  buoy:    CutFace3[T, N],
-  fm:      Buf[T, N],
-  dims:    (I32, I32, I32),
-  inv2Dx:  T,
-  dt:      T,
-): View[Vec3[T], N] = {
-  View.map(
-    velStar,
-    pNext.stencil6(dims, Halo.Zero),
-    gScale,
-    beta._1,
-    beta._2,
-    beta._3,
-    buoy._1,
-    buoy._2,
-    buoy._3,
-    fm,
-  ) { (ui, p, gs, bx, by, bz, qx, qy, qz, fi) =>
-    val pi = p.c
-    val gpx = inv2Dx * gs.x * (bx.im * ((p.xp - pi) - qx.im) + bx.re * ((pi - p.xm) - qx.re))
-    val gpy = inv2Dx * gs.y * (by.im * ((p.yp - pi) - qy.im) + by.re * ((pi - p.ym) - qy.re))
-    val gpz = inv2Dx * gs.z * (bz.im * ((p.zp - pi) - qz.im) + bz.re * ((pi - p.zm) - qz.re))
-    Vec3(
-      fi * (ui.x - dt * gpx),
-      fi * (ui.y - dt * gpy),
-      fi * (ui.z - dt * gpz),
-    )
-  }
-}
-
-// Materialized variant of `cutPrghVelCorrectView`.
-def cutPrghVelCorrect[T: Float, N](
-  velStar: Buf[Vec3[T], N],
-  pNext:   Buf[T, N],
-  gScale:  Buf[Vec3[T], N],
-  beta:    CutFace3[T, N],
-  buoy:    CutFace3[T, N],
-  fm:      Buf[T, N],
-  dims:    (I32, I32, I32),
-  inv2Dx:  T,
-  dt:      T,
-): Buf[Vec3[T], N] = {
-  cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt).toBuf
-}
-
 // ============================================================================
 // Rectilinear Stretched-Grid Cut-Cell Operators (`dx(i), dy(j), dz(k)`, `@grad`-safe)
 // ============================================================================
@@ -2280,7 +1480,7 @@ def cutPrghVelCorrect[T: Float, N](
 // Per-axis symmetric FV geometric face conductance `(A_f / dist_f) / dxRef` on a rectilinear
 // stretched grid (`dxyz = Vec3(dx_i, dy_j, dz_k)`). Multiplying standard uniform-grid face
 // mobilities `beta_f` by `cutStretchedFaceGeom` produces an exact symmetric FV Poisson matrix
-// (`L_h = L_h^T`) directly solvable by `cutMgSolvePeriodic5S` and `cutMgPcgSolvePeriodic`.
+// (`L_h = L_h^T`) directly solvable by `cutMgSolvePeriodic5S` and `cutMgSolvePeriodicPcg8`.
 def cutStretchedFaceGeom[T: Float, N](
   dxyz:  Buf[Vec3[T], N],
   dims:  (I32, I32, I32),
@@ -2314,70 +1514,5 @@ def cutStretchedLapFromApView[T: Float, N](
     val ly = (ay.im * (fs.yp - fs.c) / cutFaceDist(dc.y, ds.yp.y) - ay.re * (fs.c - fs.ym) / cutFaceDist(ds.ym.y, dc.y)) / dc.y
     val lz = (az.im * (fs.zp - fs.c) / cutFaceDist(dc.z, ds.zp.z) - az.re * (fs.c - fs.zm) / cutFaceDist(ds.zm.z, dc.z)) / dc.z
     lx + ly + lz
-  }
-}
-
-// 3D rectilinear stretched-grid smooth-upwind advection `(u · grad) q` directly over `vel` and `dxyz`.
-def cutStretchedAdvectUpwindView[T: Float, N](
-  q:    Buf[T, N],
-  vel:  Buf[Vec3[T], N],
-  ap:   CutFace3[T, N],
-  dxyz: Buf[Vec3[T], N],
-  dims: (I32, I32, I32),
-): View[T, N] = {
-  View.map(
-    q.stencil6(dims, Halo.Zero),
-    vel.stencil6(dims, Halo.Zero),
-    dxyz.stencil6(dims, Halo.Periodic),
-    ap._1,
-    ap._2,
-    ap._3,
-  ) { (qs, us, ds, ax, ay, az) =>
-    val dc = ds.c
-    val advX = ax.re * cutPosSmooth(cutFaceInterp(us.xm.x, us.c.x, ds.xm.x, dc.x)) * (qs.c - qs.xm) / cutFaceDist(ds.xm.x, dc.x) +
-      ax.im * cutNegSmooth(cutFaceInterp(us.c.x, us.xp.x, dc.x, ds.xp.x)) * (qs.xp - qs.c) / cutFaceDist(dc.x, ds.xp.x)
-    val advY = ay.re * cutPosSmooth(cutFaceInterp(us.ym.y, us.c.y, ds.ym.y, dc.y)) * (qs.c - qs.ym) / cutFaceDist(ds.ym.y, dc.y) +
-      ay.im * cutNegSmooth(cutFaceInterp(us.c.y, us.yp.y, dc.y, ds.yp.y)) * (qs.yp - qs.c) / cutFaceDist(dc.y, ds.yp.y)
-    val advZ = az.re * cutPosSmooth(cutFaceInterp(us.zm.z, us.c.z, ds.zm.z, dc.z)) * (qs.c - qs.zm) / cutFaceDist(ds.zm.z, dc.z) +
-      az.im * cutNegSmooth(cutFaceInterp(us.c.z, us.zp.z, dc.z, ds.zp.z)) * (qs.zp - qs.c) / cutFaceDist(dc.z, ds.zp.z)
-    advX + advY + advZ
-  }
-}
-
-// Stretched-grid balanced-force `p_rgh` velocity correction view (`u_corr = fm * (u* - dt * grad_beta(p_rgh - buoy))`).
-def cutStretchedPrghVelCorrectView[T: Float, N](
-  velStar: Buf[Vec3[T], N],
-  pNext:   Buf[T, N],
-  gScale:  Buf[Vec3[T], N],
-  beta:    CutFace3[T, N],
-  buoy:    CutFace3[T, N],
-  dxyz:    Buf[Vec3[T], N],
-  fm:      Buf[T, N],
-  dims:    (I32, I32, I32),
-  dt:      T,
-): View[Vec3[T], N] = {
-  View.map(
-    velStar,
-    pNext.stencil6(dims, Halo.Zero),
-    gScale,
-    beta._1,
-    beta._2,
-    beta._3,
-    buoy._1,
-    buoy._2,
-    buoy._3,
-    dxyz.stencil6(dims, Halo.Periodic),
-    fm,
-  ) { (ui, p, gs, bx, by, bz, qx, qy, qz, ds, fi) =>
-    val pi = p.c
-    val dc = ds.c
-    val gpx = 0.5 * gs.x * (bx.im * ((p.xp - pi) - qx.im) / cutFaceDist(dc.x, ds.xp.x) + bx.re * ((pi - p.xm) - qx.re) / cutFaceDist(ds.xm.x, dc.x))
-    val gpy = 0.5 * gs.y * (by.im * ((p.yp - pi) - qy.im) / cutFaceDist(dc.y, ds.yp.y) + by.re * ((pi - p.ym) - qy.re) / cutFaceDist(ds.ym.y, dc.y))
-    val gpz = 0.5 * gs.z * (bz.im * ((p.zp - pi) - qz.im) / cutFaceDist(dc.z, ds.zp.z) + bz.re * ((pi - p.zm) - qz.re) / cutFaceDist(ds.zm.z, dc.z))
-    Vec3(
-      fi * (ui.x - dt * gpx),
-      fi * (ui.y - dt * gpy),
-      fi * (ui.z - dt * gpz),
-    )
   }
 }
