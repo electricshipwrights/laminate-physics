@@ -352,7 +352,7 @@ def stencil6_hpf_weight_py(uc, uxm, uxp, uym, uyp, uzm, uzp, grad_u):
     return max(0.0, min(1.0, w))
 
 
-def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate):
+def _stream_d3q19_and_u_nbrs(state_grid, dims):
     c19_grid = [s[0] for s in state_grid]
     u_grid = [s[1] for s in state_grid]
 
@@ -365,7 +365,6 @@ def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate
     ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
     ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
     ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
-
     xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
     xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
     xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
@@ -373,23 +372,25 @@ def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate
     yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
     yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
 
-    uxm = shift3d_py(u_grid, dims, (-1, 0, 0))
-    uxp = shift3d_py(u_grid, dims, (+1, 0, 0))
-    uym = shift3d_py(u_grid, dims, (0, -1, 0))
-    uyp = shift3d_py(u_grid, dims, (0, +1, 0))
-    uzm = shift3d_py(u_grid, dims, (0, 0, -1))
-    uzp = shift3d_py(u_grid, dims, (0, 0, +1))
+    f_str_grid = [
+        (c19_grid[i][0], [ax_x[i], ax_y[i], ax_z[i]], [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]])
+        for i in range(len(state_grid))
+    ]
+    uxm, uxp = shift3d_py(u_grid, dims, (-1, 0, 0)), shift3d_py(u_grid, dims, (+1, 0, 0))
+    uym, uyp = shift3d_py(u_grid, dims, (0, -1, 0)), shift3d_py(u_grid, dims, (0, +1, 0))
+    uzm, uzp = shift3d_py(u_grid, dims, (0, 0, -1)), shift3d_py(u_grid, dims, (0, 0, +1))
+    return c19_grid, u_grid, f_str_grid, (uxm, uxp, uym, uyp, uzm, uzp)
+
+
+def les4_step_py(state_grid, bc_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate):
+    _, u_grid, f_str_grid, (uxm, uxp, uym, uyp, uzm, uzp) = _stream_d3q19_and_u_nbrs(state_grid, dims)
 
     eq_inf = eq_cell19_py(1.0, u_inf)
     col_cfg = (nu0, hrr_sgs_cfg)
     next_grid = []
 
     for i in range(len(state_grid)):
-        f_str = (
-            c19_grid[i][0],
-            [ax_x[i], ax_y[i], ax_z[i]],
-            [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
-        )
+        f_str = f_str_grid[i]
         grad_u = [
             [0.5 * (uxp[i][j] - uxm[i][j]) for j in range(3)],
             [0.5 * (uyp[i][j] - uym[i][j]) for j in range(3)],
@@ -440,86 +441,13 @@ def les5_diagnostics_py(state_grid, bc_grid, nu0):
 
 
 def les3_hrr_collide_wm_py(c19, grad_u, col_cfg, nu_wall_floor):
-    nu0, (sigma_hrr, sgs_weights) = col_cfg
-    (rho, u), eq19 = les1_moments_eq_py(c19)
-    _, nu_sgs_raw = les2_vreman_wale_sgs_py(grad_u, sgs_weights)
-    nu_sgs = max(nu_sgs_raw, nu_wall_floor)
-
-    _, ax6, ed12 = c19
-    _, eq_ax6, eq_ed12 = eq19
-    ex = [(ax6[i][0] + ax6[i][1]) - (eq_ax6[i][0] + eq_ax6[i][1]) for i in range(3)]
-    ep = [(ed12[k][0][0] + ed12[k][0][1]) - (eq_ed12[k][0][0] + eq_ed12[k][0][1]) for k in range(3)]
-    em = [(ed12[k][1][0] + ed12[k][1][1]) - (eq_ed12[k][1][0] + eq_ed12[k][1][1]) for k in range(3)]
-    es_xy, es_xz, es_yz = ep[0] + em[0], ep[1] + em[1], ep[2] + em[2]
-    pxx_lbm = ex[0] + es_xy + es_xz
-    pyy_lbm = ex[1] + es_xy + es_yz
-    pzz_lbm = ex[2] + es_xz + es_yz
-    pxy_lbm, pxz_lbm, pyz_lbm = ep[0] - em[0], ep[1] - em[1], ep[2] - em[2]
-
-    nu_tot = nu0 + nu_sgs
-    omega = 1.0 / (0.5 + 3.0 * nu_tot)
-    a11, a12, a13 = grad_u[0]
-    a21, a22, a23 = grad_u[1]
-    a31, a32, a33 = grad_u[2]
-    fd_scale = -max(rho, 1e-12) * ((1.0 / 6.0) + nu_tot)
-    om_sig = 1.0 - sigma_hrr
-
-    pxx = sigma_hrr * pxx_lbm + om_sig * (fd_scale * 2.0 * a11)
-    pyy = sigma_hrr * pyy_lbm + om_sig * (fd_scale * 2.0 * a22)
-    pzz = sigma_hrr * pzz_lbm + om_sig * (fd_scale * 2.0 * a33)
-    pxy = sigma_hrr * pxy_lbm + om_sig * (fd_scale * (a12 + a21))
-    pxz = sigma_hrr * pxz_lbm + om_sig * (fd_scale * (a13 + a31))
-    pyz = sigma_hrr * pyz_lbm + om_sig * (fd_scale * (a23 + a32))
-
-    tr_third = (pxx + pyy + pzz) / 3.0
-    gam = 1.0 - omega
-    f0_col = eq19[0] + gam * (-1.5 * tr_third)
-
-    def add_both(pair_eq, f1_val):
-        df = gam * f1_val
-        return [pair_eq[0] + df, pair_eq[1] + df]
-
-    col_ax6 = [
-        add_both(eq_ax6[0], 0.25 * (pxx - tr_third)),
-        add_both(eq_ax6[1], 0.25 * (pyy - tr_third)),
-        add_both(eq_ax6[2], 0.25 * (pzz - tr_third)),
-    ]
-    b_xy, b_xz, b_yz = pxx + pyy - tr_third, pxx + pzz - tr_third, pyy + pzz - tr_third
-    col_ed12 = [
-        [add_both(eq_ed12[0][0], 0.125 * (b_xy + 2.0 * pxy)), add_both(eq_ed12[0][1], 0.125 * (b_xy - 2.0 * pxy))],
-        [add_both(eq_ed12[1][0], 0.125 * (b_xz + 2.0 * pxz)), add_both(eq_ed12[1][1], 0.125 * (b_xz - 2.0 * pxz))],
-        [add_both(eq_ed12[2][0], 0.125 * (b_yz + 2.0 * pyz)), add_both(eq_ed12[2][1], 0.125 * (b_yz - 2.0 * pyz))],
-    ]
-    return ((omega, nu_sgs), u), (f0_col, col_ax6, col_ed12)
+    (_, u), _ = les1_moments_eq_py(c19)
+    (omega, nu_sgs), f_col = les3_hrr_collide_py(c19, grad_u, col_cfg, nu_wall_floor=nu_wall_floor)
+    return ((omega, nu_sgs), u), f_col
 
 
 def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, sponge_rate):
-    c19_grid = [s[0] for s in state_grid]
-    u_grid = [s[1] for s in state_grid]
-
-    def stream_pair(d_plus, getter):
-        dx, dy, dz = d_plus
-        from_minus = shift3d_py(c19_grid, dims, (-dx, -dy, -dz))
-        from_plus = shift3d_py(c19_grid, dims, (+dx, +dy, +dz))
-        return [[getter(cm)[0], getter(cp)[1]] for cm, cp in zip(from_minus, from_plus)]
-
-    ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
-    ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
-    ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
-
-    xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
-    xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
-    xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
-    xz_m = stream_pair((1, 0, -1), lambda c: c[2][1][1])
-    yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
-    yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
-
-    uxm = shift3d_py(u_grid, dims, (-1, 0, 0))
-    uxp = shift3d_py(u_grid, dims, (+1, 0, 0))
-    uym = shift3d_py(u_grid, dims, (0, -1, 0))
-    uyp = shift3d_py(u_grid, dims, (0, +1, 0))
-    uzm = shift3d_py(u_grid, dims, (0, 0, -1))
-    uzp = shift3d_py(u_grid, dims, (0, 0, +1))
+    c19_grid, u_grid, f_str_grid, (uxm, uxp, uym, uyp, uzm, uzp) = _stream_d3q19_and_u_nbrs(state_grid, dims)
 
     eq_inf = eq_cell19_py(1.0, u_inf)
     eq_zero = eq_cell19_py(1.0, [0.0, 0.0, 0.0])
@@ -532,11 +460,7 @@ def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, spong
             next_grid.append((eq_zero, [0.0, 0.0, 0.0], 0.0))
             continue
 
-        f_str = (
-            c19_grid[i][0],
-            [ax_x[i], ax_y[i], ax_z[i]],
-            [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
-        )
+        f_str = f_str_grid[i]
         if bc >= 3:
             (rho_self, u_self), _ = les1_moments_eq_py(c19_grid[i])
             p_ax = phi_ax_at_py(i, geom_grid, dims)
@@ -577,31 +501,7 @@ def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, spong
 
 
 def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
-    c19_grid = [s[0] for s in state_grid]
-    u_grid = [s[1] for s in state_grid]
-
-    def stream_pair(d_plus, getter):
-        dx, dy, dz = d_plus
-        from_minus = shift3d_py(c19_grid, dims, (-dx, -dy, -dz))
-        from_plus = shift3d_py(c19_grid, dims, (+dx, +dy, +dz))
-        return [[getter(cm)[0], getter(cp)[1]] for cm, cp in zip(from_minus, from_plus)]
-
-    ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
-    ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
-    ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
-    xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
-    xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
-    xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
-    xz_m = stream_pair((1, 0, -1), lambda c: c[2][1][1])
-    yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
-    yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
-
-    uxm = shift3d_py(u_grid, dims, (-1, 0, 0))
-    uxp = shift3d_py(u_grid, dims, (+1, 0, 0))
-    uym = shift3d_py(u_grid, dims, (0, -1, 0))
-    uyp = shift3d_py(u_grid, dims, (0, +1, 0))
-    uzm = shift3d_py(u_grid, dims, (0, 0, -1))
-    uzp = shift3d_py(u_grid, dims, (0, 0, +1))
+    _, _, f_str_grid, (uxm, uxp, uym, uyp, uzm, uzp) = _stream_d3q19_and_u_nbrs(state_grid, dims)
 
     mass = ke = max_ratio = 0.0
     mx = my = mz = 0.0
@@ -621,11 +521,7 @@ def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
         my += rho * u[1]
         mz += rho * u[2]
         if bc >= 3:
-            f_str = (
-                c19[0],
-                [ax_x[i], ax_y[i], ax_z[i]],
-                [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
-            )
+            f_str = f_str_grid[i]
             p_ax = phi_ax_at_py(i, geom_grid, dims)
             n_hat = sdf_normal_from_phi6_py(p_ax)
             nbr6_u = ((uxm[i], uxp[i]), (uym[i], uyp[i]), (uzm[i], uzp[i]))
