@@ -131,27 +131,68 @@ fn parse_sk_hulls(raw: &str) -> Result<(bool, bool, bool), String> {
     Ok((kcs, s175, fridsma))
 }
 
+fn parse_case_filter_str(raw: &str) -> Result<Option<BTreeSet<String>>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return Ok(None);
+    }
+    let mut set = BTreeSet::new();
+    for tok in trimmed.split(',').map(str::trim) {
+        if tok.is_empty() {
+            return Err(format!("empty token in LAM_LIT_VISCOUS_CASES=`{raw}`"));
+        }
+        set.insert(tok.to_string());
+    }
+    Ok(Some(set))
+}
+
 fn parse_optional_case_filter() -> Result<Option<BTreeSet<String>>, String> {
     match std::env::var("LAM_LIT_VISCOUS_CASES") {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
-                return Ok(None);
-            }
-            let mut set = BTreeSet::new();
-            for tok in trimmed.split(',').map(str::trim) {
-                if tok.is_empty() {
-                    return Err(format!("empty token in LAM_LIT_VISCOUS_CASES=`{raw}`"));
-                }
-                set.insert(tok.to_string());
-            }
-            Ok(Some(set))
-        }
+        Ok(raw) => parse_case_filter_str(&raw),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => {
             Err("LAM_LIT_VISCOUS_CASES is not valid UTF-8".to_string())
         }
     }
+}
+
+fn validate_case_filter(
+    filter: &BTreeSet<String>,
+    interfoam_cases: Option<&[HullCaseSpec]>,
+    transom_cases: Option<&[HullCaseSpec]>,
+) -> Result<(usize, usize), String> {
+    let mut known = BTreeSet::new();
+    let mut n_if = 0usize;
+    let mut n_tr = 0usize;
+    if let Some(cs) = interfoam_cases {
+        for c in cs {
+            known.insert(c.label.as_str());
+            if filter.contains(&c.label) {
+                n_if += 1;
+            }
+        }
+    }
+    if let Some(cs) = transom_cases {
+        for c in cs {
+            known.insert(c.label.as_str());
+            if filter.contains(&c.label) {
+                n_tr += 1;
+            }
+        }
+    }
+    let unknown: Vec<&str> = filter
+        .iter()
+        .map(String::as_str)
+        .filter(|tok| !known.contains(tok))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown LAM_LIT_VISCOUS_CASES label(s): {} (valid for enabled suites: {})",
+            unknown.join(", "),
+            known.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok((n_if, n_tr))
 }
 
 fn load_partial_suites(json_out: Option<&Path>) -> Result<Map<String, Value>, String> {
@@ -203,6 +244,9 @@ fn interp_1d(xq: f64, xs: &[f64], ys: &[f64]) -> Result<f64, String> {
     }
     if xs.iter().any(|v| !v.is_finite()) || ys.iter().any(|v| !v.is_finite()) {
         return Err("interp_1d: non-finite table entry".to_string());
+    }
+    if xs.windows(2).any(|w| w[1] < w[0]) {
+        return Err("interp_1d: xs must be non-decreasing".to_string());
     }
     if xq <= xs[0] {
         return Ok(ys[0]);
@@ -404,7 +448,7 @@ fn build_suboff_base_tank(dims: [usize; 3], sgrid: &StretchedGrid3D, u_inf: f64)
     })
 }
 
-fn zero_solid_vel_and_nut(rt: &Runtime, baked: &Buffer<IfSdfSCell>) -> Result<Vec<IfSdfSCell>, String> {
+fn zero_solid_vel_and_nut(baked: &Buffer<IfSdfSCell>) -> Vec<IfSdfSCell> {
     let mut host = baked.to_vec();
     for sc in &mut host {
         if sc._1._1._2.re <= 0.0 {
@@ -412,8 +456,7 @@ fn zero_solid_vel_and_nut(rt: &Runtime, baked: &Buffer<IfSdfSCell>) -> Result<Ve
             sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         }
     }
-    let _ = rt;
-    Ok(host)
+    host
 }
 
 fn run_suboff_suite(
@@ -452,7 +495,7 @@ fn run_suboff_suite(
     // Rest check
     let base0 = build_suboff_base_tank(dims, &sgrid, 0.0);
     let baked0 = ifoam.bake_stretched_sdf_geom(&base0, &sgrid, 0.0, &body, &pose)?;
-    let rest_host = zero_solid_vel_and_nut(rt, &baked0)?;
+    let rest_host = zero_solid_vel_and_nut(&baked0);
     drop(baked0);
     let rest_buf = rt.buffer_from_slice(&rest_host).map_err(|e| e.to_string())?;
     let d_rest = ifoam.read_stretched_forces(&rest_buf, if_dims, pack_if_cfg(0.002, dx, 0.0, 0.0, 0.78, 0.58))?;
@@ -471,7 +514,7 @@ fn run_suboff_suite(
 
         let base_st = build_suboff_base_tank(dims, &sgrid, u);
         let baked = ifoam.bake_stretched_sdf_geom(&base_st, &sgrid, 0.0, &body, &pose)?;
-        let st0_host = zero_solid_vel_and_nut(rt, &baked)?;
+        let st0_host = zero_solid_vel_and_nut(&baked);
         drop(baked);
 
         let ct_efd_e3 = r_efd / (0.5 * RHO_FW * u * u * s_ref) * 1.0e3;
@@ -485,29 +528,14 @@ fn run_suboff_suite(
             ("LES", InterfoamTurbulence::Les),
             ("SST", InterfoamTurbulence::Sst),
         ] {
-            let mut grid = rt.buffer_from_slice(&st0_host).map_err(|e| e.to_string())?;
-            let mut kw: Option<Buffer<ifg::Complex>> = if matches!(turb, InterfoamTurbulence::Sst) {
-                Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
-            } else {
-                None
-            };
-            let t_spin = Instant::now();
-            ifoam.step_stretched_sdf_n(
-                &mut grid,
-                kw.as_mut(),
-                if_dims,
-                cfg,
-                &mut mg,
-                turb,
-                InterfoamPressureSolver::Mg5,
-                InterfoamVofScheme::SinglePhaseFrozen,
-                450,
-            )?;
-            let run_s = t_spin.elapsed().as_secs_f64().max(1.0e-6);
-            let mcups = ((n_cells as f64) * 450.0) / (run_s * 1.0e6);
-
-            let (mut fx_sum, mut fx_v_sum) = (0.0_f64, 0.0_f64);
-            for _ in 0..4 {
+            let closure_res = (|| -> Result<(f64, f64, f64), String> {
+                let mut grid = rt.buffer_from_slice(&st0_host).map_err(|e| e.to_string())?;
+                let mut kw: Option<Buffer<ifg::Complex>> = if matches!(turb, InterfoamTurbulence::Sst) {
+                    Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let t_spin = Instant::now();
                 ifoam.step_stretched_sdf_n(
                     &mut grid,
                     kw.as_mut(),
@@ -517,33 +545,57 @@ fn run_suboff_suite(
                     turb,
                     InterfoamPressureSolver::Mg5,
                     InterfoamVofScheme::SinglePhaseFrozen,
-                    10,
+                    450,
                 )?;
-                let cur_host = grid.to_vec();
-                check_if_cells_finite(&cur_host, &format!("suboff_{tag}_{speed_kn:.2}kn"))?;
-                let d_cur = ifoam.read_stretched_forces(&grid, if_dims, cfg)?;
-                if !d_cur.fx_n.is_finite() {
-                    return Err(format!("suboff {tag} non-finite fx at {speed_kn:.2} kn"));
+                let run_s = t_spin.elapsed().as_secs_f64().max(1.0e-6);
+                let mcups = ((n_cells as f64) * 450.0) / (run_s * 1.0e6);
+
+                let (mut fx_sum, mut fx_v_sum) = (0.0_f64, 0.0_f64);
+                for _ in 0..4 {
+                    ifoam.step_stretched_sdf_n(
+                        &mut grid,
+                        kw.as_mut(),
+                        if_dims,
+                        cfg,
+                        &mut mg,
+                        turb,
+                        InterfoamPressureSolver::Mg5,
+                        InterfoamVofScheme::SinglePhaseFrozen,
+                        10,
+                    )?;
+                    let cur_host = grid.to_vec();
+                    check_if_cells_finite(&cur_host, &format!("suboff_{tag}_{speed_kn:.2}kn"))?;
+                    let d_cur = ifoam.read_stretched_forces(&grid, if_dims, cfg)?;
+                    if !d_cur.fx_n.is_finite() {
+                        return Err(format!("suboff {tag} non-finite fx at {speed_kn:.2} kn"));
+                    }
+                    fx_sum += d_cur.fx_n;
+                    fx_v_sum += eval_viscous_fx(rt, ifoam, &cur_host, if_dims, cfg)?;
                 }
-                fx_sum += d_cur.fx_n;
-                fx_v_sum += eval_viscous_fx(rt, ifoam, &cur_host, if_dims, cfg)?;
+                Ok((fx_sum / 4.0, fx_v_sum / 4.0, mcups))
+            })();
+            match closure_res {
+                Ok((fx_mean, fx_v, mcups)) => {
+                    let fx_p = fx_mean - fx_v;
+                    let q_s = 0.5 * 1000.0 * u * u * s_ref;
+                    let rel = (fx_mean - r_efd) / r_efd;
+                    if ![fx_mean, fx_v, fx_p, rel].into_iter().all(f64::is_finite) {
+                        all_ok = false;
+                    }
+                    row.insert(format!("R_{tag}_N"), json!(fx_mean));
+                    row.insert(format!("R_p_{tag}_N"), json!(fx_p));
+                    row.insert(format!("R_v_{tag}_N"), json!(fx_v));
+                    row.insert(format!("CT_{tag}_e3"), json!(fx_mean / q_s * 1.0e3));
+                    row.insert(format!("CT_p_{tag}_e3"), json!(fx_p / q_s * 1.0e3));
+                    row.insert(format!("CT_v_{tag}_e3"), json!(fx_v / q_s * 1.0e3));
+                    row.insert(format!("rel_{tag}"), json!(rel));
+                    row.insert(format!("mcups_{tag}"), json!(mcups));
+                }
+                Err(err) => {
+                    all_ok = false;
+                    row.insert(format!("error_{tag}"), json!(err));
+                }
             }
-            let fx_mean = fx_sum / 4.0;
-            let fx_v = fx_v_sum / 4.0;
-            let fx_p = fx_mean - fx_v;
-            let q_s = 0.5 * 1000.0 * u * u * s_ref;
-            let rel = (fx_mean - r_efd) / r_efd;
-            if ![fx_mean, fx_v, fx_p, rel].into_iter().all(f64::is_finite) {
-                all_ok = false;
-            }
-            row.insert(format!("R_{tag}_N"), json!(fx_mean));
-            row.insert(format!("R_p_{tag}_N"), json!(fx_p));
-            row.insert(format!("R_v_{tag}_N"), json!(fx_v));
-            row.insert(format!("CT_{tag}_e3"), json!(fx_mean / q_s * 1.0e3));
-            row.insert(format!("CT_p_{tag}_e3"), json!(fx_p / q_s * 1.0e3));
-            row.insert(format!("CT_v_{tag}_e3"), json!(fx_v / q_s * 1.0e3));
-            row.insert(format!("rel_{tag}"), json!(rel));
-            row.insert(format!("mcups_{tag}"), json!(mcups));
         }
         rows.push(Value::Object(row));
     }
@@ -724,8 +776,12 @@ fn run_stretched_hull_cases(
         let wy_min = min_positive_finite(&sgrid.wy, "hull wy")?;
         let wz_min = min_positive_finite(&sgrid.wz, "hull wz")?;
         let dx_ref = (wx_min * wy_min * wz_min).cbrt();
-        let dt = (0.30 * wx_min / spec.u).min(0.50 * wy_min.min(wz_min) / spec.u);
-        let cfg = pack_if_cfg(dt, dx_ref, spec.u, 1.0, 0.78, 0.58);
+        let u_pos = require_pos_finite(spec.u, &format!("{} U", spec.label))?;
+        let dt = require_pos_finite(
+            (0.30 * wx_min / u_pos).min(0.50 * wy_min.min(wz_min) / u_pos),
+            &format!("{} dt", spec.label),
+        )?;
+        let cfg = pack_if_cfg(dt, dx_ref, u_pos, 1.0, 0.78, 0.58);
 
         // Upright zero-speed rest buoyancy check
         let pose_0 = SdfPoseSpec {
@@ -739,6 +795,9 @@ fn run_stretched_hull_cases(
         let d_rest = ifoam.read_stretched_forces(&st_rest, if_dims, cfg)?;
         drop(st_rest);
         let buoy_err = (d_rest.fz_n - 1000.0 * GRAV * spec.v_ref) / (1000.0 * GRAV * spec.v_ref);
+        if !d_rest.fx_n.is_finite() || !buoy_err.is_finite() {
+            all_ok = false;
+        }
 
         // Dynamic running attitude + 12-sweep frozen-VOF initial potential-flow projection
         let q_rot = euler_zyx_to_quat(0.0, spec.pitch_deg.to_radians(), 0.0);
@@ -748,7 +807,7 @@ fn run_stretched_hull_cases(
             quat: q_rot,
             demihull_offset: 0.0,
         };
-        let base_u = build_open_water_if_base(&sgrid, spec.l, spec.u);
+        let base_u = build_open_water_if_base(&sgrid, spec.l, u_pos);
         let baked_u = ifoam.bake_stretched_sdf_geom(&base_u, &sgrid, 0.0, &body, &pose)?;
         let mut st_proj = zero_solid_vel(rt, &baked_u)?;
         drop(baked_u);
@@ -762,9 +821,11 @@ fn run_stretched_hull_cases(
             sc._1._2._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         }
 
-        let n_spin = ((3.2 * spec.l / (spec.u * dt)).round() as usize).clamp(320, 900);
-        let chunk = ((0.15 * spec.l / (spec.u * dt)).round() as usize).max(14);
-        let ct_efd_e3 = spec.r_efd_n / (0.5 * RHO_FW * spec.u * spec.u * spec.s_wet) * 1.0e3;
+        let n_spin_f = require_pos_finite(3.2 * spec.l / (u_pos * dt), &format!("{} n_spin", spec.label))?;
+        let chunk_f = require_pos_finite(0.15 * spec.l / (u_pos * dt), &format!("{} chunk", spec.label))?;
+        let n_spin = (n_spin_f.round() as usize).clamp(320, 900);
+        let chunk = (chunk_f.round() as usize).max(14);
+        let ct_efd_e3 = spec.r_efd_n / (0.5 * RHO_FW * u_pos * u_pos * spec.s_wet) * 1.0e3;
 
         let mut row = Map::new();
         row.insert("brick".to_string(), json!(spec.brick));
@@ -774,13 +835,13 @@ fn run_stretched_hull_cases(
         row.insert("L_m".to_string(), json!(spec.l));
         row.insert("B_m".to_string(), json!(spec.b));
         row.insert("T_m".to_string(), json!(spec.t));
-        row.insert("U_m_s".to_string(), json!(spec.u));
+        row.insert("U_m_s".to_string(), json!(u_pos));
         row.insert("dx_fine_mm".to_string(), json!(wx_min * 1.0e3));
         row.insert("dy_fine_mm".to_string(), json!(wy_min * 1.0e3));
         row.insert("dz_fine_mm".to_string(), json!(wz_min * 1.0e3));
         row.insert("T_over_dz".to_string(), json!(spec.t / wz_min));
         row.insert("B_over_dy".to_string(), json!(spec.b / wy_min));
-        row.insert("Fnh".to_string(), json!(spec.u / (G_STD * water_depth).sqrt()));
+        row.insert("Fnh".to_string(), json!(u_pos / (G_STD * water_depth).sqrt()));
         row.insert("blockage_pct".to_string(), json!((spec.b * spec.t) / (tank_width * water_depth) * 100.0));
         row.insert("R_efd_N".to_string(), json!(spec.r_efd_n));
         row.insert("CT_efd_e3".to_string(), json!(ct_efd_e3));
@@ -794,30 +855,14 @@ fn run_stretched_hull_cases(
             ("LES", InterfoamTurbulence::Les),
             ("SST_PLIC", InterfoamTurbulence::Sst),
         ] {
-            let mut grid = rt.buffer_from_slice(&st_proj_host).map_err(|e| e.to_string())?;
-            let mut kw: Option<Buffer<ifg::Complex>> = if matches!(turb, InterfoamTurbulence::Sst) {
-                Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
-            } else {
-                None
-            };
-            let t_spin = Instant::now();
-            ifoam.step_stretched_sdf_n(
-                &mut grid,
-                kw.as_mut(),
-                if_dims,
-                cfg,
-                &mut mg,
-                turb,
-                InterfoamPressureSolver::Mg5,
-                InterfoamVofScheme::MycPlic,
-                n_spin,
-            )?;
-            let run_s = t_spin.elapsed().as_secs_f64().max(1.0e-6);
-            let mcups = ((n_cells as f64) * (n_spin as f64)) / (run_s * 1.0e6);
-
-            let (mut fx_sum, mut fx_v_sum) = (0.0_f64, 0.0_f64);
-            let mut last_water_vol = vol0;
-            for _ in 0..16 {
+            let closure_res = (|| -> Result<(f64, f64, f64, f64), String> {
+                let mut grid = rt.buffer_from_slice(&st_proj_host).map_err(|e| e.to_string())?;
+                let mut kw: Option<Buffer<ifg::Complex>> = if matches!(turb, InterfoamTurbulence::Sst) {
+                    Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let t_spin = Instant::now();
                 ifoam.step_stretched_sdf_n(
                     &mut grid,
                     kw.as_mut(),
@@ -827,39 +872,64 @@ fn run_stretched_hull_cases(
                     turb,
                     InterfoamPressureSolver::Mg5,
                     InterfoamVofScheme::MycPlic,
-                    chunk,
+                    n_spin,
                 )?;
-                let cur_host = grid.to_vec();
-                check_if_cells_finite(&cur_host, &format!("{}_{tag}", spec.label))?;
-                let d_cur = ifoam.read_stretched_forces(&grid, if_dims, cfg)?;
-                if !d_cur.fx_n.is_finite() || !d_cur.water_vol_m3.is_finite() {
-                    return Err(format!("{} {tag} non-finite forces", spec.label));
+                let run_s = t_spin.elapsed().as_secs_f64().max(1.0e-6);
+                let mcups = ((n_cells as f64) * (n_spin as f64)) / (run_s * 1.0e6);
+
+                let (mut fx_sum, mut fx_v_sum) = (0.0_f64, 0.0_f64);
+                let mut last_water_vol = vol0;
+                for _ in 0..16 {
+                    ifoam.step_stretched_sdf_n(
+                        &mut grid,
+                        kw.as_mut(),
+                        if_dims,
+                        cfg,
+                        &mut mg,
+                        turb,
+                        InterfoamPressureSolver::Mg5,
+                        InterfoamVofScheme::MycPlic,
+                        chunk,
+                    )?;
+                    let cur_host = grid.to_vec();
+                    check_if_cells_finite(&cur_host, &format!("{}_{tag}", spec.label))?;
+                    let d_cur = ifoam.read_stretched_forces(&grid, if_dims, cfg)?;
+                    if !d_cur.fx_n.is_finite() || !d_cur.water_vol_m3.is_finite() {
+                        return Err(format!("{} {tag} non-finite forces", spec.label));
+                    }
+                    fx_sum += d_cur.fx_n;
+                    fx_v_sum += eval_viscous_fx(rt, ifoam, &cur_host, if_dims, cfg)?;
+                    last_water_vol = d_cur.water_vol_m3;
                 }
-                fx_sum += d_cur.fx_n;
-                fx_v_sum += eval_viscous_fx(rt, ifoam, &cur_host, if_dims, cfg)?;
-                last_water_vol = d_cur.water_vol_m3;
+                Ok((fx_sum / 16.0, fx_v_sum / 16.0, last_water_vol, mcups))
+            })();
+            match closure_res {
+                Ok((fx_mean, fx_v, last_water_vol, mcups)) => {
+                    let fx_p = fx_mean - fx_v;
+                    let q_s = 0.5 * 1000.0 * u_pos * u_pos * spec.s_wet;
+                    let rel = (fx_mean - spec.r_efd_n) / spec.r_efd_n;
+                    let dvol_pct = 100.0 * (last_water_vol - vol0).abs() / vol0;
+                    if ![fx_mean, fx_v, fx_p, rel, dvol_pct, buoy_err, d_rest.fx_n]
+                        .into_iter()
+                        .all(f64::is_finite)
+                    {
+                        all_ok = false;
+                    }
+                    row.insert(format!("R_{tag}_N"), json!(fx_mean));
+                    row.insert(format!("R_p_{tag}_N"), json!(fx_p));
+                    row.insert(format!("R_v_{tag}_N"), json!(fx_v));
+                    row.insert(format!("CT_{tag}_e3"), json!(fx_mean / q_s * 1.0e3));
+                    row.insert(format!("CT_p_{tag}_e3"), json!(fx_p / q_s * 1.0e3));
+                    row.insert(format!("CT_v_{tag}_e3"), json!(fx_v / q_s * 1.0e3));
+                    row.insert(format!("rel_{tag}"), json!(rel));
+                    row.insert(format!("dvol_{tag}_pct"), json!(dvol_pct));
+                    row.insert(format!("mcups_{tag}"), json!(mcups));
+                }
+                Err(err) => {
+                    all_ok = false;
+                    row.insert(format!("error_{tag}"), json!(err));
+                }
             }
-            let fx_mean = fx_sum / 16.0;
-            let fx_v = fx_v_sum / 16.0;
-            let fx_p = fx_mean - fx_v;
-            let q_s = 0.5 * 1000.0 * spec.u * spec.u * spec.s_wet;
-            let rel = (fx_mean - spec.r_efd_n) / spec.r_efd_n;
-            let dvol_pct = 100.0 * (last_water_vol - vol0).abs() / vol0;
-            if ![fx_mean, fx_v, fx_p, rel, dvol_pct, buoy_err]
-                .into_iter()
-                .all(f64::is_finite)
-            {
-                all_ok = false;
-            }
-            row.insert(format!("R_{tag}_N"), json!(fx_mean));
-            row.insert(format!("R_p_{tag}_N"), json!(fx_p));
-            row.insert(format!("R_v_{tag}_N"), json!(fx_v));
-            row.insert(format!("CT_{tag}_e3"), json!(fx_mean / q_s * 1.0e3));
-            row.insert(format!("CT_p_{tag}_e3"), json!(fx_p / q_s * 1.0e3));
-            row.insert(format!("CT_v_{tag}_e3"), json!(fx_v / q_s * 1.0e3));
-            row.insert(format!("rel_{tag}"), json!(rel));
-            row.insert(format!("dvol_{tag}_pct"), json!(dvol_pct));
-            row.insert(format!("mcups_{tag}"), json!(mcups));
         }
 
         results.insert(spec.label.clone(), Value::Object(row));
@@ -1744,23 +1814,35 @@ impl HullBasin {
         t_end_override: Option<f64>,
     ) -> Result<(Map<String, Value>, Vec<SkImplicitFsiRow>, f64, f64), String> {
         let cfl_fac = if (u / (G_STD * self.l).sqrt()) > 0.6 { 0.14 } else { 0.24 };
+        let u_eff = require_pos_finite(u, &format!("{tag} u"))?.max(0.5);
         let (w_kx, w_om0, w_ome, t_e, dt, n_steps) = match lam_over_l {
             None => {
-                let dt = (cfl_fac * self.dx_f / u.max(0.5)).min(0.012 * self.l.sqrt());
-                let t_tgt = t_end_override.unwrap_or(3.5 * self.l / u.max(0.5));
+                let dt = require_pos_finite(
+                    (cfl_fac * self.dx_f / u_eff).min(0.012 * self.l.sqrt()),
+                    &format!("{tag} calm dt"),
+                )?;
+                let t_tgt = require_pos_finite(
+                    t_end_override.unwrap_or(3.5 * self.l / u_eff),
+                    &format!("{tag} t_target"),
+                )?;
                 let ns = ((t_tgt / dt).round() as usize).clamp(350, 6000);
-                (0.0, 0.0, 0.0, 1.5 * self.l / u.max(0.5), dt, ns)
+                (0.0, 0.0, 0.0, 1.5 * self.l / u_eff, dt, ns)
             }
             Some(lam_l) => {
+                let lam_l = require_pos_finite(lam_l, &format!("{tag} lam_over_L"))?;
+                let amp_pos = require_pos_finite(amp_m, &format!("{tag} amp_m"))?;
                 let lam = lam_l * self.l;
                 let kx = 2.0 * PI / lam;
                 let om0 = (G_STD * kx * (kx * self.water_depth).tanh()).sqrt();
                 let ome = om0 + kx * u;
                 let te = 2.0 * PI / ome;
-                let w_est = (2.5 * om0 * amp_m).max(0.35);
-                let dt = (cfl_fac * self.dx_f / u.max(0.5))
-                    .min(0.22 * self.dz_f / w_est)
-                    .min(0.012 * self.l.sqrt());
+                let w_est = require_pos_finite(2.5 * om0 * amp_pos, &format!("{tag} w_est"))?.max(0.35);
+                let dt = require_pos_finite(
+                    (cfl_fac * self.dx_f / u_eff)
+                        .min(0.22 * self.dz_f / w_est)
+                        .min(0.012 * self.l.sqrt()),
+                    &format!("{tag} wave dt"),
+                )?;
                 let ns = ((5.0 * te / dt).round() as usize).clamp(350, 6000);
                 (kx, om0, ome, te, dt, ns)
             }
@@ -1874,7 +1956,8 @@ fn run_seakeeping_suite(
                 .ok_or_else(|| format!("missing KCS case {cname}"))?;
             let lam_l = require_pos_finite(cd["lambda_over_Lpp"].as_f64().ok_or("missing kcs lam/L")?, "kcs lam/L")?;
             let k_val = 2.0 * PI / (lam_l * l_k);
-            let amp = cd["Ak"].as_f64().ok_or("missing kcs Ak")? / k_val;
+            let ak = require_pos_finite(cd["Ak"].as_f64().ok_or("missing kcs Ak")?, "kcs Ak")?;
+            let amp = ak / k_val;
             max_amp = max_amp.max(amp);
             specs.push((cname, cd, lam_l, amp));
         }
@@ -1936,12 +2019,13 @@ fn run_seakeeping_suite(
         let s175_lit = load_json(&opts.repo_root, "validation/literature/s175_container_ship.json")?;
         let ft = &s175_lit["ittc_seakeeping_conditions"]["fujii_takahashi_1975_head_waves_Fn0275"];
         let (l_s, b_s, t_s, f_s, v_s) = (3.50_f64, 0.508, 0.190, 0.118, 0.1918);
-        let u_s = ft["Fn"].as_f64().ok_or("missing s175 Fn")? * (G_STD * l_s).sqrt();
-        let h_ov_lam = ft["H_over_lambda"].as_f64().ok_or("missing s175 H_over_lambda")?;
+        let fn_s = require_pos_finite(ft["Fn"].as_f64().ok_or("missing s175 Fn")?, "s175 Fn")?;
+        let u_s = fn_s * (G_STD * l_s).sqrt();
+        let h_ov_lam = require_pos_finite(ft["H_over_lambda"].as_f64().ok_or("missing s175 H_over_lambda")?, "s175 H_over_lambda")?;
         let pts = ft["points"].as_array().ok_or("missing s175 points")?;
         let mut max_amp = 0.0_f64;
         for pt in pts {
-            let lam_l = pt["lambda_over_Lpp"].as_f64().ok_or("missing s175 lam/L")?;
+            let lam_l = require_pos_finite(pt["lambda_over_Lpp"].as_f64().ok_or("missing s175 lam/L")?, "s175 lam/L")?;
             max_amp = max_amp.max(0.5 * h_ov_lam * lam_l * l_s);
         }
         let mut basin = HullBasin::new(
@@ -2160,6 +2244,27 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         Map::new()
     };
 
+    let interfoam_cases = if mask.interfoam {
+        Some(load_interfoam_hull_cases(&opts.repo_root)?)
+    } else {
+        None
+    };
+    let transom_cases = if mask.wet_transom {
+        Some(load_wet_transom_cases(&opts.repo_root)?)
+    } else {
+        None
+    };
+    let (run_interfoam_matched, run_transom_matched) = if let Some(ref filter) = case_filter {
+        let (n_if, n_tr) = validate_case_filter(
+            filter,
+            interfoam_cases.as_deref(),
+            transom_cases.as_deref(),
+        )?;
+        (n_if > 0, n_tr > 0)
+    } else {
+        (mask.interfoam, mask.wet_transom)
+    };
+
     let req_backend = if opts.bench_gpu {
         Backend::Metal
     } else {
@@ -2169,21 +2274,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let backend_name = rt.backend().to_string();
     let mut checks = Vec::new();
 
-    if mask.suboff || mask.interfoam || mask.wet_transom || mask.wadlin {
+    if mask.suboff || run_interfoam_matched || run_transom_matched || mask.wadlin {
         let ifoam = InterfoamSolver::new(&rt)?;
         if mask.suboff {
             let (c, v) = run_suboff_suite(opts, &rt, &ifoam)?;
             checks.push(c);
             suites_obj.insert("suboff".to_string(), v);
         }
-        if mask.interfoam {
-            let cases = load_interfoam_hull_cases(&opts.repo_root)?;
+        if run_interfoam_matched {
+            let cases = interfoam_cases.as_deref().unwrap();
             let (c, v) = run_stretched_hull_cases(
                 opts,
                 &rt,
                 &ifoam,
                 "InterFoam 6-hull VOF",
-                &cases,
+                cases,
                 case_filter.as_ref(),
             )?;
             checks.push(c);
@@ -2198,14 +2303,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 suites_obj.insert("interfoam".to_string(), v);
             }
         }
-        if mask.wet_transom {
-            let cases = load_wet_transom_cases(&opts.repo_root)?;
+        if run_transom_matched {
+            let cases = transom_cases.as_deref().unwrap();
             let (c, v) = run_stretched_hull_cases(
                 opts,
                 &rt,
                 &ifoam,
                 "Wet-to-dry transom VOF",
-                &cases,
+                cases,
                 case_filter.as_ref(),
             )?;
             checks.push(c);
@@ -2322,5 +2427,58 @@ mod tests {
         assert!((sample[0]._1._1._2.re - (-0.12_f32)).abs() < 1e-6); // phi preserved
         assert!((sample[0]._1._1._1._2.im - 0.25_f32).abs() < 1e-6); // bc preserved
         assert!((sample[0]._1._2._1.x - 2.0_f32).abs() < 1e-6); // u preserved
+
+        // Additional coverage: interp_1d non-monotonic rejection, min_positive_finite, harmonic_1st_fit,
+        // tank BCs, and LAM_LIT_VISCOUS_CASES validation
+        assert!(interp_1d(0.5, &[1.0, 0.0], &[1.0, 2.0]).is_err());
+        assert!(min_positive_finite(&[], "empty").is_err());
+        assert!(min_positive_finite(&[0.5, -0.1], "neg").is_err());
+        assert_eq!(min_positive_finite(&[0.4, 0.1, 0.9], "ok").unwrap(), 0.1);
+
+        let ys1: Vec<f64> = ts
+            .iter()
+            .map(|&t| -0.3 + 0.6 * (omega * t).cos() + 0.8 * (omega * t).sin())
+            .collect();
+        let h1 = harmonic_1st_fit(&ts, &ys1, omega).unwrap();
+        assert!((h1[0] - (-0.3)).abs() < 1e-10 && (h1[1].hypot(h1[2]) - 1.0).abs() < 1e-10);
+
+        let sg_u = StretchedGrid3D::uniform([8, 4, 4], [-0.4, -0.2, -0.2], 0.1);
+        let sub_tank = build_suboff_base_tank([8, 4, 4], &sg_u, 3.0);
+        // Closed top lid: bc == -1.0 everywhere on iz == nz - 1, interior top cell retains ux = u_inf
+        let top_int = &sub_tank[(4 * 4 + 1) * 4 + 3];
+        assert_eq!(top_int._1._1._1._2.im, -1.0_f32);
+        assert!((top_int._1._2._1.x - 3.0_f32).abs() < 1e-6);
+
+        let ow_tank = build_open_water_if_base(&sg_u, 0.1, 2.0);
+        // Sidewall corner at iz == nz - 1 stays -1.0 while interior top is -2.0
+        assert_eq!(ow_tank[(4 * 4 + 0) * 4 + 3]._1._1._1._2.im, -1.0_f32);
+        assert_eq!(ow_tank[(4 * 4 + 1) * 4 + 3]._1._1._1._2.im, -2.0_f32);
+
+        assert!(parse_case_filter_str("").unwrap().is_none());
+        assert!(parse_case_filter_str("KCS_Fn0260,").is_err());
+        let filt = parse_case_filter_str("Athena_Fn025").unwrap().unwrap();
+        let dummy = |lbl: &str| HullCaseSpec {
+            label: lbl.to_string(),
+            brick: "kcs".to_string(),
+            fn_val: 0.25,
+            regime: None,
+            l: 1.0,
+            b: 0.2,
+            t: 0.1,
+            s_wet: 0.5,
+            v_ref: 0.01,
+            u: 1.0,
+            r_efd_n: 1.0,
+            pitch_deg: 0.0,
+            z_shift: 0.0,
+            z_static: 0.0,
+            bx0: 0.5,
+            cg_x: 0.5,
+            x_lo_h: -0.05,
+            x_hi_h: 1.05,
+        };
+        let (nif, ntr) = validate_case_filter(&filt, Some(&[dummy("KCS_Fn0260")]), Some(&[dummy("Athena_Fn025")])).unwrap();
+        assert_eq!((nif, ntr), (0, 1));
+        assert!(validate_case_filter(&filt, Some(&[dummy("KCS_Fn0260")]), None).is_err());
     }
 }

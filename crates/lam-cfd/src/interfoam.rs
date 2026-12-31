@@ -981,8 +981,8 @@ pub fn suboff_radius_m(x_m: f64) -> f64 {
 }
 
 /// Pure-Rust analytical two-level `SDFBrickArtifact` baker for DARPA SUBOFF AFF-1
-/// (`x in [0, 4.3561 m]`, axis `y = z = 0`, `sym_axis = 1`), matching
-/// `validate_literature_viscous.py:bake_suboff_brick`.
+/// (`x in [0, 4.3561 m]`, axis `y = z = 0`, `sym_axis = 1`), matching the Groves et al. (1989)
+/// Table 1 axisymmetric profile used by `lam-validate` (`lit_viscous`, `stretched_grid`, `local_fields`).
 pub fn bake_suboff_brick(h_fine: f64) -> Result<SdfBrickArtifact, String> {
     if !h_fine.is_finite() || h_fine <= 0.0 {
         return Err(format!("bake_suboff_brick: h_fine must be finite and positive, got {h_fine}"));

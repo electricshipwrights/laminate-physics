@@ -45,7 +45,7 @@ from render_sdf_craft import (
     _rotated_world_aabb,
     write_png_rgb,
 )
-from sdf_brick_py import read_two_level_brick_laminate
+from sdf_brick_py import read_two_level_brick_laminate, shift_brick_origin
 import irregular_sea
 from seakeeping_helpers import (
     CELL_FLOATS,
@@ -56,7 +56,6 @@ from seakeeping_helpers import (
     _compile_stretched_sk0_module,
     write_stretched_hull_bin,
 )
-from sdf_brick_py import shift_brick_origin
 
 G = 9.81
 CORPUS_RM = os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay")
