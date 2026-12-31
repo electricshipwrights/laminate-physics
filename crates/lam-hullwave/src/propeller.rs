@@ -8,7 +8,7 @@ use std::path::Path;
 
 use lam_artifacts::{MeshArtifact, TableArtifact};
 use lam_opt::{FdCheckReport, LbfgsConfig, LbfgsResult, lbfgs_b_minimize, verify_central_fd};
-use lam_rt::Runtime;
+use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -519,6 +519,24 @@ pub struct PropOptReport {
     pub fd_check: Option<FdCheckReport>,
 }
 
+struct UploadedPropStatic {
+    nr: usize,
+    r: Buffer<f64>,
+    chord: Buffer<f64>,
+    skew: Buffer<f64>,
+    rake: Buffer<f64>,
+    thick: Buffer<f64>,
+    meta: Buffer<pv::PropPanelMeta>,
+    te: Buffer<i32>,
+    brot: Buffer<pv::Complex_F64>,
+    wrot: Buffer<pv::PropWakeRot>,
+    pbb: Buffer<pv::PropPairIdx>,
+    pbr: Buffer<pv::PropPairIdx>,
+    eidx: Buffer<pv::PropPairIdx>,
+    pzb: Buffer<pv::PropPairIdx>,
+    prw: Buffer<pv::PropPairIdx>,
+}
+
 pub struct PropVlmSolver {
     vlm: pv::PropVlmGradKernels,
     cad: pc::PropCadKernels,
@@ -561,66 +579,72 @@ impl PropVlmSolver {
         }
     }
 
+    fn upload_prop_static(&self, spec: &PropSpec) -> Result<UploadedPropStatic, String> {
+        let nr = spec.validate()?;
+        let topo = pack_prop_topology(nr, spec.nc, spec.z_blades, spec.m_steps, spec.n_turns);
+        let rt = self.runtime();
+        Ok(UploadedPropStatic {
+            nr,
+            r: rt.buffer_from_slice(&spec.r_nodes).map_err(|e| e.to_string())?,
+            chord: rt.buffer_from_slice(&spec.chord_d).map_err(|e| e.to_string())?,
+            skew: rt.buffer_from_slice(&spec.skew_d).map_err(|e| e.to_string())?,
+            rake: rt.buffer_from_slice(&spec.rake_d).map_err(|e| e.to_string())?,
+            thick: rt.buffer_from_slice(&spec.thick_d).map_err(|e| e.to_string())?,
+            meta: rt.buffer_from_slice(&topo.panel_meta).map_err(|e| e.to_string())?,
+            te: rt.buffer_from_slice(&topo.te_panel_idx).map_err(|e| e.to_string())?,
+            brot: rt.buffer_from_slice(&topo.blade_rot).map_err(|e| e.to_string())?,
+            wrot: rt.buffer_from_slice(&topo.wake_rot).map_err(|e| e.to_string())?,
+            pbb: rt.buffer_from_slice(&topo.pair_bb).map_err(|e| e.to_string())?,
+            pbr: rt.buffer_from_slice(&topo.pair_br).map_err(|e| e.to_string())?,
+            eidx: rt.buffer_from_slice(&topo.edge_idx).map_err(|e| e.to_string())?,
+            pzb: rt.buffer_from_slice(&topo.pair_zb).map_err(|e| e.to_string())?,
+            prw: rt.buffer_from_slice(&topo.pair_rw).map_err(|e| e.to_string())?,
+        })
+    }
+
+    fn eval_open_water_uploaded(
+        &self,
+        spec: &PropSpec,
+        st: &UploadedPropStatic,
+        p_buf: &Buffer<f64>,
+        cam_buf: &Buffer<f64>,
+        cfg: &PropEvalConfig,
+    ) -> Result<PropMetrics, String> {
+        let out = self
+            .vlm
+            .prop_vlm_eval_f64(
+                &st.r,
+                p_buf,
+                cam_buf,
+                &st.chord,
+                &st.skew,
+                &st.rake,
+                &st.thick,
+                &st.meta,
+                &st.te,
+                &st.brot,
+                &st.wrot,
+                &st.pbb,
+                &st.pbr,
+                &st.eidx,
+                &st.pzb,
+                &st.prw,
+                cfg.to_params(spec),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self.metrics_from_out(spec, cfg, out))
+    }
+
     pub fn eval_open_water(
         &self,
         spec: &PropSpec,
         cfg: &PropEvalConfig,
     ) -> Result<PropMetrics, String> {
-        let nr = spec.validate()?;
-        let topo = pack_prop_topology(nr, spec.nc, spec.z_blades, spec.m_steps, spec.n_turns);
+        let st = self.upload_prop_static(spec)?;
         let rt = self.runtime();
-
-        let r_buf = rt.buffer_from_slice(&spec.r_nodes).map_err(|e| e.to_string())?;
         let p_buf = rt.buffer_from_slice(&spec.pitch_d).map_err(|e| e.to_string())?;
         let cam_buf = rt.buffer_from_slice(&spec.camber_c).map_err(|e| e.to_string())?;
-        let ch_buf = rt.buffer_from_slice(&spec.chord_d).map_err(|e| e.to_string())?;
-        let sk_buf = rt.buffer_from_slice(&spec.skew_d).map_err(|e| e.to_string())?;
-        let rk_buf = rt.buffer_from_slice(&spec.rake_d).map_err(|e| e.to_string())?;
-        let th_buf = rt.buffer_from_slice(&spec.thick_d).map_err(|e| e.to_string())?;
-
-        let meta_buf = rt
-            .buffer_from_slice(&topo.panel_meta)
-            .map_err(|e| e.to_string())?;
-        let te_buf = rt
-            .buffer_from_slice(&topo.te_panel_idx)
-            .map_err(|e| e.to_string())?;
-        let brot_buf = rt
-            .buffer_from_slice(&topo.blade_rot)
-            .map_err(|e| e.to_string())?;
-        let wrot_buf = rt
-            .buffer_from_slice(&topo.wake_rot)
-            .map_err(|e| e.to_string())?;
-        let pbb_buf = rt.buffer_from_slice(&topo.pair_bb).map_err(|e| e.to_string())?;
-        let pbr_buf = rt.buffer_from_slice(&topo.pair_br).map_err(|e| e.to_string())?;
-        let eidx_buf = rt
-            .buffer_from_slice(&topo.edge_idx)
-            .map_err(|e| e.to_string())?;
-        let pzb_buf = rt.buffer_from_slice(&topo.pair_zb).map_err(|e| e.to_string())?;
-        let prw_buf = rt.buffer_from_slice(&topo.pair_rw).map_err(|e| e.to_string())?;
-
-        let out = self
-            .vlm
-            .prop_vlm_eval_f64(
-                &r_buf,
-                &p_buf,
-                &cam_buf,
-                &ch_buf,
-                &sk_buf,
-                &rk_buf,
-                &th_buf,
-                &meta_buf,
-                &te_buf,
-                &brot_buf,
-                &wrot_buf,
-                &pbb_buf,
-                &pbr_buf,
-                &eidx_buf,
-                &pzb_buf,
-                &prw_buf,
-                cfg.to_params(spec),
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(self.metrics_from_out(spec, cfg, out))
+        self.eval_open_water_uploaded(spec, &st, &p_buf, &cam_buf, cfg)
     }
 
     pub fn eval_open_water_vjp(
@@ -629,57 +653,30 @@ impl PropVlmSolver {
         cfg: &PropEvalConfig,
         seed: pv::PropVlmOut,
     ) -> Result<(PropMetrics, PropGrads), String> {
-        let nr = spec.validate()?;
-        let topo = pack_prop_topology(nr, spec.nc, spec.z_blades, spec.m_steps, spec.n_turns);
+        let st = self.upload_prop_static(spec)?;
         let rt = self.runtime();
-
-        let r_buf = rt.buffer_from_slice(&spec.r_nodes).map_err(|e| e.to_string())?;
         let p_buf = rt.buffer_from_slice(&spec.pitch_d).map_err(|e| e.to_string())?;
         let cam_buf = rt.buffer_from_slice(&spec.camber_c).map_err(|e| e.to_string())?;
-        let ch_buf = rt.buffer_from_slice(&spec.chord_d).map_err(|e| e.to_string())?;
-        let sk_buf = rt.buffer_from_slice(&spec.skew_d).map_err(|e| e.to_string())?;
-        let rk_buf = rt.buffer_from_slice(&spec.rake_d).map_err(|e| e.to_string())?;
-        let th_buf = rt.buffer_from_slice(&spec.thick_d).map_err(|e| e.to_string())?;
-
-        let meta_buf = rt
-            .buffer_from_slice(&topo.panel_meta)
-            .map_err(|e| e.to_string())?;
-        let te_buf = rt
-            .buffer_from_slice(&topo.te_panel_idx)
-            .map_err(|e| e.to_string())?;
-        let brot_buf = rt
-            .buffer_from_slice(&topo.blade_rot)
-            .map_err(|e| e.to_string())?;
-        let wrot_buf = rt
-            .buffer_from_slice(&topo.wake_rot)
-            .map_err(|e| e.to_string())?;
-        let pbb_buf = rt.buffer_from_slice(&topo.pair_bb).map_err(|e| e.to_string())?;
-        let pbr_buf = rt.buffer_from_slice(&topo.pair_br).map_err(|e| e.to_string())?;
-        let eidx_buf = rt
-            .buffer_from_slice(&topo.edge_idx)
-            .map_err(|e| e.to_string())?;
-        let pzb_buf = rt.buffer_from_slice(&topo.pair_zb).map_err(|e| e.to_string())?;
-        let prw_buf = rt.buffer_from_slice(&topo.pair_rw).map_err(|e| e.to_string())?;
 
         let (out, g) = self
             .vlm
             .prop_vlm_eval_f64_vjp(
-                &r_buf,
+                &st.r,
                 &p_buf,
                 &cam_buf,
-                &ch_buf,
-                &sk_buf,
-                &rk_buf,
-                &th_buf,
-                &meta_buf,
-                &te_buf,
-                &brot_buf,
-                &wrot_buf,
-                &pbb_buf,
-                &pbr_buf,
-                &eidx_buf,
-                &pzb_buf,
-                &prw_buf,
+                &st.chord,
+                &st.skew,
+                &st.rake,
+                &st.thick,
+                &st.meta,
+                &st.te,
+                &st.brot,
+                &st.wrot,
+                &st.pbb,
+                &st.pbr,
+                &st.eidx,
+                &st.pzb,
+                &st.prw,
                 cfg.to_params(spec),
                 seed,
             )
@@ -712,6 +709,11 @@ impl PropVlmSolver {
                 cfg.j_min, cfg.j_max
             ));
         }
+        let st = self.upload_prop_static(spec)?;
+        let rt = self.runtime();
+        let p_buf = rt.buffer_from_slice(&spec.pitch_d).map_err(|e| e.to_string())?;
+        let cam_buf = rt.buffer_from_slice(&spec.camber_c).map_err(|e| e.to_string())?;
+
         let n = cfg.n_points.max(3);
         let mut eval_cfg = cfg.eval.clone();
         let mut rows = Vec::with_capacity(n);
@@ -725,7 +727,7 @@ impl PropVlmSolver {
         for i in 0..n {
             let j = cfg.j_min + (cfg.j_max - cfg.j_min) * (i as f64) / ((n - 1) as f64);
             eval_cfg.j_adv = j;
-            let m = self.eval_open_water(spec, &eval_cfg)?;
+            let m = self.eval_open_water_uploaded(spec, &st, &p_buf, &cam_buf, &eval_cfg)?;
             ae_a0 = m.ae_a0;
             if m.kt > 0.0 && m.kq10 > 0.0 && m.eta_o > peak_eta {
                 peak_eta = m.eta_o;
@@ -817,15 +819,8 @@ impl PropVlmSolver {
         base_spec: &PropSpec,
         cfg: &PropOptConfig,
     ) -> Result<(PropSpec, PropOptReport), String> {
-        let nr = base_spec.validate()?;
-        let ns = nr + 1;
-        let topo = pack_prop_topology(
-            nr,
-            base_spec.nc,
-            base_spec.z_blades,
-            base_spec.m_steps,
-            base_spec.n_turns,
-        );
+        let st = self.upload_prop_static(base_spec)?;
+        let ns = st.nr + 1;
         let rt = self.runtime();
 
         let mut eval_cfg = cfg.eval.clone();
@@ -833,42 +828,19 @@ impl PropVlmSolver {
             eval_cfg.kt_est = Some(cfg.kt_target);
         }
         let params = eval_cfg.to_params(base_spec);
-        let init_m = self.eval_open_water(base_spec, &eval_cfg)?;
-
-        let r_buf = rt
-            .buffer_from_slice(&base_spec.r_nodes)
+        let init_p_buf = rt
+            .buffer_from_slice(&base_spec.pitch_d)
             .map_err(|e| e.to_string())?;
-        let ch_buf = rt
-            .buffer_from_slice(&base_spec.chord_d)
+        let init_cam_buf = rt
+            .buffer_from_slice(&base_spec.camber_c)
             .map_err(|e| e.to_string())?;
-        let sk_buf = rt
-            .buffer_from_slice(&base_spec.skew_d)
-            .map_err(|e| e.to_string())?;
-        let rk_buf = rt
-            .buffer_from_slice(&base_spec.rake_d)
-            .map_err(|e| e.to_string())?;
-        let th_buf = rt
-            .buffer_from_slice(&base_spec.thick_d)
-            .map_err(|e| e.to_string())?;
-        let meta_buf = rt
-            .buffer_from_slice(&topo.panel_meta)
-            .map_err(|e| e.to_string())?;
-        let te_buf = rt
-            .buffer_from_slice(&topo.te_panel_idx)
-            .map_err(|e| e.to_string())?;
-        let brot_buf = rt
-            .buffer_from_slice(&topo.blade_rot)
-            .map_err(|e| e.to_string())?;
-        let wrot_buf = rt
-            .buffer_from_slice(&topo.wake_rot)
-            .map_err(|e| e.to_string())?;
-        let pbb_buf = rt.buffer_from_slice(&topo.pair_bb).map_err(|e| e.to_string())?;
-        let pbr_buf = rt.buffer_from_slice(&topo.pair_br).map_err(|e| e.to_string())?;
-        let eidx_buf = rt
-            .buffer_from_slice(&topo.edge_idx)
-            .map_err(|e| e.to_string())?;
-        let pzb_buf = rt.buffer_from_slice(&topo.pair_zb).map_err(|e| e.to_string())?;
-        let prw_buf = rt.buffer_from_slice(&topo.pair_rw).map_err(|e| e.to_string())?;
+        let init_m = self.eval_open_water_uploaded(
+            base_spec,
+            &st,
+            &init_p_buf,
+            &init_cam_buf,
+            &eval_cfg,
+        )?;
 
         // Pack design vector x: `pitch_d[0..ns]` (+ `10.0 * camber_c[0..ns]` scaled to O(1) when `vary_camber`)
         let cam_scale = 10.0;
@@ -892,22 +864,22 @@ impl PropVlmSolver {
             let (out, tape) = self
                 .vlm
                 .prop_vlm_eval_f64_fwd(
-                    &r_buf,
+                    &st.r,
                     &p_buf,
                     &cam_buf,
-                    &ch_buf,
-                    &sk_buf,
-                    &rk_buf,
-                    &th_buf,
-                    &meta_buf,
-                    &te_buf,
-                    &brot_buf,
-                    &wrot_buf,
-                    &pbb_buf,
-                    &pbr_buf,
-                    &eidx_buf,
-                    &pzb_buf,
-                    &prw_buf,
+                    &st.chord,
+                    &st.skew,
+                    &st.rake,
+                    &st.thick,
+                    &st.meta,
+                    &st.te,
+                    &st.brot,
+                    &st.wrot,
+                    &st.pbb,
+                    &st.pbr,
+                    &st.eidx,
+                    &st.pzb,
+                    &st.prw,
                     params,
                 )
                 .map_err(|e| e.to_string())?;
