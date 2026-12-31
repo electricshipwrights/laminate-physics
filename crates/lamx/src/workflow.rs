@@ -2433,6 +2433,73 @@ pub fn run_workflow(
         }
     };
 
+    let save_opt_path =
+        |opt: &Option<PathBuf>, write: &dyn Fn(&Path) -> Result<(), String>| -> Result<Option<PathBuf>, String> {
+            match opt {
+                Some(p) => {
+                    let dst = resolve_out(p);
+                    write(&dst)?;
+                    Ok(Some(dst))
+                }
+                None => Ok(None),
+            }
+        };
+    let save_table = |tbl: &TableArtifact,
+                      out: &Option<PathBuf>,
+                      csv: &Option<PathBuf>|
+     -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+        let json_out = save_opt_path(out, &|dst| tbl.save_json(dst))?;
+        let csv_out = save_opt_path(csv, &|dst| tbl.save_csv(dst))?;
+        Ok((json_out, csv_out))
+    };
+    let save_stl = |mesh: &MeshArtifact,
+                    out: &Option<PathBuf>,
+                    slot: &mut ArtifactSlot|
+     -> Result<Option<PathBuf>, String> {
+        let saved = save_opt_path(out, &|dst| mesh.write_binary_stl(dst))?;
+        if let Some(ref dst) = saved {
+            slot.mesh_path = Some(dst.clone());
+        }
+        Ok(saved)
+    };
+    let make_vid_cfg = |fps: u32,
+                        apng: &Option<PathBuf>,
+                        mp4: &Option<PathBuf>,
+                        storyboard: &Option<PathBuf>,
+                        frames_dir: &Option<PathBuf>| {
+        VideoOutputConfig {
+            fps,
+            apng: apng.as_ref().map(|p| resolve_out(p)),
+            mp4: mp4.as_ref().map(|p| resolve_out(p)),
+            storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
+            frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
+            ..VideoOutputConfig::default()
+        }
+    };
+    let export_vf_resolved = |want_field: bool,
+                              vf: &VolumeFieldArtifact,
+                              wf: Option<&WaveFieldArtifact>,
+                              z_ref: f64,
+                              vtr: &Option<PathBuf>,
+                              field_out: &Option<PathBuf>,
+                              wave_out: &Option<PathBuf>,
+                              iso_stl: &Option<PathBuf>| {
+        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
+        let f_p = field_out.as_ref().map(|p| resolve_out(p));
+        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
+        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
+        export_volume_field_if_requested(
+            want_field,
+            vf,
+            wf,
+            z_ref,
+            vtr_p.as_deref(),
+            f_p.as_deref(),
+            w_p.as_deref(),
+            iso_p.as_deref(),
+        )
+    };
+
     let mut needed_field_ids: HashSet<String> = HashSet::new();
     for s in &spec.steps {
         match s {
@@ -2509,14 +2576,7 @@ pub fn run_workflow(
                 let (mesh, summary) = CadImporter::import_mesh_artifact(&src_path, &opts)
                     .map_err(|e| e.to_string())?;
                 let audit = mesh.audit();
-                let stl_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let stl_out = save_stl(&mesh, out, &mut slot)?;
                 slot.mesh = Some(mesh);
                 json!({
                     "input": src_path,
@@ -2545,14 +2605,7 @@ pub fn run_workflow(
                     }
                 };
                 let audit = mesh.audit();
-                let saved = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let saved = save_stl(&mesh, out, &mut slot)?;
                 let n_tris = mesh.tris.len();
                 let name = mesh.name.clone();
                 slot.mesh = Some(mesh);
@@ -2618,24 +2671,11 @@ pub fn run_workflow(
                 let solved = solver.solve(&vbs_spec)?;
                 let mesh = solver.tessellate(&solved, *u_samples, *v_samples)?;
                 let audit = mesh.audit();
-                let stl_out = if let Some(p) = stl {
-                    let dst = resolve_out(p);
-                    mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let stl_out = save_stl(&mesh, stl, &mut slot)?;
                 slot.mesh = Some(mesh);
 
                 let st_spec = solver.extract_stations(&solved, *n_stations)?;
-                let st_out = if let Some(p) = stations {
-                    let dst = resolve_out(p);
-                    st_spec.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let st_out = save_opt_path(stations, &|dst| st_spec.save_json(dst))?;
                 slot.stations = Some(st_spec);
 
                 let mut sdf_meta = None;
@@ -2782,20 +2822,7 @@ pub fn run_workflow(
                         n_heels: *n_heels,
                     },
                 )?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 slot.table = Some(table);
                 json!({
                     "summary": summary,
@@ -2833,14 +2860,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let out_path = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    opt_mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let out_path = save_stl(&opt_mesh, out, &mut slot)?;
                 slot.mesh = Some(opt_mesh);
                 json!({
                     "report": report,
@@ -3018,20 +3038,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 slot.brick = Some(art);
                 slot.table = Some(table);
                 json!({
@@ -3217,13 +3224,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let saved = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    opt_w.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let saved = save_opt_path(out, &|dst| opt_w.save_json(dst))?;
                 slot.foil = Some(opt_w);
                 json!({
                     "report": report,
@@ -3273,20 +3274,7 @@ pub fn run_workflow(
                 let solver = session.foil()?;
                 let table =
                     solver.sweep_multifoil_polar(&sys, &flow, *alpha_min, *alpha_max, *n_alphas)?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 let summary = table.summary.clone();
                 slot.table = Some(table);
                 json!({
@@ -3339,13 +3327,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let saved = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    opt_p.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let saved = save_opt_path(out, &|dst| opt_p.save_json(dst))?;
                 slot.prop = Some(opt_p);
                 json!({
                     "report": report,
@@ -3388,20 +3370,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 slot.prop = Some(p_spec);
                 slot.prop_curve = Some(PropQuadraticCurve::from(summary.curve_fit));
                 slot.table = Some(table);
@@ -3435,14 +3404,7 @@ pub fn run_workflow(
                 let solver = session.prop()?;
                 let mesh = solver.build_blade_mesh(&p_spec, *nu, *nv, *te_min_mm, *all_blades)?;
                 let audit = mesh.audit();
-                let stl_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let stl_out = save_stl(&mesh, out, &mut slot)?;
                 slot.prop = Some(p_spec);
                 slot.mesh = Some(mesh);
                 json!({
@@ -3489,20 +3451,7 @@ pub fn run_workflow(
                 };
                 let solver = session.self_prop()?;
                 let (summary, points, table) = solver.solve_operating_points(&speeds, curve)?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 slot.table = Some(table);
                 json!({
                     "summary": summary,
@@ -3559,20 +3508,7 @@ pub fn run_workflow(
                         omega_moor: *omega_moor,
                     },
                 )?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    table.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    table.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
                 slot.table = Some(table);
                 json!({
                     "summary": summary,
@@ -3686,13 +3622,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let saved = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    opt_st.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let saved = save_opt_path(out, &|dst| opt_st.save_json(dst))?;
                 slot.stations = Some(opt_st);
                 json!({
                     "report": report,
@@ -3768,13 +3698,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let saved = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    opt_vbs.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let saved = save_opt_path(out, &|dst| opt_vbs.save_json(dst))?;
                 slot.vbs = Some(opt_vbs);
                 json!({
                     "report": report,
@@ -3928,20 +3852,7 @@ pub fn run_workflow(
                         &waves,
                         &cpl_cfg,
                     )?;
-                    let json_out = if let Some(p) = out {
-                        let dst = resolve_out(p);
-                        table.save_json(&dst)?;
-                        Some(dst)
-                    } else {
-                        None
-                    };
-                    let csv_out = if let Some(p) = csv {
-                        let dst = resolve_out(p);
-                        table.save_csv(&dst)?;
-                        Some(dst)
-                    } else {
-                        None
-                    };
+                    let (json_out, csv_out) = save_table(&table, out, csv)?;
                     slot.table = Some(table);
                     if out.is_some() || csv.is_some() {
                         json!({
@@ -4038,14 +3949,7 @@ pub fn run_workflow(
                 cfg.free_heave_pitch = free_hp;
                 cfg.free_heave_pitch_auto = free_hp_auto;
                 cfg.use_pcg = *use_pcg;
-                let vid_cfg = VideoOutputConfig {
-                    fps: *fps,
-                    apng: apng.as_ref().map(|p| resolve_out(p)),
-                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
-                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
-                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
-                    ..VideoOutputConfig::default()
-                };
+                let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
                 let want_video = vid_cfg.any_enabled();
                 let want_frames = want_video || snapshots_dir.is_some();
                 if want_video && brick_for_render.is_none() && *layout == FrameLayout::Split {
@@ -4066,7 +3970,7 @@ pub fn run_workflow(
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
                 let use_stretched = *stretched || warm_start.is_some();
-                let (res, tbl, exports, video_summary, snap_summary) = if use_stretched {
+                let stretched_setup = if use_stretched {
                     let brick_art = brick_for_render.as_ref().ok_or_else(|| {
                         "`seakeeping.tank` with `stretched = true` or `warm_start` requires `brick`"
                             .to_string()
@@ -4117,105 +4021,12 @@ pub fn run_workflow(
                     scfg.irregular_sea = cfg.irregular_sea;
                     scfg.free_heave_pitch = cfg.free_heave_pitch;
                     scfg.free_heave_pitch_auto = cfg.free_heave_pitch_auto;
+                    Some((brick_art, tank_grid, scfg, ws_opt))
+                } else {
+                    None
+                };
 
-                    if want_frames {
-                        let need_3d = want_video
-                            && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split);
-                        if need_3d {
-                            let _ = session.renderer()?;
-                        }
-                        let _ = session.wave_tank()?;
-                        let renderer_ref = if need_3d {
-                            session.renderer.as_ref()
-                        } else {
-                            None
-                        };
-                        let solver = session.wave_tank_solver.as_ref().unwrap();
-                        let wave_ref = irregular_sea
-                            .map(|s| 0.5 * s.hs_m)
-                            .or_else(|| (*wave_amp_m > 1.0e-6).then_some(*wave_amp_m));
-                        let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
-                            *video_width,
-                            *video_height,
-                            *ssaa,
-                            *wave_amp_scale,
-                            wave_ref,
-                            slice_field.clone(),
-                        );
-                        let mut sink = FrameCaptureSink::new(
-                            eff_layout,
-                            renderer_ref,
-                            Some(brick_art),
-                            sdf_opts,
-                            slice_opts,
-                            Some(vid_cfg),
-                            snapshots_dir.as_ref().map(|p| resolve_out(p)),
-                            None,
-                        )?;
-                        let (r, t, vf, wf) = solver.run_stretched_simulation_with_frames(
-                            brick_art,
-                            &tank_grid,
-                            &scfg,
-                            ws_opt.as_ref(),
-                            *steps,
-                            *frame_every,
-                            |snap| sink.push_tank_frame(&snap),
-                        )?;
-                        let (vid_sum, snap_sum) = sink.finish()?;
-                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                        let ex = export_volume_field_if_requested(
-                            want_field,
-                            &vf,
-                            Some(&wf),
-                            0.0,
-                            vtr_p.as_deref(),
-                            f_p.as_deref(),
-                            w_p.as_deref(),
-                            iso_p.as_deref(),
-                        )?;
-                        slot.volume_field = Some(vf);
-                        slot.wave_field = Some(wf);
-                        (r, t, ex, vid_sum, snap_sum)
-                    } else if want_field {
-                        let solver = session.wave_tank()?;
-                        let (r, t, vf, wf) = solver.run_stretched_simulation_with_field(
-                            brick_art,
-                            &tank_grid,
-                            &scfg,
-                            ws_opt.as_ref(),
-                            *steps,
-                        )?;
-                        let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                        let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                        let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                        let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                        let ex = crate::export_volume_field(
-                            &vf,
-                            Some(&wf),
-                            0.0,
-                            vtr_p.as_deref(),
-                            f_p.as_deref(),
-                            w_p.as_deref(),
-                            iso_p.as_deref(),
-                        )?;
-                        slot.volume_field = Some(vf);
-                        slot.wave_field = Some(wf);
-                        (r, t, Some(ex), None, None)
-                    } else {
-                        let solver = session.wave_tank()?;
-                        let (r, t) = solver.run_stretched_simulation(
-                            brick_art,
-                            &tank_grid,
-                            &scfg,
-                            ws_opt.as_ref(),
-                            *steps,
-                        )?;
-                        (r, t, None, None, None)
-                    }
-                } else if want_frames {
+                let (res, tbl, exports, video_summary, snap_summary) = if want_frames {
                     // Ensure renderer & wave tank share the same GPU runtime before borrowing
                     let need_3d = want_video
                         && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
@@ -4251,69 +4062,73 @@ pub fn run_workflow(
                         snapshots_dir.as_ref().map(|p| resolve_out(p)),
                         None,
                     )?;
-                    let (r, t, vf, wf) = solver.run_simulation_with_frames(
-                        &hull_kind,
-                        &cfg,
-                        *steps,
-                        *frame_every,
-                        |snap| sink.push_tank_frame(&snap),
-                    )?;
+                    let (r, t, vf, wf) = if let Some((brick_art, ref tank_grid, ref scfg, ref ws_opt)) =
+                        stretched_setup
+                    {
+                        solver.run_stretched_simulation_with_frames(
+                            brick_art,
+                            tank_grid,
+                            scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                            *frame_every,
+                            |snap| sink.push_tank_frame(&snap),
+                        )?
+                    } else {
+                        solver.run_simulation_with_frames(
+                            &hull_kind,
+                            &cfg,
+                            *steps,
+                            *frame_every,
+                            |snap| sink.push_tank_frame(&snap),
+                        )?
+                    };
                     let (vid_sum, snap_sum) = sink.finish()?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let ex = export_volume_field_if_requested(
-                        want_field,
-                        &vf,
-                        Some(&wf),
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let ex = export_vf_resolved(
+                        want_field, &vf, Some(&wf), 0.0, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
                     (r, t, ex, vid_sum, snap_sum)
                 } else if want_field {
                     let solver = session.wave_tank()?;
-                    let (r, t, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, *steps)?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        Some(&wf),
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let (r, t, vf, wf) = if let Some((brick_art, ref tank_grid, ref scfg, ref ws_opt)) =
+                        stretched_setup
+                    {
+                        solver.run_stretched_simulation_with_field(
+                            brick_art,
+                            tank_grid,
+                            scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                        )?
+                    } else {
+                        solver.run_simulation_with_field(&hull_kind, &cfg, *steps)?
+                    };
+                    let ex = export_vf_resolved(
+                        true, &vf, Some(&wf), 0.0, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
-                    (r, t, Some(ex), None, None)
+                    (r, t, ex, None, None)
                 } else {
                     let solver = session.wave_tank()?;
-                    let (r, t) = solver.run_simulation(&hull_kind, &cfg, *steps)?;
+                    let (r, t) = if let Some((brick_art, ref tank_grid, ref scfg, ref ws_opt)) =
+                        stretched_setup
+                    {
+                        solver.run_stretched_simulation(
+                            brick_art,
+                            tank_grid,
+                            scfg,
+                            ws_opt.as_ref(),
+                            *steps,
+                        )?
+                    } else {
+                        solver.run_simulation(&hull_kind, &cfg, *steps)?
+                    };
                     (r, t, None, None, None)
                 };
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({
                     "result": res,
@@ -4394,37 +4209,14 @@ pub fn run_workflow(
                         capture_field: want_field,
                     },
                 )?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 let exports = if let Some((vf, wf)) = fields {
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        Some(&wf),
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let ex = export_vf_resolved(
+                        true, &vf, Some(&wf), 0.0, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.volume_field = Some(vf);
                     slot.wave_field = Some(wf);
-                    Some(ex)
+                    ex
                 } else {
                     None
                 };
@@ -4466,37 +4258,14 @@ pub fn run_workflow(
                 let solver = session.les()?;
                 let (summary, tbl, exports) = if want_field {
                     let (s, t, vf) = solver.run_taylor_green_vortex_with_field(&cfg)?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        None,
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        None,
-                        None,
-                    )?;
+                    let ex = export_vf_resolved(true, &vf, None, 0.0, vtr, field_out, &None, &None)?;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex))
+                    (s, t, ex)
                 } else {
                     let (s, t) = solver.run_taylor_green_vortex(&cfg)?;
                     (s, t, None)
                 };
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
             }
@@ -4561,37 +4330,14 @@ pub fn run_workflow(
                 let solver = session.les()?;
                 let (summary, tbl, exports) = if want_field {
                     let (s, t, vf) = solver.run_sdf_wake_with_field(&body, &cfg)?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        None,
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        None,
-                        None,
-                    )?;
+                    let ex = export_vf_resolved(true, &vf, None, 0.0, vtr, field_out, &None, &None)?;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex))
+                    (s, t, ex)
                 } else {
                     let (s, t) = solver.run_sdf_wake(&body, &cfg)?;
                     (s, t, None)
                 };
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
             }
@@ -4621,14 +4367,7 @@ pub fn run_workflow(
                 frames_dir,
                 snapshots_dir,
             } => {
-                let vid_cfg = VideoOutputConfig {
-                    fps: *fps,
-                    apng: apng.as_ref().map(|p| resolve_out(p)),
-                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
-                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
-                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
-                    ..VideoOutputConfig::default()
-                };
+                let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
                 let want_video = vid_cfg.any_enabled();
                 let want_frames = want_video || snapshots_dir.is_some();
                 let want_field = *capture_field
@@ -4676,60 +4415,26 @@ pub fn run_workflow(
                     })?;
                     let (vid_sum, snap_sum) = sink.finish()?;
                     let wf_opt = vf.extract_wave_field(0.0, false).ok();
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let ex = export_volume_field_if_requested(
-                        want_field,
-                        &vf,
-                        wf_opt.as_ref(),
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let ex = export_vf_resolved(
+                        want_field, &vf, wf_opt.as_ref(), 0.0, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
                     (s, t, ex, vid_sum, snap_sum)
                 } else if want_field {
                     let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
                     let wf_opt = vf.extract_wave_field(0.0, false).ok();
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        wf_opt.as_ref(),
-                        0.0,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let ex = export_vf_resolved(
+                        true, &vf, wf_opt.as_ref(), 0.0, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex), None, None)
+                    (s, t, ex, None, None)
                 } else {
                     let (s, t) = solver.run_dambreak(&cfg)?;
                     (s, t, None, None, None)
                 };
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({
                     "summary": summary,
@@ -4819,14 +4524,7 @@ pub fn run_workflow(
                     *cav_sigma,
                     *steps,
                 )?;
-                let vid_cfg = VideoOutputConfig {
-                    fps: *fps,
-                    apng: apng.as_ref().map(|p| resolve_out(p)),
-                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
-                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
-                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
-                    ..VideoOutputConfig::default()
-                };
+                let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
                 let want_video = vid_cfg.any_enabled();
                 let want_frames = want_video || snapshots_dir.is_some();
                 let eff_layout = layout.unwrap_or_else(|| {
@@ -4850,6 +4548,8 @@ pub fn run_workflow(
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
+                let closed_submerged =
+                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
                 let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
                     let need_3d = want_video
                         && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
@@ -4864,8 +4564,6 @@ pub fn run_workflow(
                         None
                     };
                     let solver = session.interfoam_solver.as_ref().unwrap();
-                    let closed_submerged =
-                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
                     let sdf_opts = SdfRenderOptions {
                         width: *video_width,
                         height: *video_height,
@@ -4906,24 +4604,11 @@ pub fn run_workflow(
                             )
                         })?;
                     let (vid_sum, snap_sum) = sink.finish()?;
-                    let wf_opt = if closed_submerged {
-                        None
-                    } else {
-                        vf.extract_wave_field(cfg.z_ref, false).ok()
-                    };
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let ex = export_volume_field_if_requested(
-                        want_field,
-                        &vf,
-                        wf_opt.as_ref(),
-                        cfg.z_ref,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let wf_opt = (!closed_submerged)
+                        .then(|| vf.extract_wave_field(cfg.z_ref, false).ok())
+                        .flatten();
+                    let ex = export_vf_resolved(
+                        want_field, &vf, wf_opt.as_ref(), cfg.z_ref, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
@@ -4931,48 +4616,21 @@ pub fn run_workflow(
                 } else if want_field {
                     let solver = session.interfoam()?;
                     let (s, t, vf) = solver.run_sdf_towing_tank_with_field(&body, &cfg)?;
-                    let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
-                    let f_p = field_out.as_ref().map(|p| resolve_out(p));
-                    let w_p = wave_out.as_ref().map(|p| resolve_out(p));
-                    let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let closed_submerged =
-                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
-                    let wf_opt = if closed_submerged {
-                        None
-                    } else {
-                        vf.extract_wave_field(cfg.z_ref, false).ok()
-                    };
-                    let ex = crate::export_volume_field(
-                        &vf,
-                        wf_opt.as_ref(),
-                        cfg.z_ref,
-                        vtr_p.as_deref(),
-                        f_p.as_deref(),
-                        w_p.as_deref(),
-                        iso_p.as_deref(),
+                    let wf_opt = (!closed_submerged)
+                        .then(|| vf.extract_wave_field(cfg.z_ref, false).ok())
+                        .flatten();
+                    let ex = export_vf_resolved(
+                        true, &vf, wf_opt.as_ref(), cfg.z_ref, vtr, field_out, wave_out, iso_stl,
                     )?;
                     slot.wave_field = wf_opt;
                     slot.volume_field = Some(vf);
-                    (s, t, Some(ex), None, None)
+                    (s, t, ex, None, None)
                 } else {
                     let solver = session.interfoam()?;
                     let (s, t) = solver.run_sdf_towing_tank(&body, &cfg)?;
                     (s, t, None, None, None)
                 };
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({
                     "summary": summary,
@@ -5011,20 +4669,7 @@ pub fn run_workflow(
                     steps_override: *steps_override,
                     three_z_offsets: *three_z_offsets,
                 })?;
-                let json_out = if let Some(p) = out {
-                    let dst = resolve_out(p);
-                    tbl.save_json(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
-                let csv_out = if let Some(p) = csv {
-                    let dst = resolve_out(p);
-                    tbl.save_csv(&dst)?;
-                    Some(dst)
-                } else {
-                    None
-                };
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
             }
@@ -5140,14 +4785,7 @@ pub fn run_workflow(
             } => {
                 let vf = get_field(field, &slots)?;
                 let mesh = vf.extract_isosurface_mesh(scalar, *iso, name.clone())?;
-                let stl_out = if let Some(p) = stl {
-                    let dst = resolve_out(p);
-                    mesh.write_binary_stl(&dst)?;
-                    slot.mesh_path = Some(dst.clone());
-                    Some(dst)
-                } else {
-                    None
-                };
+                let stl_out = save_stl(&mesh, stl, &mut slot)?;
                 let audit = mesh.audit();
                 let n_tris = mesh.tris.len();
                 slot.mesh = Some(mesh);
@@ -5243,14 +4881,7 @@ pub fn run_workflow(
                     vmax: *vmax,
                     ..SliceRenderOptions::default()
                 };
-                let vid_cfg = VideoOutputConfig {
-                    fps: *fps,
-                    apng: apng.as_ref().map(|p| resolve_out(p)),
-                    mp4: mp4.as_ref().map(|p| resolve_out(p)),
-                    storyboard: storyboard.as_ref().map(|p| resolve_out(p)),
-                    frames_dir: frames_dir.as_ref().map(|p| resolve_out(p)),
-                    ..VideoOutputConfig::default()
-                };
+                let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
                 let summary = render_snapshot_sequence(
                     &resolved_dir,
                     brick_art.as_ref(),
