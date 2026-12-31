@@ -3,9 +3,8 @@
 Deterministic fixture generator for `lam_hullwave/problems_grad_foiling.json`
 (Differentiable Two-Way Potential-Split VLM Hydrofoil + Coupled 2-DOF Hull-Wave Co-Design).
 
-Generates compact, physically valid F64 fixtures for all 3 entry kernels in
+Generates compact, physically valid F64 fixtures for both entry kernels in
 `lam_hullwave/hullwave_grad_foiling.lay`:
-  - hw_grad_laplace_foiling_drag_f64     (2-pass coupled VLM + Cut-Cell Laplace + viscous foil polar)
   - hw_foiling_steady_2dof_diag_f64      (8-scalar diagnostic breakdown at 2-DOF + VLM equilibrium)
   - hw_grad_steady_2dof_foiling_drag_f64 (simultaneous Anderson(m=8) 2-DOF hull + potential-split VLM
                                           steady equilibrium with factored single-site BiCGSTAB IFT)
@@ -108,11 +107,8 @@ def main() -> int:
     grid_sp = pack_hwg_grid_cells(x_sp, y_sp, sig_sp, h_depth, eps_scale=0.35)
     fs_sp = pack_hwg_fs_cells(x_sp, y_sp, sW, nu_sp, wx1, wx4, wy1, wy4)
 
-    # 2x2 = 4-panel lattice for `hw_grad_laplace_foiling_drag_f64` (exercises multi-row `upIdx >= 0` + TE wake),
-    # and 1x2 = 2-panel full-span horseshoe lattice for the iterative 2-DOF steady equilibrium fixture
+    # 1x2 = 2-panel full-span horseshoe lattice for the iterative 2-DOF steady equilibrium fixture
     # (keeps Linux Go-VM CI check well under 200s while exercising taper, twist, dihedral, camber, and thickness).
-    foil_ref_lap, foil_topo_lap = build_foil_ref_lattice(nc=2, ns=2, cosine_span=False)
-    NB_lap = len(foil_ref_lap)
     foil_ref, foil_topo = build_foil_ref_lattice(nc=1, ns=2, cosine_span=False)
     NB = len(foil_ref)
     foil_pos = np.array([-0.52, 0.055, -0.24], dtype=np.float64)
@@ -121,12 +117,6 @@ def main() -> int:
     foil_sec = np.array([0.028, 0.12], dtype=np.float64)
     nu_visc = 1.09  # Kinematic viscosity in Centistokes [mm^2/s = 1e-6 m^2/s]
     wake_len = 4.0
-
-    X2, Y2 = np.meshgrid(x_sp, y_sp, indexing="ij")
-    eta2_k1 = 0.012 * np.cos(2.0 * X2) * np.cos(1.5 * Y2)
-    phiS2_k1 = 0.025 * np.sin(2.0 * X2) * np.cos(1.5 * Y2)
-    eta3_k1 = np.repeat(eta2_k1.ravel(), Nz)
-    phiS3_k1 = np.repeat(phiS2_k1.ravel(), Nz)
 
     b_pool = brick_sp["pool_f64"]
     b_slots = brick_sp["slots"]
@@ -153,25 +143,7 @@ def main() -> int:
         awp_sp = math.pi * 0.42 * 0.31
         il_sp = 0.25 * math.pi * (0.42 ** 3) * 0.31
 
-        # 1. Direct 2-pass coupled VLM + Cut-Cell Laplace `@grad` kernel (2x2 = 4 panels)
-        j1_out, _, _, flt1 = runner_foil.run(
-            "hw_grad_laplace_foiling_drag_f64",
-            [
-                grid_sp, eta3_k1, phiS3_k1,
-                foil_ref_lap, foil_topo_lap, foil_pos, foil_angles, foil_geom, foil_sec,
-                np.array([nu_visc]), np.array([wake_len]),
-                np.array([h_depth]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
-                np.array([Nx, Ny, Nz]), np.array([1e-14]), np.array([400]),
-                np.array([0.15]), np.array([0.25]),
-                b_pool, b_slots, b_coarse, b_meta,
-            ],
-            dict(N=N, NB=NB_lap, P=len(b_pool), S=len(b_slots), C=len(b_coarse)),
-        )
-        j1 = float(j1_out[0])
-        assert flt1 == 0 and math.isfinite(j1), f"laplace_foiling failed flt=0x{flt1:x} j1={j1}"
-        print(f"  [foiling-hull] hw_grad_laplace_foiling_drag_f64     J = {j1:.12e}")
-
-        # 2. Simultaneous 2-DOF + potential-split VLM equilibrium diagnostic & `@grad` kernels
+        # Simultaneous 2-DOF + potential-split VLM equilibrium diagnostic & `@grad` kernels
         steady_dims = dict(
             N=N, NX=Nx, NY=Ny, NF=NF,
             NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
@@ -236,8 +208,6 @@ def main() -> int:
 
     j_grid = [encode_hwg_grid_cell(grid_sp[i]) for i in range(N)]
     j_fs = [encode_hwg_fs_cell(fs_sp[i]) for i in range(NF)]
-    j_fref_lap = [encode_hwg_foil_ref_panel(foil_ref_lap[i]) for i in range(NB_lap)]
-    j_ftopo_lap = encode_int_buf(foil_topo_lap)
     j_fref = [encode_hwg_foil_ref_panel(foil_ref[i]) for i in range(NB)]
     j_ftopo = encode_int_buf(foil_topo)
     j_fpos = jvec3(foil_pos, False)
@@ -251,38 +221,6 @@ def main() -> int:
     j_pool = encode_float_buf(b_pool, False)
     j_slots = encode_int_buf(b_slots)
     j_coarse = encode_float_buf(b_coarse, False)
-
-    t1 = {
-        "in": [
-            j_grid,
-            encode_float_buf(eta3_k1, False),
-            encode_float_buf(phiS3_k1, False),
-            j_fref_lap,
-            j_ftopo_lap,
-            j_fpos,
-            j_fang,
-            j_fgeom,
-            j_fsec,
-            jflt(nu_visc, False),
-            jflt(wake_len, False),
-            jflt(h_depth, False),
-            jflt(RHO, False),
-            jflt(GRAV, False),
-            jflt(u_frame, False),
-            j_dims3,
-            jflt(1e-14, False),
-            jint(400),
-            jflt(0.15, False),
-            jflt(0.25, False),
-            j_pool,
-            j_slots,
-            j_coarse,
-            j_bdims,
-            j_bgeom,
-            j_pose,
-        ],
-        "out": jflt(j1, False),
-    }
 
     def make_steady_in(u_init: np.ndarray, att_init: np.ndarray, g_init: np.ndarray, conv_tol_val: float, conv_max_it_val: int) -> list:
         return [
@@ -345,20 +283,6 @@ def main() -> int:
     )
 
     problems = [
-        {
-            "id": "hw_grad_laplace_foiling_drag_f64",
-            "tol": 1.0e-9,
-            "max_dispatches": 290,
-            "max_w_dyn": 27300.0,
-            "grad_active": [
-                False, True, True,
-                False, False, True, True, True, True, True, True,
-                True, True, True, True,
-                False, False, False, True, True,
-                True, False, True, False, True, True,
-            ],
-            "tests": [t1],
-        },
         {
             "id": "hw_foiling_steady_2dof_diag_f64",
             "tol": 1.0e-8,

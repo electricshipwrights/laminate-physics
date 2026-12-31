@@ -223,34 +223,36 @@ def main():
             cd = cut_data.reshape(N, 20)
             j_cd = [encode_cutcell_data(cd[i], as_f32) for i in range(N)]
 
-            # 2. hw1_cutcell_rhs
-            rhs_out, _, _, _ = rk4_runner.run(
-                f"hw1_cutcell_rhs_{dtype}",
-                [cd, phiS_filled.ravel(), u_body, omega, x_g, np.array([Nx, Ny, Nz, use_cross])],
-                dict(N=N, NF=NF),
-            )
-            assert np.all(np.isfinite(rhs_out)) and float(np.linalg.norm(rhs_out)) > 0.0
-            print(f"  [{dtype}] cutcell_rhs ||rhs|| = {float(np.linalg.norm(rhs_out)):.4e}")
-
-            prob_rhs = {
-                "id": f"hw1_cutcell_rhs_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        j_cd,
-                        encode_float_buf(phiS_filled, as_f32),
-                        jvec3(u_body, as_f32),
-                        jvec3(omega, as_f32),
-                        jvec3(x_g, as_f32),
-                        j_dims3,
-                        jint(use_cross),
-                    ],
-                    "out": encode_float_buf(rhs_out, as_f32),
-                }],
-            }
+            # 2. hw1_cutcell_rhs (f32 only; f64 reuses f32 rhs vector for interior phi solve)
             if as_f32:
-                prob_rhs["g3_budget"] = "F32 3D Dirichlet top lift + symmetric cross-term lift + hull Neumann flux -V.S"
-            problems.append(prob_rhs)
+                rhs_out, _, _, _ = rk4_runner.run(
+                    "hw1_cutcell_rhs_f32",
+                    [cd, phiS_filled.ravel(), u_body, omega, x_g, np.array([Nx, Ny, Nz, use_cross])],
+                    dict(N=N, NF=NF),
+                )
+                assert np.all(np.isfinite(rhs_out)) and float(np.linalg.norm(rhs_out)) > 0.0
+                print(f"  [{dtype}] cutcell_rhs ||rhs|| = {float(np.linalg.norm(rhs_out)):.4e}")
+                rhs_f32_saved = rhs_out.astype(np.float64)
+
+                problems.append({
+                    "id": "hw1_cutcell_rhs_f32",
+                    "tol": 2e-5,
+                    "tests": [{
+                        "in": [
+                            j_cd,
+                            encode_float_buf(phiS_filled, as_f32),
+                            jvec3(u_body, as_f32),
+                            jvec3(omega, as_f32),
+                            jvec3(x_g, as_f32),
+                            j_dims3,
+                            jint(use_cross),
+                        ],
+                        "out": encode_float_buf(rhs_out, as_f32),
+                    }],
+                    "g3_budget": "F32 3D Dirichlet top lift + symmetric cross-term lift + hull Neumann flux -V.S",
+                })
+            else:
+                rhs_out = rhs_f32_saved
 
             # Solve for physically valid interior phi via M1 cut-cell PCG
             op_arr = cd[:, :10].copy()
@@ -329,7 +331,10 @@ def main():
                 prob_fs["g3_budget"] = "F32 5-pt one-sided w + 4th-order Fornberg Zakharov RHS + 3rd-order upwind + rate extend"
             problems.append(prob_fs)
 
-            # 4. hw1_cutcell_forces
+            if not as_f32:
+                continue
+
+            # 4. hw1_cutcell_forces (f32 only)
             frc_dims = dict(N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF)
             frc_out, _, _, _ = rk4_runner.run(
                 f"hw1_cutcell_forces_{dtype}",
@@ -386,9 +391,7 @@ def main():
         "hw_fs_rhs_f32": (5, 289.16),
         "hw1_cutcell_forces_f32": (3, 82.07),
         "hw_fs_waterplane_fill_f64": (43, 2704.31),
-        "hw1_cutcell_rhs_f64": (2, 79.40),
         "hw_fs_rhs_f64": (5, 958.75),
-        "hw1_cutcell_forces_f64": (3, 341.08),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]

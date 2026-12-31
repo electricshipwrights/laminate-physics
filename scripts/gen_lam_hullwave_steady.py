@@ -102,7 +102,7 @@ def main():
     problems = []
 
     with tempfile.TemporaryDirectory(prefix="gen_lam_hullwave_steady_") as work_dir:
-        for dtype in ("f32", "f64"):
+        for dtype in ("f32",):
             as_f32 = dtype == "f32"
             rk4_runner = KernelRunner(lam_bin, rk4_lay, os.path.join(work_dir, f"rk4_{dtype}"), dtype=dtype, backend="c")
             m4_runner = KernelRunner(lam_bin, m4_lay, os.path.join(work_dir, f"m4_{dtype}"), dtype=dtype, backend="c")
@@ -259,9 +259,6 @@ def main():
         "hw_steady_residual_f32": (2, 7.81),
         "hw_kelvin_precond_apply_f32": (15, 974.12),
         "hw_wp_fill_from_mask_f32": (42, 256.16),
-        "hw_steady_residual_f64": (2, 35.32),
-        "hw_kelvin_precond_apply_f64": (15, 1833.65),
-        "hw_wp_fill_from_mask_f64": (42, 613.47),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]

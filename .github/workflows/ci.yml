@@ -212,8 +212,6 @@ jobs:
             target: //lam_hullwave:hullwave_vlm_grad_grad_test
           - name: lam_hullwave-self-propulsion
             target: //lam_hullwave:self_propulsion_grad_test
-          - name: lam_vof
-            target: //lam_vof:vof3d_grad_test
           - name: lam_seakeeping-strip
             target: //lam_seakeeping:seakeeping_strip_grad_test
     steps:

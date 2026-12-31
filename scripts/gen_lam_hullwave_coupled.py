@@ -150,33 +150,33 @@ def main():
             x0 = np.zeros(N, dtype=m1_runner.np_dtype)
             solve_tol = 1e-6 if as_f32 else 1e-11
 
-            # 1. hw1_cutcell_modal_rhs (pitch mode_idx=4)
-            mrhs_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_modal_rhs_{dtype}",
-                [cd, x_g, np.array([mode_idx])],
-                dict(N=N),
-            )
-            assert np.all(np.isfinite(mrhs_out)) and float(np.linalg.norm(mrhs_out)) > 0.0
-            print(f"  [{dtype}] modal_rhs(mode=4) ||rhs|| = {float(np.linalg.norm(mrhs_out)):.4e}")
-
-            prob_mrhs = {
-                "id": f"hw1_cutcell_modal_rhs_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [j_cd, jvec3(x_g, as_f32), jint(mode_idx)],
-                    "out": encode_float_buf(mrhs_out, as_f32),
-                }],
-            }
+            # 1. hw1_cutcell_modal_rhs (pitch mode_idx=4; f32 only)
+            psi4_sol = None
             if as_f32:
-                prob_mrhs["g3_budget"] = "F32 cut-cell modal generalized normal flux -(r x S)_j (~1e-6 rel across VM/C99/Metal)"
-            problems.append(prob_mrhs)
+                mrhs_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_modal_rhs_f32",
+                    [cd, x_g, np.array([mode_idx])],
+                    dict(N=N),
+                )
+                assert np.all(np.isfinite(mrhs_out)) and float(np.linalg.norm(mrhs_out)) > 0.0
+                print(f"  [{dtype}] modal_rhs(mode=4) ||rhs|| = {float(np.linalg.norm(mrhs_out)):.4e}")
 
-            # Solve pitch modal potential psi_4
-            psi4_sol, _, _, _ = m1_runner.run(
-                f"hw1_cutcell_solve_{dtype}",
-                [op_arr, *mgs_c, mrhs_out, x0, np.array([Nx, Ny, Nz, use_cross]), np.array([solve_tol]), np.array([40])],
-                dict(N=N, **mg_dims),
-            )
+                problems.append({
+                    "id": "hw1_cutcell_modal_rhs_f32",
+                    "tol": 2e-5,
+                    "tests": [{
+                        "in": [j_cd, jvec3(x_g, as_f32), jint(mode_idx)],
+                        "out": encode_float_buf(mrhs_out, as_f32),
+                    }],
+                    "g3_budget": "F32 cut-cell modal generalized normal flux -(r x S)_j (~1e-6 rel across VM/C99/Metal)",
+                })
+
+                # Solve pitch modal potential psi_4
+                psi4_sol, _, _, _ = m1_runner.run(
+                    f"hw1_cutcell_solve_{dtype}",
+                    [op_arr, *mgs_c, mrhs_out, x0, np.array([Nx, Ny, Nz, use_cross]), np.array([solve_tol]), np.array([40])],
+                    dict(N=N, **mg_dims),
+                )
 
             # 2. hw1_cutcell_wave_rhs (with Airy incident wave fade-in)
             wrhs_out, _, _, _ = m3_runner.run(
@@ -221,214 +221,205 @@ def main():
                 prob_wrhs["g3_budget"] = "F32 Dirichlet top lift + symmetric cross-term + Airy wave orbital velocity Neumann flux"
             problems.append(prob_wrhs)
 
-            # Solve velocity potential phi + compute fsRates
-            phi_sol, _, _, _ = m1_runner.run(
-                f"hw1_cutcell_solve_{dtype}",
-                [op_arr, *mgs_c, wrhs_out, x0, np.array([Nx, Ny, Nz, use_cross]), np.array([solve_tol]), np.array([40])],
-                dict(N=N, **mg_dims),
-            )
-            phi_3d = phi_sol.reshape(Nx, Ny, Nz).copy()
-            phi_3d[:, :, -1] = phiS_f.astype(m1_runner.np_dtype)
-            phi_full = phi_3d.ravel()
-
-            fs_out, _, _, _ = rk4_runner.run(
-                f"hw_fs_rhs_{dtype}",
-                [
-                    phi_full, cd, wp, nu.ravel(), etaT.ravel(), phiT.ravel(),
-                    x, y, sig,
-                    sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4,
-                    w_sig, np.array([h_depth, GRAV, u_frame, 1.0]), np.array([Nx, Ny, Nz]),
-                ],
-                dict(N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF, NX5=5 * Nx, NY5=5 * Ny),
-            )
-            fs_rates = fs_out.reshape(NF, 3)
-
-            # 3. hw1_cutcell_psi0_rhs
-            p0rhs_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_psi0_rhs_{dtype}",
-                [
-                    phi_full, cd, fs_rates, phiS_f.ravel(), eta_f.ravel(),
-                    x, y, sig,
-                    np.array([h_depth, u_frame, u_dot]),
-                    v_g, omega, x_g,
-                    np.array([Nx, Ny, Nz, use_cross]),
-                ],
-                dict(N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
-            )
-            assert np.all(np.isfinite(p0rhs_out)) and float(np.linalg.norm(p0rhs_out)) > 0.0
-            print(f"  [{dtype}] psi0_rhs ||rhs|| = {float(np.linalg.norm(p0rhs_out)):.4e}")
-
-            prob_p0 = {
-                "id": f"hw1_cutcell_psi0_rhs_{dtype}",
-                "tol": 5e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        encode_float_buf(phi_full, as_f32),
-                        j_cd,
-                        [jvec3(fs_rates[i], as_f32) for i in range(NF)],
-                        encode_float_buf(phiS_f, as_f32),
-                        encode_float_buf(eta_f, as_f32),
-                        encode_float_buf(x, as_f32),
-                        encode_float_buf(y, as_f32),
-                        encode_float_buf(sig, as_f32),
-                        jflt(h_depth, as_f32),
-                        jflt(u_frame, as_f32),
-                        jflt(u_dot, as_f32),
-                        jvec3(v_g, as_f32),
-                        jvec3(omega, as_f32),
-                        jvec3(x_g, as_f32),
-                        j_dims3,
-                        jint(use_cross),
-                    ],
-                    "out": encode_float_buf(p0rhs_out, as_f32),
-                }],
-            }
             if as_f32:
-                prob_p0["g3_budget"] = "F32 2-pass sigma-chain gradPhi + Hessian H_phi w m-term + psi0 top Dirichlet lift"
-            problems.append(prob_p0)
+                # Solve velocity potential phi + compute fsRates
+                phi_sol, _, _, _ = m1_runner.run(
+                    f"hw1_cutcell_solve_{dtype}",
+                    [op_arr, *mgs_c, wrhs_out, x0, np.array([Nx, Ny, Nz, use_cross]), np.array([solve_tol]), np.array([40])],
+                    dict(N=N, **mg_dims),
+                )
+                phi_3d = phi_sol.reshape(Nx, Ny, Nz).copy()
+                phi_3d[:, :, -1] = phiS_f.astype(m1_runner.np_dtype)
+                phi_full = phi_3d.ravel()
 
-            # 4. hw1_cutcell_modal_wrench (A_{:,4} for pitch mode)
-            mw_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_modal_wrench_{dtype}",
-                [psi4_sol, cd, np.array([RHO]), x_g, np.array([Nx, Ny, Nz])],
-                dict(N=N),
-            )
-            assert len(mw_out) == 6 and np.all(np.isfinite(mw_out)) and float(mw_out[4]) > 0.0
-            print(f"  [{dtype}] modal_wrench(mode=4) A_55={mw_out[4]:.4f} kg*m^2  A_15={mw_out[0]:+.4f}")
-
-            prob_mw = {
-                "id": f"hw1_cutcell_modal_wrench_{dtype}",
-                "tol": 5e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        encode_float_buf(psi4_sol, as_f32),
-                        j_cd,
-                        jflt(RHO, as_f32),
-                        jvec3(x_g, as_f32),
-                        j_dims3,
+                fs_out, _, _, _ = rk4_runner.run(
+                    f"hw_fs_rhs_{dtype}",
+                    [
+                        phi_full, cd, wp, nu.ravel(), etaT.ravel(), phiT.ravel(),
+                        x, y, sig,
+                        sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4,
+                        w_sig, np.array([h_depth, GRAV, u_frame, 1.0]), np.array([Nx, Ny, Nz]),
                     ],
-                    "out": encode_wrench(mw_out, as_f32),
-                }],
-            }
-            if as_f32:
-                prob_mw["g3_budget"] = "F32 parallel sum reduction of -rho * psi_j * (S, r x S) added-mass column"
-            problems.append(prob_mw)
+                    dict(N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF, NX5=5 * Nx, NY5=5 * Ny),
+                )
+                fs_rates = fs_out.reshape(NF, 3)
 
-            # 5. Multi-component irregular wave kernels (`hw_irreg_wave_target` & `hw1_cutcell_irreg_wave_rhs`)
-            # First verify 1-component exact parity against `hw1_cutcell_wave_rhs`!
-            w1_arr = np.array([[
-                wave_amp, wave_k, wave_omega, math.cos(wave_beta), math.sin(wave_beta), wave_phase,
-            ]], dtype=np.float64)
-            iwrhs1_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_irreg_wave_rhs_{dtype}",
-                [
-                    cd, phiS_f.ravel(), w1_arr, u_body, omega, x_g,
-                    np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
-                    np.array([Nx, Ny, Nz, use_cross]),
-                ],
-                dict(N=N, NF=NF, NW=1),
-            )
-            diff_1w = float(np.max(np.abs(iwrhs1_out - wrhs_out)))
-            tol_1w = 1e-5 if as_f32 else 1e-12
-            assert diff_1w < tol_1w, f"[{dtype}] 1-comp irreg_wave_rhs mismatch vs wave_rhs: {diff_1w:.3e}"
+                # 3. hw1_cutcell_psi0_rhs
+                p0rhs_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_psi0_rhs_f32",
+                    [
+                        phi_full, cd, fs_rates, phiS_f.ravel(), eta_f.ravel(),
+                        x, y, sig,
+                        np.array([h_depth, u_frame, u_dot]),
+                        v_g, omega, x_g,
+                        np.array([Nx, Ny, Nz, use_cross]),
+                    ],
+                    dict(N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+                )
+                assert np.all(np.isfinite(p0rhs_out)) and float(np.linalg.norm(p0rhs_out)) > 0.0
+                print(f"  [{dtype}] psi0_rhs ||rhs|| = {float(np.linalg.norm(p0rhs_out)):.4e}")
 
-            # 3-component multi-directional irregular sea fixture (head + bow-quartering + stern-quartering)
-            irreg_specs = [
-                (0.014, 2.0 * math.pi / 1.4, math.pi, 0.25),
-                (0.011, 2.0 * math.pi / 1.0, 0.75 * math.pi, 1.85),
-                (0.008, 2.0 * math.pi / 0.8, 0.55 * math.pi, 4.10),
-            ]
-            nw_ir = len(irreg_specs)
-            w_ir_arr = np.array([
-                [
-                    a, k, math.sqrt(GRAV * k * math.tanh(k * h_depth)),
-                    math.cos(b), math.sin(b), ph,
+                problems.append({
+                    "id": "hw1_cutcell_psi0_rhs_f32",
+                    "tol": 5e-5,
+                    "tests": [{
+                        "in": [
+                            encode_float_buf(phi_full, as_f32),
+                            j_cd,
+                            [jvec3(fs_rates[i], as_f32) for i in range(NF)],
+                            encode_float_buf(phiS_f, as_f32),
+                            encode_float_buf(eta_f, as_f32),
+                            encode_float_buf(x, as_f32),
+                            encode_float_buf(y, as_f32),
+                            encode_float_buf(sig, as_f32),
+                            jflt(h_depth, as_f32),
+                            jflt(u_frame, as_f32),
+                            jflt(u_dot, as_f32),
+                            jvec3(v_g, as_f32),
+                            jvec3(omega, as_f32),
+                            jvec3(x_g, as_f32),
+                            j_dims3,
+                            jint(use_cross),
+                        ],
+                        "out": encode_float_buf(p0rhs_out, as_f32),
+                    }],
+                    "g3_budget": "F32 2-pass sigma-chain gradPhi + Hessian H_phi w m-term + psi0 top Dirichlet lift",
+                })
+
+                # 4. hw1_cutcell_modal_wrench (A_{:,4} for pitch mode)
+                mw_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_modal_wrench_f32",
+                    [psi4_sol, cd, np.array([RHO]), x_g, np.array([Nx, Ny, Nz])],
+                    dict(N=N),
+                )
+                assert len(mw_out) == 6 and np.all(np.isfinite(mw_out)) and float(mw_out[4]) > 0.0
+                print(f"  [{dtype}] modal_wrench(mode=4) A_55={mw_out[4]:.4f} kg*m^2  A_15={mw_out[0]:+.4f}")
+
+                problems.append({
+                    "id": "hw1_cutcell_modal_wrench_f32",
+                    "tol": 5e-5,
+                    "tests": [{
+                        "in": [
+                            encode_float_buf(psi4_sol, as_f32),
+                            j_cd,
+                            jflt(RHO, as_f32),
+                            jvec3(x_g, as_f32),
+                            j_dims3,
+                        ],
+                        "out": encode_wrench(mw_out, as_f32),
+                    }],
+                    "g3_budget": "F32 parallel sum reduction of -rho * psi_j * (S, r x S) added-mass column",
+                })
+
+                # 5. Multi-component irregular wave kernels (`hw_irreg_wave_target_f32` & `hw1_cutcell_irreg_wave_rhs_f32`)
+                w1_arr = np.array([[
+                    wave_amp, wave_k, wave_omega, math.cos(wave_beta), math.sin(wave_beta), wave_phase,
+                ]], dtype=np.float64)
+                iwrhs1_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_irreg_wave_rhs_f32",
+                    [
+                        cd, phiS_f.ravel(), w1_arr, u_body, omega, x_g,
+                        np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
+                        np.array([Nx, Ny, Nz, use_cross]),
+                    ],
+                    dict(N=N, NF=NF, NW=1),
+                )
+                diff_1w = float(np.max(np.abs(iwrhs1_out - wrhs_out)))
+                assert diff_1w < 1e-5, f"[{dtype}] 1-comp irreg_wave_rhs mismatch vs wave_rhs: {diff_1w:.3e}"
+
+                irreg_specs = [
+                    (0.014, 2.0 * math.pi / 1.4, math.pi, 0.25),
+                    (0.011, 2.0 * math.pi / 1.0, 0.75 * math.pi, 1.85),
+                    (0.008, 2.0 * math.pi / 0.8, 0.55 * math.pi, 4.10),
                 ]
-                for (a, k, b, ph) in irreg_specs
-            ], dtype=np.float64)
-            j_waves = [encode_wave_comp(w_ir_arr[m], as_f32) for m in range(nw_ir)]
+                nw_ir = len(irreg_specs)
+                w_ir_arr = np.array([
+                    [
+                        a, k, math.sqrt(GRAV * k * math.tanh(k * h_depth)),
+                        math.cos(b), math.sin(b), ph,
+                    ]
+                    for (a, k, b, ph) in irreg_specs
+                ], dtype=np.float64)
+                j_waves = [encode_wave_comp(w_ir_arr[m], as_f32) for m in range(nw_ir)]
 
-            fs_shape = np.zeros(NF, dtype=np.int32)
-            itgt_out, _, _, _ = m3_runner.run(
-                f"hw_irreg_wave_target_{dtype}",
-                [x, y, fs_shape, w_ir_arr, np.array([t_wave, s_frame, GRAV]), np.array([Nx, Ny])],
-                dict(NX=Nx, NY=Ny, NF=NF, NW=nw_ir),
-            )
-            itgt_c = itgt_out.reshape(NF, 2)
-            assert np.all(np.isfinite(itgt_c)) and float(np.linalg.norm(itgt_c)) > 0.0
-            # Analytical spot-check on (eta_I, phi_I)
-            eta_ref = np.zeros((Nx, Ny), dtype=np.float64)
-            phi_ref = np.zeros((Nx, Ny), dtype=np.float64)
-            for m in range(nw_ir):
-                a, k, om, cb, sb, ph = w_ir_arr[m]
-                th = k * (X2 + s_frame) * cb + k * Y2 * sb - om * t_wave + ph
-                eta_ref += a * np.cos(th)
-                phi_ref += (GRAV * a / om) * np.sin(th)
-            err_tgt = max(
-                float(np.max(np.abs(itgt_c[:, 0] - eta_ref.ravel()))),
-                float(np.max(np.abs(itgt_c[:, 1] - phi_ref.ravel()))),
-            )
-            assert err_tgt < (1e-5 if as_f32 else 1e-12), f"[{dtype}] irreg_wave_target err={err_tgt:.3e}"
-            print(f"  [{dtype}] irreg_wave_target(NW={nw_ir}) max_err={err_tgt:.2e}")
+                fs_shape = np.zeros(NF, dtype=np.int32)
+                itgt_out, _, _, _ = m3_runner.run(
+                    "hw_irreg_wave_target_f32",
+                    [x, y, fs_shape, w_ir_arr, np.array([t_wave, s_frame, GRAV]), np.array([Nx, Ny])],
+                    dict(NX=Nx, NY=Ny, NF=NF, NW=nw_ir),
+                )
+                itgt_c = itgt_out.reshape(NF, 2)
+                assert np.all(np.isfinite(itgt_c)) and float(np.linalg.norm(itgt_c)) > 0.0
+                eta_ref = np.zeros((Nx, Ny), dtype=np.float64)
+                phi_ref = np.zeros((Nx, Ny), dtype=np.float64)
+                for m in range(nw_ir):
+                    a, k, om, cb, sb, ph = w_ir_arr[m]
+                    th = k * (X2 + s_frame) * cb + k * Y2 * sb - om * t_wave + ph
+                    eta_ref += a * np.cos(th)
+                    phi_ref += (GRAV * a / om) * np.sin(th)
+                err_tgt = max(
+                    float(np.max(np.abs(itgt_c[:, 0] - eta_ref.ravel()))),
+                    float(np.max(np.abs(itgt_c[:, 1] - phi_ref.ravel()))),
+                )
+                assert err_tgt < 1e-5, f"[{dtype}] irreg_wave_target err={err_tgt:.3e}"
+                print(f"  [{dtype}] irreg_wave_target(NW={nw_ir}) max_err={err_tgt:.2e}")
 
-            prob_itgt = {
-                "id": f"hw_irreg_wave_target_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-10,
-                "tests": [{
-                    "in": [
-                        encode_float_buf(x, as_f32),
-                        encode_float_buf(y, as_f32),
-                        encode_int_buf(fs_shape),
-                        j_waves,
-                        jflt(t_wave, as_f32),
-                        jflt(s_frame, as_f32),
-                        jflt(GRAV, as_f32),
-                        rtuple(jint(Nx), jint(Ny)),
+                problems.append({
+                    "id": "hw_irreg_wave_target_f32",
+                    "tol": 2e-5,
+                    "tests": [{
+                        "in": [
+                            encode_float_buf(x, as_f32),
+                            encode_float_buf(y, as_f32),
+                            encode_int_buf(fs_shape),
+                            j_waves,
+                            jflt(t_wave, as_f32),
+                            jflt(s_frame, as_f32),
+                            jflt(GRAV, as_f32),
+                            rtuple(jint(Nx), jint(Ny)),
+                        ],
+                        "out": [jcplx(float(itgt_c[i, 0]), float(itgt_c[i, 1]), as_f32) for i in range(NF)],
+                    }],
+                    "g3_budget": "F32 multi-component Airy irregular wave (eta_I, phi_I) target superposition",
+                })
+
+                iwrhs_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_irreg_wave_rhs_f32",
+                    [
+                        cd, phiS_f.ravel(), w_ir_arr, u_body, omega, x_g,
+                        np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
+                        np.array([Nx, Ny, Nz, use_cross]),
                     ],
-                    "out": [jcplx(float(itgt_c[i, 0]), float(itgt_c[i, 1]), as_f32) for i in range(NF)],
-                }],
-            }
-            if as_f32:
-                prob_itgt["g3_budget"] = "F32 multi-component Airy irregular wave (eta_I, phi_I) target superposition"
-            problems.append(prob_itgt)
+                    dict(N=N, NF=NF, NW=nw_ir),
+                )
+                assert np.all(np.isfinite(iwrhs_out)) and float(np.linalg.norm(iwrhs_out)) > 0.0
+                print(f"  [{dtype}] irreg_wave_rhs(NW={nw_ir}) ||rhs||={float(np.linalg.norm(iwrhs_out)):.4e}, 1-comp parity={diff_1w:.2e}")
 
-            iwrhs_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_irreg_wave_rhs_{dtype}",
-                [
-                    cd, phiS_f.ravel(), w_ir_arr, u_body, omega, x_g,
-                    np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
-                    np.array([Nx, Ny, Nz, use_cross]),
-                ],
-                dict(N=N, NF=NF, NW=nw_ir),
-            )
-            assert np.all(np.isfinite(iwrhs_out)) and float(np.linalg.norm(iwrhs_out)) > 0.0
-            print(f"  [{dtype}] irreg_wave_rhs(NW={nw_ir}) ||rhs||={float(np.linalg.norm(iwrhs_out)):.4e}, 1-comp parity={diff_1w:.2e}")
-
-            prob_iwrhs = {
-                "id": f"hw1_cutcell_irreg_wave_rhs_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        j_cd,
-                        encode_float_buf(phiS_f, as_f32),
-                        j_waves,
-                        jvec3(u_body, as_f32),
-                        jvec3(omega, as_f32),
-                        jvec3(x_g, as_f32),
-                        jflt(wave_fade, as_f32),
-                        jflt(t_wave, as_f32),
-                        jflt(s_frame, as_f32),
-                        jflt(h_depth, as_f32),
-                        jflt(GRAV, as_f32),
-                        j_dims3,
-                        jint(use_cross),
-                    ],
-                    "out": encode_float_buf(iwrhs_out, as_f32),
-                }],
-            }
-            if as_f32:
-                prob_iwrhs["g3_budget"] = "F32 multi-component Airy irregular wave orbital velocity Neumann flux + Dirichlet lift"
-            problems.append(prob_iwrhs)
+                problems.append({
+                    "id": "hw1_cutcell_irreg_wave_rhs_f32",
+                    "tol": 2e-5,
+                    "tests": [{
+                        "in": [
+                            j_cd,
+                            encode_float_buf(phiS_f, as_f32),
+                            j_waves,
+                            jvec3(u_body, as_f32),
+                            jvec3(omega, as_f32),
+                            jvec3(x_g, as_f32),
+                            jflt(wave_fade, as_f32),
+                            jflt(t_wave, as_f32),
+                            jflt(s_frame, as_f32),
+                            jflt(h_depth, as_f32),
+                            jflt(GRAV, as_f32),
+                            j_dims3,
+                            jint(use_cross),
+                        ],
+                        "out": encode_float_buf(iwrhs_out, as_f32),
+                    }],
+                    "g3_budget": "F32 multi-component Airy irregular wave orbital velocity Neumann flux + Dirichlet lift",
+                })
+            else:
+                fs_shape = np.zeros(NF, dtype=np.int32)
 
             # 7. hw_stokes2_wave_target_{f32,f64}: 2nd-order finite-depth Stokes (eta, phiS) target
             st2_tgt_out, _, _, _ = m3_runner.run(
@@ -482,48 +473,46 @@ def main():
                 prob_st2_tgt["g3_budget"] = "F32 2nd-order finite-depth Stokes (eta, phiS) free-surface target"
             problems.append(prob_st2_tgt)
 
-            # 8. hw1_cutcell_stokes2_wave_rhs_{f32,f64}: Wheeler-stretched 2nd-order Stokes cut-cell RHS
-            st2_rhs_out, _, _, _ = m3_runner.run(
-                f"hw1_cutcell_stokes2_wave_rhs_{dtype}",
-                [
-                    cd, phiS_f.ravel(), u_body, omega, x_g,
-                    np.array([wave_amp, wave_k, wave_omega, wave_beta, wave_phase, wave_fade, t_wave, s_frame, h_depth, GRAV]),
-                    np.array([Nx, Ny, Nz, use_cross]),
-                ],
-                dict(N=N, NF=NF),
-            )
-            assert np.all(np.isfinite(st2_rhs_out)) and float(np.linalg.norm(st2_rhs_out)) > 0.0
-            print(f"  [{dtype}] stokes2_wave_rhs ||rhs||={float(np.linalg.norm(st2_rhs_out)):.4e}")
-
-            prob_st2_rhs = {
-                "id": f"hw1_cutcell_stokes2_wave_rhs_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        j_cd,
-                        encode_float_buf(phiS_f, as_f32),
-                        jvec3(u_body, as_f32),
-                        jvec3(omega, as_f32),
-                        jvec3(x_g, as_f32),
-                        jflt(wave_amp, as_f32),
-                        jflt(wave_k, as_f32),
-                        jflt(wave_omega, as_f32),
-                        jflt(wave_beta, as_f32),
-                        jflt(wave_phase, as_f32),
-                        jflt(wave_fade, as_f32),
-                        jflt(t_wave, as_f32),
-                        jflt(s_frame, as_f32),
-                        jflt(h_depth, as_f32),
-                        jflt(GRAV, as_f32),
-                        j_dims3,
-                        jint(use_cross),
+            # 8. hw1_cutcell_stokes2_wave_rhs_f64: Wheeler-stretched 2nd-order Stokes cut-cell RHS (f64 only)
+            if not as_f32:
+                st2_rhs_out, _, _, _ = m3_runner.run(
+                    "hw1_cutcell_stokes2_wave_rhs_f64",
+                    [
+                        cd, phiS_f.ravel(), u_body, omega, x_g,
+                        np.array([wave_amp, wave_k, wave_omega, wave_beta, wave_phase, wave_fade, t_wave, s_frame, h_depth, GRAV]),
+                        np.array([Nx, Ny, Nz, use_cross]),
                     ],
-                    "out": encode_float_buf(st2_rhs_out, as_f32),
-                }],
-            }
-            if as_f32:
-                prob_st2_rhs["g3_budget"] = "F32 Wheeler-stretched 2nd-order Stokes wave orbital Neumann flux + Dirichlet lift"
-            problems.append(prob_st2_rhs)
+                    dict(N=N, NF=NF),
+                )
+                assert np.all(np.isfinite(st2_rhs_out)) and float(np.linalg.norm(st2_rhs_out)) > 0.0
+                print(f"  [{dtype}] stokes2_wave_rhs ||rhs||={float(np.linalg.norm(st2_rhs_out)):.4e}")
+
+                problems.append({
+                    "id": "hw1_cutcell_stokes2_wave_rhs_f64",
+                    "tol": 1e-9,
+                    "tests": [{
+                        "in": [
+                            j_cd,
+                            encode_float_buf(phiS_f, as_f32),
+                            jvec3(u_body, as_f32),
+                            jvec3(omega, as_f32),
+                            jvec3(x_g, as_f32),
+                            jflt(wave_amp, as_f32),
+                            jflt(wave_k, as_f32),
+                            jflt(wave_omega, as_f32),
+                            jflt(wave_beta, as_f32),
+                            jflt(wave_phase, as_f32),
+                            jflt(wave_fade, as_f32),
+                            jflt(t_wave, as_f32),
+                            jflt(s_frame, as_f32),
+                            jflt(h_depth, as_f32),
+                            jflt(GRAV, as_f32),
+                            j_dims3,
+                            jint(use_cross),
+                        ],
+                        "out": encode_float_buf(st2_rhs_out, as_f32),
+                    }],
+                })
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_coupled.json")
     perf_budgets = {
@@ -533,14 +522,8 @@ def main():
         "hw1_cutcell_modal_wrench_f32": (3, 20.67),
         "hw_irreg_wave_target_f32": (4, 86.81),
         "hw1_cutcell_irreg_wave_rhs_f32": (5, 76.19),
-        "hw1_cutcell_modal_rhs_f64": (2, 56.65),
         "hw1_cutcell_wave_rhs_f64": (2, 114.10),
-        "hw1_cutcell_psi0_rhs_f64": (3, 710.39),
-        "hw1_cutcell_modal_wrench_f64": (3, 108.33),
-        "hw_irreg_wave_target_f64": (4, 393.13),
-        "hw1_cutcell_irreg_wave_rhs_f64": (5, 307.48),
         "hw_stokes2_wave_target_f32": (2, 45.0),
-        "hw1_cutcell_stokes2_wave_rhs_f32": (2, 45.0),
         "hw_stokes2_wave_target_f64": (2, 200.0),
         "hw1_cutcell_stokes2_wave_rhs_f64": (2, 160.0),
     }

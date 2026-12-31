@@ -1916,20 +1916,6 @@ kernel def hw_surf_clip_f32[NT, NT2, NX, NY, NF](
   hwSurfClipCore[F32, NT, NT2, NX, NY, NF](tris, eta, x, y, outShape, xG, pivot, quat, dims2)
 }
 
-kernel def hw_surf_clip_f64[NT, NT2, NX, NY, NF](
-  tris:     Buf[HwSurfTri[F64], NT],
-  eta:      Buf[F64, NF],
-  x:        Buf[F64, NX],
-  y:        Buf[F64, NY],
-  outShape: Buf[I32, NT2],
-  xG:       Vec3[F64],
-  pivot:    Vec3[F64],
-  quat:     Quat2x2[Complex[F64]],
-  dims2:    (I32, I32),
-): Buf[HwWetTri[F64], NT2] = {
-  hwSurfClipCore[F64, NT, NT2, NX, NY, NF](tris, eta, x, y, outShape, xG, pivot, quat, dims2)
-}
-
 kernel def hw_surf_hydrostatics_f32[NT2](
   wetTris: Buf[HwWetTri[F32], NT2],
   xG:      Vec3[F32],
@@ -1937,15 +1923,6 @@ kernel def hw_surf_hydrostatics_f32[NT2](
   grav:    F32,
 ): HwHydrostatics[F32] = {
   hwSurfHydrostaticsCore[F32, NT2](wetTris, xG, rho, grav)
-}
-
-kernel def hw_surf_hydrostatics_f64[NT2](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  xG:      Vec3[F64],
-  rho:     F64,
-  grav:    F64,
-): HwHydrostatics[F64] = {
-  hwSurfHydrostaticsCore[F64, NT2](wetTris, xG, rho, grav)
 }
 
 kernel def hw_surf_wls_queries_f32[NT2](
@@ -1958,16 +1935,6 @@ kernel def hw_surf_wls_queries_f32[NT2](
   hwSurfWlsQueriesCore[F32, NT2](wetTris, uFrame, uBody, omega, xG)
 }
 
-kernel def hw_surf_wls_queries_f64[NT2](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  uFrame:  F64,
-  uBody:   Vec3[F64],
-  omega:   Vec3[F64],
-  xG:      Vec3[F64],
-): Buf[HwWlsQuery[F64], NT2] = {
-  hwSurfWlsQueriesCore[F64, NT2](wetTris, uFrame, uBody, omega, xG)
-}
-
 kernel def hw_cutcell_wls_queries_f32[NH, N](
   hullIndices: Buf[I32, NH],
   cutData:     Buf[HwCutCellData[F32], N],
@@ -1977,17 +1944,6 @@ kernel def hw_cutcell_wls_queries_f32[NH, N](
   xG:          Vec3[F32],
 ): Buf[HwWlsQuery[F32], NH] = {
   hwCutCellWlsQueriesCore[F32, NH, N](hullIndices, cutData, uFrame, uBody, omega, xG)
-}
-
-kernel def hw_cutcell_wls_queries_f64[NH, N](
-  hullIndices: Buf[I32, NH],
-  cutData:     Buf[HwCutCellData[F64], N],
-  uFrame:      F64,
-  uBody:       Vec3[F64],
-  omega:       Vec3[F64],
-  xG:          Vec3[F64],
-): Buf[HwWlsQuery[F64], NH] = {
-  hwCutCellWlsQueriesCore[F64, NH, N](hullIndices, cutData, uFrame, uBody, omega, xG)
 }
 
 kernel def hw_wls_eval_f32[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
@@ -2067,31 +2023,6 @@ kernel def hw_surf_forces_f32[NT2, N, NX, NY, NZ, NF](
   )
 }
 
-kernel def hw_surf_forces_f64[NT2, N, NX, NY, NZ, NF](
-  wetTris:        Buf[HwWetTri[F64], NT2],
-  wlsRes:         Buf[HwWlsResult[F64], NT2],
-  psi0:           Buf[F64, N],
-  psi0Top:        Buf[F64, NF],
-  usePsi0:        I32,
-  cutData:        Buf[HwCutCellData[F64], N],
-  eta:            Buf[F64, NF],
-  x:              Buf[F64, NX],
-  y:              Buf[F64, NY],
-  sig:            Buf[F64, NZ],
-  h:              F64,
-  rho:            F64,
-  grav:           F64,
-  uFrame:         F64,
-  transomDryFrac: F64,
-  transomSepFrac: F64,
-  xG:             Vec3[F64],
-  dims:           (I32, I32, I32),
-): HwForceBreakdown[F64] = {
-  hwSurfForcesCore[F64, NT2, N, NX, NY, NZ, NF](
-    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
-  )
-}
-
 kernel def hw_surf_modal_wrench_f32[NT2, N, NX, NY, NZ, NF](
   wetTris: Buf[HwWetTri[F32], NT2],
   psiJ:    Buf[F32, N],
@@ -2108,36 +2039,12 @@ kernel def hw_surf_modal_wrench_f32[NT2, N, NX, NY, NZ, NF](
   hwSurfModalWrenchCore[F32, NT2, N, NX, NY, NZ, NF](wetTris, psiJ, cutData, eta, x, y, sig, h, rho, xG, dims)
 }
 
-kernel def hw_surf_modal_wrench_f64[NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  psiJ:    Buf[F64, N],
-  cutData: Buf[HwCutCellData[F64], N],
-  eta:     Buf[F64, NF],
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  sig:     Buf[F64, NZ],
-  h:       F64,
-  rho:     F64,
-  xG:      Vec3[F64],
-  dims:    (I32, I32, I32),
-): HwWrench[F64] = {
-  hwSurfModalWrenchCore[F64, NT2, N, NX, NY, NZ, NF](wetTris, psiJ, cutData, eta, x, y, sig, h, rho, xG, dims)
-}
-
 kernel def hw_surf_modal_wls_queries_f32[NT2](
   wetTris: Buf[HwWetTri[F32], NT2],
   xG:      Vec3[F32],
   modeIdx: I32,
 ): Buf[HwWlsQuery[F32], NT2] = {
   hwSurfModalWlsQueriesCore[F32, NT2](wetTris, xG, modeIdx)
-}
-
-kernel def hw_surf_modal_wls_queries_f64[NT2](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  xG:      Vec3[F64],
-  modeIdx: I32,
-): Buf[HwWlsQuery[F64], NT2] = {
-  hwSurfModalWlsQueriesCore[F64, NT2](wetTris, xG, modeIdx)
 }
 
 kernel def hw_surf_modal_wrench_wls_f32[NT2](
@@ -2147,15 +2054,6 @@ kernel def hw_surf_modal_wrench_wls_f32[NT2](
   xG:      Vec3[F32],
 ): HwWrench[F32] = {
   hwSurfModalWrenchWlsCore[F32, NT2](wetTris, wlsPsiJ, rho, xG)
-}
-
-kernel def hw_surf_modal_wrench_wls_f64[NT2](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  wlsPsiJ: Buf[HwWlsResult[F64], NT2],
-  rho:     F64,
-  xG:      Vec3[F64],
-): HwWrench[F64] = {
-  hwSurfModalWrenchWlsCore[F64, NT2](wetTris, wlsPsiJ, rho, xG)
 }
 
 kernel def hw_surf_psi0_wls_queries_f32[NT2](
@@ -2168,18 +2066,6 @@ kernel def hw_surf_psi0_wls_queries_f32[NT2](
   xG:      Vec3[F32],
 ): Buf[HwWlsQuery[F32], NT2] = {
   hwSurfPsi0WlsQueriesCore[F32, NT2](wetTris, wlsPhi, uFrame, uDot, uBody, omega, xG)
-}
-
-kernel def hw_surf_psi0_wls_queries_f64[NT2](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  wlsPhi:  Buf[HwWlsResult[F64], NT2],
-  uFrame:  F64,
-  uDot:    F64,
-  uBody:   Vec3[F64],
-  omega:   Vec3[F64],
-  xG:      Vec3[F64],
-): Buf[HwWlsQuery[F64], NT2] = {
-  hwSurfPsi0WlsQueriesCore[F64, NT2](wetTris, wlsPhi, uFrame, uDot, uBody, omega, xG)
 }
 
 kernel def hw_surf_forces_wls_psi0_f32[NT2, N, NX, NY, NZ, NF](
@@ -2207,31 +2093,6 @@ kernel def hw_surf_forces_wls_psi0_f32[NT2, N, NX, NY, NZ, NF](
   )
 }
 
-kernel def hw_surf_forces_wls_psi0_f64[NT2, N, NX, NY, NZ, NF](
-  wetTris:        Buf[HwWetTri[F64], NT2],
-  wlsRes:         Buf[HwWlsResult[F64], NT2],
-  wlsPsi0:        Buf[HwWlsResult[F64], NT2],
-  psi0:           Buf[F64, N],
-  psi0Top:        Buf[F64, NF],
-  cutData:        Buf[HwCutCellData[F64], N],
-  eta:            Buf[F64, NF],
-  x:              Buf[F64, NX],
-  y:              Buf[F64, NY],
-  sig:            Buf[F64, NZ],
-  h:              F64,
-  rho:            F64,
-  grav:           F64,
-  uFrame:         F64,
-  transomDryFrac: F64,
-  transomSepFrac: F64,
-  xG:             Vec3[F64],
-  dims:           (I32, I32, I32),
-): HwForceBreakdown[F64] = {
-  hwSurfForcesWlsPsi0Core[F64, NT2, N, NX, NY, NZ, NF](
-    wetTris, wlsRes, wlsPsi0, psi0, psi0Top, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
-  )
-}
-
 kernel def hw_wls_psi0_rhs_f32[N, NH, NF](
   cutData:    Buf[HwCutCellData[F32], N],
   wlsHull:    Buf[HwWlsResult[F32], NH],
@@ -2248,18 +2109,3 @@ kernel def hw_wls_psi0_rhs_f32[N, NH, NF](
   hwWlsPsi0RhsCore[F32, N, NH, NF](cutData, wlsHull, cellToHull, psi0Dir, uFrame, uDot, uBody, omega, xG, dims, useCross)
 }
 
-kernel def hw_wls_psi0_rhs_f64[N, NH, NF](
-  cutData:    Buf[HwCutCellData[F64], N],
-  wlsHull:    Buf[HwWlsResult[F64], NH],
-  cellToHull: Buf[I32, N],
-  psi0Dir:    Buf[F64, NF],
-  uFrame:     F64,
-  uDot:       F64,
-  uBody:      Vec3[F64],
-  omega:      Vec3[F64],
-  xG:         Vec3[F64],
-  dims:       (I32, I32, I32),
-  useCross:   I32,
-): Buf[F64, N] = {
-  hwWlsPsi0RhsCore[F64, N, NH, NF](cutData, wlsHull, cellToHull, psi0Dir, uFrame, uDot, uBody, omega, xG, dims, useCross)
-}

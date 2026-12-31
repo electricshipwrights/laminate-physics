@@ -207,18 +207,6 @@ kernel def hw_steady_residual_f32[NF](
   hwSteadyResidualCore[F32, NF](etaRaw, phiSRaw, wp, fsRates, sW, uFrame, grav)
 }
 
-kernel def hw_steady_residual_f64[NF](
-  etaRaw:  Buf[F64, NF],
-  phiSRaw: Buf[F64, NF],
-  wp:      Buf[HwWaterplaneNode[F64], NF],
-  fsRates: Buf[Vec3[F64], NF],
-  sW:      Buf[F64, NF],
-  uFrame:  F64,
-  grav:    F64,
-): Buf[Complex[F64], NF] = {
-  hwSteadyResidualCore[F64, NF](etaRaw, phiSRaw, wp, fsRates, sW, uFrame, grav)
-}
-
 kernel def hw_kelvin_precond_apply_f32[NX, NY, NF, NX2, NY2, NXXY](
   resScaled: Buf[Complex[F32], NF],
   wp:        Buf[HwWaterplaneNode[F32], NF],
@@ -238,25 +226,6 @@ kernel def hw_kelvin_precond_apply_f32[NX, NY, NF, NX2, NY2, NXXY](
   )
 }
 
-kernel def hw_kelvin_precond_apply_f64[NX, NY, NF, NX2, NY2, NXXY](
-  resScaled: Buf[Complex[F64], NF],
-  wp:        Buf[HwWaterplaneNode[F64], NF],
-  sW:        Buf[F64, NF],
-  xShape:    Buf[F64, NX],
-  aMat:      Buf[F64, NX2],
-  kInv:      Buf[F64, NXXY],
-  vy:        Buf[F64, NY2],
-  vyInv:     Buf[F64, NY2],
-  nuM:       Buf[F64, NY],
-  uFrame:    F64,
-  grav:      F64,
-  dims2:     (I32, I32),
-): Buf[Complex[F64], NF] = {
-  hwKelvinPrecondApplyCore[F64, NX, NY, NF, NX2, NY2, NXXY](
-    resScaled, wp, sW, xShape, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
-  )
-}
-
 kernel def hw_wp_fill_from_mask_f32[NX, NY, NF](
   dRaw:      Buf[Complex[F32], NF],
   resScaled: Buf[Complex[F32], NF],
@@ -270,15 +239,3 @@ kernel def hw_wp_fill_from_mask_f32[NX, NY, NF](
   hwWpFillFromMaskCore[F32, NX, NY, NF](dRaw, resScaled, wp, sW, x, y, uFrame, dims2)
 }
 
-kernel def hw_wp_fill_from_mask_f64[NX, NY, NF](
-  dRaw:      Buf[Complex[F64], NF],
-  resScaled: Buf[Complex[F64], NF],
-  wp:        Buf[HwWaterplaneNode[F64], NF],
-  sW:        Buf[F64, NF],
-  x:         Buf[F64, NX],
-  y:         Buf[F64, NY],
-  uFrame:    F64,
-  dims2:     (I32, I32),
-): Buf[Complex[F64], NF] = {
-  hwWpFillFromMaskCore[F64, NX, NY, NF](dRaw, resScaled, wp, sW, x, y, uFrame, dims2)
-}

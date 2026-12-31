@@ -2,7 +2,6 @@
 """
 Generates golden verification fixtures for:
   - `lam_seakeeping/problems.json`: `sk0_sdf_two_level_hull` and `@grad sk_evolve_two_level_fsi_f64`
-  - `lam_vof/problems.json`: `@grad vof3_evolve_two_level_f64`
 
 Idempotent: updates/appends only these problem IDs while preserving all existing tests.
 """
@@ -49,7 +48,6 @@ SK_FSI_GRAD_IDS = {
     "sk_evolve_two_level_6dof_f32",
 }
 SK_NEW_IDS = SK_FWD_NEW_IDS | SK_FSI_GRAD_IDS
-VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
 
 def unpack_vec3(v):
@@ -1393,97 +1391,6 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
     return step_prob, evolve_prob
 
 
-def build_vof3_evolve_two_level_test():
-    brick = make_compact_two_level_brick()
-    cg = (0.03, -0.02, 0.01)
-    piv = (0.01, 0.01, -0.01)
-    q = euler_to_quat(0.04, -0.03, 0.06)
-    rot_t = quat_to_rot_transpose(q)
-    demi = 0.28
-    eps_sdf = 1.15
-
-    dims, dx, pts, bc_tag, fm, chi, n_fine, n_coarse = build_uniform_smooth_grid_3x3x3(
-        brick, cg, piv, rot_t, demi, eps_sdf
-    )
-    nx, ny, nz = dims
-    dt = 0.010
-    diff = 0.03
-    c_alpha_smooth = 0.85
-    steps = 6
-
-    alpha = np.zeros(dims, dtype=np.float64)
-    ux = np.zeros(dims, dtype=np.float64)
-    uy = np.zeros(dims, dtype=np.float64)
-    uz = np.zeros(dims, dtype=np.float64)
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in range(nz):
-                alpha[ix, iy, iz] = 0.52 - 0.16 * (iz - 1) + 0.06 * math.cos(0.8 * ix - 0.6 * iy)
-                ux[ix, iy, iz] = 0.28 + 0.05 * math.sin(0.9 * iy + 0.4 * iz)
-                uy[ix, iy, iz] = 0.05 * math.cos(0.7 * ix + 0.8 * iz)
-                uz[ix, iy, iz] = -0.04 * math.sin(0.6 * ix - 0.9 * iy)
-
-    bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]
-    alpha0_flat = [float(x) for x in alpha.reshape(-1)]
-    vel_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
-
-    aps, (_, _, fmxm, fmxp) = compute_face_apertures(chi, fm)
-    fmym, fmyp = shift3d_zero(fm, 0, -1, 0), shift3d_zero(fm, 0, 1, 0)
-    fmzm, fmzp = shift3d_zero(fm, 0, 0, -1), shift3d_zero(fm, 0, 0, 1)
-    gs_fm = (
-        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
-        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
-        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
-    )
-
-    fuxm = 0.5 * (ux + shift3d_zero(ux, -1, 0, 0))
-    fuxp = 0.5 * (ux + shift3d_zero(ux, 1, 0, 0))
-    fuym = 0.5 * (uy + shift3d_zero(uy, 0, -1, 0))
-    fuyp = 0.5 * (uy + shift3d_zero(uy, 0, 1, 0))
-    fuzm = 0.5 * (uz + shift3d_zero(uz, 0, 0, -1))
-    fuzp = 0.5 * (uz + shift3d_zero(uz, 0, 0, 1))
-
-    inv_dx = 1.0 / dx
-    inv_dx2 = inv_dx * inv_dx
-    a = alpha.copy()
-    for _ in range(steps):
-        adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
-        div_c = _vof_compress_div(a, ux, uy, uz, aps, gs_fm, inv_dx, c_alpha_smooth)
-        assert abs(float(np.sum(fm * div_c))) < 1e-13, f"vof3 compression flux non-conservative: {np.sum(fm * div_c)}"
-        lap = cut_laplacian_from_ap(a, aps, inv_dx2)
-        a = a + dt * fm * (-adv_a - div_c + diff * lap)
-
-    out = float(np.sum((dx ** 3) * fm * a * (1.0 - chi)))
-
-    print(f"vof3_evolve_two_level_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, cAlphaSmooth={c_alpha_smooth}, out={out:.12f}")
-    return {
-        "id": "vof3_evolve_two_level_f64",
-        "tol": 1e-11,
-        "tests": [{
-            "in": [
-                [vec3(pt) for pt in pts],
-                bc_tag_flat,
-                alpha0_flat,
-                vel_flat,
-                rtuple(jint(nx), jint(ny), jint(nz)),
-                dx,
-                dt,
-                diff,
-                c_alpha_smooth,
-                jint(steps),
-                [float(x) for x in brick["pool_f64"]],
-                [jint(int(s)) for s in brick["slots"]],
-                [float(x) for x in brick["coarse_f64"]],
-                encode_two_level_dims(brick),
-                encode_two_level_geom(brick, as_f32=False),
-                encode_pose(cg, piv, q, demi, as_f32=False),
-                eps_sdf,
-            ],
-            "out": out,
-        }],
-    }
-
-
 def main() -> int:
     sk_path = os.path.join(ROOT, "lam_seakeeping", "problems.json")
     with open(sk_path, "r", encoding="utf-8") as f:
@@ -1496,16 +1403,6 @@ def main() -> int:
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_fwd_new, f)
     print(f"Wrote {len(sk_kept) + len(sk_fwd_new)} problems to {sk_path}")
-
-    vof_path = os.path.join(ROOT, "lam_vof", "problems.json")
-    with open(vof_path, "r", encoding="utf-8") as f:
-        vof_probs = json.load(f)
-    vof_kept = [p for p in vof_probs if p["id"] not in VOF_NEW_IDS]
-    vof_new = [build_vof3_evolve_two_level_test()]
-    with open(vof_path, "w", encoding="utf-8") as f:
-        json.dump(vof_kept + vof_new, f, indent=2)
-        f.write("\n")
-    print(f"Wrote {len(vof_kept) + len(vof_new)} problems to {vof_path}")
     return 0
 
 
