@@ -313,6 +313,16 @@ pub struct CoupledSeakeepingConfig {
     /// Use smoothstep `s^2*(3 - 2*s)` instead of cubic `s^3` for rectangular boundary sponges.
     #[serde(default)]
     pub smoothstep_sponge: bool,
+    /// Optional cosine speed startup ramp duration [s] (`0` = impulsive steady speed).
+    #[serde(default)]
+    pub speed_ramp_t: f64,
+    /// Minimum aft-normal component `|n_x|` (within `0.08 * L` of stern) to classify a face as transom (default `0.50`; `0.85` for cruiser-stern hulls like KCS).
+    #[serde(default = "default_transom_nx_thresh")]
+    pub transom_nx_thresh: f64,
+}
+
+fn default_transom_nx_thresh() -> f64 {
+    0.50
 }
 
 fn default_rho() -> f64 {
@@ -356,6 +366,8 @@ impl Default for CoupledSeakeepingConfig {
             forced_motion: None,
             radial_sponge: None,
             smoothstep_sponge: false,
+            speed_ramp_t: 0.0,
+            transom_nx_thresh: default_transom_nx_thresh(),
         }
     }
 }
@@ -585,6 +597,21 @@ impl HullwaveCoupledSolver {
         if !cfg.t_fade.is_finite() || cfg.t_fade < 0.0 {
             return Err(format!("t_fade must be non-negative and finite, got {}", cfg.t_fade));
         }
+        if !cfg.speed_ramp_t.is_finite() || cfg.speed_ramp_t < 0.0 {
+            return Err(format!(
+                "speed_ramp_t must be non-negative and finite, got {}",
+                cfg.speed_ramp_t
+            ));
+        }
+        if !cfg.transom_nx_thresh.is_finite()
+            || cfg.transom_nx_thresh <= 0.0
+            || cfg.transom_nx_thresh > 1.0
+        {
+            return Err(format!(
+                "transom_nx_thresh must be in (0, 1], got {}",
+                cfg.transom_nx_thresh
+            ));
+        }
         if !cfg.rtol.is_finite() || cfg.rtol <= 0.0 {
             return Err(format!("rtol must be positive and finite, got {}", cfg.rtol));
         }
@@ -719,8 +746,22 @@ impl HullwaveCoupledSolver {
 
         for step in 0..steps {
             let t0 = (step as f64) * dt;
-            let s_frame = u_spd * t0;
-            ws.step_rk4(dt, t0, u_spd, 0.0, s_frame)?;
+            let (u_now, u_dot, s_frame) = if cfg.speed_ramp_t > 0.0 {
+                let tr = cfg.speed_ramp_t;
+                if t0 < tr {
+                    let arg = PI * t0 / tr;
+                    (
+                        u_spd * 0.5 * (1.0 - arg.cos()),
+                        u_spd * 0.5 * (PI / tr) * arg.sin(),
+                        u_spd * (0.5 * t0 - 0.5 * (tr / PI) * arg.sin()),
+                    )
+                } else {
+                    (u_spd, 0.0, u_spd * (t0 - 0.5 * tr))
+                }
+            } else {
+                (u_spd, 0.0, u_spd * t0)
+            };
+            ws.step_rk4(dt, t0, u_now, u_dot, s_frame)?;
 
             // Enforce position limits if configured
             for ax in 0..3 {
@@ -1039,13 +1080,14 @@ impl<'a> CoupledWorkspace<'a> {
         };
         let g = ForwardGridGpu::new(rt, tank, brick, &nu, wsig_f64)?;
         let bzero_nf_i32 = rt.alloc_zeroed::<i32>(nf).map_err(|e| e.to_string())?;
-        let surf = ForwardSurfaceGpu::new(
+        let surf = ForwardSurfaceGpu::new_with_thresh(
             rt,
             mesh,
             &brick.meta,
             cfg.yaw180,
             rigid.demihull_offset,
             rigid.cg0[2] - rigid.pivot[2],
+            cfg.transom_nx_thresh,
         )?;
 
         // Incident wave components (filter non-zero amplitudes)

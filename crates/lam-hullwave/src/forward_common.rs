@@ -10,7 +10,9 @@ use crate::hullwave_gen as hw;
 use crate::hullwave_rk4_gen as rk4;
 use crate::hullwave_surface_gen as surf;
 use crate::hullwave_vlm_gen as vlm;
-use crate::steady_forward::{make_catamaran_surf_tris, pack_surf_tris_from_mesh};
+use crate::steady_forward::{
+    make_catamaran_surf_tris, pack_surf_tris_from_mesh_with_thresh,
+};
 
 // ============================================================================
 // Scoped macOS Objective-C Autorelease Pool Guard
@@ -932,8 +934,20 @@ impl ForwardSurfaceGpu {
         demihull_offset: f64,
         z_shift: f64,
     ) -> Result<Self, String> {
+        Self::new_with_thresh(rt, mesh, brick_meta, yaw180, demihull_offset, z_shift, 0.50)
+    }
+
+    pub(crate) fn new_with_thresh(
+        rt: &Runtime,
+        mesh: Option<&MeshArtifact>,
+        brick_meta: &SdfBrickMeta,
+        yaw180: bool,
+        demihull_offset: f64,
+        z_shift: f64,
+        transom_nx_thresh: f64,
+    ) -> Result<Self, String> {
         let mut surf_tris = mesh
-            .map(|m_art| pack_surf_tris_from_mesh(m_art, yaw180))
+            .map(|m_art| pack_surf_tris_from_mesh_with_thresh(m_art, yaw180, transom_nx_thresh))
             .unwrap_or_default();
         if !surf_tris.is_empty() && demihull_offset > 1.0e-9 {
             let y_max = surf_tris
@@ -979,7 +993,7 @@ impl ForwardSurfaceGpu {
                 x_lo_all = x_lo_all.min(vx);
                 x_hi_all = x_hi_all.max(vx);
             }
-            if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.50 {
+            if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > transom_nx_thresh {
                 let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64) + z_shift;
                 if z_min_t < -1.0e-4 {
                     let ax = (t.v1.x - t.v0.x) as f64;

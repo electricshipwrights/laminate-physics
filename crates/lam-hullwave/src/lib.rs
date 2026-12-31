@@ -43,8 +43,8 @@ pub use roll_damping::{
     HullSection, JonswapDiscretization, JonswapSeaResult, JonswapSeaSpec, RollDampingBreakdown,
     RollDampingParams, RollForceLedger, VerticalForceLedger, bake_analytic_sphere_brick,
     compute_hull_roll_damping, dispersion_wavenumber, extract_offset_mesh_from_brick,
-    extract_sections_from_mesh, jonswap_spectrum, make_sphere_mesh, scale_recenter_flip_x_brick,
-    synthesize_ace_preset_td_waves, synthesize_jonswap_td_waves,
+    extract_sections_from_mesh, jonswap_spectrum, make_sphere_mesh, resample_two_level_brick,
+    scale_recenter_flip_x_brick, synthesize_ace_preset_td_waves, synthesize_jonswap_td_waves,
 };
 pub use propeller::{
     PropCurveFit, PropEvalConfig, PropMetrics, PropOptConfig, PropOptReport, PropPolarConfig,
@@ -61,7 +61,7 @@ pub use self_propulsion::{
 pub use steady_forward::{
     ForwardPolarConfig, ForwardSteadyConfig, ForwardSteadyDiagnostics, ForwardSteadyReport,
     HullwaveForwardSolver, TransomMode, make_catamaran_surf_tris, pack_surf_tris_from_mesh,
-    transom_dry_frac_doctors,
+    pack_surf_tris_from_mesh_with_thresh, transom_dry_frac_doctors,
 };
 pub use wave_drag::{
     HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,

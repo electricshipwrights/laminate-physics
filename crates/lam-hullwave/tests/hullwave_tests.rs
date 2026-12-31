@@ -18,8 +18,8 @@ use lam_hullwave::{
     PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
     SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec, TdObjectiveWeights,
     TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode, hullwave_vlm_grad_gen as vg,
-    make_catamaran_surf_tris, pack_surf_tris_from_mesh, prop_vlm_grad_gen as pv,
-    self_propulsion_gen as sp, transom_dry_frac_doctors,
+    make_catamaran_surf_tris, pack_surf_tris_from_mesh, pack_surf_tris_from_mesh_with_thresh,
+    prop_vlm_grad_gen as pv, self_propulsion_gen as sp, transom_dry_frac_doctors,
 };
 use lam_opt::{LbfgsConfig, verify_central_fd};
 use lam_rt::{Backend, Runtime};
@@ -2560,6 +2560,54 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
         ..JonswapSeaSpec::default()
     })
     .is_err());
+    assert!(synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        spread_s: Some(-2.0),
+        ..JonswapSeaSpec::default()
+    })
+    .is_err());
+    // Paired long-crested vs short-crested cos-2s spreading must preserve exact (amp, wavelength, phase)
+    let sea_lc = synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        hs: 0.055,
+        tp: 1.55,
+        gamma: 3.3,
+        beta_deg: 150.0,
+        h_depth: 2.0,
+        k_comp: 24,
+        w_lo_over_wp: 0.72,
+        w_hi_over_wp: 1.65,
+        seed: 5415,
+        discretization: JonswapDiscretization::Jittered,
+        spread_s: None,
+    })
+    .unwrap();
+    let sea_sc = synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        hs: 0.055,
+        tp: 1.55,
+        gamma: 3.3,
+        beta_deg: 150.0,
+        h_depth: 2.0,
+        k_comp: 24,
+        w_lo_over_wp: 0.72,
+        w_hi_over_wp: 1.65,
+        seed: 5415,
+        discretization: JonswapDiscretization::Jittered,
+        spread_s: Some(4.0),
+    })
+    .unwrap();
+    assert_eq!(sea_lc.waves.len(), sea_sc.waves.len());
+    let mut h_min = f64::INFINITY;
+    let mut h_max = f64::NEG_INFINITY;
+    for (a, b) in sea_lc.waves.iter().zip(sea_sc.waves.iter()) {
+        assert!((a.amp_m - b.amp_m).abs() < 1.0e-15);
+        assert!((a.wavelength_m - b.wavelength_m).abs() < 1.0e-15);
+        assert!((a.phase_rad - b.phase_rad).abs() < 1.0e-15);
+        h_min = h_min.min(b.heading_deg);
+        h_max = h_max.max(b.heading_deg);
+    }
+    assert!(
+        h_max - h_min > 25.0 && h_min > 150.0 - 180.0 && h_max < 150.0 + 180.0,
+        "unexpected cos-2s heading spread [{h_min}, {h_max}]"
+    );
 
     // 5. Analytic sphere brick, non-block-aligned zero-padded scale/flip-X, mesh extraction & hydrostatics
     let mut b = bake_analytic_sphere_brick(0.25, 0.015);
@@ -2625,6 +2673,27 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
     );
     assert!(extract_offset_mesh_from_brick("bad", &b, 0, 16).is_err());
 
+    let b_res = lam_hullwave::resample_two_level_brick(&b2, 0.04, 2).unwrap();
+    b_res.validate().unwrap();
+    assert!((b_res.meta.spacing[0] - 0.04).abs() < 1.0e-12);
+    assert!((b_res.meta.coarse.spacing[0] - 0.08).abs() < 1.0e-12);
+    assert!(b_res.sample_phi([0.0, 0.0, 0.0]) < -0.35);
+    for pt in [
+        [0.50, 0.0, 0.0],
+        [-0.44, 0.0, 0.0],
+        [0.0, 0.35, -0.20],
+        [-0.58, 0.0, 0.0],
+    ] {
+        let p_ref = b2.sample_phi(pt);
+        let p_got = b_res.sample_phi(pt);
+        assert!(
+            (p_got - p_ref).abs() < 6.0e-3,
+            "resampled brick mismatch at {pt:?}: got={p_got} ref={p_ref}"
+        );
+    }
+    assert!(lam_hullwave::resample_two_level_brick(&b2, 0.0, 2).is_err());
+    assert!(lam_hullwave::resample_two_level_brick(&b2, 0.04, 0).is_err());
+
     let m_ext = extract_offset_mesh_from_brick("sph_ext", &b, 24, 16).unwrap();
     assert!(!m_ext.tris.is_empty());
     let ext_audit = m_ext.audit();
@@ -2653,4 +2722,66 @@ fn roll_damping_ledger_jonswap_and_brick_helpers() {
         "hemisphere volume={} vs exact={v_exact}",
         hyd.volume_m3
     );
+
+    // 6. Configurable transom normal threshold & coupled config validation
+    let sloped_stern = MeshArtifact {
+        name: "sloped_stern".to_string(),
+        tris: vec![
+            // Bow face at x = +1.0: outward normal (+1, 0, 0)
+            [1.0, 0.0, 0.0, 1.0, 0.1, 0.0, 1.0, 0.0, 0.1],
+            // 45-deg sloped aft face near x = -1.0: outward normal (-0.707, 0, -0.707)
+            [-1.0, 0.0, 0.0, -1.0, 0.1, 0.0, -0.99, 0.0, -0.01],
+            // Vertical aft face at x = -1.0: outward normal (-1, 0, 0)
+            [-1.0, 0.0, -0.1, -1.0, 0.1, -0.1, -1.0, 0.0, -0.2],
+        ],
+    };
+    let tris_050 = pack_surf_tris_from_mesh_with_thresh(&sloped_stern, false, 0.50);
+    let tris_085 = pack_surf_tris_from_mesh_with_thresh(&sloped_stern, false, 0.85);
+    assert_eq!(tris_050.len(), 3);
+    assert_eq!(tris_085.len(), 3);
+    assert_eq!(tris_050[0].flags & 2, 0, "bow tri must not be tagged transom");
+    assert_ne!(
+        tris_050[1].flags & 2,
+        0,
+        "45-deg sloped stern (|nx|=0.707) must be tagged transom at thresh=0.50"
+    );
+    assert_eq!(
+        tris_085[1].flags & 2,
+        0,
+        "45-deg sloped cruiser stern (|nx|=0.707) must NOT be tagged transom at thresh=0.85"
+    );
+    assert_ne!(
+        tris_050[2].flags & 2,
+        0,
+        "vertical transom (|nx|=1.0) must be tagged transom at thresh=0.50"
+    );
+    assert_ne!(
+        tris_085[2].flags & 2,
+        0,
+        "vertical transom (|nx|=1.0) must be tagged transom at thresh=0.85"
+    );
+
+    let tank_tiny = TankGridSpec::uniform(-1.0, 1.0, 5, -1.0, 1.0, 5, 5, 1.0, 0.5);
+    let rigid_tiny = TdRigidSpec::default();
+    for bad_cfg in [
+        CoupledSeakeepingConfig {
+            speed_ramp_t: -0.1,
+            ..CoupledSeakeepingConfig::default()
+        },
+        CoupledSeakeepingConfig {
+            transom_nx_thresh: 0.0,
+            ..CoupledSeakeepingConfig::default()
+        },
+        CoupledSeakeepingConfig {
+            transom_nx_thresh: 1.1,
+            ..CoupledSeakeepingConfig::default()
+        },
+    ] {
+        assert!(
+            solver
+                .rollout(&tank_tiny, &b, None, None, &rigid_tiny, &[], &bad_cfg)
+                .is_err(),
+            "invalid CoupledSeakeepingConfig should be rejected: {bad_cfg:?}"
+        );
+    }
 }

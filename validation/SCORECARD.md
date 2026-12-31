@@ -83,7 +83,7 @@ All suites combined: 33 ran clean.
 | [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 0.860 | 2026-12-29 at `750d0f4` |
 | [hullwave_vlm](#hullwave_vlm) | Code verif. | `lamx validate run hullwave_vlm` | ran | 12 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |
+| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `lamx validate run hullwave_cad_seakeeping` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |
 | [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `lamx validate run roll_hulme` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `lamx validate run hullwave_grad` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
