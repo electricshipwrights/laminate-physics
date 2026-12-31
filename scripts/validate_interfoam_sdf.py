@@ -51,8 +51,6 @@ from validate_lbm_sdf import (
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 BUILD_ROOT = user_work_dir("if_sdf_val")
 
-SCHED_VOX_SA = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
-SCHED_VOX_LES = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
 SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_SST = "if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
@@ -221,10 +219,8 @@ def main():
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
 
-    # Compile runtime-N diagnostic kernels once
-    diag_vox_dir = os.path.join(BUILD_ROOT, "if6_vox")
+    # Compile runtime-N diagnostic kernel once
     diag_sdf_dir = os.path.join(BUILD_ROOT, "if6_sdf")
-    compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_vox_dir, dims="N=1", allow_cli_dims=True)
     compile_kernel(lam_bin, CORPUS, "if6_sdf_two_phase_forces", diag_sdf_dir, dims="N=1", allow_cli_dims=True)
 
     # =========================================================================
@@ -245,8 +241,8 @@ def main():
     ys = (iy + 0.5) * dx_s
     zs = (iz + 0.5) * dx_s
 
-    print(f"{'R (cells)':>9} | {'Exact Fz (N)':>12} | {'Voxel Fz (err)':>18} | {'SDF Fz (err)':>18} | {'SDF Rest Fx':>11}")
-    print("-" * 84)
+    print(f"{'R (cells)':>9} | {'Exact Fz (N)':>12} | {'SDF Fz (err)':>18} | {'SDF Rest Fx':>11}")
+    print("-" * 64)
     sphere_errs = []
     sphere_rest_fxs = []
     for r_cells in (4.15, 4.50, 4.85):
@@ -262,15 +258,12 @@ def main():
         st_sdf[..., 4] = phi.astype(np.float32)
         st_sdf[..., 5] = chi.astype(np.float32)
         st_sdf[..., 12:15] = sdf_face_openings(phi_at, dx_s)
-        st_vox, _ = sdf_to_voxel_state(st_sdf, 0.0)
 
-        dv = run_diag_metal(diag_vox_dir, st_vox, dims_s, cfg_s, is_sdf=False)
         ds = run_diag_metal(diag_sdf_dir, st_sdf, dims_s, cfg_s, is_sdf=True)
-        ev = 100.0 * (dv["fz"] - exact_fz) / exact_fz
         es = 100.0 * (ds["fz"] - exact_fz) / exact_fz
         sphere_errs.append(abs(es))
         sphere_rest_fxs.append(abs(ds["fx"]))
-        print(f"{r_cells:9.2f} | {exact_fz:12.4f} | {dv['fz']:8.4f} ({ev:+6.2f}%) | {ds['fz']:8.4f} ({es:+6.2f}%) | {ds['fx']:+11.2e}")
+        print(f"{r_cells:9.2f} | {exact_fz:12.4f} | {ds['fz']:8.4f} ({es:+6.2f}%) | {ds['fx']:+11.2e}")
 
     # =========================================================================
     # TEST 2: 3D Two-Phase Free-Surface H105 Hydrofoil + Piercing T-Strut Towing Tank
@@ -331,19 +324,15 @@ def main():
     n_cut_f = int(np.sum((st0_sdf_f[..., 5] > 0.01) & (st0_sdf_f[..., 5] < 0.99)))
     print(f"Grid: {n_f:,} cells | solid (phi<=0): {n_sol_f:,} | cut-cells (0.01<chi<0.99): {n_cut_f:,}")
 
-    # Measure exact static buoyancy (at u=0) for both Voxel and SDF so we report dynamic lift cleanly
+    # Measure exact static buoyancy (at u=0) for SDF so we report dynamic lift cleanly
     st_rest_sdf_f = st0_sdf_f.copy(); st_rest_sdf_f[..., 6:9] = 0.0
-    st_rest_vox_f = st0_vox_f.copy(); st_rest_vox_f[..., 4:7] = 0.0
-    buoy_vox_f = run_diag_metal(diag_vox_dir, st_rest_vox_f, dims_f, cfg_f, is_sdf=False)["fz"]
     buoy_sdf_f = run_diag_metal(diag_sdf_dir, st_rest_sdf_f, dims_f, cfg_f, is_sdf=True)["fz"]
     rest_fx_sdf_f = run_diag_metal(diag_sdf_dir, st_rest_sdf_f, dims_f, cfg_f, is_sdf=True)["fx"]
-    print(f"Hydrostatic buoyancy: Voxel Fz0={buoy_vox_f:.2f} N | SDF Fz0={buoy_sdf_f:.2f} N (SDF rest Fx={rest_fx_sdf_f:+.2e} N)")
+    print(f"Hydrostatic buoyancy: SDF Fz0={buoy_sdf_f:.2f} N (SDF rest Fx={rest_fx_sdf_f:+.2e} N)")
 
-    # Compile all 4 pipelines (Voxel SA/LES, SDF+Spalding SA/LES) for 221,184 cells
+    # Compile SDF+Spalding SA/LES pipelines for 221,184 cells
     pipe_specs_f = [
-        ("Voxel SA", "p_f_vox_sa", SCHED_VOX_SA, False, st0_vox_f, buoy_vox_f),
         ("SDF+Spalding SA", "p_f_sdf_sa", SCHED_SDF_SA, True, st0_sdf_f, buoy_sdf_f),
-        ("Voxel LES", "p_f_vox_les", SCHED_VOX_LES, False, st0_vox_f, buoy_vox_f),
         ("SDF+Spalding LES", "p_f_sdf_les", SCHED_SDF_LES, True, st0_sdf_f, buoy_sdf_f),
     ]
     for _, pkey, sched, _, _, _ in pipe_specs_f:
@@ -454,19 +443,14 @@ def main():
     q_s_w = 0.5 * 1000.0 * (u_w ** 2) * s_wet_w
 
     st_rest_sdf_w = st0_sdf_w.copy(); st_rest_sdf_w[..., 6:9] = 0.0
-    st_rest_vox_w = st0_vox_w.copy(); st_rest_vox_w[..., 4:7] = 0.0
-    d_rw_vox = run_diag_metal(diag_vox_dir, st_rest_vox_w, dims_w, cfg_w, is_sdf=False)
     d_rw_sdf = run_diag_metal(diag_sdf_dir, st_rest_sdf_w, dims_w, cfg_w, is_sdf=True)
     print(
         f"Wigley rest buoyancy (exact={exact_buoy_w:.1f} N): "
-        f"Voxel={d_rw_vox['fz']:.1f} N (Fx={d_rw_vox['fx']:+.2e}) | "
         f"SDF={d_rw_sdf['fz']:.1f} N (Fx={d_rw_sdf['fx']:+.2e})"
     )
 
     pipe_specs_w = [
-        ("Wigley Voxel SA", "p_w_vox_sa", SCHED_VOX_SA, False, st0_vox_w),
         ("Wigley SDF+Spalding SA", "p_w_sdf_sa", SCHED_SDF_SA, True, st0_sdf_w),
-        ("Wigley Voxel LES", "p_w_vox_les", SCHED_VOX_LES, False, st0_vox_w),
         ("Wigley SDF+Spalding LES", "p_w_sdf_les", SCHED_SDF_LES, True, st0_sdf_w),
     ]
     for _, pkey, sched, _, _ in pipe_specs_w:

@@ -1340,7 +1340,7 @@ enum LesCmd {
 
 #[derive(Subcommand)]
 enum InterfoamCmd {
-    /// Run axis-aligned block-mask two-phase VOF dam-break / falling-block (`if1_plic_advect` + `if4_prgh_mg`).
+    /// Run axis-aligned two-phase VOF dam-break / falling-block (`if5_sdf_stretched_plic_vof_vel_step` + `if4_sdf_stretched_prgh_mg`).
     Dambreak {
         /// Preset (`marin`, `falling-block`).
         #[arg(long, default_value = "marin")]

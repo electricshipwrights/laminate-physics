@@ -331,7 +331,7 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
                 0.0
             };
             let gz = 9.81 * (zcs[iz] - 0.3);
-            s_cells.push(ifg::Tuple2_11 {
+            s_cells.push(lam_cfd::interfoam::IfSdfSCell {
                 _1: lam_cfd::interfoam::make_sdf_cell(
                     alpha,
                     0.0,
@@ -442,7 +442,7 @@ fn amc_naca0009_sdf_parity_and_viscous_polar_antisymmetry() {
     };
     let dummy_scells: Vec<_> = dummy_cells
         .iter()
-        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
         .collect();
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &SdfPoseSpec::default())
@@ -601,7 +601,7 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
     };
     let dummy_scells: Vec<_> = dummy_cells
         .iter()
-        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
         .collect();
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &pose)
