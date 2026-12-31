@@ -89,10 +89,10 @@ All suites combined: 41 ran clean.
 | [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | ran | 969 s |  |  |  | 2026-12-29 at `151799a`+ |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
-| [self_propulsion](#self_propulsion) | Empirical val. | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
-| [strip](#strip) | Empirical val. | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
+| [self_propulsion](#self_propulsion) | Empirical val. | `lamx validate run self_propulsion` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
+| [strip](#strip) | Empirical val. | `lamx validate run strip` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
 | [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [prop_cad](#prop_cad) | Code verif. | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [prop_cad](#prop_cad) | Code verif. | `lamx validate run prop_cad` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
@@ -111,7 +111,7 @@ All suites combined: 41 ran clean.
 | [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 |  | 2026-12-28 at `7c46fb1` |
 | [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 0.966 | 2026-12-28 at `7c46fb1` |
 | [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 0.962 | 2026-12-28 at `7c46fb1` |
-| [mms_consistency](#mms_consistency) | Code verif. | `scripts/validate_mms_and_consistency.py` | ran | 73 s | 22 / 0 | 40 / 40 |  | 2026-12-29 at `a86d6e9`+ |
+| [mms_consistency](#mms_consistency) | Code verif. | `lamx validate run mms_consistency` | ran | 73 s | 22 / 0 | 40 / 40 |  | 2026-12-29 at `a86d6e9`+ |
 | [solution_verification](#solution_verification) | Solution verif. | `lamx validate run solution_verification` | ran | 17 s | 13 / 0 | 21 / 21 | 0.984 | 2026-12-29 at `3d9e22b`+ |
 | [uq_ensemble](#uq_ensemble) | Empirical val. | `lamx validate run uq_ensemble` | ran | 14 s | 9 / 0 | 8 / 11 | 0.815 | 2026-12-30 at `72c4787`+ |
 

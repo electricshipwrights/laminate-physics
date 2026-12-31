@@ -1,5 +1,11 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
+filegroup(
+    name = "hydro_tests_srcs",
+    srcs = glob(["tests/*.rs"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
 rust_library(
     name = "lam_hydro",
     srcs = ["src/lib.rs"],

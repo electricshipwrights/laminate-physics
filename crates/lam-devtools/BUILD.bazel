@@ -8,6 +8,8 @@ rust_library(
     name = "lam_devtools",
     srcs = [
         "src/build_sync.rs",
+        "src/check_fixtures.rs",
+        "src/fetch_remote_sources.rs",
         "src/lib.rs",
         "src/parse.rs",
         "src/tar_util.rs",
@@ -79,6 +81,20 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "check_fixtures",
+    srcs = ["src/bin/check_fixtures.rs"],
+    edition = "2024",
+    deps = [":lam_devtools"],
+)
+
+rust_binary(
+    name = "fetch_remote_sources",
+    srcs = ["src/bin/fetch_remote_sources.rs"],
+    edition = "2024",
+    deps = [":lam_devtools"],
+)
+
 rust_test(
     name = "build_graph_sync_test",
     size = "small",
@@ -119,14 +135,20 @@ rust_test(
     size = "small",
     srcs = ["tests/devtools_tests.rs"],
     data = [
+        ":check_fixtures",
+        ":fetch_remote_sources",
         ":install_lamx",
         ":lam_rust_archive",
         ":lam_test_runner",
         ":pack_dist",
         ":pack_trace",
+        "//:laminate.toml",
+        "//validation:remote_manifest_and_sources",
     ],
     edition = "2024",
     env = {
+        "CHECK_FIXTURES_BIN": "$(rootpath :check_fixtures)",
+        "FETCH_REMOTE_SOURCES_BIN": "$(rootpath :fetch_remote_sources)",
         "INSTALL_LAMX_BIN": "$(rootpath :install_lamx)",
         "LAM_RUST_ARCHIVE_BIN": "$(rootpath :lam_rust_archive)",
         "LAM_TEST_RUNNER_BIN": "$(rootpath :lam_test_runner)",
@@ -139,6 +161,7 @@ rust_test(
     ],
     deps = [
         ":lam_devtools",
+        "//crates/lam-scorecard:lam_scorecard",
         "@crates//:serde_json",
     ],
 )

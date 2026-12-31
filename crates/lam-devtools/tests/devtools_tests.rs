@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -455,4 +455,106 @@ fn pack_dist_and_install_lamx_security_and_normalization() {
     assert!(!r_pt.status.success(), "expected pack_trace to reject absolute wave_json");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn check_fixtures_compare_and_registry_checks() {
+    use lam_devtools::check_fixtures::{SAFE_GENERATORS, compare_json, verify_registered};
+
+    // Exact match, float tolerance, NaN == NaN, and mismatch diagnostics.
+    assert!(compare_json(&json!({"a": [1, 2.0], "b": true}), &json!({"a": [1, 2.0 + 1e-13], "b": true}), 1e-12, "$").is_ok());
+    assert!(compare_json(&json!({"x": 1}), &json!({"x": 2}), 1e-12, "$").is_err());
+    assert!(compare_json(&json!(true), &json!(1), 1e-12, "$").is_err());
+    assert!(compare_json(&json!({"a": 1}), &json!({"b": 1}), 1e-12, "$").unwrap_err().contains("key mismatch"));
+    assert!(compare_json(&json!([1, 2]), &json!([1]), 1e-12, "$").unwrap_err().contains("length"));
+    assert!(compare_json(&json!(1.0), &json!(1.1), 1e-6, "$").unwrap_err().contains("diff="));
+
+    let all_csv: String = SAFE_GENERATORS.iter().map(|g| g.fixture).collect::<Vec<_>>().join(",");
+    assert_eq!(verify_registered(&all_csv).unwrap(), SAFE_GENERATORS.len());
+    assert!(verify_registered("stdlib/problems.json").unwrap_err().contains("missing in BUILD.bazel"));
+    assert!(verify_registered(&format!("{all_csv},extra/problems.json")).unwrap_err().contains("extra in BUILD.bazel"));
+
+    let cf_bin = std::env::var("CHECK_FIXTURES_BIN").expect("CHECK_FIXTURES_BIN");
+    let out = Command::new(&cf_bin)
+        .args(["--verify-registered", &all_csv])
+        .output()
+        .expect("run check_fixtures --verify-registered");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn fetch_remote_sources_hardening_md5_and_repo_archive_verification() {
+    use lam_devtools::fetch_remote_sources::{
+        Md5, safe_resolve_under, validate_https_url, verify_entry, verify_repo_archives,
+    };
+    use lam_devtools::resolve_repo_root;
+    use lam_scorecard::sha256::Sha256;
+
+    // 1. RFC 1321 MD5 test vectors.
+    let md5_hex = |s: &[u8]| {
+        let mut h = Md5::new();
+        h.update(s);
+        h.finalize_hex()
+    };
+    assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        md5_hex(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"),
+        "d174ab98d277d9f5a5611c2c9f419d9f"
+    );
+
+    // 2. Path traversal & URL scheme guards.
+    let base = Path::new("/tmp/lam_frs_root");
+    assert!(safe_resolve_under(base, &["../escape.bin"]).is_err());
+    assert!(safe_resolve_under(base, &["/etc/passwd"]).is_err());
+    assert!(safe_resolve_under(base, &["~/secret"]).is_err());
+    assert!(safe_resolve_under(base, &["."]).is_err());
+    assert!(safe_resolve_under(base, &["sub/../../escape"]).is_err());
+    assert!(safe_resolve_under(base, &["sub/data.bin"]).is_ok());
+
+    assert!(validate_https_url("http://example.com/a.zip").is_err());
+    assert!(validate_https_url("file:///etc/passwd").is_err());
+    assert!(validate_https_url("https://").is_err());
+    assert!(validate_https_url("https://zenodo.org/records/1\n").is_err());
+    assert_eq!(
+        validate_https_url("https://zenodo.org/records/1").unwrap(),
+        "https://zenodo.org/records/1"
+    );
+
+    // 3. SHA-256 (uppercase accepted), MD5, and size mismatch verification.
+    let tmp = fresh_tmp("frs_verify");
+    let sample = tmp.join("sample.bin");
+    let payload = b"laminate-physics-test-bytes";
+    fs::write(&sample, payload).unwrap();
+    let mut sha = Sha256::new();
+    sha.update(payload);
+    let digest_upper = sha.finalize_hex().to_uppercase();
+    let (ok, _) = verify_entry(&sample, &json!({"size": payload.len(), "sha256": digest_upper}));
+    assert!(ok);
+    let (ok_md5, _) = verify_entry(&sample, &json!({"size": payload.len(), "md5": md5_hex(payload).to_uppercase()}));
+    assert!(ok_md5);
+    let (ok_sz_bad, _) = verify_entry(&sample, &json!({"size": payload.len() + 1}));
+    assert!(!ok_sz_bad);
+    let _ = fs::remove_dir_all(&tmp);
+
+    // 4. Verify all repo-archived entries in validation/remote_sources.json match SHA-256.
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let results = verify_repo_archives(&root).expect("verify_repo_archives");
+    assert!(results.len() >= 3, "expected at least 3 archived files, got {}", results.len());
+    for (label, ok, msg) in &results {
+        assert!(*ok, "Repo archive verification failed for {label}: {msg}");
+    }
+
+    // 5. CLI --list and --verify-repo succeed.
+    let frs_bin = std::env::var("FETCH_REMOTE_SOURCES_BIN").expect("FETCH_REMOTE_SOURCES_BIN");
+    let out_list = Command::new(&frs_bin)
+        .args(["--repo", root.to_str().unwrap(), "--list"])
+        .output()
+        .expect("run fetch_remote_sources --list");
+    assert!(out_list.status.success(), "stderr: {}", String::from_utf8_lossy(&out_list.stderr));
+    let out_ver = Command::new(&frs_bin)
+        .args(["--repo", root.to_str().unwrap(), "--verify-repo"])
+        .output()
+        .expect("run fetch_remote_sources --verify-repo");
+    assert!(out_ver.status.success(), "stderr: {}", String::from_utf8_lossy(&out_ver.stderr));
 }

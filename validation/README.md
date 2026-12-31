@@ -6,7 +6,7 @@ Independent physical validation reference data, deterministic fixed-grid panel m
 
 Electric Shipwrights is a **non-commercial** open-research effort. To guarantee long-term offline reproducibility against upstream link rot, this repository preserves:
 1. All **36 structured empirical & semi-analytic JSON datasets** in [`validation/literature/`](literature/CATALOG.md) (published factual towing-tank/wind-tunnel tables, semi-analytic radiation tables, analytical hull/propeller equations, and public-domain/open-licensed offset & blade tables with citations and SHA-256 provenance).
-2. **61 raw open-licensed & public academic source files (55.49 MB)** across 17 dataset directories in [`validation/sources/`](sources/LICENSE_AUDIT.md) — covering CAD geometries (IGES / STEP / STL / MGF / PFF) and raw experimental data archives (DAT / CSV / XLS / XLSX / MAT / TXT / ZIP) under verified open licenses (`CC0-1.0`, `CC-BY-4.0`, `CC-BY-NC-4.0`, `MIT`, `GPL-3.0-or-later`, US Gov Public Domain) or open international CFD workshop distribution (Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam PPTC, TU Delft Journée 1992), plus [`validation/remote_sources.json`](remote_sources.json) and [`scripts/fetch_remote_sources.py`](../scripts/fetch_remote_sources.py) for >50 MB external archives. See [`validation/sources/LICENSE_AUDIT.md`](sources/LICENSE_AUDIT.md) for the complete file-by-file license, SHA-256, and attribution manifest.
+2. **61 raw open-licensed & public academic source files (55.49 MB)** across 17 dataset directories in [`validation/sources/`](sources/LICENSE_AUDIT.md) — covering CAD geometries (IGES / STEP / STL / MGF / PFF) and raw experimental data archives (DAT / CSV / XLS / XLSX / MAT / TXT / ZIP) under verified open licenses (`CC0-1.0`, `CC-BY-4.0`, `CC-BY-NC-4.0`, `MIT`, `GPL-3.0-or-later`, US Gov Public Domain) or open international CFD workshop distribution (Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam PPTC, TU Delft Journée 1992), plus [`validation/remote_sources.json`](remote_sources.json) and `bazel run //crates/lam-devtools:fetch_remote_sources` for >50 MB external archives. See [`validation/sources/LICENSE_AUDIT.md`](sources/LICENSE_AUDIT.md) for the complete file-by-file license, SHA-256, and attribution manifest.
 
 | Path | Source & Citation | Terms / Status |
 |---|---|---|
@@ -161,7 +161,7 @@ python3 scripts/run_validation.py --backend c
 python3 scripts/run_validation.py --only hydro
 
 # Formal Code Verification (A2: MMS for `interfoam` & `hullwave` + BC/symmetry/domain/shift consistency, 40/40 targets)
-python3 scripts/validate_mms_and_consistency.py --backend c
+lamx validate run mms_consistency
 
 # Formal 3-Grid Solution Verification (A3: observed order p~, Roache GCI E4, iterative & temporal sensitivity, 21/21 targets)
 lamx validate run solution_verification

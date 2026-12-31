@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
+load("//bazel:lam.bzl", "lam_fixture_check_test", "lam_py_binary", "lam_py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -148,10 +148,9 @@ _FIXTURE_CHECKS = [
 ]
 
 [
-    lam_py_test(
+    lam_fixture_check_test(
         name = "check_fixture_" + slug,
-        script = "check_fixtures.py",
-        script_args = ["--only", fix_rel],
+        tool_args = ["--only", fix_rel],
         data = [":all_scripts"] + data_labels,
         lam_deps = lam_deps,
         needs_lam = needs_lam,
@@ -162,14 +161,12 @@ _FIXTURE_CHECKS = [
     for slug, fix_rel, data_labels, lam_deps, needs_lam, size, timeout in _FIXTURE_CHECKS
 ]
 
-lam_py_test(
+lam_fixture_check_test(
     name = "check_fixtures_registry_test",
-    script = "check_fixtures.py",
-    script_args = [
+    tool_args = [
         "--verify-registered",
         ",".join([fix_rel for _, fix_rel, _, _, _, _, _ in _FIXTURE_CHECKS]),
     ],
-    data = [":all_scripts"],
     needs_lam = False,
     size = "small",
     tags = ["fast", "fixtures"],

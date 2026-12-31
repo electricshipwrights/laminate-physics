@@ -62,7 +62,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         ],
         verification_scripts: &[
             "scripts/validate_kw_sst.py",
-            "scripts/validate_mms_and_consistency.py",
+            "crates/lam-validate/src/mms_consistency.rs",
             "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_interfoam/problems.json"],
@@ -82,7 +82,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         ],
         verification_scripts: &[
             "scripts/validate_stretched_grid.py",
-            "scripts/validate_mms_and_consistency.py",
+            "crates/lam-validate/src/mms_consistency.rs",
         ],
         regression_tests: &["lam_interfoam/problems.json"],
     },
@@ -169,7 +169,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "strip_jonswap_grid_f64",
             "strip_spectral_response_f64",
         ],
-        verification_scripts: &["scripts/validate_seakeeping_strip.py"],
+        verification_scripts: &["crates/lam-validate/src/strip.rs"],
         regression_tests: &["lam_seakeeping/problems_strip.json"],
     },
     PipelineCombo {
@@ -190,7 +190,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "scripts/validate_hullwave_rk4.py",
             "scripts/validate_hullwave_coupled.py",
             "scripts/validate_hullwave_surface.py",
-            "scripts/validate_mms_and_consistency.py",
+            "crates/lam-validate/src/mms_consistency.rs",
         ],
         regression_tests: &[
             "lam_hullwave/problems.json",
@@ -248,8 +248,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "sp_coupled_governor_step_f64",
         ],
         verification_scripts: &[
-            "scripts/validate_prop_cad_and_sdf_bake.py",
-            "scripts/validate_self_propulsion.py",
+            "crates/lam-validate/src/prop_cad.rs",
+            "crates/lam-validate/src/self_propulsion.rs",
         ],
         regression_tests: &[
             "lam_cad/problems_prop_cad.json",
@@ -306,7 +306,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "lam_hydro/problems.json",
             "lam_cad/problems_hull_cad.json",
             "lam_hydro/problems_hull_roll_opt.json",
-            "scripts/test_hydro_p1_9.py",
+            "crates/lam-hydro/tests/hydro_p1_9_test.rs",
         ],
     },
 ];
@@ -515,6 +515,7 @@ fn load_script_texts(root: &Path) -> BTreeMap<String, IndexedText> {
 fn load_rust_texts(root: &Path) -> BTreeMap<String, IndexedText> {
     let mut out = BTreeMap::new();
     for sub in [
+        "crates/lam-hydro/tests",
         "crates/lam-render/src",
         "crates/lam-render/tests",
         "crates/lam-validate/src",

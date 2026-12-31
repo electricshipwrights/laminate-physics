@@ -25,7 +25,7 @@ All entries in `specs.json` are statically audited on every PR by [`crates/lam-d
 | **vof_swirl** | LeVeque (1996) 3D swirling sphere MYC-PLIC advection & order | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_vof_convergence.py` | `vof_swirl` |
 | **les_tgv** | 3D Taylor–Green vortex $Re=1600$ vs spectral DNS | `code_verification` | `algorithm_verification` | `spectral_dns` | `scripts/run_les_taylor_green.py` | `les_tgv` |
 | **hulme_1982** | Hulme (1982) floating hemisphere finite-frequency radiation | `code_verification` | `algorithm_verification` | `semi_analytic_table` | `scripts/validate_roll_damping_and_hulme.py --only hulme` | `roll_hulme` |
-| **mms_a2** | A2 MMS (`interfoam` & `hullwave`) & BC/symmetry/domain/shift consistency | `code_verification` | `algorithm_verification` | `manufactured_solution` | `scripts/validate_mms_and_consistency.py --backend c` | `mms_consistency` |
+| **mms_a2** | A2 MMS (`interfoam` & `hullwave`) & BC/symmetry/domain/shift consistency | `code_verification` | `algorithm_verification` | `manufactured_solution` | `lamx validate run mms_consistency` (`crates/lam-validate/src/mms_consistency.rs`) | `mms_consistency` |
 | **soln_verif_a3** | A3 formal 3-grid solution verification ($\tilde{p}$, GCI $E_4$, iter/dt sensitivity) | `solution_verification` | `algorithm_verification` | `grid_convergence` | `lamx validate run solution_verification` (`crates/lam-validate/src/solution_verification.rs`) | `solution_verification` |
 
 ## Template for New Strong-Sense Verification Benchmarks
