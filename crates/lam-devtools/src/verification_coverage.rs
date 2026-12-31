@@ -87,20 +87,6 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         regression_tests: &["lam_interfoam/problems.json"],
     },
     PipelineCombo {
-        id: "interfoam_cavitation_sst_mg",
-        solver: "lam_interfoam",
-        description: "Two-phase Schnerr-Sauer cavitation with k-omega SST / LES and MG / MG-PCG",
-        required_kernels: &[
-            "if2_sdf_mom_sst_cav_predict",
-            "if2_sdf_mom_les_cav_predict",
-            "if4_sdf_prgh_mg_cav",
-            "if4_sdf_prgh_poisson_pcg_cav",
-            "if5_sdf_cav_vof_vel_step",
-        ],
-        verification_scripts: &["scripts/validate_cavitation.py"],
-        regression_tests: &["lam_interfoam/problems.json"],
-    },
-    PipelineCombo {
         id: "interfoam_adaptive_cfl",
         solver: "lam_interfoam",
         description: "High-speed adaptive-CFL stepping diagnostics (SDF)",

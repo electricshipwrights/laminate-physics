@@ -1261,8 +1261,6 @@ pub enum WorkflowStep {
         use_pcg: bool,
         #[serde(default)]
         vof_scheme: InterfoamVofScheme,
-        #[serde(default)]
-        cav_sigma: Option<f64>,
         #[serde(default = "default_les_steps")]
         steps: usize,
         #[serde(default)]
@@ -4463,7 +4461,6 @@ pub fn run_workflow(
                 turbulence,
                 use_pcg,
                 vof_scheme,
-                cav_sigma,
                 steps,
                 out,
                 csv,
@@ -4525,7 +4522,6 @@ pub fn run_workflow(
                     *turbulence,
                     *use_pcg,
                     *vof_scheme,
-                    *cav_sigma,
                     *steps,
                 )?;
                 let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
@@ -4552,8 +4548,7 @@ pub fn run_workflow(
                     || wave_out.is_some()
                     || iso_stl.is_some()
                     || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let closed_submerged =
-                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                let closed_submerged = matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
                 let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
                     let need_3d = want_video
                         && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)

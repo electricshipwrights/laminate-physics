@@ -22,11 +22,11 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` strip theory | 5 / 5 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
 | `lam_les` — single-phase LBM | 4 / 6 |  | 4 / 4 |
-| `lam_interfoam` — two-phase viscous | 51 / 56 | 6 / 6 | 6 / 6 |
+| `lam_interfoam` — two-phase viscous | 45 / 50 | 6 / 6 | 6 / 6 |
 | `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
-| **All verification** | **96 / 104** | **28 / 42** | **23 / 23** |
+| **All verification** | **90 / 98** | **28 / 42** | **23 / 23** |
 
-Verification suites — Code verification: 23 ran clean; Solution verification: 2 ran clean.
+Verification suites — Code verification: 22 ran clean; Solution verification: 2 ran clean.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -65,7 +65,7 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 
 Empirical validation suites: 16 ran clean.
 
-All suites combined: 41 ran clean.
+All suites combined: 40 ran clean.
 
 ## Suites
 
@@ -101,7 +101,6 @@ All suites combined: 41 ran clean.
 | [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
 | [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
 | [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 0.665 | 2026-12-28 at `e16d838` |
-| [cavitation](#cavitation) | Code verif. | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 0.999 | 2026-12-28 at `7c46fb1` |
 | [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  |  | 2026-12-28 at `e16d838` |
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.845 | 2026-12-28 at `e16d838` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.839 | 2026-12-28 at `e16d838` |
@@ -125,7 +124,6 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [u1_foil](#u1_foil) | Empirical val. | 12 | 0 / 12 · 70.2% | 0 / 12 · 67.5% | 0 / 12 · 64.4% |  |
 | [kw_sst](#kw_sst) | Code verif. | 2 | 2 / 2 · 0.7% |  | 2 / 2 · 1.1% |  |
 | [kw_sst](#kw_sst) | Empirical val. | 3 | 1 / 3 · 41.8% |  | 1 / 3 · 41.8% |  |
-| [cavitation](#cavitation) | Code verif. | 1 |  | 1 / 1 · 0.1% | 1 / 1 · 0.0% |  |
 | [lit_viscous](#lit_viscous) | Empirical val. | 3 | 0 / 3 · 32.3% | 0 / 3 · 32.9% | 0 / 3 · 29.5% |  |
 | [lit_viscous](#lit_viscous) | Empirical val. | 20 | 14 / 20 · 6.6% | 12 / 20 · 11.7% | 14 / 20 · 6.9% | 15 / 20 · 6.7% |
 | [lit_pass2](#lit_pass2) | Empirical val. | 4 | 4 / 4 · 10.3% | 4 / 4 · 10.3% | 4 / 4 · 9.2% | 4 / 4 · 9.3% |
@@ -808,30 +806,6 @@ One row per case, one column per pipeline: measured value, error, and continuous
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): surge force | Empirical val. | -72.9 N | ±2.915% | ±15% | -76.78 (+5.3%, V=0.947) | -76.54 (+5.0%, V=0.950) |
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force | Empirical val. | -290.9 N | ±2.915% | ±15% | **-107 (-63.2%, V=0.440)** | **-108.7 (-62.6%, V=0.445)** |
 | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): yaw moment | Empirical val. | -591.2 N·m | ±2.915% | ±15% | **-344 (-41.8%, V=0.605)** | **-343.8 (-41.8%, V=0.604)** |
-
-### cavitation
-
-Schnerr-Sauer cavitation on NACA 0015. *(Primary category: **Code verification**)*
-
-Validation metric & error tuple `(E4, E1, V)`: V = **0.999** (min 0.999, n = 6).
-
-`python3 scripts/validate_cavitation.py --json-out validation/results/scorecard/raw/cavitation.json`
-
-One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
-
-| Case | Reference | Target | LES | SST |
-|---|---:|---:|---:|---:|
-| NACA 0015 at α = 6°, non-cavitating C_L, 48 cells per chord |  |  | 0.6344 | 0.6317 |
-| NACA 0015 sheet cavity at σ = 1.5: cavity pressure −C_p vs σ | 1.5 | ±10% | 1.501 (+0.1%, V=0.999) |  |
-| NACA 0015 sheet cavity at σ = 1.5: cavity length / chord |  |  | 0.1028 |  |
-| NACA 0015 sheet cavity at σ = 1.2: cavity pressure −C_p vs σ | 1.2 | ±3% | 1.2 (+0.0%, V=1.000) |  |
-| NACA 0015 sheet cavity at σ = 1.2: cavity length / chord |  |  | 0.4179 |  |
-| NACA 0015 sheet cavity at σ = 1: cavity pressure −C_p vs σ | 1 | ±3% | 1.001 (+0.1%, V=0.999) | 1 (+0.0%, V=1.000) |
-| NACA 0015 sheet cavity at σ = 1: cavity length / chord |  |  | 1.001 | 0.8085 |
-| NACA 0015 sheet cavity at σ = 0.8: cavity pressure −C_p vs σ | 0.8 | ±3% | 0.8009 (+0.1%, V=0.999) |  |
-| NACA 0015 sheet cavity at σ = 0.8: cavity length / chord |  |  | 1.681 |  |
-| NACA 0015 sheet cavity at σ = 0.6: cavity pressure −C_p vs σ | 0.6 | ±3% | 0.6007 (+0.1%, V=0.999) |  |
-| NACA 0015 sheet cavity at σ = 0.6: cavity length / chord |  |  | 2.293 |  |
 
 ### high_speed_cfl
 

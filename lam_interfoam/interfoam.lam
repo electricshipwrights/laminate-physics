@@ -1483,17 +1483,6 @@ def if2SdfMomLesCell(s1, nbr6_2, gcibm, cfg) = {
   )
 }
 
-def if2SdfMomLesCavCell(s1, nbr6_2, gcibm, cfg, cav) = {
-  val dx = cfg._1.im
-  val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
-  if2SdfMomLesCore(
-    s1.c, s1.xm, s1.xp, s1.ym, s1.yp, s1.zm, s1.zp,
-    xm2, xp2, ym2, yp2, zm2, zp2,
-    Vec3(dx, dx, dx), dx, dx, dx, dx, dx, dx,
-    gcibm, cfg, cav._2._1.re > 0.0 || cav._2._1.im > 0.0, true,
-  )
-}
-
 // Pressure-Poisson divergence RHS on sharp fluid-side GCIBM cells (`phi > 0`).
 // On immersed cut faces, `dF = phi/dx ± 0.5 * nAx` distinguishes faces lying in the fluid (`dF > 0`,
 // keeping full reconstructed `uMid`) from faces lying inside the solid (`dF <= 0`, zeroing spurious
@@ -1937,78 +1926,6 @@ def if6SdfWrenchToForce(c, dv, wk, f) = {
     Complex(0.0, 0.0)
   }
   (wk, (mom, Complex(f.x, f.z)))
-}
-
-// ============================================================================
-// Optional Schnerr-Sauer (2001) Cavitation Coupling for SDF Cut-Cell interFoam
-// Trailing Uniform `IfCavCfg = (Complex(dpCav, pReg), (Complex(cV, cC), Complex(n0, aNuc)))`
-// Zero ABI change to `IfSdfCell` or `IfCfg`; returns exact zeros when `cV <= 0 && cC <= 0`.
-//
-// DOMAIN RESTRICTION: Assumes a **submerged 2-phase liquid/vapor domain** (`alpha = 1` liquid,
-// `alpha = 0` condensable vapor). Do NOT enable (`cV > 0 || cC > 0`) on air-water free-surface
-// meshes where atmospheric air (`alpha = 0` at `p_rgh ~ 0`) would have `pRel = dpCav > 0` and
-// spuriously condense into liquid; simultaneous free-surface + cavitation requires a separate
-// non-condensable air phase.
-// ============================================================================
-
-// Implicit SPD pressure-Poisson Robin cavitation coupling `Complex(dCav, bCav)` on interior
-// active fluid cells (`ac > 0.5 && bc == 0.0`).
-def ifSdfCavPoissonCore(c, volOverDxRef, ac, bFaceSum, cfg, cav) = {
-  val bc = c._1._1._2.im
-  val cV = cav._2._1.re
-  val cC = cav._2._1.im
-  if (ac <= 0.5 || bc != 0.0 || (cV <= 0.0 && cC <= 0.0)) {
-    Complex(0.0, 0.0)
-  } else {
-    val dt = cfg._1.re.max(1e-12)
-    val dpCav = cav._1.re
-    val pReg = cav._1.im
-    val n0 = cav._2._2.re
-    val aNuc = cav._2._2.im
-    val alphaL = c._1._1._1.re
-    val gz = c._1._1._2.re
-    val chi = c._1._2.im
-    val pRgh = c._2._2._1.x
-    val pRghV = rhoOf(alphaL) * gz - dpCav
-    val pRel = pRgh - pRghV
-    val (km, _) = cavSchnerrSauerRates(alphaL, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
-    val volFrac = sdfCellVolFrac(chi)
-    val dRaw = volFrac * (volOverDxRef / dt) * km.re
-    val dCap = 500.0 * bFaceSum.max(1e-6)
-    val dCav = dRaw.min(dCap)
-    Complex(dCav, dCav * pRghV)
-  }
-}
-
-def ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav) =
-  ifSdfCavPoissonCore(c, cfg._1.im.sq, ac, bFaceSum, cfg, cav)
-
-def ifSdfStretchedCavPoissonTerms(sc, ac, bFaceSum, cfg, cav) =
-  ifSdfCavPoissonCore(sc._1, cutCellVol(sc._2) / cfg._1.im.max(1e-12), ac, bFaceSum, cfg, cav)
-
-// Implicit unconditionally `[0, 1]`-bounded Schnerr-Sauer phase-change step on interior active
-// fluid cells (`bc == 0.0 && phi > 0.0`) using the freshly solved `p_rgh^{n+1}` in the
-// `alpha^n` hydrostatic gauge (`pRel = p_rgh^{n+1} - (rho(alpha^n) * gz - dpCav)`).
-def ifSdfCavAlphaPost(c, aAdv, cfg, cav) = {
-  val bc = c._1._1._2.im
-  val cV = cav._2._1.re
-  val cC = cav._2._1.im
-  if (bc != 0.0 || c._1._2.re <= 0.0 || (cV <= 0.0 && cC <= 0.0)) {
-    aAdv
-  } else {
-    val dt = cfg._1.re
-    val dpCav = cav._1.re
-    val pReg = cav._1.im
-    val n0 = cav._2._2.re
-    val aNuc = cav._2._2.im
-    val aOld = c._1._1._1.re
-    val gz = c._1._1._2.re
-    val pRgh = c._2._2._1.x
-    val pRghV = rhoOf(aOld) * gz - dpCav
-    val pRel = pRgh - pRghV
-    val (_, lams) = cavSchnerrSauerRates(aAdv, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
-    cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
-  }
 }
 
 // ============================================================================
@@ -3068,19 +2985,6 @@ def if2SdfMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
   (cOut, kwOut)
 }
 
-def if2SdfMomSstCavCell(s1, kw1, nbr6_2, gcibm, cfg, cav) = {
-  val dx = cfg._1.im
-  val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
-  val (cOut, kwOut, _) = if2SdfMomSstUnified(
-    s1.c, s1.xm, s1.xp, s1.ym, s1.yp, s1.zm, s1.zp,
-    xm2, xp2, ym2, yp2, zm2, zp2,
-    Vec3(dx, dx, dx), dx, dx, dx, dx, dx, dx,
-    kw1, kw1, Complex(0.0, 0.0), 0.0, gcibm, cfg,
-    cav._2._1.re > 0.0 || cav._2._1.im > 0.0, 0.0, 0.0, true, true, false,
-  )
-  (cOut, kwOut)
-}
-
 def if2SdfMomSstTransCell(s1, kw1, gt1, gtUpWall, rUpWall, nbr6_2, gcibm, cfg, tuInf) = {
   val dx = cfg._1.im
   val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
@@ -3107,9 +3011,6 @@ def if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, useCav, apgScale)
 
 def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) =
   if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, false, 0.0)
-
-def if2SdfStretchedMomSstCavCell(s1, kw1, nbr6_2, gcibm, cfg, cav) =
-  if2SdfStretchedMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, cav._2._1.re > 0.0 || cav._2._1.im > 0.0, 0.0)
 
 def if2SdfStretchedMomSstViscCell(s1, kw1, gcibm, cfg) = {
   val c = s1.c._1

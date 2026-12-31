@@ -49,7 +49,7 @@ Every stage exchanges typed artifacts (`MeshArtifact`, two-level `SdfBrickArtifa
 | **Tier 1 · Potential & Strip** | **Potential Flow — Propeller & Self-Propulsion** | `lamx prop`, `lamx self-prop` | Rotating VLM open-water polars, `@grad` blade optimization (AP214 STEP), coupled hull+propeller powering & 3D actuator disk | `lam_hullwave/prop_vlm_grad.lay`, `self_propulsion.lay` |
 | **Tier 1 · Potential & Strip** | **Strip Theory & Roll Co-Design** | `lamx seakeeping rao\|irregular\|strip-opt\|roll-opt` | Fast 6-DOF STF RAO polars, JONSWAP spectra, Ochi slamming, and `@grad` Kato/Ikeda bilge-keel roll co-design | `lam_seakeeping/seakeeping_strip.lay`, `lam_hydro/hull_roll_opt.lay` |
 | **Tier 2 · 1-Phase Viscous** | **Single-Phase LES** | `lamx les` | Regularized `D3Q19` Lattice Boltzmann with Vreman / WALE subgrid-scale LES for 3D turbulent wakes and vortex decay | `lam_les/les.lay` |
-| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA, optional Schnerr–Sauer cavitation | `lam_interfoam/interfoam.lay` |
+| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA | `lam_interfoam/interfoam.lay` |
 | **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — 6-DOF Wave Basin** | `lamx seakeeping tank`, `lamx seakeeping multifidelity` | 3D 6-DOF vessel-in-waves VOF (regular Stokes & 60 s JONSWAP), Stage-2 hybrid stretched grids, and HullWave→VOF warm-start | `lam_seakeeping/seakeeping.lay` |
 
 ### Visualization: `render`, `serve`, and `view`

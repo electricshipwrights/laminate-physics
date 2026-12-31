@@ -8005,230 +8005,6 @@
    "vv": "empirical_validation"
   },
   {
-   "checks": [
-    {
-     "id": "naca0015.wet_cl.les",
-     "kind": "rel",
-     "label": "NACA 0015 at α = 6°, non-cavitating C_L, 48 cells per chord",
-     "measured": 0.6344,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.000533333,
-     "id": "naca0015.s1p5.les.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1.5: cavity pressure −C_p vs σ",
-     "measured": 1.5008,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 1.5,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.1,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 0.999467,
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s1p5.les.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1.5: cavity length / chord",
-     "measured": 0.1028,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.0,
-     "id": "naca0015.s1p2.les.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1.2: cavity pressure −C_p vs σ",
-     "measured": 1.2,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 1.2,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.03,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 1.0,
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s1p2.les.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1.2: cavity length / chord",
-     "measured": 0.4179,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.0007,
-     "id": "naca0015.s1p0.les.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1: cavity pressure −C_p vs σ",
-     "measured": 1.0007,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 1.0,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.03,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 0.9993,
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s1p0.les.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1: cavity length / chord",
-     "measured": 1.0012,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.001125,
-     "id": "naca0015.s0p8.les.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 0.8: cavity pressure −C_p vs σ",
-     "measured": 0.8009,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 0.8,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.03,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 0.998875,
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s0p8.les.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 0.8: cavity length / chord",
-     "measured": 1.6809,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.00116667,
-     "id": "naca0015.s0p6.les.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 0.6: cavity pressure −C_p vs σ",
-     "measured": 0.6007,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 0.6,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.03,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 0.998833,
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s0p6.les.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 0.6: cavity length / chord",
-     "measured": 2.2929,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "LES",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.wet_cl.sst",
-     "kind": "rel",
-     "label": "NACA 0015 at α = 6°, non-cavitating C_L, 48 cells per chord",
-     "measured": 0.63166,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "SST",
-     "vv": "code_verification"
-    },
-    {
-     "error": 0.0001,
-     "id": "naca0015.s1p0.sst.cp",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1: cavity pressure −C_p vs σ",
-     "measured": 1.0001,
-     "op": "<=",
-     "ref": "analytic",
-     "reference": 1.0,
-     "solver": "interfoam",
-     "status": "met",
-     "target": 0.03,
-     "target_source": "validate_cavitation.py sweep_pressure_pinning",
-     "v_metric": 0.9999,
-     "variant": "SST",
-     "vv": "code_verification"
-    },
-    {
-     "id": "naca0015.s1p0.sst.lc",
-     "kind": "rel",
-     "label": "NACA 0015 sheet cavity at σ = 1: cavity length / chord",
-     "measured": 0.8085,
-     "ref": "analytic",
-     "solver": "interfoam",
-     "status": "info",
-     "variant": "SST",
-     "vv": "code_verification"
-    }
-   ],
-   "id": "cavitation",
-   "run": {
-    "command": "python3 scripts/validate_cavitation.py --json-out validation/results/scorecard/raw/cavitation.json",
-    "exit_code": 0,
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
-    "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "sources_digest": "ddff9c0f98e2d425191b",
-    "sources_dirty": false,
-    "started_utc": "2026-12-28T00:32:09Z",
-    "status": "ok",
-    "wall_s": 305.7
-   },
-   "script": "scripts/validate_cavitation.py",
-   "solver": "interfoam",
-   "status_lines": {
-    "fail": 0,
-    "failing": [],
-    "pass": 17
-   },
-   "title": "Schnerr-Sauer cavitation on NACA 0015",
-   "validation_metrics": {
-    "n_v": 6,
-    "n_verif_v": 6,
-    "v_mean": 0.999396,
-    "v_min": 0.998833,
-    "v_verif_mean": 0.999396
-   },
-   "vv": "code_verification"
-  },
-  {
    "checks": [],
    "id": "high_speed_cfl",
    "run": {
@@ -14576,7 +14352,7 @@
   "suites": {
    "failed": 0,
    "not_run": 0,
-   "ok": 41,
+   "ok": 40,
    "skipped": 0,
    "timeout": 0
   },
@@ -14614,7 +14390,7 @@
    "code_verification": {
     "failed": 0,
     "not_run": 0,
-    "ok": 23,
+    "ok": 22,
     "skipped": 0,
     "timeout": 0
    },
@@ -14635,8 +14411,8 @@
   },
   "targets": {
    "analytic": {
-    "met": 119,
-    "total": 127
+    "met": 113,
+    "total": 121
    },
    "cross-code": {
     "met": 28,
@@ -14674,8 +14450,8 @@
    },
    "interfoam": {
     "analytic": {
-     "met": 57,
-     "total": 62
+     "met": 51,
+     "total": 56
     },
     "cross-code": {
      "met": 6,
@@ -14735,8 +14511,8 @@
   },
   "targets_by_vv": {
    "code_verification": {
-    "met": 124,
-    "total": 146
+    "met": 118,
+    "total": 140
    },
    "empirical_validation": {
     "met": 219,
@@ -14774,8 +14550,8 @@
    },
    "interfoam": {
     "code_verification": {
-     "met": 57,
-     "total": 62
+     "met": 51,
+     "total": 56
     },
     "empirical_validation": {
      "met": 91,
@@ -15151,8 +14927,8 @@
     },
     "interfoam": {
      "code_analytic": {
-      "met": 51,
-      "total": 56
+      "met": 45,
+      "total": 50
      },
      "code_cross": {
       "met": 6,
@@ -15212,8 +14988,8 @@
    },
    "totals": {
     "code_analytic": {
-     "met": 96,
-     "total": 104
+     "met": 90,
+     "total": 98
     },
     "code_cross": {
      "met": 28,

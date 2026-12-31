@@ -59,7 +59,7 @@ pub enum ColorMap {
     RdBu,
     /// Crisp maritime air (`#edf3f8`) -> deep ocean water (`#0b4f8a`) for VOF `alpha`.
     Water,
-    /// High-contrast blue -> cyan -> green -> yellow -> red (vorticity, cavitation).
+    /// High-contrast blue -> cyan -> green -> yellow -> red (vorticity).
     Turbo,
 }
 
@@ -638,7 +638,7 @@ fn resolve_cmap(cmap: ColorMap, field: &str) -> ColorMap {
         return cmap;
     }
     match field {
-        "alpha" | "alpha_v" => ColorMap::Water,
+        "alpha" => ColorMap::Water,
         "p_rgh" | "phi" | "eta" => ColorMap::RdBu,
         "vorticity_mag" => ColorMap::Turbo,
         _ => ColorMap::Viridis,

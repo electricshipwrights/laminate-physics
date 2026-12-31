@@ -2,7 +2,7 @@
 //! - 3D two-level SDF brick & dynamic wave-field raymarching (`lam_sdf_brick/sdf_raymarch.lay`)
 //!   on Apple Metal GPU or C99 CPU,
 //! - 2D orthogonal CFD volume slice colormaps (`alpha`, `u_mag`, `vorticity_mag`, `p_rgh`, `nu_t`,
-//!   `phi`, `alpha_v`) with free-surface `alpha = 0.5` contour & solid body masking,
+//!   `phi`) with free-surface `alpha = 0.5` contour & solid body masking,
 //! - 2D top-down wave elevation `eta(x, y)` diverging colormaps.
 
 pub mod raymarch;
