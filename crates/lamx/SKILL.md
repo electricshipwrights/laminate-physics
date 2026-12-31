@@ -30,11 +30,15 @@ lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir
 ## 1. Discover Capabilities, Guides & Schemas
 
 ```bash
-lamx list                     # Domains, commands, and active GPU/CPU backend
-lamx guide workflow           # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | serve | view | all)
-lamx schema workflow          # Exact JSON Schema for workflow.toml steps & configs
+lamx list                                # Domains, commands, and active GPU/CPU backend
+lamx guide workflow                      # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | serve | view | all)
+lamx schema workflow --list-ops          # Compact list of all 40 workflow.toml step ops
+lamx schema workflow --op hullwave.steady  # Compact JSON Schema (~1 KB) for one op + referenced defs
+lamx schema workflow                     # Full JSON Schema (~113 KB) for workflow.toml steps & configs
 lamx run study.workflow.toml --dry-run   # Validate TOML syntax & $step_id types without running kernels
 ```
+
+> **Physics tips for `hullwave.steady` / `hullwave.polar`:** Pass `mesh = "$hull"` alongside `brick = "$hull"` so surface WLS integration and ITTC-57 friction drag are active. With `free_2dof = true`, match `mass_kg` to `hydro.eval`'s displaced mass (`volume * rho`) or omit it for default displacement, and verify `sinkage_m` and `fz_n`.
 
 ## 2. Preferred: Single-Process `workflow.toml` Co-Design Pipeline
 

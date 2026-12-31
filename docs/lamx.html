@@ -60,7 +60,8 @@ curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/down
 lamx doctor
 lamx list
 lamx guide workflow        # or any domain name / "all"
-lamx schema workflow       # emits exact JSON Schema for workflow.toml</code></pre>
+lamx schema workflow --list-ops
+lamx schema workflow --op hullwave.steady</code></pre>
     </div>
   </div>
 </section>
@@ -863,6 +864,29 @@ bazel test -c opt --config=metal //crates/...</code></pre>
           </table>
         </div>
       </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="local-agent">
+  <div class="wrap two">
+    <div>
+      <h2>Local Agent Harness (Qwen + Pi)</h2>
+      <p>You can drive <code>lamx</code> locally with a multimodal Qwen3.5 model served by <code>llama.cpp</code> and the <a href="https://pi.dev/">Pi</a> coding agent (<code>@earendil-works/pi-coding-agent</code>). The setup script installs the Pi package under <code>integrations/pi-lamx/</code>, downloads a quantized Qwen3.5 GGUF plus its <code>mmproj</code> vision projector, configures <code>~/models/presets.ini</code> and <code>lamx-llama-server</code>, and registers Pi&rsquo;s <code>llama.cpp</code> catalog.</p>
+      <p>The included <code>lamx.ts</code> extension exposes <code>lamx_op_schema</code> (using compact ~1 KB <code>lamx schema workflow --op</code> lookups instead of the full 113 KB schema), <code>lamx_guide</code>, and <code>lamx_workflow</code> (which runs <code>--dry-run</code> automatically before executing kernels and surfaces generated PNG renders so the model can visually inspect them via <code>read</code>).</p>
+    </div>
+    <div>
+      <pre><code># Full local setup (default: Qwen3.5-35B-A3B UD-IQ4_XS, ~18.4 GB, fits 36 GB Macs)
+./scripts/setup_local_agent.sh
+
+# Or pick a different model size: q4km (~22.9 GB, 48 GB+) or 9b (~6.1 GB, 16-24 GB)
+./scripts/setup_local_agent.sh --model 9b
+
+# Or install only the Pi extension + skills (bring your own model/provider)
+./scripts/setup_local_agent.sh --pi-only
+
+# Start chatting (use /llama inside Pi to load/unload models, /thinking to adjust reasoning)
+pi</code></pre>
     </div>
   </div>
 </section>

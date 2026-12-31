@@ -111,7 +111,11 @@ lcg = 0.0
 kg = -0.05
 TOML
 
-# Emit the full JSON Schema for `workflow.toml`
+# List all workflow step op names, or emit a compact schema for one op (~1 KB)
+lamx schema workflow --list-ops
+lamx schema workflow --op hullwave.steady
+
+# Emit the full JSON Schema for `workflow.toml` (~113 KB)
 lamx schema workflow
 ```
 
