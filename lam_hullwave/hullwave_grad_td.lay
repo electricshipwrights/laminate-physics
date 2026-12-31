@@ -958,8 +958,7 @@ def hwTdSolveMotion6Dof[T: Float](
   val mOm = c125 * cfg.mass * omMoor
   val kXY = mOm * omMoor
   val cXY = c084 * mOm
-  val rotMask = (cfg.dofMask / 8) % 8
-  val omRot = select(rotMask != 0, omMoor, zeroT)
+  val omRot = select(act5 > 0.5, omMoor, zeroT)
   val izOm = c125 * cfg.inertiaB.z * omRot
   val yawCur = quatYaw(st.quat)
   val mzMoor = izOm * omRot * yawCur + c084 * izOm * st.omega.z
@@ -1260,15 +1259,16 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
   val st0 = Rigid6State(st.cg, st.quat, v0, om0, st.accEff, st.alphaBEff, st.limitHits)
   val qPred0 = quatNormalize(quatMul(st.quat, quatExpBody(wb0 * dt)))
 
-  // RK2 Heun inside `Solver.loop(2)`: `compA = (s == 0)` freezes added mass `A(t_n)` across
-  // the Stage-2 corrector (halving modal PCG solves per step).
+  // RK2 Heun inside `Solver.loop(2)`: recompute added mass `A(t_stage)` at both Stage 1 and
+  // Stage 2 so `R^T A_rot R` stays strictly symmetric and Heun RK2 retains O(dt^2) accuracy.
   val initRk = (u, st0, u, zV, zV, zW, zCols)
   val (_, stPred, kSumU, aLinSum, aAngBSum, fTotSum, _) = Solver.loop(initRk, 2) { (rk, s) =>
     val (uStage, stStage, kAcc, aLAcc, aAAcc, fAcc, aColsCur) = rk
     val sF: T = s * oneT
     val tStage = t + sF * dt
     val wPrepS = hwTdPrepWaves(waves, tStage, phys)
-    val compA: T = select(s == 0, oneT, zeroT)
+    val isFirst: T = select(s == 0, oneT, zeroT)
+    val compA: T = oneT
 
     val (
       (sMaskS, uFilledS, uTargetS),
@@ -1289,7 +1289,7 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
       stStage, wSig, dims, phys, pcgTol, rigidCfg, aColsS,
     )
 
-    val keepSt = oneT - compA
+    val keepSt = oneT - isFirst
     val (uNextStage, kAccNext) = View.map(u, kAcc, kSU) { (uc, ka, ks) =>
       (
         Complex(uc.re + dt * ks.re, uc.im + dt * ks.im),
@@ -1302,8 +1302,8 @@ def hwTdRk2Step[T: Float, N, NF, NW, P, S, C](
     val stNextStage = Rigid6State(
       st.cg + v0 * dt,
       qPred0,
-      vPred1 * compA + stStage.vel * keepSt,
-      omPred1 * compA + stStage.omega * keepSt,
+      vPred1 * isFirst + stStage.vel * keepSt,
+      omPred1 * isFirst + stStage.omega * keepSt,
       aSLin,
       aSAngB,
       st.limitHits,
