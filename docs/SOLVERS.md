@@ -34,7 +34,7 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 
 - **Poly:** Closed outward triangle meshes (`MeshTri[F64]` + `SE(3)` `RigidPose[F64]` in `lamx hydro`) or 2D hull cross-section station tables (`StripStation` in `lamx seakeeping rao|irregular|strip-opt`).
 - **Quad / Wake:** 3D body quad panels and trailing lifting-wake strips — vortex-lattice foil panels with circular-buffer or steady horseshoe wakes in `lamx hullwave` / `lamx foil`, and cyclic helical propeller blades in `lamx prop`. (`lamx hullwave` also accepts triangulated hull surfaces for waterline-clipped WLS quadrature.)
-- **Brick / Foil:** Format-v2 two-level B-spline `SDFBrick`s (sparse fine + coarse; see [`sdf-brick.html`](sdf-brick.html)) and up to 4 analytic 3D H105 hydrofoils or struts. `lamx les` and `lamx interfoam` use these through their SDF cut-cell kernels; axis-aligned block masks remain for box tanks and dam breaks (`lamx interfoam dambreak`).
+- **Brick / Foil:** Format-v2 two-level B-spline `SDFBrick`s (sparse fine + coarse; see [`sdf-brick.html`](sdf-brick.html)) and up to 4 analytic 3D H105 hydrofoils or struts. `lamx les` and `lamx interfoam` use these through their SDF cut-cell kernels.
 
 ---
 
@@ -133,6 +133,5 @@ A small set of legacy internal kernels remain in active `.lay` files strictly as
 
 | Legacy Kernel(s) | Status | Preferred `lamx` Replacement |
 |---|---|---|
-| `if4_*prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
-| Block-mask `if1..if6` on curved bodies | Staircase geometry (14–20% sphere error) | Sharp fluid-side GCIBM SDF pipeline (keep block-mask only for axis-aligned dam-break tanks) |
+| `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
 | `if2_sdf_*mom_sa_predict`, `sk2_mom_sa_predict` on irregular waves / high-AoA foils | Attached-flow baseline | Menter `k-ω SST` (`*_mom_sst_*`) and Stage-2 Hybrid stretched kernels |

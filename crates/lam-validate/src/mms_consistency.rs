@@ -70,8 +70,8 @@ fn make_stretched_sdf_cell(
     p_rgh: f64,
     open: [f64; 3],
     dxyz: [f64; 3],
-) -> ifg::Tuple2_11 {
-    ifg::Tuple2_11 {
+) -> lam_cfd::interfoam::IfSdfSCell {
+    lam_cfd::interfoam::IfSdfSCell {
         _1: make_sdf_cell(alpha, nu_t, gz, bc, phi, chi, u, p_rgh, open),
         _2: ifg::Vec3 {
             x: dxyz[0] as f32,
@@ -81,7 +81,7 @@ fn make_stretched_sdf_cell(
     }
 }
 
-fn pack_if_uniform_cells(u_in: &[f64], w_in: &[f64], phi: f64) -> Vec<ifg::Tuple2_7> {
+fn pack_if_uniform_cells(u_in: &[f64], w_in: &[f64], phi: f64) -> Vec<lam_cfd::interfoam::IfSdfCell> {
     (0..u_in.len())
         .map(|id| {
             make_sdf_cell(
@@ -107,7 +107,7 @@ fn pack_if_stretched_cells(
     u_in: &[f64],
     w_in: &[f64],
     phi: f64,
-) -> Vec<ifg::Tuple2_11> {
+) -> Vec<lam_cfd::interfoam::IfSdfSCell> {
     let [nx, ny, nz] = dims;
     let mut cells = Vec::with_capacity(nx * ny * nz);
     for ix in 0..nx {
@@ -134,11 +134,11 @@ fn pack_if_stretched_cells(
 
 fn step_if_les_proj_uniform(
     ifk: &ifg::InterfoamKernels,
-    mut g: lam_rt::Buffer<ifg::Tuple2_7>,
-    dims_raw: ifg::Tuple2_4,
-    cfg: ifg::Tuple2_6,
+    mut g: lam_rt::Buffer<lam_cfd::interfoam::IfSdfCell>,
+    dims_raw: lam_cfd::interfoam::IfDims,
+    cfg: lam_cfd::interfoam::IfCfg,
     n_steps: usize,
-) -> Result<lam_rt::Buffer<ifg::Tuple2_7>, String> {
+) -> Result<lam_rt::Buffer<lam_cfd::interfoam::IfSdfCell>, String> {
     for _ in 0..n_steps {
         g = ifk.if2_sdf_mom_les_predict(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
         g = ifk.if3_sdf_prgh_rhs_init(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
@@ -215,9 +215,9 @@ fn make_xz_grid(n: usize, length: f64, stretched: bool, eps: f64) -> (Vec<f64>, 
 fn run_if_uniform_proj(
     rt: &Runtime,
     ifk: &ifg::InterfoamKernels,
-    cells: &[ifg::Tuple2_7],
-    dims_raw: ifg::Tuple2_4,
-    cfg: ifg::Tuple2_6,
+    cells: &[lam_cfd::interfoam::IfSdfCell],
+    dims_raw: lam_cfd::interfoam::IfDims,
+    cfg: lam_cfd::interfoam::IfCfg,
 ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
     let g0 = rt.buffer_from_slice(cells).map_err(|e| e.to_string())?;
     let g1 = ifk
@@ -1761,7 +1761,7 @@ fn run_consistency_suite(
         )
     };
 
-    let build_sphere_if = |shift_z: f64, u_flow: f64| -> Result<(lam_rt::Buffer<ifg::Tuple2_7>, ifg::Tuple2_6), String> {
+    let build_sphere_if = |shift_z: f64, u_flow: f64| -> Result<(lam_rt::Buffer<lam_cfd::interfoam::IfSdfCell>, lam_cfd::interfoam::IfCfg), String> {
         let mut base = Vec::with_capacity(n_tot_i);
         for ix in 0..nx_i {
             for iy in 0..ny_i {
@@ -1827,12 +1827,12 @@ fn run_consistency_suite(
     let pos_s_b = rt.buffer_from_slice(&pos_s).map_err(|e| e.to_string())?;
 
     let build_sphere_if_stretched =
-        |shift_z: f64, u_flow: f64| -> Result<(lam_rt::Buffer<ifg::Tuple2_11>, ifg::Tuple2_6), String> {
+        |shift_z: f64, u_flow: f64| -> Result<(lam_rt::Buffer<lam_cfd::interfoam::IfSdfSCell>, lam_cfd::interfoam::IfCfg), String> {
             let mut base = Vec::with_capacity(n_tot_i);
             for ix in 0..nx_i {
                 for iy in 0..ny_i {
                     for iz in 0..nz_i {
-                        base.push(ifg::Tuple2_11 {
+                        base.push(lam_cfd::interfoam::IfSdfSCell {
                             _1: make_sphere_base(ix, iy, iz, zs_i[iz], u_flow),
                             _2: ifg::Vec3 {
                                 x: dxs_i[ix] as f32,

@@ -150,7 +150,7 @@
   "moduleExtensions": {
     "//bazel:lam_repo.bzl%lam_toolchain": {
       "general": {
-        "bzlTransitiveDigest": "3Ew8LF0cTAcTqhEVhCCJzWMLEKlo3x560TGGN2yjMWI=",
+        "bzlTransitiveDigest": "wuPjWEKW7VQCmqEcowTlH/kXErfpcAbcJJwTOZLep4E=",
         "usagesDigest": "KlrfqLMw3S8Kpgh84e23U/9rXFEHEXz9LyBj01IvACo=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},

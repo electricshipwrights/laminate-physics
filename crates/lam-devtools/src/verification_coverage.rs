@@ -14,10 +14,6 @@ use crate::parse::{
 
 pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[
     (
-        "if4_prgh_poisson",
-        "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_prgh_mg / if4_prgh_poisson_pcg)",
-    ),
-    (
         "if4_sdf_prgh_poisson",
         "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_sdf_prgh_mg / if4_sdf_prgh_poisson_pcg)",
     ),
@@ -107,8 +103,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
     PipelineCombo {
         id: "interfoam_adaptive_cfl",
         solver: "lam_interfoam",
-        description: "High-speed adaptive-CFL stepping diagnostics (uniform & SDF)",
-        required_kernels: &["if6_cfl_diag", "if6_sdf_cfl_diag"],
+        description: "High-speed adaptive-CFL stepping diagnostics (SDF)",
+        required_kernels: &["if6_sdf_cfl_diag"],
         verification_scripts: &["scripts/validate_high_speed_cfl.py"],
         regression_tests: &["lam_interfoam/problems.json"],
     },

@@ -163,14 +163,14 @@ fn pipeline_detects_superseded_and_uncovered_kernels() {
         id: "bad_pipeline",
         solver: "lam_interfoam",
         description: "Deliberately broken pipeline for test",
-        required_kernels: &["if4_prgh_poisson", "if2_sdf_mom_sst_predict"],
+        required_kernels: &["if4_sdf_prgh_poisson", "if2_sdf_mom_sst_predict"],
         verification_scripts: &["scripts/run_validation.py"],
         regression_tests: &[],
     }];
     let (_, failures) = audit_verification_coverage_with_pipelines(&root, &bad);
     let joined = failures.join("\n");
     assert!(
-        joined.contains("active pipeline `bad_pipeline` references superseded kernel `if4_prgh_poisson`"),
+        joined.contains("active pipeline `bad_pipeline` references superseded kernel `if4_sdf_prgh_poisson`"),
         "got:\n{joined}"
     );
     assert!(

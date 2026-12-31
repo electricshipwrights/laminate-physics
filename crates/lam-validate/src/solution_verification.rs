@@ -1051,7 +1051,7 @@ impl WaveCaseMetrics {
     }
 }
 
-fn interfoam_cells_all_finite(cells: &[ifg::Tuple2_7]) -> bool {
+fn interfoam_cells_all_finite(cells: &[lam_cfd::interfoam::IfSdfCell]) -> bool {
     cells.iter().all(|c| {
         c._1._1._1.re.is_finite()
             && c._1._1._1.im.is_finite()
@@ -1140,7 +1140,7 @@ fn standing_wave_metrics<C>(
     (vol_w, ke, pe, eta_ms.sqrt())
 }
 
-fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+fn interfoam_wave_metrics(cells: &[lam_cfd::interfoam::IfSdfCell], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
     standing_wave_metrics(cells, dims, dx, |c| {
         let u = c._2._1;
         (
