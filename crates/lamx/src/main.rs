@@ -752,9 +752,6 @@ enum HullwaveCmd {
         /// Rotate brick/mesh 180 deg about `+z` so canonical `forward = -x` hulls advance along `+x`.
         #[arg(long)]
         yaw180: bool,
-        /// Use native F32 precision for `--grad` (`hullwave_grad_td`); forward coupled RK4 always runs native F32 on Metal/CPU.
-        #[arg(long)]
-        f32: bool,
         /// Evaluate Revolve `@grad` reverse-mode gradients wrt two-level `SDFBrick` (`hullwave_grad_td`).
         #[arg(long)]
         grad: bool,
@@ -3216,7 +3213,6 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             roll_damp_lin,
             roll_damp_quad,
             yaw180,
-            f32: use_f32,
             grad,
             out,
             csv,
@@ -3294,10 +3290,9 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     dt,
                     steps,
                     avg_start_step,
-                    use_f32,
                     ..TdSeakeepingConfig::default()
                 };
-                let rt = Runtime::new(backend.resolve(use_f32)).map_err(|e| e.to_string())?;
+                let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
                 let solver = HullwaveTdSolver::new(&rt)?;
                 let g = solver.eval_evolve_grad(
                     &tank,

@@ -21,10 +21,6 @@ pub const KNOWN_GRAD_CI_GAPS: &[(&str, &str)] = &[
         "hw_grad_td_evolve_f64",
         "hullwave_grad_td_grad_test is local_only in Bazel; exercised via crates/lam-hullwave lam_hullwave_test and crates/lam-validate/src/hullwave_grad_td.rs",
     ),
-    (
-        "hw_grad_td_evolve_f32",
-        "hullwave_grad_td_grad_test is local_only in Bazel; native F32 primal/c-emu checked in CI, F32 VJP checked locally",
-    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -83,9 +79,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         description: "Differentiable time-domain 6-DOF cut-cell potential-flow seakeeping with Revolve checkpointing (@grad)",
         required_kernels: &[
             "hw_grad_td_step_f64",
-            "hw_grad_td_step_f32",
             "hw_grad_td_evolve_f64",
-            "hw_grad_td_evolve_f32",
         ],
         verification_scripts: &["crates/lam-validate/src/hullwave_grad_td.rs"],
         regression_tests: &["lam_hullwave/problems_grad_td.json"],
@@ -135,8 +129,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         solver: "lam_hullwave",
         description: "Lifting vortex-lattice hydrofoils (forward & @grad multi-foil optimization)",
         required_kernels: &[
-            "hw_vlm_solve_gamma_f64",
-            "hw_vlm_forces_f64",
+            "hw_vlm_solve_gamma_f32",
+            "hw_vlm_forces_f32",
             "hw_vlm_grad_steady_forces_f64",
             "hw_vlm_grad_multifoil_f64",
         ],

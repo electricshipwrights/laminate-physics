@@ -180,7 +180,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         avg_start_step: 0,
         pcg_tol: 1.0e-8,
         pcg_max_it: 50,
-        use_f32: false,
         superpose_waves: false,
     };
     let (res_stat, _) = td_solver.rollout_timeseries(&tank, &brick, &rigid_fixed, &[], &cfg_calm)?;
@@ -225,7 +224,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         avg_start_step: 0,
         pcg_tol: 1.0e-7,
         pcg_max_it: 50,
-        use_f32: false,
         superpose_waves: false,
     };
     let (_, tbl_dec) = td_solver.rollout_timeseries(&tank, &brick, &rigid_heave, &[], &cfg_dec)?;
@@ -284,7 +282,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         avg_start_step: avg_start,
         pcg_tol: 1.0e-7,
         pcg_max_it: 50,
-        use_f32: false,
         superpose_waves: true,
     };
     let (_res_wave, tbl_wave) =
@@ -370,7 +367,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         avg_start_step: 1,
         pcg_tol: 1.0e-10,
         pcg_max_it: 50,
-        use_f32: false,
         superpose_waves: true,
     };
     let weights_s = TdObjectiveWeights {

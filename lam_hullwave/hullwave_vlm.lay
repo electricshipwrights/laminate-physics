@@ -1038,18 +1038,8 @@ def hwVlmEvalFsCore[T: Float, NB, NW, NF, NX, NY](
 }
 
 // ============================================================================
-// 6. Arbitrary 3D Query Points `(phi_v, u_v)` Evaluation
+// 6. Arbitrary 3D Query Points `(phi_v, u_v, grad u_v)` Evaluation
 // ============================================================================
-
-def hwVlmEvalPointsCore[T: Float, NB, NW, NP](
-  wPanels: Buf[HwVlmWorldPanel[T], NB],
-  gamma:   Buf[T, NB],
-  wake:    Buf[HwVlmRing[T], NW],
-  pts:     Buf[Vec3[T], NP],
-): Buf[HwVlmField[T], NP] = {
-  val bRings = hwVlmPackBoundRings(wPanels, gamma)
-  hwVlmEvalPtsFromRings(pts, bRings, wake)
-}
 
 def hwVlmEvalPointsGradCore[T: Float, NB, NW, NP](
   wPanels: Buf[HwVlmWorldPanel[T], NB],
@@ -1241,44 +1231,6 @@ def hwVlmLocateSigmaView[T: Float, NP, NX, NY, NZ, NF](
     val tz = ((sigP - sig(iz)) / ds).clamp(zeroT, oneT)
     HwVlmSigmaLoc(ix, iy, iz, tx, ty, tz, dx, dy, ds, etaX, etaY, dCol, sigP)
   }
-}
-
-def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
-  pts:    Buf[Vec3[T], NP],
-  phiR:   Buf[T, N],
-  phiTop: Buf[T, NF],
-  useTop: I32,
-  eta:    Buf[T, NF],
-  x:      Buf[T, NX],
-  y:      Buf[T, NY],
-  sig:    Buf[T, NZ],
-  h:      T,
-  dims:   (I32, I32, I32),
-): Buf[Vec3[T], NP] = {
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
-  val hiZ = nz - 1
-
-  hwVlmLocateSigmaView(pts, eta, x, y, sig, h, dims).map { loc =>
-    val ix = loc.ix; val iy = loc.iy; val iz = loc.iz
-    val ij00 = ix * ny + iy
-    val ij10 = (ix + 1) * ny + iy
-    val ij01 = ix * ny + (iy + 1)
-    val ij11 = (ix + 1) * ny + (iy + 1)
-    val c00 = ix * nyz + iy * nz
-    val c10 = (ix + 1) * nyz + iy * nz
-    val c01 = ix * nyz + (iy + 1) * nz
-    val c11 = (ix + 1) * nyz + (iy + 1) * nz
-    val topHi = (iz + 1 == hiZ) && (useTop != 0)
-    hwVlmTrilinSigmaGradVal(
-      phiR(c00 + iz), phiR(c10 + iz), phiR(c01 + iz), phiR(c11 + iz),
-      if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) },
-      if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) },
-      if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) },
-      if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) },
-      loc.tx, loc.ty, loc.tz, loc.dx, loc.dy, loc.ds, loc.etaX, loc.etaY, loc.dCol, loc.sigP,
-    )
-  }.toBuf
 }
 
 // 4x4 SPD Crout LDL^T linear WLS potential gradient solver in F64 (`basis = [1, rx, ry, rz]`).
@@ -1488,7 +1440,7 @@ def hwVlmWakeStepCore[T: Float, NB, NW, NS](
 }
 
 // ============================================================================
-// Public Entry Kernels (F32 + F64 Pairs — 22 Kernels Total)
+// Public Entry Kernels (F32 — 9 Production Kernels)
 // ============================================================================
 
 kernel def hw_vlm_transform_f32[NB](
@@ -1498,15 +1450,6 @@ kernel def hw_vlm_transform_f32[NB](
   quat:   Quat2x2[Complex[F32]],
 ): Buf[HwVlmWorldPanel[F32], NB] = {
   hwVlmTransformCore[F32, NB](panels, xG, pivot, quat)
-}
-
-kernel def hw_vlm_transform_f64[NB](
-  panels: Buf[HwVlmPanel[F64], NB],
-  xG:     Vec3[F64],
-  pivot:  Vec3[F64],
-  quat:   Quat2x2[Complex[F64]],
-): Buf[HwVlmWorldPanel[F64], NB] = {
-  hwVlmTransformCore[F64, NB](panels, xG, pivot, quat)
 }
 
 kernel def hw_vlm_solve_gamma_f32[NB, NW](
@@ -1533,19 +1476,6 @@ kernel def hw_vlm_solve_gamma_f32[NB, NW](
   g64.view.map { v => v.toF32 }.toBuf
 }
 
-kernel def hw_vlm_solve_gamma_f64[NB, NW](
-  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
-  wake:      Buf[HwVlmRing[F64], NW],
-  uExt:      Buf[Vec3[F64], NB],
-  xG:        Vec3[F64],
-  uBody:     Vec3[F64],
-  omega:     Vec3[F64],
-  imageMode: I32,
-  zImg:      F64,
-): Buf[F64, NB] = {
-  hwVlmSolveGammaF64[NB, NW](wPanels, wake, uExt, xG, uBody, omega, imageMode, zImg)
-}
-
 kernel def hw_vlm_modal_added_mass_f32[NB](
   wPanels:   Buf[HwVlmWorldPanel[F32], NB],
   xG:        Vec3[F32],
@@ -1558,16 +1488,6 @@ kernel def hw_vlm_modal_added_mass_f32[NB](
     wp64, Vec3(xG.x.toF64, xG.y.toF64, xG.z.toF64), rho.toF64, imageMode, zImg.toF64,
   )
   a64.view.map { v => v.toF32 }.toBuf
-}
-
-kernel def hw_vlm_modal_added_mass_f64[NB](
-  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
-  xG:        Vec3[F64],
-  rho:       F64,
-  imageMode: I32,
-  zImg:      F64,
-): Buf[F64, 36] = {
-  hwVlmModalAddedMassF64[NB](wPanels, xG, rho, imageMode, zImg)
 }
 
 kernel def hw_vlm_forces_f32[NB, NW](
@@ -1604,22 +1524,6 @@ kernel def hw_vlm_forces_f32[NB, NW](
   )
 }
 
-kernel def hw_vlm_forces_f64[NB, NW](
-  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
-  gamma:     Buf[F64, NB],
-  gammaDot:  Buf[F64, NB],
-  wake:      Buf[HwVlmRing[F64], NW],
-  uExt:      Buf[Vec3[F64], NB],
-  xG:        Vec3[F64],
-  uBody:     Vec3[F64],
-  omega:     Vec3[F64],
-  rho:       F64,
-  imageMode: I32,
-  zImg:      F64,
-): HwVlmForceOut[F64] = {
-  hwVlmForcesCore[NB, NW](wPanels, gamma, gammaDot, wake, uExt, xG, uBody, omega, rho, imageMode, zImg)
-}
-
 kernel def hw_vlm_eval_fs_f32[NB, NW, NF, NX, NY](
   wPanels: Buf[HwVlmWorldPanel[F32], NB],
   gamma:   Buf[F32, NB],
@@ -1632,27 +1536,6 @@ kernel def hw_vlm_eval_fs_f32[NB, NW, NF, NX, NY](
   hwVlmEvalFsCore[F32, NB, NW, NF, NX, NY](wPanels, gamma, wake, x, y, eta, ny)
 }
 
-kernel def hw_vlm_eval_fs_f64[NB, NW, NF, NX, NY](
-  wPanels: Buf[HwVlmWorldPanel[F64], NB],
-  gamma:   Buf[F64, NB],
-  wake:    Buf[HwVlmRing[F64], NW],
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  eta:     Buf[F64, NF],
-  ny:      I32,
-): Buf[HwVlmField[F64], NF] = {
-  hwVlmEvalFsCore[F64, NB, NW, NF, NX, NY](wPanels, gamma, wake, x, y, eta, ny)
-}
-
-kernel def hw_vlm_eval_points_f64[NB, NW, NP](
-  wPanels: Buf[HwVlmWorldPanel[F64], NB],
-  gamma:   Buf[F64, NB],
-  wake:    Buf[HwVlmRing[F64], NW],
-  pts:     Buf[Vec3[F64], NP],
-): Buf[HwVlmField[F64], NP] = {
-  hwVlmEvalPointsCore[F64, NB, NW, NP](wPanels, gamma, wake, pts)
-}
-
 kernel def hw_vlm_eval_points_grad_f32[NB, NW, NP](
   wPanels: Buf[HwVlmWorldPanel[F32], NB],
   gamma:   Buf[F32, NB],
@@ -1662,15 +1545,6 @@ kernel def hw_vlm_eval_points_grad_f32[NB, NW, NP](
   hwVlmEvalPointsGradCore[F32, NB, NW, NP](wPanels, gamma, wake, pts)
 }
 
-kernel def hw_vlm_eval_points_grad_f64[NB, NW, NP](
-  wPanels: Buf[HwVlmWorldPanel[F64], NB],
-  gamma:   Buf[F64, NB],
-  wake:    Buf[HwVlmRing[F64], NW],
-  pts:     Buf[Vec3[F64], NP],
-): Buf[HwVlmFieldGrad[F64], NP] = {
-  hwVlmEvalPointsGradCore[F64, NB, NW, NP](wPanels, gamma, wake, pts)
-}
-
 kernel def hw_vlm_cutcell_rhs_f32[N, NB, NW](
   cutData: Buf[HwCutCellData[F32], N],
   wPanels: Buf[HwVlmWorldPanel[F32], NB],
@@ -1678,30 +1552,6 @@ kernel def hw_vlm_cutcell_rhs_f32[N, NB, NW](
   wake:    Buf[HwVlmRing[F32], NW],
 ): Buf[F32, N] = {
   hwVlmCutCellRhsCore[F32, N, NB, NW](cutData, wPanels, gamma, wake)
-}
-
-kernel def hw_vlm_cutcell_rhs_f64[N, NB, NW](
-  cutData: Buf[HwCutCellData[F64], N],
-  wPanels: Buf[HwVlmWorldPanel[F64], NB],
-  gamma:   Buf[F64, NB],
-  wake:    Buf[HwVlmRing[F64], NW],
-): Buf[F64, N] = {
-  hwVlmCutCellRhsCore[F64, N, NB, NW](cutData, wPanels, gamma, wake)
-}
-
-kernel def hw_vlm_interp_grid_vel_f64[NP, N, NX, NY, NZ, NF](
-  pts:    Buf[Vec3[F64], NP],
-  phiR:   Buf[F64, N],
-  phiTop: Buf[F64, NF],
-  useTop: I32,
-  eta:    Buf[F64, NF],
-  x:      Buf[F64, NX],
-  y:      Buf[F64, NY],
-  sig:    Buf[F64, NZ],
-  h:      F64,
-  dims:   (I32, I32, I32),
-): Buf[Vec3[F64], NP] = {
-  hwVlmInterpGridVelCore[F64, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, eta, x, y, sig, h, dims)
 }
 
 kernel def hw_vlm_interp_grid_vel_cut_f32[NP, N, NX, NY, NZ, NF](
@@ -1722,22 +1572,6 @@ kernel def hw_vlm_interp_grid_vel_cut_f32[NP, N, NX, NY, NZ, NF](
   }.toBuf
 }
 
-kernel def hw_vlm_interp_grid_vel_cut_f64[NP, N, NX, NY, NZ, NF](
-  pts:     Buf[Vec3[F64], NP],
-  phiR:    Buf[F64, N],
-  phiTop:  Buf[F64, NF],
-  useTop:  I32,
-  cutData: Buf[HwCutCellData[F64], N],
-  eta:     Buf[F64, NF],
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  sig:     Buf[F64, NZ],
-  h:       F64,
-  dims:    (I32, I32, I32),
-): Buf[Vec3[F64], NP] = {
-  hwVlmInterpGridVelCutCore[F64, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, cutData, eta, x, y, sig, h, dims)
-}
-
 kernel def hw_vlm_wake_step_f32[NB, NW, NS](
   wake:     Buf[HwVlmRing[F32], NW],
   wPanels:  Buf[HwVlmWorldPanel[F32], NB],
@@ -1752,20 +1586,4 @@ kernel def hw_vlm_wake_step_f32[NB, NW, NS](
   nSpan:    I32,
 ): Buf[HwVlmRing[F32], NW] = {
   hwVlmWakeStepCore[F32, NB, NW, NS](wake, wPanels, gamma, teIdxMap, headRow, prevRow, hasPrev, uConv, dt, wakeEps, nSpan)
-}
-
-kernel def hw_vlm_wake_step_f64[NB, NW, NS](
-  wake:     Buf[HwVlmRing[F64], NW],
-  wPanels:  Buf[HwVlmWorldPanel[F64], NB],
-  gamma:    Buf[F64, NB],
-  teIdxMap: Buf[I32, NS],
-  headRow:  I32,
-  prevRow:  I32,
-  hasPrev:  I32,
-  uConv:    Vec3[F64],
-  dt:       F64,
-  wakeEps:  F64,
-  nSpan:    I32,
-): Buf[HwVlmRing[F64], NW] = {
-  hwVlmWakeStepCore[F64, NB, NW, NS](wake, wPanels, gamma, teIdxMap, headRow, prevRow, hasPrev, uConv, dt, wakeEps, nSpan)
 }

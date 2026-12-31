@@ -14,13 +14,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::forward_common::{
-    euler_zyx_to_quat, pack_brick_meta_f32, pack_brick_meta_f64, pack_wsig5,
-    quat_to_euler_zyx_deg_unyawed,
+    euler_zyx_to_quat, pack_brick_meta_f64, pack_wsig5, quat_to_euler_zyx_deg_unyawed,
 };
-use crate::grid::{
-    TankGridSpec, pack_fs_cells_td_f32, pack_fs_cells_td_f64, pack_grid_cells_td_f32,
-    pack_grid_cells_td_f64,
-};
+use crate::grid::{TankGridSpec, pack_fs_cells_td_f64, pack_grid_cells_td_f64};
 use crate::hullwave_grad_td_gen as td;
 
 /// Finite-depth directional Airy incident-wave component.
@@ -68,18 +64,6 @@ impl TdWaveSpec {
             cosB: beta.cos(),
             sinB: beta.sin(),
             phase: self.phase_rad,
-        }
-    }
-
-    fn to_comp_f32(&self, h_depth: f64, grav: f64) -> td::HwTdWaveComp_lay_F32 {
-        let c = self.to_comp_f64(h_depth, grav);
-        td::HwTdWaveComp_lay_F32 {
-            amp: c.amp as f32,
-            k: c.k as f32,
-            omega: c.omega as f32,
-            cosB: c.cosB as f32,
-            sinB: c.sinB as f32,
-            phase: c.phase as f32,
         }
     }
 }
@@ -172,8 +156,6 @@ pub struct TdSeakeepingConfig {
     pub pcg_tol: f64,
     #[serde(default = "default_pcg_max_it")]
     pub pcg_max_it: i32,
-    #[serde(default)]
-    pub use_f32: bool,
     /// Superpose linear Airy incident wave onto initial free surface `u0` at `t = 0`.
     #[serde(default = "default_true")]
     pub superpose_waves: bool,
@@ -217,7 +199,6 @@ impl Default for TdSeakeepingConfig {
             avg_start_step: 0,
             pcg_tol: default_pcg_tol(),
             pcg_max_it: default_pcg_max_it(),
-            use_f32: false,
             superpose_waves: true,
         }
     }
@@ -308,10 +289,6 @@ fn pack_wsig_f64(w: [f64; 5]) -> td::Tuple2 {
     pack_wsig5!(td, Tuple2, Tuple2_2, Tuple2_3, Tuple2_4, w)
 }
 
-fn pack_wsig_f32(w: [f32; 5]) -> td::Tuple2_7 {
-    pack_wsig5!(td, Tuple2_7, Tuple2_8, Tuple2_9, Tuple2_10, w)
-}
-
 fn pack_dims3(nx: usize, ny: usize, nz: usize) -> td::Tuple2_5 {
     td::Tuple2_5::new(nx as i32, td::Tuple2_6::new(ny as i32, nz as i32))
 }
@@ -322,10 +299,6 @@ fn brick_dims_td(brick: &SdfBrickArtifact) -> td::SdfTwoLevelDims {
 
 fn brick_geom_td_f64(brick: &SdfBrickArtifact) -> td::SdfTwoLevelGeom_lay_F64 {
     pack_brick_meta_f64!(td, &brick.meta).1
-}
-
-fn brick_geom_td_f32(brick: &SdfBrickArtifact) -> td::SdfTwoLevelGeom_lay_F32 {
-    pack_brick_meta_f32!(td, &brick.meta).1
 }
 
 fn resolve_inertia(brick: &SdfBrickArtifact, mass: f64, ib: [f64; 3]) -> [f64; 3] {
@@ -906,37 +879,6 @@ macro_rules! impl_td_precision {
 }
 
 impl_td_precision!(
-    "f32",
-    f32,
-    Vec3,
-    Complex,
-    Quat2x2,
-    td::HwgGridCell_lay_F32,
-    td::HwgFsCell_lay_F32,
-    td::HwTdWaveComp_lay_F32,
-    Rigid6State_lay_F32,
-    HwTdPhysCfg_lay_F32,
-    Rigid6Cfg_lay_F32,
-    td::Tuple2_7,
-    td::SdfTwoLevelGeom_lay_F32,
-    HwTdEvolveOutF32__Cot,
-    TdPreparedF32,
-    pack_grid_cells_td_f32,
-    pack_fs_cells_td_f32,
-    pack_wsig_f32,
-    brick_geom_td_f32,
-    to_comp_f32,
-    hw_grad_td_step_f32,
-    hw_grad_td_evolve_f32,
-    hw_grad_td_evolve_f32_vjp,
-    probe_buoyancy_fz_f32,
-    eval_evolve_f32,
-    eval_evolve_grad_f32,
-    rollout_f32,
-    |tol, _| tol.max(1.0e-6)
-);
-
-impl_td_precision!(
     "f64",
     f64,
     Vec3_F64,
@@ -993,12 +935,7 @@ impl HullwaveTdSolver {
             rigid.mass_kg
         } else {
             // Single calm-water fixed-pose step at U=0 gives exact cut-cell buoyancy `Fz0`.
-            // Dispatch native F32 when `cfg.use_f32` is requested so Metal `--f32` never invokes an F64 kernel.
-            let fz0 = if cfg.use_f32 {
-                self.probe_buoyancy_fz_f32(tank, brick, rigid, cfg)?
-            } else {
-                self.probe_buoyancy_fz_f64(tank, brick, rigid, cfg)?
-            };
+            let fz0 = self.probe_buoyancy_fz_f64(tank, brick, rigid, cfg)?;
             let m_est = fz0 / cfg.grav.max(1.0e-6);
             if !m_est.is_finite() || m_est <= 1.0e-6 {
                 return Err(format!(
@@ -1058,7 +995,7 @@ impl HullwaveTdSolver {
         }
     }
 
-    /// Runs an in-kernel `Solver.evolve` 6-DOF time-domain seakeeping rollout (`f64` or native `f32`).
+    /// Runs an in-kernel `Solver.evolve` 6-DOF time-domain seakeeping rollout (`f64`).
     pub fn eval_evolve(
         &self,
         tank: &TankGridSpec,
@@ -1068,11 +1005,7 @@ impl HullwaveTdSolver {
         cfg: &TdSeakeepingConfig,
     ) -> Result<TdSeakeepingResult, String> {
         let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
-        if cfg.use_f32 {
-            self.eval_evolve_f32(tank, brick, rigid, waves, cfg, mass, ib)
-        } else {
-            self.eval_evolve_f64(tank, brick, rigid, waves, cfg, mass, ib)
-        }
+        self.eval_evolve_f64(tank, brick, rigid, waves, cfg, mass, ib)
     }
 
     /// Runs `hw_grad_td_evolve_f64` with explicit IEEE `f64` `pool` and `coarse` SDF slices
@@ -1158,15 +1091,11 @@ impl HullwaveTdSolver {
         weights: &TdObjectiveWeights,
     ) -> Result<TdSeakeepingGradResult, String> {
         let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
-        if cfg.use_f32 {
-            self.eval_evolve_grad_f32(tank, brick, rigid, waves, cfg, weights, mass, ib)
-        } else {
-            self.eval_evolve_grad_f64(tank, brick, rigid, waves, cfg, weights, mass, ib)
-        }
+        self.eval_evolve_grad_f64(tank, brick, rigid, waves, cfg, weights, mass, ib)
     }
 
-    /// Streams step-by-step coupled 6-DOF time history via `hw_grad_td_step_{f64,f32}` (selected
-    /// by `cfg.use_f32`), returning both the summary result and a [`TableArtifact`] suitable for
+    /// Streams step-by-step coupled 6-DOF time history via `hw_grad_td_step_f64`,
+    /// returning both the summary result and a [`TableArtifact`] suitable for
     /// plotting or JSON/CSV export.
     pub fn rollout_timeseries(
         &self,
@@ -1182,9 +1111,8 @@ impl HullwaveTdSolver {
         let mut sum_mot_sq = [0.0; 3];
         let mut sum_acc_sq = [0.0; 3];
         let mut rows = Vec::with_capacity(cfg.steps);
-        let (precision, final_cg, rpy_end_deg, final_vel, final_omega, limit_hits) = if cfg.use_f32
-        {
-            self.rollout_f32(
+        let (precision, final_cg, rpy_end_deg, final_vel, final_omega, limit_hits) = self
+            .rollout_f64(
                 tank,
                 brick,
                 rigid,
@@ -1197,23 +1125,7 @@ impl HullwaveTdSolver {
                 &mut sum_mot_sq,
                 &mut sum_acc_sq,
                 &mut rows,
-            )?
-        } else {
-            self.rollout_f64(
-                tank,
-                brick,
-                rigid,
-                waves,
-                cfg,
-                mass,
-                ib,
-                &mut sum_f,
-                &mut sum_m,
-                &mut sum_mot_sq,
-                &mut sum_acc_sq,
-                &mut rows,
-            )?
-        };
+            )?;
 
         let inv_avg = 1.0 / (cfg.steps.saturating_sub(cfg.avg_start_step).max(1) as f64);
         let res = self.build_result(

@@ -209,7 +209,7 @@ def encode_evolve_out(out_arr, as_f32: bool):
 def build_case(
     label, brick, x, y, sig, h_depth, u_frame, upwind, wave_scale, t_fade,
     waves, cg0, q0, vel0, omega0, mass, inertia_b, omega_moor, dof_mask,
-    dt, steps, avg_start, runner_f64, runner_f32,
+    dt, steps, avg_start, runner_f64,
 ):
     Nx, Ny, Nz = len(x), len(y), len(sig)
     NF = Nx * Ny
@@ -324,14 +324,7 @@ def build_case(
         return (u1, rig1, t1, f1, m1), ev_out_raw, (cg_diff, mf_diff, mm_diff)
 
     step64, ev64, par64 = run_pair(runner_f64, "f64", pcg_tol_64)
-    step32, ev32, par32 = run_pair(runner_f32, "f32", pcg_tol_32)
-    rel_f32_f64 = float(np.linalg.norm(ev32[12:15] - ev64[12:15]) / max(np.linalg.norm(ev64[12:15]), 1.0))
-    print(
-        f"[{label}] F64 meanF={np.round(ev64[12:15], 4)} (parity={par64[1]:.1e}) | "
-        f"F32 meanF={np.round(ev32[12:15], 4)} (parity={par32[1]:.1e}) | "
-        f"F32-vs-F64 rel={rel_f32_f64:.2e}"
-    )
-    assert rel_f32_f64 < 5.0e-4, f"F32 vs F64 drift too large: {rel_f32_f64}"
+    print(f"[{label}] F64 meanF={np.round(ev64[12:15], 4)} (parity={par64[1]:.1e})")
 
     def encode_all(as_f32: bool, step_res, ev_res, pcg_tol):
         u1, rig1, t1, f1, m1 = step_res
@@ -370,9 +363,7 @@ def build_case(
         return st_t, ev_t
 
     s64, e64 = encode_all(False, step64, ev64, pcg_tol_64)
-    # Use F64 oracle output as golden target for F32 (matches G3 contract!)
-    s32, e32 = encode_all(True, step64, ev64, pcg_tol_32)
-    return (s64, e64), (s32, e32)
+    return s64, e64
 
 
 def main():
@@ -386,7 +377,6 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="hw_grad_td_") as tmpdir:
         runner_f64 = KernelRunner(lam_bin, td_lay, os.path.join(tmpdir, "f64"), "f64", "c")
-        runner_f32 = KernelRunner(lam_bin, td_lay, os.path.join(tmpdir, "f32"), "f32", "c")
 
         k1 = 2.6
         om1 = math.sqrt(GRAV * k1 * math.tanh(k1 * h_depth))
@@ -398,7 +388,7 @@ def main():
             [0.025, k1, om1, -1.0, 0.0, 0.2],
             [0.012, k2, om2, -1.0, 0.0, 1.1],
         ]
-        (s1_64, e1_64), (s1_32, e1_32) = build_case(
+        s1_64, e1_64 = build_case(
             label="2dof_head_irreg",
             brick=brick, x=x, y=y, sig=sig, h_depth=h_depth,
             u_frame=0.6, upwind=0.35, wave_scale=1.0, t_fade=0.25,
@@ -410,7 +400,7 @@ def main():
             mass=90.0, inertia_b=np.array([6.0, 14.0, 15.0]),
             omega_moor=0.0, dof_mask=20,
             dt=0.02, steps=2, avg_start=1,
-            runner_f64=runner_f64, runner_f32=runner_f32,
+            runner_f64=runner_f64,
         )
 
         # Case 2: Full 6-DOF (dofMask=63) oblique irregular waves + fade-in + soft mooring + 3D gyroscopic rotation
@@ -421,7 +411,7 @@ def main():
             [0.020, k1, om1, -0.8, 0.6, 0.4],
             [0.010, k2, om2, -1.0, 0.0, 1.1],
         ]
-        (s2_64, e2_64), (s2_32, e2_32) = build_case(
+        s2_64, e2_64 = build_case(
             label="6dof_oblique_irreg_moored",
             brick=brick, x=x, y=y, sig=sig, h_depth=h_depth,
             u_frame=0.5, upwind=0.35, wave_scale=1.0, t_fade=0.25,
@@ -433,7 +423,7 @@ def main():
             mass=90.0, inertia_b=np.array([6.0, 14.0, 15.0]),
             omega_moor=0.5, dof_mask=63,
             dt=0.02, steps=2, avg_start=1,
-            runner_f64=runner_f64, runner_f32=runner_f32,
+            runner_f64=runner_f64,
         )
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_grad_td.json")
@@ -460,25 +450,13 @@ def main():
         True,   # 19: pivot
         True,   # 20: demiOff
     ]
-    g3_f32_note = (
-        "F32 2-step coupled 6-DOF cut-cell HullWave Algorithm 10.1 + 4-level MG-PCG (tol=1e-8) "
-        "vs 64-bit C99 oracle (~1e-4 rel F32 accumulation across 2 RK2 steps)"
-    )
     suite = [
         {"id": "hw_grad_td_step_f64", "tol": 1.0e-7, "tests": [s1_64, s2_64]},
-        {"id": "hw_grad_td_step_f32", "tol": 5.0e-4, "g3_budget": g3_f32_note, "tests": [s1_32, s2_32]},
         {
             "id": "hw_grad_td_evolve_f64",
             "tol": 1.0e-7,
             "grad_active": evolve_grad_active,
             "tests": [e2_64],  # Exercises ALL 6 DOFs, oblique irregular waves, fade-in, gyroscopic torque, mooring
-        },
-        {
-            "id": "hw_grad_td_evolve_f32",
-            "tol": 5.0e-4,
-            "g3_budget": g3_f32_note,
-            "grad_active": evolve_grad_active,
-            "tests": [e2_32],
         },
     ]
     with open(out_path, "w") as f:
