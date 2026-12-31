@@ -442,28 +442,6 @@ def spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, 
   n0 + n1 + n2 + n3 + n4 + n5
 }
 
-def spaldingApgVelAndDeriv(uTau, ySafe, nuSafe, alphaP, lRef, kappa) = {
-  val useLog = lRef > 1.0e-4
-  val invELm1 = if (useLog) 1.0 / (lRef.exp - 1.0).max(1.0e-12) else 1.0
-  val invApNu = 1.0 / (26.0 * nuSafe).max(1.0e-24)
-  val nu2 = nuSafe.sq
-  val g012 = (
-    spaldingApgNodeGeom(0.033765242898423986, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
-    (
-      spaldingApgNodeGeom(0.16939530676686774, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
-      spaldingApgNodeGeom(0.38069040695840155, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
-    ),
-  )
-  val g345 = (
-    spaldingApgNodeGeom(0.6193095930415985, 0.23395696728634552, ySafe, lRef, useLog, invELm1),
-    (
-      spaldingApgNodeGeom(0.8306046932331323, 0.1803807865240693, ySafe, lRef, useLog, invELm1),
-      spaldingApgNodeGeom(0.966234757101576, 0.08566224618958517, ySafe, lRef, useLog, invELm1),
-    ),
-  )
-  spaldingApgVelAndDerivGeom(uTau, nuSafe, nu2, alphaP, invApNu, kappa, g012, g345)
-}
-
 def spaldingApgNuTAtY(uTau, ySafe, nuSafe, alphaP, kappa) = {
   val ut2 = uTau.sq
   val tauPos = (ut2 + alphaP * ySafe).max(0.05 * ut2)
@@ -567,38 +545,6 @@ def spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, kappa, invE) = {
 
 def spaldingApgWallLaw(uTan, yWall, nuMol, alphaP) =
   spaldingApgWallLawWith(uTan, yWall, nuMol, alphaP, SpaldingKappa, SpaldingInvE)
-
-// Wall-modelled LBM helper (Malaspinas & Sagaut 2014 / Haussmann et al. 2019):
-// Given reference tangential speed `uTanRef` at outer probe distance `yRef > y1`, wall-adjacent distance `y1 > 0`,
-// and molecular viscosity `nuMol`, solves Spalding's law of the wall at `(uTanRef, yRef)` for friction velocity
-// `uTau`, then evaluates at `y1`:
-//   - `uTan1Target = uTau * spaldingUPlus(y1+)` (strictly <= `uTanRef` when `y1 <= yRef`: contractive & stable)
-//   - `nuTWallLoc  = nuMol * (dfMean - 1)` >= 0 (0 in sublayer, stencil-consistent log-mean in log-law)
-//   - `wmBlend     = 1 - 1 / f'(u1+)` in `[0, 1)` (0 in viscous sublayer -> pure Bouzidi; -> 1 in log-law)
-// Returns `(Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))`.
-def spaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
-  if (uTanRef <= 0.0) {
-    (Complex(0.0, 0.0), Complex(0.0, 0.0))
-  } else {
-    val nuSafe = nuMol.max(1e-12)
-    val (utNut, ypUp) = spaldingWallLaw(uTanRef, yRef, nuSafe)
-    val uTau = utNut.re
-    val yRefPlus = ypUp.re
-    val uRefPlus = ypUp.im
-    val y1Pos = y1.max(1e-6)
-    val y1Plus = (y1Pos * uTau) / nuSafe
-    val ud1 = spaldingUPlusDerivWith(y1Plus, SpaldingKappa, SpaldingInvE)
-    val u1Plus = ud1.re
-    val df1 = ud1.im.max(1.0)
-    val uTan1Target = (uTau * u1Plus).min(uTanRef).min(0.25)
-    val dyPlus = (yRefPlus - y1Plus).posPart
-    val duPlus = (uRefPlus - u1Plus).posPart
-    val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
-    val nuTWallLoc = (nuSafe * (dfMean - 1.0).posPart).min(0.12)
-    val wmBlend = (1.0 - 1.0 / df1).clamp01
-    (Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))
-  }
-}
 
 // Passive Spalding Navier-slip wall velocity `uSlip` (strictly tangential & contractive:
 // `0 <= |uSlip| <= min(0.95 |uTanSelf|, uTan1Target)`).

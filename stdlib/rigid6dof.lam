@@ -164,9 +164,6 @@ def quatExpBody(dthB) = {
   Quat2x2(Complex(c, s * dthB.x), Complex(s * dthB.y, s * dthB.z))
 }
 
-// Rigid-body point velocity `v_cg + omega x (pos - cg)` in world coordinates.
-def rigid6BodyVel(pos, cg, vel, omega) = vel + omega.cross(pos - cg)
-
 // One translational axis update using semi-implicit (symplectic) Euler (`vRaw` -> `pRaw`),
 // optional weak-coupling acceleration relaxation `gammaRelax`, active-DOF gate, and
 // non-silent displacement clamping (`posRef + [-lim, +lim]`, leaving locked axes untouched,
