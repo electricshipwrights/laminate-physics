@@ -2190,11 +2190,6 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     print(f"[3/3] Linking C99 & Apple Metal Unified-Memory 6-DOF FSI runners [{tag}]...")
     _link_fsi_runners(c_host_path, m_host_path, mod_info["c_objs"], mod_info["m_objs"], fsi_c_bin, fsi_m_bin)
 
-    if copy_shader:
-        shutil.copyfile(
-            os.path.join(pipe_dir, "pipeline.metal"),
-            os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal"),
-        )
     turb_suffix = "" if TURB_MODEL == "sa" else f":{TURB_MODEL}"
     digest = compute_source_digest(lam_bin, CORPUS, f"seakeeping_fsi:{tag}{turb_suffix}", extra_files=[os.path.abspath(__file__)])
     write_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}{turb_suffix}")
@@ -2207,10 +2202,10 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     }
 
 
-def compile_all_fsi_binaries(write_metal_snapshot=False):
+def compile_all_fsi_binaries():
     get_build_dir()
     return {
-        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=write_metal_snapshot),
+        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=False),
         "basin": compile_fsi_binaries_for_grid(GRID_BASIN, copy_shader=False),
     }
 
@@ -4502,11 +4497,6 @@ def build_arg_parser():
         help=f"Maximum simulation time cap [s] for 6-DOF directional oblique/beam runs (default {DEFAULT_MAX_SIM_TIME_6DOF_S})",
     )
     ap.add_argument(
-        "--write-metal-snapshot",
-        action="store_true",
-        help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)",
-    )
-    ap.add_argument(
         "--two-level-craft",
         action="store_true",
         help="Opt-in: compile & run forward 6-DOF seakeeping with `sk0_sdf_two_level_craft` (two-level SDFBrick Wigley hull; default OFF)",
@@ -4661,7 +4651,7 @@ def main():
     if args.skip_compile and bins_match_digest(existing):
         all_bins = existing
     else:
-        all_bins = compile_all_fsi_binaries(write_metal_snapshot=args.write_metal_snapshot)
+        all_bins = compile_all_fsi_binaries()
 
     print("\n=== Benchmarking Analytic SE(3) SDF Smooth Cut-Cell vs. Binary Voxel 6-DOF Hydrostatics (102,400-Cell 3D Grid) ===")
     cutcell_bench = benchmark_sdf_cutcell_vs_voxel(all_bins["head"]["sk6_bench_c"])

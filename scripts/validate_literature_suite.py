@@ -48,28 +48,8 @@ from hull_sdf_baker import OffsetHull, bake_two_level_brick, sample_two_level_ph
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
-from run_validation import KernelCache, eval_kochin_rw, pad_poly8, rel_err, require
+from run_validation import KernelCache, pad_poly8, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
-from validate_rankine_m2 import (
-    KernelCache as RankineKernelCache,
-    build_dawson_rows_via_kernel,
-    build_monohull_fs_grid,
-    build_offset_hull_panels,
-    build_waterline_segs,
-    pack_dawson,
-    pack_fs_panel,
-    pack_grad_st,
-    pack_rankine_panel,
-    pack_wl_seg,
-)
-from validate_wave_ib import (
-    build_wave_ib_grid,
-    load_reference_brick,
-    pack_wave_ib_forces_input,
-    parse_fault as wave_ib_parse_fault,
-    read_f64 as wave_ib_read_f64,
-    write_f64 as wave_ib_write_f64,
-)
 
 LIT_DIR = os.path.join(ROOT, "validation", "literature")
 BRICKS_DIR = os.path.join(ROOT, "validation", "bricks")
@@ -169,40 +149,6 @@ def pack_hydro_hull(xs, zs, grid, z_max_wl: float | None = 0.0) -> tuple[list[fl
     return hull_flat, len(xs)
 
 
-def build_kochin_mesh_from_offsets(xs, zs, grid, nu: int = 36, nv: int = 12, add_transom_cap: bool = False) -> dict:
-    """Build a fixed-grid wetted hull panel mesh compatible with `eval_kochin_rw` via `build_mesh_payload`."""
-    xs = np.asarray(xs, dtype=np.float64)
-    zs = np.asarray(zs, dtype=np.float64)
-    hb = np.asarray(grid, dtype=np.float64)
-    wet_z = zs <= 1e-9
-    wet_cols = np.any(hb[:, wet_z] > 1e-5, axis=1)
-    ix = np.nonzero(wet_cols)[0]
-    x_min, x_max = float(xs[ix[0]]), float(xs[ix[-1]])
-    L = x_max - x_min
-    B = 2.0 * float(hb[:, wet_z].max())
-    s_u = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, nu + 1)))
-    xq = x_min + s_u * L
-
-    hb_x = np.empty((nu + 1, len(zs)), dtype=np.float64)
-    for j in range(len(zs)):
-        hb_x[:, j] = np.interp(xq, xs, hb[:, j])
-
-    x_grid, y_grid, z_grid = [], [], []
-    for i in range(nu + 1):
-        row = hb_x[i]
-        m = (zs <= 1e-9) & (row > 1e-5)
-        zk = float(zs[m][0]) if np.any(m) else -1e-4
-        zk = min(zk, -1e-4)
-        zq = zk + np.linspace(0.0, 1.0, nv + 1) * (0.0 - zk)
-        yq = np.interp(zq, zs, row)
-        x_grid.append([float(xq[i])] * (nv + 1))
-        y_grid.append([float(v) for v in yq])
-        z_grid.append([float(v) for v in zq])
-
-    payload = build_mesh_payload(x_grid, y_grid, z_grid, L=L, B=B, spacing=None, include_transom=add_transom_cap)
-    payload["L_wl"] = L
-    payload["S_wet"] = payload["wetted_surface_m2"]
-    return payload
 
 
 # =============================================================================
@@ -327,276 +273,12 @@ def run_hydro_suite(cache: KernelCache, backend: str) -> dict:
     return results
 
 
-# =============================================================================
-# 2. KOCHIN WAVE RESISTANCE (`lam_kochin`: k1_quad_gauss9 + k4_wave_resistance)
-# =============================================================================
-
-def run_kochin_suite(cache: KernelCache, backend: str) -> dict:
-    print("\n" + "=" * 78)
-    print("SUITE 2: KOCHIN THIN-SHIP WAVE RESISTANCE (`lam_kochin`)")
-    print("=" * 78)
-    results = {}
-
-    # 2a. Series 60 Cb=0.60 vs SRI EFD Cwp & Ct
-    s60 = load_lit("series60_cb060.json")
-    p60 = s60["particulars_cb060_iihr_scale"]
-    L = p60["Lpp_m"]
-    mesh60 = build_kochin_mesh_from_offsets(s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], nu=36, nv=12)
-    S_wet = mesh60["S_wet"]
-    sri_cwp = s60["efd_cb060_sri"]["Cwp_e3_vs_Fn"]
-    sri_ct = s60["efd_cb060_sri"]["Ct_e3_vs_Fn"]
-    q9c = {}
-    rows60 = []
-    print(f"  [Series 60 Cb=0.60] Lpp={L:.3f} m, S_wet={S_wet:.4f} m^2 (SRI Cwp & Ct EFD):")
-    for pt in sri_cwp:
-        fn = pt["Fn"]
-        if fn < 0.22 or fn > 0.36:
-            continue
-        U = fn * math.sqrt(G * L)
-        rw = eval_kochin_rw(cache, mesh60, U, RHO_FW, G, tr_mode="none", backends=[backend], quad9_cache=q9c)[backend]
-        q_s = 0.5 * RHO_FW * U * U * S_wet
-        cw_e3 = rw / q_s * 1e3
-        cf_e3 = ittc57_cf(U * L / NU_FW) * 1e3
-        ct_est_e3 = cw_e3 + cf_e3
-        ct_efd = float(np.interp(fn, [x["Fn"] for x in sri_ct], [x["Ct_e3"] for x in sri_ct]))
-        rows60.append({"Fn": fn, "Cw_kochin_e3": cw_e3, "Cwp_efd_e3": pt["Cwp_e3"], "Ct_est_e3": ct_est_e3, "Ct_efd_e3": ct_efd, "Ct_rel_err": (ct_est_e3 - ct_efd) / ct_efd})
-        print(f"    Fn={fn:.3f}: Cw_kochin={cw_e3:.3f}e-3 (EFD Cwp={pt['Cwp_e3']:.3f}e-3) | Ct_est={ct_est_e3:.3f} vs EFD {ct_efd:.3f} ({(ct_est_e3-ct_efd)/ct_efd:+.1%})")
-    results["series60_cb060"] = rows60
-
-    # 2b. R/V Athena Model 5365 vs Ratcliffe et al. (2007) longitudinal wave-cut Cw & bare-hull drag
-    ath_geom = load_lit("athena_5365.json")
-    ath_2007 = load_lit("athena_5365_compendium_2007.json")
-    L_ath = ath_2007["model_particulars"]["Lpp_m"]
-    mesh_ath = build_kochin_mesh_from_offsets(ath_geom["stations_m"], ath_geom["levels_m"], ath_geom["half_breadths_m"], nu=36, nv=12, add_transom_cap=True)
-    S_ath = mesh_ath["S_wet"]
-    q9_ath = {}
-    rows_ath = []
-    print(f"  [R/V Athena 5365] Lpp={L_ath:.2f} m, S_wet={S_ath:.3f} m^2 (Ratcliffe 2007 wave-cut Cw & bare-hull drag):")
-    for row in ath_2007["tables_4_5_6_8_measurements"]:
-        fn = row["Fn"]
-        U = row["V_model_m_s"]
-        rw = eval_kochin_rw(cache, mesh_ath, U, RHO_FW, G, tr_mode="auto", backends=[backend], quad9_cache=q9_ath)[backend]
-        q_s = 0.5 * RHO_FW * U * U * S_ath
-        cw_e3 = rw / q_s * 1e3
-        rf = ittc57_cf(U * L_ath / NU_FW) * q_s
-        rt_est = rw + rf
-        # Bare-hull average drag (set 1 Kistler or Block Gage)
-        r_efd = row.get("mean_kistler_total_N") or row.get("set1_kistler_total_N")
-        cw_wc = row.get("Cw_wavecut_trunc_corr_e3")
-        rows_ath.append({"Fn": fn, "U_m_s": U, "Cw_kochin_e3": cw_e3, "Cw_wavecut_efd_e3": cw_wc, "Rt_est_N": rt_est, "Rt_efd_N": r_efd, "Rt_rel_err": (rt_est - r_efd) / r_efd if r_efd else None})
-        wc_str = f" (EFD wave-cut {cw_wc:.3f}e-3)" if cw_wc is not None else ""
-        rt_str = f"vs EFD {r_efd:6.1f} N ({(rt_est-r_efd)/r_efd:+.1%})" if r_efd else "vs EFD n/a"
-        print(f"    Fn={fn:.2f} (U={U:.2f} m/s): Cw={cw_e3:.3f}e-3{wc_str} | Rt_est={rt_est:6.1f} N {rt_str}")
-    results["athena_5365_2007"] = rows_ath
-
-    # 2c. DSYHS Sysser 01 (UCI #1, LCB=-2.3%) & 16 (UCI #16) vs UCI 308 towing-tank runs (Rr / W * 1000)
-    dsyhs = load_lit("dsyhs_yachts.json")
-    uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
-    hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
-    results["dsyhs"] = {}
-    for sid, snum, uci_id in [("01", 1, 1), ("16", 16, 16)]:
-        bname = f"dsyhs_sysser{sid}"
-        xs, zs, hb = offset_table_from_brick(bname, n_x=65, n_z=41)
-        mesh_y = build_kochin_mesh_from_offsets(xs, zs, hb, nu=36, nv=12)
-        L_y = hs_map[snum]["lwl0"]
-        W_y = RHO_FW * G * hs_map[snum]["volc0"]
-        pts = uci_hulls[uci_id]["points"]
-        q9_y = {}
-        rows_y = []
-        print(f"  [DSYHS Sysser {sid}] Lwl={L_y:.3f} m, W={W_y:.1f} N (UCI #{uci_id} residuary resistance 1000*Rr/W):")
-        for pt in pts:
-            fn = pt["Fn"]
-            if fn not in (0.25, 0.30, 0.35, 0.40, 0.45):
-                continue
-            U = fn * math.sqrt(G * L_y)
-            rw = eval_kochin_rw(cache, mesh_y, U, RHO_FW, G, tr_mode="none", backends=[backend], quad9_cache=q9_y)[backend]
-            rw_w_e3 = rw / W_y * 1e3
-            efd_e3 = pt["Rr_over_W_e3"]
-            rows_y.append({"Fn": fn, "Rw_over_W_kochin_e3": rw_w_e3, "Rr_over_W_efd_e3": efd_e3, "ratio": rw_w_e3 / efd_e3})
-            print(f"    Fn={fn:.2f}: 1000*Rw/W={rw_w_e3:6.2f} vs EFD Rr/W={efd_e3:6.2f} (ratio {rw_w_e3/efd_e3:.2f}x)")
-        results["dsyhs"][bname] = rows_y
-
-    return results
 
 
-# =============================================================================
-# 3. FREE-SURFACE RANKINE BEM (`lam_rankine`: r4_rankine_fs_loads)
-# =============================================================================
-
-def run_rankine_monohull(rcache: RankineKernelCache, xs, zs, grid, L: float, B: float, U: float, backend: str, nu: int = 24, nv: int = 8, nx: int = 44, ny: int = 8):
-    body, gs, wlx, wlyo, _ = build_offset_hull_panels(xs, zs, grid, nu, nv, y_offset=0.0, full_demihull=False)
-    fs, blk = build_monohull_fs_grid(wlx, wlyo, L, 0.5 * B, nx, ny)
-    wl = build_waterline_segs(body, fs, nu, nv, y_sym=True, full_demihull=False)
-    daw = build_dawson_rows_via_kernel(rcache, blk, U, G, backend="c")
-    nb, nf, nw = len(body), len(fs), len(wl)
-    vals = (
-        [x for p in body for x in pack_rankine_panel(p)]
-        + [x for g0 in gs for x in pack_grad_st(g0)]
-        + [x for f in fs for x in pack_fs_panel(f)]
-        + [x for d in daw for x in pack_dawson(d)]
-        + [x for s in wl for x in pack_wl_seg(s)]
-        + [float(i) for i in range(nb + nf)]
-        + [U, RHO_FW, G, 0.0, 0.5 * L, 1.0]
-    )
-    out, flt, dt_ms = rcache.run(
-        "archive/lam_rankine/rankine.lay",
-        "r4_rankine_fs_loads",
-        vals,
-        {"NB": nb, "NF": nf, "M": nb + nf, "NW": nw},
-        backend=backend,
-    )
-    require(flt == 0, f"r4_rankine_fs_loads fault=0x{flt:x}")
-    return out[0], out[1], out[2], dt_ms  # Rw, Fz, My, ms
 
 
-def run_rankine_suite(rcache: RankineKernelCache, backend: str) -> dict:
-    print("\n" + "=" * 78)
-    print("SUITE 3: 3D FREE-SURFACE RANKINE BEM (`lam_rankine`: r4_rankine_fs_loads)")
-    print("=" * 78)
-    results = {}
-
-    # 3a. Series 60 Cb=0.60 across Fn = 0.25, 0.28, 0.316, 0.35
-    s60 = load_lit("series60_cb060.json")
-    p60 = s60["particulars_cb060_iihr_scale"]
-    L, B = p60["Lpp_m"], p60["B_m"]
-    mesh60 = build_kochin_mesh_from_offsets(s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], nu=36, nv=12)
-    S_wet = mesh60["S_wet"]
-    sri_cwp = s60["efd_cb060_sri"]["Cwp_e3_vs_Fn"]
-    sri_ct = s60["efd_cb060_sri"]["Ct_e3_vs_Fn"]
-    rows60 = []
-    print(f"  [Series 60 Cb=0.60] Free-Surface Rankine BEM (Lpp={L:.3f} m):")
-    for fn in [0.25, 0.28, 0.316, 0.35]:
-        U = fn * math.sqrt(G * L)
-        rw, fz, my, ms = run_rankine_monohull(rcache, s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], L, B, U, backend)
-        q_s = 0.5 * RHO_FW * U * U * S_wet
-        cw_e3 = rw / q_s * 1e3
-        cf_e3 = ittc57_cf(U * L / NU_FW) * 1e3
-        ct_est = cw_e3 + cf_e3
-        cwp_efd = float(np.interp(fn, [x["Fn"] for x in sri_cwp], [x["Cwp_e3"] for x in sri_cwp]))
-        ct_efd = float(np.interp(fn, [x["Fn"] for x in sri_ct], [x["Ct_e3"] for x in sri_ct]))
-        rows60.append({"Fn": fn, "Cw_rankine_e3": cw_e3, "Cwp_efd_e3": cwp_efd, "Ct_est_e3": ct_est, "Ct_efd_e3": ct_efd, "Fz_N": fz, "My_Nm": my, "ms": ms})
-        print(f"    Fn={fn:.3f}: Cw={cw_e3:.3f}e-3 (EFD Cwp={cwp_efd:.3f}e-3) | Ct_est={ct_est:.3f} vs EFD {ct_efd:.3f} ({(ct_est-ct_efd)/ct_efd:+.1%}) | Fz={fz:+.1f} N ({ms:.0f} ms)")
-    results["series60_cb060"] = rows60
-
-    # 3b. DSYHS Sysser 01 (UCI #1, LCB=-2.3%) across Fn = 0.25, 0.30, 0.35, 0.40, 0.45
-    dsyhs = load_lit("dsyhs_yachts.json")
-    uci_1 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 1][0]
-    hs1 = [r for r in dsyhs["hydrostatics_model_scale"] if r["Sysser"] == 1][0]
-    xs, zs, hb = offset_table_from_brick("dsyhs_sysser01", n_x=65, n_z=41)
-    L_y, B_y = hs1["lwl0"], hs1["bwl0"]
-    W_y = RHO_FW * G * hs1["volc0"]
-    rows_y = []
-    print(f"  [DSYHS Sysser 01] Free-Surface Rankine BEM (Lwl={L_y:.3f} m, UCI #1):")
-    for fn in [0.25, 0.30, 0.35, 0.40, 0.45]:
-        U = fn * math.sqrt(G * L_y)
-        rw, fz, my, ms = run_rankine_monohull(rcache, xs, zs, hb, L_y, B_y, U, backend)
-        rw_w_e3 = rw / W_y * 1e3
-        efd_e3 = float(np.interp(fn, [p["Fn"] for p in uci_1["points"]], [p["Rr_over_W_e3"] for p in uci_1["points"]]))
-        rows_y.append({"Fn": fn, "Rw_over_W_rankine_e3": rw_w_e3, "Rr_over_W_efd_e3": efd_e3, "ratio": rw_w_e3 / efd_e3, "Fz_N": fz, "ms": ms})
-        print(f"    Fn={fn:.2f}: 1000*Rw/W={rw_w_e3:6.2f} vs EFD Rr/W={efd_e3:6.2f} (ratio {rw_w_e3/efd_e3:.2f}x) | Fz={fz:+.1f} N ({ms:.0f} ms)")
-    results["dsyhs_sysser01"] = rows_y
-
-    return results
 
 
-# =============================================================================
-# 4. 3D CUT-CELL SDFBRICK WAVE SOLVER (`lam_wave_ib`: wave_ib_forces_f64)
-# =============================================================================
-
-def run_wave_ib_suite(lam_bin: str, work_dir: str, backend: str) -> dict:
-    import subprocess
-    print("\n" + "=" * 78)
-    print(f"SUITE 4: 3D CUT-CELL SDFBRICK WAVE SOLVER (`lam_wave_ib`, backend={backend})")
-    print("=" * 78)
-    kdir = os.path.join(work_dir, "lam_wave_ib__wave_ib_forces_f64")
-    compile_kernel(
-        lam_bin,
-        os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
-        "wave_ib_forces_f64",
-        kdir,
-        dims="",
-        io_dtype="f64",
-        allow_cli_dims=True,
-        build_metal=(backend == "metal"),
-    )
-    bin_path = os.path.join(kdir, "bench_metal" if backend == "metal" else "bench_c")
-
-    def eval_case(brick, L, B, T, U, pivot, dx_frac=0.036, dy_frac=0.018, dz_frac=0.012):
-        grid = build_wave_ib_grid(L, B, T, U, g=G, dx_core=dx_frac * L, dy_core=dy_frac * L, dz_core=dz_frac * L)
-        flow = dict(uInf=U, g=G, rho=RHO_FW, symFactor=2.0, epsScale=0.55, aMin=1e-5, diagReg=0.0, bicgTol=1e-7, bicgMaxIt=1200)
-        vals, dims = pack_wave_ib_forces_input(grid, flow, brick, demi_off=0.0, pivot=pivot, cg=(0.0, 0.0, 0.0), trim_rad=0.0)
-        in_b, out_b = os.path.join(kdir, "in.bin"), os.path.join(kdir, "out.bin")
-        wave_ib_write_f64(in_b, vals)
-        t0 = time.perf_counter()
-        res = subprocess.run([bin_path, in_b, out_b, "1"] + [f"{k}={v}" for k, v in dims.items()], check=True, capture_output=True, text=True)
-        ms = (time.perf_counter() - t0) * 1000.0
-        flt = wave_ib_parse_fault(res.stdout, res.stderr, "wave_ib_forces_f64")
-        require(flt == 0, f"wave_ib fault=0x{flt:x}")
-        out = wave_ib_read_f64(out_b)
-        return out[0], out[1], out[2], out[3], ms, grid["dims"]
-
-    results = {}
-
-    # 4a. Series 60 Cb=0.60
-    s60 = load_lit("series60_cb060.json")
-    p60 = s60["particulars_cb060_iihr_scale"]
-    bk60, _ = load_reference_brick(BRICKS_DIR, "series60_cb060")
-    L, B, T = p60["Lpp_m"], p60["B_m"], p60["T_m"]
-    S_wet = build_kochin_mesh_from_offsets(s60["stations_m"], s60["levels_m"], s60["half_breadths_m"], nu=36, nv=12)["S_wet"]
-    sri_cwp = s60["efd_cb060_sri"]["Cwp_e3_vs_Fn"]
-    sri_ct = s60["efd_cb060_sri"]["Ct_e3_vs_Fn"]
-    rows60 = []
-    print(f"  [Series 60 Cb=0.60] baked brick (Lpp={L:.3f} m):")
-    for fn in [0.25, 0.28, 0.316, 0.35]:
-        U = fn * math.sqrt(G * L)
-        rw, rp, fz, my, ms, gdims = eval_case(bk60, L, B, T, U, pivot=(0.5 * L, 0.0, 0.0))
-        q_s = 0.5 * RHO_FW * U * U * S_wet
-        cw_rw, cw_rp = rw / q_s * 1e3, rp / q_s * 1e3
-        cf_e3 = ittc57_cf(U * L / NU_FW) * 1e3
-        cwp_efd = float(np.interp(fn, [x["Fn"] for x in sri_cwp], [x["Cwp_e3"] for x in sri_cwp]))
-        ct_efd = float(np.interp(fn, [x["Fn"] for x in sri_ct], [x["Ct_e3"] for x in sri_ct]))
-        rows60.append({"Fn": fn, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Cwp_efd_e3": cwp_efd, "Ct_est_Rp_e3": cw_rp + cf_e3, "Ct_efd_e3": ct_efd, "Fz_N": fz, "ms": ms})
-        print(f"    Fn={fn:.3f} {gdims}: Cw_Rw={cw_rw:.3f} Cw_Rp={cw_rp:.3f} (EFD Cwp={cwp_efd:.3f}) | Ct_Rp={cw_rp+cf_e3:.3f} vs EFD {ct_efd:.3f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
-    results["series60_cb060"] = rows60
-
-    # 4b. DSYHS Sysser 01 (UCI #1) & 16 (UCI #16)
-    dsyhs = load_lit("dsyhs_yachts.json")
-    uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
-    hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
-    results["dsyhs"] = {}
-    for sid, snum, uci_id in [("01", 1, 1), ("16", 16, 16)]:
-        bname = f"dsyhs_sysser{sid}"
-        bk, _ = load_reference_brick(BRICKS_DIR, bname)
-        r = hs_map[snum]
-        L_y, B_y, T_y = r["lwl0"], r["bwl0"], r["tc0"]
-        W_y = RHO_FW * G * r["volc0"]
-        pts = uci_hulls[uci_id]["points"]
-        rows_y = []
-        print(f"  [DSYHS Sysser {sid}] baked CAD brick (Lwl={L_y:.3f} m):")
-        for fn in [0.30, 0.35, 0.40, 0.45]:
-            U = fn * math.sqrt(G * L_y)
-            rw, rp, fz, my, ms, gdims = eval_case(bk, L_y, B_y, T_y, U, pivot=(0.5 * L_y, 0.0, 0.0))
-            rw_e3, rp_e3 = rw / W_y * 1e3, rp / W_y * 1e3
-            efd_e3 = float(np.interp(fn, [p["Fn"] for p in pts], [p["Rr_over_W_e3"] for p in pts]))
-            rows_y.append({"Fn": fn, "Rw_W_e3": rw_e3, "Rp_W_e3": rp_e3, "Rr_W_efd_e3": efd_e3, "ms": ms})
-            print(f"    Fn={fn:.2f} {gdims}: 1000*Rw/W={rw_e3:5.2f} Rp/W={rp_e3:5.2f} vs EFD Rr/W={efd_e3:5.2f} | {ms:.0f} ms")
-        results["dsyhs"][bname] = rows_y
-
-    # 4c. Benchmark CAD ships: KCS (Fn=0.260), DTC (Fn=0.218)
-    for bname, key, fn_val, L_c, B_c, T_c, S_c, ct_efd in [
-        ("kcs", "kcs", 0.260, 7.2786, 1.0190, 0.3418, 9.4379, 3.557),
-        ("dtc", "dtc", 0.218, 5.976, 0.859, 0.244, 6.243, 3.661),
-    ]:
-        bk, _ = load_reference_brick(BRICKS_DIR, bname)
-        U = fn_val * math.sqrt(G * L_c)
-        rw, rp, fz, my, ms, gdims = eval_case(bk, L_c, B_c, T_c, U, pivot=(0.5 * L_c, 0.0, 0.0))
-        q_s = 0.5 * RHO_FW * U * U * S_c
-        cw_rw, cw_rp = rw / q_s * 1e3, rp / q_s * 1e3
-        cf_e3 = ittc57_cf(U * L_c / NU_FW) * 1e3
-        print(f"  [{bname.upper():4s} CAD] Fn={fn_val:.3f} {gdims}: Cw_Rw={cw_rw:.3f} Cw_Rp={cw_rp:.3f} | Ct_Rp={cw_rp+cf_e3:.3f} vs EFD {ct_efd:.3f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
-        results[bname] = {"Fn": fn_val, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Cf_ittc57_e3": cf_e3, "Ct_Rp_e3": cw_rp + cf_e3, "Ct_efd_e3": ct_efd, "Fz_N": fz, "ms": ms}
-
-    return results
 
 
 # =============================================================================
@@ -960,12 +642,12 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="hydro", help="comma-separated suites to run (active: hydro,hullwave; archived opt-in: kochin,rankine,wave_ib)")
+    ap.add_argument("--only", default="hydro", help="comma-separated suites to run (hydro, hullwave)")
     ap.add_argument("--backend", choices=["c", "metal"], default="c")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
-    VALID_SUITES = {"hydro", "kochin", "rankine", "wave_ib", "hullwave"}
+    VALID_SUITES = {"hydro", "hullwave"}
     suites = [s.strip() for s in args.only.split(",") if s.strip()]
     unknown = [s for s in suites if s not in VALID_SUITES]
     if unknown:
@@ -975,17 +657,10 @@ def main() -> int:
     work_dir = user_work_dir("lit_suite")
     os.makedirs(work_dir, exist_ok=True)
     kcache = KernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
-    rcache = RankineKernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
 
     out = {"backend": args.backend, "suites": {}}
     if "hydro" in suites:
         out["suites"]["hydro"] = run_hydro_suite(kcache, args.backend)
-    if "kochin" in suites:
-        out["suites"]["kochin"] = run_kochin_suite(kcache, args.backend)
-    if "rankine" in suites:
-        out["suites"]["rankine"] = run_rankine_suite(rcache, args.backend)
-    if "wave_ib" in suites:
-        out["suites"]["wave_ib"] = run_wave_ib_suite(lam_bin, work_dir, args.backend)
     if "hullwave" in suites:
         out["suites"]["hullwave"] = run_hullwave_suite(lam_bin, work_dir)
 

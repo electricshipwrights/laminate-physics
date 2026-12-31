@@ -70,28 +70,8 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, check_tank_size, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
-from run_validation import KernelCache, eval_kochin_rw, rel_err, require
+from run_validation import KernelCache, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
-from validate_rankine_m2 import (
-    KernelCache as RankineKernelCache,
-    build_catamaran_fs_grid,
-    build_dawson_rows_via_kernel,
-    build_monohull_fs_grid,
-    build_offset_hull_panels,
-    build_waterline_segs,
-    pack_dawson,
-    pack_fs_panel,
-    pack_grad_st,
-    pack_rankine_panel,
-    pack_wl_seg,
-)
-from validate_wave_ib import (
-    build_wave_ib_grid,
-    pack_wave_ib_forces_input,
-    parse_fault,
-    read_f64,
-    write_f64,
-)
 
 LIT_PATH = os.path.join(ROOT, "validation", "literature", "hummingbird_openfoam.json")
 MESH_PATH = os.path.join(ROOT, "validation", "meshes", "hummingbird_catamaran.json")
@@ -113,15 +93,6 @@ def load_hb_bounds() -> dict:
         return json.load(f).get("hummingbird_openfoam_bounds", {})
 
 
-def _pack_rankine_prefix(body: list, gs: list, fs: list, daw: list, wl: list) -> list[float]:
-    return (
-        [x for p in body for x in pack_rankine_panel(p)]
-        + [x for g0 in gs for x in pack_grad_st(g0)]
-        + [x for f in fs for x in pack_fs_panel(f)]
-        + [x for d in daw for x in pack_dawson(d)]
-        + [x for s in wl for x in pack_wl_seg(s)]
-        + [float(i) for i in range(len(body) + len(fs))]
-    )
 
 
 def _two_level_brick_arrays(bk: dict, pose: tuple, pack_dims, pack_geom, pack_pose) -> list[np.ndarray]:
@@ -230,159 +201,8 @@ def run_hydro(cache: KernelCache, hb: dict, bounds: dict, backend: str) -> tuple
     }, failures
 
 
-# =============================================================================
-# HB-2: Kochin Wave Resistance (`lam_kochin/kochin.lay`)
-# =============================================================================
-
-def run_kochin(cache: KernelCache, hb: dict, bounds: dict, backend: str) -> tuple[dict, list[str]]:
-    print("\n=== HB-2: Hummingbird Catamaran Wave Resistance (`lam_kochin`, U = 6.0 m/s, Fn = 0.818) ===")
-    with open(MESH_PATH, encoding="utf-8") as f:
-        mesh_doc = json.load(f)
-
-    U = 6.0
-    rho = float(mesh_doc["density"])
-    nu = float(mesh_doc["kinematic_viscosity"])
-    g = float(mesh_doc["gravity"])
-    l_wl = float(hb["Lwl_m"])
-    s_boat = float(hb["S_boat_m2"])
-    of_fixed = hb["calm_water_openfoam"]["bare_hull_fixed"][0]  # w6_m2
-    of_free = hb["calm_water_openfoam"]["bare_hull_free_2dof"][2]  # w6_fwd_T400
-
-    rw_mono = eval_kochin_rw(cache, mesh_doc["configs"]["mono"], U, rho, g, tr_mode="auto", backends=[backend])[backend]
-    rw_cat = eval_kochin_rw(cache, mesh_doc["configs"]["cat"], U, rho, g, tr_mode="auto", backends=[backend])[backend]
-    tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
-
-    re_l = U * l_wl / nu
-    cf = ittc57_cf(re_l)
-    q_s = 0.5 * rho * U * U * s_boat
-    rf = cf * q_s
-    rt_est = rw_cat + rf
-    cw_e3 = rw_cat / q_s * 1e3
-    ct_e3 = rt_est / q_s * 1e3
-
-    rel_rt = (rt_est - of_fixed["Fx_total_N"]) / of_fixed["Fx_total_N"]
-    rel_rw = (rw_cat - of_fixed["Fx_pressure_N"]) / of_fixed["Fx_pressure_N"]
-
-    b = bounds.get("kochin", {})
-    rw_min = float(b.get("rw_cat_min_N", 10.0))
-    rw_max = float(b.get("rw_cat_max_N", 300.0))
-    tau_min = float(b.get("tau_min", 0.7))
-    tau_max = float(b.get("tau_max", 1.5))
-
-    failures = []
-    ok = (rw_min <= rw_cat <= rw_max) and (tau_min <= tau <= tau_max)
-    if not ok:
-        failures.append(f"HB-2 kochin: Rw_cat={rw_cat:.2f} N (bounds [{rw_min},{rw_max}]), tau={tau:.3f}")
-
-    print(
-        f"  [{'PASS' if ok else 'FAIL'}] Rw_mono={rw_mono:.2f} N | Rw_cat={rw_cat:.2f} N (tau={tau:.3f}, Cw={cw_e3:.3f}e-3)"
-    )
-    print(
-        f"         Rf(ITTC57)={rf:.2f} N (OF viscous {of_fixed['Fx_viscous_N']:.2f} N) | "
-        f"Rw_cat vs OF pressure {of_fixed['Fx_pressure_N']:.2f} N ({rel_rw:+.1%})"
-    )
-    print(
-        f"         Rt_est(Rw+Rf)={rt_est:.2f} N (CT={ct_e3:.3f}e-3) vs OF w6_m2 {of_fixed['Fx_total_N']:.2f} N ({rel_rt:+.1%}) / "
-        f"OF free w6_fwd_T400 {of_free['Fx_total_N']:.2f} N"
-    )
-    return {
-        "Rw_mono_N": rw_mono,
-        "Rw_cat_N": rw_cat,
-        "tau": tau,
-        "Rf_ittc57_N": rf,
-        "Rt_est_N": rt_est,
-        "Cw_e3": cw_e3,
-        "CT_est_e3": ct_e3,
-        "of_w6_m2_Fx_total_N": of_fixed["Fx_total_N"],
-        "of_w6_m2_Fx_pressure_N": of_fixed["Fx_pressure_N"],
-        "rel_rt_vs_of_w6_m2": rel_rt,
-        "rel_rw_vs_of_pressure": rel_rw,
-    }, failures
 
 
-# =============================================================================
-# HB-3: Free-Surface Rankine BEM (`lam_rankine/rankine.lay`)
-# =============================================================================
-
-def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str) -> tuple[dict, list[str]]:
-    print("\n=== HB-3: Hummingbird Catamaran Free-Surface Rankine BEM (`lam_rankine`, U = 6.0 m/s) ===")
-    st = hb["stations_m"]
-    lv = hb["levels_m"]
-    grid = hb["half_breadths_m"]
-    L = float(hb["L_m"])
-    B = float(hb["B_demihull_wl_m"])
-    spacing = float(hb["spacing_m"])
-    l_wl = float(hb["Lwl_m"])
-    s_boat = float(hb["S_boat_m2"])
-    rho = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
-    nu_visc = float(hb["provenance"]["fluid"]["water_nu_m2_s"])
-    g = float(hb["provenance"]["fluid"]["gravity_m_s2"])
-    U = 6.0
-    of_fixed = hb["calm_water_openfoam"]["bare_hull_fixed"][0]
-    of_fz_dyn = of_fixed["Fz_total_N"] - float(hb["particulars"]["buoyancy_design_N"])
-
-    nu, nv, nx, ny = 24, 8, 48, 8
-
-    # Monohull reference
-    body_m, gs_m, wlx_m, wlyo_m, _ = build_offset_hull_panels(st, lv, grid, nu, nv, y_offset=0.0, full_demihull=False)
-    fs_m, blk_m = build_monohull_fs_grid(wlx_m, wlyo_m, L, 0.5 * B, nx, ny)
-    wl_m = build_waterline_segs(body_m, fs_m, nu, nv, y_sym=True, full_demihull=False)
-    daw_m = build_dawson_rows_via_kernel(cache, blk_m, U, g, backend="c")
-    nb_m, nf_m, nw_m = len(body_m), len(fs_m), len(wl_m)
-    vals_m = _pack_rankine_prefix(body_m, gs_m, fs_m, daw_m, wl_m) + [U, rho, g, 0.0, 0.5 * L, 1.0]
-    out_m, flt_m, _ = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m}, backend=backend)
-    require(flt_m == 0, f"HB-3 Rankine monohull fault=0x{flt_m:x}")
-    rw_mono, fz_mono = out_m[0], out_m[1]
-
-    # Catamaran (one full demihull at y = S/2 with ySym = True -> full boat forces!)
-    body_c, gs_c, wlx_c, wlyo_c, wlyi_c = build_offset_hull_panels(st, lv, grid, nu, nv, y_offset=0.5 * spacing, full_demihull=True)
-    fs_c, blk_c = build_catamaran_fs_grid(wlx_c, wlyi_c, wlyo_c, L, 0.5 * B, spacing, nx, ny)
-    wl_c = build_waterline_segs(body_c, fs_c, nu, nv, y_sym=True, full_demihull=True)
-    daw_c = build_dawson_rows_via_kernel(cache, blk_c, U, g, backend="c")
-    nb_c, nf_c, nw_c = len(body_c), len(fs_c), len(wl_c)
-    vals_c = _pack_rankine_prefix(body_c, gs_c, fs_c, daw_c, wl_c) + [U, rho, g, 0.0, 0.5 * L, 1.0]
-    out_c, flt_c, dt_ms = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c}, backend=backend)
-    require(flt_c == 0, f"HB-3 Rankine catamaran fault=0x{flt_c:x}")
-    rw_cat, fz_cat, my_cat = out_c[0], out_c[1], out_c[2]
-    tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
-
-    q_s = 0.5 * rho * U * U * s_boat
-    rf = ittc57_cf(U * l_wl / nu_visc) * q_s
-    rt_est = rw_cat + rf
-    rel_rt = (rt_est - of_fixed["Fx_total_N"]) / of_fixed["Fx_total_N"]
-    rel_rw = (rw_cat - of_fixed["Fx_pressure_N"]) / of_fixed["Fx_pressure_N"]
-
-    b = bounds.get("rankine", {})
-    rw_min = float(b.get("rw_cat_min_N", 10.0))
-    rw_max = float(b.get("rw_cat_max_N", 350.0))
-    ok = (rw_min <= rw_cat <= rw_max) and (fz_cat < 0.0)
-    failures = []
-    if not ok:
-        failures.append(f"HB-3 rankine: Rw_cat={rw_cat:.2f} N, Fz_dyn={fz_cat:.1f} N")
-
-    print(
-        f"  [{'PASS' if ok else 'FAIL'}] M={nb_c+nf_c} (NB={nb_c}, NF={nf_c}, {dt_ms:.0f} ms): "
-        f"Rw_mono={rw_mono:.2f} N | Rw_cat={rw_cat:.2f} N (tau={tau:.3f})"
-    )
-    print(
-        f"         Rw_cat vs OF pressure {of_fixed['Fx_pressure_N']:.2f} N ({rel_rw:+.1%}) | "
-        f"Rt_est(Rw+Rf)={rt_est:.2f} N vs OF {of_fixed['Fx_total_N']:.2f} N ({rel_rt:+.1%})"
-    )
-    print(
-        f"         Fz_dyn={fz_cat:+.1f} N (OF w6_m2 Fz_dyn={of_fz_dyn:+.1f} N) | My={my_cat:+.1f} Nm"
-    )
-    return {
-        "Rw_mono_N": rw_mono,
-        "Rw_cat_N": rw_cat,
-        "tau": tau,
-        "Fz_dyn_N": fz_cat,
-        "My_Nm": my_cat,
-        "Rf_ittc57_N": rf,
-        "Rt_est_N": rt_est,
-        "rel_rt_vs_of_w6_m2": rel_rt,
-        "rel_rw_vs_of_pressure": rel_rw,
-        "of_w6_m2_Fz_dyn_N": of_fz_dyn,
-    }, failures
 
 
 # =============================================================================
@@ -536,123 +356,6 @@ def run_hullwave(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[d
     }, failures
 
 
-# =============================================================================
-# HB-4: 3D Cut-Cell SDF Wave Solver (`lam_wave_ib/wave_ib.lay`)
-# =============================================================================
-
-def run_wave_ib(lam_bin: str, work_dir: str, hb: dict, bounds: dict, backend: str) -> tuple[dict, list[str]]:
-    print("\n=== HB-4: Hummingbird 3D Cut-Cell SDF Wave Solver (`lam_wave_ib`, U = 6.0 m/s) ===")
-    brick_base = os.path.join(BRICKS_DIR, "hummingbird")
-    if not os.path.exists(brick_base + ".json"):
-        raise RuntimeError(
-            f"Missing baked brick {brick_base}.json — run `python3 scripts/bake_reference_bricks.py --only hummingbird`"
-        )
-    brick = read_two_level_brick_laminate(brick_base)
-
-    L = float(hb["L_m"])
-    B = float(hb["B_demihull_wl_m"])
-    T = float(hb["T_m"])
-    spacing = float(hb["spacing_m"])
-    demi_off = 0.5 * spacing
-    l_wl = float(hb["Lwl_m"])
-    s_boat = float(hb["S_boat_m2"])
-    rho = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
-    nu_visc = float(hb["provenance"]["fluid"]["water_nu_m2_s"])
-    g = float(hb["provenance"]["fluid"]["gravity_m_s2"])
-    U = 6.0
-    of_fixed = hb["calm_water_openfoam"]["bare_hull_fixed"][0]
-    of_fz_dyn = of_fixed["Fz_total_N"] - float(hb["particulars"]["buoyancy_design_N"])
-
-    kdir = os.path.join(work_dir, "wave_ib_forces_f64")
-    compile_kernel(
-        lam_bin,
-        os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
-        "wave_ib_forces_f64",
-        kdir,
-        dims="",
-        io_dtype="f64",
-        allow_cli_dims=True,
-        build_metal=(backend == "metal"),
-    )
-    bin_path = os.path.join(kdir, "bench_metal" if backend == "metal" else "bench_c")
-
-    # Hummingbird brick has x = 0 at stem -> pivot = (0.5 * L, 0, 0) centers hull at [-L/2, +L/2]
-    pivot = (0.5 * L, 0.0, 0.0)
-    flow = dict(
-        uInf=U, g=g, rho=rho, symFactor=2.0,
-        epsScale=0.55, aMin=1e-5, diagReg=0.0,
-        bicgTol=1e-6, bicgMaxIt=2000,
-    )
-
-    def eval_one(d_off: float):
-        # At Fn=0.818, lambda = 23.1 m = 4.2*L; dx_core=0.060*L still resolves > 70 cells/lambda
-        # while pure 4-pt upwind Dawson (dawson_blend=0.0) keeps BiCGSTAB convergent on both mono and cat.
-        grid = build_wave_ib_grid(
-            L, B, T, U, g=g, demi_off=d_off,
-            dx_core=0.060 * L, dy_core=0.022 * L, dz_core=0.016 * L,
-            dawson_blend=0.0,
-        )
-        vals, dims = pack_wave_ib_forces_input(grid, flow, brick, demi_off=d_off, pivot=pivot)
-        in_b = os.path.join(kdir, "in.bin")
-        out_b = os.path.join(kdir, "out.bin")
-        write_f64(in_b, vals)
-        cmd = [bin_path, in_b, out_b, "1"] + [f"{k}={v}" for k, v in dims.items()]
-        t0 = time.perf_counter()
-        res = subprocess.run(cmd, check=True, capture_output=True, text=True)
-        ms = (time.perf_counter() - t0) * 1000.0
-        flt = parse_fault(res.stdout, res.stderr, "wave_ib_forces_f64")
-        out = read_f64(out_b)
-        return out[0], out[1], out[2], out[3], flt, ms, grid["dims"]
-
-    rw_m, rp_m, fz_m, my_m, flt_m, ms_m, dims_m = eval_one(0.0)
-    require(flt_m == 0, f"HB-4 wave_ib mono fault=0x{flt_m:x}")
-    rw_c, rp_c, fz_c, my_c, flt_c, ms_c, dims_c = eval_one(demi_off)
-    require(flt_c == 0, f"HB-4 wave_ib cat fault=0x{flt_c:x}")
-
-    tau_w = rw_c / (2.0 * rw_m) if rw_m > 1e-12 else 0.0
-    tau_p = rp_c / (2.0 * rp_m) if abs(rp_m) > 1e-12 else 0.0
-    q_s = 0.5 * rho * U * U * s_boat
-    rf = ittc57_cf(U * l_wl / nu_visc) * q_s
-    rt_rp = rp_c + rf
-    rel_rp = (rp_c - of_fixed["Fx_pressure_N"]) / of_fixed["Fx_pressure_N"]
-    rel_rt = (rt_rp - of_fixed["Fx_total_N"]) / of_fixed["Fx_total_N"]
-
-    b = bounds.get("wave_ib", {})
-    rp_min = float(b.get("rp_cat_min_N", 10.0))
-    rp_max = float(b.get("rp_cat_max_N", 400.0))
-    ok = (rp_min <= rp_c <= rp_max) and (rw_c > 0.0) and all(math.isfinite(v) for v in (rw_c, rp_c, fz_c, my_c))
-    failures = []
-    if not ok:
-        failures.append(f"HB-4 wave_ib: R_W={rw_c:.2f} N, R_p={rp_c:.2f} N, Fz={fz_c:.1f} N")
-
-    print(
-        f"  [{'PASS' if ok else 'FAIL'}] mono grid={dims_m} ({ms_m:.0f} ms): R_W={rw_m:.2f} N, R_p={rp_m:.2f} N"
-    )
-    print(
-        f"         cat  grid={dims_c} ({ms_c:.0f} ms): R_W={rw_c:.2f} N (tau_W={tau_w:.3f}), "
-        f"R_p={rp_c:.2f} N (tau_p={tau_p:.3f})"
-    )
-    print(
-        f"         R_p vs OF pressure {of_fixed['Fx_pressure_N']:.2f} N ({rel_rp:+.1%}) | "
-        f"R_p+Rf={rt_rp:.2f} N vs OF {of_fixed['Fx_total_N']:.2f} N ({rel_rt:+.1%})"
-    )
-    print(
-        f"         Fz_dyn={fz_c:+.1f} N (OF w6_m2 Fz_dyn={of_fz_dyn:+.1f} N) | My={my_c:+.1f} Nm"
-    )
-    return {
-        "Rw_mono_N": rw_m,
-        "Rp_mono_N": rp_m,
-        "Rw_cat_N": rw_c,
-        "Rp_cat_N": rp_c,
-        "tau_W": tau_w,
-        "tau_p": tau_p,
-        "Fz_dyn_N": fz_c,
-        "My_Nm": my_c,
-        "Rf_ittc57_N": rf,
-        "Rt_est_N": rt_rp,
-        "rel_rp_vs_of_pressure": rel_rp,
-        "rel_rt_vs_of_w6_m2": rel_rt,
-    }, failures
 
 
 # =============================================================================
@@ -801,222 +504,6 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     return results, failures
 
 
-# =============================================================================
-# HB-6: Calm-Water 2-DOF Free Heave & Pitch Trim (`lam_rankine` & `lam_wave_ib` <-> `lam_hydro`)
-# =============================================================================
-
-def run_trim2dof(
-    hcache: KernelCache,
-    rcache: RankineKernelCache,
-    lam_bin: str,
-    work_dir: str,
-    hb: dict,
-    bounds: dict,
-    backend: str,
-) -> tuple[dict, list[str]]:
-    print("\n=== HB-6: Hummingbird Calm-Water 2-DOF Free Heave & Pitch Trim (U = 6.0 m/s) ===")
-    st = hb["stations_m"]
-    lv = hb["levels_m"]
-    grid = hb["half_breadths_m"]
-    L = float(hb["L_m"])
-    B = float(hb["B_demihull_wl_m"])
-    T = float(hb["T_m"])
-    spacing = float(hb["spacing_m"])
-    demi_off = 0.5 * spacing
-    rho = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
-    g = float(hb["provenance"]["fluid"]["gravity_m_s2"])
-    U = 6.0
-    p = hb["particulars"]
-    lcb_ref = float(p["LCB_m"])
-    vcg = float(p["VCG_m"])
-    cases = hb["calm_water_openfoam"]["bare_hull_free_2dof"]
-
-    import gen_lam_hydro as h_ref
-
-    hb_tris = h_ref.offset_table_to_closed_tris(st, lv, grid, z_cap=None)
-    hb_tris_flat = h_ref.flatten_tris(hb_tris)
-    id_pose = h_ref.flatten_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
-    out_h, flt_h = hcache.run("lam_hydro/hydrostatics.lay", "hydro_mesh_eval", hb_tris_flat + id_pose, dims={"NT": len(hb_tris)}, backend=backend)
-    require(flt_h == 0, f"HB-6 static hydrostatics fault=0x{flt_h:x}")
-    vol_demi_h, xcb_h = float(out_h[0]), float(out_h[1])
-
-    def _thrust_moment_full(c: dict) -> float:
-        # OpenFOAM dynamicMeshDict: thrust at pod z = -0.40 m, rudder drag at z = -0.15 m
-        return float(c["thrust_full_N"]) * (vcg - (-0.40)) - float(c["rudder_drag_full_N"]) * (vcg - (-0.15))
-
-    def _solve_hydro_2dof(lcg: float, fz_dyn_full: float, my_dyn_full: float, m_ext_full: float) -> tuple[float, float]:
-        target_vol_demi = vol_demi_h - (0.5 * fz_dyn_full) / (rho * g)
-        lcg_h = lcg + (xcb_h - lcb_ref)
-        my_ext_vol = 0.5 * (my_dyn_full + m_ext_full) / (rho * g)
-        pose0 = h_ref.flatten_pose((lcg_h, 0.0, vcg), (lcg_h, 0.0, vcg), (1.0, 0.0, 0.0, 0.0))
-        eq_h, flt_eq = hcache.run(
-            "lam_hydro/hydrostatics.lay",
-            "hydro_mesh_eq_2dof",
-            hb_tris_flat + pose0 + [target_vol_demi, my_ext_vol],
-            dims={"NT": len(hb_tris)},
-            backend=backend,
-        )
-        require(flt_eq == 0, f"HB-6 hydro_mesh_eq_2dof fault=0x{flt_eq:x}")
-        # cg.z changed by dz = eq_h[2] - vcg (+up -> sink +down = -dz)
-        dz = float(eq_h[2]) - vcg
-        qw, qx, qy, qz = eq_h[6:10]
-        theta = math.asin(max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx))))
-        return -dz, theta  # (sink +down [m], trim +bow-up [rad]; quatPitchY has +theta = bow-up)
-
-    b = bounds.get("trim2dof", {})
-    rk_tol = float(b.get("rankine_pitch_err_deg_max", 0.50))
-    wib_tol = float(b.get("wave_ib_pitch_err_deg_max", 0.50))
-    failures: list[str] = []
-
-    # 6a. lam_rankine + lam_hydro coupled 2-DOF across all 3 bare-hull free cases
-    nu, nv, nx, ny = 24, 8, 48, 8
-    body_c, gs_c, wlx_c, wlyo_c, wlyi_c = build_offset_hull_panels(st, lv, grid, nu, nv, y_offset=demi_off, full_demihull=True)
-    fs_c, blk_c = build_catamaran_fs_grid(wlx_c, wlyi_c, wlyo_c, L, 0.5 * B, spacing, nx, ny)
-    wl_c = build_waterline_segs(body_c, fs_c, nu, nv, y_sym=True, full_demihull=True)
-    daw_c = build_dawson_rows_via_kernel(rcache, blk_c, U, g, backend="c")
-    nb_c, nf_c, nw_c = len(body_c), len(fs_c), len(wl_c)
-    rk_prefix = _pack_rankine_prefix(body_c, gs_c, fs_c, daw_c, wl_c)
-
-    rk_results = {}
-    print("  [HB-6a] lam_rankine + lam_hydro coupled 2-DOF:")
-    t0_rk = time.perf_counter()
-    for c in cases:
-        lcg = float(c["lcg_m"])
-        m_ext = _thrust_moment_full(c)
-        t_c = time.perf_counter()
-        out_r, flt_r, _ = rcache.run(
-            "archive/lam_rankine/rankine.lay",
-            "r4_rankine_fs_loads",
-            rk_prefix + [U, rho, g, 0.0, lcg, 1.0],
-            {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c},
-            backend=backend,
-        )
-        require(flt_r == 0, f"HB-6a Rankine {c['case']} fault=0x{flt_r:x}")
-        fz_dyn, my_dyn = float(out_r[1]), float(out_r[2])
-        sink_m, trim_rad = _solve_hydro_2dof(lcg, fz_dyn, my_dyn, m_ext)
-        solve_s_c = time.perf_counter() - t_c
-        heave_mm = -sink_m * 1000.0
-        pitch_deg = math.degrees(trim_rad)
-        p_err = pitch_deg - float(c["pitch_deg"])
-        ok = abs(p_err) <= rk_tol
-        if not ok:
-            failures.append(f"HB-6a rankine {c['case']}: pitch={pitch_deg:+.2f} deg vs OF {c['pitch_deg']:+.2f} deg (err={p_err:+.2f} > {rk_tol:.2f})")
-        rk_results[c["case"]] = {
-            "lcg_m": lcg,
-            "heave_mm": heave_mm,
-            "pitch_deg": pitch_deg,
-            "of_heave_mm": float(c["heave_mm"]),
-            "of_pitch_deg": float(c["pitch_deg"]),
-            "pitch_err_deg": p_err,
-            "solve_s": solve_s_c,
-        }
-        print(
-            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:12s} (LCG={lcg:.4f} m, {solve_s_c*1e3:5.0f} ms): "
-            f"pitch={pitch_deg:+5.2f} deg (OF {c['pitch_deg']:+5.2f}, err={p_err:+.2f} deg) | "
-            f"heave={heave_mm:+6.2f} mm (OF {c['heave_mm']:+6.2f} mm)"
-        )
-    rk_total_s = time.perf_counter() - t0_rk
-
-    # 6b. lam_wave_ib <-> lam_hydro iterative coupled 2-DOF on w6_free & w6_lcg2589 (reusing level solve)
-    brick_base = os.path.join(BRICKS_DIR, "hummingbird")
-    if not os.path.exists(brick_base + ".json"):
-        raise RuntimeError(f"Missing baked brick {brick_base}.json")
-    brick = read_two_level_brick_laminate(brick_base)
-
-    kdir = os.path.join(work_dir, "wave_ib_forces_f64")
-    bin_path = os.path.join(kdir, "bench_metal" if backend == "metal" else "bench_c")
-    if not os.path.isfile(bin_path):
-        compile_kernel(
-            lam_bin,
-            os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
-            "wave_ib_forces_f64",
-            kdir,
-            dims="",
-            io_dtype="f64",
-            allow_cli_dims=True,
-            build_metal=(backend == "metal"),
-        )
-    grid_w = build_wave_ib_grid(
-        L, B, T, U, g=g, demi_off=demi_off,
-        dx_core=0.060 * L, dy_core=0.022 * L, dz_core=0.016 * L,
-        dawson_blend=0.0,
-    )
-    flow_w = dict(uInf=U, g=g, rho=rho, symFactor=2.0, epsScale=0.55, aMin=1e-5, diagReg=0.0, bicgTol=1e-5, bicgMaxIt=1500)
-
-    def _eval_wib(lcg: float, sink_m: float, trim_rad: float) -> tuple[float, float, float, float]:
-        vals_f, dims_f = pack_wave_ib_forces_input(
-            grid_w, flow_w, brick, demi_off=demi_off,
-            pivot=(lcg, 0.0, 0.0), cg=(lcg - 0.5 * L, 0.0, -sink_m), trim_rad=trim_rad,
-        )
-        in_f, out_f = os.path.join(kdir, "in_eq.bin"), os.path.join(kdir, "out_eq.bin")
-        write_f64(in_f, vals_f)
-        res_f = subprocess.run([bin_path, in_f, out_f, "1"] + [f"{k}={v}" for k, v in dims_f.items()], check=True, capture_output=True, text=True)
-        flt_f = parse_fault(res_f.stdout, res_f.stderr, "wave_ib_forces_f64")
-        require(flt_f == 0, f"HB-6b wave_ib fault=0x{flt_f:x}")
-        rw, rp, fz_w, my_w = read_f64(out_f)
-        return rw, rp, fz_w, my_w
-
-    # One shared level-attitude solve at x0 = LCB_ref, then shift My to any LCG for iteration 1
-    t0_wib = time.perf_counter()
-    _, rp0, fz0, my0_lcb = _eval_wib(lcb_ref, 0.0, 0.0)
-    wib_results = {}
-    print("  [HB-6b] lam_wave_ib <-> lam_hydro nonlinear coupled 2-DOF (attitude-updated SDF brick):")
-    for c, n_iters in ((cases[0], 3), (cases[1], 2), (cases[2], 2)):
-        lcg = float(c["lcg_m"])
-        m_ext = _thrust_moment_full(c)
-        t_c = time.perf_counter()
-        # Iteration 1 from shared level solve: M_y(lcg) = M_y(lcb_ref) + F_z * (lcg - lcb_ref)
-        my_w = my0_lcb + fz0 * (lcg - lcb_ref)
-        fz_w, rp_w = fz0, rp0
-        sink_cur, trim_cur = _solve_hydro_2dof(lcg, fz_w, my_w, m_ext)
-        for _ in range(1, n_iters):
-            # Apply 0.75 relaxation for stability on final attitude
-            _, rp_w, fz_w, my_w = _eval_wib(lcg, sink_cur, trim_cur)
-            sink_new, trim_new = _solve_hydro_2dof(lcg, fz_w, my_w, m_ext)
-            sink_cur = 0.75 * sink_new + 0.25 * sink_cur
-            trim_cur = 0.75 * trim_new + 0.25 * trim_cur
-        solve_s_c = time.perf_counter() - t_c
-        heave_mm = -sink_cur * 1000.0
-        pitch_deg = math.degrees(trim_cur)
-        p_err = pitch_deg - float(c["pitch_deg"])
-        ok = abs(p_err) <= wib_tol
-        if not ok:
-            failures.append(f"HB-6b wave_ib {c['case']}: pitch={pitch_deg:+.2f} deg vs OF {c['pitch_deg']:+.2f} deg (err={p_err:+.2f} > {wib_tol:.2f})")
-        wib_results[c["case"]] = {
-            "lcg_m": lcg,
-            "n_iters": n_iters,
-            "Rp_N": rp_w,
-            "Fz_dyn_N": fz_w,
-            "My_dyn_Nm": my_w,
-            "heave_mm": heave_mm,
-            "pitch_deg": pitch_deg,
-            "of_heave_mm": float(c["heave_mm"]),
-            "of_pitch_deg": float(c["pitch_deg"]),
-            "pitch_err_deg": p_err,
-            "solve_s": solve_s_c,
-        }
-        print(
-            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:12s} ({n_iters} it, {solve_s_c:4.1f} s, Rp={rp_w:4.1f} N): "
-            f"pitch={pitch_deg:+5.2f} deg (OF {c['pitch_deg']:+5.2f}, err={p_err:+.2f} deg) | "
-            f"heave={heave_mm:+6.2f} mm (OF {c['heave_mm']:+6.2f} mm)"
-        )
-    wib_total_s = time.perf_counter() - t0_wib
-
-    dp_rk = rk_results["w6_free"]["pitch_deg"] - rk_results["w6_lcg2589"]["pitch_deg"]
-    dp_wib = wib_results["w6_free"]["pitch_deg"] - wib_results["w6_lcg2589"]["pitch_deg"]
-    dp_of = float(cases[0]["pitch_deg"]) - float(cases[1]["pitch_deg"])
-    sens_ok = (dp_rk > 0.6) and (dp_wib > 0.6)
-    if not sens_ok:
-        failures.append(f"HB-6 LCG trim sensitivity too weak: rankine={dp_rk:+.2f}, wave_ib={dp_wib:+.2f} vs OF {dp_of:+.2f} deg")
-    print(f"  [{'PASS' if sens_ok else 'FAIL'}] LCG trim shift (w6_free -> w6_lcg2589): rankine {dp_rk:+.2f} deg, wave_ib {dp_wib:+.2f} deg vs OF {dp_of:+.2f} deg")
-
-    return {
-        "rankine": rk_results,
-        "wave_ib": wib_results,
-        "rankine_total_s": rk_total_s,
-        "wave_ib_total_s": wib_total_s,
-        "lcg_shift_deg": {"rankine": dp_rk, "wave_ib": dp_wib, "openfoam": dp_of},
-    }, failures
 
 
 # =============================================================================
@@ -2291,16 +1778,15 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
+    ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1 (default: c)")
     ap.add_argument(
         "--only",
         default="hydro",
-        help="Comma-separated suites to run: hydro,hullwave,interfoam,seakeeping,parametric,foil_polar (archived opt-in: kochin,rankine,wave_ib,trim2dof)",
+        help="Comma-separated suites to run: hydro,hullwave,interfoam,seakeeping,parametric,foil_polar",
     )
     ap.add_argument("--foil-res", choices=["8mm", "5mm", "3.5mm"], default="8mm", help="HB-9a single-phase SDF grid preset (default: 8mm)")
     ap.add_argument("--foil-z-shift", type=float, default=0.0, help="HB-9a vertical grid origin shift in cells (default: 0.0; e.g. 0.25, 0.50, 0.75)")
     ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,hullwave,interfoam,seakeeping,parametric,foil_polar)")
-    ap.add_argument("--include-archived", action="store_true", help="Also run archived solver suites (kochin,rankine,wave_ib,trim2dof) when using --all or default --only")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
@@ -2309,8 +1795,6 @@ def main() -> int:
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
-    if args.include_archived:
-        only |= {"kochin", "rankine", "wave_ib", "trim2dof"}
     hb = load_hummingbird_data()
     bounds = load_hb_bounds()
     lam_bin = find_lam_bin(ROOT)
@@ -2323,16 +1807,11 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="lam_hb_") as work_dir:
         cache = KernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
-        rcache = RankineKernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
         sk_ctx = None
         runners = [
             ("hydro", lambda: run_hydro(cache, hb, bounds, args.backend)),
-            ("kochin", lambda: run_kochin(cache, hb, bounds, args.backend)),
             ("hullwave", lambda: run_hullwave(lam_bin, work_dir, hb, bounds)),
-            ("rankine", lambda: run_rankine(rcache, hb, bounds, args.backend)),
-            ("wave_ib", lambda: run_wave_ib(lam_bin, work_dir, hb, bounds, args.backend)),
             ("interfoam", lambda: run_interfoam(lam_bin, work_dir, hb, bounds)),
-            ("trim2dof", lambda: run_trim2dof(cache, rcache, lam_bin, work_dir, hb, bounds, args.backend)),
             ("seakeeping", lambda: run_seakeeping(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)),
             ("parametric", lambda: run_parametric(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)),
             ("foil_polar", lambda: run_foil_polar(lam_bin, hb, bounds, foil_res=args.foil_res, z_shift_cells=args.foil_z_shift)),

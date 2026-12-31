@@ -211,11 +211,6 @@ def main():
     ap.add_argument("--poisson", choices=("jacobi", "mg", "mg2", "pcg"), default="jacobi",
                     help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default), sync-free 5-level MG (mg=3 V-cycles, mg2=6 V-cycles), or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
     ap.add_argument(
-        "--write-metal-snapshot",
-        action="store_true",
-        help="Write generated Metal shader snapshot to lam_interfoam/generated_interfoam_pipeline.metal (Jacobi mode only)",
-    )
-    ap.add_argument(
         "--gate-mode",
         choices=("regression", "v1"),
         default="regression",
@@ -292,14 +287,6 @@ def main():
     pipe_c = os.path.join(pipe_dir, "pipe_c")
     pipe_m = os.path.join(pipe_dir, "pipe_metal")
     probe_m = os.path.join(probe_dir, "pipe_metal") if probe_dir else None
-
-    if args.write_metal_snapshot and args.poisson == "jacobi":
-        with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
-            msl = fi.read()
-        saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
-        with open(saved_msl, "w", encoding="utf-8") as fo:
-            fo.write(msl)
-        print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
 
     work_digest = compute_source_digest(
         lam_bin,

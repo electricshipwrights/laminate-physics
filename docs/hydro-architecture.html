@@ -1261,10 +1261,9 @@ lamx --json seakeeping multifidelity wigley.sdf --speed 1.2 --steps 40 \
 
     <div class="grid-2" style="margin-top: 18px;">
       <div>
-        <h3>Verify Build, Coverage, Snapshot &amp; Strict-Perf Gates</h3>
+        <h3>Verify Build, Coverage &amp; Strict-Perf Gates</h3>
         <pre><code>python3 bazel/check_build_sync.py
 python3 bazel/check_verification_coverage.py
-python3 scripts/regen_metal_snapshots.py --check
 lam check -strict-perf -backend c -corpus lam_seakeeping/seakeeping.lay \
           -problems lam_seakeeping/problems.json</code></pre>
       </div>
