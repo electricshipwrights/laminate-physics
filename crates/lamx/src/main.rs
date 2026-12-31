@@ -20,13 +20,14 @@ use lam_cfd::{
     LesSgsModel, LesSolver, SdfFoil3DSpec, SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
-    CoupledSeakeepingConfig, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec,
-    FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig, HULLWAVE_GUIDE_MD,
-    HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver, HullwaveForwardSolver,
-    HullwaveGradSolver, HullwaveTdSolver, PROP_GUIDE_MD, PropEvalConfig, PropOptConfig,
-    PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver, SELF_PROP_GUIDE_MD,
-    SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec, TdObjectiveWeights,
-    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
+    CoupledSeakeepingConfig, CoupledStepFrame, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig,
+    FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig,
+    HULLWAVE_GUIDE_MD, HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver,
+    HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver, JonswapSeaSpec, PROP_GUIDE_MD,
+    PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
+    SELF_PROP_GUIDE_MD, SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
+    TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
+    synthesize_jonswap_td_waves,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HULL_GUIDE_MD, HYDRO_GUIDE_MD, HydroOptConfig,
@@ -755,6 +756,39 @@ enum HullwaveCmd {
         /// Optional quadratic viscous bare-hull roll damping [N*m*s^2/rad^2] (forward coupled solver).
         #[arg(long, default_value_t = 0.0)]
         roll_damp_quad: f64,
+        /// Optional JONSWAP significant wave height `H_s` [m] (activates multi-component irregular sea around `--heading-deg`).
+        #[arg(long)]
+        hs: Option<f64>,
+        /// JONSWAP peak period `T_p` [s] (used with `--hs`).
+        #[arg(long, default_value_t = 1.4)]
+        tp: f64,
+        /// JONSWAP peak enhancement factor `gamma` (used with `--hs`).
+        #[arg(long, default_value_t = 3.3)]
+        gamma: f64,
+        /// Optional Longuet-Higgins `cos^(2s)(theta/2)` directional spreading exponent (e.g. `4.0` for short-crested 3D seas).
+        #[arg(long)]
+        spread_s: Option<f64>,
+        /// Number of JONSWAP wave components (used with `--hs`).
+        #[arg(long, default_value_t = 24)]
+        sea_components: usize,
+        /// Deterministic PRNG seed for JONSWAP synthesis (used with `--hs`).
+        #[arg(long, default_value_t = 42)]
+        sea_seed: u64,
+        /// Optional vertical CG offset `z_cg` [m] (negative = ballasted below waterline for positive GM_T).
+        #[arg(long, allow_hyphen_values = true)]
+        z_cg: Option<f64>,
+        /// Optional minimum transverse tank width [m] (widens the stretched basin and adds lateral sponges).
+        #[arg(long)]
+        tank_width: Option<f64>,
+        /// Free-surface 4th-difference upwind damping factor.
+        #[arg(long, default_value_t = 1.0)]
+        upwind: f64,
+        /// Optional base stem to write a WebGL2 `laminate_6dof_trace_v1` bundle (`<stem>.6dof.json` + `<stem>.waves.bin`).
+        #[arg(long)]
+        trace_out: Option<PathBuf>,
+        /// Capture one trace frame every `N` RK4 steps when `--trace-out` is set.
+        #[arg(long, default_value_t = 2)]
+        frame_every: usize,
         /// Rotate brick/mesh 180 deg about `+z` so canonical `forward = -x` hulls advance along `+x`.
         #[arg(long)]
         yaw180: bool,
@@ -3234,6 +3268,17 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             transom_mode,
             roll_damp_lin,
             roll_damp_quad,
+            hs,
+            tp,
+            gamma,
+            spread_s,
+            sea_components,
+            sea_seed,
+            z_cg,
+            tank_width,
+            upwind,
+            trace_out,
+            frame_every,
             yaw180,
             grad,
             out,
@@ -3280,21 +3325,50 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 }
             }
             let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick_with_offset(
+            let mut tank = TankGridSpec::auto_for_brick_with_offset(
                 &art,
                 cells_per_len,
                 nz,
                 depth,
                 demihull_offset,
             );
-            let rigid = TdRigidSpec {
+            if let Some(min_w) = tank_width {
+                let sponge_y = (0.18 * min_w).clamp(0.8, 1.8);
+                tank.widen_y(min_w, sponge_y);
+            } else if (heading_deg.abs() - 180.0).abs() > 1.0 || spread_s.is_some() {
+                let cur_w = tank.y[tank.y.len() - 1] - tank.y[0];
+                tank.widen_y(cur_w, (0.18 * cur_w).clamp(0.6, 1.4));
+            }
+            let mut rigid = TdRigidSpec {
                 mass_kg: mass.unwrap_or(0.0),
                 omega_moor,
                 dof_mask,
                 demihull_offset,
                 ..TdRigidSpec::default()
             };
-            let waves = if wave_amp > 0.0 {
+            if let Some(zg) = z_cg {
+                rigid.cg0[2] = zg;
+                rigid.pivot[2] = zg;
+            }
+            let waves = if let Some(hs_val) = hs {
+                if !hs_val.is_finite() || hs_val <= 0.0 {
+                    return Err(format!("`--hs` must be positive and finite, got {hs_val}"));
+                }
+                let sea = synthesize_jonswap_td_waves(&JonswapSeaSpec {
+                    hs: hs_val,
+                    tp,
+                    gamma,
+                    beta_deg: heading_deg,
+                    h_depth: tank.h_depth,
+                    k_comp: sea_components.clamp(4, 64),
+                    w_lo_over_wp: 0.72,
+                    w_hi_over_wp: 1.65,
+                    seed: sea_seed,
+                    spread_s,
+                    ..JonswapSeaSpec::default()
+                })?;
+                sea.waves
+            } else if wave_amp > 0.0 {
                 vec![TdWaveSpec {
                     amp_m: wave_amp,
                     wavelength_m: wave_len,
@@ -3349,6 +3423,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             let solver = HullwaveCoupledSolver::new(&rt)?;
             let cpl_cfg = CoupledSeakeepingConfig {
                 speed,
+                upwind,
                 t_fade,
                 dt,
                 steps,
@@ -3359,7 +3434,12 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 yaw180,
                 ..CoupledSeakeepingConfig::default()
             };
-            let (rep, table) = solver.rollout(
+            let fe = frame_every.max(1);
+            let mut trace_frames: Vec<serde_json::Value> = Vec::new();
+            let mut trace_eta_raw: Vec<f32> = Vec::new();
+            let mut trace_grid_meta: Option<(usize, usize, [f64; 2], [f64; 2])> = None;
+            let mut trace_max_abs_eta = 0.0f64;
+            let (rep, table) = solver.rollout_with_frame_observer(
                 &tank,
                 &art,
                 mesh_art.as_ref(),
@@ -3367,7 +3447,123 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 &rigid,
                 &waves,
                 &cpl_cfg,
+                |_| {},
+                |fr: CoupledStepFrame<'_>| {
+                    if trace_out.is_none() || (fr.step % fe != 0 && fr.step + 1 != steps) {
+                        return;
+                    }
+                    let (nx_u, ny_u) = (88usize, 72usize);
+                    let nx_s = fr.x_nodes.len();
+                    let ny_s = fr.y_nodes.len();
+                    let (x_lo, x_hi, y_lo, y_hi) = if yaw180 {
+                        (
+                            -fr.x_nodes[nx_s - 1],
+                            -fr.x_nodes[0],
+                            -fr.y_nodes[ny_s - 1],
+                            -fr.y_nodes[0],
+                        )
+                    } else {
+                        (fr.x_nodes[0], fr.x_nodes[nx_s - 1], fr.y_nodes[0], fr.y_nodes[ny_s - 1])
+                    };
+                    let dx_u = (x_hi - x_lo) / ((nx_u - 1) as f64);
+                    let dy_u = (y_hi - y_lo) / ((ny_u - 1) as f64);
+                    trace_grid_meta = Some((nx_u, ny_u, [x_lo, y_lo], [dx_u, dy_u]));
+                    let sample_src = |xc: f64, yc: f64| -> f32 {
+                        let x_hw = if yaw180 { -xc } else { xc };
+                        let y_hw = if yaw180 { -yc } else { yc };
+                        let ix = fr
+                            .x_nodes
+                            .partition_point(|&v| v <= x_hw)
+                            .saturating_sub(1)
+                            .min(nx_s - 2);
+                        let iy = fr
+                            .y_nodes
+                            .partition_point(|&v| v <= y_hw)
+                            .saturating_sub(1)
+                            .min(ny_s - 2);
+                        let tx = ((x_hw - fr.x_nodes[ix]) / (fr.x_nodes[ix + 1] - fr.x_nodes[ix]).max(1e-12)).clamp(0.0, 1.0);
+                        let ty = ((y_hw - fr.y_nodes[iy]) / (fr.y_nodes[iy + 1] - fr.y_nodes[iy]).max(1e-12)).clamp(0.0, 1.0);
+                        let e00 = fr.eta[ix * ny_s + iy] as f64;
+                        let e10 = fr.eta[(ix + 1) * ny_s + iy] as f64;
+                        let e01 = fr.eta[ix * ny_s + iy + 1] as f64;
+                        let e11 = fr.eta[(ix + 1) * ny_s + iy + 1] as f64;
+                        let v = (e00 * (1.0 - tx) + e10 * tx) * (1.0 - ty)
+                            + (e01 * (1.0 - tx) + e11 * tx) * ty;
+                        v as f32
+                    };
+                    for ix in 0..nx_u {
+                        let xc = x_lo + (ix as f64) * dx_u;
+                        for iy in 0..ny_u {
+                            let yc = y_lo + (iy as f64) * dy_u;
+                            let val = sample_src(xc, yc);
+                            trace_max_abs_eta = trace_max_abs_eta.max((val as f64).abs());
+                            trace_eta_raw.push(val);
+                        }
+                    }
+                    // Map rigid displacement and quaternion from HullWave world (+x bow) to canonical (-x bow) when yaw180=true
+                    let dcg = [fr.x_g[0] - fr.cg0[0], fr.x_g[1] - fr.cg0[1], fr.x_g[2] - fr.cg0[2]];
+                    let (cg_c, q_c, fx_c, fy_c, my_c) = if yaw180 {
+                        // Left-multiply by q_z(180) = (0,0,0,1): (-z, -y, x, w), negate to keep w >= 0
+                        let q = fr.quat;
+                        let qc = [q[3], q[2], -q[1], -q[0]];
+                        let qc = if qc[0] < 0.0 { [-qc[0], -qc[1], -qc[2], -qc[3]] } else { qc };
+                        ([-dcg[0], -dcg[1], dcg[2]], qc, -fr.f_hydro[0], -fr.f_hydro[1], -fr.f_hydro[4])
+                    } else {
+                        (dcg, fr.quat, fr.f_hydro[0], fr.f_hydro[1], fr.f_hydro[4])
+                    };
+                    trace_frames.push(json!({
+                        "step": fr.step,
+                        "t_s": (fr.t_end * 10000.0).round() / 10000.0,
+                        "z_ref": 0.0,
+                        "cg": cg_c,
+                        "pivot": [0.0, 0.0, 0.0],
+                        "quat": q_c,
+                        "demihullOffset": demihull_offset,
+                        "fx_n": fx_c,
+                        "fy_n": fy_c,
+                        "fz_n": fr.f_hydro[2],
+                        "my_nm": my_c,
+                    }));
+                },
             )?;
+            if let Some(stem) = &trace_out {
+                let bin_path = PathBuf::from(format!("{}.waves.bin", stem.display()));
+                let json_path = PathBuf::from(format!("{}.6dof.json", stem.display()));
+                if let Some(parent) = bin_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                }
+                let bytes: Vec<u8> = trace_eta_raw.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(&bin_path, bytes).map_err(|e| e.to_string())?;
+                let (nx_u, ny_u, orig_u, sp_u) = trace_grid_meta.unwrap_or((1, 1, [0.0, 0.0], [1.0, 1.0]));
+                let bin_name = bin_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("trace.waves.bin");
+                let trace_doc = json!({
+                    "format": "laminate_6dof_trace_v1",
+                    "name": format!("HullWave 6-DOF Seakeeping ({})", brick.display()),
+                    "brick": brick.display().to_string(),
+                    "pivot": [0.0, 0.0, 0.0],
+                    "demihullOffset": demihull_offset,
+                    "waveGrid": {
+                        "nx": nx_u,
+                        "ny": ny_u,
+                        "origin": orig_u,
+                        "spacing": sp_u,
+                        "symY": false,
+                        "maxAbsEta": trace_max_abs_eta,
+                        "wavesBin": bin_name,
+                    },
+                    "frames": trace_frames,
+                });
+                std::fs::write(
+                    &json_path,
+                    serde_json::to_string_pretty(&trace_doc).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+            }
             save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 if out.is_some() || csv.is_some() {

@@ -396,6 +396,20 @@ pub struct CoupledStepSnapshot {
     pub foil_force_circ: [f64; 3],
 }
 
+/// Per-step 6-DOF pose and free-surface snapshot passed to [`HullwaveCoupledSolver::rollout_with_frame_observer`].
+#[derive(Clone, Copy, Debug)]
+pub struct CoupledStepFrame<'a> {
+    pub step: usize,
+    pub t_end: f64,
+    pub cg0: [f64; 3],
+    pub x_g: [f64; 3],
+    pub quat: [f64; 4],
+    pub f_hydro: [f64; 6],
+    pub eta: &'a [f32],
+    pub x_nodes: &'a [f64],
+    pub y_nodes: &'a [f64],
+}
+
 /// Solver diagnostics from a forward coupled 6-DOF RK4 seakeeping rollout.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CoupledSeakeepingDiagnostics {
@@ -569,10 +583,32 @@ impl HullwaveCoupledSolver {
         rigid: &TdRigidSpec,
         waves: &[TdWaveSpec],
         cfg: &CoupledSeakeepingConfig,
-        mut on_step: F,
+        on_step: F,
     ) -> Result<(CoupledSeakeepingReport, TableArtifact), String>
     where
         F: FnMut(CoupledStepSnapshot),
+    {
+        self.rollout_with_frame_observer(tank, brick, mesh, foil, rigid, waves, cfg, on_step, |_| {})
+    }
+
+    /// Runs a forward 4-stage RK4 coupled 6-DOF rollout, invoking both `on_step` (force/added-mass
+    /// diagnostics) and `on_frame` (borrowed 6-DOF state + free-surface elevation `eta`) after each step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollout_with_frame_observer<F, G>(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        mesh: Option<&MeshArtifact>,
+        foil: Option<&CoupledVlmFoilSpec>,
+        rigid: &TdRigidSpec,
+        waves: &[TdWaveSpec],
+        cfg: &CoupledSeakeepingConfig,
+        mut on_step: F,
+        mut on_frame: G,
+    ) -> Result<(CoupledSeakeepingReport, TableArtifact), String>
+    where
+        F: FnMut(CoupledStepSnapshot),
+        G: FnMut(CoupledStepFrame<'_>),
     {
         let _pool = AutoreleasePool::new();
         tank.validate()?;
@@ -771,6 +807,17 @@ impl HullwaveCoupledSolver {
                 foil_added_mass: ws.last_foil_a,
                 foil_force_total: ws.last_foil_f,
                 foil_force_circ: ws.last_foil_circ_f,
+            });
+            on_frame(CoupledStepFrame {
+                step,
+                t_end: t1,
+                cg0,
+                x_g: ws.state.x_g,
+                quat: ws.state.q,
+                f_hydro: ws.last_f_hydro,
+                eta: &ws.eta,
+                x_nodes: &tank.x,
+                y_nodes: &tank.y,
             });
             let rpy_deg = quat_to_euler_zyx_deg_unyawed(ws.state.q, cfg.yaw180);
             let f = [ws.last_f_hydro[0], ws.last_f_hydro[1], ws.last_f_hydro[2]];

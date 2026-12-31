@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    112,
+    184,
+    176
+  ],
+  "origin": [
+    -0.08889045007526875,
+    -0.15986299701035023,
+    -0.32783630676567554
+  ],
+  "spacing": [
+    0.0018,
+    0.0018,
+    0.0018
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    14,
+    23,
+    22
+  ],
+  "activeBlocks": 790,
+  "symAxis": -1,
+  "symValue": 0.0,
+  "band": 0.0063,
+  "coarse": {
+    "dims": [
+      56,
+      92,
+      88
+    ],
+    "origin": [
+      -0.08889045007526875,
+      -0.15986299701035023,
+      -0.32783630676567554
+    ],
+    "spacing": [
+      0.0036327272727272727,
+      0.0036197802197802196,
+      0.003620689655172414
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "vp1304_prop_opt",
+    "D_m": 0.25,
+    "blades": 5,
+    "hub_z_m": -0.18,
+    "note": "5-blade VP1304 @grad VLM-optimized marine propeller (D = 0.25 m, pitch + camber opt)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "vp1304_prop_opt.blocks.bin.gz",
+    "pool": "vp1304_prop_opt.pool.bin.gz",
+    "coarse": "vp1304_prop_opt.coarse.bin.gz"
+  }
+}

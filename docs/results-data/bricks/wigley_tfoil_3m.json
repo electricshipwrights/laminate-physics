@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    360,
+    104,
+    152
+  ],
+  "origin": [
+    -1.95,
+    0.0,
+    -0.906851303577423
+  ],
+  "spacing": [
+    0.011,
+    0.011,
+    0.011
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    45,
+    13,
+    19
+  ],
+  "activeBlocks": 674,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.0385,
+  "coarse": {
+    "dims": [
+      180,
+      52,
+      76
+    ],
+    "origin": [
+      -1.95,
+      0.0,
+      -0.906851303577423
+    ],
+    "spacing": [
+      0.02206145251396648,
+      0.022215686274509806,
+      0.022146666666666665
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "wigley_tfoil_3m",
+    "L_m": 3.0,
+    "B_m": 1.35,
+    "T_m": 0.46,
+    "note": "3.0 m Wigley hull fitted with twin struts + submerged 1.35 m main T-foil and 0.90 m aft stabilizer"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "wigley_tfoil_3m.blocks.bin.gz",
+    "pool": "wigley_tfoil_3m.pool.bin.gz",
+    "coarse": "wigley_tfoil_3m.coarse.bin.gz"
+  }
+}

@@ -222,20 +222,34 @@ function renderOnce(override = {}) {
   if (sample) {
     const [r, p, y] = sample.rpyDeg;
     const [cx, cy, cz] = sample.cg;
+    const [px, py, pz] = sample.pivot ?? [0, 0, 0];
+    const dx = cx - px, dy = cy - py, dz = cz - pz;
     const nFrames = state.trace.frames.length;
     if (nFrames > 1) {
-      $('timeReadout').textContent = `t = ${sample.t_s.toFixed(2)} s · frame ${sample.frameIdx + 1}/${nFrames}`;
+      $('timeReadout').textContent = state.activeCase?.readoutKind === 'prop'
+        ? `Visual rev ${(sample.t_s / 1.2).toFixed(2)} · frame ${sample.frameIdx + 1}/${nFrames}`
+        : `t = ${sample.t_s.toFixed(2)} s · frame ${sample.frameIdx + 1}/${nFrames}`;
       $('timeSlider').value = String(sample.t_s);
     } else {
       $('timeReadout').textContent = 'Steady 2-DOF equilibrium';
     }
-    const fStr = sample.fx_n != null
-      ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
-      : '';
-    $('dofReadout').textContent =
-      `Heave ${(cz * 1000 >= 0 ? '+' : '')}${(cz * 1000).toFixed(1)} mm · ` +
-      `Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}° · ` +
-      `Roll ${(r >= 0 ? '+' : '')}${r.toFixed(2)}°${fStr}`;
+    if (state.activeCase?.readoutKind === 'prop') {
+      const shaftDeg = ((r % 360) + 360) % 360;
+      $('dofReadout').textContent =
+        `Shaft ${shaftDeg.toFixed(0)}° · Thrust ${(sample.fx_n ?? 0).toFixed(1)} N · Torque ${(sample.fz_n ?? 0).toFixed(2)} N·m (J = 1.0, 15 rps)`;
+    } else {
+      const fStr = sample.fx_n != null
+        ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
+        : '';
+      const hasHoriz = state.trace.frames.some(f => Math.abs(f.cg[0] - (f.pivot?.[0] ?? 0)) > 1e-3 || Math.abs(f.cg[1] - (f.pivot?.[1] ?? 0)) > 1e-3);
+      const hasYaw = state.trace.frames.some(f => Math.abs(f.rpyDeg[2]) > 0.05);
+      const posStr = hasHoriz
+        ? `Surge ${(dx * 1000 >= 0 ? '+' : '')}${(dx * 1000).toFixed(0)} · Sway ${(dy * 1000 >= 0 ? '+' : '')}${(dy * 1000).toFixed(0)} · Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`
+        : `Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`;
+      const yawStr = hasYaw ? ` · Yaw ${(y >= 0 ? '+' : '')}${y.toFixed(1)}°` : '';
+      $('dofReadout').textContent =
+        `${posStr} · Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}° · Roll ${(r >= 0 ? '+' : '')}${r.toFixed(2)}°${yawStr}${fStr}`;
+    }
   }
 
   $('hudText').textContent =
@@ -275,19 +289,30 @@ function drawTelemetryPlot(activeSample = null) {
   let series;
   if (state.plotSeries === 'translation') {
     const p0 = frames[0].pivot;
+    const hasHoriz = frames.some(f => Math.abs(f.cg[0] - p0[0]) > 1e-3 || Math.abs(f.cg[1] - p0[1]) > 1e-3);
     series = [
       { label: 'Heave (mm)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => (f.cg[2] - p0[2]) * 1000) },
     ];
+    if (hasHoriz) {
+      series.push(
+        { label: 'Surge (mm)', color: dark ? '#38bdf8' : '#0284c7', vals: frames.map(f => (f.cg[0] - p0[0]) * 1000) },
+        { label: 'Sway (mm)', color: dark ? '#34d399' : '#059669', vals: frames.map(f => (f.cg[1] - p0[1]) * 1000) },
+      );
+    }
   } else if (state.plotSeries === 'forces') {
     series = [
       { label: 'Fx (N)', color: dark ? '#38bdf8' : '#0284c7', vals: frames.map(f => f.fx_n ?? 0) },
       { label: 'Fz (N)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => f.fz_n ?? 0) },
     ];
   } else {
+    const hasYaw = frames.some(f => Math.abs(f.rpyDeg[2]) > 0.05);
     series = [
       { label: 'Pitch (°)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => f.rpyDeg[1]) },
       { label: 'Roll (°)', color: dark ? '#38bdf8' : '#0284c7', vals: frames.map(f => f.rpyDeg[0]) },
     ];
+    if (hasYaw) {
+      series.push({ label: 'Yaw (°)', color: dark ? '#34d399' : '#059669', vals: frames.map(f => f.rpyDeg[2]) });
+    }
   }
 
   let vMin = Infinity, vMax = -Infinity;
@@ -391,14 +416,16 @@ function renderCaseDetails(c, brickMeta) {
   // Prominent runtime banner above viewport
   $('runtimeValue').textContent = fmtSolveTime(c.solveWallS);
   const metaParts = [];
-  if (c.simDurationS && c.simDurationS > 0) {
+  if (c.runtimeNote) {
+    metaParts.push(c.runtimeNote);
+  } else if (c.simDurationS && c.simDurationS > 0) {
     const rtRatio = c.solveWallS > 0 ? (c.simDurationS / c.solveWallS) : 0;
     metaParts.push(`${c.simDurationS.toFixed(2)} s simulated`);
     if (rtRatio > 0) metaParts.push(`${rtRatio >= 1 ? rtRatio.toFixed(1) + '× realtime' : (1 / rtRatio).toFixed(1) + '× slower than realtime'}`);
   } else {
     metaParts.push('steady equilibrium');
   }
-  if (c.tankWidthM) metaParts.push(`${c.tankWidthM.toFixed(1)} m wide tank`);
+  if (c.tankWidthM && c.tankWidthM > 0) metaParts.push(`${c.tankWidthM.toFixed(1)} m wide tank`);
   metaParts.push(state.manifest?.backend ?? 'Apple Metal');
   $('runtimeMeta').textContent = metaParts.join(' · ');
 
@@ -513,6 +540,11 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
     state.waveAmpScale = c.defaultWaveScale ?? 1.0;
     $('waveAmpSlider').value = String(state.waveAmpScale);
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
+
+    if (!savedCam) {
+      state.showWater = c.defaultShowWater !== false;
+      $('waterChk').checked = state.showWater;
+    }
 
     state.plotSeries = c.defaultPlotSeries ?? 'forces';
     $('plotSeriesSelect').value = state.plotSeries;

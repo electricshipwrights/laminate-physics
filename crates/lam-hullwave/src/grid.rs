@@ -301,6 +301,34 @@ impl TankGridSpec {
         (self.x.len(), self.y.len(), self.sig.len())
     }
 
+    /// Symmetrically widens the transverse grid `y` to at least `min_width_m` while preserving the
+    /// fine central core spacing and adding lateral sponge relaxation zones for oblique/quartering seas.
+    pub fn widen_y(&mut self, min_width_m: f64, sponge_y: f64) {
+        if self.y.len() < 3 || !min_width_m.is_finite() {
+            return;
+        }
+        let y_mid = 0.5 * (self.y[0] + self.y[self.y.len() - 1]);
+        let cur_half = 0.5 * (self.y[self.y.len() - 1] - self.y[0]);
+        let target_half = 0.5 * min_width_m;
+        if target_half > cur_half + 1.0e-6 {
+            let mid_i = self.y.len() / 2;
+            let dy_core = (self.y[mid_i] - self.y[mid_i - 1]).abs().max(0.03);
+            let y_core_half = (0.35 * cur_half).max(3.0 * dy_core);
+            self.y = stretched_nodes(
+                y_mid - target_half,
+                y_mid + target_half,
+                dy_core,
+                (y_mid - y_core_half, y_mid + y_core_half),
+                1.18,
+            );
+        }
+        if sponge_y.is_finite() && sponge_y > 0.0 {
+            self.sponge_ymin = self.sponge_ymin.max(sponge_y);
+            self.sponge_ymax = self.sponge_ymax.max(sponge_y);
+            self.nu_max = self.nu_max.max(8.0);
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.x.len() < 5 {
             return Err(format!("TankGridSpec requires nx >= 5 (got {})", self.x.len()));

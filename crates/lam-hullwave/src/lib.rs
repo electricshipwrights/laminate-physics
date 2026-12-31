@@ -31,7 +31,7 @@ pub use lam_gen_self_propulsion as self_propulsion_gen;
 
 pub use coupled_forward::{
     CalmMeshHydrostatics, CoupledForcedMotion, CoupledSeakeepingConfig,
-    CoupledSeakeepingDiagnostics, CoupledSeakeepingReport, CoupledStepSnapshot,
+    CoupledSeakeepingDiagnostics, CoupledSeakeepingReport, CoupledStepFrame, CoupledStepSnapshot,
     CoupledVlmFoilSpec, HullwaveCoupledSolver,
 };
 pub use foil_vlm::{

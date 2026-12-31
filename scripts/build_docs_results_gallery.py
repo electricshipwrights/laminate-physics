@@ -3,14 +3,14 @@
 Build the static WebGL2 HullWave, Hydrofoil & CFD results gallery for `docs/results.html`.
 
 Produces 8 real GPU-computed cases with measured wall-clock solve times (`solveWallS`):
-  1. `heavy-seas-foiling`        — Tandem T-Foil Craft in Heavy Oblique JONSWAP Seas (3-DOF, M7 VLM, 8.4 m tank)
-  2. `heavy-seas-hullborne`      — Bare Hull-Borne Craft in Same Heavy Oblique Seas (3-DOF A/B pair, 8.4 m tank)
-  3. `tfoil-interfoam`           — 3-Surface @grad T-Foil Craft + Fuselage (InterFoam VOF CFD, 8.3 m tank)
-  4. `wigley-hullwave`           — Wigley Monohull Kelvin Wake (HullWave steady 2-DOF)
+  1. `heavy-seas-foiling`        — 3.0 m Tandem T-Foil Craft in Heavy Oblique JONSWAP Seas (U=3.0 m/s, Hs=100 mm, 10.0 m tank)
+  2. `heavy-seas-hullborne`      — 3.0 m Bare Hull-Borne Craft in Same Heavy Oblique Seas (3-DOF A/B pair, 10.0 m tank)
+  3. `vp1304-prop-opt`           — VP1304 5-Blade Propeller @grad VLM Optimization & Open-Water Polar (spinning 1.8 mm SDF brick)
+  4. `wigley-hullwave`           — Wigley Monohull Kelvin Wake (HullWave steady 2-DOF, warm Metal solve)
   5. `catamaran-hullwave`        — Wigley Catamaran Tunnel Wake (HullWave steady 2-DOF)
   6. `wigley-vof-towing`         — Wigley Monohull Viscous Towing Tank (Seakeeping VOF, 7.0 m wide tank, 4.0 s)
-  7. `wigley-seakeeping-regular` — Wigley 2-DOF Seakeeping in Regular Head Waves (VOF, 6.6 m wide tank, 9.6 s)
-  8. `wigley-seakeeping-jonswap` — Wigley 2-DOF Seakeeping in 3D Directional JONSWAP Sea (VOF, 6.6 m wide tank, 6.4 s)
+  7. `wigley-seakeeping-regular` — Wigley 2-DOF Seakeeping in Regular Head Waves (VOF, 6.6 m wide tank, 9.5 s)
+  8. `wigley-seakeeping-jonswap` — Wigley 6-DOF Seakeeping in Bow-Quartering 3D JONSWAP Sea (beta=135 deg, 10.0 m wide tank, 6.0 s)
 
 Usage:
   python3 scripts/build_docs_results_gallery.py
@@ -508,38 +508,38 @@ def run_paired_heavy_seas_ab(work: Path, skip_sim: bool) -> dict:
     cache_dir = work / "hw_surface_lib_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     lib = build_metal_surface_lib(find_lam_bin(), str(cache_dir))
-    brick_w = bake_wigley_brick()
-    wig_tris = make_wigley_tris()
+    L_w, B_w, T_w, F_w = 3.0, 0.50, 0.18, 0.25
+    brick_w = bake_wigley_brick(L=L_w, B=B_w, T=T_w, F=F_w, fine_spacing=0.010)
+    wig_tris = make_wigley_tris(L=L_w, B=B_w, T=T_w, F=F_w, nx=48, nz=18)
 
-    L_w, B_w, T_w = 2.0, 0.20, 0.125
-    h2 = 1.20
-    U2 = 2.2  # Fn = 0.50
+    h2 = 1.60
+    U2 = 3.0  # Fn = 0.553
     mass_w = RHO * (L_w * B_w * T_w * 4.0 / 9.0)
-    Ib_w = np.diag([mass_w * (0.35 * B_w) ** 2, mass_w * (0.25 * L_w) ** 2, mass_w * (0.25 * L_w) ** 2])
+    Ib_w = np.diag([mass_w * (0.34 * B_w) ** 2, mass_w * (0.25 * L_w) ** 2, mass_w * (0.25 * L_w) ** 2])
 
-    # 8.4 m wide stretched tank (55 x 41 x 9)
-    x2 = stretched_nodes(-4.2, 3.8, 0.085, core=(-1.3, 1.3), ratio=1.16)
-    y2 = stretched_nodes(-4.2, 4.2, 0.085, core=(-0.7, 0.7), ratio=1.18)
+    # 10.0 m wide stretched tank (54 x 42 x 9)
+    x2 = stretched_nodes(-5.8, 5.2, 0.125, core=(-1.9, 1.9), ratio=1.16)
+    y2 = stretched_nodes(-5.0, 5.0, 0.115, core=(-1.0, 1.0), ratio=1.18)
     sig2 = sigma_nodes_stretched(8, 1.14)
-    nu2 = relaxation_coeff(x2, y2, nu_max=8.0, xmin=1.6, xmax=1.6, ymin=1.2, ymax=1.2)
+    nu2 = relaxation_coeff(x2, y2, nu_max=8.0, xmin=2.2, xmax=2.0, ymin=1.5, ymax=1.5)
 
     foil_main = make_hullwave_foil_panels_f32(
-        chord=0.15, span=0.76, nc=3, ns=8, z0=-0.30, alpha_rad=math.radians(3.5), x_center=0.12,
+        chord=0.24, span=1.35, nc=3, ns=8, z0=-0.44, alpha_rad=math.radians(5.0), x_center=0.18,
     )
     foil_aft = make_hullwave_foil_panels_f32(
-        chord=0.11, span=0.52, nc=2, ns=6, z0=-0.30, alpha_rad=math.radians(1.0), x_center=-0.76,
+        chord=0.17, span=0.90, nc=2, ns=6, z0=-0.44, alpha_rad=math.radians(1.8), x_center=-1.10,
     )
     tandem_panels, tandem_te, tandem_sref = concat_vlm_foils([foil_main, foil_aft])
 
-    hs, tp, beta = 0.075, 1.40, 155.0
+    hs, tp, beta = 0.100, 1.65, 150.0
     sea = irregular_sea.synthesize_jonswap(
         hs=hs, tp=tp, gamma=3.3, beta_deg=beta, h=h2, u_inf=U2,
         k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=37, spread_s=4.0,
     )
-    dt = 0.030
-    n_steps = 200  # 6.0 s simulated
-    save_every = 2  # 100 keyframes (dt_frame = 0.06 s)
-    z_g = -0.060
+    dt = 0.025
+    n_steps = 200  # 5.0 s simulated
+    save_every = 2  # 100 keyframes (dt_frame = 0.05 s)
+    z_g = -0.020
     nx_u, ny_u = 88, 72
 
     results = {

@@ -383,8 +383,8 @@
 
 <header class="page-head">
   <div class="wrap">
-    <h1>Interactive HullWave, hydrofoil &amp; CFD results</h1>
-    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; steady nonlinear potential flow (<code>hullwave</code>), hydrofoil &amp; foiling-craft runs, and time-stepped two-phase viscous VOF CFD (<code>interfoam</code> and <code>seakeeping</code>) &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
+    <h1>Interactive HullWave, hydrofoil, propeller &amp; CFD results</h1>
+    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; paired heavy-seas tandem T-foil vs. hull-borne runs, <code>@grad</code> propeller optimization (<code>prop</code>), steady &amp; 6-DOF quartering-sea potential flow (<code>hullwave</code>), and wide two-phase viscous VOF CFD (<code>seakeeping</code>) &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
     <nav class="toc-links" aria-label="Page sections">
       <a href="#viewerSection">Interactive 3D viewer</a>
       <a href="#cases">All precomputed runs</a>
@@ -400,7 +400,7 @@
     <div class="filter-bar" role="group" aria-label="Filter cases by solver group">
       <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (8)</button>
       <button type="button" class="filter-btn" data-filter="hullwave" aria-pressed="false">HullWave</button>
-      <button type="button" class="filter-btn" data-filter="foils" aria-pressed="false">Hydrofoils</button>
+      <button type="button" class="filter-btn" data-filter="foils" aria-pressed="false">Foils &amp; Props</button>
       <button type="button" class="filter-btn" data-filter="cfd" aria-pressed="false">Two-Phase CFD</button>
       <span id="gpuBadge" class="badge b-cpu" style="margin-left: auto;">WebGL2</span>
     </div>
@@ -452,8 +452,8 @@
             <canvas id="plotCanvas"></canvas>
             <select id="plotSeriesSelect" class="plot-select" aria-label="Telemetry plot channel">
               <option value="forces">Forces Fx / Fz (N)</option>
-              <option value="attitude">Pitch / Roll (deg)</option>
-              <option value="translation">Heave (mm)</option>
+              <option value="attitude">Roll / Pitch / Yaw (deg)</option>
+              <option value="translation">Surge / Sway / Heave (mm)</option>
             </select>
           </div>
         </div>
@@ -560,7 +560,7 @@
 <section class="band alt" id="cases">
   <div class="wrap">
     <h2>All precomputed runs</h2>
-    <p>Every entry below was produced directly by <code>lamx</code> on Apple Metal and packaged as gzipped Format-v2 <code>SDFBrick</code> + <code>laminate_6dof_trace_v1</code> files. Shared geometries (such as the Kajitani Wigley hull and the B-spline foiling craft) are downloaded once and cached in memory across cases.</p>
+    <p>Every entry below was produced directly by <code>lamx</code> / Laminate Physics on Apple Metal and packaged as gzipped Format-v2 <code>SDFBrick</code> + <code>laminate_6dof_trace_v1</code> files. Shared geometries (such as the 3.0 m Wigley hull and Kajitani Wigley hull) are downloaded once and cached in memory across cases.</p>
 
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">
