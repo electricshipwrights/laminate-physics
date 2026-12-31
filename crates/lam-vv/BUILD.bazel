@@ -1,0 +1,29 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "lam_vv",
+    srcs = [
+        "src/e1.rs",
+        "src/lib.rs",
+        "src/vv_convergence.rs",
+        "src/vv_metrics.rs",
+    ],
+    crate_name = "lam_vv",
+    edition = "2024",
+    deps = [
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_vv_test",
+    size = "small",
+    crate = ":lam_vv",
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+)

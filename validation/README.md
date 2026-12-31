@@ -37,7 +37,7 @@ Following **Oberkampf & Trucano (2002)** (*Verification and Validation in Comput
 
 $$\Delta_{\text{val}} = u_{\text{exp}} - u_{\text{discrete}} = \underbrace{(u_{\text{exp}} - u_{\text{nature}})}_{E_1:\text{ experimental}} + \underbrace{(u_{\text{nature}} - u_{\text{exact}})}_{E_2:\text{ physical model}} + \underbrace{(u_{\text{exact}} - u_{h,\tau\to 0})}_{E_3:\text{ discrete formulation}} + \underbrace{(u_{h,\tau\to 0} - u_{h,\tau,I,C})}_{E_4:\text{ solution \& code}}$$
 
-Every suite and check in `scripts/scorecard_suites.py` is classified into one of three categories:
+Every suite and check in `crates/lam-scorecard/src/suites.rs` is classified into one of three categories:
 
 1. **Code Verification (`code_verification`)** — *"Are we solving the equations right?"* Bounds $E_3$ and code-side $E_4$ (bugs, boundary conditions, C99/Metal parity, `@grad`/FD parity) against exact analytical solutions, spectral DNS, manufactured solutions, conservation invariants, and **cross-code comparisons** (OpenFOAM v2512, Capytaine, strip theory, Chine port baselines). Cross-code comparisons test implementation consistency and are always verification, never empirical validation.
 2. **Solution Verification (`solution_verification`)** — Quantifies acknowledged numerical error $E_4$ on specific calculations (spatial/temporal grid refinement, observed convergence order $\tilde{p}$, Richardson/GCI bounds, iterative residual sensitivity, domain-size sensitivity).
@@ -50,20 +50,20 @@ Regression bounds enforced by runner exit codes and `[PASS]`/`[FAIL]` log lines 
 While the web hub organizes benchmarks by solver capability (6 rungs), **predictive confidence** for engineering applications requires an application-driven **4-tier Validation Hierarchy** (*1. Unit Problems → 2. Benchmark Cases → 3. Subsystem Cases → 4. Complete System*) paired with **Phenomena Identification and Ranking Tables (PIRT)** (Oberkampf & Trucano 2002, §2.4, §4.2, Figs. 4 & 8–9). See [`VV_HIERARCHY.md`](VV_HIERARCHY.md) for:
 
 - Three application-driven validation pyramids (**High-Speed Foiling / Semi-Foiling Multihull**, **Displacement / Planing Monohull**, and **Self-Propelled Marine Vessel**).
-- Complete mapping of all **36** literature datasets ([`literature/CATALOG.md`](literature/CATALOG.md)) and all **6 rungs** to tiers (`unit`, `benchmark`, `subsystem`, `system`), tagged directly in `scripts/scorecard_suites.py` and summarized by tier in [`SCORECARD.md`](SCORECARD.md).
+- Complete mapping of all **36** literature datasets ([`literature/CATALOG.md`](literature/CATALOG.md)) and all **6 rungs** to tiers (`unit`, `benchmark`, `subsystem`, `system`), tagged directly in `crates/lam-scorecard/src/suites.rs` and summarized by tier in [`SCORECARD.md`](SCORECARD.md).
 - Per-application PIRT tables ranking coupled physical phenomena by predictive importance vs. current validation coverage to prioritize high-leverage validation gaps.
 
 ### Calibration vs. Blind Validation Independence
 
 Following Oberkampf & Trucano (2002, §4.1.2, §4.3 Guideline 4, §4.6), **calibration is not validation**: tuning closure constants, wall-function caps, GCIBM smoothing width ($\epsilon_{\text{sdf}}$), or transom ventilation thresholds against an experiment and reporting agreement on that same dataset overstates predictive confidence for unseen designs.
 
-- Every dataset in `validation/literature/` and every empirical suite/check in `scripts/scorecard_suites.py` is classified in [`CALIBRATION_MANIFEST.json`](CALIBRATION_MANIFEST.json) and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) as **`calibration_dev`** (used during solver/closure development) or **`blind_validation`** (frozen-parameter held-out benchmark).
-- **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `scripts/scorecard_suites.py` in the same PR (audited by `python3 scripts/scorecard.py check`).
+- Every dataset in `validation/literature/` and every empirical suite/check in `crates/lam-scorecard/src/suites.rs` is classified in [`CALIBRATION_MANIFEST.json`](CALIBRATION_MANIFEST.json) and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) as **`calibration_dev`** (used during solver/closure development) or **`blind_validation`** (frozen-parameter held-out benchmark).
+- **Contributor rule:** No solver constant or closure switch may be tuned against a `blind_validation` case. If a held-out case is ever used for tuning, it must be permanently reclassified to `calibration_dev` in `CALIBRATION_MANIFEST.json`, `CALIBRATION_MANIFEST.md`, and `crates/lam-scorecard/src/suites.rs` in the same PR (audited by `bazel run //crates/lam-scorecard:scorecard -- check`).
 - [`SCORECARD.md`](SCORECARD.md) reports `Blind validation (held-out)` separately from `Calibration / dev` per solver and overall, and [`CALIBRATION_MANIFEST.md`](CALIBRATION_MANIFEST.md) maintains the provenance ledger of all empirically calibrated model constants across active `.lam`/`.lay` solvers.
 
 ### Measurement Specificity Ladder (`L1`–`L5`) & Local Surface / Flow-Field Validation
 
-Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integration is a strong smoothing operator: global force agreement ($C_T, C_L, C_D$) can mask compensating local errors (e.g., over-predicted pressure/form drag canceling under-predicted skin friction). Every empirical validation check in `scripts/scorecard_suites.py` is tagged with its measurement specificity level and summarized per solver in [`SCORECARD.md`](SCORECARD.md):
+Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integration is a strong smoothing operator: global force agreement ($C_T, C_L, C_D$) can mask compensating local errors (e.g., over-predicted pressure/form drag canceling under-predicted skin friction). Every empirical validation check in `crates/lam-scorecard/src/suites.rs` is tagged with its measurement specificity level and summarized per solver in [`SCORECARD.md`](SCORECARD.md):
 
 | Level | Tag | Response Quantities | Examples in `SCORECARD.md` |
 |---|---|---|---|
@@ -73,25 +73,25 @@ Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integratio
 | **L4** | `L4_wall_shear` | Local surface shear stress / skin-friction distributions $C_f(x)$ | DARPA SUBOFF Table 13 axial skin-friction taps `hp5–hp17` (`scripts/validate_local_fields.py`) |
 | **L5** | `L5_flow_field` | Local 3D flow-field velocity & stern wake distributions $(u, v, w)$ | Tokyo 2015 KCS Case 2.7 propeller-plane outer hull stern wake $u/U_0(y, z)$ (`scripts/validate_local_fields.py`) |
 
-### Experimental Uncertainty ($E_1$) & Input UQ Ensembles (`scripts/vv_uq_ensemble.py`)
+### Experimental Uncertainty ($E_1$) & Input UQ Ensembles (`lamx validate run uq_ensemble`)
 
 Following Oberkampf & Trucano (2002, §§2.2.3, 4.4–4.7) and ASME V&V 20-2009, comparing a single deterministic simulation value against a single point measurement without uncertainty intervals cannot distinguish genuine physical model error ($E_2$) from experimental scatter ($E_1$) or uncertain test inputs:
 
-- **Structured $E_1$ metadata:** Eleven flagship EFD datasets in `validation/literature/` (`t2015_kcs_seakeeping`, `t2015_jbc_wave_wake`, `t2015_onrt_5613`, `dtmb5415_roll_decay_pmm`, `journee_1992_wigley`, `southampton_npl_r71`, `zarruk_2014_amc_naca0009`, `naca0012_ladson_tmr`, `pptc_vp1304_propeller`, `athena_5365_compendium_2007`, `wigley_kajitani_extended`) include a schema-validated `experimental_uncertainty` block (`schema: 1`, `confidence_level: 0.95`, per-quantity `random_{rel,abs}`, `bias_{rel,abs}`, `combined_{rel,abs}`, `n_replicates`, `source_note`), audited on every PR by `python3 scripts/scorecard.py check` and `scripts/test_vv_uq_ensemble.py`.
-- **LHS + `@grad` input UQ runner:** [`scripts/vv_uq_ensemble.py`](../scripts/vv_uq_ensemble.py) (registered as scorecard suite `uq_ensemble`) propagates stratified Latin Hypercube Sampling (LHS) ensembles on Metal GPU / C99 and computes exact reverse-mode `@grad` sensitivity rankings (variance shares $S_i$ cross-checked against central FD and paired with nonlinear LHS Spearman $\rho_S$) on Tokyo 2015 JBC Case 1.5a self-propulsion (`lam_hullwave/self_propulsion.lay`) and Journée (1992) Wigley IV head waves (`lam_seakeeping/seakeeping_strip.lay`), reporting $U_{\text{val}} = \sqrt{U_{\text{input}}^2 + U_{E1}^2 + U_{E4}^2}$ alongside `E1 (±)` and `UQ (±)` columns in [`SCORECARD.md`](SCORECARD.md) and interactive error whiskers in [`docs/validation/validation-charts.js`](../docs/validation/validation-charts.js).
+- **Structured $E_1$ metadata:** Eleven flagship EFD datasets in `validation/literature/` (`t2015_kcs_seakeeping`, `t2015_jbc_wave_wake`, `t2015_onrt_5613`, `dtmb5415_roll_decay_pmm`, `journee_1992_wigley`, `southampton_npl_r71`, `zarruk_2014_amc_naca0009`, `naca0012_ladson_tmr`, `pptc_vp1304_propeller`, `athena_5365_compendium_2007`, `wigley_kajitani_extended`) include a schema-validated `experimental_uncertainty` block (`schema: 1`, `confidence_level: 0.95`, per-quantity `random_{rel,abs}`, `bias_{rel,abs}`, `combined_{rel,abs}`, `n_replicates`, `source_note`), audited on every PR by `bazel run //crates/lam-scorecard:scorecard -- check` and `//crates/lam-vv:lam_vv_test`.
+- **LHS + `@grad` input UQ runner:** [`crates/lam-validate/src/vv_uq_ensemble.rs`](../crates/lam-validate/src/vv_uq_ensemble.rs) (registered as scorecard suite `uq_ensemble`) propagates stratified Latin Hypercube Sampling (LHS) ensembles on Metal GPU / C99 and computes exact reverse-mode `@grad` sensitivity rankings (variance shares $S_i$ cross-checked against central FD and paired with nonlinear LHS Spearman $\rho_S$) on Tokyo 2015 JBC Case 1.5a self-propulsion (`lam_hullwave/self_propulsion.lay`) and Journée (1992) Wigley IV head waves (`lam_seakeeping/seakeeping_strip.lay`), reporting $U_{\text{val}} = \sqrt{U_{\text{input}}^2 + U_{E1}^2 + U_{E4}^2}$ alongside `E1 (±)` and `UQ (±)` columns in [`SCORECARD.md`](SCORECARD.md) and interactive error whiskers in [`docs/validation/validation-charts.js`](../docs/validation/validation-charts.js).
 
 ```bash
-python3 scripts/vv_uq_ensemble.py --backend metal --samples 64   # Apple Silicon Metal GPU + @grad sensitivity ranking
-python3 scripts/vv_uq_ensemble.py --backend c --samples 64       # C99 fallback (Linux / headless CI)
+lamx validate run uq_ensemble --bench-gpu   # Apple Silicon Metal GPU + @grad sensitivity ranking
+lamx validate run uq_ensemble               # C99 fallback (Linux / headless CI)
 ```
 
-### Continuous Validation Metrics ($V \in [0, 1]$) vs. Qualification Gates (`scripts/vv_metrics.py`)
+### Continuous Validation Metrics ($V \in [0, 1]$) vs. Qualification Gates (`crates/lam-vv`)
 
 Following Oberkampf & Trucano (2002, §§4.6–4.7, Eq. 16/18/22 & §5 p. 91), **validation is an estimation problem, not a binary pass/fail test**:
 
-- **Continuous metric library ([`scripts/vv_metrics.py`](../scripts/vv_metrics.py)):** Pure-stdlib implementation of Oberkampf & Trucano's non-canceling continuous validation metrics $V \in [0, 1]$ ($V = 1$ exact agreement, $V \to 0$ large discrepancy):
+- **Continuous metric library ([`crates/lam-vv/src/vv_metrics.rs`](../crates/lam-vv/src/vv_metrics.rs)):** Pure-Rust implementation of Oberkampf & Trucano's non-canceling continuous validation metrics $V \in [0, 1]$ ($V = 1$ exact agreement, $V \to 0$ large discrepancy):
   - **Eq. (16)** discrete average (`metric_discrete`), **Eq. (18)** non-uniform curve integral (`metric_curve`) with zero-crossing guarded normalization (`curve_scales`), **Eq. (22)** finite-sample Student-$t$ confidence metric (`metric_student_t`, strictly separating deterministic $E_4$ from experimental random variance and correlated bias $E_1$), nondeterministic ensemble expectation (`metric_nondeterministic`), and a phase-invariant **frequency-domain spectral/modal metric** (`spectral_validation_metric`, `rao_curve_validation_metric`) for periodic and irregular wave/seakeeping flows.
-- **Scorecard separation & `(E4, E1, V)` tuple:** [`scorecard.py`](../scripts/scorecard.py) stores continuous `v_metric` on every measured-vs-reference check and `validation_metrics` `(E4, E1, V)` per suite in `validation/scorecard.json`, explicitly separating continuous validation agreement ($V$) from binary **Qualification Gates** (`baselines.json` `future_phase_gates` / `scorecard_targets`). `python3 scripts/scorecard.py diff` reports changes in both per-check and per-suite $V$ even when no binary gate flips.
+- **Scorecard separation & `(E4, E1, V)` tuple:** [`crates/lam-scorecard`](../crates/lam-scorecard/src/engine.rs) stores continuous `v_metric` on every measured-vs-reference check and `validation_metrics` `(E4, E1, V)` per suite in `validation/scorecard.json`, explicitly separating continuous validation agreement ($V$) from binary **Qualification Gates** (`baselines.json` `future_phase_gates` / `scorecard_targets`). `bazel run //crates/lam-scorecard:scorecard -- diff` reports changes in both per-check and per-suite $V$ even when no binary gate flips.
 
 ### Verification SQE & Test Hygiene (Regression vs. Algorithm Verification)
 
@@ -99,9 +99,9 @@ Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates
 
 | Test Role | Purpose | Primary Mechanisms | Command |
 |---|---|---|---|
-| **Regression Stability** (`regression_stability`) | Detect unintended numerical drift, NaN/fault regressions, build/guide desync, or C99/VM/Metal parity breaks quickly on every PR | Golden `problems*.json` fixtures, `bazel/check_*` SQE audits, `scripts/test_*.py` unit tests, `@grad` FD/VJP parity, stability suites (`high_speed_cfl`) | `bazel test --config=regression //...` and `bazel test //bazel:verification_coverage_test` |
-| **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `python3 scripts/scorecard.py list --role algorithm_verification` |
-| **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `python3 scripts/scorecard.py list --role empirical_validation` |
+| **Regression Stability** (`regression_stability`) | Detect unintended numerical drift, NaN/fault regressions, build/guide desync, or C99/VM/Metal parity breaks quickly on every PR | Golden `problems*.json` fixtures, `lam-devtools` SQE audits, `scripts/test_*.py` unit tests, `@grad` FD/VJP parity, stability suites (`high_speed_cfl`) | `bazel test --config=regression //...` and `bazel test //bazel:verification_coverage_test` |
+| **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `bazel run //crates/lam-scorecard:scorecard -- list --role algorithm_verification` |
+| **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `bazel run //crates/lam-scorecard:scorecard -- list --role empirical_validation` |
 
 Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`crates/lam-devtools/src/verification_coverage.rs`](../crates/lam-devtools/src/verification_coverage.rs):
 
@@ -117,18 +117,18 @@ bazel test //bazel:verification_coverage_test                             # CI S
 [`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver, split into **Verification (Code & Solution Verification)** and **Empirical Validation (Physical Experiments)**: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement. For the dedicated 3D water-tunnel & viscous hydrofoil comparison study (`U1_urans_foil` & Zarruk et al. 2014 AMC NACA 0009 vs. body-fitted OpenFOAM `k-ω SST`), see [`HYDROFOIL_VALIDATION_REPORT.md`](HYDROFOIL_VALIDATION_REPORT.md).
 
 ```bash
-python3 scripts/scorecard.py all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
-python3 scripts/scorecard.py all --stale         # only the suites whose inputs changed since they were measured
-python3 scripts/scorecard.py all --tier fast     # the suites that need no GPU
-python3 scripts/scorecard.py all --only journee  # one suite (ids: `python3 scripts/scorecard.py list`)
-python3 scripts/scorecard.py all --runner auto   # use native Rust `lamx validate` automatically for the 10 scorecard-backed suites (or `--runner rust` to require `lamx`)
-python3 scripts/scorecard.py list --vv solution_verification   # filter suites by Oberkampf & Trucano V&V category (`code_verification`, `solution_verification`, `empirical_validation`)
-python3 scripts/scorecard.py list --role algorithm_verification # filter suites by SQE test role (`algorithm_verification`, `regression_stability`, `empirical_validation`)
-python3 scripts/scorecard.py stale               # what is out of date, and why
-python3 scripts/scorecard.py diff OLD.json       # checks that moved or flipped against an earlier validation/scorecard.json
-python3 scripts/scorecard.py rescan              # re-read pass / fail lines from the kept logs after changing the log scraper
-git add $(python3 scripts/scorecard.py files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
-python3 scripts/scorecard.py check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
+bazel run //crates/lam-scorecard:scorecard -- all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
+bazel run //crates/lam-scorecard:scorecard -- all --stale         # only the suites whose inputs changed since they were measured
+bazel run //crates/lam-scorecard:scorecard -- all --tier fast     # the suites that need no GPU
+bazel run //crates/lam-scorecard:scorecard -- all --only journee  # one suite (ids: `bazel run //crates/lam-scorecard:scorecard -- list`)
+bazel run //crates/lam-scorecard:scorecard -- all --runner auto   # use native Rust `lamx validate` automatically for the Rust-backed suites (or `--runner rust` to require `lamx`)
+bazel run //crates/lam-scorecard:scorecard -- list --vv solution_verification   # filter suites by Oberkampf & Trucano V&V category (`code_verification`, `solution_verification`, `empirical_validation`)
+bazel run //crates/lam-scorecard:scorecard -- list --role algorithm_verification # filter suites by SQE test role (`algorithm_verification`, `regression_stability`, `empirical_validation`)
+bazel run //crates/lam-scorecard:scorecard -- stale               # what is out of date, and why
+bazel run //crates/lam-scorecard:scorecard -- diff OLD.json       # checks that moved or flipped against an earlier validation/scorecard.json
+bazel run //crates/lam-scorecard:scorecard -- rescan              # re-read pass / fail lines from the kept logs after changing the log scraper
+git add $(bazel run //crates/lam-scorecard:scorecard -- files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
+bazel run //crates/lam-scorecard:scorecard -- check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
 
 # Native Rust validation CLI (`crates/lam-validate`, `lamx validate`): 11 ported suites (10 scorecard + hydro_m1)
 # (`strip`, `self_propulsion`, `hullwave_grad`, `hullwave_vlm_grad`, `hull_cad`, `prop_cad`, `hydro_m1`)
@@ -138,10 +138,10 @@ bazel-bin/crates/lamx/lamx validate run hydro_m1
 bazel-bin/crates/lamx/lamx validate all
 ```
 
-- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
+- **Suites** are declared in [`crates/lam-scorecard/src/suites.rs`](../crates/lam-scorecard/src/suites.rs): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and an extractor that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
 - **`run`** is the only command that executes a solver. For each suite it records the exit code, wall time, commit, compiler pin, a hash of the suite's inputs, and the `[PASS]` / `[FAIL]` lines of the log in `validation/results/scorecard/runs/`. A runner that takes `--json-out` writes to `validation/results/scorecard/raw/`; the others keep writing their own result file (for example `lam_seakeeping/seakeeping_results.json`), whose hash is recorded.
-- **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
-- **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard.py run` instead of calling the runner directly.
+- **Committing a run.** `scorecard files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
+- **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard run` instead of calling the runner directly.
 - **Targets** are accuracy goals, not regression bounds. They come from `future_phase_gates` in [`baselines.json`](baselines.json), and from `scorecard_targets` there for quantities with no gate of their own. Missing a target never fails a runner. Regression bounds stay where they were, enforced by each runner and visible in the scorecard as its exit status and log lines.
 - **Stale** means the content of a suite's inputs has changed since it was measured: its solver `.lam` / `.lay` sources, the runner and every script it imports, the compiler pin, the literature files it names, and the `baselines.json` sections it reads. The scorecard keeps showing the last measurement until the suite is re-run.
 - **Closures.** The hull-drag runners report every case with SA, Vreman LES, k-ω SST, and k-ω SST with geometric PLIC side by side, so the pipeline `AGENTS.md` prefers is measured next to the ones it replaced.
@@ -164,7 +164,7 @@ python3 scripts/run_validation.py --only hydro
 python3 scripts/validate_mms_and_consistency.py --backend c
 
 # Formal 3-Grid Solution Verification (A3: observed order p~, Roache GCI E4, iterative & temporal sensitivity, 21/21 targets)
-python3 scripts/validate_solution_verification.py --backend c
+lamx validate run solution_verification
 
 # Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (native Rust)
 lamx seakeeping multifidelity validation/bricks/wigley_kajitani.json --speed 1.085 --steps 40 --free-2dof --compare-cold -o /tmp/mf.table.json
@@ -172,7 +172,7 @@ lamx seakeeping multifidelity validation/bricks/wigley_kajitani.json --speed 1.0
 # Score six recorded result files (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates`.
 # The scorecard includes these targets; this prints them on their own. Runs no solver.
 # Exit codes: 1 if any target is missed, 2 if results cannot be read, 0 if all targets are met
-python3 scripts/check_validation_targets.py
+bazel run //crates/lam-scorecard:check_validation_targets
 
 # Journée (1992, DUT Report 0909) Wigley Model IV (a2 = 0.2) deep-water head-wave EFD validation (`S1_seakeeping`, Metal GPU)
 python3 scripts/validate_seakeeping_journee.py --strict
@@ -233,7 +233,7 @@ Cross-code CFD verification benchmark (classified under `code_verification` in `
 Live Apple Silicon Metal GPU validation of `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`) against TU Delft Ship Hydromechanics Laboratory Report No. 0909 Table 8-IV (`validation/literature/journee_1992_wigley.json`, corrected 2003 reprint) for the true Model IV hull ($L = 3.00\text{ m}, B = 0.60\text{ m}, T = 0.1875\text{ m}, a_2 = 0.2, \nabla = 0.1560\text{ m}^3, m = 156.0\text{ kg}, KG = 0.1875\text{ m}, k_{yy} = 0.25 L$) at $F_n = 0.20$ ($U = 1.085\text{ m/s}$) in a deep Delft-scale 4-wall absorbing basin (`224×144×76 = 2,451,456` cells, $L_{\text{tank}} = 8.40\text{ m}, W = 5.40\text{ m}$ total / $4.20\text{ m}$ unsponged interior vs. TU Delft $4.22\text{ m}, h = 2.40\text{ m}, 0.375\text{ m}$ air headroom, $\Delta x = 3.75\text{ cm}$ [$T/\Delta x = 5.00$ exact], $\epsilon_{\text{sdf}} = 0.60\,\Delta x, \gamma = 1.0$, Group 2 wave amplitudes $2.26\text{–}2.61\text{ cm}$, window-matched calm drag tare; `--strict` enforced against `s1_journee_regression_bounds` in `validation/baselines.json`):
 
 - **Hydrostatics & calm-water resistance:** Rest buoyancy **`1540.40 N`** vs. exact `1530.36 N` (**`+0.66%`**, **MET** `≤ 1%` target), heave stiffness $C_{33} = 12,193.3\text{ N/m}$ (**`-0.40%`**, **MET** `≤ 5%`), pitch stiffness $C_{55} = 5,596.4\text{ N}\cdot\text{m/rad}$ (**`-0.84%`**, **MET** `≤ 5%`); calm-water `R_calm = 6.534 ± 0.503 N` vs. Journée EFD `5.30 N` (`1.23×`, squat `-4.04 mm`, trim `-0.026°`).
-- **Head-wave motions & added resistance (`10/11` `S1_seakeeping` targets met in `scripts/check_validation_targets.py`, `0` clamp hits, `--strict` PASS):**
+- **Head-wave motions & added resistance (`10/11` `S1_seakeeping` targets met in `//crates/lam-scorecard:check_validation_targets`, `0` clamp hits, `--strict` PASS):**
 
 | $\lambda / L$ | $A_0$ / $A_{\text{up}}$ (cm) | Heave RAO (VOF / EFD) | Pitch RAO (VOF / EFD) | Added Res. $\sigma_{AW}$ (VOF / EFD) | `S1` Gate (`≤10%` RAO / `≤20%` $\sigma_{AW}$) |
 |---:|---:|---|---|---|---|

@@ -26,6 +26,7 @@ fn live_repo_passes_verification_coverage_audit() {
         s["active_grad_ci_covered"].as_u64().unwrap() + s["known_grad_ci_gaps"].as_u64().unwrap(),
         s["active_grad_kernels"].as_u64().unwrap()
     );
+    assert!(s["ci_grad_matrix_targets"].as_u64().unwrap() >= 13);
     assert!(s["active_pipelines"].as_u64().unwrap() >= 10);
     assert!(s["strong_sense_specs"].as_u64().unwrap() >= 7);
     assert_eq!(s["known_coverage_gaps"], json!(0));
@@ -58,7 +59,6 @@ fn template_matching_handles_dtype_and_stretched_prefix_stems() {
 
 #[test]
 fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
-    let root = resolve_repo_root(None).expect("resolve repo root");
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -90,11 +90,6 @@ fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
     )
     .unwrap();
     fs::write(tmp.join(".github/workflows/ci.yml"), "jobs: {}\n").unwrap();
-    fs::copy(
-        root.join("scripts/scorecard_suites.py"),
-        tmp.join("scripts/scorecard_suites.py"),
-    )
-    .unwrap();
     fs::write(
         tmp.join("validation/baselines.json"),
         json!({"gates": {"G2_backend_parity_rel": 1e-6}}).to_string(),
@@ -193,4 +188,66 @@ fn strong_sense_specs_cover_all_canonical_benchmarks() {
     for req in ["H1", "H2", "vof_swirl", "les_tgv", "hulme_1982", "mms_a2", "soln_verif_a3"] {
         assert!(ids.contains(&req), "missing canonical spec `{req}`");
     }
+}
+
+#[test]
+fn ci_grad_matrix_detects_missing_and_extra_targets() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("lam_vcov_grad_{}_{}", std::process::id(), stamp));
+    fs::create_dir_all(tmp.join("stdlib")).unwrap();
+    fs::create_dir_all(tmp.join("lam_demo")).unwrap();
+    fs::create_dir_all(tmp.join("validation/verification")).unwrap();
+    fs::create_dir_all(tmp.join(".github/workflows")).unwrap();
+
+    fs::write(
+        tmp.join("lam_demo/demo.lay"),
+        "@grad kernel def demo_g[N](x: F64) -> F64 { x }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lam_demo/local.lay"),
+        "@grad kernel def local_g[N](x: F64) -> F64 { x }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lam_demo/BUILD.bazel"),
+        "lam_corpus(name = \"demo\", lay = \"demo.lay\", problems = \"problems.json\", has_grad = True)\n\
+         lam_corpus(name = \"local\", lay = \"local.lay\", problems = \"problems.json\", has_grad = True, extra_tags = [\"local_only\"])\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lam_demo/problems.json"),
+        json!([{"id": "demo_g", "tests": []}, {"id": "local_g", "tests": []}]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        tmp.join(".github/workflows/ci.yml"),
+        "jobs:\n  grad:\n    strategy:\n      matrix:\n        include:\n          - target: //lam_ghost:ghost_grad_tst\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("validation/verification/specs.json"),
+        json!({"schema": 1, "spec_version": "1.0.0", "benchmarks": []}).to_string(),
+    )
+    .unwrap();
+
+    let (report, failures) = audit_verification_coverage_with_options(&tmp, &[], &[]);
+    assert_eq!(report["summary"]["ci_grad_matrix_targets"], json!(1));
+    let joined = failures.join("\n");
+    assert!(
+        joined.contains("ci.yml @grad matrix is missing non-local_only lam_grad_test target `//lam_demo:demo_grad_test`"),
+        "expected missing target failure, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("ci.yml @grad matrix is missing non-local_only lam_grad_test target `//lam_demo:local_grad_test`"),
+        "extra_tags=['local_only'] corpus should not be required in CI @grad matrix:\n{joined}"
+    );
+    assert!(
+        joined.contains("ci.yml @grad matrix lists `//lam_ghost:ghost_grad_tst`"),
+        "expected typo extra target failure, got:\n{joined}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
 }

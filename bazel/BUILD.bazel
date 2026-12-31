@@ -59,6 +59,7 @@ filegroup(
     srcs = [
         "//:.github/workflows/ci.yml",
         "//crates/lam-render:render_srcs",
+        "//crates/lam-validate:validate_srcs",
         "//stdlib:build_sync_srcs",
         "//stdlib:problems.json",
         "//lam_cad:build_sync_srcs",
@@ -99,10 +100,7 @@ filegroup(
         "//validation:baselines.json",
         "//validation:verification",
     ],
-    visibility = [
-        "//crates/lam-devtools:__pkg__",
-        "//scripts:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 alias(

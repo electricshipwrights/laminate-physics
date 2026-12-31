@@ -134,45 +134,6 @@ lam_py_test(
     tags = ["focused", "c99"],
 )
 
-lam_py_test(
-    name = "test_scorecard",
-    script = "test_scorecard.py",
-    data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-lam_py_test(
-    name = "test_vv_convergence",
-    script = "test_vv_convergence.py",
-    data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-lam_py_test(
-    name = "test_vv_uq_ensemble",
-    script = "test_vv_uq_ensemble.py",
-    data = [
-        ":all_scripts",
-        "//validation:literature",
-    ],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-lam_py_test(
-    name = "test_vv_metrics",
-    script = "test_vv_metrics.py",
-    data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
 # ---------------------------------------------------------------------------
 # Fixture reproducibility & Validation suites
 # ---------------------------------------------------------------------------

@@ -27,5 +27,7 @@ lam_corpus(
 
 exports_files([
     "problems.json",
+    "tandem_wake_results.json",
     "tgv_dns_re1600_ref.json",
+    "tgv_validation_results.json",
 ])

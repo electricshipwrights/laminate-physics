@@ -63,7 +63,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         verification_scripts: &[
             "scripts/validate_kw_sst.py",
             "scripts/validate_mms_and_consistency.py",
-            "scripts/validate_solution_verification.py",
+            "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_interfoam/problems.json"],
     },
@@ -124,7 +124,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         ],
         verification_scripts: &[
             "scripts/validate_seakeeping_journee.py",
-            "scripts/validate_solution_verification.py",
+            "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_seakeeping/problems.json"],
     },
@@ -271,7 +271,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         verification_scripts: &[
             "scripts/run_les_taylor_green.py",
             "scripts/validate_lbm_sdf.py",
-            "scripts/validate_solution_verification.py",
+            "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_les/problems.json"],
     },
@@ -422,50 +422,8 @@ pub fn kernel_referenced(kernel: &str, idx: &IndexedText) -> bool {
     false
 }
 
-#[derive(Clone, Debug)]
-struct SuiteMeta {
-    id: String,
-    script: String,
-    vv: String,
-}
-
-fn load_scorecard_suites(root: &Path) -> Result<Vec<SuiteMeta>, String> {
-    let path = root.join("scripts").join("scorecard_suites.py");
-    let src = fs::read_to_string(&path)
-        .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
-    let calls = parse_calls(&src, &["Suite"], false);
-    let mut out = Vec::new();
-    for c in calls {
-        // Suite(id, title, solver, script, ..., vv=VV_CODE|VV_SOLUTION|VV_VALIDATION)
-        let id = c
-            .kwargs
-            .get("id")
-            .and_then(|v| v.as_str())
-            .or_else(|| c.positional.first().and_then(|v| v.as_str()));
-        let script = c
-            .kwargs
-            .get("script")
-            .and_then(|v| v.as_str())
-            .or_else(|| c.positional.get(3).and_then(|v| v.as_str()));
-        let (Some(id), Some(script)) = (id, script) else {
-            continue;
-        };
-        let vv = match c.kwargs.get("vv") {
-            Some(v) => match v.as_ident().or_else(|| v.as_str()) {
-                Some("VV_CODE" | "code_verification") => "code_verification",
-                Some("VV_SOLUTION" | "solution_verification") => "solution_verification",
-                Some("VV_VALIDATION" | "empirical_validation") => "empirical_validation",
-                _ => "code_verification",
-            },
-            None => "code_verification",
-        };
-        out.push(SuiteMeta {
-            id: id.to_string(),
-            script: script.to_string(),
-            vv: vv.to_string(),
-        });
-    }
-    Ok(out)
+fn load_scorecard_suites() -> Vec<&'static lam_scorecard::suites::Suite> {
+    lam_scorecard::suites::SUITES.iter().collect()
 }
 
 fn load_ci_metadata(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
@@ -475,12 +433,32 @@ fn load_ci_metadata(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     };
     let mut grad_targets = BTreeSet::new();
     let mut c_emu_targets = BTreeSet::new();
+    let mut in_grad_job = false;
+    let mut grad_job_indent: usize = 0;
     for line in text.lines() {
+        let indent = line.len() - line.trim_start_matches(' ').len();
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("target:") {
-            let tok = rest.trim();
-            if tok.starts_with("//") {
-                grad_targets.insert(tok.to_string());
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if in_grad_job && indent <= grad_job_indent {
+                in_grad_job = false;
+            }
+            if trimmed == "grad:" {
+                in_grad_job = true;
+                grad_job_indent = indent;
+            }
+        }
+        if in_grad_job {
+            let item = trimmed.strip_prefix("- ").map(str::trim).unwrap_or(trimmed);
+            if let Some(rest) = item.strip_prefix("target:") {
+                let tok = rest
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(|c: char| c == '"' || c == '\'');
+                if tok.starts_with("//") {
+                    grad_targets.insert(tok.to_string());
+                }
             }
         }
         for tok in line.split_whitespace() {
@@ -536,7 +514,12 @@ fn load_script_texts(root: &Path) -> BTreeMap<String, IndexedText> {
 
 fn load_rust_texts(root: &Path) -> BTreeMap<String, IndexedText> {
     let mut out = BTreeMap::new();
-    for sub in ["crates/lam-render/src", "crates/lam-render/tests"] {
+    for sub in [
+        "crates/lam-render/src",
+        "crates/lam-render/tests",
+        "crates/lam-validate/src",
+        "crates/lam-validate/tests",
+    ] {
         for p in sorted_files(&root.join(sub), "rs") {
             if let (Some(fname), Ok(txt)) = (p.file_name().and_then(|n| n.to_str()), fs::read_to_string(&p)) {
                 out.insert(format!("{sub}/{fname}"), index_text(&txt));
@@ -584,42 +567,57 @@ pub fn audit_verification_coverage_with_options(
     let (grad_ci_targets, c_emu_ci_targets) = load_ci_metadata(root);
     let script_texts = load_script_texts(root);
     let rust_texts = load_rust_texts(root);
-    let suites = match load_scorecard_suites(root) {
-        Ok(s) => s,
-        Err(e) => {
-            failures.push(e);
-            Vec::new()
-        }
-    };
+    let suites = load_scorecard_suites();
 
     let superseded_map: BTreeMap<&str, &str> = SUPERSEDED_KERNELS.iter().copied().collect();
     let gap_map: BTreeMap<&str, &str> = known_coverage_gaps.iter().copied().collect();
     let grad_gap_map: BTreeMap<&str, &str> = KNOWN_GRAD_CI_GAPS.iter().copied().collect();
 
-    let mut suite_by_script: BTreeMap<String, Vec<&SuiteMeta>> = BTreeMap::new();
-    let mut suite_ids: BTreeSet<String> = BTreeSet::new();
-    for s in &suites {
-        suite_ids.insert(s.id.clone());
-        suite_by_script
-            .entry(format!("scripts/{}", s.script))
-            .or_default()
-            .push(s);
+    let mut runner_texts: BTreeMap<String, &IndexedText> = BTreeMap::new();
+    for (k, v) in &script_texts {
+        runner_texts.insert(k.clone(), v);
+    }
+    for (k, v) in &rust_texts {
+        runner_texts.insert(k.clone(), v);
     }
 
-    let code_verif_scripts: BTreeSet<String> = suite_by_script
+    let mut suite_by_runner: BTreeMap<String, Vec<&lam_scorecard::suites::Suite>> = BTreeMap::new();
+    let mut suite_ids: BTreeSet<String> = BTreeSet::new();
+    for s in &suites {
+        suite_ids.insert(s.id.to_string());
+        if let Some(sc) = s.script {
+            suite_by_runner
+                .entry(format!("scripts/{sc}"))
+                .or_default()
+                .push(s);
+        }
+        if let Some(rs) = s.rust_suite {
+            for rel in lam_scorecard::engine::rust_source_files(root, s) {
+                if rel.starts_with("crates/lam-validate/src/") && rel != "crates/lam-validate/src/lib.rs" {
+                    suite_by_runner.entry(rel).or_default().push(s);
+                }
+            }
+            let direct = format!("crates/lam-validate/src/{rs}.rs");
+            if rust_texts.contains_key(&direct) {
+                suite_by_runner.entry(direct).or_default().push(s);
+            }
+        }
+    }
+
+    let code_verif_scripts: BTreeSet<String> = suite_by_runner
         .iter()
         .filter(|(rel, list)| {
-            script_texts.contains_key(*rel)
+            runner_texts.contains_key(*rel)
                 && list
                     .iter()
                     .any(|s| s.vv == "code_verification" || s.vv == "solution_verification")
         })
         .map(|(rel, _)| rel.clone())
         .collect();
-    let emp_val_scripts: BTreeSet<String> = suite_by_script
+    let emp_val_scripts: BTreeSet<String> = suite_by_runner
         .iter()
         .filter(|(rel, list)| {
-            script_texts.contains_key(*rel) && list.iter().any(|s| s.vv == "empirical_validation")
+            runner_texts.contains_key(*rel) && list.iter().any(|s| s.vv == "empirical_validation")
         })
         .map(|(rel, _)| rel.clone())
         .collect();
@@ -631,9 +629,13 @@ pub fn audit_verification_coverage_with_options(
         })
         .cloned()
         .collect();
-    let metal_parity_scripts: BTreeSet<String> = script_texts
+    let metal_parity_scripts: BTreeSet<String> = runner_texts
         .iter()
         .filter(|(rel, idx)| {
+            if rel.starts_with("crates/lam-validate/src/") {
+                return rel.as_str() != "crates/lam-validate/src/lib.rs"
+                    && idx.raw_lower.contains("backend::metal");
+            }
             let base = rel.rsplit('/').next().unwrap_or(rel);
             let is_runner =
                 base.starts_with("validate_") || base.starts_with("run_") || base.starts_with("test_");
@@ -688,6 +690,7 @@ pub fn audit_verification_coverage_with_options(
 
     let mut all_kernels: BTreeMap<String, KernelRow> = BTreeMap::new();
     let mut corpora_summary: Vec<Value> = Vec::new();
+    let mut expected_ci_grad_targets: BTreeSet<String> = BTreeSet::new();
 
     for pkg_dir in pkg_dirs {
         let pkg = pkg_dir
@@ -744,6 +747,24 @@ pub fn audit_verification_coverage_with_options(
 
             let grad_target = format!("//{pkg}:{corpus_name}_grad_test");
             let c_emu_target = format!("//{pkg}:{corpus_name}_c_emu_test");
+            let has_grad_attr = meta
+                .and_then(|c| c.kwargs.get("has_grad"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let grad_local_only = meta
+                .and_then(|c| c.kwargs.get("grad_local_only"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let compile_only = meta
+                .and_then(|c| c.kwargs.get("compile_only"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let extra_tags_local_only = meta
+                .and_then(|c| c.kwargs.get("extra_tags"))
+                .is_some_and(|v| v.as_str_list().iter().any(|t| t == "local_only"));
+            if has_grad_attr && !grad_local_only && !compile_only && !extra_tags_local_only {
+                expected_ci_grad_targets.insert(grad_target.clone());
+            }
             let corpus_in_grad_matrix = grad_ci_targets.contains(&grad_target);
             let corpus_has_c_emu_ci = c_emu_ci_targets.contains(&c_emu_target);
 
@@ -777,12 +798,12 @@ pub fn audit_verification_coverage_with_options(
                     .collect();
                 let ref_code_verif: Vec<String> = code_verif_scripts
                     .iter()
-                    .filter(|rel| kernel_referenced(&k, &script_texts[*rel]))
+                    .filter(|rel| kernel_referenced(&k, runner_texts[*rel]))
                     .cloned()
                     .collect();
                 let ref_emp_val: Vec<String> = emp_val_scripts
                     .iter()
-                    .filter(|rel| kernel_referenced(&k, &script_texts[*rel]))
+                    .filter(|rel| kernel_referenced(&k, runner_texts[*rel]))
                     .cloned()
                     .collect();
                 let ref_rust: Vec<String> = rust_texts
@@ -792,7 +813,7 @@ pub fn audit_verification_coverage_with_options(
                     .collect();
                 let ref_metal_parity: Vec<String> = metal_parity_scripts
                     .iter()
-                    .filter(|rel| kernel_referenced(&k, &script_texts[*rel]))
+                    .filter(|rel| kernel_referenced(&k, runner_texts[*rel]))
                     .cloned()
                     .collect();
 
@@ -868,6 +889,18 @@ pub fn audit_verification_coverage_with_options(
         }
     }
 
+    // 0. Verify `.github/workflows/ci.yml` @grad matrix matches all non-local_only `has_grad = True` corpora.
+    for missing in expected_ci_grad_targets.difference(&grad_ci_targets) {
+        failures.push(format!(
+            "ci.yml @grad matrix is missing non-local_only lam_grad_test target `{missing}`"
+        ));
+    }
+    for extra in grad_ci_targets.difference(&expected_ci_grad_targets) {
+        failures.push(format!(
+            "ci.yml @grad matrix lists `{extra}`, which is not a non-local_only `lam_corpus(has_grad = True)` target"
+        ));
+    }
+
     // 1. Verify allowlists contain no stale/unknown names.
     for &k in superseded_map.keys() {
         if !all_kernels.contains_key(k) {
@@ -932,8 +965,8 @@ pub fn audit_verification_coverage_with_options(
             for &k in p.required_kernels {
                 let mut covered = false;
                 for &s in &all_files {
-                    if s.ends_with(".py")
-                        && let Some(idx) = script_texts.get(s)
+                    if (s.ends_with(".py") || s.ends_with(".rs"))
+                        && let Some(idx) = runner_texts.get(s)
                         && kernel_referenced(k, idx)
                     {
                         covered = true;
@@ -1189,6 +1222,7 @@ pub fn audit_verification_coverage_with_options(
         "active_empirical_val": active_list.iter().filter(|r| r.empirical_val).count(),
         "known_coverage_gaps": known_coverage_gaps.len(),
         "known_grad_ci_gaps": KNOWN_GRAD_CI_GAPS.len(),
+        "ci_grad_matrix_targets": grad_ci_targets.len(),
         "active_pipelines": pipeline_reports.len(),
         "strong_sense_specs": n_benchmarks,
     });

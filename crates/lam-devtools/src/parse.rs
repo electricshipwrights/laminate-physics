@@ -1,5 +1,5 @@
 //! Lightweight parsers for Laminate `.lam`/`.lay` sources and Starlark/Python call syntax
-//! (`BUILD.bazel` `lam_corpus`/`lam_library`/`lam_py_test` and `scorecard_suites.py` `Suite`).
+//! (`BUILD.bazel` `lam_corpus`/`lam_library`/`lam_py_test` calls).
 
 use std::collections::{BTreeMap, BTreeSet};
 

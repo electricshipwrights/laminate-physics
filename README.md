@@ -86,7 +86,7 @@ lamx validate run mms_consistency
 lamx validate run solution_verification
 
 # Audit scorecard schema, blind-validation rules & SQE kernel coverage
-python3 scripts/scorecard.py check
+bazel run //crates/lam-scorecard:scorecard -- check
 bazel test //bazel:verification_coverage_test
 ```
 

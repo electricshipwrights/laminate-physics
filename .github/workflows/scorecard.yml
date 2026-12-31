@@ -10,7 +10,7 @@ name: Validation scorecard
 #   schedule:
 #     - cron: "0 9 * * *"
 #
-# A scheduled run re-measures only the suites `scorecard.py stale` lists.
+# A scheduled run re-measures only the suites `scorecard stale` lists.
 
 on:
   workflow_dispatch:
@@ -56,15 +56,15 @@ jobs:
             *)     selection=(--only="$SUITES") ;;
           esac
           # A suite that fails is a result to record, not a reason to drop the others.
-          python3 scripts/scorecard.py all "${selection[@]}" || echo "::warning::at least one suite failed or could not be scored; see validation/SCORECARD.md"
-          python3 scripts/scorecard.py check
+          bazel run //crates/lam-scorecard:scorecard -- all "${selection[@]}" || echo "::warning::at least one suite failed or could not be scored; see validation/SCORECARD.md"
+          bazel run //crates/lam-scorecard:scorecard -- check
 
       - name: Summarize what moved
         run: |
           {
             echo '### Scorecard changes'
             echo '```'
-            python3 scripts/scorecard.py diff "$RUNNER_TEMP/scorecard_before.json"
+            bazel run //crates/lam-scorecard:scorecard -- diff "$RUNNER_TEMP/scorecard_before.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -74,7 +74,7 @@ jobs:
         run: |
           # Only the scorecard and the result files it is scored from. Runners also rewrite a few tracked
           # files it does not use (timing figures); those stay out.
-          python3 scripts/scorecard.py files | xargs git add --
+          bazel run //crates/lam-scorecard:scorecard -- files | xargs git add --
           if git diff --cached --quiet; then
             echo "Nothing changed."
             exit 0
@@ -89,7 +89,7 @@ jobs:
             echo "Re-measured on a self-hosted Apple Silicon runner by the Validation scorecard workflow (run ${GITHUB_RUN_ID})."
             echo
             echo '```'
-            python3 scripts/scorecard.py diff "$RUNNER_TEMP/scorecard_before.json"
+            bazel run //crates/lam-scorecard:scorecard -- diff "$RUNNER_TEMP/scorecard_before.json"
             echo '```'
           } > "$RUNNER_TEMP/pr_body.md"
           gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "Refresh validation scorecard" --body-file "$RUNNER_TEMP/pr_body.md"

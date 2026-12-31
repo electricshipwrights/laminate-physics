@@ -236,8 +236,8 @@
         "sk4_prgh_poisson_pcg",
         "sk5_vel_correct"
       ],
-      "runner": "scripts/validate_solution_verification.py",
-      "runner_args": ["--backend", "c"],
+      "runner": "crates/lam-validate/src/solution_verification.rs",
+      "runner_args": ["validate", "run", "solution_verification"],
       "scorecard_suite": "solution_verification",
       "reference_type": "grid_convergence",
       "reference_citation": "Oberkampf & Trucano (2002, SAND2002-0529 Section 3.3.1 & 3.3.3), Roache (1998) Grid Convergence Index (GCI), and Roy et al. (2003) Eq. 10 mixed 1st/2nd-order extrapolation.",

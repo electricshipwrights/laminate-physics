@@ -1,5 +1,11 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
+filegroup(
+    name = "validate_srcs",
+    srcs = glob(["src/**/*.rs", "tests/**/*.rs"]),
+    visibility = ["//visibility:public"],
+)
+
 rust_library(
     name = "lam_validate",
     srcs = glob(["src/*.rs"]),
@@ -15,6 +21,7 @@ rust_library(
         "//crates/lam-opt:lam_opt",
         "//crates/lam-sdf:lam_sdf",
         "//crates/lam-seakeeping:lam_seakeeping",
+        "//crates/lam-vv:lam_vv",
         "//lam_hullwave:hullwave_rk4_rust",
         "//lam_hullwave:hullwave_rust",
         "//lam_hullwave:hullwave_surface_rust",

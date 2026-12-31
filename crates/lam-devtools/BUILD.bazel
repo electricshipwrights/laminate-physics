@@ -15,6 +15,7 @@ rust_library(
     ],
     edition = "2024",
     deps = [
+        "//crates/lam-scorecard:lam_scorecard",
         "@crates//:serde_json",
     ],
 )

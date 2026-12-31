@@ -320,7 +320,7 @@
   <div class="wrap">
     <h2>3. Held-out blind validation vs. calibration / dev</h2>
     <div class="callout">
-      <p><strong>Hard separation rule (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a>):</strong> Every physical dataset is permanently classified as either <code>blind_validation</code> (<strong>22 datasets</strong> &mdash; frozen parameters, never tuned against) or <code>calibration_dev</code> (<strong>11 datasets</strong> &mdash; used during closure/GCIBM/transom development), plus 3 verification/forcing datasets. Tuning any constant against a blind dataset requires permanently reclassifying it to <code>calibration_dev</code> and is audited automatically by <code>scorecard.py check</code>.</p>
+      <p><strong>Hard separation rule (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a>):</strong> Every physical dataset is permanently classified as either <code>blind_validation</code> (<strong>22 datasets</strong> &mdash; frozen parameters, never tuned against) or <code>calibration_dev</code> (<strong>11 datasets</strong> &mdash; used during closure/GCIBM/transom development), plus 3 verification/forcing datasets. Tuning any constant against a blind dataset requires permanently reclassifying it to <code>calibration_dev</code> and is audited automatically by <code>bazel run //crates/lam-scorecard:scorecard -- check</code>.</p>
     </div>
 
     <div class="table-wrap" style="margin-top: 16px;">
@@ -496,7 +496,7 @@
   <div class="wrap two">
     <div>
       <h2>7. Running V&amp;V suites locally</h2>
-      <p>Eleven core suites run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>scripts/scorecard.py</code>) manages all 43 verification and empirical suites, detects stale inputs by content hash, and enforces blind-validation manifest integrity.</p>
+      <p>Twelve core suites run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>crates/lam-scorecard</code>) manages all verification and empirical suites, detects stale inputs by content hash, and enforces blind-validation manifest integrity.</p>
       <p style="margin-top:12px;"><strong>Ledger &amp; archives:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md">61 source archives</a>.</p>
     </div>
     <div>
@@ -508,7 +508,7 @@ lamx validate run mms_consistency
 lamx validate run solution_verification
 
 # Audit scorecard schema, blind-validation rules &amp; SQE kernel coverage
-python3 scripts/scorecard.py check
+bazel run //crates/lam-scorecard:scorecard -- check
 bazel test //bazel:verification_coverage_test</code></pre>
     </div>
   </div>
