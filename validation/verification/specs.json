@@ -73,8 +73,8 @@
         "vof4_plic_xyz",
         "vof4_plic_zyx"
       ],
-      "runner": "scripts/run_vof_convergence.py",
-      "runner_args": [],
+      "runner": "crates/lam-validate/src/vof_swirl.rs",
+      "runner_args": ["validate", "run", "vof_swirl", "--bench-gpu"],
       "scorecard_suite": "vof_swirl",
       "reference_type": "exact_analytic",
       "reference_citation": "LeVeque (1996), SIAM J. Numer. Anal. 33(2):627-665, 3D divergence-free swirling deformation of a sphere of radius R=0.15 at (0.35, 0.35, 0.35) over reversal period T=1.5.",

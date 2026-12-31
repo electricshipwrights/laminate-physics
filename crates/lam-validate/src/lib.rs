@@ -6,6 +6,7 @@
 
 pub mod hull_cad;
 pub mod hullwave_grad;
+pub mod hullwave_grad_td;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
@@ -14,7 +15,9 @@ pub mod mms_consistency;
 pub mod prop_cad;
 pub mod self_propulsion;
 pub mod solution_verification;
+pub mod stokes2;
 pub mod strip;
+pub mod vof_swirl;
 pub mod vv_uq_ensemble;
 
 pub use lam_vv::e1;
@@ -227,6 +230,30 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "stokes2",
+        title: "2nd-order finite-depth Stokes + Wheeler wave kinematics, Zakharov O((kA)^3) BC & cut-cell RHS parity",
+        solver: "hullwave",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hullwave_grad_td",
+        title: "@grad time-domain 6-DOF cut-cell seakeeping vs buoyancy, decay, RAOs, and Revolve VJP finite differences",
+        solver: "hw_ad",
+        tier: "fast",
+        supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "vof_swirl",
+        title: "LeVeque (1996) 3D swirling sphere MYC-PLIC VOF advection & grid convergence (64-128 cubed)",
+        solver: "vof",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: Some("lam_vof/convergence_results.json"),
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -393,6 +420,9 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "mms_consistency" => mms_consistency::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
         "uq_ensemble" => vv_uq_ensemble::run(opts)?,
+        "stokes2" => stokes2::run(opts)?,
+        "hullwave_grad_td" => hullwave_grad_td::run(opts)?,
+        "vof_swirl" => vof_swirl::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

@@ -359,3 +359,47 @@ fn validate_uq_ensemble_cpu_and_optional_metal() {
         }
     }
 }
+
+#[test]
+fn validate_stokes2_hullwave_grad_td_and_vof_swirl_smoke() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let has_metal = run_metal_benches();
+
+    for suite_id in ["stokes2", "hullwave_grad_td"] {
+        let out = run_suite(
+            suite_id,
+            &ValidateOptions {
+                repo_root: root.clone(),
+                backend: Backend::Cpu,
+                bench_gpu: false,
+                json_out: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("suite {suite_id} errored: {e}"));
+        assert!(
+            out.passed,
+            "suite {suite_id} failed checks: {:#?}",
+            out.checks
+        );
+    }
+
+    // Fast 3-resolution (16^3 -> 24^3 -> 32^3) LeVeque 3D MYC-PLIC convergence + optional Metal parity
+    let (_backend, checks, res) = lam_validate::vof_swirl::run_resolutions(
+        &ValidateOptions {
+            repo_root: root,
+            backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+            bench_gpu: has_metal,
+            json_out: None,
+        },
+        &[16, 24, 32],
+    )
+    .expect("vof_swirl smoke run");
+    assert!(
+        checks.iter().all(|c| c.status == "pass"),
+        "vof_swirl smoke failed checks: {checks:#?}"
+    );
+    let p_fit = res["convergence"]["plic_myc_wy"]["order_fit"]
+        .as_f64()
+        .expect("order_fit");
+    assert!(p_fit >= 1.2, "expected super-linear VOF convergence order, got {p_fit}");
+}
