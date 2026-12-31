@@ -320,7 +320,7 @@ def run_wadlin_1955_suite(vlm_lib: VlmKernelLib) -> dict:
     fs_solver = SigmaGridSteadyKelvinFS(x_fs, y_fs, sig_fs, h_depth=h_tank, u_inf=u_inf)
 
     # Pre-compile all 4 C99 VLM kernels once before timing per-depth solves
-    for kname in ("hw_vlm_solve_gamma_f64", "hw_vlm_forces_f64", "hw_vlm_eval_fs_f64", "hw_vlm_interp_grid_vel_f64"):
+    for kname in ("hw_vlm_solve_gamma_f32", "hw_vlm_forces_f32", "hw_vlm_eval_fs_f32", "hw_vlm_interp_grid_vel_cut_f32"):
         vlm_lib._fn(vlm_lib.vlm_lay, "hydro__hullwave_vlm", kname)
 
     z3 = (0.0, 0.0, 0.0)

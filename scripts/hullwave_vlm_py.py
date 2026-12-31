@@ -92,11 +92,13 @@ NP_RING = np.dtype([
     ("gamma", "<f8"), ("coreEps", "<f8"),
 ], align=True)
 NP_FIELD = np.dtype([("phi", "<f8"), ("vel", NP_VEC3)], align=True)
+NP_FIELD_GRAD = np.dtype([("phi", "<f8"), ("vel", NP_VEC3), ("hessDiag", NP_VEC3), ("hessOff", NP_VEC3)], align=True)
 
 assert NP_PANEL.itemsize == 176
 assert NP_WPANEL.itemsize == 176
 assert NP_RING.itemsize == 112
 assert NP_FIELD.itemsize == 32
+assert NP_FIELD_GRAD.itemsize == 80
 
 
 class VlmKernelLib:
@@ -134,7 +136,7 @@ class VlmKernelLib:
         nb = len(panels)
         out = np.zeros(nb, dtype=NP_WPANEL)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_transform_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_transform_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_void_p, Vec3F64, Vec3F64, QuatF64,
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
@@ -151,7 +153,7 @@ class VlmKernelLib:
         nb, nw = len(wpanels), len(wake)
         out = np.zeros(nb, dtype=np.float64)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_solve_gamma_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_solve_gamma_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -172,7 +174,7 @@ class VlmKernelLib:
         nb = len(wpanels)
         out = np.zeros(36, dtype=np.float64)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_modal_added_mass_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_modal_added_mass_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_void_p, Vec3F64, ctypes.c_double,
             ctypes.c_int32, ctypes.c_double, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
@@ -189,7 +191,7 @@ class VlmKernelLib:
         nb, nw = len(wpanels), len(wake)
         out = VlmForceOutF64()
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_forces_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_forces_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -217,7 +219,7 @@ class VlmKernelLib:
         nf = nx * ny
         out = np.zeros(nf, dtype=NP_FIELD)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_eval_fs_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_eval_fs_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -237,9 +239,9 @@ class VlmKernelLib:
         self, wpanels: np.ndarray, gamma: np.ndarray, wake: np.ndarray, pts: np.ndarray,
     ) -> np.ndarray:
         nb, nw, n_pts = len(wpanels), len(wake), len(pts)
-        out = np.zeros(n_pts, dtype=NP_FIELD)
+        out_g = np.zeros(n_pts, dtype=NP_FIELD_GRAD)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_eval_points_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_eval_points_grad_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -248,9 +250,12 @@ class VlmKernelLib:
         fn(
             nb, nw, n_pts,
             wpanels.ctypes.data, gamma.ctypes.data, wake.ctypes.data, pts.ctypes.data,
-            out.ctypes.data, ctypes.byref(fault),
+            out_g.ctypes.data, ctypes.byref(fault),
         )
         assert fault.value == 0, f"eval_points fault=0x{fault.value:x}"
+        out = np.zeros(n_pts, dtype=NP_FIELD)
+        out["phi"] = out_g["phi"]
+        out["vel"] = out_g["vel"]
         return out
 
     def cutcell_rhs(
@@ -260,7 +265,7 @@ class VlmKernelLib:
         nb, nw = len(wpanels), len(wake)
         out = np.zeros(n3, dtype=np.float64)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_cutcell_rhs_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_cutcell_rhs_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -281,19 +286,22 @@ class VlmKernelLib:
         n_pts = len(pts)
         nx, ny, nz = len(x), len(y), len(sig)
         nf, n3 = nx * ny, nx * ny * nz
+        cut_all = np.zeros((n3, 20), dtype=np.float64)
+        cut_all[:, 9] = 1.0
+        cut_all[:, 10] = 1.0
         out = np.zeros(n_pts, dtype=NP_VEC3)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_interp_grid_vel_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_interp_grid_vel_cut_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
             ctypes.c_double, Dims3I32,
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
         ]
         fn(
             n_pts, n3, nx, ny, nz, nf,
-            pts.ctypes.data, phi_r.ctypes.data, phi_top.ctypes.data, int(use_top),
+            pts.ctypes.data, phi_r.ctypes.data, phi_top.ctypes.data, int(use_top), cut_all.ctypes.data,
             eta.ctypes.data, x.ctypes.data, y.ctypes.data, sig.ctypes.data,
             float(h), Dims3I32(nx, ny, nz),
             out.ctypes.data, ctypes.byref(fault),
@@ -308,7 +316,7 @@ class VlmKernelLib:
         nb, nw, ns = len(wpanels), len(wake), len(te_idx_map)
         out = np.zeros(nw, dtype=NP_RING)
         fault = ctypes.c_uint32(0)
-        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_wake_step_f64")
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_wake_step_f32")
         fn.argtypes = [
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,

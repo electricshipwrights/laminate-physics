@@ -706,33 +706,22 @@ def main():
         wpanels_far, gamma_lid, gamma_dot, wake_far, u_ext, xG_far, -1, 0.0,
     )
 
-    # Assemble problems_vlm.json for all 22 kernels (F32 + F64 pairs)
+    # Assemble problems_vlm.json for all 9 production F32 kernels
     # Conservative (~1.15x headroom) dynamic dispatch & W_dyn regression budgets
     perf_budgets = {
         "hw_vlm_transform_f32": (2, 160.0),
-        "hw_vlm_transform_f64": (2, 958.0),
         "hw_vlm_solve_gamma_f32": (13, 25387.0),
-        "hw_vlm_solve_gamma_f64": (10, 25387.0),
         "hw_vlm_modal_added_mass_f32": (15, 2074.0),
-        "hw_vlm_modal_added_mass_f64": (13, 2074.0),
         "hw_vlm_forces_f32": (20, 53191.0),
-        "hw_vlm_forces_f64": (18, 53191.0),
         "hw_vlm_eval_fs_f32": (15, 3146.0),
-        "hw_vlm_eval_fs_f64": (15, 17815.0),
-        "hw_vlm_eval_points_f64": (10, 19886.0),
         "hw_vlm_eval_points_grad_f32": (10, 6600.0),
-        "hw_vlm_eval_points_grad_f64": (10, 39000.0),
         "hw_vlm_cutcell_rhs_f32": (14, 330.0),
-        "hw_vlm_cutcell_rhs_f64": (14, 1496.0),
-        "hw_vlm_interp_grid_vel_f64": (2, 1253.0),
         "hw_vlm_interp_grid_vel_cut_f32": (3, 8200.0),
-        "hw_vlm_interp_grid_vel_cut_f64": (2, 9000.0),
         "hw_vlm_wake_step_f32": (2, 28.0),
-        "hw_vlm_wake_step_f64": (2, 85.0),
     }
     problems = []
 
-    def add_pair_multi(base_id, build_tests, tol_f32, budget_f32, dtypes=(True, False)):
+    def add_pair_multi(base_id, build_tests, tol_f32, budget_f32, dtypes=(True,)):
         for as_f32 in dtypes:
             suf = "f32" if as_f32 else "f64"
             pid = f"{base_id}_{suf}"
@@ -749,7 +738,7 @@ def main():
                 entry["g3_budget"] = budget_f32
             problems.append(entry)
 
-    def add_pair(base_id, build_io, tol_f32, budget_f32, dtypes=(True, False)):
+    def add_pair(base_id, build_io, tol_f32, budget_f32, dtypes=(True,)):
         add_pair_multi(base_id, lambda f32: [build_io(f32)], tol_f32, budget_f32, dtypes=dtypes)
 
     add_pair(
@@ -889,22 +878,6 @@ def main():
     )
 
     add_pair(
-        "hw_vlm_eval_points",
-        lambda f32: (
-            [
-                [encode_vlm_world_panel(wp, f32) for wp in wpanels],
-                encode_float_buf(gamma_ref, f32),
-                [encode_vlm_ring(wk, f32) for wk in wake],
-                [jvec3(q, f32) for q in q_pts],
-            ],
-            [encode_vlm_field(phi_s, vel_s, f32) for (phi_s, vel_s) in pts_out],
-        ),
-        1e-5,
-        "F32 solid-angle potential + Biot-Savart velocity at 3D query points (~1e-6 rel)",
-        dtypes=(False,),
-    )
-
-    add_pair(
         "hw_vlm_eval_points_grad",
         lambda f32: (
             [
@@ -932,28 +905,6 @@ def main():
         ),
         1e-5,
         "F32 sparse hull cut-cell Neumann coupling RHS +hullS . u_v(hullXB) (~1e-6 rel)",
-    )
-
-    add_pair(
-        "hw_vlm_interp_grid_vel",
-        lambda f32: (
-            [
-                [jvec3(q, f32) for q in q_pts],
-                encode_float_buf(phi_r, f32),
-                encode_float_buf(phi_top, f32),
-                jint(1),
-                encode_float_buf(eta_grid, f32),
-                encode_float_buf(x_grid, f32),
-                encode_float_buf(y_grid, f32),
-                encode_float_buf(sig_grid, f32),
-                jflt(h_depth, f32),
-                rtuple(jint(nx), jint(ny), jint(nz)),
-            ],
-            [jvec3(g_exact, f32) for _ in q_pts],
-        ),
-        2e-5,
-        "F32 stretched curved sigma-grid trilinear gradient + chain rule (~2e-6 rel)",
-        dtypes=(False,),
     )
 
     add_pair(

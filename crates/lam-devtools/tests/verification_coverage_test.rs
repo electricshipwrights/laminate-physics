@@ -40,7 +40,6 @@ fn live_repo_passes_verification_coverage_audit() {
     assert_eq!(by_k["render_two_level_sdf"]["parity"], json!(false));
     assert_eq!(by_k["render_two_level_sdf"]["regression_tests"], json!(true));
     assert_eq!(by_k["hw_grad_td_evolve_f64"]["grad_ci"], json!(false));
-    assert_eq!(by_k["hw_grad_td_evolve_f32"]["grad_ci"], json!(false));
 }
 
 #[test]

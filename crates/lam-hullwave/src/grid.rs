@@ -1196,11 +1196,6 @@ pub fn pack_grid_cells_td_f64(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F
     pack_grid_cells_impl!(gtd, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
 }
 
-/// Packs 3D `HwgGridCell` array for time-domain `hullwave_grad_td` (native F32).
-pub fn pack_grid_cells_td_f32(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F32> {
-    pack_grid_cells_impl!(gtd, HwgGridCell_lay_F32, Vec3, Complex, f32, spec)
-}
-
 fn td_fs_tables(
     spec: &TankGridSpec,
 ) -> Result<(Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<f64>, [f64; 5]), String> {
@@ -1231,17 +1226,4 @@ pub fn pack_fs_cells_td_f64(
         spec, &wx1, &wx4, &wy1, &wy4, None, &nu
     );
     Ok((cells, wsig))
-}
-
-/// Native-F32 counterpart of [`pack_fs_cells_td_f64`].
-pub fn pack_fs_cells_td_f32(
-    spec: &TankGridSpec,
-) -> Result<(Vec<gtd::HwgFsCell_lay_F32>, [f32; 5]), String> {
-    let (wx1, wx4, wy1, wy4, nu, wsig64) = td_fs_tables(spec)?;
-    let cells = pack_fs_cells_from_tables!(
-        gtd, HwgFsCell_lay_F32, Complex, f32,
-        spec, &wx1, &wx4, &wy1, &wy4, None, &nu
-    );
-    let wsig32 = wsig64.map(|v| v as f32);
-    Ok((cells, wsig32))
 }

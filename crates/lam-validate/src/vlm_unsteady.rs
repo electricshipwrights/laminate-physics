@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 
 use lam_artifacts::MeshArtifact;
 use lam_gen_hullwave_vlm::{
-    HullwaveVlmKernels, HwVlmRing_lay_F64, HwVlmWorldPanel_lay_F64, Vec3_F64,
+    HullwaveVlmKernels, HwVlmRing_lay_F32, HwVlmWorldPanel_lay_F32, Vec3,
 };
 use lam_hullwave::{
     CoupledForcedMotion, CoupledSeakeepingConfig, CoupledVlmFoilSpec, HullwaveCoupledSolver,
@@ -99,7 +99,7 @@ fn steady_cl_alpha_3d(
     let (wp, te, s_ref) =
         make_foil_mesh(chord, span, nc, ns, 0.0, alpha, 0.0, false, true, false, 1.0e-4, 0.0);
     let (_, _, f_circ) = solve_steady_vlm(rt, k, &wp, &te, u_inf, 30.0 * chord)?;
-    Ok(f_circ.z / (0.5 * RHO_W * u_inf * u_inf * s_ref * alpha))
+    Ok(f_circ[2] / (0.5 * RHO_W * u_inf * u_inf * s_ref * alpha))
 }
 
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
@@ -119,15 +119,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             make_foil_mesh(chord, span, 12, 16, 0.0, 0.0, 0.0, false, true, true, 1.0e-4, 0.0);
         let wp0_b = rt.buffer_from_slice(&wp0).map_err(|e| e.to_string())?;
         let a_inf = k
-            .hw_vlm_modal_added_mass_f64(&wp0_b, z3, RHO_W, 0, 0.0)
+            .hw_vlm_modal_added_mass_f32(&wp0_b, z3, RHO_W as f32, 0, 0.0)
             .map_err(|e| e.to_string())?
             .to_vec();
-        let a33_inf = a_inf[2 * 6 + 2];
+        let a33_inf = a_inf[2 * 6 + 2] as f64;
         let a33_2d = RHO_W * PI * (0.5 * chord).powi(2) * span;
         let mut sym = 0.0_f64;
         for r in 0..6 {
             for c in 0..6 {
-                sym = max_or_nan(sym, (a_inf[r * 6 + c] - a_inf[c * 6 + r]).abs());
+                sym = max_or_nan(sym, (a_inf[r * 6 + c] as f64 - a_inf[c * 6 + r] as f64).abs());
             }
         }
         let depths = [10.0_f64, 2.0, 1.0, 0.5, 0.25, 0.12, 0.03];
@@ -139,21 +139,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 make_foil_mesh(chord, span, 12, 16, -h, 0.0, 0.0, false, true, true, 1.0e-4, 0.0);
             let wp_hb = rt.buffer_from_slice(&wp_h).map_err(|e| e.to_string())?;
             let a_fs = k
-                .hw_vlm_modal_added_mass_f64(&wp_hb, v3(0.0, 0.0, -h), RHO_W, 1, 0.0)
+                .hw_vlm_modal_added_mass_f32(&wp_hb, v3(0.0, 0.0, -h), RHO_W as f32, 1, 0.0)
                 .map_err(|e| e.to_string())?
                 .to_vec();
             let a_lid = k
-                .hw_vlm_modal_added_mass_f64(&wp_hb, v3(0.0, 0.0, -h), RHO_W, -1, 0.0)
+                .hw_vlm_modal_added_mass_f32(&wp_hb, v3(0.0, 0.0, -h), RHO_W as f32, -1, 0.0)
                 .map_err(|e| e.to_string())?
                 .to_vec();
-            r_fs.push(a_fs[2 * 6 + 2] / a33_inf);
-            r_lid.push(a_lid[2 * 6 + 2] / a33_inf);
+            r_fs.push((a_fs[2 * 6 + 2] as f64) / a33_inf);
+            r_lid.push((a_lid[2 * 6 + 2] as f64) / a33_inf);
         }
         let mono_fs = r_fs.windows(2).all(|w| w[0].is_finite() && w[1].is_finite() && w[0] > w[1]);
         let mono_lid =
             r_lid.windows(2).all(|w| w[0].is_finite() && w[1].is_finite() && w[0] < w[1]);
         let ok = sym.is_finite()
-            && sym < 1.0e-12
+            && sym < 1.0e-4
             && a33_inf >= 0.85 * a33_2d
             && a33_inf <= 1.02 * a33_2d
             && mono_fs
@@ -191,13 +191,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         .map_err(|e| e.to_string())?;
     let u_zero_b = rt.buffer_from_slice(&vec![z3; nb]).map_err(|e| e.to_string())?;
     let wake_zero_b = rt
-        .alloc_zeroed::<HwVlmRing_lay_F64>(ns)
+        .alloc_zeroed::<HwVlmRing_lay_F32>(ns)
         .map_err(|e| e.to_string())?;
     let a_foil = k
-        .hw_vlm_modal_added_mass_f64(&wp0_b, z3, RHO_W, 0, 0.0)
+        .hw_vlm_modal_added_mass_f32(&wp0_b, z3, RHO_W as f32, 0, 0.0)
         .map_err(|e| e.to_string())?
         .to_vec();
-    let a33 = a_foil[2 * 6 + 2];
+    let a33 = a_foil[2 * 6 + 2] as f64;
     let cl_alpha_3d = steady_cl_alpha_3d(&rt, &k, chord, span, nc, ns, u_inf)?;
     let ar_fac = cl_alpha_3d / (2.0 * PI);
 
@@ -215,10 +215,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let n_steps = n_cyc * n_per_cyc;
         let n_rows = ((16.0 * chord / (u_inf * dt)).ceil() as usize).max(120);
         let mut wk_b = rt
-            .alloc_zeroed::<HwVlmRing_lay_F64>(n_rows * ns)
+            .alloc_zeroed::<HwVlmRing_lay_F32>(n_rows * ns)
             .map_err(|e| e.to_string())?;
         let (mut head_row, mut prev_row, mut has_prev) = (0i32, 0i32, 0i32);
-        let mut g_prev = vec![0.0_f64; nb];
+        let mut g_prev = vec![0.0_f32; nb];
         let mut w_prev = 0.0_f64;
         let mut has_gprev = false;
         let mut ts = Vec::with_capacity(n_steps);
@@ -232,15 +232,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let w_t = w0 * c_om;
             let az_t = -omega * w0 * s_om;
 
-            let wp_shifted: Vec<HwVlmWorldPanel_lay_F64> = wp0
+            let wp_shifted: Vec<HwVlmWorldPanel_lay_F32> = wp0
                 .iter()
                 .map(|p| {
                     let mut q = *p;
-                    q.p0.z += z_t;
-                    q.p1.z += z_t;
-                    q.p2.z += z_t;
-                    q.p3.z += z_t;
-                    q.xc.z += z_t;
+                    q.p0.z += z_t as f32;
+                    q.p1.z += z_t as f32;
+                    q.p2.z += z_t as f32;
+                    q.p3.z += z_t as f32;
+                    q.xc.z += z_t as f32;
                     q
                 })
                 .collect();
@@ -248,13 +248,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let cg_v = v3(0.0, 0.0, z_t);
             let vel_v = v3(0.0, 0.0, w_t);
             let g_b = k
-                .hw_vlm_solve_gamma_f64(&wp_b, &wk_b, &u_inf_b, cg_v, vel_v, z3, 0, 0.0)
+                .hw_vlm_solve_gamma_f32(&wp_b, &wk_b, &u_inf_b, cg_v, vel_v, z3, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             let g_cur = g_b.to_vec();
-            let gdot0: Vec<f64> = if has_gprev {
+            let gdot0: Vec<f32> = if has_gprev {
                 let dw = w_t - w_prev;
                 let g_acc = k
-                    .hw_vlm_solve_gamma_f64(
+                    .hw_vlm_solve_gamma_f32(
                         &wp_b,
                         &wake_zero_b,
                         &u_zero_b,
@@ -267,24 +267,24 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     .map_err(|e| e.to_string())?
                     .to_vec();
                 (0..nb)
-                    .map(|i| (g_cur[i] - g_prev[i] - g_acc[i]) / dt)
+                    .map(|i| (((g_cur[i] as f64) - (g_prev[i] as f64) - (g_acc[i] as f64)) / dt) as f32)
                     .collect()
             } else {
                 vec![0.0; nb]
             };
             let gdot_b = rt.buffer_from_slice(&gdot0).map_err(|e| e.to_string())?;
             let fout = k
-                .hw_vlm_forces_f64(&wp_b, &g_b, &gdot_b, &wk_b, &u_inf_b, cg_v, vel_v, z3, RHO_W, 0, 0.0)
+                .hw_vlm_forces_f32(&wp_b, &g_b, &gdot_b, &wk_b, &u_inf_b, cg_v, vel_v, z3, RHO_W as f32, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             ts.push(t);
-            f_split.push(fout.force.z - a33 * az_t);
-            f_nogdot.push(fout.circForce.z - a33 * az_t);
+            f_split.push(fout.force.z as f64 - a33 * az_t);
+            f_nogdot.push(fout.circForce.z as f64 - a33 * az_t);
 
             g_prev = g_cur;
             w_prev = w_t;
             has_gprev = true;
             wk_b = k
-                .hw_vlm_wake_step_f64(
+                .hw_vlm_wake_step_f32(
                     &wk_b,
                     &wp_b,
                     &g_b,
@@ -293,7 +293,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     prev_row,
                     has_prev,
                     v3(u_inf, 0.0, 0.0),
-                    dt,
+                    dt as f32,
                     1.0e-3,
                     ns as i32,
                 )
@@ -352,13 +352,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let (u2b_ok, p_amp_err, p_ph_err) = {
         let x_piv = -0.25 * chord;
         let a_off = k
-            .hw_vlm_modal_added_mass_f64(&wp0_b, v3(x_piv, 0.0, 0.0), RHO_W, 0, 0.0)
+            .hw_vlm_modal_added_mass_f32(&wp0_b, v3(x_piv, 0.0, 0.0), RHO_W as f32, 0, 0.0)
             .map_err(|e| e.to_string())?
             .to_vec();
-        let a35 = a_off[2 * 6 + 4];
-        let a53 = a_off[4 * 6 + 2];
-        let a55 = a_off[4 * 6 + 4];
-        let sym_off_ok = (a35 - a53).abs() < 1.0e-10 && a55 > 0.0;
+        let a35 = a_off[2 * 6 + 4] as f64;
+        let a53 = a_off[4 * 6 + 2] as f64;
+        let a55 = a_off[4 * 6 + 4] as f64;
+        let sym_off_ok = (a35 - a53).abs() < 1.0e-4 && a55 > 0.0;
 
         let k_p = 0.25_f64;
         let b_half = 0.5 * chord;
@@ -372,10 +372,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let n_steps_p = n_cyc_p * n_per_p;
         let n_rows_p = ((16.0 * chord / (u_inf * dt_p)).ceil() as usize).max(120);
         let mut wk_p = rt
-            .alloc_zeroed::<HwVlmRing_lay_F64>(n_rows_p * ns)
+            .alloc_zeroed::<HwVlmRing_lay_F32>(n_rows_p * ns)
             .map_err(|e| e.to_string())?;
         let (mut hr, mut pr, mut hp) = (0i32, 0i32, 0i32);
-        let mut g_prev = vec![0.0_f64; nb];
+        let mut g_prev = vec![0.0_f32; nb];
         let mut om_prev = 0.0_f64;
         let mut has_gp = false;
         let mut ts_p = Vec::with_capacity(n_steps_p);
@@ -388,12 +388,12 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let om_y = alpha0 * om_p * c_o;
             let dom_y = -alpha0 * om_p * om_p * s_o;
             let (st, ct) = th_y.sin_cos();
-            let rot_pt = |p: Vec3_F64| -> Vec3_F64 {
-                let rx = p.x - x_piv;
-                let rz = p.z;
-                v3(x_piv + ct * rx + st * rz, p.y, -st * rx + ct * rz)
+            let rot_pt = |p: Vec3| -> Vec3 {
+                let rx = p.x as f64 - x_piv;
+                let rz = p.z as f64;
+                v3(x_piv + ct * rx + st * rz, p.y as f64, -st * rx + ct * rz)
             };
-            let wp_rot: Vec<HwVlmWorldPanel_lay_F64> = wp0
+            let wp_rot: Vec<HwVlmWorldPanel_lay_F32> = wp0
                 .iter()
                 .map(|p| {
                     let mut q = *p;
@@ -402,7 +402,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     q.p2 = rot_pt(p.p2);
                     q.p3 = rot_pt(p.p3);
                     q.xc = rot_pt(p.xc);
-                    q.n = v3(ct * p.n.x + st * p.n.z, p.n.y, -st * p.n.x + ct * p.n.z);
+                    q.n = v3(
+                        ct * (p.n.x as f64) + st * (p.n.z as f64),
+                        p.n.y as f64,
+                        -st * (p.n.x as f64) + ct * (p.n.z as f64),
+                    );
                     q
                 })
                 .collect();
@@ -410,12 +414,12 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let piv_v = v3(x_piv, 0.0, 0.0);
             let om_v = v3(0.0, om_y, 0.0);
             let g_b = k
-                .hw_vlm_solve_gamma_f64(&wp_b, &wk_p, &u_inf_b, piv_v, z3, om_v, 0, 0.0)
+                .hw_vlm_solve_gamma_f32(&wp_b, &wk_p, &u_inf_b, piv_v, z3, om_v, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             let g_cur = g_b.to_vec();
-            let gdot0: Vec<f64> = if has_gp {
+            let gdot0: Vec<f32> = if has_gp {
                 let g_acc = k
-                    .hw_vlm_solve_gamma_f64(
+                    .hw_vlm_solve_gamma_f32(
                         &wp_b,
                         &wake_zero_b,
                         &u_zero_b,
@@ -428,22 +432,22 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     .map_err(|e| e.to_string())?
                     .to_vec();
                 (0..nb)
-                    .map(|i| (g_cur[i] - g_prev[i] - g_acc[i]) / dt_p)
+                    .map(|i| (((g_cur[i] as f64) - (g_prev[i] as f64) - (g_acc[i] as f64)) / dt_p) as f32)
                     .collect()
             } else {
                 vec![0.0; nb]
             };
             let gdot_b = rt.buffer_from_slice(&gdot0).map_err(|e| e.to_string())?;
             let fout = k
-                .hw_vlm_forces_f64(&wp_b, &g_b, &gdot_b, &wk_p, &u_inf_b, piv_v, z3, om_v, RHO_W, 0, 0.0)
+                .hw_vlm_forces_f32(&wp_b, &g_b, &gdot_b, &wk_p, &u_inf_b, piv_v, z3, om_v, RHO_W as f32, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             ts_p.push(t);
-            fz_p.push(fout.force.z - a35 * dom_y);
+            fz_p.push(fout.force.z as f64 - a35 * dom_y);
             g_prev = g_cur;
             om_prev = om_y;
             has_gp = true;
             wk_p = k
-                .hw_vlm_wake_step_f64(
+                .hw_vlm_wake_step_f32(
                     &wk_p,
                     &wp_b,
                     &g_b,
@@ -452,7 +456,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     pr,
                     hp,
                     v3(u_inf, 0.0, 0.0),
-                    dt_p,
+                    dt_p as f32,
                     1.0e-3,
                     ns as i32,
                 )
@@ -497,8 +501,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     // =========================================================================
     let mut u3_ok = true;
     let mut u3_max_err = 0.0_f64;
-    let x_min = wp0.iter().map(|p| p.p0.x).fold(f64::INFINITY, min_or_nan);
-    let x_max = wp0.iter().map(|p| p.p2.x).fold(f64::NEG_INFINITY, max_or_nan);
+    let x_min = wp0.iter().map(|p| p.p0.x as f64).fold(f64::INFINITY, min_or_nan);
+    let x_max = wp0.iter().map(|p| p.p2.x as f64).fold(f64::NEG_INFINITY, max_or_nan);
     let x_mid = 0.5 * (x_min + x_max);
 
     for k_red in [0.25_f64, 0.50] {
@@ -512,10 +516,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let n_steps = n_cyc * n_per_cyc;
         let n_rows = ((16.0 * chord / (u_inf * dt)).ceil() as usize).max(120);
         let mut wk_b = rt
-            .alloc_zeroed::<HwVlmRing_lay_F64>(n_rows * ns)
+            .alloc_zeroed::<HwVlmRing_lay_F32>(n_rows * ns)
             .map_err(|e| e.to_string())?;
         let (mut hr, mut pr, mut hp) = (0i32, 0i32, 0i32);
-        let mut g_prev = vec![0.0_f64; nb];
+        let mut g_prev = vec![0.0_f32; nb];
         let mut has_gp = false;
         let mut ts = Vec::with_capacity(n_steps);
         let mut f_with = Vec::with_capacity(n_steps);
@@ -523,31 +527,31 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
         for step in 0..n_steps {
             let t = (step as f64) * dt;
-            let u_ext: Vec<Vec3_F64> = wp0
+            let u_ext: Vec<Vec3> = wp0
                 .iter()
-                .map(|p| v3(u_inf, 0.0, w0 * (k_g * (p.xc.x - x_mid) - omega * t).cos()))
+                .map(|p| v3(u_inf, 0.0, w0 * (k_g * (p.xc.x as f64 - x_mid) - omega * t).cos()))
                 .collect();
             let u_ext_b = rt.buffer_from_slice(&u_ext).map_err(|e| e.to_string())?;
             let g_b = k
-                .hw_vlm_solve_gamma_f64(&wp0_b, &wk_b, &u_ext_b, z3, z3, z3, 0, 0.0)
+                .hw_vlm_solve_gamma_f32(&wp0_b, &wk_b, &u_ext_b, z3, z3, z3, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             let g_cur = g_b.to_vec();
-            let gdot: Vec<f64> = if has_gp {
-                (0..nb).map(|i| (g_cur[i] - g_prev[i]) / dt).collect()
+            let gdot: Vec<f32> = if has_gp {
+                (0..nb).map(|i| (((g_cur[i] as f64) - (g_prev[i] as f64)) / dt) as f32).collect()
             } else {
                 vec![0.0; nb]
             };
             let gdot_b = rt.buffer_from_slice(&gdot).map_err(|e| e.to_string())?;
             let fout = k
-                .hw_vlm_forces_f64(&wp0_b, &g_b, &gdot_b, &wk_b, &u_ext_b, z3, z3, z3, RHO_W, 0, 0.0)
+                .hw_vlm_forces_f32(&wp0_b, &g_b, &gdot_b, &wk_b, &u_ext_b, z3, z3, z3, RHO_W as f32, 0, 0.0)
                 .map_err(|e| e.to_string())?;
             ts.push(t);
-            f_with.push(fout.force.z);
-            f_no.push(fout.circForce.z);
+            f_with.push(fout.force.z as f64);
+            f_no.push(fout.circForce.z as f64);
             g_prev = g_cur;
             has_gp = true;
             wk_b = k
-                .hw_vlm_wake_step_f64(
+                .hw_vlm_wake_step_f32(
                     &wk_b,
                     &wp0_b,
                     &g_b,
@@ -556,7 +560,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                     pr,
                     hp,
                     v3(u_inf, 0.0, 0.0),
-                    dt,
+                    dt as f32,
                     1.0e-3,
                     ns as i32,
                 )

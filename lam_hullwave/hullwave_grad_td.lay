@@ -58,7 +58,7 @@ case class HwTdWrench[T: Float](
   def *(s: T): HwTdWrench[T] = HwTdWrench(force * s, moment * s)
 }
 
-// Single-step streamable outputs (F64 & F32).
+// Single-step streamable output (F64).
 case class HwTdStepOut[NF](
   u:      Buf[Complex[F64], NF],
   rigid:  Rigid6State[F64],
@@ -67,15 +67,7 @@ case class HwTdStepOut[NF](
   moment: Vec3[F64],
 )
 
-case class HwTdStepOutF32[NF](
-  u:      Buf[Complex[F32], NF],
-  rigid:  Rigid6State[F32],
-  t:      F32,
-  force:  Vec3[F32],
-  moment: Vec3[F32],
-)
-
-// Multi-step differentiable rollout summaries (F64 & F32).
+// Multi-step differentiable rollout summary (F64).
 case class HwTdEvolveOut(
   cg:         Vec3[F64],
   rpy:        Vec3[F64],
@@ -85,18 +77,6 @@ case class HwTdEvolveOut(
   meanMoment: Vec3[F64],
   meanMotSq:  Vec3[F64],  // (meanHeaveSq, meanRollSq, meanPitchSq)
   meanAccSq:  Vec3[F64],  // (meanAxSq, meanAySq, meanAzSq)
-  limitHits:  I32,
-)
-
-case class HwTdEvolveOutF32(
-  cg:         Vec3[F32],
-  rpy:        Vec3[F32],
-  vel:        Vec3[F32],
-  omega:      Vec3[F32],
-  meanForce:  Vec3[F32],
-  meanMoment: Vec3[F32],
-  meanMotSq:  Vec3[F32],  // (meanHeaveSq, meanRollSq, meanPitchSq)
-  meanAccSq:  Vec3[F32],  // (meanAxSq, meanAySq, meanAzSq)
   limitHits:  I32,
 )
 
@@ -1419,7 +1399,7 @@ def hwTdEvolveCore[T: Float, N, NF, NW, P, S, C](
 }
 
 // ============================================================================
-// 7. Public Entry Kernels (F64 CPU & Native-F32 Metal GPU)
+// 7. Public Entry Kernels (F64)
 // ============================================================================
 
 // Host-streamable single RK2 step in F64 (bit-identical to 1 iteration of `hw_grad_td_evolve_f64`).
@@ -1452,37 +1432,6 @@ kernel def hw_grad_td_step_f64[N, NF, NW, P, S, C](
   HwTdStepOut(uNext, stNext, tNext, fStep.force, fStep.moment)
 }
 
-// Host-streamable single RK2 step in native F32 (Apple Metal GPU).
-kernel def hw_grad_td_step_f32[N, NF, NW, P, S, C](
-  grid:      Buf[HwgGridCell[F32], N],
-  fsGrid:    Buf[HwgFsCell[F32], NF],
-  u0:        Buf[Complex[F32], NF],
-  rigid0:    Rigid6State[F32],
-  t0:        F32,
-  wSig:      (F32, F32, F32, F32, F32),
-  dims:      (I32, I32, I32),
-  dt:        F32,
-  phys:      HwTdPhysCfg[F32],
-  pcgTol:    F64,
-  waves:     Buf[HwTdWaveComp[F32], NW],
-  rigidCfg:  Rigid6Cfg[F32],
-  pool:      Buf[F32, P],
-  slots:     Buf[I32, S],
-  coarse:    Buf[F32, C],
-  brickDims: SdfTwoLevelDims,
-  brickGeom: SdfTwoLevelGeom[F32],
-  pivot:     Vec3[F32],
-  demiOff:   F32,
-): HwTdStepOutF32[NF] = {
-  val zeroF: F32 = 0.0f
-  val zeroN = (0 until N).map { _ => zeroF }.toBuf
-  val (uNext, stNext, tNext, fStep, _) = hwTdRk2Step[F32, N, NF, NW, P, S, C](
-    grid, fsGrid, u0, rigid0, t0, wSig, dims, dt, phys, pcgTol, waves, rigidCfg, zeroN,
-    pool, slots, coarse, brickDims, brickGeom, pivot, demiOff,
-  )
-  HwTdStepOutF32(uNext, stNext, tNext, fStep.force, fStep.moment)
-}
-
 // End-to-end `@grad` Revolve-checkpointed 6-DOF time-domain seakeeping rollout (F64).
 @grad
 kernel def hw_grad_td_evolve_f64[N, NF, NW, P, S, C](
@@ -1513,48 +1462,6 @@ kernel def hw_grad_td_evolve_f64[N, NF, NW, P, S, C](
     pool, slots, coarse, brickDims, brickGeom, pivot, demiOff,
   )
   HwTdEvolveOut(
-    rigEnd.cg,
-    quatToEulerZyx(rigEnd.quat),
-    rigEnd.vel,
-    rigEnd.omega,
-    meanForce,
-    meanMoment,
-    meanMotSq,
-    meanAccSq,
-    rigEnd.limitHits,
-  )
-}
-
-// Native-F32 `@grad` Revolve-checkpointed 6-DOF time-domain seakeeping rollout (Apple Metal GPU).
-@grad
-kernel def hw_grad_td_evolve_f32[N, NF, NW, P, S, C](
-  grid:         Buf[HwgGridCell[F32], N],
-  fsGrid:       Buf[HwgFsCell[F32], NF],
-  u0:           Buf[Complex[F32], NF],
-  rigid0:       Rigid6State[F32],
-  t0:           F32,
-  wSig:         (F32, F32, F32, F32, F32),
-  dims:         (I32, I32, I32),
-  dt:           F32,
-  steps:        I32,
-  avgStartStep: I32,
-  phys:         HwTdPhysCfg[F32],
-  pcgTol:       F64,
-  waves:        Buf[HwTdWaveComp[F32], NW],
-  rigidCfg:     Rigid6Cfg[F32],
-  pool:         Buf[F32, P],
-  slots:        Buf[I32, S],
-  coarse:       Buf[F32, C],
-  brickDims:    SdfTwoLevelDims,
-  brickGeom:    SdfTwoLevelGeom[F32],
-  pivot:        Vec3[F32],
-  demiOff:      F32,
-): HwTdEvolveOutF32 = {
-  val (rigEnd, meanForce, meanMoment, meanMotSq, meanAccSq) = hwTdEvolveCore[F32, N, NF, NW, P, S, C](
-    grid, fsGrid, u0, rigid0, t0, wSig, dims, dt, steps, avgStartStep, phys, pcgTol, waves, rigidCfg,
-    pool, slots, coarse, brickDims, brickGeom, pivot, demiOff,
-  )
-  HwTdEvolveOutF32(
     rigEnd.cg,
     quatToEulerZyx(rigEnd.quat),
     rigEnd.vel,

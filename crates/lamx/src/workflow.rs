@@ -960,8 +960,6 @@ pub enum WorkflowStep {
         #[serde(default)]
         yaw180: bool,
         #[serde(default)]
-        use_f32: bool,
-        #[serde(default)]
         with_grad: bool,
         #[serde(default)]
         out: Option<PathBuf>,
@@ -1735,7 +1733,6 @@ struct SolverSession {
     hullwave_coupled_solver: Option<HullwaveCoupledSolver>,
     hullwave_solver: Option<HullwaveGradSolver>,
     hullwave_td_solver: Option<HullwaveTdSolver>,
-    hullwave_td_f32_solver: Option<HullwaveTdSolver>,
     foil_solver: Option<FoilVlmSolver>,
     prop_solver: Option<PropVlmSolver>,
     self_prop_solver: Option<SelfPropulsionSolver>,
@@ -1760,7 +1757,6 @@ impl SolverSession {
             hullwave_coupled_solver: None,
             hullwave_solver: None,
             hullwave_td_solver: None,
-            hullwave_td_f32_solver: None,
             foil_solver: None,
             prop_solver: None,
             self_prop_solver: None,
@@ -1796,8 +1792,7 @@ impl SolverSession {
         hullwave_forward -> hullwave_forward_solver: HullwaveForwardSolver [ensure_gpu_field_rt];
         hullwave_coupled -> hullwave_coupled_solver: HullwaveCoupledSolver [ensure_gpu_field_rt];
         hullwave -> hullwave_solver: HullwaveGradSolver [ensure_fast_f64_rt];
-        hullwave_td_f64 -> hullwave_td_solver: HullwaveTdSolver [ensure_fast_f64_rt];
-        hullwave_td_f32 -> hullwave_td_f32_solver: HullwaveTdSolver [ensure_gpu_field_rt];
+        hullwave_td -> hullwave_td_solver: HullwaveTdSolver [ensure_fast_f64_rt];
         foil -> foil_solver: FoilVlmSolver [ensure_fast_f64_rt];
         prop -> prop_solver: PropVlmSolver [ensure_fast_f64_rt];
         self_prop -> self_prop_solver: SelfPropulsionSolver [ensure_fast_f64_rt];
@@ -1807,14 +1802,6 @@ impl SolverSession {
         les -> les_solver: LesSolver [ensure_gpu_field_rt];
         interfoam -> interfoam_solver: InterfoamSolver [ensure_gpu_field_rt];
         renderer -> renderer: SdfRaymarchRenderer [ensure_gpu_field_rt];
-    }
-
-    fn hullwave_td(&mut self, use_f32: bool) -> Result<&HullwaveTdSolver, String> {
-        if use_f32 {
-            self.hullwave_td_f32()
-        } else {
-            self.hullwave_td_f64()
-        }
     }
 }
 
@@ -3732,7 +3719,6 @@ pub fn run_workflow(
                 roll_damp_lin,
                 roll_damp_quad,
                 yaw180,
-                use_f32,
                 with_grad,
                 out,
                 csv,
@@ -3812,10 +3798,9 @@ pub fn run_workflow(
                         dt: *dt,
                         steps: *steps,
                         avg_start_step: *avg_start_step,
-                        use_f32: *use_f32,
                         ..TdSeakeepingConfig::default()
                     };
-                    let solver = session.hullwave_td(*use_f32)?;
+                    let solver = session.hullwave_td()?;
                     let g = solver.eval_evolve_grad(
                         &tank,
                         &art,
