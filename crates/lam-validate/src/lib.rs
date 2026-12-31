@@ -4,6 +4,7 @@
 //! compiled C99 + Apple Metal Rust bindings while emitting the exact structured JSON
 //! schemas and `[PASS]` / `[FAIL]` status lines expected by `crates/lam-scorecard`.
 
+pub mod cad_seakeeping;
 pub mod hull_cad;
 pub mod hullwave_grad;
 pub mod hullwave_grad_td;
@@ -68,6 +69,7 @@ lamx validate run lbm_sdf --bench-gpu
 lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
+lamx validate run hullwave_cad_seakeeping --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -307,6 +309,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "hullwave_cad_seakeeping",
+        title: "M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique & short-crested JONSWAP",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: Some("validation/results/hullwave_m8_cad_seakeeping_efd.json"),
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -481,6 +491,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "lbm_sdf" => lbm_sdf::run(opts)?,
         "vlm_unsteady" => vlm_unsteady::run(opts)?,
         "roll_hulme" => roll_hulme::run(opts)?,
+        "hullwave_cad_seakeeping" => cad_seakeeping::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

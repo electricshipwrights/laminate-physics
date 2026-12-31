@@ -777,6 +777,8 @@ pub struct JonswapSeaSpec {
     pub w_hi_over_wp: f64,
     pub seed: u64,
     pub discretization: JonswapDiscretization,
+    /// Optional Longuet-Higgins `cos^(2s)(theta / 2)` directional spreading exponent (`None` = long-crested).
+    pub spread_s: Option<f64>,
 }
 
 impl Default for JonswapSeaSpec {
@@ -792,6 +794,7 @@ impl Default for JonswapSeaSpec {
             w_hi_over_wp: 2.6,
             seed: 1,
             discretization: JonswapDiscretization::EqualEnergy,
+            spread_s: None,
         }
     }
 }
@@ -850,6 +853,11 @@ pub fn synthesize_jonswap_td_waves(spec: &JonswapSeaSpec) -> Result<JonswapSeaRe
             "invalid JONSWAP frequency band [{}, {}]",
             spec.w_lo_over_wp, spec.w_hi_over_wp
         ));
+    }
+    if let Some(s) = spec.spread_s
+        && (!s.is_finite() || s <= 0.0)
+    {
+        return Err(format!("spread_s must be positive and finite (got {s})"));
     }
     let wp = 2.0 * PI / spec.tp;
     let w_lo = spec.w_lo_over_wp * wp;
@@ -951,6 +959,48 @@ pub fn synthesize_jonswap_td_waves(spec: &JonswapSeaSpec) -> Result<JonswapSeaRe
         }
     }
 
+    // Apply stratified single-summation Longuet-Higgins cos-2s directional spreading AFTER
+    // frequency/amplitude/phase draws so paired long- vs short-crested runs share (omega, a, eps).
+    if let Some(spread_s) = spec.spread_s {
+        let n_th = 20_000usize;
+        let d_th = (2.0 * PI) / (n_th as f64);
+        let mut th_grid = Vec::with_capacity(n_th + 1);
+        let mut cdf = Vec::with_capacity(n_th + 1);
+        let mut acc = 0.0_f64;
+        for i in 0..=n_th {
+            let th = -PI + (i as f64) * d_th;
+            th_grid.push(th);
+            acc += (0.5 * th).cos().max(0.0).powf(2.0 * spread_s);
+            cdf.push(acc);
+        }
+        let norm = acc.max(1.0e-30);
+        for c in &mut cdf {
+            *c /= norm;
+        }
+        let mut perm: Vec<usize> = (0..spec.k_comp).collect();
+        for i in (1..perm.len()).rev() {
+            let j = (rng.next_u64() as usize) % (i + 1);
+            perm.swap(i, j);
+        }
+        for (idx, w) in waves.iter_mut().enumerate() {
+            let u = ((perm[idx] as f64) + rng.uniform(0.0, 1.0)) / (spec.k_comp as f64);
+            let mut lo = 0usize;
+            let mut hi = n_th;
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if cdf[mid] < u {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let denom = (cdf[hi] - cdf[lo]).max(1.0e-18);
+            let frac = ((u - cdf[lo]) / denom).clamp(0.0, 1.0);
+            let th = th_grid[lo] + frac * (th_grid[hi] - th_grid[lo]);
+            w.heading_deg = spec.beta_deg + th.to_degrees();
+        }
+    }
+
     let m0_disc: f64 = 0.5 * waves.iter().map(|w| w.amp_m * w.amp_m).sum::<f64>();
     Ok(JonswapSeaResult {
         hs: spec.hs,
@@ -1007,6 +1057,7 @@ pub fn synthesize_ace_preset_td_waves(
         w_hi_over_wp: 2.6,
         seed,
         discretization: JonswapDiscretization::EqualEnergy,
+        spread_s: None,
     })
 }
 
@@ -1427,6 +1478,199 @@ pub fn scale_recenter_flip_x_brick(
         out.pool = new_pool;
     }
 
+    Ok(out)
+}
+
+/// Resamples an existing validated two-level [`SdfBrickArtifact`] onto a target isotropic fine
+/// spacing `h_fine` with coarse grid spacing `h_fine * coarse_factor` (`block_size = 8`, narrow
+/// band `3.2 * h_fine`, exact `y = 0` symmetry mirror ghost layer when `sym_axis == 1`).
+///
+/// Useful for matching a coarser sigma-grid's overhang smoothing scale (e.g. `h_fine = 0.030 m`,
+/// `coarse_factor = 4` on KCS Case 2.10) directly from a high-resolution CAD SDF brick without
+/// triangle-mesh winding-number artifacts on the symmetry plane.
+pub fn resample_two_level_brick(
+    src: &SdfBrickArtifact,
+    h_fine: f64,
+    coarse_factor: usize,
+) -> Result<SdfBrickArtifact, String> {
+    if !h_fine.is_finite() || h_fine <= 0.0 {
+        return Err(format!("h_fine must be finite and positive, got {h_fine}"));
+    }
+    if coarse_factor == 0 {
+        return Err("coarse_factor must be >= 1".to_string());
+    }
+    src.validate()?;
+    let m = &src.meta;
+    let bx0 = m.origin[0];
+    let bx1 = m.origin[0] + ((m.dims[0].saturating_sub(1)) as f64) * m.spacing[0];
+    let by0 = m.origin[1];
+    let by1 = m.origin[1] + ((m.dims[1].saturating_sub(1)) as f64) * m.spacing[1];
+    let bz0 = m.origin[2];
+    let bz1 = m.origin[2] + ((m.dims[2].saturating_sub(1)) as f64) * m.spacing[2];
+
+    let pad_f = 4.25 * h_fine;
+    let f_ox = if m.sym_axis == 0 { m.sym_value } else { bx0 - pad_f };
+    let f_oy = if m.sym_axis == 1 { m.sym_value } else { by0 - pad_f };
+    let f_oz = if m.sym_axis == 2 { m.sym_value } else { bz0 - pad_f };
+    let f_xhi = bx1 + pad_f;
+    let f_yhi = by1 + pad_f;
+    let f_zhi = bz1 + pad_f;
+
+    let checked_dim = |extent: f64, h: f64, label: &str| -> Result<usize, String> {
+        let raw = (extent / h).ceil();
+        if !raw.is_finite() || raw < 0.0 || raw > 2047.0 {
+            return Err(format!(
+                "resampled {label} dimension exceeds 2048 safety cap (extent={extent}, h={h})"
+            ));
+        }
+        Ok(((raw as usize) + 1).max(4))
+    };
+    let nx = checked_dim(f_xhi - f_ox, h_fine, "fine x")?;
+    let ny = checked_dim(f_yhi - f_oy, h_fine, "fine y")?;
+    let nz = checked_dim(f_zhi - f_oz, h_fine, "fine z")?;
+    let total_fine = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nz))
+        .ok_or_else(|| "resampled fine grid dims overflow".to_string())?;
+    if total_fine > 64_000_000 {
+        return Err(format!(
+            "resampled fine grid {nx}x{ny}x{nz} ({total_fine} nodes) exceeds 64M node safety cap"
+        ));
+    }
+
+    let bs = 8usize;
+    let be = bs + 2;
+    let blk_len = be * be * be;
+    let bdx = nx.div_ceil(bs);
+    let bdy = ny.div_ceil(bs);
+    let bdz = nz.div_ceil(bs);
+    let band = 3.2 * h_fine;
+
+    // 1. Evaluate fine grid once on `[0..nx, 0..ny, 0..nz]`
+    let mut fine_vals = vec![0.0_f32; nx * ny * nz];
+    for ix in 0..nx {
+        let x = f_ox + (ix as f64) * h_fine;
+        for iy in 0..ny {
+            let y = f_oy + (iy as f64) * h_fine;
+            let row = (ix * ny + iy) * nz;
+            for iz in 0..nz {
+                let z = f_oz + (iz as f64) * h_fine;
+                fine_vals[row + iz] = src.sample_phi([x, y, z]) as f32;
+            }
+        }
+    }
+
+    // 2. Pack sparse active narrow-band blocks (`|phi| <= band + h_fine`, matching `hull_sdf_baker.py`)
+    let act_band = band + h_fine;
+    let mut slots = vec![-1i32; bdx * bdy * bdz];
+    let mut pool: Vec<f32> = Vec::new();
+    let mut active_blocks = 0usize;
+    let mut blk = vec![0.0_f32; blk_len];
+    for bx in 0..bdx {
+        let ix_end = ((bx + 1) * bs).min(nx);
+        for by in 0..bdy {
+            let iy_end = ((by + 1) * bs).min(ny);
+            for bz in 0..bdz {
+                let iz_end = ((bz + 1) * bs).min(nz);
+                let mut hit = false;
+                'scan: for ix in (bx * bs)..ix_end {
+                    for iy in (by * bs)..iy_end {
+                        let row = (ix * ny + iy) * nz;
+                        for iz in (bz * bs)..iz_end {
+                            if (fine_vals[row + iz].abs() as f64) <= act_band {
+                                hit = true;
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    continue;
+                }
+                for lx in 0..be {
+                    let gx = (bx * bs + lx) as isize - 1;
+                    let x = f_ox + (gx as f64) * h_fine;
+                    for ly in 0..be {
+                        let gy = (by * bs + ly) as isize - 1;
+                        let y = f_oy + (gy as f64) * h_fine;
+                        for lz in 0..be {
+                            let gz = (bz * bs + lz) as isize - 1;
+                            let val = if gx >= 0
+                                && (gx as usize) < nx
+                                && gy >= 0
+                                && (gy as usize) < ny
+                                && gz >= 0
+                                && (gz as usize) < nz
+                            {
+                                fine_vals[((gx as usize) * ny + (gy as usize)) * nz + (gz as usize)]
+                            } else {
+                                let z = f_oz + (gz as f64) * h_fine;
+                                src.sample_phi([x, y, z]) as f32
+                            };
+                            blk[(lx * be + ly) * be + lz] = val;
+                        }
+                    }
+                }
+                slots[(bx * bdy + by) * bdz + bz] = active_blocks as i32;
+                pool.extend_from_slice(&blk);
+                active_blocks += 1;
+            }
+        }
+    }
+    if pool.is_empty() {
+        // Leave all slots = -1 and active_blocks = 0 so sampling falls back cleanly to the
+        // coarse grid (matching `scale_recenter_flip_x_brick`) while keeping a non-empty GPU buffer.
+        pool.resize(blk_len, 1.0);
+    }
+
+    // 3. Coarse background grid (`h_c = coarse_factor * h_fine`, 2-cell exterior margin)
+    let h_c = h_fine * (coarse_factor as f64);
+    let pad_c = 2.0 * h_c;
+    let c_ox = if m.sym_axis == 0 { m.sym_value } else { f_ox - pad_c };
+    let c_oy = if m.sym_axis == 1 { m.sym_value } else { f_oy - pad_c };
+    let c_oz = if m.sym_axis == 2 { m.sym_value } else { f_oz - pad_c };
+    let f_x_end = f_ox + ((nx - 1) as f64) * h_fine;
+    let f_y_end = f_oy + ((ny - 1) as f64) * h_fine;
+    let f_z_end = f_oz + ((nz - 1) as f64) * h_fine;
+    let cnx = checked_dim(f_x_end + pad_c - c_ox, h_c, "coarse x")?;
+    let cny = checked_dim(f_y_end + pad_c - c_oy, h_c, "coarse y")?;
+    let cnz = checked_dim(f_z_end + pad_c - c_oz, h_c, "coarse z")?;
+    let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
+    let mut coarse = vec![0.0_f32; pcx * pcy * pcz];
+    for ix in 0..pcx {
+        let x = c_ox + ((ix as isize) - 1) as f64 * h_c;
+        for iy in 0..pcy {
+            let y = c_oy + ((iy as isize) - 1) as f64 * h_c;
+            for iz in 0..pcz {
+                let z = c_oz + ((iz as isize) - 1) as f64 * h_c;
+                coarse[(ix * pcy + iy) * pcz + iz] = src.sample_phi([x, y, z]) as f32;
+            }
+        }
+    }
+
+    let out = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [nx, ny, nz],
+            origin: [f_ox, f_oy, f_oz],
+            spacing: [h_fine, h_fine, h_fine],
+            sym_axis: m.sym_axis,
+            sym_value: m.sym_value,
+            band,
+            block_size: bs,
+            block_dims: [bdx, bdy, bdz],
+            active_blocks,
+            coarse: SdfCoarseMeta {
+                dims: [cnx, cny, cnz],
+                origin: [c_ox, c_oy, c_oz],
+                spacing: [h_c, h_c, h_c],
+            },
+        },
+        slots,
+        pool,
+        coarse,
+    };
+    out.validate()?;
     Ok(out)
 }
 

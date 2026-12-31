@@ -313,6 +313,16 @@ pub struct CoupledSeakeepingConfig {
     /// Use smoothstep `s^2*(3 - 2*s)` instead of cubic `s^3` for rectangular boundary sponges.
     #[serde(default)]
     pub smoothstep_sponge: bool,
+    /// Optional cosine speed startup ramp duration [s] (`0` = impulsive steady speed).
+    #[serde(default)]
+    pub speed_ramp_t: f64,
+    /// Minimum aft-normal component `|n_x|` (within `0.08 * L` of stern) to classify a face as transom (default `0.50`; `0.85` for cruiser-stern hulls like KCS).
+    #[serde(default = "default_transom_nx_thresh")]
+    pub transom_nx_thresh: f64,
+}
+
+fn default_transom_nx_thresh() -> f64 {
+    0.50
 }
 
 fn default_rho() -> f64 {
@@ -356,6 +366,8 @@ impl Default for CoupledSeakeepingConfig {
             forced_motion: None,
             radial_sponge: None,
             smoothstep_sponge: false,
+            speed_ramp_t: 0.0,
+            transom_nx_thresh: default_transom_nx_thresh(),
         }
     }
 }
@@ -585,6 +597,21 @@ impl HullwaveCoupledSolver {
         if !cfg.t_fade.is_finite() || cfg.t_fade < 0.0 {
             return Err(format!("t_fade must be non-negative and finite, got {}", cfg.t_fade));
         }
+        if !cfg.speed_ramp_t.is_finite() || cfg.speed_ramp_t < 0.0 {
+            return Err(format!(
+                "speed_ramp_t must be non-negative and finite, got {}",
+                cfg.speed_ramp_t
+            ));
+        }
+        if !cfg.transom_nx_thresh.is_finite()
+            || cfg.transom_nx_thresh <= 0.0
+            || cfg.transom_nx_thresh > 1.0
+        {
+            return Err(format!(
+                "transom_nx_thresh must be in (0, 1], got {}",
+                cfg.transom_nx_thresh
+            ));
+        }
         if !cfg.rtol.is_finite() || cfg.rtol <= 0.0 {
             return Err(format!("rtol must be positive and finite, got {}", cfg.rtol));
         }
@@ -719,8 +746,7 @@ impl HullwaveCoupledSolver {
 
         for step in 0..steps {
             let t0 = (step as f64) * dt;
-            let s_frame = u_spd * t0;
-            ws.step_rk4(dt, t0, u_spd, 0.0, s_frame)?;
+            ws.step_rk4(dt, t0, u_spd, cfg.speed_ramp_t)?;
 
             // Enforce position limits if configured
             for ax in 0..3 {
@@ -1039,13 +1065,14 @@ impl<'a> CoupledWorkspace<'a> {
         };
         let g = ForwardGridGpu::new(rt, tank, brick, &nu, wsig_f64)?;
         let bzero_nf_i32 = rt.alloc_zeroed::<i32>(nf).map_err(|e| e.to_string())?;
-        let surf = ForwardSurfaceGpu::new(
+        let surf = ForwardSurfaceGpu::new_with_thresh(
             rt,
             mesh,
             &brick.meta,
             cfg.yaw180,
             rigid.demihull_offset,
             rigid.cg0[2] - rigid.pivot[2],
+            cfg.transom_nx_thresh,
         )?;
 
         // Incident wave components (filter non-zero amplitudes)
@@ -2808,17 +2835,38 @@ impl<'a> CoupledWorkspace<'a> {
         a_out
     }
 
+    /// Exact `(U(t), dU/dt(t), s_frame(t))` kinematics for an optional cosine startup ramp
+    /// `U(t) = 0.5 * u_target * (1 - cos(pi * t / ramp_t))` on `[0, ramp_t]`.
+    fn speed_ramp_kinematics(u_target: f64, ramp_t: f64, t: f64) -> (f64, f64, f64) {
+        if ramp_t > 0.0 {
+            if t <= 0.0 {
+                (0.0, 0.0, 0.0)
+            } else if t < ramp_t {
+                let arg = PI * t / ramp_t;
+                (
+                    u_target * 0.5 * (1.0 - arg.cos()),
+                    u_target * 0.5 * (PI / ramp_t) * arg.sin(),
+                    u_target * (0.5 * t - 0.5 * (ramp_t / PI) * arg.sin()),
+                )
+            } else {
+                (u_target, 0.0, u_target * (t - 0.5 * ramp_t))
+            }
+        } else {
+            (u_target, 0.0, u_target * t)
+        }
+    }
+
     fn step_rk4(
         &mut self,
         dt: f64,
         t0: f64,
-        u_spd: f64,
-        u_dot: f64,
-        s_frame: f64,
+        u_target: f64,
+        speed_ramp_t: f64,
     ) -> Result<(), String> {
         let _pool = AutoreleasePool::new();
         let y0 = self.state;
-        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u_spd, u_dot, s_frame, true, 0.0)?;
+        let (u0, udot0, s0) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0);
+        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u0, udot0, s0, true, 0.0)?;
 
         let w_stage = [0.5, 0.5, 1.0];
         let t_off = [0.5 * dt, 0.5 * dt, dt];
@@ -2843,12 +2891,14 @@ impl<'a> CoupledWorkspace<'a> {
             }
             quat_normalize(&mut ys.q);
             let dt_s = t_off[st - 1];
+            let t_stage = t0 + dt_s;
+            let (u_s, udot_s, s_s) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t_stage);
             let (ke, kp, kbi) = self.eval_stage(
                 &ys,
-                t0 + dt_s,
-                u_spd + u_dot * dt_s,
-                u_dot,
-                s_frame + u_spd * dt_s + 0.5 * u_dot * dt_s * dt_s,
+                t_stage,
+                u_s,
+                udot_s,
+                s_s,
                 false,
                 dt_s,
             )?;
@@ -2924,6 +2974,8 @@ impl<'a> CoupledWorkspace<'a> {
             let bgam = rt
                 .buffer_from_slice(&self.vlm_gamma_cur)
                 .map_err(|e| e.to_string())?;
+            let (u_wake, _, _) =
+                Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0 + 0.5 * dt);
             let new_wk = self
                 .solver
                 .vlm_k
@@ -2936,7 +2988,7 @@ impl<'a> CoupledWorkspace<'a> {
                     self.vlm_prev_row,
                     self.vlm_has_prev,
                     vlm::Vec3 {
-                        x: (-u_spd) as f32,
+                        x: (-u_wake) as f32,
                         y: 0.0,
                         z: 0.0,
                     },

@@ -219,6 +219,17 @@ pub fn transom_dry_frac_doctors(u: f64, transom_depth: f64, grav: f64) -> f64 {
 /// `n_x < -0.50`). When `yaw180` is `true`, canonical `-x = bow` bricks/meshes are assumed (transom
 /// at `x_max` with `n_x > +0.50`, which rotates to `-x` under `q_yaw180`).
 pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::HwSurfTri_lay_F32> {
+    pack_surf_tris_from_mesh_with_thresh(mesh, yaw180, 0.50)
+}
+
+/// Packs a body-frame [`MeshArtifact`] into `HwSurfTri` records, tagging aft-facing faces
+/// within `0.08 * L` of the stern whose aft normal component exceeds `transom_nx_thresh` as
+/// transom (`flags |= 2`).
+pub fn pack_surf_tris_from_mesh_with_thresh(
+    mesh: &MeshArtifact,
+    yaw180: bool,
+    transom_nx_thresh: f64,
+) -> Vec<surf::HwSurfTri_lay_F32> {
     if mesh.tris.is_empty() {
         return Vec::new();
     }
@@ -238,8 +249,8 @@ pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::
     }
     let l_all = (x_hi - x_lo).max(1.0e-3);
     let h_all = (z_hi - z_lo).max(1.0e-3);
-    // Match `make_offset_hull_tris` (0.08*L and |n_x| > 0.50 -> 60 deg) so raked transoms
-    // (e.g. DTMB 5415) receive `flags & 2`, and curved-sheer decks above mid-depth receive `flags & 1`.
+    // Match `make_offset_hull_tris` (0.08*L and |n_x| > transom_nx_thresh) so raked transoms
+    // (e.g. DTMB 5415, 0.50) and cruiser sterns (e.g. KCS, 0.85) receive exact `flags & 2`.
     let x_tol = 0.08 * l_all;
     let z_deck_min = if z_lo < 0.0 && z_hi > 0.0 {
         0.0
@@ -281,7 +292,7 @@ pub fn pack_surf_tris_from_mesh(mesh: &MeshArtifact, yaw180: bool) -> Vec<surf::
         } else {
             xc <= x_lo + x_tol
         };
-        if nx * aft_sign > 0.50 && near_aft {
+        if nx * aft_sign > transom_nx_thresh && near_aft {
             flags |= 2; // transom
         }
         out.push(surf::HwSurfTri_lay_F32 {
