@@ -504,12 +504,89 @@ if_connected = true
     )
     .unwrap();
 
-    // Validate `--dry-run` first, plus `lamx schema workflow`
+    // Validate `--dry-run` first, plus `lamx schema workflow` (full, `--list-ops`, and `--op`)
     let schema_out = Command::new(&bin)
         .args(["schema", "workflow"])
         .output()
         .unwrap();
     assert!(schema_out.status.success());
+
+    let list_ops_out = Command::new(&bin)
+        .args(["--json", "schema", "workflow", "--list-ops"])
+        .output()
+        .unwrap();
+    assert!(
+        list_ops_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list_ops_out.stderr)
+    );
+    let list_ops_json: serde_json::Value = serde_json::from_slice(&list_ops_out.stdout).unwrap();
+    let ops_arr = list_ops_json["ops"].as_array().unwrap();
+    assert!(ops_arr.len() >= 35, "expected >= 35 workflow ops, got {}", ops_arr.len());
+    assert!(ops_arr.iter().any(|o| o["op"] == "hullwave.steady"));
+
+    let op_schema_out = Command::new(&bin)
+        .args(["schema", "workflow", "--op", "hullwave.steady"])
+        .output()
+        .unwrap();
+    assert!(
+        op_schema_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&op_schema_out.stderr)
+    );
+    assert!(
+        op_schema_out.stdout.len() < schema_out.stdout.len() / 10,
+        "single-op schema should be compact (got {} vs full {})",
+        op_schema_out.stdout.len(),
+        schema_out.stdout.len()
+    );
+    let op_schema_json: serde_json::Value = serde_json::from_slice(&op_schema_out.stdout).unwrap();
+    assert_eq!(op_schema_json["op"], "hullwave.steady");
+    assert!(op_schema_json["schema"]["properties"]["speed"].is_object());
+    assert!(op_schema_json["definitions"]["TransomMode"].is_object());
+
+    let bad_op_out = Command::new(&bin)
+        .args(["schema", "workflow", "--op", "HULLWAVE.NOPE"])
+        .output()
+        .unwrap();
+    assert!(!bad_op_out.status.success());
+    let bad_op_err = String::from_utf8_lossy(&bad_op_out.stderr);
+    assert!(
+        bad_op_err.contains("hullwave.steady"),
+        "expected case-insensitive close match suggestion, got: {bad_op_err}"
+    );
+
+    let empty_op_out = Command::new(&bin)
+        .args(["schema", "workflow", "--op", ""])
+        .output()
+        .unwrap();
+    assert!(!empty_op_out.status.success());
+    let empty_op_err = String::from_utf8_lossy(&empty_op_out.stderr);
+    assert!(
+        empty_op_err.contains("available:") && !empty_op_err.contains("closest matches:"),
+        "expected available list (not closest matches) for empty op, got: {empty_op_err}"
+    );
+
+    let plain_list_out = Command::new(&bin)
+        .args(["schema", "workflow", "--list-ops"])
+        .output()
+        .unwrap();
+    assert!(plain_list_out.status.success());
+    let plain_list_str = String::from_utf8_lossy(&plain_list_out.stdout);
+    assert!(plain_list_str.contains("hullwave.steady"));
+
+    let missing_target_out = Command::new(&bin)
+        .args(["schema", "--list-ops"])
+        .output()
+        .unwrap();
+    assert!(!missing_target_out.status.success());
+
+    let wrong_target_out = Command::new(&bin)
+        .args(["schema", "table", "--op", "hullwave.steady"])
+        .output()
+        .unwrap();
+    assert!(!wrong_target_out.status.success());
+
     let dry_out = Command::new(&bin)
         .args(["--json", "run", wf_toml.to_str().unwrap(), "--dry-run"])
         .output()

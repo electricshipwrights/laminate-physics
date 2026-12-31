@@ -1,0 +1,21 @@
+{
+  "name": "@electricshipwrights/pi-lamx",
+  "version": "0.1.0",
+  "description": "Pi coding agent extension and skill for setting up, validating, running, and visually inspecting lamx marine hydrodynamics workflows",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "lamx",
+    "laminate-physics",
+    "cfd",
+    "hydrodynamics"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/lamx.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

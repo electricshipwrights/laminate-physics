@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "install_lamx.sh",
+    "setup_local_agent.sh",
     "lam_sim.py",
     "lam_cli.py",
     "lam_cache.py",

@@ -207,6 +207,12 @@ enum TopCmd {
     Schema {
         /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `hullwave-seakeeping`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`, `strip-vessel`, `irregular-sea`, `roll-opt`, `sequence-manifest`), or omit to list.
         target: Option<String>,
+        /// With `workflow`, emit only the JSON Schema for a single `[[step]]` op (e.g. `hullwave.steady`) plus its referenced definitions.
+        #[arg(long)]
+        op: Option<String>,
+        /// With `workflow`, list all `[[step]]` op names and one-line descriptions instead of emitting the full schema.
+        #[arg(long, conflicts_with = "op")]
+        list_ops: bool,
     },
     /// Execute a multi-step declarative `.toml` workflow (or `-` for stdin) in a single process with in-memory `$step_id` chaining.
     Run {
@@ -1929,7 +1935,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         }
 
-        TopCmd::Schema { target } => {
+        TopCmd::Schema {
+            target,
+            op,
+            list_ops,
+        } => {
             let names: &[&str] = &[
                 "workflow",
                 "cad-summary",
@@ -1970,12 +1980,23 @@ fn run(cli: Cli) -> Result<(), String> {
                 "sequence-manifest",
             ];
             let Some(t) = target else {
+                if op.is_some() || list_ops {
+                    return Err(
+                        "`--op` and `--list-ops` require target `workflow` (e.g. `lamx schema workflow --list-ops`)"
+                            .to_string(),
+                    );
+                }
                 if json_mode {
                     return emit_json(&json!({ "schemas": names }));
                 }
                 println!("Available schemas: {}", names.join(", "));
                 return Ok(());
             };
+            if (op.is_some() || list_ops) && t != "workflow" {
+                return Err(format!(
+                    "`--op` and `--list-ops` are only supported for `lamx schema workflow`, not `{t}`"
+                ));
+            }
             let schema_val = match t.as_str() {
                 "workflow" => serde_json::to_value(schema_for!(WorkflowSpec)),
                 "cad-summary" => serde_json::to_value(schema_for!(CadImportSummary)),
@@ -2022,6 +2043,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
             .map_err(|e| e.to_string())?;
+            if list_ops {
+                return emit_workflow_op_list(&schema_val, json_mode);
+            }
+            if let Some(op_name) = op {
+                return emit_workflow_op_schema(&schema_val, &op_name);
+            }
             emit_json(&schema_val)
         }
 
@@ -6421,6 +6448,163 @@ fn atomic_write_text(dest: &Path, content: &str) -> Result<(), String> {
         return Err(format!("install {}: {e}", dest.display()));
     }
     Ok(())
+}
+
+fn workflow_step_variants(schema: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+    let defs = schema
+        .get("definitions")
+        .or_else(|| schema.get("$defs"))
+        .and_then(|v| v.as_object());
+    let Some(ws) = defs.and_then(|d| d.get("WorkflowStep")) else {
+        return Vec::new();
+    };
+    let Some(variants) = ws
+        .get("oneOf")
+        .or_else(|| ws.get("anyOf"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(variants.len());
+    for variant in variants {
+        let op_prop = variant.get("properties").and_then(|p| p.get("op"));
+        let op_name = op_prop
+            .and_then(|p| p.get("const").and_then(|v| v.as_str()))
+            .or_else(|| {
+                op_prop
+                    .and_then(|p| p.get("enum"))
+                    .and_then(|e| e.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+            });
+        if let Some(op) = op_name {
+            out.push((op.to_string(), variant));
+        }
+    }
+    out
+}
+
+fn collect_referenced_defs(
+    node: &serde_json::Value,
+    all_defs: &serde_json::Map<String, serde_json::Value>,
+    collected: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    match node {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_referenced_defs(item, all_defs, collected);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(ref_str) = map.get("$ref").and_then(|v| v.as_str()) {
+                let def_name = ref_str
+                    .strip_prefix("#/definitions/")
+                    .or_else(|| ref_str.strip_prefix("#/$defs/"));
+                if let Some(name) = def_name
+                    && !collected.contains_key(name)
+                    && let Some(def_val) = all_defs.get(name)
+                {
+                    collected.insert(name.to_string(), def_val.clone());
+                    collect_referenced_defs(def_val, all_defs, collected);
+                }
+            }
+            for val in map.values() {
+                collect_referenced_defs(val, all_defs, collected);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn emit_workflow_op_list(schema: &serde_json::Value, json_mode: bool) -> Result<(), String> {
+    let variants = workflow_step_variants(schema);
+    if json_mode {
+        let items: Vec<serde_json::Value> = variants
+            .iter()
+            .map(|(op, variant)| {
+                let desc = variant
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.lines().next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                json!({ "op": op, "description": desc })
+            })
+            .collect();
+        return emit_json(&json!({ "count": items.len(), "ops": items }));
+    }
+    for (op, variant) in &variants {
+        let desc = variant
+            .get("description")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.lines().next())
+            .map(str::trim)
+            .unwrap_or("");
+        if desc.is_empty() {
+            println!("{op}");
+        } else {
+            println!("{op:<28} {desc}");
+        }
+    }
+    Ok(())
+}
+
+fn emit_workflow_op_schema(schema: &serde_json::Value, op_query: &str) -> Result<(), String> {
+    let target = op_query.trim();
+    let variants = workflow_step_variants(schema);
+    let Some((_, variant)) = variants.iter().find(|(op, _)| op == target) else {
+        let suggestions: Vec<&str> = if target.is_empty() {
+            Vec::new()
+        } else {
+            let target_lc = target.to_ascii_lowercase();
+            variants
+                .iter()
+                .filter(|(op, _)| {
+                    let op_lc = op.to_ascii_lowercase();
+                    op_lc.contains(&target_lc)
+                        || target_lc
+                            .split('.')
+                            .any(|part| !part.is_empty() && op_lc.contains(part))
+                })
+                .map(|(op, _)| op.as_str())
+                .collect()
+        };
+        if !suggestions.is_empty() {
+            return Err(format!(
+                "unknown workflow op `{target}` (closest matches: {})",
+                suggestions.join(", ")
+            ));
+        }
+        let all_ops: Vec<&str> = variants.iter().map(|(op, _)| op.as_str()).collect();
+        return Err(format!(
+            "unknown workflow op `{target}` (available: {})",
+            all_ops.join(", ")
+        ));
+    };
+
+    let (defs_key, all_defs_opt) = if let Some(defs) = schema.get("definitions").and_then(|v| v.as_object()) {
+        ("definitions", Some(defs))
+    } else if let Some(defs) = schema.get("$defs").and_then(|v| v.as_object()) {
+        ("$defs", Some(defs))
+    } else {
+        ("definitions", None)
+    };
+
+    let mut referenced_defs = serde_json::Map::new();
+    if let Some(all_defs) = all_defs_opt {
+        collect_referenced_defs(variant, all_defs, &mut referenced_defs);
+    }
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_string(), json!(target));
+    payload.insert("schema".to_string(), (*variant).clone());
+    if !referenced_defs.is_empty() {
+        payload.insert(
+            defs_key.to_string(),
+            serde_json::Value::Object(referenced_defs),
+        );
+    }
+    emit_json(&serde_json::Value::Object(payload))
 }
 
 fn run_skill(
