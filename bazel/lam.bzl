@@ -227,7 +227,6 @@ def _lam_rust_native_lib_impl(ctx):
     )
 
     args = ctx.actions.args()
-    args.add(ctx.file._archiver_script.path)
     args.add("--gen-dir", gen_dir.path)
     args.add("--out-archive", archive.path)
     if cc_toolchain.compiler_executable:
@@ -238,10 +237,10 @@ def _lam_rust_native_lib_impl(ctx):
         args.add("--macos")
 
     ctx.actions.run(
-        executable = ctx.executable._python3,
+        executable = ctx.executable._archiver,
         arguments = [args],
         inputs = depset(
-            direct = [gen_dir, ctx.file._archiver_script, ctx.file._host_fingerprint],
+            direct = [gen_dir, ctx.file._host_fingerprint],
             transitive = [cc_toolchain.all_files],
         ),
         outputs = [archive],
@@ -279,19 +278,14 @@ lam_rust_native_lib = rule(
         "gen": attr.label(providers = [LamRustGenInfo], mandatory = True),
         "is_macos": attr.bool(default = False),
         "_cc_toolchain": attr.label(default = Label("@bazel_tools//tools/cpp:current_cc_toolchain")),
-        "_archiver_script": attr.label(
-            default = Label("//bazel:lam_rust_archive.py"),
-            allow_single_file = True,
+        "_archiver": attr.label(
+            default = Label("//crates/lam-devtools:lam_rust_archive"),
+            executable = True,
+            cfg = "exec",
         ),
         "_host_fingerprint": attr.label(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
-        ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
         ),
     },
 )
@@ -306,7 +300,6 @@ def _lam_objc_static_lib_impl(ctx):
         unsupported_features = ctx.disabled_features,
     )
     args = ctx.actions.args()
-    args.add(ctx.file._archiver_script.path)
     args.add("--objc-src", ctx.file.src.path)
     args.add("--out-archive", archive.path)
     args.add("--macos")
@@ -316,10 +309,10 @@ def _lam_objc_static_lib_impl(ctx):
         args.add("--ar", cc_toolchain.ar_executable)
 
     ctx.actions.run(
-        executable = ctx.executable._python3,
+        executable = ctx.executable._archiver,
         arguments = [args],
         inputs = depset(
-            direct = [ctx.file.src, ctx.file._archiver_script, ctx.file._host_fingerprint],
+            direct = [ctx.file.src, ctx.file._host_fingerprint],
             transitive = [cc_toolchain.all_files],
         ),
         outputs = [archive],
@@ -351,19 +344,14 @@ lam_objc_static_lib = rule(
     attrs = {
         "src": attr.label(allow_single_file = [".m"], mandatory = True),
         "_cc_toolchain": attr.label(default = Label("@bazel_tools//tools/cpp:current_cc_toolchain")),
-        "_archiver_script": attr.label(
-            default = Label("//bazel:lam_rust_archive.py"),
-            allow_single_file = True,
+        "_archiver": attr.label(
+            default = Label("//crates/lam-devtools:lam_rust_archive"),
+            executable = True,
+            cfg = "exec",
         ),
         "_host_fingerprint": attr.label(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
-        ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
         ),
     },
 )
@@ -572,14 +560,13 @@ lam_pipeline = rule(
 def _lam_corpus_test_impl(ctx):
     exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
     lam_bin = ctx.executable._lam
-    runner = ctx.file._runner
+    runner = ctx.executable._runner
     corpus = ctx.file.corpus
     problems = ctx.file.problems
 
     _write_runfiles_launcher(ctx, exe, [
-        'exec "$WS/{py}" {runner} check --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
-            py = ctx.executable._python3.short_path,
-            runner = _shell_quote(runner.short_path),
+        'exec "$WS/{runner}" check --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
+            runner = runner.short_path,
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
             problems = _shell_quote(problems.short_path),
@@ -588,12 +575,15 @@ def _lam_corpus_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus, problems],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
     )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_corpus_test = rule(
@@ -621,15 +611,10 @@ lam_corpus_test = rule(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
         ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
         "_runner": attr.label(
-            default = Label("//bazel:lam_test_runner.py"),
-            allow_single_file = True,
+            default = Label("//crates/lam-devtools:lam_test_runner"),
+            executable = True,
+            cfg = "target",
         ),
     },
 )
@@ -637,14 +622,13 @@ lam_corpus_test = rule(
 def _lam_grad_test_impl(ctx):
     exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
     lam_bin = ctx.executable._lam
-    runner = ctx.file._runner
+    runner = ctx.executable._runner
     corpus = ctx.file.corpus
     problems = ctx.file.problems
 
     _write_runfiles_launcher(ctx, exe, [
-        'exec "$WS/{py}" {runner} grad --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
-            py = ctx.executable._python3.short_path,
-            runner = _shell_quote(runner.short_path),
+        'exec "$WS/{runner}" grad --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
+            runner = runner.short_path,
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
             problems = _shell_quote(problems.short_path),
@@ -653,12 +637,15 @@ def _lam_grad_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus, problems],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
     )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_grad_test = rule(
@@ -683,15 +670,10 @@ lam_grad_test = rule(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
         ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
         "_runner": attr.label(
-            default = Label("//bazel:lam_test_runner.py"),
-            allow_single_file = True,
+            default = Label("//crates/lam-devtools:lam_test_runner"),
+            executable = True,
+            cfg = "target",
         ),
     },
 )
@@ -699,13 +681,12 @@ lam_grad_test = rule(
 def _lam_compile_only_test_impl(ctx):
     exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
     lam_bin = ctx.executable._lam
-    runner = ctx.file._runner
+    runner = ctx.executable._runner
     corpus = ctx.file.corpus
 
     _write_runfiles_launcher(ctx, exe, [
-        'exec "$WS/{py}" {runner} compile_only --lam {lam} --corpus {corpus} --backend {backend}'.format(
-            py = ctx.executable._python3.short_path,
-            runner = _shell_quote(runner.short_path),
+        'exec "$WS/{runner}" compile_only --lam {lam} --corpus {corpus} --backend {backend}'.format(
+            runner = runner.short_path,
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
             backend = _shell_quote(ctx.attr.backend),
@@ -713,12 +694,15 @@ def _lam_compile_only_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
     )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_compile_only_test = rule(
@@ -742,15 +726,10 @@ lam_compile_only_test = rule(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
         ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
         "_runner": attr.label(
-            default = Label("//bazel:lam_test_runner.py"),
-            allow_single_file = True,
+            default = Label("//crates/lam-devtools:lam_test_runner"),
+            executable = True,
+            cfg = "target",
         ),
     },
 )

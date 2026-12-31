@@ -103,11 +103,11 @@ Following Oberkampf & Trucano (2002, §3.4.1–3.4.3), this repository separates
 | **Algorithm Verification** (`algorithm_verification`) | Prove discrete mathematical correctness ($E_3$) and quantify discretization/iterative error ($E_4$): exact analytic benchmarks, MMS observed order $\tilde{p}$, 3-grid Roache GCI, spectral DNS, cross-code checks | Frozen strong-sense specs in [`validation/verification/specs.json`](verification/specs.json) (`README`: [`validation/verification/README.md`](verification/README.md)) and `VV_CODE` / `VV_SOLUTION` suites | `python3 scripts/scorecard.py list --role algorithm_verification` |
 | **Empirical Validation** (`empirical_validation`) | Assess physical model fidelity ($E_2$) against physical experiments ($E_1$) | `VV_VALIDATION` suites scored against `validation/literature/*.json` in [`SCORECARD.md`](SCORECARD.md) | `python3 scripts/scorecard.py list --role empirical_validation` |
 
-Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`bazel/check_verification_coverage.py`](../bazel/check_verification_coverage.py):
+Automated SQE coverage across all active `.lay` kernels, `@grad` CI targets, active solver pipeline option combinations, and frozen strong-sense verification specs is audited on every PR by [`crates/lam-devtools/src/verification_coverage.rs`](../crates/lam-devtools/src/verification_coverage.rs):
 
 ```bash
-python3 bazel/check_verification_coverage.py --report   # full active-kernel, @grad, pipeline & spec coverage matrix
-bazel test //bazel:verification_coverage_test           # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
+bazel run //crates/lam-devtools:check_verification_coverage -- --report   # full active-kernel, @grad, pipeline & spec coverage matrix
+bazel test //bazel:verification_coverage_test                             # CI SQE gate (fails on unlisted uncovered active kernels or broken specs)
 ```
 
 ---

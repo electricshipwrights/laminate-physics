@@ -1,0 +1,143 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["src/bin/install_lamx.rs"])
+
+rust_library(
+    name = "lam_devtools",
+    srcs = [
+        "src/build_sync.rs",
+        "src/lib.rs",
+        "src/parse.rs",
+        "src/tar_util.rs",
+        "src/verification_coverage.rs",
+    ],
+    edition = "2024",
+    deps = [
+        "@crates//:serde_json",
+    ],
+)
+
+# Zero-dep pure-std binary used by `lam_rust_native_lib` / `lam_objc_static_lib`.
+rust_binary(
+    name = "lam_rust_archive",
+    srcs = ["src/bin/lam_rust_archive.rs"],
+    edition = "2024",
+)
+
+# Used by `lam_corpus_test`, `lam_grad_test`, and `lam_compile_only_test`.
+rust_binary(
+    name = "lam_test_runner",
+    srcs = ["src/bin/lam_test_runner.rs"],
+    edition = "2024",
+    deps = [":lam_devtools"],
+)
+
+rust_binary(
+    name = "check_build_sync",
+    srcs = ["src/bin/check_build_sync.rs"],
+    edition = "2024",
+    deps = [":lam_devtools"],
+)
+
+rust_binary(
+    name = "check_verification_coverage",
+    srcs = ["src/bin/check_verification_coverage.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_devtools",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "pack_dist",
+    srcs = ["src/bin/pack_dist.rs"],
+    edition = "2024",
+    deps = [":lam_devtools"],
+)
+
+rust_binary(
+    name = "install_lamx",
+    srcs = ["src/bin/install_lamx.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_devtools",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "pack_trace",
+    srcs = ["src/bin/pack_trace.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_devtools",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "build_graph_sync_test",
+    size = "small",
+    srcs = ["tests/build_sync_live_test.rs"],
+    data = [
+        "//:laminate.toml",
+        "//bazel:build_sync_data",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [":lam_devtools"],
+)
+
+rust_test(
+    name = "verification_coverage_test",
+    size = "small",
+    srcs = ["tests/verification_coverage_test.rs"],
+    data = [
+        "//:laminate.toml",
+        "//bazel:verification_coverage_data",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_devtools",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "lam_devtools_test",
+    size = "small",
+    srcs = ["tests/devtools_tests.rs"],
+    data = [
+        ":install_lamx",
+        ":lam_rust_archive",
+        ":lam_test_runner",
+        ":pack_dist",
+        ":pack_trace",
+    ],
+    edition = "2024",
+    env = {
+        "INSTALL_LAMX_BIN": "$(rootpath :install_lamx)",
+        "LAM_RUST_ARCHIVE_BIN": "$(rootpath :lam_rust_archive)",
+        "LAM_TEST_RUNNER_BIN": "$(rootpath :lam_test_runner)",
+        "PACK_DIST_BIN": "$(rootpath :pack_dist)",
+        "PACK_TRACE_BIN": "$(rootpath :pack_trace)",
+    },
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_devtools",
+        "@crates//:serde_json",
+    ],
+)

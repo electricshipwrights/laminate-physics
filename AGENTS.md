@@ -27,8 +27,8 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ## Repo Conventions & Verification
 
-- **Build graph sync:** Run `python3 bazel/check_build_sync.py` (or `bazel test //bazel:build_graph_sync_test`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
-- **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `python3 bazel/check_verification_coverage.py` (enforces active kernel coverage, `@grad` CI coverage, and strong-sense specs).
+- **Build graph sync:** Run `bazel test //bazel:build_graph_sync_test` (or `bazel run //crates/lam-devtools:check_build_sync`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
+- **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `bazel test //bazel:verification_coverage_test` (or `bazel run //crates/lam-devtools:check_verification_coverage -- --report`).
 - **Automated V&V scorecard (PR #205):** Run `python3 scripts/scorecard.py check` to verify scorecard schema/staleness, and regenerate `validation/SCORECARD.md` via `python3 scripts/scorecard.py render` after recording new suite runs.
 - **Rust CLI & crates (`crates/`):** Run `bazel test -c opt --config=rust //...` after Rust changes, and keep `crates/lamx/SKILL.md`, `lamx guide`, and `docs/lamx.html` synchronized whenever `lamx` CLI commands, flags, or `workflow.toml` ops change.
 - **Docs style & parity:** Keep documentation flat, plain, friendly, and matter-of-fact — no dark/gradient hero headers, no KPI/number stat-card strips, and no marketing prose. Keep `docs/SOLVERS.md` and `docs/solvers.html` in exact 1-to-1 symbol parity, keep the hub cards in `docs/validation.html` synchronized with the 6 dossier pages in `docs/validation/*.html`, and keep `docs/hydro-architecture.html` synchronized whenever shared `stdlib` layers or multi-fidelity HullWave→VOF / Stage-2 hybrid pipelines change.
