@@ -25,6 +25,7 @@ pub mod self_propulsion;
 pub mod solution_verification;
 pub mod stokes2;
 pub mod strip;
+pub mod u1_foil;
 pub mod vlm_unsteady;
 pub mod vof_swirl;
 pub mod vv_uq_ensemble;
@@ -71,6 +72,7 @@ lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.
 lamx validate run lbm_sdf --bench-gpu
 lamx validate run sdf_grid --bench-gpu
 lamx validate run local_fields --bench-gpu
+lamx validate run u1_foil --bench-gpu
 lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
@@ -347,6 +349,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "u1_foil",
+        title: "U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, AMC NACA 0009, submerged foil",
+        solver: "interfoam",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -525,6 +535,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "lit_potential" => lit_potential::run(opts)?,
         "sdf_grid" => sdf_grid::run(opts)?,
         "local_fields" => local_fields::run(opts)?,
+        "u1_foil" => u1_foil::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

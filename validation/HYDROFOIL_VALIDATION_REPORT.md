@@ -2,7 +2,7 @@
 
 Comprehensive Apple Silicon Metal GPU validation of **`lam_interfoam`** (`IfSdfSCell` rectilinear stretched grids with LE-clustered chord stretching + sharp fluid-side Ghost-Cell Immersed Boundary Method + flow-parallel streamline-curvature wall-pressure reconstruction + Menter 2003 `k-ω SST` + cut-cell `allOpen`-guarded 3D Geometric `MYC-PLIC` + sync-free 5-level Exact-Galerkin MG / 8-level FV MG-PCG) against **Zarruk, Brandner, Pearce & Phillips (2014)** water-tunnel experiments on the Australian Maritime College (AMC) tapered NACA 0009 hydrofoil, structured for direct side-by-side comparison with **Brador Technologies' December 2026 body-fitted OpenFOAM `k-ω SST` validation study** (*"CFD validation data for hydrofoils"*, `amc-hydrofoil/`), alongside the four companion `U1_urans_foil` benchmarks.
 
-Reproduced offline via [`scripts/validate_viscous_hydrofoil.py`](../scripts/validate_viscous_hydrofoil.py) (`--fine --strict`) against [`validation/literature/zarruk_2014_amc_naca0009.json`](literature/zarruk_2014_amc_naca0009.json), [`validation/literature/literature_validation.json`](literature/literature_validation.json), [`validation/literature/naca0012_ladson_tmr.json`](literature/naca0012_ladson_tmr.json), and [`validation/baselines.json`](baselines.json).
+Reproduced offline via `lamx validate run u1_foil --bench-gpu` ([`crates/lam-validate/src/u1_foil.rs`](../crates/lam-validate/src/u1_foil.rs), with `LAM_U1_FOIL_FINE=1`) against [`validation/literature/zarruk_2014_amc_naca0009.json`](literature/zarruk_2014_amc_naca0009.json), [`validation/literature/literature_validation.json`](literature/literature_validation.json), [`validation/literature/naca0012_ladson_tmr.json`](literature/naca0012_ladson_tmr.json), and [`validation/baselines.json`](baselines.json).
 
 ---
 
@@ -132,7 +132,7 @@ Prior to Issue #210, viscous skin friction $C_{D,v} + \Delta C_{D,\text{disk}}$ 
 
 ## 6. Companion `U1_urans_foil` Benchmark Suite Summary
 
-All five `U1_urans_foil` suites in [`scripts/validate_viscous_hydrofoil.py`](../scripts/validate_viscous_hydrofoil.py) pass `--strict` regression enforcement (`0` regression failures, including the newly enforced `amc0009_cd_rel_max = 0.15` drag gate):
+All five `U1_urans_foil` suites in [`crates/lam-validate/src/u1_foil.rs`](../crates/lam-validate/src/u1_foil.rs) (`lamx validate run u1_foil --bench-gpu`) pass regression enforcement (`0` regression failures, including the newly enforced `amc0009_cd_rel_max = 0.15` drag gate):
 
 | Suite | Benchmark & Reference | Grid & Pipeline | Measured Accuracy | Gate Status |
 |---|---|---|---|---|
@@ -148,26 +148,23 @@ All five `U1_urans_foil` suites in [`scripts/validate_viscous_hydrofoil.py`](../
 
 ```bash
 # Standard U1_urans_foil validation gate (Metal GPU)
-python3 scripts/validate_viscous_hydrofoil.py --strict
+lamx validate run u1_foil --bench-gpu
 
 # Run & score through the unified scorecard harness (`u1_foil` suite)
-python3 scripts/scorecard.py all --only u1_foil
+bazel run //crates/lam-scorecard:scorecard -- all --only u1_foil
 
 # Native Rust CLI hydrofoil polar driver (`lamx interfoam foil-polar`, see `lamx guide interfoam`)
 bazel-bin/crates/lamx/lamx interfoam foil-polar --help
 
 # Full fine-grid convergence report including s128 2D and s128 AMC NACA 0009
-python3 scripts/validate_viscous_hydrofoil.py --fine --strict --json-out u1_stretched_fine.json
+LAM_U1_FOIL_FINE=1 lamx validate run u1_foil --bench-gpu --json-out u1_stretched_fine.json
 
 # AMC NACA 0009 water-tunnel benchmark alone (s90 + s128 across all 3 angles)
-python3 scripts/validate_viscous_hydrofoil.py --only amc0009 --fine --amc-fine-all --strict
+LAM_U1_FOIL_ONLY=amc0009 LAM_U1_FOIL_FINE=1 LAM_U1_FOIL_AMC_FINE_ALL=1 lamx validate run u1_foil --bench-gpu
 
 # Extended Re = 1.0e6 aligned-grid intermediate angles (0, 1, 3, 5 deg in Section 3.1)
-python3 scripts/validate_viscous_hydrofoil.py --only amc0009 --amc-re 1e6 --amc-alphas 0,1,3,5 --amc-aligned
+LAM_U1_FOIL_ONLY=amc0009 LAM_U1_FOIL_AMC_RE=1e6 LAM_U1_FOIL_AMC_ALPHAS=0,1,3,5 LAM_U1_FOIL_AMC_ALIGNED=1 lamx validate run u1_foil --bench-gpu
 
 # Re = 0.6e6 high-incidence & stall polar across alpha_stall = 10.5 deg (Section 4)
-python3 scripts/validate_viscous_hydrofoil.py --only amc0009 --amc-re 0.6e6 --amc-alphas 2,4,6,8,10,10.5,12 --amc-aligned
-
-# Legacy uniform-grid baseline for A/B comparison
-python3 scripts/validate_viscous_hydrofoil.py --only amc0009 --uniform
+LAM_U1_FOIL_ONLY=amc0009 LAM_U1_FOIL_AMC_RE=0.6e6 LAM_U1_FOIL_AMC_ALPHAS=2,4,6,8,10,10.5,12 LAM_U1_FOIL_AMC_ALIGNED=1 lamx validate run u1_foil --bench-gpu
 ```

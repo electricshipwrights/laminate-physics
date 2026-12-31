@@ -98,7 +98,7 @@ All suites combined: 33 ran clean.
 | [les_tandem](#les_tandem) | Code verif. | `lamx validate run les_tandem` | ran | 11 s | 6 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `lamx validate run lbm_sdf` | ran | 8 s | 5 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [sdf_grid](#sdf_grid) | Solution verif. | `lamx validate run sdf_grid` | ran | 1075 s |  |  |  | 2026-12-31 at `1623d91`+ |
-| [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 2380 s |  | 21 / 40 | 0.806 | 2026-12-31 at `1623d91`+ |
+| [u1_foil](#u1_foil) | Empirical val. | `lamx validate run u1_foil` | ran | 2380 s |  | 21 / 40 | 0.806 | 2026-12-31 at `1623d91`+ |
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 2590 s |  | 58 / 87 | 0.875 | 2026-12-31 at `1623d91` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 496 s |  | 31 / 46 | 0.858 | 2026-12-31 at `1623d91` |
 | [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 323 s | 18 / 0 | 8 / 12 | 0.878 | 2026-12-31 at `1623d91` |

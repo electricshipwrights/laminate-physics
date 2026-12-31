@@ -110,6 +110,18 @@ pub struct InterfoamForceDiag {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct InterfoamWrenchDiag {
+    pub water_vol_m3: f64,
+    pub kinetic_energy_j: f64,
+    pub fx_n: f64,
+    pub fy_n: f64,
+    pub fz_n: f64,
+    pub mx_nm: f64,
+    pub my_nm: f64,
+    pub mz_nm: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct InterfoamCflDiag {
     pub max_courant: f64,
     pub max_u_water_mps: f64,
@@ -3200,6 +3212,51 @@ impl InterfoamSolver {
                     .map_err(|e| e.to_string())
             },
         )
+    }
+
+    /// Reads the full 6-component force/moment wrench `(fx, fy, fz, mx, my, mz)` about `x_ref`
+    /// (including surface wall shear) on a stretched `IfSdfSCell` grid via native
+    /// `if6_sdf_stretched_forces_moments`.
+    pub fn read_stretched_wrench(
+        &self,
+        grid: &Buffer<IfSdfSCell>,
+        sgrid: &StretchedGrid3D,
+        z_shift: f64,
+        dims: IfDims,
+        cfg: IfCfg,
+        x_ref: [f64; 3],
+    ) -> Result<InterfoamWrenchDiag, String> {
+        let pos_vec = sgrid.cell_centers_vec3(z_shift);
+        if pos_vec.len() != grid.len() {
+            return Err(format!(
+                "read_stretched_wrench: grid len {} != sgrid cells {}",
+                grid.len(),
+                pos_vec.len()
+            ));
+        }
+        let pos_buf = self
+            .runtime()
+            .buffer_from_slice(&pos_vec)
+            .map_err(|e| e.to_string())?;
+        let xr = ifg::Vec3 {
+            x: x_ref[0] as f32,
+            y: x_ref[1] as f32,
+            z: x_ref[2] as f32,
+        };
+        let w = self
+            .kernels
+            .if6_sdf_stretched_forces_moments(grid, &pos_buf, dims, cfg, xr)
+            .map_err(|e| e.to_string())?;
+        Ok(InterfoamWrenchDiag {
+            water_vol_m3: w._1.re as f64,
+            kinetic_energy_j: w._1.im as f64,
+            fx_n: w._2._1.x as f64,
+            fy_n: w._2._1.y as f64,
+            fz_n: w._2._1.z as f64,
+            mx_nm: w._2._2.x as f64,
+            my_nm: w._2._2.y as f64,
+            mz_nm: w._2._2.z as f64,
+        })
     }
 
     pub fn read_stretched_forces(

@@ -1304,4 +1304,19 @@ fn foil_chord_axis_suboff_naca4_and_frozen_vof_projection() {
             .is_err(),
         "project_frozen_vof_n must reject mismatched 3D MgScratch dims"
     );
+
+    // 5. read_stretched_wrench matches if6_sdf_stretched_forces_moments and rejects mismatched grid sizes.
+    let sgrid_u = lam_cfd::interfoam::StretchedGrid3D::uniform(dims, [0.0, 0.0, 0.0], 0.1);
+    let w = solver
+        .read_stretched_wrench(&g_pp, &sgrid_u, 0.0, dims_raw, if_cfg, [0.0, 0.0, 0.0])
+        .expect("read_stretched_wrench");
+    let f = solver.read_stretched_forces(&g_pp, dims_raw, if_cfg).unwrap();
+    assert!((w.fx_n - f.fx_n).abs() < 1.0e-5 && (w.fz_n - f.fz_n).abs() < 1.0e-5);
+    assert!(w.my_nm.is_finite());
+    let wrong_sgrid = lam_cfd::interfoam::StretchedGrid3D::uniform([4, 4, 6], [0.0, 0.0, 0.0], 0.1);
+    assert!(
+        solver
+            .read_stretched_wrench(&g_pp, &wrong_sgrid, 0.0, dims_raw, if_cfg, [0.0, 0.0, 0.0])
+            .is_err()
+    );
 }
