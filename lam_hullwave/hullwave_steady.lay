@@ -16,14 +16,7 @@ package hydro.hullwave_steady
 
 import stdlib.core.*
 import stdlib.vec.*
-
-// Exact binary layout match to `hydro.hullwave_rk4.HwWaterplaneNode[T]` (5 scalars, zero-copy).
-case class HwWaterplaneNode[T: Float](
-  eta:   T,
-  phiS:  T,
-  layer: I32,
-  nh:    Complex[T],
-)
+import lam_hullwave.hullwave_common.*
 
 // ============================================================================
 // 1. Area-Weighted Scaled Steady Free-Surface Residual (metres)
@@ -155,112 +148,6 @@ def hwKelvinPrecondApplyCore[T: Float, NX, NY, NF, NX2, NY2, NXXY](
 // 3. Mask-Reusing Waterplane Fill & Off-S Preconditioner Recombination
 // ============================================================================
 
-def hwSteadyExtendLayer[T: Float, NX, NY, NF](
-  fBuf:        Buf[Complex[T], NF],
-  layerBuf:    Buf[I32, NF],
-  wp:          Buf[HwWaterplaneNode[T], NF],
-  x:           Buf[T, NX],
-  y:           Buf[T, NY],
-  dims2:       (I32, I32),
-  targetLayer: I32,
-): Buf[Complex[T], NF] = {
-  val (nx, ny) = dims2
-  val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val epsW: T = 0.01
-  val prevLayer = targetLayer - 1
-  View.map(0 until NF, fBuf, layerBuf, wp) { (idx, fC, curL, node) =>
-    if (curL == targetLayer) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val xp = x(ix)
-      val yp = y(iy)
-      val nh = node.nh
-      val hasNh = (nh.re * nh.re + nh.im * nh.im) > 0.25
-
-      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (stX, a) =>
-        val di = a - 1
-        val qx = ix + di
-        if (qx >= 0 && qx < nx) {
-          val dx = x(qx) - xp
-          val dx2 = dx * dx
-          val rowBase = qx * ny
-          val nhxDx = nh.re * dx
-          (0 until 3).foldLeft(stX) { (st, b) =>
-            val dj = b - 1
-            val qy = iy + dj
-            if ((di != 0 || dj != 0) && qy >= 0 && qy < ny) {
-              val qi = rowBase + qy
-              if (layerBuf(qi) <= prevLayer) {
-                val dy = y(qy) - yp
-                val w = if (hasNh) {
-                  val dist = (dx2 + dy * dy).max(1.0e-24).sqrt
-                  ((nhxDx + nh.im * dy) / dist).max(epsW)
-                } else {
-                  oneT
-                }
-                val fq = fBuf(qi)
-                (st._1 + w * fq.re, st._2 + w * fq.im, st._3 + w)
-              } else {
-                st
-              }
-            } else {
-              st
-            }
-          }
-        } else {
-          stX
-        }
-      }
-      if (acc._3 > zeroT) {
-        val invW = oneT / acc._3
-        Complex(acc._1 * invW, acc._2 * invW)
-      } else {
-        fC
-      }
-    } else {
-      fC
-    }
-  }.toBuf
-}
-
-def hwSteadyHarmonicRbHalf[T: Float, NF](
-  fBuf:         Buf[Complex[T], NF],
-  layerBuf:     Buf[I32, NF],
-  wX:           Buf[Complex[T], NF],
-  wY:           Buf[Complex[T], NF],
-  dims2:        (I32, I32),
-  targetParity: I32,
-): Buf[Complex[T], NF] = {
-  val (nx, ny) = dims2
-  View.map(0 until NF, fBuf, layerBuf, wX, wY) { (idx, fC, lyr, wx, wy) =>
-    if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val s = ix + iy
-      val parity = s - (s / 2) * 2
-      if (parity == targetParity) {
-        val ixM = if (ix > 0) { ix - 1 } else if (nx > 1) { 1 } else { 0 }
-        val ixP = if (ix + 1 < nx) { ix + 1 } else if (nx > 1) { nx - 2 } else { 0 }
-        val iyM = if (iy > 0) { iy - 1 } else if (ny > 1) { 1 } else { 0 }
-        val iyP = if (iy + 1 < ny) { iy + 1 } else if (ny > 1) { ny - 2 } else { 0 }
-        val fm = fBuf(ixM * ny + iy)
-        val fp = fBuf(ixP * ny + iy)
-        val gm = fBuf(ix * ny + iyM)
-        val gp = fBuf(ix * ny + iyP)
-        Complex(
-          wx.re * fm.re + wx.im * fp.re + wy.re * gm.re + wy.im * gp.re,
-          wx.re * fm.im + wx.im * fp.im + wy.re * gm.im + wy.im * gp.im,
-        )
-      } else {
-        fC
-      }
-    } else {
-      fC
-    }
-  }.toBuf
-}
-
 // Fills `(dEta, dPhi)` from `TOP_S` onto `TOP_E` (3-layer normal-weighted extend) and `TOP_W`
 // (16 RB-GS Laplace sweeps), then scales `dPhi` by `1/U` and adds `resScaled / sW` off `TOP_S`
 // so the output is the exact scaled state correction `d = (dEta, dPhi / U)` matching `residual.jl`.
@@ -274,73 +161,27 @@ def hwWpFillFromMaskCore[T: Float, NX, NY, NF](
   uFrame:    T,
   dims2:     (I32, I32),
 ): Buf[Complex[T], NF] = {
-  val (nx, ny) = dims2
-  val zeroT: T = 0.0
   val oneT: T = 1.0
-  val twoT: T = 2.0
-  val zeroC = Complex(zeroT, zeroT)
   val invU: T = oneT / uFrame.max(1.0e-12)
 
-  // Precompute compact layer mask + normalized 2D Laplace stencil weights ONCE before the 16 RB-GS sweeps.
-  val (layerBuf, wX, wY) = View.map(0 until NF, wp) { (idx, node) =>
-    val lyr = node.layer
-    if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val (cxm, cxp) = if (nx > 1) {
-        val hm = if (ix > 0) { x(ix) - x(ix - 1) } else { x(1) - x(0) }
-        val hp = if (ix + 1 < nx) { x(ix + 1) - x(ix) } else { x(nx - 1) - x(nx - 2) }
-        val invDen = twoT / (hm + hp).max(1.0e-24)
-        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
-      } else { (zeroT, zeroT) }
-      val (cym, cyp) = if (ny > 1) {
-        val hm = if (iy > 0) { y(iy) - y(iy - 1) } else { y(1) - y(0) }
-        val hp = if (iy + 1 < ny) { y(iy + 1) - y(iy) } else { y(ny - 1) - y(ny - 2) }
-        val invDen = twoT / (hm + hp).max(1.0e-24)
-        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
-      } else { (zeroT, zeroT) }
-      val invDiag = oneT / (cxm + cxp + cym + cyp).max(1.0e-24)
-      (lyr, Complex(cxm * invDiag, cxp * invDiag), Complex(cym * invDiag, cyp * invDiag))
-    } else {
-      (lyr, zeroC, zeroC)
-    }
-  }.unzipToBuf
+  // Fuse layer/normal extraction and 2D Laplace stencil weight precomputation into one pass.
+  val wView = hwWaterplaneLaplaceWeightsView(wp.view.map { node => node.layer }, x, y, dims2)
+  val (layerBuf, nhBuf, wX, wY) = View.map(wp, wView) { (node, w) =>
+    (node.layer, node.nh, w._1, w._2)
+  }.toBufs
 
   val e3 = Solver.loop(dRaw, 3) { (cur, k) =>
-    hwSteadyExtendLayer(cur, layerBuf, wp, x, y, dims2, k + 1)
+    hwWaterplaneExtendComplex(cur, layerBuf, nhBuf, x, y, dims2, k + 1)
   }
   val h15 = Solver.loop(e3, 15) { (cur, _) =>
-    val rHalf = hwSteadyHarmonicRbHalf(cur, layerBuf, wX, wY, dims2, 0)
-    hwSteadyHarmonicRbHalf(rHalf, layerBuf, wX, wY, dims2, 1)
+    val rHalf = hwHarmonicRbHalfComplex(cur, layerBuf, wX, wY, dims2, 0)
+    hwHarmonicRbHalfComplex(rHalf, layerBuf, wX, wY, dims2, 1)
   }
-  val h4g = hwSteadyHarmonicRbHalf(h15, layerBuf, wX, wY, dims2, 0)
+  val h4g = hwHarmonicRbHalfComplex(h15, layerBuf, wX, wY, dims2, 0)
 
   // Fuse final Black half-sweep (sweep 16) with scaled off-S residual recombination.
-  View.map(0 until NF, h4g, layerBuf, wX, wY, resScaled, sW) { (idx, hC, lyr, wx, wy, rs, sw) =>
-    val d = if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val s = ix + iy
-      val parity = s - (s / 2) * 2
-      if (parity == 1) {
-        val ixM = if (ix > 0) { ix - 1 } else if (nx > 1) { 1 } else { 0 }
-        val ixP = if (ix + 1 < nx) { ix + 1 } else if (nx > 1) { nx - 2 } else { 0 }
-        val iyM = if (iy > 0) { iy - 1 } else if (ny > 1) { 1 } else { 0 }
-        val iyP = if (iy + 1 < ny) { iy + 1 } else if (ny > 1) { ny - 2 } else { 0 }
-        val fm = h4g(ixM * ny + iy)
-        val fp = h4g(ixP * ny + iy)
-        val gm = h4g(ix * ny + iyM)
-        val gp = h4g(ix * ny + iyP)
-        Complex(
-          wx.re * fm.re + wx.im * fp.re + wy.re * gm.re + wy.im * gp.re,
-          wx.re * fm.im + wx.im * fp.im + wy.re * gm.im + wy.im * gp.im,
-        )
-      } else {
-        hC
-      }
-    } else {
-      hC
-    }
+  val dView = hwHarmonicRbHalfView(h4g, layerBuf, wX, wY, dims2, 1)
+  View.map(dView, layerBuf, resScaled, sW) { (d, lyr, rs, sw) =>
     if (lyr == 0) {
       Complex(d.re, d.im * invU)
     } else {

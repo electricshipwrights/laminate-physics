@@ -15,10 +15,9 @@ use lam_artifacts::{
 };
 use lam_cad::{CAD_GUIDE_MD, CadImportSummary, CadImporter, TessellationOptions};
 use lam_cfd::{
-    CavitationConfig, DambreakConfig, DambreakPreset, HydrofoilPolarConfig, INTERFOAM_GUIDE_MD,
-    InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence,
-    InterfoamVofScheme, LES_GUIDE_MD, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver,
-    SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
+    DambreakConfig, DambreakPreset, HydrofoilPolarConfig, INTERFOAM_GUIDE_MD, InterfoamSolver,
+    InterfoamTurbulence, InterfoamVofScheme, LES_GUIDE_MD, LesBodyKind, LesSdfWakeConfig,
+    LesSgsModel, LesSolver, SdfFoil3DSpec, SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
     CoupledSeakeepingConfig, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec,
@@ -36,7 +35,7 @@ use lam_hydro::{
 use lam_opt::LbfgsConfig;
 use lam_render::{
     ColorMap, FrameLayout, RENDER_GUIDE_MD, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions,
-    SliceAxis, SliceRenderOptions, VideoOutputConfig, VideoSequenceWriter, WaveRenderOptions,
+    SliceAxis, SliceRenderOptions, VideoOutputConfig, WaveRenderOptions,
     render_volume_slice_png, render_wave_field_png,
 };
 use lam_rt::{Backend, Runtime};
@@ -45,8 +44,7 @@ use lam_seakeeping::{
     HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig, SEAKEEPING_GUIDE_MD,
     SeakeepingWaveTankSolver, StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig,
     StripPolarConfig, StripSeakeepingSolver, StripVesselSpec, VofWarmStart, WaveTankConfig,
-    WaveTankFrameSnapshot, WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec,
-    estimate_brick_dimensions, measure_settling_step, project_hullwave_to_vof_ic,
+    WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec, estimate_brick_dimensions, measure_settling_step, project_hullwave_to_vof_ic,
     seakeeping_strip_gen as strip_gen,
 };
 use lam_validate::{
@@ -57,10 +55,11 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 
 use sequence::{
-    SequenceManifest, SnapshotRecorder, discover_sequence_frames, has_air_water_interface,
-    render_frame_rgb, render_snapshot_sequence,
+    FrameCaptureSink, SequenceManifest, build_interfoam_tank_spec, discover_sequence_frames,
+    export_volume_field_if_requested, has_air_water_interface, make_seakeeping_tank_render_opts,
+    render_snapshot_sequence,
 };
-use serve::{LiveFrameInput, LiveServeConfig, LiveServeSession, SERVE_GUIDE_MD, ServeOptions, run_serve};
+use serve::{LiveServeConfig, LiveServeSession, SERVE_GUIDE_MD, ServeOptions, run_serve};
 use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
 
@@ -4781,43 +4780,31 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 scfg.free_heave_pitch_auto = cfg.free_heave_pitch_auto;
 
                 if want_frames {
-                    let renderer = if want_video
-                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
-                    {
-                        Some(SdfRaymarchRenderer::new(&rt)?)
-                    } else {
-                        None
-                    };
+                    let renderer = (want_video
+                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split))
+                        .then(|| SdfRaymarchRenderer::new(&rt))
+                        .transpose()?;
                     let wave_ref = hs
                         .map(|h| 0.5 * h)
                         .or_else(|| (eff_wave_amp > 1.0e-6).then_some(eff_wave_amp));
-                    let sdf_opts = SdfRenderOptions {
-                        width: video_width,
-                        height: video_height,
+                    let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
+                        video_width,
+                        video_height,
                         ssaa,
-                        show_water: true,
-                        show_lines: true,
                         wave_amp_scale,
-                        wave_max_amp_ref: wave_ref,
-                        lock_camera_to_rest_pose: true,
-                        ..SdfRenderOptions::default()
-                    };
-                    let slice_opts = SliceRenderOptions {
-                        field: slice_field,
-                        axis: SliceAxis::Y,
-                        coord: Some(0.0),
-                        width: video_width,
-                        ..SliceRenderOptions::default()
-                    };
-                    let mut writer = if want_video {
-                        Some(VideoSequenceWriter::new(vid_cfg)?)
-                    } else {
-                        None
-                    };
-                    let mut recorder = match snapshots_dir {
-                        Some(dir) => Some(SnapshotRecorder::new(dir)?),
-                        None => None,
-                    };
+                        wave_ref,
+                        slice_field,
+                    );
+                    let mut sink = FrameCaptureSink::new(
+                        eff_layout,
+                        renderer.as_ref(),
+                        Some(brick_art),
+                        sdf_opts,
+                        slice_opts,
+                        Some(vid_cfg),
+                        snapshots_dir,
+                        live.as_ref(),
+                    )?;
                     let (res, tbl, vf, wf) = solver.run_stretched_simulation_with_frames(
                         brick_art,
                         &tank_grid,
@@ -4825,72 +4812,19 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                         None,
                         steps,
                         frame_every,
-                        |snap| {
-                            if let Some(rec) = recorder.as_mut() {
-                                rec.record_with_telemetry(
-                                    snap.step,
-                                    snap.t_s,
-                                    0.0,
-                                    snap.cg,
-                                    snap.pitch_rad,
-                                    Some(snap.fx_n),
-                                    Some(snap.fz_n),
-                                    Some(snap.my_nm),
-                                    Some(snap.max_co),
-                                    &snap.field,
-                                    Some(&snap.wave),
-                                )?;
-                            }
-                            if let Some(ref ls) = live {
-                                ls.push_frame(LiveFrameInput {
-                                    step: snap.step,
-                                    t_s: snap.t_s,
-                                    z_ref: 0.0,
-                                    cg: snap.cg,
-                                    pitch_rad: snap.pitch_rad,
-                                    fx_n: Some(snap.fx_n),
-                                    fz_n: Some(snap.fz_n),
-                                    my_nm: Some(snap.my_nm),
-                                    max_co: Some(snap.max_co),
-                                    field: Some(snap.field.clone()),
-                                    wave: Some(snap.wave.clone()),
-                                });
-                            }
-                            if let Some(wr) = writer.as_mut() {
-                                let (w, h, rgb) = render_tank_frame(
-                                    eff_layout,
-                                    renderer.as_ref(),
-                                    Some(brick_art),
-                                    &sdf_opts,
-                                    &slice_opts,
-                                    &snap,
-                                )?;
-                                wr.push_frame(w, h, rgb)?;
-                            }
-                            Ok(())
-                        },
+                        |snap| sink.push_tank_frame(&snap),
                     )?;
-                    let vid_sum = match writer {
-                        Some(wr) => Some(wr.finish()?),
-                        None => None,
-                    };
-                    let snap_sum = match recorder {
-                        Some(rec) => Some(rec.finish()?),
-                        None => None,
-                    };
-                    let ex = if want_field {
-                        Some(export_volume_field(
-                            &vf,
-                            Some(&wf),
-                            0.0,
-                            vtr.as_deref(),
-                            field_out.as_deref(),
-                            wave_out.as_deref(),
-                            iso_stl.as_deref(),
-                        )?)
-                    } else {
-                        None
-                    };
+                    let (vid_sum, snap_sum) = sink.finish()?;
+                    let ex = export_volume_field_if_requested(
+                        want_field,
+                        &vf,
+                        Some(&wf),
+                        0.0,
+                        vtr.as_deref(),
+                        field_out.as_deref(),
+                        wave_out.as_deref(),
+                        iso_stl.as_deref(),
+                    )?;
                     (res, tbl, ex, vid_sum, snap_sum)
                 } else if want_field {
                     let (res, tbl, vf, wf) = solver.run_stretched_simulation_with_field(
@@ -4916,115 +4850,50 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     (res, tbl, None, None, None)
                 }
             } else if want_frames {
-                let renderer = if want_video
+                let renderer = (want_video
                     && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
-                    && brick_for_render.is_some()
-                {
-                    Some(SdfRaymarchRenderer::new(&rt)?)
-                } else {
-                    None
-                };
+                    && brick_for_render.is_some())
+                    .then(|| SdfRaymarchRenderer::new(&rt))
+                    .transpose()?;
                 let wave_ref = hs
                     .map(|h| 0.5 * h)
                     .or_else(|| (eff_wave_amp > 1.0e-6).then_some(eff_wave_amp));
-                let sdf_opts = SdfRenderOptions {
-                    width: video_width,
-                    height: video_height,
+                let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
+                    video_width,
+                    video_height,
                     ssaa,
-                    show_water: true,
-                    show_lines: true,
                     wave_amp_scale,
-                    wave_max_amp_ref: wave_ref,
-                    lock_camera_to_rest_pose: true,
-                    ..SdfRenderOptions::default()
-                };
-                let slice_opts = SliceRenderOptions {
-                    field: slice_field,
-                    axis: SliceAxis::Y,
-                    coord: Some(0.0),
-                    width: video_width,
-                    ..SliceRenderOptions::default()
-                };
-                let mut writer = if want_video {
-                    Some(VideoSequenceWriter::new(vid_cfg)?)
-                } else {
-                    None
-                };
-                let mut recorder = match snapshots_dir {
-                    Some(dir) => Some(SnapshotRecorder::new(dir)?),
-                    None => None,
-                };
+                    wave_ref,
+                    slice_field,
+                );
+                let mut sink = FrameCaptureSink::new(
+                    eff_layout,
+                    renderer.as_ref(),
+                    brick_for_render.as_ref(),
+                    sdf_opts,
+                    slice_opts,
+                    Some(vid_cfg),
+                    snapshots_dir,
+                    live.as_ref(),
+                )?;
                 let (res, tbl, vf, wf) = solver.run_simulation_with_frames(
                     &hull_kind,
                     &cfg,
                     steps,
                     frame_every,
-                    |snap| {
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.record_with_telemetry(
-                                snap.step,
-                                snap.t_s,
-                                0.0,
-                                snap.cg,
-                                snap.pitch_rad,
-                                Some(snap.fx_n),
-                                Some(snap.fz_n),
-                                Some(snap.my_nm),
-                                Some(snap.max_co),
-                                &snap.field,
-                                Some(&snap.wave),
-                            )?;
-                        }
-                        if let Some(ref ls) = live {
-                            ls.push_frame(LiveFrameInput {
-                                step: snap.step,
-                                t_s: snap.t_s,
-                                z_ref: 0.0,
-                                cg: snap.cg,
-                                pitch_rad: snap.pitch_rad,
-                                fx_n: Some(snap.fx_n),
-                                fz_n: Some(snap.fz_n),
-                                my_nm: Some(snap.my_nm),
-                                max_co: Some(snap.max_co),
-                                field: Some(snap.field.clone()),
-                                wave: Some(snap.wave.clone()),
-                            });
-                        }
-                        if let Some(wr) = writer.as_mut() {
-                            let (w, h, rgb) = render_tank_frame(
-                                eff_layout,
-                                renderer.as_ref(),
-                                brick_for_render.as_ref(),
-                                &sdf_opts,
-                                &slice_opts,
-                                &snap,
-                            )?;
-                            wr.push_frame(w, h, rgb)?;
-                        }
-                        Ok(())
-                    },
+                    |snap| sink.push_tank_frame(&snap),
                 )?;
-                let vid_sum = match writer {
-                    Some(wr) => Some(wr.finish()?),
-                    None => None,
-                };
-                let snap_sum = match recorder {
-                    Some(rec) => Some(rec.finish()?),
-                    None => None,
-                };
-                let ex = if want_field {
-                    Some(export_volume_field(
-                        &vf,
-                        Some(&wf),
-                        0.0,
-                        vtr.as_deref(),
-                        field_out.as_deref(),
-                        wave_out.as_deref(),
-                        iso_stl.as_deref(),
-                    )?)
-                } else {
-                    None
-                };
+                let (vid_sum, snap_sum) = sink.finish()?;
+                let ex = export_volume_field_if_requested(
+                    want_field,
+                    &vf,
+                    Some(&wf),
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
                 (res, tbl, ex, vid_sum, snap_sum)
             } else if want_field {
                 let (res, tbl, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, steps)?;
@@ -5617,80 +5486,38 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     width: video_width,
                     ..SliceRenderOptions::default()
                 };
-                let dummy_sdf = SdfRenderOptions::default();
-                let mut writer = if want_video {
-                    Some(VideoSequenceWriter::new(vid_cfg)?)
-                } else {
-                    None
-                };
-                let mut recorder = match snapshots_dir {
-                    Some(dir) => Some(SnapshotRecorder::new(dir)?),
-                    None => None,
-                };
+                let mut sink = FrameCaptureSink::new(
+                    FrameLayout::Slice2d,
+                    None,
+                    None,
+                    SdfRenderOptions::default(),
+                    slice_opts,
+                    Some(vid_cfg),
+                    snapshots_dir,
+                    live.as_ref(),
+                )?;
                 let (s, t, vf) = solver.run_dambreak_with_frames(&cfg, frame_every, |snap| {
-                    if let Some(rec) = recorder.as_mut() {
-                        rec.record(
-                            snap.step,
-                            snap.t_s,
-                            snap.z_ref,
-                            [0.0; 3],
-                            0.0,
-                            &snap.field,
-                            snap.wave.as_ref(),
-                        )?;
-                    }
-                    if let Some(ref ls) = live {
-                        ls.push_frame(LiveFrameInput {
-                            step: snap.step,
-                            t_s: snap.t_s,
-                            z_ref: snap.z_ref,
-                            cg: [0.0; 3],
-                            pitch_rad: 0.0,
-                            fx_n: None,
-                            fz_n: None,
-                            my_nm: None,
-                            max_co: None,
-                            field: Some(snap.field.clone()),
-                            wave: snap.wave.clone(),
-                        });
-                    }
-                    if let Some(wr) = writer.as_mut() {
-                        let (w, h, rgb) = render_frame_rgb(
-                            FrameLayout::Slice2d,
-                            None,
-                            None,
-                            &dummy_sdf,
-                            &slice_opts,
-                            Some(&snap.field),
-                            snap.wave.as_ref(),
-                            [0.0; 3],
-                            0.0,
-                        )?;
-                        wr.push_frame(w, h, rgb)?;
-                    }
-                    Ok(())
-                })?;
-                let vid_sum = match writer {
-                    Some(wr) => Some(wr.finish()?),
-                    None => None,
-                };
-                let snap_sum = match recorder {
-                    Some(rec) => Some(rec.finish()?),
-                    None => None,
-                };
-                let ex = if want_field {
-                    Some(export_volume_field(
-                        &vf,
-                        None,
+                    sink.push_field_frame(
+                        snap.step,
+                        snap.t_s,
+                        snap.z_ref,
+                        [0.0; 3],
                         0.0,
-                        vtr.as_deref(),
-                        field_out.as_deref(),
-                        wave_out.as_deref(),
-                        iso_stl.as_deref(),
-                    )?)
-                } else {
-                    None
-                };
+                        &snap.field,
+                        snap.wave.as_ref(),
+                    )
+                })?;
+                let (vid_sum, snap_sum) = sink.finish()?;
+                let ex = export_volume_field_if_requested(
+                    want_field,
+                    &vf,
+                    None,
+                    0.0,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
                 (s, t, ex, vid_sum, snap_sum)
             } else if want_field {
                 let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
@@ -5822,111 +5649,25 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 "frozen" | "single-phase" => InterfoamVofScheme::SinglePhaseFrozen,
                 other => return Err(format!("unknown VOF scheme `{other}`")),
             };
-            let (body, brick_for_render, mut cfg) = if let Some(bp) = &brick {
-                let art = SdfBrickArtifact::read_laminate(bp)?;
-                let c = SdfTowingTankConfig::auto_for_brick(&art, dx, speed, stretched, steps);
-                (InterfoamBodyKind::Brick(art.clone()), Some(art), c)
-            } else {
-                let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
-                    "h105-tstrut" | "h105" => {
-                        let nx = ((2.4 / dx).ceil() as usize).clamp(24, 128);
-                        let ny = ((1.2 / dx).ceil() as usize).clamp(12, 64);
-                        let nz = ((1.4 / dx).ceil() as usize).clamp(16, 64);
-                        let n_below = ((0.65 * (nz as f64)).round() as usize)
-                            .clamp(3, nz.saturating_sub(2).max(3));
-                        let z0 = z_ref - (n_below as f64) * dx;
-                        (
-                            SdfFoil3DSpec::h105_with_tstrut(alpha_deg),
-                            [nx, ny, nz],
-                            [-0.2, -0.5 * (ny as f64) * dx, z0],
-                            SdfPoseSpec::default(),
-                        )
-                    }
-                    "amc-naca0009" | "amc0009" => {
-                        let nx = ((0.96 / dx).ceil() as usize).clamp(24, 128);
-                        let ny = ((0.60 / dx).ceil() as usize).clamp(12, 64);
-                        let nz = ((0.60 / dx).ceil() as usize).clamp(16, 64);
-                        let x0 = -0.35 * (nx as f64) * dx;
-                        let y0 = -dx; // root at y = 0 flush with iy = 0 wall face
-                        let closed_submerged = matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen)
-                            || cav_sigma.is_some();
-                        let n_below = if closed_submerged {
-                            nz / 2
-                        } else {
-                            ((0.65 * (nz as f64)).round() as usize)
-                                .clamp(3, nz.saturating_sub(2).max(3))
-                        };
-                        let z0 = z_ref - (n_below as f64) * dx;
-                        let mut pose = SdfPoseSpec::default();
-                        if !closed_submerged && z_ref < 0.12 {
-                            // Keep foil cleanly submerged below free surface `z_ref` and above tank floor.
-                            let submerge = (0.24_f64).min(0.45 * (n_below as f64) * dx);
-                            pose.cg[2] = z_ref - submerge;
-                        }
-                        (
-                            vec![SdfFoil3DSpec::amc_naca0009(alpha_deg)],
-                            [nx, ny, nz],
-                            [x0, y0, z0],
-                            pose,
-                        )
-                    }
-                    other => return Err(format!("unknown craft preset `{other}`")),
-                };
-                let c = SdfTowingTankConfig {
-                    dims,
-                    grid_origin,
-                    dx,
-                    dt: dt.unwrap_or_else(|| (0.25 * dx / speed.abs().max(1.0)).min(0.01)),
-                    z_ref,
-                    u_inf: speed,
-                    pose,
-                    stretched,
-                    turbulence: turb,
-                    pressure_solver: if pcg {
-                        InterfoamPressureSolver::MgPcg8
-                    } else {
-                        InterfoamPressureSolver::Mg5
-                    },
-                    vof_scheme,
-                    cavitation: cav_sigma.map(|s| CavitationConfig {
-                        sigma: s,
-                        c_v: 1.0,
-                        c_c: 1.0,
-                        n0: 1.0e11,
-                        alpha_nuc: 5.0e-4,
-                    }),
-                    steps,
-                    diag_every: (steps / 4).max(1),
-                };
-                (
-                    InterfoamBodyKind::Craft {
-                        brick: None,
-                        foils,
-                    },
-                    None,
-                    c,
-                )
+            let brick_art = match &brick {
+                Some(bp) => Some(SdfBrickArtifact::read_laminate(bp)?),
+                None => None,
             };
-            if let Some(d) = dt {
-                cfg.dt = d;
-            }
-            cfg.z_ref = z_ref;
-            cfg.turbulence = turb;
-            cfg.vof_scheme = vof_scheme;
-            cfg.pressure_solver = if pcg {
-                InterfoamPressureSolver::MgPcg8
-            } else {
-                InterfoamPressureSolver::Mg5
-            };
-            if let Some(s) = cav_sigma {
-                cfg.cavitation = Some(CavitationConfig {
-                    sigma: s,
-                    c_v: 1.0,
-                    c_c: 1.0,
-                    n0: 1.0e11,
-                    alpha_nuc: 5.0e-4,
-                });
-            }
+            let (body, brick_for_render, cfg) = build_interfoam_tank_spec(
+                brick_art,
+                &preset,
+                alpha_deg,
+                dx,
+                dt,
+                speed,
+                z_ref,
+                stretched,
+                turb,
+                pcg,
+                vof_scheme,
+                cav_sigma,
+                steps,
+            )?;
             let vid_cfg = VideoOutputConfig {
                 fps,
                 apng,
@@ -6003,80 +5744,39 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     width: video_width,
                     ..SliceRenderOptions::default()
                 };
-                let mut writer = if want_video {
-                    Some(VideoSequenceWriter::new(vid_cfg)?)
-                } else {
-                    None
-                };
-                let mut recorder = match snapshots_dir {
-                    Some(dir) => Some(SnapshotRecorder::new(dir)?),
-                    None => None,
-                };
+                let mut sink = FrameCaptureSink::new(
+                    eff_layout,
+                    renderer.as_ref(),
+                    brick_for_render.as_ref(),
+                    sdf_opts,
+                    slice_opts,
+                    Some(vid_cfg),
+                    snapshots_dir,
+                    live.as_ref(),
+                )?;
                 let (s, t, vf) =
                     solver.run_sdf_towing_tank_with_frames(&body, &cfg, frame_every, |snap| {
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.record(
-                                snap.step,
-                                snap.t_s,
-                                snap.z_ref,
-                                cfg.pose.cg,
-                                0.0,
-                                &snap.field,
-                                snap.wave.as_ref(),
-                            )?;
-                        }
-                        if let Some(ref ls) = live {
-                            ls.push_frame(LiveFrameInput {
-                                step: snap.step,
-                                t_s: snap.t_s,
-                                z_ref: snap.z_ref,
-                                cg: cfg.pose.cg,
-                                pitch_rad: 0.0,
-                                fx_n: None,
-                                fz_n: None,
-                                my_nm: None,
-                                max_co: None,
-                                field: Some(snap.field.clone()),
-                                wave: snap.wave.clone(),
-                            });
-                        }
-                        if let Some(wr) = writer.as_mut() {
-                            let (w, h, rgb) = render_frame_rgb(
-                                eff_layout,
-                                renderer.as_ref(),
-                                brick_for_render.as_ref(),
-                                &sdf_opts,
-                                &slice_opts,
-                                Some(&snap.field),
-                                snap.wave.as_ref(),
-                                cfg.pose.cg,
-                                0.0,
-                            )?;
-                            wr.push_frame(w, h, rgb)?;
-                        }
-                        Ok(())
+                        sink.push_field_frame(
+                            snap.step,
+                            snap.t_s,
+                            snap.z_ref,
+                            cfg.pose.cg,
+                            0.0,
+                            &snap.field,
+                            snap.wave.as_ref(),
+                        )
                     })?;
-                let vid_sum = match writer {
-                    Some(wr) => Some(wr.finish()?),
-                    None => None,
-                };
-                let snap_sum = match recorder {
-                    Some(rec) => Some(rec.finish()?),
-                    None => None,
-                };
-                let ex = if want_field {
-                    Some(export_volume_field(
-                        &vf,
-                        None,
-                        cfg.z_ref,
-                        vtr.as_deref(),
-                        field_out.as_deref(),
-                        wave_out.as_deref(),
-                        iso_stl.as_deref(),
-                    )?)
-                } else {
-                    None
-                };
+                let (vid_sum, snap_sum) = sink.finish()?;
+                let ex = export_volume_field_if_requested(
+                    want_field,
+                    &vf,
+                    None,
+                    cfg.z_ref,
+                    vtr.as_deref(),
+                    field_out.as_deref(),
+                    wave_out.as_deref(),
+                    iso_stl.as_deref(),
+                )?;
                 (s, t, ex, vid_sum, snap_sum)
             } else if want_field {
                 let (s, t, vf) = solver.run_sdf_towing_tank_with_field(&body, &cfg)?;
@@ -6250,28 +5950,7 @@ pub(crate) fn resolve_free_heave_pitch(
     }
 }
 
-pub(crate) fn render_tank_frame(
-    layout: FrameLayout,
-    renderer: Option<&SdfRaymarchRenderer>,
-    brick: Option<&SdfBrickArtifact>,
-    base_sdf_opts: &SdfRenderOptions,
-    slice_opts: &SliceRenderOptions,
-    snap: &WaveTankFrameSnapshot,
-) -> Result<(u32, u32, Vec<u8>), String> {
-    render_frame_rgb(
-        layout,
-        renderer,
-        brick,
-        base_sdf_opts,
-        slice_opts,
-        Some(&snap.field),
-        Some(&snap.wave),
-        snap.cg,
-        snap.pitch_rad,
-    )
-}
-
-fn export_volume_field(
+pub(crate) fn export_volume_field(
     vf: &VolumeFieldArtifact,
     precomputed_wave: Option<&WaveFieldArtifact>,
     z_ref: f64,

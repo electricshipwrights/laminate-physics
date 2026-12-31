@@ -16,27 +16,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.waves.*
 import stdlib.rigid6dof.*
-
-// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars, zero-copy).
-case class HwCutCellData[T: Float](
-  cx:     Complex[T],
-  cy:     Complex[T],
-  cz:     Complex[T],
-  cXs:    T,
-  cYs:    T,
-  dex:    T,
-  act:    T,
-  phiSdf: T,
-  hullS:  Vec3[T],
-  hullXB: Vec3[T],
-  hullNB: Vec3[T],
-)
-
-// 6-DOF generalized wrench `(force, moment)` (used for added-mass columns `A_{:,j}`).
-case class HwWrench[T: Float](
-  force:  Vec3[T],
-  moment: Vec3[T],
-)
+import lam_hullwave.hullwave_common.*
 
 // Directional finite-depth Airy wave component for multi-component irregular sea states
 // (JONSWAP / directional spreading / buoy spectra). Heading `beta` follows HullWave's
@@ -131,11 +111,7 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   dims:      (I32, I32, I32),
   useCross:  I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
   val hasWave = waveFade > zeroT && waveAmp > zeroT
@@ -143,31 +119,11 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val waveKxCosB = waveK * cosB
   val waveKySinB = waveK * sinB
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
-  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
-      val iz = idx % nz
-      val bDir = if (iz + 2 == nz) {
-        val ix = idx / nyz
-        val iy = (idx - ix * nyz) / nz
-        val ij = ix * ny + iy
-        val base = cd.dex * phiD(ij)
-        val crossLift = if (useCross != 0) {
-          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
-          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
-          (xP - xM) + (yP - yM)
-        } else {
-          zeroT
-        }
-        base + crossLift
-      } else {
-        zeroT
-      }
-
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
         val p = cd.hullXB
@@ -661,11 +617,7 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
   dims:     (I32, I32, I32),
   useCross: I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val oneT: T = 1.0
-  val twoT: T = 2.0
   val hasWave = waveFade > zeroT
 
   val bWave = if (hasWave) {
@@ -690,31 +642,11 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
     (0 until N).map { _ => zeroT }.toBuf
   }
 
-  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(0 until N, cutData, cXsXm, cYsYm, bWave) { (idx, cd, cxm, cym, bw) =>
+  View.map(bDirView, bWave) { (cb, bw) =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
-      val iz = idx % nz
-      val bDir = if (iz + 2 == nz) {
-        val ix = idx / nyz
-        val iy = (idx - ix * nyz) / nz
-        val ij = ix * ny + iy
-        val base = cd.dex * phiD(ij)
-        val crossLift = if (useCross != 0) {
-          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
-          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
-          (xP - xM) + (yP - yM)
-        } else {
-          zeroT
-        }
-        base + crossLift
-      } else {
-        zeroT
-      }
-
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
         val vPt = rigidPointVel(cd.hullXB, xG, uBody, omega)
@@ -788,10 +720,7 @@ def hwCutCellStokes2WaveRhsCore[T: Float, N, NF](
   dims:      (I32, I32, I32),
   useCross:  I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
   val hasWave = waveFade > zeroT && waveAmp > zeroT
@@ -799,31 +728,11 @@ def hwCutCellStokes2WaveRhsCore[T: Float, N, NF](
   val waveKySinB = waveK * sinB
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
   val ((_, c1Scale), (aEta2, (_, c2Scale))) = waveStokes2Coeffs(waveAmp, waveK, waveOmega, hDepth, grav)
-  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
 
-  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
-      val iz = idx % nz
-      val bDir = if (iz + 2 == nz) {
-        val ix = idx / nyz
-        val iy = (idx - ix * nyz) / nz
-        val ij = ix * ny + iy
-        val base = cd.dex * phiD(ij)
-        val crossLift = if (useCross != 0) {
-          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
-          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
-          (xP - xM) + (yP - yM)
-        } else {
-          zeroT
-        }
-        base + crossLift
-      } else {
-        zeroT
-      }
-
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
         val p = cd.hullXB

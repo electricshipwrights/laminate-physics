@@ -30,21 +30,7 @@ package hydro.hullwave_vlm
 
 import stdlib.core.*
 import stdlib.vec.*
-
-// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars, zero-copy).
-case class HwCutCellData[T: Float](
-  cx:     Complex[T],
-  cy:     Complex[T],
-  cz:     Complex[T],
-  cXs:    T,
-  cYs:    T,
-  dex:    T,
-  act:    T,
-  phiSdf: T,
-  hullS:  Vec3[T],
-  hullXB: Vec3[T],
-  hullNB: Vec3[T],
-)
+import lam_hullwave.hullwave_common.*
 
 // Body-frame foil VLM panel metadata (24 scalars; static per rigid foil assembly).
 case class HwVlmPanel[T: Float](

@@ -1,0 +1,277 @@
+// Shared HullWave data structures and GPU-resident building blocks (`lam_library`).
+// Imported zero-copy by `hullwave.lay`, `hullwave_rk4.lay`, `hullwave_coupled.lay`,
+// `hullwave_steady.lay`, `hullwave_surface.lay`, and `hullwave_vlm.lay`.
+package lam_hullwave.hullwave_common
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+
+// ============================================================================
+// Shared Data Structures (ABI-identical across all HullWave corpora)
+// ============================================================================
+
+// Per-node conservative cut-cell operator & hull geometry (20 scalars).
+case class HwCutCellData[T: Float](
+  cx:     Complex[T],   // Symmetric x-face conductances (minus, plus)
+  cy:     Complex[T],   // Symmetric y-face conductances (minus, plus)
+  cz:     Complex[T],   // Symmetric z-face conductances (minus, plus)
+  cXs:    T,            // Symmetric x-sigma quad cross-term coeff at (i+1/2, j, k+1/2)
+  cYs:    T,            // Symmetric y-sigma quad cross-term coeff at (i, j+1/2, k+1/2)
+  dex:    T,            // Dirichlet diagonal contribution (or 1.0 on inactive/Dirichlet)
+  act:    T,            // 1.0 if active unknown, 0.0 if inactive/Dirichlet
+  phiSdf: T,            // Vertex SDF value from two-level brick
+  hullS:  Vec3[T],      // GCL-exact physical hull area vector S_i = int_{S_i} n_B dS (0 on non-cut cells)
+  hullXB: Vec3[T],      // Projected closest surface point on phi_sdf = 0 (cut cells)
+  hullNB: Vec3[T],      // Unit outward normal at hullXB (cut cells)
+)
+
+// Top-plane waterplane state after SDF classification, extension onto E, and harmonic fill of W.
+case class HwWaterplaneNode[T: Float](
+  eta:   T,           // Free-surface elevation (filled across S, E, W)
+  phiS:  T,           // Free-surface potential (filled across S, E, W)
+  layer: I32,         // 0 = TOP_S (outside hull), 1..3 = TOP_E (extension band), 99 = TOP_W (interior)
+  nh:    Complex[T],  // Horizontal unit outward normal (nx, ny) at waterline/E (0 if undefined)
+)
+
+// 6-DOF hydrodynamic force & moment with hydrostatic / dynamic-steady / unsteady drag breakdown.
+case class HwForceBreakdown[T: Float](
+  force:      Vec3[T],  // Total fluid force on hull (Fx, Fy, Fz) [N]
+  moment:     Vec3[T],  // Total fluid moment about xG (Mx, My, Mz) [N*m]
+  fxHydro:    T,        // Hydrostatic surge component (-int (-rho*g*z) Sx) [N]
+  fxSteady:   T,        // Dynamic steady surge (-int (-rho*(-U*phi_x + 0.5|grad phi|^2)) Sx) [N]
+  fxUnsteady: T,        // Unsteady surge (-int (-rho*dphi/dt) Sx) [N]
+  fzHydro:    T,        // Hydrostatic buoyancy (-int (-rho*g*z) Sz) [N]
+)
+
+// 6-DOF generalized wrench `(force, moment)` (used for added-mass columns `A_{:,j}`).
+case class HwWrench[T: Float](
+  force:  Vec3[T],
+  moment: Vec3[T],
+)
+
+def hwForceBreakdownAdd[T: Float](
+  a: HwForceBreakdown[T],
+  b: HwForceBreakdown[T],
+): HwForceBreakdown[T] = HwForceBreakdown(
+  a.force + b.force,
+  a.moment + b.moment,
+  a.fxHydro + b.fxHydro,
+  a.fxSteady + b.fxSteady,
+  a.fxUnsteady + b.fxUnsteady,
+  a.fzHydro + b.fzHydro,
+)
+
+// ============================================================================
+// Shared Dirichlet Top-Lift + Symmetric Cross-Term RHS Builder
+// ============================================================================
+
+def hwDirichletTopLiftView[T: Float, N, NF](
+  cutData:  Buf[HwCutCellData[T], N],
+  phiD:     Buf[T, NF],
+  dims:     (I32, I32, I32),
+  useCross: I32,
+): View[(HwCutCellData[T], T), N] = {
+  val (nx, ny, nz) = dims
+  val nzM2 = nz - 2
+  val zeroT: T = 0.0
+  val twoT: T = 2.0
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
+    val bDir = if (cd.act > 0.5 && (idx % nz) == nzM2) {
+      val col = idx / nz
+      val ix = col / ny
+      val iy = col - ix * ny
+      val base = cd.dex * phiD(col)
+      val crossLift = if (useCross != 0) {
+        val xP = if (ix + 1 < nx) { cd.cXs * phiD(col + ny) } else { zeroT }
+        val xM = if (ix > 0) { cxm * phiD(col - ny) } else { zeroT }
+        val yP = if (iy + 1 < ny) { cd.cYs * phiD(col + 1) } else { zeroT }
+        val yM = if (iy > 0) { cym * phiD(col - 1) } else { zeroT }
+        twoT * ((xP - xM) + (yP - yM))
+      } else {
+        zeroT
+      }
+      base + crossLift
+    } else {
+      zeroT
+    }
+    (cd, bDir)
+  }
+}
+
+// ============================================================================
+// Shared Waterplane Normal-Weighted Extension & 2D Non-Uniform Laplace RB-GS
+// ============================================================================
+
+def hwExtendDirWeight[T: Float](
+  nh:    Complex[T],
+  hasNh: Bool,
+  dx:    T,
+  dy:    T,
+): T = {
+  val oneT: T = 1.0
+  val epsW: T = 0.01
+  if (hasNh) {
+    val dist = (dx * dx + dy * dy).max(1.0e-24).sqrt
+    ((nh.re * dx + nh.im * dy) / dist).max(epsW)
+  } else {
+    oneT
+  }
+}
+
+// Fixed-mask 2-channel (`Complex[T]`) normal-weighted extension onto `targetLayer`.
+def hwWaterplaneExtendComplex[T: Float, NX, NY, NF](
+  fBuf:        Buf[Complex[T], NF],
+  layerBuf:    Buf[I32, NF],
+  nhBuf:       Buf[Complex[T], NF],
+  x:           Buf[T, NX],
+  y:           Buf[T, NY],
+  dims2:       (I32, I32),
+  targetLayer: I32,
+): Buf[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val prevLayer = targetLayer - 1
+  View.map(0 until NF, fBuf, layerBuf, nhBuf) { (idx, fC, curL, nh) =>
+    if (curL == targetLayer) {
+      val ix = idx / ny
+      val iy = idx - ix * ny
+      val xp = x(ix)
+      val yp = y(iy)
+      val hasNh = (nh.re * nh.re + nh.im * nh.im) > 0.25
+
+      val acc = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (stX, a) =>
+        val di = a - 1
+        val qx = ix + di
+        if (qx >= 0 && qx < nx) {
+          val dx = x(qx) - xp
+          val rowBase = qx * ny
+          (0 until 3).foldLeft(stX) { (st, b) =>
+            val dj = b - 1
+            val qy = iy + dj
+            if ((di != 0 || dj != 0) && qy >= 0 && qy < ny) {
+              val qi = rowBase + qy
+              if (layerBuf(qi) <= prevLayer) {
+                val w = hwExtendDirWeight(nh, hasNh, dx, y(qy) - yp)
+                val fq = fBuf(qi)
+                (st._1 + w * fq.re, st._2 + w * fq.im, st._3 + w)
+              } else {
+                st
+              }
+            } else {
+              st
+            }
+          }
+        } else {
+          stX
+        }
+      }
+      if (acc._3 > zeroT) {
+        val invW = oneT / acc._3
+        Complex(acc._1 * invW, acc._2 * invW)
+      } else {
+        fC
+      }
+    } else {
+      fC
+    }
+  }.toBuf
+}
+
+// Lazy View of normalized non-uniform 2D 5-point Laplace stencil weights `(wX, wY)` on `TOP_W` (`layer == 99`).
+def hwWaterplaneLaplaceWeightsView[T: Float, NX, NY, NF](
+  layerView: View[I32, NF],
+  x:         Buf[T, NX],
+  y:         Buf[T, NY],
+  dims2:     (I32, I32),
+): View[(Complex[T], Complex[T]), NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val zeroC = Complex(zeroT, zeroT)
+  View.map(0 until NF, layerView) { (idx, lyr) =>
+    if (lyr == 99) {
+      val ix = idx / ny
+      val iy = idx - ix * ny
+      val (cxm, cxp) = if (nx > 1) {
+        val hm = if (ix > 0) { x(ix) - x(ix - 1) } else { x(1) - x(0) }
+        val hp = if (ix + 1 < nx) { x(ix + 1) - x(ix) } else { x(nx - 1) - x(nx - 2) }
+        val invDen = twoT / (hm + hp).max(1.0e-24)
+        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
+      } else { (zeroT, zeroT) }
+      val (cym, cyp) = if (ny > 1) {
+        val hm = if (iy > 0) { y(iy) - y(iy - 1) } else { y(1) - y(0) }
+        val hp = if (iy + 1 < ny) { y(iy + 1) - y(iy) } else { y(ny - 1) - y(ny - 2) }
+        val invDen = twoT / (hm + hp).max(1.0e-24)
+        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
+      } else { (zeroT, zeroT) }
+      val invDiag = oneT / (cxm + cxp + cym + cyp).max(1.0e-24)
+      (Complex(cxm * invDiag, cxp * invDiag), Complex(cym * invDiag, cyp * invDiag))
+    } else {
+      (zeroC, zeroC)
+    }
+  }
+}
+
+// Precompute normalized non-uniform 2D 5-point Laplace stencil weights `(wX, wY)` on `TOP_W` (`layer == 99`).
+def hwWaterplaneLaplaceWeights[T: Float, NX, NY, NF](
+  layerBuf: Buf[I32, NF],
+  x:        Buf[T, NX],
+  y:        Buf[T, NY],
+  dims2:    (I32, I32),
+): (Buf[Complex[T], NF], Buf[Complex[T], NF]) = {
+  hwWaterplaneLaplaceWeightsView(layerBuf.view, x, y, dims2).unzipToBuf
+}
+
+// Lazy View for one Red (`targetParity == 0`) or Black (`targetParity == 1`) 2D 5-pt Laplace sweep
+// on `TOP_W` (`layer == 99`); fuses cleanly with downstream output packing/recombination.
+def hwHarmonicRbHalfView[T: Float, NF](
+  fBuf:         Buf[Complex[T], NF],
+  layerBuf:     Buf[I32, NF],
+  wX:           Buf[Complex[T], NF],
+  wY:           Buf[Complex[T], NF],
+  dims2:        (I32, I32),
+  targetParity: I32,
+): View[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  View.map(0 until NF, fBuf, layerBuf, wX, wY) { (idx, fC, lyr, wx, wy) =>
+    if (lyr == 99) {
+      val ix = idx / ny
+      val iy = idx - ix * ny
+      val s = ix + iy
+      val parity = s - (s / 2) * 2
+      if (parity == targetParity) {
+        val ixM = if (ix > 0) { ix - 1 } else if (nx > 1) { 1 } else { 0 }
+        val ixP = if (ix + 1 < nx) { ix + 1 } else if (nx > 1) { nx - 2 } else { 0 }
+        val iyM = if (iy > 0) { iy - 1 } else if (ny > 1) { 1 } else { 0 }
+        val iyP = if (iy + 1 < ny) { iy + 1 } else if (ny > 1) { ny - 2 } else { 0 }
+        val fm = fBuf(ixM * ny + iy)
+        val fp = fBuf(ixP * ny + iy)
+        val gm = fBuf(ix * ny + iyM)
+        val gp = fBuf(ix * ny + iyP)
+        Complex(
+          wx.re * fm.re + wx.im * fp.re + wy.re * gm.re + wy.im * gp.re,
+          wx.re * fm.im + wx.im * fp.im + wy.re * gm.im + wy.im * gp.im,
+        )
+      } else {
+        fC
+      }
+    } else {
+      fC
+    }
+  }
+}
+
+def hwHarmonicRbHalfComplex[T: Float, NF](
+  fBuf:         Buf[Complex[T], NF],
+  layerBuf:     Buf[I32, NF],
+  wX:           Buf[Complex[T], NF],
+  wY:           Buf[Complex[T], NF],
+  dims2:        (I32, I32),
+  targetParity: I32,
+): Buf[Complex[T], NF] =
+  hwHarmonicRbHalfView(fBuf, layerBuf, wX, wY, dims2, targetParity).toBuf

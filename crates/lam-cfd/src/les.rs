@@ -8,7 +8,9 @@ use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::foil_sdf::{SdfFoil3DSpec, SdfPoseSpec, far_away_hull_brick, pack_les_foils};
+use crate::foil_sdf::{
+    SdfFoil3DSpec, SdfPoseSpec, define_upload_brick, far_away_hull_brick, pack_les_foils,
+};
 use crate::les_gen as lg;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -1078,72 +1080,4 @@ pub fn pack_les_ctx(
     }
 }
 
-fn upload_les_brick(
-    rt: &Runtime,
-    brick: &SdfBrickArtifact,
-) -> Result<
-    (
-        Buffer<f32>,
-        Buffer<i32>,
-        Buffer<f32>,
-        lg::SdfTwoLevelDims,
-        lg::SdfTwoLevelGeom_lay_F32,
-    ),
-    String,
-> {
-    let pool_slice = if brick.pool.is_empty() {
-        &[0.0f32; 8][..]
-    } else {
-        brick.pool.as_slice()
-    };
-    let slots_slice = if brick.slots.is_empty() {
-        &[-1i32; 1][..]
-    } else {
-        brick.slots.as_slice()
-    };
-    let pool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
-    let slots = rt
-        .buffer_from_slice(slots_slice)
-        .map_err(|e| e.to_string())?;
-    let coarse = rt
-        .buffer_from_slice(&brick.coarse)
-        .map_err(|e| e.to_string())?;
-    let m = &brick.meta;
-    let bdims = lg::SdfTwoLevelDims {
-        nx: m.dims[0] as i32,
-        ny: m.dims[1] as i32,
-        nz: m.dims[2] as i32,
-        blockSize: m.block_size as i32,
-        bdx: m.block_dims[0] as i32,
-        bdy: m.block_dims[1] as i32,
-        bdz: m.block_dims[2] as i32,
-        cnx: m.coarse.dims[0] as i32,
-        cny: m.coarse.dims[1] as i32,
-        cnz: m.coarse.dims[2] as i32,
-        symAxis: m.sym_axis,
-    };
-    let bgeom = lg::SdfTwoLevelGeom_lay_F32 {
-        fineOrigin: lg::Vec3 {
-            x: m.origin[0] as f32,
-            y: m.origin[1] as f32,
-            z: m.origin[2] as f32,
-        },
-        fineSpacing: lg::Vec3 {
-            x: m.spacing[0] as f32,
-            y: m.spacing[1] as f32,
-            z: m.spacing[2] as f32,
-        },
-        coarseOrigin: lg::Vec3 {
-            x: m.coarse.origin[0] as f32,
-            y: m.coarse.origin[1] as f32,
-            z: m.coarse.origin[2] as f32,
-        },
-        coarseSpacing: lg::Vec3 {
-            x: m.coarse.spacing[0] as f32,
-            y: m.coarse.spacing[1] as f32,
-            z: m.coarse.spacing[2] as f32,
-        },
-        symValue: m.sym_value as f32,
-    };
-    Ok((pool, slots, coarse, bdims, bgeom))
-}
+define_upload_brick!(upload_les_brick, lg);
