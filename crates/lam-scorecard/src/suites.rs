@@ -1363,8 +1363,8 @@ pub const SUITES: &[Suite] = &[
         id: "local_fields",
         title: "Local surface Cp(x), wall shear Cf(x), stern wake u/U0 & pressure/friction drag splits",
         solver: "interfoam",
-        script: Some("validate_local_fields.py"),
-        args: &[],
+        script: None,
+        args: &["--bench-gpu"],
         no_metal_args: None,
         json_flag: "--json-out",
         result_path: "",
@@ -1378,8 +1378,8 @@ pub const SUITES: &[Suite] = &[
         measurement_level: MEAS_L3_SURFACE_WAVE,
         applications: &[APP_FOILING, APP_MONOHULL, APP_PROPULSION],
         role: "",
-        extra_sources: &[],
-        rust_suite: None,
+        extra_sources: &["validation/sources/kcs/U_prop_EFD.dat"],
+        rust_suite: Some("local_fields"),
     },
     // --- Formal Code & Solution Verification (Oberkampf & Trucano 2002 §3.3.3) ---
     Suite {

@@ -25,9 +25,10 @@ pub use interfoam::{
     HydrofoilPolarSummary, IfCfg, IfDims, IfSdfCell, IfSdfSCell, InterfoamBodyKind,
     InterfoamCflDiag, InterfoamForceDiag, InterfoamFrameSnapshot, InterfoamPressureSolver,
     InterfoamRolloutSummary, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme, MgScratch,
-    SdfTowingTankConfig, StretchedGrid3D, build_stretched_cells, make_sdf_cell,
-    make_stretched_axis, make_stretched_axis_free, make_wall_bounded_stretched_axis, pack_dims,
-    pack_if_cfg, zero_all_vel, zero_solid_vel,
+    Naca4Sdf2D, SdfTowingTankConfig, StretchedGrid3D, bake_suboff_brick,
+    build_naca4_stretched_geom_2d, build_stretched_cells, make_foil_chord_axis, make_sdf_cell,
+    make_stretched_axis, make_stretched_axis_free, make_wall_bounded_stretched_axis, naca4_contour,
+    pack_dims, pack_if_cfg, suboff_radius_m, zero_all_vel, zero_solid_vel,
 };
 pub use les::{
     D3Q19Populations, LesBodyKind, LesFlowDiag, LesRolloutSummary, LesSdfDiag, LesSdfWakeConfig,

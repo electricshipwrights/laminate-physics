@@ -70,8 +70,8 @@ Following Oberkampf & Trucano (2002, §4.3 Guideline 5, pp. 72–73), integratio
 | **L1** | `L1_global` | Globally integrated forces, moments, hydrostatics & 6-DOF RAOs | Hull $C_T$, sinkage/trim, heave/pitch RAOs, roll period |
 | **L2** | `L2_component` | Component / appendage forces, spanwise section loads & pressure-vs-friction drag splits | Foil/rudder polars, JBC propeller $K_T$, McAlister spanwise $c_l(y/s)$, $C_{D,p}$ vs. $C_{D,v}$ splits |
 | **L3** | `L3_surface_or_wave` | Local surface pressure $C_p(x)$, hull wave profiles $\zeta(x)$, wave probes (`H1–H4`) & impact pressure gauges (`P1–P8`) | Kajitani Wigley & JBC Case 1.3a wave profiles, SUBOFF Table 13 $C_p$, NASA TMR Ladson NACA 0012 $C_p$, MARIN SPHERIC `H2/H4/P1` |
-| **L4** | `L4_wall_shear` | Local surface shear stress / skin-friction distributions $C_f(x)$ | DARPA SUBOFF Table 13 axial skin-friction taps `hp5–hp17` (`scripts/validate_local_fields.py`) |
-| **L5** | `L5_flow_field` | Local 3D flow-field velocity & stern wake distributions $(u, v, w)$ | Tokyo 2015 KCS Case 2.7 propeller-plane outer hull stern wake $u/U_0(y, z)$ (`scripts/validate_local_fields.py`) |
+| **L4** | `L4_wall_shear` | Local surface shear stress / skin-friction distributions $C_f(x)$ | DARPA SUBOFF Table 13 axial skin-friction taps `hp5–hp17` (`lamx validate run local_fields`) |
+| **L5** | `L5_flow_field` | Local 3D flow-field velocity & stern wake distributions $(u, v, w)$ | Tokyo 2015 KCS Case 2.7 propeller-plane outer hull stern wake $u/U_0(y, z)$ (`lamx validate run local_fields`) |
 
 ### Experimental Uncertainty ($E_1$) & Input UQ Ensembles (`lamx validate run uq_ensemble`)
 
