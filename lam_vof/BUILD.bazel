@@ -20,4 +20,7 @@ lam_corpus(
     has_grad = False,
 )
 
-exports_files(["problems.json"])
+exports_files([
+    "convergence_results.json",
+    "problems.json",
+])

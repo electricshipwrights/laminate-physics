@@ -53,6 +53,25 @@ filegroup(
 )
 
 filegroup(
+    name = "scorecard_data",
+    srcs = glob(
+        [
+            "baselines.json",
+            "CALIBRATION_MANIFEST.json",
+            "scorecard.json",
+            "SCORECARD.md",
+            "literature/**",
+            "results/hullwave_m8_cad_seakeeping_efd.json",
+            "results/self_propulsion_lamp.json",
+            "results/seakeeping_strip_validation.json",
+            "results/scorecard/runs/**",
+            "results/scorecard/raw/**",
+        ],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
     name = "all_data",
     srcs = glob(
         [

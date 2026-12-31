@@ -15,9 +15,11 @@ pub mod prop_cad;
 pub mod self_propulsion;
 pub mod solution_verification;
 pub mod strip;
-pub mod vv_convergence;
-pub mod vv_metrics;
 pub mod vv_uq_ensemble;
+
+pub use lam_vv::e1;
+pub use lam_vv::vv_convergence;
+pub use lam_vv::vv_metrics;
 
 use std::fs;
 use std::path::{Path, PathBuf};

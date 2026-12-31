@@ -101,7 +101,7 @@ filegroup(
         "//validation:baselines.json",
         "//validation:verification",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 lam_py_test(

@@ -1,0 +1,75 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "lam_scorecard",
+    srcs = [
+        "src/engine.rs",
+        "src/extractors.rs",
+        "src/fmt_py.rs",
+        "src/jval.rs",
+        "src/lib.rs",
+        "src/sha256.rs",
+        "src/suites.rs",
+        "src/targets.rs",
+    ],
+    crate_name = "lam_scorecard",
+    edition = "2024",
+    deps = [
+        "//crates/lam-vv:lam_vv",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "scorecard",
+    srcs = ["src/bin/scorecard.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_scorecard",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "check_validation_targets",
+    srcs = ["src/bin/check_validation_targets.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_scorecard",
+    ],
+)
+
+rust_test(
+    name = "lam_scorecard_test",
+    size = "small",
+    srcs = ["tests/scorecard_tests.rs"],
+    data = [
+        "//:laminate.toml",
+        "//bazel:verification_coverage_data",
+        "//lam_interfoam:les_validation_results.json",
+        "//lam_interfoam:marin_spheric_test2_exp.json",
+        "//lam_les:tandem_wake_results.json",
+        "//lam_les:tgv_dns_re1600_ref.json",
+        "//lam_les:tgv_validation_results.json",
+        "//lam_seakeeping:irregular_basin_results.json",
+        "//lam_seakeeping:irregular_results.json",
+        "//lam_seakeeping:journee_efd_results.json",
+        "//lam_seakeeping:seakeeping_results.json",
+        "//lam_vof:convergence_results.json",
+        "//scripts:all_scripts",
+        "//validation:scorecard_data",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_scorecard",
+        "//crates/lam-vv:lam_vv",
+        "@crates//:serde_json",
+    ],
+)

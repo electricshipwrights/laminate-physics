@@ -44,6 +44,10 @@ lam_corpus(
 )
 
 exports_files([
+    "irregular_basin_results.json",
+    "irregular_results.json",
+    "journee_efd_results.json",
     "problems.json",
     "problems_strip.json",
+    "seakeeping_results.json",
 ])
