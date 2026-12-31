@@ -1,0 +1,9 @@
+exports_files(
+    [
+        "src/shaders.js",
+        "src/sdf_brick.js",
+        "src/raymarch_gl.js",
+        "src/trace_6dof.js",
+    ],
+    visibility = ["//crates/lamx:__pkg__"],
+)
