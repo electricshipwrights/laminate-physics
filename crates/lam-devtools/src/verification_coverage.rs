@@ -143,6 +143,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         verification_scripts: &[
             "crates/lam-validate/src/hullwave_vlm.rs",
             "crates/lam-validate/src/hullwave_vlm_grad.rs",
+            "crates/lam-validate/src/vlm_unsteady.rs",
         ],
         regression_tests: &[
             "lam_hullwave/problems_vlm.json",

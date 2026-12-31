@@ -15,14 +15,26 @@ use lam_gen_hullwave_vlm::{
     HullwaveVlmKernels, HwVlmRing_lay_F64, HwVlmWorldPanel_lay_F64, Vec3_F64,
 };
 use lam_hullwave::{
-    CoupledSeakeepingConfig, CoupledVlmFoilSpec, HullwaveCoupledSolver, TankGridSpec, TdRigidSpec,
+    CoupledForcedMotion, CoupledSeakeepingConfig, CoupledVlmFoilSpec, HullwaveCoupledSolver,
+    TankGridSpec, TdRigidSpec,
 };
+use lam_hullwave::grid::sigma_nodes_stretched;
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use serde_json::{Value, json};
 
 use crate::hullwave_vlm::{make_foil_mesh, solve_steady_vlm, theodorsen_c, v3};
 use crate::{CheckLine, ValidateOptions, max_or_nan};
+
+fn min_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
 
 const RHO_W: f64 = 1000.0;
 
@@ -168,7 +180,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     // =========================================================================
     let (chord, ar, u_inf) = (0.25_f64, 32.0_f64, 4.0_f64);
     let span = ar * chord;
-    let (nc, ns) = (10usize, 14usize);
+    let (nc, ns) = (12usize, 18usize);
     let (wp0, te_idx, s_ref) =
         make_foil_mesh(chord, span, nc, ns, 0.0, 0.0, 0.0, false, true, false, 1.0e-4, 0.0);
     let nb = wp0.len();
@@ -320,7 +332,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         if !amp_err.is_finite() || !ph_err.is_finite() || amp_err >= 0.11 || ph_err >= 6.0 {
             u2a_ok = false;
         }
-        if k_red >= 0.25 && (amp_err + 0.01 * ph_err) >= (amp_old + 0.01 * ph_old) {
+        if k_red >= 0.25
+            && (!amp_old.is_finite()
+                || !ph_old.is_finite()
+                || (amp_err + 0.01 * ph_err) >= (amp_old + 0.01 * ph_old))
+        {
             u2a_ok = false;
         }
     }
@@ -481,8 +497,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     // =========================================================================
     let mut u3_ok = true;
     let mut u3_max_err = 0.0_f64;
-    let x_min = wp0.iter().map(|p| p.p0.x).fold(f64::INFINITY, f64::min);
-    let x_max = wp0.iter().map(|p| p.p2.x).fold(f64::NEG_INFINITY, f64::max);
+    let x_min = wp0.iter().map(|p| p.p0.x).fold(f64::INFINITY, min_or_nan);
+    let x_max = wp0.iter().map(|p| p.p2.x).fold(f64::NEG_INFINITY, max_or_nan);
     let x_mid = 0.5 * (x_min + x_max);
 
     for k_red in [0.25_f64, 0.50] {
@@ -579,7 +595,9 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     ));
 
     // =========================================================================
-    // U4: End-to-End Coupled RK4 + Free-Surface VLM Hydrofoil Rollout
+    // U4: End-to-End Coupled RK4 + Free-Surface VLM Unsteady Verification
+    //     (U4a: Aitken VLM<->phi_r shallow added-mass split; U4b: 4-stage RK4
+    //      scratch-wake gammaDot_0; U4c: coupled Wigley + 3-deg lifting foil)
     // =========================================================================
     let u4_backend = if opts.bench_gpu {
         Backend::Metal
@@ -601,6 +619,198 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             ..SdfBakeConfig::default()
         },
     )?;
+
+    // U4a/U4b domain: full 48x48x17 grid on Metal (`--bench-gpu`, matching original Python suite);
+    // compact 24x24x11 grid on CPU-only CI so U4a & U4b still execute live in CI.
+    let (n_xy_u4, n_sig_u4) = if opts.bench_gpu { (48usize, 17usize) } else { (24usize, 11usize) };
+    let lin_nodes = |a: f64, b: f64, n: usize| -> Vec<f64> {
+        (0..n)
+            .map(|i| a + (b - a) * (i as f64) / ((n - 1) as f64))
+            .collect()
+    };
+    let tank_foil_only = TankGridSpec {
+        x: lin_nodes(-2.0, 2.0, n_xy_u4),
+        y: lin_nodes(-2.4, 2.4, n_xy_u4),
+        sig: sigma_nodes_stretched(n_sig_u4, 1.15),
+        h_depth: 1.6,
+        nu_max: 0.0,
+        sponge_xmin: 0.0,
+        sponge_xmax: 0.0,
+        sponge_ymin: 0.0,
+        sponge_ymax: 0.0,
+        eps_scale: 1.0,
+    };
+
+    // U4a: U = 0 high-frequency impulsive forced heave (`kh >= 8.9 >> 1`) at deep and shallow
+    // submergence verifying Aitken VLM <-> phi_r + `vlm_mean_eta` eliminates spurious anti-added-mass.
+    let u4a_depths: &[(f64, f64)] = if opts.bench_gpu {
+        &[(2.50, 0.03), (0.50, 0.08), (0.35, 0.12)]
+    } else {
+        &[(2.50, 0.04), (0.50, 0.12)]
+    };
+    let (u4a_nc, u4a_ns, u4a_steps) = if opts.bench_gpu {
+        (4usize, 10usize, 16usize)
+    } else {
+        (3usize, 6usize, 10usize)
+    };
+    let mut u4a_ok = true;
+    let mut u4a_rows = Vec::new();
+    for &(hc, max_ratio) in u4a_depths {
+        let chord_a = 0.40_f64;
+        let span_a = 2.40_f64; // AR = 6
+        let z_sub = -hc * chord_a;
+        let mut foil_a =
+            CoupledVlmFoilSpec::rectangular_wing(span_a, chord_a, 0.0, z_sub, 0.0, u4a_nc, u4a_ns, 4);
+        foil_a.wake_eps = 1.0e-3;
+        foil_a.vlm_iters = 8;
+        let rigid_a = TdRigidSpec {
+            mass_kg: 50.0,
+            inertia_b: [10.0, 10.0, 10.0],
+            dof_mask: 0, // all DOFs constrained; DOF 2 driven by forced_motion
+            ..TdRigidSpec::default()
+        };
+        let om = 25.0_f64;
+        let amp = 0.0005_f64;
+        let dt = 0.005_f64;
+        let cfg_a = CoupledSeakeepingConfig {
+            speed: 0.0,
+            dt,
+            steps: u4a_steps,
+            use_surface_wls: false,
+            superpose_waves: false,
+            has_hull: false,
+            forced_motion: Some(CoupledForcedMotion {
+                dof: 2,
+                amp,
+                omega: om,
+                ramp_t: 0.0,
+            }),
+            ..CoupledSeakeepingConfig::default()
+        };
+        let mut ratios = Vec::new();
+        let mut a33_last = 0.0_f64;
+        cpl.rollout_with_observer(
+            &tank_foil_only,
+            &brick_u4,
+            None,
+            Some(&foil_a),
+            &rigid_a,
+            &[],
+            &cfg_a,
+            |snap| {
+                if snap.step >= 4 {
+                    a33_last = snap.foil_added_mass[2 * 6 + 2];
+                    let f_am_gdot = snap.foil_force_total[2] - snap.foil_force_circ[2];
+                    let az = -amp * om * om * (om * snap.t_end).sin();
+                    if az.abs() > 0.3 * amp * om * om {
+                        ratios.push((f_am_gdot / (a33_last * az).abs().max(1.0e-12)).abs());
+                    }
+                }
+            },
+        )?;
+        let mean_r = if ratios.is_empty() {
+            f64::NAN
+        } else {
+            ratios.iter().sum::<f64>() / (ratios.len() as f64)
+        };
+        let pass_d = a33_last.is_finite() && a33_last > 0.0 && mean_r.is_finite() && mean_r < max_ratio;
+        u4a_ok &= pass_d;
+        u4a_rows.push(json!({
+            "h_over_c": hc,
+            "a33_kg": a33_last,
+            "mean_am_gdot_ratio": mean_r,
+            "gate": max_ratio,
+        }));
+    }
+    checks.push(CheckLine::check(
+        u4a_ok,
+        format!(
+            "U4a Coupled Aitken VLM<->phi_r added-mass split ({}, {}x{}x{}): {}",
+            rt_u4.backend(),
+            n_xy_u4,
+            n_xy_u4,
+            n_sig_u4,
+            u4a_rows
+                .iter()
+                .map(|r| format!(
+                    "h/c={:.2}: ratio={:.4} (<{:.2})",
+                    r["h_over_c"].as_f64().unwrap_or(0.0),
+                    r["mean_am_gdot_ratio"].as_f64().unwrap_or(f64::NAN),
+                    r["gate"].as_f64().unwrap_or(0.0),
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ));
+
+    // U4b: Forward speed (U = 3.0 m/s, k = 0.25) forced heave verifying wake-consistent RK4 gammaDot_0
+    let (u4b_nc, u4b_ns, u4b_rows, u4b_steps, u4b_start) = if opts.bench_gpu {
+        (6usize, 10usize, 32usize, 40usize, 15usize)
+    } else {
+        (4usize, 6usize, 20usize, 20usize, 8usize)
+    };
+    let mut foil_b =
+        CoupledVlmFoilSpec::rectangular_wing(1.50, 0.25, 0.0, -0.60, 0.0, u4b_nc, u4b_ns, u4b_rows);
+    foil_b.wake_eps = 1.0e-3;
+    foil_b.vlm_iters = 2;
+    let u_fwd = 3.0_f64;
+    let k_r = 0.25_f64;
+    let om_u = 2.0 * u_fwd * k_r / 0.25;
+    let amp_u = 0.02 * u_fwd / om_u;
+    let cfg_b = CoupledSeakeepingConfig {
+        speed: u_fwd,
+        dt: 0.015,
+        steps: u4b_steps,
+        use_surface_wls: false,
+        superpose_waves: false,
+        has_hull: false,
+        forced_motion: Some(CoupledForcedMotion {
+            dof: 2,
+            amp: amp_u,
+            omega: om_u,
+            ramp_t: 0.05,
+        }),
+        ..CoupledSeakeepingConfig::default()
+    };
+    let rigid_b = TdRigidSpec {
+        mass_kg: 50.0,
+        inertia_b: [10.0, 10.0, 10.0],
+        dof_mask: 0,
+        ..TdRigidSpec::default()
+    };
+    let mut max_am_b = 0.0_f64;
+    let mut max_tot_b = 0.0_f64;
+    cpl.rollout_with_observer(
+        &tank_foil_only,
+        &brick_u4,
+        None,
+        Some(&foil_b),
+        &rigid_b,
+        &[],
+        &cfg_b,
+        |snap| {
+            if snap.step >= u4b_start {
+                let f_am = (snap.foil_force_total[2] - snap.foil_force_circ[2]).abs();
+                let f_tot = snap.foil_force_total[2].abs();
+                max_am_b = max_or_nan(max_am_b, f_am);
+                max_tot_b = max_or_nan(max_tot_b, f_tot);
+            }
+        },
+    )?;
+    let ratio_u4b = max_am_b / max_tot_b.max(1.0e-9);
+    let u4b_ok = max_am_b.is_finite()
+        && max_tot_b.is_finite()
+        && max_tot_b > 1.0
+        && max_am_b > 0.02 * max_tot_b
+        && max_am_b < 0.60 * max_tot_b;
+    checks.push(CheckLine::check(
+        u4b_ok,
+        format!(
+            "U4b Coupled RK4 scratch-wake gammaDot_0 (U=3.0 m/s, k=0.25): max|F_am|={max_am_b:.2} N, max|F_tot|={max_tot_b:.2} N, ratio={ratio_u4b:.3} (0.02..0.60)"
+        ),
+    ));
+
+    // U4c: Coupled Wigley hull + 3-deg submerged lifting hydrofoil free heave+pitch rollout
     let tank_u4 = TankGridSpec::auto_for_brick(&brick_u4, 8, 6, Some(1.6));
     let foil_u4 = CoupledVlmFoilSpec::rectangular_wing(0.80, 0.16, 0.0, -0.35, 3.0, 3, 6, 12);
     let rigid_u4 = TdRigidSpec {
@@ -617,18 +827,25 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         ..CoupledSeakeepingConfig::default()
     };
     let (u4_rpt, _) = cpl.rollout(&tank_u4, &brick_u4, None, Some(&foil_u4), &rigid_u4, &[], &cfg_u4)?;
-    let u4_ok = u4_rpt.diagnostics.has_vlm
+    let foil_f = u4_rpt.diagnostics.last_foil_force_n;
+    let am_diag = u4_rpt.diagnostics.last_added_mass_diag;
+    let u4c_ok = u4_rpt.diagnostics.has_vlm
         && u4_rpt.result.mean_force_n.iter().all(|v| v.is_finite())
         && u4_rpt.result.final_cg.iter().all(|v| v.is_finite())
-        && u4_rpt.result.mean_force_n[2] > 0.0;
+        && foil_f.is_some_and(|f| f.iter().all(|v| v.is_finite()) && f[2] > 0.0)
+        && am_diag[2].is_finite()
+        && am_diag[2] > 0.0
+        && am_diag[4].is_finite()
+        && am_diag[4] > 0.0;
     checks.push(CheckLine::check(
-        u4_ok,
+        u4c_ok,
         format!(
-            "U4 Coupled 4-stage RK4 + 2-way VLM rollout ({}): steps={}, Fz_mean={:.1} N, rms_heave={:.2} mm",
+            "U4c Coupled Wigley + 3-deg foil RK4 ({}): steps={}, Fz_foil={:.1} N, A33={:.1} kg, A55={:.1} kg*m^2",
             u4_rpt.result.backend,
             u4_rpt.result.steps,
-            u4_rpt.result.mean_force_n[2],
-            u4_rpt.result.rms_heave_m * 1000.0
+            foil_f.map_or(f64::NAN, |f| f[2]),
+            am_diag[2],
+            am_diag[4],
         ),
     ));
 
@@ -650,7 +867,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "u3_sears": {
             "max_complex_err": u3_max_err,
         },
-        "u4_coupled_rk4_vlm": u4_rpt.result,
+        "u4_coupled_rk4_vlm": {
+            "u4a_added_mass_split": u4a_rows,
+            "u4b_rk4_gdot0": {
+                "max_f_am_n": max_am_b,
+                "max_f_tot_n": max_tot_b,
+                "ratio": ratio_u4b,
+            },
+            "u4c_wigley_foil": u4_rpt,
+        },
     });
     Ok((backend_name, checks, result))
 }
