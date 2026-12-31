@@ -18,6 +18,26 @@ use crate::foil_sdf::{
 };
 use crate::les_gen as lg;
 
+pub type LesStateCell = lg::Tuple2;
+pub type LesPopRaw = lg::Tuple2_2;
+pub type LesDims = lg::Tuple2_6;
+pub type LesSdfGeom = lg::Tuple2_12;
+pub type LesCtx = lg::Tuple2_5;
+
+pub fn make_les_state_cell(pop: &D3Q19Populations, vel: [f32; 3], nu_sgs: f32) -> LesStateCell {
+    LesStateCell {
+        _1: pop.to_raw(),
+        _2: lg::Tuple2_4 {
+            _1: lg::Vec3 {
+                x: vel[0],
+                y: vel[1],
+                z: vel[2],
+            },
+            _2: nu_sgs,
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LesSgsModel {
@@ -1100,8 +1120,8 @@ fn unpack_flow_diag(d: lg::Tuple2_11) -> LesFlowDiag {
     }
 }
 
-fn pack_dims(dims: [usize; 3]) -> lg::Tuple2_6 {
-    lg::Tuple2_6 {
+pub fn pack_dims(dims: [usize; 3]) -> LesDims {
+    LesDims {
         _1: dims[0] as i32,
         _2: lg::Tuple2_7 {
             _1: dims[1] as i32,
@@ -1117,7 +1137,7 @@ pub fn pack_les_ctx(
     sgs: LesSgsModel,
     u_inf: [f64; 3],
     sponge_rate: f64,
-) -> lg::Tuple2_5 {
+) -> LesCtx {
     let (cv, cw) = sgs.weights();
     lg::Tuple2_5 {
         _1: pack_dims(dims),

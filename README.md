@@ -49,7 +49,7 @@ Every stage exchanges typed artifacts (`MeshArtifact`, two-level `SdfBrickArtifa
 | **Tier 1 · Potential & Strip** | **Potential Flow — Propeller & Self-Propulsion** | `lamx prop`, `lamx self-prop` | Rotating VLM open-water polars, `@grad` blade optimization (AP214 STEP), coupled hull+propeller powering & 3D actuator disk | `lam_hullwave/prop_vlm_grad.lay`, `self_propulsion.lay` |
 | **Tier 1 · Potential & Strip** | **Strip Theory & Roll Co-Design** | `lamx seakeeping rao\|irregular\|strip-opt\|roll-opt` | Fast 6-DOF STF RAO polars, JONSWAP spectra, Ochi slamming, and `@grad` Kato/Ikeda bilge-keel roll co-design | `lam_seakeeping/seakeeping_strip.lay`, `lam_hydro/hull_roll_opt.lay` |
 | **Tier 2 · 1-Phase Viscous** | **Single-Phase LES** | `lamx les` | Regularized `D3Q19` Lattice Boltzmann with Vreman / WALE subgrid-scale LES for 3D turbulent wakes and vortex decay | `lam_les/les.lay` |
-| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES / SA | `lam_interfoam/interfoam.lay` |
+| **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — Fixed-Body & Foils** | `lamx interfoam` | 3D air–water (`833:1`) Navier–Stokes VOF with sharp GCIBM, MYC-PLIC, MG/MG-PCG pressure, `k-ω SST` / LES | `lam_interfoam/interfoam.lay` |
 | **Tier 3 · 2-Phase Viscous** | **Two-Phase VOF — 6-DOF Wave Basin** | `lamx seakeeping tank`, `lamx seakeeping multifidelity` | 3D 6-DOF vessel-in-waves VOF (regular Stokes & 60 s JONSWAP), Stage-2 hybrid stretched grids, and HullWave→VOF warm-start | `lam_seakeeping/seakeeping.lay` |
 
 ### Visualization: `render`, `serve`, and `view`
@@ -66,9 +66,9 @@ Every validation claim follows **ASME V&V 20** and **Oberkampf & Trucano (2002)*
 
 ### Pillar I — Verification ($E_3, E_4$)
 
-- **Code Verification (Analytic, MMS, DNS & `@grad`):** `97 / 107` analytic/DNS checks met, `40 / 40` MMS & BC/symmetry/shift consistency gates (`lamx validate run mms_consistency`), `54 / 56` `@grad` CI FD/VJP checks, and `263 / 265` active kernels mapped in frozen SQE coverage specs (`validation/verification/specs.json` v1.3.0, 7 strong-sense benchmarks).
+- **Code Verification (Analytic, MMS, DNS & `@grad`):** `81 / 88` analytic/DNS checks met, `40 / 40` MMS & BC/symmetry/shift consistency gates (`lamx validate run mms_consistency`), exhaustive `@grad` CI FD/VJP checks, and **100%** of active kernels mapped in frozen SQE coverage specs (`validation/verification/specs.json` v1.3.0, 7 strong-sense benchmarks).
 - **Solution Verification (3-Grid GCI):** `23 / 23` formal 3-grid convergence targets met (`lamx validate run solution_verification`: `21/21`, `Mean V = 0.984`), reporting observed order $\tilde{p}$ and deterministic Roache GCI $E_4$.
-- **Cross-Code Verification (OpenFOAM v2512, Ventus, Capytaine):** `28 / 42` targets met, anchored by the **Hummingbird (NACRA F18)** campaign ([summary](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code), [`scripts/validate_hummingbird.py`](scripts/validate_hummingbird.py), `17/30` scored targets) — calm drag within `-1.2%` (SA) / `-1.7%` (LES) of fine OpenFOAM (`lamx interfoam`; `-1.8%` with `k-ω SST`), 2-DOF running trim (`HB-3b` `4/4`), and an 8-case head-wave parametric sweep in `~46 s` on one Apple Metal GPU vs. `~26.4 h` on 96 OpenFOAM CPU ranks.
+- **Cross-Code Verification (OpenFOAM v2512, Ventus, Capytaine):** `19 / 32` targets met, anchored by the **Hummingbird (NACRA F18)** campaign ([summary](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code), [`scripts/validate_hummingbird.py`](scripts/validate_hummingbird.py), `17/30` scored targets) — calm drag within `-1.7%` (LES) / `-1.8%` (`k-ω SST`) of fine OpenFOAM (`lamx interfoam`), 2-DOF running trim (`HB-3b` `4/4`), and an 8-case head-wave parametric sweep in `~46 s` on one Apple Metal GPU vs. `~26.4 h` on 96 OpenFOAM CPU ranks.
 
 ### Pillar II — Empirical Validation ($E_1, E_2$)
 
@@ -78,7 +78,7 @@ Every validation claim follows **ASME V&V 20** and **Oberkampf & Trucano (2002)*
 - **Known Gaps (Ranked PIRTs):** 2D NACA 0012 / high-AoA stall boundary-layer resolution, sharp-bilge high-speed planing spray & chine separation, uncalibrated coarse-grid `lamx les` foil drag, and full-scale complete-system sea-trial data (Tier 4).
 
 ```bash
-# Run all fast native Rust V&V suites (11 suites, live Metal GPU parity)
+# Run all fast native Rust V&V suites (15 suites, live Metal GPU parity)
 lamx validate all --tier fast --bench-gpu
 
 # Formal ASME V&V 20 code & solution verification suites
@@ -108,7 +108,7 @@ bazel test //bazel:verification_coverage_test
 
 ## Repository Structure & Contributor Quickstart
 
-All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 11-crate Rust workspace in [`crates/`](crates/) (`lam-artifacts`, `lam-cad`, `lam-cfd`, `lam-hullwave`, `lam-hydro`, `lam-opt`, `lam-render`, `lam-sdf`, `lam-seakeeping`, `lam-validate`, `lamx`, built over `//bazel:lam_rt`).
+All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 14-crate Rust workspace in [`crates/`](crates/) (`lam-artifacts`, `lam-cad`, `lam-cfd`, `lam-devtools`, `lam-hullwave`, `lam-hydro`, `lam-opt`, `lam-render`, `lam-scorecard`, `lam-sdf`, `lam-seakeeping`, `lam-validate`, `lam-vv`, `lamx`, built over `//bazel:lam_rt`).
 
 Bazel automatically builds the pinned `lam` compiler from [`laminate.toml`](laminate.toml) (see [`docs/BAZEL.md`](docs/BAZEL.md)):
 

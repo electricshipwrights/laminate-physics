@@ -139,6 +139,7 @@ lam_corpus(
     lay = "hullwave_grad_foiling.lay",
     problems = "problems_grad_foiling.json",
     deps = [
+        ":hullwave_common",
         ":hullwave_grad_ops",
         "//stdlib:core",
         "//stdlib:sdf_brick",

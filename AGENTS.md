@@ -1,6 +1,6 @@
 # Laminate Physics — Contributor & Agent Guide
 
-This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and an 11-crate Rust runtime & unified `lamx` CLI (`crates/`), along with ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
+This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and a 14-crate Rust runtime & unified `lamx` CLI (`crates/`), along with ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
 
 ## Preferred vs. Superseded Solvers & Internal Techniques
 
@@ -12,7 +12,7 @@ None — all legacy voxel, uniform-grid, SA, Coupled-MULES, Jacobi Poisson, CSF,
 
 ### Active Solver Selection Quick Map
 
-- **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 40 `workflow.toml` ops across 11 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 11 native Rust `lamx validate` suites)
+- **Unified CLI, declarative workflows, headless rendering, remote live viewer & fast native validation:** `crates/lamx/` (`lamx`, 40 `workflow.toml` ops across 14 Rust crates, `lam-render` PNG/APNG/storyboard/`.vtr`, live remote HTML/SSE viewer via `lamx serve` & `--serve` over Tailscale/SSH, and 15 native Rust `lamx validate` suites)
 - **CAD file import, variational B-spline hull CAD & propeller blade CAD:** `crates/lam-cad` (`lamx cad import` native Rust STEP/IGES/3DM importer; `bazel test //crates/lam-cad:lam_cad_test`) and `lam_cad` (`hull_cad.lay`, `prop_cad.lay`)
 - **Hydrostatics, GZ, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof,_foiling,_td}.lay` / `hullwave_vlm_grad.lay` (`@grad`)

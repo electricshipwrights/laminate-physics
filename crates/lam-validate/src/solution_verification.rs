@@ -733,7 +733,7 @@ fn interp_dns(series: &[Value], t_star: f64, key: &str) -> Result<f64, String> {
     get(series.len() - 1, key)
 }
 
-fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
+fn build_tgv_ce_init(n: usize) -> (Vec<lam_cfd::les::LesStateCell>, f64, f64) {
     let l_ref = (n as f64) / (2.0 * PI);
     let nu0 = (U0_LBM * l_ref) / RE_TGV;
     let omega0 = 1.0 / (0.5 + 3.0 * nu0);
@@ -803,47 +803,41 @@ fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
                 let (yz_pp, yz_mm) = ep(w_ed, uy + uz, 0.125 * (byz + 2.0 * pyz));
                 let (yz_pm, yz_mp) = ep(w_ed, uy - uz, 0.125 * (byz - 2.0 * pyz));
 
-                cells.push(lg::Tuple2 {
-                    _1: lg::Tuple2_2 {
-                        _1: f0,
-                        _2: lg::Tuple2_3 {
-                            _1: lg::LbmAxis3 {
-                                x: lg::Complex { re: fxp, im: fxm },
-                                y: lg::Complex { re: fyp, im: fym },
-                                z: lg::Complex { re: fzp, im: fzm },
-                            },
-                            _2: lg::LbmAxis3_2 {
-                                x: lg::ComplexPair {
-                                    p: lg::Complex { re: xy_pp, im: xy_mm },
-                                    m: lg::Complex { re: xy_pm, im: xy_mp },
-                                },
-                                y: lg::ComplexPair {
-                                    p: lg::Complex { re: xz_pp, im: xz_mm },
-                                    m: lg::Complex { re: xz_pm, im: xz_mp },
-                                },
-                                z: lg::ComplexPair {
-                                    p: lg::Complex { re: yz_pp, im: yz_mm },
-                                    m: lg::Complex { re: yz_pm, im: yz_mp },
-                                },
-                            },
-                        },
-                    },
-                    _2: lg::Tuple2_4 {
-                        _1: lg::Vec3 {
-                            x: ux as f32,
-                            y: uy as f32,
-                            z: uz as f32,
-                        },
-                        _2: 0.0,
-                    },
-                });
+                let pop = lam_cfd::les::D3Q19Populations {
+                    f: [
+                        f0 as f64,
+                        fxp as f64,
+                        fxm as f64,
+                        fyp as f64,
+                        fym as f64,
+                        fzp as f64,
+                        fzm as f64,
+                        xy_pp as f64,
+                        xy_mm as f64,
+                        xy_pm as f64,
+                        xy_mp as f64,
+                        xz_pp as f64,
+                        xz_mm as f64,
+                        xz_pm as f64,
+                        xz_mp as f64,
+                        yz_pp as f64,
+                        yz_mm as f64,
+                        yz_pm as f64,
+                        yz_mp as f64,
+                    ],
+                };
+                cells.push(lam_cfd::les::make_les_state_cell(
+                    &pop,
+                    [ux as f32, uy as f32, uz as f32],
+                    0.0,
+                ));
             }
         }
     }
     (cells, nu0, l_ref)
 }
 
-fn analyze_les_tgv(cells: &[lg::Tuple2], n: usize, l_ref: f64) -> (f64, f64) {
+fn analyze_les_tgv(cells: &[lam_cfd::les::LesStateCell], n: usize, l_ref: f64) -> (f64, f64) {
     let n3 = n * n * n;
     let mut ux = vec![0.0_f64; n3];
     let mut uy = vec![0.0_f64; n3];

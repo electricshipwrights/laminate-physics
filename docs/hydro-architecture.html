@@ -456,7 +456,7 @@
 
           <rect x="742" y="148" width="166" height="88" rx="8" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2"/>
           <text x="754" y="169" fill="#312e81" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">stdlib/vof</text>
-          <text x="754" y="187" fill="#475569" font-size="11">MULES CICSAM / PLIC</text>
+          <text x="754" y="187" fill="#475569" font-size="11">Geometric MYC-PLIC</text>
           <text x="754" y="203" fill="#475569" font-size="11">vofBulkPhaseRamp7</text>
           <text x="754" y="219" fill="#475569" font-size="11">Bounded QUICK / TVD</text>
 
@@ -682,27 +682,27 @@
             <td>
               <code>vofBulkPhaseRamp7</code> (PR #218/225 dilatation ramp), <code>vofQuickCflWeight</code>,
               <code>vofQuickTvdFaceScalar</code>, <code>vofQuickTvdFaceVec3</code> (bounded QUICK/LUST + MC-TVD),
-              Zalesak-MULES CICSAM &amp; MYC-PLIC
+              geometric 3D MYC-PLIC + Strang Weymouth&ndash;Yue
             </td>
             <td>
               <span class="badge badge-vof">interfoam</span>
               <span class="badge badge-vof">seakeeping</span>
               <span class="badge badge-std">lam_vof</span>
             </td>
-            <td><code>std8</code>, <code>std13</code>, <code>std14</code>, <code>std23</code>, <code>std32</code>, <code>vof3d</code> 5/5</td>
+            <td><code>std8</code>, <code>std13</code>, <code>std14</code>, <code>std23</code>, <code>std32</code>, <code>vof3d</code> 2/2</td>
           </tr>
           <tr>
             <td><code>stdlib/cutcell.lam</code><br><code>stdlib/cutcell.lay</code></td>
             <td>
               <code>cutMgSolvePeriodicPcg8</code> (8-level FV-scaled Exact-Galerkin MG-PCG with closed-domain
               mean-RHS projection &amp; gauge pin), <code>gcibmOctantIdx</code>, <code>gcibmStretchedCutNormalArea</code>,
-              <code>gcibmInterpFluid8Vec3</code>
+              <code>gcibmInterpFluid8Connected</code>
             </td>
             <td>
               <span class="badge badge-vof">interfoam</span>
               <span class="badge badge-vof">seakeeping</span>
             </td>
-            <td><code>std18</code>, <code>std21</code>, <code>std28&ndash;31</code>, <code>interfoam</code> 50/50, <code>seakeeping</code> 32/32</td>
+            <td><code>std18</code>, <code>std21</code>, <code>std28&ndash;31</code>, <code>interfoam</code> 11/11, <code>seakeeping</code> 7/7</td>
           </tr>
         </tbody>
       </table>
