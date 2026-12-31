@@ -71,7 +71,7 @@ impl Rng {
         ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
-    /// Uniform `usize` in `0..bound` using Lemire-style rejection sampling.
+    /// Uniform `usize` in `0..bound` using unbiased modulo-rejection sampling.
     fn gen_range(&mut self, bound: usize) -> usize {
         debug_assert!(bound > 0);
         let b = bound as u64;
@@ -409,7 +409,7 @@ pub fn rank_sensitivities_first_order(
         let v_i = sig_c * sig_c;
         total_var += v_i;
         let rho = match (lhs_matrix, y_samples) {
-            (Some(mat), Some(ys)) => {
+            (Some(mat), Some(ys)) if mat.len() == ys.len() && mat.iter().all(|r| r.len() > j) => {
                 let col: Vec<f64> = mat.iter().map(|r| r[j]).collect();
                 Some(round_dp(spearman_rank_corr(&col, ys), 4))
             }
@@ -421,8 +421,10 @@ pub fn rank_sensitivities_first_order(
     let mut ranked: Vec<SensitivityRank> = items
         .into_iter()
         .map(|(p, g, sig_c, v_i, rho)| {
-            let share = if total_var > 1e-30 {
-                v_i / total_var
+            let share = if !total_var.is_finite() || !v_i.is_finite() {
+                f64::NAN
+            } else if total_var > 1e-30 {
+                round_dp(v_i / total_var, 5)
             } else {
                 0.0
             };
@@ -432,7 +434,7 @@ pub fn rank_sensitivities_first_order(
                 grad: g,
                 param_std: p.std(),
                 sigma_contrib: sig_c,
-                var_share: round_dp(share, 5),
+                var_share: share,
                 first_order_total_std: total_std,
                 spearman_rho: rho,
             }
@@ -738,21 +740,37 @@ fn sp_op_to_array(o: &sp::SpOperatingPoint) -> [f64; 16] {
     ]
 }
 
+struct BenchmarkOutcome {
+    backend: &'static str,
+    grad_vs_fd_max_rel_err: f64,
+    gpu_vs_c99_max_diff: Option<f64>,
+    json: Value,
+}
+
 fn run_benchmark_jbc_self_prop(
     repo_root: &Path,
     backend: Backend,
     bench_gpu: bool,
     n_samples: usize,
     seed: u64,
-) -> Result<Value, String> {
+) -> Result<BenchmarkOutcome, String> {
     let lit_rel = "validation/literature/t2015_jbc_wave_wake.json";
     let jbc_ds = load_json(repo_root, lit_rel)?;
     let pts = jbc_ds["propeller_mp687_open_water"]["points"]
         .as_array()
         .ok_or("missing JBC MP687 open_water points")?;
-    let js: Vec<f64> = pts.iter().map(|p| p["J"].as_f64().unwrap()).collect();
-    let kts: Vec<f64> = pts.iter().map(|p| p["KT"].as_f64().unwrap()).collect();
-    let kq10s: Vec<f64> = pts.iter().map(|p| p["10KQ"].as_f64().unwrap()).collect();
+    let js: Vec<f64> = pts
+        .iter()
+        .map(|p| p["J"].as_f64().ok_or("missing JBC open_water point J"))
+        .collect::<Result<_, _>>()?;
+    let kts: Vec<f64> = pts
+        .iter()
+        .map(|p| p["KT"].as_f64().ok_or("missing JBC open_water point KT"))
+        .collect::<Result<_, _>>()?;
+    let kq10s: Vec<f64> = pts
+        .iter()
+        .map(|p| p["10KQ"].as_f64().ok_or("missing JBC open_water point 10KQ"))
+        .collect::<Result<_, _>>()?;
     let c_kt = polyfit_quad(&js, &kts)?;
     let c_kq10 = polyfit_quad(&js, &kq10s)?;
     let prop = sp::SpPropCurve {
@@ -853,37 +871,30 @@ fn run_benchmark_jbc_self_prop(
     let mut gpu_c_max_diff: Option<f64> = None;
     let mut ens_mat = c_mat.clone();
 
-    if bench_gpu || backend == Backend::Metal || backend == Backend::Auto {
-        match Runtime::new(Backend::Metal) {
-            Ok(rt_mtl) => {
-                let solver_mtl = SelfPropulsionSolver::new(&rt_mtl)?;
-                let sp_buf_mtl = rt_mtl
-                    .buffer_from_slice(&speeds_lhs)
-                    .map_err(|e| e.to_string())?;
-                let tg = Instant::now();
-                let g_out = solver_mtl
-                    .raw_kernels()
-                    .sp_operating_point_f64(&sp_buf_mtl, prop)
-                    .map_err(|e| e.to_string())?;
-                let ms = tg.elapsed().as_secs_f64() * 1000.0;
-                let g_mat: Vec<[f64; 16]> = g_out.as_slice().iter().map(sp_op_to_array).collect();
-                let mut max_d = 0.0_f64;
-                for (ga, ca) in g_mat.iter().zip(c_mat.iter()) {
-                    for (&gv, &cv) in ga.iter().zip(ca.iter()) {
-                        max_d = max_or_nan(max_d, (gv - cv).abs());
-                    }
-                }
-                gpu_ms = Some(ms);
-                gpu_c_max_diff = Some(max_d);
-                ens_mat = g_mat;
-                used_backend = "metal";
-            }
-            Err(e) => {
-                if backend == Backend::Metal {
-                    return Err(format!("Metal requested for jbc_self_prop but unavailable: {e}"));
-                }
+    if bench_gpu || backend == Backend::Metal {
+        let rt_mtl = Runtime::new(Backend::Metal)
+            .map_err(|e| format!("Metal requested for jbc_self_prop but unavailable: {e}"))?;
+        let solver_mtl = SelfPropulsionSolver::new(&rt_mtl)?;
+        let sp_buf_mtl = rt_mtl
+            .buffer_from_slice(&speeds_lhs)
+            .map_err(|e| e.to_string())?;
+        let tg = Instant::now();
+        let g_out = solver_mtl
+            .raw_kernels()
+            .sp_operating_point_f64(&sp_buf_mtl, prop)
+            .map_err(|e| e.to_string())?;
+        let ms = tg.elapsed().as_secs_f64() * 1000.0;
+        let g_mat: Vec<[f64; 16]> = g_out.as_slice().iter().map(sp_op_to_array).collect();
+        let mut max_d = 0.0_f64;
+        for (ga, ca) in g_mat.iter().zip(c_mat.iter()) {
+            for (&gv, &cv) in ga.iter().zip(ca.iter()) {
+                max_d = max_or_nan(max_d, (gv - cv).abs());
             }
         }
+        gpu_ms = Some(ms);
+        gpu_c_max_diff = Some(max_d);
+        ens_mat = g_mat;
+        used_backend = "metal";
     }
 
     let vjp_for_field = |field: &str| -> Result<BTreeMap<String, f64>, String> {
@@ -950,7 +961,9 @@ fn run_benchmark_jbc_self_prop(
         let grads_fd = fd_for_col(col_idx)?;
         for (pname, &gad) in &grads_ad {
             let gfd = grads_fd[pname];
-            if gad.abs().max(gfd.abs()) > 1e-6 {
+            if !gad.is_finite() || !gfd.is_finite() {
+                max_grad_fd_rel_err = f64::NAN;
+            } else if gad.abs().max(gfd.abs()) > 1e-6 {
                 let denom = if gfd.abs() > 1e-6 { gfd.abs() } else { 1.0 };
                 max_grad_fd_rel_err = max_or_nan(max_grad_fd_rel_err, (gad - gfd).abs() / denom);
             }
@@ -984,22 +997,27 @@ fn run_benchmark_jbc_self_prop(
         outputs.insert(q_key.to_string(), Value::Object(entry));
     }
 
-    Ok(json!({
-        "benchmark": "jbc_self_prop",
-        "title": "Tokyo 2015 JBC Case 1.5a Self-Propulsion (MP687 FPP, Fn = 0.142)",
-        "solver_corpus": "lam_hullwave/self_propulsion.lay",
-        "kernels": ["sp_operating_point_f64", "sp_operating_point_f64.vjp"],
-        "literature_dataset": lit_rel,
-        "backend": used_backend,
-        "n_samples": n_samples,
-        "seed": seed,
-        "c99_ms": round_dp(c_ms, 4),
-        "gpu_ms": gpu_ms.map(|v| round_dp(v, 4)),
-        "gpu_vs_c99_max_diff": gpu_c_max_diff,
-        "grad_vs_fd_max_rel_err": max_grad_fd_rel_err,
-        "inputs": params.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
-        "outputs": outputs,
-    }))
+    Ok(BenchmarkOutcome {
+        backend: used_backend,
+        grad_vs_fd_max_rel_err: max_grad_fd_rel_err,
+        gpu_vs_c99_max_diff: gpu_c_max_diff,
+        json: json!({
+            "benchmark": "jbc_self_prop",
+            "title": "Tokyo 2015 JBC Case 1.5a Self-Propulsion (MP687 FPP, Fn = 0.142)",
+            "solver_corpus": "lam_hullwave/self_propulsion.lay",
+            "kernels": ["sp_operating_point_f64", "sp_operating_point_f64.vjp"],
+            "literature_dataset": lit_rel,
+            "backend": used_backend,
+            "n_samples": n_samples,
+            "seed": seed,
+            "c99_ms": round_dp(c_ms, 4),
+            "gpu_ms": gpu_ms.map(|v| round_dp(v, 4)),
+            "gpu_vs_c99_max_diff": gpu_c_max_diff,
+            "grad_vs_fd_max_rel_err": max_grad_fd_rel_err,
+            "inputs": params.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
+            "outputs": outputs,
+        }),
+    })
 }
 
 // ============================================================================
@@ -1078,7 +1096,7 @@ fn run_benchmark_journee_strip(
     bench_gpu: bool,
     n_samples: usize,
     seed: u64,
-) -> Result<Value, String> {
+) -> Result<BenchmarkOutcome, String> {
     let lit_rel = "validation/literature/journee_1992_wigley.json";
     let j_data = load_json(repo_root, lit_rel)?;
     let m4 = &j_data["models"]["IV"];
@@ -1243,43 +1261,36 @@ fn run_benchmark_journee_strip(
     let mut gpu_c_max_diff: Option<f64> = None;
     let mut ens_mat = c_mat.clone();
 
-    if bench_gpu || backend == Backend::Metal || backend == Backend::Auto {
-        match Runtime::new(Backend::Metal) {
-            Ok(rt_mtl) => {
-                let solver_mtl = StripSeakeepingSolver::new(&rt_mtl)?;
-                let k_mtl = solver_mtl.raw_kernels();
-                let sta_buf_mtl = rt_mtl
-                    .buffer_from_slice(&stations)
-                    .map_err(|e| e.to_string())?;
-                let mut g_mat = Vec::with_capacity(n_samples);
-                let tg = Instant::now();
-                for i in 0..n_samples {
-                    let q_buf = rt_mtl
-                        .buffer_from_slice(&[queries_lhs[i]])
-                        .map_err(|e| e.to_string())?;
-                    let out = k_mtl
-                        .strip_rao_6dof_f64(&sta_buf_mtl, hydros_lhs[i], vessels_lhs[i], &q_buf)
-                        .map_err(|e| e.to_string())?;
-                    g_mat.push(rao_hit_to_array(&out.as_slice()[0]));
-                }
-                let ms = tg.elapsed().as_secs_f64() * 1000.0;
-                let mut max_d = 0.0_f64;
-                for (ga, ca) in g_mat.iter().zip(c_mat.iter()) {
-                    for (&gv, &cv) in ga.iter().zip(ca.iter()) {
-                        max_d = max_or_nan(max_d, (gv - cv).abs());
-                    }
-                }
-                gpu_ms = Some(ms);
-                gpu_c_max_diff = Some(max_d);
-                ens_mat = g_mat;
-                used_backend = "metal";
-            }
-            Err(e) => {
-                if backend == Backend::Metal {
-                    return Err(format!("Metal requested for journee_strip but unavailable: {e}"));
-                }
+    if bench_gpu || backend == Backend::Metal {
+        let rt_mtl = Runtime::new(Backend::Metal)
+            .map_err(|e| format!("Metal requested for journee_strip but unavailable: {e}"))?;
+        let solver_mtl = StripSeakeepingSolver::new(&rt_mtl)?;
+        let k_mtl = solver_mtl.raw_kernels();
+        let sta_buf_mtl = rt_mtl
+            .buffer_from_slice(&stations)
+            .map_err(|e| e.to_string())?;
+        let mut g_mat = Vec::with_capacity(n_samples);
+        let tg = Instant::now();
+        for i in 0..n_samples {
+            let q_buf = rt_mtl
+                .buffer_from_slice(&[queries_lhs[i]])
+                .map_err(|e| e.to_string())?;
+            let out = k_mtl
+                .strip_rao_6dof_f64(&sta_buf_mtl, hydros_lhs[i], vessels_lhs[i], &q_buf)
+                .map_err(|e| e.to_string())?;
+            g_mat.push(rao_hit_to_array(&out.as_slice()[0]));
+        }
+        let ms = tg.elapsed().as_secs_f64() * 1000.0;
+        let mut max_d = 0.0_f64;
+        for (ga, ca) in g_mat.iter().zip(c_mat.iter()) {
+            for (&gv, &cv) in ga.iter().zip(ca.iter()) {
+                max_d = max_or_nan(max_d, (gv - cv).abs());
             }
         }
+        gpu_ms = Some(ms);
+        gpu_c_max_diff = Some(max_d);
+        ens_mat = g_mat;
+        used_backend = "metal";
     }
 
     // Chained reverse-mode `@grad` at nominal point (`strip_rao_6dof_f64` -> `strip_hydrostatics_f64`)
@@ -1366,7 +1377,9 @@ fn run_benchmark_journee_strip(
         let grads_fd = fd_for_col(col_idx)?;
         for (pname, &gad) in &grads_ad {
             let gfd = grads_fd[pname];
-            if gad.abs().max(gfd.abs()) > 1e-6 {
+            if !gad.is_finite() || !gfd.is_finite() {
+                max_grad_fd_rel_err = f64::NAN;
+            } else if gad.abs().max(gfd.abs()) > 1e-6 {
                 let denom = if gfd.abs() > 1e-6 { gfd.abs() } else { 1.0 };
                 max_grad_fd_rel_err = max_or_nan(max_grad_fd_rel_err, (gad - gfd).abs() / denom);
             }
@@ -1400,27 +1413,32 @@ fn run_benchmark_journee_strip(
         );
     }
 
-    Ok(json!({
-        "benchmark": "journee_strip",
-        "title": "Journée (1992) TU Delft Wigley Model IV Head Waves (Fn = 0.20, lambda/L = 1.25)",
-        "solver_corpus": "lam_seakeeping/seakeeping_strip.lay",
-        "kernels": [
-            "strip_hydrostatics_f64",
-            "strip_rao_6dof_f64",
-            "strip_hydrostatics_f64.vjp",
-            "strip_rao_6dof_f64.vjp",
-        ],
-        "literature_dataset": lit_rel,
-        "backend": used_backend,
-        "n_samples": n_samples,
-        "seed": seed,
-        "c99_ms": round_dp(c_ms, 4),
-        "gpu_ms": gpu_ms.map(|v| round_dp(v, 4)),
-        "gpu_vs_c99_max_diff": gpu_c_max_diff,
-        "grad_vs_fd_max_rel_err": max_grad_fd_rel_err,
-        "inputs": params.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
-        "outputs": outputs,
-    }))
+    Ok(BenchmarkOutcome {
+        backend: used_backend,
+        grad_vs_fd_max_rel_err: max_grad_fd_rel_err,
+        gpu_vs_c99_max_diff: gpu_c_max_diff,
+        json: json!({
+            "benchmark": "journee_strip",
+            "title": "Journée (1992) TU Delft Wigley Model IV Head Waves (Fn = 0.20, lambda/L = 1.25)",
+            "solver_corpus": "lam_seakeeping/seakeeping_strip.lay",
+            "kernels": [
+                "strip_hydrostatics_f64",
+                "strip_rao_6dof_f64",
+                "strip_hydrostatics_f64.vjp",
+                "strip_rao_6dof_f64.vjp",
+            ],
+            "literature_dataset": lit_rel,
+            "backend": used_backend,
+            "n_samples": n_samples,
+            "seed": seed,
+            "c99_ms": round_dp(c_ms, 4),
+            "gpu_ms": gpu_ms.map(|v| round_dp(v, 4)),
+            "gpu_vs_c99_max_diff": gpu_c_max_diff,
+            "grad_vs_fd_max_rel_err": max_grad_fd_rel_err,
+            "inputs": params.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
+            "outputs": outputs,
+        }),
+    })
 }
 
 // ============================================================================
@@ -1438,25 +1456,23 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
     let mut used_backend = "c".to_string();
     for (name, res) in [("jbc_self_prop", jbc), ("journee_strip", journee)] {
-        if let Some(b) = res["backend"].as_str()
-            && b == "metal"
-        {
+        if res.backend == "metal" {
             used_backend = "metal".to_string();
         }
-        let grad_err = res["grad_vs_fd_max_rel_err"].as_f64().unwrap_or(f64::NAN);
+        let grad_err = res.grad_vs_fd_max_rel_err;
         let grad_ok = grad_err.is_finite() && grad_err < 1e-4;
         checks.push(CheckLine::check(
             grad_ok,
             format!("{name} @grad VJP vs central-FD sensitivity parity ({grad_err:.2e} < 1e-4)"),
         ));
-        if let Some(gpu_diff) = res["gpu_vs_c99_max_diff"].as_f64() {
+        if let Some(gpu_diff) = res.gpu_vs_c99_max_diff {
             let gpu_ok = gpu_diff.is_finite() && gpu_diff < 1e-8;
             checks.push(CheckLine::check(
                 gpu_ok,
                 format!("{name} Metal GPU vs C99 ensemble parity ({gpu_diff:.2e} < 1e-8)"),
             ));
         }
-        if let Some(outs) = res["outputs"].as_object() {
+        if let Some(outs) = res.json["outputs"].as_object() {
             for (qk, qo) in outs {
                 if let Some(v) = qo.get("validation") {
                     let u_val = v["u_val_95"].as_f64().unwrap_or(f64::NAN);
@@ -1469,7 +1485,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 }
             }
         }
-        benchmarks.insert(name.to_string(), res);
+        benchmarks.insert(name.to_string(), res.json);
     }
 
     let payload = json!({

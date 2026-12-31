@@ -20,7 +20,12 @@ use serde_json::{Map, Value, json};
 // ============================================================================
 
 /// Lanczos approximation to `ln(Gamma(x))` for `x > 0` (`g = 7, n = 9`, rel err < 1e-15).
+/// Uses the recurrence `ln(Gamma(x)) = ln(Gamma(x + 1)) - ln(x)` for `x < 0.5` to prevent
+/// catastrophic cancellation and division by zero as `x -> 0+`.
 fn lgamma_pos(x: f64) -> f64 {
+    if x < 0.5 {
+        return lgamma_pos(x + 1.0) - x.ln();
+    }
     const COEFFS: [f64; 9] = [
         0.999_999_999_999_809_9,
         676.520_368_121_885_1,
@@ -588,6 +593,12 @@ pub fn metric_nondeterministic(
     if sim_samples.len() < 2 {
         return Err("sim_samples must contain at least 2 finite realizations".to_string());
     }
+    if !std_exp.is_finite() || std_exp < 0.0 {
+        return Err(format!("std_exp must be finite >= 0, got {std_exp}"));
+    }
+    if !bias_exp.is_finite() || bias_exp < 0.0 {
+        return Err(format!("bias_exp must be finite >= 0, got {bias_exp}"));
+    }
     let s_val = safe_scale(y_ref, scale, 1e-12)?;
     let mut vs = Vec::with_capacity(sim_samples.len());
     for &y_k in sim_samples {
@@ -750,14 +761,20 @@ pub fn spectral_validation_metric(
     let v_energy =
         (1.0 - ((m0_sim - m0_ref).abs() / safe_scale(m0_ref, None, 1e-12)?).tanh()).clamp(0.0, 1.0);
 
-    let idx_ps = *idxs
-        .iter()
-        .max_by(|&&a, &&b| amp_s[a].total_cmp(&amp_s[b]))
-        .unwrap();
-    let idx_pr = *idxs
-        .iter()
-        .max_by(|&&a, &&b| amp_r[a].total_cmp(&amp_r[b]))
-        .unwrap();
+    // Match Python's `max()` tie-breaking: return the first (lowest-frequency) maximum.
+    let first_max_idx = |arr: &[f64]| -> usize {
+        let mut best_i = idxs[0];
+        let mut best_v = arr[best_i];
+        for &i in &idxs[1..] {
+            if arr[i] > best_v {
+                best_v = arr[i];
+                best_i = i;
+            }
+        }
+        best_i
+    };
+    let idx_ps = first_max_idx(&amp_s);
+    let idx_pr = first_max_idx(&amp_r);
     let f_peak_sim = freqs[idx_ps];
     let f_peak_ref = freqs[idx_pr];
     let v_freq = (1.0
@@ -868,9 +885,7 @@ fn round6_sig(x: f64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
-    let digits = 5 - x.abs().log10().floor() as i32;
-    let factor = 10.0_f64.powi(digits);
-    (x * factor).round() / factor
+    format!("{x:.5e}").parse::<f64>().unwrap_or(x)
 }
 
 /// Aggregate continuous `V` and 3-part `(E4, E1, V)` error/uncertainty summary for a suite.
@@ -882,7 +897,10 @@ pub fn suite_validation_summary(checks: &[Value]) -> Value {
     let mut e4_rels = Vec::new();
 
     for c in checks {
-        let vm = json_finite_f64(c.get("v_metric")).or_else(|| check_validation_metric(c));
+        let vm = match c.get("v_metric") {
+            None | Some(Value::Null) => check_validation_metric(c),
+            Some(v) => json_finite_f64(Some(v)),
+        };
         if let Some(v) = vm {
             all_v.push(v);
             if c.get("vv").and_then(|s| s.as_str()) == Some("empirical_validation") {
@@ -1153,6 +1171,7 @@ mod tests {
         let zeros = vec![0.0; n];
         let spec_zero = spectral_validation_metric(&zeros, &ref_sig, dt, None, None, Window::Rect).unwrap();
         assert_near(spec_zero.v_amp, 1.0 - 1.0_f64.tanh(), 1e-9);
+        assert_near(spec_zero.f_peak_sim, 1.0 / (n as f64 * dt), 1e-12);
         assert!(spec_zero.v_spectral < 0.45);
 
         let sim_2x: Vec<f64> = ref_sig.iter().map(|&v| 2.0 * v).collect();
@@ -1210,5 +1229,28 @@ mod tests {
         assert_near(summ["v_emp_mean"].as_f64().unwrap(), 0.5 * (v_rel + v_abs), 1e-4);
         assert_near(summ["v_verif_mean"].as_f64().unwrap(), 1.0, 1e-6);
         assert_near(summ["e1_max_rel"].as_f64().unwrap(), 0.02, 1e-6);
+
+        // Non-numeric explicit `v_metric` must not fall back to recomputing from `error`
+        let c_bad_vm = json!({"kind": "rel", "error": 0.0, "v_metric": "bad", "vv": "code_verification"});
+        assert_eq!(suite_validation_summary(&[c_bad_vm])["n_v"].as_u64().unwrap(), 0);
+    }
+
+    #[test]
+    fn edge_cases_lgamma_round6_and_nondet_validation() {
+        // Small-x lgamma shift avoids 0/0 and matches -ln(x) + O(x)
+        assert_near(lgamma_pos(1e-16), -(1e-16_f64.ln()), 1e-12);
+        assert!(lgamma_pos(1e-30).is_finite());
+
+        // round6_sig handles subnormals without overflowing to NaN
+        let tiny = round6_sig(1.234567e-310);
+        assert!(tiny.is_finite() && tiny > 0.0);
+        assert_near(tiny / 1e-310, 1.23457, 1e-4);
+
+        // Negative / NaN std_exp or bias_exp must error in metric_nondeterministic
+        let samples = [9.9, 10.0, 10.1];
+        assert!(metric_nondeterministic(&samples, 10.0, -0.1, Replicates::None, 0.95, 0.0, None).is_err());
+        assert!(metric_nondeterministic(&samples, 10.0, f64::NAN, Replicates::None, 0.95, 0.0, None).is_err());
+        assert!(metric_nondeterministic(&samples, 10.0, 0.0, Replicates::None, 0.95, -0.1, None).is_err());
+        assert!(metric_nondeterministic(&samples, 10.0, 0.0, Replicates::None, 0.95, f64::NAN, None).is_err());
     }
 }

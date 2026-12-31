@@ -53,6 +53,7 @@ lamx validate run m1 --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
+lamx validate run uq_ensemble --bench-gpu --json-out /tmp/uq.json
 
 # Run all fast Rust validation suites in a single process
 lamx validate all --tier fast

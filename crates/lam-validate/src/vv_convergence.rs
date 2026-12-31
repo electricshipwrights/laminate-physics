@@ -405,7 +405,7 @@ pub fn richardson_2grid(
     let u_ext = u1 + (u1 - u2) / (rp - 1.0);
     let gci_abs = fs * (u2 - u1).abs() / (rp - 1.0);
     let denom = match scale {
-        Some(s) if s > 0.0 => s,
+        Some(s) if s.is_finite() && s > 0.0 => s,
         _ => u1.abs(),
     };
     let gci_rel = if denom > 0.0 {
@@ -555,6 +555,10 @@ mod tests {
         let r2 = richardson_2grid(0.05, 0.10, 1.01, 1.04, 2.0, 3.0, None).unwrap();
         assert_close(r2.u_ext, 1.00, 1e-12);
         assert_close(r2.gci_abs, 3.0 * 0.03 / 3.0, 1e-12);
+        let r2_swapped = richardson_2grid(0.10, 0.05, 1.04, 1.01, 2.0, 3.0, None).unwrap();
+        assert_eq!(r2_swapped, r2);
+        let r2_inf_scale = richardson_2grid(0.05, 0.10, 1.01, 1.04, 2.0, 3.0, Some(f64::INFINITY)).unwrap();
+        assert_eq!(r2_inf_scale.gci_rel, r2.gci_rel);
 
         let sb = sensitivity_bound(1.002, 1.000, None).unwrap();
         assert_close(sb.diff_rel.unwrap(), 0.002, 1e-12);
