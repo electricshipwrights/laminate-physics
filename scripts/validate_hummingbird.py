@@ -1416,7 +1416,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         to_stretched_state,
         uniform_pos_grid,
     )
-    from validate_lbm_sdf import (
+    from lbm_sdf_py import (
         LES_CORPUS,
         pack_les_state,
         run_lbm_sim,

@@ -19,16 +19,16 @@ if os.path.join(ROOT, "scripts") not in sys.path:
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_interfoam import GRAV, pack_sdf_input_binary, sdf_face_openings
-from lbm_sdf_py import euler_to_quat
-from sdf_brick_py import build_two_level_brick_py
-from sdf_foil_py import Foil3D
-from validate_lbm_sdf import (
+from lbm_sdf_py import (
     ensure_wigley_brick,
+    euler_to_quat,
     pack_foil3d_f32,
     pack_pose_f32,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
 )
+from sdf_brick_py import build_two_level_brick_py
+from sdf_foil_py import Foil3D
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 IF_CORPUS = CORPUS

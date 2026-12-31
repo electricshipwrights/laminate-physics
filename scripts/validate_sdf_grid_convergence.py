@@ -33,7 +33,7 @@ from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 from stretched_grid import make_stretched_axis, make_stretched_grid_3d
-from validate_lbm_sdf import (
+from lbm_sdf_py import (
     ensure_wigley_brick,
     pack_foil3d_f32,
     pack_les_state,

@@ -10,6 +10,8 @@ pub mod hullwave_grad_td;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hydro_m1;
+pub mod lbm_sdf;
+pub mod les_tandem;
 pub mod les_tgv;
 pub mod m1;
 pub mod mms_consistency;
@@ -60,6 +62,8 @@ lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
 lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json
 lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.json
+lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.json
+lamx validate run lbm_sdf --bench-gpu
 lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
@@ -270,6 +274,22 @@ pub const SUITES: &[SuiteInfo] = &[
         default_result_path: Some("lam_les/tgv_validation_results.json"),
     },
     SuiteInfo {
+        id: "les_tandem",
+        title: "Phase 2 hydrofoil tip-vortex wake & tandem aft-stabilizer downwash benchmark (221k-332k cells)",
+        solver: "les",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: Some("lam_les/tandem_wake_results.json"),
+    },
+    SuiteInfo {
+        id: "lbm_sdf",
+        title: "3D SDF-brick & Bouzidi curved-wall LBM validation: sub-cell sphere, H105 hydrofoil, Wigley brick",
+        solver: "les",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
         id: "vlm_unsteady",
         title: "Unsteady hydrofoil VLM: Newman free-surface A33, Theodorsen plunge/pitch, Sears gust & RK4 coupling",
         solver: "hullwave",
@@ -447,6 +467,8 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "hullwave_grad_td" => hullwave_grad_td::run(opts)?,
         "vof_swirl" => vof_swirl::run(opts)?,
         "les_tgv" => les_tgv::run(opts)?,
+        "les_tandem" => les_tandem::run(opts)?,
+        "lbm_sdf" => lbm_sdf::run(opts)?,
         "vlm_unsteady" => vlm_unsteady::run(opts)?,
         _ => unreachable!(),
     };

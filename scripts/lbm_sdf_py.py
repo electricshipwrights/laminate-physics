@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 64-bit Reference Oracle for SDF-Brick & Bouzidi (2001) Curved-Wall D3Q19 LBM
-shared by `scripts/gen_lam_les.py`, `scripts/gen_lam_urans.py`, and `scripts/validate_lbm_sdf.py`.
+shared by `scripts/gen_lam_les.py`, `scripts/interfoam_helpers.py`, `scripts/validate_hummingbird.py`,
+and `scripts/validate_sdf_grid_convergence.py`.
 
 Matches `stdlib/lbm.lam` and `stdlib/lbm.lay` bit-for-bit across VM, C99, and Metal.
 """
@@ -799,3 +800,200 @@ def build_tgv_initial_fields(N: int, u0: float = 0.08, re_num: float = 1600.0):
 
     u3 = np.stack([ux, uy, uz], axis=-1).astype(np.float32).reshape(-1, 3)
     return f19, u3, float(nu0), float(L_ref)
+
+
+# ---------------------------------------------------------------------------
+# Shared SDF-brick & LBM Metal runner helpers (used by remaining Python CFD
+# validation scripts after `validate_lbm_sdf.py` was ported to Rust).
+# ---------------------------------------------------------------------------
+
+LES_CORPUS = os.path.join(os.path.dirname(SCRIPT_DIR), "lam_les", "les.lay")
+
+
+def ensure_wigley_brick(repo_root: str | None = None) -> str:
+    """Ensures `validation/bricks/wigley_kajitani` exists, baking it if missing."""
+    import subprocess
+
+    root = repo_root or os.path.dirname(SCRIPT_DIR)
+    base = os.path.join(root, "validation", "bricks", "wigley_kajitani")
+    needed = (f"{base}.json", f"{base}.pool.bin", f"{base}.blocks.bin", f"{base}.coarse.bin")
+    if not all(os.path.isfile(p) for p in needed):
+        bake_script = os.path.join(root, "scripts", "bake_reference_bricks.py")
+        print(f"Baking missing reference brick via `{bake_script} --only wigley_kajitani`...")
+        subprocess.run([sys.executable, bake_script, "--only", "wigley_kajitani"], check=True)
+    return base
+
+
+def eq19_grid(rho, ux, uy, uz):
+    """Vectorized D3Q19 equilibrium matching `stdlib/lbm.lam` flat 19-float layout."""
+    import numpy as np
+
+    u2 = ux * ux + uy * uy + uz * uz
+    b0 = 1.0 - 1.5 * u2
+    out = np.empty(rho.shape + (19,), dtype=np.float32)
+    out[..., 0] = (1.0 / 3.0) * rho * b0
+    w_ax = (1.0 / 18.0) * rho
+    w_ed = (1.0 / 36.0) * rho
+
+    def set_pair(idx_p, idx_m, w, cu):
+        ev = w * (b0 + 4.5 * cu * cu)
+        od = 3.0 * w * cu
+        out[..., idx_p] = ev + od
+        out[..., idx_m] = ev - od
+
+    set_pair(1, 2, w_ax, ux)
+    set_pair(3, 4, w_ax, uy)
+    set_pair(5, 6, w_ax, uz)
+    set_pair(7, 8, w_ed, ux + uy)
+    set_pair(9, 10, w_ed, ux - uy)
+    set_pair(11, 12, w_ed, ux + uz)
+    set_pair(13, 14, w_ed, ux - uz)
+    set_pair(15, 16, w_ed, uy + uz)
+    set_pair(17, 18, w_ed, uy - uz)
+    return out
+
+
+def parse_sim_stdout(stdout: str) -> dict:
+    import re
+
+    m = re.search(
+        r"steps=(\d+)\s+cells=(\d+)\s+gpu_ms=([0-9.]+)\s+wall_ms=([0-9.]+)\s+ms_per_step=([0-9.]+)\s+MLUPS=([0-9.]+)",
+        stdout,
+    )
+    if m:
+        return {
+            "steps": int(m.group(1)),
+            "cells": int(m.group(2)),
+            "gpu_ms": float(m.group(3)),
+            "wall_ms": float(m.group(4)),
+            "ms_per_step": float(m.group(5)),
+            "mlups": float(m.group(6)),
+        }
+    return {"raw": stdout.strip()}
+
+
+def pack_two_level_dims_f32(bk: dict) -> list[float]:
+    fnx, fny, fnz = bk["fine_dims"]
+    bdx, bdy, bdz = bk["block_dims"]
+    cnx, cny, cnz = bk["coarse_dims"]
+    return [
+        float(fnx), float(fny), float(fnz),
+        float(bk["block_size"]),
+        float(bdx), float(bdy), float(bdz),
+        float(cnx), float(cny), float(cnz),
+        float(bk["sym_axis"]),
+    ]
+
+
+def pack_two_level_geom_f32(bk: dict) -> list[float]:
+    return [
+        *[float(x) for x in bk["fine_origin"]],
+        *[float(x) for x in bk["fine_spacing"]],
+        *[float(x) for x in bk["coarse_origin"]],
+        *[float(x) for x in bk["coarse_spacing"]],
+        float(bk["sym_value"]),
+    ]
+
+
+def pack_pose_f32(cg, pivot, quat, demi_off) -> list[float]:
+    return [
+        *[float(x) for x in cg],
+        *[float(x) for x in pivot],
+        *[float(x) for x in quat],
+        float(demi_off),
+    ]
+
+
+def pack_foil3d_f32(f: Foil3D) -> list[float]:
+    sec = [float(x) for x in lam_params(f.section_kwargs)]
+    pf = [
+        float(f.span_min), float(f.span_max), float(f.chord_root), float(f.chord_tip),
+        float(f.sweep_tip), float(f.dihedral_tip), float(f.twist_root), float(f.twist_tip),
+        float(f.d_thickness_tip), float(f.d_camber_tip), float(f.tip_radius),
+        1.0 if f.cap_min else 0.0,
+    ]
+    return (
+        sec
+        + pf
+        + [float(x) for x in f.mount_origin]
+        + [float(x) for x in f.mount_quat]
+        + [float(f.sym_axis), float(f.sym_value), float(f.demi_off), float(f.csg_op), float(f.smooth_k)]
+        + [1.0 if f.active else 0.0]
+    )
+
+
+def run_sdf_diag_metal(
+    diag_dir: str,
+    state_f32,
+    geom_f32,
+    dims: tuple[int, int, int],
+    nu0: float,
+    is_urans: bool,
+):
+    import subprocess
+    import numpy as np
+
+    n_cells = dims[0] * dims[1] * dims[2]
+    in_bin = os.path.join(diag_dir, "diag_in.bin")
+    out_bin = os.path.join(diag_dir, "diag_out.bin")
+    tail = np.array([float(dims[0]), float(dims[1]), float(dims[2]), float(nu0)], dtype=np.float32)
+    np.concatenate([state_f32.reshape(-1), geom_f32.reshape(-1), tail]).tofile(in_bin)
+    subprocess.run(
+        [os.path.join(diag_dir, "bench_metal"), in_bin, out_bin, "1", f"N={n_cells}"],
+        capture_output=True, text=True, check=True,
+    )
+    out = np.fromfile(out_bin, dtype=np.float32)
+    if is_urans:
+        return dict(mass=float(out[0]), max_ratio=float(out[1]), mom=out[2:5].tolist(), force=out[5:8].tolist())
+    return dict(mass=float(out[0]), ke=float(out[1]), max_ratio=float(out[2]), mom=out[3:6].tolist(), force=out[6:9].tolist())
+
+
+def pack_les_state(dims: tuple[int, int, int], is_solid, u_inf: float):
+    import numpy as np
+
+    rho = np.ones(dims, dtype=np.float32)
+    ux = np.where(is_solid, 0.0, u_inf).astype(np.float32)
+    uy = np.zeros(dims, dtype=np.float32)
+    uz = np.zeros(dims, dtype=np.float32)
+    f19 = eq19_grid(rho, ux, uy, uz)
+    state = np.zeros(dims + (23,), dtype=np.float32)
+    state[..., :19] = f19
+    state[..., 19] = ux
+    return state
+
+
+def run_lbm_sim(
+    bdir: str,
+    bin_name: str,
+    state0,
+    geom_flat,
+    dims: tuple[int, int, int],
+    steps: int,
+    nu0: float,
+    u_inf: float,
+    sponge_rate: float,
+    is_urans: bool,
+    sigma_hrr: float = 0.98,
+    c_v: float = 0.036,
+    c_w: float = 0.0,
+):
+    import subprocess
+    import numpy as np
+
+    n_cells = dims[0] * dims[1] * dims[2]
+    in_bin = os.path.join(bdir, f"{bin_name}_in.bin")
+    out_bin = os.path.join(bdir, f"{bin_name}_out.bin")
+    if is_urans:
+        tail = np.array([dims[0], dims[1], dims[2], nu0, u_inf, 0.0, 0.0, sponge_rate], dtype=np.float32)
+    else:
+        tail = np.array(
+            [dims[0], dims[1], dims[2], nu0, sigma_hrr, c_v, c_w, u_inf, 0.0, 0.0, sponge_rate],
+            dtype=np.float32,
+        )
+    np.concatenate([state0.reshape(-1), geom_flat.reshape(-1), tail]).tofile(in_bin)
+    res = subprocess.run(
+        [os.path.join(bdir, bin_name), in_bin, out_bin, str(steps), f"N={n_cells}"],
+        capture_output=True, text=True, check=True,
+    )
+    out = np.fromfile(out_bin, dtype=np.float32)
+    return parse_sim_stdout(res.stdout), out

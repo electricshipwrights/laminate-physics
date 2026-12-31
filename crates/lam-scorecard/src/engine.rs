@@ -288,7 +288,8 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
         ],
         "prop" => &["crates/lam-hullwave/src", "crates/lam-opt/src"],
         "strip" => &["crates/lam-seakeeping/src", "crates/lam-opt/src"],
-        "les" | "interfoam" => &["crates/lam-cfd/src"],
+        "les" => &["crates/lam-cfd/src", "crates/lam-sdf/src", "crates/lam-artifacts/src"],
+        "interfoam" => &["crates/lam-cfd/src"],
         "seakeeping" => &["crates/lam-seakeeping/src"],
         "geometry" => &[
             "crates/lam-hydro/src",
