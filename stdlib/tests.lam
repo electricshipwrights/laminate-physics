@@ -175,11 +175,6 @@ def evalStd25RollDampingBkSpeed(in25) = {
   (((fFric, fEddy), (bL, bBkLift)), ((bBkLin, bBkQuad), (bLinTot, bQuadTot)))
 }
 
-def evalStd35ApgWallLaw(in35) = {
-  val ((uTan, yWall), (nuMol, alphaP)) = in35
-  spaldingApgWallLaw(uTan, yWall, nuMol, alphaP)
-}
-
 def evalStd40VerticalEddyDamping(in40) = {
   val (((rho, beam), (draft, sigma)), ((uFwd, cSpeed), ((rX, dx), (wBody, qBody)))) = in40
   val cd = heaveSectionEddyCd(beam, draft, sigma)

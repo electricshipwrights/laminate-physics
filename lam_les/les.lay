@@ -1,4 +1,4 @@
-// Typed `.lay` half of `cfd.les` (`les1`..`les5` + SDF-brick Bouzidi curved-wall `les0_sdf_*`/`les4_sdf_*`/`les5_sdf_*`).
+// Typed `.lay` half of `cfd.les` (`les4`..`les5` + SDF-brick Bouzidi curved-wall `les0_sdf_*`/`les4_sdf_*`/`les5_sdf_*`).
 package cfd.les
 
 import stdlib.core.*
@@ -11,28 +11,6 @@ import stdlib.sdf_foil.*
 
 type LesStateCell = (D3Q19[F32], (Vec3[F32], F32))
 type LesColCfg = (F32, (F32, Complex[F32]))
-
-kernel def les1_d3q19_moments_eq(
-  c19: D3Q19[F32],
-): ((F32, Vec3[F32]), D3Q19[F32]) = {
-  val (rho, u) = d3q19Moments(c19)
-  ((rho, u), d3q19Eq(rho, u))
-}
-
-kernel def les2_vreman_wale_sgs(
-  gradU:      Mat3[Vec3[F32]],
-  sgsWeights: Complex[F32],
-): (Complex[F32], F32) = {
-  vremanWaleSgs(gradU, sgsWeights.re, sgsWeights.im)
-}
-
-kernel def les3_hrr_d3q19_collide(
-  c19:    D3Q19[F32],
-  gradU:  Mat3[Vec3[F32]],
-  colCfg: LesColCfg,
-): (Complex[F32], D3Q19[F32]) = {
-  hrrCollide(c19, gradU, colCfg)
-}
 
 kernel def les4_d3q19_les_step[N](
   stateGrid: Buf[LesStateCell, N],
@@ -107,23 +85,8 @@ kernel def les5_flow_diagnostics[N](
 // SDF-Brick & Hybrid Craft Curved-Wall Bouzidi (2001) D3Q19 LES Kernels
 // ============================================================================
 
-// Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` into `Buf[LbmSdfGeomCell, N]` (`(bc, phiLat)`).
-kernel def les0_sdf_two_level_geom[N, P, S, C](
-  pool:       Buf[F32, P],
-  slots:      Buf[I32, S],
-  coarse:     Buf[F32, C],
-  brickDims:  SdfTwoLevelDims,
-  brickGeom:  SdfTwoLevelGeom[F32],
-  pose:       SdfPose[F32],
-  dims:       (I32, I32, I32),
-  gridOrigin: Vec3[F32],
-  dxPhys:     F32,
-  spongeMask: Buf[I32, N],
-): Buf[LbmSdfGeomCell, N] = {
-  lbmSdfTwoLevelGeom(pool, slots, coarse, brickDims, brickGeom, pose, dims, gridOrigin, dxPhys, spongeMask)
-}
-
 // Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `Buf[LbmSdfGeomCell, N]`.
+// Pass 4 inactive foils (`active = 0`) for brick-only hull rasterization.
 kernel def les0_sdf_two_level_craft_geom[N, P, S, C](
   pool:       Buf[F32, P],
   slots:      Buf[I32, S],

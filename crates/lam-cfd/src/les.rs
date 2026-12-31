@@ -105,10 +105,10 @@ impl D3Q19Populations {
         Self { f }
     }
 
-    pub fn to_raw(&self) -> lg::Tuple2 {
-        lg::Tuple2 {
+    pub fn to_raw(&self) -> lg::Tuple2_2 {
+        lg::Tuple2_2 {
             _1: self.f[0] as f32,
-            _2: lg::Tuple2_2 {
+            _2: lg::Tuple2_3 {
                 _1: lg::LbmAxis3 {
                     x: lg::Complex { re: self.f[1] as f32, im: self.f[2] as f32 },
                     y: lg::Complex { re: self.f[3] as f32, im: self.f[4] as f32 },
@@ -132,7 +132,7 @@ impl D3Q19Populations {
         }
     }
 
-    pub fn from_raw(c: lg::Tuple2) -> Self {
+    pub fn from_raw(c: lg::Tuple2_2) -> Self {
         Self {
             f: [
                 c._1 as f64,
@@ -157,27 +157,6 @@ impl D3Q19Populations {
             ],
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct LesMomentsResult {
-    pub rho: f64,
-    pub u: [f64; 3],
-    pub feq: D3Q19Populations,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct LesSgsResult {
-    pub vreman_unit: f64,
-    pub wale_unit: f64,
-    pub nu_sgs: f64,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct LesCollideResult {
-    pub omega: f64,
-    pub nu_sgs: f64,
-    pub post: D3Q19Populations,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -443,73 +422,6 @@ impl LesSolver {
         &self.kernels
     }
 
-    /// Single-cell macroscopic density, velocity, and equilibrium populations (`les1_d3q19_moments_eq`).
-    pub fn eval_moments_eq(&self, pop: &D3Q19Populations) -> Result<LesMomentsResult, String> {
-        let out = self
-            .kernels
-            .les1_d3q19_moments_eq(pop.to_raw())
-            .map_err(|e| e.to_string())?;
-        Ok(LesMomentsResult {
-            rho: out._1._1 as f64,
-            u: [
-                out._1._2.x as f64,
-                out._1._2.y as f64,
-                out._1._2.z as f64,
-            ],
-            feq: D3Q19Populations::from_raw(out._2),
-        })
-    }
-
-    /// Single-cell Vreman + WALE subgrid eddy viscosity (`les2_vreman_wale_sgs`).
-    /// `grad_u[i][j]` is `d(u_j) / d(x_i)` (`r0 = du/dx`, `r1 = du/dy`, `r2 = du/dz`).
-    pub fn eval_sgs_viscosity(
-        &self,
-        grad_u: [[f64; 3]; 3],
-        sgs: LesSgsModel,
-    ) -> Result<LesSgsResult, String> {
-        let (cv, cw) = sgs.weights();
-        let out = self
-            .kernels
-            .les2_vreman_wale_sgs(
-                pack_mat3(grad_u),
-                lg::Complex { re: cv, im: cw },
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(LesSgsResult {
-            vreman_unit: out._1.re as f64,
-            wale_unit: out._1.im as f64,
-            nu_sgs: out._2 as f64,
-        })
-    }
-
-    /// Single-cell HRR D3Q19 collision (`les3_hrr_d3q19_collide`).
-    pub fn eval_hrr_collide(
-        &self,
-        pop: &D3Q19Populations,
-        grad_u: [[f64; 3]; 3],
-        nu0: f64,
-        sigma_hrr: f64,
-        sgs: LesSgsModel,
-    ) -> Result<LesCollideResult, String> {
-        let (cv, cw) = sgs.weights();
-        let cfg = lg::Tuple2_6 {
-            _1: nu0 as f32,
-            _2: lg::Tuple2_7 {
-                _1: sigma_hrr as f32,
-                _2: lg::Complex { re: cv, im: cw },
-            },
-        };
-        let out = self
-            .kernels
-            .les3_hrr_d3q19_collide(pop.to_raw(), pack_mat3(grad_u), cfg)
-            .map_err(|e| e.to_string())?;
-        Ok(LesCollideResult {
-            omega: out._1.re as f64,
-            nu_sgs: out._1.im as f64,
-            post: D3Q19Populations::from_raw(out._2),
-        })
-    }
-
     /// Runs a 3D periodic Taylor-Green vortex decay simulation (`les4_d3q19_les_step` + `les5_flow_diagnostics`).
     pub fn run_taylor_green_vortex(
         &self,
@@ -562,9 +474,9 @@ impl LesSolver {
                         * (c2z + 2.0);
                     let rho = 1.0 + cs2_inv * p_tgv;
                     let pop = D3Q19Populations::equilibrium(rho, [ux, uy, uz]);
-                    init_cells.push(lg::Tuple2_9 {
+                    init_cells.push(lg::Tuple2 {
                         _1: pop.to_raw(),
-                        _2: lg::Tuple2_10 {
+                        _2: lg::Tuple2_4 {
                             _1: lg::Vec3 {
                                 x: ux as f32,
                                 y: uy as f32,
@@ -578,7 +490,7 @@ impl LesSolver {
         }
 
         let rt = self.runtime();
-        let mut state: Buffer<lg::Tuple2_9> =
+        let mut state: Buffer<lg::Tuple2> =
             rt.buffer_from_slice(&init_cells).map_err(|e| e.to_string())?;
         let bc_fluid: Buffer<i32> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let ctx = pack_les_ctx(dims, nu0, cfg.sigma_hrr, cfg.sgs, [0.0, 0.0, 0.0], 0.0);
@@ -734,7 +646,7 @@ impl LesSolver {
         let geom_init = self.bake_sdf_geom(body, cfg, &all_sponge)?;
         let geom_run = self.bake_sdf_geom(body, cfg, &run_sponge)?;
 
-        let zero_state: Buffer<lg::Tuple2_9> =
+        let zero_state: Buffer<lg::Tuple2> =
             rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let ctx_init = pack_les_ctx(
             cfg.dims,
@@ -875,7 +787,7 @@ impl LesSolver {
         body: &LesBodyKind,
         cfg: &LesSdfWakeConfig,
         sponge_mask: &Buffer<i32>,
-    ) -> Result<Buffer<lg::Tuple2_17>, String> {
+    ) -> Result<Buffer<lg::Tuple2_12>, String> {
         let rt = self.runtime();
         let dims_raw = pack_dims(cfg.dims);
         let origin = lg::Vec3 {
@@ -883,26 +795,10 @@ impl LesSolver {
             y: cfg.grid_origin[1] as f32,
             z: cfg.grid_origin[2] as f32,
         };
-        match body {
-            LesBodyKind::Brick(brick) => {
-                let (pool, slots, coarse, bdims, bgeom) = upload_les_brick(rt, brick)?;
-                self.kernels
-                    .les0_sdf_two_level_geom(
-                        &pool,
-                        &slots,
-                        &coarse,
-                        bdims,
-                        bgeom,
-                        cfg.pose.to_les(),
-                        dims_raw,
-                        origin,
-                        cfg.dx_phys as f32,
-                        sponge_mask,
-                    )
-                    .map_err(|e| e.to_string())
-            }
+        let fallback;
+        let (bk, foils_arr) = match body {
+            LesBodyKind::Brick(brick) => (brick, pack_les_foils(&[])),
             LesBodyKind::Craft { brick, foils } => {
-                let fallback;
                 let bk = match brick {
                     Some(b) => b,
                     None => {
@@ -910,30 +806,30 @@ impl LesSolver {
                         &fallback
                     }
                 };
-                let (pool, slots, coarse, bdims, bgeom) = upload_les_brick(rt, bk)?;
-                let foils_arr = pack_les_foils(foils);
-                self.kernels
-                    .les0_sdf_two_level_craft_geom(
-                        &pool,
-                        &slots,
-                        &coarse,
-                        bdims,
-                        bgeom,
-                        cfg.pose.to_les(),
-                        foils_arr,
-                        dims_raw,
-                        origin,
-                        cfg.dx_phys as f32,
-                        sponge_mask,
-                    )
-                    .map_err(|e| e.to_string())
+                (bk, pack_les_foils(foils))
             }
-        }
+        };
+        let (pool, slots, coarse, bdims, bgeom) = upload_les_brick(rt, bk)?;
+        self.kernels
+            .les0_sdf_two_level_craft_geom(
+                &pool,
+                &slots,
+                &coarse,
+                bdims,
+                bgeom,
+                cfg.pose.to_les(),
+                foils_arr,
+                dims_raw,
+                origin,
+                cfg.dx_phys as f32,
+                sponge_mask,
+            )
+            .map_err(|e| e.to_string())
     }
 
     pub fn read_flow_diag(
         &self,
-        state: &Buffer<lg::Tuple2_9>,
+        state: &Buffer<lg::Tuple2>,
         bc_grid: &Buffer<i32>,
         nu0: f64,
     ) -> Result<LesFlowDiag, String> {
@@ -946,9 +842,9 @@ impl LesSolver {
 
     pub fn read_sdf_diag(
         &self,
-        state: &Buffer<lg::Tuple2_9>,
-        geom: &Buffer<lg::Tuple2_17>,
-        dims: lg::Tuple2_12,
+        state: &Buffer<lg::Tuple2>,
+        geom: &Buffer<lg::Tuple2_12>,
+        dims: lg::Tuple2_6,
         nu0: f64,
     ) -> Result<LesSdfDiag, String> {
         let out = self
@@ -967,8 +863,8 @@ fn unpack_les_volume_field(
     xs: Vec<f64>,
     ys: Vec<f64>,
     zs: Vec<f64>,
-    states: &[lg::Tuple2_9],
-    geom: Option<&[lg::Tuple2_17]>,
+    states: &[lg::Tuple2],
+    geom: Option<&[lg::Tuple2_12]>,
     dx_phys: f64,
 ) -> VolumeFieldArtifact {
     let n = states.len();
@@ -1022,7 +918,7 @@ fn unpack_les_volume_field(
     }
 }
 
-fn unpack_flow_diag(d: lg::Tuple2_16) -> LesFlowDiag {
+fn unpack_flow_diag(d: lg::Tuple2_11) -> LesFlowDiag {
     LesFlowDiag {
         mass: d._1._1 as f64,
         kinetic_energy: d._1._2.re as f64,
@@ -1031,21 +927,13 @@ fn unpack_flow_diag(d: lg::Tuple2_16) -> LesFlowDiag {
     }
 }
 
-fn pack_dims(dims: [usize; 3]) -> lg::Tuple2_12 {
-    lg::Tuple2_12 {
+fn pack_dims(dims: [usize; 3]) -> lg::Tuple2_6 {
+    lg::Tuple2_6 {
         _1: dims[0] as i32,
-        _2: lg::Tuple2_13 {
+        _2: lg::Tuple2_7 {
             _1: dims[1] as i32,
             _2: dims[2] as i32,
         },
-    }
-}
-
-fn pack_mat3(m: [[f64; 3]; 3]) -> lg::Mat3 {
-    lg::Mat3 {
-        r0: lg::Vec3 { x: m[0][0] as f32, y: m[0][1] as f32, z: m[0][2] as f32 },
-        r1: lg::Vec3 { x: m[1][0] as f32, y: m[1][1] as f32, z: m[1][2] as f32 },
-        r2: lg::Vec3 { x: m[2][0] as f32, y: m[2][1] as f32, z: m[2][2] as f32 },
     }
 }
 
@@ -1056,18 +944,18 @@ pub fn pack_les_ctx(
     sgs: LesSgsModel,
     u_inf: [f64; 3],
     sponge_rate: f64,
-) -> lg::Tuple2_11 {
+) -> lg::Tuple2_5 {
     let (cv, cw) = sgs.weights();
-    lg::Tuple2_11 {
+    lg::Tuple2_5 {
         _1: pack_dims(dims),
-        _2: lg::Tuple2_14 {
+        _2: lg::Tuple2_8 {
             _1: nu0 as f32,
-            _2: lg::Tuple2_15 {
-                _1: lg::Tuple2_7 {
+            _2: lg::Tuple2_9 {
+                _1: lg::Tuple2_10 {
                     _1: sigma_hrr as f32,
                     _2: lg::Complex { re: cv, im: cw },
                 },
-                _2: lg::Tuple2_10 {
+                _2: lg::Tuple2_4 {
                     _1: lg::Vec3 {
                         x: u_inf[0] as f32,
                         y: u_inf[1] as f32,

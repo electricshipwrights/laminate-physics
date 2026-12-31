@@ -7,7 +7,7 @@
 //!    (`T = 0.60, 0.15, 0.05, 0.02, 0.01`, dry start, trimmed + external pitching moment,
 //!    heeled), steep-flare hulls, abrupt 100x keel+box transitions, tumblehome trapezoids,
 //!    and end-loaded waterplanes.
-//! 2. `hydro_mesh_gz_curve` and `hydro_mesh_stability` succeed with zero fault and exact
+//! 2. `hydro_mesh_gz_curve` succeeds with zero fault and exact
 //!    volume & trim residuals `< 1e-8` on a box barge.
 //! 3. Unreachable target volumes (`targetVol > volTotal` or `targetVol <= 0`) and
 //!    inverted-winding meshes (`volTotal <= 0`) trigger `FAULT_ASSERT` (`0x10`).
@@ -479,13 +479,10 @@ fn hydro_gz_curve_stability_and_fault_guards() {
     let heels_buf = rt.buffer_from_slice(&heels).expect("heels buf");
     let base_pose = pack_pose([0.2, 0.0, 0.0], [0.2, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
 
-    // 1. Valid bracketed box barge GZ & stability
+    // 1. Valid bracketed box barge GZ curve
     let out_gz = kernels
         .hydro_mesh_gz_curve(&box_buf, base_pose, &heels_buf, 6.0)
         .expect("valid box GZ curve");
-    let out_st = kernels
-        .hydro_mesh_stability(&box_buf, base_pose, &heels_buf, 6.0)
-        .expect("valid box stability");
     let mut max_rv = 0.0_f64;
     let mut max_rm = 0.0_f64;
     for pt in out_gz.as_slice() {
@@ -494,7 +491,6 @@ fn hydro_gz_curve_stability_and_fault_guards() {
         max_rm = max_rm.max(rm.abs());
     }
     assert!(max_rv < 1e-8 && max_rm < 1e-8, "residuals ({max_rv:.2e}, {max_rm:.2e})");
-    assert!(out_st.maxGz > 0.0 && out_st.gmT0 > 0.0 && out_st.avs > 0.0);
 
     // 2. Unreachable target volume (> V_max or <= 0) must set FAULT_ASSERT (0x10)
     fn assert_fault<T: std::fmt::Debug>(label: &str, res: Result<T, LamError>) {
@@ -518,10 +514,6 @@ fn hydro_gz_curve_stability_and_fault_guards() {
         assert_fault(
             &format!("{label} gz"),
             kernels.hydro_mesh_gz_curve(&box_buf, base_pose, &heels_buf, bad_vol),
-        );
-        assert_fault(
-            &format!("{label} stab"),
-            kernels.hydro_mesh_stability(&box_buf, base_pose, &heels_buf, bad_vol),
         );
     }
 

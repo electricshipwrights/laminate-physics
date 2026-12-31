@@ -57,18 +57,6 @@ def ifGet4F(v: IfF4, j: I32): F32 =
 def ifGet4B(v: IfB4, j: I32): Bool =
   select(j == 0, v._1._1, select(j == 1, v._1._2, select(j == 2, v._2._1, v._2._2)))
 
-def ifQuadWeightsFromS(s: F32): Vec3[F32] = quadWeightsFromS(s)
-
-// Bit-exact hinted 1D node lookup (delegated to `stdlib.sdf_brick.sdfNodeIdxHinted`).
-def ifNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) =
-  sdfNodeIdxHinted(uCoord, nAxis, hint)
-
-def ifQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) =
-  quadBasis1DPhiHint(uCoord, nAxis, hint)
-
-def ifAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 =
-  sdfAabbDistBox(minPt, maxPt, bPt)
-
 // Exact narrow-band CSG skip predicate for cut-cell quadrature samples saturated for `|phi| >= eps`
 // (reduces identically to `sdfCsgCanSkipPhi` when `epsPlusRemK = 1e30`).
 def ifCsgCanSkipSample(op: I32, acc: F32, lowerBound: F32, k: F32, epsPlusRemK: F32): Bool = {
@@ -707,9 +695,9 @@ kernel def if0_sdf_stretched_two_level_geom[N, P, S, C](
                 val b0 = rs * blkStride + ((ix0 - bxi * bSz) * edge + (iy0 - byi * bSz)) * edge + (iz0 - bzi * bSz)
                 val b1 = b0 + edge2
                 val b2 = b1 + edge2
-                val wx = ifQuadWeightsFromS(uxC - ix0 * 1.0)
-                val wy = ifQuadWeightsFromS(uyC - iy0 * 1.0)
-                val wz = ifQuadWeightsFromS(uzC - iz0 * 1.0)
+                val wx = quadWeightsFromS(uxC - ix0 * 1.0)
+                val wy = quadWeightsFromS(uyC - iy0 * 1.0)
+                val wz = quadWeightsFromS(uzC - iz0 * 1.0)
                 val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
                   + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
                   + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
@@ -738,9 +726,9 @@ kernel def if0_sdf_stretched_two_level_geom[N, P, S, C](
               val uzC = ((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z).clamp(0.0, cmfZ)
               val cizR = (uzC + 0.5).floorI32
               val ciz = select(cizR > cmz, cmz, cizR)
-              val cwx = ifQuadWeightsFromS(uxC - cix * 1.0)
-              val cwy = ifQuadWeightsFromS(uyC - ciy * 1.0)
-              val cwz = ifQuadWeightsFromS(uzC - ciz * 1.0)
+              val cwx = quadWeightsFromS(uxC - cix * 1.0)
+              val cwy = quadWeightsFromS(uyC - ciy * 1.0)
+              val cwz = quadWeightsFromS(uzC - ciz * 1.0)
               val c0 = cix * csx + ciy * cpz + ciz
               val c1 = c0 + csx
               val c2 = c1 + csx
@@ -753,7 +741,7 @@ kernel def if0_sdf_stretched_two_level_geom[N, P, S, C](
               val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
                 + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
                 + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
-              (cwx.x * s0 + cwx.y * s1 + cwx.z * s2) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+              (cwx.x * s0 + cwx.y * s1 + cwx.z * s2) + sdfAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
             }
             if (k == 0 && ph >= faceBand) {
               (25.0, (true, ph))
@@ -916,9 +904,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
       (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1)))))
     }
     val (phiHullC, ((cixC, (ciyC, cizC)), cellC27)) = if (useFineC) {
-      val wx = ifQuadWeightsFromS(sFineC.x)
-      val wy = ifQuadWeightsFromS(sFineC.y)
-      val wz = ifQuadWeightsFromS(sFineC.z)
+      val wx = quadWeightsFromS(sFineC.x)
+      val wy = quadWeightsFromS(sFineC.y)
+      val wz = quadWeightsFromS(sFineC.z)
       val b0 = fBaseC
       val b1 = fBaseC + edge2
       val b2 = fBaseC + 2 * edge2
@@ -980,7 +968,7 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
           ),
         ),
       )
-      (ifEvalSpline27(cwx, cwy, cwz, s27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtC), ((cx - 1, (cy - 1, cz - 1)), s27))
+      (ifEvalSpline27(cwx, cwy, cwz, s27) + sdfAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtC), ((cx - 1, (cy - 1, cz - 1)), s27))
     }
 
     val (phiC, (flb0C, (flb1C, (flb2C, flb3C)))) = (0 until 4).foldLeft(
@@ -1072,9 +1060,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
           val bPtFc = sdfFoldBodyPointPhi(bFc, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
           val (inFineFc, uFineFc) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtFc)
           val (useFineFc, (sameNodeFcC, (fBaseFc, (sFineFc, ((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)))))) = if (inFineFc) {
-            val (ix, uxC) = ifNodeIdxHinted(uFineFc.x, brickDims.nx, nixC)
-            val (iy, uyC) = ifNodeIdxHinted(uFineFc.y, brickDims.ny, niyC)
-            val (iz, uzC) = ifNodeIdxHinted(uFineFc.z, brickDims.nz, nizC)
+            val (ix, uxC) = sdfNodeIdxHinted(uFineFc.x, brickDims.nx, nixC)
+            val (iy, uyC) = sdfNodeIdxHinted(uFineFc.y, brickDims.ny, niyC)
+            val (iz, uzC) = sdfNodeIdxHinted(uFineFc.z, brickDims.nz, nizC)
             val sf = Vec3(uxC - ix * 1.0, uyC - iy * 1.0, uzC - iz * 1.0)
             if (useFineC && ix == nixC && iy == niyC && iz == nizC) {
               (true, (true, (0, (sf, ((ix, (iy, iz)), ((bxLoC, (byLoC, bzLoC)), rsC))))))
@@ -1104,9 +1092,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
             (false, (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1))))))
           }
           val (vH, ((cixFc, (ciyFc, cizFc)), s27)) = if (useFineFc) {
-            val wx = ifQuadWeightsFromS(sFineFc.x)
-            val wy = ifQuadWeightsFromS(sFineFc.y)
-            val wz = ifQuadWeightsFromS(sFineFc.z)
+            val wx = quadWeightsFromS(sFineFc.x)
+            val wy = quadWeightsFromS(sFineFc.y)
+            val wz = quadWeightsFromS(sFineFc.z)
             val sp27: IfSpline27 = if (sameNodeFcC) {
               cellC27
             } else {
@@ -1141,9 +1129,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
             }
             (ifEvalSpline27(wx, wy, wz, sp27), ((cixC, (ciyC, cizC)), sp27))
           } else {
-            val (cx, cwx) = ifQuadBasisHinted((bPtFc.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixC)
-            val (cy, cwy) = ifQuadBasisHinted((bPtFc.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyC)
-            val (cz, cwz) = ifQuadBasisHinted((bPtFc.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizC)
+            val (cx, cwx) = quadBasis1DPhiHint((bPtFc.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixC)
+            val (cy, cwy) = quadBasis1DPhiHint((bPtFc.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyC)
+            val (cz, cwz) = quadBasis1DPhiHint((bPtFc.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizC)
             val cx0 = cx - 1
             val cy0 = cy - 1
             val cz0 = cz - 1
@@ -1179,7 +1167,7 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
                 ),
               )
             }
-            (ifEvalSpline27(cwx, cwy, cwz, sp27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtFc), ((cx0, (cy0, cz0)), sp27))
+            (ifEvalSpline27(cwx, cwy, cwz, sp27) + sdfAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtFc), ((cx0, (cy0, cz0)), sp27))
           }
           val hNew: IfHint = ((inFineFc, useFineFc), (((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)), (cixFc, (ciyFc, cizFc))))
           (vH, (vH, (hNew, s27)))
@@ -1282,9 +1270,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
                 val bPt = sdfFoldBodyPointPhi(bSamp, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
                 val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
                 val (useFine, (sameNodeF, (fBase, sFine))) = if (inFineBox) {
-                  val (nix, uxC) = ifNodeIdxHinted(uFine.x, brickDims.nx, nixFc)
-                  val (niy, uyC) = ifNodeIdxHinted(uFine.y, brickDims.ny, niyFc)
-                  val (niz, uzC) = ifNodeIdxHinted(uFine.z, brickDims.nz, nizFc)
+                  val (nix, uxC) = sdfNodeIdxHinted(uFine.x, brickDims.nx, nixFc)
+                  val (niy, uyC) = sdfNodeIdxHinted(uFine.y, brickDims.ny, niyFc)
+                  val (niz, uzC) = sdfNodeIdxHinted(uFine.z, brickDims.nz, nizFc)
                   if (useFineFc && nix == nixFc && niy == niyFc && niz == nizFc) {
                     (true, (true, (0, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
                   } else {
@@ -1310,9 +1298,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
                   (false, (false, (0, Vec3(0.0, 0.0, 0.0))))
                 }
                 val vh = if (useFine) {
-                  val wx = ifQuadWeightsFromS(sFine.x)
-                  val wy = ifQuadWeightsFromS(sFine.y)
-                  val wz = ifQuadWeightsFromS(sFine.z)
+                  val wx = quadWeightsFromS(sFine.x)
+                  val wy = quadWeightsFromS(sFine.y)
+                  val wz = quadWeightsFromS(sFine.z)
                   if (sameNodeF) {
                     ifEvalSpline27(wx, wy, wz, fcC27)
                   } else {
@@ -1331,9 +1319,9 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
                     wx.x * s0 + wx.y * s1 + wx.z * s2
                   }
                 } else {
-                  val (cix, cwx) = ifQuadBasisHinted((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixFc)
-                  val (ciy, cwy) = ifQuadBasisHinted((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyFc)
-                  val (ciz, cwz) = ifQuadBasisHinted((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizFc)
+                  val (cix, cwx) = quadBasis1DPhiHint((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixFc)
+                  val (ciy, cwy) = quadBasis1DPhiHint((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyFc)
+                  val (ciz, cwz) = quadBasis1DPhiHint((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizFc)
                   val valC0 = if (!useFineFc && (cix - 1) == cixFc && (ciy - 1) == ciyFc && (ciz - 1) == cizFc) {
                     ifEvalSpline27(cwx, cwy, cwz, fcC27)
                   } else {
@@ -1351,7 +1339,7 @@ kernel def if0_sdf_stretched_two_level_craft_geom[N, P, S, C](
                       + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
                     cwx.x * s0 + cwx.y * s1 + cwx.z * s2
                   }
-                  valC0 + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+                  valC0 + sdfAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
                 }
                 (vh, vh)
               }
@@ -1794,23 +1782,20 @@ def if6SdfStretchedApBuf[N](
   }.toBuf
 }
 
-kernel def if6_sdf_stretched_two_phase_forces[N](
+type IfWallInfo = ((Vec3[F32], F32), (Vec3[F32], Bool))
+
+def if6SdfStretchedWallProbeView[N](
   grid: Buf[IfSdfSCell, N],
   dims: (I32, I32, I32),
-  cfg:  IfCfg,
-): IfDiag6 = {
-  val _ = cfg
+): View[IfWallInfo, N] = {
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val apBuf = if6SdfStretchedApBuf(grid, dims)
-  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
   val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
-  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
-  View.map(0 until N, gSt, phi2, apBuf, apZp) { (idx, s, p2, apC, apZ) =>
+  View.map(0 until N, gSt, phi2) { (idx, s, p2) =>
     val c = s.c._1
     val dC = s.c._2
     val (nHat, (dArea, anyCut)) = ifSdfStretchedGcibmGeom(s, p2)
-    val wallInfo = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
+    if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
       val dXm = cutFaceDist(s.xm._2.x, dC.x).max(1.0e-12)
       val dXp = cutFaceDist(dC.x, s.xp._2.x).max(1.0e-12)
       val dYm = cutFaceDist(s.ym._2.y, dC.y).max(1.0e-12)
@@ -1836,6 +1821,21 @@ kernel def if6_sdf_stretched_two_phase_forces[N](
     } else {
       ((zeroV3, 0.0), (zeroV3, false))
     }
+  }
+}
+
+kernel def if6_sdf_stretched_two_phase_forces[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): IfDiag6 = {
+  val _ = cfg
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val apBuf = if6SdfStretchedApBuf(grid, dims)
+  val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val wallView = if6SdfStretchedWallProbeView(grid, dims)
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  View.map(gSt, wallView, apBuf, apZp) { (s, wallInfo, apC, apZ) =>
     if6SdfStretchedForceCell(s, wallInfo, apC, apZ)
   }.fold(zero6) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
@@ -1855,39 +1855,10 @@ kernel def if6_sdf_stretched_forces_moments[N](
   val gSt = grid.stencil6(dims, Halo.Periodic)
   val apBuf = if6SdfStretchedApBuf(grid, dims)
   val apZp = apBuf.shift3d(dims, (0, 0, 1), Halo.Periodic)
-  val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
+  val wallView = if6SdfStretchedWallProbeView(grid, dims)
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val zero8: IfWrench8 = (Complex(0.0, 0.0), (zeroV3, zeroV3))
-  View.map(0 until N, gSt, pos, phi2, apBuf, apZp) { (idx, s, pCell, p2, apC, apZ) =>
-    val c = s.c._1
-    val dC = s.c._2
-    val (nHat, (dArea, anyCut)) = ifSdfStretchedGcibmGeom(s, p2)
-    val wallInfo = if (anyCut && dArea > 0.0 && sdfIsFluid(c)) {
-      val dXm = cutFaceDist(s.xm._2.x, dC.x).max(1.0e-12)
-      val dXp = cutFaceDist(dC.x, s.xp._2.x).max(1.0e-12)
-      val dYm = cutFaceDist(s.ym._2.y, dC.y).max(1.0e-12)
-      val dYp = cutFaceDist(dC.y, s.yp._2.y).max(1.0e-12)
-      val dZm = cutFaceDist(s.zm._2.z, dC.z).max(1.0e-12)
-      val dZp = cutFaceDist(dC.z, s.zp._2.z).max(1.0e-12)
-      val dNorm = cutWallNormalWidth(nHat, dC).max(cutCellMinWidth(dC))
-      val px = nHat.x * dNorm
-      val py = nHat.y * dNorm
-      val pz = nHat.z * dNorm
-      val off = Vec3(
-        (px / select(px >= 0.0, dXp, dXm)).clamp(-1.0, 1.0),
-        (py / select(py >= 0.0, dYp, dYm)).clamp(-1.0, 1.0),
-        (pz / select(pz >= 0.0, dZp, dZm)).clamp(-1.0, 1.0),
-      )
-      val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
-      val c110 = if (needXY) grid(idx110)._1 else c
-      val c101 = if (needXZ) grid(idx101)._1 else c
-      val c011 = if (needYZ) grid(idx011)._1 else c
-      val c111 = if (needXYZ) grid(idx111)._1 else c
-      val (uRef, hasNb) = ifSdfStretchedInterpFluid8Cells(s, c110, c101, c011, c111, off)
-      ((nHat, dArea), (uRef, hasNb))
-    } else {
-      ((zeroV3, 0.0), (zeroV3, false))
-    }
+  View.map(gSt, pos, wallView, apBuf, apZp) { (s, pCell, wallInfo, apC, apZ) =>
     if6SdfStretchedWrenchCell(s, pCell, wallInfo, apC, apZ, xRef)
   }.fold(zero8) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))

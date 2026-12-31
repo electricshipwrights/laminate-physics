@@ -28,9 +28,8 @@ pub use interfoam::{
     make_stretched_axis, make_wall_bounded_stretched_axis,
 };
 pub use les::{
-    D3Q19Populations, LesBodyKind, LesCollideResult, LesFlowDiag, LesMomentsResult,
-    LesRolloutSummary, LesSdfDiag, LesSdfWakeConfig, LesSgsModel, LesSgsResult, LesSolver,
-    TaylorGreenConfig,
+    D3Q19Populations, LesBodyKind, LesFlowDiag, LesRolloutSummary, LesSdfDiag, LesSdfWakeConfig,
+    LesSgsModel, LesSolver, TaylorGreenConfig,
 };
 
 pub const LES_GUIDE_MD: &str = r#"# Single-Phase Lattice-Boltzmann LES (`lamx les`)

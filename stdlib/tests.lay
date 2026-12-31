@@ -552,16 +552,6 @@ kernel def std35_stokes2_wheeler(
   (zp, (fs, vOrb))
 }
 
-// `@grad` non-equilibrium Townsend (1961) / Mellor (1966) / Stratford (1959) analytical
-// pressure-gradient wall law (`spaldingApgWallLaw`): verifies ZPG exact reduction,
-// APG shear reduction, incipient separation (`uTan <= uSep`), and FPG shear enhancement.
-@grad
-kernel def std36_apg_wall_law(
-  in36: ((F64, F64), (F64, F64)),
-): (Complex[F64], Complex[F64]) = {
-  evalStd35ApgWallLaw(in36)
-}
-
 
 // `@grad` Vreman (2004) Eq. (6) exact anisotropic subgrid eddy viscosity (`vremanAnisoNuSgs`)
 // with Lagrange-identity `pairDet2` and scale normalization: verifies exact uniform-cell reduction

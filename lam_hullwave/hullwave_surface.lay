@@ -1582,49 +1582,6 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
   }
 }
 
-// Clipped-surface added-mass column `A_{:,j} = -rho * int psi_j * N dS` (psi_j = 0 on FS).
-def hwSurfModalWrenchCore[T: Float, NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[T], NT2],
-  psiJ:    Buf[T, N],
-  cutData: Buf[HwCutCellData[T], N],
-  eta:     Buf[T, NF],
-  x:       Buf[T, NX],
-  y:       Buf[T, NY],
-  sig:     Buf[T, NZ],
-  h:       T,
-  rho:     T,
-  xG:      Vec3[T],
-  dims:    (I32, I32, I32),
-): HwWrench[T] = {
-  val zeroT: T = 0.0
-  val halfT: T = 0.5
-  val thirdT: T = 1.0 / 3.0
-  val negRhoThird = -rho * thirdT
-  val zV = Vec3(zeroT, zeroT, zeroT)
-  val zeroW = HwWrench(zV, zV)
-
-  val psiGauss = hwInterpWetTriGauss3(wetTris, psiJ, eta, 0, cutData, eta, x, y, sig, h, dims)
-
-  val contribs = View.map(wetTris, psiGauss) { (wt, pg) =>
-    if (wt.area > zeroT) {
-      val q0 = (wt.p0 + wt.p1) * halfT
-      val q1 = (wt.p1 + wt.p2) * halfT
-      val q2 = (wt.p2 + wt.p0) * halfT
-      val sSum = pg.x + pg.y + pg.z
-      val cWq = negRhoThird * wt.area
-      val n = wt.n
-      val fTot = n * (cWq * sSum)
-      val mTot = ((q0 * pg.x + q1 * pg.y + q2 * pg.z) - xG * sSum).cross(n * cWq)
-      HwWrench(fTot, mTot)
-    } else {
-      zeroW
-    }
-  }
-  contribs.fold(zeroW) { (a, b) =>
-    HwWrench(a.force + b.force, a.moment + b.moment)
-  }
-}
-
 // Clipped-surface added-mass column `A_{:,j} = -rho * int psi_j * N dS` using degree-3
 // harmonic WLS surface extrapolation (`psi_j(q_m) = phiVal + gradPhi . (q_m - xc)`),
 // eliminating the O(dx) normal-offset bias of cell-center / trilinear fluid interpolation.
@@ -2021,22 +1978,6 @@ kernel def hw_surf_forces_f32[NT2, N, NX, NY, NZ, NF](
   hwSurfForcesCore[F32, NT2, N, NX, NY, NZ, NF](
     wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
   )
-}
-
-kernel def hw_surf_modal_wrench_f32[NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[F32], NT2],
-  psiJ:    Buf[F32, N],
-  cutData: Buf[HwCutCellData[F32], N],
-  eta:     Buf[F32, NF],
-  x:       Buf[F32, NX],
-  y:       Buf[F32, NY],
-  sig:     Buf[F32, NZ],
-  h:       F32,
-  rho:     F32,
-  xG:      Vec3[F32],
-  dims:    (I32, I32, I32),
-): HwWrench[F32] = {
-  hwSurfModalWrenchCore[F32, NT2, N, NX, NY, NZ, NF](wetTris, psiJ, cutData, eta, x, y, sig, h, rho, xG, dims)
 }
 
 kernel def hw_surf_modal_wls_queries_f32[NT2](

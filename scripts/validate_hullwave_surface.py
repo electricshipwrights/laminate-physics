@@ -91,7 +91,6 @@ HW_DECL_KERNEL(k_wls);
 HW_DECL_KERNEL(k_sfrc);
 HW_DECL_KERNEL(k_sp0q);
 HW_DECL_KERNEL(k_sfrcw);
-HW_DECL_KERNEL(k_smw);
 HW_DECL_KERNEL(k_smq);
 HW_DECL_KERNEL(k_smww);
 HW_DECL_KERNEL(k_wp0);
@@ -138,7 +137,6 @@ int hw_surf_init(void) {
         if ((rc = k_sfrc_init(dp)))  return 2000 + rc;
         if ((rc = k_sp0q_init(dp)))  return 2020 + rc;
         if ((rc = k_sfrcw_init(dp))) return 2040 + rc;
-        if ((rc = k_smw_init(dp)))   return 2100 + rc;
         if ((rc = k_smq_init(dp)))   return 2150 + rc;
         if ((rc = k_smww_init(dp)))  return 2180 + rc;
         if ((rc = k_wp0_init(dp)))   return 2200 + rc;
@@ -2768,7 +2766,6 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
         (m6_lay, "hw_surf_forces_f32", "k_sfrc"),
         (m6_lay, "hw_surf_psi0_wls_queries_f32", "k_sp0q"),
         (m6_lay, "hw_surf_forces_wls_psi0_f32", "k_sfrcw"),
-        (m6_lay, "hw_surf_modal_wrench_f32", "k_smw"),
         (m6_lay, "hw_surf_modal_wls_queries_f32", "k_smq"),
         (m6_lay, "hw_surf_modal_wrench_wls_f32", "k_smww"),
         (m6_lay, "hw_wls_psi0_rhs_f32", "k_wp0"),

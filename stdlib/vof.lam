@@ -86,17 +86,6 @@ def projectedStretchedFaceFluxFull(aL, aR, velL, velR, pL, pR, gzL, gzR, dL, dR,
   (dtProj * areaF / dxRef3) * uProj
 }
 
-// Interface-masked stretched-grid face curvature interpolation (Francois et al. 2006; Popinet 2009):
-// uses exact linear distance weighting `(dR * kL + dL * kR) / (dL + dR)` when both adjacent cells
-// carry valid interface curvature, or inherits the single interface side across a sharp bulk/interface
-// boundary so `sum_f sigma * kappa_f * (aR - aL)` sums to the exact Young-Laplace pressure jump.
-def csfStretchedFaceCurv(kL, mL, kR, mR, dL, dR) = {
-  val hasL = mL > 0.5
-  val hasR = mR > 0.5
-  val kLin = (dR * kL + dL * kR) / (dL + dR).max(1.0e-12)
-  select(hasL && hasR, kLin, select(hasL, kL, select(hasR, kR, 0.0)))
-}
-
 // Rectilinear stretched-grid conservative volumetric 3D isotropic CICSAM / Van Leer TVD face flux
 // `(fUpw_vol, aAnti_vol)` in dimensionless `V / dxRef^3` units:
 //   - Uses physical-metric interface orientation `daPhysSq = ((aR - aL) / distF)^2` against
@@ -181,15 +170,6 @@ def vofAirStabNu(alpha, velC, dx) = {
 //     stay unconditionally stable without under-relaxing well-resolved laminar diffusion.
 def vofMomViscDenom(dDiff) = {
   1.0 + (dDiff - 0.5).posPart
-}
-
-// Point-implicit high-CFL advective diagonal denominator:
-//   - Strictly `1.0` (0-ULP unchanged) whenever 3D cell Courant `(|u|+|v|+|w|)*dt/dx <= 0.55`.
-//   - Smoothly grows as `1 + (Co_3D - 0.55)` above `0.55` so high-speed jets and slamming sprays
-//     stay monotone and non-oscillatory (`Co_eff < 1`) without shrinking global `dt` or clipping.
-def vofMomAdvDenom(velC, dtOverDx) = {
-  val co3d = (velC.x.abs + velC.y.abs + velC.z.abs) * dtOverDx
-  1.0 + (co3d - 0.55).posPart
 }
 
 def projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dtSub, dx) = {
@@ -637,20 +617,3 @@ def plicVanLeerFaceVec3(vLL, vL, vR, vRR, opW, opEE, phi) = Vec3(
   plicVanLeerScalar(vLL.y, vL.y, vR.y, vRR.y, opW, opEE, phi),
   plicVanLeerScalar(vLL.z, vL.z, vR.z, vRR.z, opW, opEE, phi),
 )
-
-// ============================================================================
-// Schnerr-Sauer (2001) Cavitation Mass-Transfer & Reboud (1998) Damping
-// ============================================================================
-
-// Reboud, Stutz & Coutier-Delgosha (1998) density-ratio eddy-viscosity damping factor (`n = 10`)
-// in `[rhoV/rho, 1.0]`: equals `1.0` in pure liquid (`alphaL = 1`) and pure vapor (`alphaL = 0`),
-// and damps excessive turbulent viscosity in the vapor-liquid mixture (`0 < alphaL < 1`).
-def cavReboudFactor(alphaL, rhoL, rhoV) = {
-  val a = alphaL.clamp(0.0, 1.0)
-  val a2 = a.sq
-  val a4 = a2.sq
-  val a10 = a4.sq * a2
-  val rho = (a * rhoL + (1.0 - a) * rhoV).max(rhoV)
-  val fRho = rhoV + a10 * (rhoL - rhoV).posPart
-  (fRho / rho).clamp(0.0, 1.0)
-}

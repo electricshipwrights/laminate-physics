@@ -5,7 +5,7 @@
 //
 // Conventions:
 //   - Geometry: `tris: Buf[MeshTri[F64], NT]` (closed outward-oriented triangles from `lam_cad`,
-//     `hull_cad`, STL, etc.; use `hydro_mesh_widen_f32` to widen `MeshTri[F32]` directly on GPU).
+//     `hull_cad`, STL, etc.).
 //   - Pose: `RigidPose[F64](cg, pivot, quat)` (`pWorld = cg + R(quat) * (pBody - pivot)`),
 //     still water at `z = 0`, `+x` forward, `+y` port, `+z` up.
 //   - Right-hand heel `phi` about `+x`, right-hand pitch `theta` about `+y` (+theta = bow down).
@@ -45,16 +45,6 @@ case class MeshGzPoint(
   trim: F64,            // Equilibrium pitch about world +y [rad] (+ = bow down)
   gz:   F64,            // Free-trim righting arm cg.y - cb.y [m]
   pose: RigidPose[F64], // Converged SE(3) pose at this heel angle
-)
-
-// Regulatory intact-stability summary over a free-trim GZ sweep (6 F64 scalars).
-case class MeshStabilitySummary(
-  trim0:    F64, // Equilibrium trim at first heel angle [rad]
-  maxGz:    F64, // Peak righting arm over the sweep [m]
-  phiMaxGz: F64, // Heel angle at peak righting arm [rad]
-  avs:      F64, // Angle of vanishing stability [rad] (max heel if never vanishes)
-  dynArea:  F64, // Area under GZ curve from heels(0) to avs [m*rad]
-  gmT0:     F64, // Initial transverse metacentric height (cb.z + bmT - cg.z) at first heel [m]
 )
 
 def zeroHydroMom10: ((Vec3[F64], Complex[F64]), (Vec3[F64], Complex[F64])) = (
@@ -117,20 +107,7 @@ def finishMeshHydroResult(
   MeshHydroResult(vol, cb, swet, awp, Complex(xCf, yCf), bmT, bmL, volTotal)
 }
 
-// 1. Zero-host-copy GPU adapter widening `MeshTri[F32]` (from `lam_cad` / `hull_cad`) to `MeshTri[F64]`.
-kernel def hydro_mesh_widen_f32[NT](
-  trisF32: Buf[MeshTri[F32], NT],
-): Buf[MeshTri[F64], NT] = {
-  trisF32.view.map { tr =>
-    MeshTri(
-      Vec3(tr.a.x.toF64, tr.a.y.toF64, tr.a.z.toF64),
-      Vec3(tr.b.x.toF64, tr.b.y.toF64, tr.b.z.toF64),
-      Vec3(tr.c.x.toF64, tr.c.y.toF64, tr.c.z.toF64),
-    )
-  }.toBuf
-}
-
-// 2. Fixed-pose exact hydrostatics & waterplane stability (`@grad` wrt vertices and SE(3) pose).
+// 1. Fixed-pose exact hydrostatics & waterplane stability (`@grad` wrt vertices and SE(3) pose).
 @grad
 kernel def hydro_mesh_eval[NT](
   tris: Buf[MeshTri[F64], NT],
@@ -281,68 +258,4 @@ kernel def hydro_mesh_gz_curve[NT, H](
 ): Buf[MeshGzPoint, H] = {
   val (curve, _) = solveGzCurveCore(tris, basePose, heels, targetVol)
   curve
-}
-
-// 6. Single-call regulatory intact-stability summary over a free-trim GZ sweep.
-kernel def hydro_mesh_stability[NT, H](
-  tris:      Buf[MeshTri[F64], NT],
-  basePose:  RigidPose[F64],
-  heels:     Buf[F64, H],
-  targetVol: F64,
-): MeshStabilitySummary = {
-  val n = heels.size
-  val idx = 0 until n
-  val (curve, gmT0) = solveGzCurveCore(tris, basePose, heels, targetVol)
-  val nextCurve = curve.view.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-
-  // Fused reduction: (trim0, maxGz, phiMaxGz, maxHeel, minCrossPhi)
-  val initS: ((Vec3[F64], F64), F64) = ((Vec3(0.0, -1.0e30, 0.0), -1.0e30), 1.0e30)
-  val ((tmm, maxHeel), minCrossPhi) = View.map(idx, curve, nextCurve) { (i, pt0, pt1) =>
-    val phi0 = pt0.phi
-    val phi1 = pt1.phi
-    val gz0 = pt0.gz
-    val gz1 = pt1.gz
-    val minCross = if ((i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)) {
-      phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
-    } else {
-      1.0e30
-    }
-    ((Vec3(select(i == 0, pt0.trim, 0.0), gz0, phi0), phi0), minCross)
-  }.fold(initS) { (a, b) =>
-    val aBest = a._1._1.y >= b._1._1.y
-    (
-      (
-        Vec3(
-          a._1._1.x + b._1._1.x,
-          select(aBest, a._1._1.y, b._1._1.y),
-          select(aBest, a._1._1.z, b._1._1.z),
-        ),
-        select(a._1._2 >= b._1._2, a._1._2, b._1._2),
-      ),
-      select(a._2 <= b._2, a._2, b._2),
-    )
-  }
-  val trim0 = tmm.x
-  val maxGz = tmm.y
-  val phiMaxGz = tmm.z
-  val avs = select(minCrossPhi <= maxHeel, minCrossPhi, maxHeel)
-
-  val dynArea = View.map(idx, curve, nextCurve) { (i, pt0, pt1) =>
-    if (i + 1 < n) {
-      val phi0 = pt0.phi
-      val phi1 = pt1.phi
-      val gz0 = pt0.gz
-      if (phi1 <= avs) {
-        0.5 * (gz0 + pt1.gz) * (phi1 - phi0)
-      } else if ((phi0 < avs) && (phi1 > avs)) {
-        0.5 * gz0 * (avs - phi0)
-      } else {
-        0.0
-      }
-    } else {
-      0.0
-    }
-  }.sum
-
-  MeshStabilitySummary(trim0, maxGz, phiMaxGz, avs, dynArea, gmT0)
 }

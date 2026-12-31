@@ -615,15 +615,7 @@ def main() -> int:
         assert abs(pt["gz"] - scribanti) < 1e-13, f"phi={phi}: {pt['gz']} vs {scribanti}"
 
     # Build problem entries
-    # 1. hydro_mesh_widen_f32
-    t_widen = [
-        {
-            "in": [[j_tri(tr) for tr in barge[:4]]],
-            "out": [j_tri(tr) for tr in barge[:4]],
-        }
-    ]
-
-    # 2. hydro_mesh_eval (@grad)
+    # 1. hydro_mesh_eval (@grad)
     pose_barge_0 = ((2.0, 0.0, 0.0), (2.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
     q_tilted = quat_mul(quat_pitch_y(0.08), quat_roll_x(0.22))
     pose_barge_t = ((2.0, 0.0, -0.05), (2.0, 0.0, -0.1), q_tilted)
@@ -678,32 +670,7 @@ def main() -> int:
         },
     ]
 
-    # 6. hydro_mesh_stability
-    heels_stab = [math.radians(float(d)) for d in range(0, 181, 10)]
-    stab_barge = solve_stability_py(barge, barge_base, heels_stab, 1.0)
-    stab_wedge = solve_stability_py(wedge, wedge_base, heels_stab, 0.9)
-    t_stab = [
-        {
-            "in": [[j_tri(tr) for tr in barge], j_pose(barge_base), heels_stab, 1.0],
-            "out": j_stab(stab_barge),
-        },
-        {
-            "in": [[j_tri(tr) for tr in wedge], j_pose(wedge_base), heels_stab, 0.9],
-            "out": j_stab(stab_wedge),
-        },
-    ]
-
     doc = [
-            {
-                "id": "hydro_mesh_widen_f32",
-                "title": "GPU MeshTri F32 -> F64 Widening Adapter",
-                "description": "Widens outward-oriented MeshTri[F32] triangles (from lam_cad / hull_cad) to MeshTri[F64] zero-copy on GPU.",
-                "entry": "hydro_mesh_widen_f32",
-                "tests": t_widen,
-                "tol": 1e-6,
-                "max_dispatches": 1,
-                "max_w_dyn": 1.0,
-            },
             {
                 "id": "hydro_mesh_eval",
                 "title": "Exact SE(3) Watertight Mesh Hydrostatics & Waterplane Stability (@grad)",
@@ -742,16 +709,6 @@ def main() -> int:
                 "tests": t_gz,
                 "tol": 1e-8,
                 "max_dispatches": 36,
-                "max_w_dyn": 198000.0,
-            },
-            {
-                "id": "hydro_mesh_stability",
-                "title": "Free-Trim Intact Stability Summary (GM_T, Max GZ, AVS, Dynamic Area)",
-                "description": "Computes regulatory intact-stability metrics from a batched SE(3) free-trim GZ sweep over an arbitrary closed triangle mesh.",
-                "entry": "hydro_mesh_stability",
-                "tests": t_stab,
-                "tol": 1e-8,
-                "max_dispatches": 40,
                 "max_w_dyn": 198000.0,
             },
     ]

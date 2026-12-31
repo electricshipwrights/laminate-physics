@@ -172,7 +172,6 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         solver: "lam_hullwave",
         description: "Propeller CAD/VLM (@grad) and coupled actuator-disk self-propulsion governor (@grad)",
         required_kernels: &[
-            "prop_cad_bspline_fit_f64",
             "prop_vlm_eval_f64",
             "sp_operating_point_f64",
             "sp_disk_sample_f64",
@@ -196,7 +195,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         required_kernels: &[
             "les4_d3q19_les_step",
             "les5_flow_diagnostics",
-            "les0_sdf_two_level_geom",
+            "les0_sdf_two_level_craft_geom",
             "les4_sdf_d3q19_les_step",
             "les5_sdf_diagnostics",
         ],
