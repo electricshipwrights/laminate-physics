@@ -62,86 +62,42 @@ pub(crate) struct HwBrick {
     pub coarse_f32: Vec<f32>,
 }
 
-impl HwBrick {
-    pub(crate) fn hw_dims_geom(&self) -> (hw::SdfTwoLevelDims, hw::SdfTwoLevelGeom_lay_F64) {
-        let dims = hw::SdfTwoLevelDims {
-            nx: self.fine_dims[0] as i32,
-            ny: self.fine_dims[1] as i32,
-            nz: self.fine_dims[2] as i32,
-            blockSize: self.block_size as i32,
-            bdx: self.block_dims[0] as i32,
-            bdy: self.block_dims[1] as i32,
-            bdz: self.block_dims[2] as i32,
-            cnx: self.coarse_dims[0] as i32,
-            cny: self.coarse_dims[1] as i32,
-            cnz: self.coarse_dims[2] as i32,
-            symAxis: self.sym_axis,
-        };
-        let geom = hw::SdfTwoLevelGeom_lay_F64 {
-            fineOrigin: hw::Vec3_F64 {
-                x: self.fine_origin[0],
-                y: self.fine_origin[1],
-                z: self.fine_origin[2],
-            },
-            fineSpacing: hw::Vec3_F64 {
-                x: self.fine_spacing[0],
-                y: self.fine_spacing[1],
-                z: self.fine_spacing[2],
-            },
-            coarseOrigin: hw::Vec3_F64 {
-                x: self.coarse_origin[0],
-                y: self.coarse_origin[1],
-                z: self.coarse_origin[2],
-            },
-            coarseSpacing: hw::Vec3_F64 {
-                x: self.coarse_spacing[0],
-                y: self.coarse_spacing[1],
-                z: self.coarse_spacing[2],
-            },
-            symValue: self.sym_value,
-        };
-        (dims, geom)
-    }
+macro_rules! impl_brick_dims_geom {
+    ($fn_name:ident, $ns:ident, $geom_ty:ident, $vec_ty:ident, $scalar:ty) => {
+        pub(crate) fn $fn_name(&self) -> ($ns::SdfTwoLevelDims, $ns::$geom_ty) {
+            let v3 = |a: [f64; 3]| $ns::$vec_ty {
+                x: a[0] as $scalar,
+                y: a[1] as $scalar,
+                z: a[2] as $scalar,
+            };
+            let dims = $ns::SdfTwoLevelDims {
+                nx: self.fine_dims[0] as i32,
+                ny: self.fine_dims[1] as i32,
+                nz: self.fine_dims[2] as i32,
+                blockSize: self.block_size as i32,
+                bdx: self.block_dims[0] as i32,
+                bdy: self.block_dims[1] as i32,
+                bdz: self.block_dims[2] as i32,
+                cnx: self.coarse_dims[0] as i32,
+                cny: self.coarse_dims[1] as i32,
+                cnz: self.coarse_dims[2] as i32,
+                symAxis: self.sym_axis,
+            };
+            let geom = $ns::$geom_ty {
+                fineOrigin: v3(self.fine_origin),
+                fineSpacing: v3(self.fine_spacing),
+                coarseOrigin: v3(self.coarse_origin),
+                coarseSpacing: v3(self.coarse_spacing),
+                symValue: self.sym_value as $scalar,
+            };
+            (dims, geom)
+        }
+    };
+}
 
-    pub(crate) fn if_dims_geom(&self) -> (ifg::SdfTwoLevelDims, ifg::SdfTwoLevelGeom_lay_F32) {
-        let dims = ifg::SdfTwoLevelDims {
-            nx: self.fine_dims[0] as i32,
-            ny: self.fine_dims[1] as i32,
-            nz: self.fine_dims[2] as i32,
-            blockSize: self.block_size as i32,
-            bdx: self.block_dims[0] as i32,
-            bdy: self.block_dims[1] as i32,
-            bdz: self.block_dims[2] as i32,
-            cnx: self.coarse_dims[0] as i32,
-            cny: self.coarse_dims[1] as i32,
-            cnz: self.coarse_dims[2] as i32,
-            symAxis: self.sym_axis,
-        };
-        let geom = ifg::SdfTwoLevelGeom_lay_F32 {
-            fineOrigin: ifg::Vec3 {
-                x: self.fine_origin[0] as f32,
-                y: self.fine_origin[1] as f32,
-                z: self.fine_origin[2] as f32,
-            },
-            fineSpacing: ifg::Vec3 {
-                x: self.fine_spacing[0] as f32,
-                y: self.fine_spacing[1] as f32,
-                z: self.fine_spacing[2] as f32,
-            },
-            coarseOrigin: ifg::Vec3 {
-                x: self.coarse_origin[0] as f32,
-                y: self.coarse_origin[1] as f32,
-                z: self.coarse_origin[2] as f32,
-            },
-            coarseSpacing: ifg::Vec3 {
-                x: self.coarse_spacing[0] as f32,
-                y: self.coarse_spacing[1] as f32,
-                z: self.coarse_spacing[2] as f32,
-            },
-            symValue: self.sym_value as f32,
-        };
-        (dims, geom)
-    }
+impl HwBrick {
+    impl_brick_dims_geom!(hw_dims_geom, hw, SdfTwoLevelGeom_lay_F64, Vec3_F64, f64);
+    impl_brick_dims_geom!(if_dims_geom, ifg, SdfTwoLevelGeom_lay_F32, Vec3, f32);
 }
 
 fn pad_linear_1d(v: &[f64], even_low: bool) -> Vec<f64> {
@@ -1225,7 +1181,22 @@ fn seakeeping_cells_all_finite(cells: &[sk::Tuple2]) -> bool {
     })
 }
 
-fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+fn alloc_mg_scratch_i32(rt: &Runtime, dims: [usize; 3]) -> Result<[lam_rt::Buffer<i32>; 4], String> {
+    let lvls = mg_level_dims(dims[0], dims[1], dims[2]);
+    let mut bufs = Vec::with_capacity(4);
+    for l in &lvls[1..5] {
+        bufs.push(rt.alloc_zeroed::<i32>(l[0] * l[1] * l[2]).map_err(|e| e.to_string())?);
+    }
+    bufs.try_into()
+        .map_err(|_| "failed to construct 4 MG scratch buffers".to_string())
+}
+
+fn standing_wave_metrics<C>(
+    cells: &[C],
+    dims: [usize; 3],
+    dx: f64,
+    extract: impl Fn(&C) -> (f64, bool, [f64; 3]),
+) -> (f64, f64, f64, f64) {
     let [nx, ny, nz] = dims;
     let width_y = (ny as f64) * dx;
     let cell_vol = dx.powi(3);
@@ -1237,12 +1208,9 @@ fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) ->
         for iy in 0..ny {
             let mut h_col = 0.0_f64;
             for iz in 0..nz {
-                let c = cells[(ix * ny + iy) * nz + iz];
-                let a = c._1._1._1.re as f64;
-                let bc = c._1._1._2.im as f64;
-                if bc > -0.5 {
-                    let u = c._2._1;
-                    let u2 = (u.x as f64).powi(2) + (u.y as f64).powi(2) + (u.z as f64).powi(2);
+                let (a, is_fluid, u) = extract(&cells[(ix * ny + iy) * nz + iz]);
+                if is_fluid {
+                    let u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
                     vol_w += a * cell_vol;
                     ke_sum += a * u2;
                 }
@@ -1258,6 +1226,158 @@ fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) ->
     let eta_ms = col_h.iter().map(|&h| (h - mean_h).powi(2)).sum::<f64>() / (col_h.len() as f64);
     let pe = 0.5 * RHO_W * G * eta_ms * ((nx as f64) * dx);
     (vol_w, ke, pe, eta_ms.sqrt())
+}
+
+fn interfoam_wave_metrics(cells: &[ifg::Tuple2_7], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+    standing_wave_metrics(cells, dims, dx, |c| {
+        let u = c._2._1;
+        (
+            c._1._1._1.re as f64,
+            (c._1._1._2.im as f64) > -0.5,
+            [u.x as f64, u.y as f64, u.z as f64],
+        )
+    })
+}
+
+fn seakeeping_wave_metrics(cells: &[sk::Tuple2], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+    standing_wave_metrics(cells, dims, dx, |c| {
+        let u = c._2._2._1;
+        (
+            c._1._1._1.re as f64,
+            (c._1._1._2 as f64) > -1.125,
+            [u.x as f64, u.y as f64, u.z as f64],
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_wave_case_metrics(
+    dims: [usize; 3],
+    dx: f64,
+    dt: f64,
+    steps: usize,
+    poisson: &'static str,
+    vol0: f64,
+    e0: f64,
+    (vol1, ke1, pe1, eta_rms): (f64, f64, f64, f64),
+    all_finite: bool,
+) -> WaveCaseMetrics {
+    let etot1 = ke1 + pe1;
+    let vol_drift = (vol1 - vol0).abs() / crate::max_or_nan(vol0, 1.0e-12);
+    WaveCaseMetrics {
+        dims,
+        dx,
+        dt,
+        steps,
+        poisson,
+        vol_drift_rel: vol_drift,
+        e0_per_m: e0,
+        water_vol: vol1,
+        ke_per_m: ke1,
+        pe_per_m: pe1,
+        etot_per_m: etot1,
+        eta_rms,
+        energy_retention: etot1 / crate::max_or_nan(e0, 1.0e-12),
+        all_finite,
+    }
+}
+
+fn run_standing_wave_verification(
+    solver_key: &'static str,
+    label: &'static str,
+    run_case: impl Fn(usize, usize, usize, f64, f64, f64, bool) -> Result<WaveCaseMetrics, String>,
+) -> Result<(bool, Value, Vec<CheckLine>), String> {
+    let t_final = 0.24_f64;
+    let dt_med = 0.003_f64;
+    let specs = [
+        (16usize, 4usize, 12usize, 0.10_f64, 2.0 * dt_med),
+        (32, 4, 24, 0.05, dt_med),
+        (64, 4, 48, 0.025, 0.5 * dt_med),
+    ];
+
+    let mut rows = Vec::with_capacity(3);
+    let mut hs = [0.0_f64; 3];
+    let mut ke_vals = [0.0_f64; 3];
+    let mut etot_vals = [0.0_f64; 3];
+    for (gi, &(nx, ny, nz_int, dx, dt_g)) in specs.iter().enumerate() {
+        let m = run_case(nx, ny, nz_int, dx, dt_g, t_final, true)?;
+        hs[gi] = dx;
+        ke_vals[gi] = m.ke_per_m;
+        etot_vals[gi] = m.etot_per_m;
+        rows.push(m);
+    }
+    let med_mg = run_case(32, 4, 24, 0.05, dt_med, t_final, false)?;
+    let med_dt2 = run_case(32, 4, 24, 0.05, 0.5 * dt_med, t_final, true)?;
+
+    let conv_ke = analyze_3grid(hs, ke_vals, 2.0, None, true, 0.25)?;
+    let conv_etot = analyze_3grid(hs, etot_vals, 2.0, None, true, 0.25)?;
+    let iter_ke = sensitivity_bound(med_mg.ke_per_m, rows[1].ke_per_m, None)?;
+    let iter_etot = sensitivity_bound(med_mg.etot_per_m, rows[1].etot_per_m, None)?;
+    let temp_ke = sensitivity_bound(rows[1].ke_per_m, med_dt2.ke_per_m, None)?;
+    let temp_etot = sensitivity_bound(rows[1].etot_per_m, med_dt2.etot_per_m, None)?;
+
+    let max_vol_drift = rows
+        .iter()
+        .chain([&med_mg, &med_dt2])
+        .fold(0.0_f64, |acc, r| crate::max_or_nan(acc, r.vol_drift_rel));
+
+    let all_finite = rows.iter().chain([&med_mg, &med_dt2]).all(|r| r.all_finite);
+    let ret_ok = (rows[2].energy_retention - 1.0).abs() <= 0.05;
+    let e4_ke_ok = conv_ke.e4_bias_rel.is_some_and(|e| e <= 0.15);
+    let e4_etot_ok = conv_etot.e4_bias_rel.is_some_and(|e| e <= 0.15);
+    let iter_ok = iter_etot.diff_rel.is_some_and(|d| d <= 0.02);
+    let temp_ok = temp_etot.diff_rel.is_some_and(|d| d <= 0.02);
+    let vol_ok = all_finite && max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
+    let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
+
+    let checks = vec![
+        if ret_ok && e4_etot_ok && e4_ke_ok {
+            CheckLine::pass(format!(
+                "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:.2}%, E4(KE)={:.2}% (<= 15%)",
+                100.0 * rows[2].energy_retention,
+                100.0 * conv_etot.e4_bias_rel.unwrap_or(f64::NAN),
+                100.0 * conv_ke.e4_bias_rel.unwrap_or(f64::NAN),
+            ))
+        } else {
+            CheckLine::fail(format!(
+                "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:?}, E4(KE)={:?}",
+                100.0 * rows[2].energy_retention,
+                conv_etot.e4_bias_rel,
+                conv_ke.e4_bias_rel,
+            ))
+        },
+        if iter_ok && temp_ok && vol_ok {
+            CheckLine::pass(format!(
+                "{label} sensitivities: iter={:.2}%, dt/2={:.2}% (<= 2%), vol_drift={:.2e}",
+                100.0 * iter_etot.diff_rel.unwrap_or(f64::NAN),
+                100.0 * temp_etot.diff_rel.unwrap_or(f64::NAN),
+                max_vol_drift,
+            ))
+        } else {
+            CheckLine::fail(format!(
+                "{label} sensitivities: iter={:?}, dt/2={:?}, vol_drift={:.2e}",
+                iter_etot.diff_rel, temp_etot.diff_rel, max_vol_drift
+            ))
+        },
+    ];
+
+    let json_val = json!({
+        "solver": solver_key,
+        "t_final": t_final,
+        "dt_base": dt_med,
+        "grids": rows.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
+        "ke_convergence": conv_ke.to_json(),
+        "etot_convergence": conv_etot.to_json(),
+        "iterative_mg": med_mg.to_json(),
+        "iterative_sensitivity_etot": iter_etot.to_json(),
+        "iterative_sensitivity_ke": iter_ke.to_json(),
+        "temporal_dt2": med_dt2.to_json(),
+        "temporal_sensitivity_etot": temp_etot.to_json(),
+        "temporal_sensitivity_ke": temp_ke.to_json(),
+        "max_vol_drift_rel": max_vol_drift,
+        "passed": passed,
+    });
+    Ok((passed, json_val, checks))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1312,7 +1432,6 @@ fn run_interfoam_wave_case(
         }
     }
     let (vol0, ke0, pe0, _) = interfoam_wave_metrics(&init_cells, dims, dx);
-    let e0 = ke0 + pe0;
 
     let mut grid = rt
         .buffer_from_slice(&init_cells)
@@ -1322,19 +1441,7 @@ fn run_interfoam_wave_case(
         .map_err(|e| e.to_string())?;
     let dims_raw = pack_if_dims(dims);
     let cfg = pack_if_cfg(dt, dx, 0.0, 1.0, 0.78, 0.58);
-    let lvls = mg_level_dims(nx, ny, nz);
-    let s1 = rt
-        .alloc_zeroed::<i32>(lvls[1][0] * lvls[1][1] * lvls[1][2])
-        .map_err(|e| e.to_string())?;
-    let s2 = rt
-        .alloc_zeroed::<i32>(lvls[2][0] * lvls[2][1] * lvls[2][2])
-        .map_err(|e| e.to_string())?;
-    let s3 = rt
-        .alloc_zeroed::<i32>(lvls[3][0] * lvls[3][1] * lvls[3][2])
-        .map_err(|e| e.to_string())?;
-    let s4 = rt
-        .alloc_zeroed::<i32>(lvls[4][0] * lvls[4][1] * lvls[4][2])
-        .map_err(|e| e.to_string())?;
+    let [s1, s2, s3, s4] = alloc_mg_scratch_i32(rt, dims)?;
 
     let n_steps = (t_final / dt).round().max(1.0) as usize;
     for _ in 0..n_steps {
@@ -1361,165 +1468,29 @@ fn run_interfoam_wave_case(
 
     let final_cells = grid.to_vec();
     let all_finite = interfoam_cells_all_finite(&final_cells);
-    let (vol1, ke1, pe1, eta_rms) = interfoam_wave_metrics(&final_cells, dims, dx);
-    let etot1 = ke1 + pe1;
-    let vol_drift = (vol1 - vol0).abs() / crate::max_or_nan(vol0, 1.0e-12);
-    Ok(WaveCaseMetrics {
+    Ok(build_wave_case_metrics(
         dims,
         dx,
         dt,
-        steps: n_steps,
-        poisson: if use_pcg {
-            "if4_sdf_prgh_poisson_pcg"
-        } else {
-            "if4_sdf_prgh_mg"
-        },
-        vol_drift_rel: vol_drift,
-        e0_per_m: e0,
-        water_vol: vol1,
-        ke_per_m: ke1,
-        pe_per_m: pe1,
-        etot_per_m: etot1,
-        eta_rms,
-        energy_retention: etot1 / crate::max_or_nan(e0, 1.0e-12),
+        n_steps,
+        if use_pcg { "if4_sdf_prgh_poisson_pcg" } else { "if4_sdf_prgh_mg" },
+        vol0,
+        ke0 + pe0,
+        interfoam_wave_metrics(&final_cells, dims, dx),
         all_finite,
-    })
+    ))
 }
 
 fn run_interfoam(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String> {
     let kernels = ifg::InterfoamKernels::new(rt).map_err(|e| e.to_string())?;
-    let t_final = 0.24_f64;
-    let dt_med = 0.003_f64;
-    let specs = [
-        (16usize, 4usize, 12usize, 0.10_f64, 2.0 * dt_med),
-        (32, 4, 24, 0.05, dt_med),
-        (64, 4, 48, 0.025, 0.5 * dt_med),
-    ];
-
-    let mut rows = Vec::with_capacity(3);
-    let mut hs = [0.0_f64; 3];
-    let mut ke_vals = [0.0_f64; 3];
-    let mut etot_vals = [0.0_f64; 3];
-    for (gi, &(nx, ny, nz_int, dx, dt_g)) in specs.iter().enumerate() {
-        let m = run_interfoam_wave_case(rt, &kernels, nx, ny, nz_int, dx, dt_g, t_final, true)?;
-        hs[gi] = dx;
-        ke_vals[gi] = m.ke_per_m;
-        etot_vals[gi] = m.etot_per_m;
-        rows.push(m);
-    }
-    let med_mg = run_interfoam_wave_case(rt, &kernels, 32, 4, 24, 0.05, dt_med, t_final, false)?;
-    let med_dt2 =
-        run_interfoam_wave_case(rt, &kernels, 32, 4, 24, 0.05, 0.5 * dt_med, t_final, true)?;
-
-    let conv_ke = analyze_3grid(hs, ke_vals, 2.0, None, true, 0.25)?;
-    let conv_etot = analyze_3grid(hs, etot_vals, 2.0, None, true, 0.25)?;
-    let iter_ke = sensitivity_bound(med_mg.ke_per_m, rows[1].ke_per_m, None)?;
-    let iter_etot = sensitivity_bound(med_mg.etot_per_m, rows[1].etot_per_m, None)?;
-    let temp_ke = sensitivity_bound(rows[1].ke_per_m, med_dt2.ke_per_m, None)?;
-    let temp_etot = sensitivity_bound(rows[1].etot_per_m, med_dt2.etot_per_m, None)?;
-
-    let max_vol_drift = rows
-        .iter()
-        .chain([&med_mg, &med_dt2])
-        .fold(0.0_f64, |acc, r| crate::max_or_nan(acc, r.vol_drift_rel));
-
-    let all_finite = rows.iter().chain([&med_mg, &med_dt2]).all(|r| r.all_finite);
-    let ret_ok = (rows[2].energy_retention - 1.0).abs() <= 0.05;
-    let e4_ke_ok = conv_ke.e4_bias_rel.is_some_and(|e| e <= 0.15);
-    let e4_etot_ok = conv_etot.e4_bias_rel.is_some_and(|e| e <= 0.15);
-    let iter_ok = iter_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let temp_ok = temp_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let vol_ok = all_finite && max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
-    let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
-
-    let checks = vec![
-        if ret_ok && e4_etot_ok && e4_ke_ok {
-            CheckLine::pass(format!(
-                "lam_interfoam 3-grid standing wave: ret={:.2}%, E4(Etot)={:.2}%, E4(KE)={:.2}% (<= 15%)",
-                100.0 * rows[2].energy_retention,
-                100.0 * conv_etot.e4_bias_rel.unwrap_or(f64::NAN),
-                100.0 * conv_ke.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_interfoam 3-grid standing wave: ret={:.2}%, E4(Etot)={:?}, E4(KE)={:?}",
-                100.0 * rows[2].energy_retention,
-                conv_etot.e4_bias_rel,
-                conv_ke.e4_bias_rel,
-            ))
-        },
-        if iter_ok && temp_ok && vol_ok {
-            CheckLine::pass(format!(
-                "lam_interfoam sensitivities: iter={:.2}%, dt/2={:.2}% (<= 2%), vol_drift={:.2e}",
-                100.0 * iter_etot.diff_rel.unwrap_or(f64::NAN),
-                100.0 * temp_etot.diff_rel.unwrap_or(f64::NAN),
-                max_vol_drift,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_interfoam sensitivities: iter={:?}, dt/2={:?}, vol_drift={:.2e}",
-                iter_etot.diff_rel, temp_etot.diff_rel, max_vol_drift
-            ))
-        },
-    ];
-
-    let json_val = json!({
-        "solver": "interfoam",
-        "t_final": t_final,
-        "dt_base": dt_med,
-        "grids": rows.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
-        "ke_convergence": conv_ke.to_json(),
-        "etot_convergence": conv_etot.to_json(),
-        "iterative_mg": med_mg.to_json(),
-        "iterative_sensitivity_etot": iter_etot.to_json(),
-        "iterative_sensitivity_ke": iter_ke.to_json(),
-        "temporal_dt2": med_dt2.to_json(),
-        "temporal_sensitivity_etot": temp_etot.to_json(),
-        "temporal_sensitivity_ke": temp_ke.to_json(),
-        "max_vol_drift_rel": max_vol_drift,
-        "passed": passed,
-    });
-    Ok((passed, json_val, checks))
+    run_standing_wave_verification("interfoam", "lam_interfoam", |nx, ny, nz_int, dx, dt, t_final, use_pcg| {
+        run_interfoam_wave_case(rt, &kernels, nx, ny, nz_int, dx, dt, t_final, use_pcg)
+    })
 }
 
 // -----------------------------------------------------------------------------
 // [4/4] lam_seakeeping: 3-Grid Standing Wave + MG vs MG-PCG + dt/2 Sensitivity
 // -----------------------------------------------------------------------------
-
-fn seakeeping_wave_metrics(cells: &[sk::Tuple2], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
-    let [nx, ny, nz] = dims;
-    let width_y = (ny as f64) * dx;
-    let cell_vol = dx.powi(3);
-    let mut vol_w = 0.0_f64;
-    let mut ke_sum = 0.0_f64;
-    let mut col_h = vec![0.0_f64; nx * ny];
-
-    for ix in 0..nx {
-        for iy in 0..ny {
-            let mut h_col = 0.0_f64;
-            for iz in 0..nz {
-                let c = cells[(ix * ny + iy) * nz + iz];
-                let a = c._1._1._1.re as f64;
-                let bc = c._1._1._2 as f64;
-                if bc > -1.125 {
-                    let u = c._2._2._1;
-                    let u2 = (u.x as f64).powi(2) + (u.y as f64).powi(2) + (u.z as f64).powi(2);
-                    vol_w += a * cell_vol;
-                    ke_sum += a * u2;
-                }
-                if iz >= 1 && iz + 1 < nz {
-                    h_col += a * dx;
-                }
-            }
-            col_h[ix * ny + iy] = h_col;
-        }
-    }
-    let ke = 0.5 * RHO_W * ke_sum * cell_vol / width_y;
-    let mean_h = col_h.iter().sum::<f64>() / (col_h.len() as f64);
-    let eta_ms = col_h.iter().map(|&h| (h - mean_h).powi(2)).sum::<f64>() / (col_h.len() as f64);
-    let pe = 0.5 * RHO_W * G * eta_ms * ((nx as f64) * dx);
-    (vol_w, ke, pe, eta_ms.sqrt())
-}
 
 #[allow(clippy::too_many_arguments)]
 fn run_seakeeping_wave_case(
@@ -1592,7 +1563,6 @@ fn run_seakeeping_wave_case(
         }
     }
     let (vol0, ke0, pe0, _) = seakeeping_wave_metrics(&init_cells, dims, dx);
-    let e0 = ke0 + pe0;
 
     let mut grid = rt
         .buffer_from_slice(&init_cells)
@@ -1652,20 +1622,7 @@ fn run_seakeeping_wave_case(
         },
     };
     let sk_sea = sk::Tuple2_20::default();
-
-    let lvls = mg_level_dims(nx, ny, nz);
-    let s1 = rt
-        .alloc_zeroed::<i32>(lvls[1][0] * lvls[1][1] * lvls[1][2])
-        .map_err(|e| e.to_string())?;
-    let s2 = rt
-        .alloc_zeroed::<i32>(lvls[2][0] * lvls[2][1] * lvls[2][2])
-        .map_err(|e| e.to_string())?;
-    let s3 = rt
-        .alloc_zeroed::<i32>(lvls[3][0] * lvls[3][1] * lvls[3][2])
-        .map_err(|e| e.to_string())?;
-    let s4 = rt
-        .alloc_zeroed::<i32>(lvls[4][0] * lvls[4][1] * lvls[4][2])
-        .map_err(|e| e.to_string())?;
+    let [s1, s2, s3, s4] = alloc_mg_scratch_i32(rt, dims)?;
 
     let n_steps = (t_final / dt).round().max(1.0) as usize;
     for _ in 0..n_steps {
@@ -1695,125 +1652,24 @@ fn run_seakeeping_wave_case(
 
     let final_cells = grid.to_vec();
     let all_finite = seakeeping_cells_all_finite(&final_cells);
-    let (vol1, ke1, pe1, eta_rms) = seakeeping_wave_metrics(&final_cells, dims, dx);
-    let etot1 = ke1 + pe1;
-    let vol_drift = (vol1 - vol0).abs() / crate::max_or_nan(vol0, 1.0e-12);
-    Ok(WaveCaseMetrics {
+    Ok(build_wave_case_metrics(
         dims,
         dx,
         dt,
-        steps: n_steps,
-        poisson: if use_pcg {
-            "sk4_prgh_poisson_pcg"
-        } else {
-            "sk4_prgh_mg"
-        },
-        vol_drift_rel: vol_drift,
-        e0_per_m: e0,
-        water_vol: vol1,
-        ke_per_m: ke1,
-        pe_per_m: pe1,
-        etot_per_m: etot1,
-        eta_rms,
-        energy_retention: etot1 / crate::max_or_nan(e0, 1.0e-12),
+        n_steps,
+        if use_pcg { "sk4_prgh_poisson_pcg" } else { "sk4_prgh_mg" },
+        vol0,
+        ke0 + pe0,
+        seakeeping_wave_metrics(&final_cells, dims, dx),
         all_finite,
-    })
+    ))
 }
 
 fn run_seakeeping(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String> {
     let kernels = sk::SeakeepingKernels::new(rt).map_err(|e| e.to_string())?;
-    let t_final = 0.24_f64;
-    let dt_med = 0.003_f64;
-    let specs = [
-        (16usize, 4usize, 12usize, 0.10_f64, 2.0 * dt_med),
-        (32, 4, 24, 0.05, dt_med),
-        (64, 4, 48, 0.025, 0.5 * dt_med),
-    ];
-
-    let mut rows = Vec::with_capacity(3);
-    let mut hs = [0.0_f64; 3];
-    let mut ke_vals = [0.0_f64; 3];
-    let mut etot_vals = [0.0_f64; 3];
-    for (gi, &(nx, ny, nz_int, dx, dt_g)) in specs.iter().enumerate() {
-        let m = run_seakeeping_wave_case(rt, &kernels, nx, ny, nz_int, dx, dt_g, t_final, true)?;
-        hs[gi] = dx;
-        ke_vals[gi] = m.ke_per_m;
-        etot_vals[gi] = m.etot_per_m;
-        rows.push(m);
-    }
-    let med_mg = run_seakeeping_wave_case(rt, &kernels, 32, 4, 24, 0.05, dt_med, t_final, false)?;
-    let med_dt2 =
-        run_seakeeping_wave_case(rt, &kernels, 32, 4, 24, 0.05, 0.5 * dt_med, t_final, true)?;
-
-    let conv_ke = analyze_3grid(hs, ke_vals, 2.0, None, true, 0.25)?;
-    let conv_etot = analyze_3grid(hs, etot_vals, 2.0, None, true, 0.25)?;
-    let iter_ke = sensitivity_bound(med_mg.ke_per_m, rows[1].ke_per_m, None)?;
-    let iter_etot = sensitivity_bound(med_mg.etot_per_m, rows[1].etot_per_m, None)?;
-    let temp_ke = sensitivity_bound(rows[1].ke_per_m, med_dt2.ke_per_m, None)?;
-    let temp_etot = sensitivity_bound(rows[1].etot_per_m, med_dt2.etot_per_m, None)?;
-
-    let max_vol_drift = rows
-        .iter()
-        .chain([&med_mg, &med_dt2])
-        .fold(0.0_f64, |acc, r| crate::max_or_nan(acc, r.vol_drift_rel));
-
-    let all_finite = rows.iter().chain([&med_mg, &med_dt2]).all(|r| r.all_finite);
-    let ret_ok = (rows[2].energy_retention - 1.0).abs() <= 0.05;
-    let e4_ke_ok = conv_ke.e4_bias_rel.is_some_and(|e| e <= 0.15);
-    let e4_etot_ok = conv_etot.e4_bias_rel.is_some_and(|e| e <= 0.15);
-    let iter_ok = iter_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let temp_ok = temp_etot.diff_rel.is_some_and(|d| d <= 0.02);
-    let vol_ok = all_finite && max_vol_drift.is_finite() && max_vol_drift <= 1.0e-4;
-    let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
-
-    let checks = vec![
-        if ret_ok && e4_etot_ok && e4_ke_ok {
-            CheckLine::pass(format!(
-                "lam_seakeeping 3-grid standing wave: ret={:.2}%, E4(Etot)={:.2}%, E4(KE)={:.2}% (<= 15%)",
-                100.0 * rows[2].energy_retention,
-                100.0 * conv_etot.e4_bias_rel.unwrap_or(f64::NAN),
-                100.0 * conv_ke.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_seakeeping 3-grid standing wave: ret={:.2}%, E4(Etot)={:?}, E4(KE)={:?}",
-                100.0 * rows[2].energy_retention,
-                conv_etot.e4_bias_rel,
-                conv_ke.e4_bias_rel,
-            ))
-        },
-        if iter_ok && temp_ok && vol_ok {
-            CheckLine::pass(format!(
-                "lam_seakeeping sensitivities: iter={:.2}%, dt/2={:.2}% (<= 2%), vol_drift={:.2e}",
-                100.0 * iter_etot.diff_rel.unwrap_or(f64::NAN),
-                100.0 * temp_etot.diff_rel.unwrap_or(f64::NAN),
-                max_vol_drift,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_seakeeping sensitivities: iter={:?}, dt/2={:?}, vol_drift={:.2e}",
-                iter_etot.diff_rel, temp_etot.diff_rel, max_vol_drift
-            ))
-        },
-    ];
-
-    let json_val = json!({
-        "solver": "seakeeping",
-        "t_final": t_final,
-        "dt_base": dt_med,
-        "grids": rows.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
-        "ke_convergence": conv_ke.to_json(),
-        "etot_convergence": conv_etot.to_json(),
-        "iterative_mg": med_mg.to_json(),
-        "iterative_sensitivity_etot": iter_etot.to_json(),
-        "iterative_sensitivity_ke": iter_ke.to_json(),
-        "temporal_dt2": med_dt2.to_json(),
-        "temporal_sensitivity_etot": temp_etot.to_json(),
-        "temporal_sensitivity_ke": temp_ke.to_json(),
-        "max_vol_drift_rel": max_vol_drift,
-        "passed": passed,
-    });
-    Ok((passed, json_val, checks))
+    run_standing_wave_verification("seakeeping", "lam_seakeeping", |nx, ny, nz_int, dx, dt, t_final, use_pcg| {
+        run_seakeeping_wave_case(rt, &kernels, nx, ny, nz_int, dx, dt, t_final, use_pcg)
+    })
 }
 
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
