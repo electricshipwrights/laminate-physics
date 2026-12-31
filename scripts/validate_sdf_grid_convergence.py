@@ -117,10 +117,12 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="les"
         dims,
         dx,
     )
-    state_in, state_out = os.path.join(work, "in.bin"), os.path.join(work, "out.bin")
+    state_in, state_out, aux_p = os.path.join(work, "in.bin"), os.path.join(work, "out.bin"), os.path.join(work, "aux.bin")
+    has_aux = (mode == "sst")
 
-    def run(exe_dir: str, exe: str, src: str, dst: str, steps: int) -> None:
-        subprocess.run([os.path.join(exe_dir, exe), src, dst, str(steps)], check=True, capture_output=True)
+    def run(exe_dir: str, exe: str, src: str, dst: str, steps: int, extra: list[str] | None = None) -> None:
+        cmd = [os.path.join(exe_dir, exe), src, dst, str(steps)] + (extra or [])
+        subprocess.run(cmd, check=True, capture_output=True)
 
     def diag() -> tuple[float, float, float]:
         """Water volume, drag and vertical force of the state in `state_in`."""
@@ -163,12 +165,12 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="les"
 
         write_state(cells)
         chunk = round(SAMPLE_S / dt)
-        run(pipe_dir, "pipe_metal", state_in, state_out, round(settle_s / dt))
+        run(pipe_dir, "pipe_metal", state_in, state_out, round(settle_s / dt), ["--aux-out", aux_p] if has_aux else None)
         append_tail(state_out, state_in, dims, cfg)
         vol_settle, _, _ = diag()
         samples = []
         for _ in range(round(average_s / SAMPLE_S)):
-            run(pipe_dir, "pipe_metal", state_in, state_out, chunk)
+            run(pipe_dir, "pipe_metal", state_in, state_out, chunk, ["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else None)
             append_tail(state_out, state_in, dims, cfg)
             samples.append(diag())
         half = len(samples) // 2
@@ -551,8 +553,8 @@ def main():
     q_s_wig = 0.5 * 1000.0 * (u_wig ** 2) * 0.931
 
     for tag, scale, dims_w, dx_w, dt_w, n_steps, modes in [
-        ("1.0x", 1.0, (112, 36, 36), 0.042, 0.0040, 320, [("sst", 12), ("les", 12), ("les", 24)]),
-        ("2.0x", 2.0, (224, 72, 72), 0.021, 0.0020, 640, [("sst", 12), ("les", 12), ("les", 24)]),
+        ("1.0x", 1.0, (112, 36, 36), 0.042, 0.0040, 320, [("sst", 12), ("les", 12)]),
+        ("2.0x", 2.0, (224, 72, 72), 0.021, 0.0020, 640, [("sst", 12), ("les", 12)]),
     ]:
         wx, wy, wz = dims_w
         n_w = wx * wy * wz
@@ -594,9 +596,11 @@ def main():
         for mode, n_p in modes:
             pdir = os.path.join(BUILD_ROOT, f"p_if_wig_{tag}_{mode}_{n_p}")
             compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, n_p), n_w, pdir)
-            in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+            in_p, out_p, aux_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin"), os.path.join(pdir, "aux.bin")
+            has_aux = (mode == "sst")
             pack_stretched_sdf_input_binary(in_p, st0_w, dims_w, cfg_w)
-            res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], capture_output=True, text=True, check=True)
+            cmd0 = [os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)] + (["--aux-out", aux_p] if has_aux else [])
+            res = subprocess.run(cmd0, capture_output=True, text=True, check=True)
             met = parse_pipe_metrics(res.stdout)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
             append_tail(out_p, cur_in, dims_w, cfg_w)
@@ -604,7 +608,8 @@ def main():
             step_chunk = max(10, int(round(10 * scale)))
             st_cur = None
             for _ in range(4):
-                subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, str(step_chunk)], capture_output=True, text=True, check=True)
+                cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, str(step_chunk)] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
+                subprocess.run(cmd_s, capture_output=True, text=True, check=True)
                 st_cur = np.fromfile(cur_out, dtype=np.float32)
                 fxs.append(run_if_diag_metal(dirs["if6_sdf"], st_cur, dims_w, cfg_w, is_sdf=True)["fx"])
                 append_tail(cur_out, cur_in, dims_w, cfg_w)
@@ -672,9 +677,11 @@ def main():
         for mode, n_p in modes:
             pdir = os.path.join(BUILD_ROOT, f"p_if_h105_{tag}_{mode}_{n_p}")
             compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, n_p), n_f, pdir)
-            in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+            in_p, out_p, aux_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin"), os.path.join(pdir, "aux.bin")
+            has_aux = (mode == "sst")
             pack_stretched_sdf_input_binary(in_p, st0_f, dims_f, cfg_f)
-            res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], capture_output=True, text=True, check=True)
+            cmd0 = [os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)] + (["--aux-out", aux_p] if has_aux else [])
+            res = subprocess.run(cmd0, capture_output=True, text=True, check=True)
             met = parse_pipe_metrics(res.stdout)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
             append_tail(out_p, cur_in, dims_f, cfg_f)
@@ -682,7 +689,8 @@ def main():
             step_chunk = max(10, int(round(10 * scale)))
             st_cur = None
             for _ in range(4):
-                subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, str(step_chunk)], capture_output=True, text=True, check=True)
+                cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, str(step_chunk)] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
+                subprocess.run(cmd_s, capture_output=True, text=True, check=True)
                 st_cur = np.fromfile(cur_out, dtype=np.float32)
                 d = run_if_diag_metal(dirs["if6_sdf"], st_cur, dims_f, cfg_f, is_sdf=True)
                 fxs.append(d["fx"])
@@ -701,18 +709,18 @@ def main():
     if args.skip_study_e:
         print("STUDY E: skipped (--skip-study-e)")
     else:
-        print("STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)")
+        print("STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, LES (takes several minutes)")
         print("=" * 94)
         report_foil_resolution(mean_chord_d, SETTLED_CASES["h105"][1] / 3)
         # 2.4-4.0 s gives the same L/D as the full 3.2-6.4 s study window within 0.3%.
         for f in settled_sdf_forces(lam_bin, "h105", 3, settle_s=2.4, average_s=1.6):
             ld = f.lift / f.drag if f.drag > 0.0 else math.nan  # NaN fails the gate below
-            conv_records["study_e"]["3.0x_sa_12p"] = dict(
+            conv_records["study_e"]["3.0x_les_12p"] = dict(
                 fx=f.drag, fz_dyn=f.lift, ld=ld, dvol_pct=f.dvol_pct, dvol_window_pct=f.dvol_window_pct,
             )
             first, second = f.drag_halves
             print(
-                f"3.0x SA/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | "
+                f"3.0x LES/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | "
                 f"lift {f.lift:7.2f} N | L/D {ld:.3f} | dVol {f.dvol_pct:.2f}% (win {f.dvol_window_pct:.2f}%)"
             )
 
@@ -723,19 +731,19 @@ def main():
     if args.skip_study_f:
         print("STUDY F: skipped (--skip-study-f)")
     else:
-        print("STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep stretched tank (128x64x48, SA/MG)")
+        print("STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep stretched tank (128x64x48, LES/MG)")
         print("=" * 94)
         q_s = 0.5 * 1000.0 * SETTLED_CASES["wigley_wide"][3] ** 2 * 0.931
         # The drag swings with a period of about 3 s, so average over a full 3.2 s.
         f, buoy_err_f, rest_fx_f = settled_wigley_wide_stretched(lam_bin)
         ct = f.drag / q_s
-        conv_records["study_f"]["stretched_sa_mg"] = dict(
+        conv_records["study_f"]["stretched_les_mg"] = dict(
             ct=ct, dvol_pct=f.dvol_pct, dvol_window_pct=f.dvol_window_pct,
             buoy_err_pct=buoy_err_f, rest_fx_N=rest_fx_f,
         )
         first, second = f.drag_halves
         print(
-            f"128x64x48 SA/MG | rest buoy {buoy_err_f:+.2f}% (|Fx|={abs(rest_fx_f):.2e} N) | "
+            f"128x64x48 LES/MG | rest buoy {buoy_err_f:+.2f}% (|Fx|={abs(rest_fx_f):.2e} N) | "
             f"drag {f.drag:6.2f} N (halves {first:.2f} / {second:.2f}) | "
             f"Ct {ct:.5f} (reference about 0.0049) | dVol {f.dvol_pct:.2f}% (win {f.dvol_window_pct:.2f}%)"
         )

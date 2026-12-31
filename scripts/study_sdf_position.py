@@ -28,7 +28,7 @@ def main() -> None:
     ap.add_argument("--scale", type=int, default=1, help="Grid refinement factor")
     ap.add_argument("--axis", choices="xyz", default="y")
     ap.add_argument("--shifts", type=float, nargs="+", default=[0.0, 0.25, 0.5], help="Shifts in cells")
-    ap.add_argument("--mode", choices=("sa", "les"), default="sa")
+    ap.add_argument("--mode", choices=("sst", "les"), default="sst")
     ap.add_argument("--poisson", type=int, default=12, help="Pressure sweeps per step")
     args = ap.parse_args()
 

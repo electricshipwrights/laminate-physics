@@ -467,10 +467,13 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
         compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir)
         in_p = os.path.join(pdir, "in.bin")
         out_p = os.path.join(pdir, "out.bin")
+        aux_p = os.path.join(pdir, "aux.bin")
+        has_aux = (pkey == "p_hb_sst")
         pack_stretched_sdf_input_binary(in_p, st0, dims, cfg)
         d0 = run_diag_metal(diag_dir, st0, dims, cfg, is_sdf=True)
         t0_if = time.perf_counter()
-        res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, "360"], capture_output=True, text=True, check=True)
+        cmd0 = [os.path.join(pdir, "pipe_metal"), in_p, out_p, "360"] + (["--aux-out", aux_p] if has_aux else [])
+        res = subprocess.run(cmd0, capture_output=True, text=True, check=True)
         wall_360_s = time.perf_counter() - t0_if
         met = parse_pipe_metrics(res.stdout)
         cur_in = os.path.join(pdir, "cur.bin")
@@ -478,7 +481,8 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
         append_tail(out_p, cur_in, dims, cfg)
         fxs = []
         for _ in range(4):
-            subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
+            cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
+            subprocess.run(cmd_s, capture_output=True, text=True, check=True)
             st_cur = np.fromfile(cur_out, dtype=np.float32)
             d = run_diag_metal(diag_dir, st_cur, dims, cfg, is_sdf=True)
             fxs.append(d["fx"])
@@ -1508,18 +1512,18 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     les_digest = compute_source_digest(lam_bin, LES_CORPUS, "hb9_les_144x336x96_v1")
 
     # -------------------------------------------------------------------------
-    # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (`if5_sdf_stretched_vel_correct`, LES & SA)
+    # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (`if5_sdf_stretched_vel_correct`, LES & SST)
     # -------------------------------------------------------------------------
     if_root = os.path.join(bdir, f"if_sp_{foil_res.replace('.', 'p')}_mg1")
     gdir = os.path.join(if_root, "if0")
     ddir = os.path.join(if_root, "if6")
     pdir_les = os.path.join(if_root, "pipe_les_mg1")
-    pdir_sa = os.path.join(if_root, "pipe_sa_mg1")
-    if not _cached_bins_valid(if_root, if_digest, ("if0/bench_metal", "if6/bench_metal", "pipe_les_mg1/pipe_metal", "pipe_sa_mg1/pipe_metal")):
+    pdir_sst = os.path.join(if_root, "pipe_sst_mg1")
+    if not _cached_bins_valid(if_root, if_digest, ("if0/bench_metal", "if6/bench_metal", "pipe_les_mg1/pipe_metal", "pipe_sst_mg1/pipe_metal")):
         os.makedirs(if_root, exist_ok=True)
         compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_craft_geom", gdir, dims=f"N={n_if},P={fp},S={fs},C={fc}", build_sim=False)
         compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
-        for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
+        for mode, pdir in (("les", pdir_les), ("sst", pdir_sst)):
             # True single-phase schedule: `if5_sdf_stretched_vel_correct` locks alpha = 1.000 everywhere & skips VOF dispatches!
             sched = f"if2_sdf_stretched_mom_{mode}_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
             compile_pipeline(lam_bin, IF_CORPUS, sched, n_if, pdir)
@@ -1588,7 +1592,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         return st
 
     if_results: dict[str, list[dict]] = {}
-    for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
+    for mode, pdir in (("les", pdir_les), ("sst", pdir_sst)):
         rows_m = []
         tot_gpu_s = 0.0
         print(f"  [HB-9a] Single-phase lam_interfoam SDF {mode.upper()} ({n_p_if}p, dx={dx_if*1000:.1f} mm, {nx}x{ny}x{nz} half-span, {n_steps_if} steps):")
@@ -1704,63 +1708,62 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     b = bounds.get("foil_polar", {})
     failures: list[str] = []
     known_limitations: list[str] = []
-    les_rows, sa_rows = if_results["les"], if_results["sa"]
+    les_rows, sst_rows = if_results["les"], if_results["sst"]
     les_lifts = [r["lift_N"] for r in les_rows]
-    sa_lifts = [r["lift_N"] for r in sa_rows]
+    sst_lifts = [r["lift_N"] for r in sst_rows]
     les_drags = [r["drag_N"] for r in les_rows]
-    sa_drags = [r["drag_N"] for r in sa_rows]
+    sst_drags = [r["drag_N"] for r in sst_rows]
 
     rel_les_des = (les_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx]
-    rel_sa_des = (sa_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx]
+    rel_sst_des = (sst_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx]
     slope_les = (les_lifts[-1] - les_lifts[0]) / (rotations[-1] - rotations[0])
-    slope_sa = (sa_lifts[-1] - sa_lifts[0]) / (rotations[-1] - rotations[0])
+    slope_sst = (sst_lifts[-1] - sst_lifts[0]) / (rotations[-1] - rotations[0])
     slope_les_lo = (les_lifts[design_idx] - les_lifts[0]) / (rotations[design_idx] - rotations[0])
     slope_les_hi = (les_lifts[-1] - les_lifts[design_idx]) / (rotations[-1] - rotations[design_idx])
     slope_lbm = (lbm_rows[-1]["lift_N"] - lbm_rows[0]["lift_N"]) / (rotations[-1] - rotations[0])
     mono_les = all(les_lifts[i] < les_lifts[i + 1] for i in range(len(les_lifts) - 1))
-    mono_sa = all(sa_lifts[i] < sa_lifts[i + 1] for i in range(len(sa_lifts) - 1))
+    mono_sst = all(sst_lifts[i] < sst_lifts[i + 1] for i in range(len(sst_lifts) - 1))
     min_d_les_ok = min(range(len(les_drags)), key=lambda i: les_drags[i]) == design_idx
-    min_d_sa_ok = min(range(len(sa_drags)), key=lambda i: sa_drags[i]) == design_idx
+    min_d_sst_ok = min(range(len(sst_drags)), key=lambda i: sst_drags[i]) == design_idx
 
     # Hard gates (shift-invariant)
-    if not (les_lifts[0] < 0.0 < les_lifts[-1] and sa_lifts[0] < 0.0 < sa_lifts[-1]):
+    if not (les_lifts[0] < 0.0 < les_lifts[-1] and sst_lifts[0] < 0.0 < sst_lifts[-1]):
         failures.append(
             f"HB-9a ±5 deg endpoint lift sign invalid: LES=[{les_lifts[0]:.1f}, {les_lifts[-1]:.1f}], "
-            f"SA=[{sa_lifts[0]:.1f}, {sa_lifts[-1]:.1f}]"
+            f"SST=[{sst_lifts[0]:.1f}, {sst_lifts[-1]:.1f}]"
         )
     s_min = float(b.get("lift_slope_min_N_per_deg", 340.0))
     s_max = float(b.get("lift_slope_max_N_per_deg", 550.0))
-    if not (s_min <= slope_les <= s_max) or not (s_min <= slope_sa <= s_max):
-        failures.append(f"HB-9a ±5 deg lift slope out of [{s_min}, {s_max}]: LES={slope_les:.1f}, SA={slope_sa:.1f}")
+    if not (s_min <= slope_les <= s_max) or not (s_min <= slope_sst <= s_max):
+        failures.append(f"HB-9a ±5 deg lift slope out of [{s_min}, {s_max}]: LES={slope_les:.1f}, SST={slope_sst:.1f}")
     if slope_lbm < float(b.get("lbm_les_slope_min_N_per_deg", 70.0)):
         failures.append(f"HB-9b LBM Vreman-LES lift slope {slope_lbm:.1f} N/deg < {b.get('lbm_les_slope_min_N_per_deg', 70.0)}")
 
     # Ungated alignment-sensitive diagnostics (tracked at ALL resolutions, including 8mm)
     des_les_lim = float(b.get("design_lift_les_rel_max", 0.15))
-    des_sa_lim = float(b.get("design_lift_sa_rel_max", 0.15))
+    des_sst_lim = float(b.get("design_lift_sa_rel_max", 0.15))
     known_limitations.append(
         f"HB-9a ({foil_res}, z_shift={z_shift_cells:+.2f} dx) single-offset +0.705 deg design lift is ungated "
-        f"(LES={les_lifts[design_idx]:+.1f} N [{rel_les_des:+.1%}], SA={sa_lifts[design_idx]:+.1f} N [{rel_sa_des:+.1%}] "
-        f"vs OF {of_lifts[design_idx]:+.1f} N, target +/-{des_les_lim:.0%}/{des_sa_lim:.0%}; residual sub-cell alignment: "
-        f"8mm z-shifts 0..0.75 dx span LES +714..+1000 N / SA +718..+973 N, 4/4 monotonic)"
+        f"(LES={les_lifts[design_idx]:+.1f} N [{rel_les_des:+.1%}], SST={sst_lifts[design_idx]:+.1f} N [{rel_sst_des:+.1%}] "
+        f"vs OF {of_lifts[design_idx]:+.1f} N, target +/-{des_les_lim:.0%}/{des_sst_lim:.0%})"
     )
-    if not (mono_les and mono_sa):
-        known_limitations.append(f"HB-9a ({foil_res}) full 5-angle monotonicity broken (alignment-sensitive): LES={mono_les}, SA={mono_sa}")
-    if not (min_d_les_ok and min_d_sa_ok):
-        known_limitations.append(f"HB-9a ({foil_res}) drag bucket min not at +0.705 deg (alignment-sensitive): LES={min_d_les_ok}, SA={min_d_sa_ok}")
-    if les_drags[design_idx] > float(b.get("design_drag_les_max_N", 180.0)) or sa_drags[design_idx] > float(b.get("design_drag_sa_max_N", 200.0)):
+    if not (mono_les and mono_sst):
+        known_limitations.append(f"HB-9a ({foil_res}) full 5-angle monotonicity broken (alignment-sensitive): LES={mono_les}, SST={mono_sst}")
+    if not (min_d_les_ok and min_d_sst_ok):
+        known_limitations.append(f"HB-9a ({foil_res}) drag bucket min not at +0.705 deg (alignment-sensitive): LES={min_d_les_ok}, SST={min_d_sst_ok}")
+    if les_drags[design_idx] > float(b.get("design_drag_les_max_N", 180.0)) or sst_drags[design_idx] > float(b.get("design_drag_sa_max_N", 200.0)):
         known_limitations.append(
             f"HB-9a ({foil_res}) single-offset +0.705 deg drag above nominal target: "
-            f"LES={les_drags[design_idx]:.1f} N, SA={sa_drags[design_idx]:.1f} N"
+            f"LES={les_drags[design_idx]:.1f} N, SST={sst_drags[design_idx]:.1f} N"
         )
 
     print("  KNOWN LIMITATIONS (ungated small-angle alignment diagnostics across all presets):\n    " + "\n    ".join(known_limitations))
     print(
         f"  [{'PASS' if not failures else 'FAIL'}] HB-9 Summary ({foil_res}, ±5 deg slope gate): "
         f"LES slope={slope_les:.1f} N/deg ({slope_les/of_slope:.1%}; lo {slope_les_lo:.1f}, hi {slope_les_hi:.1f}) | "
-        f"SA slope={slope_sa:.1f} N/deg ({slope_sa/of_slope:.1%}) | "
-        f"diag +0.705 deg (ungated): LES={les_lifts[design_idx]:+.1f} N ({rel_les_des:+.1%}), SA={sa_lifts[design_idx]:+.1f} N ({rel_sa_des:+.1%}), "
-        f"D={les_drags[design_idx]:.1f}/{sa_drags[design_idx]:.1f} N | "
+        f"SST slope={slope_sst:.1f} N/deg ({slope_sst/of_slope:.1%}) | "
+        f"diag +0.705 deg (ungated): LES={les_lifts[design_idx]:+.1f} N ({rel_les_des:+.1%}), SST={sst_lifts[design_idx]:+.1f} N ({rel_sst_des:+.1%}), "
+        f"D={les_drags[design_idx]:.1f}/{sst_drags[design_idx]:.1f} N | "
         f"LBM Vreman-LES {tot_lbm_gpu:.1f}s total (slope {slope_lbm:.1f} N/deg, Navier-slip limited)"
     )
     return {
@@ -1776,11 +1779,11 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
             "mono_5angle": mono_les, "drag_bucket_min_ok": min_d_les_ok,
             "total_gpu_s": sum(r["gpu_s"] for r in les_rows), "polar": les_rows,
         },
-        "interfoam_sdf_sa": {
+        "interfoam_sdf_sst": {
             "grid": [nx, ny, nz], "dx_m": dx_if, "poisson_sweeps": n_p_if, "steps": n_steps_if,
-            "lift_slope_N_per_deg": slope_sa, "design_lift_rel_err": rel_sa_des,
-            "mono_5angle": mono_sa, "drag_bucket_min_ok": min_d_sa_ok,
-            "total_gpu_s": sum(r["gpu_s"] for r in sa_rows), "polar": sa_rows,
+            "lift_slope_N_per_deg": slope_sst, "design_lift_rel_err": rel_sst_des,
+            "mono_5angle": mono_sst, "drag_bucket_min_ok": min_d_sst_ok,
+            "total_gpu_s": sum(r["gpu_s"] for r in sst_rows), "polar": sst_rows,
         },
         "lbm_vreman_les_diag": {
             "grid": [lx, ly, lz], "dx_m": dx_lbm, "steps": 1600,

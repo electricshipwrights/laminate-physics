@@ -866,7 +866,6 @@ def run_suite_suboff(lam_bin: str, work_dir: str, use_metal: bool) -> dict:
         )
         assert abs(res["rel_SST"]) <= 0.15, f"SUBOFF SST drag error {res['rel_SST']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
         assert abs(res["rel_LES"]) <= 0.15, f"SUBOFF LES drag error {res['rel_LES']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
-        assert abs(res["rel_SST"]) <= 0.15, f"SUBOFF SST drag error {res['rel_SST']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
         rows.append(res)
     return {"rest_buoy_N": d_rest["fz"], "rest_fx_N": d_rest["fx"], "speeds": rows}
 

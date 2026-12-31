@@ -1511,7 +1511,11 @@ fn hummingbird(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
     if let Some(fp) = suites.get("foil_polar").filter(|v| !v.is_null()) {
         let foil_res = fp.req("foil_res")?.to_display_str();
         let of_slope = fp.req_f64("of_lift_slope_N_per_deg")?;
-        for (key, variant) in [("interfoam_sdf_les", "LES"), ("interfoam_sdf_sa", "SA")] {
+        for (key, variant) in [
+            ("interfoam_sdf_les", "LES"),
+            ("interfoam_sdf_sst", "SST"),
+            ("interfoam_sdf_sa", "SA"),
+        ] {
             if let Some(m) = fp.get(key) {
                 out.push(
                     check_rel(

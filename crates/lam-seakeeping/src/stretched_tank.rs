@@ -1174,8 +1174,8 @@ pub struct StretchedWaveTankConfig {
     pub dt: Option<f64>,
     #[serde(default)]
     pub u_inf: f64,
-    /// Use Phase-3 Stage-2 Hybrid stretched SST (`sk2_stretched_mom_sst_hybrid_predict` +
-    /// `sk6_stretched_forces_moments_hybrid`); when false uses smooth stretched SST.
+    /// Retained for config compatibility; stretched seakeeping always runs Stage-2 Hybrid SST
+    /// (`sk2_stretched_mom_sst_hybrid_predict` + `sk6_stretched_forces_moments_hybrid`).
     #[serde(default = "default_true")]
     pub use_hybrid: bool,
     /// Use 8-level MG-PCG (`sk4_stretched_prgh_poisson_pcg`) instead of 5-level MG (`sk4_stretched_prgh_mg`).
@@ -1833,15 +1833,11 @@ impl SeakeepingWaveTankSolver {
         summary.insert("mean_my_nm".into(), result.mean_my_nm);
         summary.insert("water_depth_m".into(), tank.water_depth);
         summary.insert("dx_ref_m".into(), tank.dx_ref);
-        summary.insert("hybrid".into(), if cfg.use_hybrid { 1.0 } else { 0.0 });
+        summary.insert("hybrid".into(), 1.0);
         summary.insert("warm_started".into(), if warm_start.is_some() { 1.0 } else { 0.0 });
 
         let table = TableArtifact {
-            title: if cfg.use_hybrid {
-                "Seakeeping Stage-2 Stretched Hybrid Wave Tank History".to_string()
-            } else {
-                "Seakeeping Stretched Wave Tank History".to_string()
-            },
+            title: "Seakeeping Stage-2 Stretched Hybrid Wave Tank History".to_string(),
             columns: vec![
                 "step".into(),
                 "t_s".into(),
