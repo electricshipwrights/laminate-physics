@@ -182,6 +182,30 @@ fn registry_is_complete_and_live_scorecard_in_sync() {
     let on_disk_html = fs::read_to_string(cfg.abs(SCORECARD_HTML)).expect("read docs/scorecard.html");
     assert_eq!(rendered_html, on_disk_html, "rendered docs/scorecard.html differs from disk");
 
+    // Verify per-suite rows in docs/scorecard.html use empirical-only v_emp_mean (n_emp_v)
+    // for mixed empirical+verification suites (matching SCORECARD.md).
+    let suites = recorded["suites"].as_array().unwrap();
+    let mut checked_mixed = 0usize;
+    for s in suites {
+        if s["vv"].as_str() != Some(VV_VALIDATION) {
+            continue;
+        }
+        let vm = &s["validation_metrics"];
+        let Some(ve) = vm.get("v_emp_mean").and_then(|v| v.as_f64()) else { continue };
+        let Some(ne) = vm.get("n_emp_v").and_then(|v| v.as_u64()) else { continue };
+        let n_all = vm.get("n_v").and_then(|v| v.as_u64()).unwrap_or(0);
+        if ne > 0 && n_all != ne {
+            let sid = s["id"].as_str().unwrap();
+            let needle = format!(">{ve:.3} <span class=\"vn\">({ne})</span></td>");
+            assert!(
+                rendered_html.contains(&needle),
+                "expected docs/scorecard.html to report empirical-only {ve:.3} ({ne}) for mixed suite `{sid}`"
+            );
+            checked_mixed += 1;
+        }
+    }
+    assert!(checked_mixed > 0, "expected at least one mixed empirical+verification suite");
+
     let val = &live["summary"]["validation"];
     let by_sp = &val["by_split"];
     assert_eq!(

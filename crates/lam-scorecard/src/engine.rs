@@ -3144,7 +3144,7 @@ r#"<!DOCTYPE html>
   .st-ok { color: var(--ok-fg); font-weight: 600; }
   .st-bad { color: var(--bad-fg); font-weight: 600; }
   .st-mut { color: var(--mut); }
-  .scale-note { font-size: 14px; color: var(--ink-2); margin-top: 10px; }
+  .scale-note { font-size: 14px; color: var(--mut); margin-top: 10px; }
   .scale-note code { font-size: 12.5px; }
 </style>
 </head>
@@ -3190,7 +3190,7 @@ r##"    <nav class="toc-links" aria-label="Sections">
 <section class="band" id="empirical-grid">
   <div class="wrap">
     <h2>Empirical validation Mean V grid (physical experiments only)</h2>
-    <p>Each cell shows <code>Mean V (n)</code> against physical towing-tank, water-tunnel, and wind-tunnel experiments, split into held-out <strong>Blind EFD</strong> (frozen parameters, never tuned) vs. <strong>Calibration / Dev</strong>, and by measurement specificity from global forces (<code>L<sub>1</sub></code>) down to local wake velocity fields (<code>L<sub>5</sub></code>). See <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> for dataset provenance and <a href="validation.html">V&amp;V</a> for methodology.</p>
+    <p>Each cell shows <code>Mean V (n)</code> against physical towing-tank, water-tunnel, and wind-tunnel experiments, split into held-out <strong>Blind EFD</strong> (frozen parameters, never tuned) vs. <strong>Calibration / Dev</strong>, and by measurement specificity from global forces (<code>L<sub>1</sub></code>) down to local wake velocity fields (<code>L<sub>5</sub></code>); bound-only checks without a scalar reference (such as current <code>L<sub>3</sub></code> surface/wave checks) show <code>&mdash;</code> for <code>Mean V</code> while still counting in <strong>Gates met</strong>. See <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> for dataset provenance and <a href="validation.html">V&amp;V</a> for methodology.</p>
     <div class="table-wrap" style="margin-top: 14px;">
       <table>
         <thead>
@@ -3383,7 +3383,7 @@ r#"        </tbody>
         let vm_d = s.get("validation_metrics");
         let (vm_mean, vm_n) = if svv == VV_VALIDATION {
             let m = vm_d.and_then(|m| m.get("v_emp_mean").and_then(|v| v.as_f64()));
-            let n = vm_d.and_then(|m| m.get("n_v_emp").and_then(|v| v.as_u64()));
+            let n = vm_d.and_then(|m| m.get("n_emp_v").and_then(|v| v.as_u64()));
             match (m, n) {
                 (Some(mv), Some(nv)) => (Some(mv), nv),
                 _ => (
