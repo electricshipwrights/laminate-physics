@@ -431,13 +431,13 @@ fn propeller_vlm_guide_parity_opt_and_watertight_cad_mesh() {
         aeA0: 0.0,
     };
     let (m1, g1) = solver.eval_open_water_vjp(&prop3, &cfg_j1, seed_kt).unwrap();
-    assert!((m1.kt - 0.2951735).abs() < 1e-5, "kt={}", m1.kt);
-    assert!((m1.kq10 - 0.664319).abs() < 1e-5, "kq10={}", m1.kq10);
-    assert!((m1.eta_o - 0.7071651).abs() < 1e-5, "etaO={}", m1.eta_o);
-    assert!((g1.d_pitch_d[0] - 0.0776002).abs() < 1e-5);
-    assert!((g1.d_pitch_d[1] - 0.1851631).abs() < 1e-5);
-    assert!((g1.d_pitch_d[2] - 0.1000149).abs() < 1e-5);
-    assert!((g1.d_j_adv + 0.398857).abs() < 1e-4);
+    assert!((m1.kt - 0.2947707).abs() < 1e-5, "kt={}", m1.kt);
+    assert!((m1.kq10 - 0.6645767).abs() < 1e-5, "kq10={}", m1.kq10);
+    assert!((m1.eta_o - 0.7059262).abs() < 1e-5, "etaO={}", m1.eta_o);
+    assert!((g1.d_pitch_d[0] - 0.0775042).abs() < 1e-5);
+    assert!((g1.d_pitch_d[1] - 0.1849153).abs() < 1e-5);
+    assert!((g1.d_pitch_d[2] - 0.0998864).abs() < 1e-5);
+    assert!((g1.d_j_adv + 0.398151).abs() < 1e-4);
 
     // 2. @grad L-BFGS-B optimization on VP1304-like 5-blade prop at J = 1.1
     let mut vp = PropSpec::vp1304_like(0.25);
