@@ -7,17 +7,17 @@
 | Metric | Value |
 |---|---|
 | Current Laminate v2 Source Size | **`342` non-blank, non-comment SLOC** (`384` total lines: `les.lam` `56` SLOC / `71` lines + `les.lay` `286` SLOC / `313` lines, importing `stdlib.{core,vec,lbm,turbulence,stencil3d,sdf_brick,sdf_foil}`) |
-| Active Kernels (`9` entrypoints) | `5` uniform staircase kernels (`les1_d3q19_moments_eq`, `les2_vreman_wale_sgs`, `les3_hrr_d3q19_collide`, `les4_d3q19_les_step`, `les5_flow_diagnostics`) + `4` two-level SDF cut-cell + Spalding wall-model kernels (`les0_sdf_two_level_geom`, `les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`) |
+| Active Kernels (`5` entrypoints) | `2` uniform staircase kernels (`les4_d3q19_les_step`, `les5_flow_diagnostics`) + `3` two-level SDF cut-cell + Spalding wall-model kernels (`les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`) |
 | Memory Footprint per Step | `19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W (uniform `les4`), `0` local array spills |
-| Multi-Backend Verification (`lam_les/problems.json`) | **`9/9` entrypoints (`19/19` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
+| Multi-Backend Verification (`lam_les/problems.json`) | **`5/5` entrypoints PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
 | Superseded URANS Comparison Baseline | Historical `urans.{lam,lay}` referenced in the v1 TGV and tandem-wake tables below was retired and removed |
 
 ### Key Algorithmic & `float32`-Stability Innovations
-1. **Scale-Normalized Vreman (2004) & WALE (1999) Tensor Invariants (`@les2_vreman_wale_sgs`, `0` PDE Transport, `0` Wall Distance $d_w$)**:
+1. **Scale-Normalized Vreman (2004) & WALE (1999) Tensor Invariants (`0` PDE Transport, `0` Wall Distance $d_w$)**:
    In low-Mach LBM lattice units ($U_0 \approx 0.08$, $\lvert\nabla \mathbf{u}\rvert \sim 10^{-3}\text{–}10^{-5}$), raw WALE powers $(S_{ij}S_{ij})^{5/2} \sim 10^{-15}\text{–}10^{-25}$ underflow or collide with fixed denominator epsilons in IEEE `float32`. Factoring $\alpha_{ij} = \partial_i u_j = a_0 \hat{\alpha}_{ij}$ by $a_0 = \sqrt{\alpha_{ij}\alpha_{ij} + 10^{-24}}$ renders all tensor invariants strictly dimensionless and $\mathcal{O}(1)$ ($\hat{B}_\beta, \hat{S}_2, \hat{D}_4 \in [0, 1]$) using only `sqrt` (`0` transcendental `pow` calls):
    $$\nu_{\text{sgs}} = a_0 \left( c_{\text{vreman}} \sqrt{\hat{B}_\beta} + c_{\text{wale}} \frac{\hat{D}_4 \sqrt{\hat{D}_4}}{\hat{S}_2^2 \sqrt{\hat{S}_2} + \hat{D}_4 \sqrt{\sqrt{\hat{D}_4}} + 10^{-12}} \right)$$
-   Both invariants vanish **identically** ($\nu_{\text{sgs}} = 0.0$) in pure 2D planar laminar shear ($\partial_y u_x = \dot{\gamma}$, verified in `@les2` test #2) without requiring any analytical wall-distance array $d_w$ (`geom_grid` shrinks by `50%` from `(bc, dw)` in `urans.lam` to scalar `bc`).
-2. **Jacob–Malaspinas–Sagaut (2018) Hybrid Regularized Hermite `D3Q19` Collision (`@les3_hrr_d3q19_collide`)**:
+   Both invariants vanish **identically** ($\nu_{\text{sgs}} = 0.0$) in pure 2D planar laminar shear ($\partial_y u_x = \dot{\gamma}$) without requiring any analytical wall-distance array $d_w$ (`geom_grid` shrinks by `50%` from `(bc, dw)` in `urans.lam` to scalar `bc`).
+2. **Jacob–Malaspinas–Sagaut (2018) Hybrid Regularized Hermite `D3Q19` Collision (`les4_d3q19_les_step` / `les4_sdf_d3q19_les_step`)**:
    Reuses the already-loaded 6-neighbor central-difference velocity gradient $\alpha_{ij}$ (`0` extra memory loads) to blend projected second-order non-equilibrium LBM stress $\Pi_{\alpha\beta}^{\text{neq,LBM}}$ with Chapman–Enskog strain stress $\Pi_{\alpha\beta}^{\text{FD}} = -\rho(\tfrac{1}{6} + \nu_0 + \nu_{\text{sgs}})(\alpha_{\alpha\beta} + \alpha_{\beta\alpha})$ via $\sigma_{\text{hrr}} = 0.98$, suppressing high-$Re$ ($Re = 10^5\text{–}10^6$) acoustic checkerboard dispersion without damping resolved vortices.
 
 ---

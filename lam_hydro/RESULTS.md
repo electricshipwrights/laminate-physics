@@ -22,13 +22,11 @@
 
 Replaces fixed-station 2D polygon slicing with exact 3D Divergence Theorem submerged-volume/moment integration and 2D Green's Theorem waterplane cut-edge integration over any closed, outward-oriented triangle mesh (`Buf[MeshTri[F64], NT]`, sharing `stdlib/mesh.lay`). Arbitrary hull topologies — monohulls, catamarans, trimarans, SWATHs, bulbous bows, stepped hulls, and moonpools — are handled identically with zero station-polygon truncation error.
 
-- **Active Kernels (`6` entrypoints, `14` test cases in `lam_hydro/problems.json`)**:
-  1. `hydro_mesh_widen_f32`: GPU adapter widening `MeshTri[F32]` (from `lam_cad/cad_import.lamp` or `hull_cad`) to `MeshTri[F64]`.
-  2. `@grad hydro_mesh_eval`: Fixed-pose `MeshHydroResult` (`vol`, `cb`, `swet`, `awp`, `cf`, `bmT`, `bmL`, `volTotal`); exact `@grad` wrt triangle vertices and `RigidPose[F64]` (`-d(vol)/d(cg.z) == awp`).
-  3. `@grad hydro_mesh_eq_1dof`: 1-DOF vertical heave equilibrium (`vol == targetVol`) via `Solver.converge` + IFT `@grad`.
-  4. `@grad hydro_mesh_eq_2dof`: Coupled 2-DOF heave + trim equilibrium (`vol == targetVol`, `vol*(cb.x - cg.x) == mYExtVol`) returning `MeshEqResult` (`pose`, `gz`, `swet`, `bmT`, `bmL`).
-  5. `hydro_mesh_gz_curve`: Parallel free-trim 2-DOF equilibrium sweep across arbitrary `H` heel angles (`Buf[MeshGzPoint, H]`).
-  6. `hydro_mesh_stability`: Parallel free-trim `GZ(phi)` sweep reduced to `MeshStabilitySummary` (`trim0`, `maxGz`, `phiMaxGz`, `avs`, `dynArea`, `gmT0`).
+- **Active Kernels (`4` entrypoints, `11` test cases in `lam_hydro/problems.json`)**:
+  1. `@grad hydro_mesh_eval`: Fixed-pose `MeshHydroResult` (`vol`, `cb`, `swet`, `awp`, `cf`, `bmT`, `bmL`, `volTotal`); exact `@grad` wrt triangle vertices and `RigidPose[F64]` (`-d(vol)/d(cg.z) == awp`).
+  2. `@grad hydro_mesh_eq_1dof`: 1-DOF vertical heave equilibrium (`vol == targetVol`) via `Solver.converge` + IFT `@grad`.
+  3. `@grad hydro_mesh_eq_2dof`: Coupled 2-DOF heave + trim equilibrium (`vol == targetVol`, `vol*(cb.x - cg.x) == mYExtVol`) returning `MeshEqResult` (`pose`, `gz`, `swet`, `bmT`, `bmL`).
+  4. `hydro_mesh_gz_curve`: Parallel free-trim 2-DOF equilibrium sweep across arbitrary `H` heel angles (`Buf[MeshGzPoint, H]`).
 - **Enclosed-Volume Safety**: Every equilibrium and stability kernel verifies `volTotal > 0` and `0 < targetVol < volTotal`, flagging out-of-range targets or inverted/open meshes via non-zero `faultBits`.
 
 ### Verified Accuracy (M1 Analytic, Literature Hull Tables & Cross-Code Benchmarks)

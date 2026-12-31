@@ -733,7 +733,7 @@ fn interp_dns(series: &[Value], t_star: f64, key: &str) -> Result<f64, String> {
     get(series.len() - 1, key)
 }
 
-fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
+fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
     let l_ref = (n as f64) / (2.0 * PI);
     let nu0 = (U0_LBM * l_ref) / RE_TGV;
     let omega0 = 1.0 / (0.5 + 3.0 * nu0);
@@ -803,10 +803,10 @@ fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
                 let (yz_pp, yz_mm) = ep(w_ed, uy + uz, 0.125 * (byz + 2.0 * pyz));
                 let (yz_pm, yz_mp) = ep(w_ed, uy - uz, 0.125 * (byz - 2.0 * pyz));
 
-                cells.push(lg::Tuple2_9 {
-                    _1: lg::Tuple2 {
+                cells.push(lg::Tuple2 {
+                    _1: lg::Tuple2_2 {
                         _1: f0,
-                        _2: lg::Tuple2_2 {
+                        _2: lg::Tuple2_3 {
                             _1: lg::LbmAxis3 {
                                 x: lg::Complex { re: fxp, im: fxm },
                                 y: lg::Complex { re: fyp, im: fym },
@@ -828,7 +828,7 @@ fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
                             },
                         },
                     },
-                    _2: lg::Tuple2_10 {
+                    _2: lg::Tuple2_4 {
                         _1: lg::Vec3 {
                             x: ux as f32,
                             y: uy as f32,
@@ -843,7 +843,7 @@ fn build_tgv_ce_init(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
     (cells, nu0, l_ref)
 }
 
-fn analyze_les_tgv(cells: &[lg::Tuple2_9], n: usize, l_ref: f64) -> (f64, f64) {
+fn analyze_les_tgv(cells: &[lg::Tuple2], n: usize, l_ref: f64) -> (f64, f64) {
     let n3 = n * n * n;
     let mut ux = vec![0.0_f64; n3];
     let mut uy = vec![0.0_f64; n3];

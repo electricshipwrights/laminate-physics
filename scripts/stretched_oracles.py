@@ -1061,62 +1061,6 @@ def _cross3_py(a, b):
     )
 
 
-def _if_sdf_stretched_open_pgrad_axis_py(p_c, rho_c, gz_c, cm, op_m, d_m, cp, op_p, d_p, d_c):
-    has_m = op_m > 0.0
-    has_p = op_p > 0.0
-    dist_m = max(cut_face_dist(d_m, d_c), 1.0e-12)
-    dist_p = max(cut_face_dist(d_c, d_p), 1.0e-12)
-    dp_p = 0.0
-    if has_p:
-        rho_p = rho_of(cp[0])
-        gz_f = cut_face_interp(gz_c, cp[2], d_c, d_p)
-        dp_p = (2.0 / (rho_c + rho_p)) * ((cp[9] - p_c) - gz_f * (rho_p - rho_c)) / dist_p
-    dp_m = 0.0
-    if has_m:
-        rho_m = rho_of(cm[0])
-        gz_f = cut_face_interp(cm[2], gz_c, d_m, d_c)
-        dp_m = (2.0 / (rho_c + rho_m)) * ((p_c - cm[9]) - gz_f * (rho_c - rho_m)) / dist_m
-    if has_m and has_p:
-        return (dp_m * dist_p + dp_p * dist_m) / (dist_m + dist_p)
-    if has_p:
-        return dp_p
-    if has_m:
-        return dp_m
-    return 0.0
-
-
-def _if_sdf_stretched_spalding_apg_probe_py(sc, scm1, scp1, phi_c, probe, n_hat, d_area, d_norm, rho_c, nu_mol, apg_scale, helpers):
-    if apg_scale <= 0.0:
-        return helpers["if_sdf_spalding_from_probe_py"](phi_c, probe, n_hat, d_area, d_norm, nu_mol)
-    if d_area <= 0.0:
-        return 0.0, 0.0, [0.0, 0.0, 0.0]
-    u_ref, has_nb = probe
-    y_ref = (phi_c + d_norm) if has_nb else max(phi_c, 1.0e-4 * d_norm)
-    vn = u_ref[0] * n_hat[0] + u_ref[1] * n_hat[1] + u_ref[2] * n_hat[2]
-    u_tan_vec = [u_ref[j] - vn * n_hat[j] for j in range(3)]
-    u_tan_mag = math.sqrt(u_tan_vec[0] ** 2 + u_tan_vec[1] ** 2 + u_tan_vec[2] ** 2)
-    if u_tan_mag <= 1.0e-6:
-        return 0.0, 0.0, [0.0, 0.0, 0.0]
-    t_hat = [v / u_tan_mag for v in u_tan_vec]
-    c, d_c = sc
-    p_c = c[9]
-    gz_c = c[2]
-    sdf_open_bin = helpers["sdf_face_open_bin_py"]
-    gp = [
-        _if_sdf_stretched_open_pgrad_axis_py(
-            p_c, rho_c, gz_c,
-            scm1[ax][0], sdf_open_bin(scm1[ax][0], scm1[ax][0][12 + ax]), scm1[ax][1][ax],
-            scp1[ax][0], sdf_open_bin(scp1[ax][0], c[12 + ax]), scp1[ax][1][ax],
-            d_c[ax],
-        )
-        for ax in range(3)
-    ]
-    alpha_p = apg_scale * (gp[0] * t_hat[0] + gp[1] * t_hat[1] + gp[2] * t_hat[2])
-    import apg_wall_oracle as awo
-    (u_tau, nu_tw), _ = awo.spalding_apg_wall_law_py(u_tan_mag, y_ref, nu_mol, alpha_p, tol=1.0e-6)
-    return u_tau, nu_tw, t_hat
-
-
 def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers, gt_in=None, tu_inf=0.0, shear_only=False, apg_scale=0.0):
     _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]

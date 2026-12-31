@@ -762,66 +762,6 @@ def generate_problems():
 
     problems = [
         {
-            "id": "les1_d3q19_moments_eq",
-            "title": "D3Q19 Macroscopic Moments & 2nd-Order Hermite Equilibrium",
-            "effect": "cell19 -- ((rho, (ux, (uy, uz))), eq_cell19)",
-            "description": "Computes density rho, 3D velocity u, and 2nd-order D3Q19 equilibrium populations.",
-            "max_dispatches": 1,
-            "max_w_dyn": 155.0,
-            "tests": [
-                {"in": [j_cell19(*c_a)], "out": jpair(jpair(rho_a, j_v3(u_a)), j_cell19(*eq_a))},
-                {"in": [j_cell19(*c_b)], "out": jpair(jpair(rho_b, j_v3(u_b)), j_cell19(*eq_b))},
-            ],
-        },
-        {
-            "id": "les2_vreman_wale_sgs",
-            "title": "Scale-Normalized Vreman (2004) & WALE (1999) Subgrid-Scale Eddy Viscosity",
-            "effect": "grad_u3x3 sgs_weights -- ((nu_vreman_unit, nu_wale_unit), nu_sgs)",
-            "description": "Evaluates float32-safe scale-normalized Vreman and WALE tensor invariants from the 3x3 velocity-gradient tensor, vanishing identically in pure laminar planar shear.",
-            "max_dispatches": 1,
-            "max_w_dyn": 265.0,
-            "tests": [
-                {
-                    "in": [j_m3(grad_turb), jpair(0.07225, 0.0)],
-                    "out": jpair(jpair(sgs_t1[0][0], sgs_t1[0][1]), sgs_t1[1]),
-                },
-                {
-                    "in": [j_m3(grad_shear), jpair(0.07225, 0.105625)],
-                    "out": jpair(jpair(sgs_t2[0][0], sgs_t2[0][1]), sgs_t2[1]),
-                },
-                {
-                    "in": [j_m3(grad_turb), jpair(0.0, 0.105625)],
-                    "out": jpair(jpair(sgs_t3[0][0], sgs_t3[0][1]), sgs_t3[1]),
-                },
-                {
-                    "in": [j_m3(grad_zero), jpair(0.07225, 0.105625)],
-                    "out": jpair(jpair(sgs_t4[0][0], sgs_t4[0][1]), sgs_t4[1]),
-                },
-            ],
-        },
-        {
-            "id": "les3_hrr_d3q19_collide",
-            "title": "Hybrid Regularized Hermite D3Q19 Collision With Algebraic SGS Closure",
-            "effect": "cell19 grad_u3x3 col_cfg -- ((omega_eff, nu_sgs), collided_cell19)",
-            "description": "Blends projected D3Q19 non-equilibrium stress Pi_neq with Chapman-Enskog central-difference strain stress via sigma_hrr and collides with Vreman/WALE effective relaxation rate.",
-            "max_dispatches": 1,
-            "max_w_dyn": 455.0,
-            "tests": [
-                {
-                    "in": [j_cell19(*c_a), j_m3(grad_turb), j_col_cfg(col_cfg_1)],
-                    "out": jpair(jpair(col_out_1[0][0], col_out_1[0][1]), j_cell19(*col_out_1[1])),
-                },
-                {
-                    "in": [j_cell19(*c_a), j_m3(grad_turb), j_col_cfg(col_cfg_2)],
-                    "out": jpair(jpair(col_out_2[0][0], col_out_2[0][1]), j_cell19(*col_out_2[1])),
-                },
-                {
-                    "in": [j_cell19(*c_b), j_m3(grad_turb), j_col_cfg(col_cfg_3)],
-                    "out": jpair(jpair(col_out_3[0][0], col_out_3[0][1]), j_cell19(*col_out_3[1])),
-                },
-            ],
-        },
-        {
             "id": "les4_d3q19_les_step",
             "title": "Fused 3D GPU D3Q19 + Vreman/WALE LES Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
@@ -872,35 +812,10 @@ def generate_problems():
             ],
         },
         {
-            "id": "les0_sdf_two_level_geom",
-            "title": "Two-Level SDFBrick Rasterization & Wall-Shell Tagging for Curved-Wall LES",
-            "effect": "pool slots coarse brick_dims brick_geom pose dims grid_origin dx_phys sponge_mask -- geom_grid",
-            "description": "Samples a format-v2 two-level sparse-fine + coarse SDF brick into lattice-unit (bc, phiLat) cells with wall-adjacent shell tagging.",
-            "max_dispatches": 3,
-            "max_w_dyn": 526.0,
-            "tests": [
-                {
-                    "in": [
-                        [float(x) for x in bk["pool_f64"]],
-                        [jint(int(s)) for s in bk["slots"]],
-                        [float(x) for x in bk["coarse_f64"]],
-                        pack_two_level_dims(bk),
-                        pack_two_level_geom(bk),
-                        pack_pose(*pose),
-                        jtuple([jint(d) for d in sdf_dims]),
-                        j_v3(sdf_origin),
-                        sdf_dx,
-                        [jint(s) for s in sponge_96],
-                    ],
-                    "out": [jpair(jint(b), float(p)) for b, p in geom_brick],
-                },
-            ],
-        },
-        {
             "id": "les0_sdf_two_level_craft_geom",
             "title": "Hybrid Two-Level SDFBrick + 4x Analytic H105 Foil Geometry Builder for LES",
             "effect": "pool slots coarse brick_dims brick_geom pose foils dims grid_origin dx_phys sponge_mask -- geom_grid",
-            "description": "Composes a two-level SDF brick hull with up to 4 analytic 3D H105 hydrofoils/struts via CSG into lattice-unit (bc, phiLat) cells.",
+            "description": "Composes a two-level SDF brick hull with up to 4 analytic 3D H105 hydrofoils/struts via CSG (or brick-only with 4 inactive foils) into lattice-unit (bc, phiLat) cells.",
             "max_dispatches": 3,
             "max_w_dyn": 4400.0,
             "tests": [
@@ -919,6 +834,22 @@ def generate_problems():
                         [jint(s) for s in sponge_96],
                     ],
                     "out": [jpair(jint(b), float(p)) for b, p in geom_craft],
+                },
+                {
+                    "in": [
+                        [float(x) for x in bk["pool_f64"]],
+                        [jint(int(s)) for s in bk["slots"]],
+                        [float(x) for x in bk["coarse_f64"]],
+                        pack_two_level_dims(bk),
+                        pack_two_level_geom(bk),
+                        pack_pose(*pose),
+                        [pack_foil3d(foils4[-1]) for _ in range(4)],
+                        jtuple([jint(d) for d in sdf_dims]),
+                        j_v3(sdf_origin),
+                        sdf_dx,
+                        [jint(s) for s in sponge_96],
+                    ],
+                    "out": [jpair(jint(b), float(p)) for b, p in geom_brick],
                 },
             ],
         },

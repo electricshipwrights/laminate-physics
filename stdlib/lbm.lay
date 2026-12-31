@@ -139,27 +139,6 @@ def lbmBuildSdfGeomFromPhi[N](
   }.toBuf
 }
 
-// Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` directly into `Buf[LbmSdfGeomCell, N]`.
-def lbmSdfTwoLevelGeom[N, P, S, C](
-  pool:       Buf[F32, P],
-  slots:      Buf[I32, S],
-  coarse:     Buf[F32, C],
-  brickDims:  SdfTwoLevelDims,
-  brickGeom:  SdfTwoLevelGeom[F32],
-  pose:       SdfPose[F32],
-  dims:       (I32, I32, I32),
-  gridOrigin: Vec3[F32],
-  dxPhys:     F32,
-  spongeMask: Buf[I32, N],
-): Buf[LbmSdfGeomCell, N] = {
-  val invDx = 1.0 / dxPhys
-  val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
-  val phiLatBuf = sampleTwoLevelPhiView(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-    .map { phi => phi * invDx }
-    .toBuf
-  lbmBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
-}
-
 // Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `Buf[LbmSdfGeomCell, N]`.
 def lbmSdfTwoLevelCraftGeom[N, P, S, C](
   pool:       Buf[F32, P],

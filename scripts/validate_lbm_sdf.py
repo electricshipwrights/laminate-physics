@@ -15,7 +15,7 @@ Runs three live Apple Silicon Metal GPU experiments comparing binary staircase b
      25-step C99/Metal parity, and Metal GPU MLUPS between binary staircase and Bouzidi SDF walls
      for both Vreman-LES and SA-URANS.
   3. Real baked format-v2 two-level hull `SDFBrick` (`validation/bricks/wigley_kajitani`):
-     Rasterized on GPU via `les0_sdf_two_level_geom` / `u0_sdf_two_level_geom` on 112x32x32 cells,
+     Rasterized on GPU via `les0_sdf_two_level_craft_geom` on 112x32x32 cells,
      verifying rest zero-force, y-symmetry, drag stability, and Metal GPU throughput.
 """
 from __future__ import annotations
@@ -268,7 +268,7 @@ def main():
         ("les4_vox", LES_CORPUS, "les4_d3q19_les_step", True),
         ("les4_sdf", LES_CORPUS, "les4_sdf_d3q19_les_step", True),
         ("les5_sdf", LES_CORPUS, "les5_sdf_diagnostics", False),
-        ("les0_brick", LES_CORPUS, "les0_sdf_two_level_geom", False),
+        ("les0_brick", LES_CORPUS, "les0_sdf_two_level_craft_geom", False),
         ("les0_craft", LES_CORPUS, "les0_sdf_two_level_craft_geom", False),
     ]
     print("Compiling C99 & Metal kernels...")
@@ -515,7 +515,7 @@ def main():
 
     wp, ws, wc = len(wig["pool_f32"]), len(wig["slots"]), len(wig["coarse_f32"])
     compile_kernel(
-        lam_bin, LES_CORPUS, "les0_sdf_two_level_geom", dirs["les0_brick"],
+        lam_bin, LES_CORPUS, "les0_sdf_two_level_craft_geom", dirs["les0_brick"],
         dims=f"N={n_w},P={wp},S={ws},C={wc}", build_sim=False,
     )
     wig_in = np.concatenate([
@@ -525,6 +525,7 @@ def main():
         np.array(pack_two_level_dims_f32(wig), dtype=np.float32),
         np.array(pack_two_level_geom_f32(wig), dtype=np.float32),
         np.array(pack_pose_f32(*pose_w), dtype=np.float32),
+        np.array([x for _ in range(4) for x in pack_foil3d_f32(inactive_f)], dtype=np.float32),
         np.array([wx, wy, wz, *origin_w, dx_w], dtype=np.float32),
         sponge_w.reshape(-1),
     ])

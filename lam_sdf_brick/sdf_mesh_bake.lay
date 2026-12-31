@@ -7,11 +7,9 @@
 //                                  `Solver.evolve` in 32-triangle tiles) + exact Van Oosterom–Strackee
 //                                  solid-angle generalized winding number via 1 tiled `reduce2d`
 //                                  (`winding > 2*pi` => strictly inside; zero ray-edge degeneracies).
-//   2. `sdf_mesh_union_f32`      : Exact CSG union `min(phiA, phiB)` across multiple interpenetrating
-//                                  closed solids (eliminates even-odd ray-parity overlap artifacts).
-//   3. `sdf_brick_pad_linear_f32`: Exact 3-axis symmetric `padLinear3D` (`(nx,ny,nz) -> (nx+2,ny+2,nz+2)`
+//   2. `sdf_brick_pad_linear_f32`: Exact 3-axis symmetric `padLinear3D` (`(nx,ny,nz) -> (nx+2,ny+2,nz+2)`
 //                                  supporting both symmetric `symAxis in {0,1,2}` and asymmetric `-1`).
-//   4. `sdf_brick_pack_pool_f32` : Parallel format-v2 sparse `B+2` padded block pool packer for
+//   3. `sdf_brick_pack_pool_f32` : Parallel format-v2 sparse `B+2` padded block pool packer for
 //                                  `lam_sdf_brick/sdf_raymarch.lay` and `stdlib/sdf_brick.lay`.
 package geom.sdf_mesh_bake
 
@@ -226,18 +224,7 @@ kernel def sdf_mesh_eval_f32[NP, NT, NC](
 }
 
 // ============================================================================
-// 2. Exact CSG Union Across Closed Solids (`sdf_mesh_union_f32`)
-// ============================================================================
-
-kernel def sdf_mesh_union_f32[NP](
-  phiA: Buf[F32, NP],
-  phiB: Buf[F32, NP],
-): Buf[F32, NP] = {
-  phiA.view.zip(phiB.view).map { (a, b) => a.min(b) }.toBuf
-}
-
-// ============================================================================
-// 3. Exact 3-Axis Symmetric `padLinear3D` (`sdf_brick_pad_linear_f32`)
+// 2. Exact 3-Axis Symmetric `padLinear3D` (`sdf_brick_pad_linear_f32`)
 // ============================================================================
 
 // Evaluates 1D linear-extrapolated / mirror-ghost index along an axis of length `n`:

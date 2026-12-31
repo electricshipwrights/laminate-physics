@@ -176,10 +176,10 @@ def main():
                 encode_pose(cg, as_f32),
             ]
 
-            # 1. hw_fs_waterplane_fill
+            # 1. hw_fs_waterplane_fill (f32 only; f64 retired in Wave G2)
             wp_dims = dict(NX=Nx, NY=Ny, NF=NF, P=len(b_pool), S=len(b_slots), C=len(b_coarse))
             wp_out, _, _, _ = rk4_runner.run(
-                f"hw_fs_waterplane_fill_{dtype}",
+                "hw_fs_waterplane_fill_f32",
                 [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta],
                 wp_dims,
             )
@@ -193,23 +193,23 @@ def main():
             print(f"  [{dtype}] waterplane_fill layers: S={n_s}, E1={n_e1}, E2={n_e2}, E3={n_e3}, W={n_w}")
             assert n_s > 0 and n_e1 > 0 and n_e2 > 0 and n_e3 > 0 and n_w > 0, "Expected all TOP_S/E1/E2/E3/W classes"
 
-            prob_wp = {
-                "id": f"hw_fs_waterplane_fill_{dtype}",
-                "tol": 2e-5 if as_f32 else 1e-9,
-                "tests": [{
-                    "in": [
-                        encode_float_buf(eta_raw, as_f32),
-                        encode_float_buf(phiS_raw, as_f32),
-                        encode_float_buf(x, as_f32),
-                        encode_float_buf(y, as_f32),
-                        j_dims2,
-                    ] + j_brick_args,
-                    "out": [encode_waterplane_node(wp[i], as_f32) for i in range(NF)],
-                }],
-            }
             if as_f32:
-                prob_wp["g3_budget"] = "F32 2D SDF classify + 3-layer normal-weighted extend + 16 RB-GS Laplace fill sweeps"
-            problems.append(prob_wp)
+                prob_wp = {
+                    "id": "hw_fs_waterplane_fill_f32",
+                    "tol": 2e-5,
+                    "tests": [{
+                        "in": [
+                            encode_float_buf(eta_raw, as_f32),
+                            encode_float_buf(phiS_raw, as_f32),
+                            encode_float_buf(x, as_f32),
+                            encode_float_buf(y, as_f32),
+                            j_dims2,
+                        ] + j_brick_args,
+                        "out": [encode_waterplane_node(wp[i], as_f32) for i in range(NF)],
+                    }],
+                    "g3_budget": "F32 2D SDF classify + 3-layer normal-weighted extend + 16 RB-GS Laplace fill sweeps",
+                }
+                problems.append(prob_wp)
 
             # Assemble cut-cell operator on the filled eta (matches RK4 stage)
             eta_filled = wp[:, 0].reshape(Nx, Ny).astype(np.float64)
@@ -390,7 +390,6 @@ def main():
         "hw1_cutcell_rhs_f32": (2, 26.06),
         "hw_fs_rhs_f32": (5, 289.16),
         "hw1_cutcell_forces_f32": (3, 82.07),
-        "hw_fs_waterplane_fill_f64": (43, 2704.31),
         "hw_fs_rhs_f64": (5, 958.75),
     }
     for prob in problems:

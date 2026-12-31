@@ -735,21 +735,6 @@ def main():
                 "g3_budget": f"{dtype.upper()} clipped-surface 3-pt Gauss hydrostatics + WLS Bernoulli + unsteady/steady psi0 + separated/ventilated transom BC",
             })
 
-            # 7. hw_surf_modal_wrench (trilinear)
-            mw_out, _, _, _ = runner.run(
-                f"hw_surf_modal_wrench_{dtype}",
-                [wet.ravel(), psiJ.ravel(), cut_data.ravel(), eta.ravel(), x, y, sig,
-                 h_depth, RHO, xG, np.array([Nx, Ny, Nz])],
-                dict(NT2=NT2, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
-            )
-            add_prob(
-                f"hw_surf_modal_wrench_{dtype}", 5e-4 if as_f32 else 1e-10,
-                [j_wet, j_psiJ, j_cut, j_eta, j_x, j_y, j_sig,
-                 jflt(h_depth, as_f32), jflt(RHO, as_f32), jvec3(xG, as_f32), j_dims3],
-                encode_wrench(mw_out, as_f32),
-                f"{dtype.upper()} clipped-surface trilinear modal added-mass wrench",
-            )
-
             # 8. hw_surf_modal_wls_queries
             mq_out, _, _, _ = runner.run(
                 f"hw_surf_modal_wls_queries_{dtype}",
@@ -899,7 +884,6 @@ def main():
         "hw_cutcell_wls_queries_f32": (2, 39.97),
         "hw_wls_eval_f32": (2, 97109.74),
         "hw_surf_forces_f32": (4, 12.15),
-        "hw_surf_modal_wrench_f32": (4, 19.20),
         "hw_surf_modal_wls_queries_f32": (2, 14.95),
         "hw_surf_modal_wrench_wls_f32": (3, 51.02),
         "hw_surf_psi0_wls_queries_f32": (2, 35.65),

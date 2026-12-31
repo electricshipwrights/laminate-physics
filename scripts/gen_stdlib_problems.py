@@ -2358,33 +2358,6 @@ def main():
             "out": jpair(zp, jpair(jpair(fs[0], fs[1]), j_v3(v_orb))),
         })
 
-    # --- std36_apg_wall_law (@grad) ---
-    import apg_wall_oracle as awo
-
-    # Scaled with nu_mol >= 1e-4 (preserving the exact dimensionless y+ and p+ = nu*alphaP/uTau^3
-    # regimes) so G4 central-FD step h = 1e-7 has (h/nu_mol)^2 <= 1e-6 truncation error.
-    # Covers exact ZPG (`alphaP == 0.0` — smooth C-infinity @grad right through zero!),
-    # moderate APG, strong FPG, viscous-sublayer Couette-Poiseuille, and strict Stratford separation.
-    std36_cases = [
-        # Exact ZPG (`alphaP == 0.0`, smooth non-zero @grad d(uTau)/d(alphaP) < 0!)
-        (1.8, 0.20, 1.0e-4, 0.0),
-        # Moderate APG in log layer (reduces uTau vs ZPG)
-        (1.8, 0.20, 1.0e-4, 0.025),
-        # Favorable PG in log layer (increases uTau vs ZPG)
-        (1.8, 0.20, 1.0e-4, -0.020),
-        # Viscous-sublayer Couette-Poiseuille APG (y+ ~ 2.5)
-        (0.08, 0.004, 2.0e-4, 0.50),
-        # Strictly separated Stratford branch (`uTan < uSep`: uTau == 0, smooth bounded nuT > 0)
-        (0.40, 0.20, 1.0e-4, 0.50),
-    ]
-    std36_tests = []
-    for u_t, y_w, nu_m, ap in std36_cases:
-        (ut, nut), (yp, up) = awo.spalding_apg_wall_law_py(u_t, y_w, nu_m, ap, tol=1.0e-11)
-        std36_tests.append({
-            "in": [jpair(jpair(u_t, y_w), jpair(nu_m, ap))],
-            "out": jpair(jpair(ut, nut), jpair(yp, up)),
-        })
-
     # 39. std39_vreman_aniso (@grad): Lagrange-identity scale-normalized Vreman (2004) Eq. (6)
     std39_cases = [
         ([[0.0, 2.5, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], (0.04, 0.02, 0.01), 0.036),  # pure shear -> ~0
@@ -2535,7 +2508,6 @@ def main():
         {"id": "std33_hydro_shared", "max_dispatches": 1, "max_w_dyn": 2500.0, "tests": std33_tests},
         {"id": "std34_sdf_thin_helpers", "max_dispatches": 1, "max_w_dyn": 300.0, "tests": std34_tests},
         {"id": "std35_stokes2_wheeler", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std35_tests},
-        {"id": "std36_apg_wall_law", "max_dispatches": 1, "max_w_dyn": 18000.0, "tests": std36_tests},
         {"id": "std39_vreman_aniso", "max_dispatches": 1, "max_w_dyn": 1050.0, "tests": std39_tests},
         {"id": "std40_vertical_eddy_damping", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std40_tests},
         {"id": "std41_spalding_slip_frac", "max_dispatches": 1, "max_w_dyn": 1550.0, "tests": std41_tests},

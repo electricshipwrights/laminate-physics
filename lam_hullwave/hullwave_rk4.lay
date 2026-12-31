@@ -573,22 +573,6 @@ kernel def hw_fs_waterplane_fill_f32[NX, NY, NF, P, S, C](
   hwFsWaterplaneFillCore[F32, NX, NY, NF, P, S, C](etaIn, phiSIn, x, y, dims2, pool, slots, coarse, brickDims, brickGeom, pose)
 }
 
-kernel def hw_fs_waterplane_fill_f64[NX, NY, NF, P, S, C](
-  etaIn:     Buf[F64, NF],
-  phiSIn:    Buf[F64, NF],
-  x:         Buf[F64, NX],
-  y:         Buf[F64, NY],
-  dims2:     (I32, I32),
-  pool:      Buf[F64, P],
-  slots:     Buf[I32, S],
-  coarse:    Buf[F64, C],
-  brickDims: SdfTwoLevelDims,
-  brickGeom: SdfTwoLevelGeom[F64],
-  pose:      SdfPose[F64],
-): Buf[HwWaterplaneNode[F64], NF] = {
-  hwFsWaterplaneFillCore[F64, NX, NY, NF, P, S, C](etaIn, phiSIn, x, y, dims2, pool, slots, coarse, brickDims, brickGeom, pose)
-}
-
 kernel def hw1_cutcell_rhs_f32[N, NF](
   cutData:  Buf[HwCutCellData[F32], N],
   phiD:     Buf[F32, NF],

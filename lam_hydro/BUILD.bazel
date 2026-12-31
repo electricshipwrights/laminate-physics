@@ -37,7 +37,6 @@ lam_corpus(
         "hydro_mesh_eq_1dof",
         "hydro_mesh_eq_2dof",
         "hydro_mesh_gz_curve",
-        "hydro_mesh_stability",
     ]
 ]
 
