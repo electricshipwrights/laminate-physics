@@ -2565,12 +2565,7 @@ fn run_hydro(backend: BackendArg, json_mode: bool, cmd: HydroCmd) -> Result<(), 
                     n_heels,
                 },
             )?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": summary,
@@ -3356,12 +3351,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 &waves,
                 &cpl_cfg,
             )?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 if out.is_some() || csv.is_some() {
                     return emit_json(&json!({
@@ -3595,12 +3585,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     },
                 },
             )?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": summary,
@@ -3966,12 +3951,7 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
                 ..FoilFlowConfig::default()
             };
             let table = solver.sweep_multifoil_polar(&sys, &flow, alpha_min, alpha_max, n_alphas)?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": table.summary,
@@ -4055,12 +4035,7 @@ fn run_prop(backend: BackendArg, json_mode: bool, cmd: PropCmd) -> Result<(), St
                     },
                 },
             )?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": summary,
@@ -4199,12 +4174,7 @@ fn run_self_prop(backend: BackendArg, json_mode: bool, cmd: SelfPropCmd) -> Resu
                 PropQuadraticCurve::wageningen_b4_70(diam, rho)
             };
             let (summary, points, table) = solver.solve_operating_points(&speeds, curve)?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": summary,
@@ -4220,6 +4190,52 @@ fn run_self_prop(backend: BackendArg, json_mode: bool, cmd: SelfPropCmd) -> Resu
                 Ok(())
             }
         }
+    }
+}
+
+fn save_table_files(
+    table: &TableArtifact,
+    out: Option<&Path>,
+    csv: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(p) = out {
+        table.save_json(p)?;
+    }
+    if let Some(p) = csv {
+        table.save_csv(p)?;
+    }
+    Ok(())
+}
+
+fn make_video_cfg(
+    fps: u32,
+    apng: Option<PathBuf>,
+    mp4: Option<PathBuf>,
+    storyboard: Option<PathBuf>,
+    frames_dir: Option<PathBuf>,
+) -> VideoOutputConfig {
+    VideoOutputConfig {
+        fps,
+        apng,
+        mp4,
+        storyboard,
+        frames_dir,
+        ..VideoOutputConfig::default()
+    }
+}
+
+fn print_video_and_snapshots(
+    video_summary: Option<&lam_render::VideoSequenceSummary>,
+    snap_summary: Option<&sequence::SnapshotDirSummary>,
+) {
+    if let Some(vs) = video_summary {
+        println!(
+            "  Video: {} frames ({}x{} @ {} fps) apng={:?} mp4={:?} storyboard={:?}",
+            vs.frame_count, vs.width, vs.height, vs.fps, vs.apng, vs.mp4, vs.storyboard
+        );
+    }
+    if let Some(ss) = snap_summary {
+        println!("  Snapshots: {} frames -> {}", ss.frame_count, ss.manifest);
     }
 }
 
@@ -4340,12 +4356,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     omega_moor,
                 },
             )?;
-            if let Some(p) = &out {
-                table.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                table.save_csv(p)?;
-            }
+            save_table_files(&table, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({
                     "summary": summary,
@@ -4706,14 +4717,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             cfg.free_heave_pitch_auto = free_hp_auto;
             cfg.use_pcg = pcg;
 
-            let vid_cfg = VideoOutputConfig {
-                fps,
-                apng,
-                mp4,
-                storyboard,
-                frames_dir,
-                ..VideoOutputConfig::default()
-            };
+            let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
             let live = live_serve.maybe_start(
                 format!("seakeeping tank ({steps} steps, U={speed:.2} m/s)"),
                 backend,
@@ -4754,34 +4758,37 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
 
             let tank_run_res = (|| -> Result<_, String> {
-                let (res, tbl, exports, video_summary, snap_summary) = if stretched {
-                let brick_art = brick_for_render.as_ref().ok_or_else(|| {
-                    "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`".to_string()
-                })?;
-                let dims = [nx.unwrap_or(48), ny.unwrap_or(24), nz.unwrap_or(20)];
-                let tank_grid = StretchedTankGrid::auto_for_brick(brick_art, dims, dx_core)?;
-                let mut scfg = StretchedWaveTankConfig::auto_for_brick(
-                    brick_art,
-                    dims,
-                    speed,
-                    dx_core,
-                );
-                scfg.use_hybrid = !no_hybrid;
-                scfg.use_pcg = pcg;
-                scfg.tare_static = !no_tare;
-                scfg.wave = WaveTankWaveSpec {
-                    amp_m: eff_wave_amp,
-                    wavelength_m: wave_len,
-                    direction_deg: 0.0,
-                    ramp_s: 0.25,
+                let stretched_setup = if stretched {
+                    let brick_art = brick_for_render.as_ref().ok_or_else(|| {
+                        "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`"
+                            .to_string()
+                    })?;
+                    let dims = [nx.unwrap_or(48), ny.unwrap_or(24), nz.unwrap_or(20)];
+                    let tank_grid = StretchedTankGrid::auto_for_brick(brick_art, dims, dx_core)?;
+                    let mut scfg = StretchedWaveTankConfig::auto_for_brick(
+                        brick_art, dims, speed, dx_core,
+                    );
+                    scfg.use_hybrid = !no_hybrid;
+                    scfg.use_pcg = pcg;
+                    scfg.tare_static = !no_tare;
+                    scfg.wave = WaveTankWaveSpec {
+                        amp_m: eff_wave_amp,
+                        wavelength_m: wave_len,
+                        direction_deg: 0.0,
+                        ramp_s: 0.25,
+                    };
+                    scfg.irregular_sea = cfg.irregular_sea;
+                    scfg.free_heave_pitch = cfg.free_heave_pitch;
+                    scfg.free_heave_pitch_auto = cfg.free_heave_pitch_auto;
+                    Some((brick_art, tank_grid, scfg))
+                } else {
+                    None
                 };
-                scfg.irregular_sea = cfg.irregular_sea;
-                scfg.free_heave_pitch = cfg.free_heave_pitch;
-                scfg.free_heave_pitch_auto = cfg.free_heave_pitch_auto;
 
-                if want_frames {
+                let (res, tbl, exports, video_summary, snap_summary) = if want_frames {
                     let renderer = (want_video
-                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split))
+                        && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
+                        && brick_for_render.is_some())
                         .then(|| SdfRaymarchRenderer::new(&rt))
                         .transpose()?;
                     let wave_ref = hs
@@ -4798,22 +4805,33 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     let mut sink = FrameCaptureSink::new(
                         eff_layout,
                         renderer.as_ref(),
-                        Some(brick_art),
+                        brick_for_render.as_ref(),
                         sdf_opts,
                         slice_opts,
                         Some(vid_cfg),
                         snapshots_dir,
                         live.as_ref(),
                     )?;
-                    let (res, tbl, vf, wf) = solver.run_stretched_simulation_with_frames(
-                        brick_art,
-                        &tank_grid,
-                        &scfg,
-                        None,
-                        steps,
-                        frame_every,
-                        |snap| sink.push_tank_frame(&snap),
-                    )?;
+                    let (res, tbl, vf, wf) =
+                        if let Some((brick_art, ref tank_grid, ref scfg)) = stretched_setup {
+                            solver.run_stretched_simulation_with_frames(
+                                brick_art,
+                                tank_grid,
+                                scfg,
+                                None,
+                                steps,
+                                frame_every,
+                                |snap| sink.push_tank_frame(&snap),
+                            )?
+                        } else {
+                            solver.run_simulation_with_frames(
+                                &hull_kind,
+                                &cfg,
+                                steps,
+                                frame_every,
+                                |snap| sink.push_tank_frame(&snap),
+                            )?
+                        };
                     let (vid_sum, snap_sum) = sink.finish()?;
                     let ex = export_volume_field_if_requested(
                         want_field,
@@ -4827,13 +4845,14 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     )?;
                     (res, tbl, ex, vid_sum, snap_sum)
                 } else if want_field {
-                    let (res, tbl, vf, wf) = solver.run_stretched_simulation_with_field(
-                        brick_art,
-                        &tank_grid,
-                        &scfg,
-                        None,
-                        steps,
-                    )?;
+                    let (res, tbl, vf, wf) =
+                        if let Some((brick_art, ref tank_grid, ref scfg)) = stretched_setup {
+                            solver.run_stretched_simulation_with_field(
+                                brick_art, tank_grid, scfg, None, steps,
+                            )?
+                        } else {
+                            solver.run_simulation_with_field(&hull_kind, &cfg, steps)?
+                        };
                     let ex = export_volume_field(
                         &vf,
                         Some(&wf),
@@ -4846,71 +4865,15 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     (res, tbl, Some(ex), None, None)
                 } else {
                     let (res, tbl) =
-                        solver.run_stretched_simulation(brick_art, &tank_grid, &scfg, None, steps)?;
+                        if let Some((brick_art, ref tank_grid, ref scfg)) = stretched_setup {
+                            solver.run_stretched_simulation(
+                                brick_art, tank_grid, scfg, None, steps,
+                            )?
+                        } else {
+                            solver.run_simulation(&hull_kind, &cfg, steps)?
+                        };
                     (res, tbl, None, None, None)
-                }
-            } else if want_frames {
-                let renderer = (want_video
-                    && matches!(eff_layout, FrameLayout::Raymarch3d | FrameLayout::Split)
-                    && brick_for_render.is_some())
-                    .then(|| SdfRaymarchRenderer::new(&rt))
-                    .transpose()?;
-                let wave_ref = hs
-                    .map(|h| 0.5 * h)
-                    .or_else(|| (eff_wave_amp > 1.0e-6).then_some(eff_wave_amp));
-                let (sdf_opts, slice_opts) = make_seakeeping_tank_render_opts(
-                    video_width,
-                    video_height,
-                    ssaa,
-                    wave_amp_scale,
-                    wave_ref,
-                    slice_field,
-                );
-                let mut sink = FrameCaptureSink::new(
-                    eff_layout,
-                    renderer.as_ref(),
-                    brick_for_render.as_ref(),
-                    sdf_opts,
-                    slice_opts,
-                    Some(vid_cfg),
-                    snapshots_dir,
-                    live.as_ref(),
-                )?;
-                let (res, tbl, vf, wf) = solver.run_simulation_with_frames(
-                    &hull_kind,
-                    &cfg,
-                    steps,
-                    frame_every,
-                    |snap| sink.push_tank_frame(&snap),
-                )?;
-                let (vid_sum, snap_sum) = sink.finish()?;
-                let ex = export_volume_field_if_requested(
-                    want_field,
-                    &vf,
-                    Some(&wf),
-                    0.0,
-                    vtr.as_deref(),
-                    field_out.as_deref(),
-                    wave_out.as_deref(),
-                    iso_stl.as_deref(),
-                )?;
-                (res, tbl, ex, vid_sum, snap_sum)
-            } else if want_field {
-                let (res, tbl, vf, wf) = solver.run_simulation_with_field(&hull_kind, &cfg, steps)?;
-                let ex = export_volume_field(
-                    &vf,
-                    Some(&wf),
-                    0.0,
-                    vtr.as_deref(),
-                    field_out.as_deref(),
-                    wave_out.as_deref(),
-                    iso_stl.as_deref(),
-                )?;
-                (res, tbl, Some(ex), None, None)
-            } else {
-                let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, steps)?;
-                (res, tbl, None, None, None)
-            };
+                };
                 Ok((res, tbl, exports, video_summary, snap_summary))
             })();
             let (res, tbl, exports, video_summary, snap_summary) = match tank_run_res {
@@ -4922,12 +4885,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     return Err(e);
                 }
             };
-            if let Some(p) = &out {
-                tbl.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                tbl.save_csv(p)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if let Some(ref ls) = live {
                 ls.set_table("seakeeping_tank.table.json", tbl.clone());
             }
@@ -4951,18 +4909,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     res.max_co,
                     res.mass_conservation_rel_err
                 );
-                if let Some(vs) = &video_summary {
-                    println!(
-                        "  Video: {} frames ({}x{} @ {} fps) apng={:?} mp4={:?} storyboard={:?}",
-                        vs.frame_count, vs.width, vs.height, vs.fps, vs.apng, vs.mp4, vs.storyboard
-                    );
-                }
-                if let Some(ss) = &snap_summary {
-                    println!(
-                        "  Snapshots: {} frames -> {}",
-                        ss.frame_count, ss.manifest
-                    );
-                }
+                print_video_and_snapshots(video_summary.as_ref(), snap_summary.as_ref());
                 Ok(())
             };
             if let Some(ls) = live {
@@ -5035,12 +4982,7 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     capture_field: want_field,
                 },
             )?;
-            if let Some(p) = &out {
-                tbl.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                tbl.save_csv(p)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             let exports = if let Some((vf, wf)) = &fields {
                 Some(export_volume_field(
                     vf,
@@ -5305,12 +5247,7 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
                 let (s, t) = solver.run_taylor_green_vortex(&cfg)?;
                 (s, t, None)
             };
-            if let Some(p) = &out {
-                tbl.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                tbl.save_csv(p)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
@@ -5389,12 +5326,7 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
                 let (s, t) = solver.run_sdf_wake(&body, &cfg)?;
                 (s, t, None)
             };
-            if let Some(p) = &out {
-                tbl.save_json(p)?;
-            }
-            if let Some(p) = &csv {
-                tbl.save_csv(p)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
             } else {
@@ -5457,14 +5389,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 steps,
                 diag_every: (steps / 4).max(1),
             };
-            let vid_cfg = VideoOutputConfig {
-                fps,
-                apng,
-                mp4,
-                storyboard,
-                frames_dir,
-                ..VideoOutputConfig::default()
-            };
+            let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
             let live = live_serve.maybe_start(
                 format!("interfoam dambreak ({preset}, {steps} steps)"),
                 backend,
@@ -5546,12 +5471,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     return Err(e);
                 }
             };
-            if let Some(path) = &out {
-                tbl.save_json(path)?;
-            }
-            if let Some(path) = &csv {
-                tbl.save_csv(path)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if let Some(ref ls) = live {
                 ls.set_table("dambreak.table.json", tbl.clone());
             }
@@ -5575,18 +5495,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     summary.final_fx_n,
                     summary.final_pz_kg_mps
                 );
-                if let Some(vs) = &video_summary {
-                    println!(
-                        "  Video: {} frames ({}x{} @ {} fps) apng={:?} mp4={:?} storyboard={:?}",
-                        vs.frame_count, vs.width, vs.height, vs.fps, vs.apng, vs.mp4, vs.storyboard
-                    );
-                }
-                if let Some(ss) = &snap_summary {
-                    println!(
-                        "  Snapshots: {} frames -> {}",
-                        ss.frame_count, ss.manifest
-                    );
-                }
+                print_video_and_snapshots(video_summary.as_ref(), snap_summary.as_ref());
                 Ok(())
             };
             if let Some(ls) = live {
@@ -5668,14 +5577,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 cav_sigma,
                 steps,
             )?;
-            let vid_cfg = VideoOutputConfig {
-                fps,
-                apng,
-                mp4,
-                storyboard,
-                frames_dir,
-                ..VideoOutputConfig::default()
-            };
+            let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
             let live = live_serve.maybe_start(
                 format!("interfoam tank ({steps} steps, U={speed:.2} m/s)"),
                 backend,
@@ -5805,12 +5707,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     return Err(e);
                 }
             };
-            if let Some(path) = &out {
-                tbl.save_json(path)?;
-            }
-            if let Some(path) = &csv {
-                tbl.save_csv(path)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if let Some(ref ls) = live {
                 ls.set_table("interfoam_tank.table.json", tbl.clone());
             }
@@ -5834,18 +5731,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                     summary.dynamic_lift_n,
                     summary.vol_drift_pct
                 );
-                if let Some(vs) = &video_summary {
-                    println!(
-                        "  Video: {} frames ({}x{} @ {} fps) apng={:?} mp4={:?} storyboard={:?}",
-                        vs.frame_count, vs.width, vs.height, vs.fps, vs.apng, vs.mp4, vs.storyboard
-                    );
-                }
-                if let Some(ss) = &snap_summary {
-                    println!(
-                        "  Snapshots: {} frames -> {}",
-                        ss.frame_count, ss.manifest
-                    );
-                }
+                print_video_and_snapshots(video_summary.as_ref(), snap_summary.as_ref());
                 Ok(())
             };
             if let Some(ls) = live {
@@ -5891,12 +5777,7 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 steps_override: steps,
                 three_z_offsets,
             })?;
-            if let Some(path) = &out {
-                tbl.save_json(path)?;
-            }
-            if let Some(path) = &csv {
-                tbl.save_csv(path)?;
-            }
+            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
             if json_mode {
                 emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
             } else {
@@ -6238,14 +6119,7 @@ fn run_render(backend: BackendArg, json_mode: bool, cmd: RenderCmd) -> Result<()
                 vmax,
                 ..SliceRenderOptions::default()
             };
-            let vid_cfg = VideoOutputConfig {
-                fps,
-                apng,
-                mp4,
-                storyboard,
-                frames_dir,
-                ..VideoOutputConfig::default()
-            };
+            let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
             let summary = render_snapshot_sequence(
                 &snapshots_dir,
                 brick_art.as_ref(),
