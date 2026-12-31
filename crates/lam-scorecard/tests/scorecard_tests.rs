@@ -138,20 +138,20 @@ fn registry_is_complete_and_live_scorecard_in_sync() {
 
     assert_eq!(find_suite("hummingbird").unwrap().vv, VV_CODE);
     assert_eq!(find_suite("sdf_grid").unwrap().vv, VV_SOLUTION);
-    assert_eq!(find_suite("journee").unwrap().vv, VV_VALIDATION);
-    assert_eq!(find_suite("journee").unwrap().val_tier, VAL_TIER_BENCHMARK);
+    assert_eq!(find_suite("lit_viscous").unwrap().vv, VV_VALIDATION);
+    assert_eq!(find_suite("lit_viscous").unwrap().val_tier, VAL_TIER_BENCHMARK);
     assert_eq!(find_suite("self_propulsion").unwrap().val_tier, VAL_TIER_SUBSYSTEM);
-    assert_eq!(find_suite("journee").unwrap().val_split, SPLIT_CALIBRATION);
+    assert_eq!(find_suite("roll_hulme").unwrap().val_split, SPLIT_CALIBRATION);
     assert_eq!(find_suite("u1_foil").unwrap().val_split, SPLIT_CALIBRATION);
     assert_eq!(find_suite("self_propulsion").unwrap().val_split, SPLIT_BLIND);
     assert_eq!(find_suite("hullwave_foiling_efd").unwrap().val_split, SPLIT_BLIND);
     assert_eq!(find_suite("local_fields").unwrap().measurement_level, MEAS_L3_SURFACE_WAVE);
-    assert_eq!(find_suite("high_speed_cfl").unwrap().test_role(), ROLE_REGRESSION);
+    assert_eq!(find_suite("sdf_grid").unwrap().test_role(), ROLE_REGRESSION);
     assert_eq!(find_suite("mms_consistency").unwrap().test_role(), ROLE_ALGORITHM);
-    assert_eq!(find_suite("journee").unwrap().test_role(), ROLE_VALIDATION);
+    assert_eq!(find_suite("lit_viscous").unwrap().test_role(), ROLE_VALIDATION);
 
     let reg_list = format_list(&cfg, "", ROLE_REGRESSION);
-    assert!(reg_list.contains("high_speed_cfl") && !reg_list.contains("journee"));
+    assert!(reg_list.contains("sdf_grid") && !reg_list.contains("lit_viscous"));
     for &(script, why) in EXCLUDED {
         assert!(!why.trim().is_empty(), "{script} excluded without reason");
     }

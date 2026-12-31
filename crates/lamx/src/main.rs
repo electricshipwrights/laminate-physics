@@ -1417,12 +1417,12 @@ enum InterfoamCmd {
         z_ref: f64,
         #[arg(long)]
         stretched: bool,
-        /// Turbulence model (`sst`, `les`, `sa`).
+        /// Turbulence model (`sst`, `les`).
         #[arg(long, default_value = "sst")]
         turbulence: String,
         #[arg(long)]
         pcg: bool,
-        /// VOF / free-surface mode (`plic`, `mules`, `frozen`).
+        /// VOF / free-surface mode (`plic`, `frozen`).
         #[arg(long, default_value = "plic")]
         vof: String,
         #[arg(long, default_value_t = 20)]
@@ -1502,7 +1502,7 @@ enum InterfoamCmd {
         /// Disable stretched grid and use a uniform Cartesian tunnel grid.
         #[arg(long, conflicts_with = "stretched")]
         uniform: bool,
-        /// Turbulence model (`sst`, `les`, `sa`).
+        /// Turbulence model (`sst`, `les`).
         #[arg(long, default_value = "sst")]
         turbulence: String,
         /// Average over 3 mirror-paired sub-cell vertical offsets `(0, -1/3, +1/3) * dz`.
@@ -5237,9 +5237,8 @@ fn parse_if_turb(s: &str) -> Result<InterfoamTurbulence, String> {
     match s.to_ascii_lowercase().as_str() {
         "sst" | "k-omega-sst" => Ok(InterfoamTurbulence::Sst),
         "les" | "vreman" => Ok(InterfoamTurbulence::Les),
-        "sa" => Ok(InterfoamTurbulence::Sa),
         other => Err(format!(
-            "unknown interfoam turbulence model `{other}` (expected `sst`, `les`, or `sa`)"
+            "unknown interfoam turbulence model `{other}` (expected `sst` or `les`)"
         )),
     }
 }
@@ -5592,9 +5591,8 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
             }
             let vof_scheme = match vof.to_ascii_lowercase().as_str() {
                 "plic" | "myc-plic" => InterfoamVofScheme::MycPlic,
-                "mules" | "cicsam" => InterfoamVofScheme::CoupledMules,
                 "frozen" | "single-phase" => InterfoamVofScheme::SinglePhaseFrozen,
-                other => return Err(format!("unknown VOF scheme `{other}`")),
+                other => return Err(format!("unknown VOF scheme `{other}` (expected `plic` or `frozen`)")),
             };
             let brick_art = match &brick {
                 Some(bp) => Some(SdfBrickArtifact::read_laminate(bp)?),

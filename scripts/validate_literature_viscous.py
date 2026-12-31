@@ -50,34 +50,34 @@ from lam_sim import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D
 from stretched_grid import make_stretched_axis, make_stretched_grid_3d
-from validate_interfoam_sdf import (
+from interfoam_helpers import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
     SCHED_SDF_LES,
-    SCHED_SDF_SA,
     append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
     far_away_hull,
     pack_foil3d_f32,
     pack_pose_f32,
+    pack_stretched_sdf_input_binary,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
     run_diag_metal,
+    to_stretched_state,
+    uniform_pos_grid,
 )
 
 LIT_DIR = os.path.join(ROOT, "validation", "literature")
 BRICKS_DIR = os.path.join(ROOT, "validation", "bricks")
 G = 9.80665
 
-# Closures the uniform-grid SUBOFF suite runs. SA and LES are the attached-flow baselines; SST is the
-# closure AGENTS.md names as preferred for viscous hulls. The surface-hull and SWATH suites run their
-# own four closures (SA, LES, SST, SST + PLIC) on stretched grids.
-_SP_TAIL = "if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
+# Closures the uniform-grid SUBOFF suite runs. LES is the subgrid-scale baseline; SST is the
+# closure AGENTS.md names as preferred for viscous hulls.
+_SP_TAIL = "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
 SINGLE_PHASE_VARIANTS = (
-    ("SA", f"if2_sdf_mom_sa_predict:1,{_SP_TAIL}"),
-    ("LES", f"if2_sdf_mom_les_predict:1,{_SP_TAIL}"),
-    ("SST", f"if2_sdf_mom_sst_predict:1,{_SP_TAIL}"),
+    ("LES", f"if2_sdf_stretched_mom_les_predict:1,{_SP_TAIL}"),
+    ("SST", f"if2_sdf_stretched_mom_sst_predict:1,{_SP_TAIL}"),
 )
 
 
@@ -93,7 +93,7 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
     ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
     cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
     aux_cur, aux_nxt = os.path.join(pdir, "aux_cur.bin"), os.path.join(pdir, "aux_nxt.bin")
-    pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
+    pack_stretched_sdf_input_binary(ip, st0, dims, cfg)
     try:
         r_run = subprocess.run([pipe, ip, op, str(n_spin), "--aux-out", aux_cur], capture_output=True, text=True, check=True)
         parse_fault_bits(r_run.stdout, "spin-up")
@@ -111,7 +111,7 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
             if not math.isfinite(d_last["fx"]):
                 raise RuntimeError(f"non-finite fx: {d_last['fx']}")
             fxs.append(d_last["fx"])
-            st_v = st_cur.reshape(dims + (15,)).copy()
+            st_v = st_cur.reshape(dims + (18,)).copy()
             st_v[..., 9] = 0.0
             st_v[..., 2] = 0.0
             d_visc = run_diag_metal(ddir, st_v, dims, cfg, is_sdf=True)
@@ -259,25 +259,26 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
     gdir = os.path.join(sdir, "if0_full")
     pdirs = {tag: os.path.join(sdir, f"pipe_{tag.lower()}_full") for tag, _ in SINGLE_PHASE_VARIANTS}
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
-    compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
+    compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
     for tag, sched in SINGLE_PHASE_VARIANTS:
         compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdirs[tag])
 
     # Check rest buoyancy & rest Fx first
+    pos_u = uniform_pos_grid(dims, origin, dx)
     base_0 = build_base_tank_sdf(dims, origin, dx, z_ref=100.0, u_inf=0.0)
     base_0[:, :, -1, 3] = -1.0  # rigid top wall for single-phase closed tunnel
     in_0 = np.concatenate([
-        base_0.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
+        to_stretched_state(base_0, dims, dx).reshape(-1), pos_u.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
         np.array(pack_two_level_dims_f32(bk), dtype=np.float32),
         np.array(pack_two_level_geom_f32(bk), dtype=np.float32),
         np.array(pack_pose_f32(*pose), dtype=np.float32),
-        np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
+        np.array([nx, ny, nz, 0.65], dtype=np.float32),
     ])
     in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
     in_0.tofile(in_b)
     subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-    st_rest = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+    st_rest = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,)), dx)
     d_rest = run_diag_metal(ddir, st_rest, dims, (0.002, dx, 0.0, 0.0, 0.78, 0.58), is_sdf=True)
     exact_buoy = 1000.0 * 9.81 * V_ref
     print(f"  Rest check ({dims}, dx={dx*1e3:.0f}mm): Buoy={d_rest['fz']:.1f} N vs exact {exact_buoy:.1f} N ({(d_rest['fz']-exact_buoy)/exact_buoy:+.2%}), Fx_rest={d_rest['fx']:+.3e} N")
@@ -293,15 +294,15 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
         base_st = build_base_tank_sdf(dims, origin, dx, z_ref=100.0, u_inf=U)
         base_st[:, :, -1, 3] = -1.0  # rigid top wall
         arr_in = np.concatenate([
-            base_st.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
+            to_stretched_state(base_st, dims, dx).reshape(-1), pos_u.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
             np.array(pack_two_level_dims_f32(bk), dtype=np.float32),
             np.array(pack_two_level_geom_f32(bk), dtype=np.float32),
             np.array(pack_pose_f32(*pose), dtype=np.float32),
-            np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
+            np.array([nx, ny, nz, 0.65], dtype=np.float32),
         ])
         arr_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+        st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,)), dx)
 
         res_speed = {"speed_kn": pt["speed_kn"], "U_m_s": U, "R_efd_N": r_efd, "CT_efd_e3": r_efd / (0.5 * 999.0 * U * U * S_ref) * 1e3}
         parts = []
@@ -414,27 +415,21 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
     idir = os.path.join(work_dir, f"if_hulls_stretched_{nx}x{ny}x{nz}")
     ddir = os.path.join(idir, "if6_s")
     pdir_init = os.path.join(idir, "pipe_init_s")
-    pdir_sa = os.path.join(idir, "pipe_sa_s")
     pdir_les = os.path.join(idir, "pipe_les_s")
-    pdir_sst = os.path.join(idir, "pipe_sst_s")
     pdir_sst_plic = os.path.join(idir, "pipe_sst_plic_s")
     sched_init = "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
-    sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     sched_sst_plic = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     os.makedirs(idir, exist_ok=True)
     if_digest = compute_source_digest(
         lam_bin, IF_CORPUS,
-        f"if_hulls_s:{nx}x{ny}x{nz}:{sched_init}:{sched_sa}:{sched_les}:{sched_sst}:{sched_sst_plic}",
+        f"if_hulls_s:{nx}x{ny}x{nz}:{sched_init}:{sched_les}:{sched_sst_plic}",
     )
     need_pipes = True
     if all(os.path.isfile(p) for p in (
         os.path.join(ddir, "bench_metal"),
         os.path.join(pdir_init, "pipe_metal"),
-        os.path.join(pdir_sa, "pipe_metal"),
         os.path.join(pdir_les, "pipe_metal"),
-        os.path.join(pdir_sst, "pipe_metal"),
         os.path.join(pdir_sst_plic, "pipe_metal"),
     )):
         try:
@@ -445,9 +440,7 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
     if need_pipes:
         compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False)
         compile_pipeline(lam_bin, IF_CORPUS, sched_init, n_cells, pdir_init)
-        compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa)
         compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les)
-        compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst)
         compile_pipeline(lam_bin, IF_CORPUS, sched_sst_plic, n_cells, pdir_sst_plic)
         write_work_digest(idir, if_digest, context="if_hulls_s")
     diag_bin = os.path.join(ddir, "bench_metal")
@@ -564,9 +557,7 @@ def _run_stretched_hull_cases(lam_bin: str, work_dir: str, cases: list[dict]) ->
 
         parts = []
         for tag, pdir, has_aux in [
-            ("SA", pdir_sa, False),
             ("LES", pdir_les, False),
-            ("SST", pdir_sst, True),
             ("SST_PLIC", pdir_sst_plic, True),
         ]:
             ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
@@ -992,10 +983,6 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
 # 7. 3D TWO-PHASE 2-DOF REGULAR HEAD-WAVE SEAKEEPING (`lam_seakeeping` Stretched Metal)
 # =============================================================================
 
-# Uniform-grid 6-DOF schedule retained for downstream callers (`validate_literature_pass2.py`,
-# `demo_self_propelled_fpp.py`, `render_validation_videos.py`).
-SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
-
 SK_STRETCHED_STAGES = [
     "sk2_stretched_mom_sst_hybrid_predict",
     "sk3_stretched_prgh_rhs_init",
@@ -1022,7 +1009,7 @@ def _harmonic_dc_fit(ts: np.ndarray, y: np.ndarray, omega_e: float) -> float:
 
 
 def _make_stretched_sk_metal_src(nx: int, ny: int, nz: int) -> str:
-    from run_seakeeping_waves import make_implicit_fsi_metal_src
+    from seakeeping_helpers import make_implicit_fsi_metal_src
     n_cells = nx * ny * nz
     decls_c = """extern void lam_mod_sk0s_m_init(id<MTLDevice>);
 extern void lam_mod_sk0s_m_load(id<MTLDevice>, const char*);
@@ -1063,7 +1050,7 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str, sk_hulls: set[str] | None 
     import glob
     import shutil
     import irregular_sea
-    from run_seakeeping_waves import CORPUS as SK_CORPUS
+    from seakeeping_helpers import CORPUS as SK_CORPUS
     from validate_stretched_grid import _compile_stretched_sk0_module
 
     print("\n" + "=" * 78)

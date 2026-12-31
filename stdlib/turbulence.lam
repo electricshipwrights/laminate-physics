@@ -46,50 +46,6 @@ val SaCt3 = 1.2
 val SaCt4 = 0.5
 val SaInvSigmaT = 1.0 / 0.85
 
-// Buoyancy-damped vorticity magnitude `sqrt((2 Omega_ij Omega_ij - N^2 / sigma_t)_+ + 1e-12)`:
-// equals `|Omega|` in single-phase regions (`dAlphaDz = 0`) and overturning crests (`dAlphaDz > 0`),
-// while suppressing shear production across stably stratified air-water interfaces (`dAlphaDz < 0`)
-// via the Devolder et al. (2017) buoyant stratification analogy (`Ri_g = sigma_t = 0.85`) and
-// vanishing in irrotational gravity waves (`vortOmega2 = 0`).
-def saBuoyVortMag(gradU, dAlphaDz, invRhoC) = {
-  val n2Buoy = (9.81 * 998.8 * invRhoC) * (-dAlphaDz).posPart
-  val om2Eff = (vortOmega2(gradU) - n2Buoy * SaInvSigmaT).posPart
-  (om2Eff + 1e-12).sqrt
-}
-
-// Unconditionally positive, M-matrix Patankar-implicit Spalart-Allmaras (1994) + DES-97 (1997)
-// eddy-viscosity step:
-//   - Vorticity production `c_b1 * (1 - f_t2(chi)) * |Omega|_buoy * nu_t * fsDamp`
-//   - Positive off-diagonal transport `transPos >= 0` (`(1/sigma) * sum(g_f * nu_nbr) + sum(a_f * nu_upw)`)
-//     and implicit diagonal transport `transDiag >= 0` (`(1/sigma) * sum(g_f) + sum(a_f)`) in the
-//     Patankar denominator, ensuring exact constant preservation (`nu_nbr = nu_t => nu_raw = nu_t`),
-//     unconditional positivity (`nu_raw >= 0`), and stability across 2x air-water harmonic-mean jumps.
-//   - Implicit DES-97 destruction `c_w1 * nu_t^2 / (C_DES^2 * dDes2)` using `dDes2 = max(dx, dy, dz)^2`
-//     (Spalart et al. 1997), preventing boundary-layer MSD/GIS on stretched cells.
-//   - Clamped to `[sgsFloor, nuCap]` with rotational-ratio-weighted Vreman (2004) SGS (`dVol2`) +
-//     Spalding wall-law eddy-viscosity floor (`wallNuT`).
-//
-// Simplified DES notes: omits cross-diffusion `(c_b2/sigma) * |grad(nuTilde)|^2` (retaining c_b2 in
-// c_w1 = 3.2391), the paired `-(c_b1/kappa^2) * f_t2` destruction offset, wall distance `d`, `f_w`,
-// and `f_v1`/`f_v2` (returning `nuNew` directly as `nu_t`, with wall-layer shear modeled via Spalding).
-def saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsDamp, dDes2, dVol2, dt, wallNuT, nuCap) = {
-  val n2Buoy = (9.81 * 998.8 * invRhoC) * (-dAlphaDz).posPart
-  val om2Eff = (vortOmega2(gradU) - n2Buoy * SaInvSigmaT).posPart
-  val omMag = (om2Eff + 1e-12).sqrt
-  val chi = nuT.posPart / nuMol.max(1e-12)
-  val ft2 = SaCt3 * (-SaCt4 * chi.sq.min(50.0)).exp
-  val prodRate = SaCb1 * (1.0 - ft2) * omMag * fsDamp
-  val destRate = (SaDestCoeff / dDes2.max(1e-12)) * nuT.posPart
-  val nuRaw = (nuT.posPart + dt * (prodRate.posPart * nuT.posPart + transPos.posPart)) / (1.0 + dt * ((-prodRate).posPart + destRate + transDiag.posPart))
-  // Weight Vreman SGS floor by dimensionless rotational ratio `min(1, |Omega|_eff^2 / (2 S_ij S_ij))`
-  // so 2D irrotational gravity waves (`|Omega| = 0, |S| > 0`) and stably stratified free surfaces
-  // receive zero spurious SGS floor while 3D vortical wakes retain the full Vreman (2004) floor.
-  val fRot = (om2Eff / (strainS2(gradU) + 1e-12)).min(1.0)
-  val nuVreman = dVol2 * vremanRatio(gradU) * fRot
-  val sgsFloor = (1e-6).max(nuVreman.max(wallNuT) * fsDamp).min(nuCap)
-  nuRaw.clamp(sgsFloor, nuCap)
-}
-
 def egorovFsDamp(gradAlphaSq, coeff) = 1.0 / (1.0 + gradAlphaSq * coeff)
 
 // Lagrange-identity 2x2 Gram determinant `|a x b|^2 == |a|^2 |b|^2 - (a.b)^2`:

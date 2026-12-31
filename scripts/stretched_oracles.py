@@ -731,10 +731,6 @@ def _if2_sdf_stretched_mom_turb_predict(sgrid, dims, cfg, helpers, mode: str):
     return out
 
 
-def oracle_if2_sdf_stretched_mom_sa_predict(sgrid, dims, cfg, helpers):
-    return _if2_sdf_stretched_mom_turb_predict(sgrid, dims, cfg, helpers, mode="sa")
-
-
 def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
     return _if2_sdf_stretched_mom_turb_predict(sgrid, dims, cfg, helpers, mode="les")
 
@@ -867,15 +863,6 @@ def oracle_if4_sdf_stretched_prgh_mg(sgrid, dims, cfg, helpers):
     ]
 
 
-def oracle_if4_sdf_stretched_prgh_mg_cav(sgrid, dims, cfg, cav, helpers):
-    active, bx_a, by_a, bz_a, dex_a, b0, p0 = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, 0.0, cav=cav)
-    p_sol, _, _ = helpers["cut_mg_solve_periodic_5s_py"](active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
-    return [
-        ((*c[:9], p_sol[i] * active[i], c[9], c[11], *c[12:15]), d_c)
-        for i, (c, d_c) in enumerate(sgrid)
-    ]
-
-
 def _solve_pcg_direct_periodic(active, bx_a, by_a, bz_a, dex_a, b_raw, dims, eps_reg):
     nx, ny, nz = dims
     n = nx * ny * nz
@@ -928,16 +915,6 @@ def _solve_pcg_direct_periodic(active, bx_a, by_a, bz_a, dex_a, b_raw, dims, eps
 def oracle_if4_sdf_stretched_prgh_poisson_pcg(sgrid, dims, cfg, helpers):
     eps_reg = 1.0e-12
     active, bx_a, by_a, bz_a, dex_a, b0, _ = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg)
-    p_sol, active_eff = _solve_pcg_direct_periodic(active, bx_a, by_a, bz_a, dex_a, b0, dims, eps_reg)
-    return [
-        ((*c[:9], float(p_sol[i]) * active_eff[i], c[9], c[11], *c[12:15]), d_c)
-        for i, (c, d_c) in enumerate(sgrid)
-    ]
-
-
-def oracle_if4_sdf_stretched_prgh_poisson_pcg_cav(sgrid, dims, cfg, cav, helpers):
-    eps_reg = 1.0e-12
-    active, bx_a, by_a, bz_a, dex_a, b0, _ = _if4_sdf_stretched_system_py(sgrid, dims, cfg, helpers, eps_reg, cav=cav)
     p_sol, active_eff = _solve_pcg_direct_periodic(active, bx_a, by_a, bz_a, dex_a, b0, dims, eps_reg)
     return [
         ((*c[:9], float(p_sol[i]) * active_eff[i], c[9], c[11], *c[12:15]), d_c)
@@ -1074,56 +1051,6 @@ def _if5_stretched_vof_finalize(sgrid, a_cur, nm1, np1, dims, cfg, helpers, vel_
             p_warm = p_old + (rho_of(a_new) - rho_of(c[0])) * c[2]
             out.append(((a_new, c[1], c[2], c[3], c[4], c[5], *v_new, p_warm, p_old, c[11], *c[12:15]), d_c))
     return out
-
-
-def _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=None):
-    dt, c_alpha = cfg[0], cfg[3]
-    w_cic = clamp_py(c_alpha, 0.0, 1.0)
-    use_cav = (cav is not None) and (cav[2] > 0.0 or cav[3] > 0.0)
-    nm1, np1, dxyz_list, vol_cell, opq_axes, max_co, body_cut = _if5_stretched_vof_setup(
-        sgrid, dims, cfg, helpers, use_cav=use_cav,
-    )
-    n_sub = vof_adaptive_subcycles_py(max_co)
-    inv_n = 1.0 / float(n_sub)
-    a_cur = [sc[0][0] for sc in sgrid]
-    for _ in range(n_sub):
-        div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_cell, opq_axes, dims, w_cic, inv_n, body_cut=body_cut)
-        a_next = []
-        for i, (c, _) in enumerate(sgrid):
-            bc = c[3]
-            if bc <= -0.5:
-                a_next.append(0.0 if bc < -1.75 else a_cur[i])
-            elif c[4] <= 0.0:
-                a_next.append(a_cur[i])
-            else:
-                a_raw = clamp_py(a_cur[i] - div_v[i] / max(vol_cell[i], 1.0e-12), 0.0, 1.0)
-                a_next.append(lerp_py(a_raw, 1.0 if c[2] < 0.0 else 0.0, bc) if bc > 0.0 else a_raw)
-        a_cur = a_next
-
-    if cav is not None:
-        dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
-        if c_v > 0.0 or c_c > 0.0:
-            cav_rates = helpers["cav_schnerr_sauer_rates_py"]
-            cav_upd = helpers["cav_alpha_implicit_update_py"]
-            a_cav = []
-            for i, (c, _) in enumerate(sgrid):
-                if c[3] != 0.0 or c[4] <= 0.0:
-                    a_cav.append(a_cur[i])
-                else:
-                    p_rgh_v = rho_of(c[0]) * c[2] - dp_cav
-                    _, (lam_v, lam_c) = cav_rates(a_cur[i], c[9] - p_rgh_v, 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
-                    a_cav.append(cav_upd(a_cur[i], lam_v, lam_c, dt))
-            a_cur = a_cav
-
-    return _if5_stretched_vof_finalize(sgrid, a_cur, nm1, np1, dims, cfg, helpers)
-
-
-def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
-    return _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=None)
-
-
-def oracle_if5_sdf_stretched_cav_vof_vel_step(sgrid, dims, cfg, cav, helpers):
-    return _oracle_if5_sdf_stretched_vof_core(sgrid, dims, cfg, helpers, cav=cav)
 
 
 def _cross3_py(a, b):
@@ -1724,123 +1651,6 @@ def _sk2_stretched_mom_step_py(
     return vel_pred
 
 
-def oracle_sk2_stretched_mom_sa_predict(sgrid, dims, cfg, sea, helpers):
-    dt = cfg[0]
-    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
-    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
-    nm2 = [shift3d_grid(sgrid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
-    np2 = [shift3d_grid(sgrid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
-    apply_vel_sponge = helpers["apply_vel_bc_py"]
-    hull_body_vel = helpers["hull_body_vel_py"]
-    vreman_ratio = helpers["vreman_ratio_py"]
-
-    out = []
-    for idx, sc in enumerate(sgrid):
-        c, d_c = sc
-        alpha, nu_t, bc, phi, chi = c[:5]
-        pos = (c[5], c[6], c[7])
-        scm1 = [nm1[ax][idx] for ax in range(3)]
-        scp1 = [np1[ax][idx] for ax in range(3)]
-        scm2 = [nm2[ax][idx] for ax in range(3)]
-        scp2 = [np2[ax][idx] for ax in range(3)]
-        if bc <= -1.125:
-            vel_out = scm1[2][0][8:11] if bc < -1.75 else (0.0, 0.0, 0.0)
-            out.append(((alpha, 0.0, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
-            continue
-        d_min = max(min(d_c), 1.0e-6)
-        neg_cut = -0.45 * d_min
-        if phi <= neg_cut:
-            vel_out = apply_vel_sponge(hull_body_vel(*pos, cfg), phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
-            out.append(((alpha, 0.0, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
-            continue
-
-        d_vol2 = (d_c[0] * d_c[1] + d_c[1] * d_c[2] + d_c[2] * d_c[0]) / 3.0
-        dv = max(cut_cell_vol(d_c), 1.0e-18)
-        vel_c = list(c[8:11])
-        pore = clamp_py(1.0 - chi, 0.0, 1.0)
-        rho_c = rho_of(alpha)
-        inv_rho_c = 1.0 / rho_c
-        mu_mol = mu_of(alpha)
-        nu_mol = mu_mol * inv_rho_c
-
-        am = [_sk_s_act_p(scm1[ax]) for ax in range(3)]
-        ap = [_sk_s_act_p(scp1[ax]) for ax in range(3)]
-        op_m = [am[ax] * scm1[ax][0][14 + ax] for ax in range(3)]
-        op_p = [ap[ax] * c[14 + ax] for ax in range(3)]
-
-        da_sq = trans_pos = trans_diag = d_alpha_dz = 0.0
-        mu_eff_sa = mu_mol + rho_c * nu_t
-        g_rows = []
-        for ax in range(3):
-            cm1, cp1 = scm1[ax][0], scp1[ax][0]
-            dist_m = max(cut_face_dist(scm1[ax][1][ax], d_c[ax]), 1.0e-12)
-            dist_p = max(cut_face_dist(d_c[ax], scp1[ax][1][ax]), 1.0e-12)
-            inv_span = 1.0 / max(dist_m + dist_p, 1.0e-12)
-            inv_dc = 1.0 / max(d_c[ax], 1.0e-12)
-            a_nbr_m, a_nbr_p = cm1[0], cp1[0]
-            a_m = lerp_py(alpha, a_nbr_m, op_m[ax])
-            a_p = lerp_py(alpha, a_nbr_p, op_p[ax])
-            da_d = (a_p - a_m) * inv_span
-            da_sq += da_d * da_d
-            if ax == 2:
-                d_alpha_dz = da_d
-            nu_nbr_m, nu_nbr_p = cm1[1], cp1[1]
-            mu_eff_m = (mu_of(a_nbr_m) + rho_of(a_nbr_m) * nu_nbr_m) if op_m[ax] > 0.0 else mu_eff_sa
-            mu_eff_p = (mu_of(a_nbr_p) + rho_of(a_nbr_p) * nu_nbr_p) if op_p[ax] > 0.0 else mu_eff_sa
-            hm_p = (2.0 * mu_eff_sa * mu_eff_p) / (mu_eff_sa + mu_eff_p + 1.0e-12)
-            hm_m = (2.0 * mu_eff_m * mu_eff_sa) / (mu_eff_m + mu_eff_sa + 1.0e-12)
-            g_m = op_m[ax] * 1.5 * hm_m * (inv_dc * inv_rho_c / dist_m)
-            g_p = op_p[ax] * 1.5 * hm_p * (inv_dc * inv_rho_c / dist_p)
-            va = vel_c[ax]
-            a_upw = a_m if va >= 0.0 else a_p
-            w_adv_rho = min(rho_of(a_upw) * inv_rho_c, 1.0)
-            a_rate = (op_m[ax] / dist_m if va >= 0.0 else op_p[ax] / dist_p) * (abs(va) * w_adv_rho)
-            nu_upw = nu_nbr_m if va >= 0.0 else nu_nbr_p
-            trans_pos += g_m * nu_nbr_m + g_p * nu_nbr_p + a_rate * nu_upw
-            trans_diag += g_m + g_p + a_rate
-            g_rows.append([((cp1[8 + j] - vel_c[j]) * op_p[ax] - (cm1[8 + j] - vel_c[j]) * op_m[ax]) * inv_span for j in range(3)])
-
-        w1 = (g_rows[1][0] - g_rows[0][1]) ** 2
-        w2 = (g_rows[2][0] - g_rows[0][2]) ** 2
-        w3 = (g_rows[2][1] - g_rows[1][2]) ** 2
-        n2_buoy = (9.81 * 998.8 * inv_rho_c) * max(0.0, -d_alpha_dz)
-        om2_eff = max(0.0, (w1 + w2 + w3) - n2_buoy / 0.85)
-        om_mag = math.sqrt(om2_eff + 1.0e-12)
-        s2_v = (
-            2.0 * (g_rows[0][0] ** 2 + g_rows[1][1] ** 2 + g_rows[2][2] ** 2)
-            + (g_rows[1][0] + g_rows[0][1]) ** 2
-            + (g_rows[2][0] + g_rows[0][2]) ** 2
-            + (g_rows[2][1] + g_rows[1][2]) ** 2
-        )
-        f_rot = min(1.0, om2_eff / (s2_v + 1.0e-12))
-        nu_vreman = d_vol2 * vreman_ratio(g_rows) * f_rot
-        fs_damp = 1.0 / (1.0 + 0.5 * d_vol2 * da_sq)
-        nu_cap = max(0.0, 0.08 * (d_min * d_min) / dt - nu_mol)
-        u_tau, nu_tw, d_area, _, t_hat = _sk_stretched_spalding_wall(sc, scm1, scp1, cfg, nu_mol, helpers)
-        d_des2 = max(d_c) ** 2
-        nu_p_c = max(0.0, nu_t)
-        chi_sa = nu_p_c / max(nu_mol, 1.0e-12)
-        ft2 = 1.2 * math.exp(-0.5 * min(chi_sa * chi_sa, 50.0))
-        prod_rate = 0.1355 * (1.0 - ft2) * om_mag * fs_damp
-        dest_rate = ((3.2391 / (0.65 * 0.65)) / max(d_des2, 1.0e-12)) * nu_p_c
-        nu_raw = (nu_p_c + dt * (max(0.0, prod_rate) * nu_p_c + max(0.0, trans_pos))) / (
-            1.0 + dt * (max(0.0, -prod_rate) + dest_rate + max(0.0, trans_diag))
-        )
-        sgs_floor = min(max(1.0e-6, max(nu_vreman, nu_tw) * fs_damp), nu_cap)
-        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * pore
-
-        mu_c = mu_mol + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, d_min))
-        vel_pred = _sk2_stretched_mom_step_py(
-            vel_c, alpha, rho_c, inv_rho_c, mu_c, d_c, dt,
-            scm1, scp1, scm2, scp2, am, ap, op_m, op_p,
-            d_area, u_tau, t_hat, dv, include_adv=True,
-        )
-        vel_out = apply_vel_sponge(vel_pred, phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
-        out.append(((alpha, nu_new, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
-    return out
-
-
 def oracle_sk3_stretched_prgh_rhs_init(sgrid, dims, cfg, sea, helpers):
     dt, dx_ref = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -2244,10 +2054,6 @@ def _sk6_stretched_forces_moments_core(sgrid, dims, cfg, helpers, hybrid: bool =
     return (water_vol, mix_ke, f_tot[0], f_tot[1], f_tot[2], m_tot[0], m_tot[1], m_tot[2])
 
 
-def oracle_sk6_stretched_forces_moments(sgrid, dims, cfg, helpers):
-    return _sk6_stretched_forces_moments_core(sgrid, dims, cfg, helpers, hybrid=False)
-
-
 # ============================================================================
 # Stretched `k-omega SST` & Consistent `MYC-PLIC` Oracles (`#209`)
 # ============================================================================
@@ -2515,65 +2321,6 @@ def _if_plic_apply_bc(sgrid, a_raw, v_raw=None, v_zm=None):
     return (a_out, v_out) if v_out is not None else a_out
 
 
-def oracle_if1_sdf_stretched_plic_advect(sgrid, dims, cfg, helpers):
-    import plic_vof_oracle as pvo
-    dt, dx_ref = cfg[0], cfg[1]
-    dx_ref3 = max(dx_ref ** 3, 1.0e-18)
-    u_cap_scale = 2.5 / max(dt, 1.0e-12)
-    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
-    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
-    sdf_is_fluid = helpers["sdf_is_fluid_py"]
-    sdf_act_vof = helpers["sdf_act_vof_py"]
-
-    g_pres = _if_stretched_pgrad_impulse(sgrid, nm1, np1, dt, helpers)
-    g_p1 = [shift3d_grid(g_pres, dims, d) for d in axes]
-
-    n = len(sgrid)
-    dxyz_list = [sc[1] for sc in sgrid]
-    vol_cell = [cut_cell_vol(d) / dx_ref3 for d in dxyz_list]
-    ones_vf = [1.0] * n
-    a0 = [sc[0][0] for sc in sgrid]
-    v0 = [(sc[0][6], sc[0][7], sc[0][8]) for sc in sgrid]
-    opq_full = [[], [], []]
-    for i, (c_l, d_l) in enumerate(sgrid):
-        act_l = sdf_act_vof(c_l)
-        gc = g_pres[i]
-        v_star_l = (c_l[6] + gc[0], c_l[7] + gc[1], c_l[8] + gc[2])
-        for ax in range(3):
-            c_r, d_r = np1[ax][i]
-            gr = g_p1[ax][i]
-            v_star_r_ax = c_r[6 + ax] + gr[ax]
-            op = act_l * sdf_act_vof(c_r) * (1.0 if c_l[12 + ax] > 0.0 else 0.0)
-            q = projected_stretched_face_flux_full_py(
-                c_l[0], c_r[0], v_star_l[ax], v_star_r_ax, c_l[9], c_r[9], c_l[2], c_r[2],
-                d_l[ax], d_r[ax], cut_face_area(d_l, ax), op, dt, dx_ref,
-            ) if op > 0.0 else 0.0
-            opq_full[ax].append((op, q))
-
-    n_pairs = pvo.vof_adaptive_plic_pairs(_max_face_co(opq_full, vol_cell, dims))
-    inv_n = 0.5 / float(n_pairs)
-    qx_s, qy_s, qz_s = pvo.vof_scale_stretched_opq_sub3(opq_full[0], opq_full[1], opq_full[2], vol_cell, dims, inv_n)
-
-    sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
-    cells_only = [c for c, _ in sgrid]
-    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
-    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
-    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
-    a_cur, v_cur = a0, v0
-    for _ in range(n_pairs):
-        a1_raw, v1_raw = pvo.plic_stretched_mom_wy_step_volfrac_xyz(
-            a_cur, v_cur, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=body_cut,
-        )
-        a1, v1 = _if_plic_apply_bc(sgrid, a1_raw, v1_raw)
-        a2_raw, v2_raw = pvo.plic_stretched_mom_wy_step_volfrac_zyx(
-            a1, v1, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=body_cut,
-        )
-        a_cur, v_cur = _if_plic_apply_bc(sgrid, a2_raw, v2_raw, shift3d_grid(v2_raw, dims, (0, 0, -1)))
-
-    return _if5_stretched_vof_finalize(sgrid, a_cur, nm1, np1, dims, cfg, helpers, vel_list=v_cur)
-
-
 def oracle_if5_sdf_stretched_plic_vof_vel_step(sgrid, dims, cfg, helpers):
     import plic_vof_oracle as pvo
     nm1, np1, dxyz_list, vol_cell, opq_full, max_co, body_cut = _if5_stretched_vof_setup(
@@ -2705,90 +2452,6 @@ def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_ad
         out_grid.append(((alpha, nu_new, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
         out_kw.append(kw_out)
     return out_grid, out_kw
-
-
-def oracle_sk2_stretched_mom_sst_predict(sgrid, kw_in, dims, cfg, sea, helpers):
-    return _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv=True)
-
-
-def oracle_sk2_stretched_mom_sst_visc(sgrid, kw_in, dims, cfg, sea, helpers):
-    return _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv=False)
-
-
-def oracle_sk1_stretched_plic_advect(sgrid, dims, cfg, sea, helpers):
-    import plic_vof_oracle as pvo
-    dt, dx_ref = cfg[0], cfg[1]
-    dx_ref3 = max(dx_ref ** 3, 1.0e-18)
-    u_cap_scale = 2.5 / max(dt, 1.0e-12)
-    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-    nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
-    np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
-    gz_of = helpers["gz_of"]
-    sk_vol_frac = helpers["sk_cell_vol_frac"]
-    hull_body_vel = helpers["hull_body_vel_py"]
-    stokes_eta = helpers["stokes_eta_py"]
-
-    g_pres = [
-        (0.0, 0.0, 0.0) if (c[2] <= -1.125 or c[3] <= -0.45 * min(d_c))
-        else _sk_stretched_pgrad_cell(c, d_c, nm1, np1, i, dt, gz_of)
-        for i, (c, d_c) in enumerate(sgrid)
-    ]
-    g_p1 = [shift3d_grid(g_pres, dims, d) for d in axes]
-
-    dxyz_list = [sc[1] for sc in sgrid]
-    vol_cell = [cut_cell_vol(d) / dx_ref3 for d in dxyz_list]
-    vol_fracs = [sk_vol_frac(sc[0][4]) for sc in sgrid]
-    a0 = [sc[0][0] for sc in sgrid]
-    v0 = [(sc[0][8], sc[0][9], sc[0][10]) for sc in sgrid]
-    opq_full = [[], [], []]
-    for i, sc_l in enumerate(sgrid):
-        c_l, d_l = sc_l
-        act_l = _sk_s_act_vof(sc_l)
-        gc = g_pres[i]
-        v_star_l = (c_l[8] + gc[0], c_l[9] + gc[1], c_l[10] + gc[2])
-        for ax in range(3):
-            sc_r = np1[ax][i]
-            c_r, d_r = sc_r
-            gr = g_p1[ax][i]
-            v_star_r_ax = c_r[8 + ax] + gr[ax]
-            op = act_l * _sk_s_act_vof(sc_r) * c_l[14 + ax]
-            q = projected_stretched_face_flux_full_py(
-                c_l[0], c_r[0], v_star_l[ax], v_star_r_ax, c_l[11], c_r[11], gz_of(c_l[7]), gz_of(c_r[7]),
-                d_l[ax], d_r[ax], cut_face_area(d_l, ax), op, dt, dx_ref,
-            ) if op > 0.0 else 0.0
-            opq_full[ax].append((op, q))
-
-    n_pairs = pvo.vof_adaptive_plic_pairs(_max_face_co(opq_full, vol_cell, dims))
-    inv_n = 0.5 / float(n_pairs)
-    qx_s, qy_s, qz_s = pvo.vof_scale_stretched_opq_sub3(opq_full[0], opq_full[1], opq_full[2], vol_cell, dims, inv_n)
-
-    def _vel_bc(v_raw, v_zm=None):
-        res = []
-        for i, ((c, d_c), v) in enumerate(zip(sgrid, v_raw)):
-            bc, phi = c[2], c[3]
-            if bc <= -1.125:
-                res.append((v_zm[i] if v_zm is not None else v) if bc < -1.75 else (0.0, 0.0, 0.0))
-            elif phi <= -0.45 * min(d_c):
-                res.append(hull_body_vel(c[5], c[6], c[7], cfg))
-            else:
-                res.append(v)
-        return res
-
-    a_cur, v_cur = a0, v0
-    for _ in range(n_pairs):
-        a1_raw, v1_raw = pvo.plic_stretched_mom_wy_step_volfrac_xyz(
-            a_cur, v_cur, dxyz_list, vol_cell, vol_fracs, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=False, f32=True,
-        )
-        a1 = _sk_vof_alpha_sub(sgrid, a1_raw, a1_raw, nm1, np1, dims, cfg, sea, stokes_eta)
-        v1 = _vel_bc(v1_raw)
-
-        a2_raw, v2_raw = pvo.plic_stretched_mom_wy_step_volfrac_zyx(
-            a1, v1, dxyz_list, vol_cell, vol_fracs, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=False, f32=True,
-        )
-        a_cur = _sk_vof_alpha_sub(sgrid, a2_raw, a2_raw, nm1, np1, dims, cfg, sea, stokes_eta)
-        v_cur = _vel_bc(v2_raw, shift3d_grid(v2_raw, dims, (0, 0, -1)))
-
-    return _sk_vof_finalize(sgrid, a_cur, v_cur, gz_of)
 
 
 # ============================================================================

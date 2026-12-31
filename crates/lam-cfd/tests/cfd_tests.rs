@@ -257,8 +257,10 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
         "expected box-adjacent fluid cells with exact phi = +0.5*dx"
     );
 
-    // 2. Uniform SDF `6 x 1 x 4` hydrostatic bulkhead (`19.5965 N`) + 1 SST/MG/MYC-PLIC step invariance.
+    // 2. Uniform-spacing stretched SDF `6 x 1 x 4` hydrostatic bulkhead (`19.5965 N`) + 1 SST/MG/MYC-PLIC step invariance.
     let bulkhead = build_interfoam_guide_bulkhead_brick();
+    let u_sgrid = lam_cfd::interfoam::StretchedGrid3D::uniform([6, 1, 4], [0.0, 0.0, 0.0], 0.1);
+    let u_dxyz = ifg::Vec3 { x: 0.1, y: 0.1, z: 0.1 };
     let mut sdf_cells = Vec::with_capacity(24);
     for ix in 0..6 {
         for iz in 0..4 {
@@ -269,41 +271,42 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
                 0.0
             };
             let gz = 9.81 * (((iz as f64) + 0.5) * 0.1 - 0.3);
-            sdf_cells.push(lam_cfd::interfoam::make_sdf_cell(
-                alpha,
-                0.0,
-                gz,
-                bc,
-                10.0,
-                0.0,
-                [0.0; 3],
-                0.0,
-                [1.0; 3],
-            ));
+            sdf_cells.push(lam_cfd::interfoam::IfSdfSCell {
+                _1: lam_cfd::interfoam::make_sdf_cell(
+                    alpha,
+                    0.0,
+                    gz,
+                    bc,
+                    10.0,
+                    0.0,
+                    [0.0; 3],
+                    0.0,
+                    [1.0; 3],
+                ),
+                _2: u_dxyz,
+            });
         }
     }
-    let sdf_in = rt.buffer_from_slice(&sdf_cells).unwrap();
     let sdf_baked = solver
-        .bake_uniform_sdf_geom(
-            &sdf_in,
+        .bake_stretched_sdf_geom(
+            &sdf_cells,
+            &u_sgrid,
+            0.0,
             &InterfoamBodyKind::Brick(bulkhead.clone()),
-            [6, 1, 4],
-            [0.0, 0.0, 0.0],
-            0.1,
             &SdfPoseSpec::default(),
         )
         .unwrap();
     let baked_vec = sdf_baked.to_vec();
     // Cell (ix=2, iz=1) -> index `2 * 4 + 1 = 9`: phi = 0.04, open.x = 0.0.
-    assert!((baked_vec[9]._1._2.re - 0.04).abs() < 1.0e-5);
-    assert!(baked_vec[9]._2._2._2.x.abs() < 1.0e-6);
+    assert!((baked_vec[9]._1._1._2.re - 0.04).abs() < 1.0e-5);
+    assert!(baked_vec[9]._1._2._2._2.x.abs() < 1.0e-6);
     // Cell (ix=3, iz=1) -> index `3 * 4 + 1 = 13`: phi = -0.06, chi >= 0.99.
-    assert!((baked_vec[13]._1._2.re - (-0.06)).abs() < 1.0e-5);
-    assert!(baked_vec[13]._1._2.im >= 0.99);
+    assert!((baked_vec[13]._1._1._2.re - (-0.06)).abs() < 1.0e-5);
+    assert!(baked_vec[13]._1._1._2.im >= 0.99);
 
     let dims_raw = lam_cfd::interfoam::pack_dims([6, 1, 4]);
     let cfg_u = lam_cfd::interfoam::pack_if_cfg(0.002, 0.1, 0.0, 1.0, 0.78, 0.58);
-    let f0 = solver.read_sdf_forces(&sdf_baked, dims_raw, cfg_u).unwrap();
+    let f0 = solver.read_stretched_forces(&sdf_baked, dims_raw, cfg_u).unwrap();
     assert!((f0.water_vol_m3 - 0.004).abs() < 1.0e-7);
     assert!(f0.kinetic_energy_j.abs() < 1.0e-9);
     assert!(
@@ -319,21 +322,21 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
     let s4 = rt.alloc_zeroed::<i32>(1).unwrap();
     let (g1, _kw1) = solver
         .kernels()
-        .if2_sdf_mom_sst_predict(&sdf_baked, &kw0, dims_raw, cfg_u)
+        .if2_sdf_stretched_mom_sst_predict(&sdf_baked, &kw0, dims_raw, cfg_u)
         .unwrap();
     let g2 = solver
         .kernels()
-        .if3_sdf_prgh_rhs_init(&g1, dims_raw, cfg_u)
+        .if3_sdf_stretched_prgh_rhs_init(&g1, dims_raw, cfg_u)
         .unwrap();
     let g3 = solver
         .kernels()
-        .if4_sdf_prgh_mg(&g2, dims_raw, cfg_u, &s1, &s2, &s3, &s4)
+        .if4_sdf_stretched_prgh_mg(&g2, dims_raw, cfg_u, &s1, &s2, &s3, &s4)
         .unwrap();
     let g4 = solver
         .kernels()
-        .if5_sdf_plic_vof_vel_step(&g3, dims_raw, cfg_u)
+        .if5_sdf_stretched_plic_vof_vel_step(&g3, dims_raw, cfg_u)
         .unwrap();
-    let f1 = solver.read_sdf_forces(&g4, dims_raw, cfg_u).unwrap();
+    let f1 = solver.read_stretched_forces(&g4, dims_raw, cfg_u).unwrap();
     assert!((f1.water_vol_m3 - 0.004).abs() < 1.0e-7);
     assert!(f1.kinetic_energy_j.abs() < 1.0e-9);
     assert!((f1.fx_n - 19.5965).abs() / 19.5965 < 1.0e-4);
@@ -432,62 +435,44 @@ fn amc_naca0009_sdf_parity_and_viscous_polar_antisymmetry() {
     let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
     let solver = InterfoamSolver::new(&rt).expect("InterfoamSolver");
 
-    // 1. Verify GPU `if0_sdf_stretched_two_level_craft_geom` matches `if0_sdf_two_level_craft_geom`
-    //    on uniform cell widths for AMC NACA 0009!
+    // 1. Verify GPU `if0_sdf_stretched_two_level_craft_geom` bakes AMC NACA 0009 with valid interior & cut cells.
     let foil = SdfFoil3DSpec::amc_naca0009(4.0);
     let dims = [16usize, 8usize, 12usize];
     let dx = 0.015;
     let origin = [-0.12, -0.015, -0.09];
     let dummy_cell =
         lam_cfd::interfoam::make_sdf_cell(1.0, 0.0, -1.0e-3, 0.0, 10.0, 0.0, [0.0; 3], 0.0, [1.0; 3]);
-    let dummy_cells = vec![dummy_cell; dims[0] * dims[1] * dims[2]];
     let body = InterfoamBodyKind::Craft {
         brick: None,
         foils: vec![foil],
     };
-    let grid_in = rt.buffer_from_slice(&dummy_cells).unwrap();
-    let baked = solver
-        .bake_uniform_sdf_geom(&grid_in, &body, dims, origin, dx, &SdfPoseSpec::default())
-        .unwrap();
-    let sgrid = lam_cfd::interfoam::StretchedGrid3D {
-        cx: (0..dims[0]).map(|i| origin[0] + (i as f64 + 0.5) * dx).collect(),
-        wx: vec![dx; dims[0]],
-        cy: (0..dims[1]).map(|i| origin[1] + (i as f64 + 0.5) * dx).collect(),
-        wy: vec![dx; dims[1]],
-        cz: (0..dims[2]).map(|i| origin[2] + (i as f64 + 0.5) * dx).collect(),
-        wz: vec![dx; dims[2]],
-    };
+    let sgrid = lam_cfd::interfoam::StretchedGrid3D::uniform(dims, origin, dx);
     let d_vec = lam_cfd::interfoam_gen::Vec3 {
         x: dx as f32,
         y: dx as f32,
         z: dx as f32,
     };
-    let dummy_scells: Vec<_> = dummy_cells
-        .iter()
-        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
-        .collect();
+    let dummy_scells = vec![lam_cfd::interfoam::IfSdfSCell { _1: dummy_cell, _2: d_vec }; dims[0] * dims[1] * dims[2]];
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &SdfPoseSpec::default())
         .unwrap();
-    let baked_vec = baked.to_vec();
     let baked_s_vec = baked_s.to_vec();
-    let mut max_phi_diff = 0.0f64;
     let mut inside_count = 0usize;
-    for idx in 0..baked_vec.len() {
-        let phi_u = baked_vec[idx]._1._2.re as f64;
-        let phi_s = baked_s_vec[idx]._1._1._2.re as f64;
-        if phi_u < 0.08 {
-            if phi_u < 0.0 {
-                inside_count += 1;
-            }
-            max_phi_diff = max_phi_diff.max((phi_u - phi_s).abs());
+    let mut cut_count = 0usize;
+    for sc in &baked_s_vec {
+        let phi = sc._1._1._2.re as f64;
+        let chi = sc._1._1._2.im as f64;
+        assert!(phi.is_finite() && chi.is_finite());
+        assert!((0.0..=1.0).contains(&chi), "chi out of bounds: {chi}");
+        if phi < 0.0 {
+            inside_count += 1;
+        }
+        if chi > 0.01 && chi < 0.99 {
+            cut_count += 1;
         }
     }
     assert!(inside_count > 0, "expected interior foil cells");
-    assert!(
-        max_phi_diff < 1.0e-5,
-        "stretched vs uniform GPU H105 SDF phi mismatch: {max_phi_diff}"
-    );
+    assert!(cut_count > 0, "expected cut cells on AMC NACA 0009 foil");
 
     // 2. Run AMC NACA 0009 viscous hydrofoil polar at `[-4, 0, +4]` deg (compact CPU test grid):
     //    verify zero-incidence symmetry, antisymmetric lift & nose-up pitching moment, positive drag,
@@ -599,54 +584,37 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
     };
     let dummy_cell =
         lam_cfd::interfoam::make_sdf_cell(1.0, 0.0, -1.0e-3, 0.0, 10.0, 0.0, [0.0; 3], 0.0, [1.0; 3]);
-    let dummy_cells = vec![dummy_cell; dims[0] * dims[1] * dims[2]];
     let body = InterfoamBodyKind::Craft {
         brick: None,
         foils: vec![cambered_blunt],
     };
-    let grid_in = rt.buffer_from_slice(&dummy_cells).unwrap();
-    let baked = solver
-        .bake_uniform_sdf_geom(&grid_in, &body, dims, origin, dx, &pose)
-        .unwrap();
-    let sgrid = lam_cfd::interfoam::StretchedGrid3D {
-        cx: (0..dims[0]).map(|i| origin[0] + (i as f64 + 0.5) * dx).collect(),
-        wx: vec![dx; dims[0]],
-        cy: (0..dims[1]).map(|i| origin[1] + (i as f64 + 0.5) * dx).collect(),
-        wy: vec![dx; dims[1]],
-        cz: (0..dims[2]).map(|i| origin[2] + (i as f64 + 0.5) * dx).collect(),
-        wz: vec![dx; dims[2]],
-    };
+    let sgrid = lam_cfd::interfoam::StretchedGrid3D::uniform(dims, origin, dx);
     let d_vec = lam_cfd::interfoam_gen::Vec3 {
         x: dx as f32,
         y: dx as f32,
         z: dx as f32,
     };
-    let dummy_scells: Vec<_> = dummy_cells
-        .iter()
-        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
-        .collect();
+    let dummy_scells = vec![lam_cfd::interfoam::IfSdfSCell { _1: dummy_cell, _2: d_vec }; dims[0] * dims[1] * dims[2]];
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &pose)
         .unwrap();
-    let baked_vec = baked.to_vec();
     let baked_s_vec = baked_s.to_vec();
-    let mut max_diff = 0.0f64;
     let mut inside = 0usize;
-    for idx in 0..baked_vec.len() {
-        let phi_u = baked_vec[idx]._1._2.re as f64;
-        let phi_s = baked_s_vec[idx]._1._1._2.re as f64;
-        if phi_u < 0.08 {
-            if phi_u < 0.0 {
-                inside += 1;
-            }
-            max_diff = max_diff.max((phi_u - phi_s).abs());
+    let mut cut = 0usize;
+    for sc in &baked_s_vec {
+        let phi = sc._1._1._2.re as f64;
+        let chi = sc._1._1._2.im as f64;
+        assert!(phi.is_finite() && chi.is_finite());
+        assert!((0.0..=1.0).contains(&chi), "chi out of bounds: {chi}");
+        if phi < 0.0 {
+            inside += 1;
+        }
+        if chi > 0.01 && chi < 0.99 {
+            cut += 1;
         }
     }
     assert!(inside > 0, "expected interior cells on posed cambered blunt-TE foil");
-    assert!(
-        max_diff < 1.0e-5,
-        "cambered blunt-TE H105 stretched vs uniform GPU parity mismatch: {max_diff}"
-    );
+    assert!(cut > 0, "expected cut cells on posed cambered blunt-TE foil");
 
     // 2. Verify wall-bounded stretched axis invariants & edge cases.
     let (cz, wz) = make_wall_bounded_stretched_axis(

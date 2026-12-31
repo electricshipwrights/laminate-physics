@@ -4,10 +4,10 @@
 //! Built strictly on active preferred `AGENTS.md` stages:
 //! - `lam_les`: HRR D3Q19 + Vreman/WALE SGS + curved-wall Bouzidi/Spalding SDF (`les0_sdf_*`,
 //!   `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`, `les4_d3q19_les_step`, `les5_flow_diagnostics`).
-//! - `lam_interfoam`: Sharp fluid-side GCIBM SDF (`if0_sdf_{stretched_,}two_level_*`), Menter (2003)
-//!   `k-omega SST` (`if2_sdf_{stretched_,}mom_sst_predict`) & Vreman LES, sync-free 5-level Exact-Galerkin
-//!   MG (`if4_*_prgh_mg`) & 8-level MG-PCG (`if4_*_prgh_poisson_pcg`), Geometric MYC-PLIC
-//!   (`if5_sdf_{stretched_,}plic_vof_vel_step`).
+//! - `lam_interfoam`: Sharp fluid-side GCIBM SDF (`if0_sdf_stretched_two_level_*`), Menter (2003)
+//!   `k-omega SST` (`if2_sdf_stretched_mom_sst_predict`) & Vreman LES, sync-free 5-level Exact-Galerkin
+//!   MG (`if4_sdf_stretched_prgh_mg`) & 8-level MG-PCG (`if4_sdf_stretched_prgh_poisson_pcg`), Geometric MYC-PLIC
+//!   (`if5_sdf_stretched_plic_vof_vel_step`).
 
 pub use lam_gen_interfoam as interfoam_gen;
 pub use lam_gen_les as les_gen;
@@ -83,7 +83,7 @@ lamx interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 \
 - SI units (`m`, `s`, `kg`, `Pa`, `N`). Water (`alpha = 1`): `rho = 1000 kg/m^3`, `nu = 1.0e-6 m^2/s`;
   air (`alpha = 0`): `rho = 1.2 kg/m^3`, `mu = 1.8e-5 Pa*s`.
 - Calm waterline at `z = z_ref`: `gz = 9.81 * (z - z_ref)` (`gz < 0` in water).
-- Hydrofoil polars use native 6-component wrench kernels `if6_sdf_{stretched_,}forces_moments`
+- Hydrofoil polars use native 6-component wrench kernels `if6_sdf_stretched_forces_moments`
   to compute lift `CL`, pressure drag `CD_p`, Spalding skin-friction drag `CD_v`, fairing-disk
   `CD_plus_disk`, and nose-up pitching moment `CM` about the mid-root-chord `y` axis.
 "#;

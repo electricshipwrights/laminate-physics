@@ -145,7 +145,11 @@ def run_lbm_diag_c(diag_dir: str, state_f32: np.ndarray, geom_f32: np.ndarray, d
 def write_if_sdf_input(path: str, cells: np.ndarray, dims, cfg) -> None:
     nx, ny, nz = dims
     dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
-    flat = np.ascontiguousarray(cells, dtype=np.float32).reshape(-1)
+    arr = np.asarray(cells, dtype=np.float32)
+    if arr.shape[-1] == 15:
+        dxyz = np.full(dims + (3,), float(dx), dtype=np.float32)
+        arr = np.concatenate([arr, dxyz], axis=-1)
+    flat = np.ascontiguousarray(arr, dtype=np.float32).reshape(-1)
     tail = struct.pack(
         "<9f",
         float(nx), float(ny), float(nz),
@@ -271,7 +275,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     cells[..., 8] = -0.55 * fl_act
 
     diag_dir = os.path.join(work_dir, "if6_sdf")
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", diag_dir, dims="N=1", build_metal=False, allow_cli_dims=True)
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", diag_dir, dims="N=1", build_metal=False, allow_cli_dims=True)
     d0 = run_if_sdf_diag_c(diag_dir, cells, dims, cfg)
     fx_rep, fz_rep = d0["fx"], d0["fz"]
 
@@ -280,14 +284,14 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     p0_z = float(np.sum(fl_act.astype(np.float64) * rho_w * cells[..., 8].astype(np.float64) * dv))
     assert abs(d0["px"] - p0_x) < 1e-4 and abs(d0["pz"] - p0_z) < 1e-4, f"if6 px/pz mismatch: ({d0['px']}, {d0['pz']}) vs ({p0_x}, {p0_z})"
 
-    for label, entry in [("SDF-SA", "if2_sdf_mom_sa_predict"), ("SDF-LES", "if2_sdf_mom_les_predict")]:
+    for label, entry in [("SDF-LES", "if2_sdf_stretched_mom_les_predict")]:
         kdir = os.path.join(work_dir, entry)
         compile_kernel(lam_bin, IF_CORPUS, entry, kdir, dims=f"N={nx*ny*nz}", build_sim=True, build_metal=False)
         in_b = os.path.join(kdir, "in.bin")
         out_b = os.path.join(kdir, "out.bin")
         write_if_sdf_input(in_b, cells, dims, cfg)
         subprocess.run([os.path.join(kdir, "sim_c"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,))
+        st1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,))[..., :15]
         p1_x = float(np.sum(fl_act.astype(np.float64) * rho_w * st1[..., 6].astype(np.float64) * dv))
         p1_z = float(np.sum(fl_act.astype(np.float64) * rho_w * st1[..., 8].astype(np.float64) * dv))
         fx_mom = -(p1_x - p0_x) / dt
@@ -301,7 +305,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
         assert abs(fx_mom) > 1e-2 and abs(fz_mom) > 1e-2, f"{label}: unexpected zero wall shear"
         assert err_x < 5e-4 and err_z < 5e-4, f"{label}: Newton's 3rd law violated (err_x={err_x:.3e}, err_z={err_z:.3e})"
 
-    print("  PASS: interFoam SDF wall-friction Newton's 3rd law verified for both SA and LES!\n")
+    print("  PASS: interFoam SDF wall-friction Newton's 3rd law verified for LES!\n")
 
     # 3b. Full-schedule pressure lift & drag consistency past a 20 deg inclined ellipse (gz = 0)
     print("=== Test 3b: interFoam SDF Full-Schedule Pressure Force vs -dP_fluid/dt (20 deg Ellipse) ===")
@@ -345,10 +349,10 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     p_post = os.path.join(work_dir, "ell_post")
     compile_pipeline(
         lam_bin, IF_CORPUS,
-        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40",
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1",
         en_cells, p_pre, build_metal=False,
     )
-    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_vel_correct:1", en_cells, p_post, build_metal=False)
+    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_stretched_vel_correct:1", en_cells, p_post, build_metal=False)
 
     fx_reps, fx_apps, fz_reps, fz_apps = [], [], [], []
     fx_bins, fz_bins = [], []
@@ -360,13 +364,13 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     for step in range(25):
         write_if_sdf_input(in_e, ecur, edims, ecfg)
         subprocess.run([os.path.join(p_pre, "pipe_c"), in_e, out_pre, "1"], capture_output=True, text=True, check=True)
-        st_star = np.fromfile(out_pre, dtype=np.float32).reshape(edims + (15,))
+        st_star = np.fromfile(out_pre, dtype=np.float32).reshape(edims + (18,))[..., :15]
         st_pres = st_star.copy()
         st_pres[..., 6:9] = 0.0
         d_p = run_if_sdf_diag_c(diag_dir, st_pres, edims, ecfg)
         write_if_sdf_input(in_e, st_star, edims, ecfg)
         subprocess.run([os.path.join(p_post, "pipe_c"), in_e, out_post, "1"], capture_output=True, text=True, check=True)
-        st_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (15,))
+        st_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (18,))[..., :15]
         dpx = -(
             float(np.sum(efl_act.astype(np.float64) * rho_w * st_new[..., 6].astype(np.float64) * edv))
             - float(np.sum(efl_act.astype(np.float64) * rho_w * st_star[..., 6].astype(np.float64) * edv))
@@ -406,21 +410,21 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     assert 0.5 * fz_a < fz_r < 1.3 * fz_a and 0.5 * fx_a < fx_r < 1.3 * fx_a, f"if6 sub-cell integral out of range: ({fx_r}, {fz_r}) vs ({fx_a}, {fz_a})"
     print("  PASS: interFoam SDF full-schedule pressure momentum balance & if6 sub-cell force verified!\n")
 
-    # 3c. 4-level Exact-Galerkin MG-PCG pressure projection (`if4_sdf_prgh_poisson_pcg`):
+    # 3c. 8-level Exact-Galerkin MG-PCG pressure projection (`if4_sdf_stretched_prgh_poisson_pcg`):
     # verifies machine-precision solenoidal projection + exact active-fluid Newton's 3rd law on the inclined ellipse.
-    print("=== Test 3c: interFoam SDF MG-PCG Pressure Projection (`if4_sdf_prgh_poisson_pcg`) ===")
+    print("=== Test 3c: interFoam SDF MG-PCG Pressure Projection (`if4_sdf_stretched_prgh_poisson_pcg`) ===")
     p_pcg_pre = os.path.join(work_dir, "ell_pcg_pre")
     compile_pipeline(
         lam_bin, IF_CORPUS,
-        "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson_pcg:1",
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1",
         en_cells, p_pcg_pre, build_metal=False,
     )
     in_pcg = os.path.join(p_pcg_pre, "in.bin")
     out_pcg = os.path.join(p_pcg_pre, "out.bin")
     write_if_sdf_input(in_pcg, ecur, edims, ecfg)
     subprocess.run([os.path.join(p_pcg_pre, "pipe_c"), in_pcg, out_pcg, "1"], capture_output=True, text=True, check=True)
-    st_pcg = np.fromfile(out_pcg, dtype=np.float32).reshape(edims + (15,))
-    assert np.all(np.isfinite(st_pcg)), "if4_sdf_prgh_poisson_pcg produced non-finite values"
+    st_pcg = np.fromfile(out_pcg, dtype=np.float32).reshape(edims + (18,))[..., :15]
+    assert np.all(np.isfinite(st_pcg)), "if4_sdf_stretched_prgh_poisson_pcg produced non-finite values"
     p_arr = st_pcg[..., 9].astype(np.float64)
     rhs_arr = st_pcg[..., 11].astype(np.float64)
     ox_e = ((efl_act > 0.5) & (np.roll(efl_act, -1, axis=0) > 0.5) & (st_pcg[..., 12] > 0.0)).astype(np.float64)
@@ -440,7 +444,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     d_pcg = run_if_sdf_diag_c(diag_dir, st_pcg_p, edims, ecfg)
     write_if_sdf_input(in_e, st_pcg, edims, ecfg)
     subprocess.run([os.path.join(p_post, "pipe_c"), in_e, out_post, "1"], capture_output=True, text=True, check=True)
-    st_pcg_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (15,))
+    st_pcg_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (18,))[..., :15]
     dpx_pcg = -(
         float(np.sum(efl_act.astype(np.float64) * rho_w * st_pcg_new[..., 6].astype(np.float64) * edv))
         - float(np.sum(efl_act.astype(np.float64) * rho_w * st_pcg[..., 6].astype(np.float64) * edv))
@@ -479,7 +483,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     eps = 0.65 * dx
     cfg = (dt, dx, 0.0, 1.0, 0.78, 0.58)
 
-    sched = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vof_vel_step:1"
+    sched = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     pdir = os.path.join(work_dir, "if_sdf_coupled")
     compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdir, build_metal=False)
     pipe_c = os.path.join(pdir, "pipe_c")
@@ -525,7 +529,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     in_a, out_a = os.path.join(pdir, "in_a.bin"), os.path.join(pdir, "out_a.bin")
     write_if_sdf_input(in_a, st_a, dims, cfg)
     subprocess.run([pipe_c, in_a, out_a, "60"], capture_output=True, text=True, check=True)
-    st_a1 = np.fromfile(out_a, dtype=np.float32).reshape(dims + (15,))
+    st_a1 = np.fromfile(out_a, dtype=np.float32).reshape(dims + (18,))[..., :15]
     assert np.all(np.isfinite(st_a1)), "Sealed-tank SDF slosh produced NaN/Inf"
     d_a1 = run_if_sdf_diag_c(diag_dir, st_a1, dims, cfg)
     rel_vol_a = abs(d_a1["water_vol"] - d_a0["water_vol"]) / d_a0["water_vol"]
@@ -572,7 +576,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     in_b, out_b = os.path.join(pdir, "in_b.bin"), os.path.join(pdir, "out_b.bin")
     write_if_sdf_input(in_b, st_b, dims, cfg)
     subprocess.run([pipe_c, in_b, out_b, "60"], capture_output=True, text=True, check=True)
-    st_b1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,))
+    st_b1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,))[..., :15]
     assert np.all(np.isfinite(st_b1)), "Still-water SDF cylinder produced NaN/Inf"
     d_b1 = run_if_sdf_diag_c(diag_dir, st_b1, dims, cfg)
     spd = np.sqrt(st_b1[..., 6] ** 2 + st_b1[..., 7] ** 2 + st_b1[..., 8] ** 2)
@@ -600,14 +604,9 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     fl_act_c = fl_b * (phi_c > 0.0).astype(np.float32)
     alpha_c = (z < z_fs_c).astype(np.float32) * fl_b
 
-    # Use a 24-sweep Poisson pipeline so p_rgh converges cleanly from cold-start p_rgh = 0
-    pdir_c = os.path.join(work_dir, "if_sdf_half_sphere")
-    compile_pipeline(
-        lam_bin, IF_CORPUS,
-        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vof_vel_step:1",
-        n_cells, pdir_c, build_metal=False,
-    )
-    pipe_c_hs = os.path.join(pdir_c, "pipe_c")
+    # Reuse MG-PCG coupled pipeline so p_rgh converges cleanly from cold-start p_rgh = 0
+    pipe_c_hs = pipe_c
+    pdir_c = pdir
     fz_by_off = {}
     open_c = sdf_face_openings(phi_c_at, dx)
     for off_cells in (-2, 0, +2):
@@ -625,7 +624,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
         out_c = os.path.join(pdir_c, f"out_{off_cells}.bin")
         write_if_sdf_input(in_c, st_c, dims, cfg)
         subprocess.run([pipe_c_hs, in_c, out_c, "40"], capture_output=True, text=True, check=True)
-        st_c1 = np.fromfile(out_c, dtype=np.float32).reshape(dims + (15,))
+        st_c1 = np.fromfile(out_c, dtype=np.float32).reshape(dims + (18,))[..., :15]
         assert np.all(np.isfinite(st_c1)), f"Half-sphere offset={off_cells} produced NaN/Inf"
         d_c1 = run_if_sdf_diag_c(diag_dir, st_c1, dims, cfg)
         spd_c = np.sqrt(st_c1[..., 6] ** 2 + st_c1[..., 7] ** 2 + st_c1[..., 8] ** 2)
@@ -718,7 +717,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     n_cells = nx * ny * nz
     dx, dt, u_inf = 0.05, 0.008, 1.0
     cfg = (dt, dx, u_inf, 0.65, 0.78, 0.58)
-    sched_24 = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vof_vel_step:1"
+    sched_24 = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     pdir = os.path.join(work_dir, "if_sdf_thin_plate")
     compile_pipeline(lam_bin, IF_CORPUS, sched_24, n_cells, pdir, build_metal=False)
     pipe_c = os.path.join(pdir, "pipe_c")
@@ -779,7 +778,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
         out_p = os.path.join(pdir, f"out_{thick_dx}_{tag}.bin")
         write_if_sdf_input(in_p, st, dims_p, cfg)
         subprocess.run([pipe_c, in_p, out_p, "80"], capture_output=True, text=True, check=True)
-        st1 = np.fromfile(out_p, dtype=np.float32).reshape(dims_p + (15,))
+        st1 = np.fromfile(out_p, dtype=np.float32).reshape(dims_p + (18,))[..., :15]
         assert np.all(np.isfinite(st1)), f"Thin plate t={thick_dx}dx ({tag}) produced NaN/Inf"
         d = run_if_sdf_diag_c(diag_dir, st1, dims_p, cfg)
         cd = d["fx"] / q_plate
@@ -805,7 +804,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     pdir_h = os.path.join(work_dir, "if_sdf_shifted_hull")
     compile_pipeline(
         lam_bin, IF_CORPUS,
-        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vel_correct:1",
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_vel_correct:1",
         hnx * hny * hnz, pdir_h, build_metal=False,
     )
     pipe_h = os.path.join(pdir_h, "pipe_c")
@@ -854,7 +853,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
         out_h = os.path.join(pdir_h, f"out_{dy_frac:.2f}.bin")
         write_if_sdf_input(in_h, hst, hdims, hcfg)
         subprocess.run([pipe_h, in_h, out_h, "60"], capture_output=True, text=True, check=True)
-        st_h = np.fromfile(out_h, dtype=np.float32).reshape(hdims + (15,))
+        st_h = np.fromfile(out_h, dtype=np.float32).reshape(hdims + (18,))[..., :15]
         assert np.all(np.isfinite(st_h)), f"Shifted hull dy={dy_frac}dx produced NaN/Inf"
         d_h = run_if_sdf_diag_c(diag_dir, st_h, hdims, hcfg)
         fxs_sh.append(d_h["fx"])
@@ -874,7 +873,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     pdir_f = os.path.join(work_dir, "if_sdf_thin_foil")
     compile_pipeline(
         lam_bin, IF_CORPUS,
-        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:32,if5_sdf_vel_correct:1",
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_vel_correct:1",
         fnx * fny * fnz, pdir_f, build_metal=False,
     )
     pipe_f = os.path.join(pdir_f, "pipe_c")
@@ -945,7 +944,7 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
             out_f = os.path.join(pdir_f, f"out_{alpha_deg:.0f}_{zs_frac:.2f}.bin")
             write_if_sdf_input(in_f, fst, fdims, fcfg)
             subprocess.run([pipe_f, in_f, out_f, "180"], capture_output=True, text=True, check=True)
-            st_f = np.fromfile(out_f, dtype=np.float32).reshape(fdims + (15,))
+            st_f = np.fromfile(out_f, dtype=np.float32).reshape(fdims + (18,))[..., :15]
             assert np.all(np.isfinite(st_f)), f"{tag} zs={zs_frac} produced NaN/Inf"
             df = run_if_sdf_diag_c(diag_dir, st_f, fdims, fcfg)
             cls_f.append(df["fz"] / fqS)
@@ -1067,16 +1066,16 @@ def test_interfoam_sdf_wall_contact(lam_bin: str, work_dir: str, diag_dir: str) 
     n_cells = math.prod(fdims)
     pre, post = os.path.join(work_dir, "wall_pre"), os.path.join(work_dir, "wall_post")
     compile_pipeline(
-        lam_bin, IF_CORPUS, "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40",
+        lam_bin, IF_CORPUS, "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1",
         n_cells, pre, build_metal=False,
     )
-    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_vel_correct:1", n_cells, post, build_metal=False)
+    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_stretched_vel_correct:1", n_cells, post, build_metal=False)
 
     def step(pdir, st, dims, cfg, steps=1):
         in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
         write_if_sdf_input(in_p, st, dims, cfg)
         subprocess.run([os.path.join(pdir, "pipe_c"), in_p, out_p, str(steps)], capture_output=True, text=True, check=True)
-        return np.fromfile(out_p, dtype=np.float32).reshape(dims + (15,))
+        return np.fromfile(out_p, dtype=np.float32).reshape(dims + (18,))[..., :15]
 
     for name, lo, hi in [
         ("floor", (10.3, 4.3, -far), (15.3, 8.3, 5.3)),
@@ -1108,7 +1107,7 @@ def test_interfoam_sdf_wall_contact(lam_bin: str, work_dir: str, diag_dir: str) 
     bdir = os.path.join(work_dir, "wall_bulkhead")
     compile_pipeline(
         lam_bin, IF_CORPUS,
-        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40,if5_sdf_vof_vel_step:1",
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_plic_vof_vel_step:1",
         math.prod(bdims), bdir, build_metal=False,
     )
     wl = 10

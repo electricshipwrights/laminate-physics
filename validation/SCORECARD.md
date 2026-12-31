@@ -22,11 +22,11 @@ Checks against exact analytical solutions, spectral DNS, cross-code references (
 | `lam_seakeeping` strip theory | 5 / 5 |  |  |
 | `lam_vof` — interface advection | 3 / 3 |  | 1 / 1 |
 | `lam_les` — single-phase LBM | 4 / 6 |  | 4 / 4 |
-| `lam_interfoam` — two-phase viscous | 45 / 50 | 6 / 6 | 6 / 6 |
-| `lam_seakeeping` — two-phase 6-DOF | 9 / 10 | 13 / 27 | 6 / 6 |
-| **All verification** | **90 / 98** | **28 / 42** | **23 / 23** |
+| `lam_interfoam` — two-phase viscous | 45 / 50 | 4 / 4 | 6 / 6 |
+| `lam_seakeeping` — two-phase 6-DOF |  | 6 / 19 | 6 / 6 |
+| **All verification** | **81 / 88** | **19 / 32** | **23 / 23** |
 
-Verification suites — Code verification: 22 ran clean; Solution verification: 2 ran clean.
+Verification suites — Code verification: 17 ran clean; Solution verification: 2 ran clean.
 
 ### Empirical Validation (Physical Experiments — $E_1, E_2$)
 
@@ -39,15 +39,15 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` propeller and self-propulsion | 6 / 6 |  | 6 / 6 | 0.996 (4) |
 | `lam_seakeeping` strip theory | 7 / 30 |  | 7 / 30 | 0.738 (30) |
 | `lam_interfoam` — two-phase viscous | 31 / 51 | 60 / 119 | 91 / 170 | 0.772 (164) |
-| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 17 / 27 | 35 / 68 | 0.761 (58) |
-| **All empirical validation** | **92 / 178** | **127 / 197** | **219 / 375** | **0.784 (406)** |
+| `lam_seakeeping` — two-phase 6-DOF | 18 / 41 | 5 / 10 | 23 / 51 | 0.772 (52) |
+| **All empirical validation** | **92 / 178** | **115 / 180** | **207 / 358** | **0.786 (400)** |
 
 #### Empirical validation by Oberkampf & Trucano 4-tier hierarchy ([`VV_HIERARCHY.md`](VV_HIERARCHY.md))
 
 | Validation tier | Suites | Lab / EFD targets met |
 |---|---|---:|
 | 1. Unit problems | 1 ran clean | 3 / 41 |
-| 2. Benchmark cases | 12 ran clean | 210 / 326 |
+| 2. Benchmark cases | 10 ran clean | 198 / 309 |
 | 3. Subsystem cases | 3 ran clean | 6 / 8 |
 | 4. Complete system | none | 0 / 0 |
 
@@ -60,12 +60,12 @@ Checks against physical towing-tank, water-tunnel, wind-tunnel, drop-test, and s
 | `lam_hullwave` propeller and self-propulsion | 2 / 2 | 4 / 4 |  |  |  |
 | `lam_seakeeping` strip theory | 7 / 30 |  |  |  |  |
 | `lam_interfoam` — two-phase viscous | 80 / 114 | 4 / 45 | 4 / 6 | 1 / 2 | 2 / 3 |
-| `lam_seakeeping` — two-phase 6-DOF | 35 / 68 |  |  |  |  |
-| **All empirical validation** | **185 / 289** | **20 / 68** | **11 / 13** | **1 / 2** | **2 / 3** |
+| `lam_seakeeping` — two-phase 6-DOF | 23 / 51 |  |  |  |  |
+| **All empirical validation** | **173 / 272** | **20 / 68** | **11 / 13** | **1 / 2** | **2 / 3** |
 
-Empirical validation suites: 16 ran clean.
+Empirical validation suites: 14 ran clean.
 
-All suites combined: 40 ran clean.
+All suites combined: 33 ran clean.
 
 ## Suites
 
@@ -97,19 +97,12 @@ All suites combined: 40 ran clean.
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |
 | [les_tandem](#les_tandem) | Code verif. | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [lbm_sdf](#lbm_sdf) | Code verif. | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [interfoam_sdf](#interfoam_sdf) | Code verif. | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  |  | 2026-12-28 at `e16d838` |
 | [sdf_grid](#sdf_grid) | Solution verif. | `scripts/validate_sdf_grid_convergence.py` | ran | 729 s |  |  |  | 2026-12-29 at `6ca7dc0`+ |
 | [u1_foil](#u1_foil) | Empirical val. | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 0.506 | 2026-12-28 at `e16d838` |
-| [kw_sst](#kw_sst) | Empirical val. | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 0.665 | 2026-12-28 at `e16d838` |
-| [high_speed_cfl](#high_speed_cfl) | Code verif. | `scripts/validate_high_speed_cfl.py` | ran | 119 s | 18 / 0 |  |  | 2026-12-28 at `e16d838` |
 | [lit_viscous](#lit_viscous) | Empirical val. | `scripts/validate_literature_viscous.py` | ran | 3161 s |  | 79 / 130 | 0.845 | 2026-12-28 at `e16d838` |
 | [lit_pass2](#lit_pass2) | Empirical val. | `scripts/validate_literature_pass2.py` | ran | 486 s |  | 36 / 54 | 0.839 | 2026-12-28 at `e16d838` |
 | [stretched_grid](#stretched_grid) | Empirical val. | `scripts/validate_stretched_grid.py` | ran | 467 s | 33 / 0 | 12 / 15 | 0.870 | 2026-12-28 at `e16d838` |
 | [local_fields](#local_fields) | Empirical val. | `scripts/validate_local_fields.py` | ran | 41 s | 1 / 0 | 7 / 11 | 0.901 | 2026-12-30 at `2c5ee60`+ |
-| [journee](#journee) | Empirical val. | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 |  | 2026-12-28 at `7c46fb1` |
-| [seakeeping_waves](#seakeeping_waves) | Code verif. | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 |  | 2026-12-28 at `7c46fb1` |
-| [irregular_head](#irregular_head) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  | 1 / 1 | 0.966 | 2026-12-28 at `7c46fb1` |
-| [irregular_basin](#irregular_basin) | Code verif. | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 3 / 3 | 0.962 | 2026-12-28 at `7c46fb1` |
 | [mms_consistency](#mms_consistency) | Code verif. | `lamx validate run mms_consistency` | ran | 73 s | 22 / 0 | 40 / 40 |  | 2026-12-29 at `a86d6e9`+ |
 | [solution_verification](#solution_verification) | Solution verif. | `lamx validate run solution_verification` | ran | 17 s | 13 / 0 | 21 / 21 | 0.984 | 2026-12-29 at `3d9e22b`+ |
 | [uq_ensemble](#uq_ensemble) | Empirical val. | `lamx validate run uq_ensemble` | ran | 14 s | 9 / 0 | 8 / 11 | 0.815 | 2026-12-30 at `72c4787`+ |
@@ -122,8 +115,6 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 |---|---|---:|---:|---:|---:|---:|
 | [hummingbird](#hummingbird) | Code verif. | 2 | 2 / 2 · 0.9% | 2 / 2 · 4.1% |  |  |
 | [u1_foil](#u1_foil) | Empirical val. | 12 | 0 / 12 · 70.2% | 0 / 12 · 67.5% | 0 / 12 · 64.4% |  |
-| [kw_sst](#kw_sst) | Code verif. | 2 | 2 / 2 · 0.7% |  | 2 / 2 · 1.1% |  |
-| [kw_sst](#kw_sst) | Empirical val. | 3 | 1 / 3 · 41.8% |  | 1 / 3 · 41.8% |  |
 | [lit_viscous](#lit_viscous) | Empirical val. | 3 | 0 / 3 · 32.3% | 0 / 3 · 32.9% | 0 / 3 · 29.5% |  |
 | [lit_viscous](#lit_viscous) | Empirical val. | 20 | 14 / 20 · 6.6% | 12 / 20 · 11.7% | 14 / 20 · 6.9% | 15 / 20 · 6.7% |
 | [lit_pass2](#lit_pass2) | Empirical val. | 4 | 4 / 4 · 10.3% | 4 / 4 · 10.3% | 4 / 4 · 9.2% | 4 / 4 · 9.3% |
@@ -131,7 +122,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 
 ## Missed targets
 
-178 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
+171 in all, largest overshoot first. The ratio is how many times past its target the measurement is.
 
 | Suite | V&V | Check | Measured | Reference | Error | Target | × target |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -177,9 +168,7 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C1 heave RAO, λ/L = 0.6506 | 0.1868 | 0.1286 | +45.2% | ±10% | 4.5 |
 | [u1_foil](#u1_foil) | Empirical val. | AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = 2°, 90 cells per mean chord: C_D with the mounting disk | 0.0173 | 0.01041 | +66.2% | ±15% | 4.4 |
 | [lit_viscous](#lit_viscous) | Empirical val. | ITTC S-175 heave RAO, λ/L = 1.5 | 1.58 | 1.1 | +43.6% | ±10% | 4.4 |
-| [kw_sst](#kw_sst) | Empirical val. | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SA) | -107 | -290.9 | -63.2% | ±15% | 4.2 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (LES) | 29.5 | 18.11 | +62.9% | ±15% | 4.2 |
-| [kw_sst](#kw_sst) | Empirical val. | DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force (SST) | -108.7 | -290.9 | -62.6% | ±15% | 4.2 |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | KCS Case 2.10 C4 pitch RAO, λ/L = 1.3708 | 1.362 | 0.9645 | +41.2% | ±10% | 4.1 |
 | [strip](#strip) | Empirical val. | Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = 0.75 | 0.633 | 3 | -78.9% | ±20% | 3.9 |
 | [hummingbird](#hummingbird) | Code verif. | HB-8 foil-stabilized head waves `wv_foil_x075_t13`: pitch peak to peak | 4.581 | 3.29 | +39.3% | ±10% | 3.9 |
@@ -195,8 +184,10 @@ Cases a suite ran with more than one turbulence closure or interface scheme. Eac
 | [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_L at α = 4°, 48 cells per chord (LES) | 0.3845 | 0.43 | -10.6% | ±3% | 3.5 |
 | [lit_viscous](#lit_viscous) | Empirical val. | KVLCC2 Fn 0.142 total resistance (SST + PLIC) | 27.55 | 18.11 | +52.1% | ±15% | 3.5 |
 | [lit_pass2](#lit_pass2) | Empirical val. | SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = 0.28: side force | -139.6 | -290.9 | -52.0% | ±15% | 3.5 |
+| [u1_foil](#u1_foil) | Empirical val. | NACA 2412 section C_L at α = 0°, 48 cells per chord (SA) | 0.2154 | 0.24 | -10.2% | ±3% | 3.4 |
+| [u1_foil](#u1_foil) | Empirical val. | NACA 0012 section C_D at α = 0°, 48 cells per chord (LES) | 0.00937 | 0.0062 | +51.1% | ±15% | 3.4 |
 
-118 smaller misses are not listed here; each is marked in its suite's table below.
+111 smaller misses are not listed here; each is marked in its suite's table below.
 
 ## Results by suite
 
@@ -707,14 +698,6 @@ LBM on SDF cut cells: sphere drag, H105 foil. *(Primary category: **Code verific
 
 No structured results yet; this suite is tracked by its exit code only.
 
-### interfoam_sdf
-
-SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil. *(Primary category: **Code verification**)*
-
-`python3 scripts/validate_interfoam_sdf.py --strict`
-
-No structured results yet; this suite is tracked by its exit code only.
-
 ### sdf_grid
 
 SDF grid-convergence studies A-F. *(Primary category: **Solution verification**)*
@@ -788,32 +771,6 @@ One row per case, one column per pipeline: measured value, error, and continuous
 | NACA 2412 section C_D at α = 5°, 48 cells per chord | Empirical val. | 0.0073 |  | ±15% | **0.02488 (+240.8%, V=0.016)** | **0.02559 (+250.5%, V=0.013)** | **0.02513 (+244.2%, V=0.015)** |
 | NACA 2412 section pressure drag C_D,p at α = 5°, 48 cells per chord | Empirical val. |  |  |  | 0.01845 | 0.01915 | 0.01867 |
 | NACA 2412 section viscous friction drag C_D,v at α = 5°, 48 cells per chord | Empirical val. |  |  |  | 0.00643 | 0.00644 | 0.00647 |
-
-### kw_sst
-
-k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415. *(Primary category: **Empirical validation**)*
-
-Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.665** (min 0.440, n = 6) · V_verif = 0.991 (n = 4) · E1 max ±2.915%.
-
-`python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json`
-
-One row per case, one column per pipeline: measured value, error, and continuous metric V against the reference. Bold misses the qualification gate.
-
-| Case | V&V | Reference | E1 (±) | Target | SA | SST |
-|---|---|---:|---:|---:|---:|---:|
-| Irregular head sea, 60 s: significant wave height kept at midship | Code verif. | 1 |  | ±5% | 1.002 (+0.2%, V=0.998) | 0.9963 (-0.4%, V=0.996) |
-| Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5) | Code verif. | 374.8 N |  | ±15% | 370.4 (-1.2%, V=0.988) | 367.9 (-1.8%, V=0.982) |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): surge force | Empirical val. | -72.9 N | ±2.915% | ±15% | -76.78 (+5.3%, V=0.947) | -76.54 (+5.0%, V=0.950) |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): side force | Empirical val. | -290.9 N | ±2.915% | ±15% | **-107 (-63.2%, V=0.440)** | **-108.7 (-62.6%, V=0.445)** |
-| DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN): yaw moment | Empirical val. | -591.2 N·m | ±2.915% | ±15% | **-344 (-41.8%, V=0.605)** | **-343.8 (-41.8%, V=0.604)** |
-
-### high_speed_cfl
-
-Adaptive-CFL stepping at 10-15 m/s. *(Primary category: **Code verification**)*
-
-`python3 scripts/validate_high_speed_cfl.py`
-
-No structured results yet; this suite is tracked by its exit code and its log: 18 checks passed, 0 failed.
 
 ### lit_viscous
 
@@ -1022,73 +979,6 @@ Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.901** (min 0.792, n =
 | Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ (31% of total C_T) | 1.292 |  |  |  |  | — |
 | Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ (69% of total C_T) | 2.864 | 2.77 | +3.4% | 0.966 |  | — |
 
-### journee
-
-Journée 1992 Wigley IV head waves, deep water, dx = 3.75 cm. *(Primary category: **Empirical validation**)*
-
-`python3 scripts/validate_seakeeping_journee.py --strict`
-
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| heave RAO vs Journée IV EFD, lambda/L=1.00 | 0.0459 |  |  | ≤ 0.1 | met |
-| pitch RAO vs Journée IV EFD, lambda/L=1.00 | 0.07493 |  |  | ≤ 0.1 | met |
-| added res sigma_aw vs Journée IV EFD, lambda/L=1.00 | 0.004219 |  |  | ≤ 0.2 | met |
-| heave RAO vs Journée IV EFD, lambda/L=1.25 | 0.002247 |  |  | ≤ 0.1 | met |
-| pitch RAO vs Journée IV EFD, lambda/L=1.25 | 0.03886 |  |  | ≤ 0.1 | met |
-| added res sigma_aw vs Journée IV EFD, lambda/L=1.25 | 0.01902 |  |  | ≤ 0.2 | met |
-| heave RAO vs Journée IV EFD, lambda/L=1.50 | 0.02065 |  |  | ≤ 0.1 | met |
-| pitch RAO vs Journée IV EFD, lambda/L=1.50 | 0.08282 |  |  | ≤ 0.1 | met |
-| added res sigma_aw vs Journée IV EFD, lambda/L=1.50 | 0.07177 |  |  | ≤ 0.2 | met |
-| heave RAO vs Journée IV EFD, lambda/L=2.00 | 0.02063 |  |  | ≤ 0.1 | met |
-| pitch RAO vs Journée IV EFD, lambda/L=2.00 | 0.1081 |  |  | ≤ 0.1 | **miss** |
-
-### seakeeping_waves
-
-Hydrostatics, roll decay and coarse Wigley IV sweep vs strip theory. *(Primary category: **Code verification**)*
-
-`python3 scripts/run_seakeeping_waves.py --run-gpu`
-
-| Check | Measured | Reference | Error | Target |  |
-|---|---:|---:|---:|---:|---|
-| buoyancy | 0.01982 |  |  | ≤ 0.01 | **miss** |
-| roll stiffness C44 | 0.01867 |  |  | ≤ 0.05 | met |
-| pitch stiffness C55 | 0.02709 |  |  | ≤ 0.05 | met |
-| roll period | 0.01909 |  |  | ≤ 0.05 | met |
-| heave RAO vs strip theory, lambda/L=1.00 | 0.06271 |  |  | ≤ 0.15 | met |
-| pitch RAO vs strip theory, lambda/L=1.00 | 0.108 |  |  | ≤ 0.15 | met |
-| heave RAO vs strip theory, lambda/L=1.25 | 0.07134 |  |  | ≤ 0.15 | met |
-| pitch RAO vs strip theory, lambda/L=1.25 | 0.1965 |  |  | ≤ 0.15 | **miss** |
-| heave RAO vs strip theory, lambda/L=1.50 | 0.007777 |  |  | ≤ 0.15 | met |
-| pitch RAO vs strip theory, lambda/L=1.50 | 0.05571 |  |  | ≤ 0.15 | met |
-| heave RAO vs strip theory, lambda/L=2.00 | 0.02541 |  |  | ≤ 0.15 | met |
-| pitch RAO vs strip theory, lambda/L=2.00 | 0.07685 |  |  | ≤ 0.15 | met |
-
-### irregular_head
-
-JONSWAP head sea, 60 s. *(Primary category: **Code verification**)*
-
-Validation metric & error tuple `(E4, E1, V)`: V = **0.966** (min 0.966, n = 1).
-
-`python3 scripts/run_seakeeping_irregular.py --tank head`
-
-| Check | Measured | Reference | Error | V | Target |  |
-|---|---:|---:|---:|---:|---:|---|
-| Head-sea tank: midship H_s / target H_s | 0.9656 | 1 | -3.4% | 0.966 | ±5% | met |
-
-### irregular_basin
-
-JONSWAP oblique and short-crested seas, 4-wall basin. *(Primary category: **Code verification**)*
-
-Validation metric & error tuple `(E4, E1, V)`: V = **0.962** (min 0.957, n = 3).
-
-`python3 scripts/run_seakeeping_irregular.py --tank basin`
-
-| Check | Measured | Reference | Error | V | Target |  |
-|---|---:|---:|---:|---:|---:|---|
-| long_180: midship H_s / target H_s | 0.9656 | 1 | -3.4% | 0.966 | ±5% | met |
-| long_135: midship H_s / target H_s | 0.957 | 1 | -4.3% | 0.957 | ±5% | met |
-| short_135: midship H_s / target H_s | 0.9628 | 1 | -3.7% | 0.963 | ±5% | met |
-
 ### mms_consistency
 
 Method of Manufactured Solutions (MMS) and BC/symmetry/domain/shift consistency for interfoam and hullwave. *(Primary category: **Code verification**)*
@@ -1161,13 +1051,13 @@ Validation metric & error tuple `(E4, E1, V)`: V = **0.984** (min 0.966, n = 5) 
 | lam_interfoam standing wave energy retention E_tot/E_0 (dx=0.025 m) | 1.012 | 1 | +1.2% | 0.988 | ±5% | GCI ±10.86% | met |
 | lam_interfoam standing wave E_tot 3-grid GCI bound E4 (rel) | 0.1086 |  |  |  | ≤ 0.15 |  | met |
 | lam_interfoam standing wave KE 3-grid GCI bound E4 (rel) | 0.05085 |  |  |  | ≤ 0.15 |  | met |
-| lam_interfoam iterative sensitivity (if4_sdf_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  |  | ≤ 0.02 |  | met |
+| lam_interfoam iterative sensitivity (if4_sdf_stretched_prgh_mg vs MG-PCG tol=5e-7) | 0.000153 |  |  |  | ≤ 0.02 |  | met |
 | lam_interfoam temporal sensitivity (dt vs dt/2, E_tot) | 0.001184 |  |  |  | ≤ 0.02 |  | met |
 | lam_interfoam max VOF volume drift across grids & sensitivity runs | 1.23e-05 |  |  |  | ≤ 0.0001 |  | met |
 | lam_seakeeping standing wave energy retention E_tot/E_0 (dx=0.025 m) | 0.9662 | 1 | -3.4% | 0.966 | ±5% | GCI ±3.667% | met |
 | lam_seakeeping standing wave E_tot 3-grid GCI bound E4 (rel) | 0.03667 |  |  |  | ≤ 0.15 |  | met |
 | lam_seakeeping standing wave KE 3-grid GCI bound E4 (rel) | 0.05041 |  |  |  | ≤ 0.15 |  | met |
-| lam_seakeeping iterative sensitivity (sk4_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  |  | ≤ 0.02 |  | met |
+| lam_seakeeping iterative sensitivity (sk4_stretched_prgh_mg vs MG-PCG tol=5e-7) | 9.63e-05 |  |  |  | ≤ 0.02 |  | met |
 | lam_seakeeping temporal sensitivity (dt vs dt/2, E_tot) | 0.000928 |  |  |  | ≤ 0.02 |  | met |
 | lam_seakeeping max VOF volume drift across grids & sensitivity runs | 4.63e-05 |  |  |  | ≤ 0.0001 |  | met |
 

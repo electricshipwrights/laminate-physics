@@ -68,8 +68,8 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 | **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ✓ |
 
 - **FS / Wake:** `◐` denotes a flat waterplane, linearized waves, or a single-valued nonlinear σ-grid free surface (`lamx hullwave`) that cannot overturn or break; `✓` denotes full nonlinear two-phase VOF. Lifting wakes cover explicit trailing Kutta/VLM vortex sheets and resolved viscous vorticity.
-- **RegW / IrrW / Turb:** Regular Stokes/Airy waves, directional JONSWAP irregular seas, and turbulence models — Vreman/WALE LES in `lamx les`; switchable Menter `k-ω SST` (with automatic wall functions, Larsen–Fuhrman wave limiter, and Egorov free-surface damping), Vreman LES, or SA in `lamx interfoam`; and Menter `k-ω SST` or SA in `lamx seakeeping tank|multifidelity`, on both uniform and rectilinear stretched grids.
-- **High-speed CFL bounds:** Both Two-Phase VOF modes use CFL-adaptive VOF sub-stepping (`2..16` MULES or `1..8` PLIC Strang pairs, unclipped to `Co_face ≤ 2.64`), point-implicit momentum stabilization, an overflow guard at `±2.5 Δx/Δt`, and GPU CFL diagnostics, verified fault-free up to `U = 10–15 m/s` (`0` clip hits, `|dVol| ≤ 0.5%`).
+- **RegW / IrrW / Turb:** Regular Stokes/Airy waves, directional JONSWAP irregular seas, and turbulence models — Vreman/WALE LES in `lamx les`; switchable Menter `k-ω SST` (with automatic wall functions, Larsen–Fuhrman wave limiter, and Egorov free-surface damping) or Vreman LES in `lamx interfoam`; and Stage-2 hybrid Menter `k-ω SST` in `lamx seakeeping tank|multifidelity`, all on rectilinear stretched cut-cell grids.
+- **High-speed CFL bounds:** Both Two-Phase VOF modes use CFL-adaptive MYC-PLIC Strang sub-stepping (`1..8` pairs, unclipped to `Co_face ≤ 2.64`), point-implicit momentum stabilization, and an overflow guard at `±2.5 Δx/Δt`, verified fault-free up to `U = 10–15 m/s` (`0` clip hits, `|dVol| ≤ 0.5%`).
 
 ---
 
@@ -129,9 +129,4 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 
 ## 7. Legacy Internal Kernels
 
-A small set of legacy internal kernels remain in active `.lay` files strictly as golden parity oracles; see [`AGENTS.md`](../AGENTS.md) for contributor routing rules.
-
-| Legacy Kernel(s) | Status | Preferred `lamx` Replacement |
-|---|---|---|
-| `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
-| `if2_sdf_*mom_sa_predict`, `sk2_mom_sa_predict` on irregular waves / high-AoA foils | Attached-flow baseline | Menter `k-ω SST` (`*_mom_sst_*`) and Stage-2 Hybrid stretched kernels |
+All legacy voxel, uniform-grid, SA, Coupled-MULES, Jacobi Poisson, CSF, and cavitation kernels have been retired; every active corpus contains only the preferred rectilinear stretched cut-cell / `@grad` kernels listed above. See [`AGENTS.md`](../AGENTS.md) for contributor routing rules.

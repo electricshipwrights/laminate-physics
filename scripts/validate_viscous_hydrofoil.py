@@ -74,7 +74,7 @@ from stretched_grid import (
     make_stretched_axis,
     make_stretched_grid_3d,
 )
-from validate_interfoam_sdf import (
+from interfoam_helpers import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
     apply_solid_vel_init,
@@ -83,6 +83,7 @@ from validate_interfoam_sdf import (
     pack_pose_f32,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
+    uniform_pos_grid,
 )
 
 LIT_PATH = os.path.join(ROOT, "validation", "literature", "literature_validation.json")
@@ -92,7 +93,7 @@ BASELINES_PATH = os.path.join(ROOT, "validation", "baselines.json")
 
 # Pressure stage of the 3D foil cases. On the Helmbold AR = 4 wing one sync-free multigrid cycle per step gives the same
 # lift to four digits as 64 or 256 Jacobi sweeps and runs about 3x faster than 64.
-PRGH_3D_STAGE = "if4_sdf_prgh_mg:1"
+PRGH_3D_STAGE = "if4_sdf_stretched_prgh_mg:1"
 PRGH_3D_STRETCHED_STAGE = "if4_sdf_stretched_prgh_mg:1"
 
 # Vertical grid offsets, in fine-band cells, at which every 3D foil case is run. Lift from an immersed-boundary solver
@@ -228,22 +229,18 @@ def _ensure_kernel(lam_bin: str, work_root: str, tag: str, kernel: str, dims: st
 
 
 def _ensure_if6(lam_bin: str, work_root: str) -> str:
-    return _ensure_kernel(lam_bin, work_root, "if6", "if6_sdf_two_phase_forces")
+    return _ensure_if6_stretched(lam_bin, work_root)
 
 
 def _ensure_if6_stretched(lam_bin: str, work_root: str) -> str:
     return _ensure_kernel(lam_bin, work_root, "if6_stretched", "if6_sdf_stretched_two_phase_forces")
 
 
-def _ensure_if6_wrench(lam_bin: str, work_root: str, stretched: bool = False) -> tuple[str, str]:
-    if stretched:
-        return (
-            _ensure_if6_stretched(lam_bin, work_root),
-            _ensure_kernel(lam_bin, work_root, "if6_stretched_wrench", "if6_sdf_stretched_forces_moments"),
-        )
+def _ensure_if6_wrench(lam_bin: str, work_root: str, stretched: bool = True) -> tuple[str, str]:
+    _ = stretched
     return (
-        _ensure_if6(lam_bin, work_root),
-        _ensure_kernel(lam_bin, work_root, "if6_wrench", "if6_sdf_forces_moments"),
+        _ensure_if6_stretched(lam_bin, work_root),
+        _ensure_kernel(lam_bin, work_root, "if6_stretched_wrench", "if6_sdf_stretched_forces_moments"),
     )
 
 
@@ -575,7 +572,7 @@ def _run_2d_naca_polar(
     points: list[tuple[float, float, float]],
     c_cells: int,
     n_p: int = 64,
-    modes: tuple[str, ...] = ("les", "sa"),
+    modes: tuple[str, ...] = ("les", "sst"),
     n_transits: float = 8.0,
     *,
     stretched: bool = False,
@@ -631,10 +628,10 @@ def _run_2d_naca_polar(
         zs = (np.arange(nz, dtype=np.float64) + 0.5) * dx
         X2, Z2 = np.meshgrid(xs, zs, indexing="ij")
         bc = _uniform_sponge_bc(dims, max(8, c_cells // 3), max(16, (2 * c_cells) // 3))
-        dxyz = None
-        prgh_stage = PRGH_3D_STAGE
-        ddir = _ensure_if6(lam_bin, work_root)
-        n_f = 15
+        dxyz = np.full(dims + (3,), dx, dtype=np.float32)
+        prgh_stage = PRGH_3D_STRETCHED_STAGE
+        ddir = _ensure_if6_stretched(lam_bin, work_root)
+        n_f = 18
 
     n_cells = nx * ny * nz
     n_steps = int(round(n_transits * chord / (U * dt)))
@@ -642,12 +639,12 @@ def _run_2d_naca_polar(
     bc[:, :, -1] = -1.0
     tail = np.array([nx, ny, nz, dt, dx_tail, U, 0.0, 0.78, 0.58], dtype=np.float32)
 
-    sfx = "_stretched" if stretched else ""
+    sfx = "_stretched"
     pipes = {
         mode: _ensure_pipeline(
             lam_bin,
             work_root,
-            f"pipe_s2d_c{c_cells}_{nx}x{nz}_{mode}_mg" if stretched else f"pipe_2d_c{c_cells}_{mode}_mg",
+            f"pipe_s2d_c{c_cells}_{nx}x{nz}_{mode}_mg" if stretched else f"pipe_u2d_c{c_cells}_{mode}_mg",
             f"if2_sdf{sfx}_mom_{mode}_predict:1,if3_sdf{sfx}_prgh_rhs_init:1,{prgh_stage},if5_sdf{sfx}_vel_correct:1",
             n_cells,
         )
@@ -674,7 +671,7 @@ def _run_2d_naca_polar(
                 st0[..., 6][st0[..., 4] <= 0.0] = 0.0
             else:
                 phi3, chi3, ops3 = _sdf_uniform_geom_2d(X2, Z2, dims, dx, bc, m, p, t, chord, alpha, x_qc, z_qc, 0.65)
-                st0 = apply_solid_vel_init(_init_sdf_state(dims, bc, U, phi=phi3, chi=chi3, ops=ops3), dx)
+                st0 = apply_solid_vel_init(_init_sdf_state(dims, bc, U, phi=phi3, chi=chi3, ops=ops3, dxyz=dxyz), dx)
             states_by_off.append(st0)
 
         for mode in modes:
@@ -843,7 +840,7 @@ def run_helmbold_3d(lam_bin: str, work_root: str, mode: str = "sst", uniform: bo
     n_steps = int(round(7.0 * chord / (U * dt)))
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
-    sfx = "_stretched" if stretched else ""
+    sfx = "_stretched"
 
     wings = []
     for ar in (4.0, 6.0):
@@ -859,7 +856,8 @@ def run_helmbold_3d(lam_bin: str, work_root: str, mode: str = "sst", uniform: bo
             ny = ((int(round((half_span + 1.5 * chord) / dx)) + 3) // 4) * 4
             nz = ((int(round(5.0 * c_cells)) + 3) // 4) * 4  # 5.0c vertical box clearance to minimize blockage
             dims = (nx, ny, nz)
-            pos0, dxyz = None, None
+            pos0 = None
+            dxyz = np.full(dims + (3,), dx, dtype=np.float32)
             dx_tail = dx
             sp_in, sp_out = 10, 16
         nx, ny, nz = dims
@@ -868,14 +866,14 @@ def run_helmbold_3d(lam_bin: str, work_root: str, mode: str = "sst", uniform: bo
 
         gdir = _ensure_kernel(
             lam_bin, work_root,
-            f"if0{'s' if stretched else ''}_helm_ar{int(ar)}",
+            f"if0s_helm_ar{int(ar)}" if stretched else f"if0u_helm_ar{int(ar)}",
             f"if0_sdf{sfx}_two_level_craft_geom",
             dims=f"N={n_cells},P={fp},S={fs},C={fc}", allow_cli_dims=False,
         )
         pdir = _ensure_pipeline(
             lam_bin,
             work_root,
-            f"pipe_{'s_' if stretched else ''}helm_ar{int(ar)}_{mode}_mg",
+            f"pipe_{'s_' if stretched else 'u_'}helm_ar{int(ar)}_{mode}_mg",
             f"if2_sdf{sfx}_mom_{mode}_predict:1,if3_sdf{sfx}_prgh_rhs_init:1,{prgh_stage},if5_sdf{sfx}_vel_correct:1",
             n_cells,
         )
@@ -915,7 +913,8 @@ def run_helmbold_3d(lam_bin: str, work_root: str, mode: str = "sst", uniform: bo
                     st0 = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, pos=pos, eps=0.65)
                 else:
                     origin = (-1.8 * chord, -dx, (z_off - 0.5 * nz) * dx)
-                    st0 = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, origin=origin, dx=dx, eps=0.65 * dx)
+                    pos_u = uniform_pos_grid(dims, origin, dx)
+                    st0 = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, pos=pos_u, eps=0.65)
                 in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
                 with open(in_p, "wb") as f:
                     st0.tofile(f)
@@ -1069,9 +1068,10 @@ def _run_amc_naca0009_grid(
         dims = (nx, n_across + 2, int(round((z1 - z0) / dx)) + 2)
         dx_tail = dx
         bc = _uniform_sponge_bc(dims, max(10, n_across // 19), max(16, n_across // 12))
-        pos0, dxyz = None, None
-        prgh_stage = PRGH_3D_STAGE
-        g_tag, p_prefix = f"if0_amc_n{n_across}", f"pipe_amc_n{n_across}_{mode}"
+        pos0 = None
+        dxyz = np.full(dims + (3,), dx, dtype=np.float32)
+        prgh_stage = PRGH_3D_STRETCHED_STAGE
+        g_tag, p_prefix = f"if0u_amc_n{n_across}", f"pipe_u_amc_n{n_across}_{mode}"
 
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -1080,10 +1080,10 @@ def _run_amc_naca0009_grid(
     tail = np.array([nx, ny, nz, dt, dx_tail, U, 0.0, 0.78, 0.58], dtype=np.float32)
     qS = 0.5 * rho * U * U * area
 
-    ddir, wdir = _ensure_if6_wrench(lam_bin, work_root, stretched=stretched)
+    ddir, wdir = _ensure_if6_wrench(lam_bin, work_root, stretched=True)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
-    sfx = "_stretched" if stretched else ""
+    sfx = "_stretched"
     gdir = _ensure_kernel(lam_bin, work_root, g_tag, f"if0_sdf{sfx}_two_level_craft_geom", dims=f"N={n_cells},P={fp},S={fs},C={fc}", allow_cli_dims=False)
     mom_stage = f"if2_sdf{sfx}_mom_{mode}_predict:1"
     pdir = _ensure_pipeline(
@@ -1129,9 +1129,10 @@ def _run_amc_naca0009_grid(
                 origin = None
                 st = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, pos=pos, eps=0.65)
             else:
-                pos = None
                 origin = (-(0.5 + 1.8) * c_root, y0 - dx, z0 - dx + z_off * dx)
-                st = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, origin=origin, dx=dx, eps=0.65 * dx)
+                pos = uniform_pos_grid(dims, origin, dx)
+                st = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, pos=pos, eps=0.65)
+                origin = None
             cl_hist = []
             aux_cur, aux_nxt = os.path.join(pdir, "aux_a.bin"), os.path.join(pdir, "aux_b.bin")
             gt_cur = None
@@ -1305,10 +1306,10 @@ def run_free_surface_submergence(lam_bin: str, work_root: str, mode: str = "sst"
         cz = -4.5 * chord + (np.arange(dims[2], dtype=np.float64) + 0.5) * dx_ref
         wz = np.full(dims[2], dx_ref, dtype=np.float64)
         X2, Z2 = np.meshgrid(xs, cz, indexing="ij")
-        dxyz = None
-        ddir = _ensure_if6(lam_bin, work_root)
-        p_tag = f"pipe_fs2d_c{c_cells}_{mode}"
-        sched = f"if2_sdf_mom_{mode}_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40,if5_sdf_vof_vel_step:1"
+        dxyz = np.full(dims + (3,), dx_ref, dtype=np.float32)
+        ddir = _ensure_if6_stretched(lam_bin, work_root)
+        p_tag = f"pipe_ufs2d_c{c_cells}_{mode}"
+        sched = f"if2_sdf_stretched_mom_{mode}_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_poisson_pcg:1,if5_sdf_stretched_plic_vof_vel_step:1"
         print(
             f"\n=== U1-4: 2D Two-Phase Free-Surface Submerged NACA 0012 vs Parkin-Perry-Wu / Wadlin "
             f"({mode.upper()}, c/dx={c_cells}) ===",
@@ -1347,7 +1348,7 @@ def run_free_surface_submergence(lam_bin: str, work_root: str, mode: str = "sst"
             st0[..., 6][st0[..., 4] <= 0.0] = 0.0
         else:
             phi3, chi3, ops3 = _sdf_uniform_geom_2d(X2, Z2, dims, dx_ref, bc, 0.0, 0.0, 0.12, chord, 5.0, x_qc, z_qc, 0.65)
-            st0 = apply_solid_vel_init(_init_sdf_state(dims, bc, U, alpha=alpha_init, gz=gz, phi=phi3, chi=chi3, ops=ops3), dx_ref)
+            st0 = apply_solid_vel_init(_init_sdf_state(dims, bc, U, alpha=alpha_init, gz=gz, phi=phi3, chi=chi3, ops=ops3, dxyz=dxyz), dx_ref)
 
         st_rest = st0.copy()
         st_rest[..., 6:9] = 0.0
@@ -1610,7 +1611,7 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="naca0012,naca2412,helmbold,amc0009,freesurface", help="Comma-separated suites to run")
-    ap.add_argument("--mode", choices=("les", "sa", "sst", "both", "all"), default="both", help="Turbulence model(s) for 2D polars, or explicit model for 3D/FS (default: both -> SST on 3D/FS)")
+    ap.add_argument("--mode", choices=("les", "sst", "both"), default="both", help="Turbulence model(s) for 2D polars, or explicit model for 3D/FS (default: both -> SST on 3D/FS)")
     ap.add_argument("--uniform", action="store_true", help="Run legacy uniform grids instead of rectilinear stretched grids")
     ap.add_argument("--fine", action="store_true", help="Also run the fine 2D and AMC convergence cases")
     ap.add_argument("--amc-re", type=float, default=1.0e6, help="Reynolds number for AMC NACA 0009 (2e5, 4e5, 6e5, 8e5, or 1e6; default: 1e6)")
@@ -1632,8 +1633,8 @@ def main() -> int:
     lit = load_json(LIT_PATH)
     ladson = load_json(LADSON_PATH)
     baselines = load_json(BASELINES_PATH)
-    modes = ("les", "sa", "sst") if args.mode == "all" else (("les", "sa") if args.mode == "both" else (args.mode,))
-    mode_3d = ("les" if args.uniform else "sst") if args.mode in ("both", "all") else args.mode
+    modes = ("les", "sst") if args.mode == "both" else (args.mode,)
+    mode_3d = ("les" if args.uniform else "sst") if args.mode == "both" else args.mode
 
     print(f"Using lam CLI: {lam_bin}")
     print(f"Cache dir:     {work_root}")

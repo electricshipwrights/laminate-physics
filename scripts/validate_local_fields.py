@@ -55,14 +55,17 @@ from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline, parse_fault_bits
 from lbm_sdf_py import euler_to_quat
 from sdf_brick_py import read_two_level_brick_laminate
-from validate_interfoam_sdf import (
+from interfoam_helpers import (
     CORPUS as IF_CORPUS,
     apply_solid_vel_init,
     build_base_tank_sdf,
     pack_pose_f32,
+    pack_stretched_sdf_input_binary,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
     run_diag_metal,
+    to_stretched_state,
+    uniform_pos_grid,
 )
 from validate_literature_viscous import (
     G,
@@ -269,7 +272,7 @@ def run_suboff_local(lam_bin: str, work_dir: str) -> dict:
     gdir = os.path.join(sdir, "if0")
     pdir = os.path.join(sdir, "pipe_sst")
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
-    sched_sst = "if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
+    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
     os.makedirs(sdir, exist_ok=True)
     digest = compute_source_digest(lam_bin, IF_CORPUS, f"suboff_local:{dims}:{bp}:{bs}:{bc_len}:{sched_sst}")
     need_build = True
@@ -284,31 +287,33 @@ def run_suboff_local(lam_bin: str, work_dir: str) -> dict:
         except Exception:
             need_build = True
     if need_build:
-        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
-        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
         compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir)
         write_work_digest(sdir, digest, context="suboff_local")
 
     base_st = build_base_tank_sdf(dims, origin, dx, z_ref=100.0, u_inf=U)
     base_st[:, :, -1, 3] = -1.0  # rigid top wall for single-phase closed tunnel
+    base_s = to_stretched_state(base_st, dims, dx)
+    pos_u = uniform_pos_grid(dims, origin, dx)
     in_g, out_g = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
     np.concatenate([
-        base_st.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
+        base_s.reshape(-1), pos_u.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
         np.array(pack_two_level_dims_f32(bk), dtype=np.float32),
         np.array(pack_two_level_geom_f32(bk), dtype=np.float32),
         np.array(pack_pose_f32(*pose), dtype=np.float32),
-        np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
+        np.array([nx, ny, nz, 0.65], dtype=np.float32),
     ]).tofile(in_g)
     subprocess.run([os.path.join(gdir, "bench_metal"), in_g, out_g, "1"], capture_output=True, text=True, check=True)
-    st0 = apply_solid_vel_init(np.fromfile(out_g, dtype=np.float32).reshape(dims + (15,)), dx)
+    st0 = apply_solid_vel_init(np.fromfile(out_g, dtype=np.float32).reshape(dims + (18,)), dx)
 
     ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-    pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
+    pack_stretched_sdf_input_binary(ip, st0, dims, cfg)
     t0 = time.perf_counter()
     r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_spin)], capture_output=True, text=True, check=True)
     parse_fault_bits(r_run.stdout, "suboff_local")
     wall_s = time.perf_counter() - t0
-    st = np.fromfile(op, dtype=np.float32).reshape(dims + (15,))
+    st = np.fromfile(op, dtype=np.float32).reshape(dims + (18,))
     if not np.all(np.isfinite(st)):
         raise RuntimeError("suboff_local produced non-finite state")
 

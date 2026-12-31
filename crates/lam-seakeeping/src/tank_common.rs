@@ -1,13 +1,20 @@
-//! Shared GPU buffer upload, kernel config packing, and snapshot unpacking helpers for
-//! uniform (`wave_tank.rs`) and stretched (`stretched_tank.rs`) VOF wave-basin solvers.
+//! Shared GPU buffer upload, kernel config packing, named generated-type aliases, and snapshot
+//! unpacking helpers for stretched-grid VOF wave-basin solvers (`wave_tank.rs`, `stretched_tank.rs`).
 
 use std::collections::BTreeMap;
 
-use lam_artifacts::{SdfBrickArtifact, VolumeFieldArtifact};
+use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, VolumeFieldArtifact};
 use lam_rt::{Buffer, Runtime};
 
 use crate::seakeeping_gen as sk;
 use crate::wave_tank::{JonswapComp, WaveTankIrregularSeaSpec};
+
+pub type SkSCell = sk::Tuple2;
+pub type SkCell = sk::Tuple2_2;
+pub type SkDims = sk::Tuple2_19;
+pub type SkCfg = sk::Tuple2_8;
+pub type SkSea = sk::Tuple2_21;
+pub type SkWrench8 = sk::Tuple2_22;
 
 pub(crate) struct SkBrickGpu {
     pub pool: Buffer<f32>,
@@ -103,16 +110,26 @@ impl SkMgScratch {
     }
 }
 
-pub(crate) fn make_sk_cell(
+pub fn pack_sk_dims(dims: [usize; 3]) -> SkDims {
+    SkDims {
+        _1: dims[0] as i32,
+        _2: sk::Tuple2_20 {
+            _1: dims[1] as i32,
+            _2: dims[2] as i32,
+        },
+    }
+}
+
+pub fn make_sk_cell(
     alpha: f32,
     nu_t: f32,
     bc: f32,
     pos: [f32; 3],
     vel: [f32; 3],
-) -> sk::Tuple2 {
-    sk::Tuple2 {
-        _1: sk::Tuple2_2 {
-            _1: sk::Tuple2_3 {
+) -> SkCell {
+    SkCell {
+        _1: sk::Tuple2_3 {
+            _1: sk::Tuple2_4 {
                 _1: sk::Complex {
                     re: alpha,
                     im: nu_t,
@@ -121,19 +138,19 @@ pub(crate) fn make_sk_cell(
             },
             _2: sk::Complex { re: 10.0, im: 0.0 },
         },
-        _2: sk::Tuple2_4 {
+        _2: sk::Tuple2_5 {
             _1: sk::Vec3 {
                 x: pos[0],
                 y: pos[1],
                 z: pos[2],
             },
-            _2: sk::Tuple2_5 {
+            _2: sk::Tuple2_6 {
                 _1: sk::Vec3 {
                     x: vel[0],
                     y: vel[1],
                     z: vel[2],
                 },
-                _2: sk::Tuple2_6 {
+                _2: sk::Tuple2_7 {
                     _1: sk::Vec3::default(),
                     _2: sk::Vec3 {
                         x: 1.0,
@@ -146,8 +163,26 @@ pub(crate) fn make_sk_cell(
     }
 }
 
+pub fn make_sk_scell(
+    alpha: f32,
+    nu_t: f32,
+    bc: f32,
+    pos: [f32; 3],
+    vel: [f32; 3],
+    dxyz: [f32; 3],
+) -> SkSCell {
+    SkSCell {
+        _1: make_sk_cell(alpha, nu_t, bc, pos, vel),
+        _2: sk::Vec3 {
+            x: dxyz[0],
+            y: dxyz[1],
+            z: dxyz[2],
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pack_sk_cfg(
+pub fn pack_sk_cfg(
     dt: f32,
     dx_ref: f32,
     u_val: f32,
@@ -163,13 +198,13 @@ pub(crate) fn pack_sk_cfg(
     pitch: f64,
     vz: f64,
     wy: f64,
-) -> sk::Tuple2_9 {
+) -> SkCfg {
     let (sp, cp) = (0.5 * pitch).sin_cos();
-    sk::Tuple2_9 {
-        _1: sk::Tuple2_10 {
-            _1: sk::Tuple2_11 {
+    SkCfg {
+        _1: sk::Tuple2_9 {
+            _1: sk::Tuple2_10 {
                 _1: sk::Complex { re: dt, im: dx_ref },
-                _2: sk::Tuple2_12 {
+                _2: sk::Tuple2_11 {
                     _1: sk::Complex {
                         re: u_val,
                         im: 1.0,
@@ -177,9 +212,9 @@ pub(crate) fn pack_sk_cfg(
                     _2: sk::Complex { re: 0.78, im: 0.42 },
                 },
             },
-            _2: sk::Tuple2_13 {
-                _1: sk::Tuple2_14 {
-                    _1: sk::Tuple2_15 {
+            _2: sk::Tuple2_12 {
+                _1: sk::Tuple2_13 {
+                    _1: sk::Tuple2_14 {
                         _1: amp_eff,
                         _2: sk::Complex { re: kx, im: ky },
                     },
@@ -188,9 +223,9 @@ pub(crate) fn pack_sk_cfg(
                 _2: water_depth,
             },
         },
-        _2: sk::Tuple2_16 {
-            _1: sk::Tuple2_17 {
-                _1: sk::Tuple2_12 {
+        _2: sk::Tuple2_15 {
+            _1: sk::Tuple2_16 {
+                _1: sk::Tuple2_11 {
                     _1: sk::Complex {
                         re: hull_dims[0],
                         im: hull_dims[1],
@@ -205,14 +240,14 @@ pub(crate) fn pack_sk_cfg(
                     im: eps_sdf,
                 },
             },
-            _2: sk::Tuple2_18 {
-                _1: sk::Tuple2_19 {
+            _2: sk::Tuple2_17 {
+                _1: sk::Tuple2_18 {
                     _1: sk::Vec3 {
                         x: cg[0] as f32,
                         y: cg[1] as f32,
                         z: cg[2] as f32,
                     },
-                    _2: sk::Tuple2_12 {
+                    _2: sk::Tuple2_11 {
                         _1: sk::Complex {
                             re: cp as f32,
                             im: 0.0,
@@ -223,7 +258,7 @@ pub(crate) fn pack_sk_cfg(
                         },
                     },
                 },
-                _2: sk::Tuple2_6 {
+                _2: sk::Tuple2_7 {
                     _1: sk::Vec3 {
                         x: 0.0,
                         y: 0.0,
@@ -245,21 +280,21 @@ pub(crate) fn pack_sk_sea(
     spec: Option<&WaveTankIrregularSeaSpec>,
     u_inf: f64,
     t_s: f64,
-) -> sk::Tuple2_20 {
+) -> SkSea {
     let (Some(comps), Some(spec)) = (comps, spec) else {
-        return sk::Tuple2_20::default();
+        return SkSea::default();
     };
     let ramp = if spec.ramp_s > 1.0e-6 {
         (t_s / spec.ramp_s).clamp(0.0, 1.0)
     } else {
         1.0
     };
-    let mut arr = [sk::Tuple2_14::default(); 32];
+    let mut arr = [sk::Tuple2_13::default(); 32];
     for (slot, c) in arr.iter_mut().zip(comps.iter()) {
         let ome = c.omega0 + c.kx * u_inf;
         let phase = ome * t_s + c.eps;
-        *slot = sk::Tuple2_14 {
-            _1: sk::Tuple2_15 {
+        *slot = sk::Tuple2_13 {
+            _1: sk::Tuple2_14 {
                 _1: (c.amp * ramp) as f32,
                 _2: sk::Complex {
                     re: c.kx as f32,
@@ -272,7 +307,146 @@ pub(crate) fn pack_sk_sea(
             },
         };
     }
-    sk::Tuple2_20 { _1: 1.0f32, _2: arr }
+    SkSea { _1: 1.0f32, _2: arr }
+}
+
+/// Evaluates the exact analytic Wigley / chine hull signed distance matching `hullSdfPhiBody`
+/// and bakes it into a symmetric coarse-grid format-v2 `SdfBrickArtifact` for
+/// `sk0_sdf_stretched_two_level_hull`.
+pub(crate) fn bake_analytic_hull_brick(
+    length_m: f64,
+    beam_m: f64,
+    draft_m: f64,
+    freeboard_m: f64,
+    chine: f64,
+) -> SdfBrickArtifact {
+    let l_h = length_m.max(0.05);
+    let b_h = beam_m.max(0.02);
+    let t_h = draft_m.max(0.02);
+    let f_h = freeboard_m.max(0.02);
+    let ch = chine.clamp(0.0, 1.0);
+    let half_l = 0.5 * l_h;
+    let half_b = 0.5 * b_h;
+    let inv_l = 1.0 / l_h;
+    let inv_t = 1.0 / t_h;
+    let omc = 1.0 - ch;
+
+    let hull_sdf = |xb: f64, yb: f64, zb: f64| -> f64 {
+        let hx = xb.clamp(-half_l, half_l);
+        let hz = zb.clamp(-t_h, f_h);
+        let dx_box = xb.abs() - half_l;
+        let dz_box = (-t_h - zb).max(zb - f_h);
+        let xi = 2.0 * hx * inv_l;
+        let fx = (1.0 - xi * xi).max(0.0);
+        let dfx_dx = -4.0 * inv_l * xi;
+        let s = (-hz * inv_t).max(0.0);
+        let fz = omc * (1.0 - s * s) + ch * (1.0 - s);
+        let w_sub = (0.5 - zb * 2.0 * inv_t).clamp(0.0, 1.0);
+        let dfz_dz = w_sub * ((omc * 2.0 * s + ch) * inv_t);
+        let yh = half_b * fx * fz;
+        let hy_x = half_b * dfx_dx * fz;
+        let hy_z = half_b * fx * dfz_dz;
+        let d_skin = (yb.abs() - yh) / (1.0 + hy_x * hy_x + hy_z * hy_z).sqrt();
+        let out_sq = d_skin.max(0.0).powi(2) + dx_box.max(0.0).powi(2) + dz_box.max(0.0).powi(2);
+        let in_neg = d_skin.max(dx_box.max(dz_box)).min(0.0);
+        out_sq.sqrt() + in_neg
+    };
+
+    let cnx = 33usize;
+    let cny = 13usize;
+    let cnz = 17usize;
+    let pad_x = 0.15 * l_h;
+    let pad_y = 0.25 * half_b;
+    let pad_z = 0.20 * (t_h + f_h);
+    let ox = -half_l - pad_x;
+    let oy = 0.0;
+    let oz = -t_h - pad_z;
+    let sx = (l_h + 2.0 * pad_x) / ((cnx - 1) as f64);
+    let sy = (half_b + pad_y) / ((cny - 1) as f64);
+    let sz = (t_h + f_h + 2.0 * pad_z) / ((cnz - 1) as f64);
+
+    let mut coarse = Vec::with_capacity((cnx + 2) * (cny + 2) * (cnz + 2));
+    for ix in 0..(cnx + 2) {
+        let x = ox + ((ix as isize - 1) as f64) * sx;
+        for iy in 0..(cny + 2) {
+            let y = oy + ((iy as isize - 1) as f64) * sy;
+            for iz in 0..(cnz + 2) {
+                let z = oz + ((iz as isize - 1) as f64) * sz;
+                coarse.push(hull_sdf(x, y, z) as f32);
+            }
+        }
+    }
+
+    SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [cnx, cny, cnz],
+            origin: [ox, oy, oz],
+            spacing: [sx, sy, sz],
+            block_size: 8,
+            block_dims: [1, 1, 1],
+            active_blocks: 0,
+            sym_axis: 1,
+            sym_value: 0.0,
+            band: sx.max(sy).max(sz),
+            coarse: SdfCoarseMeta {
+                dims: [cnx, cny, cnz],
+                origin: [ox, oy, oz],
+                spacing: [sx, sy, sz],
+            },
+        },
+        slots: vec![-1],
+        pool: vec![0.0],
+        coarse,
+    }
+}
+
+/// Computes `(max_co, max_u_water_mps, vel_clip_hits, vof_clip_hits)` across active fluid cells
+/// on a stretched `SkSCell` grid.
+pub(crate) fn compute_stretched_sk_cfl(grid: &Buffer<SkSCell>, dt: f64) -> (f64, f64, f64, f64) {
+    let cells = grid.to_vec();
+    let mut max_co = 0.0f64;
+    let mut max_u_w = 0.0f64;
+    let mut vel_clips = 0usize;
+    let mut vof_clips = 0usize;
+    let dt_safe = dt.max(1.0e-12);
+    for sc in &cells {
+        let c = &sc._1;
+        let alpha = c._1._1._1.re as f64;
+        let bc = c._1._1._2 as f64;
+        let phi = c._1._2.re as f64;
+        let dx = (sc._2.x as f64).max(1.0e-9);
+        let dy = (sc._2.y as f64).max(1.0e-9);
+        let dz = (sc._2.z as f64).max(1.0e-9);
+        if bc <= -1.125 || phi <= -0.45 * dx.min(dy).min(dz) {
+            continue;
+        }
+        let u = c._2._2._1;
+        let ux = u.x as f64;
+        let uy = u.y as f64;
+        let uz = u.z as f64;
+        let u_mag = (ux * ux + uy * uy + uz * uz).sqrt();
+        if !ux.is_finite()
+            || !uy.is_finite()
+            || !uz.is_finite()
+            || ux.abs() >= 2.5 * dx / dt_safe - 1.0e-6
+            || uy.abs() >= 2.5 * dy / dt_safe - 1.0e-6
+            || uz.abs() >= 2.5 * dz / dt_safe - 1.0e-6
+        {
+            vel_clips += 1;
+        }
+        if !alpha.is_finite() || alpha < -1.0e-4 || alpha > 1.0 + 1.0e-4 {
+            vof_clips += 1;
+        }
+        let co = (ux.abs() / dx + uy.abs() / dy + uz.abs() / dz) * dt;
+        if co.is_finite() {
+            max_co = max_co.max(co);
+        }
+        if alpha >= 0.5 {
+            max_u_w = max_u_w.max(u_mag);
+        }
+    }
+    (max_co, max_u_w, vel_clips as f64, vof_clips as f64)
 }
 
 pub(crate) fn unpack_sk_volume_field<'a>(
@@ -280,7 +454,7 @@ pub(crate) fn unpack_sk_volume_field<'a>(
     xs: Vec<f64>,
     ys: Vec<f64>,
     zs: Vec<f64>,
-    cells: impl ExactSizeIterator<Item = &'a sk::Tuple2>,
+    cells: impl ExactSizeIterator<Item = &'a SkCell>,
 ) -> VolumeFieldArtifact {
     let n = cells.len();
     let mut alpha = Vec::with_capacity(n);

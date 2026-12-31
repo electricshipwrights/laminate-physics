@@ -3493,225 +3493,10 @@ def generate_problems():
     s3_mod[(iso_ix * sny + iso_iy) * snz + (iso_iz - 1)][14] = 0.0
     s3_rhs = oracle_if3_sdf_prgh_rhs_init([tuple(c) for c in s3_mod], s3_dims, s3_cfg)
 
-    # Sanity check: converged SDF Jacobi (`if4_sdf_prgh_poisson`, 1e-9 denom reg) matches `if4_sdf_prgh_poisson_pcg` (1e-12 epsReg) on ALL cells!
-    s2_jac = s2_rhs
-    for _ in range(2500):
-        s2_jac = oracle_if4_sdf_prgh_poisson(s2_jac, s2_dims, s2_cfg)
-    s2_pcg = oracle_if4_sdf_prgh_poisson_pcg(s2_rhs, s2_dims, s2_cfg)
-    sp_sdf_diff = max(abs(a[9] - b[9]) for a, b in zip(s2_jac, s2_pcg)) / max(max(abs(c[9]) for c in s2_pcg), 1.0)
-    assert sp_sdf_diff < 2e-6, f"if4_sdf sponge Jacobi-vs-PCG fixed-point mismatch: {sp_sdf_diff:.3e}"
-
-    s1_lim = oracle_if1a_sdf_cicsam_limiters(s1_grid, s1_dims, s1_cfg)
-    s2_lim = oracle_if1a_sdf_cicsam_limiters(s2_grid, s2_dims, s2_cfg)
-
     bk, foils4, pose = make_test_brick_and_craft()
     g0_dims = (5, 4, 4)
     g0_origin = (-0.28, -0.22, -0.26)
-    g0_dx = 0.11
-    g0_eps = 0.65 * g0_dx
     g0_in, _, _ = make_sdf_fixture_grid(505, towing=True)
-    g0_brick_out = oracle_if0_sdf_two_level_geom(g0_in, bk, pose, g0_dims, g0_origin, g0_dx, g0_eps)
-    g0_craft_out = oracle_if0_sdf_two_level_craft_geom(g0_in, bk, pose, foils4, g0_dims, g0_origin, g0_dx, g0_eps)
-    j_origin = jpair(float(g0_origin[0]), jpair(float(g0_origin[1]), float(g0_origin[2])))
-
-    def make_sdf_tc(fn, is_diag=False, grids=None, with_mg_shapes=False):
-        src = grids if grids is not None else [(s1_grid, s1_dims, s1_cfg), (s2_grid, s2_dims, s2_cfg)]
-        tcs = []
-        for g, d, c in src:
-            res = fn(g, d, c)
-            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
-            j_in = [[j_sdf_cell(cell) for cell in g], j_dims(d), j_cfg(c), *extra]
-            j_out = j_diag6(res) if is_diag else [j_sdf_cell(cell) for cell in res]
-            tcs.append({"in": j_in, "out": j_out})
-        return tcs
-
-    problems.extend([
-        {
-            "id": "if0_sdf_two_level_geom",
-            "title": "Two-Level Sparse-Fine + Coarse SDFBrick Cut-Cell Sampler (phi, chi)",
-            "effect": "( SdfGrid Pool Slots Coarse BrickDims BrickGeom Pose Dims Origin Dx Eps -- SdfGrid )",
-            "description": "Samples a format-v2 two-level SDFBrick directly into IfSdfCell (phi, chi) in 1 GPU dispatch.",
-            "tests": [{
-                "in": [
-                    [j_sdf_cell(c) for c in g0_in],
-                    [float(x) for x in bk["pool_f32"]],
-                    [jint(int(x)) for x in bk["slots"]],
-                    [float(x) for x in bk["coarse_f32"]],
-                    pack_two_level_dims(bk),
-                    pack_two_level_geom(bk),
-                    pack_pose(*pose),
-                    j_dims(g0_dims),
-                    j_origin,
-                    float(g0_dx),
-                    float(g0_eps),
-                ],
-                "out": [j_sdf_cell(c) for c in g0_brick_out],
-            }],
-        },
-        {
-            "id": "if0_sdf_two_level_craft_geom",
-            "title": "Hybrid Two-Level SDFBrick Hull + 4 Analytic H105 Foils Cut-Cell Sampler",
-            "effect": "( SdfGrid Pool Slots Coarse BrickDims BrickGeom Pose Foils4 Dims Origin Dx Eps -- SdfGrid )",
-            "description": "Samples a hybrid two-level SDFBrick hull + up to 4 analytic H105 foils/struts into IfSdfCell (phi, chi).",
-            "tests": [{
-                "in": [
-                    [j_sdf_cell(c) for c in g0_in],
-                    [float(x) for x in bk["pool_f32"]],
-                    [jint(int(x)) for x in bk["slots"]],
-                    [float(x) for x in bk["coarse_f32"]],
-                    pack_two_level_dims(bk),
-                    pack_two_level_geom(bk),
-                    pack_pose(*pose),
-                    [pack_foil3d(f) for f in foils4],
-                    j_dims(g0_dims),
-                    j_origin,
-                    float(g0_dx),
-                    float(g0_eps),
-                ],
-                "out": [j_sdf_cell(c) for c in g0_craft_out],
-            }],
-        },
-        {
-            "id": "if2_sdf_mom_sa_predict",
-            "title": "SDF Cut-Cell Two-Phase Momentum + Shared Spalding Wall-Modelled SA Predictor",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Cut-cell SA momentum predictor with implicit Spalding wall shear sink and Spalding wall eddy viscosity floor.",
-            "tests": make_sdf_tc(oracle_if2_sdf_mom_sa_predict),
-        },
-        {
-            "id": "if2_sdf_mom_les_predict",
-            "title": "SDF Cut-Cell Two-Phase Favre TVD-LW Momentum + Spalding Wall-Modelled Vreman LES Predictor",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Cut-cell 2nd-order Favre TVD-LW Vreman LES predictor with implicit Spalding wall shear sink and WMLES wall viscosity.",
-            "tests": make_sdf_tc(oracle_if2_sdf_mom_les_predict),
-        },
-        {
-            "id": "if2_sdf_mom_sst_predict",
-            "title": "SDF Cut-Cell Two-Phase Momentum + Menter (2003) k-omega SST Predictor",
-            "effect": "( SdfGrid KwBuf Dims Cfg -- (SdfGrid, KwBuf) )",
-            "description": "Cut-cell Menter (2003) k-omega SST predictor with automatic wall-function blending, Larsen-Fuhrman (2018) irrotational wave-stability limiter, and Egorov (2004) free-surface damping.",
-            "tol": 5e-5,
-            "g3_budget": "F32 k-omega SST stiff omega_vis = 6*nu/(beta1*y^2) & Patankar reciprocal division across wall-adjacent and free-surface cells (~1e-5 rel vs 64-bit Python oracle)",
-            "tests": [
-                {
-                    "in": [
-                        [j_sdf_cell(cell) for cell in g],
-                        [jpair(float(k), float(w)) for k, w in kw_g],
-                        j_dims(d),
-                        j_cfg(c),
-                    ],
-                    "out": jpair(
-                        [j_sdf_cell(cell) for cell in og],
-                        [jpair(float(k), float(w)) for k, w in okw],
-                    ),
-                }
-                for (g, d, c), kw_g in [
-                    ((s1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(s1_grid)),
-                    (
-                        (s2_grid, s2_dims, s2_cfg),
-                        [(0.005 + 0.002 * ((i * 7) % 5), 25.0 + 15.0 * ((i * 3) % 7)) for i in range(len(s2_grid))],
-                    ),
-                ]
-                for og, okw in [oracle_if2_sdf_mom_sst_predict(g, kw_g, d, c)]
-            ],
-        },
-        {
-            "id": "if3_sdf_prgh_rhs_init",
-            "title": "SDF Cut-Cell Balanced-Force Buoyancy + Divergence Poisson RHS Assembly",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Cut-cell aperture variable-density p_rgh divergence RHS and Heavy-Ball history init.",
-            "tol": 5e-6,
-            "g3_budget": "F32 pressure p_rgh (~30 Pa) * (1 - chi) 1-ULP quantization (~9e-8 rel vs 64-bit C99 oracle)",
-            "tests": make_sdf_tc(oracle_if3_sdf_prgh_rhs_init),
-        },
-        {
-            "id": "if4_sdf_prgh_poisson",
-            "title": "SDF Cut-Cell Variable-Density (833:1) Heavy-Ball Elliptic p_rgh Poisson Sweep",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Cut-cell aperture variable-density Heavy-Ball elliptic p_rgh pressure-Poisson sweep.",
-            "tol": 5e-6,
-            "g3_budget": "F32 833:1 cut-cell density-weighted Jacobi Poisson division (~2e-6 rel vs 64-bit C99 oracle)",
-            "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson),
-        },
-        {
-            "id": "if4_sdf_prgh_poisson_pcg",
-            "title": "SDF Cut-Cell Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Solves the strictly SPD cut-cell variable-density p_rgh elliptic system (with exact fixed-point sponge penalty, zero-open cell exclusion, and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
-            "tol": 2e-4,
-            "g3_budget": "F32 833:1 cut-cell air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere/isolated-cell domains (kappa * 5e-7 solution error)",
-            "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson_pcg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)]),
-        },
-        {
-            "id": "if4_sdf_prgh_mg",
-            "title": "SDF Cut-Cell Variable-Density (833:1) Sync-Free 5-Level Exact-Galerkin Multigrid p_rgh Projection",
-            "effect": "( SdfGrid Dims Cfg S1 S2 S3 S4 -- SdfGrid )",
-            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles (with L4 symmetric RB-SOR) for SDF cut-cell variable-density p_rgh pressure projection with zero host reductions and zero GPU command-buffer waits.",
-            "tol": 5e-5,
-            "g3_budget": "F32 833:1 cut-cell air-water 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
-            "tests": make_sdf_tc(oracle_if4_sdf_prgh_mg, grids=[(s1_mg_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)], with_mg_shapes=True),
-        },
-        {
-            "id": "if5_sdf_vel_correct",
-            "title": "SDF Cut-Cell Balanced-Force Two-Phase Velocity Reconstruction & Brinkman Projection",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Cut-cell balanced-force velocity correction with CFL-derived +/-0.5*dx/dt guard.",
-            "tests": make_sdf_tc(oracle_if5_sdf_vel_correct),
-        },
-        {
-            "id": "if5_sdf_vof_vel_step",
-            "title": "SDF Cut-Cell Coupled Frozen-Flux 2-Subcycle CICSAM/MULES VOF + Matched Velocity Projection",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Freezes solenoidal projected face Courant flux ONCE with linear cut-cell aperture, advances 2 volFrac-scaled Zalesak-MULES/CICSAM subcycles, corrects velocity using alpha^n with CFL guard, and shifts p_rgh continuously.",
-            "tol": 5e-6,
-            "g3_budget": "F32 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies 1-ULP F32 alpha quantization (~1.6e-6 rel vs 64-bit C99 oracle)",
-            "tests": make_sdf_tc(oracle_if5_sdf_vof_vel_step),
-        },
-        {
-            "id": "if5_sdf_plic_vof_vel_step",
-            "title": "SDF Cut-Cell Coupled Geometric VOF (MYC-PLIC + Weymouth-Yue) + Matched Velocity Projection",
-            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
-            "description": "Freezes solenoidal projected face Courant flux ONCE with cut-cell aperture, runs 2 Strang-symmetric (XYZ/ZYX) volFrac-scaled MYC-PLIC sweeps with solid-core extrapolation, corrects velocity using alpha^n, and shifts p_rgh continuously.",
-            "tol": 1e-5,
-            "g3_budget": "F32 cut-cell PLIC slab plane inversion + 833:1 hydrostatic warm-start shift amplifies F32 alpha rounding",
-            "tests": make_sdf_tc(oracle_if5_sdf_plic_vof_vel_step),
-        },
-        {
-            "id": "if6_sdf_two_phase_forces",
-            "title": "SDF Cut-Cell Conservation + Divergence-Exact Pressure & Spalding Wall-Shear Forces",
-            "effect": "( SdfGrid Dims Cfg -- Diag6 )",
-            "description": "Pore-weighted water volume / KE / momentum + exact cut-cell pressure ds*pTot + Spalding tau_w*dA friction.",
-            "tests": make_sdf_tc(oracle_if6_sdf_two_phase_forces, is_diag=True),
-        },
-        {
-            "id": "if6_sdf_forces_moments",
-            "title": "SDF Cut-Cell 6-Component Force & Moment Wrench Reducer",
-            "effect": "( SdfGrid Dims Cfg Origin XRef -- Wrench8 )",
-            "description": "Reduces water volume, mixture KE, 3D force (fx, fy, fz), and 3D moment (mx, my, mz) about xRef including surface-extrapolated pressure and Spalding wall shear.",
-            "tests": [
-                {
-                    "in": [
-                        [j_sdf_cell(cell) for cell in g],
-                        j_dims(d),
-                        j_cfg(c),
-                        jpair(-0.25, jpair(-0.18, -0.20)),
-                        jpair(0.05, jpair(-0.02, -0.04)),
-                    ],
-                    "out": j_wrench8(
-                        oracle_if6_sdf_forces_moments(g, d, c, (-0.25, -0.18, -0.20), (0.05, -0.02, -0.04))
-                    ),
-                }
-                for g, d, c in [(s1_grid, s1_dims, s1_cfg), (s2_grid, s2_dims, s2_cfg)]
-            ],
-        },
-        {
-            "id": "if6_sdf_cfl_diag",
-            "title": "SDF Cut-Cell On-GPU CFL & Velocity/VOF-Clipping Diagnostic Reducer",
-            "effect": "( SdfGrid Dims Cfg -- Diag6 )",
-            "description": "Single-dispatch GPU reducer returning (maxCoAxis, maxUWater, maxUAir, velClipHits, vofClipHits, maxPhiFull) across active SDF fluid cells.",
-            "tests": make_sdf_tc(oracle_if6_sdf_cfl_diag, is_diag=True),
-        },
-    ])
 
     # =========================================================================
     # Rectilinear Stretched-Grid Sharp-GCIBM SDF Milestones (`if0..if6_sdf_stretched_*`)
@@ -3787,11 +3572,6 @@ def generate_problems():
     sg0_out = so.oracle_if0_sdf_stretched_two_level_geom(sg0_in, sg0_pos, bk, pose, g0_dims, sg0_eps_scale, if_s_helpers)
     sg0_craft_out = so.oracle_if0_sdf_stretched_two_level_craft_geom(sg0_in, sg0_pos, bk, pose, foils4, g0_dims, sg0_eps_scale, if_s_helpers)
 
-    # Uniform-limit parity check: stretched craft sampler at constant dxyz == g0_dx matches uniform craft sampler
-    _ug0_in, _ug0_pos = wrap_stretched_sdf(g0_in, g0_dims, [g0_dx] * g0_dims[0], [g0_dx] * g0_dims[1], [g0_dx] * g0_dims[2], g0_origin)
-    _ug0_craft = so.oracle_if0_sdf_stretched_two_level_craft_geom(_ug0_in, _ug0_pos, bk, pose, foils4, g0_dims, sg0_eps_scale, if_s_helpers)
-    assert max(abs(a[0][j] - b[j]) for a, b in zip(_ug0_craft, g0_craft_out) for j in (4, 5, 12, 13, 14)) < 1e-13
-
     ss1_raw, ss1_pos = wrap_stretched_sdf(s1_raw, s1_dims, wx_s, wy_s, wz_s)
     ss1_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss1_raw, s1_dims, s1_cfg, if_s_helpers)
     ss1_act_rhs = [sc[0][11] for sc in ss1_rhs if sdf_is_fluid_py(sc[0])]
@@ -3865,13 +3645,6 @@ def generate_problems():
             }],
         },
         {
-            "id": "if2_sdf_stretched_mom_sa_predict",
-            "title": "Stretched-Grid SDF Cut-Cell Two-Phase Momentum + Spalding Wall-Modelled SA Predictor",
-            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
-            "description": "Rectilinear stretched-grid SA momentum predictor with anisotropic GC-IBM ghost mirroring, non-uniform face interpolation, and Spalding wall-shear sink.",
-            "tests": make_stretched_sdf_tc(so.oracle_if2_sdf_stretched_mom_sa_predict),
-        },
-        {
             "id": "if2_sdf_stretched_mom_les_predict",
             "title": "Stretched-Grid SDF Cut-Cell Favre TVD-LW Momentum + Spalding Wall-Modelled Vreman LES Predictor",
             "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
@@ -3940,15 +3713,6 @@ def generate_problems():
             "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_vel_correct),
         },
         {
-            "id": "if5_sdf_stretched_vof_vel_step",
-            "title": "Stretched-Grid SDF Cut-Cell Coupled Conservative VOF (CICSAM/MULES) + Velocity Projection",
-            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
-            "description": "Advances strictly conservative volumetric-flux CICSAM/MULES VOF across non-uniform stretched cells, corrects velocity, and shifts p_rgh continuously.",
-            "tol": 1e-5,
-            "g3_budget": "F32 stretched-cell volumetric flux + hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies F32 alpha rounding",
-            "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_vof_vel_step),
-        },
-        {
             "id": "if5_sdf_stretched_plic_vof_vel_step",
             "title": "Stretched-Grid SDF Cut-Cell Coupled Geometric VOF (MYC-PLIC + Weymouth-Yue) + Velocity Projection",
             "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
@@ -3991,31 +3755,14 @@ def generate_problems():
     ])
 
     perf_budgets = {
-        "if0_sdf_two_level_geom": (4, 12400.0),
-        "if0_sdf_two_level_craft_geom": (4, 35700.0),
-        "if2_sdf_mom_sa_predict": (2, 1060.0),
-        "if2_sdf_mom_les_predict": (2, 960.0),
-        "if2_sdf_mom_sst_predict": (2, 1100.0),
-        "if3_sdf_prgh_rhs_init": (2, 255.0),
-        "if4_sdf_prgh_poisson": (2, 63.0),
-        "if4_sdf_prgh_poisson_pcg": (365, 3200.0),
-        "if4_sdf_prgh_mg": (181, 865.0),
-        "if5_sdf_vel_correct": (2, 85.0),
-        "if5_sdf_vof_vel_step": (48, 2250.0),
-        "if5_sdf_plic_vof_vel_step": (98, 4200.0),
-        "if6_sdf_two_phase_forces": (5, 450.0),
-        "if6_sdf_forces_moments": (5, 480.0),
-        "if6_sdf_cfl_diag": (3, 75.0),
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
         "if0_sdf_stretched_two_level_craft_geom": (4, 37500.0),
-        "if2_sdf_stretched_mom_sa_predict": (2, 1160.0),
         "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
         "if2_sdf_stretched_mom_sst_predict": (2, 1260.0),
         "if3_sdf_stretched_prgh_rhs_init": (2, 340.0),
         "if4_sdf_stretched_prgh_mg": (181, 865.0),
         "if4_sdf_stretched_prgh_poisson_pcg": (365, 3200.0),
         "if5_sdf_stretched_vel_correct": (2, 115.0),
-        "if5_sdf_stretched_vof_vel_step": (32, 1650.0),
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
         "if6_sdf_stretched_two_phase_forces": (5, 510.0),
         "if6_sdf_stretched_forces_moments": (5, 520.0),

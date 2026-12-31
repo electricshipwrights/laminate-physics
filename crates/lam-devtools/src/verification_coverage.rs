@@ -12,16 +12,7 @@ use crate::parse::{
     extract_grad_kernel_defs, extract_kernel_defs, parse_calls, strip_lam_comments,
 };
 
-pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[
-    (
-        "if4_sdf_prgh_poisson",
-        "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_sdf_prgh_mg / if4_sdf_prgh_poisson_pcg)",
-    ),
-    (
-        "sk4_prgh_poisson",
-        "Heavy-Ball Jacobi Poisson parity oracle (superseded by sk4_prgh_mg / sk4_prgh_poisson_pcg)",
-    ),
-];
+pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[];
 
 pub const KNOWN_COVERAGE_GAPS: &[(&str, &str)] = &[];
 
@@ -48,26 +39,6 @@ pub struct PipelineCombo {
 
 pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
     PipelineCombo {
-        id: "interfoam_uniform_sst_plic_mg",
-        solver: "lam_interfoam",
-        description: "Uniform SDF cut-cell + k-omega SST + MYC-PLIC + Exact-Galerkin MG / MG-PCG",
-        required_kernels: &[
-            "if0_sdf_two_level_geom",
-            "if2_sdf_mom_sst_predict",
-            "if3_sdf_prgh_rhs_init",
-            "if4_sdf_prgh_mg",
-            "if4_sdf_prgh_poisson_pcg",
-            "if5_sdf_plic_vof_vel_step",
-            "if6_sdf_two_phase_forces",
-        ],
-        verification_scripts: &[
-            "scripts/validate_kw_sst.py",
-            "crates/lam-validate/src/mms_consistency.rs",
-            "crates/lam-validate/src/solution_verification.rs",
-        ],
-        regression_tests: &["lam_interfoam/problems.json"],
-    },
-    PipelineCombo {
         id: "interfoam_stretched_sst_plic_mg",
         solver: "lam_interfoam",
         description: "Rectilinear stretched SDF + k-omega SST + MYC-PLIC + MG / MG-PCG",
@@ -83,53 +54,27 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         verification_scripts: &[
             "scripts/validate_stretched_grid.py",
             "crates/lam-validate/src/mms_consistency.rs",
-        ],
-        regression_tests: &["lam_interfoam/problems.json"],
-    },
-    PipelineCombo {
-        id: "interfoam_adaptive_cfl",
-        solver: "lam_interfoam",
-        description: "High-speed adaptive-CFL stepping diagnostics (SDF)",
-        required_kernels: &["if6_sdf_cfl_diag"],
-        verification_scripts: &["scripts/validate_high_speed_cfl.py"],
-        regression_tests: &["lam_interfoam/problems.json"],
-    },
-    PipelineCombo {
-        id: "seakeeping_uniform_sst_plic_6dof",
-        solver: "lam_seakeeping",
-        description: "Uniform two-phase 6-DOF seakeeping with k-omega SST + MYC-PLIC + MG / MG-PCG",
-        required_kernels: &[
-            "sk0_sdf_two_level_craft",
-            "sk1_plic_advect",
-            "sk2_mom_sst_predict",
-            "sk3_prgh_rhs_init",
-            "sk4_prgh_mg",
-            "sk4_prgh_poisson_pcg",
-            "sk5_vel_correct",
-            "sk6_forces_moments",
-        ],
-        verification_scripts: &[
-            "scripts/validate_seakeeping_journee.py",
             "crates/lam-validate/src/solution_verification.rs",
         ],
-        regression_tests: &["lam_seakeeping/problems.json"],
+        regression_tests: &["lam_interfoam/problems.json"],
     },
     PipelineCombo {
         id: "seakeeping_stretched_hybrid_sst_plic",
         solver: "lam_seakeeping",
-        description: "Rectilinear stretched two-phase 6-DOF seakeeping (SST + PLIC + hybrid GCIBM)",
+        description: "Rectilinear stretched two-phase 6-DOF seakeeping (Stage-2 hybrid SST + PLIC)",
         required_kernels: &[
             "sk0_sdf_stretched_two_level_hull",
-            "sk2_stretched_mom_sst_predict",
             "sk2_stretched_mom_sst_hybrid_predict",
             "sk3_stretched_prgh_rhs_init",
             "sk4_stretched_prgh_mg",
             "sk4_stretched_prgh_poisson_pcg",
             "sk5_stretched_vof_vel_step",
-            "sk6_stretched_forces_moments",
             "sk6_stretched_forces_moments_hybrid",
         ],
-        verification_scripts: &["scripts/validate_stretched_grid.py"],
+        verification_scripts: &[
+            "scripts/validate_stretched_grid.py",
+            "crates/lam-validate/src/solution_verification.rs",
+        ],
         regression_tests: &["lam_seakeeping/problems.json"],
     },
     PipelineCombo {
@@ -550,13 +495,27 @@ pub fn audit_verification_coverage_with_options(
     pipelines: &[PipelineCombo],
     known_coverage_gaps: &[(&str, &str)],
 ) -> (Value, Vec<String>) {
+    audit_verification_coverage_with_all_options(
+        root,
+        pipelines,
+        known_coverage_gaps,
+        SUPERSEDED_KERNELS,
+    )
+}
+
+pub fn audit_verification_coverage_with_all_options(
+    root: &Path,
+    pipelines: &[PipelineCombo],
+    known_coverage_gaps: &[(&str, &str)],
+    superseded_kernels: &[(&str, &str)],
+) -> (Value, Vec<String>) {
     let mut failures = Vec::new();
     let (grad_ci_targets, c_emu_ci_targets) = load_ci_metadata(root);
     let script_texts = load_script_texts(root);
     let rust_texts = load_rust_texts(root);
     let suites = load_scorecard_suites();
 
-    let superseded_map: BTreeMap<&str, &str> = SUPERSEDED_KERNELS.iter().copied().collect();
+    let superseded_map: BTreeMap<&str, &str> = superseded_kernels.iter().copied().collect();
     let gap_map: BTreeMap<&str, &str> = known_coverage_gaps.iter().copied().collect();
     let grad_gap_map: BTreeMap<&str, &str> = KNOWN_GRAD_CI_GAPS.iter().copied().collect();
 

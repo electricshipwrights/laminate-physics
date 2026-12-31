@@ -175,15 +175,6 @@ def evalStd25RollDampingBkSpeed(in25) = {
   (((fFric, fEddy), (bL, bBkLift)), ((bBkLin, bBkQuad), (bLinTot, bQuadTot)))
 }
 
-def evalStd26CavSchnerrSauer(in26) = {
-  val (((alphaL, pRel), (rhoL, rhoV)), (((cV, cC), (n0, aNuc)), ((pReg, dt), aAdv))) = in26
-  val rB = cavBubbleRadius(alphaL, n0, aNuc)
-  val (km, lams) = cavSchnerrSauerRates(alphaL, pRel, rhoL, rhoV, cV, cC, n0, aNuc, pReg)
-  val aNext = cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
-  val fReb = cavReboudFactor(alphaL, rhoL, rhoV)
-  ((rB, fReb), ((km, lams), aNext))
-}
-
 def evalStd35ApgWallLaw(in35) = {
   val ((uTan, yWall), (nuMol, alphaP)) = in35
   spaldingApgWallLaw(uTan, yWall, nuMol, alphaP)
