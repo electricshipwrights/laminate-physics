@@ -433,14 +433,32 @@ fn load_ci_metadata(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     };
     let mut grad_targets = BTreeSet::new();
     let mut c_emu_targets = BTreeSet::new();
+    let mut in_grad_job = false;
+    let mut grad_job_indent: usize = 0;
     for line in text.lines() {
-        let trimmed = line.trim().strip_prefix("- ").map(str::trim).unwrap_or(line.trim());
-        if let Some(rest) = trimmed.strip_prefix("target:") {
-            let tok = rest
-                .trim()
-                .trim_matches(|c: char| c == '"' || c == '\'');
-            if tok.starts_with("//") && tok.ends_with("_grad_test") {
-                grad_targets.insert(tok.to_string());
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if in_grad_job && indent <= grad_job_indent {
+                in_grad_job = false;
+            }
+            if trimmed == "grad:" {
+                in_grad_job = true;
+                grad_job_indent = indent;
+            }
+        }
+        if in_grad_job {
+            let item = trimmed.strip_prefix("- ").map(str::trim).unwrap_or(trimmed);
+            if let Some(rest) = item.strip_prefix("target:") {
+                let tok = rest
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(|c: char| c == '"' || c == '\'');
+                if tok.starts_with("//") {
+                    grad_targets.insert(tok.to_string());
+                }
             }
         }
         for tok in line.split_whitespace() {
@@ -615,8 +633,8 @@ pub fn audit_verification_coverage_with_options(
         .iter()
         .filter(|(rel, idx)| {
             if rel.starts_with("crates/lam-validate/src/") {
-                return idx.raw_lower.contains("backend::metal")
-                    || idx.raw_lower.contains("metal");
+                return rel.as_str() != "crates/lam-validate/src/lib.rs"
+                    && idx.raw_lower.contains("backend::metal");
             }
             let base = rel.rsplit('/').next().unwrap_or(rel);
             let is_runner =
@@ -741,7 +759,10 @@ pub fn audit_verification_coverage_with_options(
                 .and_then(|c| c.kwargs.get("compile_only"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if has_grad_attr && !grad_local_only && !compile_only {
+            let extra_tags_local_only = meta
+                .and_then(|c| c.kwargs.get("extra_tags"))
+                .is_some_and(|v| v.as_str_list().iter().any(|t| t == "local_only"));
+            if has_grad_attr && !grad_local_only && !compile_only && !extra_tags_local_only {
                 expected_ci_grad_targets.insert(grad_target.clone());
             }
             let corpus_in_grad_matrix = grad_ci_targets.contains(&grad_target);

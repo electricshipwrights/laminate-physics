@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "standard": "Oberkampf & Trucano (2002), SAND2002-0529 / Prog. Aerosp. Sci. 38(3):209-272, Sections 4.1.2, 4.3 (Guideline 4), and 4.6",
   "independence_policy": {
-    "rule": "No solver constant, closure switch, wall-function cap, smoothing kernel width, or grid-placement parameter may be tuned against any dataset or suite tagged `blind_validation`. If a `blind_validation` case is ever used to tune a parameter or select a closure, it MUST be permanently reclassified to `calibration_dev` in this manifest and in `scripts/scorecard_suites.py` in the same PR.",
+    "rule": "No solver constant, closure switch, wall-function cap, smoothing kernel width, or grid-placement parameter may be tuned against any dataset or suite tagged `blind_validation`. If a `blind_validation` case is ever used to tune a parameter or select a closure, it MUST be permanently reclassified to `calibration_dev` in this manifest and in `crates/lam-scorecard/src/suites.rs` in the same PR.",
     "splits": {
       "calibration_dev": "Used during solver development, closure selection, or parameter tuning. Agreement indicates fit/regression quality, not blind predictive accuracy.",
       "blind_validation": "Frozen-parameter held-out experimental dataset never used for parameter tuning. Measures independent predictive accuracy against nature (controls Type 2 / model-user risk).",

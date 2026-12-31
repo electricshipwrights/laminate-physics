@@ -12,10 +12,24 @@ pub mod targets;
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// Resolves a user-supplied path against `BUILD_WORKING_DIRECTORY` when invoked via `bazel run`
+/// (whose CWD is the `.runfiles/_main` sandbox) so relative CLI paths work as expected.
+pub fn resolve_user_path(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if let Ok(bwd) = env::var("BUILD_WORKING_DIRECTORY")
+        && !bwd.is_empty()
+    {
+        return PathBuf::from(bwd).join(p);
+    }
+    p.to_path_buf()
+}
+
 /// Resolves the repository root containing `laminate.toml`.
 pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        return Ok(p.to_path_buf());
+        return Ok(resolve_user_path(p));
     }
     if let Ok(ws) = env::var("BUILD_WORKSPACE_DIRECTORY")
         && !ws.is_empty()

@@ -802,7 +802,7 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
   <div class="wrap two">
     <div>
       <h2>Running validation suites with <code>lamx validate</code></h2>
-      <p><code>crates/lam-validate</code> executes 11 core verification and empirical validation suites directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>scripts/scorecard.py</code>.</p>
+      <p><code>crates/lam-validate</code> executes 12 core verification and empirical validation suites directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>crates/lam-scorecard</code>.</p>
       <p>Registered suites: <code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>strip</code>, and <code>self_propulsion</code>. See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
     </div>
     <div>
@@ -816,8 +816,8 @@ lamx validate all --tier fast --bench-gpu
 lamx validate run mms_consistency
 lamx validate run solution_verification
 
-# Drive scorecard.py with native Rust runners
-python3 scripts/scorecard.py run --runner auto --tier fast</code></pre>
+# Drive the scorecard with native Rust runners
+bazel run //crates/lam-scorecard:scorecard -- run --runner auto --tier fast</code></pre>
     </div>
   </div>
 </section>

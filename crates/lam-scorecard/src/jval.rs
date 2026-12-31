@@ -171,9 +171,13 @@ impl<'de> Deserialize<'de> for JVal {
                 Ok(JVal::Array(out))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JVal, A::Error> {
-                let mut out = Vec::new();
+                let mut out: Vec<(String, JVal)> = Vec::new();
                 while let Some((k, v)) = map.next_entry::<String, JVal>()? {
-                    out.push((k, v));
+                    if let Some((_, existing)) = out.iter_mut().find(|(ek, _)| ek == &k) {
+                        *existing = v;
+                    } else {
+                        out.push((k, v));
+                    }
                 }
                 Ok(JVal::Object(out))
             }

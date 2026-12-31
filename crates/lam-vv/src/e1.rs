@@ -134,3 +134,70 @@ pub fn load_e1_uncertainty(lit_data: &Value, quantity: &str) -> Option<Value> {
         .filter(|v| v.is_object())
         .cloned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_e1_block_accepts_valid_and_absent() {
+        assert!(validate_e1_block(&json!({}), "empty.json").is_empty());
+        let valid = json!({
+            "experimental_uncertainty": {
+                "schema": 1,
+                "confidence_level": 0.95,
+                "source_note": "ITTC 7.5-02-02-02",
+                "quantities": {
+                    "ct": {
+                        "random_rel": 0.03,
+                        "bias_rel": 0.04,
+                        "combined_rel": 0.05,
+                        "n_replicates": 5,
+                        "source_note": "towing tank"
+                    }
+                }
+            }
+        });
+        assert!(validate_e1_block(&valid, "ok.json").is_empty());
+        assert_eq!(
+            load_e1_uncertainty(&valid, "ct").unwrap()["combined_rel"],
+            json!(0.05)
+        );
+        assert!(load_e1_uncertainty(&valid, "missing").is_none());
+    }
+
+    #[test]
+    fn validate_e1_block_catches_invalid_fields_and_rss_mismatch() {
+        let bad = json!({
+            "experimental_uncertainty": {
+                "schema": 2,
+                "confidence_level": 1.0,
+                "source_note": " ",
+                "quantities": {
+                    "ct": {
+                        "random_rel": 0.03,
+                        "bias_rel": 0.04,
+                        "combined_rel": 0.20,
+                        "n_replicates": 0,
+                        "source_note": ""
+                    },
+                    "missing_kind": {
+                        "source_note": "ok"
+                    }
+                }
+            }
+        });
+        let probs = validate_e1_block(&bad, "bad.json").join("\n");
+        for needle in [
+            "schema must be 1",
+            "confidence_level must be in [0.5, 1.0)",
+            "source_note must be a non-empty string",
+            "inconsistent with hypot",
+            "n_replicates must be int >= 1",
+            "must specify either",
+        ] {
+            assert!(probs.contains(needle), "missing `{needle}` in:\n{probs}");
+        }
+    }
+}

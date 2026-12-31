@@ -26,7 +26,6 @@ pub enum Extractor {
     Strip,
     VofSwirl,
     LesTgv,
-    LegacyInterfoam,
     U1Foil,
     KwSst,
     Cavitation,
@@ -55,7 +54,6 @@ impl Extractor {
             Extractor::Strip => strip(raw, ctx),
             Extractor::VofSwirl => vof_swirl_with_e4(raw, ctx),
             Extractor::LesTgv => les_tgv_with_e4(raw, ctx),
-            Extractor::LegacyInterfoam => legacy_interfoam(ctx),
             Extractor::U1Foil => u1_foil(raw, ctx),
             Extractor::KwSst => kw_sst(raw, ctx),
             Extractor::Cavitation => cavitation(raw, ctx),
@@ -452,31 +450,6 @@ fn emit_surface_cp(
 // ---------------------------------------------------------------------------------------------
 // Legacy wrappers (`check_validation_targets`)
 // ---------------------------------------------------------------------------------------------
-
-fn legacy_interfoam(ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let mut out = Vec::new();
-    for row in targets::interfoam(&ctx.root, &ctx.root, &ctx.gates)? {
-        let rk = if row.label.contains("MARIN") {
-            REF_EFD
-        } else {
-            REF_ANALYTIC
-        };
-        let vv = vv_for_ref(rk);
-        out.push(
-            check_bound(
-                format!("interfoam.{}", slug(&row.label)),
-                row.label,
-                Some(row.got),
-                row.op,
-                row.target,
-            )
-            .with_ref(rk)
-            .with_vv(vv)
-            .with_target_source("future_phase_gates"),
-        );
-    }
-    Ok(out)
-}
 
 fn legacy_journee(ctx: &Ctx) -> Result<Vec<Check>, String> {
     let mut out = Vec::new();
@@ -2781,7 +2754,9 @@ fn les_tgv_with_e4(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
         .ok_or("missing tgv_dns_re1600_ref series")?
         .iter()
         .filter_map(|p| p["eps_dns"].as_f64())
-        .fold(f64::NEG_INFINITY, f64::max);
+        .filter(|x| x.is_finite())
+        .reduce(f64::max)
+        .ok_or("empty or missing eps_dns in tgv_dns_re1600_ref series")?;
     let mut e4_by_label: BTreeMap<String, f64> = BTreeMap::new();
     if let Some(runs) = runs {
         for name in ["vreman_les", "wale_les"] {
@@ -2789,8 +2764,16 @@ fn les_tgv_with_e4(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
                 runs.get(&format!("64_{name}")),
                 runs.get(&format!("128_{name}")),
             ) {
-                let e0_64 = r64.req_arr("series")?[0].req_f64("ek")?;
-                let e0_128 = r128.req_arr("series")?[0].req_f64("ek")?;
+                let e0_64 = r64
+                    .req_arr("series")?
+                    .first()
+                    .ok_or_else(|| format!("empty series for 64_{name}"))?
+                    .req_f64("ek")?;
+                let e0_128 = r128
+                    .req_arr("series")?
+                    .first()
+                    .ok_or_else(|| format!("empty series for 128_{name}"))?
+                    .req_f64("ek")?;
                 let g1 = richardson_2grid(
                     1.0 / 128.0,
                     1.0 / 64.0,
@@ -3087,13 +3070,13 @@ fn emit_uq_benchmark(
                 .with_target_source(tsrc),
             );
             let uval_label = uval_fmt.replace("{qk}", qk);
-            let ratio = v.req_f64("abs_err_over_u_val")?;
+            let ratio = v.opt_f64("abs_err_over_u_val");
             if uval_scored {
                 out.push(
                     check_bound(
                         format!("{prefix}.{qk}.uval_ratio"),
                         uval_label,
-                        Some(ratio),
+                        ratio,
                         "<=",
                         1.0,
                     )
@@ -3105,7 +3088,7 @@ fn emit_uq_benchmark(
                     .with_meas(mlevel)
                     .with_target_source("ASME V&V 20 |E| <= U_val"),
                 );
-            } else {
+            } else if let Some(ratio) = ratio {
                 out.push(
                     check_info(format!("{prefix}.{qk}.uval_ratio"), uval_label, ratio, None)
                         .with_ref(REF_EFD)

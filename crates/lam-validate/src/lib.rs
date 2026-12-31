@@ -2,7 +2,7 @@
 //!
 //! Replaces ad-hoc Python `ctypes` / `lam compile` / `clang` subprocess harnesses with
 //! compiled C99 + Apple Metal Rust bindings while emitting the exact structured JSON
-//! schemas and `[PASS]` / `[FAIL]` status lines expected by `scripts/scorecard.py`.
+//! schemas and `[PASS]` / `[FAIL]` status lines expected by `crates/lam-scorecard`.
 
 pub mod hull_cad;
 pub mod hullwave_grad;
@@ -35,7 +35,7 @@ pub const VALIDATE_GUIDE_MD: &str = r#"# Native Rust Validation & Scorecard Runn
 Runs Laminate Physics empirical & analytical validation suites directly on compiled C99 and
 Apple Metal bindings in a single process — zero Python `ctypes`, zero `lam compile` subprocesses,
 and zero `clang` invocations — emitting the exact JSON schemas and `[PASS]` / `[FAIL]` status
-lines consumed by `scripts/scorecard.py`.
+lines consumed by `crates/lam-scorecard` (`bazel run //crates/lam-scorecard:scorecard`).
 
 ## Commands
 
@@ -63,11 +63,11 @@ lamx validate all --tier fast
 
 ## Scorecard Integration
 
-`scripts/scorecard.py` can execute any Rust-backed suite directly via `--runner rust` (or
+`//crates/lam-scorecard:scorecard` executes any Rust-backed suite directly via `--runner rust` (or
 `--runner auto` when `LAMX_BIN` / `bazel-bin/crates/lamx/lamx` is present):
 
 ```bash
-python3 scripts/scorecard.py run --runner rust --only strip,self_propulsion,hullwave_vlm_grad
+bazel run //crates/lam-scorecard:scorecard -- run --runner rust --only strip,self_propulsion,hullwave_vlm_grad
 ```
 "#;
 

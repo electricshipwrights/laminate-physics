@@ -13,7 +13,7 @@ pub fn fmt_g(x: f64, sig: usize) -> String {
             "inf".to_string()
         };
     }
-    let sign = if x < 0.0 { "-" } else { "" };
+    let sign = if x.is_sign_negative() { "-" } else { "" };
     let ax = x.abs();
     if ax == 0.0 {
         return format!("{sign}0");
@@ -80,13 +80,44 @@ pub fn to_json_indent1(val: &serde_json::Value) -> Result<String, String> {
     String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
-/// Python `json.dumps(val, sort_keys=True)` (standard `", "` and `": "` separators) for digest parity.
+/// Escapes a string matching Python's `json.dumps(s, ensure_ascii=True)`.
+fn py_json_escape_str(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if (c as u32) <= 0x7f => out.push(c),
+            c => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    let _ = write!(out, "\\u{:04x}", unit);
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Python `json.dumps(val, sort_keys=True)` (standard `", "` / `": "` separators and
+/// `ensure_ascii=True` `\uXXXX` escaping) for exact digest parity.
 pub fn to_json_py_sorted(val: &serde_json::Value) -> String {
     match val {
         serde_json::Value::Null => "null".to_string(),
         serde_json::Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => serde_json::to_string(s).unwrap(),
+        serde_json::Value::String(s) => py_json_escape_str(s),
         serde_json::Value::Array(arr) => {
             let parts: Vec<String> = arr.iter().map(to_json_py_sorted).collect();
             format!("[{}]", parts.join(", "))
@@ -96,7 +127,7 @@ pub fn to_json_py_sorted(val: &serde_json::Value) -> String {
             keys.sort();
             let parts: Vec<String> = keys
                 .into_iter()
-                .map(|k| format!("{}: {}", serde_json::to_string(k).unwrap(), to_json_py_sorted(&map[k])))
+                .map(|k| format!("{}: {}", py_json_escape_str(k), to_json_py_sorted(&map[k])))
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }

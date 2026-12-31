@@ -208,18 +208,24 @@ fn ci_grad_matrix_detects_missing_and_extra_targets() {
     )
     .unwrap();
     fs::write(
+        tmp.join("lam_demo/local.lay"),
+        "@grad kernel def local_g[N](x: F64) -> F64 { x }\n",
+    )
+    .unwrap();
+    fs::write(
         tmp.join("lam_demo/BUILD.bazel"),
-        r#"lam_corpus(name = "demo", lay = "demo.lay", problems = "problems.json", has_grad = True)"#,
+        "lam_corpus(name = \"demo\", lay = \"demo.lay\", problems = \"problems.json\", has_grad = True)\n\
+         lam_corpus(name = \"local\", lay = \"local.lay\", problems = \"problems.json\", has_grad = True, extra_tags = [\"local_only\"])\n",
     )
     .unwrap();
     fs::write(
         tmp.join("lam_demo/problems.json"),
-        json!([{"id": "demo_g", "tests": []}]).to_string(),
+        json!([{"id": "demo_g", "tests": []}, {"id": "local_g", "tests": []}]).to_string(),
     )
     .unwrap();
     fs::write(
         tmp.join(".github/workflows/ci.yml"),
-        "jobs:\n  grad:\n    strategy:\n      matrix:\n        include:\n          - target: //lam_ghost:ghost_grad_test\n",
+        "jobs:\n  grad:\n    strategy:\n      matrix:\n        include:\n          - target: //lam_ghost:ghost_grad_tst\n",
     )
     .unwrap();
     fs::write(
@@ -236,8 +242,12 @@ fn ci_grad_matrix_detects_missing_and_extra_targets() {
         "expected missing target failure, got:\n{joined}"
     );
     assert!(
-        joined.contains("ci.yml @grad matrix lists `//lam_ghost:ghost_grad_test`"),
-        "expected extra target failure, got:\n{joined}"
+        !joined.contains("ci.yml @grad matrix is missing non-local_only lam_grad_test target `//lam_demo:local_grad_test`"),
+        "extra_tags=['local_only'] corpus should not be required in CI @grad matrix:\n{joined}"
+    );
+    assert!(
+        joined.contains("ci.yml @grad matrix lists `//lam_ghost:ghost_grad_tst`"),
+        "expected typo extra target failure, got:\n{joined}"
     );
     let _ = fs::remove_dir_all(&tmp);
 }

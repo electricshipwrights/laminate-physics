@@ -82,7 +82,9 @@ pub fn les(root: &Path, repo: &Path, gates: &Value) -> Result<Vec<TargetRow>, St
         .ok_or("missing tgv_dns_re1600_ref series")?
         .iter()
         .filter_map(|p| p["eps_dns"].as_f64())
-        .fold(f64::NEG_INFINITY, f64::max);
+        .filter(|x| x.is_finite())
+        .reduce(f64::max)
+        .ok_or("empty or missing eps_dns in tgv_dns_re1600_ref series")?;
     let none = f64_at(&runs["128_hrr_nosgs"], "rmse_ek_vs_dns")?;
     let mut rows = Vec::new();
     for name in ["vreman_les", "wale_les"] {

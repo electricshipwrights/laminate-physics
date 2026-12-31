@@ -303,13 +303,9 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
 fn rust_validate_extra(rust_suite: &str) -> &'static [&'static str] {
     match rust_suite {
         "m1" => &["crates/lam-validate/src/hydro_m1.rs"],
-        "solution_verification" => &[
-            "crates/lam-vv/src/vv_convergence.rs",
-            "crates/lam-validate/src/vv_convergence.rs",
-        ],
+        "solution_verification" => &["crates/lam-vv/src/vv_convergence.rs"],
         "mms_consistency" => &[
             "crates/lam-vv/src/vv_convergence.rs",
-            "crates/lam-validate/src/vv_convergence.rs",
             "crates/lam-validate/src/solution_verification.rs",
         ],
         "uq_ensemble" => &[
@@ -661,6 +657,7 @@ fn match_arrow_status(line: &str) -> Option<(&'static str, String)> {
     if body.is_empty() {
         return None;
     }
+    let mut best: Option<(usize, &'static str, String)> = None;
     for (kw, st) in [("PASSED", "pass"), ("FAILED", "fail")] {
         let mut offset = 0;
         while let Some(pos) = body[offset..].find(kw) {
@@ -677,12 +674,15 @@ fn match_arrow_status(line: &str) -> Option<(&'static str, String)> {
                 && !before.trim().is_empty()
             {
                 let lhs = before.trim_end();
-                return Some((st, format!("{lhs} {after}")));
+                if best.as_ref().is_none_or(|(bidx, _, _)| idx < *bidx) {
+                    best = Some((idx, st, format!("{lhs} {after}")));
+                }
+                break;
             }
             offset = idx + kw.len();
         }
     }
-    None
+    best.map(|(_, st, msg)| (st, msg))
 }
 
 pub fn parse_status_lines(log_text: &str) -> Vec<Value> {
@@ -793,27 +793,50 @@ pub fn failure_tail(root: &Path, log_text: &str) -> Vec<String> {
 // Execution (`run` / `rescan`)
 // ---------------------------------------------------------------------------------------------
 
+fn is_executable_file(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub fn lam_pin(root: &Path) -> String {
     let Ok(txt) = fs::read_to_string(root.join("laminate.toml")) else {
         return String::new();
     };
-    let Some(idx) = txt.find("laminate") else {
-        return String::new();
-    };
-    let rest = &txt[idx + "laminate".len()..];
-    let Some(at) = rest.find('@') else {
-        return String::new();
-    };
-    let after = rest[at + 1..].trim_start().trim_start_matches('"');
-    let hex: String = after
-        .chars()
-        .take_while(|c| c.is_ascii_hexdigit())
-        .collect();
-    if hex.len() == 40 {
-        hex.to_lowercase()
-    } else {
-        String::new()
+    for line in txt.lines() {
+        let mut search = line;
+        while let Some(idx) = search.find("laminate") {
+            let after_lam = &search[idx + "laminate".len()..];
+            // Skip workspace/project names such as `laminate-physics`.
+            if after_lam.starts_with('-') {
+                search = after_lam;
+                continue;
+            }
+            if let Some(at) = after_lam.find('@') {
+                let after_at = after_lam[at + 1..].trim_start().trim_start_matches('"');
+                let hex: String = after_at
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if hex.len() == 40 {
+                    return hex.to_lowercase();
+                }
+            }
+            search = after_lam;
+        }
     }
+    String::new()
 }
 
 pub fn resolve_lamx_bin(root: &Path) -> Option<PathBuf> {
@@ -821,19 +844,19 @@ pub fn resolve_lamx_bin(root: &Path) -> Option<PathBuf> {
         let trimmed = env_bin.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.is_file() {
+            if is_executable_file(&p) {
                 return Some(p);
             }
         }
     }
     let local = root.join("bazel-bin/crates/lamx/lamx");
-    if local.is_file() {
+    if is_executable_file(&local) {
         return Some(local);
     }
     if let Ok(path_var) = env::var("PATH") {
         for dir in env::split_paths(&path_var) {
             let cand = dir.join("lamx");
-            if cand.is_file() {
+            if is_executable_file(&cand) {
                 return Some(cand);
             }
         }
@@ -868,7 +891,7 @@ pub fn resolve_lam_bin(root: &Path) -> (String, bool) {
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
-                p.is_file()
+                is_executable_file(p)
                     && p.file_name()
                         .and_then(|s| s.to_str())
                         .is_some_and(|n| n.starts_with("lam-") && n.ends_with(&pin))
@@ -882,7 +905,7 @@ pub fn resolve_lam_bin(root: &Path) -> (String, bool) {
     if let Ok(path_var) = env::var("PATH") {
         for dir in env::split_paths(&path_var) {
             let cand = dir.join("lam");
-            if cand.is_file() {
+            if is_executable_file(&cand) {
                 return (cand.to_string_lossy().to_string(), false);
             }
         }
@@ -1016,8 +1039,16 @@ fn utc_now_iso() -> String {
     format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-fn parse_utc_iso(s: &str) -> Option<f64> {
-    if s.len() != 20 || !s.ends_with('Z') {
+pub fn parse_utc_iso(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
         return None;
     }
     let yr: i64 = s.get(0..4)?.parse().ok()?;
@@ -1026,6 +1057,14 @@ fn parse_utc_iso(s: &str) -> Option<f64> {
     let h: i64 = s.get(11..13)?.parse().ok()?;
     let m: i64 = s.get(14..16)?.parse().ok()?;
     let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
     let y = yr - if mo <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u64;
@@ -1048,7 +1087,7 @@ pub fn run_suite(
     let mut effective_runner = runner;
     if suite.rust_suite.is_some()
         && let Some(bin) = lamx_bin
-        && matches!(runner, "rust" | "auto")
+        && (matches!(runner, "rust" | "auto") || suite.script.is_none())
     {
         let stale = lamx_stale_sources(&cfg.root, bin, suite);
         if !stale.is_empty() {
@@ -1059,7 +1098,7 @@ pub fn run_suite(
             };
             if runner == "rust" || suite.script.is_none() {
                 return Err(format!(
-                    "lamx binary `{}` is older than modified source(s) for `{}`: {shown}. Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` before running `--runner rust`.",
+                    "lamx binary `{}` is older than modified source(s) for `{}`: {shown}. Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` before running.",
                     bin.display(),
                     suite.id
                 ));
@@ -3487,8 +3526,10 @@ pub fn cmd_diff(
     flips_only: bool,
 ) -> i32 {
     let read_file = |p: &str| -> Result<Value, String> {
-        let txt = fs::read_to_string(p).map_err(|e| format!("read {p}: {e}"))?;
-        serde_json::from_str(&txt).map_err(|e| format!("parse {p}: {e}"))
+        let resolved = crate::resolve_user_path(Path::new(p));
+        let txt = fs::read_to_string(&resolved)
+            .map_err(|e| format!("read {}: {e}", resolved.display()))?;
+        serde_json::from_str(&txt).map_err(|e| format!("parse {}: {e}", resolved.display()))
     };
     let old = match read_file(old_path) {
         Ok(v) => v,
@@ -3703,34 +3744,41 @@ pub fn cmd_run(cfg: &Config, opts: &RunOpts) -> i32 {
         println!("nothing to run");
         return 0;
     }
+    let lamx_required_suites: Vec<&Suite> = suites
+        .iter()
+        .filter(|s| s.rust_suite.is_some() && (opts.runner == "rust" || s.script.is_none()))
+        .collect();
     let lamx_bin = if matches!(opts.runner.as_str(), "rust" | "auto")
-        || suites.iter().any(|s| s.script.is_none())
+        || !lamx_required_suites.is_empty()
     {
         resolve_lamx_bin(&cfg.root)
     } else {
         None
     };
-    if opts.runner == "rust" && suites.iter().any(|s| s.rust_suite.is_some()) {
+    if !lamx_required_suites.is_empty() {
         let Some(ref bin) = lamx_bin else {
-            eprintln!("ERROR: `--runner rust` requested, but `lamx` binary was not found (build //crates/lamx:lamx or set LAMX_BIN)");
+            let reason = if opts.runner == "rust" {
+                "`--runner rust` requested"
+            } else {
+                "Rust-only suite(s) selected"
+            };
+            eprintln!("ERROR: {reason}, but `lamx` binary was not found (build //crates/lamx:lamx or set LAMX_BIN)");
             return 2;
         };
-        for s in &suites {
-            if s.rust_suite.is_some() {
-                let stale = lamx_stale_sources(&cfg.root, bin, s);
-                if !stale.is_empty() {
-                    let shown = if stale.len() > 3 {
-                        format!("{} (+{} more)", stale[..3].join(", "), stale.len() - 3)
-                    } else {
-                        stale.join(", ")
-                    };
-                    eprintln!(
-                        "ERROR: lamx binary `{}` is stale for suite `{}` (newer sources: {shown}). Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` first.",
-                        bin.display(),
-                        s.id
-                    );
-                    return 2;
-                }
+        for s in &lamx_required_suites {
+            let stale = lamx_stale_sources(&cfg.root, bin, s);
+            if !stale.is_empty() {
+                let shown = if stale.len() > 3 {
+                    format!("{} (+{} more)", stale[..3].join(", "), stale.len() - 3)
+                } else {
+                    stale.join(", ")
+                };
+                eprintln!(
+                    "ERROR: lamx binary `{}` is stale for suite `{}` (newer sources: {shown}). Rebuild with `bazel build --compilation_mode=opt //crates/lamx:lamx` first.",
+                    bin.display(),
+                    s.id
+                );
+                return 2;
             }
         }
     }
@@ -3749,7 +3797,7 @@ pub fn cmd_run(cfg: &Config, opts: &RunOpts) -> i32 {
     };
     let host = host_info();
     if let Some(ref bin) = lamx_bin
-        && matches!(opts.runner.as_str(), "rust" | "auto")
+        && (matches!(opts.runner.as_str(), "rust" | "auto") || !lamx_required_suites.is_empty())
     {
         println!("lamx: {} (runner={})", bin.display(), opts.runner);
     }

@@ -712,5 +712,172 @@ fn end_to_end_temp_tree_rust_and_python_runners() {
     assert_eq!(rmeta["lam_bin_pinned"], json!(false));
     assert_eq!(rmeta["status_lines"], json!([{"status": "pass", "text": "rust fake gate"}]));
 
+    // Rust-only suite (script: None) must still enforce lamx staleness even under default --runner python.
+    let mut rust_only_suite = fake_suite;
+    rust_only_suite.script = None;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(tmp.join("crates/lam-validate/src/fake_rust.rs"), "// v2 newer than lamx\n").unwrap();
+    let stale_err = run_suite(
+        &cfg,
+        &rust_only_suite,
+        "unused",
+        true,
+        &json!({}),
+        "python",
+        Some(&fake_lamx),
+    )
+    .unwrap_err();
+    assert!(
+        stale_err.contains("older than modified source(s)"),
+        "expected staleness error for Rust-only suite under --runner python, got: {stale_err}"
+    );
+
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn sha256_fmt_py_jval_and_helpers_unit_checks() {
+    use lam_scorecard::engine::{lam_pin, parse_status_lines, parse_utc_iso};
+    use lam_scorecard::fmt_py::{fmt_g, fmt_signed_g, round6, to_json_py_sorted};
+    use lam_scorecard::jval::JVal;
+    use lam_scorecard::sha256::Sha256;
+
+    // FIPS 180-4 SHA-256 test vectors.
+    let hash_hex = |s: &[u8]| {
+        let mut h = Sha256::new();
+        h.update(s);
+        h.finalize_hex()
+    };
+    assert_eq!(
+        hash_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        hash_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        hash_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+
+    // fmt_py: -0.0, special values, non-ASCII & surrogate-pair JSON escaping.
+    assert_eq!(fmt_g(-0.0, 6), "-0");
+    assert_eq!(fmt_g(0.0, 6), "0");
+    assert_eq!(fmt_g(f64::NAN, 6), "nan");
+    assert_eq!(fmt_g(f64::INFINITY, 6), "inf");
+    assert_eq!(fmt_g(f64::NEG_INFINITY, 6), "-inf");
+    assert_eq!(fmt_signed_g(1.25, 4), "+1.25");
+    assert_eq!(fmt_signed_g(-1.25, 4), "-1.25");
+    assert_eq!(round6(1.23456789e-3), 0.00123457);
+    assert_eq!(
+        to_json_py_sorted(&json!({"b": "±1.5%", "a": "😀"})),
+        r#"{"a": "\ud83d\ude00", "b": "\u00b11.5%"}"#
+    );
+
+    // JVal: insertion order preservation + duplicate-key last-wins overwrite.
+    let parsed = JVal::parse(r#"{"z": 1, "a": 2, "z": 9}"#).unwrap();
+    let obj = parsed.as_object().unwrap();
+    assert_eq!(obj.len(), 2);
+    assert_eq!(obj[0].0, "z");
+    assert_eq!(obj[0].1.as_f64(), Some(9.0));
+    assert_eq!(obj[1].0, "a");
+    assert_eq!(obj[1].1.as_f64(), Some(2.0));
+
+    // match_arrow_status leftmost match: FAILED before PASSED must classify as fail.
+    let lines = parse_status_lines("  -> Test 1 FAILED (previously PASSED)\n");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["status"], json!("fail"));
+
+    // parse_utc_iso rejects out-of-range dates without underflow.
+    assert!(parse_utc_iso("2026-01-00T00:00:00Z").is_none());
+    assert!(parse_utc_iso("2026-00-01T00:00:00Z").is_none());
+    assert!(parse_utc_iso("2026-13-01T00:00:00Z").is_none());
+    assert!(parse_utc_iso("2026-01-01T25:00:00Z").is_none());
+    assert!(parse_utc_iso("2026-01-01T00:00:00Z").is_some());
+
+    // lam_pin ignores `@` in earlier comments and `laminate-physics`.
+    let tmp = temp_dir("lam_pin");
+    fs::write(
+        tmp.join("laminate.toml"),
+        "# laminate-physics contact: dev@example.com\n\
+         # Pinned compiler: github.com/electricshipwrights/laminate @ 0123456789abcdef0123456789abcdef01234567\n\
+         name = \"laminate-physics\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        lam_pin(&tmp),
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_flags_and_build_working_directory_paths() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let scorecard_bin = std::env::var("SCORECARD_BIN").expect("SCORECARD_BIN");
+    let targets_bin = std::env::var("CHECK_VALIDATION_TARGETS_BIN").expect("CHECK_VALIDATION_TARGETS_BIN");
+
+    // 1. `--flag=value` syntax on `list` and `diff` with relative path via BUILD_WORKING_DIRECTORY.
+    let out_list = Command::new(&scorecard_bin)
+        .args([
+            &format!("--repo={}", root.display()),
+            "list",
+            "--vv=solution_verification",
+        ])
+        .output()
+        .expect("run scorecard list");
+    assert!(out_list.status.success(), "stderr: {}", String::from_utf8_lossy(&out_list.stderr));
+    assert!(String::from_utf8_lossy(&out_list.stdout).contains("solution_verification"));
+
+    let out_diff = Command::new(&scorecard_bin)
+        .env("BUILD_WORKING_DIRECTORY", &root)
+        .args(["diff", "validation/scorecard.json", "--min-move=0.05", "--min-v-move=0.005"])
+        .output()
+        .expect("run scorecard diff");
+    assert!(
+        out_diff.status.success(),
+        "diff with BUILD_WORKING_DIRECTORY failed: {}",
+        String::from_utf8_lossy(&out_diff.stderr)
+    );
+
+    // Reject NaN/negative --min-move.
+    let bad_move = Command::new(&scorecard_bin)
+        .env("BUILD_WORKING_DIRECTORY", &root)
+        .args(["diff", "validation/scorecard.json", "--min-move=NaN"])
+        .output()
+        .expect("run scorecard diff NaN");
+    assert_eq!(bad_move.status.code(), Some(2));
+
+    // 2. `--only=...` must not fail flag parsing (unknown suite exits 2 with "unknown suite(s)", not "unknown option").
+    let out_only = Command::new(&scorecard_bin)
+        .args([&format!("--repo={}", root.display()), "run", "--only=no_such_suite"])
+        .output()
+        .expect("run scorecard --only=");
+    assert_eq!(out_only.status.code(), Some(2));
+    let err_only = String::from_utf8_lossy(&out_only.stderr);
+    assert!(
+        err_only.contains("unknown suite(s)"),
+        "expected `--only=` to parse as suite filter, got: {err_only}"
+    );
+
+    // 3. `check_validation_targets --root <dir>` and `--help`.
+    let out_help = Command::new(&targets_bin)
+        .arg("--help")
+        .output()
+        .expect("run check_validation_targets --help");
+    assert!(out_help.status.success());
+
+    let out_root = Command::new(&targets_bin)
+        .env("BUILD_WORKING_DIRECTORY", &root)
+        .args(["--root", "."])
+        .output()
+        .expect("run check_validation_targets --root .");
+    // Exit 0 or 1 (targets missed) is valid; exit 2 means failed to read/parse directory.
+    assert_ne!(
+        out_root.status.code(),
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_root.stderr)
+    );
 }

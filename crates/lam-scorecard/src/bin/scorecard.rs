@@ -29,6 +29,33 @@ Commands:\n  \
     process::exit(2);
 }
 
+fn split_opt(arg: &str) -> (&str, Option<&str>) {
+    if arg.starts_with("--")
+        && let Some((k, v)) = arg.split_once('=')
+    {
+        return (k, Some(v));
+    }
+    (arg, None)
+}
+
+fn next_value<'a>(args: &'a [String], i: &mut usize, inline: Option<&'a str>) -> &'a str {
+    if let Some(v) = inline {
+        return v;
+    }
+    *i += 1;
+    args.get(*i).map(String::as_str).unwrap_or_else(|| usage())
+}
+
+fn parse_nonneg_finite(raw: &str, flag: &str) -> f64 {
+    match raw.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= 0.0 => v,
+        _ => {
+            eprintln!("invalid {flag} `{raw}` (expected finite number >= 0)");
+            process::exit(2);
+        }
+    }
+}
+
 fn parse_run_opts(args: &[String]) -> RunOpts {
     let mut opts = RunOpts {
         only: String::new(),
@@ -39,33 +66,32 @@ fn parse_run_opts(args: &[String]) -> RunOpts {
     };
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let (flag, inline) = split_opt(&args[i]);
+        match flag {
             "--only" => {
-                i += 1;
-                opts.only = args.get(i).cloned().unwrap_or_else(|| usage());
+                opts.only = next_value(args, &mut i, inline).to_string();
             }
             "--tier" => {
-                i += 1;
-                let t = args.get(i).cloned().unwrap_or_else(|| usage());
+                let t = next_value(args, &mut i, inline).to_string();
                 if t != "fast" && t != "full" {
                     eprintln!("invalid --tier `{t}` (expected fast or full)");
                     process::exit(2);
                 }
                 opts.tier = t;
             }
-            "--stale" => opts.stale_only = true,
-            "--fail-fast" => opts.fail_fast = true,
+            "--stale" if inline.is_none() => opts.stale_only = true,
+            "--fail-fast" if inline.is_none() => opts.fail_fast = true,
             "--runner" => {
-                i += 1;
-                let r = args.get(i).cloned().unwrap_or_else(|| usage());
+                let r = next_value(args, &mut i, inline).to_string();
                 if !matches!(r.as_str(), "python" | "rust" | "auto") {
                     eprintln!("invalid --runner `{r}` (expected python, rust, or auto)");
                     process::exit(2);
                 }
                 opts.runner = r;
             }
-            other => {
-                eprintln!("unknown option: {other}");
+            "-h" | "--help" if inline.is_none() => usage(),
+            _ => {
+                eprintln!("unknown option: {}", args[i]);
                 usage();
             }
         }
@@ -79,12 +105,12 @@ fn main() {
     let mut idx = 0;
     let mut explicit_repo: Option<PathBuf> = None;
     while idx < raw_args.len() {
-        if raw_args[idx] == "--repo" {
-            idx += 1;
-            let p = raw_args.get(idx).unwrap_or_else(|| usage());
+        let (flag, inline) = split_opt(&raw_args[idx]);
+        if flag == "--repo" {
+            let p = next_value(&raw_args, &mut idx, inline);
             explicit_repo = Some(PathBuf::from(p));
             idx += 1;
-        } else if raw_args[idx] == "-h" || raw_args[idx] == "--help" {
+        } else if (flag == "-h" || flag == "--help") && inline.is_none() {
             usage();
         } else {
             break;
@@ -123,6 +149,7 @@ fn main() {
                 match a.as_str() {
                     "--strict" => strict = true,
                     "--ids" => ids = true,
+                    "-h" | "--help" => usage(),
                     other => {
                         eprintln!("unknown option: {other}");
                         usage();
@@ -136,10 +163,10 @@ fn main() {
             let mut role = String::new();
             let mut i = 0;
             while i < rest.len() {
-                match rest[i].as_str() {
+                let (flag, inline) = split_opt(&rest[i]);
+                match flag {
                     "--vv" => {
-                        i += 1;
-                        let v = rest.get(i).cloned().unwrap_or_else(|| usage());
+                        let v = next_value(rest, &mut i, inline).to_string();
                         if !VV_KINDS.contains(&v.as_str()) {
                             eprintln!("invalid --vv `{v}`");
                             process::exit(2);
@@ -147,16 +174,16 @@ fn main() {
                         vv = v;
                     }
                     "--role" => {
-                        i += 1;
-                        let r = rest.get(i).cloned().unwrap_or_else(|| usage());
+                        let r = next_value(rest, &mut i, inline).to_string();
                         if !ROLE_KINDS.contains(&r.as_str()) {
                             eprintln!("invalid --role `{r}`");
                             process::exit(2);
                         }
                         role = r;
                     }
-                    other => {
-                        eprintln!("unknown option: {other}");
+                    "-h" | "--help" if inline.is_none() => usage(),
+                    _ => {
+                        eprintln!("unknown option: {}", rest[i]);
                         usage();
                     }
                 }
@@ -172,21 +199,23 @@ fn main() {
             let mut flips_only = false;
             let mut i = 0;
             while i < rest.len() {
-                match rest[i].as_str() {
+                let (flag, inline) = split_opt(&rest[i]);
+                match flag {
                     "--min-move" => {
-                        i += 1;
-                        min_move = rest.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
+                        let raw = next_value(rest, &mut i, inline);
+                        min_move = parse_nonneg_finite(raw, "--min-move");
                     }
                     "--min-v-move" => {
-                        i += 1;
-                        min_v_move = rest.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
+                        let raw = next_value(rest, &mut i, inline);
+                        min_v_move = parse_nonneg_finite(raw, "--min-v-move");
                     }
-                    "--flips-only" => flips_only = true,
-                    other if other.starts_with('-') => {
-                        eprintln!("unknown option: {other}");
+                    "--flips-only" if inline.is_none() => flips_only = true,
+                    "-h" | "--help" if inline.is_none() => usage(),
+                    _ if rest[i].starts_with('-') => {
+                        eprintln!("unknown option: {}", rest[i]);
                         usage();
                     }
-                    other => pos.push(other),
+                    _ => pos.push(rest[i].as_str()),
                 }
                 i += 1;
             }

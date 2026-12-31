@@ -47,6 +47,8 @@ rust_test(
     size = "small",
     srcs = ["tests/scorecard_tests.rs"],
     data = [
+        ":check_validation_targets",
+        ":scorecard",
         "//:laminate.toml",
         "//bazel:verification_coverage_data",
         "//lam_interfoam:les_validation_results.json",
@@ -63,6 +65,10 @@ rust_test(
         "//validation:scorecard_data",
     ],
     edition = "2024",
+    env = {
+        "CHECK_VALIDATION_TARGETS_BIN": "$(rootpath :check_validation_targets)",
+        "SCORECARD_BIN": "$(rootpath :scorecard)",
+    },
     tags = [
         "fast",
         "rust",

@@ -26,7 +26,7 @@ Oberkampf & Trucano (§4.2) show that **predictive confidence** for real enginee
         /------------------------\
 ```
 
-Key principles enforced across `scripts/scorecard_suites.py` and [`SCORECARD.md`](SCORECARD.md):
+Key principles enforced across `crates/lam-scorecard/src/suites.rs` and [`SCORECARD.md`](SCORECARD.md):
 
 1. **Empirical validation vs. verification:** Exact analytical solutions, spectral DNS, MMS, and cross-code comparisons (OpenFOAM v2512, Capytaine, strip theory) verify equations ($E_3, E_4$) and are tracked under **Code / Solution Verification**. The 4-tier Validation Pyramid classifies **empirical physical experiments** ($E_1, E_2$) — though Unit-level verification problems (TGV, LeVeque swirl, Stokes waves, Hulme hemisphere) are noted at the base as numerical foundations.
 2. **Tier depends on the application (§4.2.2, p. 67):** The same physical experiment can occupy different tiers in different application pyramids. For example, **SVA Potsdam PPTC VP1304** is a *Benchmark* open-water propeller test for a self-propelled ship (Tier 2), whereas **NACA 0012 2D section polars** are a *Unit Problem* (Tier 1) for both foiling multihulls and propeller blades, and **AMC tapered NACA 0009 3D foil** is a *Benchmark* (Tier 2) for hydrofoil appendages.
