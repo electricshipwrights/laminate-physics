@@ -100,59 +100,6 @@ impl HwBrick {
     impl_brick_dims_geom!(if_dims_geom, ifg, SdfTwoLevelGeom_lay_F32, Vec3, f32);
 }
 
-fn pad_linear_1d(v: &[f64], even_low: bool) -> Vec<f64> {
-    let n = v.len();
-    let mut out = vec![0.0; n + 2];
-    if n == 1 {
-        out.fill(v[0]);
-        return out;
-    }
-    out[1..=n].copy_from_slice(v);
-    out[0] = if even_low { v[1] } else { 2.0 * v[0] - v[1] };
-    out[n + 1] = 2.0 * v[n - 1] - v[n - 2];
-    out
-}
-
-fn pad_3d_quadratic_linear(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f64> {
-    let [nx, ny, nz] = dims;
-    let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
-    let mut buf_z = vec![0.0; nx * ny * pz];
-    for ix in 0..nx {
-        for iy in 0..ny {
-            let row = &vals[(ix * ny + iy) * nz..(ix * ny + iy + 1) * nz];
-            let p = pad_linear_1d(row, sym_axis == 2);
-            buf_z[(ix * ny + iy) * pz..(ix * ny + iy + 1) * pz].copy_from_slice(&p);
-        }
-    }
-    let mut buf_yz = vec![0.0; nx * py * pz];
-    let mut col_y = vec![0.0; ny];
-    for ix in 0..nx {
-        for iz in 0..pz {
-            for iy in 0..ny {
-                col_y[iy] = buf_z[(ix * ny + iy) * pz + iz];
-            }
-            let p = pad_linear_1d(&col_y, sym_axis == 1);
-            for iy in 0..py {
-                buf_yz[(ix * py + iy) * pz + iz] = p[iy];
-            }
-        }
-    }
-    let mut coeffs = vec![0.0; px * py * pz];
-    let mut col_x = vec![0.0; nx];
-    for iy in 0..py {
-        for iz in 0..pz {
-            for ix in 0..nx {
-                col_x[ix] = buf_yz[(ix * py + iy) * pz + iz];
-            }
-            let p = pad_linear_1d(&col_x, sym_axis == 0);
-            for ix in 0..px {
-                coeffs[(ix * py + iy) * pz + iz] = p[ix];
-            }
-        }
-    }
-    coeffs
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
     exact_fn: F,
@@ -190,7 +137,7 @@ pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
             }
         }
     }
-    let coarse_f64 = pad_3d_quadratic_linear(&c_vals, coarse_dims, sym_axis);
+    let coarse_f64 = lam_hydro::pad_linear_3d_f64(&c_vals, coarse_dims, sym_axis);
 
     let reach = band + hx.max(hy).max(hz);
     let mut slots = vec![-1i32; bdx * bdy * bdz];
@@ -227,7 +174,7 @@ pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
             }
         }
     }
-    let f_padded = pad_3d_quadratic_linear(&f_vals, fine_dims, sym_axis);
+    let f_padded = lam_hydro::pad_linear_3d_f64(&f_vals, fine_dims, sym_axis);
     let (py, pz) = (ny + 2, nz + 2);
     let e = b + 2;
     let blk_len = e * e * e;
