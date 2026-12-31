@@ -166,7 +166,7 @@ def vof_east_fluxes_py(a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, phi_lam, cfg_scheme):
 
 
 def oracle_vof1_mules_limiters(grid, dims, cfg):
-    dt_dx, _, w_vl, c_weller, iso_3d, w_cicsam = cfg
+    dt_dx, d_theta, w_vl, c_weller, iso_3d, w_cicsam = cfg
     sc = (w_vl, c_weller, iso_3d, w_cicsam)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -182,7 +182,7 @@ def oracle_vof1_mules_limiters(grid, dims, cfg):
     for i, c in enumerate(grid):
         a_c, tp, _, _, px, py, pz = c
         phi0_c = (px, py, pz)
-        scale = dt_dx * math.cos(tp)
+        scale = dt_dx * math.cos(tp + 0.5 * d_theta)
 
         div_upw = 0.0
         p_in = 0.0
@@ -222,7 +222,7 @@ def oracle_vof2_mules_advance(grid, dims, cfg):
     for i, c in enumerate(grid):
         a_c, tp, rp_c, rm_c, px, py, pz = c
         phi0_c = (px, py, pz)
-        scale = dt_dx * math.cos(tp)
+        scale = dt_dx * math.cos(tp + 0.5 * d_theta)
 
         div_tot = 0.0
         for ax in range(3):
@@ -291,9 +291,9 @@ def oracle_vof4_plic_step(grid, dims, cfg, order_xyz=True):
     dt_dx, d_theta = cfg[0], cfg[1]
     alphas = [c[0] for c in grid]
     cc = [1.0 if a >= 0.5 else 0.0 for a in alphas]
-    phi_x = [dt_dx * math.cos(c[1]) * c[4] for c in grid]
-    phi_y = [dt_dx * math.cos(c[1]) * c[5] for c in grid]
-    phi_z = [dt_dx * math.cos(c[1]) * c[6] for c in grid]
+    phi_x = [dt_dx * math.cos(c[1] + 0.5 * d_theta) * c[4] for c in grid]
+    phi_y = [dt_dx * math.cos(c[1] + 0.5 * d_theta) * c[5] for c in grid]
+    phi_z = [dt_dx * math.cos(c[1] + 0.5 * d_theta) * c[6] for c in grid]
     if order_xyz:
         a1 = pvo.plic_axis_sweep_periodic(alphas, cc, phi_x, dims, 0, f32=True)
         a2 = pvo.plic_axis_sweep_periodic(a1, cc, phi_y, dims, 1, f32=True)

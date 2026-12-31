@@ -204,9 +204,15 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
     n_hat = []
     for i in range(len(alpha)):
         ac = a_sm2[i]
-        gx = 0.5 * ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac))
-        gy = 0.5 * ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac))
-        gz = 0.5 * ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac))
+        sxm_w = 1.0 if mxm[i] > 0.5 else 0.0
+        sxp_w = 1.0 if mxp[i] > 0.5 else 0.0
+        sym_w = 1.0 if mym[i] > 0.5 else 0.0
+        syp_w = 1.0 if myp[i] > 0.5 else 0.0
+        szm_w = 1.0 if mzm[i] > 0.5 else 0.0
+        szp_w = 1.0 if mzp[i] > 0.5 else 0.0
+        gx = ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac)) / max(sxm_w + sxp_w, 1.0)
+        gy = ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac)) / max(sym_w + syp_w, 1.0)
+        gz = ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac)) / max(szm_w + szp_w, 1.0)
         gsq = gx * gx + gy * gy + gz * gz
         if gsq > 1.0e-12:
             inv_g = 1.0 / math.sqrt(gsq)
@@ -239,11 +245,13 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
                 out.append((nb_sum / nb_cnt, 1.0))
             else:
                 nc = n_hat[i]
-                div_n = 0.5 * (
-                    ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) +
-                    ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) +
-                    ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2]))
-                ) * inv_dx
+                sx = (1.0 if mxp[i] > 0.5 else 0.0) + (1.0 if mxm[i] > 0.5 else 0.0)
+                sy = (1.0 if myp[i] > 0.5 else 0.0) + (1.0 if mym[i] > 0.5 else 0.0)
+                sz = (1.0 if mzp[i] > 0.5 else 0.0) + (1.0 if mzm[i] > 0.5 else 0.0)
+                gx_n = ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) / max(sx, 1.0)
+                gy_n = ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) / max(sy, 1.0)
+                gz_n = ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2])) / max(sz, 1.0)
+                div_n = (gx_n + gy_n + gz_n) * inv_dx
                 out.append((clamp_py(-div_n, -k_max, k_max), 1.0))
     return out
 

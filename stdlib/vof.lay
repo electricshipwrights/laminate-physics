@@ -1038,16 +1038,23 @@ def plicAxisSweepVolFracFromH[T: Float, N](
         val aZm = lerp(ac, a.zm, wz.re)
         val aZp = lerp(ac, a.zp, ez.re)
         val hc = h.c
-        val dHzDx = lerp(hc.z, h.xp.z, ex.re) - lerp(hc.z, h.xm.z, wx.re)
-        val dHzDy = lerp(hc.z, h.yp.z, ey.re) - lerp(hc.z, h.ym.z, wy.re)
-        val dHyDx = lerp(hc.y, h.xp.y, ex.re) - lerp(hc.y, h.xm.y, wx.re)
-        val dHyDz = lerp(hc.y, h.zp.y, ez.re) - lerp(hc.y, h.zm.y, wz.re)
-        val dHxDy = lerp(hc.x, h.yp.x, ey.re) - lerp(hc.x, h.ym.x, wy.re)
-        val dHxDz = lerp(hc.x, h.zp.x, ez.re) - lerp(hc.x, h.zm.x, wz.re)
+        val sx = wx.re + ex.re
+        val sy = wy.re + ey.re
+        val sz = wz.re + ez.re
+        val scX = if (sx == 2.0) { 1.0 } else if (sx > 1.0e-6) { 2.0 / sx } else { 0.0 }
+        val scY = if (sy == 2.0) { 1.0 } else if (sy > 1.0e-6) { 2.0 / sy } else { 0.0 }
+        val scZ = if (sz == 2.0) { 1.0 } else if (sz > 1.0e-6) { 2.0 / sz } else { 0.0 }
+        val dHzDx = (lerp(hc.z, h.xp.z, ex.re) - lerp(hc.z, h.xm.z, wx.re)) * scX
+        val dHzDy = (lerp(hc.z, h.yp.z, ey.re) - lerp(hc.z, h.ym.z, wy.re)) * scY
+        val dHyDx = (lerp(hc.y, h.xp.y, ex.re) - lerp(hc.y, h.xm.y, wx.re)) * scX
+        val dHyDz = (lerp(hc.y, h.zp.y, ez.re) - lerp(hc.y, h.zm.y, wz.re)) * scZ
+        val dHxDy = (lerp(hc.x, h.yp.x, ey.re) - lerp(hc.x, h.ym.x, wy.re)) * scY
+        val dHxDz = (lerp(hc.x, h.zp.x, ez.re) - lerp(hc.x, h.zm.x, wz.re)) * scZ
+        val cdScaled = Vec3(cd.x * scX, cd.y * scY, cd.z * scZ)
         val nVec = plicMycNormalFromDiffs(
           aXm, aXp, aYm, aYp, aZm, aZp,
           dHzDx, dHzDy, dHyDx, dHyDz, dHxDy, dHxDz,
-          cd,
+          cdScaled,
         )
         plicCellOutFluxes(ac, nVec, ax, cPos, cNeg, vf)
       }
@@ -1299,16 +1306,23 @@ def plicMomAxisSweepVolFracCore[T: Float, N](
         val aZm = lerp(ac, a.zm, wz.re)
         val aZp = lerp(ac, a.zp, ez.re)
         val hc = h.c
-        val dHzDx = lerp(hc.z, h.xp.z, ex.re) - lerp(hc.z, h.xm.z, wx.re)
-        val dHzDy = lerp(hc.z, h.yp.z, ey.re) - lerp(hc.z, h.ym.z, wy.re)
-        val dHyDx = lerp(hc.y, h.xp.y, ex.re) - lerp(hc.y, h.xm.y, wx.re)
-        val dHyDz = lerp(hc.y, h.zp.y, ez.re) - lerp(hc.y, h.zm.y, wz.re)
-        val dHxDy = lerp(hc.x, h.yp.x, ey.re) - lerp(hc.x, h.ym.x, wy.re)
-        val dHxDz = lerp(hc.x, h.zp.x, ez.re) - lerp(hc.x, h.zm.x, wz.re)
+        val sx = wx.re + ex.re
+        val sy = wy.re + ey.re
+        val sz = wz.re + ez.re
+        val scX = if (sx == 2.0) { 1.0 } else if (sx > 1.0e-6) { 2.0 / sx } else { 0.0 }
+        val scY = if (sy == 2.0) { 1.0 } else if (sy > 1.0e-6) { 2.0 / sy } else { 0.0 }
+        val scZ = if (sz == 2.0) { 1.0 } else if (sz > 1.0e-6) { 2.0 / sz } else { 0.0 }
+        val dHzDx = (lerp(hc.z, h.xp.z, ex.re) - lerp(hc.z, h.xm.z, wx.re)) * scX
+        val dHzDy = (lerp(hc.z, h.yp.z, ey.re) - lerp(hc.z, h.ym.z, wy.re)) * scY
+        val dHyDx = (lerp(hc.y, h.xp.y, ex.re) - lerp(hc.y, h.xm.y, wx.re)) * scX
+        val dHyDz = (lerp(hc.y, h.zp.y, ez.re) - lerp(hc.y, h.zm.y, wz.re)) * scZ
+        val dHxDy = (lerp(hc.x, h.yp.x, ey.re) - lerp(hc.x, h.ym.x, wy.re)) * scY
+        val dHxDz = (lerp(hc.x, h.zp.x, ez.re) - lerp(hc.x, h.zm.x, wz.re)) * scZ
+        val cdScaled = Vec3(cd.x * scX, cd.y * scY, cd.z * scZ)
         val nVec = plicMycNormalFromDiffs(
           aXm, aXp, aYm, aYp, aZm, aZp,
           dHzDx, dHzDy, dHyDx, dHyDz, dHxDy, dHxDz,
-          cd,
+          cdScaled,
         )
         plicCellOutFluxes(ac, nVec, ax, cPos, cNeg, vf)
       }
@@ -1639,9 +1653,9 @@ def plicStretchedAxisSweepVolFracFromH[T: Float, N](
         Complex(fCap.re * vc, fCap.im * vc)
       } else {
         val dc = ds.c
-        val spanX = 0.5 * (ds.xm.x + ds.xp.x) + dc.x
-        val spanY = 0.5 * (ds.ym.y + ds.yp.y) + dc.y
-        val spanZ = 0.5 * (ds.zm.z + ds.zp.z) + dc.z
+        val spanX = wx.re * 0.5 * (ds.xm.x + dc.x) + ex.re * 0.5 * (dc.x + ds.xp.x)
+        val spanY = wy.re * 0.5 * (ds.ym.y + dc.y) + ey.re * 0.5 * (dc.y + ds.yp.y)
+        val spanZ = wz.re * 0.5 * (ds.zm.z + dc.z) + ez.re * 0.5 * (dc.z + ds.zp.z)
         val aXm = lerp(ac, a.xm, wx.re)
         val aXp = lerp(ac, a.xp, ex.re)
         val aYm = lerp(ac, a.ym, wy.re)
@@ -1884,9 +1898,9 @@ def plicStretchedMomAxisSweepVolFracFromH[T: Float, N](
         Complex(fCap.re * vc, fCap.im * vc)
       } else {
         val dc = ds.c
-        val spanX = 0.5 * (ds.xm.x + ds.xp.x) + dc.x
-        val spanY = 0.5 * (ds.ym.y + ds.yp.y) + dc.y
-        val spanZ = 0.5 * (ds.zm.z + ds.zp.z) + dc.z
+        val spanX = wx.re * 0.5 * (ds.xm.x + dc.x) + ex.re * 0.5 * (dc.x + ds.xp.x)
+        val spanY = wy.re * 0.5 * (ds.ym.y + dc.y) + ey.re * 0.5 * (dc.y + ds.yp.y)
+        val spanZ = wz.re * 0.5 * (ds.zm.z + dc.z) + ez.re * 0.5 * (dc.z + ds.zp.z)
         val aXm = lerp(ac, a.xm, wx.re)
         val aXp = lerp(ac, a.xp, ex.re)
         val aYm = lerp(ac, a.ym, wy.re)
@@ -2315,15 +2329,21 @@ def csfCurvField[T: Float, N](
   val smSt = aSm2.stencil6(dims, Halo.Periodic)
   val epsGrad: T = selectPrec(1.0e-12, 1.0e-24)
   val nHatBuf = View.map(smSt, mSt) { (a, m) =>
+    val sxM = select(m.xm > 0.5, oneT, zeroT)
+    val sxP = select(m.xp > 0.5, oneT, zeroT)
+    val syM = select(m.ym > 0.5, oneT, zeroT)
+    val syP = select(m.yp > 0.5, oneT, zeroT)
+    val szM = select(m.zm > 0.5, oneT, zeroT)
+    val szP = select(m.zp > 0.5, oneT, zeroT)
     val axm = select(m.xm > 0.5, a.xm, a.c)
     val axp = select(m.xp > 0.5, a.xp, a.c)
     val aym = select(m.ym > 0.5, a.ym, a.c)
     val ayp = select(m.yp > 0.5, a.yp, a.c)
     val azm = select(m.zm > 0.5, a.zm, a.c)
     val azp = select(m.zp > 0.5, a.zp, a.c)
-    val gx = 0.5 * (axp - axm)
-    val gy = 0.5 * (ayp - aym)
-    val gz = 0.5 * (azp - azm)
+    val gx = (axp - axm) / (sxM + sxP).max(oneT)
+    val gy = (ayp - aym) / (syM + syP).max(oneT)
+    val gz = (azp - azm) / (szM + szP).max(oneT)
     val gSq = gx.sq + gy.sq + gz.sq
     if (gSq > epsGrad) {
       val invG = gSq.rsqrt
@@ -2375,11 +2395,16 @@ def csfCurvField[T: Float, N](
                     h.yp.re * h.yp.im + h.zm.re * h.zm.im + h.zp.re * h.zp.im
         Complex(nbSum / nbCnt, oneT)
       } else {
-        val divN = 0.5 * (
-          (select(m.xp > 0.5, n.xp.x, n.c.x) - select(m.xm > 0.5, n.xm.x, n.c.x)) +
-          (select(m.yp > 0.5, n.yp.y, n.c.y) - select(m.ym > 0.5, n.ym.y, n.c.y)) +
-          (select(m.zp > 0.5, n.zp.z, n.c.z) - select(m.zm > 0.5, n.zm.z, n.c.z))
-        ) * invDx
+        val sxM = select(m.xm > 0.5, oneT, zeroT)
+        val sxP = select(m.xp > 0.5, oneT, zeroT)
+        val syM = select(m.ym > 0.5, oneT, zeroT)
+        val syP = select(m.yp > 0.5, oneT, zeroT)
+        val szM = select(m.zm > 0.5, oneT, zeroT)
+        val szP = select(m.zp > 0.5, oneT, zeroT)
+        val gxN = (select(m.xp > 0.5, n.xp.x, n.c.x) - select(m.xm > 0.5, n.xm.x, n.c.x)) / (sxM + sxP).max(oneT)
+        val gyN = (select(m.yp > 0.5, n.yp.y, n.c.y) - select(m.ym > 0.5, n.ym.y, n.c.y)) / (syM + syP).max(oneT)
+        val gzN = (select(m.zp > 0.5, n.zp.z, n.c.z) - select(m.zm > 0.5, n.zm.z, n.c.z)) / (szM + szP).max(oneT)
+        val divN = (gxN + gyN + gzN) * invDx
         val kCsf = (-divN).clamp(-kMax, kMax)
         Complex(kCsf, oneT)
       }

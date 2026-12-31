@@ -391,17 +391,22 @@ def _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=True
             ey_r, wy_r = op_y[i][0], oy_w[i][0]
             ez_r, wz_r = op_z[i][0], oz_w[i][0]
             hc = h3[i]
+            sc_x = (2.0 / (wx_r + ex_r)) if (wx_r + ex_r) > 1.0e-6 else 0.0
+            sc_y = (2.0 / (wy_r + ey_r)) if (wy_r + ey_r) > 1.0e-6 else 0.0
+            sc_z = (2.0 / (wz_r + ez_r)) if (wz_r + ez_r) > 1.0e-6 else 0.0
+            cd_i = c_diffs[i]
+            cd_sc = (cd_i[0] * sc_x, cd_i[1] * sc_y, cd_i[2] * sc_z)
             nv = plic_myc_normal_from_diffs(
                 lerp(ac, a_xm[i], wx_r), lerp(ac, a_xp[i], ex_r),
                 lerp(ac, a_ym[i], wy_r), lerp(ac, a_yp[i], ey_r),
                 lerp(ac, a_zm[i], wz_r), lerp(ac, a_zp[i], ez_r),
-                lerp(hc[2], h_xp[i][2], ex_r) - lerp(hc[2], h_xm[i][2], wx_r),
-                lerp(hc[2], h_yp[i][2], ey_r) - lerp(hc[2], h_ym[i][2], wy_r),
-                lerp(hc[1], h_xp[i][1], ex_r) - lerp(hc[1], h_xm[i][1], wx_r),
-                lerp(hc[1], h_zp[i][1], ez_r) - lerp(hc[1], h_zm[i][1], wz_r),
-                lerp(hc[0], h_yp[i][0], ey_r) - lerp(hc[0], h_ym[i][0], wy_r),
-                lerp(hc[0], h_zp[i][0], ez_r) - lerp(hc[0], h_zm[i][0], wz_r),
-                c_diffs[i],
+                (lerp(hc[2], h_xp[i][2], ex_r) - lerp(hc[2], h_xm[i][2], wx_r)) * sc_x,
+                (lerp(hc[2], h_yp[i][2], ey_r) - lerp(hc[2], h_ym[i][2], wy_r)) * sc_y,
+                (lerp(hc[1], h_xp[i][1], ex_r) - lerp(hc[1], h_xm[i][1], wx_r)) * sc_x,
+                (lerp(hc[1], h_zp[i][1], ez_r) - lerp(hc[1], h_zm[i][1], wz_r)) * sc_z,
+                (lerp(hc[0], h_yp[i][0], ey_r) - lerp(hc[0], h_ym[i][0], wy_r)) * sc_y,
+                (lerp(hc[0], h_zp[i][0], ez_r) - lerp(hc[0], h_zm[i][0], wz_r)) * sc_z,
+                cd_sc,
                 f32=f32,
             )
             f_out.append(plic_cell_out_fluxes(ac, nv, ax, c_pos, c_neg, vol_fracs[i], f32=f32))
@@ -750,12 +755,12 @@ def _cell_out_fluxes_stretched_open(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y
             f_out.append((fc[0] * vc, fc[1] * vc))
         else:
             dc = dxyz[i]
-            span_x = 0.5 * (d_xm[i][0] + d_xp[i][0]) + dc[0]
-            span_y = 0.5 * (d_ym[i][1] + d_yp[i][1]) + dc[1]
-            span_z = 0.5 * (d_zm[i][2] + d_zp[i][2]) + dc[2]
             ex_r, wx_r = op_x[i][0], ox_w[i][0]
             ey_r, wy_r = op_y[i][0], oy_w[i][0]
             ez_r, wz_r = op_z[i][0], oz_w[i][0]
+            span_x = wx_r * 0.5 * (d_xm[i][0] + dc[0]) + ex_r * 0.5 * (dc[0] + d_xp[i][0])
+            span_y = wy_r * 0.5 * (d_ym[i][1] + dc[1]) + ey_r * 0.5 * (dc[1] + d_yp[i][1])
+            span_z = wz_r * 0.5 * (d_zm[i][2] + dc[2]) + ez_r * 0.5 * (dc[2] + d_zp[i][2])
             hpc, hnc = h_phys[i], h_norm[i]
             nv = plic_myc_normal_stretched_from_diffs(
                 lerp(ac, a_xm[i], wx_r), lerp(ac, a_xp[i], ex_r),
