@@ -288,7 +288,7 @@ class SigmaGridSteadyKelvinFS:
 def wadlin_1955_ar4_ref_ratio(h_over_c: float, ar: float = 4.0) -> float:
     """Wadlin, Shuford & McGehee (1955, NACA Rep. 1232 Eq. 5-7) / Hough-Moran free-surface
     lift-loss ratio `CL(h/c) / CL_inf = (1 + 16*(h/c)^2) / (2 + 16*(h/c)^2)` (matches the
-    reference formula in `scripts/validate_literature_viscous.py` Suite 6c and `LITERATURE_VALIDATION_REPORT.md`)."""
+    reference formula in `crates/lam-validate/src/lit_viscous.rs` Suite 6c and `LITERATURE_VALIDATION_REPORT.md`)."""
     hc2 = h_over_c * h_over_c
     return (1.0 + 16.0 * hc2) / (2.0 + 16.0 * hc2)
 

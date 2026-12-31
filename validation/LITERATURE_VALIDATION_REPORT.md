@@ -4,7 +4,7 @@
 
 Comprehensive live validation of all **7 Laminate hydrodynamic solvers** (`lam_hydro`, `lam_kochin`, `lam_rankine`, `lam_wave_ib`, `lam_hullwave` M6 Surface+WLS & VLM, `lam_interfoam` SA/LES, and `lam_seakeeping`) against the **28 primary empirical datasets** in [`validation/literature/CATALOG.md`](literature/CATALOG.md) (43 raw source archives preserved in [`validation/sources/`](sources/LICENSE_AUDIT.md)) and all **24 baked two-level SDF bricks** (`validation/bricks/`).
 
-Reproduced on Apple Silicon (C99 `-O3` + Metal GPU) via `lamx validate run lit_potential --bench-gpu` (formerly `scripts/validate_literature_suite.py`), [`scripts/validate_literature_viscous.py`](../scripts/validate_literature_viscous.py), and `lamx validate run lit_pass2 --bench-gpu` (formerly `scripts/validate_literature_pass2.py`).
+Reproduced on Apple Silicon (C99 `-O3` + Metal GPU) via `lamx validate run lit_potential --bench-gpu` (formerly `scripts/validate_literature_suite.py`), `lamx validate run lit_viscous --bench-gpu` (formerly `scripts/validate_literature_viscous.py`), and `lamx validate run lit_pass2 --bench-gpu` (formerly `scripts/validate_literature_pass2.py`).
 
 ---
 

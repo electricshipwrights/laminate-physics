@@ -45,7 +45,7 @@ from render_sdf_craft import (
     _rotated_world_aabb,
     write_png_rgb,
 )
-from sdf_brick_py import read_two_level_brick_laminate
+from sdf_brick_py import read_two_level_brick_laminate, shift_brick_origin
 import irregular_sea
 from seakeeping_helpers import (
     CELL_FLOATS,
@@ -56,7 +56,6 @@ from seakeeping_helpers import (
     _compile_stretched_sk0_module,
     write_stretched_hull_bin,
 )
-from validate_literature_viscous import _shift_brick_origin
 
 G = 9.81
 CORPUS_RM = os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay")
@@ -1149,7 +1148,7 @@ def render_seakeeping_video(
     bdir, sk_bin = compile_sk_capture_runner(lam_bin, nx, ny, nz)
     brick_base = os.path.join(BRICKS_DIR, brick_name)
     bk_raw = read_two_level_brick_laminate(brick_base)
-    bk_sh = _shift_brick_origin(bk_raw, lcg, vcg)
+    bk_sh = shift_brick_origin(bk_raw, -lcg, 0.0, -vcg)
     craft_path = os.path.join(bdir, f"hull_{name}.bin")
     write_stretched_hull_bin(craft_path, bk_sh, demi_off=0.0)
 
