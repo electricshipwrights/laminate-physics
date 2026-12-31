@@ -668,49 +668,207 @@ grad hw_grad_steady_2dof_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C] {
     val (wSig, aMat, kInv, vy, vyInv, nuM) = kPart
     val ((h, rho, grav, uFrame, upwind, mass), (aWp, iL, pcgTol, convTol, wZ, wTh)) = sPart
     val (dims, pcgMaxIt, convMaxIt) = iPart
+    val (nx, ny, nz) = dims
+    val dimsFs = (nx, ny, 1)
     val (pool, slots, coarse, brickDims, brickGeom, pose) = bPart
-    val zV = Vec3(0.0, 0.0, 0.0)
-    val (
-      (dGrid, dFsGrid, zU, zC, zXShape),
-      (dWSig, dAMat, dKInv, dVy, dVyInv, dNuM),
-      ((dH, dRho, dGrav, dUFrame, dUpwind, dMass), (dAwpTot, dILTot, dWZ, dWTh)),
-      (_, _),
-      (dPool, dCoarse, dBrickGeom, dPose0),
-    ) = hwgSteady2DofBwdCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-      uStar, attStar, grid, fsGrid, xShape, wSig, aMat, kInv, vy, vyInv, nuM,
-      h, rho, grav, uFrame, upwind, mass, aWp, iL, pcgTol, convTol, wZ, wTh,
-      zV, zV, false, dims, pcgMaxIt, convMaxIt,
-      pool, slots, coarse, brickDims, brickGeom, pose, dOut,
+
+    val aWpSafe = aWp.max(1.0e-12)
+    val lTh = (iL / aWpSafe).max(1.0e-12).sqrt
+    val rhoG = rho * grav
+    val denomZ = (rhoG * aWp).max(1.0e-12)
+    val denomTh = (rhoG * iL).max(1.0e-12)
+
+    // 1. Factor shared equilibrium state ONCE at `(uStar, attStar)`!
+    val (poseAtt, poseTape) = hwgPoseFromAtt.fwd(pose, attStar, lTh)
+    val sMask = hwgComputeSwlMask[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
     )
+    val (ptsSwl, dMaskDPhiSwl, gWorldSwl) = hwgEvalSwlDerivAndGrad[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+    )
+    val (uFilled, fillTape) = hwgFillFromMaskShift3D.fwd(uStar, sMask, dimsFs)
+    val (eta3D, phiS3D) = (0 until N).map { idx =>
+      val uf = uFilled(idx / nz)
+      (uf.re, uf.im * uFrame)
+    }.unzipToBuf
+    val ((ptsC, ptsV, ptsXf, ptsYf, ptsZf), ptsTape) = hwgBuildSamplePts.fwd(grid, eta3D, h, dims)
+    val ((phiC, phiV, phiXf, phiYf, phiZf), (gC, gV, gXf, gYf, gZf)) = hwgEvalTwoLevelPhiAndGrad5(
+      pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
+    )
+    val ((cd, phi), coreTape) = hwgSteadyCoreFromPhi5.fwd(
+      eta3D, phiS3D, phiC, phiV, phiXf, phiYf, phiZf, grid, h, uFrame, dims, pcgTol, pcgMaxIt,
+    )
+    val (frcVal, frcTape) = hwgForcesVecHead.fwd(
+      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt.cg, dims,
+    )
+    val (_, stepHeadTape) = hwgStepHead.fwd[N, NX, NY, NF, NX2, NY2, NXXY](
+      uStar, uFilled, sMask, phi, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, grav, uFrame, upwind, dims,
+    )
+
+    // 2. Single-site coupled 2-DOF `phase = -1, 0, 1, 2` BiCGSTAB loop
+    //    (ZERO SDF brick or SWL scatter ops inside BiCGSTAB; uses precomputed `gWorld5` + `gWorldSwl`!)
+    val zC = Complex(0.0, 0.0)
+    val zV = Vec3(0.0, 0.0, 0.0)
+    val zQ = Quat2x2(zC, zC)
+    val (zU, zF) = (0 until NF).map { _ => (zC, 0.0) }.toBufs
+    val (zN, zGrid) = (0 until N).map { _ =>
+      (0.0, HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV))
+    }.toBufs
+    val adjMaxHalf = 2 * (if (convMaxIt < 60) { 60 } else { convMaxIt })
+    val initSt = (
+      (-1, 0, 1.0, 1.0, 1.0, 0.0, 0.0),
+      (zU, zU, zU, zU, zU, zU),
+      (zC, zC, zC, zC, zC, zC),
+      ((zN, zN, zN, zN, zN), (zF, zGrid), ((0.0, 0.0, 0.0, 0.0), zV)),
+    )
+
+    val (
+      _,
+      (_, lamU, _, _, _, _),
+      (_, lamA, _, _, _, _),
+      ((dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf), (dSMaskTot, dGridLoop), ((dHLoop, dUFrameLoop, dRhoLoop, dGravLoop), dXGLoop)),
+    ) = Solver.converge(initSt, 0.5, adjMaxHalf + 3) { st =>
+      val (
+        (phase, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
+        (rhsU, xU, rU, pU, vU, sU),
+        (rhsA, xA, rA, pA, vA, sA),
+        outAcc,
+      ) = st
+      val (rhoCur, pUCur, pACur, dirU, dirA, dFrc) = hwgBiCgStab2DofPrep[NF](
+        phase, rhoPrev, alphaPrev, omegaPrev,
+        rhsU, xU, rU, pU, vU, sU, rhsA, xA, rA, pA, vA, sA,
+        zU, zC, dOut, lTh, denomZ, denomTh,
+      )
+      val gFrc = hwgForcesVecHead.bwd(frcTape, dFrc)
+      val gFH = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, dirU)
+
+      val inDPhi = if (phase >= 0) {
+        gFrc.phi.view.zip(gFH.phi.view).map { (a, b) => a + b }.toBuf
+      } else {
+        gFrc.phi
+      }
+      val gCore = hwgSteadyCoreFromPhi5.bwd(coreTape, (gFrc.cd, inDPhi))
+      val (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf) = (
+        View.map(gCore.phiC,  gC)  { (df, g) => g * df },
+        View.map(gCore.phiV,  gV)  { (df, g) => g * df },
+        View.map(gCore.phiXf, gXf) { (df, g) => g * df },
+        View.map(gCore.phiYf, gYf) { (df, g) => g * df },
+        View.map(gCore.phiZf, gZf) { (df, g) => g * df },
+      ).toBufs
+      val gPts = hwgBuildSamplePts.bwd(ptsTape, (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf))
+
+      val (dEtaTot, dPhiSTot) = (
+        View.map(gFrc.eta3D, gCore.eta3D, gPts.eta3D) { (a, b, c) => a + b + c },
+        View.map(gFrc.phiS3D, gCore.phiS3D) { (a, b) => a + b },
+      ).toBufs
+      val dUFillCore = hwgReduceColToUFilled[N, NF](dEtaTot, dPhiSTot, uFrame, nz)
+      val dUFillTot = if (phase >= 0) {
+        View.map(dUFillCore, gFH.uFilled) { (a, b) => Complex(a.re + b.re, a.im + b.im) }.toBuf
+      } else {
+        dUFillCore
+      }
+      val gFill = hwgFillFromMaskShift3D.bwd(fillTape, dUFillTot)
+      val (wU, dSMaskCur) = if (phase >= 0) {
+        (
+          View.map(gFill.uIn, gFH.u) { (a, b) => Complex(a.re + b.re, a.im + b.im) },
+          View.map(gFill.sMask0, gFH.sMask) { (a, b) => a + b },
+        ).toBufs
+      } else {
+        (gFill.uIn, gFill.sMask0)
+      }
+
+      if (phase == 2) {
+        val dUFrameExp = (0 until N).zip(dPhiSTot.view).map { (idx, dp) => dp * uFilled(idx / nz).im }.sum
+        val dGrid2 = gFrc.grid.view.zip(gCore.grid.view).zip(gPts.grid.view).map { (ab, c) => ab._1 + ab._2 + c }.toBuf
+        val out2 = (
+          (gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf),
+          (dSMaskCur, dGrid2),
+          ((gFrc.h + gCore.h + gPts.h, gFrc.uFrame + gCore.uFrame + dUFrameExp, gFrc.rho, gFrc.grav), gFrc.xG),
+        )
+        (
+          (
+            (2, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
+            (rhsU, xU, rU, pU, vU, sU),
+            (rhsA, xA, rA, pA, vA, sA),
+            out2,
+          ),
+          0.0,
+        )
+      } else {
+        // Fast rigid-pose pullback wrt `att` using precomputed `(gWorld5, gWorldSwl)` (zero B-spline/scatter!)
+        val dPoseBrick = hwgPoseGradFromWorldGrad5(
+          ptsC, ptsV, ptsXf, ptsYf, ptsZf,
+          gC, gV, gXf, gYf, gZf,
+          gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf,
+          poseAtt,
+        )
+        val dPhiSwl = dSMaskCur.view.zip(dMaskDPhiSwl.view).map { (dm, dd) => dm * dd }.toBuf
+        val dPoseSwl = hwgPoseGradFromOneSet(ptsSwl, gWorldSwl, dPhiSwl, poseAtt)
+        val dPoseTot = SdfPose(gFrc.xG, zV, zQ, 0.0) + dPoseBrick + dPoseSwl
+        val gAttPose = hwgPoseFromAtt.bwd(poseTape, dPoseTot).att
+        val wA = if (phase == -1) {
+          Complex(gAttPose.re + dOut * wZ, gAttPose.im + dOut * (wTh / lTh))
+        } else {
+          gAttPose
+        }
+        val (ctrlNext, uStNext, aStNext) = hwgBiCgStab2DofUpdate[NF](
+          phase, it, rhoCur, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur, convTol, adjMaxHalf,
+          rhsU, xU, rU, pUCur, vU, sU, rhsA, xA, rA, pACur, vA, sA, wU, wA, zU, zC,
+        )
+        ((ctrlNext, uStNext, aStNext, outAcc), 1.0)
+      }
+    }
+
+    // 3. Single final parameter pullback: 1 batched 5-pt brick bwd + 1 SWL mask bwd + 1 2D stepHead bwd!
+    val negLamU = lamU.view.map { c => Complex(-c.re, -c.im) }.toBuf
+    val gStepHead = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, negLamU)
+    val ((dPoolB, dCoarseB, dGeomB, dPoseB), _) = hwgBwdFiveTwoLevelBrick(
+      pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
+      dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf,
+    )
+    val gMask = hwgComputeSwlMask.vjp[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+    )(dSMaskTot)
+
+    val gPoseTot = hwgPoseFromAtt.bwd(poseTape, SdfPose(dXGLoop, zV, zQ, 0.0) + dPoseB + gMask.pose)
+    val (dMass, dRhoAtt, dGravAtt, dAwpTot, dILTot) = hwgAttitudeParamGrads(
+      lamA, frcVal, mass, rho, grav, aWp, aWpSafe, iL, lTh, denomZ, denomTh, gPoseTot.lTh, dOut, wTh, attStar.im,
+    )
+
+    val dGrid = dGridLoop.view.zip(gMask.grid.view).map { (a, b) => a + b }.toBuf
+    val dPool = dPoolB.view.zip(gMask.pool.view).map { (a, b) => a + b }.toBuf
+    val dCoarse = dCoarseB.view.zip(gMask.coarse.view).map { (a, b) => a + b }.toBuf
+    val zXShape = xShape.view.map { _ => 0.0 }.toBuf
+
     Grad(
       grid = dGrid,
-      fsGrid = dFsGrid,
+      fsGrid = gStepHead.fsGrid,
       u0 = zU,
       att0 = zC,
       xShape = zXShape,
-      wSig = dWSig,
-      aMat = dAMat,
-      kInv = dKInv,
-      vy = dVy,
-      vyInv = dVyInv,
-      nuM = dNuM,
-      h = dH,
-      rho = dRho,
-      grav = dGrav,
-      uFrame = dUFrame,
-      upwind = dUpwind,
+      wSig = gStepHead.wSig,
+      aMat = gStepHead.aMat,
+      kInv = gStepHead.kInv,
+      vy = gStepHead.vy,
+      vyInv = gStepHead.vyInv,
+      nuM = gStepHead.nuM,
+      h = dHLoop + gStepHead.h,
+      rho = dRhoLoop + dRhoAtt,
+      grav = dGravLoop + dGravAtt + gStepHead.grav,
+      uFrame = dUFrameLoop + gStepHead.uFrame,
+      upwind = gStepHead.upwind,
       betaMix = 0.0,
       mass = dMass,
       aWp = dAwpTot,
       iL = dILTot,
       pcgTol = 0.0,
       convTol = 0.0,
-      wZ = dWZ,
-      wTh = dWTh,
+      wZ = dOut * attStar.re,
+      wTh = dOut * (attStar.im / lTh),
       pool = dPool,
       coarse = dCoarse,
-      brickGeom = dBrickGeom,
-      pose = dPose0,
+      brickGeom = dGeomB + gMask.brickGeom,
+      pose = gPoseTot.pose0,
     )
   }
 }
@@ -929,260 +1087,6 @@ def hwgForcesVecTransomHead[N](
   )
 }
 
-// Shared factored BiCGSTAB IFT adjoint core for both bare (`useTransom = false`) and
-// wet-to-dry transom + ITTC-78 (`useTransom = true`) 2-DOF steady wave drag kernels.
-def hwgSteady2DofBwdCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-  uStar:      Buf[Complex[F64], NF],
-  attStar:    Complex[F64],
-  grid:       Buf[HwgGridCell[F64], N],
-  fsGrid:     Buf[HwgFsCell[F64], NF],
-  xShape:     Buf[F64, NX],
-  wSig:       (F64, F64, F64, F64, F64),
-  aMat:       Buf[F64, NX2],
-  kInv:       Buf[F64, NXXY],
-  vy:         Buf[F64, NY2],
-  vyInv:      Buf[F64, NY2],
-  nuM:        Buf[F64, NY],
-  h:          F64,
-  rho:        F64,
-  grav:       F64,
-  uFrame:     F64,
-  upwind:     F64,
-  mass:       F64,
-  aWp:        F64,
-  iL:         F64,
-  pcgTol:     F64,
-  convTol:    F64,
-  wZ:         F64,
-  wTh:        F64,
-  transomCfg: Vec3[F64],
-  viscCfg:    Vec3[F64],
-  useTransom: Bool,
-  dims:       (I32, I32, I32),
-  pcgMaxIt:   I32,
-  convMaxIt:  I32,
-  pool:       Buf[F64, P],
-  slots:      Buf[I32, S],
-  coarse:     Buf[F64, C],
-  brickDims:  SdfTwoLevelDims,
-  brickGeom:  SdfTwoLevelGeom[F64],
-  pose:       SdfPose[F64],
-  dOut:       F64,
-): (
-  (Buf[HwgGridCell[F64], N], Buf[HwgFsCell[F64], NF], Buf[Complex[F64], NF], Complex[F64], Buf[F64, NX]),
-  ((F64, F64, F64, F64, F64), Buf[F64, NX2], Buf[F64, NXXY], Buf[F64, NY2], Buf[F64, NY2], Buf[F64, NY]),
-  ((F64, F64, F64, F64, F64, F64), (F64, F64, F64, F64)),
-  (Vec3[F64], Vec3[F64]),
-  (Buf[F64, P], Buf[F64, C], SdfTwoLevelGeom[F64], SdfPose[F64]),
-) = {
-  val (nx, ny, nz) = dims
-  val dimsFs = (nx, ny, 1)
-  val aWpSafe = aWp.max(1.0e-12)
-  val lTh = (iL / aWpSafe).max(1.0e-12).sqrt
-  val rhoG = rho * grav
-  val denomZ = (rhoG * aWp).max(1.0e-12)
-  val denomTh = (rhoG * iL).max(1.0e-12)
-
-  // 1. Factor shared equilibrium state ONCE at `(uStar, attStar)`!
-  val (poseAtt, poseTape) = hwgPoseFromAtt.fwd(pose, attStar, lTh)
-  val sMask = hwgComputeSwlMask[N, NF, P, S, C](
-    grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
-  )
-  val (ptsSwl, dMaskDPhiSwl, gWorldSwl) = hwgEvalSwlDerivAndGrad[N, NF, P, S, C](
-    grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
-  )
-  val (uFilled, fillTape) = hwgFillFromMaskShift3D.fwd(uStar, sMask, dimsFs)
-  val (eta3D, phiS3D) = (0 until N).map { idx =>
-    val uf = uFilled(idx / nz)
-    (uf.re, uf.im * uFrame)
-  }.unzipToBuf
-  val ((ptsC, ptsV, ptsXf, ptsYf, ptsZf), ptsTape) = hwgBuildSamplePts.fwd(grid, eta3D, h, dims)
-  val ((phiC, phiV, phiXf, phiYf, phiZf), (gC, gV, gXf, gYf, gZf)) = hwgEvalTwoLevelPhiAndGrad5(
-    pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
-  )
-  val ((cd, phi), coreTape) = hwgSteadyCoreFromPhi5.fwd(
-    eta3D, phiS3D, phiC, phiV, phiXf, phiYf, phiZf, grid, h, uFrame, dims, pcgTol, pcgMaxIt,
-  )
-  val (frcVal, frcTapeOpt, frcTrTapeOpt) = if (useTransom) {
-    val (fv, trTape) = hwgForcesVecTransomHead.fwd(
-      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt, transomCfg, viscCfg, dims,
-    )
-    val (_, bareTape) = hwgForcesVecHead.fwd(
-      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt.cg, dims,
-    )
-    (fv, bareTape, trTape)
-  } else {
-    val (fv, bareTape) = hwgForcesVecHead.fwd(
-      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt.cg, dims,
-    )
-    val (_, trTape) = hwgForcesVecTransomHead.fwd(
-      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt, transomCfg, viscCfg, dims,
-    )
-    (fv, bareTape, trTape)
-  }
-  val (_, stepHeadTape) = hwgStepHead.fwd[N, NX, NY, NF, NX2, NY2, NXXY](
-    uStar, uFilled, sMask, phi, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, grav, uFrame, upwind, dims,
-  )
-
-  val zC = Complex(0.0, 0.0)
-  val zV = Vec3(0.0, 0.0, 0.0)
-  val zQ = Quat2x2(zC, zC)
-  val zPose = SdfPose(zV, zV, zQ, 0.0)
-  val (zU, zF) = (0 until NF).map { _ => (zC, 0.0) }.toBufs
-  val (zN, zGrid) = (0 until N).map { _ =>
-    (0.0, HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV))
-  }.toBufs
-  val adjMaxHalf = 2 * (if (convMaxIt < 60) { 60 } else { convMaxIt })
-  val initSt = (
-    (-1, 0, 1.0, 1.0, 1.0, 0.0, 0.0),
-    (zU, zU, zU, zU, zU, zU),
-    (zC, zC, zC, zC, zC, zC),
-    ((zN, zN, zN, zN, zN), (zF, zGrid), ((0.0, 0.0, 0.0, 0.0), zPose, (zV, zV))),
-  )
-
-  val (
-    _,
-    (_, lamU, _, _, _, _),
-    (_, lamA, _, _, _, _),
-    ((dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf), (dSMaskTot, dGridLoop), ((dHLoop, dUFrameLoop, dRhoLoop, dGravLoop), dPoseFrcLoop, (dTransomCfgLoop, dViscCfgLoop))),
-  ) = Solver.converge(initSt, 0.5, adjMaxHalf + 3) { st =>
-    val (
-      (phase, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
-      (rhsU, xU, rU, pU, vU, sU),
-      (rhsA, xA, rA, pA, vA, sA),
-      outAcc,
-    ) = st
-    val (rhoCur, pUCur, pACur, dirU, dirA, dFrc) = hwgBiCgStab2DofPrep[NF](
-      phase, rhoPrev, alphaPrev, omegaPrev,
-      rhsU, xU, rU, pU, vU, sU, rhsA, xA, rA, pA, vA, sA,
-      zU, zC, dOut, lTh, denomZ, denomTh,
-    )
-    val (
-      (gfGrid, gfPhi, gfCd, gfPhiS3D, gfEta3D),
-      (gfH, gfRho, gfGrav, gfUFrame),
-      (gfPoseAtt, gfTransomCfg, gfViscCfg),
-    ) = if (useTransom) {
-      val g = hwgForcesVecTransomHead.bwd(frcTrTapeOpt, dFrc)
-      (
-        (g.grid, g.phi, g.cd, g.phiS3D, g.eta3D),
-        (g.h, g.rho, g.grav, g.uFrame),
-        (g.poseAtt, g.transomCfg, g.viscCfg),
-      )
-    } else {
-      val g = hwgForcesVecHead.bwd(frcTapeOpt, dFrc)
-      (
-        (g.grid, g.phi, g.cd, g.phiS3D, g.eta3D),
-        (g.h, g.rho, g.grav, g.uFrame),
-        (SdfPose(g.xG, zV, zQ, 0.0), zV, zV),
-      )
-    }
-    val gFH = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, dirU)
-
-    val inDPhi = if (phase >= 0) {
-      gfPhi.view.zip(gFH.phi.view).map { (a, b) => a + b }.toBuf
-    } else {
-      gfPhi
-    }
-    val gCore = hwgSteadyCoreFromPhi5.bwd(coreTape, (gfCd, inDPhi))
-    val (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf) = (
-      View.map(gCore.phiC,  gC)  { (df, g) => g * df },
-      View.map(gCore.phiV,  gV)  { (df, g) => g * df },
-      View.map(gCore.phiXf, gXf) { (df, g) => g * df },
-      View.map(gCore.phiYf, gYf) { (df, g) => g * df },
-      View.map(gCore.phiZf, gZf) { (df, g) => g * df },
-    ).toBufs
-    val gPts = hwgBuildSamplePts.bwd(ptsTape, (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf))
-
-    val (dEtaTot, dPhiSTot) = (
-      View.map(gfEta3D, gCore.eta3D, gPts.eta3D) { (a, b, c) => a + b + c },
-      View.map(gfPhiS3D, gCore.phiS3D) { (a, b) => a + b },
-    ).toBufs
-    val dUFillCore = hwgReduceColToUFilled[N, NF](dEtaTot, dPhiSTot, uFrame, nz)
-    val dUFillTot = if (phase >= 0) {
-      View.map(dUFillCore, gFH.uFilled) { (a, b) => Complex(a.re + b.re, a.im + b.im) }.toBuf
-    } else {
-      dUFillCore
-    }
-    val gFill = hwgFillFromMaskShift3D.bwd(fillTape, dUFillTot)
-    val (wU, dSMaskCur) = if (phase >= 0) {
-      (
-        View.map(gFill.uIn, gFH.u) { (a, b) => Complex(a.re + b.re, a.im + b.im) },
-        View.map(gFill.sMask0, gFH.sMask) { (a, b) => a + b },
-      ).toBufs
-    } else {
-      (gFill.uIn, gFill.sMask0)
-    }
-
-    if (phase == 2) {
-      val dUFrameExp = (0 until N).zip(dPhiSTot.view).map { (idx, dp) => dp * uFilled(idx / nz).im }.sum
-      val dGrid2 = gfGrid.view.zip(gCore.grid.view).zip(gPts.grid.view).map { (ab, c) => ab._1 + ab._2 + c }.toBuf
-      val out2 = (
-        (gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf),
-        (dSMaskCur, dGrid2),
-        ((gfH + gCore.h + gPts.h, gfUFrame + gCore.uFrame + dUFrameExp, gfRho, gfGrav), gfPoseAtt, (gfTransomCfg, gfViscCfg)),
-      )
-      (
-        (
-          (2, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
-          (rhsU, xU, rU, pU, vU, sU),
-          (rhsA, xA, rA, pA, vA, sA),
-          out2,
-        ),
-        0.0,
-      )
-    } else {
-      val dPoseBrick = hwgPoseGradFromWorldGrad5(
-        ptsC, ptsV, ptsXf, ptsYf, ptsZf,
-        gC, gV, gXf, gYf, gZf,
-        gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf,
-        poseAtt,
-      )
-      val dPhiSwl = dSMaskCur.view.zip(dMaskDPhiSwl.view).map { (dm, dd) => dm * dd }.toBuf
-      val dPoseSwl = hwgPoseGradFromOneSet(ptsSwl, gWorldSwl, dPhiSwl, poseAtt)
-      val dPoseTot = gfPoseAtt + dPoseBrick + dPoseSwl
-      val gAttPose = hwgPoseFromAtt.bwd(poseTape, dPoseTot).att
-      val wA = if (phase == -1) {
-        Complex(gAttPose.re + dOut * wZ, gAttPose.im + dOut * (wTh / lTh))
-      } else {
-        gAttPose
-      }
-      val (ctrlNext, uStNext, aStNext) = hwgBiCgStab2DofUpdate[NF](
-        phase, it, rhoCur, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur, convTol, adjMaxHalf,
-        rhsU, xU, rU, pUCur, vU, sU, rhsA, xA, rA, pACur, vA, sA, wU, wA, zU, zC,
-      )
-      ((ctrlNext, uStNext, aStNext, outAcc), 1.0)
-    }
-  }
-
-  val negLamU = lamU.view.map { c => Complex(-c.re, -c.im) }.toBuf
-  val gStepHead = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, negLamU)
-  val ((dPoolB, dCoarseB, dGeomB, dPoseB), _) = hwgBwdFiveTwoLevelBrick(
-    pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
-    dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf,
-  )
-  val gMask = hwgComputeSwlMask.vjp[N, NF, P, S, C](
-    grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
-  )(dSMaskTot)
-
-  val gPoseTot = hwgPoseFromAtt.bwd(poseTape, dPoseFrcLoop + dPoseB + gMask.pose)
-  val (dMass, dRhoAtt, dGravAtt, dAwpTot, dILTot) = hwgAttitudeParamGrads(
-    lamA, frcVal, mass, rho, grav, aWp, aWpSafe, iL, lTh, denomZ, denomTh, gPoseTot.lTh, dOut, wTh, attStar.im,
-  )
-
-  val dGrid = dGridLoop.view.zip(gMask.grid.view).map { (a, b) => a + b }.toBuf
-  val dPool = dPoolB.view.zip(gMask.pool.view).map { (a, b) => a + b }.toBuf
-  val dCoarse = dCoarseB.view.zip(gMask.coarse.view).map { (a, b) => a + b }.toBuf
-  val zXShape = xShape.view.map { _ => 0.0 }.toBuf
-
-  (
-    (dGrid, gStepHead.fsGrid, zU, zC, zXShape),
-    (gStepHead.wSig, gStepHead.aMat, gStepHead.kInv, gStepHead.vy, gStepHead.vyInv, gStepHead.nuM),
-    ((dHLoop + gStepHead.h, dRhoLoop + dRhoAtt, dGravLoop + dGravAtt + gStepHead.grav, dUFrameLoop + gStepHead.uFrame, gStepHead.upwind, dMass), (dAwpTot, dILTot, dOut * attStar.re, dOut * (attStar.im / lTh))),
-    (dTransomCfgLoop, dViscCfgLoop),
-    (dPool, dCoarse, dGeomB + gMask.brickGeom, gPoseTot.pose0),
-  )
-}
-
 def hwgSolveSteady2DofTransomAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   u0:         Buf[Complex[F64], NF],
   att0:       Complex[F64],
@@ -1376,50 +1280,205 @@ grad hw_grad_steady_2dof_transom_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C
     val (wSig, aMat, kInv, vy, vyInv, nuM) = kPart
     val ((h, rho, grav, uFrame, upwind, mass), (aWp, iL, pcgTol, convTol, wZ, wTh), (transomCfg, viscCfg)) = sPart
     val (dims, pcgMaxIt, convMaxIt) = iPart
+    val (nx, ny, nz) = dims
+    val dimsFs = (nx, ny, 1)
     val (pool, slots, coarse, brickDims, brickGeom, pose) = bPart
-    val (
-      (dGrid, dFsGrid, zU, zC, zXShape),
-      (dWSig, dAMat, dKInv, dVy, dVyInv, dNuM),
-      ((dH, dRho, dGrav, dUFrame, dUpwind, dMass), (dAwpTot, dILTot, dWZ, dWTh)),
-      (dTransomCfg, dViscCfg),
-      (dPool, dCoarse, dBrickGeom, dPose0),
-    ) = hwgSteady2DofBwdCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-      uStar, attStar, grid, fsGrid, xShape, wSig, aMat, kInv, vy, vyInv, nuM,
-      h, rho, grav, uFrame, upwind, mass, aWp, iL, pcgTol, convTol, wZ, wTh,
-      transomCfg, viscCfg, true, dims, pcgMaxIt, convMaxIt,
-      pool, slots, coarse, brickDims, brickGeom, pose, dOut,
+
+    val aWpSafe = aWp.max(1.0e-12)
+    val lTh = (iL / aWpSafe).max(1.0e-12).sqrt
+    val rhoG = rho * grav
+    val denomZ = (rhoG * aWp).max(1.0e-12)
+    val denomTh = (rhoG * iL).max(1.0e-12)
+
+    val (poseAtt, poseTape) = hwgPoseFromAtt.fwd(pose, attStar, lTh)
+    val sMask = hwgComputeSwlMask[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
     )
+    val (ptsSwl, dMaskDPhiSwl, gWorldSwl) = hwgEvalSwlDerivAndGrad[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+    )
+    val (uFilled, fillTape) = hwgFillFromMaskShift3D.fwd(uStar, sMask, dimsFs)
+    val (eta3D, phiS3D) = (0 until N).map { idx =>
+      val uf = uFilled(idx / nz)
+      (uf.re, uf.im * uFrame)
+    }.unzipToBuf
+    val ((ptsC, ptsV, ptsXf, ptsYf, ptsZf), ptsTape) = hwgBuildSamplePts.fwd(grid, eta3D, h, dims)
+    val ((phiC, phiV, phiXf, phiYf, phiZf), (gC, gV, gXf, gYf, gZf)) = hwgEvalTwoLevelPhiAndGrad5(
+      pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
+    )
+    val ((cd, phi), coreTape) = hwgSteadyCoreFromPhi5.fwd(
+      eta3D, phiS3D, phiC, phiV, phiXf, phiYf, phiZf, grid, h, uFrame, dims, pcgTol, pcgMaxIt,
+    )
+    val (frcVal, frcTape) = hwgForcesVecTransomHead.fwd(
+      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt, transomCfg, viscCfg, dims,
+    )
+    val (_, stepHeadTape) = hwgStepHead.fwd[N, NX, NY, NF, NX2, NY2, NXXY](
+      uStar, uFilled, sMask, phi, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, grav, uFrame, upwind, dims,
+    )
+
+    val zC = Complex(0.0, 0.0)
+    val zV = Vec3(0.0, 0.0, 0.0)
+    val zQ = Quat2x2(zC, zC)
+    val zPose = SdfPose(zV, zV, zQ, 0.0)
+    val (zU, zF) = (0 until NF).map { _ => (zC, 0.0) }.toBufs
+    val (zN, zGrid) = (0 until N).map { _ =>
+      (0.0, HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV))
+    }.toBufs
+    val adjMaxHalf = 2 * (if (convMaxIt < 60) { 60 } else { convMaxIt })
+    val initSt = (
+      (-1, 0, 1.0, 1.0, 1.0, 0.0, 0.0),
+      (zU, zU, zU, zU, zU, zU),
+      (zC, zC, zC, zC, zC, zC),
+      ((zN, zN, zN, zN, zN), (zF, zGrid), ((0.0, 0.0, 0.0, 0.0), zPose, (zV, zV))),
+    )
+
+    val (
+      _,
+      (_, lamU, _, _, _, _),
+      (_, lamA, _, _, _, _),
+      ((dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf), (dSMaskTot, dGridLoop), ((dHLoop, dUFrameLoop, dRhoLoop, dGravLoop), dPoseFrcLoop, (dTransomCfgLoop, dViscCfgLoop))),
+    ) = Solver.converge(initSt, 0.5, adjMaxHalf + 3) { st =>
+      val (
+        (phase, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
+        (rhsU, xU, rU, pU, vU, sU),
+        (rhsA, xA, rA, pA, vA, sA),
+        outAcc,
+      ) = st
+      val (rhoCur, pUCur, pACur, dirU, dirA, dFrc) = hwgBiCgStab2DofPrep[NF](
+        phase, rhoPrev, alphaPrev, omegaPrev,
+        rhsU, xU, rU, pU, vU, sU, rhsA, xA, rA, pA, vA, sA,
+        zU, zC, dOut, lTh, denomZ, denomTh,
+      )
+      val gFrc = hwgForcesVecTransomHead.bwd(frcTape, dFrc)
+      val gFH = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, dirU)
+
+      val inDPhi = if (phase >= 0) {
+        gFrc.phi.view.zip(gFH.phi.view).map { (a, b) => a + b }.toBuf
+      } else {
+        gFrc.phi
+      }
+      val gCore = hwgSteadyCoreFromPhi5.bwd(coreTape, (gFrc.cd, inDPhi))
+      val (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf) = (
+        View.map(gCore.phiC,  gC)  { (df, g) => g * df },
+        View.map(gCore.phiV,  gV)  { (df, g) => g * df },
+        View.map(gCore.phiXf, gXf) { (df, g) => g * df },
+        View.map(gCore.phiYf, gYf) { (df, g) => g * df },
+        View.map(gCore.phiZf, gZf) { (df, g) => g * df },
+      ).toBufs
+      val gPts = hwgBuildSamplePts.bwd(ptsTape, (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf))
+
+      val (dEtaTot, dPhiSTot) = (
+        View.map(gFrc.eta3D, gCore.eta3D, gPts.eta3D) { (a, b, c) => a + b + c },
+        View.map(gFrc.phiS3D, gCore.phiS3D) { (a, b) => a + b },
+      ).toBufs
+      val dUFillCore = hwgReduceColToUFilled[N, NF](dEtaTot, dPhiSTot, uFrame, nz)
+      val dUFillTot = if (phase >= 0) {
+        View.map(dUFillCore, gFH.uFilled) { (a, b) => Complex(a.re + b.re, a.im + b.im) }.toBuf
+      } else {
+        dUFillCore
+      }
+      val gFill = hwgFillFromMaskShift3D.bwd(fillTape, dUFillTot)
+      val (wU, dSMaskCur) = if (phase >= 0) {
+        (
+          View.map(gFill.uIn, gFH.u) { (a, b) => Complex(a.re + b.re, a.im + b.im) },
+          View.map(gFill.sMask0, gFH.sMask) { (a, b) => a + b },
+        ).toBufs
+      } else {
+        (gFill.uIn, gFill.sMask0)
+      }
+
+      if (phase == 2) {
+        val dUFrameExp = (0 until N).zip(dPhiSTot.view).map { (idx, dp) => dp * uFilled(idx / nz).im }.sum
+        val dGrid2 = gFrc.grid.view.zip(gCore.grid.view).zip(gPts.grid.view).map { (ab, c) => ab._1 + ab._2 + c }.toBuf
+        val out2 = (
+          (gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf),
+          (dSMaskCur, dGrid2),
+          ((gFrc.h + gCore.h + gPts.h, gFrc.uFrame + gCore.uFrame + dUFrameExp, gFrc.rho, gFrc.grav), gFrc.poseAtt, (gFrc.transomCfg, gFrc.viscCfg)),
+        )
+        (
+          (
+            (2, it, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur),
+            (rhsU, xU, rU, pU, vU, sU),
+            (rhsA, xA, rA, pA, vA, sA),
+            out2,
+          ),
+          0.0,
+        )
+      } else {
+        val dPoseBrick = hwgPoseGradFromWorldGrad5(
+          ptsC, ptsV, ptsXf, ptsYf, ptsZf,
+          gC, gV, gXf, gYf, gZf,
+          gCore.phiC, gCore.phiV, gCore.phiXf, gCore.phiYf, gCore.phiZf,
+          poseAtt,
+        )
+        val dPhiSwl = dSMaskCur.view.zip(dMaskDPhiSwl.view).map { (dm, dd) => dm * dd }.toBuf
+        val dPoseSwl = hwgPoseGradFromOneSet(ptsSwl, gWorldSwl, dPhiSwl, poseAtt)
+        val dPoseTot = gFrc.poseAtt + dPoseBrick + dPoseSwl
+        val gAttPose = hwgPoseFromAtt.bwd(poseTape, dPoseTot).att
+        val wA = if (phase == -1) {
+          Complex(gAttPose.re + dOut * wZ, gAttPose.im + dOut * (wTh / lTh))
+        } else {
+          gAttPose
+        }
+        val (ctrlNext, uStNext, aStNext) = hwgBiCgStab2DofUpdate[NF](
+          phase, it, rhoCur, rhoPrev, alphaPrev, omegaPrev, bNormCur, adjTolCur, convTol, adjMaxHalf,
+          rhsU, xU, rU, pUCur, vU, sU, rhsA, xA, rA, pACur, vA, sA, wU, wA, zU, zC,
+        )
+        ((ctrlNext, uStNext, aStNext, outAcc), 1.0)
+      }
+    }
+
+    val negLamU = lamU.view.map { c => Complex(-c.re, -c.im) }.toBuf
+    val gStepHead = hwgStepHead.bwd[N, NX, NY, NF, NX2, NY2, NXXY](stepHeadTape, negLamU)
+    val ((dPoolB, dCoarseB, dGeomB, dPoseB), _) = hwgBwdFiveTwoLevelBrick(
+      pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
+      dPhiC, dPhiV, dPhiXf, dPhiYf, dPhiZf,
+    )
+    val gMask = hwgComputeSwlMask.vjp[N, NF, P, S, C](
+      grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+    )(dSMaskTot)
+
+    val gPoseTot = hwgPoseFromAtt.bwd(poseTape, dPoseFrcLoop + dPoseB + gMask.pose)
+    val (dMass, dRhoAtt, dGravAtt, dAwpTot, dILTot) = hwgAttitudeParamGrads(
+      lamA, frcVal, mass, rho, grav, aWp, aWpSafe, iL, lTh, denomZ, denomTh, gPoseTot.lTh, dOut, wTh, attStar.im,
+    )
+
+    val dGrid = dGridLoop.view.zip(gMask.grid.view).map { (a, b) => a + b }.toBuf
+    val dPool = dPoolB.view.zip(gMask.pool.view).map { (a, b) => a + b }.toBuf
+    val dCoarse = dCoarseB.view.zip(gMask.coarse.view).map { (a, b) => a + b }.toBuf
+    val zXShape = xShape.view.map { _ => 0.0 }.toBuf
+
     Grad(
       grid = dGrid,
-      fsGrid = dFsGrid,
+      fsGrid = gStepHead.fsGrid,
       u0 = zU,
       att0 = zC,
       xShape = zXShape,
-      wSig = dWSig,
-      aMat = dAMat,
-      kInv = dKInv,
-      vy = dVy,
-      vyInv = dVyInv,
-      nuM = dNuM,
-      h = dH,
-      rho = dRho,
-      grav = dGrav,
-      uFrame = dUFrame,
-      upwind = dUpwind,
+      wSig = gStepHead.wSig,
+      aMat = gStepHead.aMat,
+      kInv = gStepHead.kInv,
+      vy = gStepHead.vy,
+      vyInv = gStepHead.vyInv,
+      nuM = gStepHead.nuM,
+      h = dHLoop + gStepHead.h,
+      rho = dRhoLoop + dRhoAtt,
+      grav = dGravLoop + dGravAtt + gStepHead.grav,
+      uFrame = dUFrameLoop + gStepHead.uFrame,
+      upwind = gStepHead.upwind,
       betaMix = 0.0,
       mass = dMass,
       aWp = dAwpTot,
       iL = dILTot,
       pcgTol = 0.0,
       convTol = 0.0,
-      wZ = dWZ,
-      wTh = dWTh,
-      transomCfg = dTransomCfg,
-      viscCfg = dViscCfg,
+      wZ = dOut * attStar.re,
+      wTh = dOut * (attStar.im / lTh),
+      transomCfg = dTransomCfgLoop,
+      viscCfg = dViscCfgLoop,
       pool = dPool,
       coarse = dCoarse,
-      brickGeom = dBrickGeom,
-      pose = dPose0,
+      brickGeom = dGeomB + gMask.brickGeom,
+      pose = gPoseTot.pose0,
     )
   }
 }
