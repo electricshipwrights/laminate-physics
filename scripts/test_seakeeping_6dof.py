@@ -103,7 +103,6 @@ def test_p2_7_hygiene_and_cli():
     ns_default = ap.parse_args([])
     assert ns_default.acc_filter_gamma is None
     assert ns_default.use_explicit_weight is False
-    assert ns_default.write_metal_snapshot is False
     assert ns_default.settle_tol == rsw.DEFAULT_SETTLE_TOL
     assert ns_default.max_sim_time_2dof == rsw.DEFAULT_MAX_SIM_TIME_2DOF_S
     assert ns_default.max_sim_time_6dof == rsw.DEFAULT_MAX_SIM_TIME_6DOF_S
@@ -111,14 +110,12 @@ def test_p2_7_hygiene_and_cli():
     ns_custom = ap.parse_args([
         "--acc-filter-gamma", "1.0",
         "--use-explicit-weight",
-        "--write-metal-snapshot",
         "--settle-tol", "0.015",
         "--max-sim-time-2dof", "30.0",
         "--max-sim-time-6dof", "60.0",
     ])
     assert ns_custom.acc_filter_gamma == 1.0
     assert ns_custom.use_explicit_weight is True
-    assert ns_custom.write_metal_snapshot is True
     assert ns_custom.settle_tol == 0.015
     assert ns_custom.max_sim_time_2dof == 30.0
     assert ns_custom.max_sim_time_6dof == 60.0

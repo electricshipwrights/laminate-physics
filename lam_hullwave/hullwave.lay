@@ -1270,84 +1270,6 @@ def hwCutCellApplyOp[T: Float, N](
   }
 }
 
-// Direct 1-dispatch cut-cell apply for standalone `hw1_cutcell_apply` (eliminates SoA unpacking pass).
-def hwCutCellApplyDirect[T: Float, N](
-  v:        Buf[T, N],
-  op:       Buf[HwCutCellOp[T], N],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
-  val zeroT: T = 0.0
-  val twoT: T = 2.0
-  if (useCross == 0) {
-    View.map(v.stencil6(dims, Halo.Zero), op) { (vs, o) =>
-      val vc = vs.c
-      if (o.act > 0.5) {
-        val bx = o.cx
-        val by = o.cy
-        val bz = o.cz
-        val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
-        diag * vc - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
-      } else {
-        vc
-      }
-    }.toBuf
-  } else {
-    val vAct = View.map(v, op) { (vv, oo) => vv * oo.act }
-    val cXYView = op.view.map { oo => Complex(oo.cXs, oo.cYs) }
-    val vxDiag = View.zip(
-      vAct.shift3d(dims, (1, 0, 1), Halo.Zero),
-      vAct.shift3d(dims, (-1, 0, -1), Halo.Zero),
-      vAct.shift3d(dims, (-1, 0, 1), Halo.Zero),
-      vAct.shift3d(dims, (1, 0, -1), Halo.Zero),
-    )
-    val vyDiag = View.zip(
-      vAct.shift3d(dims, (0, 1, 1), Halo.Zero),
-      vAct.shift3d(dims, (0, -1, -1), Halo.Zero),
-      vAct.shift3d(dims, (0, -1, 1), Halo.Zero),
-      vAct.shift3d(dims, (0, 1, -1), Halo.Zero),
-    )
-    val cShifts = View.zip(
-      cXYView.shift3d(dims, (-1, 0, -1), Halo.Zero),
-      cXYView.shift3d(dims, (-1, 0, 0), Halo.Zero),
-      cXYView.shift3d(dims, (0, -1, -1), Halo.Zero),
-      cXYView.shift3d(dims, (0, -1, 0), Halo.Zero),
-      cXYView.shift3d(dims, (0, 0, -1), Halo.Zero),
-    )
-    View.map(0 until N, v.stencil6(dims, Halo.Zero), op, vxDiag, vyDiag, cShifts) {
-      (idx, vs, o, vxd, vyd, cs) =>
-        val vc = vs.c
-        if (o.act > 0.5) {
-          val ix = idx / nyz
-          val rem = idx - ix * nyz
-          val iy = rem / nz
-          val iz = rem - iy * nz
-          val bx = o.cx
-          val by = o.cy
-          val bz = o.cz
-          val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
-          val base7 = diag * vc - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
-          val (vxPP, vxMM, vxMP, vxPM) = vxd
-          val (vyPP, vyMM, vyMP, vyPM) = vyd
-          val (cXmm, cXm0, cYmm, cYm0, c00m) = cs
-          val xpp = if (ix + 1 < nx && iz + 1 < nz) { twoT * o.cXs * (vc - vxPP) } else { zeroT }
-          val xmm = if (ix > 0 && iz > 0) { twoT * cXmm.re * (vc - vxMM) } else { zeroT }
-          val xmp = if (ix > 0 && iz + 1 < nz) { twoT * cXm0.re * (vxMP - vc) } else { zeroT }
-          val xpm = if (ix + 1 < nx && iz > 0) { twoT * c00m.re * (vxPM - vc) } else { zeroT }
-          val ypp = if (iy + 1 < ny && iz + 1 < nz) { twoT * o.cYs * (vc - vyPP) } else { zeroT }
-          val ymm = if (iy > 0 && iz > 0) { twoT * cYmm.im * (vc - vyMM) } else { zeroT }
-          val ymp = if (iy > 0 && iz + 1 < nz) { twoT * cYm0.im * (vyMP - vc) } else { zeroT }
-          val ypm = if (iy + 1 < ny && iz > 0) { twoT * c00m.im * (vyPM - vc) } else { zeroT }
-          base7 + (xpp + xmm + xmp + xpm) + (ypp + ymm + ymp + ypm)
-        } else {
-          vc
-        }
-    }.toBuf
-  }
-}
-
 // Solves `A * phi = rhs` via right-sized 5-level Trilinear-GMG preconditioned `Solver.pcg` (unit-RHS normalized).
 def hwCutCellSolveCore[T: Float, N, N1, N2, N3, N4](
   op:       Buf[HwCutCellOp[T], N],
@@ -1467,24 +1389,6 @@ kernel def hw1_cutcell_assemble_f64[N, NX, NY, NZ, NF, P, S, C](
   pose:      SdfPose[F64],
 ): Buf[HwCutCellData[F64], N] = {
   hwCutCellAssembleCore[F64, N, NX, NY, NZ, NF, P, S, C](x, y, sig, eta, gridShape, h, dims, pool, slots, coarse, brickDims, brickGeom, pose)
-}
-
-kernel def hw1_cutcell_apply_f32[N](
-  v:        Buf[F32, N],
-  op:       Buf[HwCutCellOp[F32], N],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F32, N] = {
-  hwCutCellApplyDirect[F32, N](v, op, dims, useCross)
-}
-
-kernel def hw1_cutcell_apply_f64[N](
-  v:        Buf[F64, N],
-  op:       Buf[HwCutCellOp[F64], N],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F64, N] = {
-  hwCutCellApplyDirect[F64, N](v, op, dims, useCross)
 }
 
 kernel def hw1_cutcell_solve_f32[N, N1, N2, N3, N4](

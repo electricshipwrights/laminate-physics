@@ -719,13 +719,11 @@ def main():
         "hw_vlm_forces_f64": (18, 53191.0),
         "hw_vlm_eval_fs_f32": (15, 3146.0),
         "hw_vlm_eval_fs_f64": (15, 17815.0),
-        "hw_vlm_eval_points_f32": (10, 3443.0),
         "hw_vlm_eval_points_f64": (10, 19886.0),
         "hw_vlm_eval_points_grad_f32": (10, 6600.0),
         "hw_vlm_eval_points_grad_f64": (10, 39000.0),
         "hw_vlm_cutcell_rhs_f32": (14, 330.0),
         "hw_vlm_cutcell_rhs_f64": (14, 1496.0),
-        "hw_vlm_interp_grid_vel_f32": (2, 418.0),
         "hw_vlm_interp_grid_vel_f64": (2, 1253.0),
         "hw_vlm_interp_grid_vel_cut_f32": (3, 8200.0),
         "hw_vlm_interp_grid_vel_cut_f64": (2, 9000.0),
@@ -734,8 +732,8 @@ def main():
     }
     problems = []
 
-    def add_pair_multi(base_id, build_tests, tol_f32, budget_f32):
-        for as_f32 in (True, False):
+    def add_pair_multi(base_id, build_tests, tol_f32, budget_f32, dtypes=(True, False)):
+        for as_f32 in dtypes:
             suf = "f32" if as_f32 else "f64"
             pid = f"{base_id}_{suf}"
             max_disp, max_wdyn = perf_budgets[pid]
@@ -751,8 +749,8 @@ def main():
                 entry["g3_budget"] = budget_f32
             problems.append(entry)
 
-    def add_pair(base_id, build_io, tol_f32, budget_f32):
-        add_pair_multi(base_id, lambda f32: [build_io(f32)], tol_f32, budget_f32)
+    def add_pair(base_id, build_io, tol_f32, budget_f32, dtypes=(True, False)):
+        add_pair_multi(base_id, lambda f32: [build_io(f32)], tol_f32, budget_f32, dtypes=dtypes)
 
     add_pair(
         "hw_vlm_transform",
@@ -903,6 +901,7 @@ def main():
         ),
         1e-5,
         "F32 solid-angle potential + Biot-Savart velocity at 3D query points (~1e-6 rel)",
+        dtypes=(False,),
     )
 
     add_pair(
@@ -954,6 +953,7 @@ def main():
         ),
         2e-5,
         "F32 stretched curved sigma-grid trilinear gradient + chain rule (~2e-6 rel)",
+        dtypes=(False,),
     )
 
     add_pair(

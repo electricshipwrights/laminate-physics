@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 """
-High-Resolution 3D VOF Grid-Convergence & 7-Configuration Ablation Study on Apple Silicon Metal GPU:
+High-Resolution 3D VOF Grid-Convergence Study on Apple Silicon Metal GPU:
 LeVeque (1996) Time-Reversing 3D Swirling Deformation of a Sphere (64^3 -> 96^3 -> 128^3 = 2,097,152 Cells).
 
-Runs all 7 VOF configurations compiled from `lam_vof/vof3d.lay` + `lam_vof/vof3d.lam`:
-  1. 1st-Order Donor Upwind
-  2. 2nd-Order Van Leer TVD + 2-Pass Zalesak MULES
-  3. 1D-Axis Weller Compression + 2-Pass Zalesak MULES
-  4. 3D Isotropic Unit-Normal Weller + 2-Pass Zalesak MULES
-  5. 3D CICSAM (Ubbink & Issa 1999 Hyper-C / ULTIMATE-QUICKEST) + 2-Pass Zalesak MULES
-  6. 3D CICSAM + 2-Pass Zalesak MULES (3x Sub-Cycled, CFL=0.20)
-  7. 3D Geometric PLIC (27-Point MYC + Strang-Symmetric Weymouth-Yue)
+Runs 3D Geometric PLIC (27-Point MYC + Strang-Symmetric Weymouth-Yue) compiled from `lam_vof/vof3d.lay`.
 """
 import argparse
 import json
@@ -29,7 +22,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOF_DIR = os.path.join(ROOT, "lam_vof")
 CORPUS = os.path.join(VOF_DIR, "vof3d.lay")
 PROBS = os.path.join(VOF_DIR, "problems.json")
-SCHEDULE = "vof1_mules_limiters:1,vof2_mules_advance:1"
 SCHEDULE_PLIC = "vof4_plic_xyz:1,vof4_plic_zyx:1"
 
 SPHERE_R = 0.15
@@ -39,12 +31,6 @@ SPHERE_EXACT_VOL = (4.0 / 3.0) * math.pi * (SPHERE_R ** 3)
 PERIOD_T = 1.5
 
 SCHEMES = [
-    ("upwind",         "1st-Order Donor Upwind",                        (0.0, 0.00, 0.0, 0.0), 1),
-    ("van_leer",       "2nd-Order Van Leer TVD + 2-Pass MULES",         (1.0, 0.00, 0.0, 0.0), 1),
-    ("weller_1d",      "1D-Axis Weller + 2-Pass MULES",                 (1.0, 1.20, 0.0, 0.0), 1),
-    ("weller_3d",      "3D Iso-Normal Weller + 2-Pass MULES",           (1.0, 1.20, 1.0, 0.0), 1),
-    ("cicsam_3d",      "3D CICSAM (Hyper-C/UQ) + 2-Pass MULES",         (0.0, 0.00, 1.0, 1.0), 1),
-    ("cicsam_3d_sub3", "3D CICSAM + 2-Pass MULES (3x Sub-Cycled, CFL=0.20)", (0.0, 0.00, 1.0, 1.0), 3),
     ("plic_myc_wy",    "3D Geometric PLIC (MYC + Weymouth-Yue)",        (0.0, 0.00, 1.0, 2.0), 1),
 ]
 
@@ -159,8 +145,7 @@ def write_markdown_summary(out_md, summary):
         "# High-Resolution 3D VOF Grid-Convergence & 7-Configuration Ablation (`lam_vof/vof3d.lay`)",
         "",
         "## 1. Benchmark Configuration — 3D LeVeque (1996) Time-Reversing Swirling Sphere",
-        "- **Laminate Source**: `lam_vof/vof3d.lay` + `lam_vof/vof3d.lam` (Laminate v2)",
-        "- **Unified 2-Pass MULES Pipeline**: `vof1_mules_limiters:1,vof2_mules_advance:1` (`2` schedule stages/step, `7` floats = `28` bytes/cell)",
+        "- **Laminate Source**: `lam_vof/vof3d.lay` (Laminate v2)",
         "- **Geometric PLIC Pipeline**: `vof4_plic_xyz:1,vof4_plic_zyx:1` (`1` schedule stage/step, `11` internal Metal compute dispatches/step per `lam stats`, `7` floats = `28` bytes/cell)",
         f"- **Domain & Initial Condition**: $[0, 1]^3$ with sphere radius $R = {SPHERE_R}$ at $(0.35, 0.35, 0.35)$, period $T = {PERIOD_T}$, fixed $\\Delta t / \\Delta x = 0.30$ ($\\text{{CFL}}_{{\\max}} = 0.60$)",
         f"- **64^3 20-Step (`40`-Dispatch) C99 `-O3` vs. Apple M1 Metal GPU Parity**: `max |diff(alpha)| = {summary['parity_64_20step']['max_alpha_diff']:.3e}`, single-core speedup **`{summary['parity_64_20step']['gpu_vs_cpu_speedup']:.2f}x`**",
@@ -202,66 +187,40 @@ def main():
 
     res_list = [int(x) for x in args.resolutions.split(",") if x.strip()]
 
-    # 1. Compile multi-stage C99 & Metal GPU pipelines into digest-keyed per-user cache dirs
+    # 1. Compile multi-stage C99 & Metal GPU PLIC pipelines into digest-keyed per-user cache dirs
     lam_bin = find_lam_bin(ROOT)
-    build_dirs = {}
     plic_build_dirs = {}
     work_dirs = {}
-    need_mules = (not args.append_scheme) or (args.append_scheme != "plic_myc_wy")
-    need_plic = (not args.append_scheme) or (args.append_scheme == "plic_myc_wy")
     for n in res_list:
         n_cells = n ** 3
-        if need_mules:
-            print(f"[Compile] Ensuring 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells ...")
-            bdir, digest = ensure_cached_pipeline(
-                lam_bin,
-                CORPUS,
-                SCHEDULE,
-                n_cells,
-                prefix=f"lam_vof_{n}",
-                required_bins=("pipe_c", "pipe_metal"),
-                force=args.force_compile,
-            )
-            build_dirs[n] = bdir
-            work_dirs[n] = user_work_dir(f"lam_vof_{n}_{digest}")
-            if n == res_list[-1]:
-                msl_src = os.path.join(bdir, "pipeline.metal")
-                if os.path.exists(msl_src):
-                    with open(msl_src, "r", encoding="utf-8") as fi:
-                        msl = fi.read()
-                    saved_msl = os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")
-                    with open(saved_msl, "w", encoding="utf-8") as fo:
-                        fo.write(msl)
-                    print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
-        if need_plic:
-            print(f"[Compile] Ensuring Geometric PLIC pipeline for {n}^3 = {n_cells:,} cells ...")
-            pdir, pdigest = ensure_cached_pipeline(
-                lam_bin,
-                CORPUS,
-                SCHEDULE_PLIC,
-                n_cells,
-                prefix=f"lam_vof_plic_{n}",
-                required_bins=("pipe_c", "pipe_metal"),
-                force=args.force_compile,
-            )
-            plic_build_dirs[n] = pdir
-            work_dirs.setdefault(n, user_work_dir(f"lam_vof_plic_{n}_{pdigest}"))
+        print(f"[Compile] Ensuring Geometric PLIC pipeline for {n}^3 = {n_cells:,} cells ...")
+        pdir, pdigest = ensure_cached_pipeline(
+            lam_bin,
+            CORPUS,
+            SCHEDULE_PLIC,
+            n_cells,
+            prefix=f"lam_vof_plic_{n}",
+            required_bins=("pipe_c", "pipe_metal"),
+            force=args.force_compile,
+        )
+        plic_build_dirs[n] = pdir
+        work_dirs[n] = user_work_dir(f"lam_vof_plic_{n}_{pdigest}")
 
-    # 2. Prepare 64^3 C99 -O3 20-step reference (runs cleanly inside sandbox!)
+    # 2. Prepare 64^3 C99 -O3 20-step (10 Strang PLIC iters) reference (runs cleanly inside sandbox!)
     parity_info = {}
-    if 64 in build_dirs:
-        b64 = build_dirs[64]
+    if 64 in plic_build_dirs:
+        b64 = plic_build_dirs[64]
         w64 = work_dirs[64]
         cells64, _, dx64, dth64, _ = build_leveque_3d_tensor(64, 320)
         dt_dx = (PERIOD_T / 320.0) / dx64
-        tail_cic64 = pack_tail_bytes(64, dt_dx, dth64, (0.0, 0.0, 1.0, 1.0))
+        tail_plic64 = pack_tail_bytes(64, dt_dx, dth64, (0.0, 0.0, 1.0, 2.0))
         in_p64 = os.path.join(w64, "parity_in.bin")
         out_c20 = os.path.join(w64, "out_c20.bin")
         c20_txt = os.path.join(w64, "out_c20.txt")
         if args.force_compile or not (os.path.exists(out_c20) and os.path.exists(c20_txt)):
-            write_full_input(in_p64, cells64, tail_cic64)
-            print("[Parity C99] Running 20-step (40-dispatch) C99 -O3 reference on 64^3 = 262,144 cells...")
-            res_c = subprocess.run([os.path.join(b64, "pipe_c"), in_p64, out_c20, "20"], capture_output=True, text=True, check=True)
+            write_full_input(in_p64, cells64, tail_plic64)
+            print("[Parity C99] Running 20-step (10 Strang PLIC iters) C99 -O3 reference on 64^3 = 262,144 cells...")
+            res_c = subprocess.run([os.path.join(b64, "pipe_c"), in_p64, out_c20, "10"], capture_output=True, text=True, check=True)
             with open(c20_txt, "w", encoding="utf-8") as f:
                 f.write(res_c.stdout)
             print("  ", res_c.stdout.strip())
@@ -271,15 +230,15 @@ def main():
         return
 
     # Complete 64^3 Metal parity comparison
-    if 64 in build_dirs:
-        b64 = build_dirs[64]
+    if 64 in plic_build_dirs:
+        b64 = plic_build_dirs[64]
         w64 = work_dirs[64]
         in_p64 = os.path.join(w64, "parity_in.bin")
         out_c20 = os.path.join(w64, "out_c20.bin")
         out_m20 = os.path.join(w64, "out_m20.bin")
         with open(os.path.join(w64, "out_c20.txt"), "r", encoding="utf-8") as f:
             c20_stdout = f.read()
-        res_m = subprocess.run([os.path.join(b64, "pipe_metal"), in_p64, out_m20, "20"], capture_output=True, text=True, check=True)
+        res_m = subprocess.run([os.path.join(b64, "pipe_metal"), in_p64, out_m20, "10"], capture_output=True, text=True, check=True)
         print("[Parity Metal]", res_m.stdout.strip())
         mc20 = parse_pipe_metrics(c20_stdout)
         mm20 = parse_pipe_metrics(res_m.stdout)
@@ -312,8 +271,7 @@ def main():
     for n in res_list:
         n_cells = n ** 3
         base_steps = 5 * n
-        bdir = build_dirs.get(n)
-        pdir = plic_build_dirs.get(n)
+        pdir = plic_build_dirs[n]
         print(f"\n=== Grid {n}^3 = {n_cells:,} 3D cells ({n_cells * 7:,} floats, base {base_steps} steps = {2 * base_steps:,} GPU dispatches) ===")
         cells_np, alpha0, dx, base_d_theta, div_max = build_leveque_3d_tensor(n, base_steps)
         dv = dx ** 3
@@ -358,7 +316,7 @@ def main():
             if args.append_scheme and sc_key != args.append_scheme:
                 continue
             is_plic = (sc_key == "plic_myc_wy")
-            run_bdir = pdir if is_plic else bdir
+            run_bdir = pdir
             n_steps = base_steps * sub_fac
             half_steps = n_steps // 2
             # PLIC pipeline executes 2 Strang-symmetric steps (`xyz` + `zyx`) per invocation.

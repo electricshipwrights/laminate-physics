@@ -40,7 +40,6 @@ from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
-URANS_CORPUS = os.path.join(ROOT, "archive", "lam_urans", "urans.lay")
 BUILD_ROOT = user_work_dir("lbm_sdf_val")
 
 
@@ -255,9 +254,8 @@ def run_lbm_sim(
 
 
 def main():
-    ap = argparse.ArgumentParser(description="3D Metal GPU SDF LBM validation (`lam_les`, with opt-in archived `lam_urans`).")
-    ap.add_argument("--include-urans", action="store_true", help="Also run archived `archive/lam_urans` baseline alongside `lam_les`")
-    args = ap.parse_args()
+    ap = argparse.ArgumentParser(description="3D Metal GPU SDF LBM validation (`lam_les`).")
+    ap.parse_args()
 
     os.makedirs(BUILD_ROOT, exist_ok=True)
     wig_base = ensure_wigley_brick(ROOT)
@@ -273,17 +271,10 @@ def main():
         ("les0_brick", LES_CORPUS, "les0_sdf_two_level_geom", False),
         ("les0_craft", LES_CORPUS, "les0_sdf_two_level_craft_geom", False),
     ]
-    if args.include_urans:
-        specs.extend([
-            ("u4_vox", URANS_CORPUS, "u4_d3q19_sa_urans_step", True),
-            ("u4_sdf", URANS_CORPUS, "u4_sdf_d3q19_sa_urans_step", True),
-            ("u5_sdf", URANS_CORPUS, "u5_sdf_diagnostics", False),
-            ("u0_brick", URANS_CORPUS, "u0_sdf_two_level_geom", False),
-        ])
     print("Compiling C99 & Metal kernels...")
     for key, corpus, entry, is_sim in specs:
         d = os.path.join(BUILD_ROOT, key)
-        if key in ("les0_brick", "les0_craft", "u0_brick"):
+        if key in ("les0_brick", "les0_craft"):
             # compiled per-brick dims below
             dirs[key] = d
             continue
@@ -306,7 +297,7 @@ def main():
         for ix in range(nx) for iy in range(ny) for iz in range(nz)
     ]
 
-    print(f"{'R (cells)':>9} | {'Solid #':>7} | {'Voxel C_D':>10} | {'SDF-LES C_D':>11} | {'SDF-URANS C_D':>13} | {'Rest |F|':>9}")
+    print(f"{'R (cells)':>9} | {'Solid #':>7} | {'Voxel C_D':>10} | {'SDF-LES C_D':>11} | {'Rest |F|':>9}")
     print("-" * 78)
     sphere_metrics = {}
     for r_sph in (4.15, 4.50, 4.85):
@@ -345,22 +336,8 @@ def main():
         cd_v = fx_v / q_a
         cd_sl = d_sl["force"][0] / q_a
         sm_row = dict(cd_vox=cd_v, cd_les=cd_sl, rest_f=rest_f)
-        if args.include_urans:
-            # SDF Bouzidi URANS (near-laminar nu_tilde = 0)
-            st0_u = pack_urans_state(dims_s, is_sol, u_sp, nu_sp)
-            st0_u[..., 19] = 0.0
-            _, out_sdf_u = run_lbm_sim(
-                dirs["u4_sdf"], "sim_metal", st0_u, geom_f32, dims_s, 1000,
-                nu_sp, u_sp, 0.20, is_urans=True,
-            )
-            d_su = run_sdf_diag_metal(dirs["u5_sdf"], out_sdf_u, geom_f32, dims_s, nu_sp, is_urans=True)
-            cd_su = d_su["force"][0] / q_a
-            sm_row["cd_urans"] = cd_su
-            u_str = f"{cd_su:13.4f}"
-        else:
-            u_str = f"{'(archived)':>13}"
         sphere_metrics[f"{r_sph:.2f}"] = sm_row
-        print(f"{r_sph:9.2f} | {n_sol:7d} | {cd_v:10.4f} | {cd_sl:11.4f} | {u_str} | {rest_f:9.2e}")
+        print(f"{r_sph:9.2f} | {n_sol:7d} | {cd_v:10.4f} | {cd_sl:11.4f} | {rest_f:9.2e}")
 
     # =========================================================================
     # TEST 2: 3D H105 Cambered Hydrofoil (alpha = 8 deg, C = 22 cells, 96x48x48, Re = 1e5)
@@ -468,14 +445,7 @@ def main():
     _, out_les_m = run_lbm_sim(dirs["les4_sdf"], "sim_metal", st0_les_f, geom_foil, dims_f, 25, nu_foil, u_foil, 0.12, False)
     par_les = float(np.max(np.abs(out_les_c - out_les_m)))
 
-    par_u = 0.0
-    if args.include_urans:
-        _, out_u_c = run_lbm_sim(dirs["u4_sdf"], "sim_c", st0_u_f, geom_foil, dims_f, 25, nu_foil, u_foil, 0.12, True)
-        _, out_u_m = run_lbm_sim(dirs["u4_sdf"], "sim_metal", st0_u_f, geom_foil, dims_f, 25, nu_foil, u_foil, 0.12, True)
-        par_u = float(np.max(np.abs(out_u_c - out_u_m)))
-        print(f"25-step C99 vs Metal parity (221k cells): SDF-LES = {par_les:.3e} | SDF-URANS = {par_u:.3e}\n")
-    else:
-        print(f"25-step C99 vs Metal parity (221k cells): SDF-LES = {par_les:.3e}\n")
+    print(f"25-step C99 vs Metal parity (221k cells): SDF-LES = {par_les:.3e}\n")
 
     # Time-averaged GPU runs (800 spin-up + 12 samples x 50 steps = 1,400 steps):
     # Staircase vs SDF Bouzidi for both Vreman-LES and SA-URANS
@@ -521,14 +491,6 @@ def main():
         ("Vreman-LES (SDF Bouzidi)", inf_ls, cl_ls, cd_ls, pz_ls),
     ]
     foil_checks = [("SDF-LES", inf_ls, cl_ls, cd_ls)]
-    if args.include_urans:
-        inf_uv, cl_uv, cd_uv, pz_uv = run_foil_avg("u4_vox", st0_u_f, geom_urans_vox, True, False)
-        inf_us, cl_us, cd_us, pz_us = run_foil_avg("u4_sdf", st0_u_f, geom_foil, True, True)
-        rows.extend([
-            ("SA-URANS   (Voxel)", inf_uv, cl_uv, cd_uv, pz_uv),
-            ("SA-URANS   (SDF Bouzidi)", inf_us, cl_us, cd_us, pz_us),
-        ])
-        foil_checks.append(("SDF-URANS", inf_us, cl_us, cd_us))
     print(f"{'Model (avg t=850..1400)':<26} | {'ms/step':>8} | {'MLUPS':>7} | {'C_L':>7} | {'C_D':>7} | {'L/D':>5} | {'max|dRho|':>9} | {'Wake P_z':>9}")
     print("-" * 100)
     for name, inf, cl, cd, pz in rows:
@@ -591,8 +553,6 @@ def main():
     mass0_w = float(n_w - n_sol_w)
     wig_metrics = {}
     wig_runs = [("Wigley SDF-LES", "les4_sdf", st0_wl, False)]
-    if args.include_urans:
-        wig_runs.append(("Wigley SDF-URANS", "u4_sdf", st0_wu, True))
     for label, key, st0, is_u in wig_runs:
         stride = 20 if is_u else 23
         inf_su, out = run_lbm_sim(dirs[key], "sim_metal", st0, geom_wig, dims_w, 1000, nu_w, u_w, 0.12, is_u)
@@ -627,14 +587,14 @@ def main():
     bounds = baselines.get("sdf_validation_bounds", {}).get("lbm_sdf")
     if bounds:
         violations = []
-        if par_les > bounds["parity_25step_max"] or par_u > bounds["parity_25step_max"]:
-            violations.append(f"25-step parity exceeded: LES={par_les:.3e}, URANS={par_u:.3e} > {bounds['parity_25step_max']:.3e}")
+        if par_les > bounds["parity_25step_max"]:
+            violations.append(f"25-step parity exceeded: LES={par_les:.3e} > {bounds['parity_25step_max']:.3e}")
         if w_rest_f > bounds["rest_force_max"]:
             violations.append(f"Wigley rest |F|={w_rest_f:.3e} > {bounds['rest_force_max']:.3e}")
         for r_key, sm in sphere_metrics.items():
             if sm["rest_f"] > bounds["rest_force_max"]:
                 violations.append(f"Sphere R={r_key} rest |F|={sm['rest_f']:.3e} > {bounds['rest_force_max']:.3e}")
-            for mk in (("cd_les", "cd_urans") if args.include_urans else ("cd_les",)):
+            for mk in ("cd_les",):
                 if not (bounds["sphere_cd_min"] <= sm[mk] <= bounds["sphere_cd_max"]):
                     violations.append(f"Sphere R={r_key} {mk}={sm[mk]:.4f} outside [{bounds['sphere_cd_min']}, {bounds['sphere_cd_max']}]")
         for mname, inf, cl, cd in foil_checks:

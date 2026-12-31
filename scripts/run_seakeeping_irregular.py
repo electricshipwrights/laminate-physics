@@ -512,8 +512,6 @@ def main():
     ap.add_argument("--row-index", type=int, default=0, help="Row index in multi-row NDBC file (default: 0)")
     ap.add_argument("--froude-scale", type=float, default=1.0, help="Froude length scale L_full/L_model for --buoy-spec (default: 1.0)")
     ap.add_argument("--vessel-heading", type=float, default=0.0, help="Vessel compass heading [deg] for directional --buoy-spec (default: 0.0)")
-    ap.add_argument("--write-metal-snapshot", action="store_true",
-                    help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)")
     args = ap.parse_args()
 
     if args.buoy_spec:
@@ -578,9 +576,7 @@ def main():
         "fsi_metal": os.path.join(gdir, "seakeeping_fsi_metal"),
     }
     if not (args.skip_compile and rsw.bins_match_digest({"active": bins})):
-        bins = rsw.compile_fsi_binaries_for_grid(
-            GRID, copy_shader=(args.write_metal_snapshot and args.tank == "head")
-        )
+        bins = rsw.compile_fsi_binaries_for_grid(GRID, copy_shader=False)
     if args.tank == "basin":
         run_basin_campaign(bins, args, gamma_2dof=gamma_2dof, gamma_6dof=gamma_6dof)
         return

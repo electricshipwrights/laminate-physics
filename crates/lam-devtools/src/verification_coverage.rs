@@ -50,14 +50,6 @@ pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[
         "Split-step CICSAM-MULES baseline (superseded by sk1_plic_advect / sk5_vof_vel_step)",
     ),
     (
-        "vof1_mules_limiters",
-        "Legacy algebraic MULES testbed (superseded by vof4_plic_xyz + vof4_plic_zyx)",
-    ),
-    (
-        "vof2_mules_advance",
-        "Legacy algebraic MULES testbed (superseded by vof4_plic_xyz + vof4_plic_zyx)",
-    ),
-    (
         "sk0_sdf_brick_hull",
         "Format-v1 single-level dense SDF brick init (superseded by sk0_sdf_two_level_hull)",
     ),
@@ -226,10 +218,10 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hw1_cutcell_assemble_f64",
             "hw1_cutcell_solve_f64",
             "hw_fs_rhs_f64",
-            "hw_surf_clip_f64",
+            "hw_surf_clip_f32",
             "hw_wls_eval_f64",
-            "hw_surf_forces_f64",
-            "hw1_cutcell_modal_rhs_f64",
+            "hw_surf_forces_f32",
+            "hw1_cutcell_modal_rhs_f32",
         ],
         verification_scripts: &[
             "scripts/validate_hullwave_m1.py",
@@ -322,13 +314,12 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         regression_tests: &["lam_les/problems.json"],
     },
     PipelineCombo {
-        id: "vof_myc_plic_and_grad",
+        id: "vof_myc_plic",
         solver: "lam_vof",
-        description: "3D Geometric MYC-PLIC + Weymouth-Yue Strang advection & differentiable 2-level VOF (@grad)",
+        description: "3D Geometric MYC-PLIC + Weymouth-Yue Strang advection",
         required_kernels: &[
             "vof4_plic_xyz",
             "vof4_plic_zyx",
-            "vof3_evolve_two_level_f64",
         ],
         verification_scripts: &["scripts/run_vof_convergence.py"],
         regression_tests: &["lam_vof/problems.json"],
