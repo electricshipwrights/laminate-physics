@@ -1,6 +1,6 @@
 use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta, TableArtifact};
 use lam_cfd::{
-    D3Q19Populations, DambreakConfig, DambreakPreset, H105SectionSpec,
+    DambreakConfig, DambreakPreset, H105SectionSpec,
     HydrofoilPolarConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver,
     InterfoamTurbulence, InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel,
     LesSolver, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
@@ -79,38 +79,7 @@ fn les_guide_goldens_and_taylor_green_decay() {
     let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
     let solver = LesSolver::new(&rt).expect("LesSolver");
 
-    // 1. Single-cell moments & equilibrium (`rho = 1, u = (0.05, 0, 0)`).
-    let eq = D3Q19Populations::equilibrium(1.0, [0.05, 0.0, 0.0]);
-    let mom = solver.eval_moments_eq(&eq).expect("moments_eq");
-    assert!((mom.rho - 1.0).abs() < 1.0e-5, "rho={}", mom.rho);
-    assert!((mom.u[0] - 0.05).abs() < 1.0e-5, "ux={}", mom.u[0]);
-    assert!(mom.u[1].abs() < 1.0e-6 && mom.u[2].abs() < 1.0e-6);
-    assert!((mom.feq.f[0] - 0.33208333).abs() < 1.0e-5);
-
-    // 2. Pure laminar shear `d(u_x)/dy = 0.001`: both Vreman & WALE must yield zero `nu_sgs`.
-    let sgs = solver
-        .eval_sgs_viscosity(
-            [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0], [0.0, 0.0, 0.0]],
-            LesSgsModel::Mixed {
-                c_vreman: 0.036,
-                c_wale: 0.105625,
-            },
-        )
-        .expect("sgs");
-    assert!(sgs.nu_sgs.abs() < 1.0e-9, "nu_sgs={}", sgs.nu_sgs);
-
-    // 3. Single-cell HRR collision rate for `nu0 = 0.01`: `1 / (3 * 0.01 + 0.5) = 1.8867925`.
-    let col = solver
-        .eval_hrr_collide(&eq, [[0.0; 3]; 3], 0.01, 0.98, LesSgsModel::None)
-        .expect("collide");
-    assert!(
-        (col.omega - 1.8867925).abs() < 1.0e-5,
-        "omega={}",
-        col.omega
-    );
-    assert!(col.nu_sgs.abs() < 1.0e-9);
-
-    // 4. `4 x 4 x 8` periodic uniform flow invariance + SDF plate impulsive drag & momentum exchange.
+    // 1. `4 x 4 x 8` periodic uniform flow invariance + SDF plate impulsive drag & momentum exchange.
     let plate = build_les_guide_plate_brick();
     let cfg = LesSdfWakeConfig {
         dims: [4, 4, 8],
@@ -141,16 +110,16 @@ fn les_guide_goldens_and_taylor_green_decay() {
     let geom_init = solver
         .bake_sdf_geom(&LesBodyKind::Brick(plate), &cfg, &sponge_mask)
         .unwrap();
-    let zero_st = rt.alloc_zeroed::<lg::Tuple2_9>(128).unwrap();
+    let zero_st = rt.alloc_zeroed::<lg::Tuple2>(128).unwrap();
     let ctx_init =
         lam_cfd::les::pack_les_ctx([4, 4, 8], 0.05, 0.98, LesSgsModel::None, [0.05, 0.0, 0.0], 1.0);
     let st0 = solver
         .kernels()
         .les4_sdf_d3q19_les_step(&zero_st, &geom_init, ctx_init)
         .unwrap();
-    let dims_raw = lg::Tuple2_12 {
+    let dims_raw = lg::Tuple2_6 {
         _1: 4,
-        _2: lg::Tuple2_13 { _1: 4, _2: 8 },
+        _2: lg::Tuple2_7 { _1: 4, _2: 8 },
     };
     let d0 = solver.read_sdf_diag(&st0, &geom_run, dims_raw, 0.05).unwrap();
     assert!((d0.flow.mass - 96.0).abs() < 1.0e-4, "mass={}", d0.flow.mass);

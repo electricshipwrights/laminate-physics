@@ -1459,6 +1459,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "validate_vlm_unsteady.py",
         "standalone Newman/Theodorsen/Sears verification for unsteady VLM hydrofoil coupling",
     ),
+    (
+        "validate_hullwave_stokes2.py",
+        "standalone analytical & steep-wave verification for Stokes-2 + Wheeler wave kinematics",
+    ),
 ];
 
 pub fn find_suite(id: &str) -> Option<&'static Suite> {

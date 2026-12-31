@@ -412,12 +412,13 @@ def main():
         sponge_w[-sp_out:, :, :] = 2.0
 
         bdir = os.path.join(BUILD_ROOT, f"les0_wig_{tag}")
-        compile_kernel(lam_bin, LES_CORPUS, "les0_sdf_two_level_geom", bdir, dims=f"N={n_w},P={wp},S={ws},C={wc}", build_sim=False)
+        compile_kernel(lam_bin, LES_CORPUS, "les0_sdf_two_level_craft_geom", bdir, dims=f"N={n_w},P={wp},S={ws},C={wc}", build_sim=False)
         wig_in = np.concatenate([
             wig["pool_f32"], wig["slots"].astype(np.float32), wig["coarse_f32"],
             np.array(pack_two_level_dims_f32(wig), dtype=np.float32),
             np.array(pack_two_level_geom_f32(wig), dtype=np.float32),
             np.array(pack_pose_f32(*pose_w), dtype=np.float32),
+            np.array([x for _ in range(4) for x in pack_foil3d_f32(INACTIVE_FOIL)], dtype=np.float32),
             np.array([wx, wy, wz, *origin_w, dx_w], dtype=np.float32),
             sponge_w.reshape(-1),
         ])
