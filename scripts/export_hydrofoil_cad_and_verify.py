@@ -51,18 +51,18 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import KernelRunner
-from validate_hullwave_vlm_grad import run_tfoil_codesign_opt
+from hullwave_vlm_py import (
+    NP_PANEL,
+    NP_RING,
+    NP_VEC3,
+    VlmKernelLib,
+    run_tfoil_codesign_opt,
+)
 from gen_lam_hullwave_vlm_grad import surf_pt_3d_np
 from export_propeller_cad_and_verify import (
     StepAP214Writer,
     audit_step_file,
     natural_cubic_spline_eval,
-)
-from validate_hullwave_vlm import (
-    NP_PANEL,
-    NP_RING,
-    NP_VEC3,
-    VlmKernelLib,
 )
 
 

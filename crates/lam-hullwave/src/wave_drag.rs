@@ -59,6 +59,50 @@ macro_rules! call_steady_grad_2dof {
     };
 }
 
+macro_rules! call_steady_grad_2dof_transom {
+    ($k2:expr, $method:ident, $sb:expr, $tank:expr, $cfg:expr, $mass:expr, $a_wp:expr, $i_l:expr, $tr:expr, $vs:expr, $bb:expr $(, $extra:expr)*) => {
+        $k2.$method(
+            &$sb.grid,
+            &$sb.fs,
+            &$sb.u0,
+            g2::Complex_F64 { re: 0.0, im: 0.0 },
+            &$sb.x_shape,
+            $sb.wsig,
+            &$sb.a_mat,
+            &$sb.k_inv,
+            &$sb.vy,
+            &$sb.vy_inv,
+            &$sb.nu_m,
+            $tank.h_depth,
+            $cfg.rho,
+            $cfg.grav,
+            $cfg.speed,
+            $cfg.upwind,
+            $cfg.beta_mix,
+            $mass,
+            $a_wp,
+            $i_l,
+            $sb.dims,
+            $cfg.pcg_tol,
+            $cfg.pcg_max_it,
+            $cfg.conv_tol,
+            $cfg.conv_max_it,
+            0.0,
+            0.0,
+            $tr,
+            $vs,
+            &$bb.pool,
+            &$bb.slots,
+            &$bb.coarse,
+            $bb.dims2,
+            $bb.geom2,
+            $cfg.pose.to_pose2(),
+            $($extra,)*
+        )
+        .map_err(|e| e.to_string())
+    };
+}
+
 macro_rules! call_steady_grad_0dof {
     ($k0:expr, $method:ident, $sb:expr, $tank:expr, $cfg:expr, $bb:expr $(, $extra:expr)*) => {
         $k0.$method(
@@ -394,6 +438,21 @@ pub struct SteadyWaveGradResult {
     pub primal: SteadyWaveResult,
     pub d_cg: [f64; 3],
     pub d_mass: Option<f64>,
+    pub d_pool: Vec<f64>,
+    pub d_coarse: Vec<f64>,
+}
+
+/// Output and reverse-mode `@grad` sensitivities of `hw_grad_steady_2dof_transom_drag_f64`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Steady2DofTransomGradResult {
+    pub total_drag_n: f64,
+    pub sinkage_m: f64,
+    pub trim_rad: f64,
+    pub d_transom_cfg: [f64; 3],
+    pub d_visc_cfg: [f64; 3],
+    pub d_cg: [f64; 3],
+    pub d_demihull_offset: f64,
+    pub d_mass: f64,
     pub d_pool: Vec<f64>,
     pub d_coarse: Vec<f64>,
 }
@@ -862,6 +921,75 @@ impl HullwaveGradSolver {
             None,
             None,
         )
+    }
+
+    /// Evaluates 2-DOF steady drag with wet-to-dry stern transom ventilation (`transom_cfg = [x_tr, z_tr, c_base]`)
+    /// and ITTC-78 viscous friction (`visc_cfg = [1+k, l_wl, nu_1e6]`) via `hw_grad_steady_2dof_transom_drag_f64`.
+    pub fn eval_steady_2dof_transom(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+        transom_cfg: [f64; 3],
+        visc_cfg: [f64; 3],
+    ) -> Result<f64, String> {
+        Self::validate_steady_for_brick(brick, cfg)?;
+        let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
+        let (_, k2) = self.ad_kernels();
+        let rt = k2.runtime();
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+        let mass = self.resolve_2dof_mass(tank, brick, cfg)?;
+        let (a_wp, i_l) = resolve_awp_il(brick, cfg);
+        let sb = SteadyBufs2::upload(rt, tank, &kelvin)?;
+        let tr = g2::Vec3_F64 { x: transom_cfg[0], y: transom_cfg[1], z: transom_cfg[2] };
+        let vs = g2::Vec3_F64 { x: visc_cfg[0], y: visc_cfg[1], z: visc_cfg[2] };
+        call_steady_grad_2dof_transom!(
+            k2, hw_grad_steady_2dof_transom_drag_f64, sb, tank, cfg, mass, a_wp, i_l, tr, vs, bb
+        )
+    }
+
+    /// Evaluates 2-DOF steady transom + ITTC-78 viscous drag and its full `@grad` reverse-mode
+    /// sensitivities wrt `transom_cfg`, `visc_cfg`, `pose.cg`, `pose.demihull_offset`, `mass`,
+    /// and `SDFBrick` (`pool`, `coarse`) via `hw_grad_steady_2dof_transom_drag_f64_vjp`.
+    pub fn eval_steady_2dof_transom_vjp(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+        transom_cfg: [f64; 3],
+        visc_cfg: [f64; 3],
+    ) -> Result<Steady2DofTransomGradResult, String> {
+        Self::validate_steady_for_brick(brick, cfg)?;
+        let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
+        let (_, k2) = self.ad_kernels();
+        let rt = k2.runtime();
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+        let mass = self.resolve_2dof_mass(tank, brick, cfg)?;
+        let (a_wp, i_l) = resolve_awp_il(brick, cfg);
+        let sb = SteadyBufs2::upload(rt, tank, &kelvin)?;
+        let tr = g2::Vec3_F64 { x: transom_cfg[0], y: transom_cfg[1], z: transom_cfg[2] };
+        let vs = g2::Vec3_F64 { x: visc_cfg[0], y: visc_cfg[1], z: visc_cfg[2] };
+        let (total_drag_n, grad) = call_steady_grad_2dof_transom!(
+            k2, hw_grad_steady_2dof_transom_drag_f64_vjp, sb, tank, cfg, mass, a_wp, i_l, tr, vs, bb, 1.0
+        )?;
+        // Note: lam Rust bindgen names Grad fields from primal params skipping non-diff I32 inputs
+        // (dims, pcgMaxIt, convMaxIt, slots, brickDims), so:
+        //   d_pcg_max_it  -> wZ (= sinkage),    d_conv_tol    -> wTh (= trim),
+        //   d_conv_max_it -> d_transom_cfg,     d_w_z         -> d_visc_cfg,
+        //   d_w_th        -> d_pool,            d_transom_cfg -> d_coarse,
+        //   d_visc_cfg    -> d_brick_geom,      d_pool        -> d_pose.
+        Ok(Steady2DofTransomGradResult {
+            total_drag_n,
+            sinkage_m: grad.d_pcg_max_it,
+            trim_rad: grad.d_conv_tol,
+            d_transom_cfg: [grad.d_conv_max_it.x, grad.d_conv_max_it.y, grad.d_conv_max_it.z],
+            d_visc_cfg: [grad.d_w_z.x, grad.d_w_z.y, grad.d_w_z.z],
+            d_cg: [grad.d_pool.cg.x, grad.d_pool.cg.y, grad.d_pool.cg.z],
+            d_demihull_offset: grad.d_pool.demihullOffset,
+            d_mass: grad.d_mass,
+            d_pool: grad.d_w_th.to_vec(),
+            d_coarse: grad.d_transom_cfg.to_vec(),
+        })
     }
 
     /// Sweeps a steady resistance polar across `cfg.speeds` and emits a [`TableArtifact`] compatible with `self_prop.solve`.

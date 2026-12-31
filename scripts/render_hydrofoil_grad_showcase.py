@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import KernelRunner
-from validate_hullwave_vlm_grad import run_tfoil_codesign_opt
+from hullwave_vlm_py import run_tfoil_codesign_opt
 from gen_lam_hullwave_vlm_grad import panel_vel_unit_np, surf_pt_3d_np
 from export_hydrofoil_cad_and_verify import build_foil_surface_grids_mm
 from export_propeller_cad_and_verify import bake_propeller_sdf_brick

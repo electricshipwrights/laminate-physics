@@ -159,7 +159,7 @@ fn pipeline_detects_superseded_and_uncovered_kernels() {
         solver: "lam_interfoam",
         description: "Deliberately broken pipeline for test",
         required_kernels: &["if4_sdf_prgh_poisson", "if2_sdf_mom_sst_predict"],
-        verification_scripts: &["scripts/run_validation.py"],
+        verification_scripts: &["crates/lam-validate/src/m1.rs"],
         regression_tests: &[],
     }];
     let (_, failures) = audit_verification_coverage_with_pipelines(&root, &bad);

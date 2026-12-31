@@ -56,8 +56,9 @@ pub use steady_forward::{
 };
 pub use wave_drag::{
     HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,
-    LaplaceForceResult, SteadyWaveConfig, SteadyWaveField, SteadyWaveGradResult, SteadyWaveResult,
-    WavePolarConfig, WavePolarSummary, ittc57_friction_drag,
+    LaplaceForceResult, Steady2DofTransomGradResult, SteadyWaveConfig, SteadyWaveField,
+    SteadyWaveGradResult, SteadyWaveResult, WavePolarConfig, WavePolarSummary,
+    ittc57_friction_drag,
 };
 
 pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear 3D Hull Wave Drag, M6 WLS & `@grad` Adjoint (`lamx hullwave`)

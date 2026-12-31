@@ -8,8 +8,7 @@ numpy>=1.24
 #   - `lam` CLI (github.com/electricshipwrights/laminate, Go 1.23+):
 #       Pinned commit: 9a633e46a813b681e41c7cedbbdff94bf7ccdf1e
 #       go install github.com/electricshipwrights/laminate/cmd/lam@9a633e46a813b681e41c7cedbbdff94bf7ccdf1e
-#   - `clang` (C99 compiler for --backend c/both/all, --grad, scripts/lam_sim.py,
-#       and scripts/run_validation.py)
+#   - `clang` (C99 compiler for --backend c/both/all, --grad, and scripts/lam_sim.py)
 #
 # Optional tools for specific workflows:
 #   - Apple Xcode / Command Line Tools (`swiftc`, Metal framework; macOS only):

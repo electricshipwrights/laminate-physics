@@ -236,9 +236,9 @@ jobs:
       matrix:
         include:
           - shard: core
-            targets: "-- //... -//scripts:validate_hullwave_grad_test -//scripts:validate_hullwave_vlm_test -//scripts:validate_hullwave_vlm_grad_test -//scripts:validate_hullwave_wadlin_efd_test -//scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //... -//scripts:validate_hullwave_wadlin_efd_test -//scripts:demo_cad_foiling_codesign_step_test"
           - shard: hullwave
-            targets: "-- //scripts:validate_hullwave_grad_test //scripts:validate_hullwave_vlm_test //scripts:validate_hullwave_vlm_grad_test //scripts:validate_hullwave_wadlin_efd_test //scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //scripts:validate_hullwave_wadlin_efd_test //scripts:demo_cad_foiling_codesign_step_test"
     steps:
       - uses: actions/checkout@v4
 

@@ -196,8 +196,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hw_vlm_grad_multifoil_f64",
         ],
         verification_scripts: &[
-            "scripts/validate_hullwave_vlm.py",
-            "scripts/validate_hullwave_vlm_grad.py",
+            "crates/lam-validate/src/hullwave_vlm.rs",
+            "crates/lam-validate/src/hullwave_vlm_grad.rs",
         ],
         regression_tests: &[
             "lam_hullwave/problems_vlm.json",
@@ -214,7 +214,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hw_grad_steady_2dof_transom_drag_f64",
             "hw_grad_steady_2dof_foiling_drag_f64",
         ],
-        verification_scripts: &["scripts/validate_hullwave_grad.py"],
+        verification_scripts: &["crates/lam-validate/src/hullwave_grad.rs"],
         regression_tests: &[
             "lam_hullwave/problems_grad.json",
             "lam_hullwave/problems_grad_2dof.json",
@@ -285,8 +285,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hull_vbs_roll_hydro_f64",
         ],
         verification_scripts: &[
-            "scripts/run_validation.py",
-            "scripts/validate_hull_cad.py",
+            "crates/lam-validate/src/m1.rs",
+            "crates/lam-validate/src/hull_cad.rs",
         ],
         regression_tests: &[
             "lam_hydro/problems.json",

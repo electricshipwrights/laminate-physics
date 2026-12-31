@@ -39,7 +39,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
-from validate_hullwave_vlm import (
+from hullwave_vlm_py import (
     NP_RING as NP_WAKE,
     NP_VEC3,
     VlmKernelLib,

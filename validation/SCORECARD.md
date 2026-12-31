@@ -73,7 +73,7 @@ All suites combined: 40 ran clean.
 
 | Suite | V&V | Runner | Run | Wall time | Regression log pass / fail | Qualification gates | Mean V | Measured at |
 |---|---|---|---|---:|---:|---:|---:|---|
-| [m1](#m1) | Code verif. | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  |  | 2026-12-27 at `7c46fb1` |
+| [m1](#m1) | Code verif. | `lamx validate run m1` | ran | 35 s | 31 / 0 |  |  | 2026-12-27 at `7c46fb1` |
 | [lit_potential](#lit_potential) | Empirical val. | `scripts/validate_literature_suite.py` | ran | 1392 s |  | 50 / 50 | 0.824 | 2026-12-29 at `e45f4db` |
 | [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 666 s | 28 / 0 | 17 / 30 | 0.885 | 2026-12-29 at `fff40db` |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 38 s |  |  |  | 2026-12-29 at `fff40db` |
@@ -81,17 +81,17 @@ All suites combined: 40 ran clean.
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_steady](#hullwave_steady) | Code verif. | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 2346 s | 6 / 0 | 17 / 18 | 0.860 | 2026-12-29 at `750d0f4` |
-| [hullwave_vlm](#hullwave_vlm) | Code verif. | `scripts/validate_hullwave_vlm.py` | ran | 12 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_vlm](#hullwave_vlm) | Code verif. | `lamx validate run hullwave_vlm` | ran | 12 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |
 | [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `scripts/validate_hullwave_foiling_efd.py` | ran | 471 s | 2 / 0 | 7 / 9 | 0.887 | 2026-12-29 at `e45f4db` |
 | [roll_hulme](#roll_hulme) | Empirical val. | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
-| [hullwave_grad](#hullwave_grad) | Code verif. | `scripts/validate_hullwave_grad.py` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_grad](#hullwave_grad) | Code verif. | `lamx validate run hullwave_grad` | ran | 211 s | 6 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `scripts/validate_hullwave_grad_td.py` | ran | 969 s |  |  |  | 2026-12-29 at `151799a`+ |
-| [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
+| [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `lamx validate run hullwave_vlm_grad` | ran | 30 s | 7 / 0 |  |  | 2026-12-29 at `fff40db` |
 | [self_propulsion](#self_propulsion) | Empirical val. | `lamx validate run self_propulsion` | ran | 4 s |  | 4 / 4 | 0.996 | 2026-12-29 at `fff40db` |
 | [strip](#strip) | Empirical val. | `lamx validate run strip` | ran | 11 s |  | 10 / 30 | 0.743 | 2026-12-27 at `7c46fb1` |
-| [hull_cad](#hull_cad) | Code verif. | `scripts/validate_hull_cad.py` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [hull_cad](#hull_cad) | Code verif. | `lamx validate run hull_cad` | ran | 15 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [prop_cad](#prop_cad) | Code verif. | `lamx validate run prop_cad` | ran | 2 s |  |  |  | 2026-12-27 at `7c46fb1` |
 | [vof_swirl](#vof_swirl) | Code verif. | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 |  | 2026-12-27 at `7c46fb1` |
 | [les_tgv](#les_tgv) | Code verif. | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 |  | 2026-12-27 at `7c46fb1` |

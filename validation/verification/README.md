@@ -20,8 +20,8 @@ All entries in `specs.json` are statically audited on every PR by [`crates/lam-d
 
 | ID | Title | V&V Category | Test Role | Reference Type | Runner | Scorecard Suite |
 |---|---|---|---|---|---|---|
-| **H1** | Analytical Wigley closed-mesh `SE(3)` hydrostatics ($V, z_{CB}, A_{wp}, BM_T, BM_L$) | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only hydro` | `m1` |
-| **H2** | Scribanti (1904) wall-sided box barge $GZ(5^\circ\text{–}25^\circ)$ | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_validation.py --only hydro` | `m1` |
+| **H1** | Analytical Wigley closed-mesh `SE(3)` hydrostatics ($V, z_{CB}, A_{wp}, BM_T, BM_L$) | `code_verification` | `algorithm_verification` | `exact_analytic` | `lamx validate run m1` (`crates/lam-validate/src/m1.rs`) | `m1` |
+| **H2** | Scribanti (1904) wall-sided box barge $GZ(5^\circ\text{–}25^\circ)$ | `code_verification` | `algorithm_verification` | `exact_analytic` | `lamx validate run m1` (`crates/lam-validate/src/m1.rs`) | `m1` |
 | **vof_swirl** | LeVeque (1996) 3D swirling sphere MYC-PLIC advection & order | `code_verification` | `algorithm_verification` | `exact_analytic` | `scripts/run_vof_convergence.py` | `vof_swirl` |
 | **les_tgv** | 3D Taylor–Green vortex $Re=1600$ vs spectral DNS | `code_verification` | `algorithm_verification` | `spectral_dns` | `scripts/run_les_taylor_green.py` | `les_tgv` |
 | **hulme_1982** | Hulme (1982) floating hemisphere finite-frequency radiation | `code_verification` | `algorithm_verification` | `semi_analytic_table` | `scripts/validate_roll_damping_and_hulme.py --only hulme` | `roll_hulme` |

@@ -54,7 +54,7 @@ from validate_hullwave_surface import (
     pack_surf_tris,
     transom_dry_frac_doctors,
 )
-from validate_hullwave_vlm import (
+from hullwave_vlm_py import (
     NP_RING,
     NP_VEC3,
     NP_WPANEL,

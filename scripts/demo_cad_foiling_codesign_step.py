@@ -81,7 +81,7 @@ from optimize_foiling_craft_ad import (
     setup_foiling_grad_problem,
 )
 from sdf_brick_py import pad_3d_quadratic_linear
-from validate_hull_cad import (
+from hull_cad_py import (
     HullTriF32C,
     VbsAssembleParamsC,
     VbsQuadMetricC,
@@ -1355,7 +1355,7 @@ def _make_tapered_twisted_foil_mesh(
     `z_off` and pitch `pitch_rad`, expressed in M7 VLM downstream coordinates (`+X_vlm = -X_hw`,
     quarter-chord root at `X_vlm = 0`, `+Z` up).
     """
-    from validate_hullwave_vlm import NP_WPANEL
+    from hullwave_vlm_py import NP_WPANEL
 
     cp, sp = math.cos(pitch_rad), math.sin(pitch_rad)
     x_qc_hw = x_f * cp + z_f * sp

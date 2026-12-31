@@ -207,6 +207,15 @@ fn default_heel_steps() -> usize {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct GzPointResult {
+    pub heel_deg: f64,
+    pub dz: f64,
+    pub trim_rad: f64,
+    pub trim_deg: f64,
+    pub gz: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GzSummary {
     pub backend: String,
     pub trim0_deg: f64,
@@ -477,6 +486,47 @@ impl HydrostaticsSolver {
             bm_l: out.bmL,
             enclosed_volume_capacity: cap,
         })
+    }
+
+    pub fn eval_gz_curve_tris_f64(
+        &self,
+        tris: &[[f64; 9]],
+        lcg: f64,
+        tcg: f64,
+        kg: f64,
+        target_vol: f64,
+        heels_deg: &[f64],
+    ) -> Result<Vec<GzPointResult>, String> {
+        if heels_deg.is_empty() {
+            return Err("heels_deg must contain at least one heel angle".to_string());
+        }
+        let buf = self.pack_tris_f64(tris)?;
+        let base_pose = RigidPose {
+            cg: [lcg, tcg, kg],
+            pivot: [lcg, tcg, kg],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        };
+        self.check_enclosed_capacity(&buf, &base_pose, "tris_f64", target_vol)?;
+        let heels_rad: Vec<f64> = heels_deg.iter().map(|d| d.to_radians()).collect();
+        let heels_buf = self
+            .runtime()
+            .buffer_from_slice(&heels_rad)
+            .map_err(|e| e.to_string())?;
+        let curve_buf = self
+            .kernels
+            .hydro_mesh_gz_curve(&buf, base_pose.to_gen(), &heels_buf, target_vol)
+            .map_err(|e| e.to_string())?;
+        Ok(heels_deg
+            .iter()
+            .zip(curve_buf.as_slice().iter())
+            .map(|(&heel_deg, pt)| GzPointResult {
+                heel_deg,
+                dz: pt.dz,
+                trim_rad: pt.trim,
+                trim_deg: pt.trim.to_degrees(),
+                gz: pt.gz,
+            })
+            .collect())
     }
 
     pub fn sweep_gz_curve(

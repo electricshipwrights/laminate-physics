@@ -48,7 +48,7 @@ from hull_sdf_baker import OffsetHull, bake_two_level_brick, sample_two_level_ph
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
-from run_validation import KernelCache, pad_poly8, rel_err, require
+from lam_val_common import KernelCache, pad_poly8, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 
 LIT_DIR = os.path.join(ROOT, "validation", "literature")

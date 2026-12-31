@@ -15,8 +15,8 @@
       "kernels": [
         "hydro_mesh_eval"
       ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "hydro"],
+      "runner": "crates/lam-validate/src/m1.rs",
+      "runner_args": ["validate", "run", "m1"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
       "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull (VALIDATION #1A) via 3D Divergence & 2D Green's theorems on closed outward MeshTri[F64].",
@@ -27,9 +27,9 @@
       },
       "norm_and_comparison_rule": "Relative error |q_num - q_exact| / |q_exact| against exact analytical smooth Wigley V, z_CB, A_wp, and BM_L; absolute symmetry checks |x_CB| and |y_CB| < 1e-12; Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "volume_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "run_validation.py H1 closed-mesh analytical Wigley volume gate (< 0.1%)"},
-        {"metric": "z_cb_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "run_validation.py H1 vertical centroid gate (< 0.1%)"},
-        {"metric": "bm_l_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "run_validation.py H1 longitudinal metacentric radius gate (< 0.1%)"}
+        {"metric": "volume_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "lamx validate run m1 H1 closed-mesh analytical Wigley volume gate (< 0.1%)"},
+        {"metric": "z_cb_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "lamx validate run m1 H1 vertical centroid gate (< 0.1%)"},
+        {"metric": "bm_l_rel_err_vs_analytic", "op": "<=", "target": 1e-3, "units": "1", "basis": "lamx validate run m1 H1 longitudinal metacentric radius gate (< 0.1%)"}
       ],
       "parity_gates": [
         {"kind": "metal_vs_c99_df64", "op": "<=", "target": 1e-6, "baselines_key": "gates.G2_backend_parity_rel"}
@@ -45,8 +45,8 @@
         "hydro_mesh_eq_2dof",
         "hydro_mesh_gz_curve"
       ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "hydro"],
+      "runner": "crates/lam-validate/src/m1.rs",
+      "runner_args": ["validate", "run", "m1"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
       "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_T * tan^2(phi)) for a rectangular box barge (VALIDATION #19, baselines.json m1_baselines.scribanti_box_barge).",
@@ -57,7 +57,7 @@
       },
       "norm_and_comparison_rule": "Max relative error in V, z_CB, BM_T, BM_L (hydro_mesh_eval) and max |GZ_num(phi) - GZ_scribanti(phi)| / |GZ_scribanti(phi)| over 5..25 deg (hydro_mesh_eq_2dof / hydro_mesh_gz_curve); Metal df64 vs C99 parity.",
       "acceptance_criteria": [
-        {"metric": "mesh_eval_hydrostatics_rel_err", "op": "<=", "target": 1e-10, "units": "1", "basis": "run_validation.py H2a exact closed-mesh integration gate (< 1e-10)"},
+        {"metric": "mesh_eval_hydrostatics_rel_err", "op": "<=", "target": 1e-10, "units": "1", "basis": "lamx validate run m1 H2a exact closed-mesh integration gate (< 1e-10)"},
         {"metric": "gz_max_rel_err", "op": "<=", "target": 1e-4, "units": "1", "basis": "gates.M1_hydro_scribanti_rel", "baselines_key": "gates.M1_hydro_scribanti_rel"}
       ],
       "parity_gates": [
