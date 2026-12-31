@@ -136,6 +136,26 @@ def _hf_curv_axis(h9, dims, d1, d2, dx: float):
     return out
 
 
+def _select_best_hf_curv(n_hat, hf_x, hf_y, hf_z, if_tag):
+    hf_best = []
+    for nc, kx, ky, kz, tag in zip(n_hat, hf_x, hf_y, hf_z, if_tag):
+        if tag <= 0.5:
+            hf_best.append((0.0, 0.0))
+        else:
+            wx = abs(nc[0]) + 1.0e-6 if kx[1] > 0.5 else -1.0
+            wy = abs(nc[1]) + 1.0e-6 if ky[1] > 0.5 else -1.0
+            wz = abs(nc[2]) + 1.0e-6 if kz[1] > 0.5 else -1.0
+            if wx > 0.0 and wx >= wy and wx >= wz:
+                hf_best.append((kx[0], 1.0))
+            elif wy > 0.0 and wy >= wz:
+                hf_best.append((ky[0], 1.0))
+            elif wz > 0.0:
+                hf_best.append((kz[0], 1.0))
+            else:
+                hf_best.append((0.0, 0.0))
+    return hf_best
+
+
 def oracle_if0_csf_curvature(grid, dims, dx: float):
     alpha = [c[0] for c in grid]
     fm = [is_fluid_of(c[3]) for c in grid]
@@ -194,22 +214,7 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
         else:
             n_hat.append((0.0, 0.0, 0.0))
 
-    hf_best = []
-    for nc, kx, ky, kz, tag in zip(n_hat, hf_x, hf_y, hf_z, if_tag):
-        if tag <= 0.5:
-            hf_best.append((0.0, 0.0))
-        else:
-            wx = abs(nc[0]) + 1.0e-6 if kx[1] > 0.5 else -1.0
-            wy = abs(nc[1]) + 1.0e-6 if ky[1] > 0.5 else -1.0
-            wz = abs(nc[2]) + 1.0e-6 if kz[1] > 0.5 else -1.0
-            if wx > 0.0 and wx >= wy and wx >= wz:
-                hf_best.append((kx[0], 1.0))
-            elif wy > 0.0 and wy >= wz:
-                hf_best.append((ky[0], 1.0))
-            elif wz > 0.0:
-                hf_best.append((kz[0], 1.0))
-            else:
-                hf_best.append((0.0, 0.0))
+    hf_best = _select_best_hf_curv(n_hat, hf_x, hf_y, hf_z, if_tag)
 
     nxm, nxp = shift3d(n_hat, dims, (-1, 0, 0)), shift3d(n_hat, dims, (1, 0, 0))
     nym, nyp = shift3d(n_hat, dims, (0, -1, 0)), shift3d(n_hat, dims, (0, 1, 0))
