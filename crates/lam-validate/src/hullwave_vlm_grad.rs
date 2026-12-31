@@ -247,7 +247,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         lifts_img[1],
         lifts_img[2]
     );
-    checks.push(if t1_ok { CheckLine::pass(t1_msg) } else { CheckLine::fail(t1_msg) });
+    checks.push(CheckLine::check(t1_ok, t1_msg));
 
     // --- Test 2: Exhaustive 54-Coord Central FD vs `.vjp` Across All 3 Image Modes ---
     let y_fd = linspace(-0.80, 0.80, 9);
@@ -322,7 +322,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     }
     let t2_ok = t2_max_rel.is_finite() && t2_max_rel < 1.0e-5;
     let t2_msg = format!("Test 2 54-coord single-wing FD vs .vjp (3 image modes): max_rel={t2_max_rel:.2e} (<1e-5)");
-    checks.push(if t2_ok { CheckLine::pass(t2_msg) } else { CheckLine::fail(t2_msg) });
+    checks.push(CheckLine::check(t2_ok, t2_msg));
 
     // --- Test 3: Prandtl Minimum Induced Drag (`@grad` Spanwise Twist Optimization) ---
     let ns3 = 14usize;
@@ -388,7 +388,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "Test 3 Prandtl @grad twist opt: Di_drop={di_drop3:.1}% (>20%), Oswald e={e_opt3:.4} (>0.985), washout={:.2} deg",
         (wing3.twist[ns3 / 2] - wing3.twist[0]).to_degrees()
     );
-    checks.push(if t3_ok { CheckLine::pass(t3_msg) } else { CheckLine::fail(t3_msg) });
+    checks.push(CheckLine::check(t3_ok, t3_msg));
 
     // --- Test 4: Joint 45-DOF (Chord + Twist + Camber) Free-Surface Hydro-Structural Opt ---
     let mut wing4 = FoilWingSpec {
@@ -468,7 +468,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let t4_msg = format!(
         "Test 4 45-DOF hydro-structural @grad opt: Mroot_drop={mr_red4:.1}% (>12%), taper={taper4:.2} (<0.85), J={l0_4:.2}->{lf_4:.2}"
     );
-    checks.push(if t4_ok { CheckLine::pass(t4_msg) } else { CheckLine::fail(t4_msg) });
+    checks.push(CheckLine::check(t4_ok, t4_msg));
 
     // --- Test 5: Multi-Foil Parity, Downwash Cross-Induction & Analytical dMy/dAlpha ---
     let y5 = linspace(-0.75, 0.75, 7);
@@ -616,7 +616,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "Test 5 Multi-foil parity={rel5_1:.2e}, downwash_loss={downwash_loss:.1} N (>{:.1}), dMy/da_rel={max_stab_rel:.2e}",
         0.15 * l_aft5
     );
-    checks.push(if t5_ok { CheckLine::pass(t5_msg) } else { CheckLine::fail(t5_msg) });
+    checks.push(CheckLine::check(t5_ok, t5_msg));
 
     // --- Test 6: Exhaustive 80-Coord 3-Surface Central FD vs `.vjp` Across All 3 Image Modes ---
     let sys6 = FoilSystemSpec {
@@ -735,7 +735,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     }
     let t6_ok = t6_max_rel.is_finite() && t6_max_rel < 1.0e-5;
     let t6_msg = format!("Test 6 80-coord 3-surface FD vs .vjp (3 image modes): max_rel={t6_max_rel:.2e} (<1e-5)");
-    checks.push(if t6_ok { CheckLine::pass(t6_msg) } else { CheckLine::fail(t6_msg) });
+    checks.push(CheckLine::check(t6_ok, t6_msg));
 
     // --- Test 7: Constrained 35.0 kt 3-Surface T-Foil + Stabilizer + Strut `@grad` Co-Design ---
     let mut sys7 = build_tfoil_craft_baseline();
@@ -898,7 +898,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "Test 7 35kt 3-surface T-foil @grad co-design: D_drop={drag_drop7:.1}% (>15%), L/D={:.2}->{:.2}, Mroot_drop={mr_drop7:.1}%, My={:+.1} N*m, cav={:.2e}",
         m7_init.l_over_d, best_metrics.l_over_d, best_metrics.pitch_m_nm, best_metrics.cav_pen_m2
     );
-    checks.push(if t7_ok { CheckLine::pass(t7_msg) } else { CheckLine::fail(t7_msg) });
+    checks.push(CheckLine::check(t7_ok, t7_msg));
 
     let json_result = json!({
         "test_1_elliptic": {

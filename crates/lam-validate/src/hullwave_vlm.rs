@@ -374,11 +374,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         }
     }
     let ok71 = t71_max_err.is_finite() && t71_max_err < 0.02;
-    checks.push(if ok71 {
-        CheckLine::pass(format!("7.1 Thin-aerofoil flat plate & camber CL: max_err={:.2}% (<2%)", 100.0 * t71_max_err))
-    } else {
-        CheckLine::fail(format!("7.1 Thin-aerofoil flat plate & camber CL: max_err={:.2}%", 100.0 * t71_max_err))
-    });
+    checks.push(CheckLine::check(ok71, format!("7.1 Thin-aerofoil flat plate & camber CL: max_err={:.2}% (<2%)", 100.0 * t71_max_err)));
 
     // --- Test 7.2: 3D Elliptic Wing (AR = 8) vs Helmbold & Induced Drag ---
     let (err_cl72, err_cdi72, e_oswald) = {
@@ -403,19 +399,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         )
     };
     let ok72 = err_cl72.is_finite() && err_cdi72.is_finite() && err_cl72 < 0.02 && err_cdi72 < 0.06;
-    checks.push(if ok72 {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok72, format!(
             "7.2 3D Elliptic wing (AR=8): CLa_err={:.2}% (<2%), CDi_err={:.2}% (<6%), e={e_oswald:.3}",
             100.0 * err_cl72,
             100.0 * err_cdi72
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "7.2 3D Elliptic wing (AR=8): CLa_err={:.2}%, CDi_err={:.2}%",
-            100.0 * err_cl72,
-            100.0 * err_cdi72
-        ))
-    });
+        )));
 
     // --- Test 7.3: Flat-Plate Heave & Pitch Added Mass ---
     let (err33, err55, sym_err) = {
@@ -447,19 +435,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         && sym_err < 1.0e-13
         && err33 < 0.015
         && err55 < 0.03;
-    checks.push(if ok73 {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok73, format!(
             "7.3 Flat-plate added mass: A33_err={:.2}% (<1.5%), A55_err={:.2}% (<3%), sym={sym_err:.1e}",
             100.0 * err33,
             100.0 * err55
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "7.3 Flat-plate added mass: A33_err={:.2}%, A55_err={:.2}%, sym={sym_err:.1e}",
-            100.0 * err33,
-            100.0 * err55
-        ))
-    });
+        )));
 
     // --- Test 7.4: Wagner Indicial Step Response (Circular Wake Buffer + Wrap-Around) ---
     let (t74_ok, t74_max_err) = {
@@ -569,11 +549,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         }
         (ok, max_e)
     };
-    checks.push(if t74_ok {
-        CheckLine::pass(format!("7.4 Wagner indicial step (circular wake wrap-around): max_err={:.2}%", 100.0 * t74_max_err))
-    } else {
-        CheckLine::fail(format!("7.4 Wagner indicial step: max_err={:.2}%", 100.0 * t74_max_err))
-    });
+    checks.push(CheckLine::check(t74_ok, format!("7.4 Wagner indicial step (circular wake wrap-around): max_err={:.2}%", 100.0 * t74_max_err)));
 
     // --- Test 7.5: Theodorsen Harmonic Heave Oscillation (k = 0.2) ---
     let (amp_err75, phase_err75) = {
@@ -675,17 +651,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         (amp_err, dph.abs())
     };
     let ok75 = amp_err75.is_finite() && phase_err75.is_finite() && amp_err75 < 0.08 && phase_err75 < 6.0;
-    checks.push(if ok75 {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok75, format!(
             "7.5 Theodorsen harmonic heave (k=0.2): amp_err={:.2}% (<8%), phase_err={phase_err75:.2} deg (<6 deg)",
             100.0 * amp_err75
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "7.5 Theodorsen harmonic heave: amp_err={:.2}%, phase_err={phase_err75:.2} deg",
-            100.0 * amp_err75
-        ))
-    });
+        )));
 
     // --- Test 7.6: Submerged Hydrofoil Two-Way Potential Split on 3D Sigma-Grid ---
     let (eta_wake_amp, cl_fs, cd_wave, fs_finite) = {
@@ -980,17 +949,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         (0.5 * (emax - emin), cl_f, cd_tot - cdi_unb, finite)
     };
     let ok76 = fs_finite && eta_wake_amp > 0.002 && cd_wave > 0.0 && cl_fs > 0.25;
-    checks.push(if ok76 {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok76, format!(
             "7.6 Submerged foil potential-split FS: eta_amp={:.2} mm (>2mm), CL={cl_fs:.3}, CD_wave={cd_wave:+.5} (>0)",
             eta_wake_amp * 1000.0
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "7.6 Submerged foil potential-split FS: eta_amp={:.2} mm, CL={cl_fs:.3}, CD_wave={cd_wave:+.5}",
-            eta_wake_amp * 1000.0
-        ))
-    });
+        )));
 
     // --- Test 7.7: Coupled 6-DOF Heaving Hull + Foil at High Added-Mass Ratio (A33/M > 4.5) ---
     let (am_ratio, z_max, z_end, pen_err, hull_rhs_norm, t77_finite) = {
@@ -1174,19 +1136,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         && z_end < 0.025
         && hull_rhs_norm > 1.0e-5
         && pen_err < 1.0e-12;
-    checks.push(if ok77 {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok77, format!(
             "7.7 Coupled 6-DOF high added-mass (A33/M={am_ratio:.2}): max|z|={:.1}mm, end|z|={:.1}mm, pen_err={pen_err:.1e}",
             z_max * 1000.0,
             z_end * 1000.0
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "7.7 Coupled 6-DOF high added-mass: A33/M={am_ratio:.2}, max|z|={:.1}mm, end|z|={:.1}mm, pen_err={pen_err:.1e}",
-            z_max * 1000.0,
-            z_end * 1000.0
-        ))
-    });
+        )));
 
     let result = json!({
         "suite": "hullwave_vlm",

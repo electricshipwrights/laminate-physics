@@ -41,11 +41,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "VBS `{label}` solve + watertight STL + 17 stations: tris={}, vol={:.4} m^3, open={}, non_manifold={}",
             audit.triangle_count, audit.enclosed_volume, audit.open_edges, audit.non_manifold_edges
         );
-        checks.push(if mesh_ok {
-            CheckLine::pass(msg)
-        } else {
-            CheckLine::fail(msg)
-        });
+        checks.push(CheckLine::check(mesh_ok, msg));
 
         let brick = solver.bake_direct_sdf(&solved, 0.10, 0.15)?;
         let x_mid = brick.meta.origin[0]
@@ -60,11 +56,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "VBS `{label}` direct Newton SDFBrick v2: fine={:?}, active_blocks={}, phi_in={:.4}, phi_out={:.4}",
             brick.meta.dims, brick.meta.active_blocks, phi_inside, phi_outside
         );
-        checks.push(if sdf_ok {
-            CheckLine::pass(smsg)
-        } else {
-            CheckLine::fail(smsg)
-        });
+        checks.push(CheckLine::check(sdf_ok, smsg));
 
         hull_records.push(json!({
             "preset": label,
@@ -101,11 +93,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let msg = format!(
             "VBS direct SDF Metal GPU vs C99 CPU parity: coarse={coarse_diff:.2e}, fine_pool={pool_diff:.2e}, cpu={cpu_ms:.1} ms, metal={gpu_ms:.1} ms"
         );
-        checks.push(if ok {
-            CheckLine::pass(msg)
-        } else {
-            CheckLine::fail(msg)
-        });
+        checks.push(CheckLine::check(ok, msg));
         gpu_bench = json!({
             "device": rt_gpu.device_name(),
             "cpu_ms": cpu_ms,

@@ -274,11 +274,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         sway_ratio,
         h_beam_long.sigmaAwX
     );
-    checks.push(if beam_ok {
-        CheckLine::pass(beam_msg)
-    } else {
-        CheckLine::fail(beam_msg)
-    });
+    checks.push(CheckLine::check(beam_ok, beam_msg));
 
     // 1b. Unclamped following-sea & overtaking encounter frequencies
     let k_fol = 2.0 * PI / 180.0;
@@ -314,11 +310,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "Unclamped following/overtaking omega_e: {:+.4} (exp {:+.4}), {:+.4} (exp {:+.4}) rad/s",
         h_fol[0].omegaE, ome_exp_pos, h_fol[1].omegaE, ome_exp_neg
     );
-    checks.push(if fol_ok {
-        CheckLine::pass(fol_msg)
-    } else {
-        CheckLine::fail(fol_msg)
-    });
+    checks.push(CheckLine::check(fol_ok, fol_msg));
 
     // 1c. JONSWAP w->0 decay & shallow-water Airy dispersion
     let om_edge = [1.0e-6, 1.0e-4, 0.4, 0.62831853, 1.0, 1.5];
@@ -352,11 +344,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "JONSWAP w=1e-6 sDens={:.1e} & shallow dispersion (w=1e-4, h=0.05 m) rel_err={:.2e}",
         bins_sh[0].sDens, disp_rel
     );
-    checks.push(if disp_ok {
-        CheckLine::pass(disp_msg)
-    } else {
-        CheckLine::fail(disp_msg)
-    });
+    checks.push(CheckLine::check(disp_ok, disp_msg));
 
     results.insert(
         "physics_limit_checks".to_string(),
@@ -473,11 +461,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         mean_h_err * 100.0,
         mean_p_err * 100.0
     );
-    checks.push(if wig_ok {
-        CheckLine::pass(wig_msg)
-    } else {
-        CheckLine::fail(wig_msg)
-    });
+    checks.push(CheckLine::check(wig_ok, wig_msg));
 
     results.insert(
         "journee_wigley_iv_fn020".to_string(),
@@ -547,11 +531,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         vol_cap,
         vol_err_s175 * 100.0
     );
-    checks.push(if s175_ok {
-        CheckLine::pass(s175_msg)
-    } else {
-        CheckLine::fail(s175_msg)
-    });
+    checks.push(CheckLine::check(s175_ok, s175_msg));
 
     results.insert(
         "s175_fn0275".to_string(),
@@ -706,11 +686,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "S-175 short-crested SS-6 ({n_bins} bins, {ir_ms:.2} ms): Hs={hs_rec:.6} m, parity={spec_parity_err:.2e}, beam_Raw_x={:.2e} N",
         resp_beam.rawMeanN
     );
-    checks.push(if irreg_ok {
-        CheckLine::pass(irreg_msg)
-    } else {
-        CheckLine::fail(irreg_msg)
-    });
+    checks.push(CheckLine::check(irreg_ok, irreg_msg));
 
     let timing_key = if backend_name == "cpu" {
         "c99_ms"
@@ -805,11 +781,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let gpu_msg = format!(
             "1,024-pt RAO polar Metal GPU={gpu_ms:.3} ms vs C99={c99_ms:.3} ms (max_diff={max_diff:.2e} < 1e-9)"
         );
-        checks.push(if gpu_ok {
-            CheckLine::pass(gpu_msg)
-        } else {
-            CheckLine::fail(gpu_msg)
-        });
+        checks.push(CheckLine::check(gpu_ok, gpu_msg));
         results.insert(
             "gpu_polar_bench".to_string(),
             json!({

@@ -96,6 +96,14 @@ impl CheckLine {
             text: text.into(),
         }
     }
+
+    pub fn check(ok: bool, text: impl Into<String>) -> Self {
+        if ok {
+            Self::pass(text)
+        } else {
+            Self::fail(text)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

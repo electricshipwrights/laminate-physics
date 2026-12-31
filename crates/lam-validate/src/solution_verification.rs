@@ -728,42 +728,21 @@ fn run_hullwave(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String> {
     let passed = p_l2_ok && p_iz_ok && e4_iz_ok && iter_ok;
 
     let checks = vec![
-        if p_l2_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(p_l2_ok, format!(
                 "lam_hullwave L2 order p~ = {:.3} (L2_fine={:.4}%, class={})",
                 conv_l2.p_observed.unwrap_or(f64::NAN),
                 100.0 * l2_errs[2],
                 conv_l2.classification,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave L2 order p~ = {:?} (< 1.5)",
-                conv_l2.p_observed
-            ))
-        },
-        if p_iz_ok && e4_iz_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(p_iz_ok && e4_iz_ok, format!(
                 "lam_hullwave I_z 3-grid: p~ = {:.3}, E4 = {:.3}% (<= 2%)",
                 conv_iz.p_observed.unwrap_or(f64::NAN),
                 100.0 * conv_iz.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave I_z 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_iz.p_observed, conv_iz.e4_bias_rel
-            ))
-        },
-        if iter_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(iter_ok, format!(
                 "lam_hullwave PCG iterative sensitivity (1e-6 vs 1e-8): rel_diff = {:.2e} (<= 1e-4)",
                 iter_sens.diff_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave PCG iterative sensitivity: rel_diff = {:?}",
-                iter_sens.diff_rel
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({
@@ -1053,34 +1032,20 @@ fn run_les(rt: &Runtime, opts: &ValidateOptions) -> Result<(bool, Value, Vec<Che
     let passed = p_ek_ok && p_enst_ok && e4_ek_ok && e4_enst_ok;
 
     let checks = vec![
-        if p_ek_ok && e4_ek_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(p_ek_ok && e4_ek_ok, format!(
                 "lam_les TGV Ek 3-grid (16-32-64^3): p~ = {:.3}, Ek_64={:.6} (DNS={:.6}), E4 = {:.3}%",
                 conv_ek.p_observed.unwrap_or(f64::NAN),
                 ek_vals[2],
                 ek_dns,
                 100.0 * conv_ek.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_les TGV Ek 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_ek.p_observed, conv_ek.e4_bias_rel
-            ))
-        },
-        if p_enst_ok && e4_enst_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(p_enst_ok && e4_enst_ok, format!(
                 "lam_les TGV Enstrophy 3-grid: p~ = {:.3}, Enst_64={:.4} (DNS={:.4}), E4 = {:.3}%",
                 conv_enst.p_observed.unwrap_or(f64::NAN),
                 enst_vals[2],
                 enst_dns,
                 100.0 * conv_enst.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_les TGV Enstrophy 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_enst.p_observed, conv_enst.e4_bias_rel
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({
@@ -1331,34 +1296,18 @@ fn run_standing_wave_verification(
     let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
 
     let checks = vec![
-        if ret_ok && e4_etot_ok && e4_ke_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(ret_ok && e4_etot_ok && e4_ke_ok, format!(
                 "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:.2}%, E4(KE)={:.2}% (<= 15%)",
                 100.0 * rows[2].energy_retention,
                 100.0 * conv_etot.e4_bias_rel.unwrap_or(f64::NAN),
                 100.0 * conv_ke.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:?}, E4(KE)={:?}",
-                100.0 * rows[2].energy_retention,
-                conv_etot.e4_bias_rel,
-                conv_ke.e4_bias_rel,
-            ))
-        },
-        if iter_ok && temp_ok && vol_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(iter_ok && temp_ok && vol_ok, format!(
                 "{label} sensitivities: iter={:.2}%, dt/2={:.2}% (<= 2%), vol_drift={:.2e}",
                 100.0 * iter_etot.diff_rel.unwrap_or(f64::NAN),
                 100.0 * temp_etot.diff_rel.unwrap_or(f64::NAN),
                 max_vol_drift,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "{label} sensitivities: iter={:?}, dt/2={:?}, vol_drift={:.2e}",
-                iter_etot.diff_rel, temp_etot.diff_rel, max_vol_drift
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({

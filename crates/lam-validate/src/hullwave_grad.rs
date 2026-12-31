@@ -47,11 +47,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         lap.drag_rx_n.abs(),
         lap.fz_n
     );
-    checks.push(if dalembert_ok {
-        CheckLine::pass(dalembert_msg)
-    } else {
-        CheckLine::fail(dalembert_msg)
-    });
+    checks.push(CheckLine::check(dalembert_ok, dalembert_msg));
 
     // 2. 0-DOF steady nonlinear wave drag + @grad VJP vs central FD wrt pose.cg.z (Fn = 0.43 hump)
     let cfg_0dof = SteadyWaveConfig {
@@ -70,11 +66,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "5.2 0-DOF steady wave drag & @grad dRw/dz FD check: Rw={:.3} N, rel_err={:.2e}",
         g0.primal.wave_drag_n, fd_0dof.max_rel_err
     );
-    checks.push(if ok_0dof {
-        CheckLine::pass(msg_0dof)
-    } else {
-        CheckLine::fail(msg_0dof)
-    });
+    checks.push(CheckLine::check(ok_0dof, msg_0dof));
 
     // 3. Coupled 2-DOF free sinkage + trim steady equilibrium + @grad VJP vs central FD wrt mass
     let cfg_2dof = SteadyWaveConfig {
@@ -102,11 +94,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         g2.primal.trim_deg,
         fd_2dof.max_rel_err
     );
-    checks.push(if ok_2dof {
-        CheckLine::pass(msg_2dof)
-    } else {
-        CheckLine::fail(msg_2dof)
-    });
+    checks.push(CheckLine::check(ok_2dof, msg_2dof));
 
     // 4. End-to-end 3-mode @grad L-BFGS-B SDFBrick shape optimization + FD check
     let opt_cfg = HullWaveOptConfig {
@@ -134,11 +122,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "5.4 2-DOF @grad SDF shape optimization: Rw {:.3} -> {:.3} N ({:+.2}%), mode FD rel_err={fd_mode_err:.2e}",
         opt_rpt.initial_wave_drag_n, opt_rpt.optimized_wave_drag_n, opt_rpt.wave_drag_reduction_pct
     );
-    checks.push(if ok_opt {
-        CheckLine::pass(msg_opt)
-    } else {
-        CheckLine::fail(msg_opt)
-    });
+    checks.push(CheckLine::check(ok_opt, msg_opt));
 
     let result = json!({
         "suite": "hullwave_grad",

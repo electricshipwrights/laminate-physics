@@ -74,7 +74,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             String::new()
         }
     );
-    checks.push(if h1_ok { CheckLine::pass(h1_msg) } else { CheckLine::fail(h1_msg) });
+    checks.push(CheckLine::check(h1_ok, h1_msg));
 
     // --- H2: Scribanti (1904) Exact Wall-Sided Box Barge (L=6m, B=2m, T=0.5m, F=0.5m, zCG=0) ---
     let box_tris = MeshArtifact::box_tris_f64(-3.0, 3.0, -1.0, 1.0, -0.5, 0.5);
@@ -118,7 +118,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             String::new()
         }
     );
-    checks.push(if h2a_ok { CheckLine::pass(h2a_msg) } else { CheckLine::fail(h2a_msg) });
+    checks.push(CheckLine::check(h2a_ok, h2a_msg));
 
     let gm0_sc = b_sc["GM0_exact_m"].as_f64().unwrap();
     let mut max_gz_rel = 0.0_f64;
@@ -162,7 +162,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             String::new()
         }
     );
-    checks.push(if h2b_ok { CheckLine::pass(h2b_msg) } else { CheckLine::fail(h2b_msg) });
+    checks.push(CheckLine::check(h2b_ok, h2b_msg));
 
     let json_result = json!({
         "wigley_m1": {
