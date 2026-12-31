@@ -109,32 +109,55 @@ export function resolveBrickBase(pathOrUrl) {
 }
 
 /**
- * Fetches a Format-v2 two-level SDFBrick over HTTP from `<base>.json` (+ `.blocks.bin`, `.pool.bin`, `.coarse.bin`).
+ * Fetches a binary URL as an ArrayBuffer, transparently gunzipping if the URL ends
+ * with `.gz` and the payload begins with the gzip magic bytes (0x1f, 0x8b).
+ */
+export async function fetchArrayBufferMaybeGzip(url, label = 'binary') {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed loading ${label} (${res.status} ${res.statusText}): ${res.url}`);
+  }
+  const rawBuf = await res.arrayBuffer();
+  const bytes = new Uint8Array(rawBuf);
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && url.toLowerCase().endsWith('.gz')) {
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error(`Browser lacks DecompressionStream('gzip') required to load ${url}`);
+    }
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([rawBuf]).stream().pipeThrough(ds);
+    return new Response(stream).arrayBuffer();
+  }
+  return rawBuf;
+}
+
+/**
+ * Fetches a Format-v2 two-level SDFBrick over HTTP from `<base>.json` (+ `.blocks.bin`, `.pool.bin`, `.coarse.bin`,
+ * or `.bin.gz` when `rawMeta.compression === 'gzip'` or `rawMeta.files` specifies `.gz` paths).
  */
 export async function loadBrickFromUrl(jsonUrl, name = null) {
   const base = resolveBrickBase(jsonUrl);
   const metaUrl = `${base}.json`;
-  const [metaRes, blocksRes, poolRes, coarseRes] = await Promise.all([
-    fetch(metaUrl),
-    fetch(`${base}.blocks.bin`),
-    fetch(`${base}.pool.bin`),
-    fetch(`${base}.coarse.bin`),
-  ]);
-  for (const [label, res] of [
-    ['metadata', metaRes],
-    ['blocks.bin', blocksRes],
-    ['pool.bin', poolRes],
-    ['coarse.bin', coarseRes],
-  ]) {
-    if (!res.ok) {
-      throw new Error(`Failed loading SDF brick ${label} (${res.status} ${res.statusText}): ${res.url}`);
-    }
+  const metaRes = await fetch(metaUrl);
+  if (!metaRes.ok) {
+    throw new Error(`Failed loading SDF brick metadata (${metaRes.status} ${metaRes.statusText}): ${metaRes.url}`);
   }
-  const [rawMeta, blocksBuf, poolBuf, coarseBuf] = await Promise.all([
-    metaRes.json(),
-    blocksRes.arrayBuffer(),
-    poolRes.arrayBuffer(),
-    coarseRes.arrayBuffer(),
+  const rawMeta = await metaRes.json();
+  const dir = metaUrl.includes('/') ? metaUrl.slice(0, metaUrl.lastIndexOf('/') + 1) : '';
+  const suffix = rawMeta.compression === 'gzip' ? '.gz' : '';
+  const resolveSidecar = (explicit, fallbackSuffix) => {
+    if (explicit) {
+      return /^https?:\/\//i.test(explicit) || explicit.startsWith('/') ? explicit : dir + explicit;
+    }
+    return `${base}${fallbackSuffix}${suffix}`;
+  };
+  const blocksUrl = resolveSidecar(rawMeta.files?.blocks, '.blocks.bin');
+  const poolUrl = resolveSidecar(rawMeta.files?.pool, '.pool.bin');
+  const coarseUrl = resolveSidecar(rawMeta.files?.coarse, '.coarse.bin');
+
+  const [blocksBuf, poolBuf, coarseBuf] = await Promise.all([
+    fetchArrayBufferMaybeGzip(blocksUrl, 'SDF brick blocks.bin'),
+    fetchArrayBufferMaybeGzip(poolUrl, 'SDF brick pool.bin'),
+    fetchArrayBufferMaybeGzip(coarseUrl, 'SDF brick coarse.bin'),
   ]);
   const meta = normalizeBrickMeta(rawMeta);
   const slots = new Int32Array(blocksBuf);

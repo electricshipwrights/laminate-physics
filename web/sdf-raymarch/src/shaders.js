@@ -1500,7 +1500,14 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
         float twPrev = tS0;
         bool wFound = false;
         for (int ws = 0; ws < 64; ws++) {
-          if (tw > tS1) break;
+          if (tw > tS1) {
+            vec3 pwEnd = ro + rd * tS1;
+            if (pwEnd.z - sampleWaveEta(pwEnd.x, pwEnd.y) <= 0.0) {
+              tw = tS1;
+              wFound = true;
+            }
+            break;
+          }
           vec3 pw = ro + rd * tw;
           float eta = sampleWaveEta(pw.x, pw.y);
           float dz = pw.z - eta;
@@ -1514,7 +1521,7 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
         }
         if (!wFound) {
           float twCalm = -ro.z / rd.z;
-          if (tw <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj) {
+          if (twCalm >= tS0 && twCalm <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj) {
             hasSurf = true;
             tSurf = twCalm;
             nWave = vec3(0.0, 0.0, 1.0);

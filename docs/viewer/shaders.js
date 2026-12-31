@@ -1,0 +1,1623 @@
+// WebGL2 (GLSL ES 3.00) port of `lam_sdf_brick/sdf_raymarch.{lam,lay}` (`render_two_level_sdf`)
+// and `stdlib/sdf_brick.lam` (C1 quadratic B-spline two-level SDF evaluation + SE(3) 6DOF pose +
+// symmetry/catamaran fold + dynamic time-stepped free-surface heightfield eta(x, y)).
+
+export const VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+void main() {
+  // Fullscreen triangle covering NDC [-1, 1]^2 with zero VBOs
+  vec2 pos = vec2(
+    float((gl_VertexID & 1) << 2) - 1.0,
+    float((gl_VertexID & 2) << 1) - 1.0
+  );
+  gl_Position = vec4(pos, 0.0, 1.0);
+}
+`;
+
+export const FRAGMENT_SHADER_SRC = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp isampler2D;
+
+out vec4 fragColor;
+
+// --- Two-Level SDF Brick Buffers (packed as 2D power-of-two R32F / R32I textures) ---
+uniform sampler2D  uPoolTex;
+uniform isampler2D uSlotsTex;
+uniform sampler2D  uCoarseTex;
+uniform sampler2D  uDPoolTex;
+uniform sampler2D  uDCoarseTex;
+
+uniform int uPoolMask;
+uniform int uPoolShift;
+uniform int uPoolLen;
+uniform int uSlotsMask;
+uniform int uSlotsShift;
+uniform int uSlotsLen;
+uniform int uCoarseMask;
+uniform int uCoarseShift;
+uniform int uCoarseLen;
+
+uniform int uHasAdjPool;
+uniform int uHasAdjCoarse;
+
+// --- Two-Level Brick Dimensions & Geometry ---
+uniform ivec3 uFineDims;
+uniform vec3  uFineOrigin;
+uniform vec3  uFineSpacing;
+uniform vec3  uInvFineSpacing;
+uniform int   uBlockSize;
+uniform ivec3 uBlockDims;
+
+uniform ivec3 uCoarseDims;
+uniform vec3  uCoarseOrigin;
+uniform vec3  uCoarseSpacing;
+uniform vec3  uInvCoarseSpacing;
+
+uniform int   uSymAxis;
+uniform float uSymValue;
+uniform float uFineBandGuard;
+
+// --- 6DOF Rigid-Body Pose ---
+uniform vec3  uCg;
+uniform vec3  uPivot;
+uniform mat3  uRotT;          // R(q)^T : world -> body
+uniform mat3  uRot;           // R(q)   : body  -> world
+uniform float uDemihullOffset;
+
+// --- Time-Stepped 2D Free-Surface Wave Heightfield eta(x, y) ---
+// Stored as R32F 2D texture of size (width = ny, height = nx), texel (iy, ix) = eta[ix * ny + iy].
+// Two textures A & B allow smooth 60fps temporal interpolation between simulation trace frames.
+uniform sampler2D uWaveTexA;
+uniform sampler2D uWaveTexB;
+uniform float uWaveBlend;     // in [0, 1]
+uniform int   uWaveActive;
+uniform ivec2 uWaveDims;      // (nx, ny)
+uniform vec2  uWaveOrigin;    // (originX, originY)
+uniform vec2  uWaveSpacing;   // (dx, dy)
+uniform float uWaveMaxAmp;
+uniform float uWaveAmpScale;
+uniform int   uWaveSymY;
+
+// --- Camera & Render Configuration ---
+uniform vec2  uResolution;
+uniform int   uMode;          // 0=shaded, 1=cutcell, 2=cutaway, 3=zebra, 4=diag, 5=adjoint
+uniform vec3  uEye;
+uniform vec3  uCamFwd;
+uniform vec3  uCamRight;
+uniform vec3  uCamUp;
+uniform vec3  uUpHint;
+uniform float uTanHalfFov;
+uniform vec3  uBoxMin;
+uniform vec3  uBoxMax;
+uniform float uDx;
+uniform float uEpsSdf;
+uniform vec3  uSliceNormal;
+uniform float uSliceOffset;
+uniform float uSceneScale;
+uniform int   uShowWater;
+uniform int   uShowLines;
+uniform float uLineSpacing;
+uniform int   uShowFloor;
+uniform float uFloorZ;
+uniform float uAdjScale;
+uniform int   uSsaa;          // 1 or 2
+
+const float PI = 3.14159265358979323846;
+const float TWO_PI = 6.28318530717958647692;
+
+// ============================================================================
+// Low-Level Packed Buffer Fetches (exact 1-to-1 with Metal flat buffers)
+// ============================================================================
+
+float fetchPool(int idx) {
+  return texelFetch(uPoolTex, ivec2(idx & uPoolMask, idx >> uPoolShift), 0).r;
+}
+
+int fetchSlot(int idx) {
+  return texelFetch(uSlotsTex, ivec2(idx & uSlotsMask, idx >> uSlotsShift), 0).r;
+}
+
+float fetchCoarse(int idx) {
+  return texelFetch(uCoarseTex, ivec2(idx & uCoarseMask, idx >> uCoarseShift), 0).r;
+}
+
+float fetchDPool(int idx) {
+  return texelFetch(uDPoolTex, ivec2(idx & uPoolMask, idx >> uPoolShift), 0).r;
+}
+
+float fetchDCoarse(int idx) {
+  return texelFetch(uDCoarseTex, ivec2(idx & uCoarseMask, idx >> uCoarseShift), 0).r;
+}
+
+float fetchWaveSample(int ix, int iy) {
+  float a = texelFetch(uWaveTexA, ivec2(iy, ix), 0).r;
+  if (uWaveBlend <= 1e-5) {
+    return a;
+  }
+  float b = texelFetch(uWaveTexB, ivec2(iy, ix), 0).r;
+  return mix(a, b, uWaveBlend);
+}
+
+// ============================================================================
+// Math & Geometry Primitives (exact port of lam_sdf_brick/sdf_raymarch.lam)
+// ============================================================================
+
+vec3 v3Norm(vec3 v) {
+  float l2 = dot(v, v);
+  return (l2 > 1e-24) ? v * inversesqrt(l2) : vec3(0.0);
+}
+
+float smoothstep01(float x) {
+  float t = clamp(x, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+float aaLine(float dist, float halfWidth, float pxSize) {
+  float fw = max(pxSize, 1e-6);
+  float effHalf = max(halfWidth, 0.55 * fw);
+  float fade = clamp((2.0 * halfWidth) / fw, 0.0, 1.0);
+  float cov = 1.0 - smoothstep01((abs(dist) - effHalf) / fw + 0.5);
+  return cov * fade;
+}
+
+vec2 rayBoxHit(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
+  vec3 safeRd = vec3(
+    abs(rd.x) > 1e-6 ? rd.x : 1e-6,
+    abs(rd.y) > 1e-6 ? rd.y : 1e-6,
+    abs(rd.z) > 1e-6 ? rd.z : 1e-6
+  );
+  vec3 invD = 1.0 / safeRd;
+  vec3 t0 = (bMin - ro) * invD;
+  vec3 t1 = (bMax - ro) * invD;
+  vec3 tSmall = min(t0, t1);
+  vec3 tBig = max(t0, t1);
+  float tMin = max(max(max(tSmall.x, tSmall.y), tSmall.z), 0.0);
+  float tMax = min(min(tBig.x, tBig.y), tBig.z);
+  return vec2(tMin, tMax);
+}
+
+vec2 rayZSlabHit(vec3 ro, vec3 rd, float zLo, float zHi) {
+  if (abs(rd.z) > 1e-6) {
+    float invZ = 1.0 / rd.z;
+    float tz0 = (zLo - ro.z) * invZ;
+    float tz1 = (zHi - ro.z) * invZ;
+    return vec2(max(min(tz0, tz1), 0.0), max(tz0, tz1));
+  } else if (ro.z >= zLo && ro.z <= zHi) {
+    return vec2(0.0, 1e9);
+  } else {
+    return vec2(1e9, -1e9);
+  }
+}
+
+vec2 clipRayHalfSpace(vec3 ro, vec3 rd, float tNear, float tFar, vec3 planeN, float planeOff) {
+  float denom = dot(rd, planeN);
+  float d0 = dot(ro, planeN) - planeOff;
+  if (abs(denom) > 1e-6) {
+    float tPlane = -d0 / denom;
+    if (denom > 0.0) {
+      return vec2(max(tNear, tPlane), tFar);
+    } else {
+      return vec2(tNear, min(tFar, tPlane));
+    }
+  } else if (d0 >= -1e-5) {
+    return vec2(tNear, tFar);
+  } else {
+    return vec2(1e9, -1e9);
+  }
+}
+
+float pixelWorldSize(float t, float tanHalfFov, float height) {
+  return (2.0 * max(t, 1e-4) * tanHalfFov) / height;
+}
+
+float sdfSmoothstepChi(float phi, float epsSdf) {
+  float sig = clamp(0.5 - phi / (2.0 * epsSdf), 0.0, 1.0);
+  return sig * sig * (3.0 - 2.0 * sig);
+}
+
+// ============================================================================
+// Two-Level C1 Quadratic B-Spline SDF Evaluator (exact port of stdlib/sdf_brick.lam)
+// ============================================================================
+
+vec3 sdfFoldBodyPointPhi(vec3 bPt) {
+  if (uSymAxis == 1) {
+    float dOuter = bPt.y - uSymValue;
+    float c1 = (dOuter < 0.0) ? (uSymValue - dOuter) : bPt.y;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    return vec3(bPt.x, (delta < 0.0) ? (uSymValue - delta) : c2, bPt.z);
+  } else if (uSymAxis == 0) {
+    float dOuter = bPt.x - uSymValue;
+    float c1 = (dOuter < 0.0) ? (uSymValue - dOuter) : bPt.x;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    return vec3((delta < 0.0) ? (uSymValue - delta) : c2, bPt.y, bPt.z);
+  } else if (uSymAxis == 2) {
+    float dOuter = bPt.z - uSymValue;
+    float c1 = (dOuter < 0.0) ? (uSymValue - dOuter) : bPt.z;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    return vec3(bPt.x, bPt.y, (delta < 0.0) ? (uSymValue - delta) : c2);
+  }
+  return bPt;
+}
+
+vec3 sdfFoldBodyPointFull(vec3 bPt, out vec3 symFlips) {
+  symFlips = vec3(1.0);
+  if (uSymAxis == 1) {
+    float dOuter = bPt.y - uSymValue;
+    bool negOuter = dOuter < 0.0;
+    float c1 = negOuter ? (uSymValue - dOuter) : bPt.y;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    bool negInner = delta < 0.0;
+    float outY = negInner ? (uSymValue - delta) : c2;
+    symFlips.y = (negOuter != negInner) ? -1.0 : 1.0;
+    return vec3(bPt.x, outY, bPt.z);
+  } else if (uSymAxis == 0) {
+    float dOuter = bPt.x - uSymValue;
+    bool negOuter = dOuter < 0.0;
+    float c1 = negOuter ? (uSymValue - dOuter) : bPt.x;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    bool negInner = delta < 0.0;
+    float outX = negInner ? (uSymValue - delta) : c2;
+    symFlips.x = (negOuter != negInner) ? -1.0 : 1.0;
+    return vec3(outX, bPt.y, bPt.z);
+  } else if (uSymAxis == 2) {
+    float dOuter = bPt.z - uSymValue;
+    bool negOuter = dOuter < 0.0;
+    float c1 = negOuter ? (uSymValue - dOuter) : bPt.z;
+    float c2 = c1 - uDemihullOffset;
+    float delta = c2 - uSymValue;
+    bool negInner = delta < 0.0;
+    float outZ = negInner ? (uSymValue - delta) : c2;
+    symFlips.z = (negOuter != negInner) ? -1.0 : 1.0;
+    return vec3(bPt.x, bPt.y, outZ);
+  }
+  return bPt;
+}
+
+void quadBasis1DPhi(float uCoord, int nAxis, out int iNode, out vec3 w) {
+  int maxIdx = nAxis - 1;
+  float uClamped = clamp(uCoord, 0.0, float(maxIdx));
+  int iRaw = int(floor(uClamped + 0.5));
+  iNode = min(iRaw, maxIdx);
+  float s = uClamped - float(iNode);
+  float a = 0.5 - s;
+  float b = 0.5 + s;
+  w = vec3(0.5 * a * a, 0.75 - s * s, 0.5 * b * b);
+}
+
+void quadBasis1D(float uCoord, int nAxis, out int iNode, out vec3 w, out vec3 dw) {
+  int maxIdx = nAxis - 1;
+  float uClamped = clamp(uCoord, 0.0, float(maxIdx));
+  int iRaw = int(floor(uClamped + 0.5));
+  iNode = min(iRaw, maxIdx);
+  float s = uClamped - float(iNode);
+  float a = 0.5 - s;
+  float b = 0.5 + s;
+  w = vec3(0.5 * a * a, 0.75 - s * s, 0.5 * b * b);
+  dw = vec3(-a, -2.0 * s, b);
+}
+
+float sdfAabbDistFolded(ivec3 dims, vec3 origin, vec3 spacing, vec3 bPt) {
+  vec3 maxBox = origin + vec3(dims - 1) * spacing;
+  vec3 e = bPt - clamp(bPt, origin, maxBox);
+  float ext2 = dot(e, e);
+  return (ext2 > 0.0) ? sqrt(ext2) : 0.0;
+}
+
+float evalCoarsePhiFolded(vec3 bPt) {
+  vec3 u = (bPt - uCoarseOrigin) * uInvCoarseSpacing;
+  int ix, iy, iz;
+  vec3 wx, wy, wz;
+  quadBasis1DPhi(u.x, uCoarseDims.x, ix, wx);
+  quadBasis1DPhi(u.y, uCoarseDims.y, iy, wy);
+  quadBasis1DPhi(u.z, uCoarseDims.z, iz, wz);
+
+  int cpy = uCoarseDims.y + 2;
+  int cpz = uCoarseDims.z + 2;
+  int csx = cpy * cpz;
+  int c0 = ix * csx + iy * cpz + iz;
+
+  float phiIn = 0.0;
+  for (int da = 0; da < 3; da++) {
+    int cx = c0 + da * csx;
+    float sy = 0.0;
+    for (int db = 0; db < 3; db++) {
+      int cy = cx + db * cpz;
+      float fz = wz.x * fetchCoarse(cy) + wz.y * fetchCoarse(cy + 1) + wz.z * fetchCoarse(cy + 2);
+      sy += wy[db] * fz;
+    }
+    phiIn += wx[da] * sy;
+  }
+  return phiIn + sdfAabbDistFolded(uCoarseDims, uCoarseOrigin, uCoarseSpacing, bPt);
+}
+
+float evalCoarsePhiWorld(vec3 pWorld) {
+  vec3 bRaw = uPivot + uRotT * (pWorld - uCg);
+  vec3 bPt = sdfFoldBodyPointPhi(bRaw);
+  return evalCoarsePhiFolded(bPt);
+}
+
+float evalTwoLevelPhi(vec3 pWorld, bool useCoarseOnly) {
+  vec3 bRaw = uPivot + uRotT * (pWorld - uCg);
+  vec3 bPt = sdfFoldBodyPointPhi(bRaw);
+
+  if (!useCoarseOnly && uBlockSize > 0) {
+    vec3 maxU = vec3(uFineDims - 1);
+    vec3 epsU = maxU * 1e-6 + 1e-6;
+    vec3 uFine = (bPt - uFineOrigin) * uInvFineSpacing;
+    if (all(greaterThanEqual(uFine, -epsU)) && all(lessThanEqual(uFine, maxU + epsU))) {
+      int nix, niy, niz;
+      vec3 wx, wy, wz;
+      quadBasis1DPhi(uFine.x, uFineDims.x, nix, wx);
+      quadBasis1DPhi(uFine.y, uFineDims.y, niy, wy);
+      quadBasis1DPhi(uFine.z, uFineDims.z, niz, wz);
+
+      int bx = nix / uBlockSize;
+      int by = niy / uBlockSize;
+      int bz = niz / uBlockSize;
+      int sIdx = (bx * uBlockDims.y + by) * uBlockDims.z + bz;
+      int rawSlot = (sIdx >= 0 && sIdx < uSlotsLen) ? fetchSlot(sIdx) : -1;
+      int edge = uBlockSize + 2;
+      int edge2 = edge * edge;
+      int blkStride = edge * edge2;
+      int maxSlots = uPoolLen / blkStride;
+
+      if (rawSlot >= 0 && rawSlot < maxSlots) {
+        int lx = nix - bx * uBlockSize;
+        int ly = niy - by * uBlockSize;
+        int lz = niz - bz * uBlockSize;
+        int b0 = rawSlot * blkStride + (lx * edge + ly) * edge + lz;
+        float phiIn = 0.0;
+        for (int da = 0; da < 3; da++) {
+          int bxOff = b0 + da * edge2;
+          float sy = 0.0;
+          for (int db = 0; db < 3; db++) {
+            int byOff = bxOff + db * edge;
+            float fz = wz.x * fetchPool(byOff) + wz.y * fetchPool(byOff + 1) + wz.z * fetchPool(byOff + 2);
+            sy += wy[db] * fz;
+          }
+          phiIn += wx[da] * sy;
+        }
+        return phiIn;
+      }
+    }
+  }
+  return evalCoarsePhiFolded(bPt);
+}
+
+// Analytical C1 (phi, gradWorld) + fine/coarse diagnostics + block boundary dist + optional @grad adjoint.
+void evalTwoLevelPhiGrad(
+  vec3 pWorld,
+  out float outPhi,
+  out vec3 outGradWorld,
+  out bool outIsFine,
+  out float outBlockDist,
+  out float outAdjVal
+) {
+  vec3 dw = pWorld - uCg;
+  vec3 bRaw = uPivot + uRotT * dw;
+  vec3 symFlips;
+  vec3 bPt = sdfFoldBodyPointFull(bRaw, symFlips);
+
+  outIsFine = false;
+  outBlockDist = -1.0;
+  outAdjVal = 0.0;
+
+  bool usedFine = false;
+  if (uBlockSize > 0) {
+    vec3 maxU = vec3(uFineDims - 1);
+    vec3 epsU = maxU * 1e-6 + 1e-6;
+    vec3 uFine = (bPt - uFineOrigin) * uInvFineSpacing;
+    if (all(greaterThanEqual(uFine, -epsU)) && all(lessThanEqual(uFine, maxU + epsU))) {
+      int nix, niy, niz;
+      vec3 wx, wy, wz, dwxR, dwyR, dwzR;
+      quadBasis1D(uFine.x, uFineDims.x, nix, wx, dwxR);
+      quadBasis1D(uFine.y, uFineDims.y, niy, wy, dwyR);
+      quadBasis1D(uFine.z, uFineDims.z, niz, wz, dwzR);
+
+      int bx = nix / uBlockSize;
+      int by = niy / uBlockSize;
+      int bz = niz / uBlockSize;
+      int sIdx = (bx * uBlockDims.y + by) * uBlockDims.z + bz;
+      int rawSlot = (sIdx >= 0 && sIdx < uSlotsLen) ? fetchSlot(sIdx) : -1;
+      int edge = uBlockSize + 2;
+      int edge2 = edge * edge;
+      int blkStride = edge * edge2;
+      int maxSlots = uPoolLen / blkStride;
+
+      if (rawSlot >= 0 && rawSlot < maxSlots) {
+        usedFine = true;
+        outIsFine = true;
+
+        float bF = float(uBlockSize);
+        vec3 fB = (uFine + 0.5) - vec3(bx, by, bz) * bF;
+        vec3 dB = min(abs(fB), abs(bF - fB)) * uFineSpacing;
+        outBlockDist = min(min(dB.x, dB.y), dB.z);
+
+        vec3 dwx = dwxR * uInvFineSpacing.x;
+        vec3 dwy = dwyR * uInvFineSpacing.y;
+        vec3 dwz = dwzR * uInvFineSpacing.z;
+
+        int lx = nix - bx * uBlockSize;
+        int ly = niy - by * uBlockSize;
+        int lz = niz - bz * uBlockSize;
+        int b0 = rawSlot * blkStride + (lx * edge + ly) * edge + lz;
+
+        float phiIn = 0.0;
+        float gxIn = 0.0, gyIn = 0.0, gzIn = 0.0;
+        for (int da = 0; da < 3; da++) {
+          int bxOff = b0 + da * edge2;
+          float sy = 0.0, dsy = 0.0, dsz = 0.0;
+          for (int db = 0; db < 3; db++) {
+            int byOff = bxOff + db * edge;
+            float c0 = fetchPool(byOff);
+            float c1 = fetchPool(byOff + 1);
+            float c2 = fetchPool(byOff + 2);
+            float zr = wz.x * c0 + wz.y * c1 + wz.z * c2;
+            float zi = dwz.x * c0 + dwz.y * c1 + dwz.z * c2;
+            sy += wy[db] * zr;
+            dsy += dwy[db] * zr;
+            dsz += wy[db] * zi;
+          }
+          phiIn += wx[da] * sy;
+          gxIn += dwx[da] * sy;
+          gyIn += wx[da] * dsy;
+          gzIn += wx[da] * dsz;
+        }
+
+        vec3 maxBox = uFineOrigin + vec3(uFineDims - 1) * uFineSpacing;
+        vec3 e = bPt - clamp(bPt, uFineOrigin, maxBox);
+        float ext2 = dot(e, e);
+        vec3 gFold = vec3(gxIn, gyIn, gzIn);
+        if (ext2 > 0.0) {
+          float invExt = inversesqrt(ext2);
+          phiIn += ext2 * invExt;
+          gFold = vec3(
+            e.x != 0.0 ? e.x * invExt : gxIn,
+            e.y != 0.0 ? e.y * invExt : gyIn,
+            e.z != 0.0 ? e.z * invExt : gzIn
+          );
+        }
+        outPhi = phiIn;
+        outGradWorld = uRot * (gFold * symFlips);
+
+        if (uHasAdjPool != 0) {
+          float av = 0.0;
+          for (int da = 0; da < 3; da++) {
+            int bxOff = b0 + da * edge2;
+            float sy = 0.0;
+            for (int db = 0; db < 3; db++) {
+              int byOff = bxOff + db * edge;
+              float fz = wz.x * fetchDPool(byOff) + wz.y * fetchDPool(byOff + 1) + wz.z * fetchDPool(byOff + 2);
+              sy += wy[db] * fz;
+            }
+            av += wx[da] * sy;
+          }
+          outAdjVal = av;
+        }
+      }
+    }
+  }
+
+  if (!usedFine) {
+    vec3 uC = (bPt - uCoarseOrigin) * uInvCoarseSpacing;
+    int ix, iy, iz;
+    vec3 wx, wy, wz, dwxR, dwyR, dwzR;
+    quadBasis1D(uC.x, uCoarseDims.x, ix, wx, dwxR);
+    quadBasis1D(uC.y, uCoarseDims.y, iy, wy, dwyR);
+    quadBasis1D(uC.z, uCoarseDims.z, iz, wz, dwzR);
+
+    vec3 dwx = dwxR * uInvCoarseSpacing.x;
+    vec3 dwy = dwyR * uInvCoarseSpacing.y;
+    vec3 dwz = dwzR * uInvCoarseSpacing.z;
+
+    int cpy = uCoarseDims.y + 2;
+    int cpz = uCoarseDims.z + 2;
+    int csx = cpy * cpz;
+    int c0 = ix * csx + iy * cpz + iz;
+
+    float phiIn = 0.0;
+    float gxIn = 0.0, gyIn = 0.0, gzIn = 0.0;
+    for (int da = 0; da < 3; da++) {
+      int cxOff = c0 + da * csx;
+      float sy = 0.0, dsy = 0.0, dsz = 0.0;
+      for (int db = 0; db < 3; db++) {
+        int cyOff = cxOff + db * cpz;
+        float v0 = fetchCoarse(cyOff);
+        float v1 = fetchCoarse(cyOff + 1);
+        float v2 = fetchCoarse(cyOff + 2);
+        float zr = wz.x * v0 + wz.y * v1 + wz.z * v2;
+        float zi = dwz.x * v0 + dwz.y * v1 + dwz.z * v2;
+        sy += wy[db] * zr;
+        dsy += dwy[db] * zr;
+        dsz += wy[db] * zi;
+      }
+      phiIn += wx[da] * sy;
+      gxIn += dwx[da] * sy;
+      gyIn += wx[da] * dsy;
+      gzIn += wx[da] * dsz;
+    }
+
+    vec3 maxBox = uCoarseOrigin + vec3(uCoarseDims - 1) * uCoarseSpacing;
+    vec3 e = bPt - clamp(bPt, uCoarseOrigin, maxBox);
+    float ext2 = dot(e, e);
+    vec3 gFold = vec3(gxIn, gyIn, gzIn);
+    if (ext2 > 0.0) {
+      float invExt = inversesqrt(ext2);
+      phiIn += ext2 * invExt;
+      gFold = vec3(
+        e.x != 0.0 ? e.x * invExt : gxIn,
+        e.y != 0.0 ? e.y * invExt : gyIn,
+        e.z != 0.0 ? e.z * invExt : gzIn
+      );
+    }
+    outPhi = phiIn;
+    outGradWorld = uRot * (gFold * symFlips);
+
+    if (uHasAdjCoarse != 0) {
+      float av = 0.0;
+      for (int da = 0; da < 3; da++) {
+        int cxOff = c0 + da * csx;
+        float sy = 0.0;
+        for (int db = 0; db < 3; db++) {
+          int cyOff = cxOff + db * cpz;
+          float fz = wz.x * fetchDCoarse(cyOff) + wz.y * fetchDCoarse(cyOff + 1) + wz.z * fetchDCoarse(cyOff + 2);
+          sy += wy[db] * fz;
+        }
+        av += wx[da] * sy;
+      }
+      outAdjVal = av;
+    }
+  }
+}
+
+vec3 evalCoarseGradWorld(vec3 pWorld) {
+  vec3 dw = pWorld - uCg;
+  vec3 bRaw = uPivot + uRotT * dw;
+  vec3 symFlips;
+  vec3 bPt = sdfFoldBodyPointFull(bRaw, symFlips);
+
+  vec3 uC = (bPt - uCoarseOrigin) * uInvCoarseSpacing;
+  int ix, iy, iz;
+  vec3 wx, wy, wz, dwxR, dwyR, dwzR;
+  quadBasis1D(uC.x, uCoarseDims.x, ix, wx, dwxR);
+  quadBasis1D(uC.y, uCoarseDims.y, iy, wy, dwyR);
+  quadBasis1D(uC.z, uCoarseDims.z, iz, wz, dwzR);
+
+  vec3 dwx = dwxR * uInvCoarseSpacing.x;
+  vec3 dwy = dwyR * uInvCoarseSpacing.y;
+  vec3 dwz = dwzR * uInvCoarseSpacing.z;
+
+  int cpy = uCoarseDims.y + 2;
+  int cpz = uCoarseDims.z + 2;
+  int csx = cpy * cpz;
+  int c0 = ix * csx + iy * cpz + iz;
+
+  float gxIn = 0.0, gyIn = 0.0, gzIn = 0.0;
+  for (int da = 0; da < 3; da++) {
+    int cxOff = c0 + da * csx;
+    float sy = 0.0, dsy = 0.0, dsz = 0.0;
+    for (int db = 0; db < 3; db++) {
+      int cyOff = cxOff + db * cpz;
+      float v0 = fetchCoarse(cyOff);
+      float v1 = fetchCoarse(cyOff + 1);
+      float v2 = fetchCoarse(cyOff + 2);
+      float zr = wz.x * v0 + wz.y * v1 + wz.z * v2;
+      float zi = dwz.x * v0 + dwz.y * v1 + dwz.z * v2;
+      sy += wy[db] * zr;
+      dsy += dwy[db] * zr;
+      dsz += wy[db] * zi;
+    }
+    gxIn += dwx[da] * sy;
+    gyIn += wx[da] * dsy;
+    gzIn += wx[da] * dsz;
+  }
+
+  vec3 maxBox = uCoarseOrigin + vec3(uCoarseDims - 1) * uCoarseSpacing;
+  vec3 e = bPt - clamp(bPt, uCoarseOrigin, maxBox);
+  float ext2 = dot(e, e);
+  vec3 gFold = vec3(gxIn, gyIn, gzIn);
+  if (ext2 > 0.0) {
+    float invExt = inversesqrt(ext2);
+    gFold = vec3(
+      e.x != 0.0 ? e.x * invExt : gxIn,
+      e.y != 0.0 ? e.y * invExt : gyIn,
+      e.z != 0.0 ? e.z * invExt : gzIn
+    );
+  }
+  return uRot * (gFold * symFlips);
+}
+
+// ============================================================================
+// Lighting, Environment, Sky, Water, & Surface Shaders (exact port)
+// ============================================================================
+
+void studioLights(vec3 fwd, vec3 right, vec3 upHint, out vec3 lKey, out vec3 lFill, out vec3 lRim) {
+  vec3 up = v3Norm(upHint);
+  lKey  = v3Norm(right * (-0.64) - fwd * 0.48 + up * 0.58);
+  lFill = v3Norm(right * 0.78    - fwd * 0.34 + up * 0.28);
+  lRim  = v3Norm(right * 0.42    + fwd * 0.68 + up * 0.56);
+}
+
+vec3 oceanSunDir(vec3 fwd, vec3 right, vec3 upHint) {
+  vec3 up = v3Norm(upHint);
+  vec3 fwdH = v3Norm(fwd - up * dot(fwd, up));
+  return v3Norm(fwdH * 0.76 - right * 0.44 + up * 0.48);
+}
+
+void sliceTangentBasis(vec3 n, out vec3 u, out vec3 v) {
+  vec3 a = abs(n);
+  vec3 ref = (a.x >= a.y && a.x >= a.z) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  u = v3Norm(ref - n * dot(ref, n));
+  v = v3Norm(cross(n, u));
+}
+
+vec3 chiColormap(float chi) {
+  float t = clamp(chi, 0.0, 1.0);
+  vec3 c0 = vec3(0.06, 0.64, 0.90);
+  vec3 c1 = vec3(0.95, 0.94, 0.86);
+  vec3 c2 = vec3(0.90, 0.24, 0.12);
+  return (t < 0.5) ? mix(c0, c1, clamp(t * 2.0, 0.0, 1.0)) : mix(c1, c2, clamp((t - 0.5) * 2.0, 0.0, 1.0));
+}
+
+vec3 adjointColormap(float uRaw) {
+  float u = clamp(uRaw, -1.0, 1.0);
+  float a = abs(u);
+  vec3 mid = vec3(0.84, 0.86, 0.89);
+  vec3 posMid = vec3(0.96, 0.64, 0.16);
+  vec3 posHi = vec3(0.88, 0.12, 0.08);
+  vec3 negMid = vec3(0.14, 0.68, 0.88);
+  vec3 negHi = vec3(0.06, 0.26, 0.78);
+  vec3 posCol = (a < 0.5) ? mix(mid, posMid, a * 2.0) : mix(posMid, posHi, (a - 0.5) * 2.0);
+  vec3 negCol = (a < 0.5) ? mix(mid, negMid, a * 2.0) : mix(negMid, negHi, (a - 0.5) * 2.0);
+  return (u >= 0.0) ? posCol : negCol;
+}
+
+vec3 skyColor(vec3 rd) {
+  float t = clamp(0.55 * rd.z + 0.36, 0.0, 1.0);
+  vec3 horizon = vec3(0.56, 0.67, 0.78);
+  vec3 zenith = vec3(0.20, 0.35, 0.56);
+  return mix(horizon, zenith, t);
+}
+
+vec3 oceanSkyColor(vec3 rDir, vec3 lSun) {
+  vec3 r = v3Norm(rDir);
+  float rz = clamp(r.z, 0.0, 1.0);
+  float h1 = 1.0 - rz;
+  float h2 = h1 * h1;
+  float h4 = h2 * h2;
+  float h8 = h4 * h4;
+
+  vec3 zenith = vec3(0.018, 0.095, 0.32);
+  vec3 midSky = vec3(0.08, 0.25, 0.56);
+  vec3 horizon = vec3(0.54, 0.68, 0.80);
+  vec3 rayleigh = mix(mix(zenith, midSky, smoothstep01(h1 * 1.35)), horizon, h4 * 0.82 + h8 * 0.18);
+
+  float invZ = 1.0 / (rz + 0.18);
+  float cu = r.x * invZ;
+  float cv = r.y * invZ;
+  float c1 = sin(cu * 1.7 + cv * 0.9) * cos(cu * 0.8 - cv * 1.5);
+  float c2 = sin(cu * 3.4 - cv * 2.1 + 1.2) * cos(cu * 2.2 + cv * 2.9);
+  float cMask = smoothstep01((0.55 * c1 + 0.35 * c2 - 0.10) / 0.52) * smoothstep01(rz / 0.15) * (1.0 - 0.40 * rz);
+  vec3 withClouds = mix(rayleigh, vec3(0.95, 0.97, 1.0), cMask * 0.28);
+
+  float cosS = max(dot(r, lSun), 0.0);
+  float cosS2 = cosS * cosS;
+  float cosS4 = cosS2 * cosS2;
+  float cosS8 = cosS4 * cosS4;
+  float cosS16 = cosS8 * cosS8;
+  float cosS32 = cosS16 * cosS16;
+  float cosS64 = cosS32 * cosS32;
+  vec3 mie = vec3(1.05, 0.88, 0.64) * (0.20 * cosS4 + 0.85 * cosS16);
+  vec3 sunCore = vec3(5.5, 4.7, 3.6) * cosS64 + vec3(16.0, 14.0, 11.0) * smoothstep01((cosS - 0.9985) / 0.0012);
+  vec3 skyAbove = withClouds + mie + sunCore;
+
+  vec3 darkSea = vec3(0.008, 0.04, 0.10);
+  return (r.z >= 0.0) ? skyAbove : mix(horizon, darkSea, clamp(-r.z * 3.8, 0.0, 1.0));
+}
+
+float ggxSpecular(vec3 n, vec3 v, vec3 l, float rough) {
+  vec3 h = v3Norm(l + v);
+  float ndh = max(dot(n, h), 0.0);
+  float ndl = max(dot(n, l), 0.0);
+  float ndv = max(dot(n, v), 1e-4);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  float d = a2 / max(PI * denom * denom, 1e-12);
+  float k = 0.5 * a;
+  float gv = ndv / (ndv * (1.0 - k) + k);
+  float gl = ndl / (ndl * (1.0 - k) + k);
+  float spec = (d * gv * gl) / max(4.0 * ndv * max(ndl, 1e-4), 1e-6);
+  return spec * ndl;
+}
+
+vec2 waterMicroGrad(vec3 wp, float sceneScale, float pxWorld) {
+  float sc = max(sceneScale, 0.5);
+  float l0 = 0.160 * sc;
+  float l1 = 0.101 * sc;
+  float l2 = 0.064 * sc;
+  float l3 = 0.040 * sc;
+  float l4 = 0.025 * sc;
+  float l5 = 0.016 * sc;
+
+  float r0 = 4.5 * pxWorld / l0; float aa0 = 1.0 / (1.0 + r0 * r0);
+  float r1 = 4.5 * pxWorld / l1; float aa1 = 1.0 / (1.0 + r1 * r1);
+  float r2 = 4.5 * pxWorld / l2; float aa2 = 1.0 / (1.0 + r2 * r2);
+  float r3 = 4.5 * pxWorld / l3; float aa3 = 1.0 / (1.0 + r3 * r3);
+  float r4 = 4.5 * pxWorld / l4; float aa4 = 1.0 / (1.0 + r4 * r4);
+  float r5 = 4.5 * pxWorld / l5; float aa5 = 1.0 / (1.0 + r5 * r5);
+
+  float wx = wp.x + 0.03 * sc * sin(wp.y * (TWO_PI / (0.35 * sc)));
+  float wy = wp.y + 0.03 * sc * cos(wp.x * (TWO_PI / (0.31 * sc)));
+
+  float p0 = (TWO_PI / l0) * ( 0.92 * wx + 0.39 * wy);
+  float p1 = (TWO_PI / l1) * (-0.54 * wx + 0.84 * wy + 0.7);
+  float p2 = (TWO_PI / l2) * (-0.29 * wx - 0.96 * wy + 1.9);
+  float p3 = (TWO_PI / l3) * ( 0.79 * wx - 0.61 * wy + 3.1);
+  float p4 = (TWO_PI / l4) * ( 0.17 * wx + 0.98 * wy + 4.3);
+  float p5 = (TWO_PI / l5) * (-0.98 * wx - 0.19 * wy + 5.7);
+
+  float a0 = 0.0085 * aa0 * cos(p0);
+  float a1 = 0.0075 * aa1 * cos(p1);
+  float a2 = 0.0065 * aa2 * cos(p2);
+  float a3 = 0.0055 * aa3 * cos(p3);
+  float a4 = 0.0045 * aa4 * cos(p4);
+  float a5 = 0.0035 * aa5 * cos(p5);
+
+  float gx = 0.92 * a0 - 0.54 * a1 - 0.29 * a2 + 0.79 * a3 + 0.17 * a4 - 0.98 * a5;
+  float gy = 0.39 * a0 + 0.84 * a1 - 0.96 * a2 - 0.61 * a3 + 0.98 * a4 - 0.19 * a5;
+  return vec2(gx, gy);
+}
+
+float waterFoamNoise(vec3 wp, float sceneScale) {
+  float s = 1.0 / (0.045 * max(sceneScale, 0.5));
+  float x = wp.x * s;
+  float y = wp.y * s;
+  float n1 = sin(x * 1.1 + y * 0.7) * cos(x * 0.6 - y * 1.3);
+  float n2 = sin(x * 2.4 - y * 1.9 + 0.8) * cos(x * 1.8 + y * 2.3);
+  float n3 = sin(x * 4.7 + y * 3.8 + 2.1) * cos(x * 3.5 - y * 4.9);
+  float v = 0.50 + 0.30 * n1 + 0.22 * n2 + 0.14 * n3;
+  return smoothstep01((v - 0.32) / 0.52);
+}
+
+vec3 studioEnvColor(vec3 rDir) {
+  vec3 r = v3Norm(rDir);
+  float rz = r.z;
+  vec3 lower = mix(vec3(0.10, 0.20, 0.28), vec3(0.22, 0.32, 0.42), clamp(rz + 1.0, 0.0, 1.0));
+  vec3 upper = mix(vec3(0.46, 0.58, 0.72), vec3(0.24, 0.38, 0.58), clamp(rz, 0.0, 1.0));
+  vec3 base = (rz >= 0.0) ? upper : lower;
+
+  float horBand = 1.0 - smoothstep01((abs(rz) - 0.02) / 0.11);
+  vec3 withHor = mix(base, vec3(0.16, 0.22, 0.30), horBand * 0.58);
+
+  float softZ = smoothstep01((rz - 0.46) / 0.22);
+  float softSide = smoothstep01((0.88 - abs(r.y)) / 0.35);
+  float topBox = softZ * (0.55 + 0.45 * softSide);
+  vec3 withTop = mix(withHor, vec3(1.18, 1.16, 1.12), topBox * 0.72);
+
+  float sideStrip = (1.0 - smoothstep01(abs(rz - 0.24) / 0.08)) * smoothstep01((r.y - 0.25) / 0.45);
+  return withTop + vec3(0.32, 0.34, 0.38) * sideStrip;
+}
+
+vec3 hullBasePaint(vec3 p, float sceneScale, float pxWorld) {
+  float bootHalf = clamp(0.004 * sceneScale, 0.003, 0.025);
+  float wlSoft = max(0.65 * bootHalf + pxWorld, 1e-5);
+  float wlBlend = smoothstep01(p.z / wlSoft + 0.5);
+  vec3 belowWl = vec3(0.10, 0.26, 0.40);
+  vec3 aboveWl = vec3(0.84, 0.87, 0.90);
+  vec3 bootCol = vec3(0.72, 0.15, 0.11);
+  float bootCov = aaLine(p.z - 1.15 * bootHalf, bootHalf, pxWorld);
+  return mix(mix(belowWl, aboveWl, wlBlend), bootCol, bootCov);
+}
+
+vec3 applyHullLines(vec3 albedo, vec3 p, float lineSpacing, float pxWorld) {
+  float spX = max(lineSpacing, 0.05);
+  float spY = max(0.25 * spX, 0.02);
+  float spZ = max(0.25 * spX, 0.02);
+
+  float fx = fract(p.x / spX);
+  float dxL = min(fx, 1.0 - fx) * spX;
+  float covX = aaLine(dxL, max(0.011 * spX, 0.65 * pxWorld), pxWorld) * 0.48;
+
+  float fy = fract(p.y / spY);
+  float dyL = min(fy, 1.0 - fy) * spY;
+  float covY = aaLine(dyL, max(0.016 * spY, 0.55 * pxWorld), pxWorld) * 0.24;
+
+  float fz = fract(p.z / spZ);
+  float dzL = min(fz, 1.0 - fz) * spZ;
+  float covZ = aaLine(dzL, max(0.016 * spZ, 0.55 * pxWorld), pxWorld) * 0.26;
+
+  vec3 lineInk = vec3(0.10, 0.16, 0.22);
+  return mix(albedo, lineInk, max(covX, max(covY, covZ)));
+}
+
+vec3 shadeSdfSliceV2(vec3 p, float phi, float epsSdf, float dx, vec3 sliceU, vec3 sliceV, float pxWorld, bool isDiag, bool isFine, float gradNorm) {
+  bool inside = phi < 0.0;
+  float dxSafe = max(dx, 1e-4);
+  float depthScale = max(4.0 * dxSafe, epsSdf * 2.5);
+  vec3 baseStd = inside
+    ? mix(vec3(0.10, 0.30, 0.48), vec3(0.18, 0.48, 0.68), clamp(-phi / depthScale, 0.0, 1.0))
+    : mix(vec3(0.84, 0.90, 0.94), vec3(0.68, 0.79, 0.87), clamp(phi / (2.0 * depthScale), 0.0, 1.0));
+
+  vec3 baseCol = baseStd;
+  if (isDiag) {
+    vec3 fineTint = isFine ? vec3(0.16, 0.68, 0.54) : vec3(0.36, 0.34, 0.68);
+    float eikErr = clamp(abs(gradNorm - 1.0) / 0.20, 0.0, 1.0);
+    vec3 diagCol = mix(fineTint, vec3(0.96, 0.22, 0.28), eikErr * 0.75);
+    baseCol = mix(baseStd, diagCol, 0.55);
+  }
+
+  float chiSl = sdfSmoothstepChi(phi, epsSdf);
+  float bandW = clamp(4.0 * chiSl * (1.0 - chiSl), 0.0, 1.0);
+  vec3 col1 = mix(baseCol, vec3(0.96, 0.72, 0.16), 0.45 * bandW);
+
+  float fu = fract(dot(p, sliceU) / dxSafe);
+  float fv = fract(dot(p, sliceV) / dxSafe);
+  float gDist = min(min(fu, 1.0 - fu), min(fv, 1.0 - fv)) * dxSafe;
+  float gridCov = aaLine(gDist, 0.028 * dxSafe, pxWorld) * 0.38;
+  vec3 col2 = mix(col1, vec3(0.14, 0.20, 0.27), gridCov);
+
+  float extRing = 0.0;
+  if (!inside) {
+    float period = 0.5 * dxSafe;
+    float frac = fract(abs(phi) / period);
+    float ringDist = min(frac, 1.0 - frac) * period;
+    extRing = aaLine(ringDist, 0.032 * dxSafe, pxWorld) * 0.40;
+  }
+  vec3 col3 = mix(col2, vec3(0.06, 0.14, 0.22), extRing);
+  float minusEpsCov = aaLine(phi + epsSdf, max(0.055 * dxSafe, 0.55 * pxWorld), pxWorld);
+  vec3 col3b = mix(col3, vec3(0.12, 0.72, 0.78), minusEpsCov * 0.75);
+  float plusEpsCov = aaLine(phi - epsSdf, max(0.075 * dxSafe, 0.70 * pxWorld), pxWorld);
+  vec3 col4 = mix(col3b, vec3(0.92, 0.48, 0.04), plusEpsCov * 0.92);
+  float zeroCov = aaLine(phi, max(0.095 * dxSafe, 0.85 * pxWorld), pxWorld);
+  vec3 col5 = mix(col4, vec3(1.0), zeroCov);
+
+  float wlCov = aaLine(p.z, max(0.075 * dxSafe, 0.70 * pxWorld), pxWorld);
+  return mix(col5, vec3(0.08, 0.62, 0.90), wlCov * 0.90);
+}
+
+vec3 shadeHullSurfaceV2(
+  vec3 p, vec3 nWorld, vec3 rd, vec3 lKey, vec3 lFill, vec3 lRim, float ao, float shadow,
+  float sceneScale, float pxWorld, int mode, bool showLines, float lineSpacing,
+  bool isFine, float gradNorm, float blockDist, float adjVal, float adjScale
+) {
+  vec3 n = v3Norm(nWorld);
+  vec3 hVec = v3Norm(lKey - rd);
+  vec3 refl = v3Norm(rd - n * (2.0 * dot(rd, n)));
+
+  float ndlKey = max(dot(n, lKey), 0.0);
+  float ndlFill = max(dot(n, lFill), 0.0);
+  float ndlRim = max(dot(n, lRim), 0.0);
+  float ndv = max(dot(n, -rd), 0.0);
+  float spec = max(dot(n, hVec), 0.0);
+  float spec2 = spec * spec;
+  float spec4 = spec2 * spec2;
+  float spec8 = spec4 * spec4;
+  float specBroad = spec8 * spec8; // spec^16
+  float specCoat = specBroad * specBroad * specBroad * specBroad; // spec^64
+  float omv = clamp(1.0 - ndv, 0.0, 1.0);
+  float omv2 = omv * omv;
+  float fres = 0.04 + 0.96 * (omv * omv2 * omv2);
+
+  if (mode == 3) {
+    float zProj = refl.z * 0.80 + refl.y * 0.48 + refl.x * 0.36;
+    float zWave = sin(zProj * 18.0 * PI);
+    float zStripe = smoothstep01(zWave * 3.4 + 0.5);
+    vec3 zDark = vec3(0.06, 0.08, 0.11);
+    vec3 zLight = vec3(0.92, 0.94, 0.96);
+    return mix(zDark, zLight, zStripe) * (0.56 + 0.30 * ao + 0.18 * ndlKey * shadow)
+      + studioEnvColor(refl) * (0.22 * fres * ao);
+  }
+
+  vec3 rawAlbedo;
+  if (mode == 5) {
+    float adjNorm = clamp(adjVal / max(adjScale, 1e-12), -1.0, 1.0);
+    vec3 adjBase = adjointColormap(adjNorm);
+    float af = fract(abs(adjNorm) * 4.0);
+    float aContour = (1.0 - smoothstep01((min(af, 1.0 - af) - 0.025) / 0.035))
+      * smoothstep01((abs(adjNorm) - 0.08) / 0.06);
+    float adjWl = aaLine(p.z, max(0.0025 * sceneScale, 0.6 * pxWorld), pxWorld);
+    rawAlbedo = mix(mix(adjBase, vec3(0.08, 0.10, 0.14), aContour * 0.38), vec3(1.0), adjWl * 0.55);
+  } else if (mode == 4) {
+    vec3 levelCol = isFine ? vec3(0.12, 0.64, 0.50) : vec3(0.32, 0.34, 0.72);
+    float eikErr = abs(gradNorm - 1.0);
+    float errLo = clamp(eikErr / 0.08, 0.0, 1.0);
+    float errHi = clamp((eikErr - 0.08) / 0.14, 0.0, 1.0);
+    vec3 errCol = mix(mix(levelCol, vec3(0.98, 0.84, 0.12), errLo * 0.85), vec3(0.95, 0.14, 0.12), errHi);
+    float blkEdge = (isFine && blockDist >= 0.0) ? (aaLine(blockDist, 0.65 * pxWorld, pxWorld) * 0.55) : 0.0;
+    rawAlbedo = mix(errCol, vec3(0.05, 0.07, 0.10), blkEdge);
+  } else {
+    rawAlbedo = hullBasePaint(p, sceneScale, pxWorld);
+  }
+
+  vec3 albedo = showLines ? applyHullLines(rawAlbedo, p, lineSpacing, pxWorld) : rawAlbedo;
+  vec3 envRefl = studioEnvColor(refl);
+  vec3 skyAmb = vec3(0.42, 0.54, 0.68) * (0.5 + 0.5 * n.z);
+  vec3 waterBounce = vec3(0.16, 0.30, 0.40) * (0.5 - 0.5 * n.z);
+  float keyTerm = 0.78 * ndlKey * shadow;
+  float fillTerm = 0.22 * ndlFill * ao;
+  vec3 lit = albedo * (0.32 * (skyAmb + waterBounce) * ao + vec3(keyTerm + fillTerm));
+  vec3 iblSpec = envRefl * (0.28 * fres * ao);
+  vec3 directSpec = vec3(1.0, 0.98, 0.95) * ((0.30 * specCoat + 0.07 * specBroad) * shadow + 0.18 * ndlRim * fres * ao);
+  return lit + iblSpec + directSpec;
+}
+
+vec3 shadeHullReflected(vec3 p, vec3 nWorld, vec3 lSun, float sceneScale) {
+  vec3 n = v3Norm(nWorld);
+  float ndl = max(dot(n, lSun), 0.0);
+  vec3 albedo = hullBasePaint(p, sceneScale, 0.004 * sceneScale);
+  vec3 skyAmb = vec3(0.30, 0.44, 0.62) * (0.5 + 0.5 * n.z) + vec3(0.08, 0.18, 0.26) * (0.5 - 0.5 * n.z);
+  vec3 sunTint = vec3(1.12, 1.05, 0.94) * (0.85 * ndl);
+  return albedo * (0.42 * skyAmb + sunTint);
+}
+
+vec3 shadeVoxelCubeV2(vec3 hitPt, vec3 cellOrigin, float dx, vec3 faceNormal, vec3 lKey, vec3 lFill, float chi, float pxWorld) {
+  float ndl = max(dot(faceNormal, lKey), 0.0);
+  float ndf = max(dot(faceNormal, lFill), 0.0);
+  vec3 uvw = clamp((hitPt - cellOrigin) / dx, 0.0, 1.0);
+  vec3 d = min(uvw, 1.0 - uvw);
+  float dMin1 = min(d.x, min(d.y, d.z));
+  float dMax1 = max(d.x, max(d.y, d.z));
+  float dMidWorld = ((d.x + d.y + d.z) - dMin1 - dMax1) * dx;
+  float edgeCov = aaLine(dMidWorld, max(0.045 * dx, 0.55 * pxWorld), pxWorld);
+  vec3 baseCol = chiColormap(chi) * (0.36 + 0.60 * ndl + 0.18 * ndf);
+  return mix(baseCol, vec3(0.06, 0.09, 0.13), edgeCov * 0.72);
+}
+
+vec3 shadeWaterSurface(
+  vec3 col, vec3 ro, vec3 rd, vec3 wp, vec3 nWaveMacro, vec3 lSun, float tWater, float tObj, bool hasHit,
+  float phiHullAtW, vec3 reflCol, bool hasRefl, float reflFade, float sceneScale, float pxWorld,
+  bool hasWaves, float waveMaxAmp, bool showGrid
+) {
+  vec2 mGrad = waterMicroGrad(wp, sceneScale, pxWorld);
+  float microAmt = hasWaves ? 0.70 : 0.65;
+  float macroBoost = hasWaves ? 1.85 : 1.0;
+  vec3 n = v3Norm(vec3(
+    macroBoost * nWaveMacro.x - microAmt * mGrad.x,
+    macroBoost * nWaveMacro.y - microAmt * mGrad.y,
+    nWaveMacro.z
+  ));
+
+  vec3 viewDir = -rd;
+  float ndv = clamp(max(dot(n, viewDir), 0.0), 0.0, 1.0);
+  float omv = clamp(1.0 - ndv, 0.0, 1.0);
+  float omv2 = omv * omv;
+  float fres = clamp(0.020 + 0.980 * (omv * omv2 * omv2), 0.0, 1.0);
+
+  float subDist = hasHit ? max(tObj - tWater, 0.0) / max(sceneScale, 0.5) : 6.0;
+  vec3 tr = exp(vec3(-2.20, -0.72, -0.42) * subDist);
+
+  float elevNorm = hasWaves ? clamp(wp.z / max(waveMaxAmp, 1e-4), -1.0, 1.0) : 0.0;
+  vec3 deepOcean = vec3(0.004, 0.026, 0.068);
+  vec3 sunlitOcean = vec3(0.010, 0.088, 0.155);
+  float ndlMacro = max(dot(n, lSun), 0.0);
+  vec3 oceanBody = mix(deepOcean, sunlitOcean, clamp(0.20 + 0.80 * ndlMacro, 0.0, 1.0));
+
+  float crestSss = 0.0;
+  if (hasWaves) {
+    float fwdScatter = clamp(dot(rd, lSun) * 0.5 + 0.5, 0.0, 1.0);
+    float sssPow = fwdScatter * fwdScatter * (0.40 + 0.60 * omv);
+    crestSss = smoothstep01((elevNorm + 0.05) / 0.70) * sssPow;
+  }
+  vec3 volumeCol = oceanBody + vec3(0.02, 0.28, 0.28) * (crestSss * 0.85);
+  vec3 refractedCol = volumeCol + (col - volumeCol) * tr;
+
+  vec3 reflDir = v3Norm(rd - n * (2.0 * dot(rd, n)));
+  vec3 skyRefl = oceanSkyColor(reflDir, lSun);
+  vec3 envWithHull = hasRefl ? mix(skyRefl, reflCol, reflFade * 0.88) : skyRefl;
+
+  vec3 waterBase = mix(refractedCol, envWithHull, fres);
+
+  vec3 sunCol = vec3(2.20, 1.95, 1.55);
+  float specSharp = ggxSpecular(n, viewDir, lSun, 0.042) * 0.55;
+  float specBroad = ggxSpecular(n, viewDir, lSun, 0.140) * 0.22;
+  vec3 waterLit = waterBase + sunCol * ((specSharp + specBroad) * (0.30 + 0.70 * fres));
+
+  float contactZone = max(0.040 * sceneScale, 0.035);
+  float contactAo = 1.0 - 0.28 * (1.0 - smoothstep01(max(phiHullAtW, 0.0) / contactZone));
+  float fNoise = waterFoamNoise(wp, sceneScale);
+  float wlBand = max(0.018 * sceneScale, 1.5 * pxWorld);
+  float wlProx = 1.0 - smoothstep01(abs(phiHullAtW) / wlBand);
+  float bowBoost = hasWaves ? (0.55 + 0.75 * smoothstep01((elevNorm + 0.12) / 0.55)) : 0.45;
+  float wlFoam = clamp(wlProx * (0.35 + 0.65 * fNoise) * bowBoost, 0.0, 1.0);
+
+  float crestFoam = 0.0;
+  if (hasWaves) {
+    float macroSlope = sqrt(max(1.0 - clamp(nWaveMacro.z, 0.0, 1.0), 0.0));
+    crestFoam = smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55;
+  }
+  float foamAmt = clamp(max(wlFoam, crestFoam), 0.0, 0.90);
+  vec3 foamLit = vec3(0.88, 0.93, 0.96) * (0.45 + 0.65 * max(dot(n, lSun), 0.0));
+  vec3 withFoam = mix(waterLit * contactAo, foamLit, foamAmt);
+
+  vec3 wCol = withFoam;
+  if (showGrid && !hasWaves) {
+    float gridSp = clamp(0.12 * sceneScale, 0.10, 1.0);
+    float fx = fract(wp.x / gridSp);
+    float fy = fract(wp.y / gridSp);
+    float gd = min(min(fx, 1.0 - fx), min(fy, 1.0 - fy)) * gridSp;
+    float gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.14;
+    wCol = mix(withFoam, vec3(0.42, 0.68, 0.82), gl);
+  }
+
+  float fogScale = max(36.0 * sceneScale, 65.0);
+  float fog = 1.0 - exp(-tWater / fogScale);
+  vec3 horCol = oceanSkyColor(vec3(rd.x, rd.y, 0.004), lSun);
+  return mix(wCol, horCol, fog * 0.90);
+}
+
+vec3 shadeStudioFloor(vec3 col, vec3 fp, vec3 rd, float tFloor, float phiHullAtF, float sceneScale, float pxWorld) {
+  vec3 floorBase = vec3(0.52, 0.61, 0.70);
+  float shSoft = max(0.20 * sceneScale, 0.15);
+  float shFloor = 0.44 + 0.56 * smoothstep01((phiHullAtF - 0.01 * sceneScale) / shSoft);
+  vec3 shadowed = floorBase * shFloor;
+
+  float gridSp = clamp(0.15 * sceneScale, 0.15, 1.0);
+  float fx = fract(fp.x / gridSp);
+  float fy = fract(fp.y / gridSp);
+  float gd = min(min(fx, 1.0 - fx), min(fy, 1.0 - fy)) * gridSp;
+  float gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.10;
+  vec3 fCol = mix(shadowed, vec3(0.32, 0.40, 0.48), gl);
+
+  float fadeDist = max(5.0 * sceneScale, 10.0);
+  float u = clamp(1.0 - clamp(tFloor / fadeDist, 0.0, 1.0), 0.0, 1.0);
+  return mix(col, fCol, u * u);
+}
+
+// ============================================================================
+// Bilinear 2D Free-Surface Wave Evaluation with Smooth Outer-10% Domain Taper
+// ============================================================================
+
+float sampleWaveEta(float x, float y) {
+  int nx = uWaveDims.x;
+  int ny = uWaveDims.y;
+  if (nx < 2 || ny < 2) return 0.0;
+
+  float yEff = (uWaveSymY != 0) ? (abs(y - uWaveOrigin.y) + uWaveOrigin.y) : y;
+  float maxX = float(nx - 1);
+  float maxY = float(ny - 1);
+  float ux = (x - uWaveOrigin.x) / max(uWaveSpacing.x, 1e-6);
+  float uy = (yEff - uWaveOrigin.y) / max(uWaveSpacing.y, 1e-6);
+  if (ux < 0.0 || ux > maxX || uy < 0.0 || uy > maxY) {
+    return 0.0;
+  }
+
+  float uxC = clamp(ux, 0.0, maxX);
+  float uyC = clamp(uy, 0.0, maxY);
+  int ix0 = clamp(int(floor(uxC)), 0, nx - 2);
+  int iy0 = clamp(int(floor(uyC)), 0, ny - 2);
+  float fx = clamp(uxC - float(ix0), 0.0, 1.0);
+  float fy = clamp(uyC - float(iy0), 0.0, 1.0);
+
+  float txLo = smoothstep01(uxC / max(0.10 * maxX, 1.0));
+  float txHi = smoothstep01((maxX - uxC) / max(0.10 * maxX, 1.0));
+  float tyLo = (uWaveSymY != 0) ? 1.0 : smoothstep01(uyC / max(0.10 * maxY, 1.0));
+  float tyHi = smoothstep01((maxY - uyC) / max(0.10 * maxY, 1.0));
+  float edgeW = txLo * txHi * tyLo * tyHi;
+
+  float v00 = fetchWaveSample(ix0,     iy0);
+  float v10 = fetchWaveSample(ix0 + 1, iy0);
+  float v01 = fetchWaveSample(ix0,     iy0 + 1);
+  float v11 = fetchWaveSample(ix0 + 1, iy0 + 1);
+  float a = mix(v00, v10, fx);
+  float b = mix(v01, v11, fx);
+  return mix(a, b, fy) * edgeW * uWaveAmpScale;
+}
+
+// Smooth C1 analytical wave normal via 2D quadratic B-spline (9 texel fetches, zero bilinear facet seams).
+vec3 sampleWaveNormalC1(float x, float y) {
+  int nx = uWaveDims.x;
+  int ny = uWaveDims.y;
+  if (nx < 3 || ny < 3) return vec3(0.0, 0.0, 1.0);
+
+  bool flippedY = (uWaveSymY != 0) && (y < uWaveOrigin.y);
+  float yEff = flippedY ? (2.0 * uWaveOrigin.y - y) : y;
+  float maxX = float(nx - 1);
+  float maxY = float(ny - 1);
+  float invDx = 1.0 / max(uWaveSpacing.x, 1e-6);
+  float invDy = 1.0 / max(uWaveSpacing.y, 1e-6);
+  float ux = (x - uWaveOrigin.x) * invDx;
+  float uy = (yEff - uWaveOrigin.y) * invDy;
+  if (ux < 0.0 || ux > maxX || uy < 0.0 || uy > maxY) {
+    return vec3(0.0, 0.0, 1.0);
+  }
+
+  int ix, iy;
+  vec3 wx, wy, dwx, dwy;
+  quadBasis1D(ux, nx, ix, wx, dwx);
+  quadBasis1D(uy, ny, iy, wy, dwy);
+
+  float uxC = clamp(ux, 0.0, maxX);
+  float uyC = clamp(uy, 0.0, maxY);
+  float txLo = smoothstep01(uxC / max(0.10 * maxX, 1.0));
+  float txHi = smoothstep01((maxX - uxC) / max(0.10 * maxX, 1.0));
+  float tyLo = (uWaveSymY != 0) ? 1.0 : smoothstep01(uyC / max(0.10 * maxY, 1.0));
+  float tyHi = smoothstep01((maxY - uyC) / max(0.10 * maxY, 1.0));
+  float edgeW = txLo * txHi * tyLo * tyHi;
+
+  float dEx = 0.0;
+  float dEy = 0.0;
+  for (int da = 0; da < 3; da++) {
+    int sx = clamp(ix + da - 1, 0, nx - 1);
+    float rowVal = 0.0;
+    float rowDy = 0.0;
+    for (int db = 0; db < 3; db++) {
+      int rawSy = iy + db - 1;
+      int sy = (uWaveSymY != 0 && rawSy < 0) ? min(-rawSy, ny - 1) : clamp(rawSy, 0, ny - 1);
+      float v = fetchWaveSample(sx, sy);
+      rowVal += wy[db] * v;
+      rowDy += dwy[db] * v;
+    }
+    dEx += dwx[da] * rowVal;
+    dEy += wx[da] * rowDy;
+  }
+
+  float scale = edgeW * uWaveAmpScale;
+  dEx *= invDx * scale;
+  dEy *= invDy * scale * (flippedY ? -1.0 : 1.0);
+  return v3Norm(vec3(-dEx, -dEy, 1.0));
+}
+
+// ============================================================================
+// Tone Mapping & sRGB Transfer (exact Narkowicz ACES + IEC 61966-2-1)
+// ============================================================================
+
+float linearToSrgb1(float x) {
+  float xc = clamp(x, 0.0, 1.0);
+  return (xc <= 0.0031308) ? clamp(12.92 * xc, 0.0, 1.0) : clamp(1.055 * pow(xc, 1.0 / 2.4) - 0.055, 0.0, 1.0);
+}
+
+vec3 linearToDisplay(vec3 c) {
+  vec3 x = max(c, vec3(0.0)) * 1.12;
+  vec3 tm = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+  return vec3(linearToSrgb1(tm.x), linearToSrgb1(tm.y), linearToSrgb1(tm.z));
+}
+
+// ============================================================================
+// 3D DDA Helper for Mode 1 (Cut-Cell Voxels)
+// ============================================================================
+
+void ddaResetAt(vec3 ro, vec3 rd, float tAt, vec3 boxMin, float dx, vec3 invD, out ivec3 ijk, out vec3 tMax) {
+  vec3 p = ro + rd * (tAt + 1e-4 * dx);
+  ijk = ivec3(floor(clamp((p - boxMin) / dx, 0.0, 2000.0)));
+  tMax = vec3(
+    abs(rd.x) > 1e-6 ? (boxMin.x + float(ijk.x + (rd.x >= 0.0 ? 1 : 0)) * dx - ro.x) * invD.x : 1e9,
+    abs(rd.y) > 1e-6 ? (boxMin.y + float(ijk.y + (rd.y >= 0.0 ? 1 : 0)) * dx - ro.y) * invD.y : 1e9,
+    abs(rd.z) > 1e-6 ? (boxMin.z + float(ijk.z + (rd.z >= 0.0 ? 1 : 0)) * dx - ro.z) * invD.z : 1e9
+  );
+}
+
+vec3 voxelBoxFaceNormal(vec3 vp, vec3 cOrg, float dx) {
+  vec3 rel = vp - (cOrg + vec3(0.5 * dx));
+  vec3 a = abs(rel);
+  if (a.x >= a.y && a.x >= a.z) return vec3(rel.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+  if (a.y >= a.z) return vec3(0.0, rel.y >= 0.0 ? 1.0 : -1.0, 0.0);
+  return vec3(0.0, 0.0, rel.z >= 0.0 ? 1.0 : -1.0);
+}
+
+// ============================================================================
+// Single-Sample Ray Pipeline (Stages 1 -> 2 -> 3 -> 4 in linear HDR)
+// ============================================================================
+
+vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
+  float width = uResolution.x;
+  float height = uResolution.y;
+  float aspect = width / height;
+  // Convert WebGL bottom-left gl_FragCoord to top-down pixel coordinates matching sdf_raymarch.lam
+  float px = floor(fragCoord.x);
+  float py = (height - 1.0) - floor(fragCoord.y);
+  float ndcX = (2.0 * ((px + jitter.x) / width) - 1.0) * aspect * uTanHalfFov;
+  float ndcY = (1.0 - 2.0 * ((py + jitter.y) / height)) * uTanHalfFov;
+
+  vec3 ro = uEye;
+  vec3 rd = v3Norm(uCamFwd + uCamRight * ndcX + uCamUp * ndcY);
+
+  vec3 lStudioKey, lFill, lRim;
+  studioLights(uCamFwd, uCamRight, uUpHint, lStudioKey, lFill, lRim);
+  vec3 lSun = oceanSunDir(uCamFwd, uCamRight, uUpHint);
+  vec3 lKey = (uShowWater != 0) ? lSun : lStudioKey;
+
+  vec3 sliceN = v3Norm(uSliceNormal);
+  vec3 sliceU, sliceV;
+  sliceTangentBasis(sliceN, sliceU, sliceV);
+
+  float sceneScale = max(uSceneScale, 0.25);
+  float hFine = max(uFineSpacing.x, max(uFineSpacing.y, uFineSpacing.z));
+  bool hasWaveField = (uShowWater != 0) && (uWaveActive != 0) && uWaveDims.x >= 2 && uWaveDims.y >= 2;
+
+  // --- Stage 1: Over-relaxed sphere tracing + 4-step bisection ---
+  vec2 boxSpan = rayBoxHit(ro, rd, uBoxMin, uBoxMax);
+  vec2 span = (uMode == 2) ? clipRayHalfSpace(ro, rd, boxSpan.x, boxSpan.y, sliceN, uSliceOffset) : boxSpan;
+  float tStart = span.x;
+  float tEnd = span.y;
+
+  bool hit = false;
+  float tHit = 1e9;
+
+  if (tEnd >= tStart) {
+    float t = tStart;
+    float tPrev = tStart;
+    float prevSafeR = 0.0;
+    float prevStep = 0.0;
+    float lastPhi = 0.0;
+    int bisectRem = 0;
+
+    for (int step = 0; step < 148; step++) {
+      if ((hit && bisectRem == 0) || (!hit && (t > tEnd || step >= 144))) {
+        break;
+      }
+      float tEval = hit ? 0.5 * (tPrev + t) : t;
+      vec3 p = ro + rd * tEval;
+      bool useCoarseOnly = !hit && uFineBandGuard > 0.0 && lastPhi > uFineBandGuard;
+      float phi = evalTwoLevelPhi(p, useCoarseOnly);
+
+      if (hit) {
+        if (phi > 0.0) {
+          tPrev = tEval;
+        } else {
+          t = tEval;
+        }
+        bisectRem -= 1;
+        if (bisectRem == 0) {
+          t = 0.5 * (tPrev + t);
+          break;
+        }
+      } else {
+        float safeR = phi * 0.80;
+        bool overshot = prevStep > 0.0 && (prevSafeR + max(safeR, 0.0)) < prevStep;
+        if (overshot) {
+          t = (t - prevStep) + prevSafeR;
+          prevSafeR = 0.0;
+          prevStep = 0.0;
+          lastPhi = 0.0;
+        } else {
+          float pixTol = clamp(0.35 * t * uTanHalfFov / height, 1e-5 * sceneScale, 0.002 * sceneScale);
+          if (phi < pixTol) {
+            hit = true;
+            lastPhi = phi;
+            bisectRem = (phi < 0.0 && t > tPrev + 1e-6 * sceneScale) ? 4 : 0;
+            if (bisectRem == 0) break;
+          } else {
+            float omega = (safeR > 2.5 * hFine) ? 1.30 : 1.0;
+            float sStep = max(safeR * omega, 0.5 * pixTol);
+            tPrev = t;
+            t += sStep;
+            prevSafeR = safeR;
+            prevStep = sStep;
+            lastPhi = phi;
+          }
+        }
+      }
+    }
+    if (hit) {
+      tHit = t;
+    }
+  }
+
+  // --- Stage 2 & 3: Analytical C1 normal + AO + IQ soft shadows + Mode 0..5 shading ---
+  vec3 baseCol = (uShowWater != 0) ? oceanSkyColor(rd, lSun) : skyColor(rd);
+  float tVis = hit ? tHit : 1e9;
+  bool hasOb = hit;
+
+  if (hit) {
+    vec3 hp = ro + rd * tHit;
+    float hPhi, hBlockDist, hAdjVal;
+    vec3 hGrad;
+    bool hIsFine;
+    evalTwoLevelPhiGrad(hp, hPhi, hGrad, hIsFine, hBlockDist, hAdjVal);
+
+    float pxWorld = pixelWorldSize(tHit, uTanHalfFov, height);
+    float gradNorm = sqrt(max(dot(hGrad, hGrad), 1e-24));
+    float cutTol = max(2.2 * pxWorld, 0.002 * sceneScale);
+    bool onCutPlane = (uMode == 2) && (abs(dot(hp, sliceN) - uSliceOffset) < cutTol) && (hPhi <= cutTol);
+
+    if (onCutPlane) {
+      baseCol = shadeSdfSliceV2(hp, hPhi, uEpsSdf, uDx, sliceU, sliceV, pxWorld, false, hIsFine, gradNorm);
+    } else {
+      vec3 n = v3Norm(hGrad);
+      float aoDists[4] = float[4](0.008 * sceneScale, 0.022 * sceneScale, 0.050 * sceneScale, 0.110 * sceneScale);
+      float aoWeights[4] = float[4](1.0, 0.72, 0.48, 0.28);
+      float aoSum = 0.0;
+      for (int k = 0; k < 4; k++) {
+        float dProbe = aoDists[k];
+        vec3 pProbe = hp + n * dProbe;
+        float phiRaw = evalTwoLevelPhi(pProbe, false);
+        float dEff = (uMode == 2) ? max(phiRaw, uSliceOffset - dot(pProbe, sliceN)) : phiRaw;
+        aoSum += aoWeights[k] * max(dProbe - dEff, 0.0) / dProbe;
+      }
+
+      float ts = max(0.008 * sceneScale, 2.0 * hFine);
+      float tMaxSh = 1.25 * sceneScale;
+      float nBias = max(0.003 * sceneScale, 1.2 * hFine);
+      float shMinStep = 0.0025 * sceneScale;
+      float shMaxStep = 0.065 * sceneScale;
+      float sh = 1.0;
+      float prevD = 1e10;
+      float lastShPhi = 0.0;
+
+      for (int k = 0; k < 40; k++) {
+        if (ts > tMaxSh || sh <= 0.21) break;
+        vec3 pSh = hp + n * nBias + lKey * ts;
+        bool useCoarseSh = uFineBandGuard > 0.0 && lastShPhi > uFineBandGuard;
+        float phiRaw = evalTwoLevelPhi(pSh, useCoarseSh);
+        float dEff = (uMode == 2) ? max(phiRaw, uSliceOffset - dot(pSh, sliceN)) : phiRaw;
+
+        bool useTri = prevD < 1e9 && dEff > 0.0 && dEff <= prevD;
+        float yTri = useTri ? (dEff * dEff) / max(2.0 * prevD, 1e-12) : 0.0;
+        float dPerp = useTri ? sqrt(max(dEff * dEff - yTri * yTri, 0.0)) : max(dEff, 0.0);
+        float tEff = max(ts - yTri, 1e-5 * sceneScale);
+        float penumbra = (dEff <= 0.0) ? 0.20 : clamp(7.5 * dPerp / tEff, 0.20, 1.0);
+        sh = min(sh, penumbra);
+        ts += clamp(dEff * 0.80, shMinStep, shMaxStep);
+        prevD = max(dEff, 1e-6 * sceneScale);
+        lastShPhi = phiRaw;
+      }
+
+      float ao = clamp(1.0 - 0.18 * aoSum, 0.28, 1.0);
+      // Evaluate hull paint & drafting lines in body coordinates so bootstripe moves with 6DOF pose
+      vec3 bodyPaintPt = uPivot + uRotT * (hp - uCg);
+      baseCol = shadeHullSurfaceV2(
+        bodyPaintPt, n, rd, lKey, lFill, lRim, ao, sh,
+        sceneScale, pxWorld, uMode, uShowLines != 0, uLineSpacing,
+        hIsFine, gradNorm, hBlockDist, hAdjVal, uAdjScale
+      );
+    }
+  }
+
+  // Mode 2: Translucent exterior cutaway SDF slice plane
+  if (uMode == 2) {
+    float margin = 0.015 * sceneScale;
+    float denom = dot(rd, sliceN);
+    if (abs(denom) > 1e-5) {
+      float tSl = (uSliceOffset - dot(ro, sliceN)) / denom;
+      vec3 sp = ro + rd * tSl;
+      float pxWorld = pixelWorldSize(max(tSl, 1e-3), uTanHalfFov, height);
+      float cutTol = max(2.2 * pxWorld, 0.002 * sceneScale);
+      bool inSliceBox = tSl > boxSpan.x && tSl < boxSpan.y
+        && (!hit || tSl < tHit - cutTol)
+        && all(greaterThanEqual(sp, uBoxMin + margin))
+        && all(lessThanEqual(sp, uBoxMax - margin));
+      if (inSliceBox) {
+        float phiSl = evalTwoLevelPhi(sp, false);
+        vec3 sc = shadeSdfSliceV2(sp, phiSl, uEpsSdf, uDx, sliceU, sliceV, pxWorld, false, true, 1.0);
+        float aSl = (phiSl <= 0.004 * sceneScale) ? 1.0 : ((phiSl <= uEpsSdf * 2.5) ? 0.82 : 0.48);
+        baseCol = mix(baseCol, sc, aSl);
+      }
+    }
+  } else if (uMode == 1) {
+    // Mode 1: Exact Amanatides-Woo 3D DDA cut-cell voxel shell
+    float dxDda = max(uDx, 1e-4);
+    vec2 clipSpan = clipRayHalfSpace(ro, rd, boxSpan.x, boxSpan.y, sliceN, uSliceOffset);
+    float tS = clipSpan.x;
+    float tE = hit ? min(tHit, clipSpan.y) : clipSpan.y;
+    if (tE >= tS) {
+      ivec3 stepI = ivec3(rd.x >= 0.0 ? 1 : -1, rd.y >= 0.0 ? 1 : -1, rd.z >= 0.0 ? 1 : -1);
+      vec3 safeRd = vec3(
+        abs(rd.x) > 1e-6 ? rd.x : 1e-6,
+        abs(rd.y) > 1e-6 ? rd.y : 1e-6,
+        abs(rd.z) > 1e-6 ? rd.z : 1e-6
+      );
+      vec3 invD = 1.0 / safeRd;
+      vec3 tDelta = vec3(
+        abs(rd.x) > 1e-6 ? dxDda * abs(invD.x) : 1e9,
+        abs(rd.y) > 1e-6 ? dxDda * abs(invD.y) : 1e9,
+        abs(rd.z) > 1e-6 ? dxDda * abs(invD.z) : 1e9
+      );
+      ivec3 ijk;
+      vec3 tMax;
+      ddaResetAt(ro, rd, tS, uBoxMin, dxDda, invD, ijk, tMax);
+      float tCurr = tS;
+      bool vFound = false;
+      float chiV = 0.0;
+      bool fromDda = false;
+      vec3 ddaN = vec3(0.0, 0.0, 1.0);
+
+      for (int iter = 0; iter < 256; iter++) {
+        if (tCurr > tE || any(lessThan(ijk, ivec3(0))) || any(greaterThan(ijk, ivec3(2000)))) {
+          break;
+        }
+        vec3 cCtr = uBoxMin + (vec3(ijk) + 0.5) * dxDda;
+        float phiC = evalTwoLevelPhi(cCtr, false);
+        float chiC = sdfSmoothstepChi(phiC, uEpsSdf);
+        bool onKept = dot(cCtr, sliceN) >= uSliceOffset - 0.5 * dxDda;
+        if (onKept && chiC > 0.06 && chiC < 0.94) {
+          vFound = true;
+          chiV = chiC;
+          break;
+        }
+        float tNext = min(tMax.x, min(tMax.y, tMax.z));
+        float tJump = tCurr + max(phiC - uEpsSdf - 1.15 * dxDda, 0.0) * 0.80;
+        if (phiC > uEpsSdf + 1.85 * dxDda && tJump > tNext + 0.5 * dxDda) {
+          ddaResetAt(ro, rd, tJump, uBoxMin, dxDda, invD, ijk, tMax);
+          tCurr = tJump;
+          fromDda = false;
+        } else {
+          bool isX = tMax.x <= tMax.y && tMax.x <= tMax.z;
+          bool isY = !isX && tMax.y <= tMax.z;
+          if (isX) {
+            ijk.x += stepI.x;
+            tCurr = tMax.x;
+            tMax.x += tDelta.x;
+            ddaN = vec3(-float(stepI.x), 0.0, 0.0);
+          } else if (isY) {
+            ijk.y += stepI.y;
+            tCurr = tMax.y;
+            tMax.y += tDelta.y;
+            ddaN = vec3(0.0, -float(stepI.y), 0.0);
+          } else {
+            ijk.z += stepI.z;
+            tCurr = tMax.z;
+            tMax.z += tDelta.z;
+            ddaN = vec3(0.0, 0.0, -float(stepI.z));
+          }
+          fromDda = true;
+        }
+      }
+
+      if (vFound) {
+        vec3 cOrgV = uBoxMin + vec3(ijk) * dxDda;
+        float tVox = fromDda ? tCurr : rayBoxHit(ro, rd, cOrgV, cOrgV + vec3(dxDda)).x;
+        if (!hit || tVox < tHit) {
+          vec3 vp = ro + rd * tVox;
+          vec3 nFace = fromDda ? ddaN : voxelBoxFaceNormal(vp, cOrgV, dxDda);
+          float pxWorld = pixelWorldSize(tVox, uTanHalfFov, height);
+          vec3 vCol = shadeVoxelCubeV2(vp, cOrgV, dxDda, nFace, lKey, lFill, chiV, pxWorld);
+          baseCol = mix(baseCol, vCol, 0.90);
+          tVis = tVox;
+          hasOb = true;
+        }
+      }
+    }
+  }
+
+  // --- Stage 4: Free-surface water (calm or time-stepped eta(x, y)) / studio floor ---
+  float waveMaxEff = max(uWaveMaxAmp * uWaveAmpScale, 0.005 * sceneScale);
+  float hWave = max(min(uWaveSpacing.x, uWaveSpacing.y), 0.005 * sceneScale);
+  float maxWaterT = max(150.0 * sceneScale, 400.0);
+  float tObj = hasOb ? tVis : 1e9;
+
+  bool hasSurf = false;
+  bool isWaterSurf = false;
+  float tSurf = 1e9;
+  vec3 nWave = vec3(0.0, 0.0, 1.0);
+
+  if (uShowWater != 0) {
+    isWaterSurf = true;
+    if (hasWaveField) {
+      vec2 slab = rayZSlabHit(ro, rd, -waveMaxEff, waveMaxEff);
+      float tS0 = slab.x;
+      float tS1 = min(min(slab.y, tObj), maxWaterT);
+      if (rd.z < -1e-5 && tS1 >= tS0) {
+        float tw = tS0;
+        float twPrev = tS0;
+        bool wFound = false;
+        for (int ws = 0; ws < 64; ws++) {
+          if (tw > tS1) {
+            vec3 pwEnd = ro + rd * tS1;
+            if (pwEnd.z - sampleWaveEta(pwEnd.x, pwEnd.y) <= 0.0) {
+              tw = tS1;
+              wFound = true;
+            }
+            break;
+          }
+          vec3 pw = ro + rd * tw;
+          float eta = sampleWaveEta(pw.x, pw.y);
+          float dz = pw.z - eta;
+          if (dz <= 0.0) {
+            wFound = true;
+            break;
+          }
+          float stepW = clamp(dz * 0.65 / max(-rd.z, 0.12), 0.35 * hWave, 2.5 * hWave);
+          twPrev = tw;
+          tw += stepW;
+        }
+        if (!wFound) {
+          float twCalm = -ro.z / rd.z;
+          if (twCalm >= tS0 && twCalm <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj) {
+            hasSurf = true;
+            tSurf = twCalm;
+            nWave = vec3(0.0, 0.0, 1.0);
+          }
+        } else {
+          float tLo = twPrev;
+          float tHi = tw;
+          for (int b = 0; b < 4; b++) {
+            float tMid = 0.5 * (tLo + tHi);
+            vec3 pm = ro + rd * tMid;
+            if (pm.z - sampleWaveEta(pm.x, pm.y) > 0.0) {
+              tLo = tMid;
+            } else {
+              tHi = tMid;
+            }
+          }
+          float tExact = 0.5 * (tLo + tHi);
+          if (tExact < tObj) {
+            vec3 wp0 = ro + rd * tExact;
+            hasSurf = true;
+            tSurf = tExact;
+            nWave = sampleWaveNormalC1(wp0.x, wp0.y);
+          }
+        }
+      }
+    } else if (rd.z < -1e-5) {
+      float tw = -ro.z / rd.z;
+      if (tw > 0.0 && tw < maxWaterT && tw < tObj) {
+        hasSurf = true;
+        tSurf = tw;
+        nWave = vec3(0.0, 0.0, 1.0);
+      }
+    }
+  } else if (uShowFloor != 0 && rd.z < -1e-5) {
+    float tFloor = (uFloorZ - ro.z) / rd.z;
+    if (tFloor > 0.0 && tFloor < maxWaterT && tFloor < tObj) {
+      hasSurf = true;
+      isWaterSurf = false;
+      tSurf = tFloor;
+    }
+  }
+
+  vec3 finalLin = baseCol;
+  if (hasSurf) {
+    vec3 sp = ro + rd * tSurf;
+    float phiSurf = evalCoarsePhiWorld(sp);
+    float pxWorld = pixelWorldSize(tSurf, uTanHalfFov, height);
+    if (isWaterSurf) {
+      // Fast 36-step coarse-only planar hull reflection on wavy water surface
+      vec3 rdRefl = v3Norm(rd - nWave * (2.0 * dot(rd, nWave)));
+      vec3 roRefl = sp + vec3(0.0, 0.0, 0.002 * sceneScale);
+      vec2 rSpan = rayBoxHit(roRefl, rdRefl, uBoxMin, uBoxMax);
+      bool hasRefl = false;
+      vec3 reflCol = vec3(0.0);
+      float reflFade = 0.0;
+      if (rdRefl.z > -0.15 && rSpan.y >= rSpan.x) {
+        float tr = rSpan.x;
+        for (int rs = 0; rs < 36; rs++) {
+          if (tr > rSpan.y) break;
+          vec3 rp = roRefl + rdRefl * tr;
+          float phiR = evalCoarsePhiWorld(rp);
+          if (phiR < 0.0025 * sceneScale) {
+            vec3 gR = evalCoarseGradWorld(rp);
+            vec3 bRawR = uPivot + uRotT * (rp - uCg);
+            reflCol = shadeHullReflected(bRawR, gR, lKey, sceneScale);
+            reflFade = exp(-0.45 * tr / sceneScale);
+            hasRefl = true;
+            break;
+          }
+          tr += max(phiR * 0.80, 0.002 * sceneScale);
+        }
+      }
+      finalLin = shadeWaterSurface(
+        baseCol, ro, rd, sp, nWave, lSun, tSurf, tObj, hasOb,
+        phiSurf, reflCol, hasRefl, reflFade, sceneScale, pxWorld,
+        hasWaveField, waveMaxEff, uShowLines != 0
+      );
+    } else {
+      finalLin = shadeStudioFloor(baseCol, sp, rd, tSurf, phiSurf, sceneScale, pxWorld);
+    }
+  }
+  return finalLin;
+}
+
+void main() {
+  vec3 lin;
+  if (uSsaa >= 2) {
+    lin = 0.25 * (
+      renderRayLinear(gl_FragCoord.xy, vec2(0.25, 0.25)) +
+      renderRayLinear(gl_FragCoord.xy, vec2(0.75, 0.25)) +
+      renderRayLinear(gl_FragCoord.xy, vec2(0.25, 0.75)) +
+      renderRayLinear(gl_FragCoord.xy, vec2(0.75, 0.75))
+    );
+  } else {
+    lin = renderRayLinear(gl_FragCoord.xy, vec2(0.5, 0.5));
+  }
+  fragColor = vec4(linearToDisplay(lin), 1.0);
+}
+`;

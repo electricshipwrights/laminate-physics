@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    280,
+    120,
+    128
+  ],
+  "origin": [
+    -0.4050357786938548,
+    0.0,
+    -0.8604337682947516
+  ],
+  "spacing": [
+    0.011,
+    0.011,
+    0.011
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    35,
+    15,
+    16
+  ],
+  "activeBlocks": 117,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.0385,
+  "coarse": {
+    "dims": [
+      140,
+      60,
+      64
+    ],
+    "origin": [
+      -0.4050357786938548,
+      0.0,
+      -0.8604337682947516
+    ],
+    "spacing": [
+      0.022079136690647483,
+      0.0221864406779661,
+      0.022174603174603173
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "hydrofoil_tfoil_grad_opt",
+    "L_m": 2.328,
+    "B_m": 1.8,
+    "T_m": 0.511,
+    "note": "3-surface @grad-optimized T-foil craft: swept main foil, aft stabilizer & surface-piercing strut (validation/cad/hydrofoil_tfoil_grad_opt.stl)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "tfoil_grad_opt.blocks.bin.gz",
+    "pool": "tfoil_grad_opt.pool.bin.gz",
+    "coarse": "tfoil_grad_opt.coarse.bin.gz"
+  }
+}

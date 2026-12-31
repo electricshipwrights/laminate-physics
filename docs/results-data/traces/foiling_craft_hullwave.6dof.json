@@ -1,0 +1,53 @@
+{
+  "format": "laminate_6dof_trace_v1",
+  "name": "Foiling Hull + Stern Hydrofoil \u2014 HullWave M6 WLS (Fn = 0.34)",
+  "brick": "../bricks/foiling_craft.json",
+  "pivot": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "demihullOffset": 0.0,
+  "waveGrid": {
+    "nx": 43,
+    "ny": 26,
+    "origin": [
+      -2.7280083827018733,
+      -1.32705
+    ],
+    "spacing": [
+      0.1309833333333333,
+      0.10616400000000001
+    ],
+    "symY": false,
+    "maxAbsEta": 0.015443289,
+    "wavesBin": "foiling_craft_hullwave.waves.bin.gz"
+  },
+  "frames": [
+    {
+      "step": 0,
+      "t_s": 0.0,
+      "z_ref": 0.0,
+      "cg": [
+        0.0,
+        0.0,
+        -0.004578177210538606
+      ],
+      "pivot": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quat": [
+        0.9999989720430369,
+        0.0,
+        -0.0014338454831708237,
+        0.0
+      ],
+      "demihullOffset": 0.0,
+      "fx_n": 3.4593813363210693,
+      "fz_n": 196.61007690429688,
+      "my_nm": 0.00617605447769165
+    }
+  ]
+}

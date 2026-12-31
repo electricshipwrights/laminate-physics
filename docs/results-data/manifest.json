@@ -1,0 +1,465 @@
+{
+  "version": 1,
+  "generatedBy": "scripts/build_docs_results_gallery.py",
+  "backend": "Apple Metal (M4 Max) via lamx",
+  "bricks": {
+    "wigley_kajitani": {
+      "name": "wigley_kajitani",
+      "url": "results-data/bricks/wigley_kajitani.json",
+      "bytes_gz": 468004,
+      "dims": [
+        218,
+        16,
+        36
+      ],
+      "spacing_mm": 12.0,
+      "active_blocks": 257
+    },
+    "wigley_catamaran": {
+      "name": "wigley_catamaran",
+      "url": "results-data/bricks/wigley_catamaran.json",
+      "bytes_gz": 628551,
+      "dims": [
+        250,
+        18,
+        40
+      ],
+      "spacing_mm": 7.5,
+      "active_blocks": 371
+    },
+    "foiling_craft": {
+      "name": "foiling_craft",
+      "url": "results-data/bricks/foiling_craft.json",
+      "bytes_gz": 1045591,
+      "dims": [
+        272,
+        48,
+        88
+      ],
+      "spacing_mm": 10.0,
+      "active_blocks": 228
+    },
+    "tfoil_grad_opt": {
+      "name": "tfoil_grad_opt",
+      "url": "results-data/bricks/tfoil_grad_opt.json",
+      "bytes_gz": 2301069,
+      "dims": [
+        280,
+        120,
+        128
+      ],
+      "spacing_mm": 11.0,
+      "active_blocks": 117
+    }
+  },
+  "cases": [
+    {
+      "id": "wigley-hullwave",
+      "title": "Wigley Monohull Kelvin Wake",
+      "shortTitle": "Wigley Kelvin Wake",
+      "category": "hullwave",
+      "categoryLabel": "HullWave",
+      "solver": "lamx hullwave steady",
+      "kind": "steady",
+      "brickId": "wigley_kajitani",
+      "brickUrl": "results-data/bricks/wigley_kajitani.json",
+      "traceUrl": "results-data/traces/wigley_hullwave.6dof.json",
+      "bytesGz": 5237,
+      "defaultCamera": {
+        "azimuthDeg": -132,
+        "elevationDeg": 24,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage and trim on the ITTC Kajitani Wigley monohull (L = 2.5 m, Fn = 0.36). Compare directly with the two-phase VOF towing-tank case at the same speed.",
+      "reproCommand": "lamx hullwave steady validation/bricks/wigley_kajitani.json --speed 1.73 --free-2dof --cells-per-len 28 --nz 8 --yaw180 --wave-out wigley_hw",
+      "metrics": [
+        {
+          "label": "Speed / Fn",
+          "value": "1.73 m/s (Fn 0.361)"
+        },
+        {
+          "label": "Wave drag Rw",
+          "value": "1.65 N"
+        },
+        {
+          "label": "2-DOF squat / trim",
+          "value": "-6.5 mm / +0.22\u00b0"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-17.2 to +26.0 mm"
+        },
+        {
+          "label": "Convergence",
+          "value": "9 iters (RMS 1.2e-05 m)"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Wigley monohull (L = 2.50 m)",
+        "regime": "U = 1.73 m/s, Fn = 0.36, 2-DOF",
+        "keyResult": "Rw = 1.65 N, squat -6.5 mm",
+        "grid": "49\u00d726\u00d78 \u03c3-grid"
+      }
+    },
+    {
+      "id": "catamaran-hullwave",
+      "title": "Wigley Catamaran Tunnel Interference",
+      "shortTitle": "Catamaran Tunnel Wake",
+      "category": "hullwave",
+      "categoryLabel": "HullWave",
+      "solver": "lamx hullwave steady",
+      "kind": "steady",
+      "brickId": "wigley_catamaran",
+      "brickUrl": "results-data/bricks/wigley_catamaran.json",
+      "traceUrl": "results-data/traces/catamaran_hullwave.6dof.json",
+      "bytesGz": 6266,
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 27,
+        "distanceScale": 1.75,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Twin Wigley demihulls (Insel & Molland C2, L = 1.8 m, spacing S/L = 0.30, demihull offset 0.27 m) at Fn = 0.43. Constructive wave interference builds a steep 88 mm peak-to-trough crest inside the tunnel.",
+      "reproCommand": "lamx hullwave steady validation/bricks/wigley_catamaran.json --speed 1.80 --demihull-offset 0.27 --free-2dof --cells-per-len 24 --nz 8 --yaw180 --wave-out cat_hw",
+      "metrics": [
+        {
+          "label": "Speed / Fn",
+          "value": "1.80 m/s (Fn 0.431)"
+        },
+        {
+          "label": "Spacing S/L",
+          "value": "0.30 (s/2 = 0.27 m)"
+        },
+        {
+          "label": "Wave drag Rw",
+          "value": "4.92 N"
+        },
+        {
+          "label": "2-DOF squat / trim",
+          "value": "-12.3 mm / +1.13\u00b0"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-36.5 to +51.4 mm"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Wigley catamaran (L = 1.80 m, S/L = 0.30)",
+        "regime": "U = 1.80 m/s, Fn = 0.43, 2-DOF",
+        "keyResult": "Rw = 4.92 N, \u03b7 up to +51.4 mm",
+        "grid": "43\u00d736\u00d78 \u03c3-grid"
+      }
+    },
+    {
+      "id": "tfoil-interfoam",
+      "title": "3-Surface @grad T-Foil Craft (Two-Phase VOF CFD)",
+      "shortTitle": "3-Surface T-Foil CFD",
+      "category": "foils",
+      "categoryLabel": "Hydrofoils + CFD",
+      "solver": "lamx interfoam tank",
+      "kind": "transient",
+      "brickId": "tfoil_grad_opt",
+      "brickUrl": "results-data/bricks/tfoil_grad_opt.json",
+      "traceUrl": "results-data/traces/tfoil_interfoam.6dof.json",
+      "bytesGz": 1346178,
+      "defaultCamera": {
+        "azimuthDeg": -132,
+        "elevationDeg": 16,
+        "distanceScale": 1.45,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.5,
+      "defaultPlotSeries": "forces",
+      "summary": "Time-stepped 3D two-phase viscous CFD (sharp GCIBM + k-\u03c9 SST + MYC-PLIC) on the 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing vertical strut) at U = 6.0 m/s. Orbit underwater or click Under Keel to inspect the submerged foils through the Beer-Lambert ocean refraction.",
+      "reproCommand": "lamx interfoam tank --brick tfoil_grad_opt.json --stretched --turbulence sst --speed 6.0 --dx 0.065 --steps 120 --frame-every 4 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Speed / grid",
+          "value": "6.00 m/s \u00b7 133\u00d796\u00d761 stretched"
+        },
+        {
+          "label": "Dynamic lift",
+          "value": "+0.7 N (Fz = 89.6 N)"
+        },
+        {
+          "label": "Total drag Fx",
+          "value": "120.1 N"
+        },
+        {
+          "label": "Courant / vol drift",
+          "value": "Co 0.29 \u00b7 0.0018%"
+        },
+        {
+          "label": "Frames / duration",
+          "value": "30 frames \u00b7 0.31 s"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3-surface T-foil craft (span 1.80 m)",
+        "regime": "U = 6.0 m/s, k-\u03c9 SST + MYC-PLIC",
+        "keyResult": "+0.7 N dynamic lift, Fx = 120.1 N",
+        "grid": "133\u00d796\u00d761 stretched (30f)"
+      }
+    },
+    {
+      "id": "foiling-craft-hullwave",
+      "title": "B-Spline Foiling Hull + Stern Hydrofoil (HullWave M6 WLS)",
+      "shortTitle": "Foiling Craft HullWave",
+      "category": "foils",
+      "categoryLabel": "Hydrofoils + HullWave",
+      "solver": "lamx hullwave steady",
+      "kind": "steady",
+      "brickId": "foiling_craft",
+      "brickUrl": "results-data/bricks/foiling_craft.json",
+      "traceUrl": "results-data/traces/foiling_craft_hullwave.6dof.json",
+      "bytesGz": 4854,
+      "defaultCamera": {
+        "azimuthDeg": -52,
+        "elevationDeg": 16,
+        "distanceScale": 1.5,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.5,
+      "defaultPlotSeries": "forces",
+      "summary": "4-solid @grad co-designed variational B-spline hull with stern hydrofoil vane (L = 2.07 m, Fn = 0.34). HullWave solves waterline-clipped harmonic WLS across all 11,148 wetted CAD triangles with free 2-DOF sinkage and trim; the 10 mm display SDF resolves the fair B-spline hull.",
+      "reproCommand": "lamx hullwave steady foiling_craft.json --mesh foiling_craft.stl --speed 1.45 --free-2dof --cells-per-len 24 --nz 8 --yaw180 --wave-out fc_hw",
+      "metrics": [
+        {
+          "label": "Speed / Fn",
+          "value": "1.45 m/s (Fn 0.336)"
+        },
+        {
+          "label": "Drag (Rw / Rt)",
+          "value": "1.10 N / 3.46 N"
+        },
+        {
+          "label": "M6 WLS triangles",
+          "value": "11,148 wetted tris"
+        },
+        {
+          "label": "2-DOF squat / trim",
+          "value": "-4.6 mm / -0.16\u00b0"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-12.7 to +15.4 mm"
+        }
+      ],
+      "tableRow": {
+        "geometry": "B-spline hull + stern hydrofoil (L = 2.07 m)",
+        "regime": "U = 1.45 m/s, Fn = 0.34, M6 WLS",
+        "keyResult": "Rw = 1.10 N, Rt = 3.46 N",
+        "grid": "43\u00d726\u00d78 \u03c3-grid + WLS"
+      }
+    },
+    {
+      "id": "tfoil-seakeeping-waves",
+      "title": "3-Surface @grad T-Foil Craft in Head Waves (VOF CFD)",
+      "shortTitle": "T-Foil in Head Waves",
+      "category": "foils",
+      "categoryLabel": "Hydrofoils + CFD",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "tfoil_grad_opt",
+      "brickUrl": "results-data/bricks/tfoil_grad_opt.json",
+      "traceUrl": "results-data/traces/tfoil_seakeeping_waves.6dof.json",
+      "bytesGz": 875616,
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 18,
+        "distanceScale": 1.5,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "The same 3-surface @grad-optimized T-foil craft (1.80 m swept main foil, aft stabilizer, and surface-piercing strut) advancing at U = 3.5 m/s through 35 mm Stokes head waves (\u03bb = 3.2 m) on a stretched k-\u03c9 SST + MYC-PLIC GPU wave basin. Switch to Under Keel or Cutaway to inspect the submerged foil sections beneath the passing wave crests.",
+      "reproCommand": "lamx seakeeping tank --brick tfoil_grad_opt.json --stretched --speed 3.5 --wave-amp 0.035 --wave-len 3.2 --nx 64 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Speed / waves",
+          "value": "3.50 m/s \u00b7 A = 35 mm, \u03bb = 3.20 m head seas"
+        },
+        {
+          "label": "Mean Fx / Fz",
+          "value": "24.0 N / 23.1 N"
+        },
+        {
+          "label": "Mean pitch My",
+          "value": "-12.2 N\u00b7m"
+        },
+        {
+          "label": "Mass err / max Co",
+          "value": "0.270% \u00b7 Co 0.13"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-85.6 to +35.1 mm"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3-surface T-foil craft (span 1.80 m)",
+        "regime": "U = 3.5 m/s, A = 35 mm, \u03bb = 3.2 m head seas",
+        "keyResult": "Mean Fx = 24.0 N, Fz = 23.1 N",
+        "grid": "64\u00d732\u00d724 stretched (40f)"
+      }
+    },
+    {
+      "id": "wigley-vof-towing",
+      "title": "Wigley Monohull Viscous Towing Tank (Two-Phase VOF)",
+      "shortTitle": "Wigley VOF Towing",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "wigley_kajitani",
+      "brickUrl": "results-data/bricks/wigley_kajitani.json",
+      "traceUrl": "results-data/traces/wigley_vof_towing.6dof.json",
+      "bytesGz": 838101,
+      "defaultCamera": {
+        "azimuthDeg": -132,
+        "elevationDeg": 24,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Time-stepped 3D stretched two-phase k-\u03c9 SST + MYC-PLIC viscous towing tank on the Wigley monohull at U = 1.73 m/s (Fn = 0.36) with free 2-DOF sinkage and trim \u2014 the direct viscous CFD counterpart to the HullWave steady case.",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 32 --nz 24 --steps 200 --frame-every 5 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Speed / grid",
+          "value": "1.73 m/s (Fn 0.36) \u00b7 72\u00d732\u00d724 stretched"
+        },
+        {
+          "label": "Mean drag Fx",
+          "value": "10.11 N"
+        },
+        {
+          "label": "2-DOF squat / pitch",
+          "value": "-9.3 mm / +1.05\u00b0"
+        },
+        {
+          "label": "Mass err / max Co",
+          "value": "0.0073% \u00b7 Co 0.18"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-24.0 to +33.9 mm"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Wigley monohull (L = 2.50 m)",
+        "regime": "U = 1.73 m/s, calm water, 2-DOF VOF",
+        "keyResult": "Mean Fx = 10.11 N, squat -9.3 mm",
+        "grid": "72\u00d732\u00d724 stretched (40f)"
+      }
+    },
+    {
+      "id": "wigley-seakeeping-regular",
+      "title": "Wigley 2-DOF Seakeeping in Regular Head Waves",
+      "shortTitle": "2-DOF Head Waves",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "wigley_kajitani",
+      "brickUrl": "results-data/bricks/wigley_kajitani.json",
+      "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
+      "bytesGz": 581811,
+      "defaultCamera": {
+        "azimuthDeg": -125,
+        "elevationDeg": 18,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "Coupled 2-DOF free heave and pitch in monochromatic Stokes head waves (A = 4.5 cm, \u03bb = 2.8 m, U = 1.1 m/s) over 2.40 s on a stretched k-\u03c9 SST + MYC-PLIC GPU wave basin. Scrub or click the telemetry plot to jump to peak pitch or bow immersion.",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --wave-amp 0.045 --wave-len 2.8 --nx 64 --ny 28 --nz 24 --steps 480 --frame-every 12 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Incident waves",
+          "value": "A = 45 mm, \u03bb = 2.80 m (head seas, U = 1.1 m/s)"
+        },
+        {
+          "label": "Heave range",
+          "value": "-45.4 to +26.5 mm"
+        },
+        {
+          "label": "Pitch range",
+          "value": "-4.86\u00b0 to +2.57\u00b0"
+        },
+        {
+          "label": "Mean Fx / Fz",
+          "value": "5.63 N / 429.5 N"
+        },
+        {
+          "label": "Mass err / max Co",
+          "value": "0.083% \u00b7 Co 0.13"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Wigley monohull (L = 2.50 m)",
+        "regime": "U = 1.10 m/s, A = 45 mm, \u03bb = 2.8 m, 2-DOF",
+        "keyResult": "Heave -45..+27 mm, pitch -4.9..+2.6\u00b0",
+        "grid": "64\u00d728\u00d724 stretched (40f)"
+      }
+    },
+    {
+      "id": "wigley-seakeeping-jonswap",
+      "title": "Wigley 2-DOF Seakeeping in 3D Directional JONSWAP Sea",
+      "shortTitle": "3D JONSWAP Sea",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "wigley_kajitani",
+      "brickUrl": "results-data/bricks/wigley_kajitani.json",
+      "traceUrl": "results-data/traces/wigley_seakeeping_jonswap.6dof.json",
+      "bytesGz": 603307,
+      "defaultCamera": {
+        "azimuthDeg": -135,
+        "elevationDeg": 24,
+        "distanceScale": 1.7,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "24-component short-crested 3D directional JONSWAP sea (Hs = 9 cm, Tp = 1.4 s, \u00b120\u00b0 directional spreading) driving free 2-DOF heave and pitch on the stretched VOF GPU wave basin.",
+      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.1 --hs 0.09 --tp 1.4 --spread-deg 20 --nx 64 --ny 28 --nz 24 --steps 320 --frame-every 8 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Sea state",
+          "value": "JONSWAP Hs = 90 mm, Tp = 1.4 s, \u00b120\u00b0 spread"
+        },
+        {
+          "label": "Heave range",
+          "value": "-23.6 to +4.6 mm"
+        },
+        {
+          "label": "Pitch range",
+          "value": "-2.18\u00b0 to +0.62\u00b0"
+        },
+        {
+          "label": "Mean Fx / Fz",
+          "value": "3.49 N / 421.7 N"
+        },
+        {
+          "label": "Mass err / max Co",
+          "value": "0.092% \u00b7 Co 0.11"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Wigley monohull (L = 2.50 m)",
+        "regime": "JONSWAP Hs = 90 mm, \u00b120\u00b0 spread, 2-DOF",
+        "keyResult": "Heave -24..+5 mm, pitch -2.2..+0.6\u00b0",
+        "grid": "64\u00d728\u00d724 stretched (40f)"
+      }
+    }
+  ]
+}

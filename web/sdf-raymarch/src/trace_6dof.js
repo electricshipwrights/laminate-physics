@@ -8,7 +8,7 @@
 //   3. Standalone steady `WaveFieldArtifact` (`.wave.json` + `.wave.bin`).
 //   4. Built-in coupled 6DOF seakeeping scenarios for instant zero-setup browser testing.
 
-import { computeLocalBrickBounds } from './sdf_brick.js';
+import { computeLocalBrickBounds, fetchArrayBufferMaybeGzip } from './sdf_brick.js';
 
 const DEG2RAD = Math.PI / 180.0;
 const RAD2DEG = 180.0 / Math.PI;
@@ -227,16 +227,14 @@ function resolveRelative(baseDir, rel) {
 }
 
 /**
- * Loads a standalone WaveFieldArtifact from `.wave.json` + `.wave.bin`.
+ * Loads a standalone WaveFieldArtifact from `.wave.json` + `.wave.bin` (or `.wave.bin.gz`).
  */
 export async function loadWaveFieldFromUrl(waveJsonUrl) {
   const res = await fetch(waveJsonUrl);
   if (!res.ok) throw new Error(`Failed fetching wave metadata ${waveJsonUrl}: ${res.status}`);
   const meta = await res.json();
   const binUrl = resolveRelative(dirOf(waveJsonUrl), meta.eta_file);
-  const binRes = await fetch(binUrl);
-  if (!binRes.ok) throw new Error(`Failed fetching wave binary ${binUrl}: ${binRes.status}`);
-  const buf = await binRes.arrayBuffer();
+  const buf = await fetchArrayBufferMaybeGzip(binUrl, 'wave binary');
   return parseWaveField(meta, buf, waveJsonUrl);
 }
 
@@ -255,9 +253,8 @@ export async function loadTraceFromUrl(url) {
   // Case A: Single standalone WaveFieldArtifact
   if (json.format === 'laminate_wave_field_v1') {
     const binUrl = resolveRelative(baseDir, json.eta_file);
-    const binRes = await fetch(binUrl);
-    if (!binRes.ok) throw new Error(`Failed fetching wave binary ${binUrl}: ${binRes.status}`);
-    const wf = parseWaveField(json, await binRes.arrayBuffer(), url);
+    const buf = await fetchArrayBufferMaybeGzip(binUrl, 'wave binary');
+    const wf = parseWaveField(json, buf, url);
     return {
       name: wf.name,
       brickUrl: null,
@@ -280,13 +277,11 @@ export async function loadTraceFromUrl(url) {
   const frames = json.frames.map((f, i) => normalizeFramePose(f, i, defaultPivot, defaultDemi));
   let globalMaxAbsEta = Number(json.waveGrid?.maxAbsEta ?? json.wave_max_amp_ref ?? 0) || 0;
 
-  // Packed contiguous wavesBin (fast single HTTP fetch)
+  // Packed contiguous wavesBin (fast single HTTP fetch, raw or .gz)
   if (json.waveGrid && json.waveGrid.wavesBin) {
     const wg = json.waveGrid;
     const binUrl = resolveRelative(baseDir, wg.wavesBin);
-    const binRes = await fetch(binUrl);
-    if (!binRes.ok) throw new Error(`Failed fetching packed wavesBin ${binUrl}: ${binRes.status}`);
-    const allFloats = new Float32Array(await binRes.arrayBuffer());
+    const allFloats = new Float32Array(await fetchArrayBufferMaybeGzip(binUrl, 'packed wavesBin'));
     const nx = Number(wg.nx);
     const ny = Number(wg.ny);
     const stride = nx * ny;

@@ -15,6 +15,7 @@
       <a href="index.html" class="active" aria-current="page">Overview</a>
       <a href="lamx.html">CLI &amp; Workflows</a>
       <a href="solvers.html">Capabilities</a>
+      <a href="results.html">Results</a>
       <a href="validation.html">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
       <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
@@ -270,8 +271,8 @@ out = "mf_hull_waves.png"</code></pre>
         <p>Headless 3D SDF + free-surface raymarching (<code>render sdf</code>), 2D CFD slices (<code>render slice</code>), wave heatmaps (<code>render wave</code>), Surface Nets <code>.stl</code> export, ParaView <code>.vtr</code> export, and offline PNG / APNG / storyboard / MP4 rendering.</p>
       </div>
       <div class="card">
-        <h3><code>lamx serve</code> (browser)</h3>
-        <p>A small HTTP + SSE server built into <code>lamx</code> for inspecting runs remotely over SSH or Tailscale (<code>--tailscale</code>). Shows live frames, optimization curves, and saved sequences without installing anything else.</p>
+        <h3><code>lamx serve</code> &amp; WebGL2 gallery</h3>
+        <p>A small HTTP + SSE server built into <code>lamx</code> for inspecting runs remotely over SSH or Tailscale (<code>--tailscale</code>), plus an interactive <a href="results.html">static WebGL2 results page</a> of HullWave, hydrofoil, and two-phase VOF CFD runs directly in the browser.</p>
       </div>
       <div class="card">
         <h3><code>lamx view</code> (macOS window)</h3>
@@ -321,9 +322,9 @@ out = "mf_hull_waves.png"</code></pre>
         <span class="go">Read V&amp;V report &rarr;</span>
       </a>
       <div class="card">
-        <h3>Architecture &amp; SDF</h3>
-        <p>Shared <code>stdlib</code> layers, the HullWave&rarr;VOF warm-start bridge, and the two-level signed-distance brick format.</p>
-        <p style="margin-top: auto; padding-top: 10px; font-size: 13.5px; font-weight: 600;"><a href="hydro-architecture.html">Architecture &rarr;</a> &nbsp;&middot;&nbsp; <a href="sdf-brick.html">SDF bricks &rarr;</a></p>
+        <h3>Results, Architecture &amp; SDF</h3>
+        <p>Interactive WebGL2 HullWave, hydrofoil &amp; CFD results, shared <code>stdlib</code> layers, and the two-level signed-distance brick format.</p>
+        <p style="margin-top: auto; padding-top: 10px; font-size: 13.5px; font-weight: 600;"><a href="results.html">3D Results &rarr;</a> &nbsp;&middot;&nbsp; <a href="hydro-architecture.html">Architecture &rarr;</a> &nbsp;&middot;&nbsp; <a href="sdf-brick.html">SDF bricks &rarr;</a></p>
       </div>
     </div>
   </div>
@@ -334,7 +335,7 @@ out = "mf_hull_waves.png"</code></pre>
 <footer class="site-foot">
   <div class="wrap">
     <span>Laminate Physics &middot; Built on <a href="https://electricshipwrights.github.io/laminate/">Laminate</a> &amp; <a href="https://electricshipwrights.github.io/laminate/studio.html">Lam Studio</a></span>
-    <span><a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
+    <span><a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="results.html">Results</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
   </div>
 </footer>
 

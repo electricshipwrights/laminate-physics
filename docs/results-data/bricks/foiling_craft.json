@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    272,
+    48,
+    88
+  ],
+  "origin": [
+    -1.3098916172981263,
+    0.0,
+    -0.4219690769910812
+  ],
+  "spacing": [
+    0.01,
+    0.01,
+    0.01
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    34,
+    6,
+    11
+  ],
+  "activeBlocks": 228,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.035,
+  "coarse": {
+    "dims": [
+      136,
+      24,
+      44
+    ],
+    "origin": [
+      -1.3098916172981263,
+      0.0,
+      -0.4219690769910812
+    ],
+    "spacing": [
+      0.020074074074074074,
+      0.020434782608695655,
+      0.020232558139534885
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "foiling_craft_vbs_opt",
+    "L_m": 2.066,
+    "B_m": 0.3,
+    "T_m": 0.112,
+    "note": "4-solid variational B-spline hull + submerged stern hydrofoil + canted V-struts (validation/cad/foiling_craft_vbs_opt.stl)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "foiling_craft.blocks.bin.gz",
+    "pool": "foiling_craft.pool.bin.gz",
+    "coarse": "foiling_craft.coarse.bin.gz"
+  }
+}

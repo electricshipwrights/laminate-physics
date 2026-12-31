@@ -1,0 +1,894 @@
+// Static WebGL2 HullWave, Hydrofoil & CFD results gallery controller for docs/results.html.
+// Loads precomputed gzipped Format-v2 SDF bricks and 6DOF/wave traces from `results-data/manifest.json`
+// and renders them live on the browser GPU via WebGLSdfRaymarcher (zero server required).
+
+import {
+  computeLocalBrickBounds,
+  loadBrickFromUrl,
+} from './sdf_brick.js';
+import { WebGLSdfRaymarcher } from './raymarch_gl.js';
+import {
+  loadTraceFromUrl,
+  sampleTraceAtTime,
+  traceDuration,
+} from './trace_6dof.js';
+
+const $ = (id) => document.getElementById(id);
+
+const brickCache = new Map();
+const traceCache = new Map();
+
+const state = {
+  manifest: null,
+  activeFilter: 'all',
+  activeCase: null,
+  brick: null,
+  trace: null,
+  loadReqId: 0,
+  // Playback
+  playing: true,
+  simTime: 0.0,
+  speed: 1.0,
+  interpolate: true,
+  // Camera
+  azimuthDeg: -132.0,
+  elevationDeg: 24.0,
+  distanceScale: 1.65,
+  panOffset: [0, 0, 0],
+  cameraMode: 'rest',
+  // Render options
+  mode: 'shaded',
+  quality: 'auto',
+  showWater: true,
+  showLines: false,
+  showFloor: false,
+  waveAmpScale: 1.0,
+  demihullOffset: 0.0,
+  sliceAxis: 'y',
+  sliceOffset: 0.0,
+  dxCutcell: 0.04,
+  // Plot
+  plotSeries: 'forces',
+  // Interaction & render loop
+  dragging: false,
+  dragMode: 'orbit',
+  lastPtr: [0, 0],
+  needsRender: true,
+  settleTimer: null,
+  settled: false,
+  lastFrameMs: 0,
+  fpsEma: 0,
+};
+
+let raymarcher = null;
+
+function fmtKB(bytes) {
+  if (!Number.isFinite(bytes)) return '—';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function showError(msg) {
+  const el = $('errorBanner');
+  if (!el) return;
+  if (!msg) {
+    el.hidden = true;
+    el.textContent = '';
+  } else {
+    el.textContent = msg;
+    el.hidden = false;
+  }
+}
+
+function setLoading(loading, text = 'Loading SDF brick & wave field…') {
+  const el = $('loadingOverlay');
+  if (!el) return;
+  el.hidden = !loading;
+  const label = $('loadingLabel');
+  if (label && text) label.textContent = text;
+}
+
+function requestRender(markSettled = false) {
+  state.needsRender = true;
+  if (!markSettled) {
+    state.settled = false;
+    if (state.settleTimer) clearTimeout(state.settleTimer);
+    const isSteady = !state.trace || state.trace.frames.length <= 1;
+    if ((!state.playing || isSteady) && state.quality === 'auto') {
+      state.settleTimer = setTimeout(() => {
+        state.settled = true;
+        state.needsRender = true;
+      }, 150);
+    }
+  }
+}
+
+function updateSliceControlsFromBrick() {
+  if (!state.brick) return;
+  const m = state.brick.meta;
+  const { localMin, localMax } = computeLocalBrickBounds(m, state.demihullOffset);
+  const hullScale = Math.max(
+    localMax[0] - localMin[0],
+    localMax[1] - localMin[1],
+    localMax[2] - localMin[2],
+    0.5,
+  );
+  const axIdx = state.sliceAxis === 'x' ? 0 : state.sliceAxis === 'y' ? 1 : 2;
+  const sl = $('sliceOffSlider');
+  sl.min = localMin[axIdx].toFixed(3);
+  sl.max = localMax[axIdx].toFixed(3);
+  sl.step = ((localMax[axIdx] - localMin[axIdx]) / 200).toFixed(4);
+  state.sliceOffset = 0.5 * (localMin[axIdx] + localMax[axIdx]);
+  sl.value = String(state.sliceOffset);
+  $('sliceOffVal').textContent = `${state.sliceOffset.toFixed(2)} m`;
+
+  const hRef = Math.min(m.spacing[0], m.spacing[1], m.spacing[2]);
+  const dxMin = Math.max(hRef, 0.004 * hullScale);
+  const dxMax = Math.max(0.06 * hullScale, dxMin * 4);
+  state.dxCutcell = Math.max(dxMin, Math.min(dxMax, 0.018 * hullScale));
+  const dxEl = $('dxSlider');
+  dxEl.min = dxMin.toFixed(4);
+  dxEl.max = dxMax.toFixed(4);
+  dxEl.step = ((dxMax - dxMin) / 100).toFixed(4);
+  dxEl.value = String(state.dxCutcell);
+  $('dxVal').textContent = `${(state.dxCutcell * 1000).toFixed(0)} mm`;
+}
+
+function computeRenderResolution() {
+  const stage = $('canvasStage');
+  const rect = stage.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let scale = dpr;
+  let ssaa = 1;
+  const isSteady = !state.trace || state.trace.frames.length <= 1;
+
+  if (state.quality === '0.65') {
+    scale = 0.65 * dpr;
+  } else if (state.quality === '1') {
+    scale = dpr;
+  } else if (state.quality === '2') {
+    scale = dpr;
+    ssaa = state.dragging ? 1 : 2;
+  } else {
+    if (state.dragging) {
+      scale = 0.65 * dpr;
+    } else if (state.playing && !isSteady) {
+      scale = Math.min(dpr, 1.25);
+    } else if (state.settled) {
+      scale = dpr;
+      ssaa = 2;
+    } else {
+      scale = dpr;
+    }
+  }
+  const width = Math.max(200, Math.round(rect.width * scale));
+  const height = Math.max(140, Math.round(rect.height * scale));
+  return { width, height, ssaa };
+}
+
+function currentRenderOptions(override = {}) {
+  const sample = state.trace
+    ? sampleTraceAtTime(state.trace, state.simTime, { interpolate: state.interpolate })
+    : null;
+  const sliceNormal =
+    state.sliceAxis === 'x' ? [1, 0, 0] :
+    state.sliceAxis === 'z' ? [0, 0, 1] : [0, 1, 0];
+  const { width, height, ssaa } = computeRenderResolution();
+  return {
+    sample,
+    opts: {
+      width,
+      height,
+      mode: state.mode,
+      azimuthDeg: state.azimuthDeg,
+      elevationDeg: state.elevationDeg,
+      distanceScale: state.distanceScale,
+      panOffset: state.panOffset,
+      cameraMode: state.cameraMode,
+      cg: sample ? sample.cg : [0, 0, 0],
+      pivot: sample ? sample.pivot : [0, 0, 0],
+      quat: sample ? sample.quat : [1, 0, 0, 0],
+      demihullOffset: state.demihullOffset,
+      showWater: state.showWater,
+      showLines: state.showLines,
+      showFloor: state.showFloor,
+      waveAmpScale: state.waveAmpScale,
+      sliceNormal,
+      sliceOffset: state.sliceOffset,
+      dxCutcell: state.dxCutcell,
+      ssaa,
+      ...override,
+    },
+  };
+}
+
+function renderOnce(override = {}) {
+  if (!raymarcher || !state.brick) return null;
+  const { sample, opts } = currentRenderOptions(override);
+
+  if (sample && sample.waveA && state.showWater) {
+    raymarcher.setWavePair(
+      sample.waveA,
+      sample.waveB,
+      sample.waveBlend,
+      state.trace?.globalMaxAbsEta ?? 0,
+    );
+  } else {
+    raymarcher.clearWave();
+  }
+
+  const info = raymarcher.render(opts);
+
+  if (sample) {
+    const [r, p, y] = sample.rpyDeg;
+    const [cx, cy, cz] = sample.cg;
+    const nFrames = state.trace.frames.length;
+    if (nFrames > 1) {
+      $('timeReadout').textContent = `t = ${sample.t_s.toFixed(2)} s · frame ${sample.frameIdx + 1}/${nFrames}`;
+      $('timeSlider').value = String(sample.t_s);
+    } else {
+      $('timeReadout').textContent = 'Steady 2-DOF equilibrium';
+    }
+    const fStr = sample.fx_n != null
+      ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
+      : '';
+    $('dofReadout').textContent =
+      `Heave ${(cz * 1000 >= 0 ? '+' : '')}${(cz * 1000).toFixed(1)} mm · ` +
+      `Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}° · ` +
+      `Roll ${(r >= 0 ? '+' : '')}${r.toFixed(2)}°${fStr}`;
+  }
+
+  $('hudText').textContent =
+    `${opts.width}×${opts.height}${opts.ssaa >= 2 ? ' · 2×SSAA' : ''} · ${state.mode} · ` +
+    `az ${state.azimuthDeg.toFixed(0)}° el ${state.elevationDeg.toFixed(0)}°`;
+
+  drawTelemetryPlot(sample);
+  return info;
+}
+
+function drawTelemetryPlot(activeSample = null) {
+  const box = $('plotWrap');
+  const canvas = $('plotCanvas');
+  if (!canvas || !box || !state.trace) return;
+  const frames = state.trace.frames;
+  if (frames.length < 2) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(180, Math.round(rect.width * dpr));
+  const h = Math.max(58, Math.round(rect.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = dark ? '#0a0e14' : '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+
+  let series;
+  if (state.plotSeries === 'translation') {
+    const p0 = frames[0].pivot;
+    series = [
+      { label: 'Heave (mm)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => (f.cg[2] - p0[2]) * 1000) },
+    ];
+  } else if (state.plotSeries === 'forces') {
+    series = [
+      { label: 'Fx (N)', color: dark ? '#38bdf8' : '#0284c7', vals: frames.map(f => f.fx_n ?? 0) },
+      { label: 'Fz (N)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => f.fz_n ?? 0) },
+    ];
+  } else {
+    series = [
+      { label: 'Pitch (°)', color: dark ? '#fb923c' : '#c2410c', vals: frames.map(f => f.rpyDeg[1]) },
+      { label: 'Roll (°)', color: dark ? '#38bdf8' : '#0284c7', vals: frames.map(f => f.rpyDeg[0]) },
+    ];
+  }
+
+  let vMin = Infinity, vMax = -Infinity;
+  for (const s of series) {
+    for (const v of s.vals) {
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+    }
+  }
+  if (!Number.isFinite(vMin) || Math.abs(vMax - vMin) < 1e-6) {
+    vMin = -1; vMax = 1;
+  }
+  const pad = 0.12 * (vMax - vMin);
+  vMin -= pad; vMax += pad;
+
+  const t0 = frames[0].t_s;
+  const tSpan = Math.max(frames[frames.length - 1].t_s - t0, 1e-6);
+  const ml = 8 * dpr, mr = 8 * dpr, mt = 16 * dpr, mb = 6 * dpr;
+  const pw = w - ml - mr;
+  const ph = h - mt - mb;
+
+  if (vMin < 0 && vMax > 0) {
+    const zy = mt + ph * (1 - (0 - vMin) / (vMax - vMin));
+    ctx.strokeStyle = dark ? '#263041' : '#e2e8f0';
+    ctx.lineWidth = 1 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(ml, zy);
+    ctx.lineTo(ml + pw, zy);
+    ctx.stroke();
+  }
+
+  for (const s of series) {
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.6 * dpr;
+    ctx.beginPath();
+    for (let i = 0; i < frames.length; i++) {
+      const x = ml + ((frames[i].t_s - t0) / tSpan) * pw;
+      const y = mt + ph * (1 - (s.vals[i] - vMin) / (vMax - vMin));
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  ctx.font = `${10.5 * dpr}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  let lx = ml + 2 * dpr;
+  for (const s of series) {
+    ctx.fillStyle = s.color;
+    ctx.fillText(s.label, lx, 11 * dpr);
+    lx += (s.label.length * 6.8 + 14) * dpr;
+  }
+
+  const curT = activeSample ? activeSample.t_s : state.simTime;
+  const px = ml + Math.max(0, Math.min(1, (curT - t0) / tSpan)) * pw;
+  ctx.strokeStyle = dark ? '#e6edf3' : '#0f172a';
+  ctx.lineWidth = 1.3 * dpr;
+  ctx.beginPath();
+  ctx.moveTo(px, mt);
+  ctx.lineTo(px, mt + ph);
+  ctx.stroke();
+}
+
+async function fetchCachedBrick(url, name) {
+  if (!brickCache.has(url)) {
+    brickCache.set(url, loadBrickFromUrl(url, name));
+  }
+  try {
+    return await brickCache.get(url);
+  } catch (err) {
+    brickCache.delete(url);
+    throw err;
+  }
+}
+
+async function fetchCachedTrace(url) {
+  if (!traceCache.has(url)) {
+    traceCache.set(url, loadTraceFromUrl(url));
+  }
+  try {
+    return await traceCache.get(url);
+  } catch (err) {
+    traceCache.delete(url);
+    throw err;
+  }
+}
+
+function renderCaseDetails(c, brickMeta) {
+  $('caseTitle').textContent = c.title;
+  $('caseBadge').textContent = c.categoryLabel;
+  $('caseSolver').textContent = c.solver;
+  $('caseSummary').textContent = c.summary;
+  $('reproCmd').textContent = c.reproCommand;
+
+  const dl = $('caseMetrics');
+  dl.innerHTML = '';
+  for (const m of c.metrics) {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = m.label;
+    const td = document.createElement('td');
+    td.textContent = m.value;
+    tr.append(th, td);
+    dl.append(tr);
+  }
+  if (brickMeta) {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = 'SDF brick / trace';
+    const td = document.createElement('td');
+    td.textContent =
+      `${brickMeta.dims.join('×')} (h = ${brickMeta.spacing_mm} mm, ${fmtKB(brickMeta.bytes_gz)} gz) · ` +
+      `trace ${fmtKB(c.bytesGz)} gz`;
+    tr.append(th, td);
+    dl.append(tr);
+  }
+}
+
+function syncCaseButtons() {
+  const activeId = state.activeCase?.id;
+  for (const btn of document.querySelectorAll('[data-case-id]')) {
+    const isSel = btn.dataset.caseId === activeId;
+    btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+    btn.classList.toggle('is-active', isSel);
+  }
+}
+
+async function selectCase(caseId, { updateUrl = true, scrollIntoView = false } = {}) {
+  if (!state.manifest) return;
+  const c = state.manifest.cases.find((x) => x.id === caseId) ?? state.manifest.cases[0];
+  if (!c) return;
+
+  const reqId = ++state.loadReqId;
+  state.activeCase = c;
+  syncCaseButtons();
+  showError('');
+
+  const brickInfo = state.manifest.bricks[c.brickId];
+  renderCaseDetails(c, brickInfo);
+
+  if (updateUrl) {
+    const u = new URL(window.location.href);
+    u.searchParams.set('case', c.id);
+    window.history.replaceState(null, '', u.toString());
+  }
+  if (scrollIntoView) {
+    $('viewerSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  const cachedBoth = brickCache.has(c.brickUrl) && traceCache.has(c.traceUrl);
+  if (!cachedBoth) {
+    setLoading(true, `Fetching ${c.shortTitle} (${fmtKB((brickInfo?.bytes_gz ?? 0) + c.bytesGz)} gzipped)…`);
+  }
+
+  try {
+    const [brick, trace] = await Promise.all([
+      fetchCachedBrick(c.brickUrl, c.brickId),
+      fetchCachedTrace(c.traceUrl),
+    ]);
+    if (reqId !== state.loadReqId) return;
+
+    state.brick = brick;
+    state.trace = trace;
+    state.demihullOffset = trace.demihullOffset ?? 0.0;
+
+    // Reset camera & wave scale to case defaults
+    const cam = c.defaultCamera ?? {};
+    state.azimuthDeg = cam.azimuthDeg ?? -132;
+    state.elevationDeg = cam.elevationDeg ?? 24;
+    state.distanceScale = cam.distanceScale ?? 1.65;
+    state.cameraMode = cam.cameraMode ?? 'rest';
+    state.panOffset = [0, 0, 0];
+    state.waveAmpScale = c.defaultWaveScale ?? 1.0;
+    $('waveAmpSlider').value = String(state.waveAmpScale);
+    $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
+
+    state.plotSeries = c.defaultPlotSeries ?? 'forces';
+    $('plotSeriesSelect').value = state.plotSeries;
+
+    raymarcher.setBrick(brick, null);
+    updateSliceControlsFromBrick();
+
+    const isTransient = trace.frames.length > 1;
+    const urlParams = new URLSearchParams(window.location.search);
+    const startPaused = urlParams.get('paused') === '1';
+    state.playing = isTransient && !startPaused;
+    const reqQuality = urlParams.get('quality');
+    if (reqQuality && ['auto', '0.65', '1', '2'].includes(reqQuality)) {
+      state.quality = reqQuality;
+      $('resSelect').value = reqQuality;
+    }
+    const reqMode = urlParams.get('mode');
+    if (reqMode && ['shaded', 'cutaway', 'cutcell', 'zebra', 'diag'].includes(reqMode)) {
+      state.mode = reqMode;
+      $('modeSelect').value = reqMode;
+      const isSlice = reqMode === 'cutaway' || reqMode === 'cutcell';
+      $('slicePanel').hidden = !isSlice;
+      $('dxRow').hidden = reqMode !== 'cutcell';
+    }
+    const reqCam = urlParams.get('cam');
+    if (reqCam) {
+      const parts = reqCam.split(',').map(Number);
+      if (parts.length === 3 && parts.every(Number.isFinite)) {
+        [state.azimuthDeg, state.elevationDeg, state.distanceScale] = parts;
+      }
+    }
+    state.simTime = isTransient && startPaused
+      ? trace.frames[Math.floor(trace.frames.length * 0.65)].t_s
+      : (trace.frames[0]?.t_s ?? 0.0);
+    const dur = traceDuration(trace);
+    const slider = $('timeSlider');
+    slider.min = String(state.simTime);
+    slider.max = String(state.simTime + Math.max(dur, 1e-4));
+    slider.value = String(state.simTime);
+
+    $('playbackControls').hidden = !isTransient;
+    $('playBtn').textContent = state.playing ? 'Pause' : 'Play';
+    $('sceneTag').textContent = isTransient ? `${trace.frames.length} CFD frames` : 'Steady 2-DOF';
+
+    setLoading(false);
+    state.settled = false;
+    requestRender(false);
+  } catch (err) {
+    if (reqId === state.loadReqId) {
+      setLoading(false);
+      showError(`Could not load case "${c.title}": ${err.message ?? err}`);
+    }
+  }
+}
+
+function buildCasePickerAndTable(manifest) {
+  const picker = $('casePicker');
+  const tbody = $('casesTbody');
+  picker.innerHTML = '';
+  tbody.innerHTML = '';
+
+  for (const c of manifest.cases) {
+    // Picker button
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'case-pill';
+    btn.dataset.caseId = c.id;
+    btn.dataset.category = c.category;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.innerHTML =
+      `<span class="case-pill-title"></span>` +
+      `<span class="case-pill-meta"></span>`;
+    btn.querySelector('.case-pill-title').textContent = c.shortTitle;
+    btn.querySelector('.case-pill-meta').textContent =
+      `${c.categoryLabel} · ${c.kind === 'transient' ? 'animated' : 'steady'}`;
+    btn.addEventListener('click', () => selectCase(c.id));
+    picker.append(btn);
+
+    // Summary table row
+    const b = manifest.bricks[c.brickId];
+    const tr = document.createElement('tr');
+    tr.dataset.category = c.category;
+    const cols = [
+      c.title,
+      c.solver,
+      c.tableRow.geometry,
+      c.tableRow.regime,
+      c.tableRow.keyResult,
+      c.tableRow.grid,
+      fmtKB((b?.bytes_gz ?? 0) + c.bytesGz),
+    ];
+    const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid', 'Size (gz)'];
+    cols.forEach((val, idx) => {
+      const td = document.createElement('td');
+      td.dataset.l = labels[idx];
+      if (idx === 0) {
+        const a = document.createElement('a');
+        a.href = `?case=${encodeURIComponent(c.id)}`;
+        a.textContent = val;
+        a.style.fontWeight = '600';
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          selectCase(c.id, { scrollIntoView: true });
+        });
+        td.append(a);
+      } else if (idx === 1) {
+        const code = document.createElement('code');
+        code.textContent = val;
+        td.append(code);
+      } else {
+        td.textContent = val;
+        if (idx === 6) td.className = 'num';
+      }
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+}
+
+function applyCategoryFilter(cat) {
+  state.activeFilter = cat;
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.filter === cat ? 'true' : 'false');
+  }
+  for (const pill of document.querySelectorAll('#casePicker .case-pill')) {
+    pill.hidden = cat !== 'all' && pill.dataset.category !== cat;
+  }
+}
+
+function bindUI() {
+  const stage = $('canvasStage');
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button, select, input')) return;
+    stage.setPointerCapture(e.pointerId);
+    state.dragging = true;
+    state.dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+    state.lastPtr = [e.clientX, e.clientY];
+    requestRender(false);
+  });
+
+  stage.addEventListener('pointermove', (e) => {
+    if (!state.dragging) return;
+    const dx = e.clientX - state.lastPtr[0];
+    const dy = e.clientY - state.lastPtr[1];
+    state.lastPtr = [e.clientX, e.clientY];
+    if (state.dragMode === 'orbit') {
+      state.azimuthDeg -= dx * 0.45;
+      state.elevationDeg = Math.max(-84, Math.min(84, state.elevationDeg + dy * 0.35));
+    } else {
+      const m = state.brick?.meta;
+      const scale = m ? Math.max((m.dims[0] - 1) * m.spacing[0], 1.0) : 2.0;
+      const panRate = 0.002 * scale * state.distanceScale;
+      const az = (state.azimuthDeg * Math.PI) / 180.0;
+      const rx = -Math.sin(az), ry = Math.cos(az);
+      state.panOffset[0] -= dx * panRate * rx;
+      state.panOffset[1] -= dx * panRate * ry;
+      state.panOffset[2] += dy * panRate;
+    }
+    requestRender(false);
+  });
+
+  const endDrag = () => {
+    if (!state.dragging) return;
+    state.dragging = false;
+    requestRender(false);
+  };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = Math.exp(e.deltaY * 0.0012);
+    state.distanceScale = Math.max(0.45, Math.min(6.0, state.distanceScale * factor));
+    requestRender(false);
+  }, { passive: false });
+
+  stage.addEventListener('dblclick', () => {
+    const cam = state.activeCase?.defaultCamera ?? {};
+    state.azimuthDeg = cam.azimuthDeg ?? -132;
+    state.elevationDeg = cam.elevationDeg ?? 24;
+    state.distanceScale = cam.distanceScale ?? 1.65;
+    state.panOffset = [0, 0, 0];
+    requestRender(false);
+  });
+
+  // Category filter buttons
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.addEventListener('click', () => applyCategoryFilter(btn.dataset.filter));
+  }
+
+  // Camera presets
+  for (const btn of document.querySelectorAll('[data-cam]')) {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.cam === 'reset') {
+        const cam = state.activeCase?.defaultCamera ?? {};
+        state.azimuthDeg = cam.azimuthDeg ?? -132;
+        state.elevationDeg = cam.elevationDeg ?? 24;
+        state.distanceScale = cam.distanceScale ?? 1.65;
+      } else {
+        const [az, el, dist] = btn.dataset.cam.split(',').map(Number);
+        state.azimuthDeg = az;
+        state.elevationDeg = el;
+        state.distanceScale = dist;
+      }
+      state.panOffset = [0, 0, 0];
+      requestRender(false);
+    });
+  }
+
+  // Mode & display controls
+  $('modeSelect').addEventListener('change', (e) => {
+    state.mode = e.target.value;
+    const isSlice = state.mode === 'cutaway' || state.mode === 'cutcell';
+    $('slicePanel').hidden = !isSlice;
+    $('dxRow').hidden = state.mode !== 'cutcell';
+    requestRender(false);
+  });
+
+  $('resSelect').addEventListener('change', (e) => {
+    state.quality = e.target.value;
+    requestRender(false);
+  });
+
+  $('waterChk').addEventListener('change', (e) => {
+    state.showWater = e.target.checked;
+    requestRender(false);
+  });
+
+  $('linesChk').addEventListener('change', (e) => {
+    state.showLines = e.target.checked;
+    requestRender(false);
+  });
+
+  $('floorChk').addEventListener('change', (e) => {
+    state.showFloor = e.target.checked;
+    requestRender(false);
+  });
+
+  $('waveAmpSlider').addEventListener('input', (e) => {
+    state.waveAmpScale = Number(e.target.value);
+    $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
+    requestRender(false);
+  });
+
+  $('sliceAxisSelect').addEventListener('change', (e) => {
+    state.sliceAxis = e.target.value;
+    updateSliceControlsFromBrick();
+    requestRender(false);
+  });
+
+  $('sliceOffSlider').addEventListener('input', (e) => {
+    state.sliceOffset = Number(e.target.value);
+    $('sliceOffVal').textContent = `${state.sliceOffset.toFixed(2)} m`;
+    requestRender(false);
+  });
+
+  $('dxSlider').addEventListener('input', (e) => {
+    state.dxCutcell = Number(e.target.value);
+    $('dxVal').textContent = `${(state.dxCutcell * 1000).toFixed(0)} mm`;
+    requestRender(false);
+  });
+
+  // Playback controls
+  $('playBtn').addEventListener('click', () => {
+    state.playing = !state.playing;
+    $('playBtn').textContent = state.playing ? 'Pause' : 'Play';
+    requestRender(false);
+  });
+
+  const stepFrame = (delta) => {
+    if (!state.trace || state.trace.frames.length < 2) return;
+    state.playing = false;
+    $('playBtn').textContent = 'Play';
+    const cur = sampleTraceAtTime(state.trace, state.simTime, { interpolate: false });
+    const n = state.trace.frames.length;
+    const nextIdx = (cur.frameIdx + delta + n) % n;
+    state.simTime = state.trace.frames[nextIdx].t_s;
+    requestRender(false);
+  };
+  $('stepBackBtn').addEventListener('click', () => stepFrame(-1));
+  $('stepFwdBtn').addEventListener('click', () => stepFrame(+1));
+
+  $('speedSelect').addEventListener('change', (e) => {
+    state.speed = Number(e.target.value);
+  });
+
+  $('interpChk').addEventListener('change', (e) => {
+    state.interpolate = e.target.checked;
+    requestRender(false);
+  });
+
+  $('timeSlider').addEventListener('input', (e) => {
+    state.playing = false;
+    $('playBtn').textContent = 'Play';
+    state.simTime = Number(e.target.value);
+    requestRender(false);
+  });
+
+  $('plotSeriesSelect').addEventListener('change', (e) => {
+    state.plotSeries = e.target.value;
+    drawTelemetryPlot();
+  });
+
+  // Click/drag on telemetry plot scrubs time
+  const plotCanvas = $('plotCanvas');
+  let scrubbingPlot = false;
+  const scrubPlotAt = (clientX) => {
+    if (!state.trace || state.trace.frames.length < 2) return;
+    const rect = plotCanvas.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(rect.width, 1)));
+    const t0 = state.trace.frames[0].t_s;
+    const dur = traceDuration(state.trace);
+    state.playing = false;
+    $('playBtn').textContent = 'Play';
+    state.simTime = t0 + frac * dur;
+    requestRender(false);
+  };
+  plotCanvas.addEventListener('pointerdown', (e) => {
+    plotCanvas.setPointerCapture(e.pointerId);
+    scrubbingPlot = true;
+    scrubPlotAt(e.clientX);
+  });
+  plotCanvas.addEventListener('pointermove', (e) => {
+    if (scrubbingPlot) scrubPlotAt(e.clientX);
+  });
+  plotCanvas.addEventListener('pointerup', () => { scrubbingPlot = false; });
+
+  // Export 2x SSAA PNG
+  $('pngBtn').addEventListener('click', () => {
+    if (!raymarcher || !state.brick) return;
+    const { opts } = currentRenderOptions({ ssaa: 2 });
+    const dataUrl = raymarcher.capturePngDataUrl(opts);
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${state.activeCase?.id ?? 'laminate-result'}.png`;
+    a.click();
+    requestRender(false);
+  });
+
+  // Copy repro command
+  $('copyCmdBtn').addEventListener('click', async () => {
+    const cmd = $('reproCmd').textContent;
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      $('copyCmdBtn').textContent = 'Copied';
+      setTimeout(() => { $('copyCmdBtn').textContent = 'Copy'; }, 1400);
+    } catch {
+      // Fallback ignored
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.target.closest('input, select, textarea, button')) return;
+    if (e.code === 'Space' && state.trace && state.trace.frames.length > 1) {
+      e.preventDefault();
+      state.playing = !state.playing;
+      $('playBtn').textContent = state.playing ? 'Pause' : 'Play';
+      requestRender(false);
+    } else if (e.code === 'ArrowLeft') {
+      stepFrame(-1);
+    } else if (e.code === 'ArrowRight') {
+      stepFrame(+1);
+    }
+  });
+
+  new ResizeObserver(() => requestRender(false)).observe(stage);
+}
+
+function tick(nowMs) {
+  requestAnimationFrame(tick);
+  const dt = state.lastFrameMs > 0 ? Math.min(0.1, (nowMs - state.lastFrameMs) / 1000) : 0;
+  state.lastFrameMs = nowMs;
+
+  if (state.playing && state.trace && state.trace.frames.length > 1) {
+    const dur = traceDuration(state.trace);
+    if (dur > 1e-6) {
+      const t0 = state.trace.frames[0].t_s;
+      state.simTime += dt * state.speed;
+      if (state.simTime > t0 + dur) {
+        state.simTime = t0 + ((state.simTime - t0) % dur);
+      }
+      state.needsRender = true;
+    }
+  }
+
+  if (state.needsRender && state.brick) {
+    state.needsRender = false;
+    renderOnce();
+  }
+}
+
+async function init() {
+  try {
+    raymarcher = new WebGLSdfRaymarcher($('glCanvas'));
+    $('gpuBadge').textContent = `WebGL2 · ${raymarcher.rendererInfo.replace(/ANGLE \(([^,]+), ([^)]+)\)/, '$2').slice(0, 36)}`;
+  } catch (err) {
+    setLoading(false);
+    showError(
+      `WebGL2 is required for interactive 3D rendering (${err.message ?? err}). ` +
+      'You can still inspect the case parameters and run any command locally via lamx.',
+    );
+    return;
+  }
+
+  bindUI();
+  requestAnimationFrame(tick);
+
+  try {
+    const res = await fetch('results-data/manifest.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.manifest = await res.json();
+    buildCasePickerAndTable(state.manifest);
+
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('case') || window.location.hash.replace(/^#/, '');
+    const initialId = state.manifest.cases.some((c) => c.id === requested)
+      ? requested
+      : state.manifest.cases[0]?.id;
+    await selectCase(initialId, { updateUrl: Boolean(requested) });
+  } catch (err) {
+    setLoading(false);
+    showError(`Failed to load results-data/manifest.json: ${err.message ?? err}`);
+  }
+}
+
+init();

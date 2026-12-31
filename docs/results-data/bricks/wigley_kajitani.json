@@ -1,0 +1,87 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    218,
+    16,
+    36
+  ],
+  "paddedDims": [
+    220,
+    18,
+    38
+  ],
+  "origin": [
+    -1.301,
+    0.0,
+    -0.20725
+  ],
+  "spacing": [
+    0.012,
+    0.012,
+    0.012
+  ],
+  "symAxis": 1,
+  "symValue": 0.0,
+  "prefiltered": false,
+  "nCoeffs": 150480,
+  "bakeMs": 25028.9,
+  "band": 0.038400000000000004,
+  "denseFine": false,
+  "blockSize": 8,
+  "blockEdge": 10,
+  "blockDims": [
+    28,
+    2,
+    5
+  ],
+  "activeBlockCount": 257,
+  "coarse": {
+    "dims": [
+      114,
+      11,
+      23
+    ],
+    "paddedDims": [
+      116,
+      13,
+      25
+    ],
+    "origin": [
+      -1.349,
+      0.0,
+      -0.25525
+    ],
+    "spacing": [
+      0.024,
+      0.024,
+      0.024
+    ],
+    "nCoeffs": 37700
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "wigley_kajitani",
+    "triangles": 16317,
+    "L_m": 2.5,
+    "B_m": 0.25,
+    "T_m": 0.15625,
+    "freeboard_m": 0.15625,
+    "volume_ref_m3": 0.043402777777777776,
+    "volume_ref_source": "analytic Wigley volume (4/9) L B T",
+    "origin": "amidships, centreplane, design waterline",
+    "note": "wall-sided above the waterline to z = 1 T (assumed)",
+    "citation": "Kajitani et al. (1983), 17th ITTC cooperative experiment, Wigley parabolic model"
+  },
+  "epsSdf": 0.0204,
+  "compression": "gzip",
+  "files": {
+    "blocks": "wigley_kajitani.blocks.bin.gz",
+    "pool": "wigley_kajitani.pool.bin.gz",
+    "coarse": "wigley_kajitani.coarse.bin.gz"
+  }
+}
