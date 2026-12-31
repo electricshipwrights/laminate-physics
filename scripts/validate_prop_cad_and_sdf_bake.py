@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd
 from sdf_brick_py import pad_3d_quadratic_linear
+from lam_sim import _clang_cmd, compile_c_so, enc_i32, enc_pair, enc_v3
 from export_propeller_cad_and_verify import (
     build_propeller_3d_surfaces,
     build_watertight_stl_solids,
@@ -44,22 +45,6 @@ from export_propeller_cad_and_verify import (
     load_vp1304_reference,
     write_binary_stl_and_audit,
 )
-
-
-def enc_pair(vals):
-    if len(vals) == 1:
-        return vals[0]
-    if len(vals) == 2:
-        return {"pair": [vals[0], vals[1]]}
-    return {"pair": [vals[0], enc_pair(vals[1:])]}
-
-
-def enc_i32(v: int):
-    return {"int": int(v)}
-
-
-def enc_v3(xyz):
-    return enc_pair([float(xyz[0]), float(xyz[1]), float(xyz[2])])
 
 
 def make_box_tris(lo, hi) -> np.ndarray:
@@ -196,16 +181,6 @@ def generate_mesh_bake_fixtures(out_path: str):
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(probs, f, separators=(",", ":"))
     print(f"Wrote {os.path.relpath(out_path, ROOT)} ({len(probs)} kernels)")
-
-
-def compile_c_so(lam_bin: str, corpus: str, entry: str, work_dir: str) -> ctypes.CDLL:
-    ed = os.path.join(work_dir, entry)
-    os.makedirs(ed, exist_ok=True)
-    subprocess.run([lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", ed], check=True, capture_output=True, text=True)
-    so_ext = ".dylib" if sys.platform == "darwin" else ".so"
-    so_path = os.path.join(ed, f"lib{entry}{so_ext}")
-    subprocess.run([*_clang_cmd(), "-O3", "-ffp-contract=off", "-shared", "-fPIC", os.path.join(ed, "kernel.c"), "-o", so_path, "-lm"], check=True)
-    return ctypes.CDLL(so_path)
 
 
 def verify_prop_cad_parity_and_gen_fixtures(lam_bin: str, out_fixture_path: str) -> dict:

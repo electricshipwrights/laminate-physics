@@ -17,6 +17,7 @@ shared `MTLCommandBuffer`s with cached scratch `MTLBuffer`s and report hardware
 from __future__ import annotations
 
 import bisect
+import ctypes
 import glob
 import hashlib
 import json
@@ -228,6 +229,61 @@ def _clang_cmd() -> list[str]:
     if os.path.isfile(clt) and os.path.isdir(sdk):
         return [clt, "-isysroot", sdk]
     return ["clang"]
+
+
+class Vec3F64(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
+
+
+def enc_i32(n: int) -> dict:
+    return {"int": int(n)}
+
+
+def enc_pair(xs: list) -> object:
+    acc = xs[-1]
+    for x in reversed(xs[:-1]):
+        acc = {"pair": [x, acc]}
+    return acc
+
+
+def enc_v3(v) -> dict:
+    if isinstance(v, ctypes.Structure):
+        return enc_pair([float(v.x), float(v.y), float(v.z)])
+    return enc_pair([float(v[0]), float(v[1]), float(v[2])])
+
+
+def enc_struct(s: ctypes.Structure) -> object:
+    """Encode a `ctypes.Structure` into Laminate fixture JSON nested `{"pair": [...]}` format."""
+    vals = []
+    for name, ftype in s._fields_:
+        v = getattr(s, name)
+        if isinstance(v, ctypes.Structure):
+            vals.append(enc_struct(v))
+        elif ftype in (ctypes.c_int32, ctypes.c_int64, ctypes.c_uint32, ctypes.c_int):
+            vals.append(enc_i32(int(v)))
+        else:
+            vals.append(float(v))
+    return enc_pair(vals)
+
+
+def compile_c_so(lam_bin: str, corpus: str, entry: str, work_dir: str) -> ctypes.CDLL:
+    """Compile a Laminate kernel's C99 backend into a shared library and load via ctypes."""
+    tag = entry.replace(".", "_")
+    ed = os.path.join(work_dir, tag)
+    os.makedirs(ed, exist_ok=True)
+    subprocess.run(
+        [lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", ed],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    so_ext = ".dylib" if sys.platform == "darwin" else ".so"
+    so_path = os.path.join(ed, f"lib{tag}{so_ext}")
+    subprocess.run(
+        [*_clang_cmd(), "-O3", "-ffp-contract=off", "-shared", "-fPIC", os.path.join(ed, "kernel.c"), "-o", so_path, "-lm"],
+        check=True,
+    )
+    return ctypes.CDLL(so_path)
 
 
 @dataclass

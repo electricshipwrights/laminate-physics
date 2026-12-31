@@ -324,13 +324,7 @@ def load_e1_uncertainty(lit_path: str, quantity: str) -> dict[str, Any] | None:
 # 3. Compiler & Backend Helpers (Laminate C99 + Apple Metal GPU + @grad VJP)
 # ============================================================================
 
-def _clang_cmd() -> list[str]:
-    if sys.platform == "darwin":
-        clt = "/Library/Developer/CommandLineTools/usr/bin/clang"
-        sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
-        if os.path.isfile(clt) and os.path.isdir(sdk):
-            return [clt, "-isysroot", sdk]
-    return ["clang"]
+from lam_sim import _clang_cmd
 
 
 def _resolve_lam_bin() -> str:
