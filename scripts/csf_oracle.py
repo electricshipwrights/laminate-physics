@@ -234,11 +234,13 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
                 out.append((nb_sum / nb_cnt, 1.0))
             else:
                 nc = n_hat[i]
-                div_n = 0.5 * (
-                    ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) +
-                    ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) +
-                    ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2]))
-                ) * inv_dx
+                sx = (1.0 if mxp[i] > 0.5 else 0.0) + (1.0 if mxm[i] > 0.5 else 0.0)
+                sy = (1.0 if myp[i] > 0.5 else 0.0) + (1.0 if mym[i] > 0.5 else 0.0)
+                sz = (1.0 if mzp[i] > 0.5 else 0.0) + (1.0 if mzm[i] > 0.5 else 0.0)
+                gx_n = ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) / max(sx, 1.0)
+                gy_n = ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) / max(sy, 1.0)
+                gz_n = ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2])) / max(sz, 1.0)
+                div_n = (gx_n + gy_n + gz_n) * inv_dx
                 out.append((clamp_py(-div_n, -k_max, k_max), 1.0))
     return out
 
