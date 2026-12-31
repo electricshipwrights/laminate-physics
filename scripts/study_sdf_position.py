@@ -18,7 +18,7 @@ import argparse
 import numpy as np
 
 from lam_cli import find_lam_bin
-from validate_interfoam_sdf import h105_strut_foils, report_foil_resolution
+from interfoam_helpers import h105_strut_foils, report_foil_resolution
 from validate_sdf_grid_convergence import ROOT, SETTLED_CASES, settled_sdf_forces
 
 

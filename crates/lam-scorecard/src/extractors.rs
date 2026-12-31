@@ -11,7 +11,6 @@ use crate::suites::{
     MEAS_L5_FLOW_FIELD, REF_ANALYTIC, REF_CROSS, REF_EFD, RUN_FAILED, SPLIT_BLIND,
     SPLIT_CALIBRATION, VAL_TIER_BENCHMARK, VAL_TIER_SUBSYSTEM, VAL_TIER_UNIT, VV_CODE, VV_SOLUTION,
     VV_VALIDATION, check_abs, check_bound, check_info, check_missing, check_rel, check_rel_err,
-    vv_for_ref,
 };
 use crate::targets;
 
@@ -27,15 +26,10 @@ pub enum Extractor {
     VofSwirl,
     LesTgv,
     U1Foil,
-    KwSst,
     LitViscous,
     LitPass2,
     StretchedGrid,
     LocalFields,
-    LegacyJournee,
-    LegacySeakeeping,
-    IrregularHead,
-    IrregularBasin,
     MmsConsistency,
     SolutionVerification,
     UqEnsemble,
@@ -54,15 +48,10 @@ impl Extractor {
             Extractor::VofSwirl => vof_swirl_with_e4(raw, ctx),
             Extractor::LesTgv => les_tgv_with_e4(raw, ctx),
             Extractor::U1Foil => u1_foil(raw, ctx),
-            Extractor::KwSst => kw_sst(raw, ctx),
             Extractor::LitViscous => lit_viscous(raw, ctx),
             Extractor::LitPass2 => lit_pass2(raw, ctx),
             Extractor::StretchedGrid => stretched_grid(raw, ctx),
             Extractor::LocalFields => local_fields(raw, ctx),
-            Extractor::LegacyJournee => legacy_journee(ctx),
-            Extractor::LegacySeakeeping => legacy_seakeeping(ctx),
-            Extractor::IrregularHead => irregular_head(raw, ctx),
-            Extractor::IrregularBasin => irregular_basin(raw, ctx),
             Extractor::MmsConsistency => mms_consistency(raw, ctx),
             Extractor::SolutionVerification => solution_verification(raw, ctx),
             Extractor::UqEnsemble => uq_ensemble(raw, ctx),
@@ -443,54 +432,6 @@ fn emit_surface_cp(
         .with_target_source("scorecard_targets.surface_cp_corr_min"),
     );
     Ok(())
-}
-
-// ---------------------------------------------------------------------------------------------
-// Legacy wrappers (`check_validation_targets`)
-// ---------------------------------------------------------------------------------------------
-
-fn legacy_journee(ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let mut out = Vec::new();
-    for row in targets::journee_efd(&ctx.root, &ctx.root, &ctx.gates, true)? {
-        out.push(
-            check_bound(
-                format!("journee.{}", slug(&row.label)),
-                row.label,
-                Some(row.got),
-                row.op,
-                row.target,
-            )
-            .with_ref(REF_EFD)
-            .with_vv(VV_VALIDATION)
-            .with_target_source("future_phase_gates"),
-        );
-    }
-    Ok(out)
-}
-
-fn legacy_seakeeping(ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let mut out = Vec::new();
-    for row in targets::seakeeping(&ctx.root, &ctx.gates)? {
-        let rk = if row.label.contains("strip theory") {
-            REF_CROSS
-        } else {
-            REF_ANALYTIC
-        };
-        let vv = vv_for_ref(rk);
-        out.push(
-            check_bound(
-                format!("seakeeping.{}", slug(&row.label)),
-                row.label,
-                Some(row.got),
-                row.op,
-                row.target,
-            )
-            .with_ref(rk)
-            .with_vv(vv)
-            .with_target_source("future_phase_gates"),
-        );
-    }
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1333,76 +1274,6 @@ fn u1_foil(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
                 .with_solver("interfoam")
                 .with_target_source(format!("{src}parkin_perry_wu_lift_ratio_rel")),
             );
-        }
-    }
-    Ok(out)
-}
-
-fn kw_sst(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let mut out = Vec::new();
-    let res = raw.req("results")?;
-    if let Some(waves) = res.get("waves60s").filter(|v| !v.is_null()) {
-        let tol = gate_f64(ctx, "S1_seakeeping", "irregular_hs_rel")?;
-        for mode in ["sa", "sst"] {
-            if let Some(m) = waves.get(mode) {
-                out.push(
-                    check_rel(
-                        format!("waves60s.hs_retention.{mode}"),
-                        "Irregular head sea, 60 s: significant wave height kept at midship",
-                        m.req_f64("Hs_retention")?,
-                        1.0,
-                        Some(tol),
-                    )
-                    .with_ref(REF_ANALYTIC)
-                    .with_variant(mode_name(mode))
-                    .with_solver("seakeeping")
-                    .with_target_source("future_phase_gates.S1_seakeeping.irregular_hs_rel"),
-                );
-            }
-        }
-    }
-    if let Some(hb) = res.get("hb5").filter(|v| !v.is_null()) {
-        let res_tol = ctx.target("resistance_rel")?;
-        let of_ref = hb.req_f64("openfoam_w6_m2_N")?;
-        for (mode, m) in hb.req_obj("models")? {
-            out.push(
-                check_rel(
-                    format!("hb5.fx.{mode}"),
-                    "Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5)",
-                    m.req_f64("Fx_boat_1025_N")?,
-                    of_ref,
-                    Some(res_tol),
-                )
-                .with_units("N")
-                .with_ref(REF_CROSS)
-                .with_variant(mode_name(mode))
-                .with_solver("interfoam")
-                .with_target_source("scorecard_targets.resistance_rel"),
-            );
-        }
-    }
-    if let Some(dt) = res.get("dtmb5415").filter(|v| !v.is_null()) {
-        let efd = dt.req("efd_insean_Fn0280_beta10")?;
-        let force_tol = ctx.target("force_rel")?;
-        let e1 = ctx.e1_val("dtmb5415_roll_decay_pmm.json", "static_drift_force", "rel", None);
-        for (mode, m) in dt.req_obj("models")? {
-            emit_drift_3dof(
-                &mut out,
-                "dtmb5415",
-                "DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN):",
-                m,
-                efd,
-                ("FX_body_N", "FX_N"),
-                ("FY_body_N", "FY_N"),
-                ("MZ_Nm", "MZ_Nm"),
-                &format!(".{mode}"),
-                force_tol,
-                "seakeeping",
-                "",
-                mode_name(mode),
-                e1,
-                "scorecard_targets.force_rel",
-            )?;
         }
     }
     Ok(out)
@@ -2589,48 +2460,6 @@ fn local_fields(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
     Ok(out)
 }
 
-fn irregular_head(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let tol = gate_f64(ctx, "S1_seakeeping", "irregular_hs_rel")?;
-    let hs_ratio = raw
-        .req("wave_only")?
-        .req("probes")?
-        .req("mid")?
-        .req_f64("hs_ratio")?;
-    Ok(vec![
-        check_rel(
-            "head_sea_tank.midship_hs",
-            "Head-sea tank: midship H_s / target H_s",
-            hs_ratio,
-            1.0,
-            Some(tol),
-        )
-        .with_ref(REF_ANALYTIC)
-        .with_solver("seakeeping")
-        .with_target_source("future_phase_gates.S1_seakeeping.irregular_hs_rel"),
-    ])
-}
-
-fn irregular_basin(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
-    let tol = gate_f64(ctx, "S1_seakeeping", "irregular_hs_rel")?;
-    let mut out = Vec::new();
-    for (name, sea) in raw.req_obj("wave_only")? {
-        let hs_ratio = sea.req("probes")?.req("mid")?.req_f64("hs_ratio")?;
-        out.push(
-            check_rel(
-                format!("{}.midship_hs", slug(name)),
-                format!("{name}: midship H_s / target H_s"),
-                hs_ratio,
-                1.0,
-                Some(tol),
-            )
-            .with_ref(REF_ANALYTIC)
-            .with_solver("seakeeping")
-            .with_target_source("future_phase_gates.S1_seakeeping.irregular_hs_rel"),
-        );
-    }
-    Ok(out)
-}
-
 fn vof_swirl_with_e4(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
     let runs = raw.get("runs");
     let scheme = if runs
@@ -2804,8 +2633,8 @@ fn solution_verification(raw: &JVal, _ctx: &Ctx) -> Result<Vec<Check>, String> {
     }
 
     for (key, mg_label) in [
-        ("interfoam", "if4_sdf_prgh_mg vs MG-PCG tol=5e-7"),
-        ("seakeeping", "sk4_prgh_mg vs MG-PCG tol=5e-7"),
+        ("interfoam", "if4_sdf_stretched_prgh_mg vs MG-PCG tol=5e-7"),
+        ("seakeeping", "sk4_stretched_prgh_mg vs MG-PCG tol=5e-7"),
     ] {
         let Some(blk) = solvers.get(key).filter(|v| !v.is_null()) else {
             continue;

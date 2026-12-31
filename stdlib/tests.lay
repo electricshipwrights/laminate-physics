@@ -315,37 +315,6 @@ kernel def std25_roll_damping_bk_speed(
   evalStd25RollDampingBkSpeed(in25)
 }
 
-// `@grad` Schnerr-Sauer (2001) cavitation mass-transfer rates, spherical bubble radius,
-// unconditionally `[0, 1]`-bounded implicit phase-change update, and Reboud (1998) eddy-viscosity damping.
-@grad
-kernel def std26_cav_schnerr_sauer(
-  in26: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), ((F64, F64), F64))),
-): ((F64, F64), ((Complex[F64], Complex[F64]), F64)) = {
-  evalStd26CavSchnerrSauer(in26)
-}
-
-// Non-solenoidal advective MULES + 3D CICSAM (`cicsamMulesAdvDivFrozenVolFrac`) + implicit
-// Schnerr-Sauer phase change on a 3D cut-cell grid with non-zero dilatation `div(phi) != 0`.
-kernel def std27_cav_mules_nonsol[N](
-  alpha:    Buf[F64, N],
-  volFracs: Buf[F64, N],
-  opPhiX:   Buf[Complex[F64], N],
-  opPhiY:   Buf[Complex[F64], N],
-  opPhiZ:   Buf[Complex[F64], N],
-  pRel:     Buf[F64, N],
-  dims:     (I32, I32, I32),
-  cavPar:   ((F64, F64), ((F64, F64), (F64, (F64, F64)))),
-): (Buf[F64, N], Buf[Complex[F64], N]) = {
-  val ((cV, cC), ((n0, aNuc), (pReg, (dt, wCic)))) = cavPar
-  val divAdv = cicsamMulesAdvDivFrozenVolFrac(alpha, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
-  View.map(alpha, volFracs, divAdv, pRel) { (a, vf, da, pr) =>
-    val aAdv = (a - da / vf).clamp(0.0, 1.0)
-    val (km, lams) = cavSchnerrSauerRates(aAdv, pr, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
-    val aNew = cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
-    (aNew, km)
-  }.toBufs
-}
-
 // `@grad` sharp 2nd-order fluid-side virtual ghost-cell immersed boundary (GCIBM) primitives
 // (`gcibmFluidNormal`, `gcibmGhostMirror`, `gcibmInterpFluid6Vec3`, `gcibmInterpFluid6Scalar`,
 // `gcibmGhostVel`, `gcibmGhostPres`).
@@ -593,57 +562,6 @@ kernel def std36_apg_wall_law(
   evalStd35ApgWallLaw(in36)
 }
 
-
-// `@grad` verification of stretched-grid Balanced-Force CSF surface tension & 2nd-order
-// non-uniform 3D Height-Function curvature (`csfStretchedFaceCurv`, `csfStretchedHfCurvFrom3x3`,
-// `projectedStretchedFaceFluxFullCsf`).
-@grad
-kernel def std37_stretched_csf_hf(
-  hRows:  (Vec3[F64], (Vec3[F64], Vec3[F64])),
-  spUV:   ((F64, F64), ((F64, F64), F64)),
-  faceA:  ((F64, F64), ((F64, F64), (F64, F64))),
-  faceB:  ((F64, F64), ((F64, F64), (F64, F64))),
-  faceC:  ((F64, F64), ((F64, F64), (F64, F64))),
-): (F64, (F64, F64)) = {
-  val (rM, (r0, rP)) = hRows
-  val ((huL, huR), ((hvL, hvR), dMin)) = spUV
-  val kHf = csfStretchedHfCurvFrom3x3(
-    rM.x, rM.y, rM.z,
-    r0.x, r0.y, r0.z,
-    rP.x, rP.y, rP.z,
-    huL, huR, hvL, hvR, dMin,
-  )
-  val ((aL, aR), ((velL, velR), (pL, pR))) = faceA
-  val ((gzL, gzR), ((kL, mL), (kR, mR))) = faceB
-  val ((dL, dR), ((areaF, openVof), (dtProj, sigma))) = faceC
-  val kFace = csfStretchedFaceCurv(kL, mL, kR, mR, dL, dR)
-  val qCsf = projectedStretchedFaceFluxFullCsf(
-    aL, aR, velL, velR, pL, pR, gzL, gzR,
-    kL, mL, kR, mR,
-    dL, dR, areaF, openVof, dtProj, dMin, sigma,
-  )
-  (kHf, (kFace, qCsf))
-}
-
-
-// `@grad` Spalart-Allmaras (1994) + DES-97 (1997) + Devolder (2017) buoyancy-damped
-// vorticity production & unconditionally positive M-matrix Patankar-implicit eddy-viscosity update
-// (`saBuoyVortMag`, `saDesStepCell`).
-@grad
-kernel def std38_sa_des_step(
-  gradU: Mat3[Vec3[F64]],
-  p1:    ((F64, F64), (F64, F64)),
-  p2:    ((F64, F64), (F64, F64)),
-  p3:    ((F64, F64), (F64, F64)),
-): (F64, F64) = {
-  val ((nuT, nuMol), (dAlphaDz, invRhoC)) = p1
-  val ((transPos, transDiag), (fsDamp, dVol2)) = p2
-  val ((dt, wallNuT), (nuCap, dDes2)) = p3
-  (
-    saBuoyVortMag(gradU, dAlphaDz, invRhoC),
-    saDesStepCell(nuT, nuMol, gradU, dAlphaDz, invRhoC, transPos, transDiag, fsDamp, dDes2, dVol2, dt, wallNuT, nuCap),
-  )
-}
 
 // `@grad` Vreman (2004) Eq. (6) exact anisotropic subgrid eddy viscosity (`vremanAnisoNuSgs`)
 // with Lagrange-identity `pairDet2` and scale normalization: verifies exact uniform-cell reduction

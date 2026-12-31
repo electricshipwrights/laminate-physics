@@ -84,7 +84,7 @@
       },
       "origin": "published_literature",
       "citation": "Larsen & Fuhrman (2018), On the over-production of turbulence beneath surface waves in Reynolds-averaged Navier-Stokes models, JFM 853:419-460, Eq. (3.9).",
-      "laminate_tuning": "Uses the exact published default lambda_2 = 0.05; checked on 60 s irregular wave retention and HB-5/DTMB 5415 (`validate_kw_sst.py`).",
+      "laminate_tuning": "Uses the exact published default lambda_2 = 0.05; checked on 60 s irregular wave retention and stretched-grid hull/foil benchmarks.",
       "informed_by_datasets": ["hummingbird_openfoam.json", "dtmb5415_roll_decay_pmm.json"]
     },
     {
@@ -152,7 +152,7 @@
     {
       "id": "gcibm_sdf_interface",
       "model": "Sharp fluid-side GCIBM SDF immersion width, if6 flow-parallel curvature reconstruction & CFL-adaptive VOF",
-      "files": ["lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam", "scripts/validate_seakeeping_journee.py", "scripts/validate_viscous_hydrofoil.py"],
+      "files": ["lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam", "scripts/validate_viscous_hydrofoil.py"],
       "constants": {
         "eps_sdf_over_dx": 0.60,
         "gamma_sdf": 1.0,

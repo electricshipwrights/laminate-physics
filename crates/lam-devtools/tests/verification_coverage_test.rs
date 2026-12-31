@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lam_devtools::resolve_repo_root;
 use lam_devtools::verification_coverage::{
     ACTIVE_PIPELINES, PipelineCombo, audit_verification_coverage,
-    audit_verification_coverage_with_options, audit_verification_coverage_with_pipelines,
+    audit_verification_coverage_with_all_options, audit_verification_coverage_with_options,
     index_text, kernel_referenced,
 };
 use serde_json::{Value, json};
@@ -123,10 +123,11 @@ fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
     )
     .unwrap();
 
-    let (_, failures) = audit_verification_coverage_with_options(
+    let (_, failures) = audit_verification_coverage_with_all_options(
         &tmp,
         ACTIVE_PIPELINES,
         &[("demo_gap_k", "Synthetic gap for monotonic-shrink check")],
+        &[("demo_stale_superseded", "Synthetic stale superseded check")],
     );
     let joined = failures.join("\n");
     for expected in [
@@ -158,18 +159,26 @@ fn pipeline_detects_superseded_and_uncovered_kernels() {
         id: "bad_pipeline",
         solver: "lam_interfoam",
         description: "Deliberately broken pipeline for test",
-        required_kernels: &["if4_sdf_prgh_poisson", "if2_sdf_mom_sst_predict"],
+        required_kernels: &[
+            "sk4_stretched_prgh_mg",
+            "if2_sdf_stretched_mom_sst_predict",
+        ],
         verification_scripts: &["crates/lam-validate/src/m1.rs"],
         regression_tests: &[],
     }];
-    let (_, failures) = audit_verification_coverage_with_pipelines(&root, &bad);
+    let (_, failures) = audit_verification_coverage_with_all_options(
+        &root,
+        &bad,
+        &[],
+        &[("sk4_stretched_prgh_mg", "Synthetic superseded kernel for pipeline test")],
+    );
     let joined = failures.join("\n");
     assert!(
-        joined.contains("active pipeline `bad_pipeline` references superseded kernel `if4_sdf_prgh_poisson`"),
+        joined.contains("active pipeline `bad_pipeline` references superseded kernel `sk4_stretched_prgh_mg`"),
         "got:\n{joined}"
     );
     assert!(
-        joined.contains("pipeline `bad_pipeline` kernel `if2_sdf_mom_sst_predict` is not exercised"),
+        joined.contains("pipeline `bad_pipeline` kernel `if2_sdf_stretched_mom_sst_predict` is not exercised"),
         "got:\n{joined}"
     );
 }

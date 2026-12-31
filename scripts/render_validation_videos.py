@@ -47,15 +47,16 @@ from render_sdf_craft import (
 )
 from sdf_brick_py import read_two_level_brick_laminate
 import irregular_sea
-from run_seakeeping_waves import (
+from seakeeping_helpers import (
     CELL_FLOATS,
     CORPUS as SK_CORPUS,
     SK6_OUT_FLOATS,
+    SK_STRETCHED_STAGES,
     TAIL_FLOATS,
-    compile_craft_sk0_module,
-    write_craft_bin,
+    write_stretched_hull_bin,
 )
-from validate_literature_viscous import INACTIVE_FOIL, SK_SCHEDULE, _shift_brick_origin
+from validate_literature_viscous import _shift_brick_origin
+from validate_stretched_grid import _compile_stretched_sk0_module
 
 G = 9.81
 CORPUS_RM = os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay")
@@ -787,44 +788,20 @@ int main(int argc, char** argv) {{
 
 def compile_sk_capture_runner(lam_bin: str, nx: int, ny: int, nz: int) -> tuple[str, str]:
     n_cells = nx * ny * nz
-    bdir = os.path.join(WORK_DIR, f"sk_cap_{nx}x{ny}x{nz}")
-    sk0_dir = os.path.join(bdir, "sk0")
+    bdir = os.path.join(WORK_DIR, f"sk_cap_stretched_{nx}x{ny}x{nz}")
+    sk0_dir = os.path.join(bdir, "sk0s")
     st_dir = os.path.join(bdir, "stages")
     os.makedirs(bdir, exist_ok=True)
-    # Symlink cached compiled Metal stage objects if already built by literature validation
-    for legacy_name in [f"lam_lit_seakeeping_{nx}x{ny}x{nz}", "lam_lit_pass2", "lam_lit_viscous"]:
-        cand = user_work_dir(legacy_name)
-        for sub in [f"sk_{nx}x{ny}x{nz}", ""]:
-            base_c = os.path.join(cand, sub) if sub else cand
-            for dname, dst_d in [("sk0", sk0_dir), ("stages", st_dir)]:
-                src_d = os.path.join(base_c, dname)
-                if os.path.isdir(src_d) and not os.path.exists(dst_d):
-                    os.symlink(src_d, dst_d)
-
-    unique_stages, sched_pairs = parse_schedule(SK_SCHEDULE)
-    sched_flat = [uidx for uidx, rep in sched_pairs for _ in range(rep)]
-    n_stages = len(unique_stages)
-    sk6_idx = n_stages
-    n_disp = len(sched_flat)
 
     sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
     if not sk0_objs:
-        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
+        sk0_objs = [_compile_stretched_sk0_module(lam_bin, n_cells, sk0_dir)["m_obj"]]
     st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
-    if len(st_objs) < n_stages + 1:
-        st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
+    if len(st_objs) < len(SK_STRETCHED_STAGES):
+        st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, SK_STRETCHED_STAGES, n_cells, st_dir, build_metal=True)["m_objs"]
 
     state_floats = n_cells * CELL_FLOATS
     in_floats = state_floats + TAIL_FLOATS
-    m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
-    m_enc_decls = "\n".join(
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
-        for i in range(n_stages)
-    )
-    m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
-    m_stage_fns = ["lam_mod_craft_m_encode_0"] + [f"lam_mod_m_encode_{i}" for i in range(1, n_stages)]
-    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
-    sched_str = ", ".join(str(x) for x in sched_flat)
 
     host_src = f"""
 #import <Foundation/Foundation.h>
@@ -836,21 +813,24 @@ def compile_sk_capture_runner(lam_bin: str, nx: int, ny: int, nz: int) -> tuple[
 #include <string.h>
 #include <time.h>
 
-{m_init_decls}
-{m_enc_decls}
-extern void lam_mod_craft_m_init_0(id<MTLDevice>);
-extern void lam_mod_craft_m_0_load(id<MTLDevice>, const char*);
-extern void lam_mod_craft_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-{m_red_decl}
+extern void lam_mod_sk0s_m_init(id<MTLDevice>);
+extern void lam_mod_sk0s_m_load(id<MTLDevice>, const char*);
+extern void lam_mod_sk0s_m_encode(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_init_0(id<MTLDevice>);
+extern void lam_mod_m_init_1(id<MTLDevice>);
+extern void lam_mod_m_init_2(id<MTLDevice>);
+extern void lam_mod_m_init_3(id<MTLDevice>);
+extern void lam_mod_m_init_4(id<MTLDevice>);
+extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_reduce_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);
 
-typedef void (*StageFnM)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-static StageFnM kMFns[{n_stages}] = {{ {", ".join(m_stage_fns)} }};
-static const int kSchedule[{n_disp}] = {{ {sched_str} }};
-
-// Args: in.bin craft.bin steps dof_mask mass I44 I55 omega_e fz_tare ramp_steps free_step gamma_r cap_start cap_stride eta_out.bin pose_out.csv
+// Args: in.bin hull.bin steps dof_mask mass I44 I55 omega_e fz_tare ramp_steps free_step gamma_r cap_start cap_stride eta_out.bin pose_out.csv
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 17) {{ fprintf(stderr, "usage: cap in craft steps dof m I44 I55 ome fz ramp free gam cap_s cap_d eta.bin pose.csv\\n"); return 2; }}
+        if (argc < 17) {{ fprintf(stderr, "usage: cap in hull steps dof m I44 I55 ome fz ramp free gam cap_s cap_d eta.bin pose.csv\\n"); return 2; }}
         const char* in_path = argv[1];
         const char* craft_path = argv[2];
         int steps = atoi(argv[3]);
@@ -870,9 +850,9 @@ int main(int argc, char** argv) {{
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 1;
-        {m_init_calls}
-        lam_mod_craft_m_init_0(dev);
-        lam_mod_craft_m_0_load(dev, craft_path);
+        lam_mod_sk0s_m_init(dev);
+        lam_mod_sk0s_m_load(dev, craft_path);
+        lam_mod_m_init_0(dev); lam_mod_m_init_1(dev); lam_mod_m_init_2(dev); lam_mod_m_init_3(dev); lam_mod_m_init_4(dev);
         id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t*)[fault_buf contents] = 0u;
@@ -917,10 +897,16 @@ int main(int argc, char** argv) {{
             id<MTLCommandBuffer> cmd = nil;
             id<MTLComputeCommandEncoder> enc = nil;
             id<MTLBuffer> src = bufA, dst = bufB;
-            for (int d = 0; d < {n_disp}; d++) {{
-                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
-                id<MTLBuffer> tmp = src; src = dst; dst = tmp;
-            }}
+            lam_mod_sk0s_m_encode(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_0(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_1(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_2(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_3(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
             if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
             if (cmd != nil) {{ [cmd commit]; [cmd waitUntilCompleted]; }}
             flt |= *(const uint32_t*)[fault_buf contents];
@@ -931,7 +917,7 @@ int main(int argc, char** argv) {{
             }}
 
             float sk6[{SK6_OUT_FLOATS}] = {{0}};
-            lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
+            lam_mod_m_reduce_4(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
             if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); return 10; }}
 
             if (free_step >= 0 && step >= free_step) {{
@@ -1164,8 +1150,8 @@ def render_seakeeping_video(
     brick_base = os.path.join(BRICKS_DIR, brick_name)
     bk_raw = read_two_level_brick_laminate(brick_base)
     bk_sh = _shift_brick_origin(bk_raw, lcg, vcg)
-    craft_path = os.path.join(bdir, f"craft_{name}.bin")
-    write_craft_bin(craft_path, bk_sh, [INACTIVE_FOIL] * 4, demi_off=0.0)
+    craft_path = os.path.join(bdir, f"hull_{name}.bin")
+    write_stretched_hull_bin(craft_path, bk_sh, demi_off=0.0)
 
     dx = dx_override if dx_override is not None else (L / 50.0)
     water_depth = (24.0 if nz >= 36 else 18.0) * dx
@@ -1241,6 +1227,7 @@ def render_seakeeping_video(
         cells[..., 11] = ((1.0 - sp_out) * p_w) * fl
         cells[..., 12] = cells[..., 11]
         cells[..., 14] = 1.0; cells[..., 15] = 1.0; cells[..., 16] = 1.0
+        cells[..., 17] = float(dx); cells[..., 18] = float(dx); cells[..., 19] = float(dx)
         cells[bc < -1.75, 8] = u_val
         r_rad = math.radians(r0_deg)
         qw, qx = math.cos(0.5 * r_rad), math.sin(0.5 * r_rad)

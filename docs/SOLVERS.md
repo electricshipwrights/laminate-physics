@@ -131,7 +131,6 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 
 A small set of legacy internal kernels remain in active `.lay` files strictly as golden parity oracles; see [`AGENTS.md`](../AGENTS.md) for contributor routing rules.
 
-| Legacy Kernel(s) | Status | Preferred `lamx` Replacement |
-|---|---|---|
-| `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Legacy Jacobi Poisson (5×–80× slower) | Sync-free 5-level MG (`*_prgh_mg`) or 8-level FV MG-PCG (`*_poisson_pcg`) |
-| `if2_sdf_*mom_sa_predict`, `sk2_mom_sa_predict` on irregular waves / high-AoA foils | Attached-flow baseline | Menter `k-ω SST` (`*_mom_sst_*`) and Stage-2 Hybrid stretched kernels |
+### Superseded Kernels
+
+All legacy voxel, uniform-grid, SA, Coupled-MULES, Jacobi Poisson, CSF, and cavitation kernels have been retired; every active corpus contains only the preferred stretched cut-cell / `@grad` kernels listed above.

@@ -15,14 +15,6 @@ val HalfPi = 1.57079632679489661923
 val QuarterPi = 0.78539816339744830962
 val Ln2 = 0.69314718055994530942
 
-def lnReduceStep(xp, off, hiT, loT, mulHi, mulLo, k) = {
-  val hi = xp >= hiT
-  val lo = xp < loT
-  val sc = select(hi, mulHi, select(lo, mulLo, 1.0))
-  val dk = select(hi, k, select(lo, -k, 0.0))
-  (xp * sc, off + dk)
-}
-
 extension (x: Float) {
   def recip = 1.0 / x
   def max(other) = select(x > other, x, other)

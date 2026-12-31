@@ -8,10 +8,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ### Superseded Internal Kernels (Active `.lay` Files)
 
-| Technique / Kernel(s) | Status | Preferred Replacement |
-|---|---|---|
-| Heavy-Ball Jacobi Poisson: `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Parity oracle / legacy regression only (5×–80× slower) | Sync-free 5-level Exact-Galerkin MG (`if4_sdf_prgh_mg`, `sk4_prgh_mg`) or 8-level FV-scaled MG-PCG (`if4_sdf_prgh_poisson_pcg`, `sk4_prgh_poisson_pcg`) |
-| Single-equation SA predictors (`if2_sdf_mom_sa_predict`, `sk2_mom_sa_predict`) on irregular seas or separating/high-AoA foils | Faster attached-flow baseline (~2.5×/step, zero aux buffer), but overdamps long irregular waves & collapses early in stall | Menter (2003) two-equation `k-ω SST` with Larsen–Fuhrman (2018) wave limiter & Egorov (2004) free-surface damping (`if2_sdf_mom_sst_predict`, `sk2_mom_sst_predict`) |
+None — all legacy voxel, uniform-grid, SA, Coupled-MULES, Jacobi Poisson, CSF, and cavitation kernels have been retired in favor of the rectilinear stretched cut-cell pipelines below.
 
 ### Active Solver Selection Quick Map
 
@@ -22,7 +19,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
 - **Propeller VLM `@grad` optimization & self-propulsion / actuator disk:** `lam_hullwave/prop_vlm_grad.lay`, `lam_hullwave/self_propulsion.lay`
 - **Single-phase 3D wakes & eddy decay:** `lam_les`
-- **Two-phase viscous hulls, foils, slamming:** `lam_interfoam` (SDF + sharp GCIBM + `k-ω SST` / LES + MG / MG-PCG + MYC-PLIC, uniform & rectilinear stretched)
+- **Two-phase viscous hulls, foils & slamming:** `lam_interfoam` (rectilinear stretched SDF + sharp GCIBM + `k-ω SST` / LES + MG / MG-PCG + MYC-PLIC)
 - **Two-phase viscous 6-DOF seakeeping, Stage-2 hybrid stretched grids & HullWave→VOF warm-start:** `lam_seakeeping/seakeeping.lay` (forward GPU, incl. `sk2_stretched_mom_sst_hybrid_predict` & `sk6_stretched_forces_moments_hybrid` + dual-focus HullWave→VOF warm-start in `#229/#231/#252/#262` / `seakeeping.multifidelity`)
 
 ## Repo Conventions & Verification

@@ -6,12 +6,16 @@
 pub mod roll_opt;
 pub mod stretched_tank;
 pub mod strip;
-mod tank_common;
+pub mod tank_common;
 pub mod wave_tank;
 
 pub use lam_gen_hull_roll_opt as hull_roll_opt_gen;
 pub use lam_gen_seakeeping as seakeeping_gen;
 pub use lam_gen_seakeeping_strip as seakeeping_strip_gen;
+pub use tank_common::{
+    SkCell, SkCfg, SkDims, SkSCell, SkSea, SkWrench8, make_sk_cell, make_sk_scell, pack_sk_cfg,
+    pack_sk_dims,
+};
 
 pub use roll_opt::{
     HullRollOptSolver, RollHydroGrad, RollHydroMetrics, RollOptConfig, RollOptReport,

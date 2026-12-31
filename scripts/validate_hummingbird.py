@@ -26,7 +26,7 @@ benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
                      (`lam_rankine` + `lam_hydro` and `lam_wave_ib` <-> `lam_hydro`)
                      across LCG shift & pod thrust (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`)
                      vs OpenFOAM v2512 2-DOF runs (+1.36 deg -> +0.17 deg).
-  [seakeeping] HB-7. (Opt-in, Metal GPU) `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`):
+  [seakeeping] HB-7. (Opt-in, Metal GPU) `lam_seakeeping` (`sk0_sdf_stretched_two_level_hull`..`sk6_stretched_forces_moments_hybrid`):
                      3D two-phase VOF 2-DOF calm trim (`w6_free`, `w6_fwd_T400`) & regular
                      head-wave seakeeping (H=0.36 m, T=2.4 s, U=6 m/s) for both bare hull
                      (`wv_fwd_waves`) and foil-stabilized (`wv_foil_waves`) vs OpenFOAM 2.83M.
@@ -367,17 +367,20 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     from gen_lam_interfoam import pack_sdf_input_binary
     from lam_sim import compile_pipeline
     from lam_sim import parse_pipe_metrics
-    from validate_interfoam_sdf import (
+    from interfoam_helpers import (
         CORPUS,
         SCHED_SDF_LES,
-        SCHED_SDF_SA,
+        SCHED_SDF_SST,
         append_tail,
         apply_solid_vel_init,
         build_base_tank_sdf,
         pack_pose_f32,
+        pack_stretched_sdf_input_binary,
         pack_two_level_dims_f32,
         pack_two_level_geom_f32,
         run_diag_metal,
+        to_stretched_state,
+        uniform_pos_grid,
     )
 
     brick_base = os.path.join(BRICKS_DIR, "hummingbird")
@@ -400,26 +403,28 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     pose = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
 
     diag_dir = os.path.join(work_dir, "if6_sdf")
-    compile_kernel(lam_bin, CORPUS, "if6_sdf_two_phase_forces", diag_dir, dims="N=1", allow_cli_dims=True)
+    compile_kernel(lam_bin, CORPUS, "if6_sdf_stretched_two_phase_forces", diag_dir, dims="N=1", allow_cli_dims=True)
 
     if0_dir = os.path.join(work_dir, "if0_hb")
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
     compile_kernel(
-        lam_bin, CORPUS, "if0_sdf_two_level_geom", if0_dir,
+        lam_bin, CORPUS, "if0_sdf_stretched_two_level_geom", if0_dir,
         dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False,
     )
 
-    base_st = build_base_tank_sdf(dims, origin, dx, z_ref, U)
+    base_st = to_stretched_state(build_base_tank_sdf(dims, origin, dx, z_ref, U), dims, dx)
+    pos_u = uniform_pos_grid(dims, origin, dx)
     hb_in = np.concatenate([
         base_st.reshape(-1),
+        pos_u.reshape(-1),
         *_two_level_brick_arrays(bk, pose, pack_two_level_dims_f32, pack_two_level_geom_f32, pack_pose_f32),
-        np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
+        np.array([nx, ny, nz, 0.65], dtype=np.float32),
     ])
     in_b = os.path.join(if0_dir, "in.bin")
     out_b = os.path.join(if0_dir, "out.bin")
     hb_in.tofile(in_b)
     subprocess.run([os.path.join(if0_dir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-    st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+    st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (18,)), dx)
     check_wall_clearance(st0, dx, label="hummingbird HB-5")
     check_tank_size(
         st0, dx, u_inf=U, label="hummingbird HB-5",
@@ -457,12 +462,12 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     if abs(buoy_err_pct) > buoy_lim:
         failures.append(f"HB-5 interfoam rest buoyancy err={buoy_err_pct:+.2f}% > {buoy_lim:.1f}%")
 
-    for label, pkey, sched in (("SDF+Spalding SA", "p_hb_sa", SCHED_SDF_SA), ("SDF+Spalding LES", "p_hb_les", SCHED_SDF_LES)):
+    for label, pkey, sched in (("SDF+Spalding SST", "p_hb_sst", SCHED_SDF_SST), ("SDF+Spalding LES", "p_hb_les", SCHED_SDF_LES)):
         pdir = os.path.join(work_dir, pkey)
         compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir)
         in_p = os.path.join(pdir, "in.bin")
         out_p = os.path.join(pdir, "out.bin")
-        pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims, cfg)
+        pack_stretched_sdf_input_binary(in_p, st0, dims, cfg)
         d0 = run_diag_metal(diag_dir, st0, dims, cfg, is_sdf=True)
         t0_if = time.perf_counter()
         res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, "360"], capture_output=True, text=True, check=True)
@@ -510,9 +515,6 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
 # HB-7: 3D Two-Phase VOF 2-DOF Seakeeping (`lam_seakeeping`, Apple Metal GPU)
 # =============================================================================
 
-HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
-
-
 def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
     from sdf_brick_py import shift_brick_origin
     return shift_brick_origin(brick, -lcg_m, 0.0, -vcg_m)
@@ -521,27 +523,12 @@ def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
 def _make_hb_seakeeping_metal_src(
     nx: int, ny: int, nz: int, dx: float, water_depth: float, rho_scale: float, foil_tbl: list[dict],
 ) -> str:
-    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, WALL_CONTACT_C
+    from seakeeping_helpers import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, WALL_CONTACT_C
 
     n_cells = nx * ny * nz
     state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
-    unique_stages, sched_pairs = parse_schedule(HB_SK_SCHEDULE)
-    sched_flat = [uidx for uidx, rep in sched_pairs for _ in range(rep)]
-    n_stages = len(unique_stages)
-    sk6_idx = n_stages
-    n_disp = len(sched_flat)
-
-    m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
-    m_enc_decls = "\n".join(
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);\n"
-        f"extern double lam_mod_m_take_gpu_ms_{i}(void);"
-        for i in range(n_stages)
-    )
-    m_take_gpu = " + ".join(f"lam_mod_m_take_gpu_ms_{i}()" for i in range(1, n_stages))
-    m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
-    m_stage_fns = ["lam_mod_craft_m_encode_0"] + [f"lam_mod_m_encode_{i}" for i in range(1, n_stages)]
-    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
+    m_take_gpu = " + ".join(f"lam_mod_m_take_gpu_ms_{i}()" for i in range(4))
 
     n_ft = len(foil_tbl)
     ft_p = ", ".join(f"{r['hull_pitch_deg']:.4f}" for r in foil_tbl)
@@ -557,16 +544,23 @@ def _make_hb_seakeeping_metal_src(
 #include <string.h>
 #include <time.h>
 
-{m_init_decls}
-{m_enc_decls}
-extern void lam_mod_craft_m_init_0(id<MTLDevice>);
-extern void lam_mod_craft_m_0_load(id<MTLDevice>, const char*);
-extern void lam_mod_craft_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-{m_red_decl}
-
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-static lam_m_enc_fn_t kMFns[{n_stages}] = {{ {", ".join(m_stage_fns)} }};
-static const int kSchedule[{n_disp}] = {{ {", ".join(str(x) for x in sched_flat)} }};
+extern void lam_mod_sk0s_m_init(id<MTLDevice>);
+extern void lam_mod_sk0s_m_load(id<MTLDevice>, const char*);
+extern void lam_mod_sk0s_m_encode(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_init_0(id<MTLDevice>);
+extern void lam_mod_m_init_1(id<MTLDevice>);
+extern void lam_mod_m_init_2(id<MTLDevice>);
+extern void lam_mod_m_init_3(id<MTLDevice>);
+extern void lam_mod_m_init_4(id<MTLDevice>);
+extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern double lam_mod_m_take_gpu_ms_0(void);
+extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern double lam_mod_m_take_gpu_ms_1(void);
+extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern double lam_mod_m_take_gpu_ms_2(void);
+extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern double lam_mod_m_take_gpu_ms_3(void);
+extern void lam_mod_m_reduce_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);
 
 static const int kFoilN = {n_ft};
 static const double kFoilPitch[{n_ft}] = {{ {ft_p} }};
@@ -627,9 +621,9 @@ int main(int argc, char** argv) {{
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
-        {m_init_calls}
-        lam_mod_craft_m_init_0(dev);
-        lam_mod_craft_m_0_load(dev, craft_path);
+        lam_mod_sk0s_m_init(dev);
+        lam_mod_sk0s_m_load(dev, craft_path);
+        lam_mod_m_init_0(dev); lam_mod_m_init_1(dev); lam_mod_m_init_2(dev); lam_mod_m_init_3(dev); lam_mod_m_init_4(dev);
         id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t*)[fault_buf contents] = 0u;
@@ -672,10 +666,16 @@ int main(int argc, char** argv) {{
             id<MTLComputeCommandEncoder> enc = nil;
             id<MTLBuffer> src = bufA;
             id<MTLBuffer> dst = bufB;
-            for (int d = 0; d < {n_disp}; d++) {{
-                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
-                id<MTLBuffer> tmp = src; src = dst; dst = tmp;
-            }}
+            lam_mod_sk0s_m_encode(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_0(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_1(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_2(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+            lam_mod_m_encode_3(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+            {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
             if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
             if (cmd != nil) {{
                 [cmd commit];
@@ -690,7 +690,7 @@ int main(int argc, char** argv) {{
                 tailA = bA + {state_floats}; tailB = bB + {state_floats};
             }}
             float sk6[{SK6_OUT_FLOATS}] = {{0}};
-            lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
+            lam_mod_m_reduce_4(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
             if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
             wall_contact_step(&walls, bA, {nx}, {ny}, {nz}, (float){dx}, step);
 
@@ -842,7 +842,11 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
     import glob
     import shutil
     import irregular_sea
-    from run_seakeeping_waves import CELL_FLOATS, CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
+    from seakeeping_helpers import CELL_FLOATS, CORPUS, SK_STRETCHED_STAGES, TAIL_FLOATS, write_stretched_hull_bin
+    from validate_stretched_grid import _compile_stretched_sk0_module
+
+    def write_craft_bin(path, brick, foils=None, demi_off=0.0):
+        write_stretched_hull_bin(path, brick, demi_off=demi_off)
 
     brick_base = os.path.join(BRICKS_DIR, "hummingbird")
     if not os.path.exists(brick_base + ".json"):
@@ -877,19 +881,19 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
     weight_half = mass_half * g
 
     # Cache compiled .lay Metal objects separately from the thin Objective-C host driver
-    bdir = user_work_dir("lam_hb_seakeeping_176x32x36")
-    sk0_dir = os.path.join(bdir, "sk0")
+    bdir = user_work_dir("lam_hb_seakeeping_stretched_176x32x36")
+    sk0_dir = os.path.join(bdir, "sk0s")
     st_dir = os.path.join(bdir, "stages")
     host_m = os.path.join(bdir, "hb_sk_metal.m")
     host_bin = os.path.join(bdir, "hb_sk_metal")
     k_digest = compute_source_digest(
-        lam_bin, CORPUS, f"hb_seakeeping_k:{nx}x{ny}x{nz}:{HB_SK_SCHEDULE}",
-        extra_files=[os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+        lam_bin, CORPUS, f"hb_seakeeping_stretched_k:{nx}x{ny}x{nz}:{','.join(SK_STRETCHED_STAGES)}",
+        extra_files=[os.path.join(ROOT, "scripts", "seakeeping_helpers.py")],
     )
     need_kernels = True
     if os.path.isdir(sk0_dir) and os.path.isdir(st_dir):
         try:
-            verify_work_digest(bdir, k_digest, context="hb_seakeeping_k")
+            verify_work_digest(bdir, k_digest, context="hb_seakeeping_stretched_k")
             need_kernels = False
         except Exception:
             need_kernels = True
@@ -899,11 +903,9 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
                 os.unlink(d)
             elif os.path.exists(d):
                 shutil.rmtree(d)
-        sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
-        unique_stages, _ = parse_schedule(HB_SK_SCHEDULE)
-        mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)
-        sk0_objs, st_objs = sk0_info["m_objs"], mod_info["m_objs"]
-        write_work_digest(bdir, k_digest, context="hb_seakeeping_k")
+        sk0_objs = [_compile_stretched_sk0_module(lam_bin, n_cells, sk0_dir)["m_obj"]]
+        st_objs = compile_kernel_modules(lam_bin, CORPUS, SK_STRETCHED_STAGES, n_cells, st_dir, build_metal=True)["m_objs"]
+        write_work_digest(bdir, k_digest, context="hb_seakeeping_stretched_k")
     else:
         sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
         st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
@@ -980,6 +982,9 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
         cells[..., 14] = 1.0
         cells[..., 15] = 1.0
         cells[..., 16] = 1.0
+        cells[..., 17] = float(dx)
+        cells[..., 18] = float(dx)
+        cells[..., 19] = float(dx)
         cells[bc < -1.75, 8] = u_inf
 
         cfg31 = [
@@ -1394,7 +1399,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     from lbm_sdf_py import euler_to_quat
     from lam_sim import parse_pipe_metrics
     from sdf_foil_py import Foil3D
-    from validate_interfoam_sdf import (
+    from interfoam_helpers import (
         CORPUS as IF_CORPUS,
         INACTIVE_FOIL,
         apply_solid_vel_init,
@@ -1404,6 +1409,8 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         pack_two_level_dims_f32,
         pack_two_level_geom_f32,
         report_foil_resolution,
+        to_stretched_state,
+        uniform_pos_grid,
     )
     from validate_lbm_sdf import (
         LES_CORPUS,
@@ -1501,7 +1508,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     les_digest = compute_source_digest(lam_bin, LES_CORPUS, "hb9_les_144x336x96_v1")
 
     # -------------------------------------------------------------------------
-    # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (`if5_sdf_vel_correct`, LES & SA)
+    # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (`if5_sdf_stretched_vel_correct`, LES & SA)
     # -------------------------------------------------------------------------
     if_root = os.path.join(bdir, f"if_sp_{foil_res.replace('.', 'p')}_mg1")
     gdir = os.path.join(if_root, "if0")
@@ -1510,11 +1517,11 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     pdir_sa = os.path.join(if_root, "pipe_sa_mg1")
     if not _cached_bins_valid(if_root, if_digest, ("if0/bench_metal", "if6/bench_metal", "pipe_les_mg1/pipe_metal", "pipe_sa_mg1/pipe_metal")):
         os.makedirs(if_root, exist_ok=True)
-        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", gdir, dims=f"N={n_if},P={fp},S={fs},C={fc}", build_sim=False)
-        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_craft_geom", gdir, dims=f"N={n_if},P={fp},S={fs},C={fc}", build_sim=False)
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
         for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
-            # True single-phase schedule: `if5_sdf_vel_correct` locks alpha = 1.000 everywhere & skips 7 VOF dispatches!
-            sched = f"if2_sdf_mom_{mode}_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
+            # True single-phase schedule: `if5_sdf_stretched_vel_correct` locks alpha = 1.000 everywhere & skips VOF dispatches!
+            sched = f"if2_sdf_stretched_mom_{mode}_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
             compile_pipeline(lam_bin, IF_CORPUS, sched, n_if, pdir)
         write_work_digest(if_root, if_digest)
 
@@ -1535,10 +1542,15 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     fl = (bc > -0.5).astype(np.float32)
     zeros = np.zeros(dims_if, dtype=np.float32)
     ones = np.ones(dims_if, dtype=np.float32)
-    base_tank = np.stack(
-        [fl, 1e-5 * fl, gz, bc, np.full(dims_if, 10.0, np.float32), zeros, U_phys * fl, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
-        axis=-1,
-    ).astype(np.float32)
+    base_tank = to_stretched_state(
+        np.stack(
+            [fl, 1e-5 * fl, gz, bc, np.full(dims_if, 10.0, np.float32), zeros, U_phys * fl, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
+            axis=-1,
+        ).astype(np.float32),
+        dims_if,
+        dx_if,
+    )
+    pos_if = uniform_pos_grid(dims_if, origin_if, dx_if)
     del gz, bc, zeros, ones
 
     def _pack_if(path: str, st: np.ndarray) -> None:
@@ -1561,12 +1573,13 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         with open(in_b, "wb") as f:
             base_tank.tofile(f)
+            pos_if.tofile(f)
             for arr in far_brick_arrs:
                 arr.tofile(f)
             np.array([x for fo in foils for x in pack_foil3d_f32(fo)], np.float32).tofile(f)
-            np.array([nx, ny, nz, *origin_if, dx_if, eps_if], np.float32).tofile(f)
+            np.array([nx, ny, nz, 0.65], np.float32).tofile(f)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
-        st = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (15,)), dx_if)
+        st = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (18,)), dx_if)
         check_wall_clearance(st, dx_if, label="hummingbird foils, strut")
         check_tank_size(
             st, dx_if, u_inf=U_phys, symmetry_wall="-y", label="hummingbird HB-9 half-span foil",

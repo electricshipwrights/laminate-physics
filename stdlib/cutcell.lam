@@ -179,9 +179,6 @@ def cutCellVol(dxyz) = dxyz.x * dxyz.y * dxyz.z
 // Rectilinear face area perpendicular to axis `ax` (`0 -> dy*dz`, `1 -> dx*dz`, `2 -> dx*dy`).
 def cutFaceArea(dxyz, ax) = select(ax == 0, dxyz.y * dxyz.z, select(ax == 1, dxyz.x * dxyz.z, dxyz.x * dxyz.y))
 
-// Rectilinear cell width along axis `ax` (`0 -> dx`, `1 -> dy`, `2 -> dz`).
-def cutAxisWidth(dxyz, ax) = select(ax == 0, dxyz.x, select(ax == 1, dxyz.y, dxyz.z))
-
 // Symmetric FV Poisson geometric conductance factor `(A_f / dist_f) / dxRef`:
 // identically `1.0` on uniform grids `dx = dy = dz = dxRef`, and strictly identical on both
 // sides of every face so the stretched-grid pressure-Poisson matrix remains exact SPD (`L = L^T`).

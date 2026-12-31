@@ -43,15 +43,18 @@ from validate_lbm_sdf import (
     run_lbm_sim,
     run_sdf_diag_metal,
 )
-from validate_interfoam_sdf import (
+from interfoam_helpers import (
     INACTIVE_FOIL,
     append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
     far_away_hull,
     h105_strut_foils,
+    pack_stretched_sdf_input_binary,
     report_foil_resolution,
     run_diag_metal as run_if_diag_metal,
+    to_stretched_state,
+    uniform_pos_grid,
 )
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
@@ -60,8 +63,9 @@ BUILD_ROOT = user_work_dir("sdf_grid_conv")
 
 
 def make_if_sched(mode: str, n_poisson: int) -> str:
-    mom = "if2_sdf_mom_sa_predict" if mode == "sa" else "if2_sdf_mom_les_predict"
-    return f"{mom}:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_poisson},if5_sdf_vof_vel_step:1"
+    _ = n_poisson
+    mom = "if2_sdf_stretched_mom_sst_predict" if mode == "sst" else "if2_sdf_stretched_mom_les_predict"
+    return f"{mom}:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
 
 
 class SettledForces(NamedTuple):
@@ -83,7 +87,7 @@ SETTLED_CASES = {
 }
 
 
-def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa", poisson=12, settle_s=3.2, average_s=3.2):
+def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="les", poisson=12, settle_s=3.2, average_s=3.2):
     """
     Run a coupled interFoam SDF case to `settle_s`, then average the force over `average_s`.
 
@@ -100,14 +104,18 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
 
     work = os.path.join(BUILD_ROOT, f"pos_{case}_{scale}_{axis}_{mode}_{poisson}")
     geom_dir, diag_dir, pipe_dir = (os.path.join(work, d) for d in ("geom", "diag", "pipe"))
-    kernel = "if0_sdf_two_level_craft_geom" if foils else "if0_sdf_two_level_geom"
+    kernel = "if0_sdf_stretched_two_level_craft_geom" if foils else "if0_sdf_stretched_two_level_geom"
     sizes = f"P={len(brick['pool_f32'])},S={len(brick['slots'])},C={len(brick['coarse_f32'])}"
     compile_kernel(lam_bin, IF_CORPUS, kernel, geom_dir, dims=f"N={n},{sizes}")
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", diag_dir, dims=f"N={n}")
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", diag_dir, dims=f"N={n}")
     compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, poisson), n, pipe_dir)
 
-    base = build_base_tank_sdf(
-        dims, tuple(origin), dx, z_ref, speed, sponge_in=6 * scale, sponge_out=10 * scale,
+    base = to_stretched_state(
+        build_base_tank_sdf(
+            dims, tuple(origin), dx, z_ref, speed, sponge_in=6 * scale, sponge_out=10 * scale,
+        ),
+        dims,
+        dx,
     )
     state_in, state_out = os.path.join(work, "in.bin"), os.path.join(work, "out.bin")
 
@@ -129,16 +137,17 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
     for shift in shifts:
         org = list(origin)
         org["xyz".index(axis)] += shift * dx
+        pos_u = uniform_pos_grid(dims, tuple(org), dx)
         np.concatenate([
-            base.reshape(-1), brick["pool_f32"], brick["slots"].astype(np.float32), brick["coarse_f32"],
+            base.reshape(-1), pos_u.reshape(-1), brick["pool_f32"], brick["slots"].astype(np.float32), brick["coarse_f32"],
             np.array([
                 *pack_two_level_dims_f32(brick), *pack_two_level_geom_f32(brick),
                 *pack_pose_f32((0.0,) * 3, (0.0,) * 3, (1.0, 0.0, 0.0, 0.0), 0.0),
-                *(x for f in foils for x in pack_foil3d_f32(f)), *dims, *org, dx, 0.65 * dx,
+                *(x for f in foils for x in pack_foil3d_f32(f)), *dims, 0.65,
             ], dtype=np.float32),
         ], dtype=np.float32, casting="same_kind").tofile(state_in)
         run(geom_dir, "bench_metal", state_in, state_out, 1)
-        cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (15,)), dx)
+        cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (18,)), dx)
         check_wall_clearance(cells, dx, label=f"{case}, shift {shift:g}")
         tank_opt_out = (
             "lifting foil + strut benchmark tank (projected-foil blockage and Fn_h=0.62)"
@@ -210,8 +219,8 @@ def settled_wigley_wide_stretched(
     compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", geom_dir, dims=f"N={n},{sizes}", build_sim=False)
     compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", diag_dir, dims=f"N={n}", build_sim=False)
     sched = (
-        "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,"
-        "if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+        "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,"
+        "if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     )
     compile_pipeline(lam_bin, IF_CORPUS, sched, n, pipe_dir)
 
@@ -364,7 +373,7 @@ def main():
     kernel_specs = [
         ("les4_sdf", LES_CORPUS, "les4_sdf_d3q19_les_step", True),
         ("les5_sdf", LES_CORPUS, "les5_sdf_diagnostics", False),
-        ("if6_sdf", IF_CORPUS, "if6_sdf_two_phase_forces", False),
+        ("if6_sdf", IF_CORPUS, "if6_sdf_stretched_two_phase_forces", False),
     ]
     for key, corpus, entry, is_sim in kernel_specs:
         d = os.path.join(BUILD_ROOT, key)
@@ -542,31 +551,36 @@ def main():
     q_s_wig = 0.5 * 1000.0 * (u_wig ** 2) * 0.931
 
     for tag, scale, dims_w, dx_w, dt_w, n_steps, modes in [
-        ("1.0x", 1.0, (112, 36, 36), 0.042, 0.0040, 320, [("sa", 12), ("les", 12), ("les", 24)]),
-        ("2.0x", 2.0, (224, 72, 72), 0.021, 0.0020, 640, [("sa", 12), ("les", 12), ("les", 24)]),
+        ("1.0x", 1.0, (112, 36, 36), 0.042, 0.0040, 320, [("sst", 12), ("les", 12), ("les", 24)]),
+        ("2.0x", 2.0, (224, 72, 72), 0.021, 0.0020, 640, [("sst", 12), ("les", 12), ("les", 24)]),
     ]:
         wx, wy, wz = dims_w
         n_w = wx * wy * wz
         origin_w = (-1.80, -0.5 * wy * dx_w, -0.84)
         eps_w = 0.65 * dx_w
         cfg_w = (dt_w, dx_w, u_wig, 1.0, 0.78, 0.58)
-        base_w = build_base_tank_sdf(
-            dims_w, origin_w, dx_w, 0.0, u_wig,
-            sponge_in=int(round(6 * scale)), sponge_out=int(round(10 * scale)),
+        base_w = to_stretched_state(
+            build_base_tank_sdf(
+                dims_w, origin_w, dx_w, 0.0, u_wig,
+                sponge_in=int(round(6 * scale)), sponge_out=int(round(10 * scale)),
+            ),
+            dims_w,
+            dx_w,
         )
+        pos_w = uniform_pos_grid(dims_w, origin_w, dx_w)
         gdir = os.path.join(BUILD_ROOT, f"if0_wig_{tag}")
-        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_geom", gdir, dims=f"N={n_w},P={wp},S={ws},C={wc}", build_sim=False)
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_w},P={wp},S={ws},C={wc}", build_sim=False)
         wig_in = np.concatenate([
-            base_w.reshape(-1), wig["pool_f32"], wig["slots"].astype(np.float32), wig["coarse_f32"],
+            base_w.reshape(-1), pos_w.reshape(-1), wig["pool_f32"], wig["slots"].astype(np.float32), wig["coarse_f32"],
             np.array(pack_two_level_dims_f32(wig), dtype=np.float32),
             np.array(pack_two_level_geom_f32(wig), dtype=np.float32),
             np.array(pack_pose_f32(*pose_w), dtype=np.float32),
-            np.array([wx, wy, wz, *origin_w, dx_w, eps_w], dtype=np.float32),
+            np.array([wx, wy, wz, 0.65], dtype=np.float32),
         ])
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         wig_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
+        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (18,)), dx_w)
         check_wall_clearance(st0_w, dx_w, label="Wigley")
         check_tank_size(
             st0_w, dx_w, u_inf=u_wig, label=f"Study C Wigley {tag}",
@@ -581,7 +595,7 @@ def main():
             pdir = os.path.join(BUILD_ROOT, f"p_if_wig_{tag}_{mode}_{n_p}")
             compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, n_p), n_w, pdir)
             in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-            pack_sdf_input_binary(in_p, st0_w.reshape(-1).tolist(), dims_w, cfg_w)
+            pack_stretched_sdf_input_binary(in_p, st0_w, dims_w, cfg_w)
             res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], capture_output=True, text=True, check=True)
             met = parse_pipe_metrics(res.stdout)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
@@ -614,8 +628,8 @@ def main():
     mean_chord_d = 0.5 * (foils_d[0].chord_root + foils_d[0].chord_tip)
 
     for tag, scale, dims_f, dx_f, dt_f, n_steps, modes in [
-        ("1.0x", 1.0, (96, 48, 48), 0.040, 0.0030, 320, [("sa", 12), ("sa", 24)]),
-        ("2.0x", 2.0, (192, 96, 96), 0.020, 0.0015, 640, [("sa", 24), ("les", 24)]),
+        ("1.0x", 1.0, (96, 48, 48), 0.040, 0.0030, 320, [("sst", 12), ("les", 24)]),
+        ("2.0x", 2.0, (192, 96, 96), 0.020, 0.0015, 640, [("sst", 24), ("les", 24)]),
     ]:
         report_foil_resolution(mean_chord_d, dx_f)
         nx, ny, nz = dims_f
@@ -623,24 +637,29 @@ def main():
         origin_f = (0.0, -0.5 * ny * dx_f, 0.0)
         eps_f = 0.65 * dx_f
         cfg_f = (dt_f, dx_f, 1.95, 1.0, 0.78, 0.58)
-        base_f = build_base_tank_sdf(
-            dims_f, origin_f, dx_f, 1.04, 1.95,
-            sponge_in=int(round(6 * scale)), sponge_out=int(round(10 * scale)),
+        base_f = to_stretched_state(
+            build_base_tank_sdf(
+                dims_f, origin_f, dx_f, 1.04, 1.95,
+                sponge_in=int(round(6 * scale)), sponge_out=int(round(10 * scale)),
+            ),
+            dims_f,
+            dx_f,
         )
+        pos_f = uniform_pos_grid(dims_f, origin_f, dx_f)
         gdir = os.path.join(BUILD_ROOT, f"if0_h105_{tag}")
-        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", gdir, dims=f"N={n_f},P={fp},S={fs},C={fc}", build_sim=False)
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_craft_geom", gdir, dims=f"N={n_f},P={fp},S={fs},C={fc}", build_sim=False)
         craft_in = np.concatenate([
-            base_f.reshape(-1), far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
+            base_f.reshape(-1), pos_f.reshape(-1), far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
             np.array(pack_two_level_dims_f32(far_hull), dtype=np.float32),
             np.array(pack_two_level_geom_f32(far_hull), dtype=np.float32),
             np.array(pack_pose_f32(*pose_w), dtype=np.float32),
             np.array([x for f in foils_d for x in pack_foil3d_f32(f)], dtype=np.float32),
-            np.array([nx, ny, nz, *origin_f, dx_f, eps_f], dtype=np.float32),
+            np.array([nx, ny, nz, 0.65], dtype=np.float32),
         ])
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         craft_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
+        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (18,)), dx_f)
         check_wall_clearance(st0_f, dx_f, label="H105 foil")
         check_tank_size(
             st0_f, dx_f, u_inf=1.95, label=f"Study D H105 {tag}",
@@ -654,7 +673,7 @@ def main():
             pdir = os.path.join(BUILD_ROOT, f"p_if_h105_{tag}_{mode}_{n_p}")
             compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, n_p), n_f, pdir)
             in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-            pack_sdf_input_binary(in_p, st0_f.reshape(-1).tolist(), dims_f, cfg_f)
+            pack_stretched_sdf_input_binary(in_p, st0_f, dims_f, cfg_f)
             res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps)], capture_output=True, text=True, check=True)
             met = parse_pipe_metrics(res.stdout)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")

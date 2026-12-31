@@ -4,7 +4,7 @@
 //! Implements the unified Phase 4 multi-fidelity bridge on `lam_seakeeping/seakeeping.lay`:
 //! - Rectilinear stretched 3D grids with exact `z = 0` free-surface face alignment and 4-wall sponges
 //! - Stage-2 Hybrid stretched SST (`sk2_stretched_mom_sst_hybrid_predict` +
-//!   `sk6_stretched_forces_moments_hybrid`) or baseline smooth SST (`sk2_stretched_mom_sst_predict`)
+//!   `sk6_stretched_forces_moments_hybrid`)
 //! - Exact sigma-grid `grad(phi)` projection from `lam_hullwave` `(eta_hw, phi_hw, z_eq, theta_eq)`
 //!   into stretched VOF initial conditions `(alpha0, vel0, z_0_sk, pitch_0_sk)` with smooth
 //!   domain/sponge/air blending and cut-cell velocity perturbation clamping.
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::seakeeping_gen as sk;
 use crate::tank_common::{
-    SkBrickGpu, SkMgScratch, make_sk_cell, pack_sk_cfg, pack_sk_sea, unpack_sk_volume_field,
+    SkBrickGpu, SkCfg, SkMgScratch, SkSCell, SkSea, SkWrench8, make_sk_cell, pack_sk_cfg,
+    pack_sk_dims, pack_sk_sea, unpack_sk_volume_field,
 };
 use crate::wave_tank::{
     JonswapComp, SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver,
@@ -1385,19 +1386,13 @@ impl SeakeepingWaveTankSolver {
         let water_depth = tank.water_depth as f32;
         let eps_sdf = 0.85 * dx_ref;
 
-        let dims_tup = sk::Tuple2_7 {
-            _1: nx as i32,
-            _2: sk::Tuple2_8 {
-                _1: ny as i32,
-                _2: nz as i32,
-            },
-        };
+        let dims_tup = pack_sk_dims([nx, ny, nz]);
 
         let brick_gpu = SkBrickGpu::upload(rt, brick)?;
         let mg = SkMgScratch::alloc(rt, [nx, ny, nz])?;
 
         // Build SkSCell array helper
-        let build_cells = |u_val: f64, ws: Option<&VofWarmStart>| -> Vec<sk::Tuple2_22> {
+        let build_cells = |u_val: f64, ws: Option<&VofWarmStart>| -> Vec<SkSCell> {
             let mut cells = Vec::with_capacity(n);
             for ix in 0..nx {
                 let x = tank.cx[ix] as f32;
@@ -1426,7 +1421,7 @@ impl SeakeepingWaveTankSolver {
                             [0.0, 0.0, 0.0]
                         };
                         let nu_t = if is_fluid { 1.0e-5f32 } else { 0.0f32 };
-                        cells.push(sk::Tuple2_22 {
+                        cells.push(SkSCell {
                             _1: make_sk_cell(alpha, nu_t, bc, [x, y, z], vel),
                             _2: sk::Vec3 {
                                 x: wx,
@@ -1462,7 +1457,7 @@ impl SeakeepingWaveTankSolver {
                            pitch: f64,
                            vz_cur: f64,
                            wy_cur: f64|
-         -> sk::Tuple2_9 {
+         -> SkCfg {
             let ramp = if cfg.wave.ramp_s > 1.0e-6 {
                 (t_s / cfg.wave.ramp_s).clamp(0.0, 1.0)
             } else {
@@ -1494,7 +1489,7 @@ impl SeakeepingWaveTankSolver {
             )
         };
 
-        let make_sk_sea = |t_s: f64| -> sk::Tuple2_20 {
+        let make_sk_sea = |t_s: f64| -> SkSea {
             pack_sk_sea(
                 jonswap_comps.as_deref(),
                 cfg.irregular_sea.as_ref(),
@@ -1506,32 +1501,20 @@ impl SeakeepingWaveTankSolver {
         let kernels = self.raw_kernels();
         let demi = cfg.demihull_offset as f32;
 
-        let eval_forces = |g_buf: &lam_rt::Buffer<sk::Tuple2_22>, sk_cfg: sk::Tuple2_9| -> Result<sk::Tuple2_21, String> {
-            if cfg.use_hybrid {
-                kernels
-                    .sk6_stretched_forces_moments_hybrid(g_buf, dims_tup, sk_cfg)
-                    .map_err(|e| e.to_string())
-            } else {
-                kernels
-                    .sk6_stretched_forces_moments(g_buf, dims_tup, sk_cfg)
-                    .map_err(|e| e.to_string())
-            }
+        let eval_forces = |g_buf: &lam_rt::Buffer<SkSCell>, sk_cfg: SkCfg| -> Result<SkWrench8, String> {
+            kernels
+                .sk6_stretched_forces_moments_hybrid(g_buf, dims_tup, sk_cfg)
+                .map_err(|e| e.to_string())
         };
 
-        let step_stretched = |g_buf: &lam_rt::Buffer<sk::Tuple2_22>,
+        let step_stretched = |g_buf: &lam_rt::Buffer<SkSCell>,
                               kw_buf: &lam_rt::Buffer<sk::Complex>,
-                              sk_cfg: sk::Tuple2_9,
-                              sk_sea: sk::Tuple2_20|
-         -> Result<(lam_rt::Buffer<sk::Tuple2_22>, lam_rt::Buffer<sk::Complex>), String> {
-            let (g2, kw_next) = if cfg.use_hybrid {
-                kernels
-                    .sk2_stretched_mom_sst_hybrid_predict(g_buf, kw_buf, dims_tup, sk_cfg, sk_sea)
-                    .map_err(|e| e.to_string())?
-            } else {
-                kernels
-                    .sk2_stretched_mom_sst_predict(g_buf, kw_buf, dims_tup, sk_cfg, sk_sea)
-                    .map_err(|e| e.to_string())?
-            };
+                              sk_cfg: SkCfg,
+                              sk_sea: SkSea|
+         -> Result<(lam_rt::Buffer<SkSCell>, lam_rt::Buffer<sk::Complex>), String> {
+            let (g2, kw_next) = kernels
+                .sk2_stretched_mom_sst_hybrid_predict(g_buf, kw_buf, dims_tup, sk_cfg, sk_sea)
+                .map_err(|e| e.to_string())?;
             let g3 = kernels
                 .sk3_stretched_prgh_rhs_init(&g2, dims_tup, sk_cfg, sk_sea)
                 .map_err(|e| e.to_string())?;
@@ -1552,9 +1535,9 @@ impl SeakeepingWaveTankSolver {
             Ok((g5, kw_next))
         };
 
-        let slice_hull = |grid_buf: &lam_rt::Buffer<sk::Tuple2_22>,
-                          sk_cfg: sk::Tuple2_9|
-         -> Result<lam_rt::Buffer<sk::Tuple2_22>, String> {
+        let slice_hull = |grid_buf: &lam_rt::Buffer<SkSCell>,
+                          sk_cfg: SkCfg|
+         -> Result<lam_rt::Buffer<SkSCell>, String> {
             kernels
                 .sk0_sdf_stretched_two_level_hull(
                     grid_buf,
@@ -1581,7 +1564,7 @@ impl SeakeepingWaveTankSolver {
                 .alloc_zeroed::<sk::Complex>(n)
                 .map_err(|e| e.to_string())?;
             let calm_cfg = make_sk_cfg(0.0, 0.0, 0.0, cfg.cg0, 0.0, 0.0, 0.0);
-            let calm_sea = sk::Tuple2_20::default();
+            let calm_sea = SkSea::default();
             cal_grid = slice_hull(&cal_grid, calm_cfg)?;
             let mut last_w = eval_forces(&cal_grid, calm_cfg)?;
             for _ in 0..2 {
@@ -1647,7 +1630,7 @@ impl SeakeepingWaveTankSolver {
         let my_tare_eff = if cfg.tare_static { my_tare } else { 0.0 };
 
         let extract_snapshot =
-            |grid_buf: &lam_rt::Buffer<sk::Tuple2_22>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
+            |grid_buf: &lam_rt::Buffer<SkSCell>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
                 let cells = grid_buf.to_vec();
                 let name = if cfg.use_hybrid {
                     "seakeeping_stretched_hybrid"
@@ -1912,7 +1895,7 @@ impl SeakeepingWaveTankSolver {
 /// resamples onto a uniform `(x, y)` grid for spatially faithful `WaveFieldArtifact` rendering.
 pub fn extract_stretched_wave_field(
     tank: &StretchedTankGrid,
-    cells: &[sk::Tuple2_22],
+    cells: &[SkSCell],
     name: &str,
 ) -> WaveFieldArtifact {
     let nx = tank.nx;
@@ -2107,7 +2090,7 @@ mod tests {
         )
         .unwrap();
         let n = tank.nx * tank.ny * tank.nz;
-        let mut cells = vec![sk::Tuple2_22::default(); n];
+        let mut cells = vec![SkSCell::default(); n];
         for ix in 0..tank.nx {
             for iy in 0..tank.ny {
                 for iz in 0..tank.nz {
@@ -2120,8 +2103,8 @@ mod tests {
                     } else {
                         0.0f32
                     };
-                    cells[k]._1._1._1.re = alpha;
-                    cells[k]._1._1._2 = bc;
+                    cells[k]._1._1._1._1.re = alpha;
+                    cells[k]._1._1._1._2 = bc;
                 }
             }
         }

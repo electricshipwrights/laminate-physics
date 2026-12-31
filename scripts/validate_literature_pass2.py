@@ -40,11 +40,10 @@ from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
 from hullwave_vlm_py import VlmKernelLib, make_foil_mesh, solve_steady_vlm
-from validate_interfoam_sdf import (
+from interfoam_helpers import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
     SCHED_SDF_LES,
-    SCHED_SDF_SA,
     append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
@@ -53,7 +52,7 @@ from validate_interfoam_sdf import (
     pack_two_level_geom_f32,
     run_diag_metal,
 )
-from validate_literature_viscous import G, SK_SCHEDULE, _shift_brick_origin, ittc57_cf, load_lit
+from validate_literature_viscous import G, _shift_brick_origin, ittc57_cf, load_lit
 
 LIT_DIR = os.path.join(ROOT, "validation", "literature")
 BRICKS_DIR = os.path.join(ROOT, "validation", "bricks")
@@ -66,41 +65,35 @@ NU_FW = 1.139e-6
 # =============================================================================
 
 def _make_sk_pass2_metal_src(nx: int, ny: int, nz: int) -> str:
-    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, make_implicit_fsi_metal_src
+    from seakeeping_helpers import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, make_implicit_fsi_metal_src
     n_cells = nx * ny * nz
-    unique_stages, sched_pairs = parse_schedule(SK_SCHEDULE)
-    sched_flat = [uidx for uidx, rep in sched_pairs for _ in range(rep)]
-    n_stages = len(unique_stages)
-    sk6_idx = n_stages
-    n_disp = len(sched_flat)
-
-    m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
-    m_enc_decls = "\n".join(
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
-        for i in range(n_stages)
-    )
-    m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
-    m_stage_fns = ["lam_mod_craft_m_encode_0"] + [f"lam_mod_m_encode_{i}" for i in range(1, n_stages)]
-    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
-
-    decls_c = f"""{m_init_decls}
-{m_enc_decls}
-extern void lam_mod_craft_m_init_0(id<MTLDevice>);
-extern void lam_mod_craft_m_0_load(id<MTLDevice>, const char*);
-extern void lam_mod_craft_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-{m_red_decl}
-
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-static lam_m_enc_fn_t kMFns[{n_stages}] = {{ {", ".join(m_stage_fns)} }};
-static const int kSchedule[{n_disp}] = {{ {", ".join(str(x) for x in sched_flat)} }};"""
-    init_calls_c = f"""{m_init_calls}
-        lam_mod_craft_m_init_0(dev);
-        lam_mod_craft_m_0_load(dev, hull_path);"""
-    dispatch_c = f"""for (int d = 0; d < {n_disp}; d++) {{
-                    kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
-                    id<MTLBuffer> tmp = src; src = dst; dst = tmp;
-                }}"""
-    reduce_call_c = f"lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);"
+    decls_c = """extern void lam_mod_sk0s_m_init(id<MTLDevice>);
+extern void lam_mod_sk0s_m_load(id<MTLDevice>, const char*);
+extern void lam_mod_sk0s_m_encode(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_init_0(id<MTLDevice>);
+extern void lam_mod_m_init_1(id<MTLDevice>);
+extern void lam_mod_m_init_2(id<MTLDevice>);
+extern void lam_mod_m_init_3(id<MTLDevice>);
+extern void lam_mod_m_init_4(id<MTLDevice>);
+extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+extern void lam_mod_m_reduce_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"""
+    init_calls_c = """lam_mod_sk0s_m_init(dev);
+        lam_mod_sk0s_m_load(dev, hull_path);
+        lam_mod_m_init_0(dev); lam_mod_m_init_1(dev); lam_mod_m_init_2(dev); lam_mod_m_init_3(dev); lam_mod_m_init_4(dev);"""
+    dispatch_c = f"""lam_mod_sk0s_m_encode(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+                lam_mod_m_encode_0(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+                lam_mod_m_encode_1(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+                lam_mod_m_encode_2(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
+                lam_mod_m_encode_3(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}"""
+    reduce_call_c = f"lam_mod_m_reduce_4(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);"
     return make_implicit_fsi_metal_src(
         nx, ny, nz,
         cell_floats=CELL_FLOATS, tail_floats=TAIL_FLOATS, sk6_out_floats=SK6_OUT_FLOATS,
@@ -111,23 +104,23 @@ static const int kSchedule[{n_disp}] = {{ {", ".join(str(x) for x in sched_flat)
 
 def compile_sk_runner(lam_bin: str, work_dir: str, nx: int, ny: int, nz: int) -> tuple[str, str]:
     import shutil
-    from run_seakeeping_waves import CORPUS as SK_CORPUS, compile_craft_sk0_module
+    from seakeeping_helpers import CORPUS as SK_CORPUS, SK_STRETCHED_STAGES
+    from validate_stretched_grid import _compile_stretched_sk0_module
     n_cells = nx * ny * nz
-    bdir = os.path.join(work_dir, f"sk_{nx}x{ny}x{nz}")
-    sk0_dir = os.path.join(bdir, "sk0")
+    bdir = os.path.join(work_dir, f"sk_stretched_{nx}x{ny}x{nz}")
+    sk0_dir = os.path.join(bdir, "sk0s")
     st_dir = os.path.join(bdir, "stages")
     host_m = os.path.join(bdir, "pass2_sk_metal.m")
     host_bin = os.path.join(bdir, "pass2_sk_metal")
     os.makedirs(bdir, exist_ok=True)
     k_digest = compute_source_digest(
-        lam_bin, SK_CORPUS, f"pass2_sk_k:{nx}x{ny}x{nz}:{SK_SCHEDULE}",
-        extra_files=[os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+        lam_bin, SK_CORPUS, f"pass2_sk_stretched_k:{nx}x{ny}x{nz}:{','.join(SK_STRETCHED_STAGES)}",
+        extra_files=[os.path.join(ROOT, "scripts", "seakeeping_helpers.py")],
     )
-    unique_stages, _ = parse_schedule(SK_SCHEDULE)
     need_kernels = True
     if os.path.isdir(sk0_dir) and os.path.isdir(st_dir) and not os.path.islink(sk0_dir) and not os.path.islink(st_dir):
         try:
-            verify_work_digest(bdir, k_digest, context="pass2_sk_k")
+            verify_work_digest(bdir, k_digest, context="pass2_sk_stretched_k")
             need_kernels = False
         except Exception:
             need_kernels = True
@@ -137,9 +130,9 @@ def compile_sk_runner(lam_bin: str, work_dir: str, nx: int, ny: int, nz: int) ->
                 os.unlink(d)
             elif os.path.exists(d):
                 shutil.rmtree(d)
-        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
-        st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
-        write_work_digest(bdir, k_digest, context="pass2_sk_k")
+        sk0_objs = [_compile_stretched_sk0_module(lam_bin, n_cells, sk0_dir)["m_obj"]]
+        st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, SK_STRETCHED_STAGES, n_cells, st_dir, build_metal=True)["m_objs"]
+        write_work_digest(bdir, k_digest, context="pass2_sk_stretched_k")
     else:
         sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
         st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
@@ -192,13 +185,13 @@ def run_sk_case(
     free_step: int = 20,
 ) -> dict:
     import irregular_sea
-    from run_seakeeping_waves import CELL_FLOATS, write_craft_bin
+    from seakeeping_helpers import CELL_FLOATS, write_stretched_hull_bin
 
     bk_raw = read_two_level_brick_laminate(os.path.join(BRICKS_DIR, brick_name))
     bk_sh = _shift_brick_origin(bk_raw, lcg, vcg)
-    craft_path = os.path.join(bdir, f"craft_{brick_name}_{lcg:.3f}_{vcg:.3f}.bin")
+    craft_path = os.path.join(bdir, f"hull_{brick_name}_{lcg:.3f}_{vcg:.3f}.bin")
     if not os.path.isfile(craft_path):
-        write_craft_bin(craft_path, bk_sh, [INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL], demi_off=0.0)
+        write_stretched_hull_bin(craft_path, bk_sh, demi_off=0.0)
 
     dx = dx_override if dx_override is not None else (L / 50.0)
     water_depth = (nz - 12.0) * dx
@@ -263,6 +256,7 @@ def run_sk_case(
         cells[..., 11] = ((1.0 - sp_out) * p_w) * fl
         cells[..., 12] = cells[..., 11]
         cells[..., 14] = 1.0; cells[..., 15] = 1.0; cells[..., 16] = 1.0
+        cells[..., 17] = float(dx); cells[..., 18] = float(dx); cells[..., 19] = float(dx)
         cells[bc < -1.75, 8] = u_val
         cfg31 = [dt, dx, u_val, 1.0, 0.78, 0.42, w_a, w_kx, 0.0, w_om0, 0.0, water_depth, L, B, T, F, 0.0, eps_sdf, 0.0, 0.0, vcg, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         tail = np.array([float(nx), float(ny), float(nz)] + [float(v0) for v0 in cfg31] + irregular_sea.sea_tail_floats(None), dtype=np.float32)
@@ -464,18 +458,12 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
 
     idir = os.path.join(work_dir, f"if_swath_stretched_{nx}x{ny}x{nz}")
     ddir = os.path.join(idir, "if6_s")
-    pdir_sa = os.path.join(idir, "pipe_sa_s")
     pdir_les = os.path.join(idir, "pipe_les_s")
-    pdir_sst = os.path.join(idir, "pipe_sst_s")
     pdir_sst_plic = os.path.join(idir, "pipe_sst_plic_s")
-    sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
-    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     sched_sst_plic = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
     compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa)
     compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst)
     compile_pipeline(lam_bin, IF_CORPUS, sched_sst_plic, n_cells, pdir_sst_plic)
     diag_bin = os.path.join(ddir, "bench_metal")
 
@@ -562,9 +550,7 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
                 "rest_buoy_err": buoy_err, "RT_efd_N": rt_efd,
             }
             for tag, pdir, has_aux in [
-                ("SA", pdir_sa, False),
                 ("LES", pdir_les, False),
-                ("SST", pdir_sst, True),
                 ("SST_PLIC", pdir_sst_plic, True),
             ]:
                 ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
@@ -593,9 +579,7 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
                 row_if[f"mcups_{tag}"] = met["mcups"]
             print(
                 f"  [{cond_key} Stretched {nx}x{ny}x{nz} Fn={fn:.3f}] buoy={buoy_err:+.1%} | EFD={rt_efd:6.2f} N | "
-                f"SA={row_if['RT_SA_N']:6.2f} ({row_if['rel_SA']:+.1%}) | "
                 f"LES={row_if['RT_LES_N']:6.2f} ({row_if['rel_LES']:+.1%}) | "
-                f"SST={row_if['RT_SST_N']:6.2f} ({row_if['rel_SST']:+.1%}) | "
                 f"SST+PLIC={row_if['RT_SST_PLIC_N']:6.2f} ({row_if['rel_SST_PLIC']:+.1%})"
             )
             out["interfoam"][f"{cond_key}_Fn{fn:.3f}"] = row_if
@@ -617,7 +601,7 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     #     sonar dome + hull, deep water h >= 3.5 m with Fnh <= 0.52, tall air ceiling z_hi >= 0.90 m > 1.8x
     #     stagnation wave head U^2/(2g)=0.48 m at Fn=0.41, and wide y in [-5.5, +5.5] m with lateral sponges)
     import irregular_sea
-    from run_seakeeping_waves import CORPUS as SK_CORPUS
+    from seakeeping_helpers import CORPUS as SK_CORPUS
 
     pmm = load_lit("dtmb5415_roll_decay_pmm.json")
     ins = pmm["dtmb5415_insean_c2340_pmm_bare_plus_bk"]
@@ -642,21 +626,15 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
 
     ddir_sk = os.path.join(work_dir, f"sk_drift_stretched_{nx_d}x{ny_d}x{nz_d}")
     sk0_d = os.path.join(ddir_sk, "sk0_s")
-    sk6_d = os.path.join(ddir_sk, "sk6_s")
     sk6h_d = os.path.join(ddir_sk, "sk6_sh")
     skp_sst_d = os.path.join(ddir_sk, "pipe_sst_s")
-    skp_sa_d = os.path.join(ddir_sk, "pipe_sa_s")
     bk_5415 = _shift_brick_origin(read_two_level_brick_laminate(os.path.join(BRICKS_DIR, "dtmb5415")), 0.50 * L5, 0.0)
     bp5, bs5, bc5 = len(bk_5415["pool_f32"]), len(bk_5415["slots"]), len(bk_5415["coarse_f32"])
     compile_kernel(lam_bin, SK_CORPUS, "sk0_sdf_stretched_two_level_hull", sk0_d, dims=f"N={n_cells_d},P={bp5},S={bs5},C={bc5}", build_sim=False)
-    compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments", sk6_d, dims=f"N={n_cells_d}", build_sim=False)
     compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments_hybrid", sk6h_d, dims=f"N={n_cells_d}", build_sim=False)
     sched_sk_sst = "sk2_stretched_mom_sst_hybrid_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
-    sched_sk_sa = "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells_d, skp_sst_d)
-    compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sa, n_cells_d, skp_sa_d)
     sk0_bin_d = os.path.join(sk0_d, "bench_metal")
-    sk6_bin_d = os.path.join(sk6_d, "bench_metal")
     sk6h_bin_d = os.path.join(sk6h_d, "bench_metal")
 
     sk_bc_x = np.zeros(nx_d, dtype=np.float64)
@@ -732,7 +710,6 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
         model_res = {}
         for mtag, pdir_m, has_aux, f_bin, f_dir in [
             ("SST", skp_sst_d, True, sk6h_bin_d, sk6h_d),
-            ("SA", skp_sa_d, True, sk6_bin_d, sk6_d),
         ]:
             ip_m, op_m = os.path.join(pdir_m, "in.bin"), os.path.join(pdir_m, "out.bin")
             aux_m = os.path.join(pdir_m, "aux.bin")
@@ -765,7 +742,6 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
             model_res[mtag] = (fx_w_m, fy_w_m, mz_w_m, fx_b_m, fy_b_m, mz_b_m, r_sim.stdout.strip())
 
         fx_w, fy_w, mz_w, fx_body, fy_body, mz_body, stdout_sst = model_res["SST"]
-        _, _, _, fx_sa, fy_sa, mz_sa, _ = model_res["SA"]
         qA = 0.5 * ins["rho_kg_m3"] * U * U * A0
         xp = fx_body / qA
         yp = fy_body / qA
@@ -776,18 +752,18 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
         drift_rows.append({
             "Fn": fn, "U_m_s": U, "grid": f"{nx_d}x{ny_d}x{nz_d}", "cells": n_cells_d,
             "FX_world_N": fx_w, "FY_world_N": fy_w,
-            "FX_body_N": fx_body, "FX_SA_body_N": fx_sa, "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err, "FX_SA_rel_err": (fx_sa - row["FX_N"]) / row["FX_N"],
-            "FY_body_N": fy_body, "FY_SA_body_N": fy_sa, "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err, "FY_SA_rel_err": (fy_sa - row["FY_N"]) / row["FY_N"],
-            "MZ_body_Nm": mz_body, "MZ_SA_body_Nm": mz_sa, "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err, "MZ_SA_rel_err": (mz_sa - row["MZ_Nm"]) / row["MZ_Nm"],
+            "FX_body_N": fx_body, "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err,
+            "FY_body_N": fy_body, "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err,
+            "MZ_body_Nm": mz_body, "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err,
             "X_prime_pred": xp, "X_prime_efd": row["X_prime_A0"],
             "Y_prime_pred": yp, "Y_prime_efd": row["Y_prime_A0"],
             "N_prime_pred": np_v, "N_prime_efd": row["N_prime_A0"],
             "stdout": stdout_sst,
         })
         print(
-            f"    Fn={fn:.3f}: SST FX_b={fx_body:+7.1f} vs {row['FX_N']:+6.1f} N ({fx_err:+.1%}, SA {fx_sa:+7.1f}) | "
-            f"FY_b={fy_body:+7.1f} vs {row['FY_N']:+6.1f} N ({fy_err:+.1%}, SA {fy_sa:+7.1f}) | "
-            f"MZ={mz_body:+8.1f} vs {row['MZ_Nm']:+7.1f} Nm ({mz_err:+.1%}, SA {mz_sa:+8.1f})"
+            f"    Fn={fn:.3f}: SST FX_b={fx_body:+7.1f} vs {row['FX_N']:+6.1f} N ({fx_err:+.1%}) | "
+            f"FY_b={fy_body:+7.1f} vs {row['FY_N']:+6.1f} N ({fy_err:+.1%}) | "
+            f"MZ={mz_body:+8.1f} vs {row['MZ_Nm']:+7.1f} Nm ({mz_err:+.1%})"
         )
     out["dtmb5415_static_drift"] = drift_rows
 

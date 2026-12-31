@@ -346,13 +346,10 @@ pub fn run_cli(root: &Path, repo: &Path) -> i32 {
         }
     };
     let gates = &baselines["future_phase_gates"];
-    let groups: [(&str, Result<Vec<TargetRow>, String>); 6] = [
+    let groups: [(&str, Result<Vec<TargetRow>, String>); 3] = [
         ("vof", vof(root, gates)),
         ("les", les(root, repo, gates)),
         ("interfoam", interfoam(root, repo, gates)),
-        ("seakeeping", seakeeping(root, gates)),
-        ("journee_efd", journee_efd(root, repo, gates, false)),
-        ("irregular", irregular(root, gates)),
     ];
     let mut met = 0usize;
     let mut total = 0usize;

@@ -7,7 +7,7 @@
 //! 1. `lam_hullwave`: 3-grid cut-cell F64 Laplace solve on submerged sphere dipole + PCG sensitivity
 //! 2. `lam_les`: 3-grid 3D Taylor-Green vortex Re=1600 HRR-Vreman LES (`16^3, 32^3, 64^3`) vs DNS
 //! 3. `lam_interfoam`: 3-grid standing gravity wave (`k-omega SST` + MYC-PLIC + MG-PCG) + MG & `dt/2`
-//! 4. `lam_seakeeping`: 3-grid standing gravity wave (`sk1_plic_advect` + `k-omega SST` + MG-PCG) + MG & `dt/2`
+//! 4. `lam_seakeeping`: 3-grid standing gravity wave (stretched `k-omega SST` + PLIC + MG-PCG) + MG & `dt/2`
 //!
 //! Emits the exact JSON schema expected by `scripts/scorecard_suites.py:solution_verification`.
 
@@ -1051,8 +1051,9 @@ impl WaveCaseMetrics {
     }
 }
 
-fn interfoam_cells_all_finite(cells: &[lam_cfd::interfoam::IfSdfCell]) -> bool {
-    cells.iter().all(|c| {
+fn interfoam_cells_all_finite(cells: &[lam_cfd::interfoam::IfSdfSCell]) -> bool {
+    cells.iter().all(|sc| {
+        let c = &sc._1;
         c._1._1._1.re.is_finite()
             && c._1._1._1.im.is_finite()
             && c._1._1._2.re.is_finite()
@@ -1068,11 +1069,15 @@ fn interfoam_cells_all_finite(cells: &[lam_cfd::interfoam::IfSdfCell]) -> bool {
             && c._2._2._2.x.is_finite()
             && c._2._2._2.y.is_finite()
             && c._2._2._2.z.is_finite()
+            && sc._2.x.is_finite()
+            && sc._2.y.is_finite()
+            && sc._2.z.is_finite()
     })
 }
 
-fn seakeeping_cells_all_finite(cells: &[sk::Tuple2]) -> bool {
-    cells.iter().all(|c| {
+fn seakeeping_cells_all_finite(cells: &[lam_seakeeping::SkSCell]) -> bool {
+    cells.iter().all(|sc| {
+        let c = &sc._1;
         c._1._1._1.re.is_finite()
             && c._1._1._1.im.is_finite()
             && c._1._1._2.is_finite()
@@ -1090,6 +1095,9 @@ fn seakeeping_cells_all_finite(cells: &[sk::Tuple2]) -> bool {
             && c._2._2._2._2.x.is_finite()
             && c._2._2._2._2.y.is_finite()
             && c._2._2._2._2.z.is_finite()
+            && sc._2.x.is_finite()
+            && sc._2.y.is_finite()
+            && sc._2.z.is_finite()
     })
 }
 
@@ -1140,8 +1148,9 @@ fn standing_wave_metrics<C>(
     (vol_w, ke, pe, eta_ms.sqrt())
 }
 
-fn interfoam_wave_metrics(cells: &[lam_cfd::interfoam::IfSdfCell], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
-    standing_wave_metrics(cells, dims, dx, |c| {
+fn interfoam_wave_metrics(cells: &[lam_cfd::interfoam::IfSdfSCell], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+    standing_wave_metrics(cells, dims, dx, |sc| {
+        let c = &sc._1;
         let u = c._2._1;
         (
             c._1._1._1.re as f64,
@@ -1151,8 +1160,9 @@ fn interfoam_wave_metrics(cells: &[lam_cfd::interfoam::IfSdfCell], dims: [usize;
     })
 }
 
-fn seakeeping_wave_metrics(cells: &[sk::Tuple2], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
-    standing_wave_metrics(cells, dims, dx, |c| {
+fn seakeeping_wave_metrics(cells: &[lam_seakeeping::SkSCell], dims: [usize; 3], dx: f64) -> (f64, f64, f64, f64) {
+    standing_wave_metrics(cells, dims, dx, |sc| {
+        let c = &sc._1;
         let u = c._2._2._1;
         (
             c._1._1._1.re as f64,
@@ -1296,6 +1306,11 @@ fn run_interfoam_wave_case(
     let k_wave = 2.0 * PI / lx;
     let amp = 0.06_f64;
 
+    let dxyz = ifg::Vec3 {
+        x: dx as f32,
+        y: dx as f32,
+        z: dx as f32,
+    };
     let mut init_cells = Vec::with_capacity(n_cells);
     for ix in 0..nx {
         let x = ((ix as f64) + 0.5) * dx;
@@ -1313,17 +1328,20 @@ fn run_interfoam_wave_case(
                 };
                 let fl = if bc > -0.5 { 1.0 } else { 0.0 };
                 let alpha = (0.5 + (h_water + eta0 - z) / dx).clamp(0.0, 1.0) * fl;
-                init_cells.push(make_sdf_cell(
-                    alpha,
-                    1.0e-6 * fl,
-                    gz,
-                    bc,
-                    10.0,
-                    0.0,
-                    [0.0, 0.0, 0.0],
-                    0.0,
-                    [1.0, 1.0, 1.0],
-                ));
+                init_cells.push(lam_cfd::interfoam::IfSdfSCell {
+                    _1: make_sdf_cell(
+                        alpha,
+                        1.0e-6 * fl,
+                        gz,
+                        bc,
+                        10.0,
+                        0.0,
+                        [0.0, 0.0, 0.0],
+                        0.0,
+                        [1.0, 1.0, 1.0],
+                    ),
+                    _2: dxyz,
+                });
             }
         }
     }
@@ -1342,23 +1360,23 @@ fn run_interfoam_wave_case(
     let n_steps = (t_final / dt).round().max(1.0) as usize;
     for _ in 0..n_steps {
         let (g2, kw_next) = kernels
-            .if2_sdf_mom_sst_predict(&grid, &kw, dims_raw, cfg)
+            .if2_sdf_stretched_mom_sst_predict(&grid, &kw, dims_raw, cfg)
             .map_err(|e| e.to_string())?;
         kw = kw_next;
         let g3 = kernels
-            .if3_sdf_prgh_rhs_init(&g2, dims_raw, cfg)
+            .if3_sdf_stretched_prgh_rhs_init(&g2, dims_raw, cfg)
             .map_err(|e| e.to_string())?;
         let g4 = if use_pcg {
             kernels
-                .if4_sdf_prgh_poisson_pcg(&g3, dims_raw, cfg)
+                .if4_sdf_stretched_prgh_poisson_pcg(&g3, dims_raw, cfg)
                 .map_err(|e| e.to_string())?
         } else {
             kernels
-                .if4_sdf_prgh_mg(&g3, dims_raw, cfg, &s1, &s2, &s3, &s4)
+                .if4_sdf_stretched_prgh_mg(&g3, dims_raw, cfg, &s1, &s2, &s3, &s4)
                 .map_err(|e| e.to_string())?
         };
         grid = kernels
-            .if5_sdf_plic_vof_vel_step(&g4, dims_raw, cfg)
+            .if5_sdf_stretched_plic_vof_vel_step(&g4, dims_raw, cfg)
             .map_err(|e| e.to_string())?;
     }
 
@@ -1369,7 +1387,7 @@ fn run_interfoam_wave_case(
         dx,
         dt,
         n_steps,
-        if use_pcg { "if4_sdf_prgh_poisson_pcg" } else { "if4_sdf_prgh_mg" },
+        if use_pcg { "if4_sdf_stretched_prgh_poisson_pcg" } else { "if4_sdf_stretched_prgh_mg" },
         vol0,
         ke0 + pe0,
         interfoam_wave_metrics(&final_cells, dims, dx),
@@ -1425,36 +1443,14 @@ fn run_seakeeping_wave_case(
                 };
                 let fl = if bc > -1.125 { 1.0_f64 } else { 0.0_f64 };
                 let alpha = (0.5 + (eta0 - z) / dx).clamp(0.0, 1.0) * fl;
-                init_cells.push(sk::Tuple2 {
-                    _1: sk::Tuple2_2 {
-                        _1: sk::Tuple2_3 {
-                            _1: sk::Complex {
-                                re: alpha as f32,
-                                im: (1.0e-6 * fl) as f32,
-                            },
-                            _2: bc,
-                        },
-                        _2: sk::Complex { re: 10.0, im: 0.0 },
-                    },
-                    _2: sk::Tuple2_4 {
-                        _1: sk::Vec3 {
-                            x: x as f32,
-                            y: y as f32,
-                            z: z as f32,
-                        },
-                        _2: sk::Tuple2_5 {
-                            _1: sk::Vec3::default(),
-                            _2: sk::Tuple2_6 {
-                                _1: sk::Vec3::default(),
-                                _2: sk::Vec3 {
-                                    x: 1.0,
-                                    y: 1.0,
-                                    z: 1.0,
-                                },
-                            },
-                        },
-                    },
-                });
+                init_cells.push(lam_seakeeping::make_sk_scell(
+                    alpha as f32,
+                    (1.0e-6 * fl) as f32,
+                    bc,
+                    [x as f32, y as f32, z as f32],
+                    [0.0, 0.0, 0.0],
+                    [dx as f32, dx as f32, dx as f32],
+                ));
             }
         }
     }
@@ -1466,83 +1462,47 @@ fn run_seakeeping_wave_case(
     let mut kw = rt
         .alloc_zeroed::<sk::Complex>(n_cells)
         .map_err(|e| e.to_string())?;
-    let dims_tup = sk::Tuple2_7 {
-        _1: nx as i32,
-        _2: sk::Tuple2_8 {
-            _1: ny as i32,
-            _2: nz as i32,
-        },
-    };
-    let sk_cfg = sk::Tuple2_9 {
-        _1: sk::Tuple2_10 {
-            _1: sk::Tuple2_11 {
-                _1: sk::Complex {
-                    re: dt as f32,
-                    im: dx as f32,
-                },
-                _2: sk::Tuple2_12 {
-                    _1: sk::Complex { re: 0.0, im: 1.0 },
-                    _2: sk::Complex { re: 0.78, im: 0.42 },
-                },
-            },
-            _2: sk::Tuple2_13 {
-                _1: sk::Tuple2_14::default(),
-                _2: h_water as f32,
-            },
-        },
-        _2: sk::Tuple2_16 {
-            _1: sk::Tuple2_17 {
-                _1: sk::Tuple2_12 {
-                    _1: sk::Complex { re: 0.2, im: 0.1 },
-                    _2: sk::Complex { re: 0.1, im: 0.1 },
-                },
-                _2: sk::Complex {
-                    re: 0.0,
-                    im: (0.85 * dx) as f32,
-                },
-            },
-            _2: sk::Tuple2_18 {
-                _1: sk::Tuple2_19 {
-                    _1: sk::Vec3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 50.0,
-                    },
-                    _2: sk::Tuple2_12 {
-                        _1: sk::Complex { re: 1.0, im: 0.0 },
-                        _2: sk::Complex { re: 0.0, im: 0.0 },
-                    },
-                },
-                _2: sk::Tuple2_6::default(),
-            },
-        },
-    };
-    let sk_sea = sk::Tuple2_20::default();
+    let dims_tup = lam_seakeeping::pack_sk_dims(dims);
+    let sk_cfg = lam_seakeeping::pack_sk_cfg(
+        dt as f32,
+        dx as f32,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        h_water as f32,
+        [0.2, 0.1, 0.1, 0.1, 0.0],
+        (0.85 * dx) as f32,
+        [0.0, 0.0, 50.0],
+        0.0,
+        0.0,
+        0.0,
+    );
+    let sk_sea = lam_seakeeping::SkSea::default();
     let [s1, s2, s3, s4] = alloc_mg_scratch_i32(rt, dims)?;
 
     let n_steps = (t_final / dt).round().max(1.0) as usize;
     for _ in 0..n_steps {
-        let g1 = kernels
-            .sk1_plic_advect(&grid, dims_tup, sk_cfg, sk_sea)
-            .map_err(|e| e.to_string())?;
         let (g2, kw_next) = kernels
-            .sk2_mom_sst_predict(&g1, &kw, dims_tup, sk_cfg, sk_sea)
+            .sk2_stretched_mom_sst_hybrid_predict(&grid, &kw, dims_tup, sk_cfg, sk_sea)
             .map_err(|e| e.to_string())?;
         kw = kw_next;
         let g3 = kernels
-            .sk3_prgh_rhs_init(&g2, dims_tup, sk_cfg, sk_sea)
+            .sk3_stretched_prgh_rhs_init(&g2, dims_tup, sk_cfg, sk_sea)
             .map_err(|e| e.to_string())?;
         let g4 = if use_pcg {
             kernels
-                .sk4_prgh_poisson_pcg(&g3, dims_tup, sk_cfg, sk_sea)
+                .sk4_stretched_prgh_poisson_pcg(&g3, dims_tup, sk_cfg, sk_sea)
                 .map_err(|e| e.to_string())?
         } else {
             kernels
-                .sk4_prgh_mg(&g3, dims_tup, sk_cfg, sk_sea, &s1, &s2, &s3, &s4)
+                .sk4_stretched_prgh_mg(&g3, dims_tup, sk_cfg, sk_sea, &s1, &s2, &s3, &s4)
                 .map_err(|e| e.to_string())?
         };
         grid = kernels
-            .sk5_vel_correct(&g4, dims_tup, sk_cfg, sk_sea)
+            .sk5_stretched_vof_vel_step(&g4, dims_tup, sk_cfg, sk_sea)
             .map_err(|e| e.to_string())?;
     }
 
@@ -1553,7 +1513,7 @@ fn run_seakeeping_wave_case(
         dx,
         dt,
         n_steps,
-        if use_pcg { "sk4_prgh_poisson_pcg" } else { "sk4_prgh_mg" },
+        if use_pcg { "sk4_stretched_prgh_poisson_pcg" } else { "sk4_stretched_prgh_mg" },
         vol0,
         ke0 + pe0,
         seakeeping_wave_metrics(&final_cells, dims, dx),

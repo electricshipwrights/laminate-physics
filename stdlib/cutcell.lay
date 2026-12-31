@@ -111,104 +111,6 @@ def cutAdvectUpwindView[T: Float, N](
   }
 }
 
-// Boundary-aware C-infinity smoothed cell-centered VOF interface normal:
-// `nHat = grad_ap(alpha) / sqrt(|grad_ap(alpha)|^2 + epsN^2)`, with `epsN = 1e-4 * invDx`.
-// Uses cut-cell face apertures `ap` and fluid-domain gradient normalization `gScaleFm = cutGradScaleView(fm, dims)`
-// so solid walls, atmosphere boundaries, and immersed hull cut cells do not create spurious normals.
-def cutVofNormal[T: Float, N](
-  alpha:    Buf[T, N],
-  ap:       CutFace3[T, N],
-  gScaleFm: Buf[Vec3[T], N],
-  dims:     (I32, I32, I32),
-  invDx:    T,
-): Buf[Vec3[T], N] = {
-  val inv2Dx = 0.5 * invDx
-  val epsN2 = 1.0e-8 * invDx * invDx
-  View.map(alpha.stencil6(dims, Halo.Zero), gScaleFm, ap._1, ap._2, ap._3) { (a, gs, ax, ay, az) =>
-    val gx = inv2Dx * gs.x * (ax.im * (a.xp - a.c) + ax.re * (a.c - a.xm))
-    val gy = inv2Dx * gs.y * (ay.im * (a.yp - a.c) + ay.re * (a.c - a.ym))
-    val gz = inv2Dx * gs.z * (az.im * (a.zp - a.c) + az.re * (a.c - a.zm))
-    val invMag = (gx * gx + gy * gy + gz * gz + epsN2).rsqrt
-    Vec3(gx * invMag, gy * invMag, gz * invMag)
-  }.toBuf
-}
-
-// Unit-`cAlphaSmooth` compressive face flux reusing precomputed `cutPosSmooth(a)` and `cutPosSmooth(1 - a)`
-// (avoids recomputing center-cell `p_+(ai)` and `p_+(1 - ai)` 6x per cell in `cutVofStepView`).
-def cutVofCompressFaceFluxPre[T: Float](
-  pPosL:   T,
-  pPos1mL: T,
-  pPosR:   T,
-  pPos1mR: T,
-  uL:      Vec3[T],
-  uR:      Vec3[T],
-  nL:      T,
-  nR:      T,
-): T = {
-  val ufx = 0.5 * (uL.x + uR.x)
-  val ufy = 0.5 * (uL.y + uR.y)
-  val ufz = 0.5 * (uL.z + uR.z)
-  val uMag = (ufx * ufx + ufy * ufy + ufz * ufz + 1.0e-12).sqrt
-  val vc = uMag * 0.5 * (nL + nR)
-  val vcMag = (vc * vc + 1.0e-12).sqrt
-  val vcPos = 0.5 * (vc + vcMag)
-  val vcNeg = 0.5 * (vc - vcMag)
-  vcPos * (pPosL * pPos1mR) + vcNeg * (pPosR * pPos1mL)
-}
-
-// Fused 3D cut-cell VOF transport step view: combines smooth-upwind advection, C-infinity conservative
-// Weller / Olsson-Kreiss interface compression (given precomputed `nHat = cutVofNormal(...)`), and
-// cut-cell diffusion `ai + dt * fi * (-advA - divC + nuAlpha * lapA)` in a single zero-DRAM `View`
-// so callers can fuse wave/beach sponge relaxation and inlet BCs into the same dispatch.
-def cutVofStepView[T: Float, N](
-  alpha:        Buf[T, N],
-  vel:          Buf[Vec3[T], N],
-  nHat:         Buf[Vec3[T], N],
-  ap:           CutFace3[T, N],
-  fm:           Buf[T, N],
-  dims:         (I32, I32, I32),
-  invDx:        T,
-  invDx2:       T,
-  dt:           T,
-  nuAlpha:      T,
-  cAlphaSmooth: T,
-): View[T, N] = {
-  val cInvDx = invDx * cAlphaSmooth
-  View.map(
-    alpha.stencil6(dims, Halo.Zero),
-    vel.stencil6(dims, Halo.Zero),
-    nHat.stencil6(dims, Halo.Zero),
-    fm,
-    ap._1,
-    ap._2,
-    ap._3,
-  ) { (a, u, n, fi, ax, ay, az) =>
-    val ai = a.c
-    val ui = u.c
-    val ni = n.c
-    val advA = invDx * (
-      ax.re * cutPosSmooth(0.5 * (ui.x + u.xm.x)) * (ai - a.xm) + ax.im * cutNegSmooth(0.5 * (ui.x + u.xp.x)) * (a.xp - ai)
-        + ay.re * cutPosSmooth(0.5 * (ui.y + u.ym.y)) * (ai - a.ym) + ay.im * cutNegSmooth(0.5 * (ui.y + u.yp.y)) * (a.yp - ai)
-        + az.re * cutPosSmooth(0.5 * (ui.z + u.zm.z)) * (ai - a.zm) + az.im * cutNegSmooth(0.5 * (ui.z + u.zp.z)) * (a.zp - ai)
-    )
-    val pPosAi = cutPosSmooth(ai)
-    val pPos1mAi = cutPosSmooth(1.0 - ai)
-    val fxP = ax.im * cutVofCompressFaceFluxPre(pPosAi, pPos1mAi, cutPosSmooth(a.xp), cutPosSmooth(1.0 - a.xp), ui, u.xp, ni.x, n.xp.x)
-    val fxM = ax.re * cutVofCompressFaceFluxPre(cutPosSmooth(a.xm), cutPosSmooth(1.0 - a.xm), pPosAi, pPos1mAi, u.xm, ui, n.xm.x, ni.x)
-    val fyP = ay.im * cutVofCompressFaceFluxPre(pPosAi, pPos1mAi, cutPosSmooth(a.yp), cutPosSmooth(1.0 - a.yp), ui, u.yp, ni.y, n.yp.y)
-    val fyM = ay.re * cutVofCompressFaceFluxPre(cutPosSmooth(a.ym), cutPosSmooth(1.0 - a.ym), pPosAi, pPos1mAi, u.ym, ui, n.ym.y, ni.y)
-    val fzP = az.im * cutVofCompressFaceFluxPre(pPosAi, pPos1mAi, cutPosSmooth(a.zp), cutPosSmooth(1.0 - a.zp), ui, u.zp, ni.z, n.zp.z)
-    val fzM = az.re * cutVofCompressFaceFluxPre(cutPosSmooth(a.zm), cutPosSmooth(1.0 - a.zm), pPosAi, pPos1mAi, u.zm, ui, n.zm.z, ni.z)
-    val divC = cInvDx * ((fxP - fxM) + (fyP - fyM) + (fzP - fzM))
-    val lapA = invDx2 * (
-      ax.im * (a.xp - ai) - ax.re * (ai - a.xm)
-        + ay.im * (a.yp - ai) - ay.re * (ai - a.ym)
-        + az.im * (a.zp - ai) - az.re * (ai - a.zm)
-    )
-    ai + dt * fi * (-advA - divC + nuAlpha * lapA)
-  }
-}
-
 // Symmetric variable-density face mobilities `betaX/Y/Z` across all three axes in 1 `.toBufs` dispatch:
 // `beta_{ij} = apP_{ij} * 2 / (rhoEff_i + rhoEff_j)` with fluid-side density on open fluid-atmosphere faces
 // (`fm_j == 0 => use rhoEff_i`). Reads `fm.stencil6(dims, Halo.Zero)` directly.
@@ -331,18 +233,6 @@ def cutPoissonApplyView[T: Float, N](
     ) + sigmaReg * vmi
     pf * avFree + (1.0 - pf) * (dPin * vi)
   }
-}
-
-def cutPoissonApply[T: Float, N](
-  v:        Buf[T, N],
-  pFree:    Buf[T, N],
-  beta:     CutFace3[T, N],
-  dims:     (I32, I32, I32),
-  invDx2:   T,
-  sigmaReg: T,
-  dPin:     T,
-): Buf[T, N] = {
-  cutPoissonApplyView(v, pFree, beta, dims, invDx2, sigmaReg, dPin).toBuf
 }
 
 // Diagonal of `cutPoissonApply` (used by unit tests and diagonal scaling).
@@ -1476,28 +1366,6 @@ def cutMgSolvePeriodicPcg8[T: Float, N](
 // ============================================================================
 // Rectilinear Stretched-Grid Cut-Cell Operators (`dx(i), dy(j), dz(k)`, `@grad`-safe)
 // ============================================================================
-
-// Per-axis symmetric FV geometric face conductance `(A_f / dist_f) / dxRef` on a rectilinear
-// stretched grid (`dxyz = Vec3(dx_i, dy_j, dz_k)`). Multiplying standard uniform-grid face
-// mobilities `beta_f` by `cutStretchedFaceGeom` produces an exact symmetric FV Poisson matrix
-// (`L_h = L_h^T`) directly solvable by `cutMgSolvePeriodic5S` and `cutMgSolvePeriodicPcg8`.
-def cutStretchedFaceGeom[T: Float, N](
-  dxyz:  Buf[Vec3[T], N],
-  dims:  (I32, I32, I32),
-  dxRef: T,
-): CutFace3[T, N] = {
-  dxyz.stencil6(dims, Halo.Periodic).map { d =>
-    val dc = d.c
-    val ax = dc.y * dc.z
-    val ay = dc.x * dc.z
-    val az = dc.x * dc.y
-    (
-      Complex(cutFaceGeomFactor(ax, cutFaceDist(d.xm.x, dc.x), dxRef), cutFaceGeomFactor(ax, cutFaceDist(dc.x, d.xp.x), dxRef)),
-      Complex(cutFaceGeomFactor(ay, cutFaceDist(d.ym.y, dc.y), dxRef), cutFaceGeomFactor(ay, cutFaceDist(dc.y, d.yp.y), dxRef)),
-      Complex(cutFaceGeomFactor(az, cutFaceDist(d.zm.z, dc.z), dxRef), cutFaceGeomFactor(az, cutFaceDist(dc.z, d.zp.z), dxRef)),
-    )
-  }.toBufs
-}
 
 // 3D rectilinear stretched-grid cut-cell FV Laplacian `(1 / V_c) * sum_f A_f * ap_f * (f_nb - f_c) / dist_f`.
 // Exact `0` on linear functions `f = a*x + b*y + c*z` in the interior and reduces identically
