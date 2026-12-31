@@ -167,7 +167,7 @@ python3 scripts/validate_mms_and_consistency.py --backend c
 python3 scripts/validate_solution_verification.py --backend c
 
 # Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (native Rust)
-lamx seakeeping multifidelity validation/bricks/wigley_kajitani.sdf --speed 1.085 --steps 40 --free-2dof --compare-cold -o /tmp/mf.table.json
+lamx seakeeping multifidelity validation/bricks/wigley_kajitani.json --speed 1.085 --steps 40 --free-2dof --compare-cold -o /tmp/mf.table.json
 
 # Score six recorded result files (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates`.
 # The scorecard includes these targets; this prints them on their own. Runs no solver.

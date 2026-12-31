@@ -1,7 +1,7 @@
 //! Stage-2 Hybrid stretched-grid VOF wave basin (`lam_seakeeping/seakeeping.lay`) and
 //! exact HullWave-to-VOF potential-flow field projection (`project_hullwave_to_vof_ic`).
 //!
-//! Matches `scripts/multifidelity_hull.py` and `lam_seakeeping/seakeeping.lay`:
+//! Implements the unified Phase 4 multi-fidelity bridge on `lam_seakeeping/seakeeping.lay`:
 //! - Rectilinear stretched 3D grids with exact `z = 0` free-surface face alignment and 4-wall sponges
 //! - Stage-2 Hybrid stretched SST (`sk2_stretched_mom_sst_hybrid_predict` +
 //!   `sk6_stretched_forces_moments_hybrid`) or baseline smooth SST (`sk2_stretched_mom_sst_predict`)
@@ -27,14 +27,35 @@ use crate::wave_tank::{
 };
 
 /// ITTC-1957 model-ship correlation line skin-friction coefficient `C_F(Re)`.
+/// Returns `f64::NAN` on non-finite input; clamps finite Reynolds numbers to `>= 1e4`.
 pub fn ittc57_cf(re: f64) -> f64 {
+    if !re.is_finite() {
+        return f64::NAN;
+    }
     let re_safe = re.max(1.0e4);
     let denom = re_safe.log10() - 2.0;
     0.075 / (denom * denom)
 }
 
 /// Returns `(R_f [N], C_F)` from the ITTC-57 correlation line.
+/// Returns `(0.0, 0.0)` at `u == 0.0`, and `(NaN, NaN)` when physical parameters are non-finite
+/// or non-positive (`length <= 0`, `s_wet < 0`, `rho <= 0`, `nu <= 0`).
 pub fn ittc57_friction_drag(u: f64, length: f64, s_wet: f64, rho: f64, nu: f64) -> (f64, f64) {
+    if !(u.is_finite()
+        && length.is_finite()
+        && s_wet.is_finite()
+        && rho.is_finite()
+        && nu.is_finite())
+        || length <= 0.0
+        || s_wet < 0.0
+        || rho <= 0.0
+        || nu <= 0.0
+    {
+        return (f64::NAN, f64::NAN);
+    }
+    if u == 0.0 {
+        return (0.0, 0.0);
+    }
     let cf = ittc57_cf(u.abs() * length / nu);
     let rf = 0.5 * rho * (u * u) * s_wet * cf;
     (rf, cf)
@@ -58,6 +79,12 @@ pub fn make_dual_focus_axis(
 ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
     if n_bow == 0 || n_st == 0 || n_mid == 0 {
         return Err("make_dual_focus_axis requires n_bow, n_st, n_mid > 0".to_string());
+    }
+    if ![x_bow_lo, x_bow_hi, x_st_lo, x_st_hi]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err("make_dual_focus_axis bounds must be finite".to_string());
     }
     if !(x_bow_hi > x_bow_lo && x_st_lo > x_bow_hi && x_st_hi > x_st_lo) {
         return Err("make_dual_focus_axis requires x_bow_lo < x_bow_hi < x_st_lo < x_st_hi".to_string());
@@ -84,7 +111,7 @@ pub fn make_dual_focus_axis(
         out
     };
 
-    let mut lo_r = 0.85_f64;
+    let mut lo_r = (1.0 / max_ratio).min(0.85);
     let mut hi_r = max_ratio;
     for _ in 0..60 {
         let mid = 0.5 * (lo_r + hi_r);
@@ -97,6 +124,9 @@ pub fn make_dual_focus_axis(
     }
     let mut w_mid = mid_widths(0.5 * (lo_r + hi_r));
     let mid_sum: f64 = w_mid.iter().sum();
+    if !mid_sum.is_finite() || mid_sum <= 0.0 {
+        return Err("make_dual_focus_axis mid-region width sum overflowed".to_string());
+    }
     let scale = l_mid / mid_sum;
     for w in &mut w_mid {
         *w *= scale;
@@ -105,16 +135,32 @@ pub fn make_dual_focus_axis(
     let mut w_up = Vec::with_capacity(n_up);
     let mut up_sum = 0.0;
     for k in (0..n_up).rev() {
-        let w = dx_b * max_ratio.powi((k + 1) as i32);
+        let exp = i32::try_from(k + 1)
+            .map_err(|_| format!("make_dual_focus_axis n_up={n_up} exceeds i32 exponent range"))?;
+        let w = dx_b * max_ratio.powi(exp);
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("make_dual_focus_axis upstream ramp overflowed at n_up={n_up}"));
+        }
         up_sum += w;
         w_up.push(w);
     }
     let mut w_dn = Vec::with_capacity(n_dn);
     for k in 0..n_dn {
-        w_dn.push(dx_s * max_ratio.powi((k + 1) as i32));
+        let exp = i32::try_from(k + 1)
+            .map_err(|_| format!("make_dual_focus_axis n_dn={n_dn} exceeds i32 exponent range"))?;
+        let w = dx_s * max_ratio.powi(exp);
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("make_dual_focus_axis downstream ramp overflowed at n_dn={n_dn}"));
+        }
+        w_dn.push(w);
     }
 
-    let n_total = n_up + n_bow + n_mid + n_st + n_dn;
+    let n_total = n_up
+        .checked_add(n_bow)
+        .and_then(|v| v.checked_add(n_mid))
+        .and_then(|v| v.checked_add(n_st))
+        .and_then(|v| v.checked_add(n_dn))
+        .ok_or_else(|| "make_dual_focus_axis total cell count overflowed".to_string())?;
     let mut widths = Vec::with_capacity(n_total);
     widths.extend_from_slice(&w_up);
     widths.extend(std::iter::repeat_n(dx_b, n_bow));
@@ -122,9 +168,16 @@ pub fn make_dual_focus_axis(
     widths.extend(std::iter::repeat_n(dx_s, n_st));
     widths.extend_from_slice(&w_dn);
 
+    if widths.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+        return Err("make_dual_focus_axis produced non-finite or non-positive widths".to_string());
+    }
     let mut max_adj = 1.0_f64;
     for pair in widths.windows(2) {
-        max_adj = max_adj.max((pair[1] / pair[0]).max(pair[0] / pair[1]));
+        let r = (pair[1] / pair[0]).max(pair[0] / pair[1]);
+        if !r.is_finite() {
+            return Err("make_dual_focus_axis produced non-finite adjacent width ratio".to_string());
+        }
+        max_adj = max_adj.max(r);
     }
     if max_adj > max_ratio + 1e-4 {
         return Err(format!(
@@ -135,10 +188,16 @@ pub fn make_dual_focus_axis(
     let mut faces = Vec::with_capacity(n_total + 1);
     let mut centers = Vec::with_capacity(n_total);
     let mut cur = x_bow_lo - up_sum;
+    if !cur.is_finite() {
+        return Err("make_dual_focus_axis starting face overflowed".to_string());
+    }
     faces.push(cur);
     for &w in &widths {
         centers.push(cur + 0.5 * w);
         cur += w;
+        if !cur.is_finite() {
+            return Err("make_dual_focus_axis face coordinate overflowed".to_string());
+        }
         faces.push(cur);
     }
     Ok((centers, widths, faces))
@@ -333,6 +392,32 @@ impl StretchedTankGrid {
                 "stretched tank dims ({nx}, {ny}, {nz}) too small (require nx>=8, ny>=6, nz>=8)"
             ));
         }
+        if ![
+            fine_x_lo,
+            fine_x_hi,
+            dx_core,
+            fine_y_half,
+            dy_core,
+            fine_z_lo,
+            fine_z_hi,
+            dz_core,
+            demihull_offset,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        {
+            return Err("StretchedTankGrid::build_with_demihull arguments must be finite".to_string());
+        }
+        if dx_core <= 0.0 || dy_core <= 0.0 || dz_core <= 0.0 {
+            return Err(format!(
+                "core cell spacings must be > 0 (got dx={dx_core}, dy={dy_core}, dz={dz_core})"
+            ));
+        }
+        if demihull_offset < 0.0 {
+            return Err(format!(
+                "demihull_offset must be finite and >= 0 (got {demihull_offset})"
+            ));
+        }
         let n_fine_x = (((fine_x_hi - fine_x_lo) / dx_core).round() as usize)
             .max(1)
             .min(nx.saturating_sub(2));
@@ -363,7 +448,7 @@ impl StretchedTankGrid {
             1.14,
             None,
         )?;
-        let y_demi = demihull_offset.abs();
+        let y_demi = demihull_offset;
         let (cy, wy, fy) = if y_demi > 1.0e-6 {
             if !ny.is_multiple_of(2) {
                 return Err(format!(
@@ -380,16 +465,27 @@ impl StretchedTankGrid {
             if 2.0 * (y_demi - half_pad) < 1.85 * dy_core {
                 half_pad = (0.5 * dy_core).max(y_demi - 0.925 * dy_core);
             }
-            let mut n_focus = (((2.0 * half_pad) / dy_core).round() as usize).max(4);
+            if !(half_pad > 0.0 && half_pad < y_demi) {
+                return Err(format!(
+                    "Dual-focus catamaran grid infeasible for demihull_offset={y_demi}, dy_core={dy_core}"
+                ));
+            }
+            let n_focus_cap = (ny / 2).saturating_sub(3).max(4);
+            let mut n_focus = ((2.0 * half_pad) / dy_core)
+                .round()
+                .clamp(4.0, n_focus_cap as f64) as usize;
             let dx_f = (2.0 * half_pad) / (n_focus as f64);
             let gap = (2.0 * (y_demi - half_pad)).max(1.0e-6);
-            let mut n_mid_max_ratio = ((gap / (dx_f / 1.15)).floor() as usize).max(2);
+            let n_mid_cap = ny.saturating_sub(8).max(2);
+            let mut n_mid_max_ratio = ((gap / (dx_f / 1.15))
+                .floor()
+                .clamp(2.0, n_mid_cap as f64)) as usize;
             if !n_mid_max_ratio.is_multiple_of(2) {
                 n_mid_max_ratio = n_mid_max_ratio.saturating_sub(1).max(2);
             }
-            let mut n_mid = ((gap / (1.05 * dx_f)).round() as usize)
-                .min(n_mid_max_ratio)
-                .max(2);
+            let mut n_mid = ((gap / (1.05 * dx_f))
+                .round()
+                .clamp(2.0, n_mid_max_ratio as f64)) as usize;
             if !n_mid.is_multiple_of(2) {
                 n_mid = n_mid.saturating_sub(1).max(2);
             }
@@ -548,19 +644,38 @@ impl StretchedTankGrid {
         })
     }
 
-    /// Auto-sizes a stretched VOF basin around an `SDFBrick` hull using the `multifidelity_hull.py`
-    /// heuristic while scaling default core spacings to `dims` so sponges and stretched margins
-    /// always clear the hull (never clipping the bow on compact `[48, 24, 20]` grids).
+    /// Auto-sizes a stretched VOF basin around an `SDFBrick` hull while scaling default core
+    /// spacings to `dims` so sponges and stretched margins always clear the hull.
     pub fn auto_for_brick(
         brick: &SdfBrickArtifact,
         dims: [usize; 3],
         dx_core_override: Option<f64>,
     ) -> Result<Self, String> {
+        Self::auto_for_brick_with_offset(brick, dims, dx_core_override, 0.0)
+    }
+
+    /// Auto-sizes a stretched VOF basin around an `SDFBrick` hull, using a symmetric dual-focus
+    /// catamaran transverse axis when `demihull_offset > 0.0`.
+    pub fn auto_for_brick_with_offset(
+        brick: &SdfBrickArtifact,
+        dims: [usize; 3],
+        dx_core_override: Option<f64>,
+        demihull_offset: f64,
+    ) -> Result<Self, String> {
+        if !demihull_offset.is_finite() || demihull_offset < 0.0 {
+            return Err(format!(
+                "demihull_offset must be finite and >= 0 (got {demihull_offset})"
+            ));
+        }
         let [nx, ny, nz] = dims;
         let (l_est, b_est, t_est, f_est) = estimate_brick_dimensions(brick);
         let fine_x_lo = -0.65 * l_est;
         let fine_x_hi = 0.95 * l_est;
-        let fine_y_half = (0.75 * b_est).max(0.20 * l_est);
+        let fine_y_half = if demihull_offset > 1.0e-6 {
+            (0.65 * b_est).max(0.05 * l_est)
+        } else {
+            (0.75 * b_est).max(0.20 * l_est)
+        };
         let fine_z_lo = -1.6 * t_est;
         let fine_z_hi = (0.8 * f_est).max(0.06 * l_est);
 
@@ -569,13 +684,17 @@ impl StretchedTankGrid {
         let min_dx_fit = (fine_x_hi - fine_x_lo) / ((0.55 * (nx as f64)).max(4.0));
         let dx_c = dx_core_override.unwrap_or_else(|| (l_est / 40.0).max(min_dx_fit).max(0.02));
         let min_dy_fit = (2.0 * fine_y_half) / ((0.55 * (ny as f64)).max(4.0));
-        let dy_c = (b_est / 8.0).max(0.70 * dx_c).max(min_dy_fit);
+        let dy_c = if demihull_offset > 1.0e-6 {
+            (b_est / 6.0).max(0.50 * dx_c).max(0.015)
+        } else {
+            (b_est / 8.0).max(0.70 * dx_c).max(min_dy_fit)
+        };
         let min_dz_fit = (fine_z_hi - fine_z_lo) / ((0.55 * (nz as f64)).max(4.0));
         let dz_c = (t_est / 4.5).max(0.45 * dx_c).max(min_dz_fit);
 
         let nx_sp = (nx / 10).clamp(3, 12);
         let ny_sp = (ny / 8).clamp(2, 8);
-        let tank = Self::build(
+        let tank = Self::build_with_demihull(
             nx,
             ny,
             nz,
@@ -589,6 +708,7 @@ impl StretchedTankGrid {
             dz_c,
             nx_sp,
             ny_sp,
+            demihull_offset,
         )?;
         let m = &brick.meta;
         let hull_x_lo = m.origin[0];
@@ -844,7 +964,8 @@ impl VofWarmStart {
 /// Projects a converged `lam_hullwave` steady potential-flow state `(eta_hw, phi_hw, z_eq, theta_eq)`
 /// onto a `lam_seakeeping` rectilinear stretched VOF grid.
 ///
-/// Exact Rust counterpart of `scripts/multifidelity_hull.py:project_hullwave_to_vof_ic`.
+/// Projects a converged `lam_hullwave` steady potential-flow state `(eta_hw, phi_hw, z_eq, theta_eq)`
+/// onto a `lam_seakeeping` rectilinear stretched VOF grid (`tank`).
 #[allow(clippy::too_many_arguments)]
 pub fn project_hullwave_to_vof_ic(
     xw: &[f64],
@@ -1448,7 +1569,7 @@ impl SeakeepingWaveTankSolver {
                 .map_err(|e| e.to_string())
         };
 
-        // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare matching `multifidelity_hull.py`
+        // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare so residual LCB offset does not bias trim
         let (fz_tare, my_tare) = if cfg.tare_static
             && (cfg.free_heave_pitch.is_some() || cfg.free_heave_pitch_auto)
         {

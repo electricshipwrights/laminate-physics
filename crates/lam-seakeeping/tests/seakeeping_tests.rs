@@ -681,3 +681,94 @@ fn multifidelity_catamaran_dual_focus_vof_projection() {
         .is_err()
     );
 }
+
+#[test]
+fn multifidelity_sponge_taper_velocity_cap_and_edge_guards() {
+    use lam_seakeeping::{
+        StretchedTankGrid, ittc57_cf, ittc57_friction_drag, make_dual_focus_axis,
+        project_hullwave_to_vof_ic,
+    };
+
+    // 1. Verify sponge-zone taper (0 < |bc| <= 1) and u_pert_cap_ratio velocity cap
+    let xw: Vec<f64> = (0..33).map(|i| -3.0 + 6.0 * (i as f64) / 32.0).collect();
+    let yw: Vec<f64> = (0..25).map(|i| -2.0 + 4.0 * (i as f64) / 24.0).collect();
+    let sigw: Vec<f64> = (0..9).map(|i| (i as f64) / 8.0).collect();
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+    let u_inf = 1.0;
+    let eta = vec![0.05; nx * ny];
+    // Large gradient dphi/dx = 10 * U >> u_pert_cap_ratio * U
+    let mut phi = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                phi[(ix * ny + iy) * nz + iz] = 10.0 * u_inf * x;
+            }
+        }
+    }
+    let tank = StretchedTankGrid::build(
+        32, 20, 16, -1.0, 1.0, 0.15, 0.6, 0.15, -0.35, 0.15, 0.08, 4, 3,
+    )
+    .unwrap();
+    let cap_ratio = 0.75;
+    let out = project_hullwave_to_vof_ic(
+        &xw, &yw, &sigw, 1.0, &eta, &phi, u_inf, &tank, 0.0, 0.0, true, cap_ratio, 0.05,
+    )
+    .unwrap();
+    assert!(
+        out.stats().u_pert_max_mps <= cap_ratio * u_inf + 1e-4,
+        "expected u_pert_max <= cap ({}), got {}",
+        cap_ratio * u_inf,
+        out.stats().u_pert_max_mps
+    );
+    // Strongest sponge cells (|bc| > 0.7) must taper eta toward 0 and velocity toward freestream
+    let mut found_sponge = false;
+    for ix in 1..(tank.nx - 1) {
+        for iy in 1..(tank.ny - 1) {
+            for iz in 1..(tank.nz - 1) {
+                let k = (ix * tank.ny + iy) * tank.nz + iz;
+                if tank.bc[k].abs() > 0.7 && tank.cz[iz] < -0.1 {
+                    found_sponge = true;
+                    let pert = ((out.vel0[k][0] as f64 - u_inf).powi(2)
+                        + (out.vel0[k][1] as f64).powi(2)
+                        + (out.vel0[k][2] as f64).powi(2))
+                    .sqrt();
+                    assert!(pert < 0.35 * cap_ratio * u_inf, "sponge failed to taper pert={pert}");
+                }
+            }
+        }
+    }
+    assert!(found_sponge, "expected strong sponge cells");
+
+    // 2. make_dual_focus_axis edge cases: n_up=0, n_dn=0, odd n_mid, max_ratio rejection, non-finite inputs
+    let (c, w, f) = make_dual_focus_axis(-1.0, -0.5, 4, 0.5, 1.0, 4, 7, 0, 0, 1.25).unwrap();
+    assert_eq!(c.len(), 15);
+    assert_eq!(w.len(), 15);
+    assert_eq!(f.len(), 16);
+    assert!((f[0] - (-1.0)).abs() < 1e-12 && (f[15] - 1.0).abs() < 1e-12);
+    assert!(make_dual_focus_axis(f64::NEG_INFINITY, -0.5, 4, 0.5, 1.0, 4, 4, 2, 2, 1.2).is_err());
+    assert!(make_dual_focus_axis(-1.0, -0.5, 4, 0.5, 1.0, 4, 4, 5000, 5000, 1.5).is_err());
+    assert!(make_dual_focus_axis(-1.0, -0.5, 4, 0.5, 1.0, 4, 2, 2, 2, 1.05).is_err());
+
+    // 3. build_with_demihull & ITTC-57 invalid-input guards
+    assert!(
+        StretchedTankGrid::build_with_demihull(
+            32, 24, 16, -1.0, 1.4, 0.10, 0.10, 0.025, -0.30, 0.14, 0.06, 4, 4, f64::NAN
+        )
+        .is_err()
+    );
+    assert!(
+        StretchedTankGrid::build_with_demihull(
+            32, 24, 16, -1.0, 1.4, 0.10, 0.10, 0.025, -0.30, 0.14, 0.06, 4, 4, -0.24
+        )
+        .is_err()
+    );
+    assert!(
+        StretchedTankGrid::build_with_demihull(
+            32, 24, 16, -1.0, 1.4, 0.10, 0.10, 0.0, -0.30, 0.14, 0.06, 4, 4, 0.24
+        )
+        .is_err()
+    );
+    assert!(ittc57_cf(f64::NAN).is_nan());
+    assert_eq!(ittc57_friction_drag(0.0, 3.0, 1.39, 1000.0, 1.004e-6), (0.0, 0.0));
+    assert!(ittc57_friction_drag(1.0, 3.0, 1.39, 1000.0, 0.0).0.is_nan());
+}

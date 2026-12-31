@@ -1080,6 +1080,8 @@ pub enum WorkflowStep {
         dx_core: Option<f64>,
         #[serde(default)]
         dt: Option<f64>,
+        #[serde(default)]
+        demihull_offset: f64,
         #[serde(default = "default_hw_cpl")]
         hw_cells_per_len: usize,
         #[serde(default = "default_hw_nz")]
@@ -4149,6 +4151,7 @@ pub fn run_workflow(
                 dims,
                 dx_core,
                 dt,
+                demihull_offset,
                 hw_cells_per_len,
                 hw_nz,
                 transom_mode,
@@ -4195,6 +4198,7 @@ pub fn run_workflow(
                         dims: *dims,
                         dx_core: *dx_core,
                         dt: *dt,
+                        demihull_offset: *demihull_offset,
                         hw_cells_per_len: *hw_cells_per_len,
                         hw_nz: *hw_nz,
                         transom_mode: *transom_mode,
