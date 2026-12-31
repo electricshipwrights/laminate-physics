@@ -168,8 +168,17 @@ _OBJC_MP4_HEADERS = """#import <Foundation/Foundation.h>
 
 
 def _compile_objc_mp4_runner(runner_bin: str, runner_m: str, src: str, force: bool = False, stamp: str | None = None, digest: str | None = None) -> str:
-    prev = open(runner_m, encoding="utf-8").read() if os.path.isfile(runner_m) else None
-    if force or not os.path.isfile(runner_bin) or (stamp is None and prev != src):
+    need_build = force or not os.path.isfile(runner_bin)
+    if not need_build:
+        if stamp is not None and digest is not None:
+            try:
+                need_build = open(stamp, encoding="utf-8").read().strip() != digest
+            except OSError:
+                need_build = True
+        else:
+            prev = open(runner_m, encoding="utf-8").read() if os.path.isfile(runner_m) else None
+            need_build = prev != src
+    if need_build:
         with open(runner_m, "w", encoding="utf-8") as f:
             f.write(src)
         subprocess.run(
@@ -188,7 +197,12 @@ def _compile_objc_mp4_runner(runner_bin: str, runner_m: str, src: str, force: bo
 def compile_mp4_raymarcher(force: bool = False) -> str:
     os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
     lam_bin = find_lam_bin(ROOT)
-    digest = compute_source_digest(lam_bin, CORPUS_RM, "render_two_level_mp4_v2", extra_files=[os.path.abspath(__file__)])
+    digest = compute_source_digest(
+        lam_bin,
+        CORPUS_RM,
+        "render_two_level_mp4_v2",
+        extra_files=[os.path.abspath(__file__), os.path.join(SCRIPT_DIR, "render_sdf_craft.py")],
+    )
     runner_bin = os.path.join(WORK_DIR, "render_two_level_mp4_runner")
     stamp = runner_bin + ".build_stamp"
     if not force and os.path.isfile(runner_bin) and os.access(runner_bin, os.X_OK):
