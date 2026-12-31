@@ -36,6 +36,23 @@ lamx list                                                          # List all 40
 lamx run crates/lamx/examples/wigley_study.workflow.toml --serve   # Hydrostatics + HullWave + live HTML dashboard
 ```
 
+### Local agent harness (Qwen3.5 + Pi)
+
+Once `lamx` is on your `$PATH`, you can set up a local multimodal Qwen3.5 model (`llama.cpp`) with the [Pi](https://pi.dev/) coding agent (`@earendil-works/pi-coding-agent`) to set up, dry-run, execute, and visually inspect `lamx` studies:
+
+```bash
+# Default preset: Qwen3.5-35B-A3B UD-IQ4_XS + mmproj (~18.4 GB, fits 36 GB Apple Silicon Macs)
+curl -fsSL https://raw.githubusercontent.com/electricshipwrights/laminate-physics/main/scripts/setup_local_agent.sh | bash
+
+# Smaller or larger presets: --model 9b (~6.1 GB, 16-24 GB RAM) or --model q4km (~22.9 GB, 48 GB+ RAM)
+curl -fsSL https://raw.githubusercontent.com/electricshipwrights/laminate-physics/main/scripts/setup_local_agent.sh | bash -s -- --model 9b
+
+# Or install only the Pi extension + skills (bring your own local or cloud model)
+curl -fsSL https://raw.githubusercontent.com/electricshipwrights/laminate-physics/main/scripts/setup_local_agent.sh | bash -s -- --pi-only
+```
+
+Then run `pi` in any study directory (use `lamx-llama-server` to restart the local router after a reboot, `/llama` inside Pi to load/unload models, and `/thinking` to adjust reasoning). See [`integrations/pi-lamx/README.md`](integrations/pi-lamx/README.md) and [`lamx.html#local-agent`](https://electricshipwrights.github.io/laminate-physics/lamx.html#local-agent) for details.
+
 ### One workflow, shared geometry, four simulation tiers
 
 Every stage exchanges typed artifacts (`MeshArtifact`, two-level `SdfBrickArtifact`, `VolumeFieldArtifact`, `WaveFieldArtifact`, `TableArtifact`) in memory inside a single `workflow.toml` or via standalone subcommands:
