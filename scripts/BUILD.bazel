@@ -32,22 +32,6 @@ lam_py_test(
 )
 
 lam_py_test(
-    name = "test_hydro_p1_9",
-    script = "test_hydro_p1_9.py",
-    data = [":all_scripts"],
-    lam_deps = ["//lam_hydro:hydrostatics_lib"],
-    prebuilt = [
-        "//lam_hydro:hydro_mesh_eval_f64",
-        "//lam_hydro:hydro_mesh_eq_1dof_f64",
-        "//lam_hydro:hydro_mesh_eq_2dof_f64",
-        "//lam_hydro:hydro_mesh_gz_curve_f64",
-        "//lam_hydro:hydro_mesh_stability_f64",
-    ],
-    size = "medium",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
     name = "test_hullwave_steady_vlm",
     script = "test_hullwave_steady_vlm.py",
     script_args = ["--no-metal"],

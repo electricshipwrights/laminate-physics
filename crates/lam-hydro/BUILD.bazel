@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "lam_hydro",
@@ -14,5 +14,20 @@ rust_library(
         "//lam_hydro:hydrostatics_rust",
         "@crates//:schemars",
         "@crates//:serde",
+    ],
+)
+
+rust_test(
+    name = "hydro_p1_9_test",
+    size = "small",
+    srcs = ["tests/hydro_p1_9_test.rs"],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_hydro",
+        "//bazel:lam_rt",
     ],
 )
