@@ -1,21 +1,21 @@
 {
- "suite": "lit_viscous",
- "started_utc": "2026-12-28T19:31:23Z",
- "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
- "sources_dirty": false,
- "sources_digest": "70e58bfac3b0c3fa4f84",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json",
- "wall_s": 3160.7,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "71bc358e4dbce842c764ef63aa68e510285d65480e4f30410202892f2eb81699",
+ "sources_digest": "56a69318b8ef27ea3607",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T15:45:11Z",
  "status": "ok",
  "status_lines": [],
- "result_sha256": "a6f7cb28f8cde0342b6864115c6c8b017c8582d071c8e7a1352f2eb405d5c55b"
+ "suite": "lit_viscous",
+ "wall_s": 2590.4
 }

@@ -1,58 +1,59 @@
 {
- "suite": "uq_ensemble",
- "started_utc": "2026-12-30T01:48:42Z",
- "git_sha": "72c47879dd716ecc09521293d27fa486af67273a",
- "sources_dirty": true,
- "sources_digest": "fe6398f467cc5fa038a6",
- "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/vv_uq_ensemble.py --backend metal --samples 64 --json-out validation/results/scorecard/raw/uq_ensemble.json",
- "wall_s": 13.9,
+ "command": "lamx validate run uq_ensemble --bench-gpu --json-out validation/results/scorecard/raw/uq_ensemble.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "39b4b95878ac6ae52bb023e8d616fccb6a7076ce691ddfbe06d64bc790383d16",
+ "runner": "rust",
+ "sources_digest": "61afec11e6f3f849523c",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:42:15Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "jbc_self_prop @grad VJP vs central-FD sensitivity parity (3.98e-10 < 1e-4)"
+   "text": "jbc_self_prop @grad VJP vs central-FD sensitivity parity (4.65e-10 < 1e-4)"
   },
   {
    "status": "pass",
-   "text": "jbc_self_prop Metal GPU vs C99 ensemble parity (5.29e-13 < 1e-8)"
+   "text": "jbc_self_prop Metal GPU vs C99 ensemble parity (4.69e-13 < 1e-8)"
   },
   {
    "status": "pass",
-   "text": "jbc_self_prop.n_rps U_val finite & positive (|E|/U_val=0.28)"
+   "text": "jbc_self_prop.kt U_val finite & positive (|E|/U_val=0.14)"
   },
   {
    "status": "pass",
-   "text": "jbc_self_prop.kt U_val finite & positive (|E|/U_val=0.12)"
+   "text": "jbc_self_prop.n_rps U_val finite & positive (|E|/U_val=0.24)"
   },
   {
    "status": "pass",
-   "text": "journee_strip @grad VJP vs central-FD sensitivity parity (1.71e-09 < 1e-4)"
+   "text": "journee_strip @grad VJP vs central-FD sensitivity parity (2.45e-9 < 1e-4)"
   },
   {
    "status": "pass",
-   "text": "journee_strip Metal GPU vs C99 ensemble parity (2.33e-10 < 1e-8)"
+   "text": "journee_strip Metal GPU vs C99 ensemble parity (3.23e-10 < 1e-8)"
   },
   {
    "status": "pass",
-   "text": "journee_strip.heave_rao U_val finite & positive (|E|/U_val=2.29)"
+   "text": "journee_strip.heave_rao U_val finite & positive (|E|/U_val=0.32)"
   },
   {
    "status": "pass",
-   "text": "journee_strip.pitch_rao U_val finite & positive (|E|/U_val=8.75)"
+   "text": "journee_strip.pitch_rao U_val finite & positive (|E|/U_val=5.65)"
   },
   {
    "status": "pass",
-   "text": "journee_strip.sigma_aw U_val finite & positive (|E|/U_val=3.81)"
+   "text": "journee_strip.sigma_aw U_val finite & positive (|E|/U_val=2.15)"
   }
  ],
- "result_sha256": "ecee909e29076f19130b025c88f4e0e6b730445a5034582838d050dc50d796e4"
+ "suite": "uq_ensemble",
+ "wall_s": 6.7
 }

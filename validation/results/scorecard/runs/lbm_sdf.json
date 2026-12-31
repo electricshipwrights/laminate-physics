@@ -1,20 +1,42 @@
 {
- "suite": "lbm_sdf",
- "started_utc": "2026-12-27T23:55:04Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "88d12824bf719eb53c4f",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_lbm_sdf.py",
- "wall_s": 48.3,
+ "command": "lamx validate run lbm_sdf --bench-gpu",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "e819894b2553b42c76f8",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:41:58Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Test 1 Sphere R=4.15 (solid=295): rest|F|=1.25e-7 (<=1.0e-5), Voxel C_D=3.4816, SDF-LES C_D=3.3013 ([3, 3.8])"
+  },
+  {
+   "status": "pass",
+   "text": "Test 1 Sphere R=4.50 (solid=388): rest|F|=6.39e-8 (<=1.0e-5), Voxel C_D=3.6157, SDF-LES C_D=3.4033 ([3, 3.8])"
+  },
+  {
+   "status": "pass",
+   "text": "Test 1 Sphere R=4.85 (solid=472): rest|F|=8.89e-8 (<=1.0e-5), Voxel C_D=3.5677, SDF-LES C_D=3.4565 ([3, 3.8])"
+  },
+  {
+   "status": "pass",
+   "text": "Test 2 H105 hydrofoil (96x48x48, solid=1280, shell=1588): SDF-LES C_L=0.1419 ([0.08, 0.25]), C_D=0.0339 ([0.001, 0.06]), max|dRho|=4.92e-3 (<=0.005), 438.2 MLUPS, parity25=2.98e-7"
+  },
+  {
+   "status": "pass",
+   "text": "Test 3 Wigley brick (112x32x32, solid=1730, shell=1692): rest|F|=1.65e-7, Fx=0.0423 ([0.02, 0.06]), |Fy|=2.84e-7 (<=1.0e-4), dMass=0.027% (<=0.10%), max|dRho|=4.53e-3, 324.7 MLUPS"
+  }
+ ],
+ "suite": "lbm_sdf",
+ "wall_s": 7.8
 }

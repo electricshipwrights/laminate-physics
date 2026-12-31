@@ -1,20 +1,19 @@
 {
- "suite": "local_fields",
- "started_utc": "2026-12-30T01:33:49Z",
- "git_sha": "2c5ee6014f5e73648208d7439319347df7b35011",
- "sources_dirty": true,
- "sources_digest": "28d6ad2c63b8c3cb6b5e",
- "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
- "wall_s": 40.7,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "55d450507f481fe15d83c5aefdf0342dc6549a936d658e427f7f0e2d3998b0eb",
+ "sources_digest": "28c182021ae16f5d3679",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:38:12Z",
  "status": "ok",
  "status_lines": [
   {
@@ -22,5 +21,6 @@
    "text": "local_fields suite completed cleanly (all outputs finite)"
   }
  ],
- "result_sha256": "77e8a9e310977059a2ec6967757ad4c8791ac26887b9c53c95c737fdf4dba459"
+ "suite": "local_fields",
+ "wall_s": 146.9
 }

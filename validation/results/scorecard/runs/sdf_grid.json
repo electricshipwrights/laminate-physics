@@ -1,20 +1,20 @@
 {
- "suite": "sdf_grid",
- "started_utc": "2026-12-29T22:53:29Z",
- "git_sha": "6ca7dc0ad417845d8815abfd97ef399dea9fd664",
- "sources_dirty": true,
- "sources_digest": "6aa78fed9a1970ad3aa4",
- "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_sdf_grid_convergence.py --strict",
- "wall_s": 729.0,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "sources_digest": "fcc2f0242a17cfc7ffe0",
+ "sources_dirty": true,
+ "started_utc": "2026-12-31T18:09:09Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [],
+ "suite": "sdf_grid",
+ "wall_s": 1074.6
 }

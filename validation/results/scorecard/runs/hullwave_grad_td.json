@@ -1,20 +1,38 @@
 {
- "suite": "hullwave_grad_td",
- "started_utc": "2026-12-29T23:12:54Z",
- "git_sha": "151799a32a34af61e6fc62067b69ec3166839cca",
- "sources_dirty": true,
- "sources_digest": "b1c30a5e37a9777cc30b",
- "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hullwave_grad_td.py",
- "wall_s": 968.8,
+ "command": "lamx validate run hullwave_grad_td",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "1796125196d3421a66f0",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T14:37:56Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "T1 Calm-water buoyancy & symmetry: Fz=1450.75 N (exact 1471.50 N, err=1.41%), |Fy|=9.59e-14, |Mx|=1.11e-15, |Mz|=7.55e-15"
+  },
+  {
+   "status": "pass",
+   "text": "T2 Free heave decay (80 steps, z0=-30mm): peak1=+15.55 mm (>5mm), tail_rms=2.06 mm (<20mm)"
+  },
+  {
+   "status": "pass",
+   "text": "T3 Wigley IV head waves (lam/L=1.25, 225 steps): heave RAO=0.631 ([0.45,1.00]), pitch RAO=1.048 ([0.75,1.50]), R_mean=1.418 N"
+  },
+  {
+   "status": "pass",
+   "text": "T4 Revolve @grad VJP directional FD & descent: J=0.2983 -> 0.1567 (delta=-0.1416), ||g_sdf||=141.9345, rel_err=8.85e-9 (<1e-5)"
+  }
+ ],
+ "suite": "hullwave_grad_td",
+ "wall_s": 27.7
 }

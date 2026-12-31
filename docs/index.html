@@ -16,6 +16,7 @@
       <a href="lamx.html">CLI &amp; Workflows</a>
       <a href="solvers.html">Capabilities</a>
       <a href="results.html">Results</a>
+      <a href="scorecard.html">Scorecard</a>
       <a href="validation.html">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
       <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
@@ -131,7 +132,7 @@ lamx run crates/lamx/examples/wigley_study.workflow.toml --serve</code></pre>
         <text x="880" y="176" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx view</text>
         <text x="880" y="193" fill="var(--mut)" font-family="sans-serif" font-size="11.5">Native macOS Metal (Lam Studio)</text>
         <text x="880" y="220" fill="var(--ink)" font-family="monospace" font-size="12.5" font-weight="700">lamx validate</text>
-        <text x="880" y="237" fill="var(--mut)" font-family="sans-serif" font-size="11.5">11 native Rust V&amp;V suites</text>
+        <text x="880" y="237" fill="var(--mut)" font-family="sans-serif" font-size="11.5">22 native Rust V&amp;V suites</text>
       </svg>
     </div>
   </div>
@@ -206,7 +207,7 @@ lamx run crates/lamx/examples/wigley_study.workflow.toml --serve</code></pre>
           <tr>
             <td><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong></td>
             <td><code>lamx interfoam</code></td>
-            <td>3D air&ndash;water (833:1) Navier&ndash;Stokes, sharp GCIBM, Geometric MYC-PLIC, <code>k-&omega; SST</code> / LES / SA, 3D foil polars</td>
+            <td>3D air&ndash;water (833:1) Navier&ndash;Stokes, sharp GCIBM, Geometric MYC-PLIC, <code>k-&omega; SST</code> / LES, 3D foil polars</td>
             <td><span class="badge b-cpu">forward</span></td>
             <td class="num">~3.3 s</td>
           </tr>
@@ -290,13 +291,13 @@ out = "mf_hull_waves.png"</code></pre>
     <div class="two" style="margin-top: 18px;">
       <div class="card">
         <h3>Verification (E<sub>3</sub>, E<sub>4</sub>)</h3>
-        <p>97 / 107 analytic &amp; DNS checks met, 23 / 23 three-grid Roache GCI convergence checks met, 40 / 40 MMS &amp; consistency gates, 263 / 265 active kernels mapped in frozen SQE specs, and 28 / 42 cross-code checks including the <a href="validation.html#cross-code">Hummingbird OpenFOAM v2512 comparison</a>.</p>
-        <p><a href="validation.html#verification">See verification tables &rarr;</a></p>
+        <p>84 / 88 analytic &amp; DNS checks met (Mean V = 0.979), 23 / 23 three-grid Roache GCI convergence checks met (Mean V = 0.990), 40 / 40 MMS &amp; consistency gates, 100% of active kernels mapped in frozen SQE specs, and 22 / 32 cross-code checks including the <a href="validation.html#cross-code">Hummingbird OpenFOAM v2512 comparison</a>.</p>
+        <p><a href="scorecard.html#verification-grid">See verification Mean V grid &rarr;</a> &nbsp;&middot;&nbsp; <a href="validation.html#verification">Methodology &rarr;</a></p>
       </div>
       <div class="card">
         <h3>Empirical validation (E<sub>1</sub>, E<sub>2</sub>)</h3>
-        <p>36 archived physical datasets grouped into three 4-tier pyramids (Foiling Multihull, Displacement/Planing Monohull, Self-Propelled Vessel): 92 / 178 held-out blind targets met, 128 / 206 calibration/dev targets met, Mean V = 0.784 across 406 checks, plus a ranked list of modeling gaps.</p>
-        <p><a href="validation.html#empirical">See pyramids &amp; open gaps &rarr;</a></p>
+        <p>36 archived physical datasets grouped into three 4-tier pyramids (Foiling Multihull, Displacement/Planing Monohull, Self-Propelled Vessel): 92 / 154 held-out blind targets met (Mean V = 0.837), 110 / 138 calibration/dev targets met, Mean V = 0.836 across 334 checks, plus a ranked list of modeling gaps.</p>
+        <p><a href="scorecard.html">See Mean V Scorecard &rarr;</a> &nbsp;&middot;&nbsp; <a href="validation.html#empirical">Pyramids &amp; open gaps &rarr;</a></p>
       </div>
     </div>
   </div>
@@ -335,7 +336,7 @@ out = "mf_hull_waves.png"</code></pre>
 <footer class="site-foot">
   <div class="wrap">
     <span>Laminate Physics &middot; Built on <a href="https://electricshipwrights.github.io/laminate/">Laminate</a> &amp; <a href="https://electricshipwrights.github.io/laminate/studio.html">Lam Studio</a></span>
-    <span><a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="results.html">Results</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
+    <span><a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="results.html">Results</a> &middot; <a href="scorecard.html">Scorecard</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
   </div>
 </footer>
 

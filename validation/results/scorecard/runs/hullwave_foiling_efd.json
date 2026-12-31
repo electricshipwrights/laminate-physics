@@ -1,30 +1,30 @@
 {
- "suite": "hullwave_foiling_efd",
- "started_utc": "2026-12-29T15:21:32Z",
- "git_sha": "e45f4db6bdbd1ebb11ca3fdcca202d0dea0e4e5e",
- "sources_dirty": false,
- "sources_digest": "fc67a4ede7b906dd69ee",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json",
- "wall_s": 471.1,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "7b3864020bc807876bbb4a081d42044db2d7316961655a20db2b4768bc9464f0",
+ "sources_digest": "2911cb85058a82127473",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:50:11Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Wadlin (1955) NACA 1232 EFD gate: max_rel_err = 3.95% (<= 8%), max_time = 18.5 ms/pt (< 500 ms)"
+   "text": "Wadlin (1955) NACA 1232 EFD gate: max_rel_err = 3.95% (<= 8%), max_time = 20.0 ms/pt (< 500 ms)"
   },
   {
    "status": "pass",
-   "text": "Catamaran Hull Vane (2026) EFD gates: HV1-HV4 wave-hump dRt = -22.06%..-19.45% (EFD -7.89%..-6.67%), bow-up trim reduced across all Fn, and HV1-HV4 < HV5-HV8 ranking reproduced at Fn=0.457 & Fn=0.784"
+   "text": "Catamaran Hull Vane (2026) EFD gates: HV1-HV4 wave-hump dRt = -13.13%..-11.06% (EFD -7.89%..-6.67%), bow-up trim reduced across all Fn, and HV1-HV4 < HV5-HV8 ranking reproduced at Fn=0.457 & Fn=0.784"
   }
  ],
- "result_sha256": "95359d9a092e3c5bbfbfcfba707be3403fe4177d5cd56f0913e28f7b69dc9311"
+ "suite": "hullwave_foiling_efd",
+ "wall_s": 579.7
 }

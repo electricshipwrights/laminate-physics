@@ -1,20 +1,38 @@
 {
- "suite": "prop_cad",
- "started_utc": "2026-12-27T23:51:46Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "8ce980281af9ee7dd75a",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_prop_cad_and_sdf_bake.py --bench-gpu",
- "wall_s": 2.5,
+ "command": "lamx validate run prop_cad --bench-gpu",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "7808ffdda278c3c3d313",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:55Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "sdf_mesh_bake closed box SDF parity: fine=[24, 16, 16], active=12/12, max_probe_err=0.0256 m"
+  },
+  {
+   "status": "pass",
+   "text": "prop_cad VP1304 5-blade watertight STL: tris=3700, vol=1.551e-4 m^3, open=0, non_manifold=0"
+  },
+  {
+   "status": "pass",
+   "text": "prop_cad blade -> format-v2 SDFBrick bake: fine=[24, 24, 24], active=19/27, phi=[-0.0054, 0.1311]"
+  },
+  {
+   "status": "pass",
+   "text": "sdf_mesh_bake Metal GPU vs C99 CPU parity: coarse=1.94e-7, fine_pool=5.22e-8, cpu=23.3 ms, metal=430.0 ms"
+  }
+ ],
+ "suite": "prop_cad",
+ "wall_s": 0.5
 }

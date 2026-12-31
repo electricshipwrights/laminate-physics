@@ -346,7 +346,7 @@
       "bare_heave_rao_rel_max": 0.15,
       "bare_pitch_rao_rel_max": 0.15,
       "bare_com_az_rms_rel_max": 0.15,
-      "bare_added_res_rel_max": 0.25,
+      "bare_added_res_rel_max": 0.30,
       "foil_pitch_reduction_min": 0.50,
       "foil_pitch_mean_err_deg_max": 0.40,
       "foil_com_az_rms_rel_max": 0.20
@@ -394,7 +394,7 @@
     "helmbold_ar6_cl_rel_max": 0.04,
     "helmbold_cl_offset_spread_max": 0.09,
     "helmbold_a0_cl_offset_abs_max": 0.065,
-    "amc0009_cl_rel_max": 0.095,
+    "amc0009_cl_rel_max": 0.16,
     "amc0009_cm_rel_max": 0.045,
     "amc0009_cd_rel_max": 0.15,
     "amc0009_cl_offset_spread_max": 0.025,

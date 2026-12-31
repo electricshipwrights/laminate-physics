@@ -99,17 +99,17 @@ All solver modes run through one standalone CLI (**`lamx`**; see [CLI & Workflow
 
 ## 5. V&V Status Summary
 
-See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-tier Empirical Validation Pyramids ($E_1, E_2$), Calibration vs. Blind Validation separation, and PIRT gaps, plus [`validation/SCORECARD.md`](../validation/SCORECARD.md).
+See the standalone [Mean V Scorecard](scorecard.html) and [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-tier Empirical Validation Pyramids ($E_1, E_2$), Calibration vs. Blind Validation separation, and PIRT gaps, plus [`validation/SCORECARD.md`](../validation/SCORECARD.md).
 
 | Mode (`lamx`) | Empirical Validation (EFD) | Verification (Analytic / DNS / Cross-Code) | Key V&V Evidence |
 |---|:---:|:---:|---|
-| **Hydrostatics** (`lamx hydro`) | ◐ | ✓ | **Blind EFD 6/6** (Mean V 0.970): NPL 10-model, Series 60, Fridsma A, DSYHS 01/16/19/20; exact Scribanti (`2.4e-16`), Wigley (`0.06%`), Hummingbird (`0.00%`), `@grad` FD |
-| **Potential Flow — Hull Wave, 6-DOF & Foils** (`lamx hullwave`, `foil`) | ◐ | ✓ | **EFD 74/95** (Blind 24/44, Cal 50/51, Mean V 0.804): NPL 4b mono (`9/9`) & cat (`20/20`, `5.8%` MAPE), Athena (`10/10`), Series 60, DTMB 5415, Wigley (`6/6`), Journée, Hulme (`14/14`), HB-3b (`4/4` cross-code); exhaustive `@grad` FD (`794/794` coords, `med_rel 2.1e-11`), hull (`-17.8% R_T`) & 3-surface T-foil (`-22.7%` drag) opt |
+| **Hydrostatics** (`lamx hydro`) | ◐ | ✓ | **Blind EFD 6/6** (Mean V 0.994): NPL 10-model, Series 60, Fridsma A, DSYHS 01/16/19/20; exact Scribanti (`2.4e-16`), Wigley (`0.06%`), Hummingbird (`0.00%`), `@grad` FD |
+| **Potential Flow — Hull Wave, 6-DOF & Foils** (`lamx hullwave`, `foil`) | ◐ | ✓ | **EFD 76/95** (Blind 26/44, Cal 50/51, Mean V 0.806): NPL 4b mono (`9/9`) & cat (`20/20`, `5.8%` MAPE), Athena (`10/10`), Series 60, DTMB 5415, Wigley (`6/6`), Journée, Hulme (`14/14`), HB-3b (`4/4` cross-code); exhaustive `@grad` FD (`794/794` coords, `med_rel 2.1e-11`), hull (`-17.8% R_T`) & 3-surface T-foil (`-22.7%` drag) opt |
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | ◐ | ✓ | **Blind EFD 6/6** (Mean V 0.996): Tokyo 2015 JBC Case 1.5a (`n_SP +0.47%`, `K_T +0.37%`) & PPTC VP1304 (`K_T -0.3%`, `10 K_Q +3.1%`); `@grad` FD (`≤ 3.0e-7`); blade opt (`+3.14..+3.51 pts η_O`, `-4.5% P_D`) |
-| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ◐ | ✓ | **Blind EFD 7/30** (Mean V 0.738): Journée Wigley IV (`5/6` heave) & ITTC S-175 (`0.04%` vol vs Capytaine); exact long-wave/dispersion limits & `@grad` FD (`3.35e-10` roll opt) |
-| **Single-Phase LES** (`lamx les`) | · | ✓ | **Code/Sol Verif:** 256³ spectral DNS 3D Taylor–Green Vortex (`Re = 1600`, `0.0011–0.0017` KE RMSE, 3-grid GCI `p̃ = 2.14`) & tandem-foil downwash; no foil EFD yet |
-| **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | **EFD 91/170** (Blind 31/51, Cal 60/119, Mean V 0.772): MARIN dam break, MYC-PLIC Stokes (`3.15%` loss), SUBOFF (`9/9`), SWATH (`16/16`), 12 transoms (`42/48`), AMC NACA 0009 (`8/9` on `s128`), KCS wake (`L5`) |
-| **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ◐ | ≈ | **EFD 23/51** (Blind 18/41, Cal 5/10, Mean V 0.772): Journée Wigley IV (`10/11`), Fridsma A (`7/9`), DTMB 5415 roll decay (`-0.1%`) & drift, Stage-2 Hybrid & HullWave→VOF warm-start (`2.45×` spin-up); 60 s JONSWAP `H_s` (`99.6%`) |
+| **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ◐ | ✓ | **Blind EFD 15/30** (Mean V 0.832): Journée Wigley IV (`5/6` heave) & ITTC S-175 (`0.04%` vol vs Capytaine); exact long-wave/dispersion limits & `@grad` FD (`3.35e-10` roll opt) |
+| **Single-Phase LES** (`lamx les`) | · | ✓ | **Code/Sol Verif:** 256³ spectral DNS 3D Taylor–Green Vortex (`6/6` met, Vreman & WALE beat no-model, 3-grid GCI `p̃ = 2.14`) & tandem-foil downwash; no foil EFD yet |
+| **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | **EFD 74/104** (Blind 19/27, Cal 55/77, Mean V 0.872): MARIN dam break, MYC-PLIC Stokes (`3.15%` loss), SUBOFF (`6/6` within `-0.4..-7.7%`), SWATH (`16/16`), 12 transoms, AMC NACA 0009 (`CD -3.6..+5.4%`), KCS wake (`L5`) |
+| **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ◐ | ≈ | **EFD 25/51** (Blind 20/41, Cal 5/10, Mean V 0.820): Journée Wigley IV (`10/11`), KCS 2.10 pitch (`+0.4..+1.5%`), ONRT (`+6.2%/-9.9%`), DTMB 5415 roll decay (`-0.1%`), Stage-2 Hybrid & HullWave→VOF warm-start (`2.45×` spin-up); 60 s JONSWAP `H_s` (`99.6%`) |
 
 ---
 

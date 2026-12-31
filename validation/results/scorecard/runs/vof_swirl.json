@@ -1,21 +1,47 @@
 {
- "suite": "vof_swirl",
- "started_utc": "2026-12-27T23:51:49Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "7ca2ae8a5f3cfa67515f",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/run_vof_convergence.py",
- "wall_s": 54.3,
+ "command": "lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "f1dba3deb795470fbf93cb55f7ac6215852c96d0a0156ce769e8051c648f128d",
+ "runner": "rust",
+ "sources_digest": "1d11270063a04f00a41f",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:56Z",
  "status": "ok",
- "status_lines": [],
- "result_sha256": "31523959b409e0203b80405e9500a2d8293c0f2559dbe118a5f05e124e1ad684"
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "VOF 64^3 20-step C99 vs Metal parity: max_alpha_diff=2.778e-5 (<1e-4, speedup=0.56x)"
+  },
+  {
+   "status": "pass",
+   "text": "VOF discrete Stokes flux solenoidality: max|div(phi0)|=1.11e-16 (<1e-13)"
+  },
+  {
+   "status": "pass",
+   "text": "VOF 128^3 LeVeque swirl relative L1 shape error: 0.41% (5.8182e-5, gate <= 5.0%)"
+  },
+  {
+   "status": "pass",
+   "text": "VOF 128^3 interface thickness: 0.765 cells (<= 1.00)"
+  },
+  {
+   "status": "pass",
+   "text": "VOF 128^3 relative volume drift: -6.32e-6 (|dV/V0| <= 1.0e-3)"
+  },
+  {
+   "status": "pass",
+   "text": "VOF MYC-PLIC empirical convergence order ([64, 96, 128]): p_fit=2.032 (>= 1.00)"
+  }
+ ],
+ "suite": "vof_swirl",
+ "wall_s": 12.7
 }

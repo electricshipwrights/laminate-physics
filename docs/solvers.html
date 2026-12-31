@@ -49,6 +49,7 @@
       <a href="lamx.html">CLI &amp; Workflows</a>
       <a href="solvers.html" class="active" aria-current="page">Capabilities</a>
       <a href="results.html">Results</a>
+      <a href="scorecard.html">Scorecard</a>
       <a href="validation.html">V&amp;V</a>
       <a href="hydro-architecture.html">Architecture</a>
       <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
@@ -551,13 +552,13 @@
             <td class="mode-cell"><strong>Hydrostatics</strong><span class="sub"><code>lamx hydro</code></span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td><strong>Blind EFD 6/6</strong> (Mean V 0.970): NPL, Series 60, Fridsma A, DSYHS; exact Scribanti (<code>2.4e-16</code>), Wigley (<code>0.06%</code>), Hummingbird (<code>0.00%</code>).</td>
+            <td><strong>Blind EFD 6/6</strong> (Mean V 0.994): NPL, Series 60, Fridsma A, DSYHS; exact Scribanti (<code>2.4e-16</code>), Wigley (<code>0.06%</code>), Hummingbird (<code>0.00%</code>).</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Potential Flow &mdash; Hull Wave, 6-DOF &amp; Foils</strong><span class="sub"><code>lamx hullwave</code>, <code>lamx foil</code></span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td><strong>EFD 74/95</strong> (Blind 24/44, Cal 50/51, Mean V 0.804): NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, Wigley, Hulme (14/14); exhaustive <code>@grad</code> FD (794/794 coords, <code>med_rel 2.1e-11</code>), hull (&minus;17.8% R<sub>T</sub>) &amp; 3-surface T-foil (&minus;22.7% drag) opt.</td>
+            <td><strong>EFD 76/95</strong> (Blind 26/44, Cal 50/51, Mean V 0.806): NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, Wigley, Hulme (14/14); exhaustive <code>@grad</code> FD (794/794 coords, <code>med_rel 2.1e-11</code>), hull (&minus;17.8% R<sub>T</sub>) &amp; 3-surface T-foil (&minus;22.7% drag) opt.</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Potential Flow &mdash; Propeller &amp; Self-Propulsion</strong><span class="sub"><code>lamx prop</code>, <code>lamx self-prop</code></span></td>
@@ -569,25 +570,25 @@
             <td class="mode-cell"><strong>Strip Theory &amp; Roll Co-Design</strong><span class="sub"><code>lamx seakeeping rao|irregular|strip-opt|roll-opt</code></span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td><strong>Blind EFD 7/30</strong> (Mean V 0.738): Journ&eacute;e Wigley IV (5/6 heave) &amp; ITTC S-175 (0.04% vol vs Capytaine); exact dispersion limits &amp; <code>@grad</code> FD (<code>3.35e-10</code> roll opt).</td>
+            <td><strong>Blind EFD 15/30</strong> (Mean V 0.832): Journ&eacute;e Wigley IV (5/6 heave) &amp; ITTC S-175 (0.04% vol vs Capytaine); exact dispersion limits &amp; <code>@grad</code> FD (<code>3.35e-10</code> roll opt).</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Single-Phase LES</strong><span class="sub"><code>lamx les</code></span></td>
             <td class="ctr"><span class="sym sym-no">&middot;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td>256<sup>3</sup> DNS 3D Taylor&ndash;Green vortex (<code>0.0011&ndash;0.0017</code> KE RMSE, 3-grid GCI p&#771; = 2.14) &amp; tandem-foil downwash; no wind-tunnel foil EFD yet.</td>
+            <td>256<sup>3</sup> DNS 3D Taylor&ndash;Green vortex (6/6 met, Vreman &amp; WALE beat no-model, 3-grid GCI p&#771; = 2.14) &amp; tandem-foil downwash; no wind-tunnel foil EFD yet.</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Two-Phase VOF &mdash; Fixed-Body &amp; Foils</strong><span class="sub"><code>lamx interfoam</code></span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
             <td class="ctr"><span class="sym sym-ok">&#10003;</span></td>
-            <td><strong>EFD 91/170</strong> (Blind 31/51, Cal 60/119, Mean V 0.772): MARIN dam break, MYC-PLIC Stokes (3.15% loss), SUBOFF (9/9), SWATH (16/16), 12 transoms (42/48), AMC 0009 (8/9 on s128), KCS wake (L5).</td>
+            <td><strong>EFD 74/104</strong> (Blind 19/27, Cal 55/77, Mean V 0.872): MARIN dam break, MYC-PLIC Stokes (3.15% loss), SUBOFF (6/6 within &minus;0.4..&minus;7.7%), SWATH (16/16), 12 transoms, AMC 0009 (CD &minus;3.6..+5.4%), KCS wake (L5).</td>
           </tr>
           <tr>
             <td class="mode-cell"><strong>Two-Phase VOF &mdash; 6-DOF Wave Basin</strong><span class="sub"><code>lamx seakeeping tank|multifidelity</code></span></td>
             <td class="ctr"><span class="sym sym-pt">&#9680;</span></td>
             <td class="ctr"><span class="sym sym-tr">&approx;</span></td>
-            <td><strong>EFD 23/51</strong> (Blind 18/41, Cal 5/10, Mean V 0.772): Journ&eacute;e Wigley IV (10/11), Fridsma A (7/9), DTMB 5415 roll decay (&minus;0.1%), Stage-2 Hybrid &amp; HullWave&rarr;VOF warm-start (2.45&times; spin-up).</td>
+            <td><strong>EFD 25/51</strong> (Blind 20/41, Cal 5/10, Mean V 0.820): Journ&eacute;e Wigley IV (10/11), KCS 2.10 pitch (+0.4..+1.5%), ONRT (+6.2%/&minus;9.9%), DTMB 5415 roll decay (&minus;0.1%), Stage-2 Hybrid &amp; HullWave&rarr;VOF warm-start (2.45&times; spin-up).</td>
           </tr>
         </tbody>
       </table>

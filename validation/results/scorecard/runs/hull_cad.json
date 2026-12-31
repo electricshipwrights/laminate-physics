@@ -1,20 +1,50 @@
 {
- "suite": "hull_cad",
- "started_utc": "2026-12-27T23:51:29Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "a5dcb600d02ecd5d9bbf",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hull_cad.py --bench-gpu",
- "wall_s": 15.4,
+ "command": "lamx validate run hull_cad --bench-gpu",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "c3251347de4acad2bdb8",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:51Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "VBS `wedge` solve + watertight STL + 17 stations: tris=1484, vol=0.1500 m^3, open=0, non_manifold=0"
+  },
+  {
+   "status": "pass",
+   "text": "VBS `wedge` direct Newton SDFBrick v2: fine=[24, 8, 8], active_blocks=3, phi_in=-0.0439, phi_out=1.8153"
+  },
+  {
+   "status": "pass",
+   "text": "VBS `wigley` solve + watertight STL + 17 stations: tris=1424, vol=0.8009 m^3, open=0, non_manifold=0"
+  },
+  {
+   "status": "pass",
+   "text": "VBS `wigley` direct Newton SDFBrick v2: fine=[48, 8, 16], active_blocks=12, phi_in=-0.1715, phi_out=1.7344"
+  },
+  {
+   "status": "pass",
+   "text": "VBS `warped-planing` solve + watertight STL + 17 stations: tris=1454, vol=1.4353 m^3, open=0, non_manifold=0"
+  },
+  {
+   "status": "pass",
+   "text": "VBS `warped-planing` direct Newton SDFBrick v2: fine=[48, 16, 16], active_blocks=21, phi_in=-0.1368, phi_out=1.5000"
+  },
+  {
+   "status": "pass",
+   "text": "VBS direct SDF Metal GPU vs C99 CPU parity: coarse=0.00e0, fine_pool=0.00e0, cpu=12.1 ms, metal=2000.2 ms"
+  }
+ ],
+ "suite": "hull_cad",
+ "wall_s": 3.7
 }

@@ -1,49 +1,50 @@
 {
- "suite": "hullwave_vlm",
- "started_utc": "2026-12-29T06:05:11Z",
- "git_sha": "fff40dbd58c3e4b27bfbb3c2b9440352ceed0975",
- "sources_dirty": false,
- "sources_digest": "3bf1963404b47ce28e8d",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hullwave_vlm.py",
- "wall_s": 12.5,
+ "command": "lamx validate run hullwave_vlm",
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "8fed78f64d02ff7d755b",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:40:46Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Test 7.1 (max error = 0.71%)"
+   "text": "7.1 Thin-aerofoil flat plate & camber CL: max_err=0.72% (<2%)"
   },
   {
    "status": "pass",
-   "text": "Test 7.2"
+   "text": "7.2 3D Elliptic wing (AR=8): CLa_err=0.95% (<2%), CDi_err=4.59% (<6%), e=1.048"
   },
   {
    "status": "pass",
-   "text": "Test 7.3"
+   "text": "7.3 Flat-plate added mass: A33_err=0.47% (<1.5%), A55_err=1.82% (<3%), sym=0.0e0"
   },
   {
    "status": "pass",
-   "text": "Test 7.4 (circular wake wrap-around exercised; max error = 2.47%)"
+   "text": "7.4 Wagner indicial step (circular wake wrap-around): max_err=2.48%"
   },
   {
    "status": "pass",
-   "text": "Test 7.5"
+   "text": "7.5 Theodorsen harmonic heave (k=0.2): amp_err=0.33% (<8%), phase_err=3.00 deg (<6 deg)"
   },
   {
    "status": "pass",
-   "text": "Test 7.6"
+   "text": "7.6 Submerged foil potential-split FS: eta_amp=13.78 mm (>2mm), CL=0.391, CD_wave=+0.00152 (>0)"
   },
   {
    "status": "pass",
-   "text": "Test 7.7"
+   "text": "7.7 Coupled 6-DOF high added-mass (A33/M=7.44): max|z|=40.0mm, end|z|=14.4mm, pen_err=2.1e-9"
   }
- ]
+ ],
+ "suite": "hullwave_vlm",
+ "wall_s": 1.4
 }

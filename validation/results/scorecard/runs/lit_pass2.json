@@ -1,21 +1,21 @@
 {
- "suite": "lit_pass2",
- "started_utc": "2026-12-28T18:33:11Z",
- "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
- "sources_dirty": false,
- "sources_digest": "5b600022f34543fda654",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
  "command": "python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json",
- "wall_s": 485.6,
  "exit_code": 0,
+ "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": true,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "16c5c52e9ae41c35ef0536a71edd932b9865e65443b5d6ce8b6a72b98a486c30",
+ "sources_digest": "f4bda2dca50a3dd9b19d",
+ "sources_dirty": false,
+ "started_utc": "2026-12-31T13:59:51Z",
  "status": "ok",
  "status_lines": [],
- "result_sha256": "02b2dad0d6aad90936a89b91cb3b0a891381318def24c89376c3409c617f5324"
+ "suite": "lit_pass2",
+ "wall_s": 495.7
 }
