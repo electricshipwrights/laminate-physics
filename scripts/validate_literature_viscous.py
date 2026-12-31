@@ -1006,18 +1006,8 @@ SK_STRETCHED_STAGES = [
 
 
 def _shift_brick_origin(brick: dict, lcg_m: float, vcg_m: float) -> dict:
-    b = dict(brick)
-    b["fine_origin"] = (
-        float(brick["fine_origin"][0]) - lcg_m,
-        float(brick["fine_origin"][1]),
-        float(brick["fine_origin"][2]) - vcg_m,
-    )
-    b["coarse_origin"] = (
-        float(brick["coarse_origin"][0]) - lcg_m,
-        float(brick["coarse_origin"][1]),
-        float(brick["coarse_origin"][2]) - vcg_m,
-    )
-    return b
+    from sdf_brick_py import shift_brick_origin
+    return shift_brick_origin(brick, -lcg_m, 0.0, -vcg_m)
 
 
 def _harmonic_dc_fit(ts: np.ndarray, y: np.ndarray, omega_e: float) -> float:
@@ -1032,22 +1022,9 @@ def _harmonic_dc_fit(ts: np.ndarray, y: np.ndarray, omega_e: float) -> float:
 
 
 def _make_stretched_sk_metal_src(nx: int, ny: int, nz: int) -> str:
+    from run_seakeeping_waves import make_implicit_fsi_metal_src
     n_cells = nx * ny * nz
-    scell_floats = 20  # 17-float SkCell + 3-float dxyz
-    tail_floats = 3 + 31 + 161  # dims + SkCfg + SkSea = 195
-    state_floats = scell_floats * n_cells
-    in_floats = state_floats + tail_floats
-
-    return f"""#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-
-extern void lam_mod_sk0s_m_init(id<MTLDevice>);
+    decls_c = """extern void lam_mod_sk0s_m_init(id<MTLDevice>);
 extern void lam_mod_sk0s_m_load(id<MTLDevice>, const char*);
 extern void lam_mod_sk0s_m_encode(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 extern void lam_mod_m_init_0(id<MTLDevice>);
@@ -1059,117 +1036,11 @@ extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommand
 extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-extern void lam_mod_m_reduce_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);
-
-int main(int argc, char** argv) {{
-    @autoreleasepool {{
-        if (argc < 14) {{ fprintf(stderr, "args\\n"); return 1; }}
-        const char* in_path = argv[1];
-        const char* hull_path = argv[2];
-        int steps = atoi(argv[3]);
-        int dof_mask = atoi(argv[4]);
-        double mass_full = atof(argv[5]);
-        double I55_full = atof(argv[6]);
-        double omega_e = atof(argv[7]);
-        double fz_tare = atof(argv[8]);
-        double my_tare = atof(argv[9]);
-        int ramp_steps = atoi(argv[10]);
-        int free_step = atoi(argv[11]);
-        int fsi_iters = atoi(argv[12]);
-        const char* trace_path = argv[13];
-
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) return 2;
-        lam_mod_sk0s_m_init(dev);
+extern void lam_mod_m_reduce_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"""
+    init_calls_c = """lam_mod_sk0s_m_init(dev);
         lam_mod_sk0s_m_load(dev, hull_path);
-        lam_mod_m_init_0(dev); lam_mod_m_init_1(dev); lam_mod_m_init_2(dev); lam_mod_m_init_3(dev); lam_mod_m_init_4(dev);
-        id<MTLCommandQueue> q = [dev newCommandQueue];
-        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        *(uint32_t*)[fault_buf contents] = 0u;
-
-        size_t bufBytes = (size_t){in_floats} * sizeof(float);
-        id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufB = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> buf0 = (fsi_iters > 1 && dof_mask != 0 && free_step >= 0)
-            ? [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared]
-            : nil;
-        float* bA = (float*)[bufA contents];
-        float* bB = (float*)[bufB contents];
-        FILE* fi = fopen(in_path, "rb");
-        if (!fi || fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 3;
-        fclose(fi);
-        memcpy(bB + {state_floats}, bA + {state_floats}, {tail_floats} * sizeof(float));
-
-        float* tailA = bA + {state_floats};
-        float* tailB = bB + {state_floats};
-        double dt = (double)tailA[3];
-        double w_amp_target = (double)tailA[9];
-        double L_hull = (double)tailA[15];
-        double B_hull = (double)tailA[16];
-        double z_cg = (double)tailA[23];
-        double z_cg0 = z_cg;
-        double pitch = 0.0, vz = 0.0, wy = 0.0, az_eff = 0.0, ay_eff = 0.0;
-        double z_lim = 0.45 * L_hull;
-        if (z_lim < 0.25) z_lim = 0.25;
-        // Strip-theory virtual added-mass preconditioner for implicit FSI fixed-point sub-iterations:
-        // (M + A_virt) * a^(k+1) = F_net(a^k) + A_virt * a^k; cancels identically at convergence.
-        double av_z = fmax(mass_full, (M_PI / 8.0) * 1000.0 * B_hull * B_hull * L_hull);
-        double av_y = fmax(I55_full, (M_PI / 96.0) * 1000.0 * B_hull * B_hull * L_hull * L_hull * L_hull);
-
-        FILE* ft = fopen(trace_path, "w");
-        if (!ft) return 4;
-        fprintf(ft, "step,t_s,heave_m,pitch_deg,fx_N,fz_N,my_Nm\\n");
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
-        uint32_t flt = 0u;
-        int clamp_hits = 0;
-        long fsi_steps = 0, fsi_total_iters = 0, fsi_unconverged = 0;
-
-        for (int step = 0; step < steps; step++) {{
-            double t_next = (step + 1) * dt;
-            double ramp = (ramp_steps > 0 && step < ramp_steps) ? ((double)(step + 1) / (double)ramp_steps) : 1.0;
-            int use_implicit_fsi = (free_step >= 0 && step >= free_step && dof_mask != 0 && fsi_iters > 1);
-            int n_fsi = use_implicit_fsi ? fsi_iters : 1;
-
-            double z0 = z_cg, p0 = pitch, vz0 = vz, wy0 = wy;
-            double az_k = az_eff, ay_k = ay_eff;
-            float sk6[8] = {{0}};
-            int iters_used = 0, converged = 0;
-
-            if (use_implicit_fsi) {{
-                memcpy([buf0 contents], [bufA contents], bufBytes);
-            }}
-
-            for (int it = 0; it < n_fsi; it++) {{
-                if (use_implicit_fsi) {{
-                    if (it > 0) {{
-                        memcpy([bufA contents], [buf0 contents], bufBytes);
-                        bA = (float*)[bufA contents];
-                        tailA = bA + {state_floats};
-                        memcpy(tailB, tailA, {tail_floats} * sizeof(float));
-                    }}
-                    double vz_t = (dof_mask & 4) ? (vz0 + dt * az_k) : 0.0;
-                    double z_t = (dof_mask & 4) ? (z0 + 0.5 * dt * (vz0 + vz_t)) : z0;
-                    if (z_t - z_cg0 > z_lim) {{ z_t = z_cg0 + z_lim; if (vz_t > 0) vz_t = 0; }}
-                    if (z_t - z_cg0 < -z_lim) {{ z_t = z_cg0 - z_lim; if (vz_t < 0) vz_t = 0; }}
-                    double wy_t = (dof_mask & 16) ? (wy0 + dt * ay_k) : 0.0;
-                    double p_t = (dof_mask & 16) ? (p0 + 0.5 * dt * (wy0 + wy_t)) : p0;
-                    if (p_t > 0.65) {{ p_t = 0.65; if (wy_t > 0) wy_t = 0; }}
-                    if (p_t < -0.65) {{ p_t = -0.65; if (wy_t < 0) wy_t = 0; }}
-                    tailA[23] = (float)z_t;
-                    tailA[24] = (float)cos(0.5 * p_t);
-                    tailA[25] = 0.0f;
-                    tailA[26] = (float)sin(0.5 * p_t);
-                    tailA[27] = 0.0f;
-                    tailA[30] = (float)vz_t;
-                    tailA[32] = (float)wy_t;
-                    memcpy(tailB, tailA, 34 * sizeof(float));
-                }}
-
-                id<MTLCommandBuffer> cmd = nil;
-                id<MTLComputeCommandEncoder> enc = nil;
-                id<MTLBuffer> src = bufA, dst = bufB;
-                lam_mod_sk0s_m_encode(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+        lam_mod_m_init_0(dev); lam_mod_m_init_1(dev); lam_mod_m_init_2(dev); lam_mod_m_init_3(dev); lam_mod_m_init_4(dev);"""
+    dispatch_c = f"""lam_mod_sk0s_m_encode(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
                 {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
                 lam_mod_m_encode_0(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
                 {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
@@ -1178,106 +1049,14 @@ int main(int argc, char** argv) {{
                 lam_mod_m_encode_2(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
                 {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
                 lam_mod_m_encode_3(dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
-                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}
-                if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
-                if (cmd != nil) {{
-                    [cmd commit];
-                    [cmd waitUntilCompleted];
-                }}
-                flt |= *(const uint32_t*)[fault_buf contents];
-                if (src != bufA) {{
-                    id<MTLBuffer> tmp = bufA; bufA = bufB; bufB = tmp;
-                    bA = (float*)[bufA contents]; bB = (float*)[bufB contents];
-                    tailA = bA + {state_floats}; tailB = bB + {state_floats};
-                }}
-
-                memset(sk6, 0, sizeof(sk6));
-                lam_mod_m_reduce_4(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
-                if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
-
-                if (use_implicit_fsi) {{
-                    double az_n = (dof_mask & 4) ? (((double)sk6[4] - fz_tare + av_z * az_k) / (mass_full + av_z)) : 0.0;
-                    double ay_n = (dof_mask & 16) ? (((double)sk6[6] - my_tare + av_y * ay_k) / (I55_full + av_y)) : 0.0;
-                    double dz_r = fabs(az_n - az_k) / (fabs(az_n) + 0.1);
-                    double dy_r = fabs(ay_n - ay_k) / (fabs(ay_n) + 0.1);
-                    double rmax = fmax(dz_r, dy_r);
-                    iters_used = it + 1;
-                    az_k = az_n; ay_k = ay_n;
-                    if (it >= 1 && rmax < 0.02) {{ converged = 1; break; }}
-                }}
-            }}
-            if (use_implicit_fsi) {{
-                fsi_steps++;
-                fsi_total_iters += iters_used;
-                if (!converged) fsi_unconverged++;
-            }}
-
-            if (free_step >= 0 && step >= free_step) {{
-                if (use_implicit_fsi) {{
-                    az_eff = az_k; ay_eff = ay_k;
-                    if (dof_mask & 4) {{
-                        double vz_new = vz0 + dt * az_eff;
-                        z_cg = z0 + 0.5 * dt * (vz0 + vz_new);
-                        vz = vz_new;
-                        if (z_cg - z_cg0 > z_lim) {{ z_cg = z_cg0 + z_lim; if (vz > 0) vz = 0; clamp_hits++; }}
-                        if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
-                    }}
-                    if (dof_mask & 16) {{
-                        double wy_new = wy0 + dt * ay_eff;
-                        pitch = p0 + 0.5 * dt * (wy0 + wy_new);
-                        wy = wy_new;
-                        if (pitch > 0.65) {{ pitch = 0.65; if (wy > 0) wy = 0; clamp_hits++; }}
-                        if (pitch < -0.65) {{ pitch = -0.65; if (wy < 0) wy = 0; clamp_hits++; }}
-                    }}
-                }} else {{
-                    if (dof_mask & 4) {{
-                        double az_raw = ((double)sk6[4] - fz_tare) / mass_full;
-                        az_eff = az_raw;
-                        double vz_new = vz + dt * az_eff;
-                        z_cg += 0.5 * dt * (vz + vz_new);
-                        vz = vz_new;
-                        if (z_cg - z_cg0 > z_lim) {{ z_cg = z_cg0 + z_lim; if (vz > 0) vz = 0; clamp_hits++; }}
-                        if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
-                    }}
-                    if (dof_mask & 16) {{
-                        double al_raw = ((double)sk6[6] - my_tare) / I55_full;
-                        ay_eff = al_raw;
-                        double wy_new = wy + dt * ay_eff;
-                        pitch += 0.5 * dt * (wy + wy_new);
-                        wy = wy_new;
-                        if (pitch > 0.65) {{ pitch = 0.65; if (wy > 0) wy = 0; clamp_hits++; }}
-                        if (pitch < -0.65) {{ pitch = -0.65; if (wy < 0) wy = 0; clamp_hits++; }}
-                    }}
-                }}
-            }}
-
-            float vals[34];
-            memcpy(vals, tailA, 34 * sizeof(float));
-            vals[9]  = (float)(w_amp_target * ramp);
-            vals[13] = (float)(omega_e * t_next);
-            vals[23] = (float)z_cg;
-            vals[24] = (float)cos(0.5 * pitch);
-            vals[25] = 0.0f;
-            vals[26] = (float)sin(0.5 * pitch);
-            vals[27] = 0.0f;
-            vals[30] = (float)vz;
-            vals[32] = (float)wy;
-            memcpy(tailA, vals, 34 * sizeof(float));
-            memcpy(tailB, vals, 34 * sizeof(float));
-
-            fprintf(ft, "%d,%.5f,%.6f,%.5f,%.4f,%.4f,%.4f\\n",
-                step + 1, t_next, z_cg - z_cg0, pitch * 57.29577951308232, sk6[2], sk6[4], sk6[6]);
-        }}
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        fclose(ft);
-        double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-        double avg_it = (fsi_steps > 0) ? ((double)fsi_total_iters / (double)fsi_steps) : 1.0;
-        printf("steps=%d wall_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d fsi_avg_it=%.2f fsi_unconv=%ld fault=0x%x\\n",
-            steps, wall_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits, avg_it, fsi_unconverged, flt);
-        return 0;
-    }}
-}}
-"""
+                {{ id<MTLBuffer> tmp = src; src = dst; dst = tmp; }}"""
+    reduce_call_c = f"lam_mod_m_reduce_4(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);"
+    return make_implicit_fsi_metal_src(
+        nx, ny, nz,
+        cell_floats=20, tail_floats=3 + 31 + 161, sk6_out_floats=8,
+        decls_c=decls_c, init_calls_c=init_calls_c, dispatch_c=dispatch_c, reduce_call_c=reduce_call_c,
+        with_roll=False,
+    )
 
 
 def run_seakeeping_suite(lam_bin: str, work_dir: str, sk_hulls: set[str] | None = None) -> dict:

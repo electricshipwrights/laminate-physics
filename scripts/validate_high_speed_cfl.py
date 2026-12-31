@@ -117,12 +117,8 @@ def _smoothstep_chi(phi: np.ndarray, eps: float) -> np.ndarray:
 
 
 def _shifted_brick(brick: dict, dx_s: float, dy_s: float, dz_s: float) -> dict:
-    out = dict(brick)
-    fo = list(brick["fine_origin"])
-    co = list(brick["coarse_origin"])
-    out["fine_origin"] = [fo[0] + dx_s, fo[1] + dy_s, fo[2] + dz_s]
-    out["coarse_origin"] = [co[0] + dx_s, co[1] + dy_s, co[2] + dz_s]
-    return out
+    from sdf_brick_py import shift_brick_origin
+    return shift_brick_origin(brick, dx_s, dy_s, dz_s)
 
 
 # =============================================================================
