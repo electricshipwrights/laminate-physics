@@ -229,77 +229,45 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
 
           val pXm = if (hasXm) { if (isTop) phiS((ix - 1) * ny + iy) else ps.xm } else { pc }
           val pXp = if (hasXp) { if (isTop) phiS((ix + 1) * ny + iy) else ps.xp } else { pc }
-          val dPhiDxC = if (hasXm && hasXp) {
-            (pXp - pXm) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-          } else if (hasXp) {
-            (pXp - pc) / (x(ix + 1) - x(ix)).max(1.0e-12)
-          } else if (hasXm) {
-            (pc - pXm) / (x(ix) - x(ix - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val xC = x(ix)
+          val xM = if (ix > 0) { x(ix - 1) } else { xC }
+          val xP = if (ix + 1 < nx) { x(ix + 1) } else { xC }
+          val dPhiDxC = hwFd1dVal(hasXm, hasXp, xM, xC, xP, pXm, pc, pXp)
 
           val pYm = if (hasYm) { if (isTop) phiS(ix * ny + (iy - 1)) else ps.ym } else { pc }
           val pYp = if (hasYp) { if (isTop) phiS(ix * ny + (iy + 1)) else ps.yp } else { pc }
-          val dPhiDyC = if (hasYm && hasYp) {
-            (pYp - pYm) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-          } else if (hasYp) {
-            (pYp - pc) / (y(iy + 1) - y(iy)).max(1.0e-12)
-          } else if (hasYm) {
-            (pc - pYm) / (y(iy) - y(iy - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val yC = y(iy)
+          val yM = if (iy > 0) { y(iy - 1) } else { yC }
+          val yP = if (iy + 1 < ny) { y(iy + 1) } else { yC }
+          val dPhiDyC = hwFd1dVal(hasYm, hasYp, yM, yC, yP, pYm, pc, pYp)
 
           val hasZpDir = (iz + 2 == nz)
           val hasZp = hasZpAct || hasZpDir
           val pZp = if (hasZpDir) { phiS(ij) } else if (hasZpAct) { ps.zp } else { pc }
-          val dPhiDsig = if (hasZm && hasZp) {
-            (pZp - ps.zm) / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
-          } else if (hasZp) {
-            (pZp - pc) / (sig(iz + 1) - sig(iz)).max(1.0e-12)
-          } else if (hasZm) {
-            (pc - ps.zm) / (sig(iz) - sig(iz - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val sC = sig(iz)
+          val sM = if (iz > 0) { sig(iz - 1) } else { sC }
+          val sP = if (iz + 1 < nz) { sig(iz + 1) } else { sC }
+          val dPhiDsig = hwFd1dVal(hasZm, hasZp, sM, sC, sP, ps.zm, pc, pZp)
 
           val eC = eta(ij)
           val invD = oneT / (eC + h).max(1.0e-6)
-          val etaX = if (ix > 0 && ix + 1 < nx) {
-            (eta((ix + 1) * ny + iy) - eta((ix - 1) * ny + iy)) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-          } else if (ix + 1 < nx) {
-            (eta((ix + 1) * ny + iy) - eC) / (x(ix + 1) - x(ix)).max(1.0e-12)
-          } else if (ix > 0) {
-            (eC - eta((ix - 1) * ny + iy)) / (x(ix) - x(ix - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
-          val etaY = if (iy > 0 && iy + 1 < ny) {
-            (eta(ix * ny + (iy + 1)) - eta(ix * ny + (iy - 1))) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-          } else if (iy + 1 < ny) {
-            (eta(ix * ny + (iy + 1)) - eC) / (y(iy + 1) - y(iy)).max(1.0e-12)
-          } else if (iy > 0) {
-            (eC - eta(ix * ny + (iy - 1))) / (y(iy) - y(iy - 1)).max(1.0e-12)
-          } else {
-            zeroT
-          }
+          val eXm = if (ix > 0) { eta((ix - 1) * ny + iy) } else { eC }
+          val eXp = if (ix + 1 < nx) { eta((ix + 1) * ny + iy) } else { eC }
+          val eYm = if (iy > 0) { eta(ij - 1) } else { eC }
+          val eYp = if (iy + 1 < ny) { eta(ij + 1) } else { eC }
+          val etaX = hwFd1dVal(ix > 0, ix + 1 < nx, xM, xC, xP, eXm, eC, eXp)
+          val etaY = hwFd1dVal(iy > 0, iy + 1 < ny, yM, yC, yP, eYm, eC, eYp)
 
-          val sp1 = sig(iz) + oneT
+          val sp1 = sC + oneT
           val gz0 = dPhiDsig * invD
           val sp1Gz0 = sp1 * gz0
-          val gx0 = dPhiDxC - sp1Gz0 * etaX
-          val gy0 = dPhiDyC - sp1Gz0 * etaY
+          val g0 = Vec3(dPhiDxC - sp1Gz0 * etaX, dPhiDyC - sp1Gz0 * etaY, gz0)
 
           if (s2 > 1.0e-24) {
             val vPt = rigidPointVel(cd.hullXB, xG, Vec3(uFrame + vG.x, vG.y, vG.z), omega)
-            val nB = cd.hullNB
-            val gB = vPt.x * nB.x + vPt.y * nB.y + vPt.z * nB.z
-            val gDot = gx0 * nB.x + gy0 * nB.y + gz0 * nB.z
-            val dNorm = gB - gDot
-            Vec3(gx0 + dNorm * nB.x, gy0 + dNorm * nB.y, gz0 + dNorm * nB.z)
+            hwProjectNormalBcVal(g0, cd.hullNB, vPt)
           } else {
-            Vec3(gx0, gy0, gz0)
+            g0
           }
         } else {
           zeroV
@@ -389,84 +357,28 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
               val rvz = dxV * omega.y - dyV * omega.x
 
               // Sigma-chain Hessian `H = 0.5 * (J + J^T)` of `phi` via active neighbors of `gradPhi`
-              val hasXm = ix > 0 && aSt.xm > 0.5
-              val hasXp = ix + 1 < nx && aSt.xp > 0.5
-              val dgDxC = if (hasXm && hasXp) {
-                val invD = oneT / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-                val gp = gSt.xp
-                val gm = gSt.xm
-                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-              } else if (hasXp) {
-                val invD = oneT / (x(ix + 1) - x(ix)).max(1.0e-12)
-                val gp = gSt.xp
-                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-              } else if (hasXm) {
-                val invD = oneT / (x(ix) - x(ix - 1)).max(1.0e-12)
-                val gm = gSt.xm
-                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
-              } else {
-                zeroV
-              }
-
-              val hasYm = iy > 0 && aSt.ym > 0.5
-              val hasYp = iy + 1 < ny && aSt.yp > 0.5
-              val dgDyC = if (hasYm && hasYp) {
-                val invD = oneT / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-                val gp = gSt.yp
-                val gm = gSt.ym
-                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-              } else if (hasYp) {
-                val invD = oneT / (y(iy + 1) - y(iy)).max(1.0e-12)
-                val gp = gSt.yp
-                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-              } else if (hasYm) {
-                val invD = oneT / (y(iy) - y(iy - 1)).max(1.0e-12)
-                val gm = gSt.ym
-                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
-              } else {
-                zeroV
-              }
-
-              val hasZm = iz > 0 && aSt.zm > 0.5
-              val hasZp = (iz + 1 < nz) && (aSt.zp > 0.5 || iz + 2 == nz)
-              val dgDs = if (hasZm && hasZp) {
-                val invD = oneT / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
-                val gp = gSt.zp
-                val gm = gSt.zm
-                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-              } else if (hasZp) {
-                val invD = oneT / (sig(iz + 1) - sig(iz)).max(1.0e-12)
-                val gp = gSt.zp
-                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-              } else if (hasZm) {
-                val invD = oneT / (sig(iz) - sig(iz - 1)).max(1.0e-12)
-                val gm = gSt.zm
-                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
-              } else {
-                zeroV
-              }
+              val xC = x(ix)
+              val xM = if (ix > 0) { x(ix - 1) } else { xC }
+              val xP = if (ix + 1 < nx) { x(ix + 1) } else { xC }
+              val yC = y(iy)
+              val yM = if (iy > 0) { y(iy - 1) } else { yC }
+              val yP = if (iy + 1 < ny) { y(iy + 1) } else { yC }
+              val sC = sig(iz)
+              val sM = if (iz > 0) { sig(iz - 1) } else { sC }
+              val sP = if (iz + 1 < nz) { sig(iz + 1) } else { sC }
+              val dgDxC = hwFd1dVec3Val(ix > 0 && aSt.xm > 0.5, ix + 1 < nx && aSt.xp > 0.5, xM, xC, xP, gSt.xm, gc, gSt.xp)
+              val dgDyC = hwFd1dVec3Val(iy > 0 && aSt.ym > 0.5, iy + 1 < ny && aSt.yp > 0.5, yM, yC, yP, gSt.ym, gc, gSt.yp)
+              val dgDs = hwFd1dVec3Val(iz > 0 && aSt.zm > 0.5, (iz + 1 < nz) && (aSt.zp > 0.5 || iz + 2 == nz), sM, sC, sP, gSt.zm, gc, gSt.zp)
 
               val eC = eta(ij)
               val invD = oneT / (eC + h).max(1.0e-6)
-              val etaX = if (ix > 0 && ix + 1 < nx) {
-                (eta((ix + 1) * ny + iy) - eta((ix - 1) * ny + iy)) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-              } else if (ix + 1 < nx) {
-                (eta((ix + 1) * ny + iy) - eC) / (x(ix + 1) - x(ix)).max(1.0e-12)
-              } else if (ix > 0) {
-                (eC - eta((ix - 1) * ny + iy)) / (x(ix) - x(ix - 1)).max(1.0e-12)
-              } else {
-                zeroT
-              }
-              val etaY = if (iy > 0 && iy + 1 < ny) {
-                (eta(ix * ny + (iy + 1)) - eta(ix * ny + (iy - 1))) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-              } else if (iy + 1 < ny) {
-                (eta(ix * ny + (iy + 1)) - eC) / (y(iy + 1) - y(iy)).max(1.0e-12)
-              } else if (iy > 0) {
-                (eC - eta(ix * ny + (iy - 1))) / (y(iy) - y(iy - 1)).max(1.0e-12)
-              } else {
-                zeroT
-              }
-              val sp1InvD = (sig(iz) + oneT) * invD
+              val eXm = if (ix > 0) { eta((ix - 1) * ny + iy) } else { eC }
+              val eXp = if (ix + 1 < nx) { eta((ix + 1) * ny + iy) } else { eC }
+              val eYm = if (iy > 0) { eta(ij - 1) } else { eC }
+              val eYp = if (iy + 1 < ny) { eta(ij + 1) } else { eC }
+              val etaX = hwFd1dVal(ix > 0, ix + 1 < nx, xM, xC, xP, eXm, eC, eXp)
+              val etaY = hwFd1dVal(iy > 0, iy + 1 < ny, yM, yC, yP, eYm, eC, eYp)
+              val sp1InvD = (sC + oneT) * invD
               val fxS = sp1InvD * etaX
               val fyS = sp1InvD * etaY
 
