@@ -63,7 +63,7 @@ def foil_signed_dist(x: float, y: float, z: float) -> float:
         zc = m_cam / (p_cam * p_cam) * (2.0 * p_cam * c - c * c)
     else:
         zc = m_cam / ((1.0 - p_cam) ** 2) * ((1.0 - 2.0 * p_cam) + 2.0 * p_cam * c - c * c)
-    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * c * c + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
+    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * (c ** 2) + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
     half_t = max(yt * CHORD, 0.55 * math.sin(math.pi * c))
     d_xi = -xi if xi < 0.0 else (xi - CHORD if xi > CHORD else 0.0)
     d_zeta = abs(zeta - zc * CHORD) - half_t
@@ -177,7 +177,7 @@ def naca_cambered_sdf(
             zc = (m_cam / ((1.0 - p_cam) ** 2)) * ((1.0 - 2.0 * p_cam) + 2.0 * p_cam * c - c * c)
     else:
         zc = 0.0
-    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * c * c + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
+    yt = 5.0 * t_max * (0.2969 * math.sqrt(max(c, 0.0)) - 0.1260 * c - 0.3516 * (c ** 2) + 0.2843 * (c ** 3) - 0.1015 * (c ** 4))
     half_t = max(yt * chord, min_half_t * math.sin(math.pi * c))
     cam_z = zc * chord
 

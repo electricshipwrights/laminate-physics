@@ -138,7 +138,7 @@ bazel-bin/crates/lamx/lamx validate run hydro_m1
 bazel-bin/crates/lamx/lamx validate all
 ```
 
-- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently. Runners for the archived solvers are excluded.
+- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, optional native Rust `lamx validate` suite ID (`rust_suite`), V&V category/tier/role tags, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently.
 - **`run`** is the only command that executes a solver. For each suite it records the exit code, wall time, commit, compiler pin, a hash of the suite's inputs, and the `[PASS]` / `[FAIL]` lines of the log in `validation/results/scorecard/runs/`. A runner that takes `--json-out` writes to `validation/results/scorecard/raw/`; the others keep writing their own result file (for example `lam_seakeeping/seakeeping_results.json`), whose hash is recorded.
 - **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
 - **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard.py run` instead of calling the runner directly.
@@ -157,9 +157,8 @@ python3 scripts/run_validation.py
 # 64-bit C99 oracle only (e.g., headless/Linux CI)
 python3 scripts/run_validation.py --backend c
 
-# Run targeted active subset (`hydro`); opt into archived `analytic,kochin,ad` via `--include-archived`
+# Run targeted active subset (`hydro`)
 python3 scripts/run_validation.py --only hydro
-python3 scripts/run_validation.py --include-archived
 
 # Formal Code Verification (A2: MMS for `interfoam` & `hullwave` + BC/symmetry/domain/shift consistency, 40/40 targets)
 python3 scripts/validate_mms_and_consistency.py --backend c
@@ -194,7 +193,6 @@ python3 scripts/validate_literature_pass2.py --only swath,drift_roll
 python3 scripts/validate_hummingbird.py                        # HB-1 only (C99 `hydro_mesh_eval`, default subset)
 python3 scripts/validate_hummingbird.py --all --backend metal  # all active suites: hydro, hullwave, interfoam, seakeeping, parametric, foil_polar
 python3 scripts/validate_hummingbird.py --only parametric --backend metal  # HB-8 only (~46 s cached GPU)
-python3 scripts/validate_hummingbird.py --all --include-archived --backend metal  # also include archived HB-2/3/4/6 (`kochin,rankine,wave_ib,trim2dof`)
 
 # Regenerate the 5 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
@@ -204,7 +202,7 @@ python3 scripts/gen_validation_meshes.py
 
 ## Phase 1 (M1) Verification Scorecard (`scripts/run_validation.py`, `lamx validate run hydro_m1`)
 
-Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 defaults to `hydro` (following PR #256's replacement of legacy 8-vertex `m1_hull_hydro_bml` with exact closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` and archiving of `lam_kochin`, `lam_ad`, and `lam_froude`; historical `A1–A4`, `K1–K4`, and `AD1` results are preserved under **Archived Solvers** below):
+Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/`f32`, strict `MTLMathModeSafe`). Active M1 runs closed-mesh `SE(3)` `hydro_mesh_eval` / `hydro_mesh_gz_curve` hydrostatics:
 
 | ID | Benchmark | Reference Type | Kernels | Accuracy / Gate Check (C99) | Metal vs C99 Parity (G2) |
 |---|---|---|---|---|---|
@@ -228,15 +226,6 @@ Cross-code CFD verification benchmark (classified under `code_verification` in `
 | **HB-7** | `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`, Metal GPU, `176×32×36`, `dx=10 cm`, 2-DOF calm + regular head waves $H=0.36\text{ m}, T=2.4\text{ s}$) | `w6_free` (`+1.36°`); `wv_fwd_waves` (2.83M, ~11.2 h on 96 ranks): heave `406 mm` (`RAO 1.128`), pitch `11.81°` (`RAO 0.820`), $a_z$ `0.632 g`, $\Delta F_x$ `+316 N`; `wv_foil_waves`: pitch `3.28°` (`-72%`), mean `-0.26°` | Calm `w6_free`: `+1.24°`; **Bare waves**: heave **`383 mm` (`RAO 1.063`, `-5.8%`)**, pitch **`11.92°` (`RAO 0.827`, `+1.0%`)**, $a_z$ **`0.624 g` (`-1.3%`)**, $\Delta F_x$ **`+246 N` (`-22.2%`, gate `25%`)**; **Foil waves**: pitch **`3.93°` (`-67%`)**, mean **`-0.17°`**, $a_z$ **`0.510 g`** | **`~2.6 s`** calm / **`5.16–5.50 s`** per 8 s wave run (`59–63 MCUPS`, **~7,500× faster** wall-clock vs 96-rank fine OF, **~8,900×** vs Ventus H100) | **PASS** |
 | **HB-8** | `lam_seakeeping` parametric design sweep (6 calm foil LCG runs + all 8 OpenFOAM parametric head-wave runs: foil scale, $k_{yy}$, foil lever arm, $10\text{ m/s}$) | Calm `×1.25` slope `2.68°/m`; 8 head-wave runs (~26.4 h on 96 ranks): pax $a_z$ `0.28–0.54 g`, peak foil up `2,162–4,533 N`, $k_{yy}=0.86$ worsens aft pax `0.36→0.41 g` | **Calm foil**: `×1.25` pitch err **`0.022°–0.097°`**, slope **`2.86°/m` (`+6.4%`)**; **8 wave runs**: all 24 CoM/fwd/aft pax RMS within **`0.00–0.05 g`** (aft pax `0.40→0.46 g` on $k_{yy}=0.86$, `0.38/0.38/0.37 g` vs `0.37` at $10\text{ m/s}$ on `U10_l065`), peak foil lift within **`-0.5%` to `+14.4%`** (`+12.1%` baseline) | **`~2.6 s`** per $6\text{ m/s}$ calm run + **`~46 s`** (all 8 wave runs, `47–64 MCUPS`, **~2,000× faster** than 8× 3.3 h OpenFOAM) | **PASS** |
 | **HB-9** | Isolated 3D T-foil + strut polar (`lam_interfoam` post-#200 sharp-GCIBM `if5_sdf_vel_correct` LES & SA on fixed `0.90×1.08×0.72 m` box: `8 mm` `112×136×90` default, `5 mm` `5.60M` preset; plus `lam_les` Vreman LBM `6 mm` diagnostic) | `simpleFoam` 5-angle polar (`-5°..+5°`, $Re_c=1.15\times 10^6$): design `+0.705°` lift `648.6 N` (tripped `632.4 N`), total drag `69.5 N`, lift slope `484.3 N/deg` | **Sharp-GCIBM FVM (`8 mm` default):** `z=0` lift slope **`480.8 N/deg` (`99.3%`) SA** / **`452.4 N/deg` (`93.4%`) LES** and `z=0` design lift **`+702.7 N` (`+8.3%`) SA** / **`+698.4 N` (`+7.7%`) LES** (`hummingbird.json`); **`4/4` vertical grid shifts pass** in `[340, 550]` N/deg; PR #200 4-shift `z=0..0.75 dx` span `285 N` LES (`+714..+1,000 N`) / `255 N` SA (`+718..+973 N`), mean drag `137.4 / 139.9 N` (`~2×` OF on uniform 8 mm); **`5 mm` preset:** shift span drops to **`117 N` LES / `103 N` SA**, drag `84.7..109.3 N`; **LBM Vreman-LES `6 mm`** diag: `140.1 N/deg` (`29%`) | **`3.6–3.7 s`** GPU/angle FVM `8 mm` (`134–136 MCUPS`) / **`~5.9 s`** GPU/angle LBM (`~1,260 MLUPS`) | **PASS** (`4/4` shifts & slope gate) |
-
-### Archived Hummingbird Cross-Checks (`--include-archived` only; superseded by `HB-3b`)
-
-| ID | Archived Solver | OpenFOAM v2512 Reference | Historical Measured Result | Status |
-|---|---|---|---|---|
-| **HB-2** | `lam_kochin` *(archived)* (`k1` + `k4`, `730` cat panels, $6\text{ m/s}$) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$ | $R_{w,\text{cat}}=116.47\text{ N}$ ($\tau=1.254$, `-20.0%` vs $F_{x,p}$); $R_w+R_{f,\text{ITTC57}}=390.26\text{ N}$ (`+4.1%` vs $F_x$) | Archived record |
-| **HB-3** | `lam_rankine` *(archived)* (`r4`, `M=960` cat BEM, $6\text{ m/s}$) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_{w,\text{cat}}=54.81\text{ N}$ ($\tau=0.615$); $R_w+R_f=328.61\text{ N}$ (`-12.3%`); $F_{z,\text{dyn}}=-890.5\text{ N}$ | Archived record |
-| **HB-4** | `lam_wave_ib` *(archived)* (`wave_ib_forces_f64`, `138×33×26` SDF brick) | `w6_m2`: $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_p=78.59\text{ N}$ ($\tau_p=1.010$), $R_W=51.92\text{ N}$ ($\tau_W=1.042$); $R_p+R_f=352.38\text{ N}$ (`-6.0%`); $F_{z,\text{dyn}}=-625.4\text{ N}$ (`+10.7%`) | Archived record |
-| **HB-6** | Coupled 2-DOF calm trim (`lam_rankine` + `lam_wave_ib` *(archived)* ↔ `lam_hydro`, 3 LCG/thrust cases) | `w6_free` (`+1.36°`), `w6_lcg2589` (`+0.17°`), `w6_fwd_T400` (`+0.19°`) | **`lam_rankine`**: `+1.07°` (`-0.29°`), `+0.10°` (`-0.07°`), `+0.13°` (`-0.06°`); **`lam_wave_ib`**: `+1.40°` (`+0.04°`), `-0.06°` (`-0.23°`), `-0.03°` (`-0.22°`) | Archived record |
 
 ---
 
