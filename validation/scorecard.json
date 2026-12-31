@@ -7235,7 +7235,7 @@
     "status": "ok",
     "wall_s": 2380.0
    },
-   "script": "scripts/validate_viscous_hydrofoil.py",
+   "script": "lamx validate run u1_foil",
    "solver": "interfoam",
    "status_lines": {
     "fail": 0,

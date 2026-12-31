@@ -178,8 +178,8 @@ python3 scripts/validate_seakeeping_journee.py --strict
 python3 scripts/validate_seakeeping_journee.py --grid coarse  # fast 5 cm smoke preset
 
 # U1_urans_foil viscous hydrofoil EFD validation (Metal GPU: 2D NACA 0012/2412, 3D Helmbold AR=4/6, 3D AMC NACA 0009 water-tunnel foil, 2D free-surface PPW/Wadlin)
-python3 scripts/validate_viscous_hydrofoil.py --strict
-python3 scripts/validate_viscous_hydrofoil.py --fine --strict  # adds c=96 2D and finer-grid AMC convergence runs
+lamx validate run u1_foil --bench-gpu
+LAM_U1_FOIL_FINE=1 lamx validate run u1_foil --bench-gpu  # adds s128 2D and finer-grid AMC convergence runs
 
 # Rectilinear stretched-grid k-ω SST + 3D Geometric MYC-PLIC parity, hydrostatics, DARPA SUBOFF (230k) & deep-water Series 62 (Metal GPU)
 python3 scripts/validate_stretched_grid.py --backend both

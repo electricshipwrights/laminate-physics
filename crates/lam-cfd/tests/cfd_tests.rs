@@ -1304,4 +1304,51 @@ fn foil_chord_axis_suboff_naca4_and_frozen_vof_projection() {
             .is_err(),
         "project_frozen_vof_n must reject mismatched 3D MgScratch dims"
     );
+
+    // 5. read_stretched_wrench matches if6_sdf_stretched_forces_moments and validates dims/sgrid/inputs.
+    let sgrid_u = lam_cfd::interfoam::StretchedGrid3D::uniform(dims, [0.0, 0.0, 0.0], 0.1);
+    let w = solver
+        .read_stretched_wrench(&g_pp, &sgrid_u, 0.0, dims_raw, if_cfg, [0.0, 0.0, 0.0])
+        .expect("read_stretched_wrench");
+    let f = solver.read_stretched_forces(&g_pp, dims_raw, if_cfg).unwrap();
+    assert!((w.fx_n - f.fx_n).abs() < 1.0e-5 && (w.fz_n - f.fz_n).abs() < 1.0e-5);
+    assert!(w.my_nm.is_finite());
+    let wrong_sgrid = lam_cfd::interfoam::StretchedGrid3D::uniform([4, 4, 6], [0.0, 0.0, 0.0], 0.1);
+    assert!(
+        solver
+            .read_stretched_wrench(&g_pp, &wrong_sgrid, 0.0, dims_raw, if_cfg, [0.0, 0.0, 0.0])
+            .is_err()
+    );
+    // Reject permuted dims (same cell count N=192) and non-positive / non-finite inputs.
+    assert!(
+        solver
+            .read_stretched_wrench(&g_pp, &sgrid_u, 0.0, pack_dims([16, 3, 4]), if_cfg, [0.0; 3])
+            .is_err(),
+        "permuted dims must be rejected"
+    );
+    assert!(
+        solver
+            .read_stretched_wrench(
+                &g_pp,
+                &sgrid_u,
+                0.0,
+                ifg::Tuple2_7 { _1: 0, _2: ifg::Tuple2_8 { _1: 4, _2: 6 } },
+                if_cfg,
+                [0.0; 3]
+            )
+            .is_err(),
+        "non-positive dims must be rejected"
+    );
+    assert!(
+        solver
+            .read_stretched_wrench(&g_pp, &sgrid_u, f64::NAN, dims_raw, if_cfg, [0.0; 3])
+            .is_err(),
+        "NaN z_shift must be rejected"
+    );
+    assert!(
+        solver
+            .read_stretched_wrench(&g_pp, &sgrid_u, 0.0, dims_raw, if_cfg, [f64::NAN, 0.0, 0.0])
+            .is_err(),
+        "NaN x_ref must be rejected"
+    );
 }

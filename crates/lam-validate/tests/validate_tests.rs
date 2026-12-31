@@ -506,7 +506,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     );
 
     let (_backend, local_checks, _res) = lam_validate::local_fields::run_smoke(&ValidateOptions {
-        repo_root: root,
+        repo_root: root.clone(),
         backend: if has_metal { Backend::Metal } else { Backend::Cpu },
         bench_gpu: has_metal,
         json_out: None,
@@ -515,5 +515,17 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(
         local_checks.iter().all(|c| c.status == "pass"),
         "local_fields smoke failed checks: {local_checks:#?}"
+    );
+
+    let (_backend, u1_checks, _res) = lam_validate::u1_foil::run_smoke(&ValidateOptions {
+        repo_root: root,
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("u1_foil smoke run");
+    assert!(
+        u1_checks.iter().all(|c| c.status == "pass"),
+        "u1_foil smoke failed checks: {u1_checks:#?}"
     );
 }

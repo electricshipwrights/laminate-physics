@@ -94,7 +94,7 @@
     {
       "id": "gcibm_sdf_interface",
       "model": "Sharp fluid-side GCIBM SDF immersion width, if6 flow-parallel curvature reconstruction & CFL-adaptive VOF",
-      "files": ["lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam", "scripts/validate_viscous_hydrofoil.py"],
+      "files": ["lam_interfoam/interfoam.lam", "lam_seakeeping/seakeeping.lam", "crates/lam-validate/src/u1_foil.rs"],
       "constants": {
         "eps_sdf_over_dx": 0.60,
         "gamma_sdf": 1.0,
