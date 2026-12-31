@@ -2,7 +2,7 @@
 //! damping co-design (`lam_hydro/hull_roll_opt.lay`).
 
 use lam_artifacts::VbsHullSpec;
-use lam_hydro::hull_cad_gen as hcad;
+use lam_hydro::{VbsHullSolver, find_knot_span};
 use lam_opt::{FdCheckReport, LbfgsConfig, LbfgsResult, lbfgs_b_minimize, verify_central_fd};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
@@ -251,16 +251,16 @@ struct PreparedRollVbs {
 /// Differentiable B-spline hull + Kato/Ikeda/bilge-keel roll-damping solver (`lam_hydro/hull_roll_opt.lay`).
 pub struct HullRollOptSolver {
     roll_kernels: hro::HullRollOptKernels,
-    cad_kernels: hcad::HullCadKernels,
+    vbs_solver: VbsHullSolver,
 }
 
 impl HullRollOptSolver {
     pub fn new(rt: &Runtime) -> Result<Self, String> {
         let roll_kernels = hro::HullRollOptKernels::new(rt).map_err(|e| e.to_string())?;
-        let cad_kernels = hcad::HullCadKernels::new(rt).map_err(|e| e.to_string())?;
+        let vbs_solver = VbsHullSolver::new(rt)?;
         Ok(Self {
             roll_kernels,
-            cad_kernels,
+            vbs_solver,
         })
     }
 
@@ -275,309 +275,10 @@ impl HullRollOptSolver {
         ng_quad: usize,
     ) -> Result<PreparedRollVbs, String> {
         let rt = self.runtime();
+        let ops = self.vbs_solver.prepare_operators(spec)?;
         let n = spec.nu * spec.nv;
-        let nc = spec.constraints.len();
-        if spec.nu < 4 || spec.nv < 4 || nc == 0 {
-            return Err("VbsHullSpec requires nu >= 4, nv >= 4, and >= 1 constraint".to_string());
-        }
-        if spec.u_knots.len() != spec.nu + 4 {
-            return Err(format!(
-                "VbsHullSpec u_knots length {} != nu + 4 ({})",
-                spec.u_knots.len(),
-                spec.nu + 4
-            ));
-        }
-        if spec.v_knots.len() != spec.nv + 4 {
-            return Err(format!(
-                "VbsHullSpec v_knots length {} != nv + 4 ({})",
-                spec.v_knots.len(),
-                spec.nv + 4
-            ));
-        }
-
-        let u_spans_act = non_empty_spans(&spec.u_knots);
-        let v_spans_act = non_empty_spans(&spec.v_knots);
-        if u_spans_act.is_empty() || v_spans_act.is_empty() {
-            return Err("VbsHullSpec knot vectors have no non-empty parameter spans".to_string());
-        }
-        let nq = u_spans_act.len() * 4 * v_spans_act.len() * 4;
-        let dof_idx: Vec<i32> = (0..n as i32).collect();
-        let q_idx: Vec<i32> = (0..nq as i32).collect();
-
-        let c_u: Vec<f64> = spec.constraints.iter().map(|c| c.u).collect();
-        let c_v: Vec<f64> = spec.constraints.iter().map(|c| c.v).collect();
-        let c_w: Vec<f64> = spec.constraints.iter().map(|c| c.weight).collect();
-        let c_side: Vec<i32> = spec.constraints.iter().map(|c| c.side).collect();
-        let targets_cad: Vec<hcad::Vec3_F64> = spec
-            .constraints
-            .iter()
-            .map(|c| hcad::Vec3_F64 {
-                x: c.target[0],
-                y: c.target[1],
-                z: c.target[2],
-            })
-            .collect();
-
-        let dof_buf = rt.buffer_from_slice(&dof_idx).map_err(|e| e.to_string())?;
-        let q_buf = rt.buffer_from_slice(&q_idx).map_err(|e| e.to_string())?;
-        let uk_buf = rt
-            .buffer_from_slice(&spec.u_knots)
-            .map_err(|e| e.to_string())?;
-        let vk_buf = rt
-            .buffer_from_slice(&spec.v_knots)
-            .map_err(|e| e.to_string())?;
-        let usp_act = rt
-            .buffer_from_slice(&u_spans_act)
-            .map_err(|e| e.to_string())?;
-        let vsp_act = rt
-            .buffer_from_slice(&v_spans_act)
-            .map_err(|e| e.to_string())?;
-        let cu_buf = rt.buffer_from_slice(&c_u).map_err(|e| e.to_string())?;
-        let cv_buf = rt.buffer_from_slice(&c_v).map_err(|e| e.to_string())?;
-        let cw_buf = rt.buffer_from_slice(&c_w).map_err(|e| e.to_string())?;
-        let cs_buf = rt.buffer_from_slice(&c_side).map_err(|e| e.to_string())?;
-        let tgt_cad_buf = rt
-            .buffer_from_slice(&targets_cad)
-            .map_err(|e| e.to_string())?;
-
-        let c_proj_w = self
-            .cad_kernels
-            .hull_vbs_constraint_proj_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &cu_buf,
-                &cv_buf,
-                &cw_buf,
-                &cs_buf,
-                spec.nu as i32,
-                spec.nv as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let c_raw = self
-            .cad_kernels
-            .hull_vbs_constraint_proj_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &cu_buf,
-                &cv_buf,
-                &cw_buf,
-                &cs_buf,
-                spec.nu as i32,
-                spec.nv as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-
-        let (fade_v, fade_u0, fade_u1, fade_tan_w, fade_curv_w) = match &spec.chine {
-            Some(ch) if ch.mode == "fading" => (
-                ch.v,
-                ch.fade_u0,
-                ch.fade_u1,
-                ch.tangent_weight,
-                ch.curvature_weight,
-            ),
-            _ => (0.0, 0.0, 1.0, 0.0, 0.0),
-        };
-        let (sym_edge, sym_axis, sym_val, rb_axis, rb_weight) = match &spec.symmetry {
-            Some(s) => (
-                s.edge,
-                s.axis,
-                s.value,
-                s.round_bilge_axis,
-                s.round_bilge_weight,
-            ),
-            None => (-1, -1, 0.0, -1, 0.0),
-        };
-        let params = hcad::VbsAssembleParams {
-            nu: spec.nu as i32,
-            nv: spec.nv as i32,
-            stretchW: spec.stretch_weight,
-            fadeV: fade_v,
-            fadeU0: fade_u0,
-            fadeU1: fade_u1,
-            fadeTanW: fade_tan_w,
-            fadeCurvW: fade_curv_w,
-            symEdge: sym_edge,
-            symAxis: sym_axis,
-            rbAxis: rb_axis,
-            rbWeight: if rb_axis >= 0 { rb_weight } else { 0.0 },
-        };
-
-        let mut pin_m = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
-        let mut pin_s = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
-        if sym_edge >= 0 && (0..=2).contains(&sym_axis) {
-            let j_pin = if sym_edge == 0 { 0 } else { spec.nv - 1 };
-            for m in 0..spec.nu {
-                pin_m[sym_axis as usize][j_pin * spec.nu + m] = 1.0;
-                pin_s[sym_axis as usize][j_pin * spec.nu + m] = sym_val;
-            }
-        }
-        let pin_mask = [
-            rt.buffer_from_slice(&pin_m[0]).map_err(|e| e.to_string())?,
-            rt.buffer_from_slice(&pin_m[1]).map_err(|e| e.to_string())?,
-            rt.buffer_from_slice(&pin_m[2]).map_err(|e| e.to_string())?,
-        ];
-        let pin_shift = [
-            rt.buffer_from_slice(&pin_s[0]).map_err(|e| e.to_string())?,
-            rt.buffer_from_slice(&pin_s[1]).map_err(|e| e.to_string())?,
-            rt.buffer_from_slice(&pin_s[2]).map_err(|e| e.to_string())?,
-        ];
-        let zero_nn = rt.alloc_zeroed::<f64>(n * n).map_err(|e| e.to_string())?;
-        let zero_ctrl_cad = rt
-            .alloc_zeroed::<hcad::Vec3_F64>(n)
-            .map_err(|e| e.to_string())?;
-        let zero_ctrl_hro = rt
+        let zero_ctrl = rt
             .alloc_zeroed::<hro::Vec3_F64>(n)
-            .map_err(|e| e.to_string())?;
-        let chine_lu = rt
-            .buffer_from_slice(&vec![1.0f64; u_spans_act.len()])
-            .map_err(|e| e.to_string())?;
-        let sys_dims = hcad::HullVbsSystemAxisF64Dims {
-            N: n,
-            NUK: spec.u_knots.len(),
-            NVK: spec.v_knots.len(),
-            NUS: u_spans_act.len(),
-            NC: nc,
-        };
-
-        let unit_metric = rt
-            .buffer_from_slice(&vec![
-                hcad::VbsQuadMetric {
-                    lu: 1.0,
-                    lv: 1.0,
-                    lRef: 1.0
-                };
-                nq
-            ])
-            .map_err(|e| e.to_string())?;
-        let bend0 = self
-            .cad_kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_act,
-                &vsp_act,
-                &unit_metric,
-                spec.nu as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-        let stretch0 = self
-            .cad_kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_act,
-                &vsp_act,
-                &unit_metric,
-                spec.nu as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sx0 = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, 1.0, params, 0,
-            )
-            .map_err(|e| e.to_string())?;
-        let sy0 = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, 1.0, params, 1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sz0 = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, 1.0, params, 2,
-            )
-            .map_err(|e| e.to_string())?;
-        let rough_ctrl = self
-            .cad_kernels
-            .hull_vbs_solve_f64(
-                &sx0,
-                &sy0,
-                &sz0,
-                &zero_nn,
-                &c_proj_w,
-                &tgt_cad_buf,
-                &zero_ctrl_cad,
-                &pin_mask[0],
-                &pin_mask[1],
-                &pin_mask[2],
-                &pin_shift[0],
-                &pin_shift[1],
-                &pin_shift[2],
-            )
-            .map_err(|e| e.to_string())?;
-
-        let phys_metric = self
-            .cad_kernels
-            .hull_vbs_metric_f64(
-                &rough_ctrl,
-                &uk_buf,
-                &vk_buf,
-                &usp_act,
-                &vsp_act,
-                &q_buf,
-                spec.nu as i32,
-            )
-            .map_err(|e| e.to_string())?;
-        let l_ref = phys_metric.as_slice()[0].lRef;
-        let bend = self
-            .cad_kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_act,
-                &vsp_act,
-                &phys_metric,
-                spec.nu as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-        let stretch = self
-            .cad_kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_act,
-                &vsp_act,
-                &phys_metric,
-                spec.nu as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_x = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, l_ref, params, 0,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_y = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, l_ref, params, 1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_z = self
-            .cad_kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_act,
-                &chine_lu, l_ref, params, 2,
-            )
             .map_err(|e| e.to_string())?;
 
         // Build (NS x NG) parametric quadrature grid (`NS` odd so `sMid = NS / 2` sits at midships)
@@ -604,16 +305,16 @@ impl HullRollOptSolver {
 
         Ok(PreparedRollVbs {
             nu: spec.nu as i32,
-            sys_x,
-            sys_y,
-            sys_z,
-            zero_nn,
-            c_proj_w,
-            zero_ctrl: zero_ctrl_hro,
-            pin_mask,
-            pin_shift,
-            u_knots: uk_buf,
-            v_knots: vk_buf,
+            sys_x: ops.sys_x,
+            sys_y: ops.sys_y,
+            sys_z: ops.sys_z,
+            zero_nn: ops.zero_nn,
+            c_proj_w: ops.c_proj_w,
+            zero_ctrl,
+            pin_mask: ops.pin_mask,
+            pin_shift: ops.pin_shift,
+            u_knots: ops.u_knots,
+            v_knots: ops.v_knots,
             u_samp: rt.buffer_from_slice(&u_samp_vec).map_err(|e| e.to_string())?,
             u_spans: rt
                 .buffer_from_slice(&u_spans_vec)
@@ -628,18 +329,11 @@ impl HullRollOptSolver {
         })
     }
 
-    /// Evaluates displaced volume, 3D wetted surface area, `BM_T`, Kato/Ikeda/bilge-keel roll damping,
-    /// and critical roll damping ratio `zeta_roll` directly on a `VbsHullSpec`.
-    pub fn eval(
+    fn upload_targets(
         &self,
-        spec: &VbsHullSpec,
-        phys: &RollPhysConfig,
-        ns_quad: usize,
-        ng_quad: usize,
-    ) -> Result<RollHydroMetrics, String> {
-        let prep = self.prepare_vbs(spec, ns_quad, ng_quad)?;
-        let targets: Vec<hro::Vec3_F64> = spec
-            .constraints
+        constraints: &[lam_artifacts::VbsConstraintPt],
+    ) -> Result<Buffer<hro::Vec3_F64>, String> {
+        let targets: Vec<hro::Vec3_F64> = constraints
             .iter()
             .map(|c| hro::Vec3_F64 {
                 x: c.target[0],
@@ -647,10 +341,18 @@ impl HullRollOptSolver {
                 z: c.target[2],
             })
             .collect();
-        let tgt_buf = self
-            .runtime()
+        self.runtime()
             .buffer_from_slice(&targets)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    fn eval_prepared(
+        &self,
+        prep: &PreparedRollVbs,
+        constraints: &[lam_artifacts::VbsConstraintPt],
+        phys: &RollPhysConfig,
+    ) -> Result<RollHydroMetrics, String> {
+        let tgt_buf = self.upload_targets(constraints)?;
         let out = self
             .roll_kernels
             .hull_vbs_roll_hydro_f64(
@@ -684,6 +386,19 @@ impl HullRollOptSolver {
         ))
     }
 
+    /// Evaluates displaced volume, 3D wetted surface area, `BM_T`, Kato/Ikeda/bilge-keel roll damping,
+    /// and critical roll damping ratio `zeta_roll` directly on a `VbsHullSpec`.
+    pub fn eval(
+        &self,
+        spec: &VbsHullSpec,
+        phys: &RollPhysConfig,
+        ns_quad: usize,
+        ng_quad: usize,
+    ) -> Result<RollHydroMetrics, String> {
+        let prep = self.prepare_vbs(spec, ns_quad, ng_quad)?;
+        self.eval_prepared(&prep, &spec.constraints, phys)
+    }
+
     /// Evaluates `hull_vbs_roll_hydro_f64` and its `@grad` reverse-mode VJP wrt all B-spline
     /// curve-network targets `(x, y, z)` and bilge-keel dimensions `(b_bk, l_bk)`.
     pub fn eval_vjp(
@@ -712,37 +427,8 @@ impl HullRollOptSolver {
         d_bmt: f64,
         d_zeta: f64,
     ) -> Result<RollHydroGrad, String> {
-        let targets: Vec<hro::Vec3_F64> = constraints
-            .iter()
-            .map(|c| hro::Vec3_F64 {
-                x: c.target[0],
-                y: c.target[1],
-                z: c.target[2],
-            })
-            .collect();
-        let tgt_buf = self
-            .runtime()
-            .buffer_from_slice(&targets)
-            .map_err(|e| e.to_string())?;
-        let d_out = hro::Tuple2_5 {
-            _1: hro::Tuple2_3 {
-                _1: d_vol,
-                _2: d_swet,
-            },
-            _2: hro::Tuple2_4 {
-                _1: hro::Tuple2_3 {
-                    _1: d_bmt,
-                    _2: 0.0,
-                },
-                _2: hro::Tuple2_2 {
-                    _1: hro::Tuple2_3 { _1: 0.0, _2: 0.0 },
-                    _2: hro::Tuple2_3 {
-                        _1: d_zeta,
-                        _2: 0.0,
-                    },
-                },
-            },
-        };
+        let tgt_buf = self.upload_targets(constraints)?;
+        let d_out = pack_roll_seed(d_vol, d_swet, d_bmt, d_zeta);
         let (primal_raw, grad) = self
             .roll_kernels
             .hull_vbs_roll_hydro_f64_vjp(
@@ -846,16 +532,7 @@ impl HullRollOptSolver {
         init_phys.b_bk_m = b0;
         init_phys.l_bk_m = l0;
 
-        let init_g = self.eval_prepared_vjp(
-            &prep,
-            &base_spec.constraints,
-            &init_phys,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        )?;
-        let init_metrics = init_g.primal;
+        let init_metrics = self.eval_prepared(&prep, &base_spec.constraints, &init_phys)?;
         let v0 = init_metrics.volume_m3.max(1.0e-9);
         let s0 = init_metrics.wetted_area_m2.max(1.0e-9);
 
@@ -902,19 +579,7 @@ impl HullRollOptSolver {
 
         let eval_loss_grad = |x: &[f64]| -> Result<(f64, Vec<f64>, RollHydroMetrics), String> {
             let (cs, ph) = unpack(x);
-            // Forward pass via zero-seed VJP? No: run primal first to form exact d_vol/d_swet/d_zeta seeds!
-            let targets: Vec<hro::Vec3_F64> = cs
-                .iter()
-                .map(|c| hro::Vec3_F64 {
-                    x: c.target[0],
-                    y: c.target[1],
-                    z: c.target[2],
-                })
-                .collect();
-            let tgt_buf = self
-                .runtime()
-                .buffer_from_slice(&targets)
-                .map_err(|e| e.to_string())?;
+            let tgt_buf = self.upload_targets(&cs)?;
             let (out_raw, tape) = self
                 .roll_kernels
                 .hull_vbs_roll_hydro_f64_fwd(
@@ -957,22 +622,7 @@ impl HullRollOptSolver {
             let d_vol = 500.0 * dv / v0;
             let d_swet = 0.50 / s0;
             let d_zeta = 800.0 * dz;
-            let d_out = hro::Tuple2_5 {
-                _1: hro::Tuple2_3 {
-                    _1: d_vol,
-                    _2: d_swet,
-                },
-                _2: hro::Tuple2_4 {
-                    _1: hro::Tuple2_3 { _1: 0.0, _2: 0.0 },
-                    _2: hro::Tuple2_2 {
-                        _1: hro::Tuple2_3 { _1: 0.0, _2: 0.0 },
-                        _2: hro::Tuple2_3 {
-                            _1: d_zeta,
-                            _2: 0.0,
-                        },
-                    },
-                },
-            };
+            let d_out = pack_roll_seed(d_vol, d_swet, 0.0, d_zeta);
             let g_raw = self
                 .roll_kernels
                 .hull_vbs_roll_hydro_f64_bwd(&tape, d_out)
@@ -1028,44 +678,24 @@ impl HullRollOptSolver {
     }
 }
 
-fn non_empty_spans(knots: &[f64]) -> Vec<i32> {
-    let last = knots.len() - 5;
-    (3..=last)
-        .filter(|&i| knots[i + 1] > knots[i])
-        .map(|i| i as i32)
-        .collect()
-}
-
-fn find_knot_span(knots: &[f64], n_ctrl: usize, u_asked: f64) -> usize {
-    let last = n_ctrl - 1;
-    let u_min = knots[3];
-    let u_max = knots[n_ctrl];
-    let u = u_asked.clamp(u_min, u_max);
-    if u <= u_min {
-        let mut i = 3;
-        while i < last && knots[i + 1] <= knots[i] {
-            i += 1;
-        }
-        return i;
+fn pack_roll_seed(d_vol: f64, d_swet: f64, d_bmt: f64, d_zeta: f64) -> hro::Tuple2_5 {
+    hro::Tuple2_5 {
+        _1: hro::Tuple2_3 {
+            _1: d_vol,
+            _2: d_swet,
+        },
+        _2: hro::Tuple2_4 {
+            _1: hro::Tuple2_3 {
+                _1: d_bmt,
+                _2: 0.0,
+            },
+            _2: hro::Tuple2_2 {
+                _1: hro::Tuple2_3 { _1: 0.0, _2: 0.0 },
+                _2: hro::Tuple2_3 {
+                    _1: d_zeta,
+                    _2: 0.0,
+                },
+            },
+        },
     }
-    if u >= u_max {
-        let mut i = last;
-        while i > 3 && knots[i + 1] <= knots[i] {
-            i -= 1;
-        }
-        return i;
-    }
-    let (mut lo, mut hi) = (3usize, n_ctrl);
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        if knots[mid] <= u {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    while lo < last && knots[lo + 1] <= knots[lo] {
-        lo += 1;
-    }
-    lo
 }

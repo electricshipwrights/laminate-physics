@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::foil_sdf::{
-    SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, far_away_hull_brick,
-    fold_point, pack_interfoam_foils,
+    SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, define_upload_brick,
+    far_away_hull_brick, pack_interfoam_foils,
 };
 use crate::interfoam_gen as ifg;
 
@@ -2141,7 +2141,7 @@ impl InterfoamSolver {
         }
     }
 
-    fn bake_stretched_sdf_geom(
+    pub fn bake_stretched_sdf_geom(
         &self,
         base_cells: &[ifg::Tuple2_11],
         sgrid: &StretchedGrid3D,
@@ -2150,12 +2150,12 @@ impl InterfoamSolver {
         pose: &SdfPoseSpec,
     ) -> Result<Buffer<ifg::Tuple2_11>, String> {
         let rt = self.runtime();
-        let dims = sgrid.dims();
+        let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
+        let pos_vec = sgrid.cell_centers_vec3(z_shift);
+        let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
+        let dims_raw = pack_dims(sgrid.dims());
         match body {
             InterfoamBodyKind::Brick(brick) => {
-                let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
-                let pos_vec = sgrid.cell_centers_vec3(z_shift);
-                let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
                 let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, brick)?;
                 self.kernels
                     .if0_sdf_stretched_two_level_geom(
@@ -2167,19 +2167,23 @@ impl InterfoamSolver {
                         bdims,
                         bgeom,
                         pose.to_interfoam(),
-                        pack_dims(dims),
+                        dims_raw,
                         0.65,
                     )
                     .map_err(|e| e.to_string())
             }
             InterfoamBodyKind::Craft { brick, foils } => {
-                let mut cells = if let Some(bk) = brick {
-                    let grid_in = rt.buffer_from_slice(base_cells).map_err(|e| e.to_string())?;
-                    let pos_vec = sgrid.cell_centers_vec3(z_shift);
-                    let pos_buf = rt.buffer_from_slice(&pos_vec).map_err(|e| e.to_string())?;
-                    let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, bk)?;
-                    let baked = self
-                        .kernels
+                let fallback;
+                let bk = match brick {
+                    Some(b) => b,
+                    None => {
+                        fallback = far_away_hull_brick();
+                        &fallback
+                    }
+                };
+                let (pool, slots, coarse, bdims, bgeom) = upload_if_brick(rt, bk)?;
+                if foils.is_empty() {
+                    self.kernels
                         .if0_sdf_stretched_two_level_geom(
                             &grid_in,
                             &pos_buf,
@@ -2189,26 +2193,28 @@ impl InterfoamSolver {
                             bdims,
                             bgeom,
                             pose.to_interfoam(),
-                            pack_dims(dims),
+                            dims_raw,
                             0.65,
                         )
-                        .map_err(|e| e.to_string())?;
-                    baked.to_vec()
+                        .map_err(|e| e.to_string())
                 } else {
-                    base_cells.to_vec()
-                };
-                if !foils.is_empty() {
-                    rasterize_foils_onto_stretched_cells(
-                        &mut cells,
-                        sgrid,
-                        z_shift,
-                        brick.as_ref(),
-                        foils,
-                        pose,
-                        0.65,
-                    );
+                    let foils_arr = pack_interfoam_foils(foils);
+                    self.kernels
+                        .if0_sdf_stretched_two_level_craft_geom(
+                            &grid_in,
+                            &pos_buf,
+                            &pool,
+                            &slots,
+                            &coarse,
+                            bdims,
+                            bgeom,
+                            pose.to_interfoam(),
+                            foils_arr,
+                            dims_raw,
+                            0.65,
+                        )
+                        .map_err(|e| e.to_string())
                 }
-                rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
             }
         }
     }
@@ -2859,262 +2865,6 @@ fn compute_stretched_cfl(grid: &Buffer<ifg::Tuple2_11>, dt: f64) -> InterfoamCfl
     }
 }
 
-fn eval_csg_op(op: i32, acc: f64, d: f64, k: f64) -> f64 {
-    let smax = |a: f64, b: f64, sm_k: f64| -> f64 {
-        if sm_k > 1.0e-12 {
-            let h = (sm_k - (a - b).abs()).max(0.0) / sm_k;
-            a.max(b) + (sm_k / 6.0) * h * h * h
-        } else {
-            a.max(b)
-        }
-    };
-    match op {
-        0 => acc.min(d),
-        1 => {
-            if k > 1.0e-12 {
-                let h = (k - (acc - d).abs()).max(0.0) / k;
-                acc.min(d) - (k / 6.0) * h * h * h
-            } else {
-                acc.min(d)
-            }
-        }
-        2 => acc.max(-d),
-        3 => smax(acc, -d, k),
-        4 => acc.max(d),
-        _ => smax(acc, d, k),
-    }
-}
-
-fn can_skip_csg_phi(op: i32, acc: f64, aabb_dist: f64, k: f64) -> bool {
-    if aabb_dist <= 0.0 {
-        return false;
-    }
-    match op {
-        0 => aabb_dist > acc,
-        1 => aabb_dist > acc + k,
-        2 => aabb_dist > -acc,
-        3 => aabb_dist > -acc + k,
-        _ => false,
-    }
-}
-
-/// Evaluates OBB-culled analytic 3D `SdfFoil3DSpec` signed distance, smoothstep `chi`,
-/// and anisotropic 5x5 east-face open fractions + 5-point segment thin-foil seals on a
-/// rectilinear stretched grid (`IfSdfSCell`), transforming world coordinates through `pose`
-/// and composing with any optional hull `brick` via full CSG ops `0..=5`.
-fn rasterize_foils_onto_stretched_cells(
-    cells: &mut [ifg::Tuple2_11],
-    sgrid: &StretchedGrid3D,
-    z_shift: f64,
-    brick: Option<&SdfBrickArtifact>,
-    foils: &[SdfFoil3DSpec],
-    pose: &SdfPoseSpec,
-    eps_scale: f64,
-) {
-    let [nx, ny, nz] = sgrid.dims();
-    let n_cells = nx * ny * nz;
-    let eval_brick_body = |p_body: [f64; 3]| -> f64 {
-        match brick {
-            Some(bk) => {
-                let folded = fold_point(
-                    p_body,
-                    bk.meta.sym_axis,
-                    bk.meta.sym_value,
-                    pose.demihull_offset,
-                );
-                bk.sample_phi(folded)
-            }
-            None => 10.0,
-        }
-    };
-    let eval_foils_body = |p_body: [f64; 3], cur_acc: f64| -> f64 {
-        let mut acc = cur_acc;
-        for f in foils {
-            if !f.active {
-                continue;
-            }
-            let lb = f.box_lower_bound_phi(p_body);
-            if can_skip_csg_phi(f.csg_op, acc, lb, f.smooth_k) {
-                continue;
-            }
-            let d = f.eval_world_phi(p_body);
-            acc = eval_csg_op(f.csg_op, acc, d, f.smooth_k);
-        }
-        acc
-    };
-    let eval_world = |p_world: [f64; 3]| -> f64 {
-        let p_body = pose.world_to_body(p_world);
-        let base_phi = eval_brick_body(p_body);
-        eval_foils_body(p_body, base_phi)
-    };
-
-    let mut phi = vec![10.0f32; n_cells];
-    for ix in 0..nx {
-        let x = sgrid.cx[ix];
-        for iy in 0..ny {
-            let y = sgrid.cy[iy];
-            for iz in 0..nz {
-                let z = sgrid.cz[iz] + z_shift;
-                let idx = (ix * ny + iy) * nz + iz;
-                let cur = cells[idx]._1._1._2.re as f64;
-                let p_body = pose.world_to_body([x, y, z]);
-                phi[idx] = eval_foils_body(p_body, cur) as f32;
-            }
-        }
-    }
-
-    let su = [-0.4, -0.2, 0.0, 0.2, 0.4];
-    for ix in 0..nx {
-        let x = sgrid.cx[ix];
-        let wx = sgrid.wx[ix];
-        let ix_m1 = (ix + nx - 1) % nx;
-        let ix_p1 = (ix + 1) % nx;
-        let ix_p2 = (ix + 2) % nx;
-        let wx_p = sgrid.wx[ix_p1];
-        for iy in 0..ny {
-            let y = sgrid.cy[iy];
-            let wy = sgrid.wy[iy];
-            let iy_m1 = (iy + ny - 1) % ny;
-            let iy_p1 = (iy + 1) % ny;
-            let iy_p2 = (iy + 2) % ny;
-            let wy_p = sgrid.wy[iy_p1];
-            for iz in 0..nz {
-                let z = sgrid.cz[iz] + z_shift;
-                let wz = sgrid.wz[iz];
-                let iz_m1 = (iz + nz - 1) % nz;
-                let iz_p1 = (iz + 1) % nz;
-                let iz_p2 = (iz + 2) % nz;
-                let wz_p = sgrid.wz[iz_p1];
-
-                let idx = (ix * ny + iy) * nz + iz;
-                let p_c = phi[idx] as f64;
-                let d_min = wx.min(wy).min(wz);
-                let d_max = wx.max(wy).max(wz);
-                let bc = cells[idx]._1._1._1._2.im as f64;
-                let is_fl = if bc > -0.5 { 1.0 } else { 0.0 };
-                let sig = (0.5 - p_c / (2.0 * eps_scale * d_min.max(1.0e-9))).clamp(0.0, 1.0);
-                let chi = sig * sig * (3.0 - 2.0 * sig) * is_fl;
-
-                // Far inside fluid (`p_c > 1.8 * d_max`): all faces are 100% open.
-                if p_c > 1.8 * d_max {
-                    cells[idx]._1._1._2 = ifg::Complex {
-                        re: p_c as f32,
-                        im: chi as f32,
-                    };
-                    cells[idx]._1._2._2._2 = ifg::Vec3 {
-                        x: 1.0,
-                        y: 1.0,
-                        z: 1.0,
-                    };
-                    continue;
-                }
-
-                let eps_tie = 1.0e-4 * d_min;
-                // +x face
-                let x_fc = x + 0.5 * wx;
-                let df_x = wy.min(wz).max(1.0e-6);
-                let mut area_x = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x_fc, y + u * wy, z + v * wz]);
-                        area_x += (0.5 + pf * (5.0 / df_x)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_x = f64::INFINITY;
-                for dx_seg in [-wx / 3.0, -wx / 6.0, 0.0, wx_p / 6.0, wx_p / 3.0] {
-                    fc_x = fc_x.min(eval_world([x_fc + dx_seg, y, z]));
-                }
-                let ox = seal_thin_axis(
-                    area_x * 0.04,
-                    fc_x,
-                    phi[(ix_m1 * ny + iy) * nz + iz] as f64,
-                    p_c,
-                    phi[(ix_p1 * ny + iy) * nz + iz] as f64,
-                    phi[(ix_p2 * ny + iy) * nz + iz] as f64,
-                    eps_tie,
-                );
-
-                // +y face
-                let y_fc = y + 0.5 * wy;
-                let df_y = wx.min(wz).max(1.0e-6);
-                let mut area_y = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x + u * wx, y_fc, z + v * wz]);
-                        area_y += (0.5 + pf * (5.0 / df_y)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_y = f64::INFINITY;
-                for dy_seg in [-wy / 3.0, -wy / 6.0, 0.0, wy_p / 6.0, wy_p / 3.0] {
-                    fc_y = fc_y.min(eval_world([x, y_fc + dy_seg, z]));
-                }
-                let oy = seal_thin_axis(
-                    area_y * 0.04,
-                    fc_y,
-                    phi[(ix * ny + iy_m1) * nz + iz] as f64,
-                    p_c,
-                    phi[(ix * ny + iy_p1) * nz + iz] as f64,
-                    phi[(ix * ny + iy_p2) * nz + iz] as f64,
-                    eps_tie,
-                );
-
-                // +z face
-                let z_fc = z + 0.5 * wz;
-                let df_z = wx.min(wy).max(1.0e-6);
-                let mut area_z = 0.0;
-                for &u in &su {
-                    for &v in &su {
-                        let pf = eval_world([x + u * wx, y + v * wy, z_fc]);
-                        area_z += (0.5 + pf * (5.0 / df_z)).clamp(0.0, 1.0);
-                    }
-                }
-                let mut fc_z = f64::INFINITY;
-                for dz_seg in [-wz / 3.0, -wz / 6.0, 0.0, wz_p / 6.0, wz_p / 3.0] {
-                    fc_z = fc_z.min(eval_world([x, y, z_fc + dz_seg]));
-                }
-                let oz = seal_thin_axis(
-                    area_z * 0.04,
-                    fc_z,
-                    phi[(ix * ny + iy) * nz + iz_m1] as f64,
-                    p_c,
-                    phi[(ix * ny + iy) * nz + iz_p1] as f64,
-                    phi[(ix * ny + iy) * nz + iz_p2] as f64,
-                    eps_tie,
-                );
-
-                cells[idx]._1._1._2 = ifg::Complex {
-                    re: p_c as f32,
-                    im: chi as f32,
-                };
-                cells[idx]._1._2._2._2 = ifg::Vec3 {
-                    x: ox as f32,
-                    y: oy as f32,
-                    z: oz as f32,
-                };
-            }
-        }
-    }
-}
-
-fn seal_thin_axis(
-    raw_op: f64,
-    fc_min: f64,
-    p_ll: f64,
-    p_l: f64,
-    p_r: f64,
-    p_rr: f64,
-    eps_tie: f64,
-) -> f64 {
-    let thin_between = p_l > 0.0 && p_r > 0.0 && fc_min <= 0.0;
-    let thin_at_l = p_l <= 0.0 && p_ll > 0.0 && p_r > 0.0 && p_r <= p_ll + eps_tie;
-    let thin_at_r = p_r <= 0.0 && p_l > 0.0 && p_rr > 0.0 && p_l <= p_rr + eps_tie;
-    if thin_between || thin_at_l || thin_at_r {
-        0.0
-    } else {
-        raw_op
-    }
-}
-
 fn build_polar_point(
     alpha_deg: f64,
     cl: f64,
@@ -3231,72 +2981,4 @@ fn make_towing_table(
     }
 }
 
-fn upload_if_brick(
-    rt: &Runtime,
-    brick: &SdfBrickArtifact,
-) -> Result<
-    (
-        Buffer<f32>,
-        Buffer<i32>,
-        Buffer<f32>,
-        ifg::SdfTwoLevelDims,
-        ifg::SdfTwoLevelGeom_lay_F32,
-    ),
-    String,
-> {
-    let pool_slice = if brick.pool.is_empty() {
-        &[0.0f32; 8][..]
-    } else {
-        brick.pool.as_slice()
-    };
-    let slots_slice = if brick.slots.is_empty() {
-        &[-1i32; 1][..]
-    } else {
-        brick.slots.as_slice()
-    };
-    let pool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
-    let slots = rt
-        .buffer_from_slice(slots_slice)
-        .map_err(|e| e.to_string())?;
-    let coarse = rt
-        .buffer_from_slice(&brick.coarse)
-        .map_err(|e| e.to_string())?;
-    let m = &brick.meta;
-    let bdims = ifg::SdfTwoLevelDims {
-        nx: m.dims[0] as i32,
-        ny: m.dims[1] as i32,
-        nz: m.dims[2] as i32,
-        blockSize: m.block_size as i32,
-        bdx: m.block_dims[0] as i32,
-        bdy: m.block_dims[1] as i32,
-        bdz: m.block_dims[2] as i32,
-        cnx: m.coarse.dims[0] as i32,
-        cny: m.coarse.dims[1] as i32,
-        cnz: m.coarse.dims[2] as i32,
-        symAxis: m.sym_axis,
-    };
-    let bgeom = ifg::SdfTwoLevelGeom_lay_F32 {
-        fineOrigin: ifg::Vec3 {
-            x: m.origin[0] as f32,
-            y: m.origin[1] as f32,
-            z: m.origin[2] as f32,
-        },
-        fineSpacing: ifg::Vec3 {
-            x: m.spacing[0] as f32,
-            y: m.spacing[1] as f32,
-            z: m.spacing[2] as f32,
-        },
-        coarseOrigin: ifg::Vec3 {
-            x: m.coarse.origin[0] as f32,
-            y: m.coarse.origin[1] as f32,
-            z: m.coarse.origin[2] as f32,
-        },
-        coarseSpacing: ifg::Vec3 {
-            x: m.coarse.spacing[0] as f32,
-            y: m.coarse.spacing[1] as f32,
-            z: m.coarse.spacing[2] as f32,
-        },
-        symValue: m.sym_value as f32,
-    };
-    Ok((pool, slots, coarse, bdims, bgeom))
-}
+define_upload_brick!(upload_if_brick, ifg);

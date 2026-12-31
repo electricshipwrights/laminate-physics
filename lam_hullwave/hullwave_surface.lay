@@ -22,37 +22,7 @@ package hydro.hullwave_surface
 import stdlib.core.*
 import stdlib.vec.*
 import stdlib.rigid6dof.*
-
-// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars, zero-copy).
-case class HwCutCellData[T: Float](
-  cx:     Complex[T],
-  cy:     Complex[T],
-  cz:     Complex[T],
-  cXs:    T,
-  cYs:    T,
-  dex:    T,
-  act:    T,
-  phiSdf: T,
-  hullS:  Vec3[T],
-  hullXB: Vec3[T],
-  hullNB: Vec3[T],
-)
-
-// Exact binary layout match to `hydro.hullwave_rk4.HwForceBreakdown[T]` (10 scalars, zero-copy).
-case class HwForceBreakdown[T: Float](
-  force:      Vec3[T],
-  moment:     Vec3[T],
-  fxHydro:    T,
-  fxSteady:   T,
-  fxUnsteady: T,
-  fzHydro:    T,
-)
-
-// Exact binary layout match to `hydro.hullwave_coupled.HwWrench[T]` (6 scalars, zero-copy).
-case class HwWrench[T: Float](
-  force:  Vec3[T],
-  moment: Vec3[T],
-)
+import lam_hullwave.hullwave_common.*
 
 // Static pre-refined body-frame surface triangle (13 scalars; baked once per rigid hull).
 // `flags` bitmask: bit 0 (1) = deck face (green-water detection), bit 1 (2) = transom face (dry-transom BC).
@@ -1490,6 +1460,84 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
 // 4. Exact Clipped-Surface Forces & Added Mass (Drop-In for M3 & M4!)
 // ============================================================================
 
+// Shared 3-pt midpoint Gauss Bernoulli + transom-separated/ventilated triangle force & moment
+// contribution (HullWave eq. 8.8; shared by steady, trilinear-psi0, and WLS-psi0 force kernels).
+def hwSurfTriBernoulliForce[T: Float](
+  wt:           HwWetTri[T],
+  wr:           HwWlsResult[T],
+  psiQ0:        T,
+  psiQ1:        T,
+  psiQ2:        T,
+  hasPsi0:      Bool,
+  grav:         T,
+  uFrame:       T,
+  rhoThird:     T,
+  rgThird:      T,
+  trHydroScale: T,
+  trDynScale:   T,
+  trBaseS:      T,
+  xG:           Vec3[T],
+): HwForceBreakdown[T] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val halfT: T = 0.5
+  val quarterT: T = 0.25
+  val threeQuarterT: T = 0.75
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  if (wt.area > zeroT) {
+    val p0 = wt.p0
+    val p1 = wt.p1
+    val p2 = wt.p2
+    val q0 = (p0 + p1) * halfT
+    val q1 = (p1 + p2) * halfT
+    val q2 = (p2 + p0) * halfT
+    val isTr = wt.transom > 0.5
+    val hScale = if (isTr) { trHydroScale } else { oneT }
+    val dScale = if (isTr) { trDynScale } else { oneT }
+    val sBase = if (isTr) { trBaseS } else { zeroT }
+    val n = wt.n
+    val g = wr.gradPhi
+    val hdg = wr.hessDiag
+    val hof = wr.hessOff
+    val d0 = q0 - wt.xc
+    val d1 = q1 - wt.xc
+    val d2 = q2 - wt.xc
+    val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
+    val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
+    val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
+    val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
+    val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
+    val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
+    val pDynSum = pDyn0 + pDyn1 + pDyn2
+    val sBase3 = sBase + sBase + sBase
+    val dynTotSum = dScale * pDynSum + sBase3
+    val zSum = p0.z + p1.z + p2.z
+    val rhoWq = rhoThird * wt.area
+    val rgWq = hScale * rgThird * wt.area
+    val fxH = rgWq * zSum * n.x
+    val fzH = rgWq * zSum * n.z
+    val fxS = rhoWq * dynTotSum * n.x
+    if (hasPsi0) {
+      val s0 = dScale * (psiQ0 + pDyn0) + sBase + hScale * grav * q0.z
+      val s1 = dScale * (psiQ1 + pDyn1) + sBase + hScale * grav * q1.z
+      val s2 = dScale * (psiQ2 + pDyn2) + sBase + hScale * grav * q2.z
+      val sSum = s0 + s1 + s2
+      val fTot = n * (rhoWq * sSum)
+      val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
+      val fxU = dScale * rhoWq * (psiQ0 + psiQ1 + psiQ2) * n.x
+      HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
+    } else {
+      val fTot = n * (rhoWq * dynTotSum + rgWq * zSum)
+      val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
+      val dynArm = ((q0 * pDyn0 + q1 * pDyn1 + q2 * pDyn2) - xG * pDynSum) * dScale + (wt.xc - xG) * sBase3
+      val mTot = (hydroArm * (hScale * grav) + dynArm).cross(n * rhoWq)
+      HwForceBreakdown(fTot, mTot, fxH, fxS, zeroT, fzH)
+    }
+  } else {
+    HwForceBreakdown(zV, zV, zeroT, zeroT, zeroT, zeroT)
+  }
+}
+
 def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
   wetTris:        Buf[HwWetTri[T], NT2],
   wlsRes:         Buf[HwWlsResult[T], NT2],
@@ -1514,8 +1562,6 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
   val oneT: T = 1.0
   val halfT: T = 0.5
   val thirdT: T = 1.0 / 3.0
-  val quarterT: T = 0.25
-  val threeQuarterT: T = 0.75
   val cBaseWet: T = 0.14
   val dryClamped: T = transomDryFrac.clamp01
   val sepClamped: T = transomSepFrac.clamp01
@@ -1530,117 +1576,15 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
   if (usePsi0 != 0) {
     val psiGauss = hwInterpWetTriGauss3(wetTris, psi0, psi0Top, 1, cutData, eta, x, y, sig, h, dims)
     val contribs = View.map(wetTris, wlsRes, psiGauss) { (wt, wr, pg) =>
-      if (wt.area > zeroT) {
-        val q0 = (wt.p0 + wt.p1) * halfT
-        val q1 = (wt.p1 + wt.p2) * halfT
-        val q2 = (wt.p2 + wt.p0) * halfT
-        val isTr = wt.transom > 0.5
-        val hScale = if (isTr) { trHydroScale } else { oneT }
-        val dScale = if (isTr) { trDynScale } else { oneT }
-        val sBase = if (isTr) { trBaseS } else { zeroT }
-        val n = wt.n
-        val g = wr.gradPhi
-        val hdg = wr.hessDiag
-        val hof = wr.hessOff
-        val d0 = q0 - wt.xc
-        val d1 = q1 - wt.xc
-        val d2 = q2 - wt.xc
-        val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
-        val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
-        val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
-        val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
-        val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
-        val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
-        // HullWave eq. 8.8 with 3-pt midpoint Gauss quadratic Bernoulli & separated/ventilated transom BC:
-        //   - `transomSepFrac` suppresses unphysical inviscid stagnation thrust (`pDyn`, `psi0`)
-        //     behind sharp-edged transoms and applies separated recirculating base suction
-        //     `p_base = -0.5 * rho * uFrame^2 * 0.14 * transomSepFrac * (1 - transomDryFrac)`
-        //     (Hoerner 1965 Ch. 3 / Doctors 2003), while keeping exact zero calm-water drag at U = 0.
-        //   - `transomDryFrac` vents both hydrostatic pressure and wet-transom base suction
-        //     (`1 - transomDryFrac`), yielding exact atmospheric dry-transom drag when dry.
-        val s0 = dScale * (pg.x + pDyn0) + sBase + hScale * grav * q0.z
-        val s1 = dScale * (pg.y + pDyn1) + sBase + hScale * grav * q1.z
-        val s2 = dScale * (pg.z + pDyn2) + sBase + hScale * grav * q2.z
-        val sSum = s0 + s1 + s2
-        val rhoWq = rhoThird * wt.area
-        val fTot = n * (rhoWq * sSum)
-        val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
-
-        val zSum = wt.p0.z + wt.p1.z + wt.p2.z
-        val rgWq = hScale * rgThird * wt.area
-        val fxH = rgWq * zSum * n.x
-        val fzH = rgWq * zSum * n.z
-        val fxS = rhoWq * (dScale * (pDyn0 + pDyn1 + pDyn2) + (sBase + sBase + sBase)) * n.x
-        val fxU = dScale * rhoWq * (pg.x + pg.y + pg.z) * n.x
-        HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
-      } else {
-        zeroF
-      }
+      hwSurfTriBernoulliForce(wt, wr, pg.x, pg.y, pg.z, true, grav, uFrame, rhoThird, rgThird, trHydroScale, trDynScale, trBaseS, xG)
     }
-    contribs.fold(zeroF) { (a, b) =>
-      HwForceBreakdown(
-        a.force + b.force,
-        a.moment + b.moment,
-        a.fxHydro + b.fxHydro,
-        a.fxSteady + b.fxSteady,
-        a.fxUnsteady + b.fxUnsteady,
-        a.fzHydro + b.fzHydro,
-      )
-    }
+    contribs.fold(zeroF) { (a, b) => hwForceBreakdownAdd(a, b) }
   } else {
     // Steady mode (`usePsi0 == 0`): skip 3D `psi0` trilinear interpolation completely!
     val contribs = View.map(wetTris, wlsRes) { (wt, wr) =>
-      if (wt.area > zeroT) {
-        val p0 = wt.p0
-        val p1 = wt.p1
-        val p2 = wt.p2
-        val q0 = (p0 + p1) * halfT
-        val q1 = (p1 + p2) * halfT
-        val q2 = (p2 + p0) * halfT
-        val isTr = wt.transom > 0.5
-        val hScale = if (isTr) { trHydroScale } else { oneT }
-        val dScale = if (isTr) { trDynScale } else { oneT }
-        val sBase3 = if (isTr) { trBaseS + trBaseS + trBaseS } else { zeroT }
-        val n = wt.n
-        val g = wr.gradPhi
-        val hdg = wr.hessDiag
-        val hof = wr.hessOff
-        val d0 = q0 - wt.xc
-        val d1 = q1 - wt.xc
-        val d2 = q2 - wt.xc
-        val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
-        val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
-        val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
-        val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
-        val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
-        val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
-        val pDynSum = pDyn0 + pDyn1 + pDyn2
-        val dynTotSum = dScale * pDynSum + sBase3
-        val zSum = p0.z + p1.z + p2.z
-        val rhoWq = rhoThird * wt.area
-        val rgWq = hScale * rgThird * wt.area
-        val fTot = n * (rhoWq * dynTotSum + rgWq * zSum)
-        val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
-        val dynArm = ((q0 * pDyn0 + q1 * pDyn1 + q2 * pDyn2) - xG * pDynSum) * dScale + (wt.xc - xG) * sBase3
-        val mTot = (hydroArm * (hScale * grav) + dynArm).cross(n * rhoWq)
-        val fxH = rgWq * zSum * n.x
-        val fzH = rgWq * zSum * n.z
-        val fxS = rhoWq * dynTotSum * n.x
-        HwForceBreakdown(fTot, mTot, fxH, fxS, zeroT, fzH)
-      } else {
-        zeroF
-      }
+      hwSurfTriBernoulliForce(wt, wr, zeroT, zeroT, zeroT, false, grav, uFrame, rhoThird, rgThird, trHydroScale, trDynScale, trBaseS, xG)
     }
-    contribs.fold(zeroF) { (a, b) =>
-      HwForceBreakdown(
-        a.force + b.force,
-        a.moment + b.moment,
-        a.fxHydro + b.fxHydro,
-        a.fxSteady + b.fxSteady,
-        a.fxUnsteady + b.fxUnsteady,
-        a.fzHydro + b.fzHydro,
-      )
-    }
+    contribs.fold(zeroF) { (a, b) => hwForceBreakdownAdd(a, b) }
   }
 }
 
@@ -1799,65 +1743,19 @@ def hwSurfForcesWlsPsi0Core[T: Float, NT2, N, NX, NY, NZ, NF](
 
   val psiGauss = hwInterpWetTriGauss3(wetTris, psi0, psi0Top, 1, cutData, eta, x, y, sig, h, dims)
   val contribs = View.map(wetTris, wlsRes, wlsPsi0, psiGauss) { (wt, wr, wp0, pg) =>
-    if (wt.area > zeroT) {
+    val (psiQ0, psiQ1, psiQ2) = if (wt.area > zeroT && wp0.ok != 0) {
       val q0 = (wt.p0 + wt.p1) * halfT
       val q1 = (wt.p1 + wt.p2) * halfT
       val q2 = (wt.p2 + wt.p0) * halfT
-      val isTr = wt.transom > 0.5
-      val hScale = if (isTr) { trHydroScale } else { oneT }
-      val dScale = if (isTr) { trDynScale } else { oneT }
-      val sBase = if (isTr) { trBaseS } else { zeroT }
-      val n = wt.n
-      val g = wr.gradPhi
-      val hdg = wr.hessDiag
-      val hof = wr.hessOff
-      val d0 = q0 - wt.xc
-      val d1 = q1 - wt.xc
-      val d2 = q2 - wt.xc
-      val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
-      val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
-      val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
-      val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
-      val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
-      val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
-
-      val (psiQ0, psiQ1, psiQ2) = if (wp0.ok != 0) {
-        val pv = wp0.phiVal
-        val gp = wp0.gradPhi
-        (pv + gp.dot(d0), pv + gp.dot(d1), pv + gp.dot(d2))
-      } else {
-        (pg.x, pg.y, pg.z)
-      }
-
-      val s0 = dScale * (psiQ0 + pDyn0) + sBase + hScale * grav * q0.z
-      val s1 = dScale * (psiQ1 + pDyn1) + sBase + hScale * grav * q1.z
-      val s2 = dScale * (psiQ2 + pDyn2) + sBase + hScale * grav * q2.z
-      val sSum = s0 + s1 + s2
-      val rhoWq = rhoThird * wt.area
-      val fTot = n * (rhoWq * sSum)
-      val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
-
-      val zSum = wt.p0.z + wt.p1.z + wt.p2.z
-      val rgWq = hScale * rgThird * wt.area
-      val fxH = rgWq * zSum * n.x
-      val fzH = rgWq * zSum * n.z
-      val fxS = rhoWq * (dScale * (pDyn0 + pDyn1 + pDyn2) + (sBase + sBase + sBase)) * n.x
-      val fxU = dScale * rhoWq * (psiQ0 + psiQ1 + psiQ2) * n.x
-      HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
+      val pv = wp0.phiVal
+      val gp = wp0.gradPhi
+      (pv + gp.dot(q0 - wt.xc), pv + gp.dot(q1 - wt.xc), pv + gp.dot(q2 - wt.xc))
     } else {
-      zeroF
+      (pg.x, pg.y, pg.z)
     }
+    hwSurfTriBernoulliForce(wt, wr, psiQ0, psiQ1, psiQ2, true, grav, uFrame, rhoThird, rgThird, trHydroScale, trDynScale, trBaseS, xG)
   }
-  contribs.fold(zeroF) { (a, b) =>
-    HwForceBreakdown(
-      a.force + b.force,
-      a.moment + b.moment,
-      a.fxHydro + b.fxHydro,
-      a.fxSteady + b.fxSteady,
-      a.fxUnsteady + b.fxUnsteady,
-      a.fzHydro + b.fzHydro,
-    )
-  }
+  contribs.fold(zeroF) { (a, b) => hwForceBreakdownAdd(a, b) }
 }
 
 // Zero-copy GPU query builders for `hw_wls_eval_*`.
@@ -1964,39 +1862,14 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
   dims:       (I32, I32, I32),
   useCross:   I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nzM2 = nz - 2
   val zeroT: T = 0.0
-  val twoT: T = 2.0
-  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val bDirView = hwDirichletTopLiftView(cutData, psi0Dir, dims, useCross)
 
-  View.map(0 until N, cutData, cXsXm, cYsYm, cellToHull) { (idx, cd, cxm, cym, hSlot) =>
+  View.map(bDirView, cellToHull) { (cb, hSlot) =>
+    val (cd, bDir) = cb
     if (cd.act <= 0.5) {
       zeroT
     } else {
-      val col = idx / nz
-      val iz = idx - col * nz
-
-      val bDir = if (iz == nzM2) {
-        val ix = col / ny
-        val iy = col - ix * ny
-        val ij = col
-        val pS = psi0Dir(ij)
-        val crossLift = if (useCross != 0) {
-          val cxP = if (ix + 1 < nx) { cd.cXs * psi0Dir(ij + ny) } else { zeroT }
-          val cxM = if (ix > 0) { cxm * psi0Dir(ij - ny) } else { zeroT }
-          val cyP = if (iy + 1 < ny) { cd.cYs * psi0Dir(ij + 1) } else { zeroT }
-          val cyM = if (iy > 0) { cym * psi0Dir(ij - 1) } else { zeroT }
-          twoT * (cxP - cxM + cyP - cyM)
-        } else {
-          zeroT
-        }
-        cd.dex * pS + crossLift
-      } else {
-        zeroT
-      }
-
       val s2 = cd.hullS.x.sq + cd.hullS.y.sq + cd.hullS.z.sq
       val bHull = if (s2 > 1.0e-28) {
         val zV = Vec3(zeroT, zeroT, zeroT)

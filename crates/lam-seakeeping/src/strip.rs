@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 use lam_artifacts::{StationsSpec, TableArtifact};
 use lam_opt::{FdCheckReport, LbfgsConfig, LbfgsResult, lbfgs_b_minimize, verify_central_fd};
-use lam_rt::Runtime;
+use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -848,8 +848,8 @@ impl StripSeakeepingSolver {
         let nf = n_om * n_bt;
         let mut om_grid = Vec::with_capacity(nf);
         let mut bt_grid = Vec::with_capacity(nf);
-        let mut dom_grid = vec![d_om; nf];
-        let mut dbt_grid = vec![d_bt; nf];
+        let dom_grid = vec![d_om; nf];
+        let dbt_grid = vec![d_bt; nf];
         for ib in 0..n_bt {
             let bt = if n_bt > 1 {
                 bt_lo + ((ib as f64) + 0.5) * d_bt
@@ -862,7 +862,6 @@ impl StripSeakeepingSolver {
                 bt_grid.push(bt);
             }
         }
-        let _ = (&mut dom_grid, &mut dbt_grid);
 
         let om_buf = rt.buffer_from_slice(&om_grid).map_err(|e| e.to_string())?;
         let bt_buf = rt.buffer_from_slice(&bt_grid).map_err(|e| e.to_string())?;
@@ -907,6 +906,99 @@ impl StripSeakeepingSolver {
         Ok((queries, weights, m0_sum))
     }
 
+    fn build_irregular_sea_result(
+        &self,
+        vessel: &StripVesselSpec,
+        sea: &IrregularSeaConfig,
+        m0_wave: f64,
+        hydro: sg::StripHydro,
+        resp: sg::StripSpectralResp,
+    ) -> IrregularSeaResult {
+        IrregularSeaResult {
+            backend: self.runtime().backend().to_string(),
+            hs_m: sea.hs_m,
+            tp_s: sea.tp_s,
+            gamma: sea.gamma,
+            heading_deg: sea.heading_deg,
+            speed_mps: sea.speed_mps,
+            m0_wave_m2: m0_wave,
+            rms_surge_m: resp.rmsSurge,
+            rms_sway_m: resp.rmsSway,
+            rms_heave_m: resp.rmsHeave,
+            rms_roll_deg: resp.rmsRollDeg,
+            rms_pitch_deg: resp.rmsPitchDeg,
+            rms_yaw_deg: resp.rmsYawDeg,
+            rms_bow_accel_g: resp.rmsBowAccelG,
+            mean_added_resistance_n: resp.rawMeanN,
+            p_bow_emergence: resp.pBowEmerge,
+            p_slam: resp.pSlam,
+            msi_pct: ohanlon_mccauley_msi_pct(resp.rmsBowAccelG, sea.exposure_hours),
+            hydro: self.hydro_summary(hydro, vessel.grav),
+        }
+    }
+
+    fn eval_chained_vjp_on_buffers(
+        &self,
+        sta_buf: &Buffer<sg::StripStation>,
+        v_params: sg::StripVesselParams,
+        q_buf: &Buffer<sg::StripWaveQuery>,
+        w_buf: &Buffer<f64>,
+        seed: sg::StripSpectralResp,
+    ) -> Result<
+        (
+            sg::StripHydro,
+            sg::StripSpectralResp,
+            Vec<f64>,
+            Vec<f64>,
+            f64,
+            f64,
+        ),
+        String,
+    > {
+        let (hydro, t_hyd) = self
+            .kernels
+            .strip_hydrostatics_f64_fwd(sta_buf, v_params)
+            .map_err(|e| e.to_string())?;
+        let (raos, t_rao) = self
+            .kernels
+            .strip_rao_6dof_f64_fwd(sta_buf, hydro, v_params, q_buf)
+            .map_err(|e| e.to_string())?;
+        let (resp, t_sp) = self
+            .kernels
+            .strip_spectral_response_f64_fwd(&raos, q_buf, w_buf, v_params)
+            .map_err(|e| e.to_string())?;
+
+        let g_sp = self
+            .kernels
+            .strip_spectral_response_f64_bwd(&t_sp, seed)
+            .map_err(|e| e.to_string())?;
+        let g_rao = self
+            .kernels
+            .strip_rao_6dof_f64_bwd(&t_rao, &g_sp.d_raos)
+            .map_err(|e| e.to_string())?;
+        let g_hyd = self
+            .kernels
+            .strip_hydrostatics_f64_bwd(&t_hyd, g_rao.d_hydro)
+            .map_err(|e| e.to_string())?;
+
+        let d_sta_r = g_rao.d_stations.as_slice();
+        let d_sta_h = g_hyd.d_stations.as_slice();
+        let d_b: Vec<f64> = d_sta_r
+            .iter()
+            .zip(d_sta_h.iter())
+            .map(|(a, b)| a.b + b.b)
+            .collect();
+        let d_area: Vec<f64> = d_sta_r
+            .iter()
+            .zip(d_sta_h.iter())
+            .map(|(a, b)| a.area + b.area)
+            .collect();
+        let d_kg = g_sp.d_vessel.kg + g_rao.d_vessel.kg + g_hyd.d_vessel.kg;
+        let d_chine =
+            g_sp.d_vessel.chineFactor + g_rao.d_vessel.chineFactor + g_hyd.d_vessel.chineFactor;
+        Ok((hydro, resp, d_b, d_area, d_kg, d_chine))
+    }
+
     /// Evaluates directional JONSWAP irregular-sea 6-DOF RMS motions, vertical bow acceleration,
     /// mean added resistance, Ochi slamming probability, and ISO 2631-1 Motion Sickness Incidence (`MSI`).
     pub fn eval_irregular_sea(
@@ -935,28 +1027,7 @@ impl StripSeakeepingSolver {
             .strip_spectral_response_f64(&raos, &q_buf, &w_buf, v_params)
             .map_err(|e| e.to_string())?;
 
-        let msi_pct = ohanlon_mccauley_msi_pct(resp.rmsBowAccelG, sea. exposure_hours);
-        Ok(IrregularSeaResult {
-            backend: rt.backend().to_string(),
-            hs_m: sea.hs_m,
-            tp_s: sea.tp_s,
-            gamma: sea.gamma,
-            heading_deg: sea.heading_deg,
-            speed_mps: sea.speed_mps,
-            m0_wave_m2: m0_wave,
-            rms_surge_m: resp.rmsSurge,
-            rms_sway_m: resp.rmsSway,
-            rms_heave_m: resp.rmsHeave,
-            rms_roll_deg: resp.rmsRollDeg,
-            rms_pitch_deg: resp.rmsPitchDeg,
-            rms_yaw_deg: resp.rmsYawDeg,
-            rms_bow_accel_g: resp.rmsBowAccelG,
-            mean_added_resistance_n: resp.rawMeanN,
-            p_bow_emergence: resp.pBowEmerge,
-            p_slam: resp.pSlam,
-            msi_pct,
-            hydro: self.hydro_summary(hydro, vessel.grav),
-        })
+        Ok(self.build_irregular_sea_result(vessel, sea, m0_wave, hydro, resp))
     }
 
     /// Composes all 3 `@grad` strip kernels (`strip_hydrostatics_f64` -> `strip_rao_6dof_f64` ->
@@ -975,72 +1046,11 @@ impl StripSeakeepingSolver {
         let w_buf = rt.buffer_from_slice(&weights).map_err(|e| e.to_string())?;
         let v_params = vessel.to_gen_params();
 
-        let (hydro, t_hyd) = self
-            .kernels
-            .strip_hydrostatics_f64_fwd(&sta_buf, v_params)
-            .map_err(|e| e.to_string())?;
-        let (raos, t_rao) = self
-            .kernels
-            .strip_rao_6dof_f64_fwd(&sta_buf, hydro, v_params, &q_buf)
-            .map_err(|e| e.to_string())?;
-        let (resp, t_sp) = self
-            .kernels
-            .strip_spectral_response_f64_fwd(&raos, &q_buf, &w_buf, v_params)
-            .map_err(|e| e.to_string())?;
+        let (hydro, resp, d_b, d_area, d_kg, d_chine) =
+            self.eval_chained_vjp_on_buffers(&sta_buf, v_params, &q_buf, &w_buf, seed)?;
 
-        let g_sp = self
-            .kernels
-            .strip_spectral_response_f64_bwd(&t_sp, seed)
-            .map_err(|e| e.to_string())?;
-        let g_rao = self
-            .kernels
-            .strip_rao_6dof_f64_bwd(&t_rao, &g_sp.d_raos)
-            .map_err(|e| e.to_string())?;
-        let g_hyd = self
-            .kernels
-            .strip_hydrostatics_f64_bwd(&t_hyd, g_rao.d_hydro)
-            .map_err(|e| e.to_string())?;
-
-        let d_sta_r = g_rao.d_stations.as_slice();
-        let d_sta_h = g_hyd.d_stations.as_slice();
-        let d_b: Vec<f64> = d_sta_r
-            .iter()
-            .zip(d_sta_h.iter())
-            .map(|(a, b)| a.b + b.b)
-            .collect();
-        let d_area: Vec<f64> = d_sta_r
-            .iter()
-            .zip(d_sta_h.iter())
-            .map(|(a, b)| a.area + b.area)
-            .collect();
-
-        let d_kg = g_sp.d_vessel.kg + g_rao.d_vessel.kg + g_hyd.d_vessel.kg;
-        let d_chine =
-            g_sp.d_vessel.chineFactor + g_rao.d_vessel.chineFactor + g_hyd.d_vessel.chineFactor;
-
-        let primal = IrregularSeaResult {
-            backend: rt.backend().to_string(),
-            hs_m: sea.hs_m,
-            tp_s: sea.tp_s,
-            gamma: sea.gamma,
-            heading_deg: sea.heading_deg,
-            speed_mps: sea.speed_mps,
-            m0_wave_m2: m0_wave,
-            rms_surge_m: resp.rmsSurge,
-            rms_sway_m: resp.rmsSway,
-            rms_heave_m: resp.rmsHeave,
-            rms_roll_deg: resp.rmsRollDeg,
-            rms_pitch_deg: resp.rmsPitchDeg,
-            rms_yaw_deg: resp.rmsYawDeg,
-            rms_bow_accel_g: resp.rmsBowAccelG,
-            mean_added_resistance_n: resp.rawMeanN,
-            p_bow_emergence: resp.pBowEmerge,
-            p_slam: resp.pSlam,
-            msi_pct: ohanlon_mccauley_msi_pct(resp.rmsBowAccelG, sea.exposure_hours),
-            hydro: self.hydro_summary(hydro, vessel.grav),
-        };
         Ok(IrregularSeaGrad {
-            primal,
+            primal: self.build_irregular_sea_result(vessel, sea, m0_wave, hydro, resp),
             d_section_half_beam: d_b,
             d_section_area: d_area,
             d_kg,
@@ -1123,18 +1133,13 @@ impl StripSeakeepingSolver {
             let mut v_params = v_cur.to_gen_params();
             v_params.beamB = base_vessel.beam_m;
 
-            let (hydro, t_hyd) = self
-                .kernels
-                .strip_hydrostatics_f64_fwd(&sta_buf, v_params)
-                .map_err(|e| e.to_string())?;
-            let (raos, t_rao) = self
-                .kernels
-                .strip_rao_6dof_f64_fwd(&sta_buf, hydro, v_params, &q_buf)
-                .map_err(|e| e.to_string())?;
-            let (resp, t_sp) = self
-                .kernels
-                .strip_spectral_response_f64_fwd(&raos, &q_buf, &w_buf, v_params)
-                .map_err(|e| e.to_string())?;
+            let mut seed = sg::StripSpectralResp::default();
+            seed.rmsBowAccelG = cfg.accel_weight;
+            seed.rawMeanN = cfg.added_drag_weight / raw_scale;
+            seed.rmsPitchDeg = cfg.pitch_weight;
+
+            let (_, resp, d_b, d_area, _, _) =
+                self.eval_chained_vjp_on_buffers(&sta_buf, v_params, &q_buf, &w_buf, seed)?;
 
             let mut loss = cfg.accel_weight * resp.rmsBowAccelG
                 + cfg.added_drag_weight * (resp.rawMeanN / raw_scale)
@@ -1163,31 +1168,11 @@ impl StripSeakeepingSolver {
                 }
             }
 
-            let mut seed = sg::StripSpectralResp::default();
-            seed.rmsBowAccelG = cfg.accel_weight;
-            seed.rawMeanN = cfg.added_drag_weight / raw_scale;
-            seed.rmsPitchDeg = cfg.pitch_weight;
-
-            let g_sp = self
-                .kernels
-                .strip_spectral_response_f64_bwd(&t_sp, seed)
-                .map_err(|e| e.to_string())?;
-            let g_rao = self
-                .kernels
-                .strip_rao_6dof_f64_bwd(&t_rao, &g_sp.d_raos)
-                .map_err(|e| e.to_string())?;
-            let g_hyd = self
-                .kernels
-                .strip_hydrostatics_f64_bwd(&t_hyd, g_rao.d_hydro)
-                .map_err(|e| e.to_string())?;
-
-            let dr = g_rao.d_stations.as_slice();
-            let dh = g_hyd.d_stations.as_slice();
             let mut dm = vec![0.0; ns];
             let mut dot = 0.0;
             for i in 0..ns {
-                dm[i] = (dr[i].b + dh[i].b) * base_vessel.sections[i].half_beam
-                    + (dr[i].area + dh[i].area) * base_vessel.sections[i].area
+                dm[i] = d_b[i] * base_vessel.sections[i].half_beam
+                    + d_area[i] * base_vessel.sections[i].area
                     + dm_reg[i];
                 dot += dm[i] * mults[i];
             }

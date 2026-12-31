@@ -6,6 +6,7 @@
 pub mod roll_opt;
 pub mod stretched_tank;
 pub mod strip;
+mod tank_common;
 pub mod wave_tank;
 
 pub use lam_gen_hull_roll_opt as hull_roll_opt_gen;
