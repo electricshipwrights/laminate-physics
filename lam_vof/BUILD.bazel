@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "build_sync_srcs",
-    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    srcs = glob(["*.lay", "BUILD.bazel"]),
     visibility = ["//bazel:__pkg__"],
 )
 
