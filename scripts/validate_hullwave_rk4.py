@@ -807,13 +807,14 @@ int hw_sim_rk4_step_calm(
 def build_metal_rk4_lib(lam_bin: str, build_dir: str, rebuild: bool = False) -> ctypes.CDLL:
     os.makedirs(build_dir, exist_ok=True)
     dylib_path = os.path.join(build_dir, "libhw_rk4_metal.dylib")
+    common_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_common.lay")
     hw_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
     rk4_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
 
     need_build = rebuild or not os.path.exists(dylib_path)
     if not need_build:
         dt_lib = os.path.getmtime(dylib_path)
-        if max(os.path.getmtime(hw_lay), os.path.getmtime(rk4_lay), os.path.getmtime(__file__)) > dt_lib:
+        if max(os.path.getmtime(common_lay), os.path.getmtime(hw_lay), os.path.getmtime(rk4_lay), os.path.getmtime(__file__)) > dt_lib:
             need_build = True
 
     if need_build:

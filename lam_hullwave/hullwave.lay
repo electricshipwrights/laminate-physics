@@ -12,6 +12,7 @@ package hydro.hullwave
 import stdlib.core.*
 import stdlib.vec.*
 import stdlib.sdf_brick.*
+import lam_hullwave.hullwave_common.*
 
 // ============================================================================
 // Shared Data Structures
@@ -25,21 +26,6 @@ case class HwMgCell[T: Float](
   invDiag: T,            // Reciprocal diagonal 1 / (sum(c) + dex)
   dex:     T,            // Dirichlet diagonal contribution (or 1.0 on inactive)
   act:     T,            // 1.0 if active unknown, 0.0 if inactive/Dirichlet
-)
-
-// Per-node conservative cut-cell operator & hull geometry (Wall Treatment 1).
-case class HwCutCellData[T: Float](
-  cx:     Complex[T],   // Symmetric x-face conductances (minus, plus)
-  cy:     Complex[T],   // Symmetric y-face conductances (minus, plus)
-  cz:     Complex[T],   // Symmetric z-face conductances (minus, plus)
-  cXs:    T,            // Symmetric x-sigma quad cross-term coeff at (i+1/2, j, k+1/2)
-  cYs:    T,            // Symmetric y-sigma quad cross-term coeff at (i, j+1/2, k+1/2)
-  dex:    T,            // Dirichlet diagonal contribution (or 1.0 on inactive/Dirichlet)
-  act:    T,            // 1.0 if active unknown, 0.0 if inactive/Dirichlet
-  phiSdf: T,            // Vertex SDF value from two-level brick
-  hullS:  Vec3[T],      // GCL-exact physical hull area vector S_i = int_{S_i} n_B dS (0 on non-cut cells)
-  hullXB: Vec3[T],      // Projected closest surface point on phi_sdf = 0 (cut cells)
-  hullNB: Vec3[T],      // Unit outward normal at hullXB (cut cells)
 )
 
 // Lean per-node operator coefficients for fast cut-cell apply & PCG solve (zero geometry bloat).
