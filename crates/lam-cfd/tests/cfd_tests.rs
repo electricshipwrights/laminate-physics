@@ -848,3 +848,144 @@ fn les_ping_pong_step_parity() {
     assert!(solver.step_vox_into(&pp_ok, &bc_fluid, bad_ctx, &mut scratch).is_err());
     assert!(solver.step_sdf_into(&pp_ok, &geom_run, bad_ctx, &mut scratch).is_err());
 }
+
+#[test]
+fn interfoam_make_stretched_axis_free_and_zero_alloc_step_parity() {
+    use lam_cfd::interfoam::{
+        IfSdfSCell, InterfoamPressureSolver, InterfoamSolver, InterfoamTurbulence,
+        InterfoamVofScheme, MgScratch, StretchedGrid3D, build_stretched_cells, make_sdf_cell,
+        make_stretched_axis_free, pack_dims, pack_if_cfg,
+    };
+
+    // 1. Study F exact stretched axes match `scripts/stretched_grid.py:make_stretched_axis`.
+    let (cx, wx, fx) =
+        make_stretched_axis_free(128, -1.45, 1.65, 0.035, None, None, None, None, 1.14, None)
+            .unwrap();
+    let (cy, wy, fy) =
+        make_stretched_axis_free(64, -0.18, 0.18, 0.016, None, None, None, None, 1.18, Some(0.0))
+            .unwrap();
+    let (cz, wz, fz) =
+        make_stretched_axis_free(48, -0.22, 0.08, 0.015, None, None, None, Some(8), 1.18, Some(0.0))
+            .unwrap();
+    assert_eq!((cx.len(), cy.len(), cz.len()), (128, 64, 48));
+    assert_eq!((fx.len(), fy.len(), fz.len()), (129, 65, 49));
+    assert!(fy.iter().any(|&v| v.abs() < 1e-12), "y=0 face must snap");
+    assert!(fz.iter().any(|&v| v.abs() < 1e-12), "z=0 face must snap");
+    let w_fluid = fy[63] - fy[1];
+    let h_fluid = -fz[1];
+    assert!(w_fluid / 2.5 >= 1.9 && h_fluid / 2.5 >= 0.75, "W={w_fluid}, H={h_fluid}");
+    for ws in [&wx, &wy, &wz] {
+        for pair in ws.windows(2) {
+            let r = (pair[1] / pair[0]).max(pair[0] / pair[1]);
+            assert!(r <= 1.18 + 1e-6, "stretch ratio {r} exceeded max");
+        }
+    }
+    assert!(make_stretched_axis_free(4, -1.0, 1.0, 0.1, None, None, None, None, 1.15, None).is_err());
+    assert!(make_stretched_axis_free(16, 1.0, -1.0, 0.1, None, None, None, None, 1.15, None).is_err());
+    assert!(make_stretched_axis_free(16, -1.0, 1.0, 0.0, None, None, None, None, 1.15, None).is_err());
+
+    // 2. Zero-alloc `step_stretched_sdf_n` matches direct generated `InterfoamKernels` bit-for-bit
+    //    for both LES and SST pipelines on a compact 8x4x6 stretched grid.
+    let rt = Runtime::new(Backend::Cpu).unwrap();
+    let solver = InterfoamSolver::new(&rt).unwrap();
+    let dims = [8usize, 4, 6];
+    let n = dims[0] * dims[1] * dims[2];
+    let sg = StretchedGrid3D::uniform(dims, [-0.4, -0.2, -0.3], 0.1);
+    let dims_raw = pack_dims(dims);
+    let if_cfg = pack_if_cfg(0.002, 0.1, 0.5, 1.0, 0.78, 0.58);
+    let cells = build_stretched_cells(dims, &sg, |ix, iy, iz| {
+        let bc = if iy == 0 || iy == dims[1] - 1 || iz == 0 {
+            -1.0
+        } else if iz == dims[2] - 1 {
+            -2.0
+        } else if ix == 0 || ix == dims[0] - 1 {
+            0.3
+        } else {
+            0.0
+        };
+        let fl = bc > -0.5;
+        let atm = bc < -1.75;
+        let z = sg.cz[iz];
+        let alpha = if fl && z < 0.0 { 1.0 } else { 0.0 };
+        make_sdf_cell(
+            alpha,
+            if fl { 1.0e-4 } else { 0.0 },
+            9.81 * z,
+            bc,
+            10.0,
+            0.0,
+            [if fl || atm { 0.5 } else { 0.0 }, 0.0, 0.0],
+            0.0,
+            [1.0, 1.0, 1.0],
+        )
+    });
+
+    for turb in [InterfoamTurbulence::Les, InterfoamTurbulence::Sst] {
+        let mut mg = MgScratch::alloc_with_sst(&rt, dims, true).unwrap();
+        let mut g_pp = rt.buffer_from_slice(&cells).unwrap();
+        let mut kw_pp = rt.alloc_zeroed::<lam_cfd::interfoam_gen::Complex>(n).unwrap();
+        solver
+            .step_stretched_sdf_n(
+                &mut g_pp,
+                Some(&mut kw_pp),
+                dims_raw,
+                if_cfg,
+                &mut mg,
+                turb,
+                InterfoamPressureSolver::Mg5,
+                InterfoamVofScheme::MycPlic,
+                2,
+            )
+            .unwrap();
+
+        let mut g_ref = rt.buffer_from_slice(&cells).unwrap();
+        let mut kw_ref = rt.alloc_zeroed::<lam_cfd::interfoam_gen::Complex>(n).unwrap();
+        let d1 = [dims[0].div_ceil(2), dims[1].div_ceil(2), dims[2].div_ceil(2)];
+        let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
+        let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
+        let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+        let s1 = rt.alloc_zeroed::<i32>((d1[0] * d1[1] * d1[2]).max(1)).unwrap();
+        let s2 = rt.alloc_zeroed::<i32>((d2[0] * d2[1] * d2[2]).max(1)).unwrap();
+        let s3 = rt.alloc_zeroed::<i32>((d3[0] * d3[1] * d3[2]).max(1)).unwrap();
+        let s4 = rt.alloc_zeroed::<i32>((d4[0] * d4[1] * d4[2]).max(1)).unwrap();
+        for _ in 0..2 {
+            match turb {
+                InterfoamTurbulence::Les => {
+                    g_ref = solver
+                        .kernels()
+                        .if2_sdf_stretched_mom_les_predict(&g_ref, dims_raw, if_cfg)
+                        .unwrap();
+                }
+                InterfoamTurbulence::Sst => {
+                    let (gn, kn) = solver
+                        .kernels()
+                        .if2_sdf_stretched_mom_sst_predict(&g_ref, &kw_ref, dims_raw, if_cfg)
+                        .unwrap();
+                    g_ref = gn;
+                    kw_ref = kn;
+                }
+            }
+            g_ref = solver
+                .kernels()
+                .if3_sdf_stretched_prgh_rhs_init(&g_ref, dims_raw, if_cfg)
+                .unwrap();
+            g_ref = solver
+                .kernels()
+                .if4_sdf_stretched_prgh_mg(&g_ref, dims_raw, if_cfg, &s1, &s2, &s3, &s4)
+                .unwrap();
+            g_ref = solver
+                .kernels()
+                .if5_sdf_stretched_plic_vof_vel_step(&g_ref, dims_raw, if_cfg)
+                .unwrap();
+        }
+        let a: Vec<IfSdfSCell> = g_pp.to_vec();
+        let b: Vec<IfSdfSCell> = g_ref.to_vec();
+        let a_bytes = unsafe {
+            std::slice::from_raw_parts(a.as_ptr() as *const u8, a.len() * std::mem::size_of::<IfSdfSCell>())
+        };
+        let b_bytes = unsafe {
+            std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * std::mem::size_of::<IfSdfSCell>())
+        };
+        assert_eq!(a_bytes, b_bytes, "step_stretched_sdf_n mismatch for {turb:?}");
+    }
+}

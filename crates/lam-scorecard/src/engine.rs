@@ -289,7 +289,7 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
         "prop" => &["crates/lam-hullwave/src", "crates/lam-opt/src"],
         "strip" => &["crates/lam-seakeeping/src", "crates/lam-opt/src"],
         "les" => &["crates/lam-cfd/src", "crates/lam-sdf/src", "crates/lam-artifacts/src"],
-        "interfoam" => &["crates/lam-cfd/src"],
+        "interfoam" => &["crates/lam-cfd/src", "crates/lam-artifacts/src"],
         "seakeeping" => &["crates/lam-seakeeping/src"],
         "geometry" => &[
             "crates/lam-hydro/src",
@@ -313,6 +313,7 @@ fn rust_validate_extra(rust_suite: &str) -> &'static [&'static str] {
     match rust_suite {
         "m1" => &["crates/lam-validate/src/hydro_m1.rs"],
         "hullwave_cad_seakeeping" => &["crates/lam-validate/src/cad_seakeeping.rs"],
+        "sdf_grid" => &["crates/lam-hullwave/src/roll_damping.rs"],
         "solution_verification" => &["crates/lam-vv/src/vv_convergence.rs"],
         "mms_consistency" => &[
             "crates/lam-vv/src/vv_convergence.rs",

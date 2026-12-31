@@ -2,11 +2,53 @@
 //! including rectilinear stretched grids and 3D water-tunnel hydrofoil polars.
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 
 use lam_artifacts::{SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, WaveFieldArtifact};
-use lam_rt::{Buffer, Runtime};
+use lam_rt::{Buffer, LoadedBundle, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+unsafe extern "C" {
+    fn lam_rust_bundle_interfoam() -> *const lam_rt::ffi::LamRustBundleDesc;
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+    fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+}
+
+struct AutoreleasePool {
+    #[cfg(target_os = "macos")]
+    ptr: *mut std::ffi::c_void,
+}
+
+impl AutoreleasePool {
+    #[inline]
+    fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                ptr: unsafe { objc_autoreleasePoolPush() },
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for AutoreleasePool {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            objc_autoreleasePoolPop(self.ptr);
+        }
+    }
+}
 
 use crate::foil_sdf::{
     SdfFoil3DSpec, SdfPoseSpec, amc_fairing_disk_dcd, amc_zarruk_efd_polar, define_upload_brick,
@@ -495,6 +537,126 @@ pub fn make_stretched_axis(
     Ok((centers, widths))
 }
 
+/// 1-to-1 Rust port of `scripts/stretched_grid.py:make_stretched_axis`, supporting optional
+/// outer targets (`None` stretches at `max_ratio` across remaining margin cells) and optional
+/// `n_lo` / `n_hi` margin counts, returning `(centers[n_total], widths[n_total], faces[n_total + 1])`.
+#[allow(clippy::too_many_arguments)]
+pub fn make_stretched_axis_free(
+    n_total: usize,
+    fine_lo: f64,
+    fine_hi: f64,
+    h_fine: f64,
+    lo_target: Option<f64>,
+    hi_target: Option<f64>,
+    n_lo_opt: Option<usize>,
+    n_hi_opt: Option<usize>,
+    max_ratio: f64,
+    snap_face: Option<f64>,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    if !h_fine.is_finite() || h_fine <= 0.0 {
+        return Err(format!("h_fine must be finite and positive, got {h_fine}"));
+    }
+    if !fine_lo.is_finite() || !fine_hi.is_finite() || fine_hi < fine_lo {
+        return Err(format!("invalid fine interval [{fine_lo}, {fine_hi}]"));
+    }
+    if !max_ratio.is_finite() || max_ratio < 1.0 {
+        return Err(format!("max_ratio must be finite and >= 1.0, got {max_ratio}"));
+    }
+    if let Some(v) = lo_target
+        && !v.is_finite()
+    {
+        return Err("lo_target must be finite".to_string());
+    }
+    if let Some(v) = hi_target
+        && !v.is_finite()
+    {
+        return Err("hi_target must be finite".to_string());
+    }
+    if let Some(v) = snap_face
+        && !v.is_finite()
+    {
+        return Err("snap_face must be finite".to_string());
+    }
+    let (fine_lo_adj, fine_hi_adj, n_fine) = if let Some(sf) = snap_face {
+        let k_lo = ((fine_lo - sf) / h_fine).floor() as isize;
+        let k_hi = ((fine_hi - sf) / h_fine).ceil() as isize;
+        let nf = (k_hi - k_lo).max(1) as usize;
+        (sf + (k_lo as f64) * h_fine, sf + (k_hi as f64) * h_fine, nf)
+    } else {
+        let nf = (((fine_hi - fine_lo) / h_fine).round() as usize).max(1);
+        let mid = 0.5 * (fine_lo + fine_hi);
+        let half = 0.5 * (nf as f64) * h_fine;
+        (mid - half, mid + half, nf)
+    };
+    if n_fine > n_total {
+        return Err(format!(
+            "fine zone needs {n_fine} cells > n_total={n_total}"
+        ));
+    }
+    let rem = n_total - n_fine;
+    let (n_lo, n_hi) = match (n_lo_opt, n_hi_opt) {
+        (Some(nl), Some(nh)) => {
+            if nl + n_fine + nh != n_total {
+                return Err(format!(
+                    "n_lo({nl}) + n_fine({n_fine}) + n_hi({nh}) != n_total({n_total})"
+                ));
+            }
+            (nl, nh)
+        }
+        (Some(nl), None) => {
+            if nl > rem {
+                return Err(format!("n_lo({nl}) exceeds remaining margin cells ({rem})"));
+            }
+            (nl, rem - nl)
+        }
+        (None, Some(nh)) => {
+            if nh > rem {
+                return Err(format!("n_hi({nh}) exceeds remaining margin cells ({rem})"));
+            }
+            (rem - nh, nh)
+        }
+        (None, None) => {
+            let lo_need = lo_target.map_or(1.0, |t| (fine_lo_adj - t).max(0.0));
+            let hi_need = hi_target.map_or(1.0, |t| (t - fine_hi_adj).max(0.0));
+            if lo_need + hi_need <= 1.0e-12 {
+                (rem / 2, rem - rem / 2)
+            } else {
+                let nl = (((rem as f64) * lo_need / (lo_need + hi_need)).round() as usize).min(rem);
+                (nl, rem - nl)
+            }
+        }
+    };
+    let r_lo = match lo_target {
+        None => max_ratio,
+        Some(t) => solve_stretch_ratio(h_fine, n_lo, (fine_lo_adj - t).max(0.0), max_ratio),
+    };
+    let r_hi = match hi_target {
+        None => max_ratio,
+        Some(t) => solve_stretch_ratio(h_fine, n_hi, (t - fine_hi_adj).max(0.0), max_ratio),
+    };
+    let mut widths = Vec::with_capacity(n_total);
+    let mut lo_sum = 0.0;
+    for k in 0..n_lo {
+        let w = h_fine * r_lo.powi((n_lo - k) as i32);
+        lo_sum += w;
+        widths.push(w);
+    }
+    widths.extend(std::iter::repeat_n(h_fine, n_fine));
+    for k in 0..n_hi {
+        widths.push(h_fine * r_hi.powi((k + 1) as i32));
+    }
+    let mut faces = Vec::with_capacity(n_total + 1);
+    let mut cur = fine_lo_adj - lo_sum;
+    faces.push(cur);
+    let mut centers = Vec::with_capacity(n_total);
+    for &w in &widths {
+        centers.push(cur + 0.5 * w);
+        cur += w;
+        faces.push(cur);
+    }
+    Ok((centers, widths, faces))
+}
+
 fn h0_floor(h: f64) -> f64 {
     h.max(1.0e-9)
 }
@@ -667,36 +829,115 @@ pub fn make_wall_bounded_stretched_axis(
 // InterfoamSolver
 // -----------------------------------------------------------------------------
 
-struct MgScratch {
+/// Pre-allocated scratch buffers for zero-allocation stretched InterFoam time stepping
+/// (5-level Exact-Galerkin MG coarse masks + ping-pong grid and optional SST `k-omega` buffers).
+pub struct MgScratch {
     s1: Buffer<i32>,
     s2: Buffer<i32>,
     s3: Buffer<i32>,
     s4: Buffer<i32>,
+    grid_scratch: Buffer<IfSdfSCell>,
+    kw_scratch: Option<Buffer<ifg::Complex>>,
 }
 
 impl MgScratch {
-    fn alloc(rt: &Runtime, dims: [usize; 3]) -> Result<Self, String> {
+    pub fn alloc(rt: &Runtime, dims: [usize; 3]) -> Result<Self, String> {
+        Self::alloc_with_sst(rt, dims, true)
+    }
+
+    pub fn alloc_with_sst(
+        rt: &Runtime,
+        dims: [usize; 3],
+        with_sst: bool,
+    ) -> Result<Self, String> {
+        let n_cells = dims[0]
+            .checked_mul(dims[1])
+            .and_then(|v| v.checked_mul(dims[2]))
+            .ok_or_else(|| format!("MgScratch dims overflow: {dims:?}"))?;
+        if n_cells == 0 {
+            return Err(format!("MgScratch requires non-empty dims, got {dims:?}"));
+        }
         let d1 = [dims[0].div_ceil(2), dims[1].div_ceil(2), dims[2].div_ceil(2)];
         let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
         let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
         let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+        let kw_scratch = if with_sst {
+            Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         Ok(Self {
             s1: rt.alloc_zeroed((d1[0] * d1[1] * d1[2]).max(1)).map_err(|e| e.to_string())?,
             s2: rt.alloc_zeroed((d2[0] * d2[1] * d2[2]).max(1)).map_err(|e| e.to_string())?,
             s3: rt.alloc_zeroed((d3[0] * d3[1] * d3[2]).max(1)).map_err(|e| e.to_string())?,
             s4: rt.alloc_zeroed((d4[0] * d4[1] * d4[2]).max(1)).map_err(|e| e.to_string())?,
+            grid_scratch: rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?,
+            kw_scratch,
         })
     }
 }
 
+fn resolve_if_kernel_index(
+    desc: *const lam_rt::ffi::LamRustBundleDesc,
+    qual_name: &str,
+) -> Result<u32, String> {
+    let manifest_c = unsafe {
+        let d = desc.as_ref().ok_or("null LamRustBundleDesc for interfoam")?;
+        if d.manifest_json.is_null() {
+            return Err("null manifest_json in interfoam bundle".to_string());
+        }
+        CStr::from_ptr(d.manifest_json)
+    };
+    let manifest_str = manifest_c.to_str().map_err(|e| e.to_string())?;
+    let val: serde_json::Value = serde_json::from_str(manifest_str).map_err(|e| e.to_string())?;
+    val["kernels"][qual_name]["index"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| format!("missing kernel index for `{qual_name}` in interfoam manifest"))
+}
+
 pub struct InterfoamSolver {
     kernels: ifg::InterfoamKernels,
+    bundle: LoadedBundle,
+    k_if2_les: u32,
+    k_if2_sst: u32,
+    k_if3_rhs: u32,
+    k_if4_mg: u32,
+    k_if4_pcg: u32,
+    k_if5_plic: u32,
+    k_if5_vel: u32,
 }
 
 impl InterfoamSolver {
     pub fn new(rt: &Runtime) -> Result<Self, String> {
         let kernels = ifg::InterfoamKernels::new(rt).map_err(|e| e.to_string())?;
-        Ok(Self { kernels })
+        let desc = unsafe { lam_rust_bundle_interfoam() };
+        let bundle = unsafe { rt.load_static_bundle(desc) }.map_err(|e| e.to_string())?;
+        let k_if2_les =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if2_sdf_stretched_mom_les_predict")?;
+        let k_if2_sst =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if2_sdf_stretched_mom_sst_predict")?;
+        let k_if3_rhs =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if3_sdf_stretched_prgh_rhs_init")?;
+        let k_if4_mg =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if4_sdf_stretched_prgh_mg")?;
+        let k_if4_pcg =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if4_sdf_stretched_prgh_poisson_pcg")?;
+        let k_if5_plic =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if5_sdf_stretched_plic_vof_vel_step")?;
+        let k_if5_vel =
+            resolve_if_kernel_index(desc, "cfd.interfoam.if5_sdf_stretched_vel_correct")?;
+        Ok(Self {
+            kernels,
+            bundle,
+            k_if2_les,
+            k_if2_sst,
+            k_if3_rhs,
+            k_if4_mg,
+            k_if4_pcg,
+            k_if5_plic,
+            k_if5_vel,
+        })
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -928,7 +1169,7 @@ impl InterfoamSolver {
 
         let dims_raw = pack_dims(dims);
         let if_cfg = pack_if_cfg(dt, dx, 0.0, 1.0, 0.78, 0.58);
-        let mg = MgScratch::alloc(rt, dims)?;
+        let mut mg = MgScratch::alloc_with_sst(rt, dims, false)?;
 
         let mut grid = rt.buffer_from_slice(&init_cells).map_err(|e| e.to_string())?;
         // Equilibrate starting non-hydrostatic pressure via 8-level MG-PCG.
@@ -1011,7 +1252,7 @@ impl InterfoamSolver {
                 None,
                 dims_raw,
                 if_cfg,
-                &mg,
+                &mut mg,
                 InterfoamTurbulence::Les,
                 InterfoamPressureSolver::Mg5,
                 InterfoamVofScheme::MycPlic,
@@ -1213,7 +1454,11 @@ impl InterfoamSolver {
         let dx_ref = sgrid.min_width();
         let closed_submerged = matches!(cfg.vof_scheme, InterfoamVofScheme::SinglePhaseFrozen);
         let if_cfg = pack_if_cfg(cfg.dt, dx_ref, cfg.u_inf, 1.0, 0.78, 0.58);
-        let mg = MgScratch::alloc(rt, dims)?;
+        let mut mg = MgScratch::alloc_with_sst(
+            rt,
+            dims,
+            matches!(cfg.turbulence, InterfoamTurbulence::Sst),
+        )?;
 
         let (xs_axis, ys_axis, zs_axis) = (sgrid.cx.clone(), sgrid.cy.clone(), sgrid.cz.clone());
 
@@ -1315,7 +1560,7 @@ impl InterfoamSolver {
                 Some(&mut kw),
                 dims_raw,
                 if_cfg,
-                &mg,
+                &mut mg,
                 cfg.turbulence,
                 cfg.pressure_solver,
                 cfg.vof_scheme,
@@ -1498,7 +1743,11 @@ impl InterfoamSolver {
         }).max(1);
         let dims_raw = pack_dims(final_dims);
         let if_cfg = pack_if_cfg(dt, dz_fine, u_inf, 0.0, 0.78, 0.58);
-        let mg = MgScratch::alloc(rt, final_dims)?;
+        let mut mg = MgScratch::alloc_with_sst(
+            rt,
+            final_dims,
+            matches!(cfg.turbulence, InterfoamTurbulence::Sst),
+        )?;
 
         let polar_cell_at = |ix: usize, iy: usize, iz: usize| -> IfSdfCell {
             let sp = sponge_weight_x(ix, nx, sp_in, sp_out);
@@ -1535,18 +1784,17 @@ impl InterfoamSolver {
                 grid = zero_solid_vel(rt, &grid)?;
                 let mut kw: Buffer<ifg::Complex> =
                     rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
-                for _ in 0..n_steps_used {
-                    self.step_stretched_sdf(
-                        &mut grid,
-                        Some(&mut kw),
-                        dims_raw,
-                        if_cfg,
-                        &mg,
-                        cfg.turbulence,
-                        InterfoamPressureSolver::Mg5,
-                        InterfoamVofScheme::SinglePhaseFrozen,
-                    )?;
-                }
+                self.step_stretched_sdf_n(
+                    &mut grid,
+                    Some(&mut kw),
+                    dims_raw,
+                    if_cfg,
+                    &mut mg,
+                    cfg.turbulence,
+                    InterfoamPressureSolver::Mg5,
+                    InterfoamVofScheme::SinglePhaseFrozen,
+                    n_steps_used,
+                )?;
                 let fd = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
                 let cz_shifted: Vec<f64> = sgrid.cz.iter().map(|&z| z + z_shift).collect();
                 let (my, fx_v, _fz_v) = self.eval_stretched_pressure_moment_y(
@@ -1695,59 +1943,220 @@ impl InterfoamSolver {
         }
     }
 
+    /// Executes one full stretched-grid InterFoam PIMPLE step (`if2 -> if3 -> if4 -> if5`)
+    /// ping-ponging `grid` against `mg.grid_scratch` (and `kw` against `mg.kw_scratch` for SST)
+    /// with zero per-step GPU buffer allocations.
     #[allow(clippy::too_many_arguments)]
-    fn step_stretched_sdf(
+    pub fn step_stretched_sdf(
         &self,
         grid: &mut Buffer<IfSdfSCell>,
         kw: Option<&mut Buffer<ifg::Complex>>,
         dims_raw: IfDims,
         if_cfg: IfCfg,
-        mg: &MgScratch,
+        mg: &mut MgScratch,
         turbulence: InterfoamTurbulence,
         pressure_solver: InterfoamPressureSolver,
         vof_scheme: InterfoamVofScheme,
     ) -> Result<(), String> {
-        match turbulence {
-            InterfoamTurbulence::Sst => {
-                let kw_buf = kw.ok_or_else(|| "SST turbulence requires a k-omega buffer".to_string())?;
-                let (g_next, kw_next) = self
-                    .kernels
-                    .if2_sdf_stretched_mom_sst_predict(grid, kw_buf, dims_raw, if_cfg)
-                    .map_err(|e| e.to_string())?;
-                *grid = g_next;
-                *kw_buf = kw_next;
+        self.step_stretched_sdf_n(
+            grid,
+            kw,
+            dims_raw,
+            if_cfg,
+            mg,
+            turbulence,
+            pressure_solver,
+            vof_scheme,
+            1,
+        )
+    }
+
+    /// Executes `steps` stretched-grid InterFoam PIMPLE steps (`if2 -> if3 -> if4 -> if5`) with
+    /// zero per-step GPU buffer allocations and per-step macOS autorelease pool draining.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_stretched_sdf_n(
+        &self,
+        grid: &mut Buffer<IfSdfSCell>,
+        mut kw: Option<&mut Buffer<ifg::Complex>>,
+        dims_raw: IfDims,
+        if_cfg: IfCfg,
+        mg: &mut MgScratch,
+        turbulence: InterfoamTurbulence,
+        pressure_solver: InterfoamPressureSolver,
+        vof_scheme: InterfoamVofScheme,
+        steps: usize,
+    ) -> Result<(), String> {
+        let n = grid.len();
+        if n == 0 {
+            return Err("step_stretched_sdf_n: grid buffer must be non-empty".to_string());
+        }
+        if mg.grid_scratch.len() != n {
+            return Err(format!(
+                "step_stretched_sdf_n: grid_scratch len {} != grid len {n}",
+                mg.grid_scratch.len()
+            ));
+        }
+        let nx = dims_raw._1 as usize;
+        let ny = dims_raw._2._1 as usize;
+        let nz = dims_raw._2._2 as usize;
+        if dims_raw._1 <= 0 || dims_raw._2._1 <= 0 || dims_raw._2._2 <= 0 {
+            return Err(format!(
+                "step_stretched_sdf_n: invalid non-positive dims ({}, {}, {})",
+                dims_raw._1, dims_raw._2._1, dims_raw._2._2
+            ));
+        }
+        let expected_n = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| "step_stretched_sdf_n: dims overflow".to_string())?;
+        if expected_n != n {
+            return Err(format!(
+                "step_stretched_sdf_n: dims {nx}x{ny}x{nz}={expected_n} != grid len {n}"
+            ));
+        }
+        let dim_n = i32::try_from(n).map_err(|_| format!("step_stretched_sdf_n: N={n} overflow"))?;
+        let dims_1 = [dim_n];
+        let dims_mg = [
+            dim_n,
+            i32::try_from(mg.s1.len()).map_err(|_| "s1 len overflow")?,
+            i32::try_from(mg.s2.len()).map_err(|_| "s2 len overflow")?,
+            i32::try_from(mg.s3.len()).map_err(|_| "s3 len overflow")?,
+            i32::try_from(mg.s4.len()).map_err(|_| "s4 len overflow")?,
+        ];
+        if matches!(turbulence, InterfoamTurbulence::Sst) {
+            let kw_buf = kw
+                .as_deref()
+                .ok_or_else(|| "SST turbulence requires a k-omega buffer".to_string())?;
+            if kw_buf.len() != n {
+                return Err(format!(
+                    "step_stretched_sdf_n: kw len {} != grid len {n}",
+                    kw_buf.len()
+                ));
             }
-            InterfoamTurbulence::Les => {
-                *grid = self
-                    .kernels
-                    .if2_sdf_stretched_mom_les_predict(grid, dims_raw, if_cfg)
-                    .map_err(|e| e.to_string())?;
+            let kw_scr = mg.kw_scratch.as_ref().ok_or_else(|| {
+                "SST turbulence requires MgScratch allocated with with_sst=true".to_string()
+            })?;
+            if kw_scr.len() != n {
+                return Err(format!(
+                    "step_stretched_sdf_n: kw_scratch len {} != grid len {n}",
+                    kw_scr.len()
+                ));
             }
         }
-        *grid = self
-            .kernels
-            .if3_sdf_stretched_prgh_rhs_init(grid, dims_raw, if_cfg)
-            .map_err(|e| e.to_string())?;
-        *grid = match pressure_solver {
-            InterfoamPressureSolver::Mg5 => self
-                .kernels
-                .if4_sdf_stretched_prgh_mg(grid, dims_raw, if_cfg, &mg.s1, &mg.s2, &mg.s3, &mg.s4)
-                .map_err(|e| e.to_string())?,
-            InterfoamPressureSolver::MgPcg8 => self
-                .kernels
-                .if4_sdf_stretched_prgh_poisson_pcg(grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?,
-        };
-        *grid = match vof_scheme {
-            InterfoamVofScheme::MycPlic => self
-                .kernels
-                .if5_sdf_stretched_plic_vof_vel_step(grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?,
-            InterfoamVofScheme::SinglePhaseFrozen => self
-                .kernels
-                .if5_sdf_stretched_vel_correct(grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?,
-        };
+        let sc_args: [*const u8; 2] = [
+            (&dims_raw as *const IfDims as *const u8),
+            (&if_cfg as *const IfCfg as *const u8),
+        ];
+
+        for _ in 0..steps {
+            let _pool = AutoreleasePool::new();
+            // Stage 2: momentum predictor (grid -> grid_scratch)
+            match turbulence {
+                InterfoamTurbulence::Sst => {
+                    let kw_buf = kw.as_deref_mut().expect("validated above");
+                    let kw_scr = mg.kw_scratch.as_mut().expect("validated above");
+                    unsafe {
+                        self.bundle
+                            .call_primal(
+                                self.k_if2_sst,
+                                &dims_1,
+                                &[grid.raw(), kw_buf.raw()],
+                                &sc_args,
+                                &mut [mg.grid_scratch.raw_mut(), kw_scr.raw_mut()],
+                                &[],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                    std::mem::swap(grid, &mut mg.grid_scratch);
+                    std::mem::swap(kw_buf, kw_scr);
+                }
+                InterfoamTurbulence::Les => {
+                    unsafe {
+                        self.bundle
+                            .call_primal(
+                                self.k_if2_les,
+                                &dims_1,
+                                &[grid.raw()],
+                                &sc_args,
+                                &mut [mg.grid_scratch.raw_mut()],
+                                &[],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                    std::mem::swap(grid, &mut mg.grid_scratch);
+                }
+            }
+            // Stage 3: p_rgh Poisson RHS
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        self.k_if3_rhs,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [mg.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+            // Stage 4: pressure Poisson solve (5-level MG or 8-level MG-PCG)
+            match pressure_solver {
+                InterfoamPressureSolver::Mg5 => {
+                    unsafe {
+                        self.bundle
+                            .call_primal(
+                                self.k_if4_mg,
+                                &dims_mg,
+                                &[
+                                    grid.raw(),
+                                    mg.s1.raw(),
+                                    mg.s2.raw(),
+                                    mg.s3.raw(),
+                                    mg.s4.raw(),
+                                ],
+                                &sc_args,
+                                &mut [mg.grid_scratch.raw_mut()],
+                                &[],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                InterfoamPressureSolver::MgPcg8 => {
+                    unsafe {
+                        self.bundle
+                            .call_primal(
+                                self.k_if4_pcg,
+                                &dims_1,
+                                &[grid.raw()],
+                                &sc_args,
+                                &mut [mg.grid_scratch.raw_mut()],
+                                &[],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+            // Stage 5: MYC-PLIC VOF advection + velocity correction (or single-phase vel correct)
+            let k_if5 = match vof_scheme {
+                InterfoamVofScheme::MycPlic => self.k_if5_plic,
+                InterfoamVofScheme::SinglePhaseFrozen => self.k_if5_vel,
+            };
+            unsafe {
+                self.bundle
+                    .call_primal(
+                        k_if5,
+                        &dims_1,
+                        &[grid.raw()],
+                        &sc_args,
+                        &mut [mg.grid_scratch.raw_mut()],
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            std::mem::swap(grid, &mut mg.grid_scratch);
+        }
         Ok(())
     }
 
@@ -1813,7 +2222,10 @@ fn map_stretched_cells(
     rt.buffer_from_slice(&cells).map_err(|e| e.to_string())
 }
 
-fn zero_solid_vel(rt: &Runtime, grid: &Buffer<IfSdfSCell>) -> Result<Buffer<IfSdfSCell>, String> {
+pub fn zero_solid_vel(
+    rt: &Runtime,
+    grid: &Buffer<IfSdfSCell>,
+) -> Result<Buffer<IfSdfSCell>, String> {
     map_stretched_cells(rt, grid, |c| {
         if c._1._2.re <= 0.0 {
             c._1._1._1.im = 0.0;
@@ -1822,7 +2234,10 @@ fn zero_solid_vel(rt: &Runtime, grid: &Buffer<IfSdfSCell>) -> Result<Buffer<IfSd
     })
 }
 
-fn zero_all_vel(rt: &Runtime, grid: &Buffer<IfSdfSCell>) -> Result<Buffer<IfSdfSCell>, String> {
+pub fn zero_all_vel(
+    rt: &Runtime,
+    grid: &Buffer<IfSdfSCell>,
+) -> Result<Buffer<IfSdfSCell>, String> {
     map_stretched_cells(rt, grid, |c| {
         c._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
     })
@@ -1921,7 +2336,7 @@ fn build_rollout_summary(
     }
 }
 
-fn build_stretched_cells(
+pub fn build_stretched_cells(
     dims: [usize; 3],
     sg: &StretchedGrid3D,
     cell_at: impl Fn(usize, usize, usize) -> IfSdfCell,
