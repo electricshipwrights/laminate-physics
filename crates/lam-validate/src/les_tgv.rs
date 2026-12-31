@@ -8,7 +8,7 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use lam_cfd::les::{D3Q19Populations, LesSgsModel, pack_les_ctx};
+use lam_cfd::les::{D3Q19Populations, LesSgsModel, LesSolver, pack_les_ctx};
 use lam_cfd::les_gen as lg;
 use lam_rt::{Backend, Buffer, Runtime};
 use serde_json::{Map, Value, json};
@@ -244,8 +244,8 @@ fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
 
 #[allow(clippy::too_many_arguments)]
 fn run_model_tgv(
-    kernels: &lg::LesKernels,
-    cpu_kernels: Option<&lg::LesKernels>,
+    solver: &LesSolver,
+    cpu_solver: Option<&LesSolver>,
     n: usize,
     init_cells: &[lg::Tuple2],
     nu0: f64,
@@ -256,7 +256,7 @@ fn run_model_tgv(
     dt_star_chunk: f64,
     parity_steps: usize,
 ) -> Result<(Value, bool, Option<f64>), String> {
-    let rt = kernels.runtime();
+    let rt = solver.runtime();
     let is_metal = rt.backend().to_string() == "metal";
     let n_cells = n * n * n;
     let t_conv = l_ref / U0_LBM;
@@ -267,35 +267,29 @@ fn run_model_tgv(
 
     let ctx = pack_les_ctx([n, n, n], nu0, 0.98, sgs, [0.0, 0.0, 0.0], 0.0);
     let bc_fluid: Buffer<i32> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+    let mut scratch: Buffer<lg::Tuple2> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
 
     // Optional C99 vs Metal parity check
     let mut parity_max_diff = None;
     let mut c_bench = Value::Null;
     if parity_steps > 0
-        && let Some(kc) = cpu_kernels
+        && let Some(sc) = cpu_solver
     {
-        let rt_c = kc.runtime();
+        let rt_c = sc.runtime();
         let bc_c: Buffer<i32> = rt_c.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let mut st_c = rt_c
             .buffer_from_slice(init_cells)
             .map_err(|e| e.to_string())?;
+        let mut scr_c: Buffer<lg::Tuple2> = rt_c.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let tc0 = Instant::now();
-        for _ in 0..parity_steps {
-            st_c = kc
-                .les4_d3q19_les_step(&st_c, &bc_c, ctx)
-                .map_err(|e| e.to_string())?;
-        }
+        sc.step_vox_n(&mut st_c, &mut scr_c, &bc_c, ctx, parity_steps)?;
         let c_vec = st_c.to_vec();
         let c_ms = tc0.elapsed().as_secs_f64() * 1000.0;
 
         let mut st_m = rt
             .buffer_from_slice(init_cells)
             .map_err(|e| e.to_string())?;
-        for _ in 0..parity_steps {
-            st_m = kernels
-                .les4_d3q19_les_step(&st_m, &bc_fluid, ctx)
-                .map_err(|e| e.to_string())?;
-        }
+        solver.step_vox_n(&mut st_m, &mut scratch, &bc_fluid, ctx, parity_steps)?;
         let m_vec = st_m.to_vec();
         parity_max_diff = Some(max_state_diff(&c_vec, &m_vec));
         let c_mlups = ((parity_steps * n_cells) as f64) / (c_ms * 1000.0).max(1.0e-9);
@@ -322,11 +316,7 @@ fn run_model_tgv(
         let chunk_steps = step_now - prev_step;
         prev_step = step_now;
         let t0 = Instant::now();
-        for _ in 0..chunk_steps {
-            state = kernels
-                .les4_d3q19_les_step(&state, &bc_fluid, ctx)
-                .map_err(|e| e.to_string())?;
-        }
+        solver.step_vox_n(&mut state, &mut scratch, &bc_fluid, ctx, chunk_steps)?;
         total_step_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let host = state.to_vec();
         let snap = analyze_snapshot(&host, n, nu0, l_ref);
@@ -334,26 +324,19 @@ fn run_model_tgv(
         series_raw.push((step_now, (step_now as f64) / t_conv, snap));
     }
 
-    // Cross-check final snapshot via compiled `les5_flow_diagnostics` (reusing passed kernels)
-    let diag_raw = kernels
-        .les5_flow_diagnostics(&state, &bc_fluid, nu0 as f32)
-        .map_err(|e| e.to_string())?;
-    let m_tot = diag_raw._1._1 as f64;
-    let ke_tot = diag_raw._1._2.re as f64;
-    let rat_max = diag_raw._1._2.im as f64;
-    let mx = diag_raw._2.x as f64;
-    let my = diag_raw._2.y as f64;
-    let mz = diag_raw._2.z as f64;
-    all_finite &= m_tot.is_finite()
-        && ke_tot.is_finite()
-        && rat_max.is_finite()
+    // Cross-check final snapshot via compiled `les5_flow_diagnostics`
+    let diag = solver.read_flow_diag(&state, &bc_fluid, nu0)?;
+    let [mx, my, mz] = diag.momentum;
+    all_finite &= diag.mass.is_finite()
+        && diag.kinetic_energy.is_finite()
+        && diag.max_nu_sgs_over_nu0.is_finite()
         && mx.is_finite()
         && my.is_finite()
         && mz.is_finite();
     let les5_diag = json!({
-        "fluid_mass": round_dp(m_tot, 3),
-        "ek_norm_from_les5": round_dp(ke_tot / ((n_cells as f64) * U0_LBM * U0_LBM), 6),
-        "max_eddy_ratio": round_dp(rat_max, 2),
+        "fluid_mass": round_dp(diag.mass, 3),
+        "ek_norm_from_les5": round_dp(diag.kinetic_energy / ((n_cells as f64) * U0_LBM * U0_LBM), 6),
+        "max_eddy_ratio": round_dp(diag.max_nu_sgs_over_nu0, 2),
         "mom_l2": round_dp((mx * mx + my * my + mz * mz).sqrt(), 6),
     });
 
@@ -483,15 +466,17 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         opts.backend
     };
     let rt = Runtime::new(sweep_backend).map_err(|e| e.to_string())?;
-    let kernels = lg::LesKernels::new(&rt).map_err(|e| e.to_string())?;
+    let solver = LesSolver::new(&rt).map_err(|e| e.to_string())?;
     let backend_name = rt.backend().to_string();
 
-    let cpu_rt_k = if opts.bench_gpu {
-        let rtc = Runtime::new(Backend::Cpu).map_err(|e| e.to_string())?;
-        let kc = lg::LesKernels::new(&rtc).map_err(|e| e.to_string())?;
-        Some((rtc, kc))
+    let cpu_rt = if opts.bench_gpu {
+        Some(Runtime::new(Backend::Cpu).map_err(|e| e.to_string())?)
     } else {
         None
+    };
+    let cpu_solver = match &cpu_rt {
+        Some(rtc) => Some(LesSolver::new(rtc).map_err(|e| e.to_string())?),
+        None => None,
     };
 
     let dns_ref = load_json(&opts.repo_root, "lam_les/tgv_dns_re1600_ref.json")?;
@@ -509,8 +494,8 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         ("16_wale_les", LesSgsModel::Wale, if opts.bench_gpu { 10 } else { 0 }),
     ] {
         let (val, finite, par_diff) = run_model_tgv(
-            &kernels,
-            cpu_rt_k.as_ref().map(|(_, k)| k),
+            &solver,
+            cpu_solver.as_ref(),
             16,
             &init16,
             nu0,
@@ -561,15 +546,17 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         opts.backend
     };
     let rt = Runtime::new(sweep_backend).map_err(|e| e.to_string())?;
-    let kernels = lg::LesKernels::new(&rt).map_err(|e| e.to_string())?;
+    let solver = LesSolver::new(&rt).map_err(|e| e.to_string())?;
     let backend_name = rt.backend().to_string();
 
-    let cpu_rt_k = if opts.bench_gpu {
-        let rtc = Runtime::new(Backend::Cpu).map_err(|e| e.to_string())?;
-        let kc = lg::LesKernels::new(&rtc).map_err(|e| e.to_string())?;
-        Some((rtc, kc))
+    let cpu_rt = if opts.bench_gpu {
+        Some(Runtime::new(Backend::Cpu).map_err(|e| e.to_string())?)
     } else {
         None
+    };
+    let cpu_solver = match &cpu_rt {
+        Some(rtc) => Some(LesSolver::new(rtc).map_err(|e| e.to_string())?),
+        None => None,
     };
 
     let dns_ref = load_json(&opts.repo_root, "lam_les/tgv_dns_re1600_ref.json")?;
@@ -599,8 +586,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let key = format!("{n}_{mname}");
             let ps = if opts.bench_gpu && do_par { par_steps } else { 0 };
             let (val, finite, par_diff) = run_model_tgv(
-                &kernels,
-                cpu_rt_k.as_ref().map(|(_, k)| k),
+                &solver,
+                cpu_solver.as_ref(),
                 n,
                 &init,
                 nu0,

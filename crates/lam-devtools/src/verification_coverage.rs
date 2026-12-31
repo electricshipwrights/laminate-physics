@@ -201,7 +201,8 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         ],
         verification_scripts: &[
             "crates/lam-validate/src/les_tgv.rs",
-            "scripts/validate_lbm_sdf.py",
+            "crates/lam-validate/src/les_tandem.rs",
+            "crates/lam-validate/src/lbm_sdf.rs",
             "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_les/problems.json"],

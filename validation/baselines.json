@@ -250,7 +250,7 @@
     "pcg_poisson_residual_max": 1e-6
   },
   "sdf_validation_bounds": {
-    "description": "Regression bounds enforced by scripts/validate_lbm_sdf.py, scripts/validate_interfoam_sdf.py, and scripts/validate_sdf_grid_convergence.py on the sharp fluid-side GCIBM + Spalding SDF solvers. Study E bounds the physical open-channel Bernoulli trough displacement at t=4.0 s (`<= 1.50%` vs flat t=0 under PR #200/#230 sharp GCIBM + curvature-reconstructed lifting-foil L/D=1.923) separately from settled-window peak-to-peak volume excursion (`2.4->4.0 s <= 0.50%`); Study F runs the Fn=0.25 Wigley hull in a deep, wide periodic-x stretched open-water tank (128x64x48, fluid W/L=2.02, h/L=0.82, B/dy=15.6, T/dz=10.4, SA/MG, rest buoyancy +0.02%, settled Ct=0.00446 vs Kajitani ~0.0049).",
+    "description": "Regression bounds enforced by crates/lam-validate/src/lbm_sdf.rs (`lamx validate run lbm_sdf --bench-gpu`), scripts/validate_sdf_grid_convergence.py, and interfoam SDF suites on the sharp fluid-side GCIBM + Spalding SDF solvers. Study E bounds the physical open-channel Bernoulli trough displacement at t=4.0 s (`<= 1.50%` vs flat t=0 under PR #200/#230 sharp GCIBM + curvature-reconstructed lifting-foil L/D=1.923) separately from settled-window peak-to-peak volume excursion (`2.4->4.0 s <= 0.50%`); Study F runs the Fn=0.25 Wigley hull in a deep, wide periodic-x stretched open-water tank (128x64x48, fluid W/L=2.02, h/L=0.82, B/dy=15.6, T/dz=10.4, SA/MG, rest buoyancy +0.02%, settled Ct=0.00446 vs Kajitani ~0.0049).",
     "lbm_sdf": {
       "parity_25step_max": 1e-5,
       "rest_force_max": 1e-5,

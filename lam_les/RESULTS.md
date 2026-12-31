@@ -47,6 +47,8 @@
 
 ## 3. Phase 2 Marine Hydrofoil Tip-Vortex Wake & Tandem Aft-Stabilizer Calibration for `Chine` (`lam_les/tandem_wake_results.json`)
 
+- **Runner (`lamx validate run les_tandem --bench-gpu`, [`crates/lam-validate/src/les_tandem.rs`](../crates/lam-validate/src/les_tandem.rs))**: Reproduces Phases 2A–2C natively on Metal GPU or C99 CPU and emits `lam_les/tandem_wake_results.json`.
+
 ### 3A. `221,184`-Cell ($96 \times 48 \times 48, Re = 10^6, \alpha = 14^\circ$, `SPEED_SPONGE_RATE = 0.28`) 1-to-1 Throughput & Background $\nu_t$ Comparison
 
 > **Compiler-version note:** The tables below preserve the original Laminate v1 (`les.lam` / `urans.lam`) benchmark sweep (`0.79 ms/step` LES, `0.70 ms/step` URANS). With the current Laminate v2 compiler (`les.lay` / `urans.lay`, `laminate` `0fa959e`), `96×48×48` Apple M1 Metal step times measure **`0.89 ms/step`** (`248.5 MLUPS`, `60.6 GB/s` = `88.8%` M1 DRAM) for LES and **`0.85 ms/step`** (`260.2 MLUPS`, `50.0 GB/s` = `73.2%` M1 DRAM) for URANS.
@@ -89,7 +91,7 @@ All `144 × 48 × 48` wake and tandem runs use a gentler `WAKE_SPONGE_RATE = 0.0
 
 ## 4. Two-Level SDF Cut-Cell LBM (`lbm_sdf`) & ASME V&V 20 A3 3-Grid TGV Solution Verification
 
-- **Two-Level SDF Cut-Cell + Spalding Wall-Model Validation (`scripts/validate_lbm_sdf.py`)**: Exercises `les0_sdf_two_level_{geom,craft_geom}`, `les4_sdf_d3q19_les_step`, and `les5_sdf_diagnostics` on immersed spheres and the H105 hydrofoil. With passive `uTan1Target` tangential slip capping (PR #149), the earlier negative-drag anomaly on H105 is eliminated (`C_D: -0.0229 → +0.0225`, `L/D = 7.44`, passing all strict verification gates; full EFD foil drag calibration remains open).
+- **Two-Level SDF Cut-Cell + Spalding Wall-Model Validation (`crates/lam-validate/src/lbm_sdf.rs`, `lamx validate run lbm_sdf --bench-gpu`)**: Exercises `les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, and `les5_sdf_diagnostics` on immersed spheres, the H105 hydrofoil, and the Wigley brick. With passive `uTan1Target` tangential slip capping (PR #149), the earlier negative-drag anomaly on H105 is eliminated (`C_D: -0.0229 → +0.0225`, `L/D = 7.44`, passing all strict verification gates; full EFD foil drag calibration remains open).
 - **Formal 3-Grid Solution Verification (`scripts/validate_solution_verification.py`, PR #253, `4/4` MET)**: 3D Taylor–Green Vortex ($Re = 1600$, $t^* = 2.01$) across `16³ → 32³ → 64³` grids with Roache GCI uncertainty bounds ($E_4$):
   - Kinetic energy $E_k(64^3) = 0.1236$ vs. spectral DNS `0.1239` (**`-0.2%`**, target `±2%`, GCI **`±0.409%`**), 3-grid observed convergence order **$\tilde{p} = 2.141$** (`≥ 1.5` MET).
   - Resolved enstrophy $\mathcal{E}(64^3) = 0.5526$ vs. spectral DNS `0.5687` (**`-2.8%`**, target `±5%`, GCI **`±13.19%`**), 3-grid observed convergence order **$\tilde{p} = 1.347$** (`≥ 1.0` MET).

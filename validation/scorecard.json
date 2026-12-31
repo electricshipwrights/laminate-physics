@@ -5834,7 +5834,7 @@
     "status": "ok",
     "wall_s": 38.0
    },
-   "script": "scripts/run_les_tandem_wake.py",
+   "script": "lamx validate run les_tandem",
    "solver": "les",
    "status_lines": {
     "fail": 0,
@@ -5860,7 +5860,7 @@
     "status": "ok",
     "wall_s": 48.3
    },
-   "script": "scripts/validate_lbm_sdf.py",
+   "script": "lamx validate run lbm_sdf",
    "solver": "les",
    "status_lines": {
     "fail": 0,

@@ -422,7 +422,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(out.passed, "vlm_unsteady failed checks: {:#?}", out.checks);
 
     let (_backend, checks, _res) = lam_validate::les_tgv::run_smoke(&ValidateOptions {
-        repo_root: root,
+        repo_root: root.clone(),
         backend: if has_metal { Backend::Metal } else { Backend::Cpu },
         bench_gpu: has_metal,
         json_out: None,
@@ -431,5 +431,29 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(
         checks.iter().all(|c| c.status == "pass"),
         "les_tgv smoke failed checks: {checks:#?}"
+    );
+
+    let (_backend, lbm_checks, _res) = lam_validate::lbm_sdf::run_smoke(&ValidateOptions {
+        repo_root: root.clone(),
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("lbm_sdf smoke run");
+    assert!(
+        lbm_checks.iter().all(|c| c.status == "pass"),
+        "lbm_sdf smoke failed checks: {lbm_checks:#?}"
+    );
+
+    let (_backend, tandem_checks, _res) = lam_validate::les_tandem::run_smoke(&ValidateOptions {
+        repo_root: root,
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("les_tandem smoke run");
+    assert!(
+        tandem_checks.iter().all(|c| c.status == "pass"),
+        "les_tandem smoke failed checks: {tandem_checks:#?}"
     );
 }
