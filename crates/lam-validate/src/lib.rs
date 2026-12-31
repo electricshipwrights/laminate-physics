@@ -81,6 +81,7 @@ lamx validate run roll_hulme --bench-gpu
 lamx validate run hullwave_cad_seakeeping --bench-gpu
 lamx validate run lit_potential --bench-gpu
 lamx validate run lit_pass2 --bench-gpu
+lamx validate run stretched_grid --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1

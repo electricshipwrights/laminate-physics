@@ -23,7 +23,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 use std::time::Instant;
 
-use lam_artifacts::SdfBrickArtifact;
+use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
 use lam_cfd::foil_sdf::{H105SectionSpec, SdfFoil3DSpec, SdfPoseSpec, far_away_hull_brick};
 use lam_cfd::interfoam::{
     GRAV, IfSdfCell, IfSdfSCell, InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver,
@@ -39,7 +39,7 @@ use lam_seakeeping::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json};
+use crate::{CheckLine, ValidateOptions, load_json, max_or_nan};
 
 const G_STD: f64 = 9.80665;
 
@@ -247,6 +247,92 @@ fn sk_cell_floats(sc: &SkSCell) -> [f32; 20] {
     ]
 }
 
+fn min_positive_finite(xs: &[f64], label: &str) -> Result<f64, String> {
+    if xs.is_empty() {
+        return Err(format!("{label}: empty slice"));
+    }
+    let mut best = f64::INFINITY;
+    for (i, &v) in xs.iter().enumerate() {
+        if !v.is_finite() || v <= 0.0 {
+            return Err(format!("{label}: non-positive or non-finite value {v} at index {i}"));
+        }
+        if v < best {
+            best = v;
+        }
+    }
+    Ok(best)
+}
+
+fn require_pos_finite(v: f64, label: &str) -> Result<f64, String> {
+    if !v.is_finite() || v <= 0.0 {
+        return Err(format!("{label} must be finite > 0 (got {v})"));
+    }
+    Ok(v)
+}
+
+/// Builds a small brick-free in-domain two-level sphere `SdfBrickArtifact` centered at
+/// `[0.0, 0.0, -0.04]` (`r = 0.055 m`) with an active fine 8x8x8 narrow-band block so `if0` and
+/// `sk0` parity actively exercise fine-pool trilinear lookup, slot indexing, `chi`, and `open` cuts.
+fn build_parity_sphere_brick() -> SdfBrickArtifact {
+    let center = [0.0_f64, 0.0, -0.04];
+    let radius = 0.055_f64;
+    let phi = |x: f64, y: f64, z: f64| -> f32 {
+        (((x - center[0]).powi(2) + (y - center[1]).powi(2) + (z - center[2]).powi(2)).sqrt()
+            - radius) as f32
+    };
+    let bs = 8usize;
+    let f_origin = [-0.08_f64, -0.08, -0.12];
+    let f_sp = 0.02_f64;
+    let p_side = bs + 2;
+    let mut pool = Vec::with_capacity(p_side * p_side * p_side);
+    for lx in 0..p_side {
+        let x = f_origin[0] + ((lx as isize - 1) as f64) * f_sp;
+        for ly in 0..p_side {
+            let y = f_origin[1] + ((ly as isize - 1) as f64) * f_sp;
+            for lz in 0..p_side {
+                let z = f_origin[2] + ((lz as isize - 1) as f64) * f_sp;
+                pool.push(phi(x, y, z));
+            }
+        }
+    }
+    let c_dims = [6usize, 6, 6];
+    let c_origin = [-0.10_f64, -0.10, -0.14];
+    let c_sp = 0.04_f64;
+    let mut coarse = Vec::with_capacity((c_dims[0] + 2) * (c_dims[1] + 2) * (c_dims[2] + 2));
+    for ix in 0..(c_dims[0] + 2) {
+        let x = c_origin[0] + ((ix as isize - 1) as f64) * c_sp;
+        for iy in 0..(c_dims[1] + 2) {
+            let y = c_origin[1] + ((iy as isize - 1) as f64) * c_sp;
+            for iz in 0..(c_dims[2] + 2) {
+                let z = c_origin[2] + ((iz as isize - 1) as f64) * c_sp;
+                coarse.push(phi(x, y, z));
+            }
+        }
+    }
+    SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [bs, bs, bs],
+            origin: f_origin,
+            spacing: [f_sp; 3],
+            block_size: bs,
+            block_dims: [1, 1, 1],
+            active_blocks: 1,
+            sym_axis: -1,
+            sym_value: 0.0,
+            band: 0.08,
+            coarse: SdfCoarseMeta {
+                dims: c_dims,
+                origin: c_origin,
+                spacing: [c_sp; 3],
+            },
+        },
+        slots: vec![0],
+        pool,
+        coarse,
+    }
+}
+
 fn max_rel_f32_slices(a: &[f32], b: &[f32], label: &str) -> Result<f64, String> {
     if a.len() != b.len() || a.is_empty() {
         return Err(format!("{label}: mismatched slice lengths {} vs {}", a.len(), b.len()));
@@ -257,15 +343,29 @@ fn max_rel_f32_slices(a: &[f32], b: &[f32], label: &str) -> Result<f64, String> 
         if !xa.is_finite() || !xb.is_finite() {
             return Err(format!("{label}: non-finite element at index {i} ({xa}, {xb})"));
         }
-        max_diff = max_diff.max(((xa as f64) - (xb as f64)).abs());
-        max_ref = max_ref.max((xa as f64).abs());
+        max_diff = max_or_nan(max_diff, ((xa as f64) - (xb as f64)).abs());
+        max_ref = max_or_nan(max_ref, (xa as f64).abs());
     }
     Ok(max_diff / max_ref)
 }
 
+fn max_abs_f32_slices(a: &[f32], b: &[f32], label: &str) -> Result<f64, String> {
+    if a.len() != b.len() || a.is_empty() {
+        return Err(format!("{label}: mismatched or empty slice lengths {} vs {}", a.len(), b.len()));
+    }
+    let mut m = 0.0_f64;
+    for (i, (&xa, &xb)) in a.iter().zip(b.iter()).enumerate() {
+        if !xa.is_finite() || !xb.is_finite() {
+            return Err(format!("{label}: non-finite element at index {i} ({xa}, {xb})"));
+        }
+        m = max_or_nan(m, ((xa as f64) - (xb as f64)).abs());
+    }
+    Ok(m)
+}
+
 fn max_abs_if_cells(a: &[IfSdfSCell], b: &[IfSdfSCell], label: &str) -> Result<f64, String> {
-    if a.len() != b.len() {
-        return Err(format!("{label}: len mismatch {} vs {}", a.len(), b.len()));
+    if a.len() != b.len() || a.is_empty() {
+        return Err(format!("{label}: len mismatch or empty {} vs {}", a.len(), b.len()));
     }
     let mut m = 0.0_f64;
     for (i, (ca, cb)) in a.iter().zip(b.iter()).enumerate() {
@@ -275,15 +375,15 @@ fn max_abs_if_cells(a: &[IfSdfSCell], b: &[IfSdfSCell], label: &str) -> Result<f
             if !xa.is_finite() || !xb.is_finite() {
                 return Err(format!("{label}: non-finite cell at {i}"));
             }
-            m = m.max(((xa as f64) - (xb as f64)).abs());
+            m = max_or_nan(m, ((xa as f64) - (xb as f64)).abs());
         }
     }
     Ok(m)
 }
 
 fn max_abs_sk_cells(a: &[SkSCell], b: &[SkSCell], label: &str) -> Result<f64, String> {
-    if a.len() != b.len() {
-        return Err(format!("{label}: len mismatch {} vs {}", a.len(), b.len()));
+    if a.len() != b.len() || a.is_empty() {
+        return Err(format!("{label}: len mismatch or empty {} vs {}", a.len(), b.len()));
     }
     let mut m = 0.0_f64;
     for (i, (ca, cb)) in a.iter().zip(b.iter()).enumerate() {
@@ -293,7 +393,7 @@ fn max_abs_sk_cells(a: &[SkSCell], b: &[SkSCell], label: &str) -> Result<f64, St
             if !xa.is_finite() || !xb.is_finite() {
                 return Err(format!("{label}: non-finite cell at {i}"));
             }
-            m = m.max(((xa as f64) - (xb as f64)).abs());
+            m = max_or_nan(m, ((xa as f64) - (xb as f64)).abs());
         }
     }
     Ok(m)
@@ -537,47 +637,51 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
     };
 
     // Exercise every stretched lam_interfoam kernel (C99 + Metal parity)
+    let parity_sphere_bk = build_parity_sphere_brick();
     {
         let out_c = ifk_c.if2_sdf_stretched_mom_les_predict(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if2_sdf_stretched_mom_les_predict(g_m.as_ref().unwrap(), if_dims, if_cfg)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if2_sdf_stretched_mom_les_predict", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if2_sdf_stretched_mom_les_predict", &out_c, out_m.as_deref())?);
 
         let (sc_c, kc_c) = ifk_c.if2_sdf_stretched_mom_sst_predict(&g_c, &kw_c, if_dims, if_cfg).map_err(|e| e.to_string())?;
         let out_c = sc_c.to_vec();
         let kw_out_c: Vec<f32> = kc_c.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+        if !kw_out_c.iter().all(|v| v.is_finite()) {
+            return Err("if2_sdf_stretched_mom_sst_predict C99 produced non-finite (k, omega)".to_string());
+        }
         if let Some(sm) = if_sol_m.as_ref() {
             let (sc_m, kc_m) = sm.kernels().if2_sdf_stretched_mom_sst_predict(g_m.as_ref().unwrap(), kw_m.as_ref().unwrap(), if_dims, if_cfg).map_err(|e| e.to_string())?;
             let out_m = sc_m.to_vec();
-            max_rel_all = max_rel_all.max(check_if_pair("if2_sdf_stretched_mom_sst_predict", &out_c, Some(&out_m))?);
+            max_rel_all = max_or_nan(max_rel_all, check_if_pair("if2_sdf_stretched_mom_sst_predict", &out_c, Some(&out_m))?);
             let kw_out_m: Vec<f32> = kc_m.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
             let kw_rel = max_rel_f32_slices(&kw_out_c, &kw_out_m, "if2_sdf_stretched_mom_sst_predict_kw")?;
-            max_rel_all = max_rel_all.max(kw_rel);
+            max_rel_all = max_or_nan(max_rel_all, kw_rel);
             if kw_rel >= 1.0e-4 {
                 return Err(format!("if2_sdf_stretched_mom_sst_predict kw mismatch: {kw_rel:.3e}"));
             }
         } else {
-            max_rel_all = max_rel_all.max(check_if_pair("if2_sdf_stretched_mom_sst_predict", &out_c, None)?);
+            max_rel_all = max_or_nan(max_rel_all, check_if_pair("if2_sdf_stretched_mom_sst_predict", &out_c, None)?);
         }
 
         let out_c = ifk_c.if3_sdf_stretched_prgh_rhs_init(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if3_sdf_stretched_prgh_rhs_init(g_m.as_ref().unwrap(), if_dims, if_cfg)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if3_sdf_stretched_prgh_rhs_init", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if3_sdf_stretched_prgh_rhs_init", &out_c, out_m.as_deref())?);
 
         let out_c = ifk_c.if4_sdf_stretched_prgh_mg(&g_c, if_dims, if_cfg, &s1_c, &s2_c, &s3_c, &s4_c).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if4_sdf_stretched_prgh_mg(g_m.as_ref().unwrap(), if_dims, if_cfg, s1_m.as_ref().unwrap(), s2_m.as_ref().unwrap(), s3_m.as_ref().unwrap(), s4_m.as_ref().unwrap())).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if4_sdf_stretched_prgh_mg", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if4_sdf_stretched_prgh_mg", &out_c, out_m.as_deref())?);
 
         let out_c = ifk_c.if4_sdf_stretched_prgh_poisson_pcg(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if4_sdf_stretched_prgh_poisson_pcg(g_m.as_ref().unwrap(), if_dims, if_cfg)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if4_sdf_stretched_prgh_poisson_pcg", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if4_sdf_stretched_prgh_poisson_pcg", &out_c, out_m.as_deref())?);
 
         let out_c = ifk_c.if5_sdf_stretched_vel_correct(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if5_sdf_stretched_vel_correct(g_m.as_ref().unwrap(), if_dims, if_cfg)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if5_sdf_stretched_vel_correct", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if5_sdf_stretched_vel_correct", &out_c, out_m.as_deref())?);
 
         let out_c = ifk_c.if5_sdf_stretched_plic_vof_vel_step(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?.to_vec();
         let out_m = if_sol_m.as_ref().map(|s| s.kernels().if5_sdf_stretched_plic_vof_vel_step(g_m.as_ref().unwrap(), if_dims, if_cfg)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if5_sdf_stretched_plic_vof_vel_step", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if5_sdf_stretched_plic_vof_vel_step", &out_c, out_m.as_deref())?);
 
         let f6_c = ifk_c.if6_sdf_stretched_two_phase_forces(&g_c, if_dims, if_cfg).map_err(|e| e.to_string())?;
         let vc6 = [f6_c._1.re, f6_c._1.im, f6_c._2._1.re, f6_c._2._1.im, f6_c._2._2.re, f6_c._2._2.im];
@@ -588,13 +692,14 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
             let f6_m = sm.kernels().if6_sdf_stretched_two_phase_forces(g_m.as_ref().unwrap(), if_dims, if_cfg).map_err(|e| e.to_string())?;
             let vm6 = [f6_m._1.re, f6_m._1.im, f6_m._2._1.re, f6_m._2._1.im, f6_m._2._2.re, f6_m._2._2.im];
             let rel = max_rel_f32_slices(&vc6, &vm6, "if6_sdf_stretched_two_phase_forces")?;
-            max_rel_all = max_rel_all.max(rel);
+            max_rel_all = max_or_nan(max_rel_all, rel);
             if rel >= 1.0e-4 {
                 return Err(format!("if6_sdf_stretched_two_phase_forces C99/Metal mismatch: {rel:.3e}"));
             }
         }
 
-        // Stretched brick (`if0_sdf_stretched_two_level_geom`) & craft (`if0_sdf_stretched_two_level_craft_geom`) parity
+        // Stretched brick (`if0_sdf_stretched_two_level_geom`, in-domain sphere with active fine block)
+        // & craft (`if0_sdf_stretched_two_level_craft_geom`) parity
         let fh_par = far_away_hull_brick();
         let pose_par = SdfPoseSpec {
             cg: [0.0; 3],
@@ -602,10 +707,10 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
             quat: [1.0, 0.0, 0.0, 0.0],
             demihull_offset: 0.0,
         };
-        let brick_body = InterfoamBodyKind::Brick(fh_par.clone());
+        let brick_body = InterfoamBodyKind::Brick(parity_sphere_bk.clone());
         let b_c = if_sol_c.bake_stretched_sdf_geom(&if_st, &sgrid, 0.0, &brick_body, &pose_par)?.to_vec();
         let b_m = if_sol_m.as_ref().map(|s| s.bake_stretched_sdf_geom(&if_st, &sgrid, 0.0, &brick_body, &pose_par)).transpose()?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if0_sdf_stretched_two_level_geom", &b_c, b_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if0_sdf_stretched_two_level_geom", &b_c, b_m.as_deref())?);
 
         let foil_par = SdfFoil3DSpec {
             section: H105SectionSpec {
@@ -642,7 +747,7 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
         };
         let cr_c = if_sol_c.bake_stretched_sdf_geom(&if_st, &sgrid, 0.0, &craft_body, &pose_par)?.to_vec();
         let cr_m = if_sol_m.as_ref().map(|s| s.bake_stretched_sdf_geom(&if_st, &sgrid, 0.0, &craft_body, &pose_par)).transpose()?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_if_pair("if0_sdf_stretched_two_level_craft_geom", &cr_c, cr_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_if_pair("if0_sdf_stretched_two_level_craft_geom", &cr_c, cr_m.as_deref())?);
     }
 
     // Exercise every stretched lam_seakeeping kernel (`sk0`, `sk2`, `sk3`, `sk4_mg`, `sk4_pcg`, `sk5`, `sk6`)
@@ -723,54 +828,56 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
     };
 
     {
-        // sk0_sdf_stretched_two_level_hull parity via SkStretchedFsiRunner
-        let fh_sk = far_away_hull_brick();
-        let mut r_sk0_c = SkStretchedFsiRunner::new(&rt_c, &fh_sk, dims, 0.0)?;
+        // sk0_sdf_stretched_two_level_hull parity (in-domain sphere brick with active fine block)
+        let mut r_sk0_c = SkStretchedFsiRunner::new(&rt_c, &parity_sphere_bk, dims, 0.0)?;
         let mut g0_c = rt_c.buffer_from_slice(&sk_st).map_err(|e| e.to_string())?;
         r_sk0_c.slice_hull(&mut g0_c, sk_cfg)?;
         let out_c = g0_c.to_vec();
         let out_m = if let Some(rm) = rt_m.as_ref() {
-            let mut r_sk0_m = SkStretchedFsiRunner::new(rm, &fh_sk, dims, 0.0)?;
+            let mut r_sk0_m = SkStretchedFsiRunner::new(rm, &parity_sphere_bk, dims, 0.0)?;
             let mut g0_m = rm.buffer_from_slice(&sk_st).map_err(|e| e.to_string())?;
             r_sk0_m.slice_hull(&mut g0_m, sk_cfg)?;
             Some(g0_m.to_vec())
         } else {
             None
         };
-        max_rel_all = max_rel_all.max(check_sk_pair("sk0_sdf_stretched_two_level_hull", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk0_sdf_stretched_two_level_hull", &out_c, out_m.as_deref())?);
 
         let (sc_c, kc_c) = skk_c.sk2_stretched_mom_sst_hybrid_predict(&sg_c, &skw_c, sk_dims, sk_cfg, sk_sea).map_err(|e| e.to_string())?;
         let out_c = sc_c.to_vec();
         let kw_out_c: Vec<f32> = kc_c.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+        if !kw_out_c.iter().all(|v| v.is_finite()) {
+            return Err("sk2_stretched_mom_sst_hybrid_predict C99 produced non-finite (k, omega)".to_string());
+        }
         if let Some(sm) = skk_m.as_ref() {
             let (sc_m, kc_m) = sm.sk2_stretched_mom_sst_hybrid_predict(sg_m.as_ref().unwrap(), skw_m.as_ref().unwrap(), sk_dims, sk_cfg, sk_sea).map_err(|e| e.to_string())?;
             let out_m = sc_m.to_vec();
-            max_rel_all = max_rel_all.max(check_sk_pair("sk2_stretched_mom_sst_hybrid_predict", &out_c, Some(&out_m))?);
+            max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk2_stretched_mom_sst_hybrid_predict", &out_c, Some(&out_m))?);
             let kw_out_m: Vec<f32> = kc_m.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
             let kw_rel = max_rel_f32_slices(&kw_out_c, &kw_out_m, "sk2_stretched_mom_sst_hybrid_predict_kw")?;
-            max_rel_all = max_rel_all.max(kw_rel);
+            max_rel_all = max_or_nan(max_rel_all, kw_rel);
             if kw_rel >= 1.0e-4 {
                 return Err(format!("sk2_stretched_mom_sst_hybrid_predict kw mismatch: {kw_rel:.3e}"));
             }
         } else {
-            max_rel_all = max_rel_all.max(check_sk_pair("sk2_stretched_mom_sst_hybrid_predict", &out_c, None)?);
+            max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk2_stretched_mom_sst_hybrid_predict", &out_c, None)?);
         }
 
         let out_c = skk_c.sk3_stretched_prgh_rhs_init(&sg_c, sk_dims, sk_cfg, sk_sea).map_err(|e| e.to_string())?.to_vec();
         let out_m = skk_m.as_ref().map(|s| s.sk3_stretched_prgh_rhs_init(sg_m.as_ref().unwrap(), sk_dims, sk_cfg, sk_sea)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_sk_pair("sk3_stretched_prgh_rhs_init", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk3_stretched_prgh_rhs_init", &out_c, out_m.as_deref())?);
 
         let out_c = skk_c.sk4_stretched_prgh_mg(&sg_c, sk_dims, sk_cfg, sk_sea, &s1_c, &s2_c, &s3_c, &s4_c).map_err(|e| e.to_string())?.to_vec();
         let out_m = skk_m.as_ref().map(|s| s.sk4_stretched_prgh_mg(sg_m.as_ref().unwrap(), sk_dims, sk_cfg, sk_sea, s1_m.as_ref().unwrap(), s2_m.as_ref().unwrap(), s3_m.as_ref().unwrap(), s4_m.as_ref().unwrap())).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_sk_pair("sk4_stretched_prgh_mg", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk4_stretched_prgh_mg", &out_c, out_m.as_deref())?);
 
         let out_c = skk_c.sk4_stretched_prgh_poisson_pcg(&sg_c, sk_dims, sk_cfg, sk_sea).map_err(|e| e.to_string())?.to_vec();
         let out_m = skk_m.as_ref().map(|s| s.sk4_stretched_prgh_poisson_pcg(sg_m.as_ref().unwrap(), sk_dims, sk_cfg, sk_sea)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_sk_pair("sk4_stretched_prgh_poisson_pcg", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk4_stretched_prgh_poisson_pcg", &out_c, out_m.as_deref())?);
 
         let out_c = skk_c.sk5_stretched_vof_vel_step(&sg_c, sk_dims, sk_cfg, sk_sea).map_err(|e| e.to_string())?.to_vec();
         let out_m = skk_m.as_ref().map(|s| s.sk5_stretched_vof_vel_step(sg_m.as_ref().unwrap(), sk_dims, sk_cfg, sk_sea)).transpose().map_err(|e| e.to_string())?.map(|b| b.to_vec());
-        max_rel_all = max_rel_all.max(check_sk_pair("sk5_stretched_vof_vel_step", &out_c, out_m.as_deref())?);
+        max_rel_all = max_or_nan(max_rel_all, check_sk_pair("sk5_stretched_vof_vel_step", &out_c, out_m.as_deref())?);
 
         let w6_c = skk_c.sk6_stretched_forces_moments_hybrid(&sg_c, sk_dims, sk_cfg).map_err(|e| e.to_string())?;
         let vw_c = [w6_c._1.re, w6_c._1.im, w6_c._2._1.x, w6_c._2._1.y, w6_c._2._1.z, w6_c._2._2.x, w6_c._2._2.y, w6_c._2._2.z];
@@ -781,7 +888,7 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
             let w6_m = sm.sk6_stretched_forces_moments_hybrid(sg_m.as_ref().unwrap(), sk_dims, sk_cfg).map_err(|e| e.to_string())?;
             let vw_m = [w6_m._1.re, w6_m._1.im, w6_m._2._1.x, w6_m._2._1.y, w6_m._2._1.z, w6_m._2._2.x, w6_m._2._2.y, w6_m._2._2.z];
             let rel = max_rel_f32_slices(&vw_c, &vw_m, "sk6_stretched_forces_moments_hybrid")?;
-            max_rel_all = max_rel_all.max(rel);
+            max_rel_all = max_or_nan(max_rel_all, rel);
             if rel >= 1.0e-4 {
                 return Err(format!("sk6_stretched_forces_moments_hybrid C99/Metal mismatch: {rel:.3e}"));
             }
@@ -845,6 +952,9 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
         10,
     )?;
     let if_cdiff = max_abs_if_cells(&g10b.to_vec(), &g20.to_vec(), "IF-Stretched-SST")?;
+    let if_kw_a: Vec<f32> = kw10b.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+    let if_kw_b: Vec<f32> = kw20.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+    let if_kw_cdiff = max_abs_f32_slices(&if_kw_a, &if_kw_b, "IF-Stretched-SST-kw")?;
 
     let fh_chk = far_away_hull_brick();
     let mut sk_runner = SkStretchedFsiRunner::new(rt_chk, &fh_chk, dims, 0.0)?;
@@ -861,10 +971,15 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
     let mut skw10b = rt_chk.buffer_from_slice(&skw10_host).map_err(|e| e.to_string())?;
     sk_runner.step_fluid_n(&mut sk10b, &mut skw10b, sk_cfg, sk_sea, 10)?;
     let sk_cdiff = max_abs_sk_cells(&sk10b.to_vec(), &sk20.to_vec(), "SK-Stretched-SST")?;
+    let sk_kw_a: Vec<f32> = skw10b.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+    let sk_kw_b: Vec<f32> = skw20.to_vec().into_iter().flat_map(|c| [c.re, c.im]).collect();
+    let sk_kw_cdiff = max_abs_f32_slices(&sk_kw_a, &sk_kw_b, "SK-Stretched-SST-kw")?;
 
+    let if_chk_max = max_or_nan(if_cdiff, if_kw_cdiff);
+    let sk_chk_max = max_or_nan(sk_cdiff, sk_kw_cdiff);
     checks.push(CheckLine::check(
-        if_cdiff <= 1.0e-6 && sk_cdiff <= 1.0e-6,
-        format!("SST (k,omega) 10+10==20 checkpoint continuity: IF={if_cdiff:.3e}, SK={sk_cdiff:.3e} (<=1e-6)"),
+        if_chk_max.is_finite() && if_chk_max <= 1.0e-6 && sk_chk_max.is_finite() && sk_chk_max <= 1.0e-6,
+        format!("SST (k,omega) 10+10==20 checkpoint continuity: IF={if_chk_max:.3e}, SK={sk_chk_max:.3e} (<=1e-6)"),
     ));
 
     // Stretched oblique-sphere Newton's-3rd-law wall-shear check (`if2_sdf_stretched_mom_sst_predict` vs `if6`)
@@ -919,6 +1034,7 @@ fn run_suite_parity(use_metal: bool) -> Result<Vec<CheckLine>, String> {
         .if2_sdf_stretched_mom_sst_predict(&g_n3, &kw0_n3, if_dims, cfg_n3)
         .map_err(|e| e.to_string())?;
     let out_n3 = out_n3_buf.to_vec();
+    check_if_cells_finite(&out_n3, "newton3_sst")?;
     let mut fx_sink = 0.0_f64;
     for ix in 2..(nx - 2) {
         for iy in 2..(ny - 2) {
@@ -990,6 +1106,7 @@ fn run_suite_hydrostatic(
     drop(baked);
     let st0_host = st0_buf.to_vec();
     let d0 = ifoam.read_stretched_forces(&st0_buf, if_dims, if_cfg)?;
+    let vol0_if = require_pos_finite(d0.water_vol_m3, "IF rest initial water_vol")?;
     let mut mg = MgScratch::alloc_with_sst(rt, dims, true)?;
 
     // Build sloshing initial condition (amplitude 0.04 m cosine mode)
@@ -1010,6 +1127,7 @@ fn run_suite_hydrostatic(
             }
         }
     }
+    let vol0_sl = require_pos_finite(vol0_sl, "IF slosh initial water_vol")?;
 
     for (tag, turb) in [
         ("IF LES+PLIC", InterfoamTurbulence::Les),
@@ -1035,7 +1153,7 @@ fn run_suite_hydrostatic(
         let st1_host = g_rest.to_vec();
         check_if_cells_finite(&st1_host, &format!("{tag} rest"))?;
         let d1 = ifoam.read_stretched_forces(&g_rest, if_dims, if_cfg)?;
-        let dvol = (d1.water_vol_m3 - d0.water_vol_m3) / d0.water_vol_m3.max(1.0e-12) * 100.0;
+        let dvol = (d1.water_vol_m3 - vol0_if) / vol0_if * 100.0;
         let berr = (d1.fz_n - exact_buoy) / exact_buoy * 100.0;
         let rest_ok = d1.fx_n.is_finite()
             && d1.fx_n.abs() < 1.0e-3
@@ -1086,7 +1204,7 @@ fn run_suite_hydrostatic(
                 }
             }
         }
-        let dvol_sl = (vol1_sl - vol0_sl) / vol0_sl.max(1.0e-12) * 100.0;
+        let dvol_sl = (vol1_sl - vol0_sl) / vol0_sl * 100.0;
         checks.push(CheckLine::check(
             dvol_sl.is_finite() && dvol_sl.abs() <= 0.2,
             format!("{tag} Slosh 100: dVol={dvol_sl:+.5}% (<=0.2%)"),
@@ -1142,6 +1260,7 @@ fn run_suite_hydrostatic(
     let mut sk_grid = rt.buffer_from_slice(&sk_base).map_err(|e| e.to_string())?;
     sk_runner.slice_hull(&mut sk_grid, sk_cfg)?;
     let fm0 = sk_runner.eval_forces(&sk_grid, sk_cfg)?;
+    let vol0_sk = require_pos_finite(fm0._1.re as f64, "SK rest initial water_vol")?;
     let mut sk_kw = rt.alloc_zeroed::<sk::Complex>(n_cells).map_err(|e| e.to_string())?;
     sk_runner.step_fluid_n(&mut sk_grid, &mut sk_kw, sk_cfg, SkSea::default(), 100)?;
     let sk_host = sk_grid.to_vec();
@@ -1149,7 +1268,7 @@ fn run_suite_hydrostatic(
     let fm1 = sk_runner.eval_forces(&sk_grid, sk_cfg)?;
     let fx_sk = fm1._2._1.x as f64;
     let fz_sk = fm1._2._1.z as f64;
-    let dvol_sk = ((fm1._1.re as f64) - (fm0._1.re as f64)) / (fm0._1.re as f64).max(1.0e-12) * 100.0;
+    let dvol_sk = ((fm1._1.re as f64) - vol0_sk) / vol0_sk * 100.0;
     let berr_sk = (fz_sk - exact_buoy) / exact_buoy * 100.0;
     let sk_ok = fx_sk.is_finite()
         && fx_sk.abs() < 1.0e-3
@@ -1183,8 +1302,8 @@ fn run_suite_suboff(
     let t0 = Instant::now();
     let sub = load_json(&opts.repo_root, "validation/literature/darpa_suboff.json")?;
     let bp = &sub["bare_hull_particulars"];
-    let l_sub = bp["L_total_m"].as_f64().ok_or("missing suboff L_total_m")?;
-    let v_ref = bp["volume_m3"].as_f64().ok_or("missing suboff volume_m3")?;
+    let l_sub = require_pos_finite(bp["L_total_m"].as_f64().ok_or("missing suboff L_total_m")?, "suboff L_total_m")?;
+    let v_ref = require_pos_finite(bp["volume_m3"].as_f64().ok_or("missing suboff volume_m3")?, "suboff volume_m3")?;
     let efd_pts = sub["table14_dtmb_tow_tank_resistance"]["AFF1_bare_hull"]["points"]
         .as_array()
         .ok_or("missing suboff table14 points")?;
@@ -1196,9 +1315,9 @@ fn run_suite_suboff(
     let sgrid = build_suboff_stretched_grid(l_sub)?;
     let dims = sgrid.dims();
     let n_cells = dims[0] * dims[1] * dims[2];
-    let wx_min = sgrid.wx.iter().copied().fold(f64::INFINITY, f64::min);
-    let wy_min = sgrid.wy.iter().copied().fold(f64::INFINITY, f64::min);
-    let wz_min = sgrid.wz.iter().copied().fold(f64::INFINITY, f64::min);
+    let wx_min = min_positive_finite(&sgrid.wx, "suboff wx")?;
+    let wy_min = min_positive_finite(&sgrid.wy, "suboff wy")?;
+    let wz_min = min_positive_finite(&sgrid.wz, "suboff wz")?;
     let dx_ref = (wx_min * wy_min * wz_min).cbrt();
     let sp_n = 5usize;
     let if_dims = pack_if_dims(dims);
@@ -1229,8 +1348,8 @@ fn run_suite_suboff(
     let mut all_ok = rest_ok;
     for pt in selected {
         let speed_kn = pt["speed_kn"].as_f64().ok_or("missing suboff speed_kn")?;
-        let u = pt["U_m_s"].as_f64().ok_or("missing suboff U_m_s")?;
-        let r_efd = pt["R_N"].as_f64().ok_or("missing suboff R_N")?;
+        let u = require_pos_finite(pt["U_m_s"].as_f64().ok_or("missing suboff U_m_s")?, "suboff U_m_s")?;
+        let r_efd = require_pos_finite(pt["R_N"].as_f64().ok_or("missing suboff R_N")?, "suboff R_N")?;
         let dt = 0.30 * wx_min.min(wy_min) / u;
         let cfg = pack_if_cfg(dt, dx_ref, u, 0.0, 0.78, 0.58);
         let base_u = build_stretched_if_base(&sgrid, 100.0, u, true, sp_n);
@@ -1324,9 +1443,9 @@ fn run_suite_series62(opts: &ValidateOptions, rt: &Runtime) -> Result<(CheckLine
     let t0 = Instant::now();
     let s62 = load_json(&opts.repo_root, "validation/literature/dtmb_series62_4667.json")?;
     let p = &s62["model_4667_1_particulars"]["scaled_newcastle_model"];
-    let lp = p["Lp_m"].as_f64().ok_or("missing s62 Lp_m")?;
-    let bp = p["Bpx_m"].as_f64().ok_or("missing s62 Bpx_m")?;
-    let mass = p["displacement_kg"].as_f64().ok_or("missing s62 displacement_kg")?;
+    let lp = require_pos_finite(p["Lp_m"].as_f64().ok_or("missing s62 Lp_m")?, "s62 Lp_m")?;
+    let bp = require_pos_finite(p["Bpx_m"].as_f64().ok_or("missing s62 Bpx_m")?, "s62 Bpx_m")?;
+    let mass = require_pos_finite(p["displacement_kg"].as_f64().ok_or("missing s62 displacement_kg")?, "s62 displacement_kg")?;
     let w = mass * G_STD;
     let lcg_from_bow = lp - p["LCG_fwd_transom_m"].as_f64().ok_or("missing s62 LCG")?;
     let vcg_s62 = p["VCG_above_keel_m"].as_f64().ok_or("missing s62 VCG")? - 0.04495;
@@ -1338,6 +1457,7 @@ fn run_suite_series62(opts: &ValidateOptions, rt: &Runtime) -> Result<(CheckLine
         .ok_or("missing s62 newcastle table")?;
 
     let (sgrid, water_depth) = build_series62_stretched_grid()?;
+    let water_depth = require_pos_finite(water_depth, "s62 water_depth")?;
     let dims = sgrid.dims();
     let [nx, ny, nz] = dims;
     let n_cells = nx * ny * nz;
@@ -1442,7 +1562,7 @@ fn run_suite_series62(opts: &ValidateOptions, rt: &Runtime) -> Result<(CheckLine
         if !target_fns.iter().any(|&t| (fn_r2 - t).abs() < 1.0e-6) {
             continue;
         }
-        let u = row["V_m_s"].as_f64().ok_or("missing s62 V_m_s")?;
+        let u = require_pos_finite(row["V_m_s"].as_f64().ok_or("missing s62 V_m_s")?, "s62 V_m_s")?;
         let fnh = u / (G_STD * water_depth).sqrt();
         if !fnh.is_finite() || fnh >= 0.50 {
             return Err(format!("Expected deep water Fnh < 0.50, got {fnh:.3} at U={u:.2}"));
@@ -1490,11 +1610,14 @@ fn run_suite_series62(opts: &ValidateOptions, rt: &Runtime) -> Result<(CheckLine
         let heave_mm = tail.iter().map(|r| r.heave_m).sum::<f64>() * inv_n * 1.0e3;
         let trim_deg = tail.iter().map(|r| r.pitch_deg).sum::<f64>() * inv_n;
         let r_over_w = fx_m / w;
-        let cb_ref = cb_arr
-            .iter()
-            .find(|r| r["Fn_nabla"].as_f64().is_some_and(|f| ((f * 100.0).round() / 100.0 - fn_r2).abs() < 1.0e-6))
-            .and_then(|r| r["interp_4667_1"].as_f64())
-            .ok_or_else(|| format!("missing CB1963 interp_4667_1 for Fn_nabla={fn_r2:.2}"))?;
+        let cb_ref = require_pos_finite(
+            cb_arr
+                .iter()
+                .find(|r| r["Fn_nabla"].as_f64().is_some_and(|f| ((f * 100.0).round() / 100.0 - fn_r2).abs() < 1.0e-6))
+                .and_then(|r| r["interp_4667_1"].as_f64())
+                .ok_or_else(|| format!("missing CB1963 interp_4667_1 for Fn_nabla={fn_r2:.2}"))?,
+            "s62 CB1963 interp_4667_1",
+        )?;
         let cb_err = (r_over_w - cb_ref) / cb_ref;
         if ![fx_m, r_over_w, cb_err, trim_deg, heave_mm].into_iter().all(f64::is_finite) {
             all_ok = false;
@@ -1571,22 +1694,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         Map::new()
     };
 
-    let backend = if opts.bench_gpu {
+    let requested_backend = if opts.bench_gpu {
         Backend::Metal
     } else {
         opts.backend
     };
-    let use_metal = matches!(backend, Backend::Metal);
+    let rt = Runtime::new(requested_backend).map_err(|e| e.to_string())?;
+    let backend_name = rt.backend().to_string();
+    let use_metal = backend_name == "metal";
     let mut checks = Vec::new();
-    let mut backend_name = if use_metal { "metal" } else { "cpu" }.to_string();
 
     if run_par {
         checks.extend(run_suite_parity(use_metal)?);
     }
 
     if run_hyd || run_sub || run_s62 {
-        let rt = Runtime::new(backend).map_err(|e| e.to_string())?;
-        backend_name = rt.backend().to_string();
         if run_hyd || run_sub {
             let ifoam = InterfoamSolver::new(&rt)?;
             if run_hyd {
@@ -1615,7 +1737,8 @@ mod tests {
     #[test]
     fn selection_grid_and_partial_json_helpers() {
         assert_eq!(parse_only_str("").unwrap(), (true, true, true, true));
-        assert_eq!(parse_only_str("parity,suboff").unwrap(), (true, false, true, false));
+        assert_eq!(parse_only_str(" ALL ").unwrap(), (true, true, true, true));
+        assert_eq!(parse_only_str(" Parity , Suboff ").unwrap(), (true, false, true, false));
         assert!(parse_only_str("parity,").is_err());
         assert!(parse_only_str("bogus").is_err());
 
@@ -1625,9 +1748,45 @@ mod tests {
         assert_eq!(s62_g.dims(), [144, 32, 44]);
         assert!(h > 5.8 && h < 6.3, "unexpected water_depth {h}");
 
+        assert!(min_positive_finite(&[], "empty").is_err());
+        assert!(min_positive_finite(&[0.5, 0.0], "zero").is_err());
+        assert!(min_positive_finite(&[0.5, f64::NAN], "nan").is_err());
+        assert_eq!(min_positive_finite(&[0.5, 0.2, 0.8], "ok").unwrap(), 0.2);
+
+        assert!(max_rel_f32_slices(&[], &[], "empty").is_err());
         assert!(max_rel_f32_slices(&[1.0, f32::NAN], &[1.0, 1.0], "nan").is_err());
+        assert!(max_rel_f32_slices(&[1.0, f32::INFINITY], &[1.0, 1.0], "inf").is_err());
         assert!(max_rel_f32_slices(&[1.0], &[1.0, 2.0], "len").is_err());
         assert!((max_rel_f32_slices(&[2.0, 4.0], &[2.0, 4.0004], "ok").unwrap() - 1.0e-4).abs() < 1.0e-6);
+
+        assert!(max_abs_f32_slices(&[], &[], "empty").is_err());
+        assert!(max_abs_f32_slices(&[1.0, f32::NAN], &[1.0, 1.0], "nan").is_err());
+        assert!(max_abs_if_cells(&[], &[], "empty_if").is_err());
+        assert!(max_abs_sk_cells(&[], &[], "empty_sk").is_err());
+
+        // Verify build_stretched_if_base top-corner BC precedence & NaN cell detection
+        let ugrid = StretchedGrid3D::uniform([6, 4, 4], [0.0, 0.0, -0.2], 0.1);
+        let mut cells_open = build_stretched_if_base(&ugrid, 0.0, 1.5, false, 2);
+        let top_corner = &cells_open[(2 * 4 + 0) * 4 + 3];
+        assert_eq!(top_corner._1._1._1._2.im, -2.0_f32);
+        assert!((top_corner._1._2._1.x - 1.5_f32).abs() < 1e-6);
+        let cells_rigid = build_stretched_if_base(&ugrid, 100.0, 1.5, true, 0);
+        assert_eq!(cells_rigid[(2 * 4 + 0) * 4 + 3]._1._1._1._2.im, -1.0_f32);
+        assert!(check_if_cells_finite(&cells_open, "ok_if").is_ok());
+        cells_open[0]._1._2._1.x = f32::NAN;
+        assert!(check_if_cells_finite(&cells_open, "nan_if").is_err());
+        assert!(max_abs_if_cells(&cells_open, &cells_rigid, "nan_if").is_err());
+
+        let mut sk_cells = vec![make_sk_scell(0.5, 1e-5, 0.0, [0.0; 3], [0.0; 3], [0.1; 3])];
+        assert!(check_sk_cells_finite(&sk_cells, "ok_sk").is_ok());
+        sk_cells[0]._1._2._2._1.z = f32::NAN;
+        assert!(check_sk_cells_finite(&sk_cells, "nan_sk").is_err());
+
+        // Parity sphere brick has active narrow-band block in domain
+        let sp = build_parity_sphere_brick();
+        assert_eq!(sp.meta.active_blocks, 1);
+        assert_eq!(sp.slots, vec![0]);
+        assert!(sp.sample_phi([0.0, 0.0, -0.04]) < -0.04);
 
         let tmp = std::env::temp_dir().join(format!(
             "lam_stretched_grid_test_{}_{}.json",
