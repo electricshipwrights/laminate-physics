@@ -6,6 +6,7 @@
 
 pub mod coupled_forward;
 pub mod foil_vlm;
+mod forward_common;
 pub mod grid;
 pub mod propeller;
 pub mod seakeeping_td;

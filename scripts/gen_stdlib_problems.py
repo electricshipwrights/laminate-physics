@@ -1016,10 +1016,11 @@ def main():
         any_t = 1.0 if sum(act_t) > 0.5 else 0.0
         inv_m = any_t / (mass if any_t > 0.5 else 1.0)
         om = max(omega_moor, 0.0)
+        om_rot = om if act_r[2] > 0.5 else 0.0
         k_xy = 1.25 * mass * om * om
         c_xy = 2.0 * 0.42 * 1.25 * mass * om
-        k_psi = 1.25 * ib[2] * om * om
-        c_psi = 2.0 * 0.42 * 1.25 * ib[2] * om
+        k_psi = 1.25 * ib[2] * om_rot * om_rot
+        c_psi = 2.0 * 0.42 * 1.25 * ib[2] * om_rot
         _, _, yaw_cur = _q_euler_zyx(quat)
         f_net = (
             force_w[0] - f_tare[0] - k_xy * (cg[0] - cg_ref[0]) - c_xy * vel[0],
@@ -1160,7 +1161,23 @@ def main():
             0.01,
             3,
         ),
+        # Case 5: Yaw-locked heave+roll+pitch (dofMask = 28) with nonzero omegaMoor and huge I_zz -> zero yaw-mooring leakage into roll/pitch
+        (
+            ((0.0, 0.0, 0.02), _q_norm((0.975, 0.14, -0.09, 0.15)), (0.0, 0.0, 0.05), (0.20, -0.15, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0),
+            (12.0, (1.5, 4.0, 50.0), 9.81, 1.0, 1.5, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 28),
+            (0.0, 0.0, 117.72),
+            (0.8, -1.2, 0.0),
+            (0.0, 0.0, 20.0),
+            (4.0, 6.0, 0.0),
+            0.01,
+            4,
+        ),
     ]
+    # Assert zero yaw-mooring leakage when yaw bit (32) is locked in Case 5:
+    st5_moor = _run_std19(*std19_cases[4])
+    cfg5_nomoor = std19_cases[4][1][:4] + (0.0,) + std19_cases[4][1][5:]
+    st5_nomoor = _run_std19(std19_cases[4][0], cfg5_nomoor, *std19_cases[4][2:])
+    assert st5_moor == st5_nomoor, f"Yaw mooring leaked into locked-yaw roll/pitch: {st5_moor} vs {st5_nomoor}"
     std19_tests = []
     for idx19, (st0_i, cfg_i, fw_i, mw_i, kp_i, kr_i, dt_i, n_i) in enumerate(std19_cases):
         st_out = _run_std19(st0_i, cfg_i, fw_i, mw_i, kp_i, kr_i, dt_i, n_i)

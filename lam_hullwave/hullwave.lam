@@ -1,7 +1,5 @@
 // 3D sigma-transformed potential-flow Laplace solver helpers (.lam half of `hydro.hullwave`).
-// Supports two SDF-brick wall treatments:
-//   1. Conservative GCL-exact geometric cut-cells (strictly SPD, solved with PCG + 5-level Trilinear GMG)
-//   2. Fixed-size ghost rows (15-pt sigma-Laplacian + fixed-K ghost gather, solved with BiCGSTAB + Staircase GMG + band smoothing)
+// Conservative GCL-exact geometric cut-cells (strictly SPD, solved with PCG + 5-level Trilinear GMG).
 package hydro.hullwave
 
 import stdlib.core.*
