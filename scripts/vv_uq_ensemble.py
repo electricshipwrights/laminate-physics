@@ -685,7 +685,7 @@ def run_benchmark_jbc_self_prop(
 
 
 def _build_journee_wigley_iv_stations(L: float, B: float, T: float, a2: float, alpha: float, n_sta: int = 100) -> list[StripStationC]:
-    _trapz = getattr(np, "trapezoid", np.trapz)
+    _trapz = getattr(np, "trapezoid", None) or np.trapz
     dx = L / n_sta
     z_q = np.linspace(0.0, 1.0, 65)
     stations: list[StripStationC] = []
