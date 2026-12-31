@@ -82,6 +82,28 @@ fn parse_grad_output(output: &str) -> (bool, BTreeSet<String>, BTreeMap<String, 
     (saw_section, passed, skipped)
 }
 
+fn pump_stream<R: std::io::Read>(pipe: R, io_lock: &Mutex<()>, collected: &Mutex<String>) {
+    let mut reader = BufReader::new(pipe);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&raw);
+                {
+                    let _g = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = std::io::stdout().write_all(line.as_bytes());
+                    let _ = std::io::stdout().flush();
+                }
+                let mut buf = collected.lock().unwrap_or_else(|e| e.into_inner());
+                buf.push_str(&line);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 fn run_streaming(cmd: &[String]) -> Result<(i32, String), String> {
     let mut child = Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -96,32 +118,8 @@ fn run_streaming(cmd: &[String]) -> Result<(i32, String), String> {
     let io_lock = Mutex::new(());
 
     std::thread::scope(|s| {
-        let h_out = s.spawn(|| {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                {
-                    let _g = io_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = writeln!(std::io::stdout(), "{line}");
-                    let _ = std::io::stdout().flush();
-                }
-                let mut buf = collected.lock().unwrap_or_else(|e| e.into_inner());
-                buf.push_str(&line);
-                buf.push('\n');
-            }
-        });
-        let h_err = s.spawn(|| {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                {
-                    let _g = io_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = writeln!(std::io::stdout(), "{line}");
-                    let _ = std::io::stdout().flush();
-                }
-                let mut buf = collected.lock().unwrap_or_else(|e| e.into_inner());
-                buf.push_str(&line);
-                buf.push('\n');
-            }
-        });
+        let h_out = s.spawn(|| pump_stream(stdout, &io_lock, &collected));
+        let h_err = s.spawn(|| pump_stream(stderr, &io_lock, &collected));
         let _ = h_out.join();
         let _ = h_err.join();
     });
@@ -347,7 +345,7 @@ fn run() -> Result<i32, String> {
 fn main() -> ExitCode {
     match run() {
         Ok(0) => ExitCode::SUCCESS,
-        Ok(code) => ExitCode::from(code as u8),
+        Ok(code) => ExitCode::from(((code & 0xFF) as u8).max(1)),
         Err(e) => {
             eprintln!("lam_test_runner error: {e}");
             ExitCode::FAILURE

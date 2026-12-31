@@ -73,6 +73,7 @@ rust_binary(
     srcs = ["src/bin/pack_trace.rs"],
     edition = "2024",
     deps = [
+        ":lam_devtools",
         "@crates//:serde_json",
     ],
 )
@@ -117,13 +118,17 @@ rust_test(
     size = "small",
     srcs = ["tests/devtools_tests.rs"],
     data = [
+        ":install_lamx",
         ":lam_rust_archive",
+        ":lam_test_runner",
         ":pack_dist",
         ":pack_trace",
     ],
     edition = "2024",
     env = {
+        "INSTALL_LAMX_BIN": "$(rootpath :install_lamx)",
         "LAM_RUST_ARCHIVE_BIN": "$(rootpath :lam_rust_archive)",
+        "LAM_TEST_RUNNER_BIN": "$(rootpath :lam_test_runner)",
         "PACK_DIST_BIN": "$(rootpath :pack_dist)",
         "PACK_TRACE_BIN": "$(rootpath :pack_trace)",
     },

@@ -264,7 +264,31 @@ enum PyTok {
     RBrace,
     Comma,
     Eq,
+    Dot,
     Other,
+}
+
+fn is_py_str_prefix_char(c: u8) -> bool {
+    matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b'u' | b'U')
+}
+
+fn py_string_prefix_len(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    let n = b.len();
+    if i < n && (b[i] == b'"' || b[i] == b'\'') {
+        return Some((0, false));
+    }
+    if i + 1 < n && is_py_str_prefix_char(b[i]) && (b[i + 1] == b'"' || b[i + 1] == b'\'') {
+        return Some((1, b[i] == b'r' || b[i] == b'R'));
+    }
+    if i + 2 < n
+        && is_py_str_prefix_char(b[i])
+        && is_py_str_prefix_char(b[i + 1])
+        && (b[i + 2] == b'"' || b[i + 2] == b'\'')
+    {
+        let raw = matches!(b[i], b'r' | b'R') || matches!(b[i + 1], b'r' | b'R');
+        return Some((2, raw));
+    }
+    None
 }
 
 fn tokenize_starlark(src: &str) -> Vec<PyTok> {
@@ -280,16 +304,8 @@ fn tokenize_starlark(src: &str) -> Vec<PyTok> {
             while i < n && b[i] != b'\n' {
                 i += 1;
             }
-        } else if c == b'"' || c == b'\'' {
-            let (s, next) = read_py_string(src, i, false);
-            toks.push(PyTok::Str(s));
-            i = next;
-        } else if (c == b'r' || c == b'R' || c == b'b' || c == b'B' || c == b'f' || c == b'F')
-            && i + 1 < n
-            && (b[i + 1] == b'"' || b[i + 1] == b'\'')
-        {
-            let raw = c == b'r' || c == b'R';
-            let (s, next) = read_py_string(src, i + 1, raw);
+        } else if let Some((plen, raw)) = py_string_prefix_len(b, i) {
+            let (s, next) = read_py_string(src, i + plen, raw);
             toks.push(PyTok::Str(s));
             i = next;
         } else if is_ident_start(c) {
@@ -308,6 +324,7 @@ fn tokenize_starlark(src: &str) -> Vec<PyTok> {
                 b'{' => toks.push(PyTok::LBrace),
                 b'}' => toks.push(PyTok::RBrace),
                 b',' => toks.push(PyTok::Comma),
+                b'.' => toks.push(PyTok::Dot),
                 b'=' => {
                     if i + 1 < n && b[i + 1] == b'=' {
                         toks.push(PyTok::Other);
@@ -332,6 +349,28 @@ fn read_py_string(src: &str, start: usize, raw: bool) -> (String, usize) {
     let mut i = if triple { start + 3 } else { start + 1 };
     let mut out = String::new();
     while i < n {
+        if b[i] == b'\\' && i + 1 < n {
+            let next_ch = src[i + 1..].chars().next().unwrap();
+            if raw {
+                out.push('\\');
+                out.push(next_ch);
+            } else {
+                match next_ch {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '\\' => out.push('\\'),
+                    '\'' => out.push('\''),
+                    '"' => out.push('"'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            }
+            i += 1 + next_ch.len_utf8();
+            continue;
+        }
         if triple {
             if i + 2 < n && b[i] == quote && b[i + 1] == quote && b[i + 2] == quote {
                 return (out, i + 3);
@@ -339,26 +378,9 @@ fn read_py_string(src: &str, start: usize, raw: bool) -> (String, usize) {
         } else if b[i] == quote {
             return (out, i + 1);
         }
-        if !raw && b[i] == b'\\' && i + 1 < n {
-            let esc = b[i + 1];
-            match esc {
-                b'n' => out.push('\n'),
-                b't' => out.push('\t'),
-                b'r' => out.push('\r'),
-                b'\\' => out.push('\\'),
-                b'\'' => out.push('\''),
-                b'"' => out.push('"'),
-                _ => {
-                    out.push('\\');
-                    out.push(esc as char);
-                }
-            }
-            i += 2;
-        } else {
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     (out, n)
 }
@@ -481,9 +503,13 @@ pub fn parse_calls(src: &str, func_names: &[&str], top_level_only: bool) -> Vec<
     let mut depth = 0usize;
     let mut i = 0;
     while i < n {
+        let is_attr_or_def = i > 0
+            && (matches!(&toks[i - 1], PyTok::Dot)
+                || matches!(&toks[i - 1], PyTok::Ident(kw) if kw == "def" || kw == "class"));
         match &toks[i] {
             PyTok::Ident(name)
-                if (!top_level_only || depth == 0)
+                if !is_attr_or_def
+                    && (!top_level_only || depth == 0)
                     && i + 1 < n
                     && toks[i + 1] == PyTok::LParen
                     && func_names.contains(&name.as_str()) =>

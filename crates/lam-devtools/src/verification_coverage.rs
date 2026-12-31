@@ -505,9 +505,9 @@ fn load_scorecard_suites(root: &Path) -> Result<Vec<SuiteMeta>, String> {
                 Some("VV_CODE" | "code_verification") => "code_verification",
                 Some("VV_SOLUTION" | "solution_verification") => "solution_verification",
                 Some("VV_VALIDATION" | "empirical_validation") => "empirical_validation",
-                _ => "empirical_validation",
+                _ => "code_verification",
             },
-            None => "empirical_validation",
+            None => "code_verification",
         };
         out.push(SuiteMeta {
             id: id.to_string(),
@@ -669,7 +669,7 @@ pub fn audit_verification_coverage_with_pipelines(
         .keys()
         .filter(|rel| {
             let base = rel.rsplit('/').next().unwrap_or(rel);
-            base.starts_with("test_") && base != "test_verification_coverage.py"
+            base.starts_with("test_")
         })
         .cloned()
         .collect();
@@ -677,10 +677,8 @@ pub fn audit_verification_coverage_with_pipelines(
         .iter()
         .filter(|(rel, idx)| {
             let base = rel.rsplit('/').next().unwrap_or(rel);
-            let is_runner = (base.starts_with("validate_")
-                || base.starts_with("run_")
-                || base.starts_with("test_"))
-                && base != "test_verification_coverage.py";
+            let is_runner =
+                base.starts_with("validate_") || base.starts_with("run_") || base.starts_with("test_");
             is_runner
                 && ((idx.raw_lower.contains("metal")
                     && (idx.raw_lower.contains("backend") || idx.raw_lower.contains("parity")))
@@ -1064,11 +1062,8 @@ pub fn audit_verification_coverage_with_pipelines(
         {
             Err(e) => failures.push(format!("Failed to parse `{specs_rel}`: {e}")),
             Ok(specs) => {
-                let Some(obj) = specs.as_object() else {
-                    failures.push(format!("`{specs_rel}` root must be a JSON object"));
-                    return (json!({}), failures);
-                };
-                if obj.get("schema").and_then(|v| v.as_i64()) != Some(1) {
+                if let Some(obj) = specs.as_object() {
+                    if obj.get("schema").and_then(|v| v.as_i64()) != Some(1) {
                     failures.push(format!("`{specs_rel}` must have `schema == 1`"));
                 }
                 match obj.get("spec_version").and_then(|v| v.as_str()) {
@@ -1211,6 +1206,9 @@ pub fn audit_verification_coverage_with_pipelines(
                         }
                     }
                 }
+                } else {
+                    failures.push(format!("`{specs_rel}` root must be a JSON object"));
+                }
             }
         }
     }
@@ -1320,4 +1318,80 @@ pub fn print_report(report: &Value) {
         s["strong_sense_specs"],
         report["specs"]["spec_version"].as_str().unwrap_or("?")
     );
+
+    println!("\n--- Per-Corpus Summary ---");
+    println!(
+        "{:<44} {:>7} {:>6} {:>6} {:>7} {:>6} {:>6}",
+        "Corpus", "Kernels", "Active", "Primal", "@grad", "AlgVer", "Parity"
+    );
+    let mut by_corpus: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    if let Some(rows) = report["kernels"].as_array() {
+        for row in rows {
+            if let Some(c) = row["corpus"].as_str() {
+                by_corpus.entry(c).or_default().push(row);
+            }
+        }
+    }
+    if let Some(corpora) = report["corpora"].as_array() {
+        for c in corpora {
+            let cname = c["corpus"].as_str().unwrap_or("");
+            let rows = by_corpus.get(cname).map(Vec::as_slice).unwrap_or(&[]);
+            let act: Vec<&&Value> = rows
+                .iter()
+                .filter(|r| !r["superseded"].as_bool().unwrap_or(false))
+                .collect();
+            let prim = act
+                .iter()
+                .filter(|r| r["primal_c99"].as_bool().unwrap_or(false))
+                .count();
+            let grd: Vec<&&&Value> = act
+                .iter()
+                .filter(|r| r["is_grad"].as_bool().unwrap_or(false))
+                .collect();
+            let grd_ok = grd
+                .iter()
+                .filter(|r| r["grad_ci"].as_bool().unwrap_or(false))
+                .count();
+            let alg = act
+                .iter()
+                .filter(|r| r["algorithm_verif"].as_bool().unwrap_or(false))
+                .count();
+            let par = act
+                .iter()
+                .filter(|r| r["parity"].as_bool().unwrap_or(false))
+                .count();
+            let g_str = if grd.is_empty() {
+                "-".to_string()
+            } else {
+                format!("{grd_ok}/{}", grd.len())
+            };
+            println!(
+                "{:<44} {:>7} {:>6} {:>6} {:>7} {:>6} {:>6}",
+                cname,
+                rows.len(),
+                act.len(),
+                prim,
+                g_str,
+                alg,
+                par
+            );
+        }
+    }
+
+    if let Some(gaps) = report["known_coverage_gaps"].as_object()
+        && !gaps.is_empty()
+    {
+        println!("\n--- Explicit Known Coverage Gaps ---");
+        for (k, why) in gaps {
+            println!("  - {k}: {}", why.as_str().unwrap_or(""));
+        }
+    }
+    if let Some(gaps) = report["known_grad_ci_gaps"].as_object()
+        && !gaps.is_empty()
+    {
+        println!("\n--- Explicit Known @grad CI Gaps ---");
+        for (k, why) in gaps {
+            println!("  - {k}: {}", why.as_str().unwrap_or(""));
+        }
+    }
 }

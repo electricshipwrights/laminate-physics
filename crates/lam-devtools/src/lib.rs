@@ -7,20 +7,41 @@ pub mod parse;
 pub mod tar_util;
 pub mod verification_coverage;
 
+use std::env;
 use std::path::{Path, PathBuf};
 
+/// Resolves a CLI path argument, anchoring relative paths against `BUILD_WORKING_DIRECTORY`
+/// when invoked via `bazel run` (falling back to `current_dir()`).
+pub fn resolve_cli_path(raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        return p;
+    }
+    if let Some(wd) = env::var_os("BUILD_WORKING_DIRECTORY").filter(|v| !v.is_empty()) {
+        return PathBuf::from(wd).join(p);
+    }
+    env::current_dir()
+        .map(|cwd| cwd.join(&p))
+        .unwrap_or(p)
+}
+
 /// Resolves the repository root containing `laminate.toml` from an explicit override,
-/// `BUILD_WORKSPACE_DIRECTORY`, `TEST_SRCDIR`, current working directory, or executable path.
+/// `BUILD_WORKSPACE_DIRECTORY`, `TEST_SRCDIR`, or walking up from `current_dir`.
 pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         return Ok(p.to_path_buf());
     }
-    if let Ok(cwd) = std::env::current_dir()
-        && cwd.join("laminate.toml").is_file()
+    if let Ok(ws) = env::var("BUILD_WORKSPACE_DIRECTORY")
+        && !ws.is_empty()
     {
-        return Ok(cwd);
+        let p = PathBuf::from(ws);
+        if p.join("laminate.toml").is_file() {
+            return Ok(p);
+        }
     }
-    if let Ok(srcdir) = std::env::var("TEST_SRCDIR") {
+    if let Ok(srcdir) = env::var("TEST_SRCDIR")
+        && !srcdir.is_empty()
+    {
         let base = PathBuf::from(&srcdir);
         for cand in [base.join("_main"), base.join("laminate_physics"), base] {
             if cand.join("laminate.toml").is_file() {
@@ -28,13 +49,7 @@ pub fn resolve_repo_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
             }
         }
     }
-    if let Ok(ws) = std::env::var("BUILD_WORKSPACE_DIRECTORY") {
-        let p = PathBuf::from(ws);
-        if p.join("laminate.toml").is_file() {
-            return Ok(p);
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Ok(cwd) = env::current_dir() {
         let mut cur = Some(cwd.as_path());
         while let Some(dir) = cur {
             if dir.join("laminate.toml").is_file() {

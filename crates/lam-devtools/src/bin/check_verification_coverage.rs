@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use lam_devtools::resolve_repo_root;
+use lam_devtools::{resolve_cli_path, resolve_repo_root};
 use lam_devtools::verification_coverage::{audit_verification_coverage, print_report};
 
 fn main() -> ExitCode {
@@ -23,14 +23,14 @@ fn main() -> ExitCode {
                     eprintln!("missing value for --json-out");
                     return ExitCode::from(2);
                 };
-                json_out = Some(PathBuf::from(val));
+                json_out = Some(resolve_cli_path(&val));
             }
             "--root" => {
                 let Some(val) = args.next() else {
                     eprintln!("missing value for --root");
                     return ExitCode::from(2);
                 };
-                root_arg = Some(PathBuf::from(val));
+                root_arg = Some(resolve_cli_path(&val));
             }
             other => {
                 eprintln!("unknown argument `{other}`");

@@ -4,10 +4,11 @@
 
 use std::collections::BTreeSet;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lam_devtools::tar_util::read_tar_gz;
@@ -112,6 +113,8 @@ fn build_dist_tar() -> Result<PathBuf, String> {
     Ok(tar_path)
 }
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn atomic_write_file(dest: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     let parent = dest
         .parent()
@@ -125,10 +128,14 @@ fn atomic_write_file(dest: &Path, data: &[u8], mode: u32) -> Result<(), String> 
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{name}.tmp.{}_{}", std::process::id(), stamp));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{name}.tmp.{}_{}_{}", std::process::id(), stamp, seq));
 
     let write_res = (|| -> Result<(), String> {
-        let mut f = fs::File::create(&tmp_path)
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
             .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
         f.write_all(data)
             .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
@@ -151,28 +158,70 @@ fn atomic_write_file(dest: &Path, data: &[u8], mode: u32) -> Result<(), String> 
     write_res
 }
 
+fn canonicalize_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+    let mut cur = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        tail.push(name);
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = if cur.exists() {
+        fs::canonicalize(&cur).map_err(|e| format!("canonicalize {}: {e}", cur.display()))?
+    } else {
+        cur
+    };
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    Ok(base)
+}
+
 fn install_from_tar(tar_path: &Path, prefix: &Path) -> Result<(PathBuf, usize), String> {
+    let resolved_prefix = canonicalize_existing_ancestor(prefix)?;
     let entries = read_tar_gz(tar_path)?;
     let mut staged: Vec<(PathBuf, Vec<u8>, u32)> = Vec::with_capacity(entries.len());
     let mut seen_rel = BTreeSet::new();
 
     for entry in entries {
-        let rel = Path::new(&entry.path);
-        if rel.is_absolute()
-            || rel.components().any(|c| {
-                matches!(
-                    c,
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                )
-            })
-        {
+        let raw_path = entry.path.replace('\\', "/");
+        let rel = Path::new(&raw_path);
+        if rel.is_absolute() {
             return Err(format!("Unsafe archive entry path: `{}`", entry.path));
         }
-        let dest = normalize_lexical(&prefix.join(rel));
-        if !dest.starts_with(prefix) {
+        let mut norm_parts: Vec<String> = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::Normal(seg) => norm_parts.push(seg.to_string_lossy().into_owned()),
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!("Unsafe archive entry path: `{}`", entry.path));
+                }
+            }
+        }
+        if norm_parts.is_empty() {
+            return Err(format!("Unsafe empty archive entry path: `{}`", entry.path));
+        }
+        let rel_posix = norm_parts.join("/");
+        let mut dest = resolved_prefix.clone();
+        for part in &norm_parts {
+            dest.push(part);
+            if let Ok(meta) = fs::symlink_metadata(&dest)
+                && meta.file_type().is_symlink()
+            {
+                return Err(format!(
+                    "Refusing to traverse or overwrite symlink inside prefix: {}",
+                    dest.display()
+                ));
+            }
+        }
+        if !dest.starts_with(&resolved_prefix) || dest == resolved_prefix {
             return Err(format!("Archive entry escapes prefix: `{}`", entry.path));
         }
-        let rel_posix = entry.path.replace('\\', "/");
         let mode = if rel_posix == "bin/lamx" {
             0o755
         } else {
@@ -195,7 +244,7 @@ fn install_from_tar(tar_path: &Path, prefix: &Path) -> Result<(PathBuf, usize), 
         ));
     }
 
-    let validation_dir = prefix.join("share/lamx/validation");
+    let validation_dir = resolved_prefix.join("share/lamx/validation");
     if let Ok(meta) = fs::symlink_metadata(&validation_dir) {
         if meta.file_type().is_dir() {
             fs::remove_dir_all(&validation_dir)
@@ -211,7 +260,7 @@ fn install_from_tar(tar_path: &Path, prefix: &Path) -> Result<(PathBuf, usize), 
         atomic_write_file(&dest, &data, mode)?;
     }
 
-    Ok((prefix.join("bin/lamx"), count))
+    Ok((resolved_prefix.join("bin/lamx"), count))
 }
 
 fn is_on_path(bin_dir: &Path) -> bool {

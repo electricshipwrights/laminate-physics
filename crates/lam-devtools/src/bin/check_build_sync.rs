@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use lam_devtools::build_sync::check_build_sync;
-use lam_devtools::resolve_repo_root;
+use lam_devtools::{resolve_cli_path, resolve_repo_root};
 
 fn main() -> ExitCode {
     let mut root_arg: Option<PathBuf> = None;
@@ -17,7 +17,7 @@ fn main() -> ExitCode {
                     eprintln!("missing value for --root");
                     return ExitCode::from(2);
                 };
-                root_arg = Some(PathBuf::from(val));
+                root_arg = Some(resolve_cli_path(&val));
             }
             other => {
                 eprintln!("unknown argument `{other}`");

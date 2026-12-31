@@ -12,13 +12,17 @@ pub struct TarEntry {
     pub data: Vec<u8>,
 }
 
-fn write_octal(buf: &mut [u8], val: u64) {
+fn write_octal(buf: &mut [u8], val: u64) -> Result<(), String> {
     let width = buf.len() - 1;
     let s = format!("{val:0width$o}");
-    let sb = s.as_bytes();
-    let copy_len = sb.len().min(width);
-    buf[..copy_len].copy_from_slice(&sb[sb.len() - copy_len..]);
+    if s.len() > width {
+        return Err(format!(
+            "tar octal field overflow: value {val} ({s}) does not fit in {width} octal digits"
+        ));
+    }
+    buf[..width].copy_from_slice(s.as_bytes());
     buf[width] = 0;
+    Ok(())
 }
 
 fn build_ustar_header(
@@ -39,11 +43,11 @@ fn build_ustar_header(
     }
     let mut hdr = [0u8; 512];
     hdr[0..name.len()].copy_from_slice(name.as_bytes());
-    write_octal(&mut hdr[100..108], mode as u64);
-    write_octal(&mut hdr[108..116], 0); // uid
-    write_octal(&mut hdr[116..124], 0); // gid
-    write_octal(&mut hdr[124..136], size);
-    write_octal(&mut hdr[136..148], 0); // mtime = 0 (deterministic)
+    write_octal(&mut hdr[100..108], (mode & 0o7777) as u64)?;
+    write_octal(&mut hdr[108..116], 0)?; // uid
+    write_octal(&mut hdr[116..124], 0)?; // gid
+    write_octal(&mut hdr[124..136], size)?;
+    write_octal(&mut hdr[136..148], 0)?; // mtime = 0 (deterministic)
     hdr[148..156].fill(b' '); // checksum placeholder
     hdr[156] = typeflag;
     hdr[257..263].copy_from_slice(b"ustar\0");
@@ -60,7 +64,6 @@ fn split_ustar_name(path: &str) -> Option<(&str, &str)> {
     if path.len() <= 100 {
         return Some((path, ""));
     }
-    // Split at '/' so prefix <= 155 and name <= 100
     for (idx, _) in path.rmatch_indices('/') {
         let prefix = &path[..idx];
         let name = &path[idx + 1..];
@@ -71,8 +74,18 @@ fn split_ustar_name(path: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 fn format_pax_record(key: &str, value: &str) -> String {
-    // Format: "<len> <key>=<value>\n" where <len> includes itself.
     let body = format!(" {key}={value}\n");
     let mut len = body.len() + 1;
     loop {
@@ -94,14 +107,25 @@ fn push_padded_bytes(out: &mut Vec<u8>, data: &[u8]) {
 
 /// Encodes entries into a deterministic POSIX ustar/PAX tar byte stream (mtime=0, uid/gid=0).
 pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, String> {
+    const MAX_USTAR_SIZE: u64 = 0o77_777_777_777;
     let mut out = Vec::new();
     for entry in entries {
-        if let Some((name, prefix)) = split_ustar_name(&entry.path) {
-            let hdr = build_ustar_header(name, prefix, entry.mode, entry.data.len() as u64, b'0')?;
+        let size = entry.data.len() as u64;
+        let need_pax_size = size > MAX_USTAR_SIZE;
+        let split = split_ustar_name(&entry.path);
+        if let Some((name, prefix)) = split
+            && !need_pax_size
+        {
+            let hdr = build_ustar_header(name, prefix, entry.mode, size, b'0')?;
             out.extend_from_slice(&hdr);
         } else {
-            // Emit PAX extended header ('x') for paths > 100/255 bytes
-            let pax_payload = format_pax_record("path", &entry.path);
+            let mut pax_payload = String::new();
+            if split.is_none() {
+                pax_payload.push_str(&format_pax_record("path", &entry.path));
+            }
+            if need_pax_size {
+                pax_payload.push_str(&format_pax_record("size", &size.to_string()));
+            }
             let pax_hdr = build_ustar_header(
                 "PaxHeader",
                 "",
@@ -111,8 +135,9 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, String> {
             )?;
             out.extend_from_slice(&pax_hdr);
             push_padded_bytes(&mut out, pax_payload.as_bytes());
-            let trunc: String = entry.path.chars().take(100).collect();
-            let hdr = build_ustar_header(&trunc, "", entry.mode, entry.data.len() as u64, b'0')?;
+            let (hdr_name, hdr_prefix) = split.unwrap_or_else(|| (truncate_utf8_bytes(&entry.path, 100), ""));
+            let hdr_size = if need_pax_size { 0 } else { size };
+            let hdr = build_ustar_header(hdr_name, hdr_prefix, entry.mode, hdr_size, b'0')?;
             out.extend_from_slice(&hdr);
         }
         push_padded_bytes(&mut out, &entry.data);
@@ -173,33 +198,60 @@ fn parse_cstr(field: &[u8]) -> String {
     String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
-fn parse_pax_path(payload: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(payload).ok()?;
-    let mut rest = text;
+/// Parses PAX extended header key/value records over raw bytes (panic-free on malformed input).
+pub fn parse_pax_records(payload: &[u8]) -> Result<(Option<String>, Option<usize>), String> {
+    let mut pax_path = None;
+    let mut pax_size = None;
+    let mut rest = payload;
     while !rest.is_empty() {
-        let sp = rest.find(' ')?;
-        let len: usize = rest[..sp].parse().ok()?;
-        if len == 0 || len > rest.len() {
-            break;
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+            return Err("malformed PAX header: missing length delimiter".to_string());
+        };
+        let len_str = std::str::from_utf8(&rest[..sp])
+            .map_err(|_| "malformed PAX header: non-UTF-8 length".to_string())?;
+        let len: usize = len_str
+            .parse()
+            .map_err(|_| format!("malformed PAX header: invalid length `{len_str}`"))?;
+        if len <= sp + 1 || len > rest.len() {
+            return Err(format!(
+                "malformed PAX header: record length {len} out of bounds (sp={sp}, rem={})",
+                rest.len()
+            ));
         }
         let rec = &rest[sp + 1..len];
-        let rec = rec.strip_suffix('\n').unwrap_or(rec);
-        if let Some(val) = rec.strip_prefix("path=") {
-            return Some(val.to_string());
+        let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
+        if let Some(val) = rec.strip_prefix(b"path=") {
+            let s = std::str::from_utf8(val)
+                .map_err(|_| "malformed PAX header: non-UTF-8 path".to_string())?;
+            pax_path = Some(s.to_string());
+        } else if let Some(val) = rec.strip_prefix(b"size=") {
+            let s = std::str::from_utf8(val)
+                .map_err(|_| "malformed PAX header: non-UTF-8 size".to_string())?;
+            let sz: usize = s
+                .parse()
+                .map_err(|_| format!("malformed PAX header: invalid size `{s}`"))?;
+            pax_size = Some(sz);
         }
         rest = &rest[len..];
     }
-    None
+    Ok((pax_path, pax_size))
 }
 
-/// Decodes a tar byte stream, rejecting symlinks (`2`) and hardlinks (`1`).
+/// Decodes a tar byte stream, rejecting symlinks (`2`), hardlinks (`1`), and truncated headers.
 pub fn decode_tar(tar_bytes: &[u8]) -> Result<Vec<TarEntry>, String> {
     let mut entries = Vec::new();
     let mut pos = 0usize;
     let mut next_pax_path: Option<String> = None;
+    let mut next_pax_size: Option<usize> = None;
     let mut next_gnu_longname: Option<String> = None;
 
-    while pos + 512 <= tar_bytes.len() {
+    while pos < tar_bytes.len() {
+        if pos + 512 > tar_bytes.len() {
+            return Err(format!(
+                "truncated tar header at offset {pos}: only {} trailing bytes remain",
+                tar_bytes.len() - pos
+            ));
+        }
         let hdr = &tar_bytes[pos..pos + 512];
         if hdr.iter().all(|&b| b == 0) {
             break;
@@ -215,10 +267,20 @@ pub fn decode_tar(tar_bytes: &[u8]) -> Result<Vec<TarEntry>, String> {
         }
 
         let name = parse_cstr(&hdr[0..100]);
-        let prefix = parse_cstr(&hdr[345..500]);
+        let is_ustar = &hdr[257..263] == b"ustar\0" || &hdr[257..263] == b"ustar ";
+        let prefix = if is_ustar {
+            parse_cstr(&hdr[345..500])
+        } else {
+            String::new()
+        };
         let mode = parse_octal_field(&hdr[100..108])? as u32;
-        let size = parse_octal_field(&hdr[124..136])? as usize;
+        let hdr_size = parse_octal_field(&hdr[124..136])? as usize;
         let typeflag = hdr[156];
+        let size = if matches!(typeflag, b'x' | b'g' | b'L') {
+            hdr_size
+        } else {
+            next_pax_size.take().unwrap_or(hdr_size)
+        };
 
         let data_start = pos + 512;
         let data_end = data_start
@@ -231,13 +293,23 @@ pub fn decode_tar(tar_bytes: &[u8]) -> Result<Vec<TarEntry>, String> {
             ));
         }
         let payload = &tar_bytes[data_start..data_end];
-        let padded_size = size.div_ceil(512) * 512;
-        pos = data_start + padded_size;
+        let padded_size = size
+            .checked_add(511)
+            .ok_or("tar entry padding overflow")?
+            / 512
+            * 512;
+        pos = data_start
+            .checked_add(padded_size)
+            .ok_or("tar offset overflow")?;
 
         match typeflag {
             b'x' => {
-                if let Some(p) = parse_pax_path(payload) {
-                    next_pax_path = Some(p);
+                let (p, sz) = parse_pax_records(payload)?;
+                if p.is_some() {
+                    next_pax_path = p;
+                }
+                if sz.is_some() {
+                    next_pax_size = sz;
                 }
             }
             b'g' => {
@@ -260,8 +332,8 @@ pub fn decode_tar(tar_bytes: &[u8]) -> Result<Vec<TarEntry>, String> {
                 return Err(format!("Unsupported link entry in archive: `{full_name}`"));
             }
             b'5' => {
-                // Directory entry — ignore after clearing any pending long name
                 next_pax_path = None;
+                next_pax_size = None;
                 next_gnu_longname = None;
             }
             b'0' | 0 => {

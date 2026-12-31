@@ -578,9 +578,12 @@ def _lam_corpus_test_impl(ctx):
         direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
+    )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_corpus_test = rule(
@@ -637,9 +640,12 @@ def _lam_grad_test_impl(ctx):
         direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
+    )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_grad_test = rule(
@@ -691,9 +697,12 @@ def _lam_compile_only_test_impl(ctx):
         direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, runner, corpus],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
+    runfiles = ctx.runfiles(transitive_files = runfiles_depset).merge(
+        ctx.attr._runner[DefaultInfo].default_runfiles,
+    )
     return [DefaultInfo(
         executable = exe,
-        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+        runfiles = runfiles,
     )]
 
 lam_compile_only_test = rule(

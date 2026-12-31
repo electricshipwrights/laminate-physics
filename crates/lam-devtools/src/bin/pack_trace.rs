@@ -6,9 +6,10 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use lam_devtools::resolve_cli_path;
 use serde_json::{Map, Value, json};
 
 fn euler_zyx_to_quat(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
@@ -23,14 +24,75 @@ fn euler_zyx_to_quat(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
     ]
 }
 
-fn vec3_or(obj: &Map<String, Value>, key: &str, default: [f64; 3]) -> [f64; 3] {
-    if let Some(arr) = obj.get(key).and_then(|v| v.as_array())
-        && arr.len() >= 3
-        && let (Some(a), Some(b), Some(c)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
-    {
-        return [a, b, c];
+fn parse_vec3_field(
+    obj: &Map<String, Value>,
+    key: &str,
+    default: [f64; 3],
+    frame_idx: usize,
+) -> Result<[f64; 3], String> {
+    let Some(val) = obj.get(key) else {
+        return Ok(default);
+    };
+    if val.is_null() {
+        return Ok(default);
     }
-    default
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("frame[{frame_idx}].{key} must be a 3-element array"))?;
+    if arr.len() != 3 {
+        return Err(format!(
+            "frame[{frame_idx}].{key} must have 3 elements, got {}",
+            arr.len()
+        ));
+    }
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        let v = arr[i]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("frame[{frame_idx}].{key}[{i}] must be a finite number"))?;
+        out[i] = v;
+    }
+    Ok(out)
+}
+
+fn resolve_safe_child(base_dir: &Path, rel_str: &str, label: &str) -> Result<PathBuf, String> {
+    if rel_str.trim().is_empty() {
+        return Err(format!("{label} path must not be empty"));
+    }
+    let rel = Path::new(rel_str);
+    if rel.is_absolute() {
+        return Err(format!("{label} `{rel_str}` must be a relative path"));
+    }
+    let mut cur = base_dir.to_path_buf();
+    let mut has_normal = false;
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                has_normal = true;
+                cur.push(seg);
+                let meta = fs::symlink_metadata(&cur)
+                    .map_err(|e| format!("stat {}: {e}", cur.display()))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "{label} `{rel_str}` must not traverse symlinks ({})",
+                        cur.display()
+                    ));
+                }
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "{label} `{rel_str}` must stay inside {}",
+                    base_dir.display()
+                ));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(format!("{label} `{rel_str}` must refer to a file"));
+    }
+    Ok(cur)
 }
 
 fn run() -> Result<(), String> {
@@ -52,8 +114,8 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let snaps_dir = PathBuf::from(snaps_dir.ok_or("missing positional <snaps_dir>")?);
-    let out_base = PathBuf::from(out_base.ok_or("missing required -o/--out <out_base>")?);
+    let snaps_dir = resolve_cli_path(&snaps_dir.ok_or("missing positional <snaps_dir>")?);
+    let abs_out = resolve_cli_path(&out_base.ok_or("missing required -o/--out <out_base>")?);
 
     let manifest_path = snaps_dir.join("sequence.json");
     if !manifest_path.is_file() {
@@ -71,13 +133,6 @@ fn run() -> Result<(), String> {
         return Err(format!("{} contains zero frames", manifest_path.display()));
     }
 
-    let abs_out = if out_base.is_absolute() {
-        out_base.clone()
-    } else {
-        env::current_dir()
-            .map_err(|e| format!("current_dir: {e}"))?
-            .join(&out_base)
-    };
     let out_dir = abs_out
         .parent()
         .ok_or_else(|| format!("invalid output path {}", abs_out.display()))?;
@@ -109,12 +164,12 @@ fn run() -> Result<(), String> {
         let fr = fr_val
             .as_object()
             .ok_or_else(|| format!("frame[{idx}] is not a JSON object"))?;
-        let cg = vec3_or(fr, "cg", [0.0; 3]);
-        let pivot = vec3_or(fr, "pivot", [0.0; 3]);
+        let cg = parse_vec3_field(fr, "cg", [0.0; 3], idx)?;
+        let pivot = parse_vec3_field(fr, "pivot", [0.0; 3], idx)?;
         let demi = fr
             .get("demihull_offset")
-            .or_else(|| fr.get("demihullOffset"))
             .and_then(|v| v.as_f64())
+            .or_else(|| fr.get("demihullOffset").and_then(|v| v.as_f64()))
             .unwrap_or(0.0);
         if idx == 0 {
             default_pivot = pivot;
@@ -170,7 +225,7 @@ fn run() -> Result<(), String> {
         wave_presence.push(wave_rel.is_some());
 
         if let Some(rel) = wave_rel {
-            let w_json_path = snaps_dir.join(rel);
+            let w_json_path = resolve_safe_child(&snaps_dir, rel, "wave_json")?;
             let w_raw = fs::read_to_string(&w_json_path)
                 .map_err(|e| format!("read {}: {e}", w_json_path.display()))?;
             let wmeta: Value = serde_json::from_str(&w_raw)
@@ -178,10 +233,8 @@ fn run() -> Result<(), String> {
             let eta_file = wmeta["eta_file"]
                 .as_str()
                 .ok_or_else(|| format!("{} missing `eta_file`", w_json_path.display()))?;
-            let w_bin_path = w_json_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(eta_file);
+            let w_dir = w_json_path.parent().unwrap_or(&snaps_dir);
+            let w_bin_path = resolve_safe_child(w_dir, eta_file, "eta_file")?;
             let raw = fs::read(&w_bin_path)
                 .map_err(|e| format!("read {}: {e}", w_bin_path.display()))?;
             let nx = wmeta["nx"]
@@ -192,6 +245,12 @@ fn run() -> Result<(), String> {
                 .as_u64()
                 .ok_or_else(|| format!("{} missing `ny`", w_json_path.display()))?
                 as usize;
+            if nx == 0 || ny == 0 {
+                return Err(format!(
+                    "{} has invalid zero wave dimensions ({nx}x{ny})",
+                    w_json_path.display()
+                ));
+            }
             let origin = [
                 wmeta["origin"][0].as_f64().ok_or("missing wave origin[0]")?,
                 wmeta["origin"][1].as_f64().ok_or("missing wave origin[1]")?,
@@ -201,7 +260,10 @@ fn run() -> Result<(), String> {
                 wmeta["spacing"][1].as_f64().ok_or("missing wave spacing[1]")?,
             ];
             let sym_y = wmeta["sym_y"].as_bool().unwrap_or(false);
-            let expected = nx.saturating_mul(ny).saturating_mul(4);
+            let expected = nx
+                .checked_mul(ny)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| format!("{} wave dimensions overflow ({nx}x{ny})", w_json_path.display()))?;
             if raw.len() != expected {
                 return Err(format!(
                     "{} has {} bytes, expected {expected}",
