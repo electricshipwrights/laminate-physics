@@ -577,13 +577,37 @@ pub fn make_stretched_axis_free(
     {
         return Err("snap_face must be finite".to_string());
     }
+    if n_total == 0 {
+        return Err("n_total must be >= 1".to_string());
+    }
+    let span_cells = (fine_hi - fine_lo) / h_fine;
+    if !span_cells.is_finite() || span_cells > 1_000_000.0 {
+        return Err(format!(
+            "fine zone cell count out of range (span={span_cells})"
+        ));
+    }
     let (fine_lo_adj, fine_hi_adj, n_fine) = if let Some(sf) = snap_face {
-        let k_lo = ((fine_lo - sf) / h_fine).floor() as isize;
-        let k_hi = ((fine_hi - sf) / h_fine).ceil() as isize;
-        let nf = (k_hi - k_lo).max(1) as usize;
+        let lo_q = ((fine_lo - sf) / h_fine).floor();
+        let hi_q = ((fine_hi - sf) / h_fine).ceil();
+        if !lo_q.is_finite()
+            || !hi_q.is_finite()
+            || lo_q < -1_000_000_000.0
+            || hi_q > 1_000_000_000.0
+        {
+            return Err(format!(
+                "snap_face index out of range: lo={lo_q}, hi={hi_q}"
+            ));
+        }
+        let k_lo = lo_q as i64;
+        let k_hi = hi_q as i64;
+        let diff = k_hi
+            .checked_sub(k_lo)
+            .ok_or_else(|| "snap_face index difference overflow".to_string())?;
+        let nf = usize::try_from(diff.max(1))
+            .map_err(|_| "snap_face cell count overflow".to_string())?;
         (sf + (k_lo as f64) * h_fine, sf + (k_hi as f64) * h_fine, nf)
     } else {
-        let nf = (((fine_hi - fine_lo) / h_fine).round() as usize).max(1);
+        let nf = (span_cells.round() as usize).max(1);
         let mid = 0.5 * (fine_lo + fine_hi);
         let half = 0.5 * (nf as f64) * h_fine;
         (mid - half, mid + half, nf)
@@ -596,7 +620,11 @@ pub fn make_stretched_axis_free(
     let rem = n_total - n_fine;
     let (n_lo, n_hi) = match (n_lo_opt, n_hi_opt) {
         (Some(nl), Some(nh)) => {
-            if nl + n_fine + nh != n_total {
+            let sum = nl
+                .checked_add(n_fine)
+                .and_then(|v| v.checked_add(nh))
+                .ok_or_else(|| "n_lo + n_fine + n_hi overflow".to_string())?;
+            if sum != n_total {
                 return Err(format!(
                     "n_lo({nl}) + n_fine({n_fine}) + n_hi({nh}) != n_total({n_total})"
                 ));
@@ -637,22 +665,46 @@ pub fn make_stretched_axis_free(
     let mut widths = Vec::with_capacity(n_total);
     let mut lo_sum = 0.0;
     for k in 0..n_lo {
-        let w = h_fine * r_lo.powi((n_lo - k) as i32);
+        let exp = i32::try_from(n_lo - k).map_err(|_| "n_lo exponent overflow".to_string())?;
+        let w = h_fine * r_lo.powi(exp);
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("non-finite/non-positive stretched width {w} at lo cell {k}"));
+        }
         lo_sum += w;
         widths.push(w);
     }
     widths.extend(std::iter::repeat_n(h_fine, n_fine));
     for k in 0..n_hi {
-        widths.push(h_fine * r_hi.powi((k + 1) as i32));
+        let exp = i32::try_from(k + 1).map_err(|_| "n_hi exponent overflow".to_string())?;
+        let w = h_fine * r_hi.powi(exp);
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("non-finite/non-positive stretched width {w} at hi cell {k}"));
+        }
+        widths.push(w);
     }
     let mut faces = Vec::with_capacity(n_total + 1);
     let mut cur = fine_lo_adj - lo_sum;
+    if !cur.is_finite() {
+        return Err("stretched axis starting face overflowed to non-finite".to_string());
+    }
     faces.push(cur);
     let mut centers = Vec::with_capacity(n_total);
     for &w in &widths {
-        centers.push(cur + 0.5 * w);
+        let c = cur + 0.5 * w;
         cur += w;
+        if !c.is_finite() || !cur.is_finite() {
+            return Err("stretched axis coordinates overflowed to non-finite".to_string());
+        }
+        centers.push(c);
         faces.push(cur);
+    }
+    for pair in widths.windows(2) {
+        let ratio = (pair[1] / pair[0]).max(pair[0] / pair[1]);
+        if !ratio.is_finite() || ratio > max_ratio + 1.0e-6 {
+            return Err(format!(
+                "adjacent stretch ratio {ratio:.6} exceeds max_ratio {max_ratio}"
+            ));
+        }
     }
     Ok((centers, widths, faces))
 }
@@ -832,6 +884,7 @@ pub fn make_wall_bounded_stretched_axis(
 /// Pre-allocated scratch buffers for zero-allocation stretched InterFoam time stepping
 /// (5-level Exact-Galerkin MG coarse masks + ping-pong grid and optional SST `k-omega` buffers).
 pub struct MgScratch {
+    dims: [usize; 3],
     s1: Buffer<i32>,
     s2: Buffer<i32>,
     s3: Buffer<i32>,
@@ -867,6 +920,7 @@ impl MgScratch {
             None
         };
         Ok(Self {
+            dims,
             s1: rt.alloc_zeroed((d1[0] * d1[1] * d1[2]).max(1)).map_err(|e| e.to_string())?,
             s2: rt.alloc_zeroed((d2[0] * d2[1] * d2[2]).max(1)).map_err(|e| e.to_string())?,
             s3: rt.alloc_zeroed((d3[0] * d3[1] * d3[2]).max(1)).map_err(|e| e.to_string())?,
@@ -874,6 +928,10 @@ impl MgScratch {
             grid_scratch: rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?,
             kw_scratch,
         })
+    }
+
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
     }
 }
 
@@ -1502,7 +1560,12 @@ impl InterfoamSolver {
         let f_rest = self.read_stretched_forces(&rest_grid, dims_raw, if_cfg)?;
         let f0 = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
         let c0 = compute_stretched_cfl(&grid, cfg.dt);
-        let mut kw: Buffer<ifg::Complex> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+        let mut kw: Option<Buffer<ifg::Complex>> = if matches!(cfg.turbulence, InterfoamTurbulence::Sst)
+        {
+            Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
 
         let mut cols = Vec::new();
         push_towing_row(&mut cols, 0, cfg.dt, f0, c0, f_rest.fz_n);
@@ -1557,7 +1620,7 @@ impl InterfoamSolver {
         for step in 1..=cfg.steps {
             self.step_stretched_sdf(
                 &mut grid,
-                Some(&mut kw),
+                kw.as_mut(),
                 dims_raw,
                 if_cfg,
                 &mut mg,
@@ -1782,11 +1845,15 @@ impl InterfoamSolver {
                     &SdfPoseSpec::default(),
                 )?;
                 grid = zero_solid_vel(rt, &grid)?;
-                let mut kw: Buffer<ifg::Complex> =
-                    rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+                let mut kw: Option<Buffer<ifg::Complex>> =
+                    if matches!(cfg.turbulence, InterfoamTurbulence::Sst) {
+                        Some(rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?)
+                    } else {
+                        None
+                    };
                 self.step_stretched_sdf_n(
                     &mut grid,
-                    Some(&mut kw),
+                    kw.as_mut(),
                     dims_raw,
                     if_cfg,
                     &mut mg,
@@ -1946,6 +2013,9 @@ impl InterfoamSolver {
     /// Executes one full stretched-grid InterFoam PIMPLE step (`if2 -> if3 -> if4 -> if5`)
     /// ping-ponging `grid` against `mg.grid_scratch` (and `kw` against `mg.kw_scratch` for SST)
     /// with zero per-step GPU buffer allocations.
+    ///
+    /// All buffers (`grid`, `kw`, `mg`) must have been allocated on `self.runtime()` for the exact
+    /// 3D dimensions in `dims_raw`.
     #[allow(clippy::too_many_arguments)]
     pub fn step_stretched_sdf(
         &self,
@@ -1973,6 +2043,9 @@ impl InterfoamSolver {
 
     /// Executes `steps` stretched-grid InterFoam PIMPLE steps (`if2 -> if3 -> if4 -> if5`) with
     /// zero per-step GPU buffer allocations and per-step macOS autorelease pool draining.
+    ///
+    /// All buffers (`grid`, `kw`, `mg`) must have been allocated on `self.runtime()` for the exact
+    /// 3D dimensions in `dims_raw`.
     #[allow(clippy::too_many_arguments)]
     pub fn step_stretched_sdf_n(
         &self,
@@ -1990,21 +2063,15 @@ impl InterfoamSolver {
         if n == 0 {
             return Err("step_stretched_sdf_n: grid buffer must be non-empty".to_string());
         }
-        if mg.grid_scratch.len() != n {
-            return Err(format!(
-                "step_stretched_sdf_n: grid_scratch len {} != grid len {n}",
-                mg.grid_scratch.len()
-            ));
-        }
-        let nx = dims_raw._1 as usize;
-        let ny = dims_raw._2._1 as usize;
-        let nz = dims_raw._2._2 as usize;
         if dims_raw._1 <= 0 || dims_raw._2._1 <= 0 || dims_raw._2._2 <= 0 {
             return Err(format!(
                 "step_stretched_sdf_n: invalid non-positive dims ({}, {}, {})",
                 dims_raw._1, dims_raw._2._1, dims_raw._2._2
             ));
         }
+        let nx = dims_raw._1 as usize;
+        let ny = dims_raw._2._1 as usize;
+        let nz = dims_raw._2._2 as usize;
         let expected_n = nx
             .checked_mul(ny)
             .and_then(|v| v.checked_mul(nz))
@@ -2012,6 +2079,41 @@ impl InterfoamSolver {
         if expected_n != n {
             return Err(format!(
                 "step_stretched_sdf_n: dims {nx}x{ny}x{nz}={expected_n} != grid len {n}"
+            ));
+        }
+        if mg.dims != [nx, ny, nz] {
+            return Err(format!(
+                "step_stretched_sdf_n: MgScratch dims {:?} != grid dims [{nx}, {ny}, {nz}]",
+                mg.dims
+            ));
+        }
+        if mg.grid_scratch.len() != n {
+            return Err(format!(
+                "step_stretched_sdf_n: grid_scratch len {} != grid len {n}",
+                mg.grid_scratch.len()
+            ));
+        }
+        let d1 = [nx.div_ceil(2), ny.div_ceil(2), nz.div_ceil(2)];
+        let d2 = [d1[0].div_ceil(2), d1[1].div_ceil(2), d1[2].div_ceil(2)];
+        let d3 = [d2[0].div_ceil(2), d2[1].div_ceil(2), d2[2].div_ceil(2)];
+        let d4 = [d3[0].div_ceil(2), d3[1].div_ceil(2), d3[2].div_ceil(2)];
+        let exp_s = [
+            (d1[0] * d1[1] * d1[2]).max(1),
+            (d2[0] * d2[1] * d2[2]).max(1),
+            (d3[0] * d3[1] * d3[2]).max(1),
+            (d4[0] * d4[1] * d4[2]).max(1),
+        ];
+        if mg.s1.len() != exp_s[0]
+            || mg.s2.len() != exp_s[1]
+            || mg.s3.len() != exp_s[2]
+            || mg.s4.len() != exp_s[3]
+        {
+            return Err(format!(
+                "step_stretched_sdf_n: MG coarse buffer lengths [{}, {}, {}, {}] != expected {exp_s:?}",
+                mg.s1.len(),
+                mg.s2.len(),
+                mg.s3.len(),
+                mg.s4.len()
             ));
         }
         let dim_n = i32::try_from(n).map_err(|_| format!("step_stretched_sdf_n: N={n} overflow"))?;

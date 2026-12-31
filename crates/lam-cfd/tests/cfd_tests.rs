@@ -988,4 +988,111 @@ fn interfoam_make_stretched_axis_free_and_zero_alloc_step_parity() {
         };
         assert_eq!(a_bytes, b_bytes, "step_stretched_sdf_n mismatch for {turb:?}");
     }
+
+    // 3. Verify MgPcg8 + SinglePhaseFrozen zero-alloc parity & explicit targets in make_stretched_axis_free.
+    let (cx_t, wx_t, fx_t) = make_stretched_axis_free(
+        24,
+        -0.5,
+        0.5,
+        0.1,
+        Some(-2.0),
+        Some(3.0),
+        Some(6),
+        Some(8),
+        1.25,
+        Some(0.0),
+    )
+    .unwrap();
+    assert_eq!((cx_t.len(), wx_t.len(), fx_t.len()), (24, 24, 25));
+    assert!(make_stretched_axis_free(24, -0.5, 0.5, 0.1, None, None, Some(6), Some(7), 1.25, None).is_err());
+    assert!(make_stretched_axis_free(24, -1.0e12, 1.0e12, 0.1, None, None, None, None, 1.25, Some(0.0)).is_err());
+
+    {
+        let mut mg = MgScratch::alloc_with_sst(&rt, dims, false).unwrap();
+        let mut g_pp = rt.buffer_from_slice(&cells).unwrap();
+        solver
+            .step_stretched_sdf_n(
+                &mut g_pp,
+                None,
+                dims_raw,
+                if_cfg,
+                &mut mg,
+                InterfoamTurbulence::Les,
+                InterfoamPressureSolver::MgPcg8,
+                InterfoamVofScheme::SinglePhaseFrozen,
+                1,
+            )
+            .unwrap();
+        let g1 = solver.kernels().if2_sdf_stretched_mom_les_predict(&rt.buffer_from_slice(&cells).unwrap(), dims_raw, if_cfg).unwrap();
+        let g2 = solver.kernels().if3_sdf_stretched_prgh_rhs_init(&g1, dims_raw, if_cfg).unwrap();
+        let g3 = solver.kernels().if4_sdf_stretched_prgh_poisson_pcg(&g2, dims_raw, if_cfg).unwrap();
+        let g4 = solver.kernels().if5_sdf_stretched_vel_correct(&g3, dims_raw, if_cfg).unwrap();
+        let a: Vec<IfSdfSCell> = g_pp.to_vec();
+        let b: Vec<IfSdfSCell> = g4.to_vec();
+        let a_bytes = unsafe {
+            std::slice::from_raw_parts(a.as_ptr() as *const u8, a.len() * std::mem::size_of::<IfSdfSCell>())
+        };
+        let b_bytes = unsafe {
+            std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * std::mem::size_of::<IfSdfSCell>())
+        };
+        assert_eq!(a_bytes, b_bytes, "step_stretched_sdf_n MgPcg8+SinglePhaseFrozen mismatch");
+    }
+
+    // 4. Reject mismatched 3D MgScratch dims (even with identical total cell count N=192!),
+    //    SST without kw_scratch, and mismatched kw length.
+    let mut g_err = rt.buffer_from_slice(&cells).unwrap();
+    let mut mg_wrong_shape = MgScratch::alloc_with_sst(&rt, [16, 3, 4], true).unwrap();
+    assert_eq!(16 * 3 * 4, n);
+    assert!(
+        solver
+            .step_stretched_sdf_n(
+                &mut g_err,
+                None,
+                dims_raw,
+                if_cfg,
+                &mut mg_wrong_shape,
+                InterfoamTurbulence::Les,
+                InterfoamPressureSolver::Mg5,
+                InterfoamVofScheme::MycPlic,
+                0,
+            )
+            .is_err(),
+        "MgScratch allocated for [16,3,4] must be rejected on [8,4,6] grid"
+    );
+    let mut mg_no_sst = MgScratch::alloc_with_sst(&rt, dims, false).unwrap();
+    let mut kw_ok = rt.alloc_zeroed::<lam_cfd::interfoam_gen::Complex>(n).unwrap();
+    assert!(
+        solver
+            .step_stretched_sdf_n(
+                &mut g_err,
+                Some(&mut kw_ok),
+                dims_raw,
+                if_cfg,
+                &mut mg_no_sst,
+                InterfoamTurbulence::Sst,
+                InterfoamPressureSolver::Mg5,
+                InterfoamVofScheme::MycPlic,
+                0,
+            )
+            .is_err(),
+        "SST with with_sst=false MgScratch must be rejected"
+    );
+    let mut mg_sst = MgScratch::alloc_with_sst(&rt, dims, true).unwrap();
+    let mut kw_short = rt.alloc_zeroed::<lam_cfd::interfoam_gen::Complex>(n - 1).unwrap();
+    assert!(
+        solver
+            .step_stretched_sdf_n(
+                &mut g_err,
+                Some(&mut kw_short),
+                dims_raw,
+                if_cfg,
+                &mut mg_sst,
+                InterfoamTurbulence::Sst,
+                InterfoamPressureSolver::Mg5,
+                InterfoamVofScheme::MycPlic,
+                0,
+            )
+            .is_err(),
+        "short kw buffer must be rejected"
+    );
 }

@@ -250,7 +250,7 @@
     "pcg_poisson_residual_max": 1e-6
   },
   "sdf_validation_bounds": {
-    "description": "Regression bounds enforced by crates/lam-validate/src/lbm_sdf.rs (`lamx validate run lbm_sdf --bench-gpu`), crates/lam-validate/src/sdf_grid.rs (`lamx validate run sdf_grid --bench-gpu`), and interfoam SDF suites on the active stretched sharp-GCIBM + Spalding + MYC-PLIC + SST/LES solvers (post-PR #383 uniform/SA/MULES retirement). Study E bounds the physical open-channel Bernoulli trough displacement at t=4.0 s (`<= 3.50%` vs flat t=0 under stretched MYC-PLIC/LES, settled L/D=1.784, drag=160.6 N) separately from settled-window peak-to-peak volume excursion (`2.4->4.0 s <= 2.20%`); Study F runs the Fn=0.25 Wigley hull in a deep, wide periodic-x stretched open-water tank (128x64x48, fluid W/L=2.02, h/L=0.82, B/dy=15.6, T/dz=10.4, LES/MG + MYC-PLIC, rest buoyancy +0.02%, |rest_fx|=1.75e-7 N, dVol=0.00%, settled Ct=0.00415 vs Kajitani ~0.0049).",
+    "description": "Regression bounds enforced by crates/lam-validate/src/lbm_sdf.rs (`lamx validate run lbm_sdf --bench-gpu`), crates/lam-validate/src/sdf_grid.rs (`lamx validate run sdf_grid --bench-gpu`), and interfoam SDF suites on the active stretched sharp-GCIBM + Spalding + MYC-PLIC + SST/LES solvers (post-PR #383 uniform/SA/MULES retirement). Study E bounds the physical open-channel Bernoulli trough displacement at t=4.0 s (`<= 3.25%` vs flat t=0 under stretched MYC-PLIC/LES, settled L/D=1.784, drag=160.6 N) separately from settled-window peak-to-peak volume excursion (`2.4->4.0 s <= 2.00%`); Study F runs the Fn=0.25 Wigley hull in a deep, wide periodic-x stretched open-water tank (128x64x48, fluid W/L=2.02, h/L=0.82, B/dy=15.6, T/dz=10.4, LES/MG + MYC-PLIC, rest buoyancy +0.02%, |rest_fx|=1.75e-7 N, dVol=0.00%, settled Ct=0.00415 vs Kajitani ~0.0049).",
     "lbm_sdf": {
       "parity_25step_max": 1e-5,
       "rest_force_max": 1e-5,
@@ -300,8 +300,8 @@
       "study_d_ld_max": 3.0,
       "study_e_drag_min": 150.0,
       "study_e_drag_max": 210.0,
-      "study_e_dvol_pct_max": 3.50,
-      "study_e_dvol_window_pct_max": 2.20,
+      "study_e_dvol_pct_max": 3.25,
+      "study_e_dvol_window_pct_max": 2.00,
       "study_e_ld_min": 1.55,
       "study_e_ld_max": 2.20,
       "study_f_dvol_pct_max": 0.50,

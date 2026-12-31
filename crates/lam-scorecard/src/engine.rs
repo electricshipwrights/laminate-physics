@@ -982,6 +982,9 @@ pub fn suite_command(
             || (runner == "auto" && lamx_bin.is_some())
             || suite.script.is_none());
     if use_rust {
+        if !has_metal() && suite.no_metal_args.is_none() {
+            return None;
+        }
         let bin = lamx_bin?;
         let rs = suite.rust_suite?;
         let mut cmd = vec![
@@ -3593,7 +3596,7 @@ pub fn format_list(cfg: &Config, vv_filter: &str, role_filter: &str) -> String {
     let mut out = Vec::new();
     for s in &shown {
         let mut needs = Vec::new();
-        if s.no_metal_args.is_none() && s.rust_suite.is_none() {
+        if s.no_metal_args.is_none() {
             needs.push("Metal".to_string());
         }
         if !s.bricks.is_empty() {

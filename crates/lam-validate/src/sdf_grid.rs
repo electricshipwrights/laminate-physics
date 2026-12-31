@@ -30,7 +30,18 @@ use lam_hullwave::bake_offset_hull_brick;
 use lam_rt::{Backend, Buffer, Runtime};
 use serde_json::{Map, Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json};
+use crate::{CheckLine, ValidateOptions, load_json, max_or_nan};
+
+#[inline]
+fn min_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
 
 const WIGLEY_L: f64 = 2.5;
 const WIGLEY_B: f64 = 0.25;
@@ -215,6 +226,9 @@ fn lbm_exact_cv_drag(
     let [nx, ny, nz] = dims;
     let x0 = ((nx as f64) * x0_frac) as usize;
     let x1 = ((nx as f64) * x1_frac) as usize;
+    if nx < 3 || x0 >= x1 || x1 + 1 >= nx {
+        return f64::NAN;
+    }
     let idx = |ix: usize, iy: usize, iz: usize| (ix * ny + iy) * nz + iz;
     const POS_IDX: [usize; 5] = [1, 7, 9, 11, 13];
     const NEG_IDX: [usize; 5] = [2, 8, 10, 12, 14];
@@ -319,13 +333,15 @@ fn build_uniform_interfoam_tank(
 ) -> (StretchedGrid3D, Vec<lam_cfd::interfoam::IfSdfSCell>) {
     let [nx, ny, nz] = dims;
     let sgrid = StretchedGrid3D::uniform(dims, origin, dx);
+    let sp_in_c = sp_in.min(nx);
+    let sp_out_c = sp_out.min(nx);
     let cells = build_stretched_cells(dims, &sgrid, |ix, iy, iz| -> IfSdfCell {
         let mut sp = 0.0_f64;
-        if ix < sp_in {
-            let s = ((sp_in - ix) as f64) / (sp_in as f64);
+        if sp_in_c > 0 && ix < sp_in_c {
+            let s = ((sp_in_c - ix) as f64) / (sp_in_c as f64);
             sp = 0.65 * s * s;
-        } else if ix >= nx.saturating_sub(sp_out) {
-            let s = ((ix - (nx - sp_out) + 1) as f64) / (sp_out as f64);
+        } else if sp_out_c > 0 && ix >= nx - sp_out_c {
+            let s = ((ix - (nx - sp_out_c) + 1) as f64) / (sp_out_c as f64);
             sp = 0.65 * s * s;
         }
         let bc = if iy == 0 || iy == ny - 1 || iz == 0 {
@@ -405,6 +421,11 @@ fn parse_study_selection() -> Result<StudySelection, String> {
         f: false,
     };
     for tok in trimmed.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+        if tok.is_empty() {
+            return Err(format!(
+                "empty token in LAM_SDF_GRID_ONLY=`{raw}` (expected comma-separated a..f or all)"
+            ));
+        }
         match tok.as_str() {
             "a" | "study_a" => sel.a = true,
             "b" | "study_b" => sel.b = true,
@@ -428,7 +449,12 @@ fn parse_study_selection() -> Result<StudySelection, String> {
 /// Fast CPU/Metal smoke test for `bazel test //crates/lam-validate:lam_validate_test`
 /// (brick-free in-memory Wigley bake, LBM MEA+CV drag, stretched InterFoam Wigley & H105+T-strut).
 pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
-    let rt = Runtime::new(opts.backend).map_err(|e| e.to_string())?;
+    let backend = if opts.bench_gpu {
+        Backend::Metal
+    } else {
+        opts.backend
+    };
+    let rt = Runtime::new(backend).map_err(|e| e.to_string())?;
     let backend_name = rt.backend().to_string();
     let les = LesSolver::new(&rt)?;
     let ifoam = InterfoamSolver::new(&rt)?;
@@ -638,10 +664,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let dmass_max = req_bound(bounds, "study_a_dmass_pct_max")?;
         let ct_min = req_bound(bounds, "study_a_ct_min")?;
         let ct_max = req_bound(bounds, "study_a_ct_max")?;
-        let diff_max = bounds
-            .get("study_a_mea_cv_diff_max")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.001);
+        let diff_max = req_bound(bounds, "study_a_mea_cv_diff_max")?;
 
         for (tag, scale, dims_w, dx_w, su_steps, avg_step) in [
             ("1.0x", 1.0_f64, [112usize, 32, 32], 0.040_f64, 1000usize, 50usize),
@@ -736,8 +759,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let u_foil = 0.085_f64;
         let cl_min = req_bound(bounds, "study_b_cl_min")?;
         let cl_max = req_bound(bounds, "study_b_cl_max")?;
-        let cd_min = bounds.get("study_b_cd_min").and_then(Value::as_f64).unwrap_or(0.004);
-        let cd_max = bounds.get("study_b_cd_max").and_then(Value::as_f64).unwrap_or(0.060);
+        let cd_min = req_bound(bounds, "study_b_cd_min")?;
+        let cd_max = req_bound(bounds, "study_b_cd_max")?;
 
         for (tag, scale, dims_f, dx_f, su_steps, avg_step) in [
             ("1.0x", 1.0_f64, [96usize, 48, 48], 0.020_f64, 800usize, 50usize),
@@ -1024,11 +1047,21 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 }
                 let fx_m = fxs.iter().sum::<f64>() / (fxs.len() as f64);
                 let fz_m = fzs.iter().sum::<f64>() / (fzs.len() as f64);
-                let ld = fz_m / fx_m.abs().max(1.0e-6);
-                let dvol =
-                    100.0 * (d_last.water_vol_m3 - d0.water_vol_m3).abs() / d0.water_vol_m3.max(1.0e-9);
+                let ld = if fx_m.is_finite() && fx_m > 1.0e-6 {
+                    fz_m / fx_m
+                } else {
+                    f64::NAN
+                };
+                let dvol = if d0.water_vol_m3.is_finite() && d0.water_vol_m3 > 1.0e-9 {
+                    100.0 * (d_last.water_vol_m3 - d0.water_vol_m3).abs() / d0.water_vol_m3
+                } else {
+                    f64::NAN
+                };
                 let wall_s = t0.elapsed().as_secs_f64();
-                let ok = dvol.is_finite()
+                let ok = fx_m.is_finite()
+                    && fx_m > 0.0
+                    && fz_m.is_finite()
+                    && dvol.is_finite()
                     && dvol <= dvol_max
                     && ld.is_finite()
                     && (ld_min..=ld_max).contains(&ld);
@@ -1129,26 +1162,36 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let half = drags.len() / 2;
         let first_half = drags[..half].iter().sum::<f64>() / (half as f64);
         let second_half = drags[half..].iter().sum::<f64>() / ((drags.len() - half) as f64);
-        let ld = if drag > 0.0 { lift / drag } else { f64::NAN };
-        let dvol = 100.0 * (*vols.last().unwrap() - vol0).abs() / vol0.max(1.0e-9);
-        let v_min = vols.iter().copied().fold(f64::INFINITY, f64::min);
-        let v_max = vols.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let dvol_win = 100.0 * (v_max - v_min) / vol0.max(1.0e-9);
+        let ld = if drag.is_finite() && drag > 0.0 {
+            lift / drag
+        } else {
+            f64::NAN
+        };
+        let v_min = vols.iter().copied().fold(f64::INFINITY, min_or_nan);
+        let v_max = vols.iter().copied().fold(f64::NEG_INFINITY, max_or_nan);
+        let (dvol, dvol_win) = if vol0.is_finite() && vol0 > 1.0e-9 {
+            (
+                100.0 * (*vols.last().unwrap() - vol0).abs() / vol0,
+                100.0 * (v_max - v_min) / vol0,
+            )
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         let wall_s = t0.elapsed().as_secs_f64();
 
         let drag_min = req_bound(bounds, "study_e_drag_min")?;
         let drag_max = req_bound(bounds, "study_e_drag_max")?;
         let dvol_max = req_bound(bounds, "study_e_dvol_pct_max")?;
-        let dvol_win_max = bounds
-            .get("study_e_dvol_window_pct_max")
-            .and_then(Value::as_f64);
+        let dvol_win_max = req_bound(bounds, "study_e_dvol_window_pct_max")?;
         let ld_min = req_bound(bounds, "study_e_ld_min")?;
         let ld_max = req_bound(bounds, "study_e_ld_max")?;
         let ok = drag.is_finite()
             && (drag_min..=drag_max).contains(&drag)
+            && lift.is_finite()
             && dvol.is_finite()
             && dvol <= dvol_max
-            && dvol_win_max.map_or(true, |wm| dvol_win.is_finite() && dvol_win <= wm)
+            && dvol_win.is_finite()
+            && dvol_win <= dvol_win_max
             && ld.is_finite()
             && (ld_min..=ld_max).contains(&ld);
         checks.push(CheckLine::check(
@@ -1299,21 +1342,30 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let first_half = drags[..half].iter().sum::<f64>() / (half as f64);
         let second_half = drags[half..].iter().sum::<f64>() / ((drags.len() - half) as f64);
         let ct = drag / q_s_wig;
-        let dvol = 100.0 * (*vols.last().unwrap() - vol0).abs() / vol0.max(1.0e-9);
-        let v_min = vols.iter().copied().fold(f64::INFINITY, f64::min);
-        let v_max = vols.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let dvol_win = 100.0 * (v_max - v_min) / vol0.max(1.0e-9);
+        let v_min = vols.iter().copied().fold(f64::INFINITY, min_or_nan);
+        let v_max = vols.iter().copied().fold(f64::NEG_INFINITY, max_or_nan);
+        let (dvol, dvol_win) = if vol0.is_finite() && vol0 > 1.0e-9 {
+            (
+                100.0 * (*vols.last().unwrap() - vol0).abs() / vol0,
+                100.0 * (v_max - v_min) / vol0,
+            )
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         let wall_s = t0.elapsed().as_secs_f64();
 
         let dvol_max = req_bound(bounds, "study_f_dvol_pct_max")?;
-        let buoy_max = bounds.get("study_f_buoy_err_pct_max").and_then(Value::as_f64);
-        let rest_fx_max = bounds.get("study_f_rest_fx_max").and_then(Value::as_f64);
+        let buoy_max = req_bound(bounds, "study_f_buoy_err_pct_max")?;
+        let rest_fx_max = req_bound(bounds, "study_f_rest_fx_max")?;
         let ct_min = req_bound(bounds, "study_f_ct_min")?;
         let ct_max = req_bound(bounds, "study_f_ct_max")?;
         let ok = dvol.is_finite()
             && dvol <= dvol_max
-            && buoy_max.map_or(true, |bm| buoy_err.abs() <= bm)
-            && rest_fx_max.map_or(true, |rm| rest_fx.abs() <= rm)
+            && dvol_win.is_finite()
+            && buoy_err.is_finite()
+            && buoy_err.abs() <= buoy_max
+            && rest_fx.is_finite()
+            && rest_fx.abs() <= rest_fx_max
             && ct.is_finite()
             && (ct_min..=ct_max).contains(&ct);
         checks.push(CheckLine::check(
