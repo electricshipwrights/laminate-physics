@@ -874,10 +874,55 @@ impl InterfoamSolver {
                     let z = ((iz as f64) - 0.5) * dx;
                     (2.3955..=2.5565).contains(&x) && (y - 0.50).abs() <= 0.2015 && z <= 0.161
                 };
+                // Compute voxel-snapped box faces `[x_lo, x_hi] x [y_lo, y_hi] x (-inf, z_hi]` so
+                // `phi = 0` coincides exactly with the closed box faces (`phi = +0.5*dx` in adjacent
+                // fluid cells, `phi <= -0.5*dx` in box cells) for exact GCIBM mirroring & Spalding y_ref.
+                let (mut ix_min, mut ix_max) = (usize::MAX, 0usize);
+                let (mut iy_min, mut iy_max) = (usize::MAX, 0usize);
+                let mut iz_max = 0usize;
+                for ix in 1..nx.saturating_sub(1) {
+                    for iy in 1..ny.saturating_sub(1) {
+                        for iz in 1..nz.saturating_sub(1) {
+                            if is_box_at(ix, iy, iz) {
+                                ix_min = ix_min.min(ix);
+                                ix_max = ix_max.max(ix);
+                                iy_min = iy_min.min(iy);
+                                iy_max = iy_max.max(iy);
+                                iz_max = iz_max.max(iz);
+                            }
+                        }
+                    }
+                }
+                let has_box = ix_min <= ix_max && iy_min <= iy_max && iz_max >= 1;
+                let (box_x_lo, box_x_hi) = if has_box {
+                    (((ix_min as f64) - 1.0) * dx, (ix_max as f64) * dx)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (box_y_lo, box_y_hi) = if has_box {
+                    (((iy_min as f64) - 1.0) * dx, (iy_max as f64) * dx)
+                } else {
+                    (0.0, 0.0)
+                };
+                let box_z_hi = (iz_max as f64) * dx;
+                let box_sdf = |x: f64, y: f64, z: f64| -> f64 {
+                    if !has_box {
+                        return 10.0;
+                    }
+                    let qx = (box_x_lo - x).max(x - box_x_hi);
+                    let qy = (box_y_lo - y).max(y - box_y_hi);
+                    let qz = z - box_z_hi;
+                    if qx > 0.0 || qy > 0.0 || qz > 0.0 {
+                        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2) + qz.max(0.0).powi(2)).sqrt()
+                    } else {
+                        qx.max(qy).max(qz)
+                    }
+                };
                 let mut cells = Vec::with_capacity(nx * ny * nz);
                 for ix in 0..nx {
                     let x = ((ix as f64) - 0.5) * dx;
                     for iy in 0..ny {
+                        let y = ((iy as f64) - 0.5) * dx;
                         for iz in 0..nz {
                             let z = ((iz as f64) - 0.5) * dx;
                             let is_tank_wall =
@@ -891,13 +936,14 @@ impl InterfoamSolver {
                             } else {
                                 0.0
                             };
-                            let (phi, chi, open) = if is_box {
-                                (-dx, 1.0, [0.0, 0.0, 0.0])
+                            let phi = box_sdf(x, y, z);
+                            let (chi, open) = if is_box {
+                                (1.0, [0.0, 0.0, 0.0])
                             } else {
                                 let ox = if is_box_at(ix + 1, iy, iz) { 0.0 } else { 1.0 };
                                 let oy = if is_box_at(ix, iy + 1, iz) { 0.0 } else { 1.0 };
                                 let oz = if is_box_at(ix, iy, iz + 1) { 0.0 } else { 1.0 };
-                                (10.0, 0.0, [ox, oy, oz])
+                                (0.0, [ox, oy, oz])
                             };
                             let alpha = if bc == 0.0 && !is_box && x <= 1.228 && z <= 0.55 {
                                 1.0
@@ -2460,7 +2506,7 @@ pub fn pack_if_cfg(
     }
 }
 
-fn unpack_force_diag(d: IfCfg) -> InterfoamForceDiag {
+fn unpack_force_diag(d: IfDiag6) -> InterfoamForceDiag {
     InterfoamForceDiag {
         water_vol_m3: d._1.re as f64,
         kinetic_energy_j: d._1.im as f64,
@@ -2471,7 +2517,7 @@ fn unpack_force_diag(d: IfCfg) -> InterfoamForceDiag {
     }
 }
 
-fn unpack_cfl_diag(d: IfCfg) -> InterfoamCflDiag {
+fn unpack_cfl_diag(d: IfDiag6) -> InterfoamCflDiag {
     InterfoamCflDiag {
         max_courant: d._1.re as f64,
         max_u_water_mps: d._1.im as f64,

@@ -142,29 +142,19 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     gz = GRAV * (Z - 0.15)
     alpha0 = np.clip(0.5 + (0.15 - Z) / dx + 0.25 * np.sin(2.0 * math.pi * X / (nx * dx)), 0.0, 1.0)
 
-    # 1a. Voxel interFoam kernels
-    if_cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
-    if_cells[..., 0] = alpha0
-    if_cells[..., 1] = 2e-4
-    if_cells[..., 2] = gz
-    if_cells[..., 3] = 0.0
-    if_cells[:, :, 0, 3] = -1.0
-    if_cells[:, :, -1, 3] = -2.0
-    if_cells[..., 4] = u_inf + 0.4 * np.cos(4.0 * X)
-    if_cells[..., 5] = 0.3 * np.sin(5.0 * Y)
-    if_cells[..., 6] = -0.25 * np.cos(6.0 * Z)
-    if_cells[..., 7] = 12.0 * np.sin(3.0 * X) * np.cos(4.0 * Z)
-    if_cells[..., 8] = if_cells[..., 7]
+    # 1b. SDF interFoam kernels
+    bc_arr = np.zeros((nx, ny, nz), dtype=np.float32)
+    bc_arr[:, :, 0] = -1.0
+    bc_arr[:, :, -1] = -2.0
     if_cfg = (dt, dx, u_inf, 1.0, 0.78, 0.50)
 
-    # 1b. SDF interFoam kernels
     phi = np.sqrt((X - 0.30) ** 2 + (Y - 0.15) ** 2 + (Z - 0.12) ** 2) - 0.06
     chi = _smoothstep_chi(phi, 0.75 * dx)
     sdf_cells = np.zeros((nx, ny, nz, 15), dtype=np.float32)
     sdf_cells[..., 0] = alpha0
     sdf_cells[..., 1] = 2e-4 * (1.0 - chi)
     sdf_cells[..., 2] = gz
-    sdf_cells[..., 3] = if_cells[..., 3]
+    sdf_cells[..., 3] = bc_arr
     sdf_cells[..., 4] = phi
     sdf_cells[..., 5] = chi
     fl_s = (sdf_cells[..., 3] > -0.5) & (phi > 0.0)
@@ -317,7 +307,7 @@ def run_suite_interfoam_foil(lam_bin: str, work_dir: str, use_metal: bool, n_ste
         assert d_uw >= u_inf * 0.99, f"{label}: water speed truncated ({d_uw} < {u_inf})"
         # Note: if5_sdf_vof_vel_step uses non-conservative AdvDiv for sharp-GCIBM cut-cell alpha
         # boundedness, so a lifting 6-deg foil in a periodic box sees ~2% cut-face AdvDiv drift;
-        # conservative mass conservation (<= 0.5%) is enforced on IF_vox_foil, Hummingbird & USNA N15.
+        # conservative mass conservation (<= 0.5%) is enforced on Hummingbird & USNA N15.
         assert abs(dvol_pct) <= 3.0, f"{label}: unexpected SDF volume drift {dvol_pct:+.4f}%"
 
 

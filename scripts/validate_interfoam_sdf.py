@@ -32,7 +32,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from gen_lam_interfoam import GRAV, pack_input_binary, pack_sdf_input_binary, sdf_face_openings
+from gen_lam_interfoam import GRAV, pack_sdf_input_binary, sdf_face_openings
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compile_pipeline
@@ -56,14 +56,12 @@ SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_
 SCHED_SDF_SST = "if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 
 
-def run_diag_metal(diag_dir: str, state_flat: np.ndarray, dims: tuple[int, int, int], cfg: tuple, is_sdf: bool):
+def run_diag_metal(diag_dir: str, state_flat: np.ndarray, dims: tuple[int, int, int], cfg: tuple, is_sdf: bool = True):
+    _ = is_sdf
     n_cells = dims[0] * dims[1] * dims[2]
     in_bin = os.path.join(diag_dir, "diag_in.bin")
     out_bin = os.path.join(diag_dir, "diag_out.bin")
-    if is_sdf:
-        pack_sdf_input_binary(in_bin, state_flat.reshape(-1).tolist(), dims, cfg)
-    else:
-        pack_input_binary(in_bin, state_flat.reshape(-1).tolist(), dims, cfg)
+    pack_sdf_input_binary(in_bin, state_flat.reshape(-1).tolist(), dims, cfg)
     subprocess.run(
         [os.path.join(diag_dir, "bench_metal"), in_bin, out_bin, "1", f"N={n_cells}"],
         capture_output=True, text=True, check=True,
@@ -357,15 +355,12 @@ def main():
     print(f"\n{'Model (320 steps = 4,800 dispatches)':<22} | {'ms/step':>7} | {'MCUPS':>6} | {'Fx (N)':>8} | {'Fz_dyn':>8} | {'L/D':>5} | {'dVol%':>6}")
     print("-" * 84)
     h105_metrics = {}
-    for label, pkey, _, is_sdf, st0, fz0 in pipe_specs_f:
+    for label, pkey, _, _is_sdf, st0, fz0 in pipe_specs_f:
         pdir = os.path.join(BUILD_ROOT, pkey)
         in_p = os.path.join(pdir, "in320.bin")
         out_p = os.path.join(pdir, "out320.bin")
-        if is_sdf:
-            pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims_f, cfg_f)
-        else:
-            pack_input_binary(in_p, st0.reshape(-1).tolist(), dims_f, cfg_f)
-        d0 = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st0, dims_f, cfg_f, is_sdf)
+        pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims_f, cfg_f)
+        d0 = run_diag_metal(diag_sdf_dir, st0, dims_f, cfg_f, is_sdf=True)
         res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, "320"], capture_output=True, text=True, check=True)
         met = parse_pipe_metrics(res.stdout)
         # Average forces over steps 280..320 (4 samples x 10 steps) to smooth transient waves
@@ -377,11 +372,11 @@ def main():
         for _ in range(4):
             subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
             st_cur = np.fromfile(cur_out, dtype=np.float32)
-            d = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st_cur, dims_f, cfg_f, is_sdf)
+            d = run_diag_metal(diag_sdf_dir, st_cur, dims_f, cfg_f, is_sdf=True)
             fxs.append(d["fx"])
             fzs.append(d["fz"] - fz0)
             append_tail(cur_out, cur_in, dims_f, cfg_f)
-        d_last = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st_cur, dims_f, cfg_f, is_sdf)
+        d_last = run_diag_metal(diag_sdf_dir, st_cur, dims_f, cfg_f, is_sdf=True)
         fx_m, fz_m = float(np.mean(fxs)), float(np.mean(fzs))
         dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
         h105_metrics[label] = dict(fx=fx_m, fz_dyn=fz_m, ld=fz_m / max(abs(fx_m), 1e-6), dvol_pct=dvol)
@@ -459,15 +454,12 @@ def main():
     print(f"\n{'Model (320 steps, Fn=0.25, Ref Ct~0.0049)':<25} | {'ms/step':>7} | {'MCUPS':>6} | {'Rt (N)':>8} | {'Ct':>8} | {'dVol%':>6}")
     print("-" * 84)
     wig_metrics = {}
-    for label, pkey, _, is_sdf, st0 in pipe_specs_w:
+    for label, pkey, _, _is_sdf, st0 in pipe_specs_w:
         pdir = os.path.join(BUILD_ROOT, pkey)
         in_p = os.path.join(pdir, "in320.bin")
         out_p = os.path.join(pdir, "out320.bin")
-        if is_sdf:
-            pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims_w, cfg_w)
-        else:
-            pack_input_binary(in_p, st0.reshape(-1).tolist(), dims_w, cfg_w)
-        d0 = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st0, dims_w, cfg_w, is_sdf)
+        pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims_w, cfg_w)
+        d0 = run_diag_metal(diag_sdf_dir, st0, dims_w, cfg_w, is_sdf=True)
         res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, "320"], capture_output=True, text=True, check=True)
         met = parse_pipe_metrics(res.stdout)
         cur_in = os.path.join(pdir, "cur.bin")
@@ -478,10 +470,10 @@ def main():
         for _ in range(4):
             subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
             st_cur = np.fromfile(cur_out, dtype=np.float32)
-            d = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st_cur, dims_w, cfg_w, is_sdf)
+            d = run_diag_metal(diag_sdf_dir, st_cur, dims_w, cfg_w, is_sdf=True)
             fxs.append(d["fx"])
             append_tail(cur_out, cur_in, dims_w, cfg_w)
-        d_last = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st_cur, dims_w, cfg_w, is_sdf)
+        d_last = run_diag_metal(diag_sdf_dir, st_cur, dims_w, cfg_w, is_sdf=True)
         rt = float(np.mean(fxs))
         ct = rt / q_s_w
         dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
