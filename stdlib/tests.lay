@@ -665,3 +665,15 @@ kernel def std40_vertical_eddy_damping(
 ): ((F64, (F64, F64)), (F64, F64)) = {
   evalStd40VerticalEddyDamping(in40)
 }
+
+// `@grad` exact zero-constant Spalding-consistent tangential ghost slip fraction
+// (`spaldingSlipFrac`): verifies smooth sublayer no-slip recovery (`slipFrac -> 0`),
+// log-layer tangent slope match (`1 - y+ / (u+ * dy+/du+)`), and reverse-mode AD.
+@grad
+kernel def std41_spalding_slip_frac(
+  uTan:  F64,
+  yWall: F64,
+  nuMol: F64,
+): F64 = {
+  spaldingSlipFrac(uTan, yWall, nuMol)
+}

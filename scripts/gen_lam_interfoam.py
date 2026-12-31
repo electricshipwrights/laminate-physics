@@ -1862,6 +1862,31 @@ def spalding_wall_law_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
     return u_tau, nu_t_wall
 
 
+def spalding_slip_frac_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
+    u_pos = max(u_tan, 0.0)
+    if u_pos <= 0.0:
+        return 0.0
+    e_val = 1.0 / inv_e
+    inv_k = 1.0 / kappa
+    nu_safe = max(nu_mol, 1e-12)
+    y_safe = max(y_wall, 1e-12)
+    rey = (u_pos * y_safe) / nu_safe
+    u_visc = math.sqrt(rey)
+    u_rough = max(1.0, inv_k * math.log(1.0 + e_val * rey * 0.05))
+    u_log = max(1.0, inv_k * math.log(1.0 + e_val * (rey / u_rough)))
+    u_plus = min(u_visc, u_log)
+    for _ in range(6):
+        yp, dyp, _ = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+        u_plus = clamp_py(u_plus - (u_plus * yp - rey) / max(yp + u_plus * dyp, 1e-12), 0.0, 60.0)
+    _, _, exc = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+    ie_exc = inv_e * exc
+    ku = min(kappa * u_plus, 25.0)
+    ku4_over_6e = (inv_e / 6.0) * (ku ** 4)
+    num = max(0.0, (ku - 1.0) * ie_exc + ku4_over_6e)
+    den = u_plus + ku * ie_exc + ku4_over_6e
+    return 0.0 if den <= 1e-12 else clamp_py(num / den, 0.0, 1.0)
+
+
 def spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, n_wall_faces):
     if n_wall_faces > 0.5:
         u_tan = (
@@ -2000,7 +2025,7 @@ def gcibm_ghost_vel_py(u_ip, u_w, n_hat, alpha_n, slip=1.0):
     return [u_w[j] + n_hat[j] * (alpha_n * u_n) + u_t[j] * alpha_t for j in range(3)]
 
 
-def if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx):
+def if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx, need_probe=True):
     xm, ym, zm = cm1
     xp, yp, zp = cp1
     cut_xm = sdf_face_is_body_cut_py(xm, xm[12])
@@ -2016,6 +2041,7 @@ def if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx):
         return [0.0, 0.0, 0.0], 0.0, u_m, u_p, ([0.0, 0.0, 0.0], False)
 
     phi_c = c[4]
+    nu_mol_c = mu_of(c[0]) / rho_of(c[0])
     bad_xm = cut_xm and (xm[4] > 0.0 or phi2_m[0] > 0.0)
     bad_xp = cut_xp and (xp[4] > 0.0 or phi2_p[0] > 0.0)
     bad_ym = cut_ym and (ym[4] > 0.0 or phi2_m[1] > 0.0)
@@ -2032,9 +2058,15 @@ def if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx):
     d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx)
 
     def _ghost(rx, ry, rz):
-        off, alpha_n, _ = gcibm_ghost_mirror_py(phi_c, dx, rx, ry, rz, n_hat, 0.25)
+        off, alpha_n, d_ip = gcibm_ghost_mirror_py(phi_c, dx, rx, ry, rz, n_hat, 0.25)
         u_ip, _ = if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off)
-        return gcibm_ghost_vel_py(u_ip, [0.0, 0.0, 0.0], n_hat, alpha_n, 1.0)
+        if need_probe:
+            un = u_ip[0] * n_hat[0] + u_ip[1] * n_hat[1] + u_ip[2] * n_hat[2]
+            ut_sq = (u_ip[0] - n_hat[0] * un) ** 2 + (u_ip[1] - n_hat[1] * un) ** 2 + (u_ip[2] - n_hat[2] * un) ** 2
+            sf = spalding_slip_frac_py(math.sqrt(ut_sq), d_ip * dx, nu_mol_c)
+        else:
+            sf = 1.0
+        return gcibm_ghost_vel_py(u_ip, [0.0, 0.0, 0.0], n_hat, alpha_n, sf)
 
     u_m_eff = [
         _ghost(-1.0, 0.0, 0.0) if cut_xm else u_m[0],
@@ -2766,7 +2798,7 @@ def oracle_if3_sdf_prgh_rhs_init(grid, dims, cfg):
         cp1 = [nbr_p[ax][idx] for ax in range(3)]
         phi2_m = [nbr_m2[ax][idx][4] for ax in range(3)]
         phi2_p = [nbr_p2[ax][idx][4] for ax in range(3)]
-        n_hat, _, u_m_eff, u_p_eff, _ = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
+        n_hat, _, u_m_eff, u_p_eff, _ = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx, need_probe=False)
         vel_c = [c[6], c[7], c[8]]
         phi_over_dx = c[4] / dx
 
@@ -4719,6 +4751,7 @@ def generate_problems():
         "gcibm_ghost_vel_py": gcibm_ghost_vel_py,
         "if_sdf_spalding_from_probe_py": if_sdf_spalding_from_probe_py,
         "spalding_wall_law_py": spalding_wall_law_py,
+        "spalding_slip_frac_py": spalding_slip_frac_py,
         "if_sdf_adv_face_py": sdf_quick_tvd_face_py,
         "spalding_axis_wall_stress_py": spalding_axis_wall_stress_py,
         "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
@@ -5542,9 +5575,9 @@ def generate_problems():
         "if0_sdf_two_level_craft_geom": (4, 35700.0),
         "if1a_sdf_cicsam_limiters": (4, 300.0),
         "if1b_sdf_cicsam_advance": (4, 257.0),
-        "if2_sdf_mom_sa_predict": (2, 950.0),
-        "if2_sdf_mom_les_predict": (2, 845.0),
-        "if2_sdf_mom_sst_predict": (2, 1040.0),
+        "if2_sdf_mom_sa_predict": (2, 1060.0),
+        "if2_sdf_mom_les_predict": (2, 960.0),
+        "if2_sdf_mom_sst_predict": (2, 1100.0),
         "if3_sdf_prgh_rhs_init": (2, 255.0),
         "if4_sdf_prgh_poisson": (2, 63.0),
         "if4_sdf_prgh_poisson_pcg": (365, 3200.0),
@@ -5556,14 +5589,14 @@ def generate_problems():
         "if6_sdf_forces_moments": (5, 480.0),
         "if6_sdf_cfl_diag": (3, 75.0),
         "if2_sdf_mom_les_cav_predict": (2, 900.0),
-        "if2_sdf_mom_sst_cav_predict": (2, 1100.0),
+        "if2_sdf_mom_sst_cav_predict": (2, 1180.0),
         "if4_sdf_prgh_poisson_pcg_cav": (365, 3200.0),
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (48, 1900.0),
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
         "if0_sdf_stretched_two_level_craft_geom": (4, 37500.0),
         "if1_sdf_stretched_plic_advect": (120, 9500.0),
-        "if2_sdf_stretched_mom_sa_predict": (2, 1060.0),
+        "if2_sdf_stretched_mom_sa_predict": (2, 1160.0),
         "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
         "if2_sdf_stretched_mom_sst_predict": (2, 1260.0),
         "if2_sdf_stretched_mom_sst_visc": (2, 1080.0),

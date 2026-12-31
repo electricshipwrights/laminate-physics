@@ -2998,6 +2998,43 @@ def main():
         out40 = jpair(jpair(cd_v, jpair(bl_p, bq_p)), jpair(fz_v, my_v))
         std40_tests.append({"in": [inp40], "out": out40})
 
+    # 41. std41_spalding_slip_frac (@grad): exact Spalding-consistent tangential ghost slip fraction
+    def spalding_slip_frac_py(u_tan: float, y_wall: float, nu_mol: float, kappa: float = 0.41, e_const: float = 9.8) -> float:
+        if u_tan <= 0.0:
+            return 0.0
+        rey = u_tan * y_wall / nu_mol
+        # Solve u+ * y+(u+) = rey via Newton in F64
+        u = math.sqrt(rey) if rey < 20.0 else max(1.0, math.log(1.0 + e_const * rey) / kappa)
+        for _ in range(30):
+            ku = kappa * u
+            exc = math.exp(ku) - 1.0 - ku - 0.5 * ku * ku - (ku ** 3) / 6.0
+            dexc = kappa * (math.exp(ku) - 1.0 - ku - 0.5 * ku * ku)
+            yp = u + exc / e_const
+            dyp = 1.0 + dexc / e_const
+            g = u * yp - rey
+            dg = yp + u * dyp
+            du = g / dg
+            u = max(0.0, u - du)
+            if abs(du) <= 1e-14 * max(1.0, u):
+                break
+        ku = kappa * u
+        yp = u + (math.exp(ku) - 1.0 - ku - 0.5 * ku * ku - (ku ** 3) / 6.0) / e_const
+        dyp = 1.0 + kappa * (math.exp(ku) - 1.0 - ku - 0.5 * ku * ku) / e_const
+        return max(0.0, min(1.0, 1.0 - yp / (u * dyp)))
+
+    std41_cases = [
+        (0.03, 0.05, 1.0e-3),  # viscous sublayer (Re_y = 1.5, y+ ~ 1.2 -> slipFrac ~ 0)
+        (0.50, 0.25, 1.0e-3),  # buffer layer (Re_y = 125, y+ ~ 13)
+        (3.00, 2.00, 1.0e-3),  # log layer (Re_y = 6000, y+ ~ 310)
+        (15.0, 10.0, 1.0e-3),  # high-Re hull log layer (Re_y = 1.5e5, y+ ~ 5700)
+    ]
+    std41_tests = []
+    for u_t41, y_w41, nu_41 in std41_cases:
+        sf41 = spalding_slip_frac_py(u_t41, y_w41, nu_41)
+        std41_tests.append({"in": [u_t41, y_w41, nu_41], "out": sf41})
+    assert std41_tests[0]["out"] < 1e-3, f"sublayer must recover no-slip, got {std41_tests[0]['out']}"
+    assert 0.85 < std41_tests[3]["out"] < 0.96, f"high-Re log layer slipFrac out of range: {std41_tests[3]['out']}"
+
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -3078,6 +3115,7 @@ def main():
         {"id": "std38_sa_des_step", "max_dispatches": 1, "max_w_dyn": 1100.0, "tests": std38_tests},
         {"id": "std39_vreman_aniso", "max_dispatches": 1, "max_w_dyn": 1050.0, "tests": std39_tests},
         {"id": "std40_vertical_eddy_damping", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std40_tests},
+        {"id": "std41_spalding_slip_frac", "max_dispatches": 1, "max_w_dyn": 1550.0, "tests": std41_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)
