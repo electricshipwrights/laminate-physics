@@ -3,7 +3,6 @@ load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "install_lamx.py",
     "install_lamx.sh",
     "lam_sim.py",
     "lam_cli.py",
@@ -227,18 +226,6 @@ lam_py_test(
     name = "test_vv_metrics",
     script = "test_vv_metrics.py",
     data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-lam_py_test(
-    name = "test_verification_coverage",
-    script = "test_verification_coverage.py",
-    data = [
-        ":all_scripts",
-        "//bazel:verification_coverage_data",
-    ],
     needs_lam = False,
     size = "small",
     tags = ["fast", "focused"],

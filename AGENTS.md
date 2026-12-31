@@ -42,8 +42,8 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ## Repo Conventions & Verification
 
-- **Build graph sync:** Run `python3 bazel/check_build_sync.py` (or `bazel test //bazel:build_graph_sync_test`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
-- **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `python3 bazel/check_verification_coverage.py` (enforces active kernel coverage, `@grad` CI coverage, and strong-sense specs).
+- **Build graph sync:** Run `bazel test //bazel:build_graph_sync_test` (or `bazel run //crates/lam-devtools:check_build_sync`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
+- **Verification coverage & SQE specs (PR #259):** Whenever you add, rename, or remove an active kernel or pipeline, update `validation/verification/specs.json` and run `bazel test //bazel:verification_coverage_test` (or `bazel run //crates/lam-devtools:check_verification_coverage -- --report`).
 - **Automated V&V scorecard (PR #205):** Run `python3 scripts/scorecard.py check` to verify scorecard schema/staleness, and regenerate `validation/SCORECARD.md` via `python3 scripts/scorecard.py render` after recording new suite runs.
 - **Rust CLI & crates (`crates/`):** Run `bazel test -c opt --config=rust //...` after Rust changes, and keep `crates/lamx/SKILL.md`, `lamx guide`, and `docs/lamx.html` synchronized whenever `lamx` CLI commands, flags, or `workflow.toml` ops change.
 - **Metal shader snapshots:** Whenever any `.lam` or `.lay` file in a snapshotted corpus changes (including comments), regenerate with the CI-pinned `lam` compiler from `laminate.toml` (`python3 scripts/regen_metal_snapshots.py`) and verify `python3 scripts/regen_metal_snapshots.py --check`.

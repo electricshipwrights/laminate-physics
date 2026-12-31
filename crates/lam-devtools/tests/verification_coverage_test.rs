@@ -1,0 +1,191 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use lam_devtools::resolve_repo_root;
+use lam_devtools::verification_coverage::{
+    PipelineCombo, audit_verification_coverage, audit_verification_coverage_with_pipelines,
+    index_text, kernel_referenced,
+};
+use serde_json::{Value, json};
+
+#[test]
+fn live_repo_passes_verification_coverage_audit() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let (report, failures) = audit_verification_coverage(&root);
+    assert!(
+        failures.is_empty(),
+        "Live repo verification coverage failures:\n{}",
+        failures.join("\n")
+    );
+    let s = &report["summary"];
+    assert!(s["total_corpora"].as_u64().unwrap() >= 25);
+    assert!(s["active_kernels"].as_u64().unwrap() >= 250);
+    assert_eq!(
+        s["active_grad_ci_covered"].as_u64().unwrap() + s["known_grad_ci_gaps"].as_u64().unwrap(),
+        s["active_grad_kernels"].as_u64().unwrap()
+    );
+    assert!(s["active_pipelines"].as_u64().unwrap() >= 15);
+    assert!(s["strong_sense_specs"].as_u64().unwrap() >= 7);
+
+    let by_k: BTreeMap<&str, &Value> = report["kernels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["kernel"].as_str().unwrap(), row))
+        .collect();
+    assert_eq!(by_k["render_sdf_craft"]["parity"], json!(false));
+    assert_eq!(by_k["render_two_level_sdf"]["parity"], json!(false));
+    assert_eq!(by_k["render_two_level_sdf"]["regression_tests"], json!(true));
+    assert_eq!(by_k["hw_grad_td_evolve_f64"]["grad_ci"], json!(false));
+    assert_eq!(by_k["hw_grad_td_evolve_f32"]["grad_ci"], json!(false));
+}
+
+#[test]
+fn template_matching_handles_dtype_and_stretched_prefix_stems() {
+    let idx = index_text(
+        "entry = f\"hw_fs_waterplane_fill_{dtype}\"\n\
+         k = f\"if4_sdf_{prefix}prgh_mg\"\n\
+         exact = \"k1_quad_gauss9\"\n",
+    );
+    assert!(kernel_referenced("hw_fs_waterplane_fill_f32", &idx));
+    assert!(kernel_referenced("hw_fs_waterplane_fill_f64", &idx));
+    assert!(kernel_referenced("if4_sdf_stretched_prgh_mg", &idx));
+    assert!(kernel_referenced("k1_quad_gauss9", &idx));
+    assert!(!kernel_referenced("unrelated_kernel_f64", &idx));
+}
+
+#[test]
+fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("lam_vcov_test_{}_{}", std::process::id(), stamp));
+    fs::create_dir_all(tmp.join("stdlib")).unwrap();
+    fs::create_dir_all(tmp.join("lam_demo")).unwrap();
+    fs::create_dir_all(tmp.join("scripts")).unwrap();
+    fs::create_dir_all(tmp.join("validation/verification")).unwrap();
+    fs::create_dir_all(tmp.join(".github/workflows")).unwrap();
+
+    fs::write(
+        tmp.join("lam_demo/demo.lay"),
+        "kernel def demo_uncovered_k[N](x: F64) -> F64 { x }\n\
+         @grad kernel def demo_untested_grad[N](x: F64) -> F64 { x }\n\
+         kernel def render_sdf_craft[N](x: F64) -> F64 { x }\n\
+         kernel def dup_k[N](x: F64) -> F64 { x }\n\
+         kernel def dup_k[N](x: F64) -> F64 { x }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lam_demo/BUILD.bazel"),
+        r#"lam_corpus(name = "demo", lay = "demo.lay", problems = "problems.json", has_grad = True)"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lam_demo/problems.json"),
+        json!([{"id": "render_sdf_craft", "tests": []}, {"id": "dup_k", "tests": []}]).to_string(),
+    )
+    .unwrap();
+    fs::write(tmp.join(".github/workflows/ci.yml"), "jobs: {}\n").unwrap();
+    fs::copy(
+        root.join("scripts/scorecard_suites.py"),
+        tmp.join("scripts/scorecard_suites.py"),
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("validation/baselines.json"),
+        json!({"gates": {"G2_backend_parity_rel": 1e-6}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("validation/verification/specs.json"),
+        json!({
+            "schema": 1,
+            "spec_version": "1.0.0",
+            "benchmarks": [{
+                "id": "BAD1",
+                "title": "Bad spec",
+                "vv_category": "empirical_validation",
+                "test_role": "algorithm_verification",
+                "kernels": ["nonexistent_kernel"],
+                "runner": "scripts/does_not_exist.py",
+                "scorecard_suite": "no_such_suite",
+                "reference_type": "exact_analytic",
+                "reference_citation": "citation",
+                "frozen_inputs": {"x": 1},
+                "norm_and_comparison_rule": "L2",
+                "acceptance_criteria": [
+                    {"metric": "err", "op": "~=", "target": "bad"},
+                    {"metric": "drift", "op": "<=", "target": 1e-11, "baselines_key": "gates.G2_backend_parity_rel"}
+                ],
+                "parity_gates": [{"kind": "c99", "op": "==", "target": 0}]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (_, failures) = audit_verification_coverage(&tmp);
+    let joined = failures.join("\n");
+    for expected in [
+        "demo_uncovered_k",
+        "demo_untested_grad",
+        "duplicate kernel name `dup_k`",
+        "`render_sdf_craft` is listed in KNOWN_COVERAGE_GAPS but now has automated test coverage",
+        "SUPERSEDED_KERNELS lists",
+        "invalid vv_category",
+        "unknown kernel `nonexistent_kernel`",
+        "missing runner `scripts/does_not_exist.py`",
+        "unregistered scorecard_suite `no_such_suite`",
+        "invalid op `~=`",
+        "non-numeric target",
+        "!= baselines.json `gates.G2_backend_parity_rel`",
+    ] {
+        assert!(
+            joined.contains(expected),
+            "expected failure containing `{expected}`, got:\n{joined}"
+        );
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pipeline_detects_superseded_and_uncovered_kernels() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let bad = [PipelineCombo {
+        id: "bad_pipeline",
+        solver: "lam_interfoam",
+        description: "Deliberately broken pipeline for test",
+        required_kernels: &["if4_prgh_poisson", "if2_sdf_mom_sst_predict"],
+        verification_scripts: &["scripts/run_validation.py"],
+        regression_tests: &[],
+    }];
+    let (_, failures) = audit_verification_coverage_with_pipelines(&root, &bad);
+    let joined = failures.join("\n");
+    assert!(
+        joined.contains("active pipeline `bad_pipeline` references superseded kernel `if4_prgh_poisson`"),
+        "got:\n{joined}"
+    );
+    assert!(
+        joined.contains("pipeline `bad_pipeline` kernel `if2_sdf_mom_sst_predict` is not exercised"),
+        "got:\n{joined}"
+    );
+}
+
+#[test]
+fn strong_sense_specs_cover_all_canonical_benchmarks() {
+    let root = resolve_repo_root(None).expect("resolve repo root");
+    let raw = fs::read_to_string(root.join("validation/verification/specs.json")).unwrap();
+    let specs: Value = serde_json::from_str(&raw).unwrap();
+    let ids: Vec<&str> = specs["benchmarks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["id"].as_str().unwrap())
+        .collect();
+    for req in ["H1", "H2", "vof_swirl", "les_tgv", "hulme_1982", "mms_a2", "soln_verif_a3"] {
+        assert!(ids.contains(&req), "missing canonical spec `{req}`");
+    }
+}

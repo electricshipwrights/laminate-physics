@@ -35,7 +35,7 @@ Or drag and drop local `.json` + `.blocks.bin` + `.pool.bin` + `.coarse.bin` and
 To pack a `lamx` `sequence.json` directory into a single-fetch `.6dof.json` + `.waves.bin` bundle:
 
 ```bash
-python3 web/sdf-raymarch/tools/pack_trace.py /path/to/snaps -o /tmp/trace/run \
+bazel run //crates/lam-devtools:pack_trace -- /path/to/snaps -o /tmp/trace/run \
   --brick ../../validation/bricks/wigley_kajitani.json
 ```
 
@@ -46,5 +46,5 @@ python3 web/sdf-raymarch/tools/pack_trace.py /path/to/snaps -o /tmp/trace/run \
 - `src/trace_6dof.js` — 6DOF trace loader (`.6dof.json`, `sequence.json`, `.wave.json`), quaternion SLERP + wave interpolator, and coupled 6DOF seakeeping demo generator
 - `src/raymarch_gl.js` — Reusable `WebGLSdfRaymarcher` class
 - `src/app.js`, `index.html`, `style.css` — Interactive browser viewer
-- `tools/pack_trace.py` — Converter from `lamx` snapshot sequences to single-fetch browser trace bundles
+- `//crates/lam-devtools:pack_trace` — Rust converter from `lamx` snapshot sequences to single-fetch browser trace bundles
 - `tests/verify_math.mjs` — Node.js parity & unit tests against real `validation/bricks/` data

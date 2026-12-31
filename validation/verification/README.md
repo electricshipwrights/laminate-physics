@@ -14,7 +14,7 @@ Oberkampf & Trucano distinguish informal sanity checks from **strong-sense verif
 4. **Unambiguous quantitative pass/fail acceptance criteria:** explicit metric, inequality operator, numeric threshold, units, and physical/numerical basis — plus hardware/precision parity gates (C99 vs. Metal, `@grad` vs. FD, VM vs. C99).
 5. **Versioned freeze policy:** `specs.json` carries `schema` and `spec_version`. Never silently relax a threshold to mask a regression; any intentional specification change must bump `spec_version` and explain the numerical rationale in the commit/PR.
 
-All entries in `specs.json` are statically audited on every PR by [`bazel/check_verification_coverage.py`](../../bazel/check_verification_coverage.py) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists under `scripts/`, every `scorecard_suite` is registered in `scripts/scorecard_suites.py`, and every strong-sense field is populated.
+All entries in `specs.json` are statically audited on every PR by [`crates/lam-devtools/src/verification_coverage.rs`](../../crates/lam-devtools/src/verification_coverage.rs) (`//bazel:verification_coverage_test`), which verifies that every referenced kernel exists in an active `.lay` corpus, every runner exists under `scripts/`, every `scorecard_suite` is registered in `scripts/scorecard_suites.py`, and every strong-sense field is populated.
 
 ## Canonical Benchmark Index (`specs.json` v1.3.0)
 
