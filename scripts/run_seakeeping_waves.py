@@ -377,16 +377,14 @@ def resolve_gravity_tares(hyd, calm_tares, use_explicit_weight=False):
     }
 
 
-def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_DEPTH_H):
-    """
-    Exact 64-bit Salvesen-Tuck-Faltinsen (1970) forward-speed coupled Heave-Pitch
-    Linear Strip Theory + Lewis conformal mapping 2D radiation/diffraction +
-    Gerritsma-Beukelman (1972) radiated-energy Added Resistance in Head Waves (beta = 180 deg).
-    """
+def _stf_heave_pitch_core(lam_over_L, B_h, chine, u0, h, kx_factor=1.0, clamp_ome=False, on_station=None):
+    """Shared 100-station Lewis conformal mapping + forward-speed 2x2 Heave-Pitch STF system
+    and Gerritsma-Beukelman vertical drift integral."""
     lam = lam_over_L * L_HULL
     k = 2.0 * math.pi / lam
+    kx = k * kx_factor
     om0 = math.sqrt(GRAV * k * math.tanh(k * h))
-    ome = om0 + k * u0
+    ome = max(0.25, om0 + kx * u0) if clamp_ome else (om0 + kx * u0)
     ke = (ome * ome) / GRAV
     sig_s = 2.0 / 3.0 - chine / 6.0
     hyd = exact_hull_hydrostatics(L_HULL, B_h, T_DRAFT, chine)
@@ -399,7 +397,7 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
     A55_0 = B55_0 = C55_0 = 0.0
     F3 = 0j
     F5 = 0j
-    sections = []
+    sections_35 = []
 
     for i in range(n_sta):
         x = -0.5 * L_HULL + (i + 0.5) * dx_s
@@ -416,8 +414,7 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
         Ms = 0.5 * (b + T_DRAFT) / u_lew
 
         a33_inf = 0.5 * math.pi * RHO_W * (Ms ** 2) * ((1.0 + a1) ** 2 + 3.0 * a3 * a3)
-        xi_b = ke * b
-        a33 = a33_inf * (0.78 + 0.35 * math.exp(-1.8 * xi_b))
+        a33 = a33_inf * (0.78 + 0.35 * math.exp(-1.8 * ke * b))
         a_bar = 2.0 * abs(math.sin(min(ke * b, 1.45))) * math.exp(-ke * sig_s * T_DRAFT)
         b33 = (RHO_W * (GRAV ** 2) / (ome ** 3)) * (a_bar ** 2)
         c33 = 2.0 * RHO_W * GRAV * b
@@ -431,13 +428,15 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
 
         d_eff = sig_s * T_DRAFT
         kb = max(k * b, 1e-6)
-        sm = (math.cosh(k * max(h - d_eff, 0.0)) / math.cosh(k * h)) * (math.sin(kb) / kb)
-        f3_fk = c33 * sm
-        f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm
-        phase = cmath.exp(1j * k * x)
-        F3 += (f3_fk + f3_df) * phase * dx_s
-        F5 += -(x - (1j * u0 / ome)) * f3_df * phase * dx_s - x * f3_fk * phase * dx_s
-        sections.append((x, sm, b33))
+        sm3 = (math.cosh(k * max(h - d_eff, 0.0)) / math.cosh(k * h)) * (math.sin(kb) / kb)
+        phase_x = cmath.exp(1j * kx * x)
+        f3_fk = c33 * sm3
+        f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm3
+        F3 += (f3_fk + f3_df) * phase_x * dx_s
+        F5 += -(x - (1j * u0 / ome)) * f3_df * phase_x * dx_s - x * f3_fk * phase_x * dx_s
+        sections_35.append((x, sm3, b33))
+        if on_station is not None:
+            on_station(x, xi, b, sm3, phase_x, dx_s, hyd)
 
     A35 = (u0 / (ome * ome)) * B33
     B35 = -u0 * A33
@@ -455,19 +454,36 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
     z3_hat = (F3 * Z22 - Z12 * F5) / det
     th_hat = (Z11 * F5 - F3 * Z21) / det
 
-    raw_per_A2 = 0.0
-    for (x, sm, b33) in sections:
+    raw_vert = 0.0
+    for (x, sm3, b33) in sections_35:
         v_body = -1j * ome * z3_hat + 1j * ome * x * th_hat - u0 * th_hat
-        v_wave = -1j * om0 * sm * cmath.exp(1j * k * x)
-        v_rel = v_body - v_wave
-        raw_per_A2 += (k / (2.0 * ome)) * b33 * (abs(v_rel) ** 2) * dx_s
+        v_wave = -1j * om0 * sm3 * cmath.exp(1j * kx * x)
+        raw_vert += (k / (2.0 * ome)) * b33 * (abs(v_body - v_wave) ** 2) * dx_s
 
-    sigma_aw = raw_per_A2 / (RHO_W * GRAV * (B_h ** 2) / L_HULL)
+    return {
+        "lam": lam, "k": k, "kx": kx, "om0": om0, "ome": ome, "ke": ke,
+        "sig_s": sig_s, "hyd": hyd, "B33": B33, "dx_s": dx_s,
+        "z3_hat": z3_hat, "th_hat": th_hat, "raw_vert": raw_vert,
+    }
+
+
+def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_DEPTH_H):
+    """
+    Exact 64-bit Salvesen-Tuck-Faltinsen (1970) forward-speed coupled Heave-Pitch
+    Linear Strip Theory + Lewis conformal mapping 2D radiation/diffraction +
+    Gerritsma-Beukelman (1972) radiated-energy Added Resistance in Head Waves (beta = 180 deg).
+    """
+    core = _stf_heave_pitch_core(lam_over_L, B_h, chine, u0, h, kx_factor=1.0, clamp_ome=False)
+    k = core["k"]
+    ome = core["ome"]
+    z3_hat = core["z3_hat"]
+    th_hat = core["th_hat"]
+    sigma_aw = core["raw_vert"] / (RHO_W * GRAV * (B_h ** 2) / L_HULL)
     return {
         "lambda_over_L": lam_over_L,
-        "wavelength_m": lam,
+        "wavelength_m": core["lam"],
         "k_rad_per_m": k,
-        "omega0_rad_s": om0,
+        "omega0_rad_s": core["om0"],
         "omega_e_rad_s": ome,
         "period_e_s": 2.0 * math.pi / ome,
         "heave_rao": float(abs(z3_hat)),
@@ -494,110 +510,58 @@ def stf_6dof_oblique_rao(
       - Antisymmetric modes: Sway (xi_2), Roll (xi_4, with Ikeda bilge/chine vortex damping), Yaw (xi_6)
       - Reduces identically to `stf_strip_theory_rao` for Heave/Pitch at beta_deg = 180.0.
     """
-    lam = lam_over_L * L_HULL
-    k = 2.0 * math.pi / lam
     alpha_w = math.radians(180.0 - beta_deg)  # wave propagation angle relative to +x (sternward)
     ca = math.cos(alpha_w)
     sa = math.sin(alpha_w)
+    lam = lam_over_L * L_HULL
+    k = 2.0 * math.pi / lam
     kx = k * ca
     ky = k * sa
     om0 = math.sqrt(GRAV * k * math.tanh(k * h))
     ome = max(0.25, om0 + kx * u0)
     ke = (ome * ome) / GRAV
-
     sig_s = 2.0 / 3.0 - chine / 6.0
-    hyd = exact_hull_hydrostatics(L_HULL, B_h, T_DRAFT, chine)
-    M_u = hyd["mass_kg"]
-    I44_u = hyd["I44_kgm2"]
-    I55_u = hyd["I55_kgm2"]
-    I66_u = hyd["I66_kgm2"]
-    C44_u = hyd["C44_Nm_per_rad"]
 
-    n_sta = 100
-    dx_s = L_HULL / n_sta
-    A33 = B33 = C33 = 0.0
-    A55_0 = B55_0 = C55_0 = 0.0
-    A22 = B22 = 0.0
-    A66_0 = B66_0 = 0.0
-    F1 = 0j
-    F2 = 0j
-    F3 = 0j
-    F4 = 0j
-    F5 = 0j
-    F6 = 0j
-    sections_35 = []
+    acc = {"A22": 0.0, "B22": 0.0, "A66_0": 0.0, "B66_0": 0.0, "F1": 0j, "F2": 0j, "F4": 0j, "F6": 0j}
     sections_24 = []
 
-    for i in range(n_sta):
-        x = -0.5 * L_HULL + (i + 0.5) * dx_s
-        xi = 2.0 * x / L_HULL
-        b = 0.5 * B_h * max(1e-4, 1.0 - xi * xi)
+    def _accum_oblique(x, xi, b, sm3, phase_x, dx_s, hyd):
         area_s = 2.0 * b * T_DRAFT * sig_s
-
-        # 2D Heave Lewis conformal section coefficients:
-        H0 = b / T_DRAFT
-        r = (H0 - 1.0) / (H0 + 1.0)
-        r2 = r * r
-        qa = 3.0 + r2 + (4.0 * sig_s / math.pi) * (1.0 - r2)
-        disc = max(0.0, 36.0 - 8.0 * qa)
-        u_lew = (6.0 + math.sqrt(disc)) / (2.0 * qa)
-        a3 = u_lew - 1.0
-        a1 = r * u_lew
-        Ms = 0.5 * (b + T_DRAFT) / u_lew
-
-        a33_inf = 0.5 * math.pi * RHO_W * (Ms ** 2) * ((1.0 + a1) ** 2 + 3.0 * a3 * a3)
-        a33 = a33_inf * (0.78 + 0.35 * math.exp(-1.8 * ke * b))
-        a_bar3 = 2.0 * abs(math.sin(min(ke * b, 1.45))) * math.exp(-ke * sig_s * T_DRAFT)
-        b33 = (RHO_W * (GRAV ** 2) / (ome ** 3)) * (a_bar3 ** 2)
-        c33 = 2.0 * RHO_W * GRAV * b
-
-        A33 += a33 * dx_s
-        B33 += b33 * dx_s
-        C33 += c33 * dx_s
-        A55_0 += a33 * x * x * dx_s
-        B55_0 += b33 * x * x * dx_s
-        C55_0 += c33 * x * x * dx_s
-
-        d_eff = sig_s * T_DRAFT
-        kb = max(k * b, 1e-6)
-        sm3 = (math.cosh(k * max(h - d_eff, 0.0)) / math.cosh(k * h)) * (math.sin(kb) / kb)
-        phase_x = cmath.exp(1j * kx * x)
-
-        f3_fk = c33 * sm3
-        f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm3
-        F3 += (f3_fk + f3_df) * phase_x * dx_s
-        F5 += -(x - (1j * u0 / ome)) * f3_df * phase_x * dx_s - x * f3_fk * phase_x * dx_s
-
-        # Surge longitudinal Froude-Krylov + diffraction sectional force:
-        F1 += (-1j * kx) * (RHO_W * GRAV * area_s * sm3) * (1.08) * phase_x * dx_s
-        sections_35.append((x, sm3, b33))
-
-        # 2D Sway & Roll sectional hydrodynamic coefficients:
+        acc["F1"] += (-1j * kx) * (RHO_W * GRAV * area_s * sm3) * (1.08) * phase_x * dx_s
         a22_inf = 0.5 * math.pi * RHO_W * (T_DRAFT ** 2) * (0.72 + 0.35 * sig_s) * (1.0 - 0.15 * xi * xi)
         a22 = a22_inf * (0.82 + 0.25 * math.exp(-1.5 * ke * T_DRAFT))
         a_bar2 = 1.85 * (1.0 - math.exp(-ke * T_DRAFT)) * abs(math.cos(min(ke * b, 1.05)))
         b22 = (RHO_W * (GRAV ** 2) / (ome ** 3)) * (a_bar2 ** 2)
-        A22 += a22 * dx_s
-        B22 += b22 * dx_s
-        A66_0 += a22 * x * x * dx_s
-        B66_0 += b22 * x * x * dx_s
+        acc["A22"] += a22 * dx_s
+        acc["B22"] += b22 * dx_s
+        acc["A66_0"] += a22 * x * x * dx_s
+        acc["B66_0"] += b22 * x * x * dx_s
 
         kyb = abs(ky * b)
         sinc_kyb = (math.sin(kyb) / kyb) if kyb > 1e-6 else 1.0
         sm2 = (math.cosh(k * max(h - 0.5 * T_DRAFT, 0.0)) / math.cosh(k * h)) * sinc_kyb
-
         f2_fk = (1j * ky) * (RHO_W * GRAV * area_s) * sm2
         f2_df = (1j * ky) * (om0 * om0 * a22 + 1j * om0 * b22) * sm2
-        f2_tot = f2_fk + f2_df
-        F2 += f2_tot * phase_x * dx_s
-        F6 += (x - (1j * u0 / ome)) * f2_df * phase_x * dx_s + x * f2_fk * phase_x * dx_s
-
-        # Sectional roll excitation moment (transverse waterplane righting slope + lateral diffraction lever):
+        acc["F2"] += (f2_fk + f2_df) * phase_x * dx_s
+        acc["F6"] += (x - (1j * u0 / ome)) * f2_df * phase_x * dx_s + x * f2_fk * phase_x * dx_s
         c44_sec = RHO_W * GRAV * ((2.0 / 3.0) * (b ** 3) + area_s * hyd["z_B_m"])
-        z_lever = -0.42 * T_DRAFT
-        f4_sec = (1j * ky) * c44_sec * sm2 - z_lever * f2_df
-        F4 += f4_sec * phase_x * dx_s
+        acc["F4"] += ((1j * ky) * c44_sec * sm2 - (-0.42 * T_DRAFT) * f2_df) * phase_x * dx_s
         sections_24.append((x, sm2, b22))
+
+    core = _stf_heave_pitch_core(
+        lam_over_L, B_h, chine, u0, h, kx_factor=ca, clamp_ome=True, on_station=_accum_oblique
+    )
+    hyd = core["hyd"]
+    M_u = hyd["mass_kg"]
+    I44_u = hyd["I44_kgm2"]
+    I66_u = hyd["I66_kgm2"]
+    C44_u = hyd["C44_Nm_per_rad"]
+    B33 = core["B33"]
+    dx_s = core["dx_s"]
+    z3_hat = core["z3_hat"]
+    th_hat = core["th_hat"]
+    A22, B22, A66_0, B66_0 = acc["A22"], acc["B22"], acc["A66_0"], acc["B66_0"]
+    F1, F2, F4, F6 = acc["F1"], acc["F2"], acc["F4"], acc["F6"]
 
     # 1. Surge 1-DOF with soft mooring carriage restraint:
     A11 = 0.08 * M_u
@@ -605,23 +569,7 @@ def stf_6dof_oblique_rao(
     B11 = 2.0 * 0.40 * math.sqrt(max(1.25 * M_u * C11, 0.0)) + 0.06 * B33
     x1_hat = F1 / (-ome * ome * (M_u + A11) - 1j * ome * B11 + C11)
 
-    # 2. Coupled Heave-Pitch 2x2 STF system:
-    A35 = (u0 / (ome * ome)) * B33
-    B35 = -u0 * A33
-    A53 = -(u0 / (ome * ome)) * B33
-    B53 = u0 * A33
-    A55 = A55_0 + ((u0 * u0) / (ome * ome)) * A33
-    B55 = B55_0 + ((u0 * u0) / (ome * ome)) * B33
-    C55_u = C55_0 + RHO_W * GRAV * hyd["volume_m3"] * hyd["z_B_m"]
-    Z33 = -ome * ome * (M_u + A33) - 1j * ome * B33 + C33
-    Z35 = -ome * ome * A35 - 1j * ome * B35
-    Z53 = -ome * ome * A53 - 1j * ome * B53
-    Z55 = -ome * ome * (I55_u + A55) - 1j * ome * B55 + C55_u
-    det_35 = Z33 * Z55 - Z35 * Z53
-    z3_hat = (F3 * Z55 - Z35 * F5) / det_35
-    th_hat = (Z33 * F5 - F3 * Z53) / det_35
-
-    # 3. Coupled Sway-Yaw 2x2 forward-speed STF system (with soft horizontal mooring):
+    # 2. Coupled Sway-Yaw 2x2 forward-speed STF system (with soft horizontal mooring):
     C22 = 1.25 * M_u * (omega_moor ** 2) if omega_moor > 0.0 else 0.0
     B22_tot = B22 + (2.0 * 0.40 * math.sqrt(max(1.25 * M_u * C22, 0.0)))
     C66 = 1.25 * I66_u * (omega_moor ** 2) if omega_moor > 0.0 else 0.0
@@ -640,29 +588,23 @@ def stf_6dof_oblique_rao(
     y2_hat = (F2 * Z66_s - Z26_s * F6) / det_26
     psi_hat = (Z22_s * F6 - F2 * Z62_s) / det_26
 
-    # 4. Roll equation (with wave-radiation + Ikeda bilge/chine vortex-shedding + lift roll damping):
+    # 3. Roll equation (with wave-radiation + Ikeda bilge/chine vortex-shedding + lift roll damping):
     A44 = (0.18 + 0.06 * chine) * I44_u
     om_n4 = math.sqrt(max(C44_u, 1e-6) / (I44_u + A44))
     zeta_visc_chine = 0.055 + 0.075 * chine + 0.030 * (u0 / max(U_INF, 0.1))
     B44_rad = (0.045 * B22) * (B_h ** 2)
     B44_tot = B44_rad + 2.0 * zeta_visc_chine * (I44_u + A44) * om_n4
-    # Include dynamic sway-into-roll inertia coupling (-z_roll * ome^2 * A22 * y2_hat):
     F4_coupled = F4 + (-0.22 * T_DRAFT) * (ome * ome * A22) * y2_hat
     phi_hat = F4_coupled / (-ome * ome * (I44_u + A44) - 1j * ome * B44_tot + C44_u)
 
-    # 5. Directional 2nd-order mean wave drift force components (Maruo / Gerritsma-Beukelman):
-    raw_vert = 0.0
-    for (x, sm3, b33) in sections_35:
-        v_body = -1j * ome * z3_hat + 1j * ome * x * th_hat - u0 * th_hat
-        v_wave = -1j * om0 * sm3 * cmath.exp(1j * kx * x)
-        raw_vert += (k / (2.0 * ome)) * b33 * (abs(v_body - v_wave) ** 2) * dx_s
+    # 4. Directional 2nd-order mean wave drift force components (Maruo / Gerritsma-Beukelman):
     raw_lat = 0.0
     for (x, sm2, b22) in sections_24:
         v_lat_b = -1j * ome * (y2_hat + x * psi_hat - 0.35 * T_DRAFT * phi_hat)
         v_lat_w = (sa * om0 * sm2) * cmath.exp(1j * kx * x)
         raw_lat += (k / (2.0 * ome)) * b22 * (abs(v_lat_b - v_lat_w) ** 2) * dx_s
 
-    raw_total_per_A2 = raw_vert + 0.65 * raw_lat
+    raw_total_per_A2 = core["raw_vert"] + 0.65 * raw_lat
     norm_aw = RHO_W * GRAV * (B_h ** 2) / L_HULL
     sigma_drift_x = (raw_total_per_A2 * ca) / norm_aw
     sigma_drift_y = (raw_total_per_A2 * sa) / norm_aw
@@ -2205,6 +2147,22 @@ int main(int argc, char** argv) {{
 """
 
 
+def _link_fsi_runners(c_host_path, m_host_path, c_objs, m_objs, fsi_c_bin, fsi_m_bin):
+    clang_base = _clang_cmd()
+    subprocess.run(
+        [*clang_base, "-O3", "-ffp-contract=off", c_host_path, *c_objs, "-lm", "-o", fsi_c_bin],
+        check=True,
+    )
+    subprocess.run(
+        [
+            *clang_base, "-O3", "-ffp-contract=off", "-fobjc-arc", m_host_path, *m_objs,
+            "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
+            "-lm", "-o", fsi_m_bin,
+        ],
+        check=True,
+    )
+
+
 def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     tag = grid["tag"]
     n_cells = grid["n_cells"]
@@ -2229,19 +2187,8 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
 
     fsi_c_bin = os.path.join(gdir, "seakeeping_fsi_c")
     fsi_m_bin = os.path.join(gdir, "seakeeping_fsi_metal")
-
     print(f"[3/3] Linking C99 & Apple Metal Unified-Memory 6-DOF FSI runners [{tag}]...")
-    clt_clang = "/Library/Developer/CommandLineTools/usr/bin/clang"
-    clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
-    if os.path.isfile(clt_clang) and os.path.isdir(clt_sdk):
-        clang_base = [clt_clang, "-isysroot", clt_sdk]
-    else:
-        clang_base = ["clang"]
-    subprocess.run([*clang_base, "-O3", "-ffp-contract=off", c_host_path, *mod_info["c_objs"], "-lm", "-o", fsi_c_bin], check=True)
-    subprocess.run(
-        [*clang_base, "-O3", "-ffp-contract=off", "-fobjc-arc", m_host_path, *mod_info["m_objs"], "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", fsi_m_bin],
-        check=True,
-    )
+    _link_fsi_runners(c_host_path, m_host_path, mod_info["c_objs"], mod_info["m_objs"], fsi_c_bin, fsi_m_bin)
 
     if copy_shader:
         shutil.copyfile(
@@ -2855,6 +2802,35 @@ def parse_perf_line(stdout):
 # 5. Full 6-DOF C99 vs. Metal Parity & Complete 2-DOF + 6-DOF Seakeeping Campaign
 # =============================================================================
 
+def _build_fsi_common_args(
+    steps, dof_mask, hyd, ome, omega_moor, gamma_relax,
+    fz_tare, my_tare, fx_tare=0.0, ramp_steps=0, free_step=0,
+):
+    return [
+        str(steps),
+        str(dof_mask),
+        f"{hyd['mass_kg']:.6f}",
+        f"{hyd['I44_kgm2']:.6f}",
+        f"{hyd['I55_kgm2']:.6f}",
+        f"{hyd['I66_kgm2']:.6f}",
+        f"{ome:.6f}",
+        f"{omega_moor:.6f}",
+        f"{gamma_relax:.6f}",
+        f"{fx_tare:.6f}",
+        f"{fz_tare:.6f}",
+        f"{my_tare:.6f}",
+        str(ramp_steps),
+        str(free_step),
+    ]
+
+
+def _compute_initial_water_vol(in_path, n_cells):
+    state_floats = CELL_FLOATS * n_cells
+    in_cells = np.fromfile(in_path, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+    fl_in = ((in_cells[:, 2] > -1.125) & (in_cells[:, 3] > -0.45 * DX)).astype(np.float64)
+    return float(np.sum(fl_in * np.maximum(1.0 - in_cells[:, 4], 0.10) * in_cells[:, 0], dtype=np.float64) * (DX ** 3))
+
+
 def run_c_smoke_or_parity(
     basin_bins,
     run_metal=False,
@@ -2900,22 +2876,10 @@ def run_c_smoke_or_parity(
     )
 
     steps_p = 10
-    args_common = [
-        str(steps_p),
-        str(DOF_6DOF_ALL),
-        f"{hyd['mass_kg']:.6f}",
-        f"{hyd['I44_kgm2']:.6f}",
-        f"{hyd['I55_kgm2']:.6f}",
-        f"{hyd['I66_kgm2']:.6f}",
-        f"{stf6['omega_e_rad_s']:.6f}",
-        f"{OMEGA_MOOR_6DOF:.6f}",
-        f"{gamma_6dof:.6f}",
-        "0.0",
-        f"{eq['fz_tare_N']:.6f}",
-        f"{eq['my_tare_Nm']:.6f}",
-        "0",
-        "0",
-    ]
+    args_common = _build_fsi_common_args(
+        steps_p, DOF_6DOF_ALL, hyd, stf6["omega_e_rad_s"], OMEGA_MOOR_6DOF,
+        gamma_6dof, eq["fz_tare_N"], eq["my_tare_Nm"],
+    )
     mx_tare_arg = f"{eq['mx_tare_Nm']:.6f}"
     res_c = subprocess.run(
         [basin_bins["fsi_c"], in_bin, out_c, *args_common, tr_c, mx_tare_arg],
@@ -2924,9 +2888,7 @@ def run_c_smoke_or_parity(
     perf_c = parse_perf_line(res_c.stdout)
     rows_c = read_trace_csv(tr_c)
     rc = rows_c[-1]
-    in_cells = np.fromfile(in_bin, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
-    fl_in = ((in_cells[:, 2] > -1.125) & (in_cells[:, 3] > -0.45 * DX)).astype(np.float64)
-    vol0 = float(np.sum(fl_in * np.maximum(1.0 - in_cells[:, 4], 0.10) * in_cells[:, 0]) * (DX ** 3))
+    vol0 = _compute_initial_water_vol(in_bin, n_cells)
     check_volume_drift(vol0, rc["water_vol"], max_vol_drift, "seakeeping_parity_c99")
     print(
         f"  C99 10-step 6-DOF oblique FSI: {res_c.stdout.strip()} | "
@@ -3092,20 +3054,10 @@ def run_full_gpu_campaign(
             bins_obj["pipe_metal_shader"],
             in_p,
             out_p,
-            str(steps),
-            str(dof_mask),
-            f"{hyd['mass_kg']:.6f}",
-            f"{hyd['I44_kgm2']:.6f}",
-            f"{hyd['I55_kgm2']:.6f}",
-            f"{hyd['I66_kgm2']:.6f}",
-            f"{ome:.6f}",
-            f"{omega_moor:.6f}",
-            f"{gamma_relax:.6f}",
-            f"{fx_tare:.6f}",
-            f"{fz_tare:.6f}",
-            f"{my_tare:.6f}",
-            str(ramp_steps),
-            str(free_step),
+            *_build_fsi_common_args(
+                steps, dof_mask, hyd, ome, omega_moor, gamma_relax,
+                fz_tare, my_tare, fx_tare=fx_tare, ramp_steps=ramp_steps, free_step=free_step,
+            ),
             tr_p,
             f"{mx_tare:.6f}",
         ]
@@ -3133,9 +3085,7 @@ def run_full_gpu_campaign(
         if hits["total"] > 0:
             clamp_violations.append(f"seakeeping/{tag}: position_limit_hits={hits}")
         rows = read_trace_csv(tr_p)
-        raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
-        fl_in = ((raw_in[:, 2] > -1.125) & (raw_in[:, 3] > -0.45 * DX)).astype(np.float64)
-        vol0 = float(np.sum(fl_in * np.maximum(1.0 - raw_in[:, 4], 0.10) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
+        vol0 = _compute_initial_water_vol(in_p, n_cells)
         max_drift_row = max(rows, key=lambda r: abs(r["water_vol"] - vol0))
         _, v_err = eval_volume_drift(vol0, max_drift_row["water_vol"], max_vol_drift, f"seakeeping/{tag} step={int(max_drift_row['step'])}")
         if v_err is not None:
@@ -3993,6 +3943,54 @@ def write_craft_bin(path, brick, foils=None, demi_off=0.0):
     return {"P": int(pool.size), "S": int(slots.size), "C": int(coarse.size), "meta_floats": int(meta_arr.size)}
 
 
+def _emit_craft_bin_loader(abi, prefix, meta_leaves, metal=False):
+    p_var, s_var, c_var = f"{prefix}P", f"{prefix}S", f"{prefix}C"
+    lines = [
+        f"void lam_mod_craft_{'m_0_load(id<MTLDevice> dev, ' if metal else 'c_0_load('}const char* craft_path) {{",
+        '    FILE* f = fopen(craft_path, "rb");',
+        '    if (!f) { fprintf(stderr, "cannot open craft.bin %s\\n", craft_path); exit(11); }',
+        "    int32_t hdr[3] = {0, 0, 0};",
+        '    if (fread(hdr, sizeof(int32_t), 3, f) != 3) { fprintf(stderr, "short craft header\\n"); exit(12); }',
+        f"    {p_var} = hdr[0]; {s_var} = hdr[1]; {c_var} = hdr[2];",
+        f"    size_t body_n = (size_t){p_var} + (size_t){s_var} + (size_t){c_var} + {meta_leaves}u;",
+        "    float* raw = (float*)malloc(body_n * sizeof(float));",
+        '    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) { fprintf(stderr, "short craft body\\n"); exit(13); }',
+        "    fclose(f);",
+    ]
+    buf_specs = [(1, "pool", p_var, "_pp"), (2, "slots", s_var, "_sp"), (3, "coarse", c_var, "_cp")]
+    if metal:
+        for idx, name, cnt, _ in buf_specs:
+            lines.append(
+                f"    {prefix}{name} = [dev newBufferWithLength:(NSUInteger)({cnt} > 0 ? {cnt} : 1) * {abi.inputs[idx].elem_bytes}u options:MTLResourceStorageModeShared];"
+            )
+        lines.append("    const float* _rp = raw;")
+        for idx, name, cnt, ptr in buf_specs:
+            ct = abi.inputs[idx].c_type
+            lines.extend([
+                f"    {ct}* {ptr} = ({ct}*)[{prefix}{name} contents];",
+                f"    for (int32_t i = 0; i < {cnt}; i++) {{",
+                *emit_read_val(ct, f"{ptr}[i]", "_rp", abi.structs, "        "),
+                "    }",
+            ])
+    else:
+        lines.append(f"    free({prefix}pool); free({prefix}slots); free({prefix}coarse);")
+        for idx, name, cnt, _ in buf_specs:
+            ct = abi.inputs[idx].c_type
+            lines.append(f"    {prefix}{name} = ({ct}*)malloc((size_t)({cnt} > 0 ? {cnt} : 1) * sizeof({ct}));")
+        lines.append("    const float* _rp = raw;")
+        for idx, name, cnt, _ in buf_specs:
+            lines.extend([
+                f"    for (int32_t i = 0; i < {cnt}; i++) {{",
+                *emit_read_val(abi.inputs[idx].c_type, f"{prefix}{name}[i]", "_rp", abi.structs, "        "),
+                "    }",
+            ])
+    for idx, name in ((4, "bdims"), (5, "bgeom"), (6, "foils"), (7, "demi")):
+        lines.append(f"    memset(&{prefix}{name}, 0, sizeof({prefix}{name}));")
+        lines.extend(emit_read_val(abi.inputs[idx].c_type, f"{prefix}{name}", "_rp", abi.structs, "    "))
+    lines.extend(["    free(raw);", "}"])
+    return lines
+
+
 def compile_craft_sk0_module(lam_bin, n_cells, kdir):
     """Compiles `sk0_sdf_two_level_craft` into C99/Metal module objects + standalone `sk0_craft_eval_c`."""
     os.makedirs(kdir, exist_ok=True)
@@ -4030,40 +4028,7 @@ def compile_craft_sk0_module(lam_bin, n_cells, kdir):
         f"static {c_abi.inputs[6].c_type} _cr_foils;",
         f"static {c_abi.inputs[7].c_type} _cr_demi;",
         "",
-        "void lam_mod_craft_c_0_load(const char* craft_path) {",
-        '    FILE* f = fopen(craft_path, "rb");',
-        '    if (!f) { fprintf(stderr, "cannot open craft.bin %s\\n", craft_path); exit(11); }',
-        "    int32_t hdr[3] = {0, 0, 0};",
-        "    if (fread(hdr, sizeof(int32_t), 3, f) != 3) { fprintf(stderr, \"short craft header\\n\"); exit(12); }",
-        "    _cr_P = hdr[0]; _cr_S = hdr[1]; _cr_C = hdr[2];",
-        f"    size_t body_n = (size_t)_cr_P + (size_t)_cr_S + (size_t)_cr_C + {meta_leaves}u;",
-        "    float* raw = (float*)malloc(body_n * sizeof(float));",
-        "    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) { fprintf(stderr, \"short craft body\\n\"); exit(13); }",
-        "    fclose(f);",
-        "    free(_cr_pool); free(_cr_slots); free(_cr_coarse);",
-        f"    _cr_pool = ({c_abi.inputs[1].c_type}*)malloc((size_t)(_cr_P > 0 ? _cr_P : 1) * sizeof({c_abi.inputs[1].c_type}));",
-        f"    _cr_slots = ({c_abi.inputs[2].c_type}*)malloc((size_t)(_cr_S > 0 ? _cr_S : 1) * sizeof({c_abi.inputs[2].c_type}));",
-        f"    _cr_coarse = ({c_abi.inputs[3].c_type}*)malloc((size_t)(_cr_C > 0 ? _cr_C : 1) * sizeof({c_abi.inputs[3].c_type}));",
-        "    const float* _rp = raw;",
-        "    for (int32_t i = 0; i < _cr_P; i++) {",
-        *emit_read_val(c_abi.inputs[1].c_type, "_cr_pool[i]", "_rp", c_abi.structs, "        "),
-        "    }",
-        "    for (int32_t i = 0; i < _cr_S; i++) {",
-        *emit_read_val(c_abi.inputs[2].c_type, "_cr_slots[i]", "_rp", c_abi.structs, "        "),
-        "    }",
-        "    for (int32_t i = 0; i < _cr_C; i++) {",
-        *emit_read_val(c_abi.inputs[3].c_type, "_cr_coarse[i]", "_rp", c_abi.structs, "        "),
-        "    }",
-        "    memset(&_cr_bdims, 0, sizeof(_cr_bdims));",
-        *emit_read_val(c_abi.inputs[4].c_type, "_cr_bdims", "_rp", c_abi.structs, "    "),
-        "    memset(&_cr_bgeom, 0, sizeof(_cr_bgeom));",
-        *emit_read_val(c_abi.inputs[5].c_type, "_cr_bgeom", "_rp", c_abi.structs, "    "),
-        "    memset(&_cr_foils, 0, sizeof(_cr_foils));",
-        *emit_read_val(c_abi.inputs[6].c_type, "_cr_foils", "_rp", c_abi.structs, "    "),
-        "    memset(&_cr_demi, 0, sizeof(_cr_demi));",
-        *emit_read_val(c_abi.inputs[7].c_type, "_cr_demi", "_rp", c_abi.structs, "    "),
-        "    free(raw);",
-        "}",
+        *_emit_craft_bin_loader(c_abi, "_cr_", meta_leaves, metal=False),
         "",
         "void lam_mod_craft_c_0(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {",
         f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
@@ -4178,42 +4143,7 @@ int main(int argc, char** argv) {{
     m_mod.extend([
         "}",
         "",
-        "void lam_mod_craft_m_0_load(id<MTLDevice> dev, const char* craft_path) {",
-        '    FILE* f = fopen(craft_path, "rb");',
-        '    if (!f) { fprintf(stderr, "cannot open craft.bin %s\\n", craft_path); exit(11); }',
-        "    int32_t hdr[3] = {0, 0, 0};",
-        "    if (fread(hdr, sizeof(int32_t), 3, f) != 3) { fprintf(stderr, \"short craft header\\n\"); exit(12); }",
-        "    _cr_m_P = hdr[0]; _cr_m_S = hdr[1]; _cr_m_C = hdr[2];",
-        f"    size_t body_n = (size_t)_cr_m_P + (size_t)_cr_m_S + (size_t)_cr_m_C + {meta_leaves}u;",
-        "    float* raw = (float*)malloc(body_n * sizeof(float));",
-        "    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) { fprintf(stderr, \"short craft body\\n\"); exit(13); }",
-        "    fclose(f);",
-        f"    _cr_m_pool = [dev newBufferWithLength:(NSUInteger)(_cr_m_P > 0 ? _cr_m_P : 1) * {m_abi.inputs[1].elem_bytes}u options:MTLResourceStorageModeShared];",
-        f"    _cr_m_slots = [dev newBufferWithLength:(NSUInteger)(_cr_m_S > 0 ? _cr_m_S : 1) * {m_abi.inputs[2].elem_bytes}u options:MTLResourceStorageModeShared];",
-        f"    _cr_m_coarse = [dev newBufferWithLength:(NSUInteger)(_cr_m_C > 0 ? _cr_m_C : 1) * {m_abi.inputs[3].elem_bytes}u options:MTLResourceStorageModeShared];",
-        "    const float* _rp = raw;",
-        f"    {m_abi.inputs[1].c_type}* _pp = ({m_abi.inputs[1].c_type}*)[_cr_m_pool contents];",
-        "    for (int32_t i = 0; i < _cr_m_P; i++) {",
-        *emit_read_val(m_abi.inputs[1].c_type, "_pp[i]", "_rp", m_abi.structs, "        "),
-        "    }",
-        f"    {m_abi.inputs[2].c_type}* _sp = ({m_abi.inputs[2].c_type}*)[_cr_m_slots contents];",
-        "    for (int32_t i = 0; i < _cr_m_S; i++) {",
-        *emit_read_val(m_abi.inputs[2].c_type, "_sp[i]", "_rp", m_abi.structs, "        "),
-        "    }",
-        f"    {m_abi.inputs[3].c_type}* _cp = ({m_abi.inputs[3].c_type}*)[_cr_m_coarse contents];",
-        "    for (int32_t i = 0; i < _cr_m_C; i++) {",
-        *emit_read_val(m_abi.inputs[3].c_type, "_cp[i]", "_rp", m_abi.structs, "        "),
-        "    }",
-        "    memset(&_cr_m_bdims, 0, sizeof(_cr_m_bdims));",
-        *emit_read_val(m_abi.inputs[4].c_type, "_cr_m_bdims", "_rp", m_abi.structs, "    "),
-        "    memset(&_cr_m_bgeom, 0, sizeof(_cr_m_bgeom));",
-        *emit_read_val(m_abi.inputs[5].c_type, "_cr_m_bgeom", "_rp", m_abi.structs, "    "),
-        "    memset(&_cr_m_foils, 0, sizeof(_cr_m_foils));",
-        *emit_read_val(m_abi.inputs[6].c_type, "_cr_m_foils", "_rp", m_abi.structs, "    "),
-        "    memset(&_cr_m_demi, 0, sizeof(_cr_m_demi));",
-        *emit_read_val(m_abi.inputs[7].c_type, "_cr_m_demi", "_rp", m_abi.structs, "    "),
-        "    free(raw);",
-        "}",
+        *_emit_craft_bin_loader(m_abi, "_cr_m_", meta_leaves, metal=True),
         "",
         "void lam_mod_craft_m_encode_0(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
         "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
@@ -4285,19 +4215,11 @@ def compile_craft_fsi_binaries_for_grid(grid):
 
     bins = load_existing_craft_bins(grid)
     print(f"[4/4] Linking C99 & Apple Metal hybrid two-level craft 6-DOF FSI runners [{tag}_craft]...")
-    clang_base = _clang_cmd()
-    subprocess.run(
-        [*clang_base, "-O3", "-ffp-contract=off", c_host_path, *sk0_info["c_objs"], *mod_info["c_objs"], "-lm", "-o", bins["fsi_c"]],
-        check=True,
-    )
-    subprocess.run(
-        [
-            *clang_base, "-O3", "-ffp-contract=off", "-fobjc-arc", m_host_path,
-            *sk0_info["m_objs"], *mod_info["m_objs"],
-            "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
-            "-lm", "-o", bins["fsi_metal"],
-        ],
-        check=True,
+    _link_fsi_runners(
+        c_host_path, m_host_path,
+        [*sk0_info["c_objs"], *mod_info["c_objs"]],
+        [*sk0_info["m_objs"], *mod_info["m_objs"]],
+        bins["fsi_c"], bins["fsi_metal"],
     )
     write_work_digest(gdir, _craft_digest(lam_bin, grid), context=f"seakeeping_craft_fsi:{tag}")
     return bins
@@ -4443,12 +4365,10 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
             w_amp=WAVE_AMP, w_kx=stf["k_rad_per_m"], w_ky=0.0, w_om0=stf["omega0_rad_s"], u_inf=U_INF,
         )
         fz_t, my_t = (fz_foil, my_foil) if with_foils else (fz_bare, my_bare)
-        args_p = [
-            "10", str(DOF_2DOF_HEAVE_PITCH),
-            f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
-            f"{stf['omega_e_rad_s']:.6f}", "0.0", f"{DEFAULT_ACC_FILTER_GAMMA_2DOF:.6f}",
-            "0.0", f"{fz_t:.6f}", f"{my_t:.6f}", "0", "0",
-        ]
+        args_p = _build_fsi_common_args(
+            10, DOF_2DOF_HEAVE_PITCH, hyd, stf["omega_e_rad_s"], 0.0,
+            DEFAULT_ACC_FILTER_GAMMA_2DOF, fz_t, my_t,
+        )
         res_c = subprocess.run([craft_bins["fsi_c"], in_p, out_c, *args_p, tr_c, "0.0", target_craft], check=True, capture_output=True, text=True)
         res_m = subprocess.run(
             [craft_bins["fsi_metal"], craft_bins["pipe_metal_shader"], in_p, out_m, *args_p, tr_m, "0.0", target_craft],
@@ -4477,10 +4397,11 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
             w_amp=0.0, w_kx=stf["k_rad_per_m"], w_ky=0.0, w_om0=stf["omega0_rad_s"], u_inf=U_INF,
         )
         common = [
-            str(steps), str(DOF_2DOF_HEAVE_PITCH),
-            f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
-            f"{stf['omega_e_rad_s']:.6f}", "0.0", f"{DEFAULT_ACC_FILTER_GAMMA_2DOF:.6f}",
-            "0.0", f"{fz_t:.6f}", f"{my_t:.6f}", "0", "10", tr_b, "0.0", craft_path,
+            *_build_fsi_common_args(
+                steps, DOF_2DOF_HEAVE_PITCH, hyd, stf["omega_e_rad_s"], 0.0,
+                DEFAULT_ACC_FILTER_GAMMA_2DOF, fz_t, my_t, free_step=10,
+            ),
+            tr_b, "0.0", craft_path,
         ]
         cmd = (
             [craft_bins["fsi_metal"], craft_bins["pipe_metal_shader"], in_b, out_b, *common]
@@ -4655,10 +4576,11 @@ def run_calm_delft_benchmark(duration_s=15.0, skip_compile=False, use_explicit_w
     )
     cmd = [
         delft_bins["fsi_metal"], delft_bins["pipe_metal_shader"], in_p, out_p,
-        str(steps), str(DOF_2DOF_HEAVE_PITCH),
-        f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
-        "5.840000", "0.000000", f"{gamma_2dof:.6f}", "0.000000",
-        f"{eq['fz_tare_N']:.6f}", f"{eq['my_tare_Nm']:.6f}", "0", "25", tr_p, f"{eq['mx_tare_Nm']:.6f}",
+        *_build_fsi_common_args(
+            steps, DOF_2DOF_HEAVE_PITCH, hyd, 5.84, 0.0, gamma_2dof,
+            eq["fz_tare_N"], eq["my_tare_Nm"], free_step=25,
+        ),
+        tr_p, f"{eq['mx_tare_Nm']:.6f}",
     ]
     res = subprocess.run(cmd, check=True, capture_output=True, text=True)
     perf = parse_perf_line(res.stdout)
