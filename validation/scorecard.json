@@ -5808,7 +5808,7 @@
     "status": "ok",
     "wall_s": 102.2
    },
-   "script": "scripts/run_les_taylor_green.py",
+   "script": "lamx validate run les_tgv",
    "solver": "les",
    "status_lines": {
     "fail": 0,

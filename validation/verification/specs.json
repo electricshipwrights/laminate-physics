@@ -105,8 +105,8 @@
         "les4_d3q19_les_step",
         "les5_flow_diagnostics"
       ],
-      "runner": "scripts/run_les_taylor_green.py",
-      "runner_args": [],
+      "runner": "crates/lam-validate/src/les_tgv.rs",
+      "runner_args": ["validate", "run", "les_tgv", "--bench-gpu"],
       "scorecard_suite": "les_tgv",
       "reference_type": "spectral_dns",
       "reference_citation": "Brachet et al. (1983), JFM 130:411-452; van Rees et al. (2011), JCP 230:2794-2805; NASA HiOCFD Case C3.3; 256^3-equivalent float64 spectral DNS table in lam_les/tgv_dns_re1600_ref.json.",

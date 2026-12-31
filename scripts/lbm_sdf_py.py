@@ -721,3 +721,81 @@ def make_test_brick_and_craft():
     foils4 = [main_wing, t_strut, inactive, inactive]
     pose = ((0.02, -0.01, 0.01), (0.0, 0.0, 0.0), euler_to_quat(0.03, -0.04, 0.02), 0.0)
     return bk, foils4, pose
+
+
+def build_tgv_initial_fields(N: int, u0: float = 0.08, re_num: float = 1600.0):
+    """Exact Chapman-Enskog D3Q19 initial populations for the 3D Taylor-Green Vortex on [0, 2*pi)^3."""
+    import numpy as np
+
+    L_ref = N / (2.0 * math.pi)
+    nu0 = (u0 * L_ref) / re_num
+    omega0 = 1.0 / (0.5 + 3.0 * nu0)
+    gam0 = 1.0 - omega0
+
+    idx = np.arange(N, dtype=np.float64)
+    x = (2.0 * math.pi * idx) / N
+    X, Y, Z = np.meshgrid(x, x, x, indexing="ij")
+
+    ux = u0 * np.sin(X) * np.cos(Y) * np.cos(Z)
+    uy = -u0 * np.cos(X) * np.sin(Y) * np.cos(Z)
+    uz = np.zeros_like(ux)
+
+    p0 = (u0 * u0 / 16.0) * (np.cos(2.0 * X) + np.cos(2.0 * Y)) * (np.cos(2.0 * Z) + 2.0)
+    rho = 1.0 + 3.0 * p0
+
+    inv_L = 1.0 / L_ref
+    dux_dx = (u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
+    dux_dy = -(u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
+    dux_dz = -(u0 * inv_L) * np.sin(X) * np.cos(Y) * np.sin(Z)
+    duy_dx = (u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
+    duy_dy = -(u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
+    duy_dz = (u0 * inv_L) * np.cos(X) * np.sin(Y) * np.sin(Z)
+
+    fac = -rho / (3.0 * omega0)
+    pxx = fac * (2.0 * dux_dx)
+    pyy = fac * (2.0 * duy_dy)
+    pzz = np.zeros_like(pxx)
+    pxy = fac * (dux_dy + duy_dx)
+    pxz = fac * dux_dz
+    pyz = fac * duy_dz
+    tr3 = (pxx + pyy + pzz) / 3.0
+
+    u2 = ux * ux + uy * uy + uz * uz
+    b0 = 1.0 - 1.5 * u2
+
+    def ep(wr, cu, f1_val):
+        ev = wr * (b0 + 4.5 * cu * cu) + gam0 * f1_val
+        od = 3.0 * wr * cu
+        return ev + od, ev - od
+
+    f0 = (1.0 / 3.0) * rho * b0 + gam0 * (-1.5 * tr3)
+    w_ax = (1.0 / 18.0) * rho
+    w_ed = (1.0 / 36.0) * rho
+
+    fxp, fxm = ep(w_ax, ux, 0.25 * (pxx - tr3))
+    fyp, fym = ep(w_ax, uy, 0.25 * (pyy - tr3))
+    fzp, fzm = ep(w_ax, uz, 0.25 * (pzz - tr3))
+
+    bxy = pxx + pyy - tr3
+    bxz = pxx + pzz - tr3
+    byz = pyy + pzz - tr3
+    xy_pp, xy_mm = ep(w_ed, ux + uy, 0.125 * (bxy + 2.0 * pxy))
+    xy_pm, xy_mp = ep(w_ed, ux - uy, 0.125 * (bxy - 2.0 * pxy))
+    xz_pp, xz_mm = ep(w_ed, ux + uz, 0.125 * (bxz + 2.0 * pxz))
+    xz_pm, xz_mp = ep(w_ed, ux - uz, 0.125 * (bxz - 2.0 * pxz))
+    yz_pp, yz_mm = ep(w_ed, uy + uz, 0.125 * (byz + 2.0 * pyz))
+    yz_pm, yz_mp = ep(w_ed, uy - uz, 0.125 * (byz - 2.0 * pyz))
+
+    f19 = np.stack(
+        [
+            f0,
+            fxp, fxm, fyp, fym, fzp, fzm,
+            xy_pp, xy_mm, xy_pm, xy_mp,
+            xz_pp, xz_mm, xz_pm, xz_mp,
+            yz_pp, yz_mm, yz_pm, yz_mp,
+        ],
+        axis=-1,
+    ).astype(np.float32).reshape(-1, 19)
+
+    u3 = np.stack([ux, uy, uz], axis=-1).astype(np.float32).reshape(-1, 3)
+    return f19, u3, float(nu0), float(L_ref)

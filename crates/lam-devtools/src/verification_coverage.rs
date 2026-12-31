@@ -200,7 +200,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "les5_sdf_diagnostics",
         ],
         verification_scripts: &[
-            "scripts/run_les_taylor_green.py",
+            "crates/lam-validate/src/les_tgv.rs",
             "scripts/validate_lbm_sdf.py",
             "crates/lam-validate/src/solution_verification.rs",
         ],
