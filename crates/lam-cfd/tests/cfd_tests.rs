@@ -1142,6 +1142,16 @@ fn foil_chord_axis_suboff_naca4_and_frozen_vof_projection() {
         make_foil_chord_axis(-0.2, 0.0, 0.01, 0.5, 0.8, 0.01, -1.0, 2.0, Some(-1.0), 1.1, 1.2, 16)
             .is_err()
     );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, 1.0e-12, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, 16)
+            .is_err(),
+        "huge LE cell count must return Err instead of OOM"
+    );
+    assert!(
+        make_foil_chord_axis(-0.2, 0.0, 0.01, 0.5, 0.8, 0.01, -1.0, 2.0, None, 1.1, 1.2, usize::MAX)
+            .is_err(),
+        "huge align_mult must return Err instead of overflowing"
+    );
 
     // 2. DARPA SUBOFF AFF-1 analytical radius & pure-Rust two-level SDF brick baker.
     assert!(suboff_radius_m(-0.01) == 0.0 && suboff_radius_m(4.4) == 0.0);
@@ -1198,6 +1208,23 @@ fn foil_chord_axis_suboff_naca4_and_frozen_vof_projection() {
     assert!(
         build_naca4_stretched_geom_2d(&cx, &wx, &cz, &wz, -0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
             .is_err()
+    );
+    assert!(
+        build_naca4_stretched_geom_2d(&cx, &wx, &cz, &wz, 0.05, 0.02, 1.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err(),
+        "camber m > 0 with p >= 1 must return Err"
+    );
+    let mut bad_wx = wx.clone();
+    bad_wx[0] = 0.0;
+    assert!(
+        build_naca4_stretched_geom_2d(&cx, &bad_wx, &cz, &wz, 0.05, 0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0)
+            .is_err(),
+        "zero cell width must return Err"
+    );
+    let sdf_nan = lam_cfd::interfoam::Naca4Sdf2D::new(0.0, 0.0, 0.12, chord, 0.0, 0.0, 0.0);
+    assert!(
+        sdf_nan.eval(f64::NAN, 0.0).is_nan() && sdf_nan.eval(0.0, f64::NAN).is_nan(),
+        "Naca4Sdf2D::eval must propagate NaN instead of returning 0.0"
     );
 
     // 4. project_frozen_vof_n bit-for-bit parity vs direct if3 -> if4_mg -> if5_vel + error checks.

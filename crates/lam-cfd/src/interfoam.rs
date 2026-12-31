@@ -762,8 +762,23 @@ pub fn make_foil_chord_axis(
         Some(v) => return Err(format!("make_foil_chord_axis: invalid dx_mid_max {v}")),
         None => f64::INFINITY,
     };
-    let n_le = (((x_le_hi - x_le_lo) / dx_le).round() as usize).max(2);
-    let n_te = (((x_te_hi - x_te_lo) / dx_te).round() as usize).max(2);
+    const MAX_SEG_CELLS: usize = 100_000;
+    const MAX_TOTAL_CELLS: usize = 250_000;
+    if align_mult > MAX_SEG_CELLS {
+        return Err(format!(
+            "make_foil_chord_axis: align_mult ({align_mult}) exceeds safety cap ({MAX_SEG_CELLS})"
+        ));
+    }
+    let checked_count = |raw: f64, lo: usize, label: &str| -> Result<usize, String> {
+        if !raw.is_finite() || raw < 0.0 || raw > (MAX_SEG_CELLS as f64) {
+            return Err(format!(
+                "make_foil_chord_axis: {label} cell count ({raw}) exceeds safety cap"
+            ));
+        }
+        Ok((raw as usize).max(lo))
+    };
+    let n_le = checked_count(((x_le_hi - x_le_lo) / dx_le).round(), 2, "LE")?;
+    let n_te = checked_count(((x_te_hi - x_te_lo) / dx_te).round(), 2, "TE")?;
     let h_le = (x_le_hi - x_le_lo) / (n_le as f64);
     let h_te = (x_te_hi - x_te_lo) / (n_te as f64);
     let l_mid = x_te_lo - x_le_hi;
@@ -783,12 +798,12 @@ pub fn make_foil_chord_axis(
             right_w.push(cur_r);
             cur_sum += cur_r;
         }
-        if left_w.len() + right_w.len() > 100_000 {
+        if left_w.len() + right_w.len() > MAX_SEG_CELLS {
             return Err("make_foil_chord_axis: mid-chord cell count exceeded safety cap".to_string());
         }
     }
     let w_mid: Vec<f64> = if left_w.is_empty() && right_w.is_empty() {
-        let n_m = ((l_mid / h_le.max(h_te)).ceil() as usize).max(1);
+        let n_m = checked_count((l_mid / h_le.max(h_te)).ceil(), 1, "mid-chord")?;
         vec![l_mid / (n_m as f64); n_m]
     } else {
         let mut raw_mid = left_w.clone();
@@ -812,7 +827,7 @@ pub fn make_foil_chord_axis(
                 break;
             }
             raw_mid.insert(left_w.len(), peak);
-            if raw_mid.len() > 100_000 {
+            if raw_mid.len() > MAX_SEG_CELLS {
                 return Err("make_foil_chord_axis: bridge insertion exceeded safety cap".to_string());
             }
         }
@@ -826,9 +841,12 @@ pub fn make_foil_chord_axis(
     let mut up_sum = 0.0_f64;
     while x_le_lo - up_sum > lo_target {
         cur *= max_ratio;
+        if !cur.is_finite() {
+            return Err("make_foil_chord_axis: upstream ramp overflowed".to_string());
+        }
         w_up_list.push(cur);
         up_sum += cur;
-        if w_up_list.len() > 100_000 {
+        if !up_sum.is_finite() || w_up_list.len() > MAX_SEG_CELLS {
             return Err("make_foil_chord_axis: upstream ramp exceeded safety cap".to_string());
         }
     }
@@ -839,21 +857,38 @@ pub fn make_foil_chord_axis(
     let mut dn_sum = 0.0_f64;
     while x_te_hi + dn_sum < hi_target {
         cur *= max_ratio;
+        if !cur.is_finite() {
+            return Err("make_foil_chord_axis: downstream ramp overflowed".to_string());
+        }
         w_dn_list.push(cur);
         dn_sum += cur;
-        if w_dn_list.len() > 100_000 {
+        if !dn_sum.is_finite() || w_dn_list.len() > MAX_SEG_CELLS {
             return Err("make_foil_chord_axis: downstream ramp exceeded safety cap".to_string());
         }
     }
 
-    let n_cur = w_up_list.len() + n_le + w_mid.len() + n_te + w_dn_list.len();
+    let n_cur = w_up_list
+        .len()
+        .checked_add(n_le)
+        .and_then(|v| v.checked_add(w_mid.len()))
+        .and_then(|v| v.checked_add(n_te))
+        .and_then(|v| v.checked_add(w_dn_list.len()))
+        .ok_or_else(|| "make_foil_chord_axis: cell count overflow".to_string())?;
     let n_wake_pad = if align_mult > 1 {
         (align_mult - (n_cur % align_mult)) % align_mult
     } else {
         0
     };
+    let n_total = n_cur
+        .checked_add(n_wake_pad)
+        .ok_or_else(|| "make_foil_chord_axis: total cell count overflow".to_string())?;
+    if n_total > MAX_TOTAL_CELLS {
+        return Err(format!(
+            "make_foil_chord_axis: total cell count ({n_total}) exceeds safety cap ({MAX_TOTAL_CELLS})"
+        ));
+    }
 
-    let mut widths = Vec::with_capacity(n_cur + n_wake_pad);
+    let mut widths = Vec::with_capacity(n_total);
     widths.extend_from_slice(&w_up_list);
     widths.extend(std::iter::repeat_n(h_le, n_le));
     widths.extend_from_slice(&w_mid);
@@ -863,14 +898,21 @@ pub fn make_foil_chord_axis(
 
     let mut faces = Vec::with_capacity(widths.len() + 1);
     let mut x_cur = x_le_lo - up_sum;
+    if !x_cur.is_finite() {
+        return Err("make_foil_chord_axis: starting face coordinate is non-finite".to_string());
+    }
     faces.push(x_cur);
     let mut centers = Vec::with_capacity(widths.len());
     for &w in &widths {
         if !w.is_finite() || w <= 0.0 {
             return Err(format!("make_foil_chord_axis: invalid width {w}"));
         }
-        centers.push(x_cur + 0.5 * w);
+        let c = x_cur + 0.5 * w;
         x_cur += w;
+        if !c.is_finite() || !x_cur.is_finite() {
+            return Err("make_foil_chord_axis: accumulated face/center coordinate is non-finite".to_string());
+        }
+        centers.push(c);
         faces.push(x_cur);
     }
     for pair in widths.windows(2) {
@@ -1205,6 +1247,24 @@ pub struct Naca4Sdf2D {
 
 impl Naca4Sdf2D {
     pub fn new(m: f64, p: f64, t: f64, chord: f64, alpha_deg: f64, x_qc: f64, z_qc: f64) -> Self {
+        assert!(
+            chord.is_finite() && chord > 0.0,
+            "Naca4Sdf2D::new requires finite chord > 0 (got {chord})"
+        );
+        assert!(
+            t.is_finite() && t > 0.0 && m.is_finite() && m >= 0.0 && p.is_finite(),
+            "Naca4Sdf2D::new requires finite t > 0, m >= 0, p (got m={m}, p={p}, t={t})"
+        );
+        if m > 0.0 {
+            assert!(
+                p > 0.0 && p < 1.0,
+                "Naca4Sdf2D::new requires 0 < p < 1 when camber m > 0 (got p={p})"
+            );
+        }
+        assert!(
+            alpha_deg.is_finite() && x_qc.is_finite() && z_qc.is_finite(),
+            "Naca4Sdf2D::new requires finite alpha_deg, x_qc, z_qc"
+        );
         let (px, pz) = naca4_contour(m, p, t, 160);
         let mut segs = Vec::with_capacity(px.len().saturating_sub(1));
         for i in 0..px.len().saturating_sub(1) {
@@ -1230,10 +1290,16 @@ impl Naca4Sdf2D {
 
     #[inline]
     pub fn eval(&self, x: f64, z: f64) -> f64 {
+        if !x.is_finite() || !z.is_finite() {
+            return f64::NAN;
+        }
         let xw = x - self.x_qc;
         let zw = z - self.z_qc;
         let xb = (xw * self.ca - zw * self.sa) / self.chord + 0.25;
         let zb = (xw * self.sa + zw * self.ca) / self.chord;
+        if !xb.is_finite() || !zb.is_finite() {
+            return f64::NAN;
+        }
         if !(-0.15..=1.15).contains(&xb) || zb.abs() > 0.25 {
             let dx_box = (-xb).max(xb - 1.0).max(0.0);
             let dz_box = (zb.abs() - 0.15).max(0.0);
@@ -1299,12 +1365,30 @@ pub fn build_naca4_stretched_geom_2d(
         || !t.is_finite()
         || t <= 0.0
         || !m.is_finite()
+        || m < 0.0
         || !p.is_finite()
+        || (m > 0.0 && !(p > 0.0 && p < 1.0))
         || !alpha_deg.is_finite()
         || !x_qc.is_finite()
         || !z_qc.is_finite()
     {
-        return Err("build_naca4_stretched_geom_2d: invalid non-finite or non-positive parameters".to_string());
+        return Err("build_naca4_stretched_geom_2d: invalid non-finite or out-of-range parameters".to_string());
+    }
+    let n2 = nx
+        .checked_mul(nz)
+        .ok_or_else(|| "build_naca4_stretched_geom_2d: nx*nz overflow".to_string())?;
+    if n2 > 64_000_000 {
+        return Err(format!(
+            "build_naca4_stretched_geom_2d: 2D grid ({n2} cells) exceeds 64M cap"
+        ));
+    }
+    if xs.iter().any(|v| !v.is_finite()) || zs.iter().any(|v| !v.is_finite()) {
+        return Err("build_naca4_stretched_geom_2d: xs/zs must all be finite".to_string());
+    }
+    if wx.iter().any(|&v| !v.is_finite() || v <= 0.0)
+        || wz.iter().any(|&v| !v.is_finite() || v <= 0.0)
+    {
+        return Err("build_naca4_stretched_geom_2d: wx/wz must all be finite and > 0".to_string());
     }
     let sdf = Naca4Sdf2D::new(m, p, t, chord, alpha_deg, x_qc, z_qc);
     let idx = |i: usize, k: usize| i * nz + k;
@@ -2965,6 +3049,8 @@ impl InterfoamSolver {
 
     /// Executes `steps` frozen-VOF initial pressure-projection sweeps (`if3 -> if4_mg -> if5_vel`)
     /// with zero per-step GPU allocations (matching `sched_init` in KCS / stretched hull runners).
+    ///
+    /// Precondition: `grid` and `mg` must be allocated on `self.runtime()`.
     pub fn project_frozen_vof_n(
         &self,
         grid: &mut Buffer<IfSdfSCell>,
@@ -3003,13 +3089,13 @@ impl InterfoamSolver {
         let req_s2 = (d2[0] * d2[1] * d2[2]).max(1);
         let req_s3 = (d3[0] * d3[1] * d3[2]).max(1);
         let req_s4 = (d4[0] * d4[1] * d4[2]).max(1);
-        if mg.s1.len() < req_s1
-            || mg.s2.len() < req_s2
-            || mg.s3.len() < req_s3
-            || mg.s4.len() < req_s4
+        if mg.s1.len() != req_s1
+            || mg.s2.len() != req_s2
+            || mg.s3.len() != req_s3
+            || mg.s4.len() != req_s4
         {
             return Err(format!(
-                "project_frozen_vof_n: MgScratch coarse buffers [{},{},{},{}] too small for [{req_s1},{req_s2},{req_s3},{req_s4}]",
+                "project_frozen_vof_n: MgScratch coarse buffers [{},{},{},{}] != expected [{req_s1},{req_s2},{req_s3},{req_s4}]",
                 mg.s1.len(),
                 mg.s2.len(),
                 mg.s3.len(),

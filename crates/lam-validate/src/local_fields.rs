@@ -12,6 +12,9 @@
 //! 3. `kcs`: Tokyo 2015 KCS (`Fn = 0.260`, stretched two-phase `k-omega SST + MYC-PLIC`) —
 //!    propeller-plane outer-hull wake `u/U_0(y/L, z/L)` vs Case 2.7 `U_prop_EFD.dat` [L5],
 //!    bare-hull nominal wake `1 - w_n`, and `CT = CT_p + CT_v` drag decomposition [L2].
+//!
+//! Set `LAM_LOCAL_FIELDS_ONLY=suboff,naca0012,kcs` (or any comma-separated subset) to run a
+//! subset of suites while preserving previously recorded suites in `--json-out`.
 
 use std::f64::consts::PI;
 use std::path::Path;
@@ -34,6 +37,7 @@ use crate::{CheckLine, ValidateOptions, load_json, round_dp};
 
 const SPALDING_KAPPA: f64 = 0.41;
 const SPALDING_E: f64 = 9.8;
+const G_STD: f64 = 9.80665;
 
 fn ittc57_cf(re: f64) -> f64 {
     let d = re.max(1.0e4).log10() - 2.0;
@@ -43,6 +47,9 @@ fn ittc57_cf(re: f64) -> f64 {
 fn pearson_r(a: &[f64], b: &[f64]) -> f64 {
     if a.len() != b.len() || a.len() < 2 {
         return 0.0;
+    }
+    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
     }
     let n = a.len() as f64;
     let ma = a.iter().sum::<f64>() / n;
@@ -58,7 +65,13 @@ fn pearson_r(a: &[f64], b: &[f64]) -> f64 {
         db += yb * yb;
     }
     let den = (da * db).sqrt();
-    if den > 1.0e-18 { num / den } else { 0.0 }
+    if !den.is_finite() {
+        f64::NAN
+    } else if den > 1.0e-18 {
+        num / den
+    } else {
+        0.0
+    }
 }
 
 fn rmse(a: &[f64], b: &[f64]) -> f64 {
@@ -75,6 +88,9 @@ fn rmse(a: &[f64], b: &[f64]) -> f64 {
 
 /// Invert Spalding's universal wall law (`kappa = 0.41, E = 9.8`) to `(u_tau, y_plus, u_plus)`.
 fn spalding_u_tau(u_tan: f64, y_wall: f64, nu_mol: f64) -> (f64, f64, f64) {
+    if !u_tan.is_finite() || !y_wall.is_finite() || !nu_mol.is_finite() || nu_mol <= 0.0 {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
     let u_pos = u_tan.max(0.0);
     if u_pos <= 1.0e-12 || y_wall <= 1.0e-12 {
         return (0.0, 0.0, 0.0);
@@ -208,7 +224,13 @@ fn check_cells_finite(cells: &[IfSdfSCell], label: &str) -> Result<(), String> {
             && c._2._1.z.is_finite()
             && c._2._2._1.x.is_finite()
             && c._2._2._1.y.is_finite()
-            && c._2._2._1.z.is_finite();
+            && c._2._2._1.z.is_finite()
+            && c._2._2._2.x.is_finite()
+            && c._2._2._2.y.is_finite()
+            && c._2._2._2.z.is_finite()
+            && sc._2.x.is_finite()
+            && sc._2.y.is_finite()
+            && sc._2.z.is_finite();
         if !ok {
             return Err(format!("{label} produced non-finite state at cell {idx}"));
         }
@@ -271,7 +293,9 @@ fn parse_kcs_u_prop_efd(path: &Path) -> Result<Vec<[f64; 5]>, String> {
                 let mut row = [0.0_f64; 5];
                 let mut ok = true;
                 for (k, s) in vals.iter().enumerate() {
-                    if let Ok(v) = s.parse::<f64>() {
+                    if let Ok(v) = s.parse::<f64>()
+                        && v.is_finite()
+                    {
                         row[k] = v;
                     } else {
                         ok = false;
@@ -286,6 +310,13 @@ fn parse_kcs_u_prop_efd(path: &Path) -> Result<Vec<[f64; 5]>, String> {
     }
     if pts.is_empty() {
         return Err(format!("parsed 0 wake points from {}", path.display()));
+    }
+    if n_nodes > 0 && pts.len() != n_nodes {
+        return Err(format!(
+            "parsed {} wake points from {} (header declared Nodes={n_nodes})",
+            pts.len(),
+            path.display()
+        ));
     }
     Ok(pts)
 }
@@ -569,7 +600,18 @@ fn run_suboff_local(
     let cf_mean_efd = cf_efds.iter().sum::<f64>() / (cf_efds.len().max(1) as f64);
     let cf_mean_rel = (cf_mean_pred - cf_mean_efd) / cf_mean_efd.max(1.0e-12);
 
-    let ok = ct_tot_e3.is_finite() && cp_rmse.is_finite() && cf_rmse.is_finite();
+    let ok = [
+        ct_tot_e3,
+        ct_p_e3,
+        ct_v_e3,
+        cp_rmse,
+        cp_r,
+        cf_rmse,
+        cf_mean_pred,
+        cf_mean_rel,
+    ]
+    .into_iter()
+    .all(f64::is_finite);
     let check = CheckLine::check(
         ok,
         format!(
@@ -836,7 +878,9 @@ fn run_naca0012_local(
         let r_mid = pearson_r(&cp_mid_pred, &cp_mid_efd);
 
         checks.push(CheckLine::check(
-            cl.is_finite() && cd.is_finite() && rmse_all.is_finite(),
+            [cl, cd, cd_p, cd_v, rmse_all, r_all, rmse_mid, r_mid]
+                .into_iter()
+                .all(f64::is_finite),
             format!(
                 "NACA 0012 a={alpha:.1} deg ({wall_s:.1}s): CL={cl:+.4} (EFD {cl_efd:+.3}), CD={cd:.4} [Cp={cd_p:.4}+Cv={cd_v:.4}], Cp_RMSE={rmse_all:.4} (r={r_all:.4})"
             ),
@@ -904,7 +948,7 @@ fn run_kcs_local(
     let s_wet = kcs_meta["wetted_surface_m2"]
         .as_f64()
         .ok_or("missing KCS wetted_surface_m2")?;
-    let u = 0.260 * (GRAV * l).sqrt();
+    let u = 0.260 * (G_STD * l).sqrt();
     let ct_efd_e3 = kcs_pt["Ct_efd_e3"].as_f64().ok_or("missing KCS Ct_efd_e3")?;
     let r_efd = ct_efd_e3 * 1.0e-3 * 0.5 * 999.0 * u * u * s_wet;
     let cf_ittc_e3 = ittc57_cf(u * l / 1.0e-6) * 1.0e3;
@@ -953,7 +997,7 @@ fn run_kcs_local(
         Some(0.0),
     )?;
     let hz = t / 8.0;
-    let h_tgt = (8.5 * t).max(0.65 * l).max(u * u / (0.38 * 0.38 * GRAV));
+    let h_tgt = (8.5 * t).max(0.65 * l).max(u * u / (0.38 * 0.38 * G_STD));
     let (cz, wz, _) = make_stretched_axis_free(
         nz,
         -1.125 * t,
@@ -1112,12 +1156,19 @@ fn run_kcs_local(
             }
         }
     }
+    if outer_pred.is_empty() || upper_pred.is_empty() {
+        return Err(format!(
+            "KCS wake sampling matched insufficient EFD points (outer={}, upper={})",
+            outer_pred.len(),
+            upper_pred.len()
+        ));
+    }
     let outer_rmse = rmse(&outer_pred, &outer_efd);
     let outer_r = pearson_r(&outer_pred, &outer_efd);
-    let mean_outer_pred = outer_pred.iter().sum::<f64>() / (outer_pred.len().max(1) as f64);
-    let mean_outer_efd = outer_efd.iter().sum::<f64>() / (outer_efd.len().max(1) as f64);
-    let upper_mean_pred = upper_pred.iter().sum::<f64>() / (upper_pred.len().max(1) as f64);
-    let upper_mean_efd = upper_efd.iter().sum::<f64>() / (upper_efd.len().max(1) as f64);
+    let mean_outer_pred = outer_pred.iter().sum::<f64>() / (outer_pred.len() as f64);
+    let mean_outer_efd = outer_efd.iter().sum::<f64>() / (outer_efd.len() as f64);
+    let upper_mean_pred = upper_pred.iter().sum::<f64>() / (upper_pred.len() as f64);
+    let upper_mean_efd = upper_efd.iter().sum::<f64>() / (upper_efd.len() as f64);
 
     // Equal-area polar annulus quadrature at x/L_pp = 0.9825
     let x_plane_nom = 0.9825 * l;
@@ -1138,7 +1189,18 @@ fn run_kcs_local(
     let wn_nom = 1.0 - one_minus_wn;
     let one_minus_wn_ref = 0.704_f64;
 
-    let ok = ct_tot_e3.is_finite() && outer_rmse.is_finite() && one_minus_wn.is_finite();
+    let ok = [
+        ct_tot_e3,
+        ct_p_e3,
+        ct_v_e3,
+        outer_rmse,
+        outer_r,
+        mean_outer_pred,
+        upper_mean_pred,
+        one_minus_wn,
+    ]
+    .into_iter()
+    .all(f64::is_finite);
     let check = CheckLine::check(
         ok,
         format!(
@@ -1187,10 +1249,7 @@ fn run_kcs_local(
     Ok((check, val))
 }
 
-fn parse_selection() -> Result<(bool, bool, bool), String> {
-    let Ok(raw) = std::env::var("LAM_LOCAL_FIELDS_ONLY") else {
-        return Ok((true, true, true));
-    };
+fn parse_selection_str(raw: &str) -> Result<(bool, bool, bool), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
         return Ok((true, true, true));
@@ -1217,6 +1276,33 @@ fn parse_selection() -> Result<(bool, bool, bool), String> {
         return Err("LAM_LOCAL_FIELDS_ONLY selected no suites".to_string());
     }
     Ok((sub, naca, kcs))
+}
+
+fn parse_selection() -> Result<(bool, bool, bool), String> {
+    match std::env::var("LAM_LOCAL_FIELDS_ONLY") {
+        Ok(raw) => parse_selection_str(&raw),
+        Err(_) => Ok((true, true, true)),
+    }
+}
+
+fn load_partial_suites(json_out: Option<&Path>) -> Result<Map<String, Value>, String> {
+    let Some(p) = json_out else {
+        return Ok(Map::new());
+    };
+    match std::fs::read_to_string(p) {
+        Ok(s) => {
+            let v: Value = serde_json::from_str(&s)
+                .map_err(|e| format!("parse existing partial JSON {}: {e}", p.display()))?;
+            v.get("suites")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| {
+                    format!("existing partial JSON {} missing object `suites`", p.display())
+                })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(format!("read existing partial JSON {}: {e}", p.display())),
+    }
 }
 
 /// Fast brick-free CPU/Metal smoke test for `bazel test //crates/lam-validate:lam_validate_test`.
@@ -1359,24 +1445,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let ifoam = InterfoamSolver::new(&rt)?;
 
     let mut suites_obj = if !(run_sub && run_naca && run_kcs) {
-        if let Some(p) = &opts.json_out {
-            match std::fs::read_to_string(p) {
-                Ok(s) => {
-                    let v: Value = serde_json::from_str(&s)
-                        .map_err(|e| format!("parse existing partial JSON {}: {e}", p.display()))?;
-                    v.get("suites")
-                        .and_then(Value::as_object)
-                        .cloned()
-                        .ok_or_else(|| {
-                            format!("existing partial JSON {} missing object `suites`", p.display())
-                        })?
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-                Err(e) => return Err(format!("read existing partial JSON {}: {e}", p.display())),
-            }
-        } else {
-            Map::new()
-        }
+        load_partial_suites(opts.json_out.as_deref())?
     } else {
         Map::new()
     };
@@ -1406,4 +1475,94 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "suites": suites_obj,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_and_partial_json_helpers() {
+        assert_eq!(parse_selection_str("").unwrap(), (true, true, true));
+        assert_eq!(parse_selection_str("all").unwrap(), (true, true, true));
+        assert_eq!(parse_selection_str("suboff,kcs").unwrap(), (true, false, true));
+        assert!(parse_selection_str("suboff,").is_err());
+        assert!(parse_selection_str("unknown").is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "lam_local_fields_unit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let missing = tmp.join("missing.json");
+        assert!(load_partial_suites(Some(&missing)).unwrap().is_empty());
+
+        let valid = tmp.join("partial.json");
+        std::fs::write(&valid, r#"{"schema":1,"suites":{"suboff":{"cp_rmse":0.16}}}"#).unwrap();
+        let map = load_partial_suites(Some(&valid)).unwrap();
+        assert_eq!(map["suboff"]["cp_rmse"].as_f64().unwrap(), 0.16);
+
+        let corrupt = tmp.join("corrupt.json");
+        std::fs::write(&corrupt, "{bad json").unwrap();
+        assert!(load_partial_suites(Some(&corrupt)).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn nan_propagation_spalding_trilinear_and_naca_normal() {
+        assert!((pearson_r(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]) - 1.0).abs() < 1.0e-12);
+        assert!(pearson_r(&[1.0, f64::NAN, 3.0], &[2.0, 4.0, 6.0]).is_nan());
+
+        let (ut, yp, up) = spalding_u_tau(3.0, 0.05, 1.0e-6);
+        assert!(ut.is_finite() && ut > 0.05 && yp > 100.0 && up > 10.0);
+        let (ut_n, yp_n, up_n) = spalding_u_tau(f64::NAN, 0.05, 1.0e-6);
+        assert!(ut_n.is_nan() && yp_n.is_nan() && up_n.is_nan());
+
+        // Fluid-masked trilinear sampling ignores solid (phi <= 0) corner values.
+        let cx = [0.0, 1.0];
+        let cy = [0.0, 1.0];
+        let cz = [0.0, 1.0];
+        let mut field = vec![10.0; 8];
+        let mut phi = vec![1.0; 8];
+        field[0] = -999.0;
+        phi[0] = -0.1;
+        let v = trilinear_sample_fluid(&field, &phi, [2, 2, 2], &cx, &cy, &cz, 0.5, 0.5, 0.5);
+        assert!((v - 10.0).abs() < 1.0e-12, "expected fluid-only average 10.0, got {v}");
+
+        // NACA 0012 outward unit normal at mid-chord upper/lower surfaces.
+        let (_, zu, nx_u, nz_u) = naca0012_surface_point_and_normal(0.3, 1.0, 1.0, 0.0, 0.0, 0.0);
+        let (_, zl, nx_l, nz_l) = naca0012_surface_point_and_normal(0.3, -1.0, 1.0, 0.0, 0.0, 0.0);
+        assert!((zu + zl).abs() < 1.0e-12 && zu > 0.05);
+        assert!((nx_u.hypot(nz_u) - 1.0).abs() < 1.0e-12 && nz_u > 0.9);
+        assert!((nx_l.hypot(nz_l) - 1.0).abs() < 1.0e-12 && nz_l < -0.9);
+    }
+
+    #[test]
+    fn parse_kcs_u_prop_efd_valid_and_truncated() {
+        let tmp = std::env::temp_dir().join(format!(
+            "lam_kcs_efd_unit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ok_p = tmp.join("ok.dat");
+        std::fs::write(
+            &ok_p,
+            "ZONE T=\"EFD\" Nodes=2\nDT=(SINGLE)\n0.01 -0.02 0.85 0.01 -0.02\n0.02 -0.01 0.90 0.00 -0.01\n",
+        )
+        .unwrap();
+        let pts = parse_kcs_u_prop_efd(&ok_p).unwrap();
+        assert_eq!(pts.len(), 2);
+        assert!((pts[0][2] - 0.85).abs() < 1.0e-12);
+
+        let trunc_p = tmp.join("trunc.dat");
+        std::fs::write(
+            &trunc_p,
+            "ZONE T=\"EFD\" Nodes=3\nDT=(SINGLE)\n0.01 -0.02 0.85 0.01 -0.02\n0.02 -0.01 NaN 0.00 -0.01\n",
+        )
+        .unwrap();
+        assert!(parse_kcs_u_prop_efd(&trunc_p).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
