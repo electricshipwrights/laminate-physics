@@ -15,41 +15,44 @@ import lam_hullwave.hullwave_grad_ops.*
 // 1. Primal Anderson(m=8) Coupled 2-DOF (Free Sinkage + Trim) Steady Solver
 // ============================================================================
 
-def hwgSteadyStep2DofWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-  u:         Buf[Complex[F64], NF],
-  att:       Complex[F64],
-  phiPrev:   Buf[F64, N],
-  ptsSwl:    Buf[Vec3[F64], NF],
-  hwWpBuf:   Buf[F64, NF],
-  lTh:       F64,
-  grid:      Buf[HwgGridCell[F64], N],
-  fsGrid:    Buf[HwgFsCell[F64], NF],
-  wSig:      (F64, F64, F64, F64, F64),
-  aMat:      Buf[F64, NX2],
-  kInv:      Buf[F64, NXXY],
-  vy:        Buf[F64, NY2],
-  vyInv:     Buf[F64, NY2],
-  nuM:       Buf[F64, NY],
-  h:         F64,
-  rho:       F64,
-  grav:      F64,
-  uFrame:    F64,
-  upwind:    F64,
-  mass:      F64,
-  aWp:       F64,
-  iL:        F64,
-  wZ:        F64,
-  wTh:       F64,
-  invArea:   F64,
-  dims:      (I32, I32, I32),
-  pcgTol:    F64,
-  pcgMaxIt:  I32,
-  pool:      Buf[F64, P],
-  slots:     Buf[I32, S],
-  coarse:    Buf[F64, C],
-  brickDims: SdfTwoLevelDims,
-  brickGeom: SdfTwoLevelGeom[F64],
-  pose:      SdfPose[F64],
+def hwgSteadyStep2DofCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  u:          Buf[Complex[F64], NF],
+  att:        Complex[F64],
+  phiPrev:    Buf[F64, N],
+  ptsSwl:     Buf[Vec3[F64], NF],
+  hwWpBuf:    Buf[F64, NF],
+  lTh:        F64,
+  grid:       Buf[HwgGridCell[F64], N],
+  fsGrid:     Buf[HwgFsCell[F64], NF],
+  wSig:       (F64, F64, F64, F64, F64),
+  aMat:       Buf[F64, NX2],
+  kInv:       Buf[F64, NXXY],
+  vy:         Buf[F64, NY2],
+  vyInv:      Buf[F64, NY2],
+  nuM:        Buf[F64, NY],
+  h:          F64,
+  rho:        F64,
+  grav:       F64,
+  uFrame:     F64,
+  upwind:     F64,
+  mass:       F64,
+  aWp:        F64,
+  iL:         F64,
+  wZ:         F64,
+  wTh:        F64,
+  transomCfg: Vec3[F64],
+  viscCfg:    Vec3[F64],
+  useTransom: Bool,
+  invArea:    F64,
+  dims:       (I32, I32, I32),
+  pcgTol:     F64,
+  pcgMaxIt:   I32,
+  pool:       Buf[F64, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F64, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F64],
+  pose:       SdfPose[F64],
 ): (Buf[Complex[F64], NF], Complex[F64], Buf[F64, N], F64, F64) = {
   val (nx, ny, nz) = dims
   val dims2 = (nx, ny)
@@ -73,7 +76,13 @@ def hwgSteadyStep2DofWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   val dU = hwgKelvinPrecondShift3D[F64, NX, NY, NF, NX2, NY2, NXXY](
     resScaled, sMask, fsGrid, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
   )
-  val frc = hwgForcesVecShift3D[F64, N](grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt.cg, dims)
+  val frc = if (useTransom) {
+    hwgForcesVecTransomShift3D[N](
+      grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt, transomCfg, viscCfg, dims,
+    )
+  } else {
+    hwgForcesVecShift3D[F64, N](grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt.cg, dims)
+  }
   val rhoG = rho * grav
   val dZ = -(frc.y - mass * grav) / (rhoG * aWp).max(1.0e-12)
   val dTh = -(lTh * frc.z) / (rhoG * iL).max(1.0e-12)
@@ -136,33 +145,14 @@ def hwgAnderson2DofAdvance[N, NF](
     val attStep = Complex(att.re - betaCur * dAtt.re, att.im - betaCur * dAtt.im)
     (uStep, attStep, phiCur, dxHist, ddHist, dxAttH0, ddAttH0, u, att, dStep, dAtt, betaCur, 0, 1)
   } else {
-    val (dxH, ddH) = View.map(u, xPrev, dxHist, dStep, dPrev, ddHist) { (uc, xp, hDx, dc, dp, hDd) =>
-      val dx = Complex(uc.re - xp.re, uc.im - xp.im)
-      val dd = Complex(dc.re - dp.re, dc.im - dp.im)
-      (
-        hDx.rotate(-1).updated(0, dx),
-        hDd.rotate(-1).updated(0, dd),
-      )
-    }.toBufs
+    val (dxH, ddH) = hwgAndersonShiftComplexHist[NF](u, xPrev, dxHist, dStep, dPrev, ddHist)
     val dxa0 = Complex(att.re - attPrev.re, att.im - attPrev.im)
     val dda0 = Complex(dAtt.re - dAttPrev.re, dAtt.im - dAttPrev.im)
     val dxAttH = dxAttH0.rotate(-1).updated(0, dxa0)
     val ddAttH = ddAttH0.rotate(-1).updated(0, dda0)
 
     val m = if (depth < 8) { depth + 1 } else { 8 }
-    val gramFs = (0 until 64).reduce2d(View.zip(fsGrid, ddH), 0.0) { (ij, fd) =>
-      val i = ij / 8
-      val j = ij - i * 8
-      if (i < m && j < m && i <= j) {
-        val (fg, ddh) = fd
-        val w2 = fg.sW * fg.sW
-        val fi = ddh(i)
-        val fj = ddh(j)
-        w2 * (fi.re * fj.re + fi.im * fj.im)
-      } else {
-        0.0
-      }
-    }
+    val gramFs = hwgAndersonGramFs[NF](fsGrid, ddH, m)
     val gramFlat = View.map(0 until 64, gramFs) { (ij, gFs) =>
       val i = ij / 8
       val j = ij - i * 8
@@ -174,18 +164,7 @@ def hwgAnderson2DofAdvance[N, NF](
         0.0
       }
     }.toBuf
-    val traceG = (0 until 8).map { i => gramFlat(i * 8 + i) }.sum.max(1.0e-24)
-    val reg = 1.0e-10 * traceG
-    val rhsFs = (0 until 8).reduce2d(View.zip(fsGrid, ddH, dStep), 0.0) { (i, fds) =>
-      if (i < m) {
-        val (fg, ddh, dc) = fds
-        val w2 = fg.sW * fg.sW
-        val fi = ddh(i)
-        w2 * (fi.re * dc.re + fi.im * dc.im)
-      } else {
-        0.0
-      }
-    }
+    val rhsFs = hwgAndersonRhsFs[NF](fsGrid, ddH, dStep, m)
     val rhsVec = View.map(0 until 8, rhsFs) { (i, rFs) =>
       if (i < m) {
         val ai = ddAttH(i)
@@ -194,63 +173,9 @@ def hwgAnderson2DofAdvance[N, NF](
         0.0
       }
     }.toBuf
-    val gMat = (0 until 8).tabulate2d(0 until 8) { (i, j) =>
-      if (i < m && j < m) {
-        val gij = if (i <= j) { gramFlat(i * 8 + j) } else { gramFlat(j * 8 + i) }
-        val dReg = if (i == j) { reg } else { 0.0 }
-        gij + dReg
-      } else {
-        if (i == j) { 1.0 } else { 0.0 }
-      }
-    }
-    val gamma = Solver.luSolve(gMat, rhsVec)
-    val g0 = gamma(0); val g1 = gamma(1); val g2 = gamma(2); val g3 = gamma(3)
-    val g4 = gamma(4); val g5 = gamma(5); val g6 = gamma(6); val g7 = gamma(7)
-    val b = betaCur
-    val uStep = u.view.zip(dStep.view).zip(dxH.view.zip(ddH.view)).map { (ud, hPair) =>
-      val (uc, dc) = ud
-      val (dx8, dd8) = hPair
-      val c0r = if (0 < m) { g0 * (dx8(0).re - b * dd8(0).re) } else { 0.0 }
-      val c0i = if (0 < m) { g0 * (dx8(0).im - b * dd8(0).im) } else { 0.0 }
-      val c1r = if (1 < m) { g1 * (dx8(1).re - b * dd8(1).re) } else { 0.0 }
-      val c1i = if (1 < m) { g1 * (dx8(1).im - b * dd8(1).im) } else { 0.0 }
-      val c2r = if (2 < m) { g2 * (dx8(2).re - b * dd8(2).re) } else { 0.0 }
-      val c2i = if (2 < m) { g2 * (dx8(2).im - b * dd8(2).im) } else { 0.0 }
-      val c3r = if (3 < m) { g3 * (dx8(3).re - b * dd8(3).re) } else { 0.0 }
-      val c3i = if (3 < m) { g3 * (dx8(3).im - b * dd8(3).im) } else { 0.0 }
-      val c4r = if (4 < m) { g4 * (dx8(4).re - b * dd8(4).re) } else { 0.0 }
-      val c4i = if (4 < m) { g4 * (dx8(4).im - b * dd8(4).im) } else { 0.0 }
-      val c5r = if (5 < m) { g5 * (dx8(5).re - b * dd8(5).re) } else { 0.0 }
-      val c5i = if (5 < m) { g5 * (dx8(5).im - b * dd8(5).im) } else { 0.0 }
-      val c6r = if (6 < m) { g6 * (dx8(6).re - b * dd8(6).re) } else { 0.0 }
-      val c6i = if (6 < m) { g6 * (dx8(6).im - b * dd8(6).im) } else { 0.0 }
-      val c7r = if (7 < m) { g7 * (dx8(7).re - b * dd8(7).re) } else { 0.0 }
-      val c7i = if (7 < m) { g7 * (dx8(7).im - b * dd8(7).im) } else { 0.0 }
-      Complex(
-        uc.re - b * dc.re - (c0r + c1r + c2r + c3r + c4r + c5r + c6r + c7r),
-        uc.im - b * dc.im - (c0i + c1i + c2i + c3i + c4i + c5i + c6i + c7i),
-      )
-    }.toBuf
-    val a0r = if (0 < m) { g0 * (dxAttH(0).re - b * ddAttH(0).re) } else { 0.0 }
-    val a0i = if (0 < m) { g0 * (dxAttH(0).im - b * ddAttH(0).im) } else { 0.0 }
-    val a1r = if (1 < m) { g1 * (dxAttH(1).re - b * ddAttH(1).re) } else { 0.0 }
-    val a1i = if (1 < m) { g1 * (dxAttH(1).im - b * ddAttH(1).im) } else { 0.0 }
-    val a2r = if (2 < m) { g2 * (dxAttH(2).re - b * ddAttH(2).re) } else { 0.0 }
-    val a2i = if (2 < m) { g2 * (dxAttH(2).im - b * ddAttH(2).im) } else { 0.0 }
-    val a3r = if (3 < m) { g3 * (dxAttH(3).re - b * ddAttH(3).re) } else { 0.0 }
-    val a3i = if (3 < m) { g3 * (dxAttH(3).im - b * ddAttH(3).im) } else { 0.0 }
-    val a4r = if (4 < m) { g4 * (dxAttH(4).re - b * ddAttH(4).re) } else { 0.0 }
-    val a4i = if (4 < m) { g4 * (dxAttH(4).im - b * ddAttH(4).im) } else { 0.0 }
-    val a5r = if (5 < m) { g5 * (dxAttH(5).re - b * ddAttH(5).re) } else { 0.0 }
-    val a5i = if (5 < m) { g5 * (dxAttH(5).im - b * ddAttH(5).im) } else { 0.0 }
-    val a6r = if (6 < m) { g6 * (dxAttH(6).re - b * ddAttH(6).re) } else { 0.0 }
-    val a6i = if (6 < m) { g6 * (dxAttH(6).im - b * ddAttH(6).im) } else { 0.0 }
-    val a7r = if (7 < m) { g7 * (dxAttH(7).re - b * ddAttH(7).re) } else { 0.0 }
-    val a7i = if (7 < m) { g7 * (dxAttH(7).im - b * ddAttH(7).im) } else { 0.0 }
-    val attStep = Complex(
-      att.re - b * dAtt.re - (a0r + a1r + a2r + a3r + a4r + a5r + a6r + a7r),
-      att.im - b * dAtt.im - (a0i + a1i + a2i + a3i + a4i + a5i + a6i + a7i),
-    )
+    val gamma = hwgAndersonSolveGamma(gramFlat, rhsVec, m, false)
+    val uStep = hwgAndersonApplyComplex[NF](u, dStep, dxH, ddH, gamma, betaCur, m)
+    val attStep = hwgAndersonApplyAtt(att, dAtt, dxAttH, ddAttH, gamma, betaCur, m)
     (uStep, attStep, phiCur, dxH, ddH, dxAttH, ddAttH, u, att, dStep, dAtt, betaCur, m, 1)
   }
   (
@@ -260,6 +185,77 @@ def hwgAnderson2DofAdvance[N, NF](
     (dxAttNew, ddAttNew),
     (bestRmsNew, bestDragNew, betaNew, depthNew, hasPrevNew),
   )
+}
+
+def hwgSolveSteady2DofAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  u0:         Buf[Complex[F64], NF],
+  att0:       Complex[F64],
+  grid:       Buf[HwgGridCell[F64], N],
+  fsGrid:     Buf[HwgFsCell[F64], NF],
+  wSig:       (F64, F64, F64, F64, F64),
+  aMat:       Buf[F64, NX2],
+  kInv:       Buf[F64, NXXY],
+  vy:         Buf[F64, NY2],
+  vyInv:      Buf[F64, NY2],
+  nuM:        Buf[F64, NY],
+  h:          F64,
+  rho:        F64,
+  grav:       F64,
+  uFrame:     F64,
+  upwind:     F64,
+  betaMix:    F64,
+  mass:       F64,
+  aWp:        F64,
+  iL:         F64,
+  dims:       (I32, I32, I32),
+  pcgTol:     F64,
+  pcgMaxIt:   I32,
+  convTol:    F64,
+  convMaxIt:  I32,
+  wZ:         F64,
+  wTh:        F64,
+  transomCfg: Vec3[F64],
+  viscCfg:    Vec3[F64],
+  useTransom: Bool,
+  pool:       Buf[F64, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F64, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F64],
+  pose:       SdfPose[F64],
+): (Buf[Complex[F64], NF], Complex[F64], F64, Buf[F64, N]) = {
+  val zC = Complex(0.0, 0.0)
+  val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
+  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
+  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
+  val (_, _, nz) = dims
+  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
+  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
+  val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + aWp).max(1.0e-12)
+  val initState = (
+    (u0, u0, zPhi, zPhi),
+    (att0, att0, zC, att0),
+    (zBuf, zHist, zHist, u0),
+    (zArr, zArr),
+    (1.0e30, 0.0, betaMix, 0, 0),
+  )
+
+  val ((_, bestU, _, bestPhi), (_, bestAtt, _, _), _, _, (_, bestDrag, _, _, _)) =
+    Solver.converge(initState, convTol, convMaxIt) { st =>
+      val ((u, bestUCur, phiPrev, bestPhiCur), (att, bestAttCur, dAttPrev, attPrev), (dPrev, dxHist, ddHist, xPrev), (dxAttH0, ddAttH0), (bestRmsCur, bestDragCur, betaCur, depth, hasPrev)) = st
+      val (dStep, dAtt, phiCur, rms, dragCur) = hwgSteadyStep2DofCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+        u, att, phiPrev, ptsSwl, hwWpBuf, lTh, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
+        mass, aWp, iL, wZ, wTh, transomCfg, viscCfg, useTransom, invArea, dims, pcgTol, pcgMaxIt, pool, slots, coarse, brickDims, brickGeom, pose,
+      )
+      val stNext = hwgAnderson2DofAdvance[N, NF](
+        u, bestUCur, bestPhiCur, att, bestAttCur, dAttPrev, attPrev,
+        dPrev, dxHist, ddHist, xPrev, dxAttH0, ddAttH0,
+        bestRmsCur, bestDragCur, betaCur, depth, hasPrev,
+        dStep, dAtt, phiCur, rms, dragCur, fsGrid, aWp, zHist, zArr,
+      )
+      (stNext, rms)
+    }
+  (bestU, bestAtt, bestDrag, bestPhi)
 }
 
 def hwgSolveSteady2DofAndersonPrimalFull[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
@@ -296,38 +292,13 @@ def hwgSolveSteady2DofAndersonPrimalFull[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C]
   brickGeom: SdfTwoLevelGeom[F64],
   pose:      SdfPose[F64],
 ): (Buf[Complex[F64], NF], Complex[F64], F64, Buf[F64, N]) = {
-  val zC = Complex(0.0, 0.0)
-  val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
-  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
-  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
-  val (_, _, nz) = dims
-  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
-  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
-  val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + aWp).max(1.0e-12)
-  val initState = (
-    (u0, u0, zPhi, zPhi),
-    (att0, att0, zC, att0),
-    (zBuf, zHist, zHist, u0),
-    (zArr, zArr),
-    (1.0e30, 0.0, betaMix, 0, 0),
+  val zV = Vec3(0.0, 0.0, 0.0)
+  hwgSolveSteady2DofAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, att0, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, rho, grav, uFrame, upwind, betaMix, mass, aWp, iL,
+    dims, pcgTol, pcgMaxIt, convTol, convMaxIt, wZ, wTh, zV, zV, false,
+    pool, slots, coarse, brickDims, brickGeom, pose,
   )
-
-  val ((_, bestU, _, bestPhi), (_, bestAtt, _, _), _, _, (_, bestDrag, _, _, _)) =
-    Solver.converge(initState, convTol, convMaxIt) { st =>
-      val ((u, bestUCur, phiPrev, bestPhiCur), (att, bestAttCur, dAttPrev, attPrev), (dPrev, dxHist, ddHist, xPrev), (dxAttH0, ddAttH0), (bestRmsCur, bestDragCur, betaCur, depth, hasPrev)) = st
-      val (dStep, dAtt, phiCur, rms, dragCur) = hwgSteadyStep2DofWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-        u, att, phiPrev, ptsSwl, hwWpBuf, lTh, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
-        mass, aWp, iL, wZ, wTh, invArea, dims, pcgTol, pcgMaxIt, pool, slots, coarse, brickDims, brickGeom, pose,
-      )
-      val stNext = hwgAnderson2DofAdvance[N, NF](
-        u, bestUCur, bestPhiCur, att, bestAttCur, dAttPrev, attPrev,
-        dPrev, dxHist, ddHist, xPrev, dxAttH0, ddAttH0,
-        bestRmsCur, bestDragCur, betaCur, depth, hasPrev,
-        dStep, dAtt, phiCur, rms, dragCur, fsGrid, aWp, zHist, zArr,
-      )
-      (stNext, rms)
-    }
-  (bestU, bestAtt, bestDrag, bestPhi)
 }
 
 def hwgSolveSteady2DofAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
@@ -1116,78 +1087,6 @@ def hwgForcesVecTransomHead[N](
   )
 }
 
-def hwgSteadyStep2DofTransomWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-  u:          Buf[Complex[F64], NF],
-  att:        Complex[F64],
-  phiPrev:    Buf[F64, N],
-  ptsSwl:     Buf[Vec3[F64], NF],
-  hwWpBuf:    Buf[F64, NF],
-  lTh:        F64,
-  grid:       Buf[HwgGridCell[F64], N],
-  fsGrid:     Buf[HwgFsCell[F64], NF],
-  wSig:       (F64, F64, F64, F64, F64),
-  aMat:       Buf[F64, NX2],
-  kInv:       Buf[F64, NXXY],
-  vy:         Buf[F64, NY2],
-  vyInv:      Buf[F64, NY2],
-  nuM:        Buf[F64, NY],
-  h:          F64,
-  rho:        F64,
-  grav:       F64,
-  uFrame:     F64,
-  upwind:     F64,
-  mass:       F64,
-  aWp:        F64,
-  iL:         F64,
-  wZ:         F64,
-  wTh:        F64,
-  transomCfg: Vec3[F64],
-  viscCfg:    Vec3[F64],
-  invArea:    F64,
-  dims:       (I32, I32, I32),
-  pcgTol:     F64,
-  pcgMaxIt:   I32,
-  pool:       Buf[F64, P],
-  slots:      Buf[I32, S],
-  coarse:     Buf[F64, C],
-  brickDims:  SdfTwoLevelDims,
-  brickGeom:  SdfTwoLevelGeom[F64],
-  pose:       SdfPose[F64],
-): (Buf[Complex[F64], NF], Complex[F64], Buf[F64, N], F64, F64) = {
-  val (nx, ny, nz) = dims
-  val dims2 = (nx, ny)
-  val dimsFs = (nx, ny, 1)
-  val poseAtt = hwgPoseFromAtt(pose, att, lTh)
-  val sMask = hwgEvalSwlMaskFromGeom[NF, P, S, C](
-    ptsSwl, hwWpBuf, pool, slots, coarse, brickDims, brickGeom, poseAtt,
-  )
-  val uFilled = hwgFillFromMaskShift3D(u, sMask, dimsFs)
-  val (eta3D, phiS3D) = (0 until N).map { idx =>
-    val uf = uFilled(idx / nz)
-    (uf.re, uf.im * uFrame)
-  }.unzipToBuf
-  val cd = hwgAssembleShift3D[N, P, S, C](
-    grid, eta3D, h, dims, pool, slots, coarse, brickDims, brickGeom, poseAtt,
-  )
-  val phi = hwgSolvePhiShift3DWarm[F64, N](grid, cd, phiS3D, phiPrev, uFrame, dims, pcgTol, pcgMaxIt)
-  val resScaled = hwgSteadyResidualShift3D[F64, N, NF](
-    u, uFilled, sMask, fsGrid, phi, wSig, h, grav, uFrame, upwind, dims,
-  )
-  val dU = hwgKelvinPrecondShift3D[F64, NX, NY, NF, NX2, NY2, NXXY](
-    resScaled, sMask, fsGrid, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
-  )
-  val frc = hwgForcesVecTransomShift3D[N](
-    grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, poseAtt, transomCfg, viscCfg, dims,
-  )
-  val rhoG = rho * grav
-  val dZ = -(frc.y - mass * grav) / (rhoG * aWp).max(1.0e-12)
-  val dTh = -(lTh * frc.z) / (rhoG * iL).max(1.0e-12)
-  val rNorm2 = resScaled.view.map { r => r.re * r.re + r.im * r.im }.sum + aWp * (dZ * dZ + dTh * dTh)
-  val rms = (rNorm2 * invArea).sqrt
-  val dragObj = frc.x + wZ * att.re + wTh * (att.im / lTh)
-  (dU, Complex(dZ, dTh), phi, rms, dragObj)
-}
-
 def hwgSolveSteady2DofTransomAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   u0:         Buf[Complex[F64], NF],
   att0:       Complex[F64],
@@ -1224,37 +1123,12 @@ def hwgSolveSteady2DofTransomAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S,
   brickGeom:  SdfTwoLevelGeom[F64],
   pose:       SdfPose[F64],
 ): (Buf[Complex[F64], NF], Complex[F64], F64) = {
-  val zC = Complex(0.0, 0.0)
-  val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
-  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
-  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
-  val (_, _, nz) = dims
-  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
-  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
-  val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + aWp).max(1.0e-12)
-  val initState = (
-    (u0, u0, zPhi, zPhi),
-    (att0, att0, zC, att0),
-    (zBuf, zHist, zHist, u0),
-    (zArr, zArr),
-    (1.0e30, 0.0, betaMix, 0, 0),
+  val (bestU, bestAtt, bestDrag, _) = hwgSolveSteady2DofAndersonCore[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+    u0, att0, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
+    h, rho, grav, uFrame, upwind, betaMix, mass, aWp, iL,
+    dims, pcgTol, pcgMaxIt, convTol, convMaxIt, wZ, wTh, transomCfg, viscCfg, true,
+    pool, slots, coarse, brickDims, brickGeom, pose,
   )
-
-  val ((_, bestU, _, _), (_, bestAtt, _, _), _, _, (_, bestDrag, _, _, _)) =
-    Solver.converge(initState, convTol, convMaxIt) { st =>
-      val ((u, bestUCur, phiPrev, bestPhiCur), (att, bestAttCur, dAttPrev, attPrev), (dPrev, dxHist, ddHist, xPrev), (dxAttH0, ddAttH0), (bestRmsCur, bestDragCur, betaCur, depth, hasPrev)) = st
-      val (dStep, dAtt, phiCur, rms, dragCur) = hwgSteadyStep2DofTransomWithRms[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
-        u, att, phiPrev, ptsSwl, hwWpBuf, lTh, grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
-        mass, aWp, iL, wZ, wTh, transomCfg, viscCfg, invArea, dims, pcgTol, pcgMaxIt, pool, slots, coarse, brickDims, brickGeom, pose,
-      )
-      val stNext = hwgAnderson2DofAdvance[N, NF](
-        u, bestUCur, bestPhiCur, att, bestAttCur, dAttPrev, attPrev,
-        dPrev, dxHist, ddHist, xPrev, dxAttH0, ddAttH0,
-        bestRmsCur, bestDragCur, betaCur, depth, hasPrev,
-        dStep, dAtt, phiCur, rms, dragCur, fsGrid, aWp, zHist, zArr,
-      )
-      (stNext, rms)
-    }
   (bestU, bestAtt, bestDrag)
 }
 
