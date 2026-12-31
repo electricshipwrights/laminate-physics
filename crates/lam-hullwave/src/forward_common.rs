@@ -577,7 +577,7 @@ impl ForwardGridGpu {
         );
         let bsol = match res {
             Ok(b) => b,
-            Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
+            Err(LamError::KernelFault { .. }) => {
                 *pcg_fallbacks += 1;
                 let brhs_fb = if use_cross {
                     Some(build_fallback_rhs()?)
