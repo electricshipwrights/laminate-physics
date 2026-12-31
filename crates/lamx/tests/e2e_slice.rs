@@ -2632,7 +2632,45 @@ fn e2e_serve_html_sse_and_live_updates() {
     let (st, hdr, body) = http_get("/");
     assert_eq!(st, 200);
     assert!(hdr.contains("text/html"));
-    assert!(String::from_utf8_lossy(&body).contains("EventSource('/events')"));
+    let html_str = String::from_utf8_lossy(&body);
+    assert!(html_str.contains("EventSource('/events')"));
+    assert!(html_str.contains("/static/raymarch_gl.js"));
+
+    // Verify embedded WebGL2 JS modules are served cleanly.
+    for js_route in [
+        "/static/shaders.js",
+        "/static/sdf_brick.js",
+        "/static/raymarch_gl.js",
+        "/static/trace_6dof.js",
+    ] {
+        let (st, hdr, body) = http_get(js_route);
+        assert_eq!(st, 200, "route {js_route} failed");
+        assert!(hdr.contains("application/javascript"), "{js_route} hdr: {hdr}");
+        assert!(body.len() > 200, "{js_route} unexpectedly empty");
+    }
+
+    // Verify raw GPU binary brick & wave streaming endpoints for native WebGL2 client raymarching.
+    let (st, hdr, body) = http_get("/raw/brick/meta");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("application/json"));
+    let bmeta: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(bmeta["formatVersion"], serde_json::json!(2));
+
+    for part in ["blocks", "pool", "coarse"] {
+        let (st, hdr, body) = http_get(&format!("/raw/brick/bin?part={part}"));
+        assert_eq!(st, 200, "raw brick part {part} failed");
+        assert!(hdr.contains("application/octet-stream"));
+        assert!(!body.is_empty() && body.len() % 4 == 0);
+    }
+    let (st, _, _) = http_get("/raw/brick/bin?part=invalid_part");
+    assert_eq!(st, 400);
+
+    let (st, hdr, body) = http_get("/raw/wave?frame=0");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("application/octet-stream"));
+    assert!(hdr.contains("X-Lamx-Wave-Nx: 12"));
+    assert!(hdr.contains("X-Lamx-Wave-Ny: 8"));
+    assert_eq!(body.len(), 12 * 8 * 4);
 
     let (st, _, body) = http_get("/api/state");
     assert_eq!(st, 200);
@@ -2642,16 +2680,9 @@ fn e2e_serve_html_sse_and_live_updates() {
     assert_eq!(state["tables"].as_array().unwrap().len(), 1);
     assert_eq!(state["images"].as_array().unwrap().len(), 1);
 
-    let (st, hdr, body) = http_get("/render/sdf?w=192&h=128&az=-125&el=24&fmt=jpg");
-    assert_eq!(st, 200);
-    assert!(hdr.contains("image/jpeg"));
-    assert_eq!(&body[..2], &[0xFF, 0xD8]);
-    assert_eq!(&body[body.len() - 2..], &[0xFF, 0xD9]);
-
-    let (st, hdr, body) = http_get("/render/sdf?w=160&h=100&fmt=png");
-    assert_eq!(st, 200);
-    assert!(hdr.contains("image/png"));
-    assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
+    // 3D SDF rendering is WebGL2-only (server-side /render/sdf removed).
+    let (st, _, _) = http_get("/render/sdf?w=192&h=128");
+    assert_eq!(st, 404);
 
     let (st, hdr, body) = http_get("/render/slice?field=alpha&axis=y&w=240");
     assert_eq!(st, 200);
@@ -2944,37 +2975,34 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
     assert_eq!(state["telemetry_history"]["has_forces"], serde_json::json!(true));
     assert_eq!(state["telemetry_history"]["fx_n"][0], serde_json::json!(12.5));
 
-    let (st, hdr, jpg_a) = http_get(&addr, "/render/sdf?brick=baseline.sdf.json&w=160&h=100");
-    assert_eq!(st, 200);
-    assert!(hdr.contains("image/jpeg"));
-    assert_eq!(&jpg_a[..2], &[0xFF, 0xD8]);
-
-    let (st, _, jpg_b) = http_get(&addr, "/render/sdf?brick=optimized.sdf.json&w=160&h=100");
-    assert_eq!(st, 200);
-    assert_ne!(jpg_a, jpg_b, "compare bricks should render distinct images");
-
-    let (st, hdr, jpg_adj_lo) = http_get(
-        &addr,
-        "/render/sdf?brick=baseline.sdf.json&mode=adjoint&adj_scale=0.25&w=160&h=100",
-    );
-    assert_eq!(st, 200);
-    assert!(hdr.contains("image/jpeg"));
-    assert_eq!(&jpg_adj_lo[..2], &[0xFF, 0xD8]);
-    assert_ne!(jpg_adj_lo, jpg_a, "adjoint render should visibly differ from shaded mode");
-
-    let (st, _, jpg_adj_hi) = http_get(
-        &addr,
-        "/render/sdf?brick=baseline.sdf.json&mode=adjoint&adj_scale=4.0&w=160&h=100",
-    );
-    assert_eq!(st, 200);
-    assert_ne!(
-        jpg_adj_lo, jpg_adj_hi,
-        "adjoint gain slider (0.25x vs 4.0x) must visibly change sensitivity contrast"
-    );
-
-    // Unknown ?brick= must return 404 rather than silently falling back.
-    let (st, _, _) = http_get(&addr, "/render/sdf?brick=does_not_exist.sdf.json&w=160&h=100");
+    // Unknown brick must return 404 rather than silently falling back; /render/sdf is removed.
+    let (st, _, _) = http_get(&addr, "/render/sdf?brick=baseline.sdf.json&w=160&h=100");
     assert_eq!(st, 404);
+    let (st, _, _) = http_get(&addr, "/raw/brick/meta?name=does_not_exist.sdf.json");
+    assert_eq!(st, 404);
+
+    // Raw binary brick & adjoint endpoints for native WebGL2 compare + adjoint heatmap.
+    let (st, _, body) = http_get(&addr, "/raw/brick/meta?name=baseline.sdf.json");
+    assert_eq!(st, 200);
+    let bm: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(bm["hasAdjoint"], serde_json::json!(true));
+    assert!(bm["adjointRefMag"].as_f64().unwrap_or(0.0) > 0.0);
+
+    let (st, _, pool_a) = http_get(&addr, "/raw/brick/bin?name=baseline.sdf.json&part=pool");
+    assert_eq!(st, 200);
+    let (st, _, pool_b) = http_get(&addr, "/raw/brick/bin?name=optimized.sdf.json&part=pool");
+    assert_eq!(st, 200);
+    assert_ne!(pool_a, pool_b, "compare bricks should stream distinct binary pools");
+
+    let (st, _, dp_bytes) = http_get(&addr, "/raw/brick/bin?name=baseline.sdf.json&part=d_pool");
+    assert_eq!(st, 200);
+    assert_eq!(dp_bytes.len(), d_pool.len() * 4);
+    let (st, _, dc_bytes) = http_get(&addr, "/raw/brick/bin?name=baseline.sdf.json&part=d_coarse");
+    assert_eq!(st, 200);
+    assert_eq!(dc_bytes.len(), d_coarse.len() * 4);
+
+    // Verify 6DOF quat/roll/yaw metadata is present on sequence frames.
+    assert_eq!(state["frames"][0]["quat"].as_array().unwrap().len(), 4);
 
     drop(srv);
 
@@ -3054,6 +3082,13 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
     assert_eq!(st, 200);
     assert!(hdr.contains("image/jpeg"));
     assert_eq!(&wave_jpg[..2], &[0xFF, 0xD8]);
+
+    // Live in-memory `--serve` must also stream raw binary wave grids for native WebGL2 playback.
+    let (st, hdr, raw_wave) = http_get(&live_addr, "/raw/wave?frame=0");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("application/octet-stream"));
+    assert!(hdr.contains("X-Lamx-Wave-Nx:"));
+    assert!(!raw_wave.is_empty() && raw_wave.len() % 4 == 0);
 
     drop(live_tank);
 }

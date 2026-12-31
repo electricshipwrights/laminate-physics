@@ -376,9 +376,9 @@ lamx render slice tank.field.json --field alpha --axis y --coord 0.0 -o slice.pn
 lamx render sequence snaps --brick hull_sdf --layout split --apng out.apng</code></pre>
       </div>
       <div class="card">
-        <div class="eyebrow">Remote Browser &middot; SSH / Tailscale</div>
+        <div class="eyebrow">Remote Browser &middot; Native WebGL2 + SSE</div>
         <h3><code>lamx serve</code> &amp; <code>--serve</code></h3>
-        <p>Zero-dependency HTTP + Server-Sent Events server. Stream live frames, force histories, and <code>@grad</code> optimization curves directly from a running solver with <code>--serve</code>, or inspect saved snapshots and A/B hull comparisons with <code>lamx serve</code>.</p>
+        <p>Zero-dependency HTTP + Server-Sent Events server with a native browser WebGL2 SDF &amp; 6DOF free-surface raymarcher. Streams raw Format-v2 bricks and time-stepped wave fields for 60 fps local orbiting, synchronized A/B hull comparison, <code>@grad</code> adjoint heatmaps, 6DOF telemetry plots, and 2D CFD slices.</p>
         <pre style="margin-top:10px;"><code>lamx serve tow_snaps --brick hull_sdf --tailscale --port 8765
 lamx serve hull_sdf --compare opt_sdf --tailscale
 lamx seakeeping tank --brick hull_sdf --stretched --steps 120 --frame-every 4 --serve --serve-tailscale --serve-hold</code></pre>

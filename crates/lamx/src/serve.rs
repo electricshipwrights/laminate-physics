@@ -2,8 +2,9 @@
 //! (`lamx serve` and in-process `--serve` on live solver / workflow runs).
 //!
 //! Designed for Tailscale (`--tailscale`) and remote SSH viewing of both static artifacts and
-//! live unsteady CFD / `@grad` optimization runs, reusing `lam-render`'s cached GPU/CPU 3D SDF
-//! raymarcher (multi-brick comparison + `@grad` adjoint sensitivity) and 2D slice / wave renderers.
+//! live unsteady CFD / `@grad` optimization runs. Streams raw Format-v2 SDF bricks, adjoint
+//! sensitivity buffers, and time-stepped 6DOF wave heightfields to the browser's native WebGL2
+//! raymarcher, alongside 2D CFD slices, wave maps, and telemetry plots.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,19 +19,21 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
 use lam_artifacts::{
-    SdfBrickArtifact, TableArtifact, VolumeFieldArtifact, VolumeFieldMeta, WaveFieldArtifact,
-    encode_rgb_png,
+    SdfBrickArtifact, SdfBrickMeta, TableArtifact, VolumeFieldArtifact, VolumeFieldMeta,
+    WaveFieldArtifact, WaveFieldMeta, encode_rgb_png,
 };
 use lam_render::{
-    ColorMap, SdfRaymarchRenderer, SdfRenderMode, SdfRenderOptions, SdfRenderSession, SliceAxis,
-    SliceRenderOptions, WaveRenderOptions, encode_rgb_jpeg, render_volume_slice_rgb,
-    render_wave_field_rgb,
+    ColorMap, SliceAxis, SliceRenderOptions, WaveRenderOptions, encode_rgb_jpeg,
+    render_volume_slice_rgb, render_wave_field_rgb,
 };
-use lam_rt::{Backend, Runtime};
+use lam_rt::Backend;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::sequence::{DiscoveredFrame, discover_sequence_frames, read_wave_meta_max_abs};
+use crate::sequence::{
+    DiscoveredFrame, discover_sequence_frames, euler_zyx_to_quat, quat_to_euler_zyx_rad,
+    read_wave_meta_max_abs,
+};
 
 pub const SERVE_GUIDE_MD: &str = r#"# Remote HTML & Live-Run Viewer (`lamx serve` & `--serve`)
 
@@ -72,23 +75,29 @@ lamx run study.workflow.toml --serve --serve-tailscale --serve-hold
 ```
 
 ## Capabilities
-- **Interactive 3D SDF + dynamic wave orbit:** cached GPU/CPU `SdfRenderSession` with progressive
-  half-resolution JPEG drag + full-resolution settle, camera presets, waterlines, and PNG export.
-- **Side-by-side hull comparison & `@grad` adjoint mode:** synchronized dual-viewport 3D comparison
-  plus live surface sensitivity heatmaps (`mode=adjoint`) with auto-normalized scale.
-- **Smooth prefetch playback & linked plot playhead:** FPS selector (`5..30 fps`) with lookahead
-  frame cache, live `Fx`/`Fz`/`My`/`CFL` + heave/pitch telemetry plots, and click-to-jump playhead.
+- **Native browser WebGL2 3D SDF + 6DOF free-surface raymarching:** streams Format-v2 two-level SDF
+  bricks (`/raw/brick/meta`, `/raw/brick/bin`) and time-stepped wave elevation grids (`/raw/wave`)
+  once to the browser GPU (`R32F`/`R32I` textures) for 60 fps local orbiting, zoom/pan, quaternion
+  SLERP + free-surface interpolation, all 6 shader modes (including cutaway contours, 3D DDA
+  cut-cell voxels, zebra fairness, brick diagnostics, and `@grad` adjoint heatmaps), and `2x2` SSAA
+  PNG export.
+- **Side-by-side hull comparison & `@grad` adjoint mode:** synchronized dual-viewport WebGL2 3D
+  comparison plus live surface sensitivity heatmaps (`mode=adjoint`) with auto-normalized scale.
+- **Smooth playback & linked 6DOF telemetry plots:** 6DOF pose (`surge`/`sway`/`heave`/`roll`/`pitch`/`yaw`)
+  and force (`Fx`/`Fz`/`My`/`CFL`) plots with click-to-jump playhead, plus 2D CFD slices and wave maps.
 "#;
 
 const SERVE_UI_HTML: &str = include_str!("serve_ui.html");
+const WEBGL_SHADERS_JS: &str = include_str!("../../../web/sdf-raymarch/src/shaders.js");
+const WEBGL_SDF_BRICK_JS: &str = include_str!("../../../web/sdf-raymarch/src/sdf_brick.js");
+const WEBGL_RAYMARCH_GL_JS: &str = include_str!("../../../web/sdf-raymarch/src/raymarch_gl.js");
+const WEBGL_TRACE_6DOF_JS: &str = include_str!("../../../web/sdf-raymarch/src/trace_6dof.js");
 const DEFAULT_PORT: u16 = 8765;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_ACTIVE_CONNS: usize = 64;
 const MAX_SSE_CONNS: usize = 16;
 /// Bounded sliding window of full 3D volume fields kept in RAM during in-process `--serve` runs.
 const MAX_LIVE_VOLUME_FIELDS: usize = 16;
-/// Maximum cached GPU/CPU `SdfRenderSession`s kept simultaneously (supports fast Compare mode).
-const MAX_CACHED_BRICK_SESSIONS: usize = 4;
 
 struct AtomicCounterGuard<'a> {
     counter: &'a AtomicUsize,
@@ -132,6 +141,7 @@ pub struct ServeOptions {
     pub poll_ms: u64,
     pub quality: u8,
     pub title: Option<String>,
+    #[allow(dead_code)]
     pub backend: Backend,
 }
 
@@ -211,18 +221,30 @@ struct FrameSummaryDto {
     t_s: f64,
     z_ref: f64,
     cg: [f64; 3],
+    pivot: [f64; 3],
+    quat: [f64; 4],
+    roll_deg: f64,
     pitch_rad: f64,
     pitch_deg: f64,
+    yaw_deg: f64,
+    demihull_offset: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     fx_n: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    fy_n: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     fz_n: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mx_nm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     my_nm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mz_nm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_co: Option<f64>,
     has_field: bool,
     has_wave: bool,
+    wave_version: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,8 +284,12 @@ struct PoseHistoryDto {
 struct TelemetryHistoryDto {
     steps: Vec<usize>,
     t_s: Vec<f64>,
+    surge_m: Vec<f64>,
+    sway_m: Vec<f64>,
     heave_m: Vec<f64>,
+    roll_deg: Vec<f64>,
     pitch_deg: Vec<f64>,
+    yaw_deg: Vec<f64>,
     fx_n: Vec<Option<f64>>,
     fz_n: Vec<Option<f64>>,
     my_nm: Vec<Option<f64>>,
@@ -283,13 +309,16 @@ struct PublicStateDto {
     has_brick: bool,
     brick_name: Option<String>,
     bricks: Vec<String>,
+    brick_versions: BTreeMap<String, u64>,
     has_adjoint: bool,
     adjoint_bricks: Vec<String>,
+    adjoint_versions: BTreeMap<String, u64>,
     wave_max_amp_ref: Option<f64>,
     frames: Vec<FrameSummaryDto>,
     latest_field_info: Option<FieldInfoDto>,
     standalone_fields: Vec<FieldInfoDto>,
     standalone_waves: Vec<String>,
+    standalone_wave_versions: BTreeMap<String, u64>,
     tables: Vec<TableSummaryDto>,
     images: Vec<ImageSummaryDto>,
     pose_history: Option<PoseHistoryDto>,
@@ -367,27 +396,7 @@ struct DiscoveredWorkspace {
     public: PublicStateDto,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SourceKey {
-    Disk(PathBuf, FileStamp),
-    Memory(u64),
-}
-
-struct CachedBrickSession {
-    brick_key: SourceKey,
-    adjoint_key: Option<SourceKey>,
-    /// Reference gradient magnitude mapping to `±1.0` in `sdf_raymarch.lam` (`adjVal / adjScale`).
-    adjoint_ref_mag: f64,
-    wave_key: Option<SourceKey>,
-    last_used: u64,
-    session: SdfRenderSession,
-}
-
-struct RenderEngine {
-    rt: Runtime,
-    sdf_renderer: Option<SdfRaymarchRenderer>,
-    sdf_sessions: BTreeMap<String, CachedBrickSession>,
-    use_tick: u64,
+struct AssetCache {
     cached_disk_adjoint: Option<(PathBuf, FileStamp, Arc<(Vec<f32>, Vec<f32>)>, f64)>,
     cached_field: Option<(PathBuf, FileStamp, VolumeFieldArtifact)>,
     cached_wave: Option<(PathBuf, FileStamp, WaveFieldArtifact)>,
@@ -433,21 +442,15 @@ enum AdjointInput {
 }
 
 enum WaveInput {
-    None,
     Disk(PathBuf),
     Memory {
-        version: u64,
         wave: Arc<WaveFieldArtifact>,
     },
 }
 
-impl RenderEngine {
-    fn new(rt: Runtime) -> Self {
+impl AssetCache {
+    fn new() -> Self {
         Self {
-            rt,
-            sdf_renderer: None,
-            sdf_sessions: BTreeMap::new(),
-            use_tick: 0,
             cached_disk_adjoint: None,
             cached_field: None,
             cached_wave: None,
@@ -504,157 +507,6 @@ impl RenderEngine {
         let (_, st, arc, ref_mag) = self.cached_disk_adjoint.as_ref().unwrap();
         Ok((st.clone(), Arc::clone(arc), *ref_mag))
     }
-
-    fn render_sdf_rgb(
-        &mut self,
-        cache_name: &str,
-        brick_input: BrickInput,
-        adjoint_input: AdjointInput,
-        wave_input: WaveInput,
-        opts: &mut SdfRenderOptions,
-        adj_gain: f64,
-    ) -> Result<Vec<u8>, String> {
-        if self.sdf_renderer.is_none() {
-            self.sdf_renderer = Some(SdfRaymarchRenderer::new(&self.rt)?);
-        }
-        self.use_tick += 1;
-        let tick = self.use_tick;
-
-        // 1. Resolve brick source key & upload if missing or changed.
-        let brick_key = match &brick_input {
-            BrickInput::Disk(p) => {
-                let st = file_stamp(p)
-                    .ok_or_else(|| format!("SDF brick not accessible: {}", p.display()))?;
-                SourceKey::Disk(p.clone(), st)
-            }
-            BrickInput::Memory { version, .. } => SourceKey::Memory(*version),
-        };
-        let needs_brick = self
-            .sdf_sessions
-            .get(cache_name)
-            .is_none_or(|c| c.brick_key != brick_key);
-
-        if needs_brick {
-            let brick_loaded: Arc<SdfBrickArtifact> = match brick_input {
-                BrickInput::Disk(p) => Arc::new(SdfBrickArtifact::read_laminate(&p)?),
-                BrickInput::Memory { brick, .. } => brick,
-            };
-            let renderer = self.sdf_renderer.as_ref().unwrap();
-            let session = renderer.create_session(&brick_loaded, None)?;
-            if self.sdf_sessions.len() >= MAX_CACHED_BRICK_SESSIONS
-                && !self.sdf_sessions.contains_key(cache_name)
-                && let Some(evict_key) = self
-                    .sdf_sessions
-                    .iter()
-                    .min_by_key(|(_, v)| v.last_used)
-                    .map(|(k, _)| k.clone())
-            {
-                self.sdf_sessions.remove(&evict_key);
-            }
-            self.sdf_sessions.insert(
-                cache_name.to_string(),
-                CachedBrickSession {
-                    brick_key,
-                    adjoint_key: None,
-                    adjoint_ref_mag: 1.0,
-                    wave_key: None,
-                    last_used: tick,
-                    session,
-                },
-            );
-        }
-
-        // 2. Resolve adjoint buffers before mutably borrowing cached session.
-        let adj_resolved: Option<(SourceKey, Arc<(Vec<f32>, Vec<f32>)>, f64)> = match adjoint_input
-        {
-            AdjointInput::None => None,
-            AdjointInput::Disk(p) => {
-                let (st, arc, rm) = self.load_disk_adjoint_cached(&p)?;
-                Some((SourceKey::Disk(p, st), arc, rm))
-            }
-            AdjointInput::Memory {
-                version,
-                buffers,
-                ref_mag,
-            } => Some((SourceKey::Memory(version), buffers, ref_mag)),
-        };
-
-        // 3. Resolve wave field outside session borrow if changed.
-        let cur_wave_key = self
-            .sdf_sessions
-            .get(cache_name)
-            .and_then(|c| c.wave_key.clone());
-        let wave_update: Option<Option<(SourceKey, WaveFieldArtifact)>> = match wave_input {
-            WaveInput::None => cur_wave_key.map(|_| None),
-            WaveInput::Disk(p) => {
-                let st = file_stamp(&p)
-                    .ok_or_else(|| format!("wave file not accessible: {}", p.display()))?;
-                let key = SourceKey::Disk(p.clone(), st);
-                if cur_wave_key.as_ref() != Some(&key) {
-                    let wf = self.load_wave_cached(&p)?;
-                    Some(Some((key, wf)))
-                } else {
-                    None
-                }
-            }
-            WaveInput::Memory { version, wave } => {
-                let key = SourceKey::Memory(version);
-                if cur_wave_key.as_ref() != Some(&key) {
-                    Some(Some((key, (*wave).clone())))
-                } else {
-                    None
-                }
-            }
-        };
-
-        let renderer = self.sdf_renderer.as_ref().unwrap();
-        let entry = self.sdf_sessions.get_mut(cache_name).unwrap();
-        entry.last_used = tick;
-
-        match adj_resolved {
-            Some((akey, abufs, ref_mag))
-                if entry.session.adjoint_matches(abufs.0.len(), abufs.1.len()) =>
-            {
-                if entry.adjoint_key.as_ref() != Some(&akey) {
-                    entry
-                        .session
-                        .set_adjoint(renderer, Some((&abufs.0, &abufs.1)))?;
-                    entry.adjoint_key = Some(akey);
-                    entry.adjoint_ref_mag = ref_mag;
-                }
-            }
-            _ => {
-                // Either no adjoint or buffer sizes do not match this brick (e.g. a `--compare`
-                // brick with different voxel dimensions): clear adjoint rather than rendering
-                // corrupted strides.
-                if entry.adjoint_key.is_some() {
-                    entry.session.set_adjoint(renderer, None)?;
-                    entry.adjoint_key = None;
-                    entry.adjoint_ref_mag = 1.0;
-                }
-            }
-        }
-
-        if let Some(upd) = wave_update {
-            match upd {
-                Some((wkey, wf)) => {
-                    entry.session.set_wave(renderer, Some(&wf))?;
-                    entry.wave_key = Some(wkey);
-                }
-                None => {
-                    entry.session.set_wave(renderer, None)?;
-                    entry.wave_key = None;
-                }
-            }
-        }
-
-        // Shader divides by `adjScale` (`adjVal / adjScale`), so higher user gain divides `ref_mag`.
-        if opts.mode == SdfRenderMode::Adjoint {
-            opts.adj_scale = (entry.adjoint_ref_mag / adj_gain.max(1.0e-3)).clamp(1.0e-12, 1.0e9);
-        }
-
-        entry.session.render_rgb(renderer, opts)
-    }
 }
 
 struct SharedServer {
@@ -663,7 +515,7 @@ struct SharedServer {
     device_name: String,
     workspace: RwLock<DiscoveredWorkspace>,
     live: RwLock<LiveOverlay>,
-    engine: Mutex<RenderEngine>,
+    engine: Mutex<AssetCache>,
     gen_notify: (Mutex<u64>, Condvar),
     active_conns: AtomicUsize,
     active_sse: AtomicUsize,
@@ -758,8 +610,12 @@ fn build_telemetry_and_pose(
     }
     let steps: Vec<usize> = frames.iter().map(|f| f.step).collect();
     let t_s: Vec<f64> = frames.iter().map(|f| f.t_s).collect();
+    let surge_m: Vec<f64> = frames.iter().map(|f| f.cg[0]).collect();
+    let sway_m: Vec<f64> = frames.iter().map(|f| f.cg[1]).collect();
     let heave_m: Vec<f64> = frames.iter().map(|f| f.cg[2]).collect();
+    let roll_deg: Vec<f64> = frames.iter().map(|f| f.roll_deg).collect();
     let pitch_deg: Vec<f64> = frames.iter().map(|f| f.pitch_deg).collect();
+    let yaw_deg: Vec<f64> = frames.iter().map(|f| f.yaw_deg).collect();
     let fx_n: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.fx_n)).collect();
     let fz_n: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.fz_n)).collect();
     let my_nm: Vec<Option<f64>> = frames.iter().map(|f| finite_opt(f.my_nm)).collect();
@@ -776,8 +632,12 @@ fn build_telemetry_and_pose(
     let tele = TelemetryHistoryDto {
         steps,
         t_s,
+        surge_m,
+        sway_m,
         heave_m,
+        roll_deg,
         pitch_deg,
+        yaw_deg,
         fx_n,
         fz_n,
         my_nm,
@@ -796,11 +656,21 @@ fn build_live_public_state(
     ws: &DiscoveredWorkspace,
 ) -> PublicStateDto {
     let bricks = live.brick_order.clone();
+    let brick_versions: BTreeMap<String, u64> = live
+        .bricks
+        .iter()
+        .map(|(k, v)| (k.clone(), v.version))
+        .collect();
     let adjoint_bricks: Vec<String> = live
         .brick_order
         .iter()
         .filter(|name| live.bricks.get(*name).is_some_and(|b| b.adjoint.is_some()))
         .cloned()
+        .collect();
+    let adjoint_versions: BTreeMap<String, u64> = live
+        .bricks
+        .iter()
+        .filter_map(|(k, v)| v.adjoint.as_ref().map(|(av, _, _)| (k.clone(), *av)))
         .collect();
     let frames: Vec<FrameSummaryDto> = live
         .frames
@@ -808,6 +678,7 @@ fn build_live_public_state(
         .enumerate()
         .map(|(index, f)| {
             let pitch_rad = finite_or_zero(f.pitch_rad);
+            let quat = euler_zyx_to_quat(0.0, pitch_rad, 0.0);
             FrameSummaryDto {
                 index,
                 step: f.step,
@@ -818,14 +689,23 @@ fn build_live_public_state(
                     finite_or_zero(f.cg[1]),
                     finite_or_zero(f.cg[2]),
                 ],
+                pivot: [0.0; 3],
+                quat,
+                roll_deg: 0.0,
                 pitch_rad,
                 pitch_deg: pitch_rad.to_degrees(),
+                yaw_deg: 0.0,
+                demihull_offset: 0.0,
                 fx_n: finite_opt(f.fx_n),
+                fy_n: None,
                 fz_n: finite_opt(f.fz_n),
+                mx_nm: None,
                 my_nm: finite_opt(f.my_nm),
+                mz_nm: None,
                 max_co: finite_opt(f.max_co),
                 has_field: f.field.is_some(),
                 has_wave: f.wave.is_some(),
+                wave_version: f.wave.as_ref().map(|(v, _)| *v).unwrap_or(0),
             }
         })
         .collect();
@@ -836,6 +716,11 @@ fn build_live_public_state(
         .map(|(info, _)| info.clone())
         .collect();
     let standalone_waves: Vec<String> = live.standalone_waves.keys().cloned().collect();
+    let standalone_wave_versions: BTreeMap<String, u64> = live
+        .standalone_waves
+        .iter()
+        .map(|(k, (v, _))| (k.clone(), *v))
+        .collect();
     let tables: Vec<TableSummaryDto> = live
         .tables
         .iter()
@@ -860,13 +745,16 @@ fn build_live_public_state(
         has_brick: !bricks.is_empty(),
         brick_name: bricks.first().cloned(),
         bricks,
+        brick_versions,
         has_adjoint: !adjoint_bricks.is_empty(),
         adjoint_bricks,
+        adjoint_versions,
         wave_max_amp_ref: live.wave_max_amp_ref,
         frames,
         latest_field_info,
         standalone_fields,
         standalone_waves,
+        standalone_wave_versions,
         tables,
         images: ws.public.images.clone(),
         pose_history,
@@ -1395,9 +1283,8 @@ fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<Serv
         .set_nonblocking(true)
         .map_err(|e| format!("failed to configure listener: {e}"))?;
 
-    let rt = Runtime::new(opts.backend).map_err(|e| e.to_string())?;
-    let backend_name = rt.backend().to_string();
-    let device_name = rt.device_name().to_string();
+    let backend_name = "webgl2".to_string();
+    let device_name = "browser".to_string();
     let initial = scan_workspace(&opts, &backend_name, &device_name, 1);
 
     let shared = Arc::new(SharedServer {
@@ -1406,7 +1293,7 @@ fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<Serv
         device_name,
         workspace: RwLock::new(initial),
         live: RwLock::new(LiveOverlay::default()),
-        engine: Mutex::new(RenderEngine::new(rt)),
+        engine: Mutex::new(AssetCache::new()),
         gen_notify: (Mutex::new(1u64), Condvar::new()),
         active_conns: AtomicUsize::new(0),
         active_sse: AtomicUsize::new(0),
@@ -1597,6 +1484,36 @@ fn register_brick(
     order.push(name);
 }
 
+fn is_format_v2_brick_json(path: &Path) -> bool {
+    let base = SdfBrickArtifact::resolve_base_path(path);
+    let s = base.to_string_lossy();
+    Path::new(&format!("{s}.blocks.bin")).is_file()
+        && Path::new(&format!("{s}.pool.bin")).is_file()
+        && Path::new(&format!("{s}.coarse.bin")).is_file()
+}
+
+fn stamp_version(path: &Path) -> u64 {
+    file_stamp(path)
+        .map(|st| ((st.modified_ns % 1_000_000_000_000) as u64) ^ st.len.rotate_left(17))
+        .unwrap_or(0)
+}
+
+fn i32_slice_to_le_bytes(vals: &[i32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+fn f32_slice_to_le_bytes(vals: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 fn scan_workspace(
     opts: &ServeOptions,
     backend_name: &str,
@@ -1641,7 +1558,10 @@ fn scan_workspace(
             .and_then(|n| n.to_str())
             .unwrap_or("artifact")
             .to_string();
-        if fname.ends_with(".sdf.json") || fname.ends_with(".sdf") {
+        if fname.ends_with(".sdf.json")
+            || fname.ends_with(".sdf")
+            || (fname.ends_with(".json") && is_format_v2_brick_json(root))
+        {
             register_brick(
                 &mut bricks,
                 &mut brick_order,
@@ -1705,7 +1625,15 @@ fn scan_workspace(
                 if name.starts_with('.') {
                     continue;
                 }
-                if name.ends_with(".sdf.json") {
+                if name.ends_with(".sdf.json")
+                    || (name.ends_with(".json")
+                        && !name.ends_with(".field.json")
+                        && !name.ends_with(".wave.json")
+                        && !name.ends_with(".table.json")
+                        && !name.ends_with(".adjoint.json")
+                        && name != "sequence.json"
+                        && is_format_v2_brick_json(&p))
+                {
                     dir_bricks.push(p);
                 } else if name.ends_with(".adjoint.json") && adjoint_path.is_none() {
                     adjoint_path = Some(p);
@@ -1816,7 +1744,13 @@ fn scan_workspace(
         .iter()
         .enumerate()
         .map(|(index, f)| {
-            let pitch_rad = finite_or_zero(f.pitch_rad);
+            let quat = f.quat;
+            let [roll_rad, pitch_rad, yaw_rad] = quat_to_euler_zyx_rad(quat);
+            let wave_version = f
+                .wave_json
+                .as_ref()
+                .map(|p| stamp_version(p))
+                .unwrap_or(0);
             FrameSummaryDto {
                 index,
                 step: f.step,
@@ -1827,14 +1761,27 @@ fn scan_workspace(
                     finite_or_zero(f.cg[1]),
                     finite_or_zero(f.cg[2]),
                 ],
-                pitch_rad,
-                pitch_deg: pitch_rad.to_degrees(),
+                pivot: [
+                    finite_or_zero(f.pivot[0]),
+                    finite_or_zero(f.pivot[1]),
+                    finite_or_zero(f.pivot[2]),
+                ],
+                quat,
+                roll_deg: finite_or_zero(roll_rad).to_degrees(),
+                pitch_rad: finite_or_zero(pitch_rad),
+                pitch_deg: finite_or_zero(pitch_rad).to_degrees(),
+                yaw_deg: finite_or_zero(yaw_rad).to_degrees(),
+                demihull_offset: finite_or_zero(f.demihull_offset),
                 fx_n: finite_opt(f.fx_n),
+                fy_n: finite_opt(f.fy_n),
                 fz_n: finite_opt(f.fz_n),
+                mx_nm: finite_opt(f.mx_nm),
                 my_nm: finite_opt(f.my_nm),
+                mz_nm: finite_opt(f.mz_nm),
                 max_co: finite_opt(f.max_co),
                 has_field: f.field_json.is_some(),
                 has_wave: f.wave_json.is_some(),
+                wave_version,
             }
         })
         .collect();
@@ -1851,6 +1798,10 @@ fn scan_workspace(
         .collect();
 
     let standalone_wave_names: Vec<String> = standalone_waves.keys().cloned().collect();
+    let standalone_wave_versions: BTreeMap<String, u64> = standalone_waves
+        .iter()
+        .map(|(k, p)| (k.clone(), stamp_version(p)))
+        .collect();
 
     let table_dtos: Vec<TableSummaryDto> = tables
         .iter()
@@ -1870,11 +1821,20 @@ fn scan_workspace(
         .collect();
 
     let (pose_history, telemetry_history) = build_telemetry_and_pose(&frame_dtos);
+    let brick_versions: BTreeMap<String, u64> = bricks
+        .iter()
+        .map(|(k, p)| (k.clone(), stamp_version(p)))
+        .collect();
+    let adj_ver = adjoint_path.as_deref().map(stamp_version).unwrap_or(0);
     let adjoint_bricks = if adjoint_path.is_some() {
         brick_order.clone()
     } else {
         Vec::new()
     };
+    let adjoint_versions: BTreeMap<String, u64> = adjoint_bricks
+        .iter()
+        .map(|k| (k.clone(), adj_ver))
+        .collect();
 
     let public = PublicStateDto {
         title,
@@ -1887,13 +1847,16 @@ fn scan_workspace(
         has_brick: !brick_order.is_empty(),
         brick_name: brick_order.first().cloned(),
         bricks: brick_order.clone(),
+        brick_versions,
         has_adjoint: adjoint_path.is_some(),
         adjoint_bricks,
+        adjoint_versions,
         wave_max_amp_ref,
         frames: frame_dtos,
         latest_field_info,
         standalone_fields: standalone_field_dtos,
         standalone_waves: standalone_wave_names,
+        standalone_wave_versions,
         tables: table_dtos,
         images: image_dtos,
         pose_history,
@@ -2104,6 +2067,46 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
                 head_only,
             );
         }
+        "/static/shaders.js" => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                &[],
+                WEBGL_SHADERS_JS.as_bytes(),
+                head_only,
+            );
+        }
+        "/static/sdf_brick.js" => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                &[],
+                WEBGL_SDF_BRICK_JS.as_bytes(),
+                head_only,
+            );
+        }
+        "/static/raymarch_gl.js" => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                &[],
+                WEBGL_RAYMARCH_GL_JS.as_bytes(),
+                head_only,
+            );
+        }
+        "/static/trace_6dof.js" => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                &[],
+                WEBGL_TRACE_6DOF_JS.as_bytes(),
+                head_only,
+            );
+        }
         "/api/state" => {
             let body = shared.public_state_json();
             send_response(
@@ -2135,8 +2138,14 @@ fn handle_connection(mut stream: TcpStream, shared: &SharedServer) {
         "/raw/image" => {
             handle_raw_image(&mut stream, shared, &req.query, head_only);
         }
-        "/render/sdf" => {
-            handle_render_sdf(&mut stream, shared, &req.query, head_only);
+        "/raw/brick/meta" => {
+            handle_raw_brick_meta(&mut stream, shared, &req.query, head_only);
+        }
+        "/raw/brick/bin" => {
+            handle_raw_brick_bin(&mut stream, shared, &req.query, head_only);
+        }
+        "/raw/wave" => {
+            handle_raw_wave(&mut stream, shared, &req.query, head_only);
         }
         "/render/slice" => {
             handle_render_slice(&mut stream, shared, &req.query, head_only);
@@ -2334,11 +2343,396 @@ fn handle_raw_image(
     }
 }
 
-fn q_f64(q: &BTreeMap<String, String>, key: &str, default: f64) -> f64 {
-    q.get(key)
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(default)
+fn resolve_brick_source(
+    shared: &SharedServer,
+    req_brick: Option<&str>,
+) -> Result<(String, BrickInput, AdjointInput), String> {
+    let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+    if live.active {
+        let name = match req_brick {
+            Some(n) if live.bricks.contains_key(n) => n.to_string(),
+            Some(n) => return Err(format!("brick `{n}` not found")),
+            None => live
+                .brick_order
+                .first()
+                .cloned()
+                .ok_or_else(|| "no .sdf brick available in live session".to_string())?,
+        };
+        let stored = &live.bricks[&name];
+        let b_in = BrickInput::Memory {
+            version: stored.version,
+            brick: Arc::clone(&stored.brick),
+        };
+        let adj_in = match &stored.adjoint {
+            Some((v, bufs, rm)) => AdjointInput::Memory {
+                version: *v,
+                buffers: Arc::clone(bufs),
+                ref_mag: *rm,
+            },
+            None => AdjointInput::None,
+        };
+        return Ok((name, b_in, adj_in));
+    }
+    drop(live);
+
+    let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+    let name = match req_brick {
+        Some(n) if ws.bricks.contains_key(n) => n.to_string(),
+        Some(n) => return Err(format!("brick `{n}` not found")),
+        None => ws
+            .brick_order
+            .first()
+            .cloned()
+            .ok_or_else(|| "no .sdf brick available in watched workspace".to_string())?,
+    };
+    let bp = ws.bricks[&name].clone();
+    let adj_in = match &ws.adjoint_path {
+        Some(p) => AdjointInput::Disk(p.clone()),
+        None => AdjointInput::None,
+    };
+    Ok((name, BrickInput::Disk(bp), adj_in))
+}
+
+fn brick_adjoint_matches_meta(meta: &SdfBrickMeta, d_pool_len: usize, d_coarse_len: usize) -> bool {
+    let expect_coarse = (meta.coarse.dims[0] + 2)
+        .saturating_mul(meta.coarse.dims[1] + 2)
+        .saturating_mul(meta.coarse.dims[2] + 2);
+    if d_coarse_len != expect_coarse {
+        return false;
+    }
+    let e = meta.block_size + 2;
+    let expect_pool = meta
+        .active_blocks
+        .saturating_mul(e)
+        .saturating_mul(e)
+        .saturating_mul(e);
+    if expect_pool == 0 {
+        d_pool_len == 0 || d_pool_len == 1
+    } else {
+        d_pool_len == expect_pool
+    }
+}
+
+fn handle_raw_brick_meta(
+    stream: &mut TcpStream,
+    shared: &SharedServer,
+    query: &BTreeMap<String, String>,
+    head_only: bool,
+) {
+    let req_brick = query.get("name").or_else(|| query.get("brick")).filter(|s| !s.is_empty()).map(|s| s.as_str());
+    let (name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick) {
+        Ok(v) => v,
+        Err(msg) => {
+            send_json_error(stream, "404 Not Found", &msg, head_only);
+            return;
+        }
+    };
+
+    let (meta, brick_version): (SdfBrickMeta, u64) = match brick_in {
+        BrickInput::Memory { version, brick } => (brick.meta.clone(), version),
+        BrickInput::Disk(path) => {
+            let txt = match fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
+                    return;
+                }
+            };
+            let m: SdfBrickMeta = match serde_json::from_str(&txt) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json_error(stream, "500 Internal Server Error", &format!("parse brick meta: {e}"), head_only);
+                    return;
+                }
+            };
+            (m, stamp_version(&path))
+        }
+    };
+
+    let (has_adjoint, adjoint_version, adjoint_ref_mag) = match adj_in {
+        AdjointInput::None => (false, 0u64, 1.0f64),
+        AdjointInput::Memory { version, buffers, ref_mag } => {
+            if brick_adjoint_matches_meta(&meta, buffers.0.len(), buffers.1.len()) {
+                (true, version, ref_mag)
+            } else {
+                (false, 0, 1.0)
+            }
+        }
+        AdjointInput::Disk(p) => {
+            let loaded = {
+                let mut eng = match shared.engine.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        send_json_error(stream, "500 Internal Server Error", "engine lock poisoned", head_only);
+                        return;
+                    }
+                };
+                eng.load_disk_adjoint_cached(&p)
+            };
+            match loaded {
+                Ok((_, bufs, ref_mag)) if brick_adjoint_matches_meta(&meta, bufs.0.len(), bufs.1.len()) => {
+                    (true, stamp_version(&p), ref_mag)
+                }
+                _ => (false, 0, 1.0),
+            }
+        }
+    };
+
+    let mut val = match serde_json::to_value(&meta) {
+        Ok(v) => v,
+        Err(e) => {
+            send_json_error(stream, "500 Internal Server Error", &e.to_string(), head_only);
+            return;
+        }
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("name".to_string(), json!(name));
+        obj.insert("brickVersion".to_string(), json!(brick_version));
+        obj.insert("hasAdjoint".to_string(), json!(has_adjoint));
+        obj.insert("adjointVersion".to_string(), json!(adjoint_version));
+        obj.insert("adjointRefMag".to_string(), json!(adjoint_ref_mag));
+    }
+    let bytes = serde_json::to_vec(&val).unwrap_or_default();
+    send_response(
+        stream,
+        "200 OK",
+        "application/json; charset=utf-8",
+        &[("X-Lamx-Brick-Version", brick_version.to_string())],
+        &bytes,
+        head_only,
+    );
+}
+
+fn handle_raw_brick_bin(
+    stream: &mut TcpStream,
+    shared: &SharedServer,
+    query: &BTreeMap<String, String>,
+    head_only: bool,
+) {
+    let req_brick = query.get("name").or_else(|| query.get("brick")).filter(|s| !s.is_empty()).map(|s| s.as_str());
+    let Some(part) = query.get("part").map(|s| s.as_str()) else {
+        send_json_error(stream, "400 Bad Request", "missing `part` query param (blocks|pool|coarse|d_pool|d_coarse)", head_only);
+        return;
+    };
+    let (_name, brick_in, adj_in) = match resolve_brick_source(shared, req_brick) {
+        Ok(v) => v,
+        Err(msg) => {
+            send_json_error(stream, "404 Not Found", &msg, head_only);
+            return;
+        }
+    };
+
+    match part {
+        "blocks" | "pool" | "coarse" => {
+            let (bytes_res, ver) = match brick_in {
+                BrickInput::Memory { version, brick } => {
+                    let b = match part {
+                        "blocks" => i32_slice_to_le_bytes(&brick.slots),
+                        "pool" => f32_slice_to_le_bytes(&brick.pool),
+                        _ => f32_slice_to_le_bytes(&brick.coarse),
+                    };
+                    (Ok(b), version)
+                }
+                BrickInput::Disk(json_path) => {
+                    let ver = stamp_version(&json_path);
+                    let base = SdfBrickArtifact::resolve_base_path(&json_path);
+                    let bin_path = PathBuf::from(format!("{}.{part}.bin", base.to_string_lossy()));
+                    (fs::read(&bin_path).map_err(|e| format!("read {}: {e}", bin_path.display())), ver)
+                }
+            };
+            match bytes_res {
+                Ok(bytes) => send_response(
+                    stream,
+                    "200 OK",
+                    "application/octet-stream",
+                    &[("X-Lamx-Brick-Version", ver.to_string())],
+                    &bytes,
+                    head_only,
+                ),
+                Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
+            }
+        }
+        "d_pool" | "d_coarse" => {
+            let meta: SdfBrickMeta = match &brick_in {
+                BrickInput::Memory { brick, .. } => brick.meta.clone(),
+                BrickInput::Disk(path) => match fs::read_to_string(path).and_then(|t| {
+                    serde_json::from_str::<SdfBrickMeta>(&t)
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                }) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
+                        return;
+                    }
+                },
+            };
+            let resolved = match adj_in {
+                AdjointInput::None => Err("no adjoint sensitivity buffers available".to_string()),
+                AdjointInput::Memory { version, buffers, .. } => Ok((version, buffers)),
+                AdjointInput::Disk(p) => {
+                    let res = {
+                        let mut eng = match shared.engine.lock() {
+                            Ok(g) => g,
+                            Err(_) => {
+                                send_json_error(stream, "500 Internal Server Error", "engine lock poisoned", head_only);
+                                return;
+                            }
+                        };
+                        eng.load_disk_adjoint_cached(&p)
+                    };
+                    res.map(|(_, bufs, _)| (stamp_version(&p), bufs))
+                }
+            };
+            match resolved {
+                Ok((ver, bufs)) if brick_adjoint_matches_meta(&meta, bufs.0.len(), bufs.1.len()) => {
+                    let bytes = if part == "d_pool" {
+                        f32_slice_to_le_bytes(&bufs.0)
+                    } else {
+                        f32_slice_to_le_bytes(&bufs.1)
+                    };
+                    send_response(
+                        stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &[("X-Lamx-Adjoint-Version", ver.to_string())],
+                        &bytes,
+                        head_only,
+                    );
+                }
+                Ok(_) => send_json_error(
+                    stream,
+                    "404 Not Found",
+                    "adjoint buffers do not match requested brick dimensions",
+                    head_only,
+                ),
+                Err(msg) => send_json_error(stream, "404 Not Found", &msg, head_only),
+            }
+        }
+        other => send_json_error(
+            stream,
+            "400 Bad Request",
+            &format!("unknown brick part `{other}` (expected blocks|pool|coarse|d_pool|d_coarse)"),
+            head_only,
+        ),
+    }
+}
+
+fn handle_raw_wave(
+    stream: &mut TcpStream,
+    shared: &SharedServer,
+    query: &BTreeMap<String, String>,
+    head_only: bool,
+) {
+    let source_name = query.get("source").filter(|s| !s.is_empty()).cloned();
+    let wave_lookup: Option<(WaveInput, u64)> = {
+        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
+        if live.active {
+            if let Some(ref sname) = source_name {
+                live.standalone_waves
+                    .get(sname)
+                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
+            } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
+                live.frames[idx]
+                    .wave
+                    .as_ref()
+                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
+            } else {
+                live.standalone_waves
+                    .values()
+                    .next()
+                    .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
+            }
+        } else {
+            drop(live);
+            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
+            let path = if let Some(ref sname) = source_name {
+                ws.standalone_waves.get(sname).cloned()
+            } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
+                ws.frames[idx].wave_json.clone()
+            } else {
+                ws.standalone_waves.values().next().cloned()
+            };
+            path.map(|p| {
+                let ver = stamp_version(&p);
+                (WaveInput::Disk(p), ver)
+            })
+        }
+    };
+
+    let Some((wave_in, ver)) = wave_lookup else {
+        send_json_error(stream, "404 Not Found", "no wave field available for requested frame/source", head_only);
+        return;
+    };
+
+    match wave_in {
+        WaveInput::Memory { wave } => {
+            let (min_eta, max_eta, max_abs) = wave.min_max();
+            let bytes = f32_slice_to_le_bytes(&wave.eta);
+            let hdrs = vec![
+                ("X-Lamx-Wave-Nx", wave.nx.to_string()),
+                ("X-Lamx-Wave-Ny", wave.ny.to_string()),
+                ("X-Lamx-Wave-Origin-X", format!("{:.9}", wave.origin[0])),
+                ("X-Lamx-Wave-Origin-Y", format!("{:.9}", wave.origin[1])),
+                ("X-Lamx-Wave-Dx", format!("{:.9}", wave.spacing[0])),
+                ("X-Lamx-Wave-Dy", format!("{:.9}", wave.spacing[1])),
+                ("X-Lamx-Wave-Sym-Y", if wave.sym_y { "1".to_string() } else { "0".to_string() }),
+                ("X-Lamx-Wave-Max-Abs", format!("{:.9}", max_abs)),
+                ("X-Lamx-Wave-Min", format!("{:.6}", min_eta)),
+                ("X-Lamx-Wave-Max", format!("{:.6}", max_eta)),
+                ("X-Lamx-Wave-Version", ver.to_string()),
+            ];
+            send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, head_only);
+        }
+        WaveInput::Disk(json_path) => {
+            let txt = match fs::read_to_string(&json_path) {
+                Ok(t) => t,
+                Err(e) => {
+                    send_json_error(stream, "500 Internal Server Error", &format!("read wave meta: {e}"), head_only);
+                    return;
+                }
+            };
+            let meta: WaveFieldMeta = match serde_json::from_str(&txt) {
+                Ok(m) => m,
+                Err(e) => {
+                    send_json_error(stream, "500 Internal Server Error", &format!("parse wave meta: {e}"), head_only);
+                    return;
+                }
+            };
+            let p = Path::new(&meta.eta_file);
+            if p.is_absolute()
+                || p.components().count() != 1
+                || !matches!(p.components().next(), Some(std::path::Component::Normal(_)))
+            {
+                send_json_error(stream, "400 Bad Request", "invalid wave eta_file path", head_only);
+                return;
+            }
+            let bin_path = json_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(p);
+            let bytes = match fs::read(&bin_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    send_json_error(stream, "500 Internal Server Error", &format!("read wave bin: {e}"), head_only);
+                    return;
+                }
+            };
+            let hdrs = vec![
+                ("X-Lamx-Wave-Nx", meta.nx.to_string()),
+                ("X-Lamx-Wave-Ny", meta.ny.to_string()),
+                ("X-Lamx-Wave-Origin-X", format!("{:.9}", meta.origin[0])),
+                ("X-Lamx-Wave-Origin-Y", format!("{:.9}", meta.origin[1])),
+                ("X-Lamx-Wave-Dx", format!("{:.9}", meta.spacing[0])),
+                ("X-Lamx-Wave-Dy", format!("{:.9}", meta.spacing[1])),
+                ("X-Lamx-Wave-Sym-Y", if meta.sym_y { "1".to_string() } else { "0".to_string() }),
+                ("X-Lamx-Wave-Max-Abs", format!("{:.9}", meta.max_abs_eta)),
+                ("X-Lamx-Wave-Min", format!("{:.6}", meta.min_eta)),
+                ("X-Lamx-Wave-Max", format!("{:.6}", meta.max_eta)),
+                ("X-Lamx-Wave-Version", ver.to_string()),
+            ];
+            send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, head_only);
+        }
+    }
 }
 
 fn q_u32(q: &BTreeMap<String, String>, key: &str, default: u32, lo: u32, hi: u32) -> u32 {
@@ -2377,253 +2771,6 @@ fn resolve_frame_idx(q: &BTreeMap<String, String>, frame_count: usize) -> Option
     match q.get("frame").map(|s| s.as_str()) {
         None | Some("") | Some("latest") => Some(frame_count - 1),
         Some(raw) => raw.parse::<usize>().ok().map(|i| i.min(frame_count - 1)),
-    }
-}
-
-fn handle_render_sdf(
-    stream: &mut TcpStream,
-    shared: &SharedServer,
-    query: &BTreeMap<String, String>,
-    head_only: bool,
-) {
-    let req_brick = query.get("brick").filter(|s| !s.is_empty()).cloned();
-    let explicit_wave = query.get("wave").map(|s| s.as_str());
-
-    enum BrickLookup {
-        Found(
-            String,
-            BrickInput,
-            AdjointInput,
-            WaveInput,
-            [f64; 3],
-            f64,
-            Option<f64>,
-            bool,
-        ),
-        NotFound(String),
-    }
-
-    let lookup = {
-        let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
-        if live.active {
-            let bname = match req_brick {
-                Some(ref n) => {
-                    if live.bricks.contains_key(n) {
-                        Ok(n.clone())
-                    } else {
-                        Err(format!("brick `{n}` not found"))
-                    }
-                }
-                None => live
-                    .brick_order
-                    .first()
-                    .cloned()
-                    .ok_or_else(|| "no .sdf brick available in live session".to_string()),
-            };
-            match bname {
-                Err(msg) => BrickLookup::NotFound(msg),
-                Ok(name) => {
-                    let stored = &live.bricks[&name];
-                    let b_in = BrickInput::Memory {
-                        version: stored.version,
-                        brick: Arc::clone(&stored.brick),
-                    };
-                    let adj_in = match &stored.adjoint {
-                        Some((v, bufs, rm)) => AdjointInput::Memory {
-                            version: *v,
-                            buffers: Arc::clone(bufs),
-                            ref_mag: *rm,
-                        },
-                        None => AdjointInput::None,
-                    };
-                    let (w_in, cg, pitch_rad, lock_cam) = if explicit_wave == Some("none") {
-                        let (cg, pitch, lock) = resolve_frame_idx(query, live.frames.len())
-                            .map(|i| (live.frames[i].cg, live.frames[i].pitch_rad, true))
-                            .unwrap_or(([0.0; 3], 0.0, false));
-                        (WaveInput::None, cg, pitch, lock)
-                    } else if let Some(wname) = explicit_wave.filter(|s| !s.is_empty()) {
-                        let w = live
-                            .standalone_waves
-                            .get(wname)
-                            .map(|(v, wf)| WaveInput::Memory {
-                                version: *v,
-                                wave: Arc::clone(wf),
-                            })
-                            .unwrap_or(WaveInput::None);
-                        (w, [0.0; 3], 0.0, false)
-                    } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
-                        let f = &live.frames[idx];
-                        let w = f
-                            .wave
-                            .as_ref()
-                            .map(|(v, wf)| WaveInput::Memory {
-                                version: *v,
-                                wave: Arc::clone(wf),
-                            })
-                            .unwrap_or(WaveInput::None);
-                        (w, f.cg, f.pitch_rad, true)
-                    } else {
-                        let w = live
-                            .standalone_waves
-                            .values()
-                            .next()
-                            .map(|(v, wf)| WaveInput::Memory {
-                                version: *v,
-                                wave: Arc::clone(wf),
-                            })
-                            .unwrap_or(WaveInput::None);
-                        (w, [0.0; 3], 0.0, false)
-                    };
-                    BrickLookup::Found(
-                        name,
-                        b_in,
-                        adj_in,
-                        w_in,
-                        cg,
-                        pitch_rad,
-                        live.wave_max_amp_ref,
-                        lock_cam,
-                    )
-                }
-            }
-        } else {
-            let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
-            let bname = match req_brick {
-                Some(ref n) => {
-                    if ws.bricks.contains_key(n) {
-                        Ok(n.clone())
-                    } else {
-                        Err(format!("brick `{n}` not found"))
-                    }
-                }
-                None => ws.brick_order.first().cloned().ok_or_else(|| {
-                    "no .sdf brick available in watched workspace (pass `--brick <hull.sdf>`)"
-                        .to_string()
-                }),
-            };
-            match bname {
-                Err(msg) => BrickLookup::NotFound(msg),
-                Ok(name) => {
-                    let bp = ws.bricks[&name].clone();
-                    let adj_in = match &ws.adjoint_path {
-                        Some(p) => AdjointInput::Disk(p.clone()),
-                        None => AdjointInput::None,
-                    };
-                    let (w_in, cg, pitch_rad, lock_cam) = if explicit_wave == Some("none") {
-                        let (cg, pitch, lock) = resolve_frame_idx(query, ws.frames.len())
-                            .map(|i| (ws.frames[i].cg, ws.frames[i].pitch_rad, true))
-                            .unwrap_or(([0.0; 3], 0.0, false));
-                        (WaveInput::None, cg, pitch, lock)
-                    } else if let Some(wname) = explicit_wave.filter(|s| !s.is_empty()) {
-                        let w = ws
-                            .standalone_waves
-                            .get(wname)
-                            .cloned()
-                            .map(WaveInput::Disk)
-                            .unwrap_or(WaveInput::None);
-                        (w, [0.0; 3], 0.0, false)
-                    } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
-                        let f = &ws.frames[idx];
-                        let w = f
-                            .wave_json
-                            .clone()
-                            .map(WaveInput::Disk)
-                            .unwrap_or(WaveInput::None);
-                        (w, f.cg, f.pitch_rad, true)
-                    } else {
-                        let w = ws
-                            .standalone_waves
-                            .values()
-                            .next()
-                            .cloned()
-                            .map(WaveInput::Disk)
-                            .unwrap_or(WaveInput::None);
-                        (w, [0.0; 3], 0.0, false)
-                    };
-                    BrickLookup::Found(
-                        name,
-                        BrickInput::Disk(bp),
-                        adj_in,
-                        w_in,
-                        cg,
-                        pitch_rad,
-                        ws.wave_max_amp_ref,
-                        lock_cam,
-                    )
-                }
-            }
-        }
-    };
-
-    let (cache_name, brick_in, adj_in, wave_in, cg, pitch_rad, wave_ref, lock_cam) = match lookup {
-        BrickLookup::Found(a, b, c, d, e, f, g, h) => (a, b, c, d, e, f, g, h),
-        BrickLookup::NotFound(msg) => {
-            send_json_error(stream, "404 Not Found", &msg, head_only);
-            return;
-        }
-    };
-
-    let width = q_u32(query, "w", 960, 128, 2048);
-    let height = q_u32(query, "h", 540, 96, 1536);
-    let mode = query
-        .get("mode")
-        .and_then(|s| SdfRenderMode::from_str(s).ok())
-        .unwrap_or(SdfRenderMode::Shaded);
-    let ssaa = q_u32(query, "ssaa", 1, 1, 2);
-    let quality = q_u32(query, "q", shared.opts.quality as u32, 20, 98) as u8;
-    let fmt = query.get("fmt").map(|s| s.as_str()).unwrap_or("jpg");
-    let adj_gain = q_f64(query, "adj_scale", 1.0).clamp(0.05, 50.0);
-
-    let half_p = 0.5 * pitch_rad;
-    let quat = [half_p.cos(), 0.0, half_p.sin(), 0.0];
-
-    let mut opts = SdfRenderOptions {
-        width,
-        height,
-        mode,
-        azimuth_deg: q_f64(query, "az", -130.0),
-        elevation_deg: q_f64(query, "el", 22.0).clamp(-85.0, 85.0),
-        distance_scale: q_f64(query, "dist", 1.55).clamp(0.4, 8.0),
-        cg,
-        quat,
-        show_water: q_bool(query, "water", true),
-        show_lines: q_bool(query, "lines", false),
-        show_floor: q_bool(query, "floor", false),
-        wave_amp_scale: q_f64(query, "wave_amp", 1.0).clamp(0.0, 10.0),
-        wave_max_amp_ref: wave_ref,
-        ssaa,
-        lock_camera_to_rest_pose: lock_cam,
-        ..SdfRenderOptions::default()
-    };
-
-    // Release render engine lock before CPU JPEG/PNG encoding.
-    let rgb_res = {
-        let mut eng = match shared.engine.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                send_json_error(
-                    stream,
-                    "500 Internal Server Error",
-                    "render engine lock poisoned",
-                    head_only,
-                );
-                return;
-            }
-        };
-        eng.render_sdf_rgb(
-            &cache_name,
-            brick_in,
-            adj_in,
-            wave_in,
-            &mut opts,
-            adj_gain,
-        )
-    };
-    let res = rgb_res.and_then(|rgb| encode_image(width, height, &rgb, fmt, quality));
-
-    match res {
-        Ok((ct, bytes)) => send_response(stream, "200 OK", ct, &[], &bytes, head_only),
-        Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
     }
 }
 

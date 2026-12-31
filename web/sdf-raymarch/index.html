@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebGL2 SDF Hull &amp; 6DOF Free-Surface Raymarcher</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-title">
+        <strong>SDF Hull &amp; 6DOF Free-Surface Raymarcher</strong>
+        <span class="meta-sep">·</span>
+        <span id="sceneTitle" class="muted">initializing…</span>
+      </div>
+      <div class="topbar-right">
+        <span id="gpuBadge" class="tag mono">WebGL2</span>
+        <span id="perfBadge" class="tag mono">—</span>
+        <button id="loadFilesBtn" class="btn" type="button" title="Load local SDF brick (.json + .bin) and/or 6DOF trace (.6dof.json, sequence.json, .wave.json/.bin)">Load Files…</button>
+        <input id="fileInput" type="file" multiple hidden>
+        <button id="pngBtn" class="btn" type="button" title="Export 2x SSAA PNG screenshot">Save PNG</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <div class="left-col">
+        <div class="canvas-stage" id="canvasStage">
+          <canvas id="glCanvas"></canvas>
+          <div class="drop-overlay" id="dropOverlay">
+            Drop Format-v2 SDF brick (<code>.json</code> + <code>.blocks.bin</code> + <code>.pool.bin</code> + <code>.coarse.bin</code>)
+            and/or 6DOF trace (<code>.6dof.json</code>, <code>sequence.json</code>, <code>.wave.json</code>/<code>.wave.bin</code>)
+          </div>
+          <div class="hud mono" id="hudText"></div>
+          <div class="error-banner hidden" id="errorBanner"></div>
+        </div>
+
+        <div class="timeline-panel">
+          <div class="timeline-bar">
+            <button id="playBtn" class="btn btn-primary" type="button">Pause</button>
+            <button id="stepBackBtn" class="btn" type="button" title="Previous simulation step (Left Arrow)">Prev</button>
+            <button id="stepFwdBtn" class="btn" type="button" title="Next simulation step (Right Arrow)">Next</button>
+            <select id="speedSelect" title="Playback speed multiplier">
+              <option value="0.25">0.25x</option>
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="2">2.0x</option>
+            </select>
+            <label class="chk" title="Interpolate 6DOF pose (SLERP) and free-surface wave heightfield between steps">
+              <input id="interpChk" type="checkbox" checked> Smooth 60fps
+            </label>
+            <input id="timeSlider" class="scrub" type="range" min="0" max="1" step="0.001" value="0">
+            <span id="timeReadout" class="mono">t=0.00s · step 0</span>
+          </div>
+          <div class="dof-strip">
+            <div class="dof-readout mono" id="dofReadout">
+              X 0.000m · Y 0.000m · Z 0.000m · Roll 0.00° · Pitch 0.00° · Yaw 0.00°
+            </div>
+            <div class="plot-box">
+              <canvas id="plotCanvas"></canvas>
+              <select id="plotSeriesSelect" class="plot-select" title="6DOF trace channel">
+                <option value="attitude">Roll / Pitch / Yaw (deg)</option>
+                <option value="translation">Surge / Sway / Heave (m)</option>
+                <option value="forces">Forces Fx / Fz (N)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <h2>Hull &amp; 6DOF Trace</h2>
+          <div class="field-row">
+            <label for="hullSelect">SDF Hull</label>
+            <select id="hullSelect">
+              <optgroup label="Built-in Procedural (Format v2)">
+                <option value="demo:wigley" selected>Wigley Parabolic (demo)</option>
+                <option value="demo:planing">Hard-Chine Planing (demo)</option>
+                <option value="demo:catamaran">Wigley Catamaran (demo)</option>
+              </optgroup>
+              <optgroup label="Repo Validation Bricks (HTTP)">
+                <option value="repo:wigley_kajitani">wigley_kajitani</option>
+                <option value="repo:dtmb5415">dtmb5415</option>
+                <option value="repo:kcs">kcs</option>
+                <option value="repo:fridsma_a">fridsma_a</option>
+                <option value="repo:hummingbird">hummingbird</option>
+                <option value="repo:npl4b">npl4b</option>
+                <option value="repo:wigley_catamaran">wigley_catamaran</option>
+                <option value="repo:athena_5365">athena_5365</option>
+                <option value="repo:onrt_5613">onrt_5613</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="scenarioSelect">6DOF Trace</label>
+            <select id="scenarioSelect">
+              <option value="oblique-waves" selected>Oblique Stokes Waves + Wake</option>
+              <option value="head-seas-irregular">Directional Irregular Sea</option>
+              <option value="roll-decay">Free Roll Decay + Radiation</option>
+              <option value="calm">Calm Water (Static Pose)</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="demiSlider">Catamaran Offset</label>
+            <input id="demiSlider" type="range" min="0" max="1.2" step="0.01" value="0">
+            <span id="demiVal" class="val mono">0.00m</span>
+          </div>
+          <div class="note" id="brickInfo">Format-v2 two-level SDF brick</div>
+        </section>
+
+        <section class="panel">
+          <h2>Render Mode</h2>
+          <div class="field-row">
+            <label for="modeSelect">Shader Mode</label>
+            <select id="modeSelect">
+              <option value="shaded" selected>Shaded (Hull + Ocean)</option>
+              <option value="cutaway">Cutaway SDF Contours</option>
+              <option value="cutcell">Cut-Cell 3D DDA Voxels</option>
+              <option value="zebra">Zebra Fairness</option>
+              <option value="diag">Two-Level Brick Diag</option>
+              <option value="adjoint">Adjoint dJ/dphi Heatmap</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="resSelect">Quality</label>
+            <select id="resSelect">
+              <option value="auto" selected>Auto (1x / 2x Pause)</option>
+              <option value="0.65">Fast (0.65x)</option>
+              <option value="1">Native (1x)</option>
+              <option value="2">2x2 SSAA</option>
+            </select>
+          </div>
+          <div class="check-grid">
+            <label class="chk"><input id="waterChk" type="checkbox" checked> Free Surface</label>
+            <label class="chk"><input id="linesChk" type="checkbox"> Hull Lines</label>
+            <label class="chk"><input id="floorChk" type="checkbox"> Studio Floor</label>
+          </div>
+          <div class="field-row">
+            <label for="waveAmpSlider">Wave Scale</label>
+            <input id="waveAmpSlider" type="range" min="0" max="3.0" step="0.05" value="1.0">
+            <span id="waveAmpVal" class="val mono">1.00x</span>
+          </div>
+        </section>
+
+        <section class="panel hidden" id="slicePanel">
+          <h2>Cutaway / Cut-Cell Plane</h2>
+          <div class="field-row">
+            <label for="sliceAxisSelect">Plane Normal</label>
+            <select id="sliceAxisSelect">
+              <option value="y" selected>Y (Centerplane / Buttock)</option>
+              <option value="x">X (Station Section)</option>
+              <option value="z">Z (Waterplane)</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="sliceOffSlider">Plane Offset</label>
+            <input id="sliceOffSlider" type="range" min="-1" max="1" step="0.01" value="0">
+            <span id="sliceOffVal" class="val mono">0.00m</span>
+          </div>
+          <div class="field-row" id="dxRow">
+            <label for="dxSlider">Voxel dx</label>
+            <input id="dxSlider" type="range" min="0.008" max="0.15" step="0.002" value="0.04">
+            <span id="dxVal" class="val mono">0.040m</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Camera</h2>
+          <div class="field-row">
+            <label for="camModeSelect">6DOF Tracking</label>
+            <select id="camModeSelect">
+              <option value="rest" selected>Rest-Pose Basin Lock</option>
+              <option value="follow-xy">Follow Surge/Sway (XY)</option>
+              <option value="follow-cg">Follow 3D CG</option>
+              <option value="body">Body-Locked</option>
+            </select>
+          </div>
+          <div class="preset-grid">
+            <button class="btn" data-cam="-130,22,1.65" type="button">3/4 Bow</button>
+            <button class="btn" data-cam="-90,14,1.55" type="button">Beam</button>
+            <button class="btn" data-cam="-42,20,1.75" type="button">3/4 Stern</button>
+            <button class="btn" data-cam="-180,12,1.45" type="button">Head-On</button>
+            <button class="btn" data-cam="-90,82,2.10" type="button">Top Plan</button>
+            <button class="btn" data-cam="-125,-12,1.55" type="button">Under Keel</button>
+          </div>
+          <div class="note">Drag to orbit · Scroll to zoom · Shift+drag or right-drag to pan · Space to play/pause.</div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
