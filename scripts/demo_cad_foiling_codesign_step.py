@@ -71,15 +71,15 @@ from export_propeller_cad_and_verify import (
     eval_bspline_surface,
     write_binary_stl_and_audit,
 )
-from gen_lam_hullwave_grad import (
-    build_kelvin_for_shift3d,
-    pack_hwg_fs_cells,
-    pack_hwg_grid_cells,
-)
-from gen_lam_hullwave_grad_foiling import build_foil_ref_lattice
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
-from optimize_foiling_craft_ad import lbfgs_box_minimize
+from optimize_foiling_craft_ad import (
+    eval_bare_hull_wave_drag,
+    lbfgs_box_minimize,
+    pack_foiling_grad_arrs,
+    run_forward_metal_foiling_crosscheck,
+    setup_foiling_grad_problem,
+)
 from sdf_brick_py import pad_3d_quadratic_linear
 from validate_hull_cad import (
     HullTriF32C,
@@ -91,9 +91,8 @@ from validate_hull_cad import (
     compile_c_so,
     non_empty_spans,
 )
-from validate_hullwave_grad import _make_face_aligned_wigley_grid
-from validate_hullwave_m1 import KernelRunner, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff
+from validate_hullwave_m1 import KernelRunner
+from validate_hullwave_rk4 import RHO
 
 
 # ============================================================================
@@ -1466,209 +1465,37 @@ def run_forward_metal_vbs_crosscheck(
     (`lam_hullwave/hullwave_vlm.lay`, 3D tapered/twisted/cambered stern foil in M6 stern-wave
     orbital inflow + free-surface image BC).
     """
-    from validate_hullwave_foiling_efd import foil_profile_cd0
-    from validate_hullwave_surface import (
-        MetalSurfaceSteadySolver,
-        build_metal_surface_lib,
-        build_wigley_grid_face_aligned,
-    )
-    from validate_hullwave_vlm import NP_VEC3, VlmKernelLib, make_long_steady_wake
-
-    print("\n" + "=" * 82)
-    print("GATE 4: INDEPENDENT HIGH-RES FORWARD METAL GPU M6 (WLS) + M7 (VLM) CROSS-CHECK")
-    print("=" * 82)
-
-    metal_lib = build_metal_surface_lib(lam_bin, build_dir)
-    x_m, y_m, sig_m, h_m = build_wigley_grid_face_aligned(0.04)
-    nu_m = relaxation_coeff(x_m, y_m, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=1.2, ymax=1.2)
-
     tgt_b0, _ = cad.eval_targets_and_jac(theta_base[:3])
     ctrl_b0, _ = cad.solve_controls_from_targets(tgt_b0)
     fine_baker = DirectVbsTwoLevelBrickBaker(cad, ctrl_b0, fine_spacing=0.010, band=0.080)
 
-    def eval_forward(label: str, th: np.ndarray, vlm_lib: VlmKernelLib) -> dict:
+    def _prepare(th: np.ndarray):
         tgt, _ = cad.eval_targets_and_jac(th[:3])
         ctrl_buf, _ = cad.solve_controls_from_targets(tgt)
         br, _, _ = fine_baker.bake_brick(ctrl_buf)
         _, tris_full = cad.build_watertight_tris(ctrl_buf, nu_mesh=81, nv_mesh=33)
         tris_skin = _vbs_tris_to_m6_surface_tris(tris_full)
-
         x_f, z_f, alpha_r, twist_t, chord_r, tc = [float(v) for v in th[3:]]
-        sol = MetalSurfaceSteadySolver(
-            metal_lib, x_m, y_m, sig_m, h_m, nu_m, br, tris_skin,
-            U=U, xG0=(0.0, 0.0, 0.0), pivot=(0.0, 0.0, 0.0), use_surface_forces=True,
-        )
-        try:
-            NF = sol.NF
-            L_th = math.sqrt(il / awp)
-            rho_g = RHO * GRAV
-            z_0 = np.zeros(NF, dtype=np.float64)
-            dz, dth = 0.002, 0.002
-            _, _, _, _, f_zp = sol.eval_and_precond(z_0, z_0, z_off=+dz, pitch_rad=0.0, do_forces=True, do_precond=False)
-            _, _, _, _, f_zm = sol.eval_and_precond(z_0, z_0, z_off=-dz, pitch_rad=0.0, do_forces=True, do_precond=False)
-            _, _, _, _, f_tp = sol.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=+dth, do_forces=True, do_precond=False)
-            _, _, _, _, f_tm = sol.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=-dth, do_forces=True, do_precond=False)
-            C_mat = np.array([
-                [-(f_zp[2] - f_zm[2]) / (2 * dz), -(f_tp[2] - f_tm[2]) / (2 * dth)],
-                [-(f_zp[4] - f_zm[4]) / (2 * dz), -(f_tp[4] - f_tm[4]) / (2 * dth)],
-            ], dtype=np.float64)
-            c_mean = 0.5 * (1.0 + taper) * chord_r
-            span = 2.0 * half_span
-            q_est = 0.5 * RHO * U * U * (span * c_mean)
-            C_mat[0, 1] += q_est * 3.5
-            C_mat[1, 1] += q_est * 3.5 * abs(x_f)
-            Dr = np.array([1.0 / (rho_g * math.sqrt(awp)), 1.0 / (rho_g * math.sqrt(il))], dtype=np.float64)
-            Du = np.array([1.0, L_th], dtype=np.float64)
-            C_inv = np.linalg.inv(-(Dr[:, None] * C_mat / Du[None, :]))
-            sol.reset_warm()
 
-            weights = np.concatenate([sol.sW.ravel(), sol.sW.ravel(), np.full(2, math.sqrt(awp))])
-            u = np.zeros(2 * NF + 2, dtype=np.float64)
-            k_wave = GRAV / (U * U)
-            last_parts: dict[str, float] = {}
-
-            def eval_step(u_vec: np.ndarray, freeze_mask: bool):
-                eta = u_vec[:NF]
-                phiS = u_vec[NF : 2 * NF] * U
-                z_off = float(u_vec[2 * NF])
-                pitch = float(u_vec[2 * NF + 1] / L_th)
-                re, rp, de, dp, frc = sol.eval_and_precond(
-                    eta, phiS, z_off=z_off, pitch_rad=pitch,
-                    do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
-                )
-                rw_h = -float(frc[0])
-                wp, te_idx, s_ref, x_qc_hw, z_world = _make_tapered_twisted_foil_mesh(
-                    chord_root=chord_r, taper=taper, half_span=half_span, nc=4, ns=14,
-                    x_f=x_f, z_f=z_f, z_off=z_off, pitch_rad=pitch,
-                    alpha_root=alpha_r, twist_tip=twist_t, camber=camber, cosine_span=True,
-                )
-                nb = len(wp)
-                wake = make_long_steady_wake(wp, te_idx, length=30.0 * c_mean)
-                eta_2d = eta.reshape(sol.Nx, sol.Ny)
-                u_ext = np.zeros(nb, dtype=NP_VEC3)
-                eta_s = []
-                for pi in range(nb):
-                    xp_hw = x_qc_hw - float(wp[pi]["xc"]["x"])
-                    # M6 solves on the symmetric starboard half-domain `y_m >= 0`, so mirror `|y|` on port panels.
-                    yp = abs(float(wp[pi]["xc"]["y"]))
-                    zp = float(wp[pi]["xc"]["z"])
-                    ix_p = int(np.clip(np.searchsorted(x_m, xp_hw) - 1, 1, len(x_m) - 3))
-                    iy_p = int(np.clip(np.searchsorted(y_m, yp) - 1, 0, len(y_m) - 2))
-                    ty = np.clip((yp - y_m[iy_p]) / max(y_m[iy_p + 1] - y_m[iy_p], 1e-12), 0.0, 1.0)
-                    e_xm = (1.0 - ty) * eta_2d[ix_p - 1, iy_p] + ty * eta_2d[ix_p - 1, iy_p + 1]
-                    e_x0 = (1.0 - ty) * eta_2d[ix_p, iy_p] + ty * eta_2d[ix_p, iy_p + 1]
-                    e_xp = (1.0 - ty) * eta_2d[ix_p + 1, iy_p] + ty * eta_2d[ix_p + 1, iy_p + 1]
-                    deta_dx = (e_xp - e_xm) / max(x_m[ix_p + 1] - x_m[ix_p - 1], 1e-9)
-                    att = math.exp(k_wave * min(0.0, zp - e_x0))
-                    u_ext[pi]["x"] = U * (1.0 - float(np.clip(k_wave * e_x0 * att, -0.20, 0.20)))
-                    u_ext[pi]["y"] = 0.0
-                    u_ext[pi]["z"] = float(np.clip(-U * deta_dx * att, -0.25 * U, 0.25 * U))
-                    eta_s.append(e_x0)
-                z_img = float(np.mean(eta_s))
-                if z_world > z_img - 0.35 * c_mean:
-                    z_img = z_world + 0.35 * c_mean
-                z3 = (0.0, 0.0, 0.0)
-                gam = np.zeros(nb, dtype=np.float64)
-                for _ in range(10):
-                    gn = vlm_lib.solve_gamma(wp, wake, u_ext, z3, z3, z3, image_mode=1, z_img=z_img)
-                    wake["gamma"] = gn[te_idx]
-                    if np.max(np.abs(gn - gam)) < 1e-10:
-                        gam = gn
-                        break
-                    gam = gn
-                _, _, f_circ, _ = vlm_lib.forces(wp, gam, np.zeros(nb), wake, u_ext, z3, z3, z3, RHO, image_mode=1, z_img=z_img)
-                q_s = 0.5 * RHO * U * U * s_ref
-                cl_f = float(f_circ[2]) / max(q_s, 1e-12)
-                d0_f = q_s * foil_profile_cd0(U * c_mean / nu_visc, tc, cl_f)
-                di_f = float(f_circ[0])
-                fz_f = float(f_circ[2])
-                my_f = z_world * (-(di_f + d0_f)) - x_qc_hw * fz_f
-
-                rb = np.array([
-                    (frc[2] + fz_f - mass * GRAV) / (rho_g * math.sqrt(awp)),
-                    (frc[4] + my_f) / (rho_g * math.sqrt(il)),
-                ], dtype=np.float64)
-                r = np.concatenate([re, rp, rb])
-                f = -np.concatenate([de, dp, C_inv @ rb])
-                last_parts["rw_h"] = rw_h
-                last_parts["di_f"] = di_f
-                last_parts["d0_f"] = d0_f
-                last_parts["fz_h"] = float(frc[2])
-                last_parts["fz_f"] = fz_f
-                last_parts["z_mm"] = z_off * 1e3
-                last_parts["trim_deg"] = math.degrees(pitch)
-                return r, f
-
-            r, f = eval_step(u, freeze_mask=False)
-            rms0 = float(np.linalg.norm(r)) / math.sqrt(sol.area)
-            best = (rms0, u.copy(), 0)
-            X_h, F_h = [], []
-            xp, fp = u.copy(), f.copy()
-            beta = 0.60
-            fresh = True
-            n_iters = 0
-            for it_a in range(1, 27):
-                n_iters = it_a
-                if fresh:
-                    un = u + beta * f
-                    fresh = False
-                else:
-                    X_h.append(u - xp); F_h.append(f - fp)
-                    if len(X_h) > 7:
-                        X_h.pop(0); F_h.pop(0)
-                    m = len(X_h)
-                    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-                        Fm = np.column_stack(F_h) * weights[:, None]
-                        fw = f * weights
-                        Gm = Fm.T @ Fm
-                        Gm[np.arange(m), np.arange(m)] += 1e-10 * max(float(np.trace(Gm)) / m, 1e-30)
-                        gam_a = np.linalg.solve(Gm, Fm.T @ fw)
-                        un = u + beta * f - (np.column_stack(X_h) + beta * np.column_stack(F_h)) @ gam_a
-                xp, fp = u.copy(), f.copy()
-                u = un
-                r, f = eval_step(u, freeze_mask=True)
-                rms = float(np.linalg.norm(r)) / math.sqrt(sol.area)
-                if rms < best[0]:
-                    best = (rms, u.copy(), it_a)
-                if rms <= 3e-5 or rms <= 3e-3 * rms0:
-                    break
-            assert best[0] <= 5e-4 or best[0] <= 2e-2 * rms0, (
-                f"Gate 4 forward M6+M7 Anderson failed to converge for {label}: "
-                f"rms_final={best[0]:.3e} (rms_init={rms0:.3e}, iters={n_iters})"
+        def _make_foil(z_off: float, pitch: float):
+            return _make_tapered_twisted_foil_mesh(
+                chord_root=chord_r, taper=taper, half_span=half_span, nc=4, ns=14,
+                x_f=x_f, z_f=z_f, z_off=z_off, pitch_rad=pitch,
+                alpha_root=alpha_r, twist_tip=twist_t, camber=camber, cosine_span=True,
             )
-            eval_step(best[1], freeze_mask=True)
-            rt = last_parts["rw_h"] + last_parts["di_f"] + last_parts["d0_f"]
-            print(
-                f"  [{label:10s}] R_tot = {rt:6.3f} N "
-                f"(Rw_hull={last_parts['rw_h']:6.3f}, Di_foil={last_parts['di_f']:+6.3f}, D0_foil={last_parts['d0_f']:5.3f}) | "
-                f"Fz_h={last_parts['fz_h']:6.2f}N, Fz_f={last_parts['fz_f']:+6.2f}N | "
-                f"sink={last_parts['z_mm']:+5.2f}mm, trim={last_parts['trim_deg']:+6.3f}deg | "
-                f"rms={best[0]:.2e} ({n_iters}it)"
-            )
-            return {
-                "R_total_N": rt,
-                **last_parts,
-                "anderson_iters": int(n_iters),
-                "rms_init": float(rms0),
-                "rms_final": float(best[0]),
-            }
-        finally:
-            sol.close()
 
-    with tempfile.TemporaryDirectory(prefix="e2e_cad_foiling_vlm_") as td:
-        vlm_lib = VlmKernelLib(lam_bin, td)
-        res_base = eval_forward("Baseline", theta_base, vlm_lib)
-        res_opt = eval_forward("Optimized", theta_opt, vlm_lib)
+        return br, tris_skin, x_f, chord_r, tc, _make_foil
 
-    pct_fwd = (res_opt["R_total_N"] - res_base["R_total_N"]) / max(abs(res_base["R_total_N"]), 1e-12) * 100.0
-    print(
-        f"  -> Independent Forward Metal GPU M6+M7 Confirmation: "
-        f"R_tot = {res_base['R_total_N']:.3f} -> {res_opt['R_total_N']:.3f} N ({pct_fwd:+.2f}%)"
+    return run_forward_metal_foiling_crosscheck(
+        lam_bin, build_dir, _prepare, theta_base, theta_opt,
+        U=U, mass=mass, awp=awp, il=il,
+        half_span=half_span, taper=taper, nu_visc=nu_visc,
+        header_title="GATE 4: INDEPENDENT HIGH-RES FORWARD METAL GPU M6 (WLS) + M7 (VLM) CROSS-CHECK",
+        header_width=82,
+        tmp_prefix="e2e_cad_foiling_vlm_",
+        mirror_port_y=True,
+        check_convergence=True,
     )
-    assert res_opt["R_total_N"] < 0.88 * res_base["R_total_N"], (
-        f"Expected independent forward Metal M6+M7 drag reduction > 12%, got {pct_fwd:+.2f}%"
-    )
-    return {"baseline": res_base, "optimized": res_opt, "reduction_pct": -pct_fwd}
 
 
 # ============================================================================
@@ -1753,56 +1580,21 @@ def main() -> int:
         )
 
         # Setup 3D stretched free-surface tank + 2x6 = 12-panel stern Hull-Vane VLM lattice
-        x_w, y_w, sig_w = _make_face_aligned_wigley_grid(0.0625, 0.050, 9)
-        Nx, Ny, Nz = len(x_w), len(y_w), len(sig_w)
-        N, NF = Nx * Ny * Nz, Nx * Ny
-        h_w = 0.80
-        fn = 0.32
-        U = fn * math.sqrt(GRAV * 2.0)
-        nu_w = relaxation_coeff(x_w, y_w, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
-        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-            wx1, wx4, wy1, wy4, wsig, A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_for_shift3d(
-                x_w, y_w, sig_w, h_w, nu_w, U, upwind=1.0, grav=GRAV,
-            )
-        gc_w = pack_hwg_grid_cells(x_w, y_w, sig_w, h_w, eps_scale=0.25)
-        fc_w = pack_hwg_fs_cells(x_w, y_w, sW, nu_w, wx1, wx4, wy1, wy4)
-
-        awp_w = 2.0 * 0.10 * (4.0 / 3.0)
+        ctx = setup_foiling_grad_problem(fn=0.32, h_w=0.80, nc=2, ns=6)
+        Nx, Ny, Nz, N, NF, NB = ctx["Nx"], ctx["Ny"], ctx["Nz"], ctx["N"], ctx["NF"], ctx["NB"]
+        fn, U = ctx["fn"], ctx["U"]
+        awp_w, il_w = ctx["awp_w"], ctx["il_w"]
         mass_w = RHO * vol_0_m3
-        il_w = 2.0 * 0.10 * (2.0 / 3.0 - 2.0 / 5.0)
 
-        foil_ref, foil_topo = build_foil_ref_lattice(nc=2, ns=6, cosine_span=True)
-        NB = len(foil_ref)
         half_span = 0.15
-        dihedral = 0.0
         camber = 0.020
         taper = 0.80
         nu_visc = 1.09e-6
-        nu_visc_cst = 1.09
-        wake_len = 5.0
-        cg = (0.0, 0.0, 0.0)
 
         runner = KernelRunner(lam_bin, foiling_lay, os.path.join(wd, "foil_c"), dtype="f64", backend="c")
         runner_bare = KernelRunner(lam_bin, grad_2dof_lay, os.path.join(wd, "bare_c"), dtype="f64", backend="c")
 
-        bare_arrs = [
-            gc_w, fc_w, np.zeros((NF, 2), dtype=np.float64), np.array([0.0, 0.0]), x_w,
-            np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
-            np.array([h_w]), np.array([RHO]), np.array([GRAV]), np.array([U]),
-            np.array([1.0]), np.array([0.65]),
-            np.array([mass_w]), np.array([awp_w]), np.array([il_w]),
-            np.array([Nx, Ny, Nz]), np.array([1e-9]), np.array([20000]),
-            np.array([1e-8]), np.array([90]),
-            np.array([0.0]), np.array([0.0]),
-            brick_0["pool_f64"], brick_0["slots"], brick_0["coarse_f64"], pack_brick_meta(brick_0, cg),
-        ]
-        bare_dims = dict(
-            N=N, NX=Nx, NY=Ny, NF=NF, NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
-            P=P_len, S=S_len, C=C_len,
-        )
-        r_bare_out, _, _, flt_bare = runner_bare.run("hw_grad_steady_2dof_wave_drag_f64", bare_arrs, bare_dims)
-        assert flt_bare == 0
-        r_bare = float(r_bare_out[0])
+        r_bare = eval_bare_hull_wave_drag(runner_bare, ctx, brick_0, mass_w)
         print(f"  Bare un-foiled 2-DOF VBS Cruiser wave drag at Fn={fn:.2f} (U={U:.3f} m/s): R_w,bare = {r_bare:.4f} N")
 
         steady_dims = dict(
@@ -1810,7 +1602,7 @@ def main() -> int:
             NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
             NB=NB, P=P_len, S=S_len, C=C_len,
         )
-        off_fpos = 29 * N + 24 * NF + 2 * NF + 2 + NB + Nx + 6 * NB
+        off_fpos = ctx["off_fpos"]
         expected_vjp_len = (
             off_fpos + 11 + 2 + 5 + (Nx * Nx) + (Ny * Nx * Nx) + 2 * (Ny * Ny) + Ny + 13 + P_len + C_len + 13 + 11
         )
@@ -1822,25 +1614,11 @@ def main() -> int:
             br, hits_f, hits_c = baker.bake_brick(ctrl_buf)
             cad_bake_ms = (time.perf_counter() - t_b0) * 1e3
 
-            x_f, z_f, alpha_r, twist_t, chord_r, tc = [float(v) for v in theta[3:]]
-            f_pos = np.array([x_f, 0.0, z_f], dtype=np.float64)
-            f_ang = np.array([alpha_r, twist_t, dihedral], dtype=np.float64)
-            f_geom = np.array([chord_r, taper * chord_r, half_span], dtype=np.float64)
-            f_sec = np.array([camber, tc], dtype=np.float64)
-            arrs = [
-                gc_w, fc_w,
-                np.zeros((NF, 2), dtype=np.float64), np.array([0.0, 0.0]), np.zeros(NB, dtype=np.float64), x_w,
-                foil_ref, foil_topo, f_pos, f_ang, f_geom, f_sec,
-                np.array([nu_visc_cst]), np.array([wake_len]),
-                np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
-                np.array([h_w]), np.array([RHO]), np.array([GRAV]), np.array([U]),
-                np.array([1.0]), np.array([0.60]),
-                np.array([mass_w]), np.array([awp_w]), np.array([il_w]),
-                np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([20000]),
-                np.array([conv_tol]), np.array([180]),
-                np.array([0.0]), np.array([0.0]),
-                br["pool_f64"], br["slots"], br["coarse_f64"], pack_brick_meta(br, cg),
-            ]
+            arrs = pack_foiling_grad_arrs(
+                ctx, br, tuple(float(v) for v in theta[3:]), mass_w,
+                half_span=half_span, taper=taper, camber=camber,
+                pcg_tol=pcg_tol, conv_tol=conv_tol,
+            )
             return arrs, tgt, jac_t, ctrl_buf, ctrl_np, hits_f, hits_c, cad_bake_ms
 
         def eval_primal(theta: np.ndarray, pcg_tol: float = 1e-9, conv_tol: float = 1e-8) -> float:
