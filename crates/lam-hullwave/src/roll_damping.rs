@@ -1914,3 +1914,708 @@ pub fn extract_offset_mesh_from_brick(
 
     Ok(MeshArtifact::from_tris_f64(name, &tris))
 }
+
+/// Extracts a clean `(xs, zs, hb)` half-breadth offset table (row-major `xs.len() * zs.len()`,
+/// including `z = 0.0` explicitly when the hull crosses the waterline) from a symmetric
+/// (`sym_axis == 1`) [`SdfBrickArtifact`] by bisecting `phi(x, y, z) == 0` in `y >= 0`.
+pub fn extract_offset_table_from_brick(
+    brick: &SdfBrickArtifact,
+    n_x: usize,
+    n_z: usize,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    if n_x < 2 || n_z < 2 {
+        return Err(format!(
+            "extract_offset_table_from_brick requires n_x >= 2 and n_z >= 2 (got {n_x}x{n_z})"
+        ));
+    }
+    brick.validate()?;
+    let m = &brick.meta;
+    if m.sym_axis != 1 || m.sym_value.abs() > 1.0e-12 {
+        return Err(format!(
+            "extract_offset_table_from_brick requires sym_axis == 1 and sym_value == 0 (got sym_axis={}, sym_value={})",
+            m.sym_axis, m.sym_value
+        ));
+    }
+    let bx0 = m.origin[0];
+    let bx1 = m.origin[0] + ((m.dims[0].saturating_sub(1)) as f64) * m.spacing[0];
+    let by1 = m.origin[1] + ((m.dims[1].saturating_sub(1)) as f64) * m.spacing[1];
+    let bz0 = m.origin[2];
+    let bz1 = m.origin[2] + ((m.dims[2].saturating_sub(1)) as f64) * m.spacing[2];
+
+    let (px, pz) = (161usize, 81usize);
+    let x_scan: Vec<f64> = (0..px)
+        .map(|i| bx0 + (bx1 - bx0) * (i as f64) / ((px - 1) as f64))
+        .collect();
+    let z_scan: Vec<f64> = (0..pz)
+        .map(|k| bz0 + (bz1 - bz0) * (k as f64) / ((pz - 1) as f64))
+        .collect();
+    let (mut ix_lo, mut ix_hi) = (usize::MAX, 0usize);
+    let (mut iz_lo, mut iz_hi) = (usize::MAX, 0usize);
+    for (i, &x) in x_scan.iter().enumerate() {
+        for (k, &z) in z_scan.iter().enumerate() {
+            if brick.sample_phi([x, 0.0, z]) < 0.0 {
+                ix_lo = ix_lo.min(i);
+                ix_hi = ix_hi.max(i);
+                iz_lo = iz_lo.min(k);
+                iz_hi = iz_hi.max(k);
+            }
+        }
+    }
+    if ix_lo == usize::MAX || iz_lo == usize::MAX {
+        return Err("brick has no solid interior along centerplane y = 0".to_string());
+    }
+    let x_lo = x_scan[ix_lo.saturating_sub(1)];
+    let x_hi = x_scan[(ix_hi + 1).min(px - 1)];
+    let z_lo = z_scan[iz_lo.saturating_sub(1)];
+    let z_hi = z_scan[(iz_hi + 1).min(pz - 1)];
+
+    let xs: Vec<f64> = (0..n_x)
+        .map(|i| x_lo + (x_hi - x_lo) * (i as f64) / ((n_x - 1) as f64))
+        .collect();
+    let zs: Vec<f64> = if z_lo < 0.0 && z_hi > 0.0 && n_z >= 3 {
+        let n_below = (((n_z as f64) * (-z_lo) / (z_hi - z_lo).max(1.0e-6)).round() as usize)
+            .max(12.min(n_z - 1))
+            .max(2)
+            .min(n_z - 1);
+        let n_above = (n_z - n_below + 1).max(6);
+        let mut v = Vec::with_capacity(n_below + n_above - 1);
+        for k in 0..n_below {
+            v.push(z_lo + (0.0 - z_lo) * (k as f64) / ((n_below - 1) as f64));
+        }
+        for k in 1..n_above {
+            v.push(z_hi * (k as f64) / ((n_above - 1) as f64));
+        }
+        v
+    } else {
+        (0..n_z)
+            .map(|k| z_lo + (z_hi - z_lo) * (k as f64) / ((n_z - 1) as f64))
+            .collect()
+    };
+
+    let nz_out = zs.len();
+    let mut hb = vec![0.0_f64; n_x * nz_out];
+    for (i, &x) in xs.iter().enumerate() {
+        for (k, &z) in zs.iter().enumerate() {
+            if brick.sample_phi([x, 0.0, z]) < 0.0 {
+                let (mut lo, mut hi) = (0.0_f64, by1);
+                for _ in 0..22 {
+                    let mid = 0.5 * (lo + hi);
+                    if brick.sample_phi([x, mid, z]) < 0.0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                hb[i * nz_out + k] = 0.5 * (lo + hi);
+            }
+        }
+    }
+    Ok((xs, zs, hb))
+}
+
+/// Builds a closed outward-CCW triangle [`MeshArtifact`] directly from a symmetric `(xs, zs, hb)`
+/// half-breadth offset table (`hb[ix * zs.len() + iz] >= 0`), optionally capping at `z_cap`.
+///
+/// Mirrors `make_offset_hull_tris` / `gen_lam_hydro.py:offset_table_to_closed_tris`.
+pub fn offset_table_to_mesh(
+    name: &str,
+    xs_in: &[f64],
+    zs_in: &[f64],
+    hb_in: &[f64],
+    z_cap: Option<f64>,
+) -> Result<MeshArtifact, String> {
+    let nx_in = xs_in.len();
+    let nz_in = zs_in.len();
+    if nx_in < 2 || nz_in < 2 || hb_in.len() != nx_in * nz_in {
+        return Err(format!(
+            "invalid offset table dimensions: xs={} zs={} hb={}",
+            nx_in,
+            nz_in,
+            hb_in.len()
+        ));
+    }
+    if xs_in.iter().any(|v| !v.is_finite())
+        || zs_in.iter().any(|v| !v.is_finite())
+        || hb_in.iter().any(|v| !v.is_finite())
+    {
+        return Err("offset table contains non-finite coordinates or half-breadths".to_string());
+    }
+    if zs_in.windows(2).any(|w| !(w[1] > w[0])) {
+        return Err("offset table zs must be strictly ascending".to_string());
+    }
+    let reverse_x = xs_in[nx_in - 1] < xs_in[0];
+    let xs: Vec<f64> = if reverse_x {
+        xs_in.iter().rev().copied().collect()
+    } else {
+        xs_in.to_vec()
+    };
+    if xs.windows(2).any(|w| !(w[1] > w[0])) {
+        return Err("offset table xs must be strictly monotonic".to_string());
+    }
+    let zs: Vec<f64> = match z_cap {
+        Some(zc) => {
+            let mut v: Vec<f64> = zs_in.iter().copied().filter(|&z| z < zc - 1.0e-12).collect();
+            v.push(zc);
+            v
+        }
+        None => zs_in.to_vec(),
+    };
+    let nz = zs.len();
+    if nz < 2 {
+        return Err(format!("z_cap left fewer than 2 vertical levels (nz={nz})"));
+    }
+
+    let interp_y = |i_src: usize, zq: f64| -> f64 {
+        let row = &hb_in[i_src * nz_in..(i_src + 1) * nz_in];
+        if zq <= zs_in[0] {
+            return row[0].max(0.0);
+        }
+        if zq >= zs_in[nz_in - 1] {
+            return row[nz_in - 1].max(0.0);
+        }
+        let k = zs_in.partition_point(|&z| z < zq).saturating_sub(1).min(nz_in - 2);
+        let dz = zs_in[k + 1] - zs_in[k];
+        let t = if dz.abs() > 1.0e-15 {
+            ((zq - zs_in[k]) / dz).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (row[k] + t * (row[k + 1] - row[k])).max(0.0)
+    };
+    let mut hb = vec![0.0_f64; nx_in * nz];
+    for i in 0..nx_in {
+        let i_src = if reverse_x { nx_in - 1 - i } else { i };
+        for (k, &z) in zs.iter().enumerate() {
+            hb[i * nz + k] = interp_y(i_src, z);
+        }
+    }
+
+    let mut tris: Vec<[f64; 9]> = Vec::new();
+    let mut push_tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cr = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        if (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt() >= 1.0e-13 {
+            tris.push([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
+        }
+    };
+    let h_at = |i: usize, k: usize| hb[i * nz + k];
+    let nx = nx_in - 1;
+    let nz_m1 = nz - 1;
+
+    for side in [1.0_f64, -1.0_f64] {
+        for i in 0..nx {
+            for k in 0..nz_m1 {
+                let (y00, y10, y11, y01) =
+                    (h_at(i, k), h_at(i + 1, k), h_at(i + 1, k + 1), h_at(i, k + 1));
+                if y00.max(y10).max(y11).max(y01) < 1.0e-8 {
+                    continue;
+                }
+                let p00 = [xs[i], side * y00, zs[k]];
+                let p10 = [xs[i + 1], side * y10, zs[k]];
+                let p11 = [xs[i + 1], side * y11, zs[k + 1]];
+                let p01 = [xs[i], side * y01, zs[k + 1]];
+                if side > 0.0 {
+                    push_tri(p00, p11, p10);
+                    push_tri(p00, p01, p11);
+                } else {
+                    push_tri(p00, p10, p11);
+                    push_tri(p00, p11, p01);
+                }
+            }
+        }
+    }
+    for (end_i, plus_x) in [(0usize, false), (nx, true)] {
+        for k in 0..nz_m1 {
+            let (y0, y1) = (h_at(end_i, k), h_at(end_i, k + 1));
+            if y0.max(y1) < 1.0e-8 {
+                continue;
+            }
+            let p0p = [xs[end_i], y0, zs[k]];
+            let p0m = [xs[end_i], -y0, zs[k]];
+            let p1m = [xs[end_i], -y1, zs[k + 1]];
+            let p1p = [xs[end_i], y1, zs[k + 1]];
+            if plus_x {
+                push_tri(p0p, p1m, p0m);
+                push_tri(p0p, p1p, p1m);
+            } else {
+                push_tri(p0p, p0m, p1m);
+                push_tri(p0p, p1m, p1p);
+            }
+        }
+    }
+    for (k_end, plus_z) in [(0usize, false), (nz_m1, true)] {
+        for i in 0..nx {
+            let (y0, y1) = (h_at(i, k_end), h_at(i + 1, k_end));
+            if y0.max(y1) < 1.0e-8 {
+                continue;
+            }
+            let p0p = [xs[i], y0, zs[k_end]];
+            let p1p = [xs[i + 1], y1, zs[k_end]];
+            let p1m = [xs[i + 1], -y1, zs[k_end]];
+            let p0m = [xs[i], -y0, zs[k_end]];
+            if plus_z {
+                push_tri(p0p, p1m, p1p);
+                push_tri(p0p, p0m, p1m);
+            } else {
+                push_tri(p0p, p1p, p1m);
+                push_tri(p0p, p1m, p0m);
+            }
+        }
+    }
+    Ok(MeshArtifact::from_tris_f64(name, &tris))
+}
+
+fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2];
+    let d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap[0] * ap[0] + ap[1] * ap[1] + ap[2] * ap[2];
+    }
+    let bp = [p[0] - b[0], p[1] - b[1], p[2] - b[2]];
+    let d3 = ab[0] * bp[0] + ab[1] * bp[1] + ab[2] * bp[2];
+    let d4 = ac[0] * bp[0] + ac[1] * bp[1] + ac[2] * bp[2];
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp[0] * bp[0] + bp[1] * bp[1] + bp[2] * bp[2];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = [a[0] + v * ab[0] - p[0], a[1] + v * ab[1] - p[1], a[2] + v * ab[2] - p[2]];
+        return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    }
+    let cp = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+    let d5 = ab[0] * cp[0] + ab[1] * cp[1] + ab[2] * cp[2];
+    let d6 = ac[0] * cp[0] + ac[1] * cp[1] + ac[2] * cp[2];
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp[0] * cp[0] + cp[1] * cp[1] + cp[2] * cp[2];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = [a[0] + w * ac[0] - p[0], a[1] + w * ac[1] - p[1], a[2] + w * ac[2] - p[2]];
+        return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let q = [
+            b[0] + w * (c[0] - b[0]) - p[0],
+            b[1] + w * (c[1] - b[1]) - p[1],
+            b[2] + w * (c[2] - b[2]) - p[2],
+        ];
+        return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    let q = [
+        a[0] + ab[0] * v + ac[0] * w - p[0],
+        a[1] + ab[1] * v + ac[1] * w - p[1],
+        a[2] + ab[2] * v + ac[2] * w - p[2],
+    ];
+    q[0] * q[0] + q[1] * q[1] + q[2] * q[2]
+}
+
+/// Pure-Rust port of `hull_sdf_baker.py:OffsetHull` + `bake_two_level_brick`: bakes a symmetric
+/// (`sym_axis = 1, sym_value = 0`) format-v2 two-level [`SdfBrickArtifact`] directly from a
+/// half-breadth offset table `(xs, zs, hb)` with exact triangle distance and `O(1)` analytical
+/// inside classification (zero winding-number artifacts on `y = 0`).
+pub fn bake_offset_hull_brick(
+    xs: &[f64],
+    zs: &[f64],
+    hb: &[f64],
+    h_fine: f64,
+    coarse_factor: usize,
+) -> Result<SdfBrickArtifact, String> {
+    let nx_t = xs.len();
+    let nz_t = zs.len();
+    if nx_t < 2 || nz_t < 2 || hb.len() != nx_t * nz_t {
+        return Err(format!(
+            "invalid offset table dims: xs={} zs={} hb={}",
+            nx_t,
+            nz_t,
+            hb.len()
+        ));
+    }
+    if !h_fine.is_finite() || h_fine <= 0.0 {
+        return Err(format!("h_fine must be positive and finite, got {h_fine}"));
+    }
+    if coarse_factor == 0 {
+        return Err("coarse_factor must be >= 1".to_string());
+    }
+    if xs.iter().any(|v| !v.is_finite())
+        || zs.iter().any(|v| !v.is_finite())
+        || hb.iter().any(|v| !v.is_finite())
+    {
+        return Err("offset table contains non-finite coordinates or half-breadths".to_string());
+    }
+    if xs.windows(2).any(|w| !(w[1] > w[0])) || zs.windows(2).any(|w| !(w[1] > w[0])) {
+        return Err("offset table xs and zs must be strictly ascending".to_string());
+    }
+
+    let x_lo = xs[0];
+    let x_hi = xs[nx_t - 1];
+    let z_lo = zs[0];
+    let z_hi = zs[nz_t - 1];
+    let y_hi = hb.iter().copied().fold(0.0_f64, f64::max);
+    if y_hi <= 1.0e-8 {
+        return Err("offset table has zero half-breadth everywhere".to_string());
+    }
+    let h_at = |i: usize, k: usize| hb[i * nz_t + k].max(0.0);
+
+    // Build starboard (`y >= 0`) boundary triangles (side skin + end/keel/deck caps)
+    let mut tris: Vec<([f64; 3], [f64; 3], [f64; 3])> = Vec::new();
+    let mut add_tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cr = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        if cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2] > 1.0e-26 {
+            tris.push((a, b, c));
+        }
+    };
+    for i in 0..(nx_t - 1) {
+        for k in 0..(nz_t - 1) {
+            let (y00, y10, y11, y01) =
+                (h_at(i, k), h_at(i + 1, k), h_at(i + 1, k + 1), h_at(i, k + 1));
+            if y00.max(y10).max(y11).max(y01) < 1.0e-10 {
+                continue;
+            }
+            let p00 = [xs[i], y00, zs[k]];
+            let p10 = [xs[i + 1], y10, zs[k]];
+            let p11 = [xs[i + 1], y11, zs[k + 1]];
+            let p01 = [xs[i], y01, zs[k + 1]];
+            add_tri(p00, p10, p11);
+            add_tri(p00, p11, p01);
+        }
+    }
+    // Bow/stern caps (`y in [0, hb]`)
+    for end_i in [0usize, nx_t - 1] {
+        for k in 0..(nz_t - 1) {
+            let (y0, y1) = (h_at(end_i, k), h_at(end_i, k + 1));
+            if y0.max(y1) < 1.0e-10 {
+                continue;
+            }
+            let a = [xs[end_i], 0.0, zs[k]];
+            let b = [xs[end_i], y0, zs[k]];
+            let c = [xs[end_i], y1, zs[k + 1]];
+            let d = [xs[end_i], 0.0, zs[k + 1]];
+            add_tri(a, b, c);
+            add_tri(a, c, d);
+        }
+    }
+    // Keel/deck caps (`y in [0, hb]`)
+    for k_end in [0usize, nz_t - 1] {
+        for i in 0..(nx_t - 1) {
+            let (y0, y1) = (h_at(i, k_end), h_at(i + 1, k_end));
+            if y0.max(y1) < 1.0e-10 {
+                continue;
+            }
+            let a = [xs[i], 0.0, zs[k_end]];
+            let b = [xs[i + 1], 0.0, zs[k_end]];
+            let c = [xs[i + 1], y1, zs[k_end]];
+            let d = [xs[i], y0, zs[k_end]];
+            add_tri(a, b, c);
+            add_tri(a, c, d);
+        }
+    }
+
+    // Spatial 2D `(x, z)` bin grid for exact expanding-ring nearest-triangle search
+    let (gx_n, gz_n) = (32usize, 16usize);
+    let dx_bin = (x_hi - x_lo).max(1.0e-6) / (gx_n as f64);
+    let dz_bin = (z_hi - z_lo).max(1.0e-6) / (gz_n as f64);
+    let mut bins: Vec<Vec<usize>> = vec![Vec::new(); gx_n * gz_n];
+    let mut tri_aabb: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(tris.len());
+    for (ti, &(a, b, c)) in tris.iter().enumerate() {
+        let lo = [
+            a[0].min(b[0]).min(c[0]),
+            a[1].min(b[1]).min(c[1]),
+            a[2].min(b[2]).min(c[2]),
+        ];
+        let hi = [
+            a[0].max(b[0]).max(c[0]),
+            a[1].max(b[1]).max(c[1]),
+            a[2].max(b[2]).max(c[2]),
+        ];
+        tri_aabb.push((lo, hi));
+        let bx0 = (((lo[0] - x_lo) / dx_bin).floor() as isize).clamp(0, (gx_n - 1) as isize) as usize;
+        let bx1 = (((hi[0] - x_lo) / dx_bin).floor() as isize).clamp(0, (gx_n - 1) as isize) as usize;
+        let bz0 = (((lo[2] - z_lo) / dz_bin).floor() as isize).clamp(0, (gz_n - 1) as isize) as usize;
+        let bz1 = (((hi[2] - z_lo) / dz_bin).floor() as isize).clamp(0, (gz_n - 1) as isize) as usize;
+        for bx in bx0..=bx1 {
+            for bz in bz0..=bz1 {
+                bins[bx * gz_n + bz].push(ti);
+            }
+        }
+    }
+
+    let is_inside = |x: f64, y_abs: f64, z: f64| -> bool {
+        if x < x_lo || x > x_hi || z < z_lo || z > z_hi {
+            return false;
+        }
+        let ix = xs.partition_point(|&v| v < x).saturating_sub(1).min(nx_t - 2);
+        let iz = zs.partition_point(|&v| v < z).saturating_sub(1).min(nz_t - 2);
+        let tx = ((x - xs[ix]) / (xs[ix + 1] - xs[ix]).max(1.0e-15)).clamp(0.0, 1.0);
+        let tz = ((z - zs[iz]) / (zs[iz + 1] - zs[iz]).max(1.0e-15)).clamp(0.0, 1.0);
+        let h00 = h_at(ix, iz);
+        let h10 = h_at(ix + 1, iz);
+        let h11 = h_at(ix + 1, iz + 1);
+        let h01 = h_at(ix, iz + 1);
+        let h_val = if tx >= tz {
+            (1.0 - tx) * h00 + (tx - tz) * h10 + tz * h11
+        } else {
+            (1.0 - tz) * h00 + tx * h11 + (tz - tx) * h01
+        };
+        h_val >= 1.0e-10 && y_abs < h_val
+    };
+
+    let signed_dist = |x: f64, y_raw: f64, z: f64| -> f64 {
+        let p = [x, y_raw.abs(), z];
+        let bx_c = (((x - x_lo) / dx_bin).floor() as isize).clamp(0, (gx_n - 1) as isize);
+        let bz_c = (((z - z_lo) / dz_bin).floor() as isize).clamp(0, (gz_n - 1) as isize);
+        let mut best_d2 = f64::INFINITY;
+        let max_r = gx_n.max(gz_n) as isize;
+        for r in 0..=max_r {
+            // Exact lower bound on squared (x, z) distance to any bin at Chebyshev ring `r`
+            if r > 0 {
+                let dx_min = if r > 1 { ((r - 1) as f64) * dx_bin } else { 0.0 };
+                let dz_min = if r > 1 { ((r - 1) as f64) * dz_bin } else { 0.0 };
+                let ring_lb = dx_min.min(dz_min);
+                if ring_lb * ring_lb >= best_d2 {
+                    break;
+                }
+            }
+            let bx_lo = (bx_c - r).max(0) as usize;
+            let bx_hi = (bx_c + r).min((gx_n - 1) as isize) as usize;
+            let bz_lo = (bz_c - r).max(0) as usize;
+            let bz_hi = (bz_c + r).min((gz_n - 1) as isize) as usize;
+            for bx in bx_lo..=bx_hi {
+                let cell_x0 = x_lo + (bx as f64) * dx_bin;
+                let cell_x1 = cell_x0 + dx_bin;
+                let dcx = if p[0] < cell_x0 {
+                    cell_x0 - p[0]
+                } else if p[0] > cell_x1 {
+                    p[0] - cell_x1
+                } else {
+                    0.0
+                };
+                if dcx * dcx >= best_d2 {
+                    continue;
+                }
+                for bz in bz_lo..=bz_hi {
+                    if r > 0
+                        && (bx as isize - bx_c).abs() < r
+                        && (bz as isize - bz_c).abs() < r
+                    {
+                        continue;
+                    }
+                    let cell_z0 = z_lo + (bz as f64) * dz_bin;
+                    let cell_z1 = cell_z0 + dz_bin;
+                    let dcz = if p[2] < cell_z0 {
+                        cell_z0 - p[2]
+                    } else if p[2] > cell_z1 {
+                        p[2] - cell_z1
+                    } else {
+                        0.0
+                    };
+                    if dcx * dcx + dcz * dcz >= best_d2 {
+                        continue;
+                    }
+                    for &ti in &bins[bx * gz_n + bz] {
+                        let (lo, hi) = tri_aabb[ti];
+                        let dx = (lo[0] - p[0]).max(0.0).max(p[0] - hi[0]);
+                        let dy = (lo[1] - p[1]).max(0.0).max(p[1] - hi[1]);
+                        let dz = (lo[2] - p[2]).max(0.0).max(p[2] - hi[2]);
+                        if dx * dx + dy * dy + dz * dz >= best_d2 {
+                            continue;
+                        }
+                        let (a, b, c) = tris[ti];
+                        let d2 = point_tri_dist2(p, a, b, c);
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                        }
+                    }
+                }
+            }
+        }
+        let d = best_d2.sqrt();
+        if is_inside(p[0], p[1], p[2]) { -d } else { d }
+    };
+
+    let checked_dim = |extent: f64, h: f64, label: &str| -> Result<usize, String> {
+        let raw = (extent / h).ceil();
+        if !raw.is_finite() || raw < 0.0 || raw > 2047.0 {
+            return Err(format!(
+                "baked {label} dimension exceeds 2048 safety cap (extent={extent}, h={h})"
+            ));
+        }
+        Ok(((raw as usize) + 1).max(4))
+    };
+
+    let pad_f = 4.25 * h_fine;
+    let f_ox = x_lo - pad_f;
+    let f_oy = 0.0_f64;
+    let f_oz = z_lo - pad_f;
+    let nx = checked_dim((x_hi + pad_f) - f_ox, h_fine, "fine x")?;
+    let ny = checked_dim((y_hi + pad_f) - f_oy, h_fine, "fine y")?;
+    let nz = checked_dim((z_hi + pad_f) - f_oz, h_fine, "fine z")?;
+    let total_fine = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nz))
+        .ok_or_else(|| "baked fine grid dims overflow".to_string())?;
+    if total_fine > 64_000_000 {
+        return Err(format!(
+            "baked fine grid {nx}x{ny}x{nz} ({total_fine} nodes) exceeds 64M node safety cap"
+        ));
+    }
+
+    let bs = 8usize;
+    let be = bs + 2;
+    let blk_len = be * be * be;
+    let bdx = nx.div_ceil(bs);
+    let bdy = ny.div_ceil(bs);
+    let bdz = nz.div_ceil(bs);
+    let band = 3.2 * h_fine;
+    let act_band = band + h_fine;
+
+    let mut fine_vals = vec![0.0_f32; total_fine];
+    for ix in 0..nx {
+        let x = f_ox + (ix as f64) * h_fine;
+        for iy in 0..ny {
+            let y = f_oy + (iy as f64) * h_fine;
+            let row = (ix * ny + iy) * nz;
+            for iz in 0..nz {
+                let z = f_oz + (iz as f64) * h_fine;
+                fine_vals[row + iz] = signed_dist(x, y, z) as f32;
+            }
+        }
+    }
+
+    let mut slots = vec![-1i32; bdx * bdy * bdz];
+    let mut pool: Vec<f32> = Vec::new();
+    let mut active_blocks = 0usize;
+    let mut blk = vec![0.0_f32; blk_len];
+    for bx in 0..bdx {
+        let ix_end = ((bx + 1) * bs).min(nx);
+        for by in 0..bdy {
+            let iy_end = ((by + 1) * bs).min(ny);
+            for bz in 0..bdz {
+                let iz_end = ((bz + 1) * bs).min(nz);
+                let mut hit = false;
+                'scan: for ix in (bx * bs)..ix_end {
+                    for iy in (by * bs)..iy_end {
+                        let row = (ix * ny + iy) * nz;
+                        for iz in (bz * bs)..iz_end {
+                            if (fine_vals[row + iz].abs() as f64) <= act_band {
+                                hit = true;
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    continue;
+                }
+                for lx in 0..be {
+                    let gx = (bx * bs + lx) as isize - 1;
+                    let x = f_ox + (gx as f64) * h_fine;
+                    for ly in 0..be {
+                        let gy = (by * bs + ly) as isize - 1;
+                        let y = f_oy + (gy as f64) * h_fine;
+                        for lz in 0..be {
+                            let gz = (bz * bs + lz) as isize - 1;
+                            let val = if gx >= 0
+                                && (gx as usize) < nx
+                                && gy >= 0
+                                && (gy as usize) < ny
+                                && gz >= 0
+                                && (gz as usize) < nz
+                            {
+                                fine_vals[((gx as usize) * ny + (gy as usize)) * nz + (gz as usize)]
+                            } else {
+                                let z = f_oz + (gz as f64) * h_fine;
+                                signed_dist(x, y, z) as f32
+                            };
+                            blk[(lx * be + ly) * be + lz] = val;
+                        }
+                    }
+                }
+                slots[(bx * bdy + by) * bdz + bz] = active_blocks as i32;
+                pool.extend_from_slice(&blk);
+                active_blocks += 1;
+            }
+        }
+    }
+    if pool.is_empty() {
+        pool.resize(blk_len, 1.0);
+    }
+
+    let h_c = h_fine * (coarse_factor as f64);
+    let pad_c = 2.0 * h_c;
+    let c_ox = f_ox - pad_c;
+    let c_oy = 0.0_f64;
+    let c_oz = f_oz - pad_c;
+    let f_x_end = f_ox + ((nx - 1) as f64) * h_fine;
+    let f_y_end = f_oy + ((ny - 1) as f64) * h_fine;
+    let f_z_end = f_oz + ((nz - 1) as f64) * h_fine;
+    let cnx = checked_dim((f_x_end + pad_c) - c_ox, h_c, "coarse x")?;
+    let cny = checked_dim((f_y_end + pad_c) - c_oy, h_c, "coarse y")?;
+    let cnz = checked_dim((f_z_end + pad_c) - c_oz, h_c, "coarse z")?;
+    let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
+    let total_coarse = pcx
+        .checked_mul(pcy)
+        .and_then(|v| v.checked_mul(pcz))
+        .ok_or_else(|| "baked coarse grid dims overflow".to_string())?;
+    if total_coarse > 64_000_000 {
+        return Err(format!(
+            "baked coarse grid {pcx}x{pcy}x{pcz} ({total_coarse} nodes) exceeds 64M node safety cap"
+        ));
+    }
+    let mut coarse = vec![0.0_f32; total_coarse];
+    for ix in 0..pcx {
+        let x = c_ox + ((ix as isize) - 1) as f64 * h_c;
+        for iy in 0..pcy {
+            let y = c_oy + ((iy as isize) - 1) as f64 * h_c;
+            for iz in 0..pcz {
+                let z = c_oz + ((iz as isize) - 1) as f64 * h_c;
+                coarse[(ix * pcy + iy) * pcz + iz] = signed_dist(x, y, z) as f32;
+            }
+        }
+    }
+
+    let out = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [nx, ny, nz],
+            origin: [f_ox, f_oy, f_oz],
+            spacing: [h_fine, h_fine, h_fine],
+            sym_axis: 1,
+            sym_value: 0.0,
+            band,
+            block_size: bs,
+            block_dims: [bdx, bdy, bdz],
+            active_blocks,
+            coarse: SdfCoarseMeta {
+                dims: [cnx, cny, cnz],
+                origin: [c_ox, c_oy, c_oz],
+                spacing: [h_c, h_c, h_c],
+            },
+        },
+        slots,
+        pool,
+        coarse,
+    };
+    out.validate()?;
+    Ok(out)
+}

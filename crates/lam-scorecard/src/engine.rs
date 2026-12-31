@@ -299,6 +299,7 @@ fn rust_solver_dirs(solver: &str) -> &'static [&'static str] {
             "crates/lam-artifacts/src",
         ],
         "multi" => &[
+            "crates/lam-artifacts/src",
             "crates/lam-cfd/src",
             "crates/lam-hullwave/src",
             "crates/lam-hydro/src",
@@ -460,7 +461,11 @@ pub fn source_files(root: &Path, suite: &Suite, runner: &str) -> Vec<String> {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        if text.contains(&format!("\"{bname}\"")) || text.contains(&format!("'{bname}'")) {
+        if text.contains(&format!("\"{bname}\""))
+            || text.contains(&format!("'{bname}'"))
+            || text.contains(&format!("/{bname}\""))
+            || text.contains(&format!("/{bname}'"))
+        {
             files.insert(ref_rel);
         }
     }

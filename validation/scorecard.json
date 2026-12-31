@@ -2367,7 +2367,7 @@
     "status": "ok",
     "wall_s": 1392.3
    },
-   "script": "scripts/validate_literature_suite.py",
+   "script": "lamx validate run lit_potential",
    "solver": "multi",
    "status_lines": {
     "fail": 0,

@@ -470,7 +470,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     );
 
     let (_backend, cad_checks, _res) = lam_validate::cad_seakeeping::run_smoke(&ValidateOptions {
-        repo_root: root,
+        repo_root: root.clone(),
         backend: if has_metal { Backend::Metal } else { Backend::Cpu },
         bench_gpu: has_metal,
         json_out: None,
@@ -479,5 +479,17 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(
         cad_checks.iter().all(|c| c.status == "pass"),
         "hullwave_cad_seakeeping smoke failed checks: {cad_checks:#?}"
+    );
+
+    let (_backend, lit_checks, _res) = lam_validate::lit_potential::run_smoke(&ValidateOptions {
+        repo_root: root,
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("lit_potential smoke run");
+    assert!(
+        lit_checks.iter().all(|c| c.status == "pass"),
+        "lit_potential smoke failed checks: {lit_checks:#?}"
     );
 }

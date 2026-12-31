@@ -14,6 +14,7 @@ pub mod hydro_m1;
 pub mod lbm_sdf;
 pub mod les_tandem;
 pub mod les_tgv;
+pub mod lit_potential;
 pub mod m1;
 pub mod mms_consistency;
 pub mod prop_cad;
@@ -70,6 +71,7 @@ lamx validate run stokes2
 lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
 lamx validate run hullwave_cad_seakeeping --bench-gpu
+lamx validate run lit_potential --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -317,6 +319,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: Some("validation/results/hullwave_m8_cad_seakeeping_efd.json"),
     },
+    SuiteInfo {
+        id: "lit_potential",
+        title: "Literature pass 1: hydrostatics (Series 60, S-175, Fridsma A, DSYHS) and nonlinear potential flow vs towing tanks",
+        solver: "multi",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -492,6 +502,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "vlm_unsteady" => vlm_unsteady::run(opts)?,
         "roll_hulme" => roll_hulme::run(opts)?,
         "hullwave_cad_seakeeping" => cad_seakeeping::run(opts)?,
+        "lit_potential" => lit_potential::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

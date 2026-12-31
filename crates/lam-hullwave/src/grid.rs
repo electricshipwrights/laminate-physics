@@ -436,6 +436,266 @@ pub fn sigma_nodes_stretched(nz_nodes: usize, ratio: f64) -> Vec<f64> {
     s_desc
 }
 
+/// Canonical face-aligned Wigley tank grid (`x in [-4.5, 2.6], y in [-2.4, 2.4], h = 0.8`)
+/// with `x = +-1.0` and `y = 0.0` strictly on cell faces (zero nodes on the keel medial axis),
+/// matching `validate_hullwave_steady.py:build_wigley_grid_face_aligned`.
+/// Non-positive/non-finite `delta` defaults to `0.04`; valid inputs are clamped to `[0.002, 0.25]`
+/// to guarantee strictly monotonic axes and bounded memory.
+pub fn build_wigley_grid_face_aligned(delta: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) {
+    let delta = if delta.is_finite() && delta > 0.0 {
+        delta.clamp(0.002, 0.25)
+    } else {
+        0.04
+    };
+    let (c0, c1) = (-2.6_f64, 1.3_f64);
+    let k_lo = ((c0 - (-1.0 + 0.5 * delta)) / delta).floor() as isize;
+    let k_hi = ((c1 - (-1.0 + 0.5 * delta)) / delta).ceil() as isize;
+    let xc: Vec<f64> = (k_lo..=k_hi)
+        .map(|k| (-1.0 + 0.5 * delta) + (k as f64) * delta)
+        .collect();
+    let dx = xc[1] - xc[0];
+    let ratio = 1.06_f64;
+
+    let mut x_left = Vec::new();
+    let (mut cur, mut step) = (xc[0], dx * ratio);
+    while cur - step > -4.5 + 0.5 * step {
+        cur -= step;
+        x_left.push(cur);
+        step *= ratio;
+    }
+    x_left.push(-4.5);
+    x_left.reverse();
+
+    let mut x_right = Vec::new();
+    let (mut cur, mut step) = (*xc.last().unwrap(), dx * ratio);
+    while cur + step < 2.6 - 0.5 * step {
+        cur += step;
+        x_right.push(cur);
+        step *= ratio;
+    }
+    x_right.push(2.6);
+
+    let mut xw = Vec::with_capacity(x_left.len() + xc.len() + x_right.len());
+    xw.extend_from_slice(&x_left);
+    xw.extend_from_slice(&xc);
+    xw.extend_from_slice(&x_right);
+
+    let nhalf = ((0.9 / delta).round() as isize).max(2);
+    let yc: Vec<f64> = (-nhalf..nhalf)
+        .map(|j| ((j as f64) + 0.5) * delta)
+        .collect();
+    let mut y_left = Vec::new();
+    let (mut cur, mut step) = (yc[0], delta * ratio);
+    while cur - step > -2.4 + 0.5 * step {
+        cur -= step;
+        y_left.push(cur);
+        step *= ratio;
+    }
+    y_left.push(-2.4);
+    y_left.reverse();
+
+    let mut y_right = Vec::new();
+    let (mut cur, mut step) = (*yc.last().unwrap(), delta * ratio);
+    while cur + step < 2.4 - 0.5 * step {
+        cur += step;
+        y_right.push(cur);
+        step *= ratio;
+    }
+    y_right.push(2.4);
+
+    let mut yw = Vec::with_capacity(y_left.len() + yc.len() + y_right.len());
+    yw.extend_from_slice(&y_left);
+    yw.extend_from_slice(&yc);
+    yw.extend_from_slice(&y_right);
+
+    let h = 0.8_f64;
+    let mut s = vec![0.0_f64];
+    let (mut cur, mut step) = (0.0_f64, delta / h);
+    while cur + step < 1.0 - 0.5 * step {
+        cur += step;
+        s.push(cur);
+        step *= 1.05;
+    }
+    s.push(1.0);
+    s.reverse();
+    let sigw: Vec<f64> = s.into_iter().map(|v| -v).collect();
+    (xw, yw, sigw, h)
+}
+
+/// Scales the face-aligned Wigley tank grid isotropically by `length / 2.0`, deepening the tank
+/// smoothly for high Froude numbers (`2.8 * Fn^2 > 0.41`), matching
+/// `validate_hullwave_surface.py:build_scaled_isotropic_grid`.
+pub fn build_scaled_isotropic_grid(
+    length: f64,
+    delta_over_l: f64,
+    h_over_l: f64,
+    fn_num: Option<f64>,
+) -> TankGridSpec {
+    let length = if length.is_finite() && length > 0.0 {
+        length
+    } else {
+        2.0
+    };
+    let delta_over_l = if delta_over_l.is_finite() && delta_over_l > 0.0 {
+        delta_over_l.clamp(0.001, 0.125)
+    } else {
+        0.02
+    };
+    let h_over_l = if h_over_l.is_finite() && h_over_l > 0.0 {
+        h_over_l
+    } else {
+        0.40
+    };
+    let sc = length / 2.0;
+    let (x2, y2, sig, h2) = build_wigley_grid_face_aligned(delta_over_l * 2.0);
+    let fn_eff = match fn_num {
+        Some(f) if f.is_finite() && f >= 0.0 => f,
+        _ => 0.35,
+    };
+    let x: Vec<f64> = x2.into_iter().map(|v| v * sc).collect();
+    let y: Vec<f64> = y2.into_iter().map(|v| v * sc).collect();
+    if h_over_l <= 0.45 && 2.8 * fn_eff * fn_eff <= 0.41 {
+        let h_depth = h2 * sc;
+        return TankGridSpec {
+            x,
+            y,
+            sig,
+            h_depth,
+            eps_scale: 0.35,
+            nu_max: 4.0 / sc.sqrt(),
+            sponge_xmin: 1.2 * sc,
+            sponge_xmax: 1.2 * sc,
+            sponge_ymin: 1.2 * sc,
+            sponge_ymax: 1.2 * sc,
+        };
+    }
+
+    let h_eff = (h_over_l.max(2.8 * fn_eff * fn_eff)).min(1.55) * length;
+    let nz_nodes = sig.len();
+    let n_sig = (nz_nodes - 1) as f64;
+    let target_sum = h_eff / (delta_over_l * length);
+    let mut r_s = 1.08_f64;
+    for _ in 0..10 {
+        let rn = r_s.powf(n_sig);
+        let rm1 = (r_s - 1.0).max(1.0e-12);
+        let geom = (rn - 1.0) / rm1;
+        let dgeom = (n_sig * r_s.powf(n_sig - 1.0) * rm1 - (rn - 1.0)) / (rm1 * rm1);
+        r_s = (r_s - (geom - target_sum) / dgeom.max(1.0e-12)).max(1.001);
+    }
+    let sig_deep = sigma_nodes_stretched(nz_nodes, r_s);
+    let nu_max = (4.0 / sc.sqrt()) * (fn_eff / 0.38).clamp(1.0, 1.85);
+    TankGridSpec {
+        x,
+        y,
+        sig: sig_deep,
+        h_depth: h_eff,
+        eps_scale: 0.35,
+        nu_max,
+        sponge_xmin: 1.2 * sc,
+        sponge_xmax: 1.2 * sc,
+        sponge_ymin: 1.2 * sc,
+        sponge_ymax: 1.2 * sc,
+    }
+}
+
+/// Builds a 3D sigma-grid for a symmetric twin-demihull catamaran (`y = +-demihull_offset`)
+/// with all three symmetry fold planes (`y = 0` and `y = +-demihull_offset`) strictly at cell
+/// midpoints and `>= 6` fluid cells across the tunnel gap, matching
+/// `validate_hullwave_surface.py:build_catamaran_grid`.
+pub fn build_catamaran_grid(
+    length: f64,
+    demihull_offset: f64,
+    b_demi: f64,
+    delta_over_l: f64,
+    h_over_l: f64,
+    fn_num: Option<f64>,
+) -> TankGridSpec {
+    let length = if length.is_finite() && length > 0.0 {
+        length
+    } else {
+        2.0
+    };
+    let delta_over_l = if delta_over_l.is_finite() && delta_over_l > 0.0 {
+        delta_over_l.clamp(0.001, 0.125)
+    } else {
+        0.02
+    };
+    let h_over_l = if h_over_l.is_finite() && h_over_l > 0.0 {
+        h_over_l
+    } else {
+        0.40
+    };
+    let b_demi = if b_demi.is_finite() && b_demi > 0.0 {
+        b_demi
+    } else {
+        0.10 * length
+    };
+    let demihull_offset = if demihull_offset.is_finite() {
+        demihull_offset.abs()
+    } else {
+        0.15 * length
+    };
+    let base = build_scaled_isotropic_grid(length, delta_over_l, h_over_l, fn_num);
+    let y_demi = demihull_offset.max(0.05 * length).min(2.0 * length);
+    let gap = (2.0 * y_demi - b_demi).max(0.04 * length);
+    let dy_target = (delta_over_l * length).min((gap / 6.0).max(0.008 * length));
+    let m_tunnel = ((y_demi / dy_target).round() as isize).clamp(6, 512);
+    let dy_core = y_demi / (m_tunnel as f64);
+
+    let y_wall = y_demi + 1.20 * length;
+    let y_core_half = (y_demi + (2.5 * b_demi).max(0.35 * length)).min(y_wall - 0.20 * length);
+    let n_core_half = ((y_core_half / dy_core).round() as isize).max(m_tunnel + 4);
+    let yc: Vec<f64> = (-n_core_half..n_core_half)
+        .map(|j| ((j as f64) + 0.5) * dy_core)
+        .collect();
+    let ratio = 1.07_f64;
+
+    let mut left = Vec::new();
+    let (mut cur, mut step) = (yc[0], dy_core * ratio);
+    while cur - step > -y_wall + 0.5 * step {
+        cur -= step;
+        left.push(cur);
+        step *= ratio;
+    }
+    left.push(-y_wall);
+    left.reverse();
+
+    let mut right = Vec::new();
+    let (mut cur, mut step) = (*yc.last().unwrap(), dy_core * ratio);
+    while cur + step < y_wall - 0.5 * step {
+        cur += step;
+        right.push(cur);
+        step *= ratio;
+    }
+    right.push(y_wall);
+
+    let mut y = Vec::with_capacity(left.len() + yc.len() + right.len());
+    y.extend_from_slice(&left);
+    y.extend_from_slice(&yc);
+    y.extend_from_slice(&right);
+
+    let sc = length / 2.0;
+    let fn_eff = fn_num.unwrap_or(0.35);
+    let nu_max = (4.0 / sc.sqrt())
+        * if h_over_l <= 0.45 && 2.8 * fn_eff * fn_eff <= 0.41 {
+            1.0
+        } else {
+            (fn_eff / 0.38).clamp(1.0, 1.85)
+        };
+    TankGridSpec {
+        x: base.x,
+        y,
+        sig: base.sig,
+        h_depth: base.h_depth,
+        eps_scale: 0.35,
+        nu_max,
+        sponge_xmin: 0.60 * length,
+        sponge_xmax: 0.60 * length,
+        sponge_ymin: 0.60 * length,
+        sponge_ymax: 0.60 * length,
+    }
+}
+
 /// Exact 1D Fornberg finite-difference weights `c[node][deriv_order]` at evaluation point `z`.
 pub fn fornberg_weights(z: f64, x: &[f64], m_max: usize) -> Vec<Vec<f64>> {
     let n = x.len();
