@@ -70,7 +70,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, check_tank_size, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
-from run_validation import KernelCache, rel_err, require
+from lam_val_common import KernelCache, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 
 LIT_PATH = os.path.join(ROOT, "validation", "literature", "hummingbird_openfoam.json")

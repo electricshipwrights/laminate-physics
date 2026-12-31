@@ -43,7 +43,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
-from validate_hullwave_vlm import (
+from hullwave_vlm_py import (
     NP_PANEL,
     NP_RING,
     NP_VEC3,

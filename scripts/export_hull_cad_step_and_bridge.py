@@ -55,7 +55,7 @@ from export_propeller_cad_and_verify import (  # noqa: E402
 from lam_cache import user_work_dir  # noqa: E402
 from lamp_runtime import LampPlugin, compile_lamp_bundle  # noqa: E402
 from sdf_brick_py import pad_3d_quadratic_linear  # noqa: E402
-from validate_hull_cad import (  # noqa: E402
+from hull_cad_py import (  # noqa: E402
     extract_network_surface_refs,
     find_span_py,
     non_empty_spans,

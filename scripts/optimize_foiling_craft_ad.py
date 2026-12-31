@@ -52,7 +52,7 @@ from gen_lam_hullwave_grad import (
 )
 from gen_lam_hullwave_grad_foiling import build_foil_ref_lattice
 from lam_cli import find_lam_bin
-from validate_hullwave_grad import _make_face_aligned_wigley_grid
+from hullwave_grad_py import _make_face_aligned_wigley_grid
 from validate_hullwave_m1 import KernelRunner, bake_wigley_brick, pack_brick_meta
 from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff
 
@@ -353,7 +353,7 @@ def run_forward_metal_foiling_crosscheck(
         build_metal_surface_lib,
         build_wigley_grid_face_aligned,
     )
-    from validate_hullwave_vlm import NP_VEC3, VlmKernelLib, make_long_steady_wake
+    from hullwave_vlm_py import NP_VEC3, VlmKernelLib, make_long_steady_wake
 
     print("\n" + "=" * header_width)
     print(header_title)
@@ -556,7 +556,7 @@ def run_forward_metal_crosscheck(
 ) -> dict:
     """Independently cross-checks baseline `p_init` vs `@grad`-optimized `p_opt` in forward
     M6 `MetalSurfaceSteadySolver` (3-pt Gauss harmonic WLS) + M7 `VlmKernelLib` (`hullwave_vlm.lay`)."""
-    from validate_hullwave_vlm import make_foil_mesh
+    from hullwave_vlm_py import make_foil_mesh
 
     def _prepare(p_vec: np.ndarray):
         c_prism, c_lcb, x_f, z_f, alpha_r, twist_t, chord_r, tc = [float(v) for v in p_vec]

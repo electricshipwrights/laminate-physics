@@ -973,7 +973,7 @@ def run_independent_m7_vlm_crosscheck(pff_ds: dict, vp_ds: dict, j_list: list[fl
     unmodified full-5-blade unsteady rotating M7 VLM kernels (`lam_hullwave/hullwave_vlm.lay`).
     """
     from demo_propeller_vlm_vp1304 import build_vp1304_blade_panels, run_open_water_point
-    from validate_hullwave_vlm import VlmKernelLib
+    from hullwave_vlm_py import VlmKernelLib
     from lam_cli import find_lam_bin
     import tempfile
 

@@ -151,14 +151,11 @@ bazel-bin/crates/lamx/lamx validate all
 Each runner can also be called on its own:
 
 ```bash
-# Active Phase 1 (M1) validation (`hydro` default) on both 64-bit C99 oracle and live Apple Silicon Metal GPU
-python3 scripts/run_validation.py
+# Active Phase 1 (M1) validation (`hydro`) on both 64-bit C99 oracle and live Apple Silicon Metal GPU
+lamx validate run m1 --bench-gpu
 
 # 64-bit C99 oracle only (e.g., headless/Linux CI)
-python3 scripts/run_validation.py --backend c
-
-# Run targeted active subset (`hydro`)
-python3 scripts/run_validation.py --only hydro
+lamx validate run m1
 
 # Formal Code Verification (A2: MMS for `interfoam` & `hullwave` + BC/symmetry/domain/shift consistency, 40/40 targets)
 lamx validate run mms_consistency

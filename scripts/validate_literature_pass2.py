@@ -39,7 +39,7 @@ from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_
 from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
-from validate_hullwave_vlm import VlmKernelLib, make_foil_mesh, solve_steady_vlm
+from hullwave_vlm_py import VlmKernelLib, make_foil_mesh, solve_steady_vlm
 from validate_interfoam_sdf import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,

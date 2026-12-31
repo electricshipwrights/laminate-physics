@@ -17,7 +17,7 @@
     "status": "ok",
     "wall_s": 34.7
    },
-   "script": "scripts/run_validation.py",
+   "script": "lamx validate run m1",
    "solver": "hydro",
    "status_lines": {
     "fail": 0,
@@ -3603,7 +3603,7 @@
     "status": "ok",
     "wall_s": 12.5
    },
-   "script": "scripts/validate_hullwave_vlm.py",
+   "script": "lamx validate run hullwave_vlm",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
@@ -4792,7 +4792,7 @@
     "status": "ok",
     "wall_s": 210.8
    },
-   "script": "scripts/validate_hullwave_grad.py",
+   "script": "lamx validate run hullwave_grad",
    "solver": "hw_ad",
    "status_lines": {
     "fail": 0,
@@ -4844,7 +4844,7 @@
     "status": "ok",
     "wall_s": 30.4
    },
-   "script": "scripts/validate_hullwave_vlm_grad.py",
+   "script": "lamx validate run hullwave_vlm_grad",
    "solver": "hw_ad",
    "status_lines": {
     "fail": 0,
@@ -5603,7 +5603,7 @@
     "status": "ok",
     "wall_s": 15.4
    },
-   "script": "scripts/validate_hull_cad.py",
+   "script": "lamx validate run hull_cad",
    "solver": "geometry",
    "status_lines": {
     "fail": 0,

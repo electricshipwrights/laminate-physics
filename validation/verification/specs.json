@@ -15,8 +15,8 @@
       "kernels": [
         "hydro_mesh_eval"
       ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "hydro"],
+      "runner": "crates/lam-validate/src/m1.rs",
+      "runner_args": ["validate", "run", "m1"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
       "reference_citation": "Exact analytical hydrostatic integrals of the parabolic Wigley hull (VALIDATION #1A) via 3D Divergence & 2D Green's theorems on closed outward MeshTri[F64].",
@@ -45,8 +45,8 @@
         "hydro_mesh_eq_2dof",
         "hydro_mesh_gz_curve"
       ],
-      "runner": "scripts/run_validation.py",
-      "runner_args": ["--only", "hydro"],
+      "runner": "crates/lam-validate/src/m1.rs",
+      "runner_args": ["validate", "run", "m1"],
       "scorecard_suite": "m1",
       "reference_type": "exact_analytic",
       "reference_citation": "Scribanti (1904) exact wall-sided formula GZ(phi) = sin(phi) * (GM_0 + 0.5 * BM_T * tan^2(phi)) for a rectangular box barge (VALIDATION #19, baselines.json m1_baselines.scribanti_box_barge).",
