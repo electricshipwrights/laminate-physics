@@ -152,6 +152,11 @@ fn lstsq_small<const K: usize>(rows: &[[f64; K]], y: &[f64]) -> Result<[f64; K],
     if rows.len() != y.len() || rows.len() < K {
         return Err(format!("lstsq_small<{K}> requires >= {K} rows (got {})", rows.len()));
     }
+    if y.iter().any(|v| !v.is_finite())
+        || rows.iter().any(|r| r.iter().any(|v| !v.is_finite()))
+    {
+        return Err("non-finite input in lstsq_small".to_string());
+    }
     let mut ata = [[0.0_f64; K]; K];
     let mut aty = [0.0_f64; K];
     for (r, &yv) in rows.iter().zip(y.iter()) {
@@ -195,6 +200,9 @@ fn lstsq_small<const K: usize>(rows: &[[f64; K]], y: &[f64]) -> Result<[f64; K],
             acc -= aug[i][j] * x[j];
         }
         x[i] = acc / aug[i][i];
+        if !x[i].is_finite() {
+            return Err("non-finite solution in lstsq_small".to_string());
+        }
     }
     Ok(x)
 }
@@ -736,10 +744,10 @@ fn build_uniform_sk_tank(
             let y = y_min + (iy as f64) * dx;
             for iz in 0..nz {
                 let z = z_min + (iz as f64) * dx;
-                let bc = if iy == 0 || iy == ny - 1 || iz == 0 {
-                    -1.25
-                } else if iz == nz - 1 {
+                let bc = if iz == nz - 1 {
                     -2.0
+                } else if iy == 0 || iy == ny - 1 || iz == 0 {
+                    -1.25
                 } else {
                     bc_x[ix]
                 };
@@ -815,11 +823,21 @@ fn run_uniform_sk_case(
     opts: &ValidateOptions,
     rt: &Runtime,
     spec: &UniformSkSpec<'_>,
+    shared_runner: Option<&mut SkStretchedFsiRunner>,
 ) -> Result<UniformSkResult, String> {
     let [_nx, ny, nz] = spec.dims;
-    let bk_raw = load_brick(&opts.repo_root, spec.brick_name)?;
-    let bk_sh = shift_brick_origin(&bk_raw, -spec.lcg, 0.0, -spec.vcg);
-    let mut runner = SkStretchedFsiRunner::new(rt, &bk_sh, spec.dims, 0.0)?;
+    let mut owned_runner = match shared_runner {
+        Some(_) => None,
+        None => {
+            let bk_raw = load_brick(&opts.repo_root, spec.brick_name)?;
+            let bk_sh = shift_brick_origin(&bk_raw, -spec.lcg, 0.0, -spec.vcg);
+            Some(SkStretchedFsiRunner::new(rt, &bk_sh, spec.dims, 0.0)?)
+        }
+    };
+    let runner = match shared_runner {
+        Some(r) => r,
+        None => owned_runner.as_mut().unwrap(),
+    };
 
     let dx = spec.dx_override.unwrap_or(spec.l / 50.0);
     let water_depth = ((nz as f64) - 12.0) * dx;
@@ -1107,10 +1125,10 @@ fn run_drift_and_onrt_suite(
                     bxy = sk_bc_y[iy];
                 }
                 for iz in 0..nz_d {
-                    let bc = if iy == 0 || iy == ny_d - 1 || iz == 0 {
-                        -1.25
-                    } else if iz == nz_d - 1 {
+                    let bc = if iz == nz_d - 1 {
                         -2.0
+                    } else if iy == 0 || iy == ny_d - 1 || iz == 0 {
+                        -1.25
                     } else {
                         bxy
                     };
@@ -1239,6 +1257,7 @@ fn run_drift_and_onrt_suite(
             free_step: Some(roll_free_step),
             fsi_iters: 6,
         },
+        None,
     )?;
     let t0_rel = r_roll.rows[roll_free_step - 1].t_s;
     let mut peaks: Vec<(f64, f64)> = vec![(0.0, r_roll.rows[roll_free_step - 1].roll_deg)];
@@ -1355,10 +1374,10 @@ fn run_drift_and_onrt_suite(
                 for iz in 0..nz_o {
                     let z = sgrid_o.cz[iz];
                     let dz_c = sgrid_o.wz[iz].max(1.0e-6);
-                    let bc = if iy == 0 || iy == ny_o - 1 || iz == 0 {
-                        -1.25
-                    } else if iz == nz_o - 1 {
+                    let bc = if iz == nz_o - 1 {
                         -2.0
+                    } else if iy == 0 || iy == ny_o - 1 || iz == 0 {
+                        -1.25
                     } else {
                         w_perim
                     };
@@ -1528,7 +1547,9 @@ fn run_drift_and_onrt_suite(
         2.0_f64.sqrt() * st_h0["Pitch/k/zeta_a"]["std"].as_f64().ok_or("missing ONRT Pitch std")?;
 
     checks.push(CheckLine::check(
-        [c0_fx, rao_h, rao_p, fx_dc].into_iter().all(f64::is_finite),
+        [c0_fx, c0_hv, c0_pt, rao_h, rao_p, fx_dc, ch[0], cp_f[0]]
+            .into_iter()
+            .all(f64::is_finite),
         format!(
             "ONRT 5613 4-wall basin ({:.1}s): Heave RAO={rao_h:.3} (EFD {efd_h_rao:.3}), Pitch RAO={rao_p:.3} (EFD {efd_p_rao:.3})",
             t0_o.elapsed().as_secs_f64()
@@ -1600,6 +1621,14 @@ fn run_planing_suite(
         .ok_or("missing s62 newcastle table")?;
 
     let target_fns = [1.21_f64, 1.68, 2.08, 2.50, 2.73];
+    let s62_dims = [176usize, 32, 36];
+    let bk_s62 = shift_brick_origin(
+        &load_brick(&opts.repo_root, "dtmb_series62_4667")?,
+        -lcg_from_bow,
+        0.0,
+        -vcg_s62,
+    );
+    let mut s62_runner = SkStretchedFsiRunner::new(rt, &bk_s62, s62_dims, 0.0)?;
     let mut s62_rows = Vec::new();
     let mut all_ok = true;
     for row in newc {
@@ -1609,12 +1638,19 @@ fn run_planing_suite(
             continue;
         }
         let u = row["V_m_s"].as_f64().ok_or("missing s62 V_m_s")?;
+        let tank_shallow_rw = row["RT_over_Delta"]
+            .as_f64()
+            .ok_or("missing s62 RT_over_Delta")?;
+        let tank_trim = row["trim_deg"].as_f64().ok_or("missing s62 trim_deg")?;
+        let tank_rise = row["cg_rise_mm"]
+            .as_f64()
+            .ok_or("missing s62 cg_rise_mm")?;
         let fnh_sim = u / (G_STD * h_sim_s62).sqrt();
         let res = run_uniform_sk_case(
             opts,
             rt,
             &UniformSkSpec {
-                dims: [176, 32, 36],
+                dims: s62_dims,
                 tag: &format!("s62_fn{fn_v:.2}"),
                 brick_name: "dtmb_series62_4667",
                 l: lp,
@@ -1635,6 +1671,7 @@ fn run_planing_suite(
                 free_step: Some(20),
                 fsi_iters: 6,
             },
+            Some(&mut s62_runner),
         )?;
         let (mean_fx, _, _, mean_hv, _, mean_pt) = mean_tail_rows(&res.rows, 0.70);
         let r_over_w = mean_fx / w;
@@ -1655,11 +1692,11 @@ fn run_planing_suite(
             "R_over_W": r_over_w,
             "CB1963_R_over_W": cb_ref,
             "CB1963_rel_err": cb_err,
-            "tank_shallow_R_over_W": row["RT_over_Delta"].as_f64().unwrap_or(f64::NAN),
+            "tank_shallow_R_over_W": tank_shallow_rw,
             "trim_deg": mean_pt,
-            "tank_trim_deg": row["trim_deg"].as_f64().unwrap_or(f64::NAN),
+            "tank_trim_deg": tank_trim,
             "rise_mm": mean_hv,
-            "tank_rise_mm": row["cg_rise_mm"].as_f64().unwrap_or(f64::NAN),
+            "tank_rise_mm": tank_rise,
         }));
     }
 
@@ -1692,6 +1729,7 @@ fn run_planing_suite(
             free_step: Some(20),
             fsi_iters: 6,
         },
+        None,
     )?;
     let (n15_fx, n15_fy, n15_mz, n15_hv, n15_rl, n15_pt) = mean_tail_rows(&r_n15.rows, 0.70);
     let t_end_n15 = r_n15.rows.last().map(|r| r.t_s).unwrap_or(0.0);
@@ -1760,7 +1798,10 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
     let (run_vlm, run_swath, run_drift, run_plan) = match std::env::var("LAM_LIT_PASS2_ONLY") {
         Ok(raw) => parse_only_str(&raw)?,
-        Err(_) => (true, true, true, true),
+        Err(std::env::VarError::NotPresent) => (true, true, true, true),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("LAM_LIT_PASS2_ONLY is not valid UTF-8".to_string());
+        }
     };
     let is_full = run_vlm && run_swath && run_drift && run_plan;
     let mut suites_obj = if !is_full {
@@ -1852,5 +1893,36 @@ mod tests {
         assert!((c1[0] - (-0.25)).abs() < 1.0e-10);
         assert!((c1[1].hypot(c1[2]) - 1.0).abs() < 1.0e-10);
         assert!(pearson_r(&[1.0, f64::NAN], &[1.0, 2.0]).is_nan());
+
+        // lstsq_small error paths: underdetermined, singular, and non-finite inputs.
+        assert!(lstsq_small(&[[1.0, 0.0]], &[1.0]).is_err());
+        assert!(lstsq_small(&[[1.0, 1.0], [2.0, 2.0]], &[1.0, 2.0]).is_err());
+        assert!(lstsq_small(&[[1.0, f64::NAN], [0.0, 1.0]], &[1.0, 1.0]).is_err());
+        assert!(lstsq_small(&[[1.0, 0.0], [0.0, 1.0]], &[1.0, f64::INFINITY]).is_err());
+
+        // load_partial_suites: missing file -> empty map; valid JSON -> preserved; invalid JSON / missing suites -> Err.
+        let tmp = std::env::temp_dir().join(format!(
+            "lam_lit_pass2_test_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(load_partial_suites(Some(&tmp)).unwrap().is_empty());
+        std::fs::write(&tmp, r#"{"suites":{"vlm":{"ok":true}}}"#).unwrap();
+        let loaded = load_partial_suites(Some(&tmp)).unwrap();
+        assert_eq!(loaded.get("vlm").unwrap()["ok"], json!(true));
+        std::fs::write(&tmp, r#"{"not_suites":{}}"#).unwrap();
+        assert!(load_partial_suites(Some(&tmp)).is_err());
+        std::fs::write(&tmp, "{broken").unwrap();
+        assert!(load_partial_suites(Some(&tmp)).is_err());
+        let _ = std::fs::remove_file(&tmp);
+
+        // Verify top-sidewall corner rails get atmospheric lid BC (-2.0), matching Python.
+        let tank = build_uniform_sk_tank([12, 6, 6], 0.1, -0.5, -0.25, -0.3, 0.25, 1.0, 0.0, 0.0, 0.0);
+        let corner_top = &tank[2 * 6 * 6 + 0 * 6 + 5];
+        assert_eq!(corner_top._1._1._1._2, -2.0_f32);
+        assert!((corner_top._1._2._2._1.x - 1.0_f32).abs() < 1e-6);
     }
 }

@@ -820,7 +820,7 @@ fn stretched_fsi_runner_parity_and_validation() {
             for iz in 0..dims[2] {
                 let wall = iy == 0 || iy == dims[1] - 1 || iz == 0;
                 let top = iz == dims[2] - 1;
-                let bc = if wall { -1.25 } else if top { -2.0 } else { 0.0 };
+                let bc = if top { -2.0 } else if wall { -1.25 } else { 0.0 };
                 let fl = if bc > -1.125 { 1.0 } else { 0.0 };
                 let z = ((iz as f32) - 2.5) * 0.1;
                 let alpha = (0.5 - z / 0.1).clamp(0.0, 1.0) * fl;
@@ -908,42 +908,76 @@ fn stretched_fsi_runner_parity_and_validation() {
         std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * std::mem::size_of::<SkSCell>())
     };
     assert_eq!(a_bytes, b_bytes, "SkStretchedFsiRunner bit-for-bit parity mismatch");
+    let w_pp = runner.eval_forces(&g_pp, sk_cfg).expect("runner eval_forces");
+    let w_ref = k
+        .sk6_stretched_forces_moments_hybrid(&g_ref, d_raw, sk_cfg)
+        .expect("ref sk6");
+    assert_eq!(w_pp._2._1.x.to_bits(), w_ref._2._1.x.to_bits());
+    assert_eq!(w_pp._2._1.z.to_bits(), w_ref._2._1.z.to_bits());
+    assert_eq!(w_pp._2._2.y.to_bits(), w_ref._2._2.y.to_bits());
 
-    // 3. Implicit FSI smoke (2 steps, 2 FSI iters) + error-path checks
+    // 3. Implicit FSI smoke (heave+pitch, roll-only, explicit fsi_iters=0) + error-path checks
+    let base_cfg = SkImplicitFsiConfig {
+        steps: 2,
+        dof_mask: 20,
+        dt: 0.002,
+        dx_ref: 0.1,
+        u_inf: 0.5,
+        w_amp_target: 0.0,
+        w_kx: 0.0,
+        w_ky: 0.0,
+        w_om0: 0.0,
+        omega_e: 0.0,
+        water_depth: 0.3,
+        hull_dims: [1.0, 0.2, 0.1, 0.1, 0.0],
+        eps_sdf: 0.085,
+        z_cg0: 0.0,
+        mass_full: 10.0,
+        i44_full: 1.0,
+        i55_full: 1.0,
+        fz_tare: 0.0,
+        my_tare: 0.0,
+        init_roll_rad: 0.0,
+        init_pitch_rad: 0.0,
+        init_yaw_rad: 0.0,
+        gamma_r: 1.0,
+        ramp_steps: 0,
+        free_step: Some(0),
+        fsi_iters: 2,
+    };
     let trace = runner
-        .run_implicit_fsi(
-            &cells,
-            &SkImplicitFsiConfig {
-                steps: 2,
-                dof_mask: 20,
-                dt: 0.002,
-                dx_ref: 0.1,
-                u_inf: 0.5,
-                w_amp_target: 0.0,
-                w_kx: 0.0,
-                w_ky: 0.0,
-                w_om0: 0.0,
-                omega_e: 0.0,
-                water_depth: 0.3,
-                hull_dims: [1.0, 0.2, 0.1, 0.1, 0.0],
-                eps_sdf: 0.085,
-                z_cg0: 0.0,
-                mass_full: 10.0,
-                i44_full: 1.0,
-                i55_full: 1.0,
-                fz_tare: 0.0,
-                my_tare: 0.0,
-                init_roll_rad: 0.0,
-                init_pitch_rad: 0.0,
-                init_yaw_rad: 0.0,
-                gamma_r: 1.0,
-                ramp_steps: 0,
-                free_step: Some(0),
-                fsi_iters: 2,
-            },
-        )
+        .run_implicit_fsi(&cells, &base_cfg)
         .expect("implicit FSI smoke");
     assert_eq!(trace.rows.len(), 2);
+
+    let mut roll_cfg = base_cfg.clone();
+    roll_cfg.dof_mask = 8;
+    roll_cfg.init_roll_rad = -0.1;
+    let roll_tr = runner.run_implicit_fsi(&cells, &roll_cfg).expect("roll DOF smoke");
+    assert_eq!(roll_tr.rows.len(), 2);
+
+    let mut explicit_cfg = base_cfg.clone();
+    explicit_cfg.fsi_iters = 0;
+    explicit_cfg.gamma_r = 0.5;
+    let exp_tr = runner
+        .run_implicit_fsi(&cells, &explicit_cfg)
+        .expect("explicit FSI smoke");
+    assert_eq!(exp_tr.rows.len(), 2);
+
+    // Invalid runner / config inputs must error cleanly.
     assert!(SkStretchedFsiRunner::new(&rt, &shifted, [0, 4, 6], 0.0).is_err());
     assert!(SkStretchedFsiRunner::new(&rt, &shifted, dims, -0.1).is_err());
+    let mut bad_brick = shifted.clone();
+    bad_brick.slots.clear();
+    assert!(SkStretchedFsiRunner::new(&rt, &bad_brick, dims, 0.0).is_err());
+    let mut bad_dof = base_cfg.clone();
+    bad_dof.dof_mask = 1;
+    assert!(runner.run_implicit_fsi(&cells, &bad_dof).is_err());
+    let mut bad_gamma = base_cfg.clone();
+    bad_gamma.gamma_r = 0.0;
+    assert!(runner.run_implicit_fsi(&cells, &bad_gamma).is_err());
+    let mut bad_dt = base_cfg.clone();
+    bad_dt.dt = 0.0;
+    assert!(runner.run_implicit_fsi(&cells, &bad_dt).is_err());
+    assert!(runner.run_implicit_fsi(&cells[..n - 1], &base_cfg).is_err());
 }

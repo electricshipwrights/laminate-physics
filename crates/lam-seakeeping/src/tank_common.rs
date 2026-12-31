@@ -70,6 +70,9 @@ pub(crate) struct SkBrickGpu {
 
 impl SkBrickGpu {
     pub fn upload(rt: &Runtime, art: &SdfBrickArtifact) -> Result<Self, String> {
+        if art.slots.is_empty() || art.coarse.is_empty() {
+            return Err("SkBrickGpu::upload: brick slots and coarse grids must be non-empty".to_string());
+        }
         let pool_v = if art.pool.is_empty() {
             vec![0.0f32]
         } else {
@@ -971,8 +974,9 @@ fn trap_clamp_dof(
     (xn, vn)
 }
 
-/// Zero-allocation static-bundle stretched-grid seakeeping runner (`sk0 -> sk2 -> sk3 -> sk4_mg
-/// -> sk5 -> sk6`) with per-step macOS `AutoreleasePool` draining and implicit added-mass FSI.
+/// Static-bundle stretched-grid seakeeping runner (`sk0 -> sk2 -> sk3 -> sk4_mg -> sk5 -> sk6`)
+/// with zero-allocation GPU buffer ping-pong for `slice_hull`/`step_fluid_n`, per-step macOS
+/// `AutoreleasePool` draining, and implicit added-mass FSI (`run_implicit_fsi`).
 pub struct SkStretchedFsiRunner {
     rt: Runtime,
     kernels: sk::SeakeepingKernels,
@@ -1005,6 +1009,8 @@ impl SkStretchedFsiRunner {
         if n_cells == 0 {
             return Err(format!("SkStretchedFsiRunner requires non-empty dims, got {dims:?}"));
         }
+        let _ = i32::try_from(n_cells)
+            .map_err(|_| format!("SkStretchedFsiRunner cell count {n_cells} overflows i32"))?;
         if !demihull_offset.is_finite() || demihull_offset < 0.0 {
             return Err(format!(
                 "SkStretchedFsiRunner: invalid demihull_offset {demihull_offset}"
@@ -1025,6 +1031,21 @@ impl SkStretchedFsiRunner {
 
         let brick_gpu = SkBrickGpu::upload(rt, brick)?;
         let mg = SkMgScratch::alloc(rt, dims)?;
+        for (label, len) in [
+            ("brick.pool", brick_gpu.pool.len()),
+            ("brick.slots", brick_gpu.slots.len()),
+            ("brick.coarse", brick_gpu.coarse.len()),
+            ("mg.s1", mg.s1.len()),
+            ("mg.s2", mg.s2.len()),
+            ("mg.s3", mg.s3.len()),
+            ("mg.s4", mg.s4.len()),
+        ] {
+            if i32::try_from(len).is_err() {
+                return Err(format!(
+                    "SkStretchedFsiRunner: `{label}` length {len} overflows i32"
+                ));
+            }
+        }
         let grid_scratch = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let kw_scratch = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
 
@@ -1222,6 +1243,12 @@ impl SkStretchedFsiRunner {
                 init_cells.len()
             ));
         }
+        if (cfg.dof_mask & !(4 | 8 | 16)) != 0 {
+            return Err(format!(
+                "run_implicit_fsi: unsupported dof_mask bits 0x{:x} (only 4|8|16 supported)",
+                cfg.dof_mask
+            ));
+        }
         if !cfg.dt.is_finite()
             || cfg.dt <= 0.0
             || !cfg.dx_ref.is_finite()
@@ -1237,7 +1264,8 @@ impl SkStretchedFsiRunner {
             || !cfg.i55_full.is_finite()
             || cfg.i55_full <= 0.0
             || !cfg.gamma_r.is_finite()
-            || !(0.0..=1.0).contains(&cfg.gamma_r)
+            || cfg.gamma_r <= 0.0
+            || cfg.gamma_r > 1.0
             || ![
                 cfg.u_inf,
                 cfg.w_amp_target,
@@ -1299,7 +1327,11 @@ impl SkStretchedFsiRunner {
             .i55_full
             .max((PI / 96.0) * 1000.0 * b_hull * b_hull * l_hull * l_hull * l_hull);
 
-        let mut cur_amp = cfg.w_amp_target;
+        let mut cur_amp = if cfg.ramp_steps > 0 {
+            0.0
+        } else {
+            cfg.w_amp_target
+        };
         let mut cur_phase = 0.0_f64;
         let mut clamp_hits = 0usize;
         let mut fsi_steps = 0usize;
@@ -1389,11 +1421,26 @@ impl SkStretchedFsiRunner {
                 self.slice_hull(&mut grid, sk_cfg)?;
                 self.step_fluid_n(&mut grid, &mut kw, sk_cfg, sk_sea, 1)?;
                 last_w = self.eval_forces(&grid, sk_cfg)?;
+                let it_forces = [
+                    last_w._2._1.x as f64,
+                    last_w._2._1.y as f64,
+                    last_w._2._1.z as f64,
+                    last_w._2._2.x as f64,
+                    last_w._2._2.y as f64,
+                    last_w._2._2.z as f64,
+                ];
+                if !it_forces.into_iter().all(f64::is_finite) {
+                    return Err(format!(
+                        "run_implicit_fsi produced non-finite forces at step {} iter {}",
+                        step + 1,
+                        it + 1
+                    ));
+                }
 
                 if use_implicit_fsi {
-                    let fz = last_w._2._1.z as f64;
-                    let mx = last_w._2._2.x as f64;
-                    let my = last_w._2._2.y as f64;
+                    let fz = it_forces[2];
+                    let mx = it_forces[3];
+                    let my = it_forces[4];
                     let az_n = if (cfg.dof_mask & 4) != 0 {
                         (fz - cfg.fz_tare + av_z * az_k) / (cfg.mass_full + av_z)
                     } else {
@@ -1412,6 +1459,16 @@ impl SkStretchedFsiRunner {
                     let dz_r = (az_n - az_k).abs() / (az_n.abs() + 0.1);
                     let dx_r = (ax_n - ax_k).abs() / (ax_n.abs() + 0.1);
                     let dy_r = (ay_n - ay_k).abs() / (ay_n.abs() + 0.1);
+                    if ![az_n, ax_n, ay_n, dz_r, dx_r, dy_r]
+                        .into_iter()
+                        .all(f64::is_finite)
+                    {
+                        return Err(format!(
+                            "run_implicit_fsi produced non-finite FSI update at step {} iter {}",
+                            step + 1,
+                            it + 1
+                        ));
+                    }
                     let rmax = dz_r.max(dx_r).max(dy_r);
                     iters_used = it + 1;
                     last_rmax = rmax;
@@ -1490,6 +1547,12 @@ impl SkStretchedFsiRunner {
 
             cur_amp = cfg.w_amp_target * ramp;
             cur_phase = cfg.omega_e * t_next;
+            if ![z_cg, vz, roll, wx, pitch, wy].into_iter().all(f64::is_finite) {
+                return Err(format!(
+                    "run_implicit_fsi produced non-finite kinematics at step {}",
+                    step + 1
+                ));
+            }
 
             rows.push(SkImplicitFsiRow {
                 step: step + 1,
