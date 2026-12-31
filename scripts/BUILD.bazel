@@ -7,12 +7,11 @@ exports_files([
     "lam_sim.py",
     "lam_cli.py",
     "lam_cache.py",
-    "surface_nets_3d.c",
 ])
 
 filegroup(
     name = "all_scripts",
-    srcs = glob(["*.py", "*.c"]),
+    srcs = glob(["*.py"]),
 )
 
 filegroup(
@@ -54,51 +53,6 @@ lam_py_test(
     script_args = ["--no-metal"],
     data = [":all_scripts"],
     size = "small",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
-    name = "test_interfoam_p0_3",
-    script = "test_interfoam_p0_3.py",
-    data = [":all_scripts"],
-    lam_deps = [
-        "//lam_interfoam:interfoam_lib",
-        "//lam_seakeeping:seakeeping_lib",
-    ],
-    prebuilt = [
-        "//lam_interfoam:pipe_p0_3_legacy_old_sa",
-        "//lam_interfoam:pipe_p0_3_legacy_new_sa",
-        "//lam_interfoam:pipe_p0_3_fixed_sa",
-        "//lam_interfoam:pipe_p0_3_fixed_les",
-        "//lam_seakeeping:pipe_p0_3_sk_n576",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
-    name = "test_interfoam_p1_2_cfl",
-    script = "test_interfoam_p1_2_cfl.py",
-    data = [":all_scripts"],
-    lam_deps = ["//lam_interfoam:interfoam_lib"],
-    prebuilt = [
-        "//lam_interfoam:if5_vof_vel_step_n256",
-        "//lam_interfoam:pipe_p1_2_n256",
-        "//lam_interfoam:if5_vel_correct_n128",
-        "//lam_interfoam:if5_vof_vel_step_n128",
-    ],
-    size = "medium",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
-    name = "test_interfoam_p1_3_5",
-    script = "test_interfoam_p1_3_5.py",
-    data = [":all_scripts"],
-    lam_deps = ["//lam_interfoam:interfoam_lib"],
-    size = "large",
-    timeout = "long",
     tags = ["focused", "c99"],
 )
 
@@ -169,18 +123,6 @@ lam_py_test(
 )
 
 lam_py_test(
-    name = "test_seakeeping_chunked_trace",
-    script = "test_seakeeping_chunked_trace.py",
-    data = [":all_scripts"],
-    lam_deps = [
-        "//lam_seakeeping:seakeeping_lib",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
     name = "test_seakeeping_cad_chi_quadrature",
     script = "test_seakeeping_cad_chi_quadrature.py",
     data = [":all_scripts"],
@@ -235,18 +177,6 @@ lam_py_test(
     name = "test_multifidelity_phase4",
     script = "test_multifidelity_phase4.py",
     data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-lam_py_test(
-    name = "test_surface_nets_3d",
-    script = "test_surface_nets_3d.py",
-    data = [
-        ":all_scripts",
-        "//lam_interfoam:marin_spheric_test2_exp.json",
-    ],
     needs_lam = False,
     size = "small",
     tags = ["fast", "focused"],

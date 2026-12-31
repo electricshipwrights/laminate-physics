@@ -26,6 +26,20 @@ rust_library(
 )
 
 rust_test(
+    name = "lam_validate_unit_test",
+    size = "small",
+    crate = ":lam_validate",
+    data = [
+        "//validation:validate_data",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+)
+
+rust_test(
     name = "lam_validate_test",
     size = "medium",
     srcs = ["tests/validate_tests.rs"],

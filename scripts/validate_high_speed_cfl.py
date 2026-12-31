@@ -210,7 +210,6 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     sk_tail_nosea = np.array([float(nx), float(ny), float(nz)] + [float(v) for v in sk_cfg31], dtype=np.float32)
 
     cases = [
-        (IF_CORPUS, "if5_vof_vel_step", if_cells, None, if_cfg, 1e-4),
         (IF_CORPUS, "if1_plic_advect", if_cells, None, if_cfg, 1e-4),
         (IF_CORPUS, "if6_cfl_diag", if_cells, None, if_cfg, 1e-5),
         (IF_CORPUS, "if5_sdf_vof_vel_step", sdf_cells, None, if_cfg, 1e-4),
@@ -265,7 +264,7 @@ def run_suite_interfoam_foil(lam_bin: str, work_dir: str, use_metal: bool, n_ste
     phi_3d = np.where(span_mask, phi_foil, np.hypot(np.maximum(phi_foil, 0.0), np.abs(Y - 0.5 * ny * dx) - 0.21))
 
     # 2a. Voxel two-phase hydrofoil (periodic x/y closed-volume tank for exact mass conservation!)
-    vox_sched = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vof_vel_step:1"
+    vox_sched = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
     vp_c, vp_m = compile_pipeline(lam_bin, IF_CORPUS, vox_sched, n_cells, os.path.join(work_dir, "if_vox_pipe"), build_metal=use_metal)
     vox_bin = vp_m if use_metal else vp_c
     vd_dir = os.path.join(work_dir, "if6_cfl_diag")

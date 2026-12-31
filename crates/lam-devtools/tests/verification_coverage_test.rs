@@ -21,12 +21,12 @@ fn live_repo_passes_verification_coverage_audit() {
     );
     let s = &report["summary"];
     assert!(s["total_corpora"].as_u64().unwrap() >= 25);
-    assert!(s["active_kernels"].as_u64().unwrap() >= 250);
+    assert!(s["active_kernels"].as_u64().unwrap() >= 100);
     assert_eq!(
         s["active_grad_ci_covered"].as_u64().unwrap() + s["known_grad_ci_gaps"].as_u64().unwrap(),
         s["active_grad_kernels"].as_u64().unwrap()
     );
-    assert!(s["active_pipelines"].as_u64().unwrap() >= 15);
+    assert!(s["active_pipelines"].as_u64().unwrap() >= 10);
     assert!(s["strong_sense_specs"].as_u64().unwrap() >= 7);
     assert_eq!(s["known_coverage_gaps"], json!(0));
 

@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_corpus", "lam_pipeline")
+load("//bazel:lam.bzl", "lam_corpus")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -41,14 +41,6 @@ lam_corpus(
     vm_size = "small",
     c_size = "small",
     grad_size = "medium",
-)
-
-lam_pipeline(
-    name = "pipe_p0_3_sk_n576",
-    corpus = "seakeeping.lay",
-    deps = [":seakeeping_lib"],
-    schedule = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:14,sk5_vof_vel_step:1",
-    n_cells = 576,
 )
 
 exports_files([

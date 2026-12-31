@@ -29,7 +29,7 @@ from gen_lam_interfoam import GRAV, pack_sdf_input_binary
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compile_pipeline
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 from stretched_grid import make_stretched_axis, make_stretched_grid_3d

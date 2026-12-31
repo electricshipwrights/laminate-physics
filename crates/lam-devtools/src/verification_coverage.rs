@@ -25,38 +25,6 @@ pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[
         "sk4_prgh_poisson",
         "Heavy-Ball Jacobi Poisson parity oracle (superseded by sk4_prgh_mg / sk4_prgh_poisson_pcg)",
     ),
-    (
-        "if1a_cicsam_limiters",
-        "Split-step CICSAM-MULES baseline (superseded by if1_plic_advect / if5_vof_vel_step)",
-    ),
-    (
-        "if1b_cicsam_advance",
-        "Split-step CICSAM-MULES baseline (superseded by if1_plic_advect / if5_vof_vel_step)",
-    ),
-    (
-        "if1a_sdf_cicsam_limiters",
-        "Split-step CICSAM-MULES baseline (superseded by if5_sdf_plic_vof_vel_step / if5_sdf_vof_vel_step)",
-    ),
-    (
-        "if1b_sdf_cicsam_advance",
-        "Split-step CICSAM-MULES baseline (superseded by if5_sdf_plic_vof_vel_step / if5_sdf_vof_vel_step)",
-    ),
-    (
-        "sk1a_cicsam_limiters",
-        "Split-step CICSAM-MULES baseline (superseded by sk1_plic_advect / sk5_vof_vel_step)",
-    ),
-    (
-        "sk1b_cicsam_advance",
-        "Split-step CICSAM-MULES baseline (superseded by sk1_plic_advect / sk5_vof_vel_step)",
-    ),
-    (
-        "sk0_sdf_brick_hull",
-        "Format-v1 single-level dense SDF brick init (superseded by sk0_sdf_two_level_hull)",
-    ),
-    (
-        "sk0_sdf_brick_craft",
-        "Format-v1 single-level dense SDF brick init (superseded by sk0_sdf_two_level_craft)",
-    ),
 ];
 
 pub const KNOWN_COVERAGE_GAPS: &[(&str, &str)] = &[];
@@ -110,11 +78,10 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         required_kernels: &[
             "if0_sdf_stretched_two_level_geom",
             "if2_sdf_stretched_mom_sst_predict",
-            "if1_sdf_stretched_plic_advect",
             "if3_sdf_stretched_prgh_rhs_init",
             "if4_sdf_stretched_prgh_mg",
             "if4_sdf_stretched_prgh_poisson_pcg",
-            "if5_sdf_stretched_vel_correct",
+            "if5_sdf_stretched_plic_vof_vel_step",
             "if6_sdf_stretched_two_phase_forces",
         ],
         verification_scripts: &[
@@ -171,13 +138,12 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
         description: "Rectilinear stretched two-phase 6-DOF seakeeping (SST + PLIC + hybrid GCIBM)",
         required_kernels: &[
             "sk0_sdf_stretched_two_level_hull",
-            "sk1_stretched_plic_advect",
             "sk2_stretched_mom_sst_predict",
             "sk2_stretched_mom_sst_hybrid_predict",
             "sk3_stretched_prgh_rhs_init",
             "sk4_stretched_prgh_mg",
             "sk4_stretched_prgh_poisson_pcg",
-            "sk5_stretched_vel_correct",
+            "sk5_stretched_vof_vel_step",
             "sk6_stretched_forces_moments",
             "sk6_stretched_forces_moments_hybrid",
         ],
