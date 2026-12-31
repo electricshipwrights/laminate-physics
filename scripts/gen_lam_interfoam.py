@@ -2369,33 +2369,14 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False, gt_in=
         f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
         co3d = (abs(vel_c[0]) + abs(vel_c[1]) + abs(vel_c[2])) * dt_over_dx
         w_quick = (1.0 / (1.0 + 4.0 * dx * dx * da_sq)) * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
-        if gt_in is not None:
-            import trans_oracle as to
-            d3 = [dx, dx, dx]
-            if tu_inf > 0.0 and d_area > 0.0 and alpha >= 0.5:
-                gt_up_wall, r_up_wall = to.if_sdf_trans_upwind_octant_py(
-                    grid, gt_in, dims, idx, c, cm1, cp1,
-                    [gt_m1[ax][idx] for ax in range(3)], [gt_p1[ax][idx] for ax in range(3)],
-                    u_ref, n_hat, d3, d3,
-                )
-            else:
-                gt_up_wall, r_up_wall = (0.0, 0.0), 0.0
-            gt_out, gamma_sst, u_tau, nu_t_wall, t_hat = to.if_sdf_trans_step_py(
-                c, cm1, cp1, gt_in[idx], [gt_m1[ax][idx] for ax in range(3)], [gt_p1[ax][idx] for ax in range(3)],
-                gt_up_wall, r_up_wall,
-                d3, d3, d3, d3, d3, dx, dx, phi, bc, u_ref, n_hat, d_area, dx, rho_c, nu_mol, dt, tu_inf, if_sdf_spalding_from_probe_py,
-            )
-            out_gt.append(gt_out)
-        else:
-            u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
-            gamma_sst = 1.0
+        u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * dx)
         kw_st, nu_sst_raw = _sst_step_cell_py(
             k_c, w_c, y_wall, g_rows, da_sq,
             lap_k, lap_w, adv_k, adv_w, gkw,
             nu_mol, u_tau, nu_t_wall, has_wall,
-            dx, dt, nu_cap, 0.05, 4.0, gamma_eff=gamma_sst,
+            dx, dt, nu_cap, 0.05, 4.0,
         )
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st
         nu_new = nu_sst_raw * f_reb
@@ -2408,13 +2389,7 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False, gt_in=
         vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
         out_grid.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
         out_kw.append(kw_out)
-    if gt_in is not None:
-        return out_grid, out_kw, out_gt
     return out_grid, out_kw
-
-
-def oracle_if2_sdf_mom_sst_trans_predict(grid, kw_in, gt_in, dims, cfg, tu_inf):
-    return oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False, gt_in=gt_in, tu_inf=tu_inf)
 
 
 def oracle_if2_sdf_mom_sst_cav_predict(grid, kw_in, dims, cfg, cav):
@@ -3162,14 +3137,7 @@ def _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref, gt_in=None, tu_inf
             n_hat, d_area, _, _, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm, cp, phi2_m, phi2_p, dx)
             if d_area > 0.0:
                 nu_mol = mu_of(alpha) / rho_c
-                if tu_inf > 0.0 and gt_in is not None:
-                    import trans_oracle as to
-                    d3 = [dx, dx, dx]
-                    u_tau, _, t_hat = to.if_sdf_trans_wall_utau_py(
-                        c, cm, cp, d3, d3, d3, d3, d3, dx, phi, u_ref, n_hat, d_area, dx, rho_c, nu_mol, gt_in[idx], tu_inf, if_sdf_spalding_from_probe_py,
-                    )
-                else:
-                    u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+                u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
                 tau_area = rho_c * (u_tau * u_tau) * d_area
                 df_s = (t_hat[0] * tau_area, t_hat[1] * tau_area, t_hat[2] * tau_area)
                 fx_craft += df_s[0]
@@ -3196,18 +3164,6 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
 
 def oracle_if6_sdf_forces_moments(grid, dims, cfg, grid_origin, x_ref):
     wv, ke, _, _, f_vec, m_vec = _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref)
-    return ((wv, ke), (f_vec, m_vec))
-
-
-def oracle_if6_sdf_two_phase_forces_trans(grid, gt_in, dims, cfg, trans_cfg):
-    tu_inf, sh_flag = trans_cfg
-    wv, ke, px, pz, f_vec, _ = _if6_sdf_wrench_core(grid, dims, cfg, None, (0.0, 0.0, 0.0), gt_in=gt_in, tu_inf=tu_inf, shear_only=(sh_flag > 0.5))
-    return ((wv, ke), ((px, pz), (f_vec[0], f_vec[2])))
-
-
-def oracle_if6_sdf_forces_moments_trans(grid, gt_in, dims, cfg, grid_origin, x_ref, trans_cfg):
-    tu_inf, sh_flag = trans_cfg
-    wv, ke, _, _, f_vec, m_vec = _if6_sdf_wrench_core(grid, dims, cfg, grid_origin, x_ref, gt_in=gt_in, tu_inf=tu_inf, shear_only=(sh_flag > 0.5))
     return ((wv, ke), (f_vec, m_vec))
 
 

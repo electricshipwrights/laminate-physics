@@ -1428,23 +1428,7 @@ def _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers, g
             if d_area > 0.0:
                 nu_mol = mu_of(alpha) / rho_c
                 d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
-                if apg_scale > 0.0:
-                    u_tau, _, t_hat = _if_sdf_stretched_spalding_apg_probe_py(
-                        sc, scm1, scp1, phi, u_ref, n_hat, d_area, d_norm, rho_c, nu_mol, apg_scale, helpers
-                    )
-                elif tu_inf > 0.0 and gt_in is not None:
-                    import trans_oracle as to
-                    d_wall = max(math.sqrt((n_hat[0] * d_c[0]) ** 2 + (n_hat[1] * d_c[1]) ** 2 + (n_hat[2] * d_c[2]) ** 2), d_min)
-                    d_m = [scm1[ax][1][ax] for ax in range(3)]
-                    d_p = [scp1[ax][1][ax] for ax in range(3)]
-                    dist_m = [cut_face_dist(d_m[ax], d_c[ax]) for ax in range(3)]
-                    dist_p = [cut_face_dist(d_c[ax], d_p[ax]) for ax in range(3)]
-                    u_tau, _, t_hat = to.if_sdf_trans_wall_utau_py(
-                        c, [scm1[ax][0] for ax in range(3)], [scp1[ax][0] for ax in range(3)],
-                        d_m, d_p, dist_m, dist_p, d_c, d_wall, phi, u_ref, n_hat, d_area, d_norm, rho_c, nu_mol, gt_in[i], tu_inf, spalding_probe,
-                    )
-                else:
-                    u_tau, _, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
+                u_tau, _, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
                 tau_area = rho_c * (u_tau * u_tau) * d_area
                 df_s = (t_hat[0] * tau_area, t_hat[1] * tau_area, t_hat[2] * tau_area)
                 fx_tot += df_s[0]
@@ -1470,23 +1454,6 @@ def oracle_if6_sdf_stretched_two_phase_forces(sgrid, dims, cfg, helpers):
 
 def oracle_if6_sdf_stretched_forces_moments(sgrid, pos_list, dims, cfg, x_ref, helpers):
     wv, ke, _, _, f_vec, m_vec = _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers)
-    return ((wv, ke), (f_vec, m_vec))
-
-
-def oracle_if6_sdf_stretched_forces_moments_apg(sgrid, pos_list, dims, cfg, x_ref, apg_scale, helpers):
-    wv, ke, _, _, f_vec, m_vec = _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers, apg_scale=apg_scale)
-    return ((wv, ke), (f_vec, m_vec))
-
-
-def oracle_if6_sdf_stretched_two_phase_forces_trans(sgrid, gt_in, dims, cfg, trans_cfg, helpers):
-    tu_inf, sh_flag = trans_cfg
-    wv, ke, px, pz, f_vec, _ = _if6_sdf_stretched_wrench_core(sgrid, None, dims, cfg, (0.0, 0.0, 0.0), helpers, gt_in=gt_in, tu_inf=tu_inf, shear_only=(sh_flag > 0.5))
-    return ((wv, ke), ((px, pz), (f_vec[0], f_vec[2])))
-
-
-def oracle_if6_sdf_stretched_forces_moments_trans(sgrid, gt_in, pos_list, dims, cfg, x_ref, trans_cfg, helpers):
-    tu_inf, sh_flag = trans_cfg
-    wv, ke, _, _, f_vec, m_vec = _if6_sdf_stretched_wrench_core(sgrid, pos_list, dims, cfg, x_ref, helpers, gt_in=gt_in, tu_inf=tu_inf, shear_only=(sh_flag > 0.5))
     return ((wv, ke), (f_vec, m_vec))
 
 
@@ -2483,46 +2450,14 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
         d_fs = math.sqrt(d_fs2)
         d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
         d_wall = max(math.sqrt((n_hat[0] * d_c[0]) ** 2 + (n_hat[1] * d_c[1]) ** 2 + (n_hat[2] * d_c[2]) ** 2), d_min)
-        if apg_scale > 0.0:
-            u_tau, nu_tw, t_hat = _if_sdf_stretched_spalding_apg_probe_py(
-                sc, scm1, scp1, phi, u_ref, n_hat, d_area, d_norm, rho_c, nu_mol, apg_scale, helpers
-            )
-            gamma_sst = 1.0
-        elif gt_in is not None:
-            import trans_oracle as to
-            d_m = [scm1[ax][1][ax] for ax in range(3)]
-            d_p = [scp1[ax][1][ax] for ax in range(3)]
-            dist_m = [cut_face_dist(d_m[ax], d_c[ax]) for ax in range(3)]
-            dist_p = [cut_face_dist(d_c[ax], d_p[ax]) for ax in range(3)]
-            if tu_inf > 0.0 and d_area > 0.0 and alpha >= 0.5:
-                gt_up_wall, r_up_wall = to.if_sdf_trans_upwind_octant_py(
-                    sgrid, gt_in, dims, idx, c,
-                    [scm1[ax][0] for ax in range(3)], [scp1[ax][0] for ax in range(3)],
-                    [gt_m1[ax][idx] for ax in range(3)], [gt_p1[ax][idx] for ax in range(3)],
-                    u_ref, n_hat, dist_m, dist_p,
-                )
-            else:
-                gt_up_wall, r_up_wall = (0.0, 0.0), 0.0
-            gt_out, gamma_sst, u_tau, nu_tw, t_hat = to.if_sdf_trans_step_py(
-                c, [scm1[ax][0] for ax in range(3)], [scp1[ax][0] for ax in range(3)],
-                gt_in[idx], [gt_m1[ax][idx] for ax in range(3)], [gt_p1[ax][idx] for ax in range(3)],
-                gt_up_wall, r_up_wall,
-                d_m, d_p, dist_m, dist_p, d_c, d_min, d_wall, phi, bc, u_ref, n_hat, d_area, d_norm, rho_c, nu_mol, dt, tu_inf, spalding_probe,
-            )
-            out_gt.append(gt_out)
-        else:
-            u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
-            gamma_sst = 1.0
+        u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * d_wall)
-        _, has_nb_sp = u_ref
-        y_ref_sst = max((phi + d_norm) if has_nb_sp else max(phi, 1.0e-4 * d_norm), 1.0e-6)
-        u_tau_sst = max(u_tau, nu_tw / (0.41 * y_ref_sst)) if apg_scale > 0.0 else u_tau
         kw_st, nu_raw = _sst_step_cell_py(
             k_c, w_c, y_wall, g_rows, grad_a_sq,
             lap_k, lap_w, adv_k, adv_w, gkw,
-            nu_mol, u_tau_sst, nu_tw, has_wall,
-            d_fs, dt, nu_cap, 0.05, 4.0, gamma_eff=gamma_sst,
+            nu_mol, u_tau, nu_tw, has_wall,
+            d_fs, dt, nu_cap, 0.05, 4.0,
         )
         f_reb = helpers["cav_reboud_factor_py"](alpha, 1000.0, 1.2) if use_cav else 1.0
         nu_new = nu_raw * f_reb
@@ -2557,23 +2492,6 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
 
 def oracle_if2_sdf_stretched_mom_sst_predict(sgrid, kw_in, dims, cfg, helpers):
     return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, use_cav=False)
-
-
-def oracle_if2_sdf_stretched_mom_sst_cav_predict(sgrid, kw_in, dims, cfg, cav, helpers):
-    use_cav = (cav[2] > 0.0) or (cav[3] > 0.0)
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, use_cav=use_cav)
-
-
-def oracle_if2_sdf_stretched_mom_sst_trans_predict(sgrid, kw_in, gt_in, dims, cfg, tu_inf, helpers):
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, gt_in=gt_in, tu_inf=tu_inf)
-
-
-def oracle_if2_sdf_stretched_mom_sst_apg_predict(sgrid, kw_in, dims, cfg, apg_scale, helpers):
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True, apg_scale=apg_scale)
-
-
-def oracle_if2_sdf_stretched_mom_sst_visc(sgrid, kw_in, dims, cfg, helpers):
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=False)
 
 
 def _if_plic_apply_bc(sgrid, a_raw, v_raw=None, v_zm=None):

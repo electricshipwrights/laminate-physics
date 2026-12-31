@@ -732,7 +732,7 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
         model_res = {}
         for mtag, pdir_m, has_aux, f_bin, f_dir in [
             ("SST", skp_sst_d, True, sk6h_bin_d, sk6h_d),
-            ("SA", skp_sa_d, False, sk6_bin_d, sk6_d),
+            ("SA", skp_sa_d, True, sk6_bin_d, sk6_d),
         ]:
             ip_m, op_m = os.path.join(pdir_m, "in.bin"), os.path.join(pdir_m, "out.bin")
             aux_m = os.path.join(pdir_m, "aux.bin")
