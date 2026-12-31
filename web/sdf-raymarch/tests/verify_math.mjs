@@ -2,7 +2,9 @@
 // SE(3) quaternion / rotation conventions, and time-stepped 6DOF free-surface trace interpolation.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -142,4 +144,112 @@ const { localMin, localMax } = computeLocalBrickBounds(demoBrick.meta, 0.0);
 const { bmin, bmax } = computeWorldBrickBounds(localMin, localMax, sMid.cg, sMid.pivot, sMid.quat);
 assert.ok(bmax[0] > bmin[0] && bmax[1] > bmin[1] && bmax[2] > bmin[2]);
 console.log('PASS 6DOF trace generation, SLERP/wave interpolation, & wave edge taper');
+
+// 5. Catamaran demihullOffset > 0 folding & symmetry
+const catBrick = createDemoHullBrick('catamaran');
+const demiOff = 0.55;
+const phiPortHull = sampleBrickPhi(catBrick, [0.0, -demiOff, -0.04], demiOff);
+const phiStbdHull = sampleBrickPhi(catBrick, [0.0, +demiOff, -0.04], demiOff);
+const phiTunnel = sampleBrickPhi(catBrick, [0.0, 0.0, -0.04], demiOff);
+assert.ok(phiPortHull < -0.02, `Expected port demihull interior < -0.02, got ${phiPortHull}`);
+assert.ok(Math.abs(phiPortHull - phiStbdHull) < 1e-12, `Catamaran demihull symmetry mismatch: ${phiPortHull} vs ${phiStbdHull}`);
+assert.ok(phiTunnel > 0.25, `Expected catamaran tunnel centerline exterior > 0.25, got ${phiTunnel}`);
+console.log(`PASS catamaran demihullOffset=${demiOff} fold (hull=${phiPortHull.toFixed(4)}, tunnel=${phiTunnel.toFixed(4)})`);
+
+// 6. Half-domain symY = true wave symmetry across y = originY
+{
+  const nx = 17, ny = 9;
+  const eta = new Float32Array(nx * ny);
+  for (let ix = 0; ix < nx; ix++) {
+    for (let iy = 0; iy < ny; iy++) {
+      eta[ix * ny + iy] = 0.08 * Math.cos(0.4 * ix) * Math.exp(-0.15 * iy);
+    }
+  }
+  const symWave = { nx, ny, origin: [-2.0, 0.0], spacing: [0.25, 0.25], symY: true, eta };
+  const ePos = sampleWaveEtaCpu(symWave, 0.1, +0.35);
+  const eNeg = sampleWaveEtaCpu(symWave, 0.1, -0.35);
+  const eCtr = sampleWaveEtaCpu(symWave, 0.1, 0.0);
+  assert.ok(Math.abs(ePos - eNeg) < 1e-12, `symY wave mirror mismatch: ${ePos} vs ${eNeg}`);
+  assert.ok(Math.abs(eCtr) > 0.001, `symY centerline eta unexpectedly zero: ${eCtr}`);
+}
+console.log('PASS symY=true wave symmetry across y = originY');
+
+// 7. packLinearToAtlas2D non-POT maxTexSize boundary guard
+for (const [len, maxTex] of [[5000, 3000], [10000, 3000], [500, 100], [64, 64]]) {
+  const arr = new Float32Array(len);
+  for (let i = 0; i < len; i++) arr[i] = i * 0.25;
+  const p = packLinearToAtlas2D(arr, maxTex);
+  assert.ok(p.width <= maxTex, `pack width ${p.width} exceeded non-POT maxTex=${maxTex}`);
+  assert.equal((p.width & (p.width - 1)), 0, `pack width ${p.width} must be power of two`);
+  assert.ok(p.width * p.height >= len, `pack ${p.width}x${p.height} too small for ${len}`);
+  for (const idx of [0, 1, Math.floor(len / 2), len - 1]) {
+    const tx = idx & p.mask;
+    const ty = idx >> p.shift;
+    assert.equal(p.data[ty * p.width + tx], arr[idx], `non-POT atlas lookup mismatch at ${idx}`);
+  }
+}
+console.log('PASS packLinearToAtlas2D non-POT maxTexSize boundary checks');
+
+// 8. pack_trace.py: preserves pivot & demihull_offset, rejects mixed missing wave_json
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lamx_pack_trace_test_'));
+  try {
+    const packScript = path.join(repoRoot, 'web/sdf-raymarch/tools/pack_trace.py');
+    const makeWave = (stem, val) => {
+      const binName = `${stem}.wave.bin`;
+      const f32 = new Float32Array(4 * 3).fill(val);
+      fs.writeFileSync(path.join(tmpDir, binName), Buffer.from(f32.buffer));
+      fs.writeFileSync(path.join(tmpDir, `${stem}.wave.json`), JSON.stringify({
+        nx: 4, ny: 3, origin: [-1.0, 0.0], spacing: [0.5, 0.5], sym_y: true,
+        min_eta: val, max_eta: val, max_abs_eta: Math.abs(val), eta_file: binName,
+      }));
+    };
+    makeWave('step_00001', 0.05);
+    makeWave('step_00002', -0.04);
+
+    fs.writeFileSync(path.join(tmpDir, 'sequence.json'), JSON.stringify({
+      version: 1,
+      frames: [
+        {
+          step: 1, t_s: 0.0, cg: [0.1, 0.0, 0.02], pivot: [0.05, 0.0, -0.03],
+          quat: [1, 0, 0, 0], demihull_offset: 0.45, wave_json: 'step_00001.wave.json',
+        },
+        {
+          step: 2, t_s: 0.1, cg: [0.2, 0.0, -0.01], pivot: [0.05, 0.0, -0.03],
+          quat: [1, 0, 0, 0], demihull_offset: 0.45, wave_json: 'step_00002.wave.json',
+        },
+      ],
+    }));
+    const outPrefix = path.join(tmpDir, 'packed');
+    execFileSync('python3', [packScript, tmpDir, '-o', outPrefix], { stdio: 'pipe' });
+    const packed = JSON.parse(fs.readFileSync(`${outPrefix}.6dof.json`, 'utf8'));
+    assert.deepEqual(packed.frames[0].pivot, [0.05, 0.0, -0.03]);
+    assert.equal(packed.frames[0].demihull_offset, 0.45);
+    assert.deepEqual(packed.pivot, [0.05, 0.0, -0.03]);
+    assert.equal(packed.demihullOffset, 0.45);
+    assert.equal(packed.waveGrid.nx, 4);
+    assert.equal(packed.waveGrid.ny, 3);
+    assert.equal(packed.waveGrid.symY, true);
+    assert.equal(fs.statSync(`${outPrefix}.waves.bin`).size, 2 * 4 * 3 * 4);
+
+    // Mixed present/missing wave_json must fail loudly rather than silently shifting frames
+    fs.writeFileSync(path.join(tmpDir, 'sequence.json'), JSON.stringify({
+      version: 1,
+      frames: [
+        { step: 1, t_s: 0.0, cg: [0, 0, 0], wave_json: 'step_00001.wave.json' },
+        { step: 2, t_s: 0.1, cg: [0, 0, 0] },
+      ],
+    }));
+    let threw = false;
+    try {
+      execFileSync('python3', [packScript, tmpDir, '-o', path.join(tmpDir, 'bad')], { stdio: 'pipe' });
+    } catch {
+      threw = true;
+    }
+    assert.ok(threw, 'pack_trace.py must reject mixed missing/present wave_json frames');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+console.log('PASS pack_trace.py 6DOF pivot/demihull_offset preservation & mixed wave_json rejection');
 console.log('ALL TESTS PASSED');

@@ -1150,7 +1150,8 @@ vec3 sampleWaveNormalC1(float x, float y) {
     float rowVal = 0.0;
     float rowDy = 0.0;
     for (int db = 0; db < 3; db++) {
-      int sy = clamp(iy + db - 1, 0, ny - 1);
+      int rawSy = iy + db - 1;
+      int sy = (uWaveSymY != 0 && rawSy < 0) ? min(-rawSy, ny - 1) : clamp(rawSy, 0, ny - 1);
       float v = fetchWaveSample(sx, sy);
       rowVal += wy[db] * v;
       rowDy += dwy[db] * v;

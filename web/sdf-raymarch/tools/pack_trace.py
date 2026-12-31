@@ -52,9 +52,12 @@ def pack_sequence(snaps_dir: str, out_base: str, brick_ref: str | None, name: st
     global_max_abs = 0.0
     packed_chunks: list[bytes] = []
     out_frames: list[dict] = []
+    wave_presence: list[bool] = []
 
     for idx, fr in enumerate(src_frames):
         cg = fr.get("cg", [0.0, 0.0, 0.0])
+        pivot = fr.get("pivot", [0.0, 0.0, 0.0])
+        demi = float(fr.get("demihull_offset", fr.get("demihullOffset", 0.0)))
         if "quat" in fr and len(fr["quat"]) == 4:
             quat = [float(v) for v in fr["quat"]]
         elif "rpy_rad" in fr and len(fr["rpy_rad"]) == 3:
@@ -70,20 +73,27 @@ def pack_sequence(snaps_dir: str, out_base: str, brick_ref: str | None, name: st
             "t_s": float(fr.get("t_s", idx * 0.1)),
             "z_ref": float(fr.get("z_ref", 0.0)),
             "cg": [float(cg[0]), float(cg[1]), float(cg[2])],
+            "pivot": [float(pivot[0]), float(pivot[1]), float(pivot[2])],
             "quat": quat,
+            "demihull_offset": demi,
         }
         for opt_k in ("fx_n", "fy_n", "fz_n", "mx_nm", "my_nm", "mz_nm", "max_co"):
             if fr.get(opt_k) is not None:
                 entry[opt_k] = float(fr[opt_k])
 
         wave_rel = fr.get("wave_json")
+        wave_presence.append(bool(wave_rel))
         if wave_rel:
             w_json_path = os.path.join(snaps_dir, wave_rel)
             with open(w_json_path, encoding="utf-8") as wf:
                 wmeta = json.load(wf)
             w_bin_path = os.path.join(os.path.dirname(w_json_path), wmeta["eta_file"])
-            raw = open(w_bin_path, "rb").read()
+            with open(w_bin_path, "rb") as wbf:
+                raw = wbf.read()
             nx, ny = int(wmeta["nx"]), int(wmeta["ny"])
+            origin = [float(wmeta["origin"][0]), float(wmeta["origin"][1])]
+            spacing = [float(wmeta["spacing"][0]), float(wmeta["spacing"][1])]
+            sym_y = bool(wmeta.get("sym_y", False))
             expected = nx * ny * 4
             if len(raw) != expected:
                 raise SystemExit(f"Error: {w_bin_path} has {len(raw)} bytes, expected {expected}")
@@ -91,13 +101,23 @@ def pack_sequence(snaps_dir: str, out_base: str, brick_ref: str | None, name: st
                 wave_grid_meta = {
                     "nx": nx,
                     "ny": ny,
-                    "origin": [float(wmeta["origin"][0]), float(wmeta["origin"][1])],
-                    "spacing": [float(wmeta["spacing"][0]), float(wmeta["spacing"][1])],
-                    "symY": bool(wmeta.get("sym_y", False)),
+                    "origin": origin,
+                    "spacing": spacing,
+                    "symY": sym_y,
                     "wavesBin": waves_bin_name,
                 }
-            elif (nx, ny) != (wave_grid_meta["nx"], wave_grid_meta["ny"]):
-                raise SystemExit(f"Error: inconsistent wave dims at frame {idx}: {(nx, ny)} vs {wave_grid_meta}")
+            else:
+                same_grid = (
+                    (nx, ny) == (wave_grid_meta["nx"], wave_grid_meta["ny"])
+                    and sym_y == wave_grid_meta["symY"]
+                    and all(abs(a - b) <= 1e-9 for a, b in zip(origin, wave_grid_meta["origin"]))
+                    and all(abs(a - b) <= 1e-9 for a, b in zip(spacing, wave_grid_meta["spacing"]))
+                )
+                if not same_grid:
+                    raise SystemExit(
+                        f"Error: inconsistent wave grid metadata at frame {idx}: "
+                        f"dims={(nx, ny)}, origin={origin}, spacing={spacing}, sym_y={sym_y} vs {wave_grid_meta}"
+                    )
             max_abs = float(wmeta.get("max_abs_eta", 0.0))
             if max_abs == 0.0:
                 vals = struct.unpack(f"<{nx * ny}f", raw)
@@ -107,18 +127,27 @@ def pack_sequence(snaps_dir: str, out_base: str, brick_ref: str | None, name: st
 
         out_frames.append(entry)
 
+    if any(wave_presence) and not all(wave_presence):
+        missing = [i for i, has_w in enumerate(wave_presence) if not has_w]
+        raise SystemExit(
+            f"Error: cannot pack mixed frames with missing wave_json into contiguous wavesBin "
+            f"(missing at frame indices {missing[:10]})"
+        )
+
     if wave_grid_meta is not None:
         wave_grid_meta["maxAbsEta"] = global_max_abs
         with open(waves_bin_path, "wb") as bf:
             for chunk in packed_chunks:
                 bf.write(chunk)
 
+    default_pivot = out_frames[0]["pivot"]
+    default_demi = out_frames[0]["demihull_offset"]
     bundle = {
         "format": "laminate_6dof_trace_v1",
         "name": name or os.path.basename(os.path.abspath(snaps_dir)),
         "brick": brick_ref,
-        "pivot": [0.0, 0.0, 0.0],
-        "demihullOffset": 0.0,
+        "pivot": default_pivot,
+        "demihullOffset": default_demi,
         "waveGrid": wave_grid_meta,
         "frames": out_frames,
     }

@@ -649,8 +649,8 @@ function computeGlRes(canvas) {
   };
 }
 
-function renderOneWebGLPane(raymarcher, brickName, slotKeyField, pose, waveA, waveB, waveBlend, hudEl) {
-  if (!raymarcher || !brickName) return false;
+function renderOneWebGLPane(raymarcher, brickName, slotKeyField, pose, waveInfo, hudEl) {
+  if (!raymarcher || !brickName || raymarcher.contextLost) return false;
   const cached = S.brickDataCache.get(brickName);
   const wantVer = S.state?.brick_versions?.[brickName] ?? 0;
   const wantAdjVer = S.state?.adjoint_versions?.[brickName] ?? 0;
@@ -671,9 +671,9 @@ function renderOneWebGLPane(raymarcher, brickName, slotKeyField, pose, waveA, wa
     syncSliceControlsForBrick(cached.brick);
   }
 
-  if (S.water && waveA) {
-    raymarcher.setWavePair(waveA, waveB, waveBlend, S.state?.wave_max_amp_ref || 0);
-  } else {
+  if (S.water && waveInfo.waveA) {
+    raymarcher.setWavePair(waveInfo.waveA, waveInfo.waveB, waveInfo.blend, S.state?.wave_max_amp_ref || 0);
+  } else if (!S.water || !waveInfo.pending) {
     raymarcher.clearWave();
   }
 
@@ -720,7 +720,7 @@ function renderOneWebGLPane(raymarcher, brickName, slotKeyField, pose, waveA, wa
 
 function resolveActiveWavesForGl(pose) {
   if (!S.water || S.standaloneWave === 'none') {
-    return { waveA: null, waveB: null, blend: 0 };
+    return { waveA: null, waveB: null, blend: 0, pending: false };
   }
   if (S.standaloneWave) {
     const key = waveKeyForStandalone(S.standaloneWave);
@@ -728,14 +728,17 @@ function resolveActiveWavesForGl(pose) {
     if (!wf && key) {
       fetchRawWave(key, `/raw/wave?source=${encodeURIComponent(S.standaloneWave)}`)
         .then(() => requestGlRender(false)).catch(() => {});
+      return { waveA: null, waveB: null, blend: 0, pending: true };
     }
-    return { waveA: wf, waveB: null, blend: 0 };
+    return { waveA: wf, waveB: null, blend: 0, pending: false };
   }
   if (hasFrames() && pose.idxA >= 0) {
     const keyA = waveKeyForFrame(pose.idxA);
     const wfA = getWaveLru(keyA);
     if (!wfA && keyA) {
       fetchRawWave(keyA, `/raw/wave?frame=${pose.idxA}`).then(() => requestGlRender(false)).catch(() => {});
+      prefetchRawWavesAhead();
+      return { waveA: null, waveB: null, blend: 0, pending: true };
     }
     let wfB = null;
     if (pose.alpha > 1e-5 && pose.idxB !== pose.idxA) {
@@ -746,7 +749,7 @@ function resolveActiveWavesForGl(pose) {
       }
     }
     prefetchRawWavesAhead();
-    return { waveA: wfA, waveB: wfB, blend: wfB ? pose.alpha : 0 };
+    return { waveA: wfA, waveB: wfB, blend: wfB ? pose.alpha : 0, pending: false };
   }
   const firstStandalone = S.state?.standalone_waves?.[0];
   if (firstStandalone) {
@@ -755,21 +758,22 @@ function resolveActiveWavesForGl(pose) {
     if (!wf && key) {
       fetchRawWave(key, `/raw/wave?source=${encodeURIComponent(firstStandalone)}`)
         .then(() => requestGlRender(false)).catch(() => {});
+      return { waveA: null, waveB: null, blend: 0, pending: true };
     }
-    return { waveA: wf, waveB: null, blend: 0 };
+    return { waveA: wf, waveB: null, blend: 0, pending: false };
   }
-  return { waveA: null, waveB: null, blend: 0 };
+  return { waveA: null, waveB: null, blend: 0, pending: false };
 }
 
 function renderActiveGlViews() {
   if (!GL_CAP.ok) return;
   const pose = interpolatedPoseAtFramePos();
-  const { waveA, waveB, blend } = resolveActiveWavesForGl(pose);
+  const waveInfo = resolveActiveWavesForGl(pose);
   if ((S.tab === 'sdf' || S.tab === 'split') && S.glPrimary) {
-    renderOneWebGLPane(S.glPrimary, S.brickName, 'glPrimaryBrickKey', pose, waveA, waveB, blend, $('sdfHud'));
+    renderOneWebGLPane(S.glPrimary, S.brickName, 'glPrimaryBrickKey', pose, waveInfo, $('sdfHud'));
   } else if (S.tab === 'compare' && S.glLeft && S.glRight) {
-    const okL = renderOneWebGLPane(S.glLeft, S.compareLeft, 'glLeftBrickKey', pose, waveA, waveB, blend, null);
-    const okR = renderOneWebGLPane(S.glRight, S.compareRight, 'glRightBrickKey', pose, waveA, waveB, blend, null);
+    const okL = renderOneWebGLPane(S.glLeft, S.compareLeft, 'glLeftBrickKey', pose, waveInfo, null);
+    const okR = renderOneWebGLPane(S.glRight, S.compareRight, 'glRightBrickKey', pose, waveInfo, null);
     const hud = $('cmpHud');
     if (hud && okL && okR) {
       hud.textContent = `WebGL2 Synced · ${S.mode} · az ${S.az.toFixed(0)}° el ${S.el.toFixed(0)}° d ${S.dist.toFixed(2)}`;
@@ -855,15 +859,17 @@ function updateHeaderAndTimeline() {
   const tl = $('timeline');
   if (st.frames.length > 0) {
     tl.classList.remove('hidden');
+    const n = st.frames.length;
     const sl = $('frameSlider');
-    sl.max = String(Math.max(0, st.frames.length - 1));
+    sl.max = String(Math.max(0, n - 1));
     if (S.followLatest) {
-      S.frameIdx = st.frames.length - 1;
+      S.frameIdx = n - 1;
       S.framePos = S.frameIdx;
     }
-    S.frameIdx = Math.max(0, Math.min(st.frames.length - 1, S.frameIdx));
-    S.framePos = Math.max(0, Math.min(st.frames.length - 1, S.framePos));
-    sl.value = String(S.framePos);
+    S.frameIdx = Math.max(0, Math.min(n - 1, S.frameIdx));
+    const maxPos = (S.playing && !S.interpolate) ? Math.max(0, n - 1e-6) : Math.max(0, n - 1);
+    S.framePos = Math.max(0, Math.min(maxPos, S.framePos));
+    sl.value = String(Math.min(Math.max(0, n - 1), S.framePos));
     const f = st.frames[S.frameIdx];
     const pose = interpolatedPoseAtFramePos();
     const [rDeg, pDeg, yDeg] = pose.rpyDeg;
@@ -1139,13 +1145,39 @@ function renderSdfControls(isCompare = false) {
     </div>` : ''}`;
 }
 
+function refreshSdfSidebarOnly() {
+  if (S.tab === 'sdf') {
+    sb.innerHTML = renderSdfControls(false);
+    bindSdfControls(false);
+  } else if (S.tab === 'compare') {
+    sb.innerHTML = renderSdfControls(true);
+    if ($('cmpLeftTag')) $('cmpLeftTag').textContent = S.compareLeft;
+    if ($('cmpRightTag')) $('cmpRightTag').textContent = S.compareRight;
+    bindSdfControls(true);
+  } else if (S.tab === 'split') {
+    sb.innerHTML = renderSdfControls(false) + renderSliceControls();
+    bindSdfControls(false);
+    bindSliceControls();
+  }
+}
+
+function createGlRaymarcher(canvas, hudId) {
+  const rm = new WebGLSdfRaymarcher(canvas);
+  canvas.addEventListener('webglcontextlost', () => {
+    S.glReady = false;
+    const hud = hudId ? $(hudId) : null;
+    if (hud) hud.textContent = 'WebGL2 context lost — switch tabs or reload to restore';
+  });
+  return rm;
+}
+
 function bindSdfControls(isCompare = false) {
   const trigger = () => requestGlRender(false);
 
   const b = $('ctlBrick'); if (b) b.onchange = () => { S.brickName = b.value; trigger(); };
   const cl = $('ctlCmpLeft'); if (cl) cl.onchange = () => { S.compareLeft = cl.value; $('cmpLeftTag').textContent = S.compareLeft; trigger(); };
   const cr = $('ctlCmpRight'); if (cr) cr.onchange = () => { S.compareRight = cr.value; $('cmpRightTag').textContent = S.compareRight; trigger(); };
-  const m = $('ctlMode'); if (m) m.onchange = () => { S.mode = m.value; rebuildView(); };
+  const m = $('ctlMode'); if (m) m.onchange = () => { S.mode = m.value; refreshSdfSidebarOnly(); trigger(); };
   const q = $('ctlQuality'); if (q) q.onchange = () => { S.quality = q.value; trigger(); };
   const adj = $('ctlAdj'); if (adj) adj.oninput = () => {
     S.adjScale = parseFloat(adj.value); $('lblAdj').textContent = `${S.adjScale.toFixed(1)}×`;
@@ -1190,12 +1222,12 @@ function bindSdfControls(isCompare = false) {
   });
   const dl = $('dlSdf');
   if (dl) dl.onclick = () => {
-    if (!S.glPrimary) return;
+    if (!S.glPrimary || !S.glPrimary.brick || S.glPrimary.contextLost) return;
     const pose = interpolatedPoseAtFramePos();
     const cached = S.brickDataCache.get(S.brickName);
-    const { waveA, waveB, blend } = resolveActiveWavesForGl(pose);
-    if (S.water && waveA) S.glPrimary.setWavePair(waveA, waveB, blend, S.state?.wave_max_amp_ref || 0);
-    else S.glPrimary.clearWave();
+    const waveInfo = resolveActiveWavesForGl(pose);
+    if (S.water && waveInfo.waveA) S.glPrimary.setWavePair(waveInfo.waveA, waveInfo.waveB, waveInfo.blend, S.state?.wave_max_amp_ref || 0);
+    else if (!S.water || !waveInfo.pending) S.glPrimary.clearWave();
     const sliceNormal = S.slicePlaneAxis === 'x' ? [1, 0, 0] : S.slicePlaneAxis === 'z' ? [0, 0, 1] : [0, 1, 0];
     const adjScaleEff = S.mode === 'adjoint' ? Math.max(1e-12, (cached?.adjRefMag || 1.0) / Math.max(S.adjScale, 1e-3)) : 1.0;
     const url = S.glPrimary.capturePngDataUrl({
@@ -1511,7 +1543,7 @@ function rebuildView() {
       return;
     }
     vp.innerHTML = `<div class="stage orbit" id="sdfStage"><canvas class="gl-view" id="sdfCanvas"></canvas><div class="hud mono" id="sdfHud">Loading Format-v2 SDF brick…</div></div>`;
-    S.glPrimary = new WebGLSdfRaymarcher($('sdfCanvas'));
+    S.glPrimary = createGlRaymarcher($('sdfCanvas'), 'sdfHud');
     sb.innerHTML = renderSdfControls(false);
     attachOrbitHandlers($('sdfStage'), false);
     bindSdfControls(false);
@@ -1528,8 +1560,8 @@ function rebuildView() {
         <div class="pane orbit" id="cmpRightStage"><canvas class="gl-view" id="cmpRightCanvas"></canvas><div class="pane-tag mono" id="cmpRightTag">${esc(S.compareRight)}</div></div>
         <div class="hud mono" id="cmpHud">Loading comparison hulls…</div>
       </div>`;
-    S.glLeft = new WebGLSdfRaymarcher($('cmpLeftCanvas'));
-    S.glRight = new WebGLSdfRaymarcher($('cmpRightCanvas'));
+    S.glLeft = createGlRaymarcher($('cmpLeftCanvas'), 'cmpHud');
+    S.glRight = createGlRaymarcher($('cmpRightCanvas'), 'cmpHud');
     sb.innerHTML = renderSdfControls(true);
     attachOrbitHandlers($('cmpLeftStage'), true);
     attachOrbitHandlers($('cmpRightStage'), true);
@@ -1549,7 +1581,7 @@ function rebuildView() {
         <div class="pane orbit" id="sdfStage">${topInner}<div class="hud mono" id="sdfHud">Loading 3D SDF…</div></div>
         <div class="pane slice-pane"><img id="sliceImg" alt="2D Slice"><div class="hud mono" id="sliceHud">Loading slice…</div></div>
       </div>`;
-    if (GL_CAP.ok) S.glPrimary = new WebGLSdfRaymarcher($('sdfCanvas'));
+    if (GL_CAP.ok) S.glPrimary = createGlRaymarcher($('sdfCanvas'), 'sdfHud');
     sb.innerHTML = renderSdfControls(false) + renderSliceControls();
     attachOrbitHandlers($('sdfStage'), false);
     bindSdfControls(false);
@@ -1637,11 +1669,20 @@ function onStateUpdate(nextState) {
   }
   S.tableCache = {};
   S.state = nextState;
+  if (S.mode === 'adjoint' && !nextState.has_adjoint) {
+    S.mode = 'shaded';
+  }
   if (first || !prevTabValid || hadNoneBefore) {
     S.tab = pickDefaultTab();
     rebuildView();
   } else if (sidebarSignature(nextState) !== prevSig) {
-    rebuildView();
+    if (S.tab === 'sdf' || S.tab === 'compare' || S.tab === 'split') {
+      syncBrickDefaults();
+      refreshSdfSidebarOnly();
+      refreshActiveFrame();
+    } else {
+      rebuildView();
+    }
   } else if (S.tab === 'plots') {
     updateHeaderAndTimeline();
     renderPlotView();
@@ -1659,14 +1700,23 @@ function rafTick(now) {
 
   if (S.playing && hasFrames() && S.state.frames.length > 1) {
     const n = S.state.frames.length;
-    S.framePos = (S.framePos + dtSec * S.playFps) % n;
-    const nextIdx = Math.floor(S.framePos) % n;
+    let nextIdx;
+    if (S.interpolate) {
+      const span = Math.max(1, n - 1);
+      S.framePos = (S.framePos + dtSec * S.playFps) % span;
+      nextIdx = Math.min(n - 1, Math.floor(S.framePos));
+    } else {
+      S.framePos = (S.framePos + dtSec * S.playFps) % n;
+      nextIdx = Math.floor(S.framePos) % n;
+    }
     const idxChanged = nextIdx !== S.frameIdx;
     S.frameIdx = nextIdx;
     if (GL_CAP.ok && (S.tab === 'sdf' || S.tab === 'compare' || S.tab === 'split')) {
-      S.glNeedsRender = true;
-      updateHeaderAndTimeline();
-      if (S.tab === 'split' && idxChanged) requestSlice();
+      if (S.interpolate || idxChanged) {
+        S.glNeedsRender = true;
+        updateHeaderAndTimeline();
+        if (S.tab === 'split' && idxChanged) requestSlice();
+      }
     } else if (idxChanged && nextIdx !== lastServerFrameStep) {
       lastServerFrameStep = nextIdx;
       refreshActiveFrame();

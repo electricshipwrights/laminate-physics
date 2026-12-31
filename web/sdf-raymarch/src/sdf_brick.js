@@ -300,13 +300,14 @@ export function computeWorldBrickBounds(localMin, localMax, cg, pivot, quat) {
 export function packLinearToAtlas2D(typedArray, maxTexSize = 4096) {
   const len = Math.max(1, typedArray.length);
   const maxW = Math.min(4096, Math.max(64, maxTexSize));
-  // Pick smallest power-of-two width >= 64 that keeps height <= maxTexSize
+  // Pick smallest power-of-two width <= maxW that keeps height <= maxTexSize
   let shift = 6;
-  while ((1 << shift) < maxW && Math.ceil(len / (1 << shift)) > maxW) {
+  while ((1 << (shift + 1)) <= maxW && Math.ceil(len / (1 << shift)) > maxTexSize) {
     shift++;
   }
-  // Prefer reasonably square/wide rows (up to 2048 or 4096) for cache locality
-  while ((1 << shift) < Math.min(2048, maxW) && (1 << shift) < len) {
+  // Prefer reasonably wide rows (up to min(2048, maxW)) for cache locality without exceeding maxW
+  const targetW = Math.min(2048, maxW);
+  while ((1 << (shift + 1)) <= targetW && (1 << shift) < len) {
     shift++;
   }
   const width = 1 << shift;

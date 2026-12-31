@@ -541,6 +541,7 @@ impl SharedServer {
             &self.backend_name,
             &self.device_name,
             prev_gen + 1,
+            &self.engine,
         );
         let changed = {
             let cur = self.workspace.read().unwrap_or_else(|e| e.into_inner());
@@ -1285,7 +1286,8 @@ fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<Serv
 
     let backend_name = "webgl2".to_string();
     let device_name = "browser".to_string();
-    let initial = scan_workspace(&opts, &backend_name, &device_name, 1);
+    let engine = Mutex::new(AssetCache::new());
+    let initial = scan_workspace(&opts, &backend_name, &device_name, 1, &engine);
 
     let shared = Arc::new(SharedServer {
         opts: opts.clone(),
@@ -1293,7 +1295,7 @@ fn start_server_internal(mut opts: ServeOptions, live_mode: bool) -> Result<Serv
         device_name,
         workspace: RwLock::new(initial),
         live: RwLock::new(LiveOverlay::default()),
-        engine: Mutex::new(AssetCache::new()),
+        engine,
         gen_notify: (Mutex::new(1u64), Condvar::new()),
         active_conns: AtomicUsize::new(0),
         active_sse: AtomicUsize::new(0),
@@ -1484,18 +1486,58 @@ fn register_brick(
     order.push(name);
 }
 
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
 fn is_format_v2_brick_json(path: &Path) -> bool {
     let base = SdfBrickArtifact::resolve_base_path(path);
     let s = base.to_string_lossy();
-    Path::new(&format!("{s}.blocks.bin")).is_file()
-        && Path::new(&format!("{s}.pool.bin")).is_file()
-        && Path::new(&format!("{s}.coarse.bin")).is_file()
+    is_regular_file(Path::new(&format!("{s}.blocks.bin")))
+        && is_regular_file(Path::new(&format!("{s}.pool.bin")))
+        && is_regular_file(Path::new(&format!("{s}.coarse.bin")))
+}
+
+fn is_discovered_brick_json(path: &Path, name: &str) -> bool {
+    name.ends_with(".sdf.json")
+        || (name.ends_with(".json")
+            && !name.ends_with(".field.json")
+            && !name.ends_with(".wave.json")
+            && !name.ends_with(".table.json")
+            && !name.ends_with(".adjoint.json")
+            && name != "sequence.json"
+            && is_format_v2_brick_json(path))
 }
 
 fn stamp_version(path: &Path) -> u64 {
     file_stamp(path)
         .map(|st| ((st.modified_ns % 1_000_000_000_000) as u64) ^ st.len.rotate_left(17))
         .unwrap_or(0)
+}
+
+fn brick_stamp_version(json_path: &Path) -> u64 {
+    let base = SdfBrickArtifact::resolve_base_path(json_path);
+    let s = base.to_string_lossy();
+    let v0 = stamp_version(json_path);
+    let v1 = stamp_version(Path::new(&format!("{s}.blocks.bin")));
+    let v2 = stamp_version(Path::new(&format!("{s}.pool.bin")));
+    let v3 = stamp_version(Path::new(&format!("{s}.coarse.bin")));
+    v0 ^ v1.rotate_left(7) ^ v2.rotate_left(19) ^ v3.rotate_left(31)
+}
+
+fn disk_brick_pool_len(json_path: &Path) -> Option<usize> {
+    let base = SdfBrickArtifact::resolve_base_path(json_path);
+    let pool_path = PathBuf::from(format!("{}.pool.bin", base.to_string_lossy()));
+    let meta = fs::symlink_metadata(&pool_path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let len = meta.len();
+    if len % 4 == 0 {
+        usize::try_from(len / 4).ok()
+    } else {
+        None
+    }
 }
 
 fn i32_slice_to_le_bytes(vals: &[i32]) -> Vec<u8> {
@@ -1519,6 +1561,7 @@ fn scan_workspace(
     backend_name: &str,
     device_name: &str,
     generation: u64,
+    engine: &Mutex<AssetCache>,
 ) -> DiscoveredWorkspace {
     let root = &opts.path;
     let title = opts.title.clone().unwrap_or_else(|| {
@@ -1625,15 +1668,7 @@ fn scan_workspace(
                 if name.starts_with('.') {
                     continue;
                 }
-                if name.ends_with(".sdf.json")
-                    || (name.ends_with(".json")
-                        && !name.ends_with(".field.json")
-                        && !name.ends_with(".wave.json")
-                        && !name.ends_with(".table.json")
-                        && !name.ends_with(".adjoint.json")
-                        && name != "sequence.json"
-                        && is_format_v2_brick_json(&p))
-                {
+                if is_discovered_brick_json(&p, &name) {
                     dir_bricks.push(p);
                 } else if name.ends_with(".adjoint.json") && adjoint_path.is_none() {
                     adjoint_path = Some(p);
@@ -1667,10 +1702,10 @@ fn scan_workspace(
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+                    is_regular_file(p)
                         && p.file_name()
                             .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.ends_with(".sdf.json"))
+                            .is_some_and(|n| !n.starts_with('.') && is_discovered_brick_json(p, n))
                 })
                 .collect();
             parent_bricks.sort();
@@ -1698,6 +1733,11 @@ fn scan_workspace(
     for name in &brick_order {
         if let Some(p) = bricks.get(name) {
             push_stamp(&mut fp, &format!("B({name})"), p);
+            let base = SdfBrickArtifact::resolve_base_path(p);
+            let s = base.to_string_lossy();
+            push_stamp(&mut fp, &format!("BB({name})"), Path::new(&format!("{s}.blocks.bin")));
+            push_stamp(&mut fp, &format!("BP({name})"), Path::new(&format!("{s}.pool.bin")));
+            push_stamp(&mut fp, &format!("BC({name})"), Path::new(&format!("{s}.coarse.bin")));
         }
     }
     if let Some(ref a) = adjoint_path {
@@ -1823,11 +1863,34 @@ fn scan_workspace(
     let (pose_history, telemetry_history) = build_telemetry_and_pose(&frame_dtos);
     let brick_versions: BTreeMap<String, u64> = bricks
         .iter()
-        .map(|(k, p)| (k.clone(), stamp_version(p)))
+        .map(|(k, p)| (k.clone(), brick_stamp_version(p)))
         .collect();
     let adj_ver = adjoint_path.as_deref().map(stamp_version).unwrap_or(0);
-    let adjoint_bricks = if adjoint_path.is_some() {
-        brick_order.clone()
+    let adj_dims: Option<(usize, usize)> = adjoint_path.as_deref().and_then(|p| {
+        let mut eng = engine.lock().ok()?;
+        let (_, bufs, _) = eng.load_disk_adjoint_cached(p).ok()?;
+        Some((bufs.0.len(), bufs.1.len()))
+    });
+    let adjoint_bricks: Vec<String> = if let Some((d_pool_len, d_coarse_len)) = adj_dims {
+        brick_order
+            .iter()
+            .filter(|name| {
+                bricks.get(*name).is_some_and(|bp| {
+                    fs::read_to_string(bp)
+                        .ok()
+                        .and_then(|txt| serde_json::from_str::<SdfBrickMeta>(&txt).ok())
+                        .is_some_and(|meta| {
+                            brick_adjoint_matches_pool(
+                                &meta,
+                                disk_brick_pool_len(bp),
+                                d_pool_len,
+                                d_coarse_len,
+                            )
+                        })
+                })
+            })
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
@@ -1848,7 +1911,7 @@ fn scan_workspace(
         brick_name: brick_order.first().cloned(),
         bricks: brick_order.clone(),
         brick_versions,
-        has_adjoint: adjoint_path.is_some(),
+        has_adjoint: !adjoint_bricks.is_empty(),
         adjoint_bricks,
         adjoint_versions,
         wave_max_amp_ref,
@@ -1982,6 +2045,25 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, ReadRequestError
 
 fn sanitize_header_value(v: &str) -> String {
     v.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn send_head_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &[(&str, String)],
+    content_len: u64,
+) {
+    let mut hdr = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nConnection: close\r\n"
+    );
+    for (k, v) in extra_headers {
+        let clean = sanitize_header_value(v);
+        hdr.push_str(&format!("{k}: {clean}\r\n"));
+    }
+    hdr.push_str("\r\n");
+    let _ = stream.write_all(hdr.as_bytes());
+    let _ = stream.flush();
 }
 
 fn send_response(
@@ -2393,12 +2475,20 @@ fn resolve_brick_source(
     Ok((name, BrickInput::Disk(bp), adj_in))
 }
 
-fn brick_adjoint_matches_meta(meta: &SdfBrickMeta, d_pool_len: usize, d_coarse_len: usize) -> bool {
+fn brick_adjoint_matches_pool(
+    meta: &SdfBrickMeta,
+    actual_pool_len: Option<usize>,
+    d_pool_len: usize,
+    d_coarse_len: usize,
+) -> bool {
     let expect_coarse = (meta.coarse.dims[0] + 2)
         .saturating_mul(meta.coarse.dims[1] + 2)
         .saturating_mul(meta.coarse.dims[2] + 2);
     if d_coarse_len != expect_coarse {
         return false;
+    }
+    if let Some(pool_len) = actual_pool_len {
+        return d_pool_len == pool_len;
     }
     let e = meta.block_size + 2;
     let expect_pool = meta
@@ -2428,9 +2518,18 @@ fn handle_raw_brick_meta(
         }
     };
 
-    let (meta, brick_version): (SdfBrickMeta, u64) = match brick_in {
-        BrickInput::Memory { version, brick } => (brick.meta.clone(), version),
+    let (meta, brick_version, actual_pool_len): (SdfBrickMeta, u64, Option<usize>) = match brick_in {
+        BrickInput::Memory { version, brick } => (brick.meta.clone(), version, Some(brick.pool.len())),
         BrickInput::Disk(path) => {
+            if !is_regular_file(&path) {
+                send_json_error(
+                    stream,
+                    "404 Not Found",
+                    "brick metadata file not found or not a regular file",
+                    head_only,
+                );
+                return;
+            }
             let txt = match fs::read_to_string(&path) {
                 Ok(t) => t,
                 Err(e) => {
@@ -2445,14 +2544,14 @@ fn handle_raw_brick_meta(
                     return;
                 }
             };
-            (m, stamp_version(&path))
+            (m, brick_stamp_version(&path), disk_brick_pool_len(&path))
         }
     };
 
     let (has_adjoint, adjoint_version, adjoint_ref_mag) = match adj_in {
         AdjointInput::None => (false, 0u64, 1.0f64),
         AdjointInput::Memory { version, buffers, ref_mag } => {
-            if brick_adjoint_matches_meta(&meta, buffers.0.len(), buffers.1.len()) {
+            if brick_adjoint_matches_pool(&meta, actual_pool_len, buffers.0.len(), buffers.1.len()) {
                 (true, version, ref_mag)
             } else {
                 (false, 0, 1.0)
@@ -2470,7 +2569,9 @@ fn handle_raw_brick_meta(
                 eng.load_disk_adjoint_cached(&p)
             };
             match loaded {
-                Ok((_, bufs, ref_mag)) if brick_adjoint_matches_meta(&meta, bufs.0.len(), bufs.1.len()) => {
+                Ok((_, bufs, ref_mag))
+                    if brick_adjoint_matches_pool(&meta, actual_pool_len, bufs.0.len(), bufs.1.len()) =>
+                {
                     (true, stamp_version(&p), ref_mag)
                 }
                 _ => (false, 0, 1.0),
@@ -2523,48 +2624,111 @@ fn handle_raw_brick_bin(
     };
 
     match part {
-        "blocks" | "pool" | "coarse" => {
-            let (bytes_res, ver) = match brick_in {
-                BrickInput::Memory { version, brick } => {
-                    let b = match part {
+        "blocks" | "pool" | "coarse" => match brick_in {
+            BrickInput::Memory { version, brick } => {
+                if head_only {
+                    let len = match part {
+                        "blocks" => (brick.slots.len() as u64) * 4,
+                        "pool" => (brick.pool.len() as u64) * 4,
+                        _ => (brick.coarse.len() as u64) * 4,
+                    };
+                    send_head_response(
+                        stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &[("X-Lamx-Brick-Version", version.to_string())],
+                        len,
+                    );
+                } else {
+                    let bytes = match part {
                         "blocks" => i32_slice_to_le_bytes(&brick.slots),
                         "pool" => f32_slice_to_le_bytes(&brick.pool),
                         _ => f32_slice_to_le_bytes(&brick.coarse),
                     };
-                    (Ok(b), version)
+                    send_response(
+                        stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &[("X-Lamx-Brick-Version", version.to_string())],
+                        &bytes,
+                        false,
+                    );
                 }
-                BrickInput::Disk(json_path) => {
-                    let ver = stamp_version(&json_path);
-                    let base = SdfBrickArtifact::resolve_base_path(&json_path);
-                    let bin_path = PathBuf::from(format!("{}.{part}.bin", base.to_string_lossy()));
-                    (fs::read(&bin_path).map_err(|e| format!("read {}: {e}", bin_path.display())), ver)
-                }
-            };
-            match bytes_res {
-                Ok(bytes) => send_response(
-                    stream,
-                    "200 OK",
-                    "application/octet-stream",
-                    &[("X-Lamx-Brick-Version", ver.to_string())],
-                    &bytes,
-                    head_only,
-                ),
-                Err(e) => send_json_error(stream, "500 Internal Server Error", &e, head_only),
             }
-        }
+            BrickInput::Disk(json_path) => {
+                let ver = brick_stamp_version(&json_path);
+                let base = SdfBrickArtifact::resolve_base_path(&json_path);
+                let bin_path = PathBuf::from(format!("{}.{part}.bin", base.to_string_lossy()));
+                let Ok(meta) = fs::symlink_metadata(&bin_path) else {
+                    send_json_error(
+                        stream,
+                        "404 Not Found",
+                        &format!("brick binary `{part}` not found"),
+                        head_only,
+                    );
+                    return;
+                };
+                if !meta.file_type().is_file() {
+                    send_json_error(
+                        stream,
+                        "404 Not Found",
+                        &format!("brick binary `{part}` is not a regular file"),
+                        head_only,
+                    );
+                    return;
+                }
+                if head_only {
+                    send_head_response(
+                        stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &[("X-Lamx-Brick-Version", ver.to_string())],
+                        meta.len(),
+                    );
+                } else {
+                    match fs::read(&bin_path) {
+                        Ok(bytes) => send_response(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &[("X-Lamx-Brick-Version", ver.to_string())],
+                            &bytes,
+                            false,
+                        ),
+                        Err(e) => send_json_error(
+                            stream,
+                            "500 Internal Server Error",
+                            &format!("read {}: {e}", bin_path.display()),
+                            false,
+                        ),
+                    }
+                }
+            }
+        },
         "d_pool" | "d_coarse" => {
-            let meta: SdfBrickMeta = match &brick_in {
-                BrickInput::Memory { brick, .. } => brick.meta.clone(),
-                BrickInput::Disk(path) => match fs::read_to_string(path).and_then(|t| {
-                    serde_json::from_str::<SdfBrickMeta>(&t)
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-                }) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
+            let (meta, actual_pool_len): (SdfBrickMeta, Option<usize>) = match &brick_in {
+                BrickInput::Memory { brick, .. } => (brick.meta.clone(), Some(brick.pool.len())),
+                BrickInput::Disk(path) => {
+                    if !is_regular_file(path) {
+                        send_json_error(
+                            stream,
+                            "404 Not Found",
+                            "brick metadata file not found or not a regular file",
+                            head_only,
+                        );
                         return;
                     }
-                },
+                    match fs::read_to_string(path).and_then(|t| {
+                        serde_json::from_str::<SdfBrickMeta>(&t)
+                            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                    }) {
+                        Ok(m) => (m, disk_brick_pool_len(path)),
+                        Err(e) => {
+                            send_json_error(stream, "500 Internal Server Error", &format!("read brick meta: {e}"), head_only);
+                            return;
+                        }
+                    }
+                }
             };
             let resolved = match adj_in {
                 AdjointInput::None => Err("no adjoint sensitivity buffers available".to_string()),
@@ -2584,20 +2748,37 @@ fn handle_raw_brick_bin(
                 }
             };
             match resolved {
-                Ok((ver, bufs)) if brick_adjoint_matches_meta(&meta, bufs.0.len(), bufs.1.len()) => {
-                    let bytes = if part == "d_pool" {
-                        f32_slice_to_le_bytes(&bufs.0)
+                Ok((ver, bufs))
+                    if brick_adjoint_matches_pool(&meta, actual_pool_len, bufs.0.len(), bufs.1.len()) =>
+                {
+                    if head_only {
+                        let len = if part == "d_pool" {
+                            (bufs.0.len() as u64) * 4
+                        } else {
+                            (bufs.1.len() as u64) * 4
+                        };
+                        send_head_response(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &[("X-Lamx-Adjoint-Version", ver.to_string())],
+                            len,
+                        );
                     } else {
-                        f32_slice_to_le_bytes(&bufs.1)
-                    };
-                    send_response(
-                        stream,
-                        "200 OK",
-                        "application/octet-stream",
-                        &[("X-Lamx-Adjoint-Version", ver.to_string())],
-                        &bytes,
-                        head_only,
-                    );
+                        let bytes = if part == "d_pool" {
+                            f32_slice_to_le_bytes(&bufs.0)
+                        } else {
+                            f32_slice_to_le_bytes(&bufs.1)
+                        };
+                        send_response(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &[("X-Lamx-Adjoint-Version", ver.to_string())],
+                            &bytes,
+                            false,
+                        );
+                    }
                 }
                 Ok(_) => send_json_error(
                     stream,
@@ -2624,6 +2805,7 @@ fn handle_raw_wave(
     head_only: bool,
 ) {
     let source_name = query.get("source").filter(|s| !s.is_empty()).cloned();
+    let explicit_frame = query.get("frame").filter(|s| !s.is_empty()).is_some();
     let wave_lookup: Option<(WaveInput, u64)> = {
         let live = shared.live.read().unwrap_or_else(|e| e.into_inner());
         if live.active {
@@ -2631,6 +2813,13 @@ fn handle_raw_wave(
                 live.standalone_waves
                     .get(sname)
                     .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
+            } else if explicit_frame {
+                resolve_frame_idx(query, live.frames.len()).and_then(|idx| {
+                    live.frames[idx]
+                        .wave
+                        .as_ref()
+                        .map(|(v, w)| (WaveInput::Memory { wave: Arc::clone(w) }, *v))
+                })
             } else if let Some(idx) = resolve_frame_idx(query, live.frames.len()) {
                 live.frames[idx]
                     .wave
@@ -2647,6 +2836,9 @@ fn handle_raw_wave(
             let ws = shared.workspace.read().unwrap_or_else(|e| e.into_inner());
             let path = if let Some(ref sname) = source_name {
                 ws.standalone_waves.get(sname).cloned()
+            } else if explicit_frame {
+                resolve_frame_idx(query, ws.frames.len())
+                    .and_then(|idx| ws.frames[idx].wave_json.clone())
             } else if let Some(idx) = resolve_frame_idx(query, ws.frames.len()) {
                 ws.frames[idx].wave_json.clone()
             } else {
@@ -2667,7 +2859,6 @@ fn handle_raw_wave(
     match wave_in {
         WaveInput::Memory { wave } => {
             let (min_eta, max_eta, max_abs) = wave.min_max();
-            let bytes = f32_slice_to_le_bytes(&wave.eta);
             let hdrs = vec![
                 ("X-Lamx-Wave-Nx", wave.nx.to_string()),
                 ("X-Lamx-Wave-Ny", wave.ny.to_string()),
@@ -2681,9 +2872,29 @@ fn handle_raw_wave(
                 ("X-Lamx-Wave-Max", format!("{:.6}", max_eta)),
                 ("X-Lamx-Wave-Version", ver.to_string()),
             ];
-            send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, head_only);
+            if head_only {
+                send_head_response(
+                    stream,
+                    "200 OK",
+                    "application/octet-stream",
+                    &hdrs,
+                    (wave.eta.len() as u64) * 4,
+                );
+            } else {
+                let bytes = f32_slice_to_le_bytes(&wave.eta);
+                send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, false);
+            }
         }
         WaveInput::Disk(json_path) => {
+            if !is_regular_file(&json_path) {
+                send_json_error(
+                    stream,
+                    "404 Not Found",
+                    "wave metadata file not found or not a regular file",
+                    head_only,
+                );
+                return;
+            }
             let txt = match fs::read_to_string(&json_path) {
                 Ok(t) => t,
                 Err(e) => {
@@ -2710,13 +2921,22 @@ fn handle_raw_wave(
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join(p);
-            let bytes = match fs::read(&bin_path) {
-                Ok(b) => b,
-                Err(e) => {
-                    send_json_error(stream, "500 Internal Server Error", &format!("read wave bin: {e}"), head_only);
-                    return;
-                }
+            let Ok(bin_meta) = fs::symlink_metadata(&bin_path) else {
+                send_json_error(stream, "404 Not Found", "wave binary file not found", head_only);
+                return;
             };
+            if !bin_meta.file_type().is_file() {
+                send_json_error(
+                    stream,
+                    "404 Not Found",
+                    "wave binary file is not a regular file",
+                    head_only,
+                );
+                return;
+            }
+            let expected_bytes = (meta.nx as u64)
+                .saturating_mul(meta.ny as u64)
+                .saturating_mul(4);
             let hdrs = vec![
                 ("X-Lamx-Wave-Nx", meta.nx.to_string()),
                 ("X-Lamx-Wave-Ny", meta.ny.to_string()),
@@ -2730,7 +2950,48 @@ fn handle_raw_wave(
                 ("X-Lamx-Wave-Max", format!("{:.6}", meta.max_eta)),
                 ("X-Lamx-Wave-Version", ver.to_string()),
             ];
-            send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, head_only);
+            if head_only {
+                if bin_meta.len() != expected_bytes {
+                    send_json_error(
+                        stream,
+                        "500 Internal Server Error",
+                        &format!(
+                            "wave binary length mismatch: got {} bytes, expected {} ({}x{} f32)",
+                            bin_meta.len(),
+                            expected_bytes,
+                            meta.nx,
+                            meta.ny
+                        ),
+                        true,
+                    );
+                    return;
+                }
+                send_head_response(stream, "200 OK", "application/octet-stream", &hdrs, expected_bytes);
+            } else {
+                let bytes = match fs::read(&bin_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        send_json_error(stream, "500 Internal Server Error", &format!("read wave bin: {e}"), false);
+                        return;
+                    }
+                };
+                if bytes.len() as u64 != expected_bytes {
+                    send_json_error(
+                        stream,
+                        "500 Internal Server Error",
+                        &format!(
+                            "wave binary length mismatch: got {} bytes, expected {} ({}x{} f32)",
+                            bytes.len(),
+                            expected_bytes,
+                            meta.nx,
+                            meta.ny
+                        ),
+                        false,
+                    );
+                    return;
+                }
+                send_response(stream, "200 OK", "application/octet-stream", &hdrs, &bytes, false);
+            }
         }
     }
 }

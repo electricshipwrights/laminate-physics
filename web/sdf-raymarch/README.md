@@ -14,7 +14,7 @@ Native browser WebGL2 (GLSL ES 3.00) port of `lam_sdf_brick/sdf_raymarch.{lam,la
 Serve the repository root with any static HTTP server (so both the WebGL2 app and `validation/bricks/*.json` are reachable):
 
 ```bash
-cd /Users/avibryant/projects/laminate-physics
+cd <repo-root>
 python3 -m http.server 8787
 ```
 

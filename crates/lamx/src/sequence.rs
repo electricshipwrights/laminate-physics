@@ -102,7 +102,7 @@ pub fn euler_zyx_to_quat(roll_rad: f64, pitch_rad: f64, yaw_rad: f64) -> [f64; 4
         cr * cp * sy - sr * sp * cy,
     ];
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n > 1e-12 {
+    if n.is_finite() && n > 1e-12 {
         [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
     } else {
         [1.0, 0.0, 0.0, 0.0]
@@ -112,7 +112,7 @@ pub fn euler_zyx_to_quat(roll_rad: f64, pitch_rad: f64, yaw_rad: f64) -> [f64; 4
 /// Converts unit quaternion `[w, x, y, z]` to intrinsic ZYX Euler angles `(roll, pitch, yaw)` [rad].
 pub fn quat_to_euler_zyx_rad(q_in: [f64; 4]) -> [f64; 3] {
     let n = (q_in[0] * q_in[0] + q_in[1] * q_in[1] + q_in[2] * q_in[2] + q_in[3] * q_in[3]).sqrt();
-    let [w, x, y, z] = if n > 1e-12 {
+    let [w, x, y, z] = if n.is_finite() && n > 1e-12 {
         [q_in[0] / n, q_in[1] / n, q_in[2] / n, q_in[3] / n]
     } else {
         [1.0, 0.0, 0.0, 0.0]
@@ -290,7 +290,19 @@ fn resolve_manifest_child(dir: &Path, rel: &str) -> Result<PathBuf, String> {
             dir.display()
         ));
     }
-    Ok(dir.join(p))
+    let mut cur = dir.to_path_buf();
+    for comp in p.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            cur.push(seg);
+            if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "sequence manifest entry `{rel}` must not traverse symlinks inside {}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    Ok(cur)
 }
 
 /// Reads only the lightweight `.wave.json` metadata (`WaveFieldMeta.max_abs_eta`) without
@@ -377,7 +389,7 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
                         + q_raw[2] * q_raw[2]
                         + q_raw[3] * q_raw[3])
                         .sqrt();
-                    let q = if n > 1e-12 {
+                    let q = if n.is_finite() && n > 1e-12 {
                         [q_raw[0] / n, q_raw[1] / n, q_raw[2] / n, q_raw[3] / n]
                     } else {
                         [1.0, 0.0, 0.0, 0.0]
@@ -420,7 +432,7 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
     for entry in rd {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if !path.is_file() {
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
             continue;
         }
         let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(ToString::to_string) else {
@@ -478,9 +490,9 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
 }
 
 /// Composites one frame in `3d`, `slice`, or `split` layout from an optional `VolumeFieldArtifact`,
-/// optional `WaveFieldArtifact`, and optional 2-DOF hull pose (`cg`, `pitch_rad`).
+/// optional `WaveFieldArtifact`, and full 6-DOF hull pose (`cg`, `pivot`, `quat`, `demihull_offset`).
 #[allow(clippy::too_many_arguments)]
-pub fn render_frame_rgb(
+pub fn render_frame_rgb_6dof(
     layout: FrameLayout,
     renderer: Option<&SdfRaymarchRenderer>,
     brick: Option<&SdfBrickArtifact>,
@@ -489,12 +501,15 @@ pub fn render_frame_rgb(
     field: Option<&VolumeFieldArtifact>,
     wave: Option<&WaveFieldArtifact>,
     cg: [f64; 3],
-    pitch_rad: f64,
+    pivot: [f64; 3],
+    quat: [f64; 4],
+    demihull_offset: f64,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let (sp, cp) = (0.5 * pitch_rad).sin_cos();
     let mut sdf_opts = base_sdf_opts.clone();
     sdf_opts.cg = cg;
-    sdf_opts.quat = [cp, 0.0, sp, 0.0];
+    sdf_opts.pivot = pivot;
+    sdf_opts.quat = quat;
+    sdf_opts.demihull_offset = demihull_offset;
 
     match (layout, renderer, brick) {
         (FrameLayout::Raymarch3d, Some(r), Some(b)) => {
@@ -526,6 +541,36 @@ pub fn render_frame_rgb(
             "`{layout}` layout requires `--brick <hull.sdf>` for 3D raymarching (or use `--layout slice`)"
         )),
     }
+}
+
+/// Composites one frame in `3d`, `slice`, or `split` layout from an optional `VolumeFieldArtifact`,
+/// optional `WaveFieldArtifact`, and optional 2-DOF hull pose (`cg`, `pitch_rad`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_frame_rgb(
+    layout: FrameLayout,
+    renderer: Option<&SdfRaymarchRenderer>,
+    brick: Option<&SdfBrickArtifact>,
+    base_sdf_opts: &SdfRenderOptions,
+    slice_opts: &SliceRenderOptions,
+    field: Option<&VolumeFieldArtifact>,
+    wave: Option<&WaveFieldArtifact>,
+    cg: [f64; 3],
+    pitch_rad: f64,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (sp, cp) = (0.5 * pitch_rad).sin_cos();
+    render_frame_rgb_6dof(
+        layout,
+        renderer,
+        brick,
+        base_sdf_opts,
+        slice_opts,
+        field,
+        wave,
+        cg,
+        base_sdf_opts.pivot,
+        [cp, 0.0, sp, 0.0],
+        base_sdf_opts.demihull_offset,
+    )
 }
 
 /// Renders an entire directory of saved `.field.json` / `.wave.json` snapshots into any combination
@@ -609,7 +654,17 @@ pub fn render_snapshot_sequence(
         } else {
             None
         };
-        let (w, h, rgb) = render_frame_rgb(
+        let pivot = if f.pivot != [0.0; 3] {
+            f.pivot
+        } else {
+            eff_sdf_opts.pivot
+        };
+        let demihull_offset = if f.demihull_offset > 0.0 {
+            f.demihull_offset
+        } else {
+            eff_sdf_opts.demihull_offset
+        };
+        let (w, h, rgb) = render_frame_rgb_6dof(
             layout,
             renderer,
             brick,
@@ -618,7 +673,9 @@ pub fn render_snapshot_sequence(
             vf.as_ref(),
             wf.as_ref(),
             f.cg,
-            f.pitch_rad,
+            pivot,
+            f.quat,
+            demihull_offset,
         )?;
         writer.push_frame(w, h, rgb)?;
     }

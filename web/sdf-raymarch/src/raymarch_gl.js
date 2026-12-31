@@ -117,6 +117,12 @@ export class WebGLSdfRaymarcher {
     this.gl = gl;
     this.maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
     this.rendererInfo = this._queryRendererInfo();
+    this.contextLost = false;
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    canvas.addEventListener('webglcontextlost', this._onContextLost, false);
 
     this.program = linkProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
     this.vao = gl.createVertexArray();
@@ -281,7 +287,17 @@ export class WebGLSdfRaymarcher {
       this._waveAKey = keyA;
     }
 
-    const useB = waveB && blend > 1e-5 && waveB.nx === waveA.nx && waveB.ny === waveA.ny;
+    const useB = Boolean(
+      waveB &&
+      blend > 1e-5 &&
+      waveB.nx === waveA.nx &&
+      waveB.ny === waveA.ny &&
+      Math.abs(waveB.origin[0] - waveA.origin[0]) <= 1e-6 &&
+      Math.abs(waveB.origin[1] - waveA.origin[1]) <= 1e-6 &&
+      Math.abs(waveB.spacing[0] - waveA.spacing[0]) <= 1e-6 &&
+      Math.abs(waveB.spacing[1] - waveA.spacing[1]) <= 1e-6 &&
+      Boolean(waveB.symY) === Boolean(waveA.symY),
+    );
     if (useB) {
       const keyB = waveB.key ?? waveB.eta;
       if (this._waveBKey !== keyB) {
@@ -313,7 +329,7 @@ export class WebGLSdfRaymarcher {
    * Renders one frame to the WebGL2 canvas.
    */
   render(opts = {}) {
-    if (!this.brick) return;
+    if (!this.brick || this.contextLost) return null;
     const gl = this.gl;
     const m = this.brick.meta;
 
@@ -410,7 +426,9 @@ export class WebGLSdfRaymarcher {
     const sliceNormal = opts.sliceNormal ?? [0, 1, 0];
     const sliceOffset = opts.sliceOffset ?? center[1];
     const dxCutcell = opts.dxCutcell ?? Math.max(hRef, 0.015 * hullScale);
-    const epsSdf = m.epsSdf ?? 1.7 * hRef;
+    const baseEpsSdf = m.epsSdf ?? 1.7 * hRef;
+    // Ensure Mode 1 cut-cell smoothstep band spans at least one voxel so surface voxels never drop out
+    const epsSdf = mode === 1 ? Math.max(baseEpsSdf, 0.85 * dxCutcell) : baseEpsSdf;
     const showWater = opts.showWater ?? true;
     const showLines = opts.showLines ?? false;
     const lineSpacing = opts.lineSpacing ?? Math.max(0.2 * hullScale, 0.05);
@@ -518,15 +536,20 @@ export class WebGLSdfRaymarcher {
   }
 
   dispose() {
+    this.canvas.removeEventListener('webglcontextlost', this._onContextLost, false);
     const gl = this.gl;
-    gl.deleteTexture(this.texPool);
-    gl.deleteTexture(this.texSlots);
-    gl.deleteTexture(this.texCoarse);
-    gl.deleteTexture(this.texDPool);
-    gl.deleteTexture(this.texDCoarse);
-    gl.deleteTexture(this.texWaveA);
-    gl.deleteTexture(this.texWaveB);
-    gl.deleteVertexArray(this.vao);
-    gl.deleteProgram(this.program);
+    if (!gl.isContextLost()) {
+      gl.deleteTexture(this.texPool);
+      gl.deleteTexture(this.texSlots);
+      gl.deleteTexture(this.texCoarse);
+      gl.deleteTexture(this.texDPool);
+      gl.deleteTexture(this.texDCoarse);
+      gl.deleteTexture(this.texWaveA);
+      gl.deleteTexture(this.texWaveB);
+      gl.deleteVertexArray(this.vao);
+      gl.deleteProgram(this.program);
+      const loseExt = gl.getExtension('WEBGL_lose_context');
+      if (loseExt) loseExt.loseContext();
+    }
   }
 }

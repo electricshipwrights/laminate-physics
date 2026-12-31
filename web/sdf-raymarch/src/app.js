@@ -43,7 +43,9 @@ const state = {
   sliceAxis: 'y',
   sliceOffset: 0.0,
   dxCutcell: 0.04,
-  adjScale: 1.0,
+  adjRefMag: 1.0,
+  adjGain: 1.0,
+  loadReqId: 0,
   // Plot
   plotSeries: 'attitude',
   // Interaction & perf
@@ -106,9 +108,27 @@ function updateBrickControlsFromMeta() {
     `${m.coarse.dims.join('×')} coarse, h=${(hRef * 1000).toFixed(1)}mm`;
 }
 
+function computeAdjointRefMag(adj) {
+  if (!adj) return 1.0;
+  let maxAbs = 0.0;
+  for (const arr of [adj.dPool, adj.dCoarse]) {
+    if (!arr) continue;
+    for (let i = 0; i < arr.length; i++) {
+      const v = Math.abs(arr[i]);
+      if (Number.isFinite(v) && v > maxAbs) maxAbs = v;
+    }
+  }
+  return maxAbs > 1e-12 ? Math.max(1e-9, Math.min(1e9, maxAbs)) : 1.0;
+}
+
+function selectHasOption(selectEl, val) {
+  return Boolean(selectEl && [...selectEl.options].some(o => o.value === val));
+}
+
 function applyBrickAndTrace(brick, trace, adjoint = null) {
   state.brick = brick;
   state.adjoint = adjoint;
+  state.adjRefMag = computeAdjointRefMag(adjoint);
   state.trace = trace;
   state.demihullOffset = trace?.demihullOffset ?? brick.meta.reference?.demihullOffset ?? 0.0;
   $('demiSlider').value = String(state.demihullOffset);
@@ -210,7 +230,9 @@ function currentRenderOptions(override = {}) {
       sliceNormal,
       sliceOffset: state.sliceOffset,
       dxCutcell: state.dxCutcell,
-      adjScale: state.adjScale,
+      adjScale: state.mode === 'adjoint'
+        ? Math.max(1e-12, state.adjRefMag / Math.max(state.adjGain, 1e-3))
+        : 1.0,
       ssaa,
       ...override,
     },
@@ -368,7 +390,28 @@ function drawTelemetryPlot(activeSample = null) {
 // Loading Built-in Demos, Repo Validation Bricks, & Drag-and-Drop Files
 // ============================================================================
 
+function buildScenarioTrace(brick, scenarioValue) {
+  if (scenarioValue === 'calm') {
+    const demi = brick.meta.reference?.demihullOffset ?? state.demihullOffset ?? 0;
+    const { localMin, localMax } = computeLocalBrickBounds(brick.meta, demi);
+    const pivot = [0.5 * (localMin[0] + localMax[0]), 0.5 * (localMin[1] + localMax[1]), 0];
+    return {
+      name: `${brick.name} — Calm Water (Static)`,
+      brickUrl: null,
+      pivot,
+      demihullOffset: demi,
+      globalMaxAbsEta: 0,
+      frames: [{
+        step: 0, t_s: 0, z_ref: 0, cg: [...pivot], pivot, quat: [1, 0, 0, 0], rpyDeg: [0, 0, 0],
+        demihullOffset: demi, wave: null,
+      }],
+    };
+  }
+  return generateDemo6DofTrace(brick, scenarioValue, { demihullOffset: brick.meta.reference?.demihullOffset ?? state.demihullOffset ?? 0 });
+}
+
 async function loadHullSelection(selValue, scenarioValue) {
+  const reqId = ++state.loadReqId;
   showError('');
   try {
     let brick;
@@ -381,28 +424,14 @@ async function loadHullSelection(selValue, scenarioValue) {
     } else {
       brick = await loadBrickFromUrl(selValue);
     }
+    if (reqId !== state.loadReqId) return;
 
-    let trace;
-    if (scenarioValue === 'calm') {
-      const { localMin, localMax } = computeLocalBrickBounds(brick.meta, brick.meta.reference?.demihullOffset ?? 0);
-      const pivot = [0.5 * (localMin[0] + localMax[0]), 0.5 * (localMin[1] + localMax[1]), 0];
-      trace = {
-        name: `${brick.name} — Calm Water (Static)`,
-        brickUrl: null,
-        pivot,
-        demihullOffset: brick.meta.reference?.demihullOffset ?? 0,
-        globalMaxAbsEta: 0,
-        frames: [{
-          step: 0, t_s: 0, z_ref: 0, cg: [...pivot], pivot, quat: [1, 0, 0, 0], rpyDeg: [0, 0, 0],
-          demihullOffset: brick.meta.reference?.demihullOffset ?? 0, wave: null,
-        }],
-      };
-    } else {
-      trace = generateDemo6DofTrace(brick, scenarioValue);
-    }
+    const trace = buildScenarioTrace(brick, scenarioValue);
     applyBrickAndTrace(brick, trace, null);
   } catch (err) {
-    showError(String(err.message ?? err));
+    if (reqId === state.loadReqId) {
+      showError(String(err.message ?? err));
+    }
   }
 }
 
@@ -554,7 +583,9 @@ function bindUI() {
   });
   $('scenarioSelect').addEventListener('change', (e) => {
     if (!state.brick) return;
-    loadHullSelection($('hullSelect').value, e.target.value);
+    // Preserve current loaded/dropped brick instead of reloading hullSelect preset
+    const trace = buildScenarioTrace(state.brick, e.target.value);
+    applyBrickAndTrace(state.brick, trace, state.adjoint);
   });
 
   $('demiSlider').addEventListener('input', (e) => {
@@ -568,6 +599,13 @@ function bindUI() {
     const needSlice = state.mode === 'cutaway' || state.mode === 'cutcell';
     $('slicePanel').classList.toggle('hidden', !needSlice);
     $('dxRow').classList.toggle('hidden', state.mode !== 'cutcell');
+    $('adjRow').classList.toggle('hidden', state.mode !== 'adjoint');
+    requestRender(false);
+  });
+
+  $('adjGainSlider').addEventListener('input', (e) => {
+    state.adjGain = parseFloat(e.target.value);
+    $('adjGainVal').textContent = `${state.adjGain.toFixed(1)}x`;
     requestRender(false);
   });
 
@@ -756,10 +794,11 @@ async function init() {
   const qs = new URLSearchParams(window.location.search);
   if (qs.has('mode')) {
     state.mode = qs.get('mode');
-    $('modeSelect').value = state.mode;
+    if (selectHasOption($('modeSelect'), state.mode)) $('modeSelect').value = state.mode;
     const needSlice = state.mode === 'cutaway' || state.mode === 'cutcell';
     $('slicePanel').classList.toggle('hidden', !needSlice);
     $('dxRow').classList.toggle('hidden', state.mode !== 'cutcell');
+    $('adjRow').classList.toggle('hidden', state.mode !== 'adjoint');
   }
   if (qs.has('az')) state.azimuthDeg = parseFloat(qs.get('az'));
   if (qs.has('el')) state.elevationDeg = parseFloat(qs.get('el'));
@@ -782,7 +821,7 @@ async function init() {
   }
 
   const scenario = qs.get('scenario') ?? 'oblique-waves';
-  if ($('scenarioSelect').querySelector(`option[value="${scenario}"]`)) {
+  if (selectHasOption($('scenarioSelect'), scenario)) {
     $('scenarioSelect').value = scenario;
   }
 
@@ -794,7 +833,7 @@ async function init() {
       applyBrickAndTrace(brick, trace, null);
     } else if (qs.has('brick')) {
       const bParam = qs.get('brick');
-      if ($('hullSelect').querySelector(`option[value="${bParam}"]`)) {
+      if (selectHasOption($('hullSelect'), bParam)) {
         $('hullSelect').value = bParam;
       }
       await loadHullSelection(bParam, scenario);

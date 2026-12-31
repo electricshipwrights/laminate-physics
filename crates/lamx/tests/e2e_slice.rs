@@ -2672,6 +2672,120 @@ fn e2e_serve_html_sse_and_live_updates() {
     assert!(hdr.contains("X-Lamx-Wave-Ny: 8"));
     assert_eq!(body.len(), 12 * 8 * 4);
 
+    // Invalid non-numeric `?frame=abc` on `/raw/wave` must return 404 rather than falling back.
+    let (st, _, _) = http_get("/raw/wave?frame=abc");
+    assert_eq!(st, 404);
+
+    // HEAD `/raw/brick/bin?part=pool` must return 200 with Content-Length and empty body.
+    {
+        let (_, _, pool_body) = http_get("/raw/brick/bin?part=pool");
+        let mut s = TcpStream::connect(&addr).expect("connect head brick pool");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        write!(
+            s,
+            "HEAD /raw/brick/bin?part=pool HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        s.flush().unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let split = buf.windows(4).position(|w| w == b"\r\n\r\n").expect("head sep");
+        let hdr = String::from_utf8_lossy(&buf[..split]);
+        assert!(hdr.starts_with("HTTP/1.1 200 OK"), "HEAD brick bin hdr: {hdr}");
+        assert!(
+            hdr.contains(&format!("Content-Length: {}", pool_body.len())),
+            "HEAD Content-Length mismatch: {hdr}"
+        );
+        assert!(buf[split + 4..].is_empty(), "HEAD response must have empty body");
+    }
+
+    // Format-v2 brick using `activeBlockCount` alias (plain `.json` + sibling `.bin` files)
+    // and symlink-escape rejection for sibling `.bin` files inside the watched directory.
+    {
+        let v2_base = tmp.join("alt_v2");
+        brick.write_laminate(&v2_base).expect("write v2 alt brick");
+        let alt_json_path = tmp.join("alt_v2.json");
+        let alt_raw = fs::read_to_string(&alt_json_path).unwrap();
+        let alt_aliased = alt_raw.replace("\"active_blocks\"", "\"activeBlockCount\"");
+        fs::write(&alt_json_path, alt_aliased).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside_secret = tmp.with_file_name(format!(
+                "{}_outside_secret.bin",
+                tmp.file_name().unwrap().to_string_lossy()
+            ));
+            fs::write(&outside_secret, b"TOP_SECRET_OUTSIDE_DATA_12345678").unwrap();
+            // Regular `.sdf.json` with symlinked `.pool.bin` pointing outside watched dir.
+            let evil_brick = tmp.join("evil.sdf");
+            brick.write_laminate(&evil_brick).unwrap();
+            let evil_pool = tmp.join("evil.sdf.pool.bin");
+            fs::remove_file(&evil_pool).unwrap();
+            std::os::unix::fs::symlink(&outside_secret, &evil_pool).unwrap();
+
+            // Regular `.wave.json` with symlinked `.wave.bin` pointing outside watched dir.
+            let evil_wave_bin = tmp.join("evil.wave.bin");
+            std::os::unix::fs::symlink(&outside_secret, &evil_wave_bin).unwrap();
+            fs::write(
+                tmp.join("evil.wave.json"),
+                serde_json::json!({
+                    "format": "laminate_wave_field_v1",
+                    "name": "evil",
+                    "nx": 2,
+                    "ny": 4,
+                    "origin": [0.0, 0.0],
+                    "spacing": [0.1, 0.1],
+                    "sym_y": false,
+                    "min_eta": 0.0,
+                    "max_eta": 0.0,
+                    "max_abs_eta": 0.0,
+                    "eta_file": "evil.wave.bin"
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            // Poll until watcher picks up `alt_v2.json` and `evil.wave.json`.
+            let mut found_alt = false;
+            for _ in 0..30 {
+                let (st, _, body) = http_get("/api/state");
+                if st == 200 {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    if v["bricks"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|x| x == "alt_v2.json"))
+                    {
+                        found_alt = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            assert!(found_alt, "expected watcher to discover Format-v2 alt_v2.json");
+
+            let (st, _, alt_meta_body) = http_get("/raw/brick/meta?name=alt_v2.json");
+            assert_eq!(st, 200);
+            let alt_meta: serde_json::Value = serde_json::from_slice(&alt_meta_body).unwrap();
+            assert_eq!(alt_meta["formatVersion"], serde_json::json!(2));
+
+            let (st, _, leaked) = http_get("/raw/brick/bin?name=evil.sdf.json&part=pool");
+            assert_eq!(st, 404, "symlinked .pool.bin must be rejected with 404");
+            assert!(
+                !String::from_utf8_lossy(&leaked).contains("TOP_SECRET"),
+                "symlink target leaked via /raw/brick/bin"
+            );
+
+            let (st, _, leaked_w) = http_get("/raw/wave?source=evil.wave.json");
+            assert_eq!(st, 404, "symlinked .wave.bin must be rejected with 404");
+            assert!(
+                !String::from_utf8_lossy(&leaked_w).contains("TOP_SECRET"),
+                "symlink target leaked via /raw/wave"
+            );
+
+            let _ = fs::remove_file(&outside_secret);
+        }
+    }
+
     let (st, _, body) = http_get("/api/state");
     assert_eq!(st, 200);
     let state: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -2904,7 +3018,7 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
         .bake_mesh(
             &lam_artifacts::MeshArtifact::unit_box(2.0, 0.56, 0.28),
             &lam_sdf::SdfBakeConfig {
-                resolution: 24,
+                resolution: 20,
                 sym_axis: 1,
                 ..lam_sdf::SdfBakeConfig::default()
             },
@@ -2972,6 +3086,11 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
     let state: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(state["bricks"].as_array().unwrap().len(), 2);
     assert_eq!(state["has_adjoint"], serde_json::json!(true));
+    assert_eq!(
+        state["adjoint_bricks"],
+        serde_json::json!(["baseline.sdf.json"]),
+        "adjoint_bricks should only list bricks matching adjoint buffer dimensions"
+    );
     assert_eq!(state["telemetry_history"]["has_forces"], serde_json::json!(true));
     assert_eq!(state["telemetry_history"]["fx_n"][0], serde_json::json!(12.5));
 
@@ -2987,6 +3106,16 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
     let bm: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(bm["hasAdjoint"], serde_json::json!(true));
     assert!(bm["adjointRefMag"].as_f64().unwrap_or(0.0) > 0.0);
+
+    // Mismatched brick B must report hasAdjoint=false and 404 on d_pool/d_coarse.
+    let (st, _, body_b) = http_get(&addr, "/raw/brick/meta?name=optimized.sdf.json");
+    assert_eq!(st, 200);
+    let bm_b: serde_json::Value = serde_json::from_slice(&body_b).unwrap();
+    assert_eq!(bm_b["hasAdjoint"], serde_json::json!(false));
+    let (st, _, _) = http_get(&addr, "/raw/brick/bin?name=optimized.sdf.json&part=d_pool");
+    assert_eq!(st, 404);
+    let (st, _, _) = http_get(&addr, "/raw/brick/bin?name=optimized.sdf.json&part=d_coarse");
+    assert_eq!(st, 404);
 
     let (st, _, pool_a) = http_get(&addr, "/raw/brick/bin?name=baseline.sdf.json&part=pool");
     assert_eq!(st, 200);
@@ -3006,7 +3135,7 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
 
     drop(srv);
 
-    // 2. In-process `--serve` on `lamx seakeeping tank` (zero disk snapshots, live in-memory frames + forces).
+    // 2. In-process `--serve` on `lamx seakeeping tank` (zero disk snapshots, live in-memory brick + frames + forces).
     let mut live_tank = ChildGuard(
         Command::new(&bin)
             .args([
@@ -3015,12 +3144,8 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
                 "--json",
                 "seakeeping",
                 "tank",
-                "--length",
-                "2.0",
-                "--beam",
-                "0.4",
-                "--draft",
-                "0.125",
+                "--brick",
+                path_a.to_str().unwrap(),
                 "--dx",
                 "0.25",
                 "--steps",
@@ -3083,7 +3208,20 @@ fn e2e_serve_v2_compare_adjoint_telemetry_and_inprocess_live() {
     assert!(hdr.contains("image/jpeg"));
     assert_eq!(&wave_jpg[..2], &[0xFF, 0xD8]);
 
-    // Live in-memory `--serve` must also stream raw binary wave grids for native WebGL2 playback.
+    // Live in-memory `--serve` must also stream raw binary brick & wave grids for native WebGL2 playback.
+    let (st, hdr, live_bmeta_body) = http_get(&live_addr, "/raw/brick/meta");
+    assert_eq!(st, 200);
+    assert!(hdr.contains("application/json"));
+    let live_bmeta: serde_json::Value = serde_json::from_slice(&live_bmeta_body).unwrap();
+    assert_eq!(live_bmeta["formatVersion"], serde_json::json!(2));
+
+    for part in ["blocks", "pool", "coarse"] {
+        let (st, hdr, live_part) = http_get(&live_addr, &format!("/raw/brick/bin?part={part}"));
+        assert_eq!(st, 200, "live in-memory raw brick part {part} failed");
+        assert!(hdr.contains("application/octet-stream"));
+        assert!(!live_part.is_empty() && live_part.len() % 4 == 0);
+    }
+
     let (st, hdr, raw_wave) = http_get(&live_addr, "/raw/wave?frame=0");
     assert_eq!(st, 200);
     assert!(hdr.contains("application/octet-stream"));
