@@ -26,6 +26,124 @@ use crate::wave_tank::{
     synthesize_jonswap_components,
 };
 
+/// ITTC-1957 model-ship correlation line skin-friction coefficient `C_F(Re)`.
+pub fn ittc57_cf(re: f64) -> f64 {
+    let re_safe = re.max(1.0e4);
+    let denom = re_safe.log10() - 2.0;
+    0.075 / (denom * denom)
+}
+
+/// Returns `(R_f [N], C_F)` from the ITTC-57 correlation line.
+pub fn ittc57_friction_drag(u: f64, length: f64, s_wet: f64, rho: f64, nu: f64) -> (f64, f64) {
+    let cf = ittc57_cf(u.abs() * length / nu);
+    let rf = 0.5 * rho * (u * u) * s_wet * cf;
+    (rf, cf)
+}
+
+/// 1D dual-focus rectilinear stretched axis `(centers, widths, faces)` with uniform fine cells
+/// across `[x_bow_lo, x_bow_hi]` and `[x_st_lo, x_st_hi]`, symmetric geometric stretching across
+/// the mid-region `[x_bow_hi, x_st_lo]`, and geometric far-field growth upstream/downstream.
+#[allow(clippy::too_many_arguments)]
+pub fn make_dual_focus_axis(
+    x_bow_lo: f64,
+    x_bow_hi: f64,
+    n_bow: usize,
+    x_st_lo: f64,
+    x_st_hi: f64,
+    n_st: usize,
+    n_mid: usize,
+    n_up: usize,
+    n_dn: usize,
+    max_ratio: f64,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    if n_bow == 0 || n_st == 0 || n_mid == 0 {
+        return Err("make_dual_focus_axis requires n_bow, n_st, n_mid > 0".to_string());
+    }
+    if !(x_bow_hi > x_bow_lo && x_st_lo > x_bow_hi && x_st_hi > x_st_lo) {
+        return Err("make_dual_focus_axis requires x_bow_lo < x_bow_hi < x_st_lo < x_st_hi".to_string());
+    }
+    if !max_ratio.is_finite() || max_ratio < 1.0 {
+        return Err(format!("max_ratio must be finite and >= 1.0 (got {max_ratio})"));
+    }
+    let dx_b = (x_bow_hi - x_bow_lo) / (n_bow as f64);
+    let dx_s = (x_st_hi - x_st_lo) / (n_st as f64);
+    let l_mid = x_st_lo - x_bow_hi;
+
+    let mid_widths = |r: f64| -> Vec<f64> {
+        let half = n_mid / 2;
+        let mut out = Vec::with_capacity(n_mid);
+        for k in 0..half {
+            out.push(dx_b * r.powi((k + 1) as i32));
+        }
+        if n_mid % 2 == 1 {
+            out.push(0.5 * (dx_b + dx_s) * r.powi((half + 1) as i32));
+        }
+        for k in (0..half).rev() {
+            out.push(dx_s * r.powi((k + 1) as i32));
+        }
+        out
+    };
+
+    let mut lo_r = 0.85_f64;
+    let mut hi_r = max_ratio;
+    for _ in 0..60 {
+        let mid = 0.5 * (lo_r + hi_r);
+        let sum: f64 = mid_widths(mid).iter().sum();
+        if sum < l_mid {
+            lo_r = mid;
+        } else {
+            hi_r = mid;
+        }
+    }
+    let mut w_mid = mid_widths(0.5 * (lo_r + hi_r));
+    let mid_sum: f64 = w_mid.iter().sum();
+    let scale = l_mid / mid_sum;
+    for w in &mut w_mid {
+        *w *= scale;
+    }
+
+    let mut w_up = Vec::with_capacity(n_up);
+    let mut up_sum = 0.0;
+    for k in (0..n_up).rev() {
+        let w = dx_b * max_ratio.powi((k + 1) as i32);
+        up_sum += w;
+        w_up.push(w);
+    }
+    let mut w_dn = Vec::with_capacity(n_dn);
+    for k in 0..n_dn {
+        w_dn.push(dx_s * max_ratio.powi((k + 1) as i32));
+    }
+
+    let n_total = n_up + n_bow + n_mid + n_st + n_dn;
+    let mut widths = Vec::with_capacity(n_total);
+    widths.extend_from_slice(&w_up);
+    widths.extend(std::iter::repeat_n(dx_b, n_bow));
+    widths.extend_from_slice(&w_mid);
+    widths.extend(std::iter::repeat_n(dx_s, n_st));
+    widths.extend_from_slice(&w_dn);
+
+    let mut max_adj = 1.0_f64;
+    for pair in widths.windows(2) {
+        max_adj = max_adj.max((pair[1] / pair[0]).max(pair[0] / pair[1]));
+    }
+    if max_adj > max_ratio + 1e-4 {
+        return Err(format!(
+            "max dual-focus stretch ratio {max_adj:.4} exceeds max_ratio {max_ratio}"
+        ));
+    }
+
+    let mut faces = Vec::with_capacity(n_total + 1);
+    let mut centers = Vec::with_capacity(n_total);
+    let mut cur = x_bow_lo - up_sum;
+    faces.push(cur);
+    for &w in &widths {
+        centers.push(cur + 0.5 * w);
+        cur += w;
+        faces.push(cur);
+    }
+    Ok((centers, widths, faces))
+}
+
 /// 1D rectilinear stretched axis `(centers, widths, faces)` with uniform `h_fine` core
 /// over `[fine_lo, fine_hi]` and geometric stretching (`ratio <= max_ratio`) in the margins.
 pub fn make_stretched_axis(
@@ -155,7 +273,7 @@ pub struct StretchedTankGrid {
 }
 
 impl StretchedTankGrid {
-    /// Builds a stretched VOF basin matching `scripts/multifidelity_hull.py:build_stretched_vof_tank_grid`.
+    /// Builds a stretched VOF basin (monohull; `demihull_offset = 0.0`).
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         nx: usize,
@@ -171,6 +289,44 @@ impl StretchedTankGrid {
         dz_core: f64,
         nx_sp: usize,
         ny_sp: usize,
+    ) -> Result<Self, String> {
+        Self::build_with_demihull(
+            nx,
+            ny,
+            nz,
+            fine_x_lo,
+            fine_x_hi,
+            dx_core,
+            fine_y_half,
+            dy_core,
+            fine_z_lo,
+            fine_z_hi,
+            dz_core,
+            nx_sp,
+            ny_sp,
+            0.0,
+        )
+    }
+
+    /// Builds a stretched VOF basin, optionally clustering symmetric dual-focus transverse cells
+    /// around both catamaran demihull centerplanes `y = +-demihull_offset` with an exact cell face
+    /// snapped at `y = 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_demihull(
+        nx: usize,
+        ny: usize,
+        nz: usize,
+        fine_x_lo: f64,
+        fine_x_hi: f64,
+        dx_core: f64,
+        fine_y_half: f64,
+        dy_core: f64,
+        fine_z_lo: f64,
+        fine_z_hi: f64,
+        dz_core: f64,
+        nx_sp: usize,
+        ny_sp: usize,
+        demihull_offset: f64,
     ) -> Result<Self, String> {
         if nx < 8 || ny < 6 || nz < 8 {
             return Err(format!(
@@ -207,16 +363,82 @@ impl StretchedTankGrid {
             1.14,
             None,
         )?;
-        let (cy, wy, fy) = make_stretched_axis(
-            ny,
-            -fine_y_half,
-            fine_y_half,
-            dy_core,
-            None,
-            None,
-            1.16,
-            Some(0.0),
-        )?;
+        let y_demi = demihull_offset.abs();
+        let (cy, wy, fy) = if y_demi > 1.0e-6 {
+            if !ny.is_multiple_of(2) {
+                return Err(format!(
+                    "Dual-focus catamaran grid requires even ny for exact y=0 face-snap, got ny={ny}"
+                ));
+            }
+            if ny < 12 {
+                return Err(format!(
+                    "Dual-focus catamaran grid requires ny >= 12, got ny={ny}"
+                ));
+            }
+            let max_ratio_y = 1.20;
+            let mut half_pad = fine_y_half.max(1.5 * dy_core).min(0.72 * y_demi);
+            if 2.0 * (y_demi - half_pad) < 1.85 * dy_core {
+                half_pad = (0.5 * dy_core).max(y_demi - 0.925 * dy_core);
+            }
+            let mut n_focus = (((2.0 * half_pad) / dy_core).round() as usize).max(4);
+            let dx_f = (2.0 * half_pad) / (n_focus as f64);
+            let gap = (2.0 * (y_demi - half_pad)).max(1.0e-6);
+            let mut n_mid_max_ratio = ((gap / (dx_f / 1.15)).floor() as usize).max(2);
+            if !n_mid_max_ratio.is_multiple_of(2) {
+                n_mid_max_ratio = n_mid_max_ratio.saturating_sub(1).max(2);
+            }
+            let mut n_mid = ((gap / (1.05 * dx_f)).round() as usize)
+                .min(n_mid_max_ratio)
+                .max(2);
+            if !n_mid.is_multiple_of(2) {
+                n_mid = n_mid.saturating_sub(1).max(2);
+            }
+            let min_out_pref = (ny_sp + 2).max(4);
+            while 2 * n_focus + n_mid + 2 * min_out_pref > ny && n_focus > 4 {
+                n_focus -= 1;
+            }
+            while 2 * n_focus + n_mid + 2 * min_out_pref > ny && n_mid > 4 {
+                n_mid -= 2;
+            }
+            while 2 * n_focus + n_mid + 4 > ny && n_focus > 2 {
+                n_focus -= 1;
+            }
+            while 2 * n_focus + n_mid + 4 > ny && n_mid > 2 {
+                n_mid -= 2;
+            }
+            let rem_y = ny
+                .checked_sub(2 * n_focus + n_mid)
+                .ok_or_else(|| format!("Dual-focus catamaran grid cannot fit in ny={ny}"))?;
+            let n_out = rem_y / 2;
+            if n_out < 2 || 2 * n_focus + n_mid + 2 * n_out != ny {
+                return Err(format!(
+                    "Dual-focus cell allocation mismatch: ny={ny}, n_focus={n_focus}, n_mid={n_mid}, n_out={n_out}"
+                ));
+            }
+            make_dual_focus_axis(
+                -y_demi - half_pad,
+                -y_demi + half_pad,
+                n_focus,
+                y_demi - half_pad,
+                y_demi + half_pad,
+                n_focus,
+                n_mid,
+                n_out,
+                n_out,
+                max_ratio_y,
+            )?
+        } else {
+            make_stretched_axis(
+                ny,
+                -fine_y_half,
+                fine_y_half,
+                dy_core,
+                None,
+                None,
+                1.16,
+                Some(0.0),
+            )?
+        };
         let (cz, wz, fz) = make_stretched_axis(
             nz,
             fine_z_lo,

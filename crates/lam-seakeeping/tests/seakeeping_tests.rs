@@ -390,3 +390,294 @@ fn seakeeping_stretched_stage2_hybrid_and_projection() {
     }
     assert!(measure_settling_step(&series, 0.03, 0.25, 10) <= 30);
 }
+
+#[test]
+fn multifidelity_pose_and_bow_stagnation() {
+    use lam_seakeeping::{StretchedTankGrid, hw_to_sk_pose, project_hullwave_to_vof_ic};
+
+    let (z_sk, th_sk) = hw_to_sk_pose(-0.012, -0.025, true);
+    assert!((z_sk - (-0.012)).abs() < 1e-12);
+    assert!((th_sk - 0.025).abs() < 1e-12);
+
+    let xw: Vec<f64> = (0..61).map(|i| -3.0 + 6.0 * (i as f64) / 60.0).collect();
+    let yw: Vec<f64> = (0..41).map(|i| -2.0 + 4.0 * (i as f64) / 40.0).collect();
+    let sigw: Vec<f64> = (0..17).map(|i| (i as f64) / 16.0).collect();
+    let u_inf = 1.5;
+    let h = 1.0;
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+    let eta = vec![0.0; nx * ny];
+    let mut phi = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                phi[(ix * ny + iy) * nz + iz] = u_inf * x;
+            }
+        }
+    }
+    let tank = StretchedTankGrid::build(
+        32, 20, 20, -1.2, 1.2, 0.16, 0.75, 0.15, -0.35, 0.15, 0.06, 3, 2,
+    )
+    .unwrap();
+    let out = project_hullwave_to_vof_ic(
+        &xw, &yw, &sigw, h, &eta, &phi, u_inf, &tank, -0.01, -0.02, true, 1.25, 0.05,
+    )
+    .unwrap();
+    let mut found_deep = false;
+    let mut max_u_stag = 0.0_f64;
+    for ix in 0..tank.nx {
+        for iy in 0..tank.ny {
+            for iz in 0..tank.nz {
+                let k = (ix * tank.ny + iy) * tank.nz + iz;
+                if tank.bc[k] == 0.0
+                    && tank.cz[iz] < -0.25
+                    && tank.cx[ix].abs() < 0.8
+                    && tank.cy[iy].abs() < 0.5
+                {
+                    found_deep = true;
+                    max_u_stag = max_u_stag.max((out.vel0[k][0] as f64).abs());
+                }
+            }
+        }
+    }
+    assert!(found_deep, "expected interior deep fluid cells");
+    assert!(max_u_stag < 1e-4, "bow stagnation sign mismatch: max|u_sk|={max_u_stag}");
+}
+
+#[test]
+fn multifidelity_sigma_chain_rule_gradient() {
+    use lam_seakeeping::compute_sigma_grad_phi;
+
+    let h = 1.2;
+    let (kx, ky) = (1.4_f64, 0.9_f64);
+    let km = kx.hypot(ky);
+    let a = 0.08;
+    let p0 = 0.25;
+
+    let xw: Vec<f64> = (0..81).map(|i| -2.0 + 4.0 * (i as f64) / 80.0).collect();
+    let yw: Vec<f64> = (0..61).map(|i| -1.5 + 3.0 * (i as f64) / 60.0).collect();
+    let sigw: Vec<f64> = (0..41).map(|i| -1.0 + (i as f64) / 40.0).collect();
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+
+    let mut eta = vec![0.0; nx * ny];
+    let mut phi = vec![0.0; nx * ny * nz];
+    let mut ux_ex = vec![0.0; nx * ny * nz];
+    let mut uy_ex = vec![0.0; nx * ny * nz];
+    let mut uz_ex = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        for (iy, &y) in yw.iter().enumerate() {
+            let e = a * (kx * x).cos() * (ky * y).cos();
+            eta[ix * ny + iy] = e;
+            for (iz, &s) in sigw.iter().enumerate() {
+                let z = e + s * (h + e);
+                let ch = (km * (z + h)).cosh();
+                let sh = (km * (z + h)).sinh();
+                let k = (ix * ny + iy) * nz + iz;
+                phi[k] = p0 * ch * (kx * x).sin() * (ky * y).cos();
+                ux_ex[k] = p0 * kx * ch * (kx * x).cos() * (ky * y).cos();
+                uy_ex[k] = -p0 * ky * ch * (kx * x).sin() * (ky * y).sin();
+                uz_ex[k] = p0 * km * sh * (kx * x).sin() * (ky * y).cos();
+            }
+        }
+    }
+    let (ux, uy, uz) = compute_sigma_grad_phi(&xw, &yw, &sigw, h, &eta, &phi).unwrap();
+    let (mut ex, mut ey, mut ez) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut mx, mut my, mut mz) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for ix in 2..(nx - 2) {
+        for iy in 2..(ny - 2) {
+            for iz in 2..(nz - 2) {
+                let k = (ix * ny + iy) * nz + iz;
+                ex = ex.max((ux[k] - ux_ex[k]).abs());
+                ey = ey.max((uy[k] - uy_ex[k]).abs());
+                ez = ez.max((uz[k] - uz_ex[k]).abs());
+                mx = mx.max(ux_ex[k].abs());
+                my = my.max(uy_ex[k].abs());
+                mz = mz.max(uz_ex[k].abs());
+            }
+        }
+    }
+    assert!((ex / mx).max(ey / my).max(ez / mz) < 2.0e-3);
+}
+
+#[test]
+fn multifidelity_vof_projection_airy_and_sponges() {
+    use lam_seakeeping::{StretchedTankGrid, project_hullwave_to_vof_ic};
+
+    let (h, u_inf, kx, a, p0) = (1.5, 1.2, 1.5_f64, 0.04, 0.15);
+    let xw: Vec<f64> = (0..97).map(|i| -4.0 + 8.0 * (i as f64) / 96.0).collect();
+    let yw: Vec<f64> = (0..49).map(|i| -2.5 + 5.0 * (i as f64) / 48.0).collect();
+    let sigw: Vec<f64> = (0..33).map(|i| (i as f64) / 32.0).collect();
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+    let mut eta = vec![0.0; nx * ny];
+    let mut phi = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        let e = a * (kx * x).cos();
+        for iy in 0..ny {
+            eta[ix * ny + iy] = e;
+            for (iz, &s) in sigw.iter().enumerate() {
+                let z = -h + s * (h + e);
+                phi[(ix * ny + iy) * nz + iz] = p0 * (kx * (z + h)).cosh() * (kx * x).sin();
+            }
+        }
+    }
+    let tank = StretchedTankGrid::build(
+        48, 28, 28, -1.5, 1.5, 0.12, 0.9, 0.14, -0.45, 0.18, 0.06, 6, 4,
+    )
+    .unwrap();
+    let out = project_hullwave_to_vof_ic(
+        &xw, &yw, &sigw, h, &eta, &phi, u_inf, &tank, 0.0, 0.0, true, 1.25, 0.05,
+    )
+    .unwrap();
+
+    let mut found_air = false;
+    let mut found_int = false;
+    let (mut u_err, mut w_err) = (0.0_f64, 0.0_f64);
+    for ix in 0..tank.nx {
+        for iy in 0..tank.ny {
+            for iz in 0..tank.nz {
+                let k = (ix * tank.ny + iy) * tank.nz + iz;
+                let bc = tank.bc[k] as f64;
+                let vel = out.vel0[k];
+                if bc <= -1.125 {
+                    assert_eq!(out.alpha0[k], 0.0);
+                }
+                if (-1.75..=-1.125).contains(&bc) {
+                    assert_eq!(vel, [0.0, 0.0, 0.0]);
+                }
+                if bc < -1.75 {
+                    assert!(((vel[0] as f64) - u_inf).abs() < 1e-6);
+                }
+                if bc == 0.0 && tank.cz[iz] > 0.22 {
+                    found_air = true;
+                    assert!(((vel[0] as f64) - u_inf).abs() < 1e-5);
+                    assert!((vel[2] as f64).abs() < 1e-5);
+                }
+                if bc == 0.0
+                    && tank.cz[iz] < -0.25
+                    && tank.cz[iz] > -h + 0.1
+                    && tank.cx[ix].abs() < 1.2
+                    && tank.cy[iy].abs() < 0.6
+                {
+                    found_int = true;
+                    let x_hw = -tank.cx[ix];
+                    let z_hw = tank.cz[iz];
+                    let u_ex = u_inf - p0 * kx * (kx * (z_hw + h)).cosh() * (kx * x_hw).cos();
+                    let w_ex = p0 * kx * (kx * (z_hw + h)).sinh() * (kx * x_hw).sin();
+                    u_err = u_err.max(((vel[0] as f64) - u_ex).abs());
+                    w_err = w_err.max(((vel[2] as f64) - w_ex).abs());
+                }
+            }
+        }
+    }
+    assert!(found_air && found_int);
+    assert!(u_err < 5e-3 && w_err < 5e-3, "interior velocity mismatch: u={u_err}, w={w_err}");
+
+    let (ix_c, iy_c) = (tank.nx / 2, tank.ny / 2);
+    let mut col_h = 0.0;
+    for iz in 1..(tank.nz - 1) {
+        let k = (ix_c * tank.ny + iy_c) * tank.nz + iz;
+        col_h += (out.alpha0[k] as f64) * tank.wz[iz];
+    }
+    let eta_col = col_h - tank.water_depth;
+    let eta_ex_c = a * (kx * (-tank.cx[ix_c])).cos();
+    assert!((eta_col - eta_ex_c).abs() < 3e-3, "column water height mismatch: {eta_col} vs {eta_ex_c}");
+}
+
+#[test]
+fn multifidelity_ittc57_and_settling() {
+    use lam_seakeeping::{ittc57_friction_drag, measure_settling_step};
+
+    let (rf, cf) = ittc57_friction_drag(1.085, 3.0, 1.390, 1000.0, 1.004e-6);
+    assert!(cf > 3.5e-3 && cf < 3.9e-3, "unexpected ITTC-57 CF={cf}");
+    assert!(rf > 2.8 && rf < 3.3, "unexpected ITTC-57 Rf={rf}");
+
+    let s_fast: Vec<f64> = (0..400).map(|t| 10.0 + 3.0 * (-(t as f64) / 20.0).exp()).collect();
+    let s_slow: Vec<f64> = (0..400).map(|t| 10.0 + 3.0 * (-(t as f64) / 90.0).exp()).collect();
+    let k_fast = measure_settling_step(&s_fast, 0.03, 0.25, 20);
+    let k_slow = measure_settling_step(&s_slow, 0.03, 0.25, 20);
+    assert!(k_fast < k_slow, "expected k_fast ({k_fast}) < k_slow ({k_slow})");
+}
+
+#[test]
+fn multifidelity_catamaran_dual_focus_vof_projection() {
+    use lam_seakeeping::{StretchedTankGrid, project_hullwave_to_vof_ic};
+    use std::f64::consts::PI;
+
+    let demi = 0.24;
+    let tank = StretchedTankGrid::build_with_demihull(
+        48, 56, 24, -1.0, 1.4, 0.08, 0.10, 0.025, -0.30, 0.14, 0.05, 5, 4, demi,
+    )
+    .unwrap();
+    assert_eq!(tank.cy.len(), 56);
+    for i in 0..tank.ny {
+        assert!((tank.cy[i] + tank.cy[tank.ny - 1 - i]).abs() < 1e-10);
+        assert!((tank.wy[i] - tank.wy[tank.ny - 1 - i]).abs() < 1e-10);
+    }
+    assert!(tank.fy.iter().map(|v| v.abs()).fold(f64::INFINITY, f64::min) < 1e-10);
+
+    let iy_pos = tank
+        .cy
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - demi).abs().total_cmp(&(b.1 - demi).abs()))
+        .unwrap()
+        .0;
+    let iy_neg = tank
+        .cy
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 + demi).abs().total_cmp(&(b.1 + demi).abs()))
+        .unwrap()
+        .0;
+    assert!(tank.wy[iy_pos] <= 0.028 && tank.wy[iy_neg] <= 0.028);
+
+    let (h, u_inf) = (1.2, 1.8);
+    let (kx, ky) = (1.6_f64, PI / (2.0 * demi));
+    let km = kx.hypot(ky);
+    let (a, p0) = (0.025, 0.10);
+    let xw: Vec<f64> = (0..73).map(|i| -3.0 + 6.0 * (i as f64) / 72.0).collect();
+    let yw: Vec<f64> = (0..81).map(|i| -2.0 + 4.0 * (i as f64) / 80.0).collect();
+    let sigw: Vec<f64> = (0..25).map(|i| -1.0 + (i as f64) / 24.0).collect();
+    let (nx, ny, nz) = (xw.len(), yw.len(), sigw.len());
+    let mut eta = vec![0.0; nx * ny];
+    let mut phi = vec![0.0; nx * ny * nz];
+    for (ix, &x) in xw.iter().enumerate() {
+        for (iy, &y) in yw.iter().enumerate() {
+            let e = a * (kx * x).cos() * (ky * y).cos();
+            eta[ix * ny + iy] = e;
+            for (iz, &s) in sigw.iter().enumerate() {
+                let z = e + s * (h + e);
+                phi[(ix * ny + iy) * nz + iz] = p0 * (km * (z + h)).cosh() * (kx * x).sin() * (ky * y).cos();
+            }
+        }
+    }
+    let out = project_hullwave_to_vof_ic(
+        &xw, &yw, &sigw, h, &eta, &phi, u_inf, &tank, -0.008, -0.015, true, 1.25, 0.05,
+    )
+    .unwrap();
+    for ix in 0..tank.nx {
+        for iy in 0..tank.ny {
+            let iy_m = tank.ny - 1 - iy;
+            for iz in 0..tank.nz {
+                let k1 = (ix * tank.ny + iy) * tank.nz + iz;
+                let k2 = (ix * tank.ny + iy_m) * tank.nz + iz;
+                assert!((out.alpha0[k1] - out.alpha0[k2]).abs() < 1e-5);
+                assert!((out.vel0[k1][0] - out.vel0[k2][0]).abs() < 1e-5);
+                assert!((out.vel0[k1][1] + out.vel0[k2][1]).abs() < 1e-5);
+                assert!((out.vel0[k1][2] - out.vel0[k2][2]).abs() < 1e-5);
+            }
+        }
+    }
+
+    let tank_tight = StretchedTankGrid::build_with_demihull(
+        32, 24, 16, -1.0, 1.4, 0.10, 0.12, 0.025, -0.30, 0.14, 0.06, 4, 4, 0.16,
+    )
+    .unwrap();
+    assert_eq!(tank_tight.cy.len(), 24);
+    assert!(tank_tight.fy.iter().map(|v| v.abs()).fold(f64::INFINITY, f64::min) < 1e-10);
+    assert!(
+        StretchedTankGrid::build_with_demihull(
+            32, 55, 16, -1.0, 1.4, 0.10, 0.10, 0.025, -0.30, 0.14, 0.06, 4, 4, 0.24
+        )
+        .is_err()
+    );
+}
