@@ -881,71 +881,18 @@ impl HullwaveGradSolver {
             step_cfg.mass_kg = Some(self.resolve_2dof_mass(tank, brick, &step_cfg)?);
         }
 
-        let mut rows = Vec::with_capacity(cfg.speeds.len());
-        let mut peak_rw = 0.0f64;
-        let mut max_rt = 0.0f64;
-        let mut max_pe = 0.0f64;
-        let mut resolved_mass = step_cfg.mass_kg.unwrap_or(0.0);
-
+        let mut results = Vec::with_capacity(cfg.speeds.len());
         for &u in &cfg.speeds {
             step_cfg.speed = u;
-            let res = self.eval_steady(tank, brick, &step_cfg)?;
-            resolved_mass = res.mass_kg;
-            peak_rw = peak_rw.max(res.wave_drag_n);
-            max_rt = max_rt.max(res.total_drag_n);
-            max_pe = max_pe.max(res.eff_power_w);
-            rows.push(vec![
-                res.speed_mps,
-                res.froude_number,
-                res.wave_drag_n,
-                res.friction_drag_n,
-                res.total_drag_n,
-                res.eff_power_w,
-                res.sinkage_m * 1000.0,
-                res.trim_deg,
-            ]);
+            results.push(self.eval_steady(tank, brick, &step_cfg)?);
         }
 
-        let mut summary_map = BTreeMap::new();
-        summary_map.insert("resolved_mass_kg".to_string(), resolved_mass);
-        summary_map.insert("peak_wave_drag_n".to_string(), peak_rw);
-        summary_map.insert("max_total_drag_n".to_string(), max_rt);
-        summary_map.insert("max_eff_power_w".to_string(), max_pe);
-
-        let summary = WavePolarSummary {
-            backend: self.runtime().backend().to_string(),
-            n_speeds: cfg.speeds.len(),
-            resolved_mass_kg: resolved_mass,
-            peak_wave_drag_n: peak_rw,
-            max_total_drag_n: max_rt,
-            max_eff_power_w: max_pe,
-        };
-        let table = TableArtifact {
-            title: "Steady Hull Resistance Polar".to_string(),
-            columns: vec![
-                "u_mps".to_string(),
-                "froude_number".to_string(),
-                "r_wave_n".to_string(),
-                "r_fric_n".to_string(),
-                "r_total_n".to_string(),
-                "p_eff_w".to_string(),
-                "sinkage_mm".to_string(),
-                "trim_deg".to_string(),
-            ],
-            units: vec![
-                "m/s".to_string(),
-                "-".to_string(),
-                "N".to_string(),
-                "N".to_string(),
-                "N".to_string(),
-                "W".to_string(),
-                "mm".to_string(),
-                "deg".to_string(),
-            ],
-            rows,
-            summary: summary_map,
-        };
-        Ok((summary, table))
+        Ok(build_wave_polar_output(
+            self.runtime().backend(),
+            "Steady Hull Resistance Polar",
+            step_cfg.mass_kg.unwrap_or(0.0),
+            &results,
+        ))
     }
 
     /// Evaluates primal steady wave drag `Rw` [N] from explicit `f64` `pool` & `coarse` slices
@@ -1601,4 +1548,72 @@ pub fn ittc57_friction_drag(u: f64, l_wl: f64, s_w: f64, rho: f64, nu_m2_s: f64)
     let denom = re.log10() - 2.0;
     let cf = 0.075 / (denom * denom);
     0.5 * rho * u_abs * u_abs * s_w * cf
+}
+
+pub(crate) fn build_wave_polar_output(
+    backend: impl ToString,
+    title: &str,
+    default_mass: f64,
+    results: &[SteadyWaveResult],
+) -> (WavePolarSummary, TableArtifact) {
+    let mut rows = Vec::with_capacity(results.len());
+    let mut peak_rw = 0.0f64;
+    let mut max_rt = 0.0f64;
+    let mut max_pe = 0.0f64;
+    let mut resolved_mass = default_mass;
+
+    for r in results {
+        resolved_mass = r.mass_kg;
+        peak_rw = peak_rw.max(r.wave_drag_n);
+        max_rt = max_rt.max(r.total_drag_n);
+        max_pe = max_pe.max(r.eff_power_w);
+        rows.push(vec![
+            r.speed_mps,
+            r.froude_number,
+            r.wave_drag_n,
+            r.friction_drag_n,
+            r.total_drag_n,
+            r.eff_power_w,
+            r.sinkage_m * 1000.0,
+            r.trim_deg,
+        ]);
+    }
+
+    let mut summary_map = BTreeMap::new();
+    summary_map.insert("resolved_mass_kg".to_string(), resolved_mass);
+    summary_map.insert("peak_wave_drag_n".to_string(), peak_rw);
+    summary_map.insert("max_total_drag_n".to_string(), max_rt);
+    summary_map.insert("max_eff_power_w".to_string(), max_pe);
+
+    let summary = WavePolarSummary {
+        backend: backend.to_string(),
+        n_speeds: results.len(),
+        resolved_mass_kg: resolved_mass,
+        peak_wave_drag_n: peak_rw,
+        max_total_drag_n: max_rt,
+        max_eff_power_w: max_pe,
+    };
+    let table = TableArtifact {
+        title: title.to_string(),
+        columns: [
+            "u_mps",
+            "froude_number",
+            "r_wave_n",
+            "r_fric_n",
+            "r_total_n",
+            "p_eff_w",
+            "sinkage_mm",
+            "trim_deg",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        units: ["m/s", "-", "N", "N", "N", "W", "mm", "deg"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        rows,
+        summary: summary_map,
+    };
+    (summary, table)
 }

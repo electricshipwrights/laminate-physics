@@ -6,8 +6,6 @@
 //! Runs natively on Apple Silicon Metal (`f32`) or C99 CPU (`f32`) via `lam_rt::Runtime`, using the
 //! outer/inner active-set preconditioned Anderson algorithm from `scripts/validate_hullwave_surface.py`.
 
-use std::collections::BTreeMap;
-
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, TableArtifact};
 use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
@@ -1058,72 +1056,19 @@ impl HullwaveForwardSolver {
             step_cfg.steady.mass_kg = Some(fz0 / step_cfg.steady.grav);
         }
 
-        let mut rows = Vec::with_capacity(cfg.speeds.len());
-        let mut peak_rw = 0.0f64;
-        let mut max_rt = 0.0f64;
-        let mut max_pe = 0.0f64;
-        let mut resolved_mass = step_cfg.steady.mass_kg.unwrap_or(0.0);
-
+        let mut results = Vec::with_capacity(cfg.speeds.len());
         for &u in &cfg.speeds {
             step_cfg.steady.speed = u;
             let rep = self.eval_steady(tank, brick, mesh, &step_cfg)?;
-            let r = &rep.result;
-            resolved_mass = r.mass_kg;
-            peak_rw = peak_rw.max(r.wave_drag_n);
-            max_rt = max_rt.max(r.total_drag_n);
-            max_pe = max_pe.max(r.eff_power_w);
-            rows.push(vec![
-                r.speed_mps,
-                r.froude_number,
-                r.wave_drag_n,
-                r.friction_drag_n,
-                r.total_drag_n,
-                r.eff_power_w,
-                r.sinkage_m * 1000.0,
-                r.trim_deg,
-            ]);
+            results.push(rep.result);
         }
 
-        let mut summary_map = BTreeMap::new();
-        summary_map.insert("resolved_mass_kg".to_string(), resolved_mass);
-        summary_map.insert("peak_wave_drag_n".to_string(), peak_rw);
-        summary_map.insert("max_total_drag_n".to_string(), max_rt);
-        summary_map.insert("max_eff_power_w".to_string(), max_pe);
-
-        let summary = WavePolarSummary {
-            backend: self.runtime().backend().to_string(),
-            n_speeds: cfg.speeds.len(),
-            resolved_mass_kg: resolved_mass,
-            peak_wave_drag_n: peak_rw,
-            max_total_drag_n: max_rt,
-            max_eff_power_w: max_pe,
-        };
-        let table = TableArtifact {
-            title: "Steady Hull Resistance Polar (Forward GMG/WLS)".to_string(),
-            columns: vec![
-                "u_mps".to_string(),
-                "froude_number".to_string(),
-                "r_wave_n".to_string(),
-                "r_fric_n".to_string(),
-                "r_total_n".to_string(),
-                "p_eff_w".to_string(),
-                "sinkage_mm".to_string(),
-                "trim_deg".to_string(),
-            ],
-            units: vec![
-                "m/s".to_string(),
-                "-".to_string(),
-                "N".to_string(),
-                "N".to_string(),
-                "N".to_string(),
-                "W".to_string(),
-                "mm".to_string(),
-                "deg".to_string(),
-            ],
-            rows,
-            summary: summary_map,
-        };
-        Ok((summary, table))
+        Ok(crate::wave_drag::build_wave_polar_output(
+            self.runtime().backend(),
+            "Steady Hull Resistance Polar (Forward GMG/WLS)",
+            step_cfg.steady.mass_kg.unwrap_or(0.0),
+            &results,
+        ))
     }
 }
 
