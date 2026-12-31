@@ -110,11 +110,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "sdf_mesh_bake closed box SDF parity: fine={:?}, active={}/{}, max_probe_err={max_box_err:.4} m",
         b_sum.fine_dims, b_sum.active_blocks, b_sum.total_blocks
     );
-    checks.push(if box_ok {
-        CheckLine::pass(box_msg)
-    } else {
-        CheckLine::fail(box_msg)
-    });
+    checks.push(CheckLine::check(box_ok, box_msg));
 
     // 2. Watertight 5-face propeller blade CAD (`prop_cad.lay`) on VP1304-like 5-blade rotor
     let vp_spec = PropSpec::vp1304_like(0.25);
@@ -128,11 +124,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "prop_cad VP1304 5-blade watertight STL: tris={}, vol={:.3e} m^3, open={}, non_manifold={}",
         vp_audit.triangle_count, vp_audit.enclosed_volume, vp_audit.open_edges, vp_audit.non_manifold_edges
     );
-    checks.push(if vp_ok {
-        CheckLine::pass(vp_msg)
-    } else {
-        CheckLine::fail(vp_msg)
-    });
+    checks.push(CheckLine::check(vp_ok, vp_msg));
 
     // 3. Single blade mesh -> asymmetric format-v2 SDFBrick bake
     let blade_mesh = prop_solver.build_blade_mesh(&vp_spec, 12, 10, 0.5, false)?;
@@ -160,11 +152,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         blade_sum.min_phi,
         blade_sum.max_phi
     );
-    checks.push(if blade_ok {
-        CheckLine::pass(blade_msg)
-    } else {
-        CheckLine::fail(blade_msg)
-    });
+    checks.push(CheckLine::check(blade_ok, blade_msg));
 
     // 4. Optional Apple Metal GPU vs C99 CPU parity & benchmark on mesh SDF bake
     let mut gpu_bench = Value::Null;
@@ -194,11 +182,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let msg = format!(
             "sdf_mesh_bake Metal GPU vs C99 CPU parity: coarse={coarse_diff:.2e}, fine_pool={pool_diff:.2e}, cpu={cpu_ms:.1} ms, metal={gpu_ms:.1} ms"
         );
-        checks.push(if ok {
-            CheckLine::pass(msg)
-        } else {
-            CheckLine::fail(msg)
-        });
+        checks.push(CheckLine::check(ok, msg));
         gpu_bench = json!({
             "device": rt_gpu.device_name(),
             "cpu_ms": cpu_ms,

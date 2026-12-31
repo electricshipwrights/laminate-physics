@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lam_devtools::resolve_repo_root;
 use lam_devtools::verification_coverage::{
-    PipelineCombo, audit_verification_coverage, audit_verification_coverage_with_pipelines,
+    ACTIVE_PIPELINES, PipelineCombo, audit_verification_coverage,
+    audit_verification_coverage_with_options, audit_verification_coverage_with_pipelines,
     index_text, kernel_referenced,
 };
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ fn live_repo_passes_verification_coverage_audit() {
     );
     assert!(s["active_pipelines"].as_u64().unwrap() >= 15);
     assert!(s["strong_sense_specs"].as_u64().unwrap() >= 7);
+    assert_eq!(s["known_coverage_gaps"], json!(0));
 
     let by_k: BTreeMap<&str, &Value> = report["kernels"]
         .as_array()
@@ -34,7 +36,6 @@ fn live_repo_passes_verification_coverage_audit() {
         .iter()
         .map(|row| (row["kernel"].as_str().unwrap(), row))
         .collect();
-    assert_eq!(by_k["render_sdf_craft"]["parity"], json!(false));
     assert_eq!(by_k["render_two_level_sdf"]["parity"], json!(false));
     assert_eq!(by_k["render_two_level_sdf"]["regression_tests"], json!(true));
     assert_eq!(by_k["hw_grad_td_evolve_f64"]["grad_ci"], json!(false));
@@ -73,7 +74,7 @@ fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
         tmp.join("lam_demo/demo.lay"),
         "kernel def demo_uncovered_k[N](x: F64) -> F64 { x }\n\
          @grad kernel def demo_untested_grad[N](x: F64) -> F64 { x }\n\
-         kernel def render_sdf_craft[N](x: F64) -> F64 { x }\n\
+         kernel def demo_gap_k[N](x: F64) -> F64 { x }\n\
          kernel def dup_k[N](x: F64) -> F64 { x }\n\
          kernel def dup_k[N](x: F64) -> F64 { x }\n",
     )
@@ -85,7 +86,7 @@ fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
     .unwrap();
     fs::write(
         tmp.join("lam_demo/problems.json"),
-        json!([{"id": "render_sdf_craft", "tests": []}, {"id": "dup_k", "tests": []}]).to_string(),
+        json!([{"id": "demo_gap_k", "tests": []}, {"id": "dup_k", "tests": []}]).to_string(),
     )
     .unwrap();
     fs::write(tmp.join(".github/workflows/ci.yml"), "jobs: {}\n").unwrap();
@@ -127,13 +128,17 @@ fn detects_missing_coverage_duplicates_baselines_mismatch_and_invalid_spec() {
     )
     .unwrap();
 
-    let (_, failures) = audit_verification_coverage(&tmp);
+    let (_, failures) = audit_verification_coverage_with_options(
+        &tmp,
+        ACTIVE_PIPELINES,
+        &[("demo_gap_k", "Synthetic gap for monotonic-shrink check")],
+    );
     let joined = failures.join("\n");
     for expected in [
         "demo_uncovered_k",
         "demo_untested_grad",
         "duplicate kernel name `dup_k`",
-        "`render_sdf_craft` is listed in KNOWN_COVERAGE_GAPS but now has automated test coverage",
+        "`demo_gap_k` is listed in KNOWN_COVERAGE_GAPS but now has automated test coverage",
         "SUPERSEDED_KERNELS lists",
         "invalid vv_category",
         "unknown kernel `nonexistent_kernel`",

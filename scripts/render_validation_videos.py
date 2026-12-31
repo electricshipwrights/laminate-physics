@@ -16,11 +16,8 @@ from __future__ import annotations
 
 import argparse
 import glob
-import json
 import math
 import os
-import re
-import struct
 import subprocess
 import sys
 import time
@@ -39,7 +36,15 @@ sys.path.insert(0, SCRIPT_DIR)
 from lam_cache import compute_source_digest, user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel_modules, parse_schedule
-from render_sdf_craft import _aces_srgb_c_helper, _euler_to_quat, _rotated_world_aabb, write_png_rgb
+from render_sdf_craft import (
+    _aces_srgb_c_helper,
+    _compile_lam_metal_entry,
+    _euler_to_quat,
+    _load_f32_buf_c,
+    _metal_init_c,
+    _rotated_world_aabb,
+    write_png_rgb,
+)
 from sdf_brick_py import read_two_level_brick_laminate
 import irregular_sea
 from run_seakeeping_waves import (
@@ -58,13 +63,161 @@ WORK_DIR = user_work_dir("validation_videos")
 
 
 # =============================================================================
-# 1. Metal GPU Raymarcher -> Hardware H.264 MP4 Encoder (AVFoundation)
+# 1. Shared AVFoundation H.264 MP4 Helpers & Metal GPU Raymarcher
 # =============================================================================
+
+_AVWRITER_HELPERS_C = r"""
+typedef struct {
+    __strong AVAssetWriter* writer;
+    __strong AVAssetWriterInput* input;
+    __strong AVAssetWriterInputPixelBufferAdaptor* adaptor;
+    int width, height, fps;
+} _Mp4Writer;
+
+static int _mp4_open(_Mp4Writer* m, const char* outPath, int width, int height, int fps, int bitrate) {
+    NSError* err = nil;
+    NSString* nsOut = [NSString stringWithUTF8String:outPath];
+    [[NSFileManager defaultManager] removeItemAtPath:nsOut error:nil];
+    AVAssetWriter* writer = [[AVAssetWriter alloc] initWithURL:[NSURL fileURLWithPath:nsOut] fileType:AVFileTypeMPEG4 error:&err];
+    if (!writer) { fprintf(stderr, "AVAssetWriter err: %s\n", [[err localizedDescription] UTF8String]); return 12; }
+    writer.shouldOptimizeForNetworkUse = YES;
+    NSDictionary* vset = @{
+        AVVideoCodecKey: AVVideoCodecTypeH264,
+        AVVideoWidthKey: @(width), AVVideoHeightKey: @(height),
+        AVVideoCompressionPropertiesKey: @{
+            AVVideoAverageBitRateKey: @(bitrate),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
+            AVVideoMaxKeyFrameIntervalKey: @(fps),
+        },
+    };
+    AVAssetWriterInput* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vset];
+    input.expectsMediaDataInRealTime = NO;
+    NSDictionary* battr = @{
+        (NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+        (NSString*)kCVPixelBufferWidthKey: @(width), (NSString*)kCVPixelBufferHeightKey: @(height),
+    };
+    AVAssetWriterInputPixelBufferAdaptor* adaptor =
+        [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input sourcePixelBufferAttributes:battr];
+    [writer addInput:input];
+    if (![writer startWriting]) { fprintf(stderr, "startWriting failed: %s\n", [[writer.error localizedDescription] UTF8String]); return 13; }
+    [writer startSessionAtSourceTime:kCMTimeZero];
+    m->writer = writer; m->input = input; m->adaptor = adaptor;
+    m->width = width; m->height = height; m->fps = fps;
+    return 0;
+}
+
+static void _mp4_write_bgra_preview(const char* prevPath, const uint8_t* bgra, int width, int height) {
+    if (!prevPath || strcmp(prevPath, "-") == 0) return;
+    FILE* fp = fopen(prevPath, "wb");
+    if (!fp) return;
+    size_t nPix = (size_t)width * (size_t)height;
+    uint8_t* rgb = (uint8_t*)malloc(nPix * 3u);
+    for (size_t i = 0; i < nPix; i++) {
+        rgb[3 * i + 0] = bgra[4 * i + 2];
+        rgb[3 * i + 1] = bgra[4 * i + 1];
+        rgb[3 * i + 2] = bgra[4 * i + 0];
+    }
+    fwrite(rgb, 1, nPix * 3u, fp);
+    fclose(fp);
+    free(rgb);
+}
+
+static int _mp4_append_bgra(_Mp4Writer* m, const uint8_t* bgra, int frameIdx) {
+    while (!m->input.readyForMoreMediaData) { [NSThread sleepForTimeInterval:0.002]; }
+    CVPixelBufferRef pb = NULL;
+    CVReturn cvr = CVPixelBufferPoolCreatePixelBuffer(NULL, m->adaptor.pixelBufferPool, &pb);
+    if (cvr != kCVReturnSuccess || !pb) { fprintf(stderr, "CVPixelBuffer fail %d\n", cvr); return 15; }
+    CVPixelBufferLockBaseAddress(pb, 0);
+    uint8_t* dst = (uint8_t*)CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    size_t rowBytes = (size_t)m->width * 4u;
+    for (int y = 0; y < m->height; y++) memcpy(dst + (size_t)y * bpr, bgra + (size_t)y * rowBytes, rowBytes);
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    if (![m->adaptor appendPixelBuffer:pb withPresentationTime:CMTimeMake(frameIdx, m->fps)]) {
+        fprintf(stderr, "appendPixelBuffer failed at %d: %s\n", frameIdx, [[m->writer.error localizedDescription] UTF8String]);
+        CVPixelBufferRelease(pb);
+        return 16;
+    }
+    CVPixelBufferRelease(pb);
+    return 0;
+}
+
+static int _mp4_close(_Mp4Writer* m) {
+    [m->input markAsFinished];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [m->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    return (m->writer.status == AVAssetWriterStatusCompleted) ? 0 : 17;
+}
+"""
+
+_OBJC_MP4_HEADERS = """#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>"""
+
+
+def _cosine_mask(n: int, blend: int) -> np.ndarray:
+    m = np.ones(n, dtype=np.float32)
+    b = min(blend, n // 3)
+    if b > 0:
+        ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, b, dtype=np.float32)))
+        m[:b] = ramp
+        m[-b:] = ramp[::-1]
+    return m
+
+
+def _orbit_eye(look: list[float], dist: float, az_rad: float, el_rad: float) -> list[float]:
+    return [
+        look[0] + dist * math.cos(el_rad) * math.cos(az_rad),
+        look[1] + dist * math.cos(el_rad) * math.sin(az_rad),
+        look[2] + dist * math.sin(el_rad),
+    ]
+
+
+def _compile_objc_mp4_runner(runner_bin: str, runner_m: str, src: str, force: bool = False, stamp: str | None = None, digest: str | None = None) -> str:
+    need_build = force or not os.path.isfile(runner_bin)
+    if not need_build:
+        if stamp is not None and digest is not None:
+            try:
+                need_build = open(stamp, encoding="utf-8").read().strip() != digest
+            except OSError:
+                need_build = True
+        else:
+            prev = open(runner_m, encoding="utf-8").read() if os.path.isfile(runner_m) else None
+            need_build = prev != src
+    if need_build:
+        with open(runner_m, "w", encoding="utf-8") as f:
+            f.write(src)
+        subprocess.run(
+            [*_clang_cmd(), "-O3", "-fobjc-arc", runner_m,
+             "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
+             "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
+             "-lm", "-o", runner_bin],
+            check=True,
+        )
+        if stamp and digest is not None:
+            with open(stamp, "w", encoding="utf-8") as f:
+                f.write(digest)
+    return runner_bin
+
 
 def compile_mp4_raymarcher(force: bool = False) -> str:
     os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
     lam_bin = find_lam_bin(ROOT)
-    digest = compute_source_digest(lam_bin, CORPUS_RM, "render_two_level_mp4_v2", extra_files=[os.path.abspath(__file__)])
+    digest = compute_source_digest(
+        lam_bin,
+        CORPUS_RM,
+        "render_two_level_mp4_v2",
+        extra_files=[os.path.abspath(__file__), os.path.join(SCRIPT_DIR, "render_sdf_craft.py")],
+    )
     runner_bin = os.path.join(WORK_DIR, "render_two_level_mp4_runner")
     stamp = runner_bin + ".build_stamp"
     if not force and os.path.isfile(runner_bin) and os.access(runner_bin, os.X_OK):
@@ -74,72 +227,22 @@ def compile_mp4_raymarcher(force: bool = False) -> str:
         except OSError:
             pass
 
-    out_dir = os.path.join(WORK_DIR, "two_level_rm")
-    os.makedirs(out_dir, exist_ok=True)
-    subprocess.run(
-        [lam_bin, "compile", "-corpus", CORPUS_RM, "-entry", "render_two_level_sdf", "-out", out_dir],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
+    body, pso_names, metal_path, _ptype, pso_init = _compile_lam_metal_entry(
+        lam_bin, CORPUS_RM, "render_two_level_sdf", os.path.join(WORK_DIR, "two_level_rm"),
     )
-
-    bench_m = os.path.join(out_dir, "bench_metal.m")
-    src = open(bench_m, encoding="utf-8").read()
-    main_idx = src.index("\nint main(")
-    body = src[:main_idx]
-    pso_names = re.findall(r'newFunctionWithName:@"([^"]+)"', src[main_idx:])
-    metal_path = os.path.join(out_dir, "kernel.metal")
-
-    m_sig = re.search(r"static void lam_geom__sdf_raymarch__render_two_level_sdf_metal_run\(([^)]+)\)", body)
-    sig_params = m_sig.group(1)
-
-    def _ptype(pname):
-        return re.search(rf"([A-Za-z0-9_]+)\s*\*?\s+{pname}\b", sig_params).group(1)
-
     t_dims = _ptype("in_dims")
     t_geom = _ptype("in_geom")
     t_pose = _ptype("in_pose")
     t_wcfg = _ptype("in_wcfg")
     t_rcfg = _ptype("in_rcfg")
 
-    pso_init = "\n".join(
-        f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{nm}"] error:&err];'
-        f' if (!psos[{i}]) {{ fprintf(stderr, "PSO {nm} failed\\n"); return {10 + i}; }}'
-        for i, nm in enumerate(pso_names)
-    )
-
     runner_m = os.path.join(WORK_DIR, "render_two_level_mp4_runner.m")
     runner_src = f"""
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-#import <AVFoundation/AVFoundation.h>
-#import <CoreMedia/CoreMedia.h>
-#import <CoreVideo/CoreVideo.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <math.h>
+{_OBJC_MP4_HEADERS}
 {body}
 {_aces_srgb_c_helper()}
-
-static id<MTLBuffer> _load_f32_buf(id<MTLDevice> dev, const char* path, int32_t count) {{
-    NSUInteger nBytes = (NSUInteger)(count > 0 ? count : 1) * 4u;
-    id<MTLBuffer> buf = [dev newBufferWithLength:nBytes options:MTLResourceStorageModeShared];
-    memset([buf contents], 0, nBytes);
-    if (count > 0 && path && strcmp(path, "-") != 0) {{
-        FILE* f = fopen(path, "rb");
-        if (!f || fread([buf contents], 4, (size_t)count, f) != (size_t)count) {{
-            fprintf(stderr, "failed reading %d f32 from %s\\n", count, path);
-            if (f) fclose(f);
-            return nil;
-        }}
-        fclose(f);
-    }}
-    return buf;
-}}
+{_load_f32_buf_c()}
+{_AVWRITER_HELPERS_C}
 
 // Usage:
 //   runner <pool> <P> <slots> <S> <coarse> <C> <cfg.txt> <frames.bin> <wave_frames.bin|-> <W> <dynamic_wave:0|1> <out.mp4> <preview.raw|->
@@ -471,22 +574,11 @@ int main(int argc, char** argv) {{
             fprintf(stderr, "usage: runner pool P slots S coarse C cfg frames.bin wave.bin W dyn_wave out.mp4 preview.raw\\n");
             return 2;
         }}
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) {{ fprintf(stderr, "No Metal device\\n"); return 3; }}
-        NSError* err = nil;
-        NSString* mslSrc = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
-        if (!mslSrc) return 4;
-        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-        if (@available(macOS 15.0, *)) {{ opts.mathMode = MTLMathModeSafe; opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise; }}
-        id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];
-        if (!lib) {{ fprintf(stderr, "MTL compile err: %s\\n", [[err localizedDescription] UTF8String]); return 5; }}
-        id<MTLComputePipelineState> psos[{len(pso_names)}];
-{pso_init}
+{_metal_init_c(metal_path, len(pso_names), pso_init)}
         id<MTLLibrary> refLib = [dev newLibraryWithSource:kWorldRefMsl options:nil error:&err];
         if (!refLib) {{ fprintf(stderr, "WorldRef MSL err: %s\\n", [[err localizedDescription] UTF8String]); return 51; }}
         id<MTLComputePipelineState> refPso = [dev newComputePipelineStateWithFunction:[refLib newFunctionWithName:@"composite_world_refs"] error:&err];
         if (!refPso) {{ fprintf(stderr, "WorldRef PSO err\\n"); return 52; }}
-        id<MTLCommandQueue> q = [dev newCommandQueue];
 
         int32_t P = atoi(argv[2]);
         int32_t S = atoi(argv[4]);
@@ -558,34 +650,10 @@ int main(int argc, char** argv) {{
         }}
 
         // Setup AVAssetWriter (hardware H.264 MP4)
-        NSString* outPath = [NSString stringWithUTF8String:argv[12]];
-        [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
-        NSURL* outUrl = [NSURL fileURLWithPath:outPath];
-        AVAssetWriter* writer = [[AVAssetWriter alloc] initWithURL:outUrl fileType:AVFileTypeMPEG4 error:&err];
-        if (!writer) {{ fprintf(stderr, "AVAssetWriter err: %s\\n", [[err localizedDescription] UTF8String]); return 12; }}
-        writer.shouldOptimizeForNetworkUse = YES;
-
-        NSDictionary* videoSettings = @{{
-            AVVideoCodecKey: AVVideoCodecTypeH264,
-            AVVideoWidthKey: @(width),
-            AVVideoHeightKey: @(height),
-            AVVideoCompressionPropertiesKey: @{{
-                AVVideoAverageBitRateKey: @(bitrate),
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
-                AVVideoMaxKeyFrameIntervalKey: @(fps),
-            }},
-        }};
-        AVAssetWriterInput* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:videoSettings];
-        input.expectsMediaDataInRealTime = NO;
-        NSDictionary* bufAttrs = @{{
-            (NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-            (NSString*)kCVPixelBufferWidthKey: @(width),
-            (NSString*)kCVPixelBufferHeightKey: @(height),
-        }};
-        AVAssetWriterInputPixelBufferAdaptor* adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input sourcePixelBufferAttributes:bufAttrs];
-        [writer addInput:input];
-        if (![writer startWriting]) {{ fprintf(stderr, "startWriting failed: %s\\n", [[writer.error localizedDescription] UTF8String]); return 13; }}
-        [writer startSessionAtSourceTime:kCMTimeZero];
+        _Mp4Writer mp4 = {{0}};
+        int openRc = _mp4_open(&mp4, argv[12], width, height, fps, bitrate);
+        if (openRc != 0) return openRc;
+        uint8_t* bgraFrame = (uint8_t*)malloc((size_t)width * (size_t)height * 4u);
 
         int32_t Npix = width * height;
         id<MTLBuffer> outBuf = [dev newBufferWithLength:(NSUInteger)Npix * 12u options:MTLResourceStorageModeShared];
@@ -687,73 +755,30 @@ int main(int argc, char** argv) {{
             for (int32_t i = 0; i < Npix * 3; i++) accum[i] = _lam_srgb1(_lam_aces1(accum[i]));
             fltAll |= flt;
 
-            if (f == previewIdx && strcmp(argv[13], "-") != 0) {{
-                FILE* fpv = fopen(argv[13], "wb");
-                if (fpv) {{
-                    uint8_t* rgb = (uint8_t*)malloc((size_t)Npix * 3u);
-                    for (int32_t i = 0; i < Npix * 3; i++) {{
-                        float v = accum[i];
-                        rgb[i] = (uint8_t)(v <= 0.0f ? 0 : (v >= 1.0f ? 255 : (int)(v * 255.0f + 0.5f)));
-                    }}
-                    fwrite(rgb, 1, (size_t)Npix * 3u, fpv);
-                    fclose(fpv);
-                    free(rgb);
-                }}
+            for (int32_t i = 0; i < Npix; i++) {{
+                float r = accum[3 * i + 0], g = accum[3 * i + 1], b = accum[3 * i + 2];
+                bgraFrame[4 * i + 0] = (uint8_t)(b <= 0.0f ? 0 : (b >= 1.0f ? 255 : (int)(b * 255.0f + 0.5f)));
+                bgraFrame[4 * i + 1] = (uint8_t)(g <= 0.0f ? 0 : (g >= 1.0f ? 255 : (int)(g * 255.0f + 0.5f)));
+                bgraFrame[4 * i + 2] = (uint8_t)(r <= 0.0f ? 0 : (r >= 1.0f ? 255 : (int)(r * 255.0f + 0.5f)));
+                bgraFrame[4 * i + 3] = 255;
             }}
-
-            while (!input.readyForMoreMediaData) {{ [NSThread sleepForTimeInterval:0.002]; }}
-            CVPixelBufferRef pbuf = NULL;
-            CVReturn cvr = CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pbuf);
-            if (cvr != kCVReturnSuccess || !pbuf) {{ fprintf(stderr, "CVPixelBuffer fail %d\\n", cvr); return 15; }}
-            CVPixelBufferLockBaseAddress(pbuf, 0);
-            uint8_t* base = (uint8_t*)CVPixelBufferGetBaseAddress(pbuf);
-            size_t bpr = CVPixelBufferGetBytesPerRow(pbuf);
-            for (int y = 0; y < height; y++) {{
-                uint8_t* row = base + (size_t)y * bpr;
-                const float* sp = accum + (size_t)y * (size_t)width * 3u;
-                for (int x = 0; x < width; x++) {{
-                    float r = sp[3 * x + 0], g = sp[3 * x + 1], b = sp[3 * x + 2];
-                    row[4 * x + 0] = (uint8_t)(b <= 0.0f ? 0 : (b >= 1.0f ? 255 : (int)(b * 255.0f + 0.5f)));
-                    row[4 * x + 1] = (uint8_t)(g <= 0.0f ? 0 : (g >= 1.0f ? 255 : (int)(g * 255.0f + 0.5f)));
-                    row[4 * x + 2] = (uint8_t)(r <= 0.0f ? 0 : (r >= 1.0f ? 255 : (int)(r * 255.0f + 0.5f)));
-                    row[4 * x + 3] = 255;
-                }}
-            }}
-            CVPixelBufferUnlockBaseAddress(pbuf, 0);
-            CMTime pts = CMTimeMake(f, fps);
-            if (![adaptor appendPixelBuffer:pbuf withPresentationTime:pts]) {{
-                fprintf(stderr, "appendPixelBuffer failed at %d: %s\\n", f, [[writer.error localizedDescription] UTF8String]);
-                CVPixelBufferRelease(pbuf);
-                return 16;
-            }}
-            CVPixelBufferRelease(pbuf);
+            if (f == previewIdx) _mp4_write_bgra_preview(argv[13], bgraFrame, width, height);
+            int appRc = _mp4_append_bgra(&mp4, bgraFrame, f);
+            if (appRc != 0) {{ free(bgraFrame); free(frameParams); return appRc; }}
         }}
 
         if (fw) fclose(fw);
-        [input markAsFinished];
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [writer finishWritingWithCompletionHandler:^{{ dispatch_semaphore_signal(sem); }}];
-        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        int closeRc = _mp4_close(&mp4);
         double totalS = CACurrentMediaTime() - tStartAll;
         printf("Rendered %d frames (%dx%d, %dspp) to %s in %.2fs (%.1f ms/frame, fault=0x%x)\\n",
             nFrames, width, height, ssaa, argv[12], totalS, totalS * 1e3 / nFrames, fltAll);
+        free(bgraFrame);
         free(frameParams);
-        return (writer.status == AVAssetWriterStatusCompleted) ? 0 : 17;
+        return closeRc;
     }}
 }}
 """
-    with open(runner_m, "w", encoding="utf-8") as f:
-        f.write(runner_src)
-    subprocess.run(
-        [*_clang_cmd(), "-O3", "-fobjc-arc", runner_m,
-         "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
-         "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
-         "-lm", "-o", runner_bin],
-        check=True,
-    )
-    with open(stamp, "w", encoding="utf-8") as f:
-        f.write(digest)
-    return runner_bin
+    return _compile_objc_mp4_runner(runner_bin, runner_m, runner_src, force=True, stamp=stamp, digest=digest)
 
 
 # =============================================================================
@@ -1275,16 +1300,6 @@ def render_seakeeping_video(
     x_w = (x_c[0] - pad_x * dx) + np.arange(nx_w, dtype=np.float64) * dx
     y_w = (y_c[0] - pad_y * dx) + np.arange(ny_w, dtype=np.float64) * dx
 
-    def _cosine_mask(n: int, blend: int) -> np.ndarray:
-        m = np.ones(n, dtype=np.float32)
-        b = min(blend, n // 3)
-        if b > 0:
-            t = np.linspace(0.0, math.pi, b, dtype=np.float32)
-            ramp = 0.5 * (1.0 - np.cos(t))
-            m[:b] = ramp
-            m[-b:] = ramp[::-1]
-        return m
-
     wx_in = _cosine_mask(nx_c, 18)[:, None]
     wy_in = _cosine_mask(ny_c, max(12, ny_c // 3))[None, :]
     w_tank_2d = wx_in * wy_in
@@ -1330,11 +1345,7 @@ def render_seakeeping_video(
         t_rel = float(row["t_s"]) - t0_cap
         cg_world = [0.0, 0.0, vcg + heave]
         look = [0.0, 0.0, look_z_frac * L]
-        eye = [
-            look[0] + dist * math.cos(el) * math.cos(az),
-            look[1] + dist * math.cos(el) * math.sin(az),
-            look[2] + dist * math.sin(el),
-        ]
+        eye = _orbit_eye(look, dist, az, el)
         frames_meta.append({
             "cg": cg_world,
             "pivot": pivot,
@@ -1437,13 +1448,7 @@ def render_hullwave_dtmb5415_video(lam_bin: str, rm_bin: str):
     yu = np.linspace(yu_min, yu_max, ny_u)
     eta_u_hw = _bilinear_resample_2d(x, y, eta_st, xu, yu)
     # Smooth outer cosine taper so Kelvin V arms decay seamlessly to calm water with zero boundary edge
-    tx_m = np.ones(nx_u, dtype=np.float32); bx_m = 36
-    rx = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, bx_m, dtype=np.float32)))
-    tx_m[:bx_m] = rx; tx_m[-bx_m:] = rx[::-1]
-    ty_m = np.ones(ny_u, dtype=np.float32); by_m = 36
-    ry = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, by_m, dtype=np.float32)))
-    ty_m[:by_m] = ry; ty_m[-by_m:] = ry[::-1]
-    eta_u_hw *= tx_m[:, None] * ty_m[None, :]
+    eta_u_hw *= _cosine_mask(nx_u, 36)[:, None] * _cosine_mask(ny_u, 36)[None, :]
     # Flip X: x_world = -x_hw (bow at -Lpp/2, stern & Kelvin wake at +x)
     eta_u = eta_u_hw[::-1, :].copy()
     origin_x_world = -xu_max
@@ -1460,11 +1465,7 @@ def render_hullwave_dtmb5415_video(lam_bin: str, rm_bin: str):
         el = math.radians(16.0 + 7.0 * math.sin(math.pi * u_t))
         dist = (1.26 + 0.16 * s) * Lpp
         look = [0.24 * Lpp * s, 0.0, 0.01 * Lpp]
-        eye = [
-            look[0] + dist * math.cos(el) * math.cos(az),
-            look[1] + dist * math.cos(el) * math.sin(az),
-            look[2] + dist * math.sin(el),
-        ]
+        eye = _orbit_eye(look, dist, az, el)
         frames_meta.append({
             "cg": [-LCB, 0.0, z_eq],
             "pivot": [x_mid - LCB, 0.0, 0.0],
@@ -1574,11 +1575,7 @@ def render_hydro_heel_video(rm_bin: str):
         el = math.radians(17.0 + 3.0 * math.cos(2.0 * math.pi * u_t))
         dist = 1.48 * L
         look = [0.0, 0.0, 0.015 * L]
-        eye = [
-            look[0] + dist * math.cos(el) * math.cos(az),
-            look[1] + dist * math.cos(el) * math.sin(az),
-            look[2] + dist * math.sin(el),
-        ]
+        eye = _orbit_eye(look, dist, az, el)
         frames_meta.append({
             "cg": [0.0, 0.0, dz],
             "pivot": [lcb0, 0.0, 0.0],
@@ -1608,27 +1605,107 @@ def render_hydro_heel_video(rm_bin: str):
 # 5. Rung 3: Live Metal GPU `lam_les` 3D Taylor-Green Vortex Breakdown Volume Video
 # =============================================================================
 
-def compile_tgv_vol_mp4_runner(force: bool = False) -> str:
+_METAL_COMMON_MSL = r"""
+static inline float3 acesFilm(float3 x) {
+    return clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f);
+}
+
+static inline float boxEdgeGlow(float3 u, float outer, float inner) {
+    float3 d = min(u, 1.0f - u);
+    float e = min(max(d.x, d.y), min(max(d.y, d.z), max(d.x, d.z)));
+    return smoothstep(outer, inner, e);
+}
+
+static inline uchar4 linearToBgra(float3 colSum) {
+    float3 srgb = pow(acesFilm(colSum), float3(1.0f / 2.2f));
+    uchar r = uchar(clamp(srgb.x * 255.0f + 0.5f, 0.0f, 255.0f));
+    uchar g = uchar(clamp(srgb.y * 255.0f + 0.5f, 0.0f, 255.0f));
+    uchar b = uchar(clamp(srgb.z * 255.0f + 0.5f, 0.0f, 255.0f));
+    return uchar4(b, g, r, 255);
+}
+"""
+
+
+def _compile_compute_mp4_runner(
+    name: str,
+    kernel_name: str,
+    msl_body: str,
+    params_struct: str,
+    argc_min: int,
+    parse_args_c: str,
+    setup_frame_c: str,
+    prev_frac: float,
+    label: str,
+    force: bool = False,
+) -> str:
     os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
-    runner_bin = os.path.join(WORK_DIR, "render_tgv_vol_mp4_runner")
-    runner_m = os.path.join(WORK_DIR, "render_tgv_vol_mp4_runner.m")
-    src = r"""
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-#import <AVFoundation/AVFoundation.h>
-#import <CoreMedia/CoreMedia.h>
-#import <CoreVideo/CoreVideo.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+    runner_bin = os.path.join(WORK_DIR, name)
+    runner_m = os.path.join(WORK_DIR, f"{name}.m")
+    src = (
+        _OBJC_MP4_HEADERS
+        + _AVWRITER_HELPERS_C
+        + "\nstatic NSString* const kComputeMsl = @R\"(\n#include <metal_stdlib>\nusing namespace metal;\n"
+        + _METAL_COMMON_MSL
+        + msl_body
+        + "\n)\";\n"
+        + params_struct
+        + f"""
+int main(int argc, char** argv) {{
+    @autoreleasepool {{
+        if (argc < {argc_min}) return 2;
+        int width = 640, height = 360, fps = 24, bitrate = 1600000;
+{parse_args_c}
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) return 3;
+        NSError* err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:kComputeMsl options:nil error:&err];
+        if (!lib) {{ fprintf(stderr, "MSL err: %s\\n", [[err localizedDescription] UTF8String]); return 4; }}
+        id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{kernel_name}"] error:&err];
+        if (!pso) return 5;
+        id<MTLCommandQueue> q = [dev newCommandQueue];
 
-static NSString* const kVolMsl = @R"(
-#include <metal_stdlib>
-using namespace metal;
+        id<MTLBuffer> inBuf = [dev newBufferWithLength:frameFloats * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> outBuf = [dev newBufferWithLength:(size_t)width * height * 4u options:MTLResourceStorageModeShared];
+        FILE* fin = fopen(inPath, "rb");
+        if (!fin) return 6;
 
+        _Mp4Writer mp4 = {{0}};
+        if (_mp4_open(&mp4, outPath, width, height, fps, bitrate) != 0) return 8;
+
+        double t0 = CACurrentMediaTime();
+        int prevIdx = (int)(nFrames * {prev_frac});
+        for (int f = 0; f < nFrames; f++) {{
+            if (fread([inBuf contents], sizeof(float), frameFloats, fin) != frameFloats) return 7;
+            float u = (float)f / (float)(nFrames > 1 ? nFrames - 1 : 1);
+{setup_frame_c}
+            id<MTLCommandBuffer> cmd = [q commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setComputePipelineState:pso];
+            [enc setBuffer:inBuf offset:0 atIndex:0];
+            [enc setBytes:&P length:sizeof(P) atIndex:1];
+            [enc setBuffer:outBuf offset:0 atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+
+            const uint8_t* bgra = (const uint8_t*)[outBuf contents];
+            if (f == prevIdx) _mp4_write_bgra_preview(prevPath, bgra, width, height);
+            if (_mp4_append_bgra(&mp4, bgra, f) != 0) return 8;
+        }}
+        fclose(fin);
+        int closeRc = _mp4_close(&mp4);
+        printf("Rendered %d {label} frames to %s in %.2fs\\n", nFrames, outPath, CACurrentMediaTime() - t0);
+        return closeRc ? 9 : 0;
+    }}
+}}
+"""
+    )
+    return _compile_objc_mp4_runner(runner_bin, runner_m, src, force=force)
+
+
+def compile_tgv_vol_mp4_runner(force: bool = False) -> str:
+    msl = r"""
 struct VolParams {
     int width, height, N, pad0;
     float eyeX, eyeY, eyeZ, tanHalfFov;
@@ -1668,16 +1745,6 @@ static inline float3 colorRamp(float t) {
     if (t < 0.35f) return mix(c0, c1, t / 0.35f);
     if (t < 0.72f) return mix(c1, c2, (t - 0.35f) / 0.37f);
     return mix(c2, c3, clamp((t - 0.72f) / 0.28f, 0.0f, 1.0f));
-}
-
-static inline float3 acesFilm(float3 x) {
-    return clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f);
-}
-
-static inline float edgeGlow(float3 u) {
-    float3 d = min(u, 1.0f - u);
-    float e = min(max(d.x, d.y), min(max(d.y, d.z), max(d.x, d.z)));
-    return smoothstep(0.008f, 0.0015f, e);
 }
 
 kernel void render_tgv_vol(
@@ -1723,8 +1790,8 @@ kernel void render_tgv_vol(
 
         if (tExit > tEnter) {
             // Subtle front/back glass cube edges
-            float gFront = edgeGlow(ro + rd * tEnter + 0.5f);
-            float gBack  = edgeGlow(ro + rd * tExit  + 0.5f);
+            float gFront = boxEdgeGlow(ro + rd * tEnter + 0.5f, 0.008f, 0.0015f);
+            float gBack  = boxEdgeGlow(ro + rd * tExit  + 0.5f, 0.008f, 0.0015f);
 
             int steps = 112;
             float dt = (tExit - tEnter) / float(steps);
@@ -1768,74 +1835,25 @@ kernel void render_tgv_vol(
         colSum += acc * 0.25f;
     }
 
-    float3 srgb = pow(acesFilm(colSum), float3(1.0f / 2.2f));
-    uchar r = uchar(clamp(srgb.x * 255.0f + 0.5f, 0.0f, 255.0f));
-    uchar g = uchar(clamp(srgb.y * 255.0f + 0.5f, 0.0f, 255.0f));
-    uchar b = uchar(clamp(srgb.z * 255.0f + 0.5f, 0.0f, 255.0f));
-    outBgra[gid.y * P.width + gid.x] = uchar4(b, g, r, 255);
+    outBgra[gid.y * P.width + gid.x] = linearToBgra(colSum);
 }
-)";
-
+"""
+    params = """
 struct VolParams {
     int32_t width, height, N, pad0;
     float eye[3], tanHalfFov;
     float lookAt[3], vMax;
     float frameNorm, pad1, pad2, pad3;
 };
-
-// Usage: runner <vols.bin> <N> <nFrames> <vMax> <out.mp4> <preview.raw>
-int main(int argc, char** argv) {
-    @autoreleasepool {
-        if (argc < 7) return 2;
-        const char* volPath = argv[1];
+"""
+    parse_args = """        const char* inPath = argv[1];
         int N = atoi(argv[2]);
         int nFrames = atoi(argv[3]);
         float vMax = (float)atof(argv[4]);
         const char* outPath = argv[5];
         const char* prevPath = argv[6];
-        int width = 640, height = 360, fps = 24, bitrate = 1600000;
-
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) return 3;
-        NSError* err = nil;
-        id<MTLLibrary> lib = [dev newLibraryWithSource:kVolMsl options:nil error:&err];
-        if (!lib) { fprintf(stderr, "MSL err: %s\n", [[err localizedDescription] UTF8String]); return 4; }
-        id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"render_tgv_vol"] error:&err];
-        if (!pso) return 5;
-        id<MTLCommandQueue> q = [dev newCommandQueue];
-
-        size_t volFloats = (size_t)N * N * N;
-        id<MTLBuffer> volBuf = [dev newBufferWithLength:volFloats * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> outBuf = [dev newBufferWithLength:(size_t)width * height * 4u options:MTLResourceStorageModeShared];
-        FILE* fv = fopen(volPath, "rb");
-        if (!fv) return 6;
-
-        NSString* nsOut = [NSString stringWithUTF8String:outPath];
-        [[NSFileManager defaultManager] removeItemAtPath:nsOut error:nil];
-        AVAssetWriter* writer = [[AVAssetWriter alloc] initWithURL:[NSURL fileURLWithPath:nsOut] fileType:AVFileTypeMPEG4 error:&err];
-        writer.shouldOptimizeForNetworkUse = YES;
-        NSDictionary* vset = @{
-            AVVideoCodecKey: AVVideoCodecTypeH264,
-            AVVideoWidthKey: @(width), AVVideoHeightKey: @(height),
-            AVVideoCompressionPropertiesKey: @{ AVVideoAverageBitRateKey: @(bitrate), AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel, AVVideoMaxKeyFrameIntervalKey: @(fps) },
-        };
-        AVAssetWriterInput* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vset];
-        input.expectsMediaDataInRealTime = NO;
-        NSDictionary* battr = @{
-            (NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-            (NSString*)kCVPixelBufferWidthKey: @(width), (NSString*)kCVPixelBufferHeightKey: @(height),
-        };
-        AVAssetWriterInputPixelBufferAdaptor* adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input sourcePixelBufferAttributes:battr];
-        [writer addInput:input];
-        [writer startWriting];
-        [writer startSessionAtSourceTime:kCMTimeZero];
-
-        double t0 = CACurrentMediaTime();
-        int prevIdx = (int)(nFrames * 0.62); // peak turbulent breakdown around t* ~ 8.7
-        for (int f = 0; f < nFrames; f++) {
-            if (fread([volBuf contents], sizeof(float), volFloats, fv) != volFloats) return 7;
-            float u = (float)f / (float)(nFrames > 1 ? nFrames - 1 : 1);
-            float az = (float)((34.0 + 48.0 * u) * M_PI / 180.0);
+        size_t frameFloats = (size_t)N * N * N;"""
+    setup_frame = """            float az = (float)((34.0 + 48.0 * u) * M_PI / 180.0);
             float el = (float)((22.0 + 5.0 * sin(M_PI * u)) * M_PI / 180.0);
             float dist = 1.98f;
             struct VolParams P; memset(&P, 0, sizeof(P));
@@ -1845,70 +1863,18 @@ int main(int argc, char** argv) {
             P.eye[2] = dist * sinf(el);
             P.tanHalfFov = 0.36f;
             P.vMax = vMax;
-            P.frameNorm = u;
-
-            id<MTLCommandBuffer> cmd = [q commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            [enc setComputePipelineState:pso];
-            [enc setBuffer:volBuf offset:0 atIndex:0];
-            [enc setBytes:&P length:sizeof(P) atIndex:1];
-            [enc setBuffer:outBuf offset:0 atIndex:2];
-            [enc dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-            [enc endEncoding];
-            [cmd commit];
-            [cmd waitUntilCompleted];
-
-            const uint8_t* bgra = (const uint8_t*)[outBuf contents];
-            if (f == prevIdx && strcmp(prevPath, "-") != 0) {
-                FILE* fp = fopen(prevPath, "wb");
-                if (fp) {
-                    uint8_t* rgb = (uint8_t*)malloc((size_t)width * height * 3u);
-                    for (int i = 0; i < width * height; i++) {
-                        rgb[3*i+0] = bgra[4*i+2]; rgb[3*i+1] = bgra[4*i+1]; rgb[3*i+2] = bgra[4*i+0];
-                    }
-                    fwrite(rgb, 1, (size_t)width * height * 3u, fp);
-                    fclose(fp); free(rgb);
-                }
-            }
-            while (!input.readyForMoreMediaData) [NSThread sleepForTimeInterval:0.002];
-            CVPixelBufferRef pb = NULL;
-            CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pb);
-            CVPixelBufferLockBaseAddress(pb, 0);
-            uint8_t* dst = (uint8_t*)CVPixelBufferGetBaseAddress(pb);
-            size_t bpr = CVPixelBufferGetBytesPerRow(pb);
-            for (int y = 0; y < height; y++) memcpy(dst + (size_t)y * bpr, bgra + (size_t)y * width * 4u, (size_t)width * 4u);
-            CVPixelBufferUnlockBaseAddress(pb, 0);
-            [adaptor appendPixelBuffer:pb withPresentationTime:CMTimeMake(f, fps)];
-            CVPixelBufferRelease(pb);
-        }
-        fclose(fv);
-        [input markAsFinished];
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(sem); }];
-        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-        printf("Rendered %d TGV vol frames to %s in %.2fs\n", nFrames, outPath, CACurrentMediaTime() - t0);
-        return (writer.status == AVAssetWriterStatusCompleted) ? 0 : 9;
-    }
-}
-"""
-    prev = open(runner_m, encoding="utf-8").read() if os.path.isfile(runner_m) else None
-    if force or not os.path.isfile(runner_bin) or prev != src:
-        with open(runner_m, "w", encoding="utf-8") as f:
-            f.write(src)
-        subprocess.run(
-            [*_clang_cmd(), "-O3", "-fobjc-arc", runner_m,
-             "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
-             "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
-             "-lm", "-o", runner_bin],
-            check=True,
-        )
-    return runner_bin
+            P.frameNorm = u;"""
+    return _compile_compute_mp4_runner(
+        "render_tgv_vol_mp4_runner", "render_tgv_vol", msl, params, 7,
+        parse_args, setup_frame, 0.62, "TGV vol", force=force,
+    )
 
 
 def render_les_tgv_video(lam_bin: str):
     """Run live Metal GPU 64^3 Vreman LES 3D Taylor-Green Vortex (Re=1600) and volumetrically raymarch |omega|."""
     print("\n=== Rendering les_tgv (Live Metal GPU 64^3 Vreman LES Taylor-Green Vortex, Re=1600) ===")
     from lam_cache import ensure_cached_kernel
+    from run_les_taylor_green import build_tgv_initial_fields
 
     N = 64
     n_cells = N * N * N
@@ -1925,52 +1891,7 @@ def render_les_tgv_video(lam_bin: str):
     )
     sim_metal = os.path.join(step_dir, "sim_metal")
 
-    # Exact Chapman-Enskog D3Q19 initial state for 3D Taylor-Green Vortex on [0, 2*pi)^3
-    L_ref = N / (2.0 * math.pi)
-    nu0 = (u0 * L_ref) / re_num
-    omega0 = 1.0 / (0.5 + 3.0 * nu0)
-    gam0 = 1.0 - omega0
-    idx = np.arange(N, dtype=np.float64)
-    xg = (2.0 * math.pi * idx) / N
-    X, Y, Z = np.meshgrid(xg, xg, xg, indexing="ij")
-    ux = u0 * np.sin(X) * np.cos(Y) * np.cos(Z)
-    uy = -u0 * np.cos(X) * np.sin(Y) * np.cos(Z)
-    uz = np.zeros_like(ux)
-    p0 = (u0 * u0 / 16.0) * (np.cos(2.0 * X) + np.cos(2.0 * Y)) * (np.cos(2.0 * Z) + 2.0)
-    rho = 1.0 + 3.0 * p0
-    inv_L = 1.0 / L_ref
-    dux_dx = (u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
-    dux_dy = -(u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
-    dux_dz = -(u0 * inv_L) * np.sin(X) * np.cos(Y) * np.sin(Z)
-    duy_dx = (u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
-    duy_dy = -(u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
-    duy_dz = (u0 * inv_L) * np.cos(X) * np.sin(Y) * np.sin(Z)
-    fac = -rho / (3.0 * omega0)
-    pxx, pyy, pzz = fac * (2.0 * dux_dx), fac * (2.0 * duy_dy), np.zeros_like(ux)
-    pxy, pxz, pyz = fac * (dux_dy + duy_dx), fac * dux_dz, fac * duy_dz
-    tr3 = (pxx + pyy + pzz) / 3.0
-    b0 = 1.0 - 1.5 * (ux * ux + uy * uy + uz * uz)
-
-    def ep(wr, cu, f1v):
-        ev = wr * (b0 + 4.5 * cu * cu) + gam0 * f1v
-        od = 3.0 * wr * cu
-        return ev + od, ev - od
-
-    f0 = (1.0 / 3.0) * rho * b0 + gam0 * (-1.5 * tr3)
-    w_ax, w_ed = (1.0 / 18.0) * rho, (1.0 / 36.0) * rho
-    fxp, fxm = ep(w_ax, ux, 0.25 * (pxx - tr3))
-    fyp, fym = ep(w_ax, uy, 0.25 * (pyy - tr3))
-    fzp, fzm = ep(w_ax, uz, 0.25 * (pzz - tr3))
-    bxy, bxz, byz = pxx + pyy - tr3, pxx + pzz - tr3, pyy + pzz - tr3
-    xy_pp, xy_mm = ep(w_ed, ux + uy, 0.125 * (bxy + 2.0 * pxy))
-    xy_pm, xy_mp = ep(w_ed, ux - uy, 0.125 * (bxy - 2.0 * pxy))
-    xz_pp, xz_mm = ep(w_ed, ux + uz, 0.125 * (bxz + 2.0 * pxz))
-    xz_pm, xz_mp = ep(w_ed, ux - uz, 0.125 * (bxz - 2.0 * pxz))
-    yz_pp, yz_mm = ep(w_ed, uy + uz, 0.125 * (byz + 2.0 * pyz))
-    yz_pm, yz_mp = ep(w_ed, uy - uz, 0.125 * (byz - 2.0 * pyz))
-    f19 = np.stack([f0, fxp, fxm, fyp, fym, fzp, fzm, xy_pp, xy_mm, xy_pm, xy_mp, xz_pp, xz_mm, xz_pm, xz_mp, yz_pp, yz_mm, yz_pm, yz_mp], axis=-1).astype(np.float32).reshape(-1, 19)
-    u3 = np.stack([ux, uy, uz], axis=-1).astype(np.float32).reshape(-1, 3)
-
+    f19, u3, nu0, L_ref = build_tgv_initial_fields(N, u0=u0, re_num=re_num)
     nu_init = np.zeros((n_cells, 1), dtype=np.float32)
     cur_state = np.concatenate([f19, u3, nu_init], axis=1).reshape(-1)
     bc_arr = np.zeros(n_cells, dtype=np.float32)
@@ -2034,26 +1955,7 @@ def render_les_tgv_video(lam_bin: str):
 # =============================================================================
 
 def compile_dambreak_mp4_runner(force: bool = False) -> str:
-    os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
-    runner_bin = os.path.join(WORK_DIR, "render_dambreak_mp4_runner")
-    runner_m = os.path.join(WORK_DIR, "render_dambreak_mp4_runner.m")
-    src = r"""
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-#import <AVFoundation/AVFoundation.h>
-#import <CoreMedia/CoreMedia.h>
-#import <CoreVideo/CoreVideo.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-static NSString* const kDbMsl = @R"(
-#include <metal_stdlib>
-using namespace metal;
-
+    msl = r"""
 struct DbParams {
     int width, height, nx, ny;
     int nz; float dx; float tanHalfFov; float pad0;
@@ -2127,15 +2029,8 @@ static inline float3 skyCol(float3 rd, float3 lSun) {
     return sky + float3(1.4f, 1.25f, 1.05f) * sun;
 }
 
-static inline float3 acesFilm(float3 x) {
-    return clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f);
-}
-
 static inline float tankEdge(float3 p, float3 bmin, float3 bmax) {
-    float3 u = (p - bmin) / (bmax - bmin);
-    float3 d = min(u, 1.0f - u);
-    float e = min(max(d.x, d.y), min(max(d.y, d.z), max(d.x, d.z)));
-    return smoothstep(0.011f, 0.002f, e);
+    return boxEdgeGlow((p - bmin) / (bmax - bmin), 0.011f, 0.002f);
 }
 
 kernel void render_dambreak(
@@ -2289,14 +2184,10 @@ kernel void render_dambreak(
         colSum += col * 0.25f;
     }
 
-    float3 srgb = pow(acesFilm(colSum), float3(1.0f / 2.2f));
-    uchar r = uchar(clamp(srgb.x * 255.0f + 0.5f, 0.0f, 255.0f));
-    uchar g = uchar(clamp(srgb.y * 255.0f + 0.5f, 0.0f, 255.0f));
-    uchar b = uchar(clamp(srgb.z * 255.0f + 0.5f, 0.0f, 255.0f));
-    outBgra[gid.y * P.width + gid.x] = uchar4(b, g, r, 255);
+    outBgra[gid.y * P.width + gid.x] = linearToBgra(colSum);
 }
-)";
-
+"""
+    params = """
 struct DbParams {
     int32_t width, height, nx, ny;
     int32_t nz; float dx; float tanHalfFov; float pad0;
@@ -2307,61 +2198,16 @@ struct DbParams {
     float boxMin[3]; float pad5;
     float boxMax[3]; float pad6;
 };
-
-// Usage: runner <alphas.bin> <nx> <ny> <nz> <dx> <nFrames> <out.mp4> <preview.raw>
-int main(int argc, char** argv) {
-    @autoreleasepool {
-        if (argc < 9) return 2;
-        const char* alphaPath = argv[1];
+"""
+    parse_args = """        const char* inPath = argv[1];
         int nx = atoi(argv[2]), ny = atoi(argv[3]), nz = atoi(argv[4]);
         float dx = (float)atof(argv[5]);
         int nFrames = atoi(argv[6]);
         const char* outPath = argv[7];
         const char* prevPath = argv[8];
-        int width = 640, height = 360, fps = 24, bitrate = 1600000;
-
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) return 3;
-        NSError* err = nil;
-        id<MTLLibrary> lib = [dev newLibraryWithSource:kDbMsl options:nil error:&err];
-        if (!lib) { fprintf(stderr, "MSL err: %s\n", [[err localizedDescription] UTF8String]); return 4; }
-        id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"render_dambreak"] error:&err];
-        if (!pso) return 5;
-        id<MTLCommandQueue> q = [dev newCommandQueue];
-
-        size_t nCells = (size_t)nx * ny * nz;
-        id<MTLBuffer> alphaBuf = [dev newBufferWithLength:nCells * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> outBuf = [dev newBufferWithLength:(size_t)width * height * 4u options:MTLResourceStorageModeShared];
-        FILE* fa = fopen(alphaPath, "rb");
-        if (!fa) return 6;
-
-        NSString* nsOut = [NSString stringWithUTF8String:outPath];
-        [[NSFileManager defaultManager] removeItemAtPath:nsOut error:nil];
-        AVAssetWriter* writer = [[AVAssetWriter alloc] initWithURL:[NSURL fileURLWithPath:nsOut] fileType:AVFileTypeMPEG4 error:&err];
-        writer.shouldOptimizeForNetworkUse = YES;
-        NSDictionary* vset = @{
-            AVVideoCodecKey: AVVideoCodecTypeH264,
-            AVVideoWidthKey: @(width), AVVideoHeightKey: @(height),
-            AVVideoCompressionPropertiesKey: @{ AVVideoAverageBitRateKey: @(bitrate), AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel, AVVideoMaxKeyFrameIntervalKey: @(fps) },
-        };
-        AVAssetWriterInput* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vset];
-        input.expectsMediaDataInRealTime = NO;
-        NSDictionary* battr = @{
-            (NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-            (NSString*)kCVPixelBufferWidthKey: @(width), (NSString*)kCVPixelBufferHeightKey: @(height),
-        };
-        AVAssetWriterInputPixelBufferAdaptor* adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input sourcePixelBufferAttributes:battr];
-        [writer addInput:input];
-        [writer startWriting];
-        [writer startSessionAtSourceTime:kCMTimeZero];
-
-        double t0 = CACurrentMediaTime();
-        int prevIdx = (int)(nFrames * 0.45); // mid-impact splash over the deck box!
-        float yHalf = 0.5f * (ny - 4) * dx;
-        for (int f = 0; f < nFrames; f++) {
-            if (fread([alphaBuf contents], sizeof(float), nCells, fa) != nCells) return 7;
-            float u = (float)f / (float)(nFrames > 1 ? nFrames - 1 : 1);
-            float az = (float)((-108.0 + 36.0 * u) * M_PI / 180.0);
+        size_t frameFloats = (size_t)nx * ny * nz;
+        float yHalf = 0.5f * (ny - 4) * dx;"""
+    setup_frame = """            float az = (float)((-108.0 + 36.0 * u) * M_PI / 180.0);
             float el = (float)((19.0 + 4.0 * sin(M_PI * u)) * M_PI / 180.0);
             float dist = 3.55f;
             struct DbParams P; memset(&P, 0, sizeof(P));
@@ -2371,67 +2217,14 @@ int main(int argc, char** argv) {
             P.eye[0] = P.lookAt[0] + dist * cosf(el) * cosf(az);
             P.eye[1] = P.lookAt[1] + dist * cosf(el) * sinf(az);
             P.eye[2] = P.lookAt[2] + dist * sinf(el);
-            P.tankMin[0] = 0.0f;   P.tankMin[1] = -yHalf; P.tankMin[2] = 0.0f;
-            P.tankMax[0] = 3.22f;  P.tankMax[1] =  yHalf; P.tankMax[2] = (nz - 2) * dx;
-            P.boxMin[0]  = 2.3955f; P.boxMin[1]  = -0.2015f; P.boxMin[2]  = 0.0f;
-            P.boxMax[0]  = 2.5565f; P.boxMax[1]  =  0.2015f; P.boxMax[2]  = 0.161f;
-
-            id<MTLCommandBuffer> cmd = [q commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            [enc setComputePipelineState:pso];
-            [enc setBuffer:alphaBuf offset:0 atIndex:0];
-            [enc setBytes:&P length:sizeof(P) atIndex:1];
-            [enc setBuffer:outBuf offset:0 atIndex:2];
-            [enc dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-            [enc endEncoding];
-            [cmd commit];
-            [cmd waitUntilCompleted];
-
-            const uint8_t* bgra = (const uint8_t*)[outBuf contents];
-            if (f == prevIdx && strcmp(prevPath, "-") != 0) {
-                FILE* fp = fopen(prevPath, "wb");
-                if (fp) {
-                    uint8_t* rgb = (uint8_t*)malloc((size_t)width * height * 3u);
-                    for (int i = 0; i < width * height; i++) {
-                        rgb[3*i+0] = bgra[4*i+2]; rgb[3*i+1] = bgra[4*i+1]; rgb[3*i+2] = bgra[4*i+0];
-                    }
-                    fwrite(rgb, 1, (size_t)width * height * 3u, fp);
-                    fclose(fp); free(rgb);
-                }
-            }
-            while (!input.readyForMoreMediaData) [NSThread sleepForTimeInterval:0.002];
-            CVPixelBufferRef pb = NULL;
-            CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pb);
-            CVPixelBufferLockBaseAddress(pb, 0);
-            uint8_t* dst = (uint8_t*)CVPixelBufferGetBaseAddress(pb);
-            size_t bpr = CVPixelBufferGetBytesPerRow(pb);
-            for (int y = 0; y < height; y++) memcpy(dst + (size_t)y * bpr, bgra + (size_t)y * width * 4u, (size_t)width * 4u);
-            CVPixelBufferUnlockBaseAddress(pb, 0);
-            [adaptor appendPixelBuffer:pb withPresentationTime:CMTimeMake(f, fps)];
-            CVPixelBufferRelease(pb);
-        }
-        fclose(fa);
-        [input markAsFinished];
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(sem); }];
-        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-        printf("Rendered %d dam-break frames to %s in %.2fs\n", nFrames, outPath, CACurrentMediaTime() - t0);
-        return (writer.status == AVAssetWriterStatusCompleted) ? 0 : 9;
-    }
-}
-"""
-    prev = open(runner_m, encoding="utf-8").read() if os.path.isfile(runner_m) else None
-    if force or not os.path.isfile(runner_bin) or prev != src:
-        with open(runner_m, "w", encoding="utf-8") as f:
-            f.write(src)
-        subprocess.run(
-            [*_clang_cmd(), "-O3", "-fobjc-arc", runner_m,
-             "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
-             "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
-             "-lm", "-o", runner_bin],
-            check=True,
-        )
-    return runner_bin
+            P.tankMin[0] = 0.0f;    P.tankMin[1] = -yHalf;    P.tankMin[2] = 0.0f;
+            P.tankMax[0] = 3.22f;   P.tankMax[1] =  yHalf;    P.tankMax[2] = (nz - 2) * dx;
+            P.boxMin[0]  = 2.3955f; P.boxMin[1]  = -0.2015f;  P.boxMin[2]  = 0.0f;
+            P.boxMax[0]  = 2.5565f; P.boxMax[1]  =  0.2015f;  P.boxMax[2]  = 0.161f;"""
+    return _compile_compute_mp4_runner(
+        "render_dambreak_mp4_runner", "render_dambreak", msl, params, 9,
+        parse_args, setup_frame, 0.45, "dam-break", force=force,
+    )
 
 
 def render_interfoam_dambreak_video(lam_bin: str):

@@ -36,9 +36,13 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from hullwave_metal_common import HW_METAL_PREAMBLE_M, build_hw_metal_dylib
+from hullwave_metal_common import (
+    HW_METAL_PREAMBLE_M,
+    _make_kernel_unit_m,
+    build_hw_metal_dylib,
+    pack_hw_grid_and_brick,
+)
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd, _patch_metal_driver_for_batching, parse_metal_abi
 from sdf_brick_py import build_two_level_brick_py
 from validate_hullwave_m1 import (
     A_RAD,
@@ -221,112 +225,6 @@ def bake_dummy_far_brick():
 # ---------------------------------------------------------------------------
 # Persistent In-Process Metal GPU RK4 Library Builder
 # ---------------------------------------------------------------------------
-def _make_kernel_unit_m(out_dir: str, entry: str, unit_tag: str) -> str:
-    """
-    Wraps a `lam compile`-generated `bench_metal.m` into an isolated Objective-C translation
-    unit exporting:
-      - `int <unit_tag>_init(void* dev_ptr)`
-      - `int <unit_tag>_run(void* dev_ptr, void* queue_ptr, const int32_t* dims, void** bufs, const float* scalars, float* scalar_out)`
-    Zero symbol clashes across kernels; PSOs compiled once at init; buffers stay GPU-resident!
-    """
-    abi, driver_src = parse_metal_abi(out_dir)
-    patched = _patch_metal_driver_for_batching(driver_src, abi.fn_name)
-    n_psos = max(1, len(abi.pso_names))
-
-    # Count scalar inputs & output scalars via ABI leaf counts
-    from lam_sim import count_leaves, emit_read_val, emit_write_val
-
-    lines = [
-        patched,
-        f"static id<MTLComputePipelineState> g_{unit_tag}_psos[{n_psos}];",
-        f"static id<MTLBuffer> g_{unit_tag}_fault = nil;",
-        f"int {unit_tag}_init(void* dev_ptr) {{",
-        "    @autoreleasepool {",
-        "        id<MTLDevice> dev = (__bridge id<MTLDevice>)dev_ptr;",
-        "        NSError* err = nil;",
-        f'        NSString* mslSrc = [NSString stringWithContentsOfFile:@"{abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
-        '        if (!mslSrc) { fprintf(stderr, "msl read error: %s\\n", [[err localizedDescription] UTF8String]); return 1; }',
-        "        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
-        "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
-        "        if (@available(macOS 15.0, *)) {",
-        "            opts.mathMode = MTLMathModeSafe;",
-        "            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
-        "        } else {",
-        '            #pragma clang diagnostic push',
-        '            #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
-        "            opts.fastMathEnabled = NO;",
-        '            #pragma clang diagnostic pop',
-        "        }",
-        "#else",
-        "        opts.fastMathEnabled = NO;",
-        "#endif",
-        "        id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
-        '        if (!lib) { fprintf(stderr, "Metal lib error (%s): %s\\n", "' + unit_tag + '", [[err localizedDescription] UTF8String]); return 2; }',
-    ]
-    for i, sn in enumerate(abi.pso_names):
-        lines.append(
-            f'        g_{unit_tag}_psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
-        )
-        lines.append(f"        if (!g_{unit_tag}_psos[{i}]) return {10 + i};")
-    lines.extend([
-        f"        g_{unit_tag}_fault = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];",
-        "        return 0;",
-        "    }",
-        "}",
-        "",
-        f"int {unit_tag}_run(void* dev_ptr, void* queue_ptr, const int32_t* dims_in, void** bufs_in, const double* scalars_in, double* scalar_out) {{",
-        "    @autoreleasepool {",
-        "        id<MTLDevice> dev = (__bridge id<MTLDevice>)dev_ptr;",
-        "        id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queue_ptr;",
-        f"        *(uint32_t*)[g_{unit_tag}_fault contents] = 0u;",
-        "        id<MTLCommandBuffer> cb = nil;",
-        "        id<MTLComputeCommandEncoder> enc = nil;",
-        "        uint32_t _flt = 0u;",
-        "        const double* _rp = scalars_in;",
-        "        int _bi = 0;",
-    ])
-    call_args = ["dev", "queue", "&cb", "&enc", f"g_{unit_tag}_fault", f"g_{unit_tag}_psos"]
-    for i, d in enumerate(abi.dims):
-        lines.append(f"        int32_t {d} = dims_in[{i}];")
-        call_args.append(d)
-    for i, inp in enumerate(abi.inputs):
-        if inp.is_buf:
-            lines.append(f"        id<MTLBuffer> _in_{i} = (__bridge id<MTLBuffer>)bufs_in[_bi++];")
-            call_args.append(f"_in_{i}")
-        else:
-            lines.append(f"        {inp.c_type} _in_{i}; memset(&_in_{i}, 0, sizeof(_in_{i}));")
-            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "        ", io_c="double"))
-            call_args.append(f"_in_{i}")
-    for i, outp in enumerate(abi.outputs):
-        if outp.is_buf:
-            lines.append(f"        id<MTLBuffer> _out_{i} = (__bridge id<MTLBuffer>)bufs_in[_bi++];")
-            call_args.append(f"_out_{i}")
-        else:
-            lines.append(f"        {outp.c_type} _out_{i}; memset(&_out_{i}, 0, sizeof(_out_{i}));")
-            call_args.append(f"&_out_{i}")
-    call_args.append("&_flt")
-    lines.extend([
-        f"        {abi.fn_name}_metal_encode({', '.join(call_args)});",
-        "        lam_flush_gpu(&cb, &enc);",
-        f"        _flt |= *(const uint32_t*)[g_{unit_tag}_fault contents];",
-    ])
-    has_scalar_out = any(not o.is_buf for o in abi.outputs)
-    if has_scalar_out:
-        lines.append("        double* _wp = scalar_out;")
-        for i, outp in enumerate(abi.outputs):
-            if not outp.is_buf:
-                lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "        ", io_c="double"))
-    lines.extend([
-        "        return (int)_flt;",
-        "    }",
-        "}",
-    ])
-    m_path = os.path.join(out_dir, f"unit_{unit_tag}.m")
-    with open(m_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    return m_path
-
-
 DRIVER_M = HW_METAL_PREAMBLE_M + r"""
 HW_DECL_KERNEL(k_asm);
 HW_DECL_KERNEL(k_mg);
@@ -374,7 +272,7 @@ typedef struct {
     id<MTLBuffer> bcs1, bcs2, bcs3, bcs4;
     id<MTLBuffer> beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
-    id<MTLBuffer> brhs, bphi, bphi_prev, bdphidt;
+    id<MTLBuffer> brhs, bsol_tmp, bphi, bphi_prev, bdphidt;
     id<MTLBuffer> bfs_out;
     // RK4 staging buffers on host-shared memory
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
@@ -399,63 +297,15 @@ void* hw_sim_create(
 ) {
     if (!g_inited && hw_rk4_init() != 0) return NULL;
     HwSimCtx* c = (HwSimCtx*)calloc(1, sizeof(HwSimCtx));
-    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
-    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
-    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
-    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
-    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
-    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
-    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
-    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
-    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
-    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
-    c->P = P; c->S = S; c->C = C;
+    HW_INIT_GRID_DIMS(c, Nx, Ny, Nz, P, S, C);
     c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind; c->rtol = rtol;
     c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
     memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
     memcpy(c->wsig, wsig, 5 * sizeof(double));
 
-    c->bx = mk_buf((size_t)Nx * 4u); memcpy([c->bx contents], x, (size_t)Nx * 4u);
-    c->by = mk_buf((size_t)Ny * 4u); memcpy([c->by contents], y, (size_t)Ny * 4u);
-    c->bsig = mk_buf((size_t)Nz * 4u); memcpy([c->bsig contents], sig, (size_t)Nz * 4u);
-    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
-
-    c->bpool = mk_buf((size_t)P * 4u); memcpy([c->bpool contents], pool, (size_t)P * 4u);
-    c->bslots = mk_buf((size_t)S * 4u); memcpy([c->bslots contents], slots, (size_t)S * 4u);
-    c->bcoarse = mk_buf((size_t)C * 4u); memcpy([c->bcoarse contents], coarse, (size_t)C * 4u);
-
-    c->bsx_idx = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_idx contents], sx_idx, (size_t)Nx * 5u * 4u);
-    c->bsx_d1  = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_d1 contents], sx_d1, (size_t)Nx * 5u * 4u);
-    c->bsx_d4  = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_d4 contents], sx_d4, (size_t)Nx * 5u * 4u);
-    c->bsy_idx = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_idx contents], sy_idx, (size_t)Ny * 5u * 4u);
-    c->bsy_d1  = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_d1 contents], sy_d1, (size_t)Ny * 5u * 4u);
-    c->bsy_d4  = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_d4 contents], sy_d4, (size_t)Ny * 5u * 4u);
-
-    c->bnu = mk_buf((size_t)c->NF * 4u); memcpy([c->bnu contents], nu, (size_t)c->NF * 4u);
-    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
-    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
-
-    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
-    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
-    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
-    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
-
-    c->beta = mk_buf((size_t)c->NF * 4u); memset([c->beta contents], 0, (size_t)c->NF * 4u);
-    c->bphiS = mk_buf((size_t)c->NF * 4u); memset([c->bphiS contents], 0, (size_t)c->NF * 4u);
-    c->bwp = mk_buf((size_t)c->NF * 20u); memset([c->bwp contents], 0, (size_t)c->NF * 20u);
-
-    c->bcut = mk_buf((size_t)c->N * 80u);
-    c->bop  = mk_buf((size_t)c->N * 40u);
-    c->bmg0 = mk_buf((size_t)c->N * 36u);
-    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
-    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
-    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
-    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
-    c->brhs = mk_buf((size_t)c->N * 4u);
-    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
-    c->bphi_prev = mk_buf((size_t)c->N * 4u); memset([c->bphi_prev contents], 0, (size_t)c->N * 4u);
-    c->bdphidt = mk_buf((size_t)c->N * 4u); memset([c->bdphidt contents], 0, (size_t)c->N * 4u);
-    c->bfs_out = mk_buf((size_t)c->NF * 12u);
+    HW_ALLOC_COMMON_GRID_BUFS(c, x, y, sig, sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4, nu, pool, slots, coarse);
+    c->bphi_prev = mk_buf_zero((size_t)c->N * 4u);
+    c->bdphidt = mk_buf_zero((size_t)c->N * 4u);
 
     c->eta0 = (float*)calloc((size_t)c->NF, 4u);
     c->phiS0 = (float*)calloc((size_t)c->NF, 4u);
@@ -471,17 +321,8 @@ void hw_sim_destroy(void* ptr) {
     HwSimCtx* c = (HwSimCtx*)ptr;
     free(c->eta0); free(c->phiS0);
     for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
-    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
-    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
-    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
-    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
-    c->bnu = nil; c->betaT = nil; c->bphiT = nil;
-    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
-    c->beta = nil; c->bphiS = nil; c->bwp = nil;
-    c->bcut = nil; c->bop = nil;
-    c->bmg0 = nil; c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
-    c->brhs = nil; c->bphi = nil; c->bphi_prev = nil; c->bdphidt = nil;
-    c->bfs_out = nil;
+    HW_FREE_COMMON_GRID_BUFS(c);
+    c->bphi_prev = nil; c->bdphidt = nil;
     free(c);
 }
 
@@ -541,67 +382,15 @@ int hw_sim_eval_stage(
 
     // 1. Waterplane classify + extend E + harmonic fill W (when hull present; else fast copy to wp)
     double t0 = CACurrentMediaTime();
-    if (c->has_hull) {
-        int32_t wp_dims[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
-        void* wp_bufs[8] = {
-            (__bridge void*)c->beta, (__bridge void*)c->bphiS,
-            (__bridge void*)c->bx, (__bridge void*)c->by,
-            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
-            (__bridge void*)c->bwp
-        };
-        double wp_sc[37];
-        wp_sc[0] = (double)c->Nx; wp_sc[1] = (double)c->Ny;
-        memcpy(wp_sc + 2, c->brick_meta, 35 * sizeof(double));
-        flt = k_wp_run(dp, qp, wp_dims, wp_bufs, wp_sc, NULL);
-        if (flt & ~0x10) return 1000 + flt;
-        extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
-    } else {
-        const float* e = (const float*)[c->beta contents];
-        const float* p = (const float*)[c->bphiS contents];
-        uint8_t* w = (uint8_t*)[c->bwp contents];
-        for (int32_t i = 0; i < c->NF; i++) {
-            float* fp = (float*)(w + (size_t)i * 20u);
-            int32_t* ip = (int32_t*)(w + (size_t)i * 20u + 8u);
-            fp[0] = e[i]; fp[1] = p[i]; *ip = 0; fp[3] = 0.0f; fp[4] = 0.0f;
-        }
-    }
+    HW_RUN_WP_FILL(c, dp, qp, 1, flt);
 
     // 2. Cut-cell assembly on current wavy eta
-    int32_t asm_dims[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
-    void* asm_bufs[9] = {
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-        (__bridge void*)c->beta, (__bridge void*)c->bgrid_shape,
-        (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
-        (__bridge void*)c->bcut
-    };
-    double asm_sc[39];
-    asm_sc[0] = c->h;
-    asm_sc[1] = (double)c->Nx; asm_sc[2] = (double)c->Ny; asm_sc[3] = (double)c->Nz;
-    memcpy(asm_sc + 4, c->brick_meta, 35 * sizeof(double));
-    flt = k_asm_run(dp, qp, asm_dims, asm_bufs, asm_sc, NULL);
-    if (flt & ~0x10) return 2000 + flt;
+    HW_RUN_ASM(c, dp, qp, flt);
     double t1 = CACurrentMediaTime();
     c->t_asm_ms += (t1 - t0) * 1e3;
 
     // 3. Unpack op + mg0 and build compact MG hierarchy L1..L4 on GPU
-    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
-    id<MTLBuffer> mg_b[5] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
-    id<MTLBuffer> cs_b[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
-    int32_t ns[5] = { c->N, c->N1, c->N2, c->N3, c->N4 };
-    int32_t ds[5][3] = {
-        { c->Nx, c->Ny, c->Nz },
-        { c->d1[0], c->d1[1], c->d1[2] },
-        { c->d2[0], c->d2[1], c->d2[2] },
-        { c->d3[0], c->d3[1], c->d3[2] },
-        { c->d4[0], c->d4[1], c->d4[2] },
-    };
-    for (int lv = 0; lv < 4; lv++) {
-        int32_t md[2] = { ns[lv], ns[lv + 1] };
-        void* mb[3] = { (__bridge void*)mg_b[lv], (__bridge void*)cs_b[lv], (__bridge void*)mg_b[lv + 1] };
-        double ms[3] = { (double)ds[lv][0], (double)ds[lv][1], (double)ds[lv][2] };
-        flt = k_mg_run(dp, qp, md, mb, ms, NULL);
-        if (flt & ~0x10) return 3000 + flt;
-    }
+    HW_RUN_MG_COARSEN(c, dp, qp, flt);
     double t2 = CACurrentMediaTime();
     c->t_mg_ms += (t2 - t1) * 1e3;
 
@@ -827,43 +616,14 @@ class MetalRK4Sim:
         self.NF = self.Nx * self.Ny
         self.h = float(h)
 
-        sx_idx, sx_d1, sx_d4 = build_hstencil(self.x)
-        sy_idx, sy_d1, sy_d4 = build_hstencil(self.y)
-        self.wsig = np.ascontiguousarray(build_wsig(self.sig), dtype=np.float64)
         nu_arr = np.zeros((self.Nx, self.Ny), dtype=np.float64) if nu is None else nu
-
-        xf = np.ascontiguousarray(self.x, dtype=np.float32)
-        yf = np.ascontiguousarray(self.y, dtype=np.float32)
-        sf = np.ascontiguousarray(self.sig, dtype=np.float32)
-        sxi = np.ascontiguousarray(sx_idx, dtype=np.int32)
-        sxd1 = np.ascontiguousarray(sx_d1, dtype=np.float32)
-        sxd4 = np.ascontiguousarray(sx_d4, dtype=np.float32)
-        syi = np.ascontiguousarray(sy_idx, dtype=np.int32)
-        syd1 = np.ascontiguousarray(sy_d1, dtype=np.float32)
-        syd4 = np.ascontiguousarray(sy_d4, dtype=np.float32)
-        nuf = np.ascontiguousarray(nu_arr.ravel(), dtype=np.float32)
-        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
-        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
-        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
-        meta = np.ascontiguousarray(pack_brick_meta(brick, cg), dtype=np.float64)
-
+        self.wsig = np.ascontiguousarray(build_wsig(self.sig), dtype=np.float64)
+        self._keep, common_args = pack_hw_grid_and_brick(
+            self.x, self.y, self.sig, brick, cg, nu_arr,
+            build_hstencil=build_hstencil, build_wsig=build_wsig, pack_brick_meta=pack_brick_meta,
+        )
         self.ctx = lib.hw_sim_create(
-            self.Nx, self.Ny, self.Nz,
-            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sxi.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sxd1.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sxd4.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            syi.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            syd1.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            syd4.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            self.wsig.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            *common_args,
             self.h, GRAV, RHO, float(upwind), float(rtol),
             int(max_it), int(use_cross), int(1 if has_hull else 0),
         )

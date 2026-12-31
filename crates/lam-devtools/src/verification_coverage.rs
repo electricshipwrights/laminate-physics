@@ -67,10 +67,7 @@ pub const SUPERSEDED_KERNELS: &[(&str, &str)] = &[
     ),
 ];
 
-pub const KNOWN_COVERAGE_GAPS: &[(&str, &str)] = &[(
-    "render_sdf_craft",
-    "Visualization-only raymarch kernel in lam_sdf_brick/sdf_raymarch.lay; no problems.json or Rust unit test yet",
-)];
+pub const KNOWN_COVERAGE_GAPS: &[(&str, &str)] = &[];
 
 pub const KNOWN_GRAD_CI_GAPS: &[(&str, &str)] = &[
     (
@@ -615,12 +612,20 @@ fn is_json_empty(val: Option<&Value>) -> bool {
 }
 
 pub fn audit_verification_coverage(root: &Path) -> (Value, Vec<String>) {
-    audit_verification_coverage_with_pipelines(root, ACTIVE_PIPELINES)
+    audit_verification_coverage_with_options(root, ACTIVE_PIPELINES, KNOWN_COVERAGE_GAPS)
 }
 
 pub fn audit_verification_coverage_with_pipelines(
     root: &Path,
     pipelines: &[PipelineCombo],
+) -> (Value, Vec<String>) {
+    audit_verification_coverage_with_options(root, pipelines, KNOWN_COVERAGE_GAPS)
+}
+
+pub fn audit_verification_coverage_with_options(
+    root: &Path,
+    pipelines: &[PipelineCombo],
+    known_coverage_gaps: &[(&str, &str)],
 ) -> (Value, Vec<String>) {
     let mut failures = Vec::new();
     let (grad_ci_targets, c_emu_ci_targets) = load_ci_metadata(root);
@@ -635,7 +640,7 @@ pub fn audit_verification_coverage_with_pipelines(
     };
 
     let superseded_map: BTreeMap<&str, &str> = SUPERSEDED_KERNELS.iter().copied().collect();
-    let gap_map: BTreeMap<&str, &str> = KNOWN_COVERAGE_GAPS.iter().copied().collect();
+    let gap_map: BTreeMap<&str, &str> = known_coverage_gaps.iter().copied().collect();
     let grad_gap_map: BTreeMap<&str, &str> = KNOWN_GRAD_CI_GAPS.iter().copied().collect();
 
     let mut suite_by_script: BTreeMap<String, Vec<&SuiteMeta>> = BTreeMap::new();
@@ -1229,7 +1234,7 @@ pub fn audit_verification_coverage_with_pipelines(
         "active_parity_covered": active_list.iter().filter(|r| r.parity).count(),
         "active_algorithm_verif": active_list.iter().filter(|r| r.algorithm_verif).count(),
         "active_empirical_val": active_list.iter().filter(|r| r.empirical_val).count(),
-        "known_coverage_gaps": KNOWN_COVERAGE_GAPS.len(),
+        "known_coverage_gaps": known_coverage_gaps.len(),
         "known_grad_ci_gaps": KNOWN_GRAD_CI_GAPS.len(),
         "active_pipelines": pipeline_reports.len(),
         "strong_sense_specs": n_benchmarks,

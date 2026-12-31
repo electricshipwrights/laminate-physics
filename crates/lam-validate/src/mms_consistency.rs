@@ -199,6 +199,66 @@ fn empty_far_brick() -> HwBrick {
     )
 }
 
+fn make_xz_grid(n: usize, length: f64, stretched: bool, eps: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    if stretched {
+        let (x, wx) = make_smooth_stretched_1d(n, length, eps);
+        let (z, wz) = make_smooth_stretched_1d(n, length, eps);
+        (x, wx, z, wz)
+    } else {
+        let dx = length / (n as f64);
+        let c: Vec<f64> = (0..n).map(|i| ((i as f64) + 0.5) * dx).collect();
+        let w = vec![dx; n];
+        (c.clone(), w.clone(), c, w)
+    }
+}
+
+fn run_if_uniform_proj(
+    rt: &Runtime,
+    ifk: &ifg::InterfoamKernels,
+    cells: &[ifg::Tuple2_7],
+    dims_raw: ifg::Tuple2_4,
+    cfg: ifg::Tuple2_6,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    let g0 = rt.buffer_from_slice(cells).map_err(|e| e.to_string())?;
+    let g1 = ifk
+        .if3_sdf_prgh_rhs_init(&g0, dims_raw, cfg)
+        .map_err(|e| e.to_string())?;
+    let g2 = ifk
+        .if4_sdf_prgh_poisson_pcg(&g1, dims_raw, cfg)
+        .map_err(|e| e.to_string())?;
+    let g3 = ifk
+        .if5_sdf_vel_correct(&g2, dims_raw, cfg)
+        .map_err(|e| e.to_string())?;
+    let c2 = g2.to_vec();
+    let c3 = g3.to_vec();
+    Ok((
+        c2.iter().map(|c| c._2._2._1.x as f64).collect(),
+        c3.iter().map(|c| c._2._1.x as f64).collect(),
+        c3.iter().map(|c| c._2._1.z as f64).collect(),
+    ))
+}
+
+fn proj_mms_entry(p_errs: [f64; 3], u_errs: [f64; 3], ok: bool) -> (f64, f64, Value) {
+    let p_ord_12 = obs_order(p_errs[0], p_errs[1], 2.0);
+    let p_ord_23 = obs_order(p_errs[1], p_errs[2], 2.0);
+    let u_ord_12 = obs_order(u_errs[0], u_errs[1], 2.0);
+    let u_ord_23 = obs_order(u_errs[1], u_errs[2], 2.0);
+    (
+        p_ord_23,
+        u_ord_23,
+        json!({
+            "N": [16, 32, 64],
+            "p_l2_rel": p_errs,
+            "u_l2_rel": u_errs,
+            "p_order_12": p_ord_12,
+            "p_order_23": p_ord_23,
+            "u_order_12": u_ord_12,
+            "u_order_23": u_ord_23,
+            "pass": ok,
+        }),
+    )
+}
+
 // =============================================================================
 // Suite 1: lam_interfoam Helmholtz-Hodge Projection MMS
 // =============================================================================
@@ -221,15 +281,7 @@ fn run_interfoam_proj_mms(
         let mut u_errs = [0.0_f64; 3];
         for (gi, &n) in [16usize, 32, 64].iter().enumerate() {
             let dx_ref = l / (n as f64);
-            let (xc, dx_v, zc, dz_v) = if stretched {
-                let (x, wx) = make_smooth_stretched_1d(n, l, 0.20);
-                let (z, wz) = make_smooth_stretched_1d(n, l, 0.20);
-                (x, wx, z, wz)
-            } else {
-                let c: Vec<f64> = (0..n).map(|i| ((i as f64) + 0.5) * dx_ref).collect();
-                let w = vec![dx_ref; n];
-                (c.clone(), w.clone(), c, w)
-            };
+            let (xc, dx_v, zc, dz_v) = make_xz_grid(n, l, stretched, 0.20);
             let dims = [n, ny, n];
             let n_tot = n * ny * n;
             let mut u_sol = Vec::with_capacity(n_tot);
@@ -284,23 +336,7 @@ fn run_interfoam_proj_mms(
                 )
             } else {
                 let cells = pack_if_uniform_cells(&u_star, &w_star, 1.0);
-                let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
-                let g1 = ifk
-                    .if3_sdf_prgh_rhs_init(&g0, dims_raw, cfg)
-                    .map_err(|e| e.to_string())?;
-                let g2 = ifk
-                    .if4_sdf_prgh_poisson_pcg(&g1, dims_raw, cfg)
-                    .map_err(|e| e.to_string())?;
-                let g3 = ifk
-                    .if5_sdf_vel_correct(&g2, dims_raw, cfg)
-                    .map_err(|e| e.to_string())?;
-                let c2 = g2.to_vec();
-                let c3 = g3.to_vec();
-                (
-                    c2.iter().map(|c| c._2._2._1.x as f64).collect::<Vec<_>>(),
-                    c3.iter().map(|c| c._2._1.x as f64).collect::<Vec<_>>(),
-                    c3.iter().map(|c| c._2._1.z as f64).collect::<Vec<_>>(),
-                )
+                run_if_uniform_proj(rt, ifk, &cells, dims_raw, cfg)?
             };
 
             let vol_sum: f64 = vol.iter().sum();
@@ -322,36 +358,15 @@ fn run_interfoam_proj_mms(
             p_errs[gi] = (p_num_sq / p_ref_sq).sqrt();
             u_errs[gi] = (u_num_sq / u_ref_sq).sqrt();
         }
-        let p_ord_12 = obs_order(p_errs[0], p_errs[1], 2.0);
         let p_ord_23 = obs_order(p_errs[1], p_errs[2], 2.0);
-        let u_ord_12 = obs_order(u_errs[0], u_errs[1], 2.0);
         let u_ord_23 = obs_order(u_errs[1], u_errs[2], 2.0);
         let ok = p_ord_23 >= 1.80 && u_ord_23 >= 1.80 && p_errs[2] < 5.0e-3;
         all_ok &= ok;
-        checks.push(if ok {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok, format!(
                 "interfoam_proj.{mode}: p~={p_ord_23:.2}, u~={u_ord_23:.2}, p_L2={:.2e}",
                 p_errs[2]
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "interfoam_proj.{mode}: p~={p_ord_23:.2}, u~={u_ord_23:.2}, p_L2={:.2e}",
-                p_errs[2]
-            ))
-        });
-        results.insert(
-            mode.to_string(),
-            json!({
-                "N": [16, 32, 64],
-                "p_l2_rel": p_errs,
-                "u_l2_rel": u_errs,
-                "p_order_12": p_ord_12,
-                "p_order_23": p_ord_23,
-                "u_order_12": u_ord_12,
-                "u_order_23": u_ord_23,
-                "pass": ok,
-            }),
-        );
+            )));
+        results.insert(mode.to_string(), proj_mms_entry(p_errs, u_errs, ok).2);
     }
 
     // 1c: Closed-wall Neumann BC box (`bc = -1.0` on outer x/z faces, uniform)
@@ -408,66 +423,36 @@ fn run_interfoam_proj_mms(
         }
         let dims_raw = pack_if_dims(dims);
         let cfg = pack_if_cfg(dt, dx, 0.0, 1.0, 0.78, 0.58);
-        let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
-        let g1 = ifk
-            .if3_sdf_prgh_rhs_init(&g0, dims_raw, cfg)
-            .map_err(|e| e.to_string())?;
-        let g2 = ifk
-            .if4_sdf_prgh_poisson_pcg(&g1, dims_raw, cfg)
-            .map_err(|e| e.to_string())?;
-        let g3 = ifk
-            .if5_sdf_vel_correct(&g2, dims_raw, cfg)
-            .map_err(|e| e.to_string())?;
-        let c2 = g2.to_vec();
-        let c3 = g3.to_vec();
+        let (p_num, u_num, w_num) = run_if_uniform_proj(rt, ifk, &cells, dims_raw, cfg)?;
 
         let nf = fl_idx.len() as f64;
-        let pm_num = fl_idx.iter().map(|&id| c2[id]._2._2._1.x as f64).sum::<f64>() / nf;
+        let pm_num = fl_idx.iter().map(|&id| p_num[id]).sum::<f64>() / nf;
         let pm_ref = fl_idx.iter().map(|&id| p_ex[id]).sum::<f64>() / nf;
         let mut p_err_sq = 0.0_f64;
         let mut p_ref_sq = 0.0_f64;
         let mut u_err_sq = 0.0_f64;
         let mut u_ref_sq = 0.0_f64;
         for &id in &fl_idx {
-            let pn = (c2[id]._2._2._1.x as f64) - pm_num;
+            let pn = p_num[id] - pm_num;
             let pr = p_ex[id] - pm_ref;
             p_err_sq += (pn - pr).powi(2);
             p_ref_sq += pr * pr;
-            let un = c3[id]._2._1.x as f64;
-            let wn = c3[id]._2._1.z as f64;
-            u_err_sq += (un - u_sol[id]).powi(2) + (wn - w_sol[id]).powi(2);
+            u_err_sq += (u_num[id] - u_sol[id]).powi(2) + (w_num[id] - w_sol[id]).powi(2);
             u_ref_sq += u_sol[id].powi(2) + w_sol[id].powi(2);
         }
         p_errs[gi] = (p_err_sq / p_ref_sq).sqrt();
         u_errs[gi] = (u_err_sq / u_ref_sq).sqrt();
     }
-    let p_ord_12 = obs_order(p_errs[0], p_errs[1], 2.0);
     let p_ord_23 = obs_order(p_errs[1], p_errs[2], 2.0);
-    let u_ord_12 = obs_order(u_errs[0], u_errs[1], 2.0);
     let u_ord_23 = obs_order(u_errs[1], u_errs[2], 2.0);
     let ok_w = p_ord_23 >= 1.80 && u_ord_23 >= 1.80;
     all_ok &= ok_w;
-    checks.push(if ok_w {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_w, format!(
             "interfoam_proj.closed_wall_neumann: p~={p_ord_23:.2}, u~={u_ord_23:.2}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "interfoam_proj.closed_wall_neumann: p~={p_ord_23:.2}, u~={u_ord_23:.2}"
-        ))
-    });
+        )));
     results.insert(
         "closed_wall_neumann".to_string(),
-        json!({
-            "N": [16, 32, 64],
-            "p_l2_rel": p_errs,
-            "u_l2_rel": u_errs,
-            "p_order_12": p_ord_12,
-            "p_order_23": p_ord_23,
-            "u_order_12": u_ord_12,
-            "u_order_23": u_ord_23,
-            "pass": ok_w,
-        }),
+        proj_mms_entry(p_errs, u_errs, ok_w).2,
     );
 
     Ok((all_ok, Value::Object(results), checks))
@@ -565,15 +550,7 @@ fn run_interfoam_mom_mms(
 
         for (gi, &n) in [16usize, 32, 64].iter().enumerate() {
             let dx_ref = l / (n as f64);
-            let (xc, dx_v, zc, dz_v) = if stretched {
-                let (x, wx) = make_smooth_stretched_1d(n, l, 0.16);
-                let (z, wz) = make_smooth_stretched_1d(n, l, 0.16);
-                (x, wx, z, wz)
-            } else {
-                let c: Vec<f64> = (0..n).map(|i| ((i as f64) + 0.5) * dx_ref).collect();
-                let w = vec![dx_ref; n];
-                (c.clone(), w.clone(), c, w)
-            };
+            let (xc, dx_v, zc, dz_v) = make_xz_grid(n, l, stretched, 0.16);
             let dims = [n, ny, n];
             let n_tot = n * ny * n;
             let dims_raw = pack_if_dims(dims);
@@ -743,40 +720,33 @@ fn run_interfoam_mom_mms(
                     }
                 }
             }
+            let accum_sst_rel_l2 = |kw_out: &[ifg::Complex],
+                                    eval_ex: &mut dyn FnMut(usize) -> (f64, f64, f64, f64)| {
+                let mut num = 0.0_f64;
+                let mut den = 0.0_f64;
+                for id in 0..n_tot {
+                    let (k_ref, om_ref, ke, we) = eval_ex(id);
+                    let rk_n = (kw_out[id].re as f64 - k_ref) / dt_sst;
+                    let rk_e = (ke - k_ref) / dt_sst;
+                    let rw_n = (kw_out[id].im as f64 - om_ref) / dt_sst;
+                    let rw_e = (we - om_ref) / dt_sst;
+                    num += (((rk_n - rk_e) / k0).powi(2) + ((rw_n - rw_e) / w0).powi(2)) * vol[id];
+                    den += ((rk_e / k0).powi(2) + (rw_e / w0).powi(2)) * vol[id];
+                }
+                (num / den).sqrt()
+            };
             let kw_out0 = run_sst_once(&z_zeros, &z_zeros, &kw_in, y_wall_sst, dt_sst)?;
-            let mut sd_num = 0.0;
-            let mut sd_den = 0.0;
-            for id in 0..n_tot {
+            sst_diff_errs[gi] = accum_sst_rel_l2(&kw_out0, &mut |id| {
                 let (ke, we, f1, _) = analytic_sst_step_point(
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    k_f[id],
-                    dk_dx[id],
-                    dk_dz[id],
-                    lap_k[id],
-                    om_f[id],
-                    dom_dx[id],
-                    dom_dz[id],
-                    lap_om[id],
-                    y_wall_sst,
-                    dt_sst,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, k_f[id], dk_dx[id], dk_dz[id], lap_k[id],
+                    om_f[id], dom_dx[id], dom_dz[id], lap_om[id], y_wall_sst, dt_sst,
                 );
                 if n == 64 {
                     sst_f1_min = sst_f1_min.min(f1);
                     sst_f1_max = sst_f1_max.max(f1);
                 }
-                let rk_n = (kw_out0[id].re as f64 - k_f[id]) / dt_sst;
-                let rk_e = (ke - k_f[id]) / dt_sst;
-                let rw_n = (kw_out0[id].im as f64 - om_f[id]) / dt_sst;
-                let rw_e = (we - om_f[id]) / dt_sst;
-                sd_num += (((rk_n - rk_e) / k0).powi(2) + ((rw_n - rw_e) / w0).powi(2)) * vol[id];
-                sd_den += ((rk_e / k0).powi(2) + (rw_e / w0).powi(2)) * vol[id];
-            }
-            sst_diff_errs[gi] = (sd_num / sd_den).sqrt();
+                (k_f[id], om_f[id], ke, we)
+            });
 
             // (ii-b) k-omega SST production + F1/F2 + Larsen-Fuhrman wave limiter MMS
             let kw_u = vec![
@@ -808,76 +778,32 @@ fn run_interfoam_mom_mms(
                 }
             }
             let kw_outp = run_sst_once(&up, &wp, &kw_u, y_wall_sst, dt_sst)?;
-            let mut sp_num = 0.0;
-            let mut sp_den = 0.0;
             let mut lf_cnt = 0usize;
-            for id in 0..n_tot {
+            sst_prod_errs[gi] = accum_sst_rel_l2(&kw_outp, &mut |id| {
                 let (ke, we, _, w_lf) = analytic_sst_step_point(
-                    up[id],
-                    wp[id],
-                    dup_dx[id],
-                    dup_dz[id],
-                    dwp_dx[id],
-                    dwp_dz[id],
-                    k0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    w0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    y_wall_sst,
-                    dt_sst,
+                    up[id], wp[id], dup_dx[id], dup_dz[id], dwp_dx[id], dwp_dz[id], k0, 0.0, 0.0,
+                    0.0, w0, 0.0, 0.0, 0.0, y_wall_sst, dt_sst,
                 );
                 if n == 64 && w_lf > w0 {
                     lf_cnt += 1;
                 }
-                let rk_n = (kw_outp[id].re as f64 - k0) / dt_sst;
-                let rk_e = (ke - k0) / dt_sst;
-                let rw_n = (kw_outp[id].im as f64 - w0) / dt_sst;
-                let rw_e = (we - w0) / dt_sst;
-                sp_num += (((rk_n - rk_e) / k0).powi(2) + ((rw_n - rw_e) / w0).powi(2)) * vol[id];
-                sp_den += ((rk_e / k0).powi(2) + (rw_e / w0).powi(2)) * vol[id];
-            }
+                (k0, w0, ke, we)
+            });
             if n == 64 {
                 sst_lf_active_frac = (lf_cnt as f64) / (n_tot as f64);
             }
-            sst_prod_errs[gi] = (sp_num / sp_den).sqrt();
 
             // (iii) k-omega SST upwind advection MMS
             let u_adv = vec![0.8; n_tot];
             let w_adv = vec![-0.4; n_tot];
             let kw_outa = run_sst_once(&u_adv, &w_adv, &kw_in, y_wall_sst, dt_sst)?;
-            let mut sa_num = 0.0;
-            let mut sa_den = 0.0;
-            for id in 0..n_tot {
+            sst_adv_errs[gi] = accum_sst_rel_l2(&kw_outa, &mut |id| {
                 let (ke, we, _, _) = analytic_sst_step_point(
-                    0.8,
-                    -0.4,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    k_f[id],
-                    dk_dx[id],
-                    dk_dz[id],
-                    lap_k[id],
-                    om_f[id],
-                    dom_dx[id],
-                    dom_dz[id],
-                    lap_om[id],
-                    y_wall_sst,
-                    dt_sst,
+                    0.8, -0.4, 0.0, 0.0, 0.0, 0.0, k_f[id], dk_dx[id], dk_dz[id], lap_k[id],
+                    om_f[id], dom_dx[id], dom_dz[id], lap_om[id], y_wall_sst, dt_sst,
                 );
-                let rk_n = (kw_outa[id].re as f64 - k_f[id]) / dt_sst;
-                let rk_e = (ke - k_f[id]) / dt_sst;
-                let rw_n = (kw_outa[id].im as f64 - om_f[id]) / dt_sst;
-                let rw_e = (we - om_f[id]) / dt_sst;
-                sa_num += (((rk_n - rk_e) / k0).powi(2) + ((rw_n - rw_e) / w0).powi(2)) * vol[id];
-                sa_den += ((rk_e / k0).powi(2) + (rw_e / w0).powi(2)) * vol[id];
-            }
-            sst_adv_errs[gi] = (sa_num / sa_den).sqrt();
+                (k_f[id], om_f[id], ke, we)
+            });
         }
 
         let p_mom = obs_order(adv_errs[1], adv_errs[2], 2.0);
@@ -893,15 +819,9 @@ fn run_interfoam_mom_mms(
         let ok_sadv = (0.85..=1.25).contains(&p_sst_adv);
         let ok_m = ok_mom && ok_visc && ok_sdiff && ok_sprod && ok_sadv;
         all_ok &= ok_m;
-        checks.push(if ok_m {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok_m, format!(
                 "interfoam_mom.{mode}: les={p_mom:.2}, visc={p_visc:.2}, sst_diff={p_sst_diff:.2}, sst_prod={p_sst_prod:.2}, sst_adv={p_sst_adv:.2}"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "interfoam_mom.{mode}: les={p_mom:.2}, visc={p_visc:.2}, sst_diff={p_sst_diff:.2}, sst_prod={p_sst_prod:.2}, sst_adv={p_sst_adv:.2}"
-            ))
-        });
+            )));
         results.insert(
             mode.to_string(),
             json!({
@@ -989,15 +909,9 @@ fn run_interfoam_mom_mms(
     let tg_analytic_err = rms_diff(&u16, &w16, &u_ex, &w_ex) / rms2(&u_ex, &w_ex);
     let ok_t = (0.80..=1.25).contains(&q_self) && diff_8_16 < diff_4_8 && tg_analytic_err < 0.02;
     all_ok &= ok_t;
-    checks.push(if ok_t {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_t, format!(
             "interfoam_mom.tgv_temporal: q~={q_self:.2}, L2={tg_analytic_err:.3e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "interfoam_mom.tgv_temporal: q~={q_self:.2}, L2={tg_analytic_err:.3e}"
-        ))
-    });
+        )));
     results.insert(
         "tgv_temporal".to_string(),
         json!({
@@ -1180,17 +1094,10 @@ fn run_hullwave_laplace_mms(
         let p_inf_23 = obs_order(linf_errs[1], linf_errs[2], 2.0);
         let ok = p_l2_23 >= 1.85 && p_inf_23 >= 1.80 && l2_errs[2] < 2.0e-3;
         all_ok &= ok;
-        checks.push(if ok {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok, format!(
                 "hullwave_laplace.{mode}: L2 p~={p_l2_23:.2}, Linf p~={p_inf_23:.2}, L2={:.2e}",
                 l2_errs[2]
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_laplace.{mode}: L2 p~={p_l2_23:.2}, Linf p~={p_inf_23:.2}, L2={:.2e}",
-                l2_errs[2]
-            ))
-        });
+            )));
         results.insert(
             mode.to_string(),
             json!({
@@ -1212,84 +1119,18 @@ fn run_hullwave_laplace_mms(
 // Suite 4: lam_hullwave Free-Surface Zakharov BC + Harmonic WLS MMS
 // =============================================================================
 
-fn fornberg_weights(z: f64, x: &[f64], m_max: usize) -> Vec<Vec<f64>> {
+fn build_hstencil_flat(x: &[f64]) -> (Vec<i32>, Vec<f64>, Vec<f64>) {
+    let (idx_a, d1_a, d4_a) = lam_hullwave::grid::build_hstencil(x);
     let n = x.len();
-    let mut c = vec![vec![0.0_f64; m_max + 1]; n];
-    let mut c1 = 1.0;
-    let mut c4 = x[0] - z;
-    c[0][0] = 1.0;
-    for i in 1..n {
-        let mn = i.min(m_max);
-        let mut c2 = 1.0;
-        let c5 = c4;
-        c4 = x[i] - z;
-        for j in 0..i {
-            let c3 = x[i] - x[j];
-            c2 *= c3;
-            if j == i - 1 {
-                for k in (1..=mn).rev() {
-                    c[i][k] = c1 * ((k as f64) * c[i - 1][k - 1] - c5 * c[i - 1][k]) / c2;
-                }
-                c[i][0] = -c1 * c5 * c[i - 1][0] / c2;
-            }
-            for k in (1..=mn).rev() {
-                c[j][k] = (c4 * c[j][k] - (k as f64) * c[j][k - 1]) / c3;
-            }
-            c[j][0] = c4 * c[j][0] / c3;
-        }
-        c1 = c2;
-    }
-    c
-}
-
-fn build_hstencil(x: &[f64]) -> (Vec<i32>, Vec<f64>, Vec<f64>) {
-    let n = x.len();
-    let mut idx = vec![0i32; n * 5];
-    let mut d1 = vec![0.0_f64; n * 5];
-    let mut d4 = vec![0.0_f64; n * 5];
-    if n == 1 {
-        return (idx, d1, d4);
-    }
-    let l4 = [1.0 / 12.0, -4.0 / 12.0, 6.0 / 12.0, -4.0 / 12.0, 1.0 / 12.0];
+    let mut idx = Vec::with_capacity(n * 5);
+    let mut d1 = Vec::with_capacity(n * 5);
+    let mut d4 = Vec::with_capacity(n * 5);
     for i in 0..n {
-        let mut pos = [0.0_f64; 5];
-        for (m, &o) in [-2isize, -1, 0, 1, 2].iter().enumerate() {
-            let j = (i as isize) + o;
-            if j < 0 {
-                let jm = ((-j) as usize).min(n - 1);
-                pos[m] = 2.0 * x[0] - x[jm];
-                idx[i * 5 + m] = jm as i32;
-            } else if (j as usize) >= n {
-                let jm = (2 * ((n - 1) as isize) - j).max(0) as usize;
-                pos[m] = 2.0 * x[n - 1] - x[jm];
-                idx[i * 5 + m] = jm as i32;
-            } else {
-                let ju = j as usize;
-                pos[m] = x[ju];
-                idx[i * 5 + m] = ju as i32;
-            }
-        }
-        let w = fornberg_weights(x[i], &pos, 2);
-        let h = if i == 0 {
-            x[1] - x[0]
-        } else if i == n - 1 {
-            x[n - 1] - x[n - 2]
-        } else {
-            0.5 * (x[i + 1] - x[i - 1])
-        };
-        for m in 0..5 {
-            d1[i * 5 + m] = w[m][1];
-            d4[i * 5 + m] = l4[m] / h;
-        }
+        idx.extend(idx_a[i].iter().map(|&j| j as i32));
+        d1.extend_from_slice(&d1_a[i]);
+        d4.extend_from_slice(&d4_a[i]);
     }
     (idx, d1, d4)
-}
-
-fn build_wsig(sig: &[f64]) -> [f64; 5] {
-    let n = sig.len();
-    let pts = [sig[n - 1], sig[n - 2], sig[n - 3], sig[n - 4], sig[n - 5]];
-    let w = fornberg_weights(0.0, &pts, 1);
-    [w[0][1], w[1][1], w[2][1], w[3][1], w[4][1]]
 }
 
 fn hw_to_surf_cd(cd: &[hw::HwCutCellData_lay_F64]) -> Vec<surf::HwCutCellData_lay_F64> {
@@ -1401,9 +1242,9 @@ fn run_hullwave_fs_wls_mms(
         for c in &mut cd_rk4 {
             c.act = 1.0;
         }
-        let (sx_idx, sx_d1, sx_d4) = build_hstencil(&x);
-        let (sy_idx, sy_d1, sy_d4) = build_hstencil(&y);
-        let wsig = build_wsig(&sig);
+        let (sx_idx, sx_d1, sx_d4) = build_hstencil_flat(&x);
+        let (sy_idx, sy_d1, sy_d4) = build_hstencil_flat(&y);
+        let wsig = lam_hullwave::grid::build_wsig(&sig)?;
 
         let phi_b = rt.buffer_from_slice(&phi3).map_err(|e| e.to_string())?;
         let cd_b = rt.buffer_from_slice(&cd_rk4).map_err(|e| e.to_string())?;
@@ -1583,24 +1424,12 @@ fn run_hullwave_fs_wls_mms(
     let ok_wls = p_wls_phi >= 3.0 && p_wls_grad >= 2.0 && grad_wls_errs[2] < 1.0e-2;
     let all_ok = ok_fs && ok_wls;
     let checks = vec![
-        if ok_fs {
-            CheckLine::pass(format!(
+        CheckLine::check(ok_fs, format!(
                 "hullwave_fs_wls.zakharov_fs_rhs: dEta~={p_de:.2}, dPhi~={p_dp:.2}, w~={p_w:.2} (>= 3.7)"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_fs_wls.zakharov_fs_rhs: dEta~={p_de:.2}, dPhi~={p_dp:.2}, w~={p_w:.2}"
-            ))
-        },
-        if ok_wls {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(ok_wls, format!(
                 "hullwave_fs_wls.harmonic_wls: phi~={p_wls_phi:.2} (>=3), grad~={p_wls_grad:.2} (>=2)"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_fs_wls.harmonic_wls: phi~={p_wls_phi:.2}, grad~={p_wls_grad:.2}"
-            ))
-        },
+            )),
     ];
     let json_val = json!({
         "zakharov_fs_rhs": {
@@ -1769,15 +1598,9 @@ fn run_consistency_suite(
         && hw_wavy_half_vs_full < 1.0e-11
         && hw_mirror_err < 1.0e-11
         && hw_half_vs_full < 1.0e-3;
-    checks.push(if ok_hw_sym {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_hw_sym, format!(
             "consistency.hullwave_symmetry_plane: wavy={hw_wavy_half_vs_full:.2e}, mir={hw_mirror_err:.2e}, hf={hw_half_vs_full:.2e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.hullwave_symmetry_plane: wavy={hw_wavy_half_vs_full:.2e}, mir={hw_mirror_err:.2e}, hf={hw_half_vs_full:.2e}"
-        ))
-    });
+        )));
 
     // 5b: lam_hullwave unbounded domain-size convergence
     let dom_widths = [0.5_f64, 0.8, 1.1, 1.5];
@@ -1868,17 +1691,10 @@ fn run_consistency_suite(
     let ok_dom = dom_trunc_errs[2] < dom_trunc_errs[1]
         && dom_trunc_errs[1] < dom_trunc_errs[0]
         && dom_trunc_errs[2] < 1.0e-2;
-    checks.push(if ok_dom {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_dom, format!(
             "consistency.hullwave_domain_size: trunc L2={:.2e}->{:.2e}->{:.2e} (< 1e-2)",
             dom_trunc_errs[0], dom_trunc_errs[1], dom_trunc_errs[2]
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.hullwave_domain_size: trunc L2={:?}",
-            dom_trunc_errs
-        ))
-    });
+        )));
 
     // 5c & 5d: lam_interfoam reflection symmetry & 3-offset GCIBM shift sweep (uniform + stretched)
     let (nx_i, ny_i, nz_i) = (24usize, 20usize, 20usize);
@@ -1920,41 +1736,41 @@ fn run_consistency_suite(
         }
     };
 
+    let sphere_pose = |shift_z: f64| ifg::SdfPose_lay_F32 {
+        cg: ifg::Vec3 { x: 0.0, y: 0.0, z: shift_z as f32 },
+        pivot: ifg::Vec3::default(),
+        quat: ifg::Quat2x2 {
+            wx: ifg::Complex { re: 1.0, im: 0.0 },
+            yz: ifg::Complex { re: 0.0, im: 0.0 },
+        },
+        demihullOffset: 0.0,
+    };
+    let make_sphere_base = |ix: usize, iy: usize, iz: usize, z: f64, u_flow: f64| {
+        let bc = bc_at(ix, iy, iz);
+        let is_wall = bc <= -0.5;
+        make_sdf_cell(
+            if is_wall { 0.0 } else { 1.0 },
+            0.0,
+            GRAV * z,
+            bc,
+            10.0,
+            0.0,
+            [if is_wall { 0.0 } else { u_flow }, 0.0, 0.0],
+            0.0,
+            [1.0, 1.0, 1.0],
+        )
+    };
+
     let build_sphere_if = |shift_z: f64, u_flow: f64| -> Result<(lam_rt::Buffer<ifg::Tuple2_7>, ifg::Tuple2_6), String> {
         let mut base = Vec::with_capacity(n_tot_i);
         for ix in 0..nx_i {
             for iy in 0..ny_i {
                 for iz in 0..nz_i {
-                    let bc = bc_at(ix, iy, iz);
-                    let is_wall = bc <= -0.5;
-                    base.push(make_sdf_cell(
-                        if is_wall { 0.0 } else { 1.0 },
-                        0.0,
-                        GRAV * zc_i[iz],
-                        bc,
-                        10.0,
-                        0.0,
-                        [if is_wall { 0.0 } else { u_flow }, 0.0, 0.0],
-                        0.0,
-                        [1.0, 1.0, 1.0],
-                    ));
+                    base.push(make_sphere_base(ix, iy, iz, zc_i[iz], u_flow));
                 }
             }
         }
         let base_b = rt.buffer_from_slice(&base).map_err(|e| e.to_string())?;
-        let pose = ifg::SdfPose_lay_F32 {
-            cg: ifg::Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: shift_z as f32,
-            },
-            pivot: ifg::Vec3::default(),
-            quat: ifg::Quat2x2 {
-                wx: ifg::Complex { re: 1.0, im: 0.0 },
-                yz: ifg::Complex { re: 0.0, im: 0.0 },
-            },
-            demihullOffset: 0.0,
-        };
         let baked = ifk
             .if0_sdf_two_level_geom(
                 &base_b,
@@ -1963,7 +1779,7 @@ fn run_consistency_suite(
                 &bk_coarse_b,
                 if_bdims,
                 if_bgeom,
-                pose,
+                sphere_pose(shift_z),
                 dims_raw_i,
                 ifg::Vec3 {
                     x: origin_i[0] as f32,
@@ -1986,14 +1802,10 @@ fn run_consistency_suite(
 
     // Stretched symmetric axes
     let make_sym_stretched_axis = |n_ax: usize, length: f64| -> (Vec<f64>, Vec<f64>) {
-        let eps = 0.14;
-        let mut xf = Vec::with_capacity(n_ax + 1);
-        for i in 0..=n_ax {
-            let xi = (i as f64) / (n_ax as f64);
-            xf.push(length * (xi - 0.5 - (eps / (2.0 * PI)) * (2.0 * PI * xi).sin()));
+        let (mut c, w) = make_smooth_stretched_1d(n_ax, length, -0.14);
+        for v in &mut c {
+            *v -= 0.5 * length;
         }
-        let c: Vec<f64> = (0..n_ax).map(|i| 0.5 * (xf[i] + xf[i + 1])).collect();
-        let w: Vec<f64> = (0..n_ax).map(|i| xf[i + 1] - xf[i]).collect();
         (c, w)
     };
     let (xs_i, dxs_i) = make_sym_stretched_axis(nx_i, (nx_i as f64) * dx_i);
@@ -2020,37 +1832,18 @@ fn run_consistency_suite(
             for ix in 0..nx_i {
                 for iy in 0..ny_i {
                     for iz in 0..nz_i {
-                        let bc = bc_at(ix, iy, iz);
-                        let is_wall = bc <= -0.5;
-                        base.push(make_stretched_sdf_cell(
-                            if is_wall { 0.0 } else { 1.0 },
-                            0.0,
-                            GRAV * zs_i[iz],
-                            bc,
-                            10.0,
-                            0.0,
-                            [if is_wall { 0.0 } else { u_flow }, 0.0, 0.0],
-                            0.0,
-                            [1.0, 1.0, 1.0],
-                            [dxs_i[ix], dys_i[iy], dzs_i[iz]],
-                        ));
+                        base.push(ifg::Tuple2_11 {
+                            _1: make_sphere_base(ix, iy, iz, zs_i[iz], u_flow),
+                            _2: ifg::Vec3 {
+                                x: dxs_i[ix] as f32,
+                                y: dys_i[iy] as f32,
+                                z: dzs_i[iz] as f32,
+                            },
+                        });
                     }
                 }
             }
             let base_b = rt.buffer_from_slice(&base).map_err(|e| e.to_string())?;
-            let pose = ifg::SdfPose_lay_F32 {
-                cg: ifg::Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: shift_z as f32,
-                },
-                pivot: ifg::Vec3::default(),
-                quat: ifg::Quat2x2 {
-                    wx: ifg::Complex { re: 1.0, im: 0.0 },
-                    yz: ifg::Complex { re: 0.0, im: 0.0 },
-                },
-                demihullOffset: 0.0,
-            };
             let baked = ifk
                 .if0_sdf_stretched_two_level_geom(
                     &base_b,
@@ -2060,7 +1853,7 @@ fn run_consistency_suite(
                     &bk_coarse_b,
                     if_bdims,
                     if_bgeom,
-                    pose,
+                    sphere_pose(shift_z),
                     dims_raw_i,
                     0.65,
                 )
@@ -2111,15 +1904,9 @@ fn run_consistency_suite(
     let p_sym_err = p_err / p_scale;
     let ok_if_sym =
         ux_sym_err < 1.0e-4 && uy_asym_err < 1.0e-4 && uz_sym_err < 1.0e-4 && p_sym_err < 1.0e-4;
-    checks.push(if ok_if_sym {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_if_sym, format!(
             "consistency.interfoam_reflection_symmetry: ux={ux_sym_err:.2e}, uy={uy_asym_err:.2e}, uz={uz_sym_err:.2e}, p={p_sym_err:.2e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.interfoam_reflection_symmetry: ux={ux_sym_err:.2e}, uy={uy_asym_err:.2e}, uz={uz_sym_err:.2e}, p={p_sym_err:.2e}"
-        ))
-    });
+        )));
 
     // 5d: Standardized 3-offset GCIBM sub-cell shift sweep (0, 0.25, 0.50 dx)
     let exact_buoy = RHO_W * GRAV * (4.0 / 3.0) * PI * r_sph.powi(3);
@@ -2181,23 +1968,13 @@ fn run_consistency_suite(
         && buoy_mean_err_s < 0.03
         && buoy_spread_s < 0.03
         && rest_fx_max_s < 1.0e-2;
-    checks.push(if ok_shift {
-        CheckLine::pass(format!(
-            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx={rest_fx_max:.2e}",
+    checks.push(CheckLine::check(ok_shift, format!(
+            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx=({rest_fx_max:.2e},{rest_fx_max_s:.2e})",
             100.0 * buoy_mean_err,
             100.0 * buoy_spread,
             100.0 * buoy_mean_err_s,
             100.0 * buoy_spread_s,
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.interfoam_gcibm_3offset: unif=({:.2}%,{:.2}%), str=({:.2}%,{:.2}%), rest=({rest_fx_max:.2e},{rest_fx_max_s:.2e})",
-            100.0 * buoy_mean_err,
-            100.0 * buoy_spread,
-            100.0 * buoy_mean_err_s,
-            100.0 * buoy_spread_s,
-        ))
-    });
+        )));
 
     let all_ok = ok_hw_sym && ok_dom && ok_if_sym && ok_shift;
     let json_val = json!({

@@ -122,6 +122,46 @@ kernel def if4_prgh_poisson[N](
   grid.stencil6(dims, Halo.Periodic).map { s => if4PrghPoissonCell(s, cfg) }.toBuf
 }
 
+def ifPrghSystemCell(
+  s:           Stencil6[IfCell],
+  omegaEff:    F32,
+  epsReg:      F32,
+  requireOpen: Bool,
+): (F32, (Complex[F32], Complex[F32], Complex[F32]), F32) = {
+  val c = s.c
+  val bc = c._1._2.im
+  val rhoC = rhoOf(c._1._1.re)
+  val nsC = notSolidOf(bc)
+  val nsXm = notSolidOf(s.xm._1._2.im)
+  val nsXp = notSolidOf(s.xp._1._2.im)
+  val nsYm = notSolidOf(s.ym._1._2.im)
+  val nsYp = notSolidOf(s.yp._1._2.im)
+  val nsZm = notSolidOf(s.zm._1._2.im)
+  val nsZp = notSolidOf(s.zp._1._2.im)
+  val bx = Complex(
+    invRhoAvg(rhoC, rhoOf(s.xm._1._1.re)) * (nsC * nsXm),
+    invRhoAvg(rhoC, rhoOf(s.xp._1._1.re)) * (nsC * nsXp),
+  )
+  val by = Complex(
+    invRhoAvg(rhoC, rhoOf(s.ym._1._1.re)) * (nsC * nsYm),
+    invRhoAvg(rhoC, rhoOf(s.yp._1._1.re)) * (nsC * nsYp),
+  )
+  val bz = Complex(
+    invRhoAvg(rhoC, rhoOf(s.zm._1._1.re)) * (nsC * nsZm),
+    invRhoAvg(rhoC, rhoOf(s.zp._1._1.re)) * (nsC * nsZp),
+  )
+  val ac: F32 = if (requireOpen) {
+    val aperSum = nsC * (nsXm + nsXp + nsYm + nsYp + nsZm + nsZp)
+    select(isFluidOf(bc) > 0.5 && aperSum > 0.5, 1.0, 0.0)
+  } else {
+    isFluidOf(bc)
+  }
+  val w = 0.5 * spongeOf(bc)
+  val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+  val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
+  (ac, (bx, by, bz), dEx)
+}
+
 // Unified 8-level FV-scaled MG-preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
 // Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson`
 // (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator and automatically
@@ -133,35 +173,12 @@ kernel def if4_prgh_poisson_pcg[N](
 ): Buf[IfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
-  // Fused 5-tuple `.toBufs` assembly of active mask, symmetric face mobilities `(betaX, betaY, betaZ)`,
-  // and exact fixed-point sponge Robin penalty `(bTot + gamma)*p - sum(beta_f p_f) = -rhs`,
-  // where `w = 0.5 * sp in [0, 0.5]` and `gamma = (w / ((1 - w) * omegaEff)) * bTot >= 0`.
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val ac = isFluidOf(c._1._2.im)
-    val rhoC = rhoOf(c._1._1.re)
-    val nsC = notSolidOf(c._1._2.im)
-    val bx = Complex(
-      invRhoAvg(rhoC, rhoOf(s.xm._1._1.re)) * (nsC * notSolidOf(s.xm._1._2.im)),
-      invRhoAvg(rhoC, rhoOf(s.xp._1._1.re)) * (nsC * notSolidOf(s.xp._1._2.im)),
-    )
-    val by = Complex(
-      invRhoAvg(rhoC, rhoOf(s.ym._1._1.re)) * (nsC * notSolidOf(s.ym._1._2.im)),
-      invRhoAvg(rhoC, rhoOf(s.yp._1._1.re)) * (nsC * notSolidOf(s.yp._1._2.im)),
-    )
-    val bz = Complex(
-      invRhoAvg(rhoC, rhoOf(s.zm._1._1.re)) * (nsC * notSolidOf(s.zm._1._2.im)),
-      invRhoAvg(rhoC, rhoOf(s.zp._1._1.re)) * (nsC * notSolidOf(s.zp._1._2.im)),
-    )
-    val w = 0.5 * spongeOf(c._1._2.im)
-    val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    val (ac, (bx, by, bz), dEx) = ifPrghSystemCell(s, omegaEff, epsReg, false)
     (ac, bx, by, bz, dEx)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (rhsRaw, pInit) = grid.view.map { c => (-c._2._2.z, c._2._2.x) }.toBufs
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (c, pNext) =>
     (c._1, (c._2._1, Vec3(pNext, c._2._2.x, c._2._2.z)))
   }.toBuf
@@ -180,33 +197,7 @@ kernel def if4_prgh_mg[N, N1, N2, N3, N4](
 ): Buf[IfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val bc = c._1._2.im
-    val rhoC = rhoOf(c._1._1.re)
-    val nsC = notSolidOf(bc)
-    val nsXm = notSolidOf(s.xm._1._2.im)
-    val nsXp = notSolidOf(s.xp._1._2.im)
-    val nsYm = notSolidOf(s.ym._1._2.im)
-    val nsYp = notSolidOf(s.yp._1._2.im)
-    val nsZm = notSolidOf(s.zm._1._2.im)
-    val nsZp = notSolidOf(s.zp._1._2.im)
-    val bx = Complex(
-      invRhoAvg(rhoC, rhoOf(s.xm._1._1.re)) * (nsC * nsXm),
-      invRhoAvg(rhoC, rhoOf(s.xp._1._1.re)) * (nsC * nsXp),
-    )
-    val by = Complex(
-      invRhoAvg(rhoC, rhoOf(s.ym._1._1.re)) * (nsC * nsYm),
-      invRhoAvg(rhoC, rhoOf(s.yp._1._1.re)) * (nsC * nsYp),
-    )
-    val bz = Complex(
-      invRhoAvg(rhoC, rhoOf(s.zm._1._1.re)) * (nsC * nsZm),
-      invRhoAvg(rhoC, rhoOf(s.zp._1._1.re)) * (nsC * nsZp),
-    )
-    val aperSum = nsC * (nsXm + nsXp + nsYm + nsYp + nsZm + nsZp)
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(isFluidOf(bc) > 0.5 && aperSum > 0.5, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    val (ac, (bx, by, bz), dEx) = ifPrghSystemCell(s, omegaEff, 0.0, true)
     (ac, bx, by, bz, dEx)
   }.toBufs
   val (b0, p0) = View.map(grid, active) { (c, ac) =>
@@ -2411,6 +2402,42 @@ kernel def if4_sdf_prgh_poisson[N](
   grid.stencil6(dims, Halo.Periodic).map { s => if4SdfPrghPoissonCell(s, cfg) }.toBuf
 }
 
+def ifSdfPrghSystemCell(
+  s:        Stencil6[IfSdfCell],
+  omegaEff: F32,
+  epsReg:   F32,
+): (F32, (Complex[F32], Complex[F32], Complex[F32]), Complex[F32]) = {
+  val c = s.c
+  val bc = c._1._1._2.im
+  val rhoC = rhoOf(c._1._1._1.re)
+  val actPC = sdfActP(c)
+  val openC = c._2._2._2
+  val opXm = actPC * sdfFaceOpenBin(s.xm, s.xm._2._2._2.x)
+  val opXp = actPC * sdfFaceOpenBin(s.xp, openC.x)
+  val opYm = actPC * sdfFaceOpenBin(s.ym, s.ym._2._2._2.y)
+  val opYp = actPC * sdfFaceOpenBin(s.yp, openC.y)
+  val opZm = actPC * sdfFaceOpenBin(s.zm, s.zm._2._2._2.z)
+  val opZp = actPC * sdfFaceOpenBin(s.zp, openC.z)
+  val bx = Complex(
+    select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
+    select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
+  )
+  val by = Complex(
+    select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
+    select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
+  )
+  val bz = Complex(
+    select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
+    select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
+  )
+  val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+  val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+  val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
+  val w = 0.5 * spongeOf(bc)
+  val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
+  (ac, (bx, by, bz), Complex(dEx, bFaceSum))
+}
+
 // Unified 8-level FV-scaled MG-preconditioned `Solver.pcg` pressure projection for sharp GCIBM
 // `lam_interfoam`: solves the exact same variable-density `p_rgh` elliptic equation
 // as `if4_sdf_prgh_poisson` (homogeneous Neumann on cut faces, exact fixed-point sponge Robin
@@ -2422,42 +2449,12 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
 ): Buf[IfSdfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val opXm = actPC * sdfFaceOpenBin(s.xm, s.xm._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym, s.ym._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm, s.zm._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp, openC.z)
-    val bx = Complex(
-      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
-      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
-    )
-    val by = Complex(
-      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
-      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
-    )
-    val bz = Complex(
-      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
-      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val bTot = bFaceSum + epsReg
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
-    (ac, bx, by, bz, dEx)
+    val (ac, (bx, by, bz), dInfo) = ifSdfPrghSystemCell(s, omegaEff, epsReg)
+    (ac, bx, by, bz, dInfo.re)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (rhsRaw, pInit) = grid.view.map { c => (-c._2._2._1.z, c._2._2._1.x) }.toBufs
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (c, pNext) =>
     (c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
   }.toBuf
@@ -2476,35 +2473,8 @@ kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
 ): Buf[IfSdfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val opXm = actPC * sdfFaceOpenBin(s.xm, s.xm._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym, s.ym._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm, s.zm._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp, openC.z)
-    val bx = Complex(
-      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
-      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
-    )
-    val by = Complex(
-      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
-      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
-    )
-    val bz = Complex(
-      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
-      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
-    (ac, bx, by, bz, dEx)
+    val (ac, (bx, by, bz), dInfo) = ifSdfPrghSystemCell(s, omegaEff, 0.0)
+    (ac, bx, by, bz, dInfo.re)
   }.toBufs
   val (b0, p0) = View.map(grid, active) { (c, ac) =>
     (-c._2._2._1.z * ac, c._2._2._1.x * ac)
@@ -2834,72 +2804,14 @@ kernel def if4_sdf_prgh_poisson_pcg_cav[N](
 ): Buf[IfSdfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
   val (active, betaX, betaY, betaZ, diagExtra, bCav) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val opXm = actPC * sdfFaceOpenBin(s.xm, s.xm._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym, s.ym._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm, s.zm._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp, openC.z)
-    val bx = Complex(
-      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
-      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
-    )
-    val by = Complex(
-      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
-      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
-    )
-    val bz = Complex(
-      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
-      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val bTot = bFaceSum + epsReg
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
-    val cavTerm = ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav)
-    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+    val (ac, (bx, by, bz), dInfo) = ifSdfPrghSystemCell(s, omegaEff, epsReg)
+    val cavTerm = ifSdfCavPoissonTerms(s.c, ac, dInfo.im, cfg, cav)
+    (ac, bx, by, bz, dInfo.re + cavTerm.re, cavTerm.im)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
-  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsenFV(mgL0)
-  val mgL2 = cutMgCoarsenFV(mgL1)
-  val mgL3 = cutMgCoarsenFV(mgL2)
-  val mgL4 = cutMgCoarsenFV(mgL3)
-  val mgL5 = cutMgCoarsenFV(mgL4)
-  val mgL6 = cutMgCoarsenFV(mgL5)
-  val mgL7 = cutMgCoarsenFV(mgL6)
-  val (rhsVec, p0) = if (isClosed > 0.5) {
-    val zeroF: F32 = 0.0
-    val zeroV = Vec3(zeroF, zeroF, zeroF)
-    val stats = View.map(0 until N, active, grid) { (i, ac, c) =>
-      Vec3(ac, -c._2._2._1.z * ac, select(i == pinIdx, c._2._2._1.x, zeroF))
-    }.fold(zeroV) { (a, b) => a + b }
-    val rhsMean = stats.y / stats.x.max(1.0)
-    val pPin = stats.z
-    View.map(grid, activeEff) { (c, ae) =>
-      ((-c._2._2._1.z - rhsMean) * ae, (c._2._2._1.x - pPin) * ae)
-    }.toBufs
-  } else {
-    View.map(grid, activeEff, bCav) { (c, ae, bcav) =>
-      ((-c._2._2._1.z + bcav) * ae, c._2._2._1.x * ae)
-    }.toBufs
-  }
-  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
-  )
-  View.map(grid, pSolved, activeEff) { (c, pSol, ae) =>
-    val pNext = pSol * ae
+  val (rhsRaw, pInit) = View.map(grid, bCav) { (c, bcav) => (-c._2._2._1.z + bcav, c._2._2._1.x) }.toBufs
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
+  View.map(grid, pSolved) { (c, pNext) =>
     (c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
   }.toBuf
 }
@@ -2918,36 +2830,9 @@ kernel def if4_sdf_prgh_mg_cav[N, N1, N2, N3, N4](
 ): Buf[IfSdfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra, bCav) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val opXm = actPC * sdfFaceOpenBin(s.xm, s.xm._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym, s.ym._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm, s.zm._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp, openC.z)
-    val bx = Complex(
-      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
-      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
-    )
-    val by = Complex(
-      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
-      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
-    )
-    val bz = Complex(
-      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
-      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
-    val cavTerm = ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav)
-    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+    val (ac, (bx, by, bz), dInfo) = ifSdfPrghSystemCell(s, omegaEff, 0.0)
+    val cavTerm = ifSdfCavPoissonTerms(s.c, ac, dInfo.im, cfg, cav)
+    (ac, bx, by, bz, dInfo.re + cavTerm.re, cavTerm.im)
   }.toBufs
   val (b0, p0) = View.map(grid, active, bCav) { (c, ac, bcav) =>
     ((-c._2._2._1.z + bcav) * ac, c._2._2._1.x * ac)
@@ -4201,6 +4086,47 @@ kernel def if3_sdf_stretched_prgh_rhs_init[N](
 
 // Sync-free 5-level Exact-Galerkin Multigrid pressure projection on rectilinear stretched grids:
 // multiplies binary face mobilities by exact symmetric FV geometric factors `(A_f / dist_f) / dxRef`.
+def ifSdfStretchedPrghSystemCell(
+  s:        Stencil6[IfSdfSCell],
+  dxRef:    F32,
+  omegaEff: F32,
+  epsReg:   F32,
+): (F32, (Complex[F32], Complex[F32], Complex[F32]), Complex[F32]) = {
+  val c = s.c._1
+  val dC = s.c._2
+  val bc = c._1._1._2.im
+  val rhoC = rhoOf(c._1._1._1.re)
+  val actPC = sdfActP(c)
+  val openC = c._2._2._2
+  val ax = dC.y * dC.z
+  val ay = dC.x * dC.z
+  val az = dC.x * dC.y
+  val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
+  val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
+  val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
+  val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
+  val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
+  val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
+  val bx = Complex(
+    if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
+    if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
+  )
+  val by = Complex(
+    if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
+    if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
+  )
+  val bz = Complex(
+    if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
+    if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
+  )
+  val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+  val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+  val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
+  val w = 0.5 * spongeOf(bc)
+  val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
+  (ac, (bx, by, bz), Complex(dEx, bFaceSum))
+}
+
 kernel def if4_sdf_stretched_prgh_mg[N, N1, N2, N3, N4](
   grid: Buf[IfSdfSCell, N],
   dims: (I32, I32, I32),
@@ -4213,39 +4139,8 @@ kernel def if4_sdf_stretched_prgh_mg[N, N1, N2, N3, N4](
   val dxRef = cfg._1.im
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c._1
-    val dC = s.c._2
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
-    val bx = Complex(
-      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
-      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
-    )
-    val by = Complex(
-      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
-      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
-    )
-    val bz = Complex(
-      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
-      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
-    (ac, bx, by, bz, dEx)
+    val (ac, (bx, by, bz), dInfo) = ifSdfStretchedPrghSystemCell(s, dxRef, omegaEff, 0.0)
+    (ac, bx, by, bz, dInfo.re)
   }.toBufs
   val (b0, p0) = View.map(grid, active) { (sc, ac) =>
     val c = sc._1
@@ -4267,48 +4162,15 @@ kernel def if4_sdf_stretched_prgh_poisson_pcg[N](
   val dxRef = cfg._1.im
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
   val (active, betaX, betaY, betaZ, diagExtra) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c._1
-    val dC = s.c._2
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
-    val bx = Complex(
-      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
-      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
-    )
-    val by = Complex(
-      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
-      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
-    )
-    val bz = Complex(
-      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
-      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
-    (ac, bx, by, bz, dEx)
+    val (ac, (bx, by, bz), dInfo) = ifSdfStretchedPrghSystemCell(s, dxRef, omegaEff, epsReg)
+    (ac, bx, by, bz, dInfo.re)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (rhsRaw, pInit) = grid.view.map { sc =>
     val c = sc._1
     (-c._2._2._1.z, c._2._2._1.x)
   }.toBufs
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (sc, pNext) =>
     val c = sc._1
     ((c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2))), sc._2)
@@ -4864,40 +4726,9 @@ kernel def if4_sdf_stretched_prgh_mg_cav[N, N1, N2, N3, N4](
   val dxRef = cfg._1.im
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val (active, betaX, betaY, betaZ, diagExtra, bCavBuf) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c._1
-    val dC = s.c._2
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
-    val bx = Complex(
-      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
-      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
-    )
-    val by = Complex(
-      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
-      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
-    )
-    val bz = Complex(
-      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
-      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
-    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, bFaceSum, cfg, cav)
-    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+    val (ac, (bx, by, bz), dInfo) = ifSdfStretchedPrghSystemCell(s, dxRef, omegaEff, 0.0)
+    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, dInfo.im, cfg, cav)
+    (ac, bx, by, bz, dInfo.re + cavTerm.re, cavTerm.im)
   }.toBufs
   val (b0, p0) = View.map(grid, active, bCavBuf) { (sc, ac, bCav) =>
     val c = sc._1
@@ -4921,49 +4752,16 @@ kernel def if4_sdf_stretched_prgh_poisson_pcg_cav[N](
   val dxRef = cfg._1.im
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
   val (active, betaX, betaY, betaZ, diagExtra, bCavBuf) = grid.stencil6(dims, Halo.Periodic).map { s =>
-    val c = s.c._1
-    val dC = s.c._2
-    val bc = c._1._1._2.im
-    val rhoC = rhoOf(c._1._1._1.re)
-    val actPC = sdfActP(c)
-    val openC = c._2._2._2
-    val ax = dC.y * dC.z
-    val ay = dC.x * dC.z
-    val az = dC.x * dC.y
-    val opXm = actPC * sdfFaceOpenBin(s.xm._1, s.xm._1._2._2._2.x)
-    val opXp = actPC * sdfFaceOpenBin(s.xp._1, openC.x)
-    val opYm = actPC * sdfFaceOpenBin(s.ym._1, s.ym._1._2._2._2.y)
-    val opYp = actPC * sdfFaceOpenBin(s.yp._1, openC.y)
-    val opZm = actPC * sdfFaceOpenBin(s.zm._1, s.zm._1._2._2._2.z)
-    val opZp = actPC * sdfFaceOpenBin(s.zp._1, openC.z)
-    val bx = Complex(
-      if (opXm > 0.0) invRhoAvg(rhoC, rhoOf(s.xm._1._1._1._1.re)) * opXm * cutFaceGeomFactor(ax, cutFaceDist(s.xm._2.x, dC.x), dxRef) else 0.0,
-      if (opXp > 0.0) invRhoAvg(rhoC, rhoOf(s.xp._1._1._1._1.re)) * opXp * cutFaceGeomFactor(ax, cutFaceDist(dC.x, s.xp._2.x), dxRef) else 0.0,
-    )
-    val by = Complex(
-      if (opYm > 0.0) invRhoAvg(rhoC, rhoOf(s.ym._1._1._1._1.re)) * opYm * cutFaceGeomFactor(ay, cutFaceDist(s.ym._2.y, dC.y), dxRef) else 0.0,
-      if (opYp > 0.0) invRhoAvg(rhoC, rhoOf(s.yp._1._1._1._1.re)) * opYp * cutFaceGeomFactor(ay, cutFaceDist(dC.y, s.yp._2.y), dxRef) else 0.0,
-    )
-    val bz = Complex(
-      if (opZm > 0.0) invRhoAvg(rhoC, rhoOf(s.zm._1._1._1._1.re)) * opZm * cutFaceGeomFactor(az, cutFaceDist(s.zm._2.z, dC.z), dxRef) else 0.0,
-      if (opZp > 0.0) invRhoAvg(rhoC, rhoOf(s.zp._1._1._1._1.re)) * opZp * cutFaceGeomFactor(az, cutFaceDist(dC.z, s.zp._2.z), dxRef) else 0.0,
-    )
-    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
-    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfIsFluid(c) && aperSum > 0.0, 1.0, 0.0)
-    val w = 0.5 * spongeOf(bc)
-    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
-    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, bFaceSum, cfg, cav)
-    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+    val (ac, (bx, by, bz), dInfo) = ifSdfStretchedPrghSystemCell(s, dxRef, omegaEff, epsReg)
+    val cavTerm = ifSdfStretchedCavPoissonTerms(s.c, ac, dInfo.im, cfg, cav)
+    (ac, bx, by, bz, dInfo.re + cavTerm.re, cavTerm.im)
   }.toBufs
-  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (rhsRaw, pInit) = View.map(grid, bCavBuf) { (sc, bCav) =>
     val c = sc._1
     (-c._2._2._1.z + bCav, c._2._2._1.x)
   }.toBufs
-  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, beta, diagExtra, rhsRaw, pInit, dims, epsReg, dPin)
+  val (pSolved, _) = cutMgSolvePeriodicPcg8(active, (betaX, betaY, betaZ), diagExtra, rhsRaw, pInit, dims, epsReg, 1.0)
   View.map(grid, pSolved) { (sc, pNext) =>
     val c = sc._1
     ((c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2))), sc._2)

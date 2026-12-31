@@ -100,59 +100,6 @@ impl HwBrick {
     impl_brick_dims_geom!(if_dims_geom, ifg, SdfTwoLevelGeom_lay_F32, Vec3, f32);
 }
 
-fn pad_linear_1d(v: &[f64], even_low: bool) -> Vec<f64> {
-    let n = v.len();
-    let mut out = vec![0.0; n + 2];
-    if n == 1 {
-        out.fill(v[0]);
-        return out;
-    }
-    out[1..=n].copy_from_slice(v);
-    out[0] = if even_low { v[1] } else { 2.0 * v[0] - v[1] };
-    out[n + 1] = 2.0 * v[n - 1] - v[n - 2];
-    out
-}
-
-fn pad_3d_quadratic_linear(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f64> {
-    let [nx, ny, nz] = dims;
-    let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
-    let mut buf_z = vec![0.0; nx * ny * pz];
-    for ix in 0..nx {
-        for iy in 0..ny {
-            let row = &vals[(ix * ny + iy) * nz..(ix * ny + iy + 1) * nz];
-            let p = pad_linear_1d(row, sym_axis == 2);
-            buf_z[(ix * ny + iy) * pz..(ix * ny + iy + 1) * pz].copy_from_slice(&p);
-        }
-    }
-    let mut buf_yz = vec![0.0; nx * py * pz];
-    let mut col_y = vec![0.0; ny];
-    for ix in 0..nx {
-        for iz in 0..pz {
-            for iy in 0..ny {
-                col_y[iy] = buf_z[(ix * ny + iy) * pz + iz];
-            }
-            let p = pad_linear_1d(&col_y, sym_axis == 1);
-            for iy in 0..py {
-                buf_yz[(ix * py + iy) * pz + iz] = p[iy];
-            }
-        }
-    }
-    let mut coeffs = vec![0.0; px * py * pz];
-    let mut col_x = vec![0.0; nx];
-    for iy in 0..py {
-        for iz in 0..pz {
-            for ix in 0..nx {
-                col_x[ix] = buf_yz[(ix * py + iy) * pz + iz];
-            }
-            let p = pad_linear_1d(&col_x, sym_axis == 0);
-            for ix in 0..px {
-                coeffs[(ix * py + iy) * pz + iz] = p[ix];
-            }
-        }
-    }
-    coeffs
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
     exact_fn: F,
@@ -190,7 +137,7 @@ pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
             }
         }
     }
-    let coarse_f64 = pad_3d_quadratic_linear(&c_vals, coarse_dims, sym_axis);
+    let coarse_f64 = lam_hydro::pad_linear_3d_f64(&c_vals, coarse_dims, sym_axis);
 
     let reach = band + hx.max(hy).max(hz);
     let mut slots = vec![-1i32; bdx * bdy * bdz];
@@ -227,7 +174,7 @@ pub(crate) fn build_hw_brick<F: Fn(f64, f64, f64) -> f64>(
             }
         }
     }
-    let f_padded = pad_3d_quadratic_linear(&f_vals, fine_dims, sym_axis);
+    let f_padded = lam_hydro::pad_linear_3d_f64(&f_vals, fine_dims, sym_axis);
     let (py, pz) = (ny + 2, nz + 2);
     let e = b + 2;
     let blk_len = e * e * e;
@@ -728,42 +675,21 @@ fn run_hullwave(rt: &Runtime) -> Result<(bool, Value, Vec<CheckLine>), String> {
     let passed = p_l2_ok && p_iz_ok && e4_iz_ok && iter_ok;
 
     let checks = vec![
-        if p_l2_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(p_l2_ok, format!(
                 "lam_hullwave L2 order p~ = {:.3} (L2_fine={:.4}%, class={})",
                 conv_l2.p_observed.unwrap_or(f64::NAN),
                 100.0 * l2_errs[2],
                 conv_l2.classification,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave L2 order p~ = {:?} (< 1.5)",
-                conv_l2.p_observed
-            ))
-        },
-        if p_iz_ok && e4_iz_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(p_iz_ok && e4_iz_ok, format!(
                 "lam_hullwave I_z 3-grid: p~ = {:.3}, E4 = {:.3}% (<= 2%)",
                 conv_iz.p_observed.unwrap_or(f64::NAN),
                 100.0 * conv_iz.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave I_z 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_iz.p_observed, conv_iz.e4_bias_rel
-            ))
-        },
-        if iter_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(iter_ok, format!(
                 "lam_hullwave PCG iterative sensitivity (1e-6 vs 1e-8): rel_diff = {:.2e} (<= 1e-4)",
                 iter_sens.diff_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_hullwave PCG iterative sensitivity: rel_diff = {:?}",
-                iter_sens.diff_rel
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({
@@ -1053,34 +979,20 @@ fn run_les(rt: &Runtime, opts: &ValidateOptions) -> Result<(bool, Value, Vec<Che
     let passed = p_ek_ok && p_enst_ok && e4_ek_ok && e4_enst_ok;
 
     let checks = vec![
-        if p_ek_ok && e4_ek_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(p_ek_ok && e4_ek_ok, format!(
                 "lam_les TGV Ek 3-grid (16-32-64^3): p~ = {:.3}, Ek_64={:.6} (DNS={:.6}), E4 = {:.3}%",
                 conv_ek.p_observed.unwrap_or(f64::NAN),
                 ek_vals[2],
                 ek_dns,
                 100.0 * conv_ek.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_les TGV Ek 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_ek.p_observed, conv_ek.e4_bias_rel
-            ))
-        },
-        if p_enst_ok && e4_enst_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(p_enst_ok && e4_enst_ok, format!(
                 "lam_les TGV Enstrophy 3-grid: p~ = {:.3}, Enst_64={:.4} (DNS={:.4}), E4 = {:.3}%",
                 conv_enst.p_observed.unwrap_or(f64::NAN),
                 enst_vals[2],
                 enst_dns,
                 100.0 * conv_enst.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "lam_les TGV Enstrophy 3-grid: p~ = {:?}, E4 = {:?}",
-                conv_enst.p_observed, conv_enst.e4_bias_rel
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({
@@ -1331,34 +1243,18 @@ fn run_standing_wave_verification(
     let passed = all_finite && ret_ok && e4_ke_ok && e4_etot_ok && iter_ok && temp_ok && vol_ok;
 
     let checks = vec![
-        if ret_ok && e4_etot_ok && e4_ke_ok {
-            CheckLine::pass(format!(
+        CheckLine::check(ret_ok && e4_etot_ok && e4_ke_ok, format!(
                 "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:.2}%, E4(KE)={:.2}% (<= 15%)",
                 100.0 * rows[2].energy_retention,
                 100.0 * conv_etot.e4_bias_rel.unwrap_or(f64::NAN),
                 100.0 * conv_ke.e4_bias_rel.unwrap_or(f64::NAN),
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "{label} 3-grid standing wave: ret={:.2}%, E4(Etot)={:?}, E4(KE)={:?}",
-                100.0 * rows[2].energy_retention,
-                conv_etot.e4_bias_rel,
-                conv_ke.e4_bias_rel,
-            ))
-        },
-        if iter_ok && temp_ok && vol_ok {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(iter_ok && temp_ok && vol_ok, format!(
                 "{label} sensitivities: iter={:.2}%, dt/2={:.2}% (<= 2%), vol_drift={:.2e}",
                 100.0 * iter_etot.diff_rel.unwrap_or(f64::NAN),
                 100.0 * temp_etot.diff_rel.unwrap_or(f64::NAN),
                 max_vol_drift,
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "{label} sensitivities: iter={:?}, dt/2={:?}, vol_drift={:.2e}",
-                iter_etot.diff_rel, temp_etot.diff_rel, max_vol_drift
-            ))
-        },
+            )),
     ];
 
     let json_val = json!({

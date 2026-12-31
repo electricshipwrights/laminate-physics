@@ -193,71 +193,35 @@ impl StepReader {
         if l > 0.0 { Some(d * (m / l)) } else { None }
     }
 
+    fn opt_dir(&mut self, args: &[StepValue], idx: usize, default: V3) -> V3 {
+        args.get(idx)
+            .and_then(StepValue::as_ref_id)
+            .and_then(|id| self.direction(id))
+            .filter(|&v| length(v) > 0.0)
+            .unwrap_or(default)
+    }
+
     fn frame(&mut self, id: i64) -> Option<Frame> {
         let r = self.file.record(id)?;
         if r.parts.len() != 1 {
             return None;
         }
         let (ref name, ref a) = r.parts[0];
-        match name.as_str() {
-            "AXIS2_PLACEMENT_3D" => {
-                if a.len() < 2 {
-                    return None;
-                }
-                let oid = a[1].as_ref_id()?;
-                let o = self.point(oid)?;
-                let mut axis = V3::new(0.0, 0.0, 1.0);
-                if a.len() >= 3
-                    && let Some(zid) = a[2].as_ref_id()
-                    && let Some(z) = self.direction(zid)
-                    && length(z) > 0.0
-                {
-                    axis = z;
-                }
-                let mut ref_dir = V3::new(1.0, 0.0, 0.0);
-                if a.len() >= 4
-                    && let Some(xid) = a[3].as_ref_id()
-                    && let Some(x) = self.direction(xid)
-                    && length(x) > 0.0
-                {
-                    ref_dir = x;
-                }
-                Some(Frame::from_axis(o, axis, Some(ref_dir)))
-            }
-            "AXIS2_PLACEMENT_2D" => {
-                if a.len() < 2 {
-                    return None;
-                }
-                let oid = a[1].as_ref_id()?;
-                let o = self.point(oid)?;
-                let mut ref_dir = V3::new(1.0, 0.0, 0.0);
-                if a.len() >= 3
-                    && let Some(xid) = a[2].as_ref_id()
-                    && let Some(x) = self.direction(xid)
-                    && length(x) > 0.0
-                {
-                    ref_dir = x;
-                }
-                Some(Frame::from_axis(o, V3::new(0.0, 0.0, 1.0), Some(ref_dir)))
-            }
-            "AXIS1_PLACEMENT" => {
-                if a.len() < 2 {
-                    return None;
-                }
-                let oid = a[1].as_ref_id()?;
-                let o = self.point(oid)?;
-                let mut axis = V3::new(0.0, 0.0, 1.0);
-                if a.len() >= 3
-                    && let Some(zid) = a[2].as_ref_id()
-                    && let Some(z) = self.direction(zid)
-                    && length(z) > 0.0
-                {
-                    axis = z;
-                }
-                Some(Frame::from_axis(o, axis, Some(V3::new(1.0, 0.0, 0.0))))
-            }
-            _ => None,
+        if a.len() < 2 {
+            return None;
         }
+        let default_z = V3::new(0.0, 0.0, 1.0);
+        let default_x = V3::new(1.0, 0.0, 0.0);
+        let (axis_idx, ref_idx) = match name.as_str() {
+            "AXIS2_PLACEMENT_3D" => (Some(2), Some(3)),
+            "AXIS2_PLACEMENT_2D" => (None, Some(2)),
+            "AXIS1_PLACEMENT" => (Some(2), None),
+            _ => return None,
+        };
+        let o = self.point(a[1].as_ref_id()?)?;
+        let axis = axis_idx.map_or(default_z, |i| self.opt_dir(a, i, default_z));
+        let ref_dir = ref_idx.map_or(default_x, |i| self.opt_dir(a, i, default_x));
+        Some(Frame::from_axis(o, axis, Some(ref_dir)))
     }
 
     fn vertex(&mut self, id: i64) -> Option<V3> {
@@ -905,6 +869,40 @@ impl StepReader {
         .ok()
     }
 
+    fn orient_pieces(pieces: Vec<Piece>, same_sense: bool) -> Vec<Piece> {
+        if same_sense {
+            pieces
+        } else {
+            pieces
+                .into_iter()
+                .rev()
+                .map(|pc| Piece {
+                    curve: pc.curve,
+                    t0: pc.t1,
+                    t1: pc.t0,
+                })
+                .collect()
+        }
+    }
+
+    fn conic_span(
+        point: impl Fn(f64) -> V3,
+        tangent: impl Fn(f64) -> V3,
+        ua: f64,
+        ub: f64,
+        hyperbola: bool,
+    ) -> Vec<Piece> {
+        if ua == ub {
+            return Vec::new();
+        }
+        let Some(seg) = Self::conic_segment(point, tangent, ua.min(ub), ua.max(ub), hyperbola)
+        else {
+            return Vec::new();
+        };
+        let (t0, t1) = if ua < ub { (0.0, 1.0) } else { (1.0, 0.0) };
+        vec![Piece { curve: seg, t0, t1 }]
+    }
+
     /// The stretch of `c` that an edge covers from `a` to `b`, as pieces in travel order.
     /// `same_sense`: the edge runs in the direction of the curve's parameter.
     fn span(&mut self, c: &Curve, a: Option<V3>, b: Option<V3>, same_sense: bool) -> Vec<Piece> {
@@ -985,65 +983,25 @@ impl StepReader {
                 let (Some(a), Some(b)) = (a, b) else {
                     return Vec::new();
                 };
-                let ua = f.local(a).y / (2.0 * *focal);
-                let ub = f.local(b).y / (2.0 * *focal);
-                if ua == ub {
-                    return Vec::new();
-                }
-                let Some(seg) = Self::conic_segment(
+                Self::conic_span(
                     |u| f.origin + f.x * (*focal * u * u) + f.y * (2.0 * *focal * u),
                     |u| f.x * (2.0 * *focal * u) + f.y * (2.0 * *focal),
-                    ua.min(ub),
-                    ua.max(ub),
+                    f.local(a).y / (2.0 * *focal),
+                    f.local(b).y / (2.0 * *focal),
                     false,
-                ) else {
-                    return Vec::new();
-                };
-                vec![if ua < ub {
-                    Piece {
-                        curve: seg,
-                        t0: 0.0,
-                        t1: 1.0,
-                    }
-                } else {
-                    Piece {
-                        curve: seg,
-                        t0: 1.0,
-                        t1: 0.0,
-                    }
-                }]
+                )
             }
             Curve::Hyperbola(f, ra, rb) => {
                 let (Some(a), Some(b)) = (a, b) else {
                     return Vec::new();
                 };
-                let ua = (f.local(a).y / *rb).asinh();
-                let ub = (f.local(b).y / *rb).asinh();
-                if ua == ub {
-                    return Vec::new();
-                }
-                let Some(seg) = Self::conic_segment(
+                Self::conic_span(
                     |u| f.origin + f.x * (*ra * u.cosh()) + f.y * (*rb * u.sinh()),
                     |u| f.x * (*ra * u.sinh()) + f.y * (*rb * u.cosh()),
-                    ua.min(ub),
-                    ua.max(ub),
+                    (f.local(a).y / *rb).asinh(),
+                    (f.local(b).y / *rb).asinh(),
                     true,
-                ) else {
-                    return Vec::new();
-                };
-                vec![if ua < ub {
-                    Piece {
-                        curve: seg,
-                        t0: 0.0,
-                        t1: 1.0,
-                    }
-                } else {
-                    Piece {
-                        curve: seg,
-                        t0: 1.0,
-                        t1: 0.0,
-                    }
-                }]
+                )
             }
             Curve::Nurbs(n) => {
                 let (lo, hi) = n.domain();
@@ -1072,36 +1030,14 @@ impl StepReader {
                         same_sense == forward,
                     );
                 }
-                if same_sense {
-                    own
-                } else {
-                    own.into_iter()
-                        .rev()
-                        .map(|pc| Piece {
-                            curve: pc.curve,
-                            t0: pc.t1,
-                            t1: pc.t0,
-                        })
-                        .collect()
-                }
+                Self::orient_pieces(own, same_sense)
             }
             Curve::Composite(segments) => {
                 let mut out: Vec<Piece> = Vec::new();
                 for (seg_curve, seg_same_sense) in segments {
                     out.extend(self.span(seg_curve, None, None, *seg_same_sense));
                 }
-                if same_sense {
-                    out
-                } else {
-                    out.into_iter()
-                        .rev()
-                        .map(|pc| Piece {
-                            curve: pc.curve,
-                            t0: pc.t1,
-                            t1: pc.t0,
-                        })
-                        .collect()
-                }
+                Self::orient_pieces(out, same_sense)
             }
         }
     }

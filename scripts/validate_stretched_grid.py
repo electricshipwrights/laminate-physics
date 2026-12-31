@@ -169,12 +169,8 @@ def _run_if6_stretched(diag_bin: str, st: np.ndarray, dims: tuple[int, int, int]
 
 
 def _shifted_brick(brick: dict, dx: float, dy: float, dz: float) -> dict:
-    b = dict(brick)
-    fo = brick["fine_origin"]
-    co = brick["coarse_origin"]
-    b["fine_origin"] = (fo[0] + dx, fo[1] + dy, fo[2] + dz)
-    b["coarse_origin"] = (co[0] + dx, co[1] + dy, co[2] + dz)
-    return b
+    from sdf_brick_py import shift_brick_origin
+    return shift_brick_origin(brick, dx, dy, dz)
 
 
 # =============================================================================

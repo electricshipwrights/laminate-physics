@@ -276,15 +276,15 @@ impl HydrostaticsSolver {
         self.kernels.runtime()
     }
 
-    fn pack_tris_f64(
+    fn pack_tris_iter(
         &self,
-        tris: &[[f64; 9]],
+        empty_err: String,
+        tris: impl ExactSizeIterator<Item = [f64; 9]>,
     ) -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
-        if tris.is_empty() {
-            return Err("MeshTri buffer must contain at least 1 triangle".to_string());
+        if tris.len() == 0 {
+            return Err(empty_err);
         }
         let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = tris
-            .iter()
             .map(|t| hydrostatics_gen::MeshTri_lay_F64 {
                 a: hydrostatics_gen::Vec3_F64 { x: t[0], y: t[1], z: t[2] },
                 b: hydrostatics_gen::Vec3_F64 { x: t[3], y: t[4], z: t[5] },
@@ -296,22 +296,21 @@ impl HydrostaticsSolver {
             .map_err(|e| e.to_string())
     }
 
+    fn pack_tris_f64(
+        &self,
+        tris: &[[f64; 9]],
+    ) -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
+        self.pack_tris_iter(
+            "MeshTri buffer must contain at least 1 triangle".to_string(),
+            tris.iter().copied(),
+        )
+    }
+
     fn pack_mesh(&self, mesh: &MeshArtifact) -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
-        if mesh.tris.is_empty() {
-            return Err(format!("mesh `{}` contains no triangles", mesh.name));
-        }
-        let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = mesh
-            .tris
-            .iter()
-            .map(|t| hydrostatics_gen::MeshTri_lay_F64 {
-                a: hydrostatics_gen::Vec3_F64 { x: t[0] as f64, y: t[1] as f64, z: t[2] as f64 },
-                b: hydrostatics_gen::Vec3_F64 { x: t[3] as f64, y: t[4] as f64, z: t[5] as f64 },
-                c: hydrostatics_gen::Vec3_F64 { x: t[6] as f64, y: t[7] as f64, z: t[8] as f64 },
-            })
-            .collect();
-        self.runtime()
-            .buffer_from_slice(&elems)
-            .map_err(|e| e.to_string())
+        self.pack_tris_iter(
+            format!("mesh `{}` contains no triangles", mesh.name),
+            mesh.tris.iter().map(|t| t.map(|v| v as f64)),
+        )
     }
 
     pub fn eval_tris_f64(
@@ -341,44 +340,60 @@ impl HydrostaticsSolver {
         with_grad_z: bool,
     ) -> Result<HydroEvalResult, String> {
         let gpose = pose.to_gen();
-        if with_grad_z {
+        let (res, waterplane_area_grad_z) = if with_grad_z {
             let mut seed = hydrostatics_gen::MeshHydroResult::default();
             seed.vol = 1.0;
             let (res, grad) = self
                 .kernels
                 .hydro_mesh_eval_vjp(buf, gpose, seed)
                 .map_err(|e| e.to_string())?;
-            Ok(HydroEvalResult {
-                backend: self.runtime().backend().to_string(),
-                volume: res.vol,
-                cb: [res.cb.x, res.cb.y, res.cb.z],
-                wetted_area: res.swet,
-                waterplane_area: res.awp,
-                cf: [res.cf.re, res.cf.im],
-                bm_t: res.bmT,
-                bm_l: res.bmL,
-                enclosed_volume: res.volTotal,
-                // Lifting cg.z decreases submerged volume: -dV/d(cg.z) == A_wp
-                waterplane_area_grad_z: Some(-grad.d_pose.cg.z),
-            })
+            // Lifting cg.z decreases submerged volume: -dV/d(cg.z) == A_wp
+            (res, Some(-grad.d_pose.cg.z))
         } else {
             let res = self
                 .kernels
                 .hydro_mesh_eval(buf, gpose)
                 .map_err(|e| e.to_string())?;
-            Ok(HydroEvalResult {
-                backend: self.runtime().backend().to_string(),
-                volume: res.vol,
-                cb: [res.cb.x, res.cb.y, res.cb.z],
-                wetted_area: res.swet,
-                waterplane_area: res.awp,
-                cf: [res.cf.re, res.cf.im],
-                bm_t: res.bmT,
-                bm_l: res.bmL,
-                enclosed_volume: res.volTotal,
-                waterplane_area_grad_z: None,
-            })
+            (res, None)
+        };
+        Ok(HydroEvalResult {
+            backend: self.runtime().backend().to_string(),
+            volume: res.vol,
+            cb: [res.cb.x, res.cb.y, res.cb.z],
+            wetted_area: res.swet,
+            waterplane_area: res.awp,
+            cf: [res.cf.re, res.cf.im],
+            bm_t: res.bmT,
+            bm_l: res.bmL,
+            enclosed_volume: res.volTotal,
+            waterplane_area_grad_z,
+        })
+    }
+
+    fn check_enclosed_capacity(
+        &self,
+        buf: &Buffer<hydrostatics_gen::MeshTri_lay_F64>,
+        pose: &RigidPose,
+        label: &str,
+        target_vol: f64,
+    ) -> Result<f64, String> {
+        let cap = self
+            .kernels
+            .hydro_mesh_eval(buf, pose.to_gen())
+            .map_err(|e| e.to_string())?
+            .volTotal;
+        if cap <= 0.0 {
+            return Err(format!(
+                "mesh `{label}` has non-positive signed enclosed volume {cap:.6} (inverted or open mesh)"
+            ));
         }
+        if target_vol <= 0.0 || target_vol >= 0.995 * cap {
+            return Err(format!(
+                "unreachable target displacement volume {target_vol:.6} (must lie in (0, {:.6}), signed enclosed volume = {cap:.6})",
+                0.995 * cap
+            ));
+        }
+        Ok(cap)
     }
 
     pub fn enclosed_volume(&self, mesh: &MeshArtifact) -> Result<f64, String> {
@@ -393,24 +408,7 @@ impl HydrostaticsSolver {
         target_vol: f64,
     ) -> Result<RigidPose, String> {
         let buf = self.pack_mesh(mesh)?;
-        let cap = self
-            .kernels
-            .hydro_mesh_eval(&buf, pose0.to_gen())
-            .map_err(|e| e.to_string())?
-            .volTotal;
-        if cap <= 0.0 {
-            return Err(format!(
-                "mesh `{}` has non-positive signed enclosed volume {:.6} (inverted or open mesh)",
-                mesh.name, cap
-            ));
-        }
-        if target_vol <= 0.0 || target_vol >= 0.995 * cap {
-            return Err(format!(
-                "unreachable target displacement volume {:.6} (must lie in (0, {:.6}))",
-                target_vol,
-                0.995 * cap
-            ));
-        }
+        self.check_enclosed_capacity(&buf, pose0, &mesh.name, target_vol)?;
         let out = self
             .kernels
             .hydro_mesh_eq_1dof(&buf, pose0.to_gen(), target_vol)
@@ -455,22 +453,7 @@ impl HydrostaticsSolver {
             cfg.heel_deg,
             cfg.pitch_deg0,
         );
-        let cap = self
-            .kernels
-            .hydro_mesh_eval(buf, pose0.to_gen())
-            .map_err(|e| e.to_string())?
-            .volTotal;
-        if cap <= 0.0 {
-            return Err(format!(
-                "mesh `{label}` has non-positive signed enclosed volume {cap:.6} (inverted or open mesh)"
-            ));
-        }
-        if cfg.target_vol >= 0.995 * cap {
-            return Err(format!(
-                "unreachable target displacement volume {:.6} >= 99.5% of total enclosed hull volume {:.6}",
-                cfg.target_vol, cap
-            ));
-        }
+        let cap = self.check_enclosed_capacity(buf, &pose0, label, cfg.target_vol)?;
         let out = self
             .kernels
             .hydro_mesh_eq_2dof(buf, pose0.to_gen(), cfg.target_vol, cfg.ext_pitch_moment_vol)
@@ -507,19 +490,7 @@ impl HydrostaticsSolver {
             pivot: [cfg.lcg, cfg.tcg, cfg.kg],
             quat: [1.0, 0.0, 0.0, 0.0],
         };
-        let cap = self
-            .kernels
-            .hydro_mesh_eval(&buf, base_pose.to_gen())
-            .map_err(|e| e.to_string())?
-            .volTotal;
-        if cap <= 0.0 || cfg.target_vol <= 0.0 || cfg.target_vol >= 0.995 * cap {
-            return Err(format!(
-                "target_vol {:.6} must lie in (0, {:.6}) (signed enclosed volume = {:.6})",
-                cfg.target_vol,
-                0.995 * cap.max(0.0),
-                cap
-            ));
-        }
+        self.check_enclosed_capacity(&buf, &base_pose, &mesh.name, cfg.target_vol)?;
         let n = cfg.n_heels.max(3);
         let heels_deg: Vec<f64> = (0..n)
             .map(|i| {
@@ -702,24 +673,21 @@ impl HydrostaticsSolver {
             .map(|t| [vert_band(t[0]), vert_band(t[3]), vert_band(t[6])])
             .collect();
 
+        let scale_tri = |t: &[f64; 9], b: &[(usize, f64); 3], scales: &[f64]| -> [f64; 9] {
+            let s0 = (1.0 - b[0].1) * scales[b[0].0] + b[0].1 * scales[b[0].0 + 1];
+            let s1 = (1.0 - b[1].1) * scales[b[1].0] + b[1].1 * scales[b[1].0 + 1];
+            let s2 = (1.0 - b[2].1) * scales[b[2].0] + b[2].1 * scales[b[2].0 + 1];
+            [t[0], t[1] * s0, t[2], t[3], t[4] * s1, t[5], t[6], t[7] * s2, t[8]]
+        };
+
         let build_scaled_buf = |scales: &[f64]| -> Result<Buffer<hydrostatics_gen::MeshTri_lay_F64>, String> {
-            let elems: Vec<hydrostatics_gen::MeshTri_lay_F64> = base_tris
-                .iter()
-                .zip(tri_bands.iter())
-                .map(|(t, b)| {
-                    let s0 = (1.0 - b[0].1) * scales[b[0].0] + b[0].1 * scales[b[0].0 + 1];
-                    let s1 = (1.0 - b[1].1) * scales[b[1].0] + b[1].1 * scales[b[1].0 + 1];
-                    let s2 = (1.0 - b[2].1) * scales[b[2].0] + b[2].1 * scales[b[2].0 + 1];
-                    hydrostatics_gen::MeshTri_lay_F64 {
-                        a: hydrostatics_gen::Vec3_F64 { x: t[0], y: t[1] * s0, z: t[2] },
-                        b: hydrostatics_gen::Vec3_F64 { x: t[3], y: t[4] * s1, z: t[5] },
-                        c: hydrostatics_gen::Vec3_F64 { x: t[6], y: t[7] * s2, z: t[8] },
-                    }
-                })
-                .collect();
-            self.runtime()
-                .buffer_from_slice(&elems)
-                .map_err(|e| e.to_string())
+            self.pack_tris_iter(
+                "MeshTri buffer must contain at least 1 triangle".to_string(),
+                base_tris
+                    .iter()
+                    .zip(tri_bands.iter())
+                    .map(|(t, b)| scale_tri(t, b, scales)),
+            )
         };
 
         let pullback_y = |d_tris: &[hydrostatics_gen::MeshTri_lay_F64]| -> Vec<f64> {
@@ -858,16 +826,7 @@ impl HydrostaticsSolver {
         let opt_tris_f64: Vec<[f64; 9]> = base_tris
             .iter()
             .zip(tri_bands.iter())
-            .map(|(t, b)| {
-                let s0 = (1.0 - b[0].1) * final_scales[b[0].0] + b[0].1 * final_scales[b[0].0 + 1];
-                let s1 = (1.0 - b[1].1) * final_scales[b[1].0] + b[1].1 * final_scales[b[1].0 + 1];
-                let s2 = (1.0 - b[2].1) * final_scales[b[2].0] + b[2].1 * final_scales[b[2].0 + 1];
-                [
-                    t[0], t[1] * s0, t[2],
-                    t[3], t[4] * s1, t[5],
-                    t[6], t[7] * s2, t[8],
-                ]
-            })
+            .map(|(t, b)| scale_tri(t, b, &final_scales))
             .collect();
         let opt_res = self.eval_tris_f64(&opt_tris_f64, &pose, false)?;
         let opt_mesh = MeshArtifact::from_tris_f64(format!("{}_bml_opt", base_mesh.name), &opt_tris_f64);
@@ -949,6 +908,44 @@ impl VbsHullSolver {
         })
     }
 
+    fn upload_vbs_surface(
+        &self,
+        hull: &SolvedVbsHull,
+    ) -> Result<
+        (
+            Buffer<hull_cad_gen::Vec3_F64>,
+            Buffer<f64>,
+            Buffer<f64>,
+            [f64; 4],
+        ),
+        String,
+    > {
+        let rt = self.runtime();
+        let ctrl_v3: Vec<hull_cad_gen::Vec3_F64> = hull
+            .controls
+            .iter()
+            .map(|p| hull_cad_gen::Vec3_F64 {
+                x: p[0],
+                y: p[1],
+                z: p[2],
+            })
+            .collect();
+        let ctrl_buf = rt.buffer_from_slice(&ctrl_v3).map_err(|e| e.to_string())?;
+        let uk_buf = rt
+            .buffer_from_slice(&hull.spec.u_knots)
+            .map_err(|e| e.to_string())?;
+        let vk_buf = rt
+            .buffer_from_slice(&hull.spec.v_knots)
+            .map_err(|e| e.to_string())?;
+        let bounds = [
+            hull.spec.u_knots[3],
+            hull.spec.u_knots[hull.spec.nu],
+            hull.spec.v_knots[3],
+            hull.spec.v_knots[hull.spec.nv],
+        ];
+        Ok((ctrl_buf, uk_buf, vk_buf, bounds))
+    }
+
     /// Tessellates a solved B-spline half-hull into a closed, outward-oriented full-hull [`MeshArtifact`].
     pub fn tessellate(
         &self,
@@ -966,10 +963,8 @@ impl VbsHullSolver {
             - ((1 - cap_tr) as usize)
             + ((cap_tr + cap_bow) as usize) * (2 * vs - 3);
 
-        let u_min = hull.spec.u_knots[3];
-        let u_max = hull.spec.u_knots[hull.spec.nu];
-        let v_min = hull.spec.v_knots[3];
-        let v_max = hull.spec.v_knots[hull.spec.nv];
+        let (ctrl_buf, uk_buf, vk_buf, [u_min, u_max, v_min, v_max]) =
+            self.upload_vbs_surface(hull)?;
         let u_grid: Vec<f64> = (0..us)
             .map(|i| u_min + (u_max - u_min) * (i as f64) / ((us - 1) as f64))
             .collect();
@@ -979,23 +974,6 @@ impl VbsHullSolver {
         let tri_idx: Vec<i32> = (0..nt as i32).collect();
         let sym_y = hull.spec.symmetry.as_ref().map_or(0.0, |s| s.value);
 
-        let ctrl_v3: Vec<hull_cad_gen::Vec3_F64> = hull
-            .controls
-            .iter()
-            .map(|p| hull_cad_gen::Vec3_F64 {
-                x: p[0],
-                y: p[1],
-                z: p[2],
-            })
-            .collect();
-
-        let ctrl_buf = rt.buffer_from_slice(&ctrl_v3).map_err(|e| e.to_string())?;
-        let uk_buf = rt
-            .buffer_from_slice(&hull.spec.u_knots)
-            .map_err(|e| e.to_string())?;
-        let vk_buf = rt
-            .buffer_from_slice(&hull.spec.v_knots)
-            .map_err(|e| e.to_string())?;
         let ug_buf = rt.buffer_from_slice(&u_grid).map_err(|e| e.to_string())?;
         let vg_buf = rt.buffer_from_slice(&v_grid).map_err(|e| e.to_string())?;
         let tidx_buf = rt.buffer_from_slice(&tri_idx).map_err(|e| e.to_string())?;
@@ -1036,10 +1014,8 @@ impl VbsHullSolver {
     ) -> Result<StationsSpec, String> {
         let rt = self.runtime();
         let ns = n_stations.max(5);
-        let u_min = hull.spec.u_knots[3];
-        let u_max = hull.spec.u_knots[hull.spec.nu];
-        let v_min = hull.spec.v_knots[3];
-        let v_max = hull.spec.v_knots[hull.spec.nv];
+        let (ctrl_buf, uk_buf, vk_buf, [u_min, u_max, v_min, v_max]) =
+            self.upload_vbs_surface(hull)?;
         let v_fracs = if let Some(ch) = &hull.spec.chine {
             let vf_c = ((ch.v - v_min) / (v_max - v_min).max(1e-12)).clamp(0.05, 0.95);
             if vf_c < 0.5 {
@@ -1071,22 +1047,6 @@ impl VbsHullSolver {
             }
         }
 
-        let ctrl_v3: Vec<hull_cad_gen::Vec3_F64> = hull
-            .controls
-            .iter()
-            .map(|p| hull_cad_gen::Vec3_F64 {
-                x: p[0],
-                y: p[1],
-                z: p[2],
-            })
-            .collect();
-        let ctrl_buf = rt.buffer_from_slice(&ctrl_v3).map_err(|e| e.to_string())?;
-        let uk_buf = rt
-            .buffer_from_slice(&hull.spec.u_knots)
-            .map_err(|e| e.to_string())?;
-        let vk_buf = rt
-            .buffer_from_slice(&hull.spec.v_knots)
-            .map_err(|e| e.to_string())?;
         let qu_buf = rt.buffer_from_slice(&q_u).map_err(|e| e.to_string())?;
         let qv_buf = rt.buffer_from_slice(&q_v).map_err(|e| e.to_string())?;
         let usp_buf = rt.buffer_from_slice(&u_sp).map_err(|e| e.to_string())?;
@@ -1215,9 +1175,9 @@ impl VbsHullSolver {
             ((nz - 1) as f64) * h_fine / ((cnz - 1) as f64),
         ];
 
-        let fine_hits = self.eval_vbs_sdf_points(
-            hull,
-            &sign_mesh,
+        let sdf_ctx = self.prepare_sdf_bake_context(hull, &sign_mesh)?;
+        let fine_hits = self.eval_vbs_sdf_with_context(
+            &sdf_ctx,
             &grid_points_f64(lo, fine_spacing, fine_dims),
         )?;
         let fine_vals: Vec<f64> = fine_hits.iter().map(|h| h.phi).collect();
@@ -1278,9 +1238,8 @@ impl VbsHullSolver {
             }
         }
 
-        let coarse_hits = self.eval_vbs_sdf_points(
-            hull,
-            &sign_mesh,
+        let coarse_hits = self.eval_vbs_sdf_with_context(
+            &sdf_ctx,
             &grid_points_f64(lo, coarse_spacing, coarse_dims),
         )?;
         let coarse_vals: Vec<f64> = coarse_hits.iter().map(|h| h.phi).collect();
@@ -1386,34 +1345,14 @@ impl VbsHullSolver {
         Ok((phis, d_targets))
     }
 
-    fn eval_vbs_sdf_points(
+    fn prepare_sdf_bake_context(
         &self,
         hull: &SolvedVbsHull,
         sign_mesh: &MeshArtifact,
-        pts: &[[f64; 3]],
-    ) -> Result<Vec<hull_cad_gen::VbsSdfHit>, String> {
+    ) -> Result<VbsSdfBakeContext, String> {
         let rt = self.runtime();
-        let ctrl_v3: Vec<hull_cad_gen::Vec3_F64> = hull
-            .controls
-            .iter()
-            .map(|p| hull_cad_gen::Vec3_F64 {
-                x: p[0],
-                y: p[1],
-                z: p[2],
-            })
-            .collect();
-        let ctrl_buf = rt.buffer_from_slice(&ctrl_v3).map_err(|e| e.to_string())?;
-        let uk_buf = rt
-            .buffer_from_slice(&hull.spec.u_knots)
-            .map_err(|e| e.to_string())?;
-        let vk_buf = rt
-            .buffer_from_slice(&hull.spec.v_knots)
-            .map_err(|e| e.to_string())?;
-
-        let u_min = hull.spec.u_knots[3];
-        let u_max = hull.spec.u_knots[hull.spec.nu];
-        let v_min = hull.spec.v_knots[3];
-        let v_max = hull.spec.v_knots[hull.spec.nv];
+        let (ctrl_buf, uk_buf, vk_buf, [u_min, u_max, v_min, v_max]) =
+            self.upload_vbs_surface(hull)?;
         let seed_u: Vec<f64> = (0..9)
             .map(|i| u_min + (u_max - u_min) * (i as f64) / 8.0)
             .collect();
@@ -1427,54 +1366,70 @@ impl VbsHullSolver {
             .tris
             .iter()
             .map(|t| hull_cad_gen::HullTriF32 {
-                a: hull_cad_gen::Vec3 {
-                    x: t[0],
-                    y: t[1],
-                    z: t[2],
-                },
-                b: hull_cad_gen::Vec3 {
-                    x: t[3],
-                    y: t[4],
-                    z: t[5],
-                },
-                c: hull_cad_gen::Vec3 {
-                    x: t[6],
-                    y: t[7],
-                    z: t[8],
-                },
+                a: hull_cad_gen::Vec3 { x: t[0], y: t[1], z: t[2] },
+                b: hull_cad_gen::Vec3 { x: t[3], y: t[4], z: t[5] },
+                c: hull_cad_gen::Vec3 { x: t[6], y: t[7], z: t[8] },
             })
             .collect();
         let st_buf = rt.buffer_from_slice(&sign_tris).map_err(|e| e.to_string())?;
 
-        let pts_v3: Vec<hull_cad_gen::Vec3_F64> = pts
-            .iter()
-            .map(|p| hull_cad_gen::Vec3_F64 {
-                x: p[0],
-                y: p[1],
-                z: p[2],
-            })
-            .collect();
-        let pts_buf = rt.buffer_from_slice(&pts_v3).map_err(|e| e.to_string())?;
-
-        let sym_y = hull.spec.symmetry.as_ref().map_or(0.0, |s| s.value);
-        let v_chine = hull.spec.chine.as_ref().map_or(0.0, |c| c.v);
         let params = hull_cad_gen::VbsSdfBakeParams {
             nu: hull.spec.nu as i32,
             nv: hull.spec.nv as i32,
-            symY: sym_y,
-            vChine: v_chine,
+            symY: hull.spec.symmetry.as_ref().map_or(0.0, |s| s.value),
+            vChine: hull.spec.chine.as_ref().map_or(0.0, |c| c.v),
             capDeck: i32::from(hull.spec.cap_deck),
             capTransom: i32::from(hull.spec.cap_transom),
             capBow: i32::from(hull.spec.cap_bow),
         };
+        Ok(VbsSdfBakeContext {
+            ctrl_buf,
+            uk_buf,
+            vk_buf,
+            su_buf,
+            sv_buf,
+            st_buf,
+            params,
+        })
+    }
 
+    fn eval_vbs_sdf_with_context(
+        &self,
+        ctx: &VbsSdfBakeContext,
+        pts: &[[f64; 3]],
+    ) -> Result<Vec<hull_cad_gen::VbsSdfHit>, String> {
+        let pts_v3: Vec<hull_cad_gen::Vec3_F64> = pts
+            .iter()
+            .map(|p| hull_cad_gen::Vec3_F64 { x: p[0], y: p[1], z: p[2] })
+            .collect();
+        let pts_buf = self
+            .runtime()
+            .buffer_from_slice(&pts_v3)
+            .map_err(|e| e.to_string())?;
         let hits_buf = self
             .kernels
             .hull_vbs_sdf_bake_f64(
-                &ctrl_buf, &uk_buf, &vk_buf, &su_buf, &sv_buf, &st_buf, &pts_buf, params,
+                &ctx.ctrl_buf,
+                &ctx.uk_buf,
+                &ctx.vk_buf,
+                &ctx.su_buf,
+                &ctx.sv_buf,
+                &ctx.st_buf,
+                &pts_buf,
+                ctx.params,
             )
             .map_err(|e| e.to_string())?;
         Ok(hits_buf.to_vec())
+    }
+
+    fn eval_vbs_sdf_points(
+        &self,
+        hull: &SolvedVbsHull,
+        sign_mesh: &MeshArtifact,
+        pts: &[[f64; 3]],
+    ) -> Result<Vec<hull_cad_gen::VbsSdfHit>, String> {
+        let ctx = self.prepare_sdf_bake_context(hull, sign_mesh)?;
+        self.eval_vbs_sdf_with_context(&ctx, pts)
     }
 
     pub fn prepare_operators(&self, spec: &VbsHullSpec) -> Result<PreparedVbsOps, String> {
@@ -1543,36 +1498,24 @@ impl VbsHullSolver {
             .buffer_from_slice(&targets_v3)
             .map_err(|e| e.to_string())?;
 
-        let c_proj_w = self
-            .kernels
-            .hull_vbs_constraint_proj_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &cu_buf,
-                &cv_buf,
-                &cw_buf,
-                &cs_buf,
-                spec.nu as i32,
-                spec.nv as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let c_raw = self
-            .kernels
-            .hull_vbs_constraint_proj_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &cu_buf,
-                &cv_buf,
-                &cw_buf,
-                &cs_buf,
-                spec.nu as i32,
-                spec.nv as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
+        let make_c_proj = |weighted: i32| {
+            self.kernels
+                .hull_vbs_constraint_proj_f64(
+                    &dof_buf,
+                    &uk_buf,
+                    &vk_buf,
+                    &cu_buf,
+                    &cv_buf,
+                    &cw_buf,
+                    &cs_buf,
+                    spec.nu as i32,
+                    spec.nv as i32,
+                    weighted,
+                )
+                .map_err(|e| e.to_string())
+        };
+        let c_proj_w = make_c_proj(1)?;
+        let c_raw = make_c_proj(0)?;
 
         let (fade_v, fade_u0, fade_u1, fade_tan_w, fade_curv_w) = match &spec.chine {
             Some(ch) if ch.mode == "fading" => (
@@ -1638,6 +1581,47 @@ impl VbsHullSolver {
             NC: nc,
         };
 
+        let assemble_systems = |metric: &Buffer<hull_cad_gen::VbsQuadMetric>,
+                                chine_lu_buf: &Buffer<f64>,
+                                l_ref_val: f64|
+         -> Result<[Buffer<f64>; 3], String> {
+            let fairing = |kind: i32| {
+                self.kernels
+                    .hull_vbs_fairing_mat_f64(
+                        &dof_buf,
+                        &uk_buf,
+                        &vk_buf,
+                        &usp_buf,
+                        &vsp_buf,
+                        metric,
+                        spec.nu as i32,
+                        kind,
+                    )
+                    .map_err(|e| e.to_string())
+            };
+            let bend = fairing(0)?;
+            let stretch = fairing(1)?;
+            let sys_axis = |axis: i32| {
+                self.kernels
+                    .hull_vbs_system_axis_f64(
+                        sys_dims,
+                        &bend,
+                        &stretch,
+                        &c_proj_w,
+                        &c_raw,
+                        &uk_buf,
+                        &vk_buf,
+                        &usp_buf,
+                        chine_lu_buf,
+                        l_ref_val,
+                        params,
+                        axis,
+                    )
+                    .map_err(|e| e.to_string())
+            };
+            Ok([sys_axis(0)?, sys_axis(1)?, sys_axis(2)?])
+        };
+
         // Pass 1: Unit-metric rough control net
         let unit_metric = rt
             .buffer_from_slice(&vec![
@@ -1649,53 +1633,7 @@ impl VbsHullSolver {
                 nq
             ])
             .map_err(|e| e.to_string())?;
-        let bend0 = self
-            .kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_buf,
-                &vsp_buf,
-                &unit_metric,
-                spec.nu as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-        let stretch0 = self
-            .kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_buf,
-                &vsp_buf,
-                &unit_metric,
-                spec.nu as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sx0 = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, 1.0, params, 0,
-            )
-            .map_err(|e| e.to_string())?;
-        let sy0 = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, 1.0, params, 1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sz0 = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend0, &stretch0, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu, 1.0, params, 2,
-            )
-            .map_err(|e| e.to_string())?;
+        let [sx0, sy0, sz0] = assemble_systems(&unit_metric, &chine_lu, 1.0)?;
         let rough_ctrl = self
             .kernels
             .hull_vbs_solve_f64(
@@ -1789,53 +1727,7 @@ impl VbsHullSolver {
         } else {
             chine_lu
         };
-        let bend = self
-            .kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_buf,
-                &vsp_buf,
-                &phys_metric,
-                spec.nu as i32,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-        let stretch = self
-            .kernels
-            .hull_vbs_fairing_mat_f64(
-                &dof_buf,
-                &uk_buf,
-                &vk_buf,
-                &usp_buf,
-                &vsp_buf,
-                &phys_metric,
-                spec.nu as i32,
-                1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_x = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu_p2, l_ref, params, 0,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_y = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu_p2, l_ref, params, 1,
-            )
-            .map_err(|e| e.to_string())?;
-        let sys_z = self
-            .kernels
-            .hull_vbs_system_axis_f64(
-                sys_dims, &bend, &stretch, &c_proj_w, &c_raw, &uk_buf, &vk_buf, &usp_buf,
-                &chine_lu_p2, l_ref, params, 2,
-            )
-            .map_err(|e| e.to_string())?;
+        let [sys_x, sys_y, sys_z] = assemble_systems(&phys_metric, &chine_lu_p2, l_ref)?;
 
         Ok(PreparedVbsOps {
             dof_idx: dof_buf,
@@ -1853,6 +1745,16 @@ impl VbsHullSolver {
             l_ref,
         })
     }
+}
+
+struct VbsSdfBakeContext {
+    ctrl_buf: Buffer<hull_cad_gen::Vec3_F64>,
+    uk_buf: Buffer<f64>,
+    vk_buf: Buffer<f64>,
+    su_buf: Buffer<f64>,
+    sv_buf: Buffer<f64>,
+    st_buf: Buffer<hull_cad_gen::HullTriF32>,
+    params: hull_cad_gen::VbsSdfBakeParams,
 }
 
 pub struct PreparedVbsOps {
@@ -1945,7 +1847,7 @@ fn pad_linear_1d(vals: &[f64], even_low: bool) -> Vec<f64> {
     out
 }
 
-fn pad_linear_3d_f64(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f64> {
+pub fn pad_linear_3d_f64(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f64> {
     let [nx, ny, nz] = dims;
     let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
     let mut buf_z = vec![0.0; nx * ny * pz];

@@ -39,7 +39,8 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
-from lam_cli import find_lam_bin  # noqa: E402
+from lam_cli import find_lam_bin
+from lam_sim import Vec3F64, _clang_cmd, compile_c_so as _compile_c_so_corpus, enc_struct, enc_v3  # noqa: E402
 
 CORPUS = os.path.join(ROOT, "lam_hullwave", "self_propulsion.lay")
 PROBLEMS_OUT = os.path.join(ROOT, "lam_hullwave", "problems_self_propulsion.json")
@@ -47,19 +48,9 @@ RESULTS_OUT = os.path.join(ROOT, "validation", "results", "self_propulsion_lamp.
 SVG_OUT = os.path.join(ROOT, "docs", "self_propulsion_lamp.svg")
 
 
-def _clang_cmd() -> list[str]:
-    if sys.platform == "darwin":
-        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-        return ["/Library/Developer/CommandLineTools/usr/bin/clang", "-isysroot", sdk]
-    return ["clang"]
-
-
 # ============================================================================
 # 1. C99 ctypes Structs Matching `lam_hullwave/self_propulsion.lay`
 # ============================================================================
-
-class Vec3F64(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
 
 
 class SpHullSpeedC(ctypes.Structure):
@@ -166,14 +157,7 @@ class SpGovernorOutC(ctypes.Structure):
 
 
 def compile_c_so(lam_bin: str, entry: str, work_dir: str) -> ctypes.CDLL:
-    d = os.path.join(work_dir, entry)
-    os.makedirs(d, exist_ok=True)
-    subprocess.run([lam_bin, "compile", "-corpus", CORPUS, "-entry", entry, "-out", d],
-                   check=True, capture_output=True, text=True)
-    so = os.path.join(d, f"{entry}.so")
-    subprocess.run(_clang_cmd() + ["-O3", "-shared", "-fPIC", "-ffp-contract=off",
-                                   os.path.join(d, "kernel.c"), "-lm", "-o", so], check=True)
-    return ctypes.CDLL(so)
+    return _compile_c_so_corpus(lam_bin, CORPUS, entry, work_dir)
 
 
 class SelfPropulsionCLib:
@@ -387,53 +371,6 @@ int main(int argc, char** argv) {{
 # 3. Deterministic CI Fixtures (`lam_hullwave/problems_self_propulsion.json`)
 # ============================================================================
 
-def enc_pair(xs: list[Any]) -> Any:
-    acc = xs[-1]
-    for x in reversed(xs[:-1]):
-        acc = {"pair": [x, acc]}
-    return acc
-
-
-def enc_v3(v: Vec3F64) -> Any:
-    return enc_pair([v.x, v.y, v.z])
-
-
-def enc_speed(s: SpHullSpeedC) -> Any:
-    return enc_pair([s.uShip, s.rBare, s.wakeFrac, s.thrustDed, s.etaR, s.sfc])
-
-
-def enc_prop(p: SpPropCurveC) -> Any:
-    return enc_pair([p.dProp, p.rho, p.kt0, p.kt1, p.kt2, p.kq0, p.kq1, p.kq2, p.etaShaft])
-
-
-def enc_op(o: SpOperatingPointC) -> Any:
-    return enc_pair([
-        o.uShip, o.nRps, o.va, o.jAdv, o.kt, o.kq10,
-        o.thrustN, o.torqueNm, o.peW, o.pdW, o.pbW,
-        o.etaO, o.etaH, o.etaD, o.ctLoading, o.uIndAxial,
-    ])
-
-
-def enc_cell(c: SpFluidCellC) -> Any:
-    return enc_pair([enc_v3(c.pos), enc_v3(c.vel), c.alpha, c.bc, c.phi])
-
-
-def enc_disk(d: SpDiskGeomC) -> Any:
-    return enc_pair([enc_v3(d.ctr), enc_v3(d.axis), d.rHub, d.rEff, d.halfThick, d.dx, d.dV, d.rhoWater])
-
-
-def enc_sample(s: SpDiskSampleC) -> Any:
-    return enc_pair([s.wSum, s.wrSum, s.uDiskAvg, s.activeW])
-
-
-def enc_gov_p(g: SpGovernorParamsC) -> Any:
-    return enc_pair([g.nRef, g.kp, g.ki, g.nMin, g.nMax, g.intClamp])
-
-
-def enc_gov_o(o: SpGovernorOutC) -> Any:
-    return enc_pair([o.nNext, o.intErrNext, o.vaEst, o.uInd, o.jAdv, o.kt, o.kq10, o.thrustN, o.torqueNm])
-
-
 def generate_ci_fixtures(clib: SelfPropulsionCLib, prop_mp687: SpPropCurveC, out_path: str) -> None:
     speeds = [
         SpHullSpeedC(1.179, 36.44, 0.448, 0.197, 1.011, 18.2),
@@ -464,24 +401,24 @@ def generate_ci_fixtures(clib: SelfPropulsionCLib, prop_mp687: SpPropCurveC, out
     problems = [
         {
             "id": "sp_operating_point_f64",
-            "tests": [{"in": [[enc_speed(s) for s in speeds], enc_prop(prop_mp687)], "out": [enc_op(o) for o in ops]}],
+            "tests": [{"in": [[enc_struct(s) for s in speeds], enc_struct(prop_mp687)], "out": [enc_struct(o) for o in ops]}],
         },
         {
             "id": "sp_disk_sample_f64",
-            "tests": [{"in": [[enc_cell(c) for c in cells_list], enc_disk(disk)], "out": enc_sample(smp)}],
+            "tests": [{"in": [[enc_struct(c) for c in cells_list], enc_struct(disk)], "out": enc_struct(smp)}],
         },
         {
             "id": "sp_disk_inject_f64",
             "tests": [{
-                "in": [[enc_cell(c) for c in cells_list], enc_disk(disk), smp.wSum, smp.wrSum, 22.7, 0.62, 0.004, 7.4],
+                "in": [[enc_struct(c) for c in cells_list], enc_struct(disk), smp.wSum, smp.wrSum, 22.7, 0.62, 0.004, 7.4],
                 "out": [enc_v3(v) for v in vel_out],
             }],
         },
         {
             "id": "sp_coupled_governor_step_f64",
             "tests": [{
-                "in": [0.95, 42.5, 18.2, 8.2, 1.5, 0.004, enc_prop(prop_mp687), enc_gov_p(gov_p)],
-                "out": enc_gov_o(gov_o),
+                "in": [0.95, 42.5, 18.2, 8.2, 1.5, 0.004, enc_struct(prop_mp687), enc_struct(gov_p)],
+                "out": enc_struct(gov_o),
             }],
         },
     ]

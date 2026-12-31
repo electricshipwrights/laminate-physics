@@ -428,6 +428,96 @@ def _fn_tag(fn: float) -> str:
     return f"fn{fn:.3f}".replace(".", "")
 
 
+def _lam_tag(lam: float, fmt: str = ".2f") -> str:
+    return f"l{_p(lam, fmt)}"
+
+
+def _transom_regime(row: dict) -> str:
+    return "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
+
+
+def _emit_rest_buoy_once(seen: set[str], key: str, cid: str, name: str, err: float, t: dict) -> Iterator[Check]:
+    if key not in seen:
+        seen.add(key)
+        yield rel_err(cid, f"{name} rest buoyancy", err, t["rest_buoyancy_rel"],
+                      ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+
+
+def _emit_kcs_210_rows(
+    rows: list[dict],
+    ctx: Ctx,
+    *,
+    solver: str,
+    case_fn: Callable[[dict], str],
+    lam_key: str,
+    efd_heave_key: str,
+    efd_pitch_key: str,
+    dct_key: str,
+) -> Iterator[Check]:
+    t = ctx.targets
+    rao_t = dict(target=t["motion_rao_rel"], solver=solver, target_source="scorecard_targets.motion_rao_rel")
+    e1_h = _e1_val(ctx, "t2015_kcs_seakeeping.json", "heave_rao")
+    e1_p = _e1_val(ctx, "t2015_kcs_seakeeping.json", "pitch_rao")
+    e1_d = _e1_val(ctx, "t2015_kcs_seakeeping.json", "added_resistance_dCT")
+    for row in rows:
+        case, lam = case_fn(row), row[lam_key]
+        yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row[efd_heave_key], e1_uncert=e1_h, **rao_t)
+        yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row[efd_pitch_key], e1_uncert=e1_p, **rao_t)
+        yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row[dct_key], row["efd_dCT_e3"], t["added_resistance_rel"],
+                  solver=solver, e1_uncert=e1_d, target_source="scorecard_targets.added_resistance_rel")
+
+
+def _emit_drift_3dof(
+    prefix: str,
+    head: str,
+    row: dict,
+    efd: dict,
+    *,
+    fx_keys: tuple[str, str],
+    fy_keys: tuple[str, str],
+    mz_keys: tuple[str, str],
+    suffix: str = "",
+    **kw,
+) -> Iterator[Check]:
+    for comp, label, units, (mk, rk) in (
+        ("fx", "surge force", "N", fx_keys),
+        ("fy", "side force", "N", fy_keys),
+        ("mz", "yaw moment", "N·m", mz_keys),
+    ):
+        yield rel(f"{prefix}.{comp}{suffix}", f"{head} {label}", row[mk], efd[rk], units=units, **kw)
+
+
+def _emit_drag_decomp(
+    cid_p: str,
+    label_p: str,
+    val_p: float,
+    cid_v: str,
+    label_v: str,
+    val_v: float,
+    ref_v: float | None = None,
+    **kw,
+) -> Iterator[Check]:
+    yield info(cid_p, label_p, val_p, solver="interfoam", measurement_level=MEAS_L2_COMPONENT, **kw)
+    yield info(cid_v, label_v, val_v, ref_v, solver="interfoam", measurement_level=MEAS_L2_COMPONENT, **kw)
+
+
+def _emit_per_closure_ct_decomp(prefix: str, label_p: str, label_v: str, row: dict, **kw) -> Iterator[Check]:
+    for tag_c, vname in _CLOSURES:
+        if f"CT_p_{tag_c}_e3" in row and f"CT_v_{tag_c}_e3" in row:
+            yield from _emit_drag_decomp(
+                f"{prefix}.ct_p.{tag_c.lower()}", label_p, row[f"CT_p_{tag_c}_e3"],
+                f"{prefix}.ct_v.{tag_c.lower()}", label_v, row[f"CT_v_{tag_c}_e3"],
+                variant=vname, **kw,
+            )
+
+
+def _emit_surface_cp(prefix: str, label_tpl: str, cp_rmse: float, cp_r: float, t: dict, **kw) -> Iterator[Check]:
+    yield bound(f"{prefix}.cp.rmse", label_tpl.format(metric="RMSE"), cp_rmse, "<=", t["surface_cp_rmse_max"],
+                solver="interfoam", measurement_level=MEAS_L3_SURFACE_WAVE, target_source="scorecard_targets.surface_cp_rmse_max", **kw)
+    yield bound(f"{prefix}.cp.r", label_tpl.format(metric="correlation r"), cp_r, ">=", t["surface_cp_corr_min"],
+                solver="interfoam", measurement_level=MEAS_L3_SURFACE_WAVE, target_source="scorecard_targets.surface_cp_corr_min", **kw)
+
+
 _E1_CACHE: dict[tuple[str, str], dict] = {}
 
 
@@ -602,7 +692,7 @@ def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
             s_lbl = f"s/L = {row['s_over_L']:g}"
             fn = row["Fn"]
             tag = _fn_tag(fn)
-            regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
+            regime = _transom_regime(row)
             yield rel(f"hullwave.npl4b_cat.{cfg}.ct.{tag}",
                       f"Southampton NPL 4b catamaran ({s_lbl}) C_T ×10³ at Fn = {fn:g} ({regime} transom + Insel–Molland 1+βk, free sink and trim)",
                       row["Ct_pred_e3"], row["Ct_efd_e3"], solver="hullwave", e1_uncert=_e1_val(ctx, "southampton_npl_r71.json", "CT"), **res_t)
@@ -641,7 +731,7 @@ def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
         rao_t = dict(target=t["motion_rao_rel"], ref=REF_CROSS, solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
         for row in raos.get("cases", []):
             lam = row["lam_over_L"]
-            tag = f"l{_p(lam, '.2f')}"
+            tag = _lam_tag(lam)
             yield rel(f"wigley_iv.{tag}.heave", f"Wigley IV heave RAO vs reference HullWave, Fn = 0.20, λ/L = {lam:g}",
                       row["heave_rao_surface"], row["heave_rao_hw_ref"], **rao_t)
             yield rel(f"wigley_iv.{tag}.pitch", f"Wigley IV pitch RAO vs reference HullWave, Fn = 0.20, λ/L = {lam:g}",
@@ -653,7 +743,7 @@ def hullwave_surface(raw: dict, ctx: Ctx) -> Iterator[Check]:
         for row in npl.get("free_2dof", []):
             fn = row["Fn"]
             tag = _fn_tag(fn)
-            regime = "wet" if row["dry_frac"] < 0.15 else ("dry" if row["dry_frac"] > 0.85 else "transitional")
+            regime = _transom_regime(row)
             yield rel(f"npl4b.ct.{tag}", f"Southampton NPL 4b C_T ×10³ at Fn = {fn:g} ({regime} transom + ITTC-78 1+k, free sink and trim)",
                       row["Ct_pred_e3"], row["Ct_efd_e3"], e1_uncert=e1_npl_ct, **res_t)
             if row.get("trim_efd_deg") is not None:
@@ -669,7 +759,7 @@ def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
     e1_ja = _e1_val(ctx, "journee_1992_wigley.json", "added_resistance_sigma_aw")
     for row in raw["journee_wigley_iv_fn020"]["points"]:
         lam = row["lamL"]
-        tag = f"l{lam:.2f}".replace(".", "p")
+        tag = _lam_tag(lam)
         yield rel(f"wigley.{tag}.heave", f"Wigley IV heave RAO, Fn = 0.20, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], e1_uncert=e1_jh, **rao_t)
         yield rel(f"wigley.{tag}.pitch", f"Wigley IV pitch RAO, Fn = 0.20, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], e1_uncert=e1_jp, **rao_t)
         if row.get("sigma_aw_efd"):
@@ -677,7 +767,7 @@ def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
                       s1["wigley_journee_added_res_rel"], solver="strip", e1_uncert=e1_ja, target_source="future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel")
     for row in raw["s175_fn0275"]["points"]:
         lam = row["lamL"]
-        tag = f"l{lam:.2f}".replace(".", "p")
+        tag = _lam_tag(lam)
         yield rel(f"s175.{tag}.heave", f"ITTC S-175 heave RAO, Fn = 0.275, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], **rao_t)
         yield rel(f"s175.{tag}.pitch", f"ITTC S-175 pitch RAO, Fn = 0.275, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], **rao_t)
     lim = raw["physics_limit_checks"]
@@ -707,16 +797,11 @@ def hullwave_cad_seakeeping(raw: dict, ctx: Ctx) -> Iterator[Check]:
                   val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_s"]), target_source="scorecard_targets.period_rel")
     kcs = raw.get("test_c1_kcs_case_2_10")
     if kcs:
-        rao_t = dict(target=t["motion_rao_rel"], solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
-        e1_kh = _e1_val(ctx, "t2015_kcs_seakeeping.json", "heave_rao")
-        e1_kp = _e1_val(ctx, "t2015_kcs_seakeeping.json", "pitch_rao")
-        e1_kd = _e1_val(ctx, "t2015_kcs_seakeeping.json", "added_resistance_dCT")
-        for row in kcs["cases"]:
-            case, lam = row["case"], row["lambda_over_Lpp"]
-            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave"], e1_uncert=e1_kh, **rao_t)
-            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch"], e1_uncert=e1_kp, **rao_t)
-            yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
-                      solver="hullwave", e1_uncert=e1_kd, target_source="scorecard_targets.added_resistance_rel")
+        yield from _emit_kcs_210_rows(
+            kcs["cases"], ctx, solver="hullwave",
+            case_fn=lambda r: r["case"], lam_key="lambda_over_Lpp",
+            efd_heave_key="efd_heave", efd_pitch_key="efd_pitch", dct_key="dCT_e3",
+        )
 
 
 _MODE_NAME = {"sa": "SA", "les": "LES", "sst": "SST"}
@@ -746,10 +831,11 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
                               solver="interfoam", val_tier=VAL_TIER_UNIT, e1_uncert=e1_cd, target_source=src + "naca_cd_rel")
                     if "CD_p" in row and "CD_v" in row:
-                        yield info(f"{tag}.cd_p", f"{name} section pressure drag C_D,p at α = {a:g}°, {cells}", row["CD_p"],
-                                   variant=variant, solver="interfoam", val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT)
-                        yield info(f"{tag}.cd_v", f"{name} section viscous friction drag C_D,v at α = {a:g}°, {cells}", row["CD_v"],
-                                   variant=variant, solver="interfoam", val_tier=VAL_TIER_UNIT, measurement_level=MEAS_L2_COMPONENT)
+                        yield from _emit_drag_decomp(
+                            f"{tag}.cd_p", f"{name} section pressure drag C_D,p at α = {a:g}°, {cells}", row["CD_p"],
+                            f"{tag}.cd_v", f"{name} section viscous friction drag C_D,v at α = {a:g}°, {cells}", row["CD_v"],
+                            variant=variant, val_tier=VAL_TIER_UNIT,
+                        )
     for w in (raw.get("helmbold") or {}).get("wings", []):
         ar = w["AR"]
         yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
@@ -766,10 +852,11 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
                       val_tier=VAL_TIER_BENCHMARK, e1_uncert=_e1_val(ctx, "zarruk_2014_amc_naca0009.json", "CD", ref=row["CD_efd"]), target_source="scorecard_targets.resistance_rel")
             if "CD_p" in row and "CD_v" in row:
-                yield info(f"{tag}.cd_p", f"{head} pressure drag C_D,p (bare foil)", row["CD_p"],
-                           solver="interfoam", val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L2_COMPONENT)
-                yield info(f"{tag}.cd_v", f"{head} viscous friction drag C_D,v (bare foil)", row["CD_v"],
-                           solver="interfoam", val_tier=VAL_TIER_BENCHMARK, measurement_level=MEAS_L2_COMPONENT)
+                yield from _emit_drag_decomp(
+                    f"{tag}.cd_p", f"{head} pressure drag C_D,p (bare foil)", row["CD_p"],
+                    f"{tag}.cd_v", f"{head} viscous friction drag C_D,v (bare foil)", row["CD_v"],
+                    val_tier=VAL_TIER_BENCHMARK,
+                )
     for row in ((raw.get("freesurface") or {}).get("depths") or [])[1:]:  # the first depth (h/c = 2.5) is the deep reference the ratio is formed against
         h = row["h_over_c"]
         yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
@@ -797,11 +884,11 @@ def kw_sst(raw: dict, ctx: Ctx) -> Iterator[Check]:
         efd = dt["efd_insean_Fn0280_beta10"]
         force_t = dict(target=t["force_rel"], solver="seakeeping", e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "static_drift_force"), target_source="scorecard_targets.force_rel")
         for mode, m in dt["models"].items():
-            variant = _MODE_NAME.get(mode, mode)
-            head = "DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN):"
-            yield rel(f"dtmb5415.fx.{mode}", f"{head} surge force", m["FX_body_N"], efd["FX_N"], units="N", variant=variant, **force_t)
-            yield rel(f"dtmb5415.fy.{mode}", f"{head} side force", m["FY_body_N"], efd["FY_N"], units="N", variant=variant, **force_t)
-            yield rel(f"dtmb5415.mz.{mode}", f"{head} yaw moment", m["MZ_Nm"], efd["MZ_Nm"], units="N·m", variant=variant, **force_t)
+            yield from _emit_drift_3dof(
+                "dtmb5415", "DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN):", m, efd,
+                fx_keys=("FX_body_N", "FX_N"), fy_keys=("FY_body_N", "FY_N"), mz_keys=("MZ_Nm", "MZ_Nm"),
+                suffix=f".{mode}", variant=_MODE_NAME.get(mode, mode), **force_t,
+            )
 
 
 def hummingbird(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -927,12 +1014,12 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
             kn = row["speed_kn"]
             yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase)", row, "R_{tag}_N",
                                     row["R_efd_N"], t["resistance_rel"], solver="interfoam", val_split=SPLIT_CALIBRATION, **res_t)
-            for tag_c, vname in _CLOSURES:
-                if f"CT_p_{tag_c}_e3" in row and f"CT_v_{tag_c}_e3" in row:
-                    yield info(f"suboff.drag.{_p(kn, '.2f')}kn.ct_p.{tag_c.lower()}", f"DARPA SUBOFF AFF-1 pressure drag C_T,p ×10³ at {kn:.2f} kn",
-                               row[f"CT_p_{tag_c}_e3"], variant=vname, solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L2_COMPONENT)
-                    yield info(f"suboff.drag.{_p(kn, '.2f')}kn.ct_v.{tag_c.lower()}", f"DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ at {kn:.2f} kn",
-                               row[f"CT_v_{tag_c}_e3"], variant=vname, solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L2_COMPONENT)
+            yield from _emit_per_closure_ct_decomp(
+                f"suboff.drag.{_p(kn, '.2f')}kn",
+                f"DARPA SUBOFF AFF-1 pressure drag C_T,p ×10³ at {kn:.2f} kn",
+                f"DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ at {kn:.2f} kn",
+                row, val_split=SPLIT_CALIBRATION,
+            )
 
     hull_names = {
         "series60_cb060": "Series 60 C_B = 0.60",
@@ -946,17 +1033,10 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
         name = label.replace("_", " ").replace("Fn0", "Fn 0.").replace("FridsmaA V4", "Fridsma A V/√L = 4, fixed +4° trim")
         slug = _slug(label)
         brick = row.get("brick", slug)
-        if label != "FridsmaA_V4" and brick not in seen_bricks:  # rest state does not depend on speed; Fridsma A is pitched +4°
-            seen_bricks.add(brick)
-            yield rel_err(f"hulls.{_slug(brick)}.rest_buoyancy", f"{hull_names.get(brick, name)} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
-                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        if label != "FridsmaA_V4":  # rest state does not depend on speed; Fridsma A is pitched +4°
+            yield from _emit_rest_buoy_once(seen_bricks, brick, f"hulls.{_slug(brick)}.rest_buoyancy", hull_names.get(brick, name), row["rest_buoy_err"], t)
         yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
-        for tag_c, vname in _CLOSURES:
-            if f"CT_p_{tag_c}_e3" in row and f"CT_v_{tag_c}_e3" in row:
-                yield info(f"hulls.{slug}.ct_p.{tag_c.lower()}", f"{name} pressure/wave drag C_T,p ×10³", row[f"CT_p_{tag_c}_e3"],
-                           variant=vname, solver="interfoam", measurement_level=MEAS_L2_COMPONENT)
-                yield info(f"hulls.{slug}.ct_v.{tag_c.lower()}", f"{name} viscous friction drag C_T,v ×10³", row[f"CT_v_{tag_c}_e3"],
-                           variant=vname, solver="interfoam", measurement_level=MEAS_L2_COMPONENT)
+        yield from _emit_per_closure_ct_decomp(f"hulls.{slug}", f"{name} pressure/wave drag C_T,p ×10³", f"{name} viscous friction drag C_T,v ×10³", row)
 
     transom_names = {
         "athena_5365": "R/V Athena 5365",
@@ -971,10 +1051,7 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
     for label, row in (suites.get("wet_transom") or {}).items():
         brick = row["brick"]
         hname = transom_names.get(brick, brick)
-        if brick not in seen_transom_bricks:
-            seen_transom_bricks.add(brick)
-            yield rel_err(f"transom.{_slug(brick)}.rest_buoyancy", f"{hname} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
-                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        yield from _emit_rest_buoy_once(seen_transom_bricks, brick, f"transom.{_slug(brick)}.rest_buoyancy", hname, row["rest_buoy_err"], t)
         slug = _slug(label)
         regime = row.get("regime", "")
         reg_str = f" ({regime} transom)" if regime else ""
@@ -992,24 +1069,18 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
     sk = suites.get("seakeeping")
     if sk:
         rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
-        e1_kcs_ct = _e1_val(ctx, "t2015_kcs_seakeeping.json", "CT")
-        e1_kcs_h = _e1_val(ctx, "t2015_kcs_seakeeping.json", "heave_rao")
-        e1_kcs_p = _e1_val(ctx, "t2015_kcs_seakeeping.json", "pitch_rao")
-        e1_kcs_d = _e1_val(ctx, "t2015_kcs_seakeeping.json", "added_resistance_dCT")
         kcs = sk["kcs_case_2_10"]
         if "CT_e3" in kcs[0]:
             yield rel("kcs210.c0.ct", "KCS Case 2.10 C0 calm C_T ×10³", kcs[0]["CT_e3"], kcs[0]["efd_CT_e3"], t["resistance_rel"], solver="seakeeping",
-                      e1_uncert=e1_kcs_ct, target_source="scorecard_targets.resistance_rel")
-        for row in kcs[1:]:
-            case = row["tag"].split("_")[-1]
-            lam = row["lam_over_L"]
-            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave_rao"], e1_uncert=e1_kcs_h, **rao_t)
-            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch_rao"], e1_uncert=e1_kcs_p, **rao_t)
-            yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["pred_dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
-                      solver="seakeeping", e1_uncert=e1_kcs_d, target_source="scorecard_targets.added_resistance_rel")
+                      e1_uncert=_e1_val(ctx, "t2015_kcs_seakeeping.json", "CT"), target_source="scorecard_targets.resistance_rel")
+        yield from _emit_kcs_210_rows(
+            kcs[1:], ctx, solver="seakeeping",
+            case_fn=lambda r: r["tag"].split("_")[-1], lam_key="lam_over_L",
+            efd_heave_key="efd_heave_rao", efd_pitch_key="efd_pitch_rao", dct_key="pred_dCT_e3",
+        )
         for row in sk["s175_head_waves"]:
             lam = row["lam_over_L"]
-            tag = f"l{lam:.1f}".replace(".", "p")
+            tag = _lam_tag(lam, ".1f")
             yield rel(f"s175.{tag}.heave", f"ITTC S-175 heave RAO, λ/L = {lam:g}", row["rao_heave"], row["ittc_ref_heave"], **rao_t)
             yield rel(f"s175.{tag}.pitch", f"ITTC S-175 pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["ittc_ref_pitch"], **rao_t)
         fr = sk["fridsma_a_waves"]
@@ -1062,10 +1133,7 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
         hull, cond, fn = key.split("_")
         name = f"Glasgow {hull[:5]} {hull[5:]} ({cond}) Fn = {fn[2:]}"
         slug = _slug(key)
-        if hull not in seen_hulls:  # the rest state does not depend on speed
-            seen_hulls.add(hull)
-            yield rel_err(f"swath.{_slug(hull)}.rest_buoyancy", f"Glasgow {hull[:5]} {hull[5:]} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
-                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        yield from _emit_rest_buoy_once(seen_hulls, hull, f"swath.{_slug(hull)}.rest_buoyancy", f"Glasgow {hull[:5]} {hull[5:]}", row["rest_buoy_err"], t)
         yield from _per_closure(f"swath.{slug}.rt", f"{name} total resistance", row, "RT_{tag}_N", row["RT_efd_N"], t["resistance_rel"], solver="interfoam",
                                 units="N", target_source="scorecard_targets.resistance_rel")
 
@@ -1074,11 +1142,11 @@ def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
         force_t = dict(target=t["force_rel"], solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "static_drift_force"), target_source="scorecard_targets.force_rel")
         for row in dr["dtmb5415_static_drift"]:
             fn = row["Fn"]
-            tag = f"fn{fn:.3f}".replace(".", "")
-            head = f"SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = {fn:g}:"
-            yield rel(f"simman.{tag}.fx", f"{head} surge force", row["FX_body_N"], row["FX_efd_N"], units="N", **force_t)
-            yield rel(f"simman.{tag}.fy", f"{head} side force", row["FY_body_N"], row["FY_efd_N"], units="N", **force_t)
-            yield rel(f"simman.{tag}.mz", f"{head} yaw moment", row["MZ_body_Nm"], row["MZ_efd_Nm"], units="N·m", **force_t)
+            yield from _emit_drift_3dof(
+                f"simman.{_fn_tag(fn)}", f"SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = {fn:g}:", row, row,
+                fx_keys=("FX_body_N", "FX_efd_N"), fy_keys=("FY_body_N", "FY_efd_N"), mz_keys=("MZ_body_Nm", "MZ_efd_Nm"),
+                **force_t,
+            )
         roll = dr["dtmb5415_roll_decay"]
         yield rel("dtmb5415.roll.period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_pred_s"], roll["T_phi_efd_wet_scaled_s"], t["period_rel"], units="s",
                   solver="seakeeping", val_split=SPLIT_CALIBRATION, e1_uncert=_e1_val(ctx, "dtmb5415_roll_decay_pmm.json", "roll_period_s", ref=roll["T_phi_efd_wet_scaled_s"]), target_source="scorecard_targets.period_rel")
@@ -1138,180 +1206,56 @@ def local_fields(raw: dict, ctx: Ctx) -> Iterator[Check]:
 
     sub = suites.get("suboff")
     if sub:
-        yield bound(
-            "suboff.cp.rmse",
-            "DARPA SUBOFF AFF-1 axial surface C_p(x/L) RMSE vs Table 13 taps hu1–hu5 (k-ω SST)",
-            sub["cp_rmse"],
-            "<=",
-            t["surface_cp_rmse_max"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L3_SURFACE_WAVE,
-            target_source="scorecard_targets.surface_cp_rmse_max",
+        yield from _emit_surface_cp(
+            "suboff", "DARPA SUBOFF AFF-1 axial surface C_p(x/L) {metric} vs Table 13 taps hu1–hu5 (k-ω SST)",
+            sub["cp_rmse"], sub["cp_r"], t, val_split=SPLIT_CALIBRATION,
         )
-        yield bound(
-            "suboff.cp.r",
-            "DARPA SUBOFF AFF-1 axial surface C_p(x/L) correlation r vs Table 13 taps hu1–hu5 (k-ω SST)",
-            sub["cp_r"],
-            ">=",
-            t["surface_cp_corr_min"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L3_SURFACE_WAVE,
-            target_source="scorecard_targets.surface_cp_corr_min",
-        )
-        yield rel(
-            "suboff.cf.mean",
-            "DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law)",
-            sub["cf_mean_pred"],
-            sub["cf_mean_efd"],
-            t["wall_shear_cf_rel"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L4_WALL_SHEAR,
-            target_source="scorecard_targets.wall_shear_cf_rel",
-        )
-        yield bound(
-            "suboff.cf.rmse",
-            "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
-            sub["cf_rmse"] / sub["cf_mean_efd"],
-            "<=",
-            t["wall_shear_cf_rmse_rel"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L4_WALL_SHEAR,
-            target_source="scorecard_targets.wall_shear_cf_rmse_rel",
-        )
+        yield rel("suboff.cf.mean", "DARPA SUBOFF AFF-1 mean local skin friction C_f(x/L) across taps hp5–hp17 (Spalding wall-law)",
+                  sub["cf_mean_pred"], sub["cf_mean_efd"], t["wall_shear_cf_rel"],
+                  solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L4_WALL_SHEAR, target_source="scorecard_targets.wall_shear_cf_rel")
+        yield bound("suboff.cf.rmse", "DARPA SUBOFF AFF-1 local skin friction C_f(x/L) normalized RMSE / mean EFD across taps hp5–hp17",
+                    sub["cf_rmse"] / sub["cf_mean_efd"], "<=", t["wall_shear_cf_rmse_rel"],
+                    solver="interfoam", val_split=SPLIT_CALIBRATION, measurement_level=MEAS_L4_WALL_SHEAR, target_source="scorecard_targets.wall_shear_cf_rmse_rel")
         dd = sub["drag_decomp"]
-        yield info(
-            "suboff.drag.ct_p",
-            "DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v)",
-            dd["CT_pressure_e3"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L2_COMPONENT,
-        )
-        yield info(
-            "suboff.drag.ct_v",
-            "DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³",
-            dd["CT_viscous_e3"],
-            dd["CF_ittc57_e3"],
-            solver="interfoam",
-            val_split=SPLIT_CALIBRATION,
-            measurement_level=MEAS_L2_COMPONENT,
+        yield from _emit_drag_decomp(
+            "suboff.drag.ct_p", "DARPA SUBOFF AFF-1 pressure/form drag C_T,p ×10³ (total C_T = C_T,p + C_T,v)", dd["CT_pressure_e3"],
+            "suboff.drag.ct_v", "DARPA SUBOFF AFF-1 viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³", dd["CT_viscous_e3"],
+            dd["CF_ittc57_e3"], val_split=SPLIT_CALIBRATION,
         )
 
     naca = suites.get("naca0012")
     if naca:
         for tag, row in sorted((naca.get("cases") or {}).items()):
             a = row["alpha_deg"]
-            yield bound(
-                f"naca0012.{tag}.cp.rmse",
-                f"2D NACA 0012 surface C_p(x/c) RMSE vs NASA TMR Ladson (45 taps), α = {a:g}° (k-ω SST)",
-                row["cp_rmse_all"],
-                "<=",
-                t["surface_cp_rmse_max"],
-                solver="interfoam",
-                val_tier=VAL_TIER_UNIT,
-                val_split=SPLIT_CALIBRATION,
-                measurement_level=MEAS_L3_SURFACE_WAVE,
-                target_source="scorecard_targets.surface_cp_rmse_max",
-            )
-            yield bound(
-                f"naca0012.{tag}.cp.r",
-                f"2D NACA 0012 surface C_p(x/c) correlation r vs NASA TMR Ladson (45 taps), α = {a:g}° (k-ω SST)",
-                row["cp_r_all"],
-                ">=",
-                t["surface_cp_corr_min"],
-                solver="interfoam",
-                val_tier=VAL_TIER_UNIT,
-                val_split=SPLIT_CALIBRATION,
-                measurement_level=MEAS_L3_SURFACE_WAVE,
-                target_source="scorecard_targets.surface_cp_corr_min",
+            yield from _emit_surface_cp(
+                f"naca0012.{tag}", f"2D NACA 0012 surface C_p(x/c) {{metric}} vs NASA TMR Ladson (45 taps), α = {a:g}° (k-ω SST)",
+                row["cp_rmse_all"], row["cp_r_all"], t, val_tier=VAL_TIER_UNIT, val_split=SPLIT_CALIBRATION,
             )
             dd = row["drag_decomp"]
-            yield info(
-                f"naca0012.{tag}.cd_p",
-                f"2D NACA 0012 pressure drag C_D,p at α = {a:g}° ({dd['pressure_share_pct']:.0f}% of total C_D)",
-                dd["CD_pressure"],
-                solver="interfoam",
-                val_tier=VAL_TIER_UNIT,
-                val_split=SPLIT_CALIBRATION,
-                measurement_level=MEAS_L2_COMPONENT,
-            )
-            yield info(
-                f"naca0012.{tag}.cd_v",
-                f"2D NACA 0012 viscous friction drag C_D,v at α = {a:g}° ({dd['viscous_share_pct']:.0f}% of total C_D)",
-                dd["CD_viscous"],
-                solver="interfoam",
-                val_tier=VAL_TIER_UNIT,
-                val_split=SPLIT_CALIBRATION,
-                measurement_level=MEAS_L2_COMPONENT,
+            yield from _emit_drag_decomp(
+                f"naca0012.{tag}.cd_p", f"2D NACA 0012 pressure drag C_D,p at α = {a:g}° ({dd['pressure_share_pct']:.0f}% of total C_D)", dd["CD_pressure"],
+                f"naca0012.{tag}.cd_v", f"2D NACA 0012 viscous friction drag C_D,v at α = {a:g}° ({dd['viscous_share_pct']:.0f}% of total C_D)", dd["CD_viscous"],
+                val_tier=VAL_TIER_UNIT, val_split=SPLIT_CALIBRATION,
             )
 
     kcs = suites.get("kcs")
     if kcs:
         wo = kcs["wake_outer_hull"]
-        yield bound(
-            "kcs.wake.outer_rmse",
-            f"Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = {wo['n_points']}, r > 1.15 R_p)",
-            wo["u_over_U_rmse"],
-            "<=",
-            t["wake_vel_rmse_max"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L5_FLOW_FIELD,
-            target_source="scorecard_targets.wake_vel_rmse_max",
-        )
-        yield bound(
-            "kcs.wake.outer_r",
-            f"Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = {wo['n_points']})",
-            wo["u_over_U_r"],
-            ">=",
-            t["wake_vel_corr_min"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L5_FLOW_FIELD,
-            target_source="scorecard_targets.wake_vel_corr_min",
-        )
-        yield rel(
-            "kcs.wake.upper_mean",
-            f"Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = {wo['upper_wake_n']})",
-            wo["upper_wake_mean_pred"],
-            wo["upper_wake_mean_efd"],
-            t["force_rel"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L5_FLOW_FIELD,
-            target_source="scorecard_targets.force_rel",
-        )
+        wake_kw = dict(solver="interfoam", val_split=SPLIT_BLIND, measurement_level=MEAS_L5_FLOW_FIELD)
+        yield bound("kcs.wake.outer_rmse", f"Tokyo 2015 KCS outer stern wake u/U_0 RMSE at x/L_pp = 0.9911 (n = {wo['n_points']}, r > 1.15 R_p)",
+                    wo["u_over_U_rmse"], "<=", t["wake_vel_rmse_max"], target_source="scorecard_targets.wake_vel_rmse_max", **wake_kw)
+        yield bound("kcs.wake.outer_r", f"Tokyo 2015 KCS outer stern wake u/U_0 spatial correlation r at x/L_pp = 0.9911 (n = {wo['n_points']})",
+                    wo["u_over_U_r"], ">=", t["wake_vel_corr_min"], target_source="scorecard_targets.wake_vel_corr_min", **wake_kw)
+        yield rel("kcs.wake.upper_mean", f"Tokyo 2015 KCS upper hull stern wake mean u/U_0 (z/L_pp > -0.012, n = {wo['upper_wake_n']})",
+                  wo["upper_wake_mean_pred"], wo["upper_wake_mean_efd"], t["force_rel"], target_source="scorecard_targets.force_rel", **wake_kw)
         wd = kcs["wake_nominal_disk"]
-        yield info(
-            "kcs.wake.disk_1_minus_wn",
-            "Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825",
-            wd["one_minus_wn_pred"],
-            wd["one_minus_wn_ref"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L5_FLOW_FIELD,
-        )
+        yield info("kcs.wake.disk_1_minus_wn", "Tokyo 2015 KCS bare-hull nominal wake (1 - w_n) inside propeller disk at x/L_pp = 0.9825",
+                   wd["one_minus_wn_pred"], wd["one_minus_wn_ref"], **wake_kw)
         dd = kcs["drag_decomp"]
-        yield info(
-            "kcs.drag.ct_p",
-            f"Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ ({dd['pressure_share_pct']:.0f}% of total C_T)",
-            dd["CT_pressure_e3"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L2_COMPONENT,
-        )
-        yield info(
-            "kcs.drag.ct_v",
-            f"Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ ({dd['viscous_share_pct']:.0f}% of total C_T)",
-            dd["CT_viscous_e3"],
-            dd["CF_ittc57_e3"],
-            solver="interfoam",
-            val_split=SPLIT_BLIND,
-            measurement_level=MEAS_L2_COMPONENT,
+        yield from _emit_drag_decomp(
+            "kcs.drag.ct_p", f"Tokyo 2015 KCS pressure/wave drag C_T,p ×10³ ({dd['pressure_share_pct']:.0f}% of total C_T)", dd["CT_pressure_e3"],
+            "kcs.drag.ct_v", f"Tokyo 2015 KCS viscous friction drag C_T,v ×10³ vs ITTC-57 C_F ×10³ ({dd['viscous_share_pct']:.0f}% of total C_T)", dd["CT_viscous_e3"],
+            dd["CF_ittc57_e3"], val_split=SPLIT_BLIND,
         )
 
 
@@ -1402,189 +1346,52 @@ def solution_verification(raw: dict, _ctx: Ctx) -> Iterator[Check]:
     """Formal 3-grid solution verification (observed order p~, Roache GCI E4, iterative & temporal sensitivity)."""
     solvers = raw.get("solvers") or {}
 
+    def _sv_rel(solver: str, cid: str, label: str, meas, ref_v, target: float, **kw) -> Check:
+        return rel(cid, label, meas, ref_v, target, ref=REF_ANALYTIC, vv=VV_SOLUTION, solver=solver, **kw)
+
+    def _sv_bound(solver: str, cid: str, label: str, val, op: str, target: float, **kw) -> Check:
+        return bound(cid, label, val, op, target, ref=REF_ANALYTIC, vv=VV_SOLUTION, solver=solver, **kw)
+
     hw = solvers.get("hullwave")
     if hw:
-        fine = hw["grids"][-1]
-        iz_c = hw["iz_convergence"]
-        l2_c = hw["l2_convergence"]
-        yield rel(
-            "hullwave.iz.fine",
-            "lam_hullwave sphere dipole integral I_z (h = 0.015 m)",
-            fine["iz_surface_integral"],
-            hw["iz_exact"],
-            0.02,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="hullwave",
-            e4_gci=iz_c.get("e4_bias_rel"),
-        )
-        yield bound(
-            "hullwave.iz.order",
-            "lam_hullwave sphere dipole I_z 3-grid observed order p~",
-            iz_c.get("p_observed"),
-            ">=",
-            1.5,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="hullwave",
-        )
-        yield bound(
-            "hullwave.l2.fine",
-            "lam_hullwave cut-cell Laplace L2 error (h = 0.015 m)",
-            fine["l2_rel_err"],
-            "<=",
-            0.01,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="hullwave",
-            e4_gci=l2_c.get("e4_bias_abs"),
-        )
-        yield bound(
-            "hullwave.l2.order",
-            "lam_hullwave cut-cell Laplace L2 3-grid observed order p~",
-            l2_c.get("p_observed"),
-            ">=",
-            1.5,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="hullwave",
-        )
-        yield bound(
-            "hullwave.iter_sens",
-            "lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8)",
-            hw["iterative_sensitivity"].get("diff_rel"),
-            "<=",
-            1e-4,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="hullwave",
-        )
+        fine, iz_c, l2_c = hw["grids"][-1], hw["iz_convergence"], hw["l2_convergence"]
+        yield _sv_rel("hullwave", "hullwave.iz.fine", "lam_hullwave sphere dipole integral I_z (h = 0.015 m)", fine["iz_surface_integral"], hw["iz_exact"], 0.02, e4_gci=iz_c.get("e4_bias_rel"))
+        yield _sv_bound("hullwave", "hullwave.iz.order", "lam_hullwave sphere dipole I_z 3-grid observed order p~", iz_c.get("p_observed"), ">=", 1.5)
+        yield _sv_bound("hullwave", "hullwave.l2.fine", "lam_hullwave cut-cell Laplace L2 error (h = 0.015 m)", fine["l2_rel_err"], "<=", 0.01, e4_gci=l2_c.get("e4_bias_abs"))
+        yield _sv_bound("hullwave", "hullwave.l2.order", "lam_hullwave cut-cell Laplace L2 3-grid observed order p~", l2_c.get("p_observed"), ">=", 1.5)
+        yield _sv_bound("hullwave", "hullwave.iter_sens", "lam_hullwave PCG iterative sensitivity (rtol 1e-6 vs 1e-8)", hw["iterative_sensitivity"].get("diff_rel"), "<=", 1e-4)
 
     les = solvers.get("les")
     if les:
-        fine = les["grids"][-1]
-        ek_c = les["ek_convergence"]
-        enst_c = les["enst_convergence"]
-        yield rel(
-            "les.tgv.ek.fine",
-            "lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS",
-            fine["ek"],
-            les["ek_dns"],
-            0.02,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="les",
-            e4_gci=ek_c.get("e4_bias_rel"),
-        )
-        yield bound(
-            "les.tgv.ek.order",
-            "lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3)",
-            ek_c.get("p_observed"),
-            ">=",
-            1.5,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="les",
-        )
-        yield rel(
-            "les.tgv.enst.fine",
-            "lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS",
-            fine["enst"],
-            les["enst_dns"],
-            0.05,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="les",
-            e4_gci=enst_c.get("e4_bias_rel"),
-        )
-        yield bound(
-            "les.tgv.enst.order",
-            "lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3)",
-            enst_c.get("p_observed"),
-            ">=",
-            1.0,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver="les",
-        )
+        fine, ek_c, enst_c = les["grids"][-1], les["ek_convergence"], les["enst_convergence"]
+        yield _sv_rel("les", "les.tgv.ek.fine", "lam_les Taylor-Green Re=1600 Ek (64^3, t*=2.01) vs spectral DNS", fine["ek"], les["ek_dns"], 0.02, e4_gci=ek_c.get("e4_bias_rel"))
+        yield _sv_bound("les", "les.tgv.ek.order", "lam_les Taylor-Green Ek 3-grid observed order p~ (16-32-64^3)", ek_c.get("p_observed"), ">=", 1.5)
+        yield _sv_rel("les", "les.tgv.enst.fine", "lam_les Taylor-Green resolved enstrophy (64^3, t*=2.01) vs DNS", fine["enst"], les["enst_dns"], 0.05, e4_gci=enst_c.get("e4_bias_rel"))
+        yield _sv_bound("les", "les.tgv.enst.order", "lam_les Taylor-Green enstrophy 3-grid observed order p~ (16-32-64^3)", enst_c.get("p_observed"), ">=", 1.0)
 
-    for key, solver_name, mg_label in (
-        ("interfoam", "interfoam", "if4_sdf_prgh_mg vs MG-PCG tol=5e-7"),
-        ("seakeeping", "seakeeping", "sk4_prgh_mg vs MG-PCG tol=5e-7"),
+    for key, mg_label in (
+        ("interfoam", "if4_sdf_prgh_mg vs MG-PCG tol=5e-7"),
+        ("seakeeping", "sk4_prgh_mg vs MG-PCG tol=5e-7"),
     ):
         blk = solvers.get(key)
         if not blk:
             continue
-        fine = blk["grids"][-1]
-        et_c = blk["etot_convergence"]
-        ke_c = blk["ke_convergence"]
-        yield rel(
-            f"{key}.wave.etot.retention",
-            f"lam_{key} standing wave energy retention E_tot/E_0 (dx=0.025 m)",
-            fine["energy_retention"],
-            1.0,
-            0.05,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-            e4_gci=et_c.get("e4_bias_rel"),
-        )
-        yield bound(
-            f"{key}.wave.etot.e4",
-            f"lam_{key} standing wave E_tot 3-grid GCI bound E4 (rel)",
-            et_c.get("e4_bias_rel"),
-            "<=",
-            0.15,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-        )
-        yield bound(
-            f"{key}.wave.ke.e4",
-            f"lam_{key} standing wave KE 3-grid GCI bound E4 (rel)",
-            ke_c.get("e4_bias_rel"),
-            "<=",
-            0.15,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-        )
-        yield bound(
-            f"{key}.wave.iter_sens",
-            f"lam_{key} iterative sensitivity ({mg_label})",
-            blk["iterative_sensitivity_etot"].get("diff_rel"),
-            "<=",
-            0.02,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-        )
-        yield bound(
-            f"{key}.wave.temp_sens",
-            f"lam_{key} temporal sensitivity (dt vs dt/2, E_tot)",
-            blk["temporal_sensitivity_etot"].get("diff_rel"),
-            "<=",
-            0.02,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-        )
-        yield bound(
-            f"{key}.wave.vol_drift",
-            f"lam_{key} max VOF volume drift across grids & sensitivity runs",
-            blk.get("max_vol_drift_rel"),
-            "<=",
-            1e-4,
-            ref=REF_ANALYTIC,
-            vv=VV_SOLUTION,
-            solver=solver_name,
-        )
+        fine, et_c, ke_c = blk["grids"][-1], blk["etot_convergence"], blk["ke_convergence"]
+        yield _sv_rel(key, f"{key}.wave.etot.retention", f"lam_{key} standing wave energy retention E_tot/E_0 (dx=0.025 m)", fine["energy_retention"], 1.0, 0.05, e4_gci=et_c.get("e4_bias_rel"))
+        yield _sv_bound(key, f"{key}.wave.etot.e4", f"lam_{key} standing wave E_tot 3-grid GCI bound E4 (rel)", et_c.get("e4_bias_rel"), "<=", 0.15)
+        yield _sv_bound(key, f"{key}.wave.ke.e4", f"lam_{key} standing wave KE 3-grid GCI bound E4 (rel)", ke_c.get("e4_bias_rel"), "<=", 0.15)
+        yield _sv_bound(key, f"{key}.wave.iter_sens", f"lam_{key} iterative sensitivity ({mg_label})", blk["iterative_sensitivity_etot"].get("diff_rel"), "<=", 0.02)
+        yield _sv_bound(key, f"{key}.wave.temp_sens", f"lam_{key} temporal sensitivity (dt vs dt/2, E_tot)", blk["temporal_sensitivity_etot"].get("diff_rel"), "<=", 0.02)
+        yield _sv_bound(key, f"{key}.wave.vol_drift", f"lam_{key} max VOF volume drift across grids & sensitivity runs", blk.get("max_vol_drift_rel"), "<=", 1e-4)
 
 
 def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
     """V&V [A2] (Issue #238): MMS observed convergence orders and BC/symmetry/domain/shift checks."""
     suites = raw.get("suites") or {}
     src = "validate_mms_and_consistency.py"
+
+    def _mms(cid: str, label: str, val, op: str, target: float, solver: str, **kw) -> Check:
+        return bound(cid, label, val, op, target, ref=REF_ANALYTIC, solver=solver, target_source=src, **kw)
 
     proj = suites.get("interfoam_proj") or {}
     for mode, label in (
@@ -1593,25 +1400,27 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
         ("closed_wall_neumann", "interfoam closed-wall Neumann BC projection MMS"),
     ):
         row = proj.get(mode)
-        if not row:
-            continue
-        yield bound(f"if_proj.{mode}.p_order", f"{label}: pressure observed order p~", row["p_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_proj.{mode}.u_order", f"{label}: velocity observed order p~", row["u_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        if row:
+            yield _mms(f"if_proj.{mode}.p_order", f"{label}: pressure observed order p~", row["p_order_23"], ">=", 1.80, "interfoam")
+            yield _mms(f"if_proj.{mode}.u_order", f"{label}: velocity observed order p~", row["u_order_23"], ">=", 1.80, "interfoam")
 
     mom = suites.get("interfoam_mom") or {}
     for mode in ("uniform", "stretched"):
         row = mom.get(mode)
         if not row:
             continue
-        yield bound(f"if_mom.{mode}.les_order", f"interfoam {mode} momentum LES MMS observed order p~", row["mom_order_23"], ">=", 1.40, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_mom.{mode}.visc_order", f"interfoam {mode} isolated rank-1 molecular viscous diffusion MMS order p~", row["visc_order_23"], ">=", 1.85, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_mom.{mode}.sst_diff_order", f"interfoam {mode} k-omega SST diffusion/F1 MMS order p~", row["sst_diff_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_mom.{mode}.sst_prod_order", f"interfoam {mode} k-omega SST production/LF/F2 MMS order p~", row["sst_prod_order_23"], ">=", 1.75, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound(f"if_mom.{mode}.sst_adv_order", f"interfoam {mode} k-omega SST upwind advection MMS order p~", row["sst_adv_order_23"], ">=", 0.85, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        for suffix, key, desc, lim in (
+            ("les_order", "mom_order_23", "momentum LES MMS observed order p~", 1.40),
+            ("visc_order", "visc_order_23", "isolated rank-1 molecular viscous diffusion MMS order p~", 1.85),
+            ("sst_diff_order", "sst_diff_order_23", "k-omega SST diffusion/F1 MMS order p~", 1.75),
+            ("sst_prod_order", "sst_prod_order_23", "k-omega SST production/LF/F2 MMS order p~", 1.75),
+            ("sst_adv_order", "sst_adv_order_23", "k-omega SST upwind advection MMS order p~", 0.85),
+        ):
+            yield _mms(f"if_mom.{mode}.{suffix}", f"interfoam {mode} {desc}", row[key], ">=", lim, "interfoam")
     tgv = mom.get("tgv_temporal")
     if tgv:
-        yield bound("if_mom.tgv.q_order", "interfoam 2D Taylor-Green vortex 3-grid self-convergence temporal order q~", tgv["q_order_self"], ">=", 0.80, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("if_mom.tgv.analytic_l2", "interfoam 2D Taylor-Green vortex bounded L2 accuracy vs exact", tgv["analytic_l2_rel"], "<=", 0.02, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        yield _mms("if_mom.tgv.q_order", "interfoam 2D Taylor-Green vortex 3-grid self-convergence temporal order q~", tgv["q_order_self"], ">=", 0.80, "interfoam")
+        yield _mms("if_mom.tgv.analytic_l2", "interfoam 2D Taylor-Green vortex bounded L2 accuracy vs exact", tgv["analytic_l2_rel"], "<=", 0.02, "interfoam")
 
     hwl = suites.get("hullwave_laplace") or {}
     for mode, label in (
@@ -1619,45 +1428,91 @@ def mms_consistency(raw: dict, ctx: Ctx) -> Iterator[Check]:
         ("stretched_wavy_sigma", "hullwave 3D wavy stretched sigma-grid Laplace MMS"),
     ):
         row = hwl.get(mode)
-        if not row:
-            continue
-        yield bound(f"hw_lap.{mode}.l2_order", f"{label}: L2 observed order p~", row["l2_order_23"], ">=", 1.85, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound(f"hw_lap.{mode}.linf_order", f"{label}: L_inf observed order p~", row["linf_order_23"], ">=", 1.80, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        if row:
+            yield _mms(f"hw_lap.{mode}.l2_order", f"{label}: L2 observed order p~", row["l2_order_23"], ">=", 1.85, "hullwave")
+            yield _mms(f"hw_lap.{mode}.linf_order", f"{label}: L_inf observed order p~", row["linf_order_23"], ">=", 1.80, "hullwave")
 
     hwf = suites.get("hullwave_fs_wls") or {}
     zak = hwf.get("zakharov_fs_rhs")
     if zak:
-        yield bound("hw_fs.deta_order", "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~", zak["deta_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("hw_fs.dphi_order", "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~", zak["dphi_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("hw_fs.w_order", "hullwave 5-pt vertical velocity w MMS order p~", zak["w_order_23"], ">=", 3.50, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        for cid, desc, key in (
+            ("hw_fs.deta_order", "hullwave Zakharov kinematic BC (dEta/dt) MMS order p~", "deta_order_23"),
+            ("hw_fs.dphi_order", "hullwave Zakharov dynamic BC (dPhi_S/dt) MMS order p~", "dphi_order_23"),
+            ("hw_fs.w_order", "hullwave 5-pt vertical velocity w MMS order p~", "w_order_23"),
+        ):
+            yield _mms(cid, desc, zak[key], ">=", 3.50, "hullwave")
     wls = hwf.get("harmonic_wls")
     if wls:
-        yield bound("hw_wls.phi_order", "hullwave degree-3 harmonic WLS surface phi MMS order p~", wls["phi_order_23"], ">=", 3.00, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("hw_wls.grad_order", "hullwave degree-3 harmonic WLS grad phi MMS order p~", wls["grad_order_23"], ">=", 2.00, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        yield _mms("hw_wls.phi_order", "hullwave degree-3 harmonic WLS surface phi MMS order p~", wls["phi_order_23"], ">=", 3.00, "hullwave")
+        yield _mms("hw_wls.grad_order", "hullwave degree-3 harmonic WLS grad phi MMS order p~", wls["grad_order_23"], ">=", 2.00, "hullwave")
 
     con = suites.get("consistency") or {}
     hws = con.get("hullwave_symmetry_plane")
     if hws:
-        yield bound("cons.hw_sym.wavy_half_vs_full", "hullwave wavy sigma-grid half-vs-full y=0 symmetry", hws["wavy_half_vs_full_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("cons.hw_sym.sphere_mirror", "hullwave immersed sphere full-domain y=0 mirror symmetry", hws["sphere_mirror_rel"], "<=", 1e-11, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
-        yield bound("cons.hw_sym.sphere_half_vs_full", "hullwave immersed sphere half-vs-full y=0 consistency", hws["sphere_half_vs_full_rel"], "<=", 1e-3, ref=REF_ANALYTIC, solver="hullwave", target_source=src)
+        for cid, desc, key, lim in (
+            ("cons.hw_sym.wavy_half_vs_full", "hullwave wavy sigma-grid half-vs-full y=0 symmetry", "wavy_half_vs_full_rel", 1e-11),
+            ("cons.hw_sym.sphere_mirror", "hullwave immersed sphere full-domain y=0 mirror symmetry", "sphere_mirror_rel", 1e-11),
+            ("cons.hw_sym.sphere_half_vs_full", "hullwave immersed sphere half-vs-full y=0 consistency", "sphere_half_vs_full_rel", 1e-3),
+        ):
+            yield _mms(cid, desc, hws[key], "<=", lim, "hullwave")
     hwd = con.get("hullwave_domain_size")
     if hwd:
-        yield bound("cons.hw_dom.trunc_l2", "hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m)", hwd["truncation_l2_rel"][-1], "<=", 1e-2, ref=REF_ANALYTIC, vv=VV_SOLUTION, solver="hullwave", target_source=src)
+        yield _mms("cons.hw_dom.trunc_l2", "hullwave far-field domain-size truncation L2 (W=1.1 vs 1.5 m)", hwd["truncation_l2_rel"][-1], "<=", 1e-2, "hullwave", vv=VV_SOLUTION)
     ifs = con.get("interfoam_reflection_symmetry")
     if ifs:
-        yield bound("cons.if_sym.ux_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_x)", ifs["ux_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_sym.uy_antisym", "interfoam immersed sphere y=0 antisymmetry (u_y)", ifs["uy_antisym_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_sym.uz_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_z)", ifs["uz_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_sym.p_mirror", "interfoam immersed sphere y=0 mirror symmetry (p_rgh)", ifs["p_mirror_rel"], "<=", 1e-4, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        for cid, desc, key in (
+            ("cons.if_sym.ux_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_x)", "ux_mirror_rel"),
+            ("cons.if_sym.uy_antisym", "interfoam immersed sphere y=0 antisymmetry (u_y)", "uy_antisym_rel"),
+            ("cons.if_sym.uz_mirror", "interfoam immersed sphere y=0 mirror symmetry (u_z)", "uz_mirror_rel"),
+            ("cons.if_sym.p_mirror", "interfoam immersed sphere y=0 mirror symmetry (p_rgh)", "p_mirror_rel"),
+        ):
+            yield _mms(cid, desc, ifs[key], "<=", 1e-4, "interfoam")
     if3 = con.get("interfoam_gcibm_3offset")
     if if3:
-        yield bound("cons.if_shift.buoy_err", "interfoam uniform 3-offset GCIBM sphere buoyancy mean rel error", if3["buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_shift.buoy_spread", "interfoam uniform 3-offset GCIBM sphere buoyancy shift spread", if3["buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_shift.rest_fx_max", "interfoam uniform 3-offset GCIBM sphere max rest drag |Fx|", if3["rest_fx_max_N"], "<=", 1e-2, units="N", ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_shift.str_buoy_err", "interfoam stretched 3-offset GCIBM sphere buoyancy mean rel error", if3["stretched_buoy_mean_rel_err"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
-        yield bound("cons.if_shift.str_buoy_spread", "interfoam stretched 3-offset GCIBM sphere buoyancy shift spread", if3["stretched_buoy_spread_rel"], "<=", 0.03, ref=REF_ANALYTIC, solver="interfoam", target_source=src)
+        for cid, desc, key, lim, units in (
+            ("cons.if_shift.buoy_err", "interfoam uniform 3-offset GCIBM sphere buoyancy mean rel error", "buoy_mean_rel_err", 0.03, ""),
+            ("cons.if_shift.buoy_spread", "interfoam uniform 3-offset GCIBM sphere buoyancy shift spread", "buoy_spread_rel", 0.03, ""),
+            ("cons.if_shift.rest_fx_max", "interfoam uniform 3-offset GCIBM sphere max rest drag |Fx|", "rest_fx_max_N", 1e-2, "N"),
+            ("cons.if_shift.str_buoy_err", "interfoam stretched 3-offset GCIBM sphere buoyancy mean rel error", "stretched_buoy_mean_rel_err", 0.03, ""),
+            ("cons.if_shift.str_buoy_spread", "interfoam stretched 3-offset GCIBM sphere buoyancy shift spread", "stretched_buoy_spread_rel", 0.03, ""),
+        ):
+            yield _mms(cid, desc, if3[key], "<=", lim, "interfoam", units=units)
         yield info("cons.if_shift.run_fx_spread", "interfoam 3-offset GCIBM sphere running drag shift spread", if3["run_fx_spread_rel"], ref=REF_ANALYTIC, solver="interfoam")
+
+
+def _emit_uq_benchmark(
+    blk: dict,
+    *,
+    prefix: str,
+    grad_label: str,
+    gpu_label: str,
+    solver: str,
+    val_tier: str,
+    outputs_spec: tuple,
+    uval_scored: bool,
+    uval_fmt: str,
+) -> Iterator[Check]:
+    yield bound(f"{prefix}.grad_fd", grad_label, blk["grad_vs_fd_max_rel_err"], "<=", 1e-4,
+                ref=REF_ANALYTIC, vv=VV_CODE, solver=solver, target_source="vv_uq_ensemble.py")
+    if blk.get("gpu_vs_c99_max_diff") is not None:
+        yield bound(f"{prefix}.gpu_parity", gpu_label, blk["gpu_vs_c99_max_diff"], "<=", 1e-8,
+                    ref=REF_ANALYTIC, vv=VV_CODE, solver=solver, target_source="vv_uq_ensemble.py")
+    outs = blk.get("outputs") or {}
+    for qk, label, tol, tsrc, units, mlevel in outputs_spec:
+        qo = outs.get(qk)
+        if not qo or "validation" not in qo:
+            continue
+        v = qo["validation"]
+        common = dict(solver=solver, val_tier=val_tier, val_split=SPLIT_BLIND, measurement_level=mlevel)
+        yield rel(f"{prefix}.{qk}", label, v["ens_mean"], v["efd"], tol, units=units,
+                  e1_uncert=v.get("e1_rel"), uq_input_ci=v.get("uq_input_rel"), target_source=tsrc, **common)
+        uval_label = uval_fmt.format(qk=qk)
+        if uval_scored:
+            yield bound(f"{prefix}.{qk}.uval_ratio", uval_label, v["abs_err_over_u_val"], "<=", 1.0,
+                        ref=REF_EFD, vv=VV_VALIDATION, target_source="ASME V&V 20 |E| <= U_val", **common)
+        else:
+            yield info(f"{prefix}.{qk}.uval_ratio", uval_label, v["abs_err_over_u_val"],
+                       ref=REF_EFD, vv=VV_VALIDATION, **common)
 
 
 def uq_ensemble(raw: dict, ctx: Ctx) -> Iterator[Check]:
@@ -1666,128 +1521,37 @@ def uq_ensemble(raw: dict, ctx: Ctx) -> Iterator[Check]:
     t = ctx.targets
     s1 = ctx.gates["S1_seakeeping"]
 
-    jbc = bms.get("jbc_self_prop")
-    if jbc:
-        yield bound(
-            "jbc.grad_fd",
-            "JBC Case 1.5a self-propulsion @grad VJP vs central-FD sensitivity parity",
-            jbc["grad_vs_fd_max_rel_err"],
-            "<=",
-            1e-4,
-            ref=REF_ANALYTIC,
-            vv=VV_CODE,
+    if bms.get("jbc_self_prop"):
+        yield from _emit_uq_benchmark(
+            bms["jbc_self_prop"],
+            prefix="jbc",
+            grad_label="JBC Case 1.5a self-propulsion @grad VJP vs central-FD sensitivity parity",
+            gpu_label="JBC Case 1.5a LHS ensemble Metal GPU vs C99 parity",
             solver="prop",
-            target_source="vv_uq_ensemble.py",
+            val_tier=VAL_TIER_SUBSYSTEM,
+            outputs_spec=(
+                ("n_rps", "JBC Case 1.5a LHS ensemble mean shaft speed n_SP", t["force_rel"], "scorecard_targets.force_rel", "rps", MEAS_L1_GLOBAL),
+                ("kt", "JBC Case 1.5a LHS ensemble mean thrust coefficient K_T", t["force_rel"], "scorecard_targets.force_rel", "", MEAS_L2_COMPONENT),
+            ),
+            uval_scored=True,
+            uval_fmt="JBC Case 1.5a {qk} standardized discrepancy |E| / U_val (ASME V&V 20)",
         )
-        if jbc.get("gpu_vs_c99_max_diff") is not None:
-            yield bound(
-                "jbc.gpu_parity",
-                "JBC Case 1.5a LHS ensemble Metal GPU vs C99 parity",
-                jbc["gpu_vs_c99_max_diff"],
-                "<=",
-                1e-8,
-                ref=REF_ANALYTIC,
-                vv=VV_CODE,
-                solver="prop",
-                target_source="vv_uq_ensemble.py",
-            )
-        outs = jbc.get("outputs") or {}
-        for qk, label, units, mlevel in (
-            ("n_rps", "JBC Case 1.5a LHS ensemble mean shaft speed n_SP", "rps", MEAS_L1_GLOBAL),
-            ("kt", "JBC Case 1.5a LHS ensemble mean thrust coefficient K_T", "", MEAS_L2_COMPONENT),
-        ):
-            qo = outs.get(qk)
-            if not qo or "validation" not in qo:
-                continue
-            v = qo["validation"]
-            yield rel(
-                f"jbc.{qk}",
-                label,
-                v["ens_mean"],
-                v["efd"],
-                t["force_rel"],
-                units=units,
-                solver="prop",
-                val_tier=VAL_TIER_SUBSYSTEM,
-                val_split=SPLIT_BLIND,
-                measurement_level=mlevel,
-                e1_uncert=v.get("e1_rel"),
-                uq_input_ci=v.get("uq_input_rel"),
-                target_source="scorecard_targets.force_rel",
-            )
-            yield bound(
-                f"jbc.{qk}.uval_ratio",
-                f"JBC Case 1.5a {qk} standardized discrepancy |E| / U_val (ASME V&V 20)",
-                v["abs_err_over_u_val"],
-                "<=",
-                1.0,
-                ref=REF_EFD,
-                vv=VV_VALIDATION,
-                solver="prop",
-                val_tier=VAL_TIER_SUBSYSTEM,
-                val_split=SPLIT_BLIND,
-                measurement_level=mlevel,
-                target_source="ASME V&V 20 |E| <= U_val",
-            )
-
-    jr = bms.get("journee_strip")
-    if jr:
-        yield bound(
-            "journee.grad_fd",
-            "Journée Wigley IV strip-theory chained @grad VJP vs central-FD parity",
-            jr["grad_vs_fd_max_rel_err"],
-            "<=",
-            1e-4,
-            ref=REF_ANALYTIC,
-            vv=VV_CODE,
+    if bms.get("journee_strip"):
+        yield from _emit_uq_benchmark(
+            bms["journee_strip"],
+            prefix="journee",
+            grad_label="Journée Wigley IV strip-theory chained @grad VJP vs central-FD parity",
+            gpu_label="Journée Wigley IV LHS ensemble Metal GPU vs C99 parity",
             solver="strip",
-            target_source="vv_uq_ensemble.py",
+            val_tier=VAL_TIER_BENCHMARK,
+            outputs_spec=(
+                ("heave_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean heave RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel", "", ""),
+                ("pitch_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean pitch RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel", "", ""),
+                ("sigma_aw", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean σ_aw", s1["wigley_journee_added_res_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel", "", ""),
+            ),
+            uval_scored=False,
+            uval_fmt="Journée Wigley IV {qk} standardized discrepancy |E| / U_val (model-form E2 diagnostic)",
         )
-        if jr.get("gpu_vs_c99_max_diff") is not None:
-            yield bound(
-                "journee.gpu_parity",
-                "Journée Wigley IV LHS ensemble Metal GPU vs C99 parity",
-                jr["gpu_vs_c99_max_diff"],
-                "<=",
-                1e-8,
-                ref=REF_ANALYTIC,
-                vv=VV_CODE,
-                solver="strip",
-                target_source="vv_uq_ensemble.py",
-            )
-        outs = jr.get("outputs") or {}
-        for qk, label, tol, tsrc in (
-            ("heave_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean heave RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel"),
-            ("pitch_rao", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean pitch RAO", s1["wigley_journee_rao_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_rao_rel"),
-            ("sigma_aw", "Journée Wigley IV (λ/L = 1.25) LHS ensemble mean σ_aw", s1["wigley_journee_added_res_rel"], "future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel"),
-        ):
-            qo = outs.get(qk)
-            if not qo or "validation" not in qo:
-                continue
-            v = qo["validation"]
-            yield rel(
-                f"journee.{qk}",
-                label,
-                v["ens_mean"],
-                v["efd"],
-                tol,
-                solver="strip",
-                val_tier=VAL_TIER_BENCHMARK,
-                val_split=SPLIT_BLIND,
-                e1_uncert=v.get("e1_rel"),
-                uq_input_ci=v.get("uq_input_rel"),
-                target_source=tsrc,
-            )
-            yield info(
-                f"journee.{qk}.uval_ratio",
-                f"Journée Wigley IV {qk} standardized discrepancy |E| / U_val (model-form E2 diagnostic)",
-                v["abs_err_over_u_val"],
-                ref=REF_EFD,
-                vv=VV_VALIDATION,
-                solver="strip",
-                val_tier=VAL_TIER_BENCHMARK,
-                val_split=SPLIT_BLIND,
-            )
 
 
 # ---------------------------------------------------------------------------------------------

@@ -70,7 +70,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, check_tank_size, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
-from run_validation import KernelCache, eval_kochin_rw, pad_poly8, rel_err, require
+from run_validation import KernelCache, eval_kochin_rw, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_rankine_m2 import (
     KernelCache as RankineKernelCache,
@@ -111,6 +111,50 @@ def load_hummingbird_data() -> dict:
 def load_hb_bounds() -> dict:
     with open(BASELINES_PATH, encoding="utf-8") as f:
         return json.load(f).get("hummingbird_openfoam_bounds", {})
+
+
+def _pack_rankine_prefix(body: list, gs: list, fs: list, daw: list, wl: list) -> list[float]:
+    return (
+        [x for p in body for x in pack_rankine_panel(p)]
+        + [x for g0 in gs for x in pack_grad_st(g0)]
+        + [x for f in fs for x in pack_fs_panel(f)]
+        + [x for d in daw for x in pack_dawson(d)]
+        + [x for s in wl for x in pack_wl_seg(s)]
+        + [float(i) for i in range(len(body) + len(fs))]
+    )
+
+
+def _two_level_brick_arrays(bk: dict, pose: tuple, pack_dims, pack_geom, pack_pose) -> list[np.ndarray]:
+    return [
+        bk["pool_f32"],
+        bk["slots"].astype(np.float32),
+        bk["coarse_f32"],
+        np.array(pack_dims(bk), dtype=np.float32),
+        np.array(pack_geom(bk), dtype=np.float32),
+        np.array(pack_pose(*pose), dtype=np.float32),
+    ]
+
+
+def _extract_wave_cycle_metrics(rows: list[dict], T_e: float, n_cyc: int) -> tuple[np.ndarray, np.ndarray, float, float, float]:
+    t = np.array([float(r["t"]) for r in rows])
+    z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
+    p_deg = np.array([float(r["pitch_deg"]) for r in rows])
+    t_start = float(t[-1]) - n_cyc * T_e
+    m = t >= t_start
+    h_p2ps, p_p2ps = [], []
+    for k in range(n_cyc):
+        mk = (t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)
+        h_p2ps.append(float(np.max(z_mm[mk]) - np.min(z_mm[mk])))
+        p_p2ps.append(float(np.max(p_deg[mk]) - np.min(p_deg[mk])))
+    return t, m, float(np.mean(h_p2ps)), float(np.mean(p_p2ps)), float(np.mean(p_deg[m]))
+
+
+def _cached_bins_valid(root_dir: str, expected_digest: str, rel_bins: tuple[str, ...]) -> bool:
+    try:
+        verify_work_digest(root_dir, expected_digest)
+    except RuntimeError:
+        return False
+    return all(os.path.isfile(os.path.join(root_dir, rel_p)) for rel_p in rel_bins)
 
 
 # =============================================================================
@@ -285,15 +329,7 @@ def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str)
     wl_m = build_waterline_segs(body_m, fs_m, nu, nv, y_sym=True, full_demihull=False)
     daw_m = build_dawson_rows_via_kernel(cache, blk_m, U, g, backend="c")
     nb_m, nf_m, nw_m = len(body_m), len(fs_m), len(wl_m)
-    vals_m = (
-        [x for p in body_m for x in pack_rankine_panel(p)]
-        + [x for g0 in gs_m for x in pack_grad_st(g0)]
-        + [x for f in fs_m for x in pack_fs_panel(f)]
-        + [x for d in daw_m for x in pack_dawson(d)]
-        + [x for s in wl_m for x in pack_wl_seg(s)]
-        + [float(i) for i in range(nb_m + nf_m)]
-        + [U, rho, g, 0.0, 0.5 * L, 1.0]
-    )
+    vals_m = _pack_rankine_prefix(body_m, gs_m, fs_m, daw_m, wl_m) + [U, rho, g, 0.0, 0.5 * L, 1.0]
     out_m, flt_m, _ = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m}, backend=backend)
     require(flt_m == 0, f"HB-3 Rankine monohull fault=0x{flt_m:x}")
     rw_mono, fz_mono = out_m[0], out_m[1]
@@ -304,15 +340,7 @@ def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str)
     wl_c = build_waterline_segs(body_c, fs_c, nu, nv, y_sym=True, full_demihull=True)
     daw_c = build_dawson_rows_via_kernel(cache, blk_c, U, g, backend="c")
     nb_c, nf_c, nw_c = len(body_c), len(fs_c), len(wl_c)
-    vals_c = (
-        [x for p in body_c for x in pack_rankine_panel(p)]
-        + [x for g0 in gs_c for x in pack_grad_st(g0)]
-        + [x for f in fs_c for x in pack_fs_panel(f)]
-        + [x for d in daw_c for x in pack_dawson(d)]
-        + [x for s in wl_c for x in pack_wl_seg(s)]
-        + [float(i) for i in range(nb_c + nf_c)]
-        + [U, rho, g, 0.0, 0.5 * L, 1.0]
-    )
+    vals_c = _pack_rankine_prefix(body_c, gs_c, fs_c, daw_c, wl_c) + [U, rho, g, 0.0, 0.5 * L, 1.0]
     out_c, flt_c, dt_ms = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c}, backend=backend)
     require(flt_c == 0, f"HB-3 Rankine catamaran fault=0x{flt_c:x}")
     rw_cat, fz_cat, my_cat = out_c[0], out_c[1], out_c[2]
@@ -681,12 +709,7 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     base_st = build_base_tank_sdf(dims, origin, dx, z_ref, U)
     hb_in = np.concatenate([
         base_st.reshape(-1),
-        bk["pool_f32"],
-        bk["slots"].astype(np.float32),
-        bk["coarse_f32"],
-        np.array(pack_two_level_dims_f32(bk), dtype=np.float32),
-        np.array(pack_two_level_geom_f32(bk), dtype=np.float32),
-        np.array(pack_pose_f32(*pose), dtype=np.float32),
+        *_two_level_brick_arrays(bk, pose, pack_two_level_dims_f32, pack_two_level_geom_f32, pack_pose_f32),
         np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
     ])
     in_b = os.path.join(if0_dir, "in.bin")
@@ -782,43 +805,6 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
 # HB-6: Calm-Water 2-DOF Free Heave & Pitch Trim (`lam_rankine` & `lam_wave_ib` <-> `lam_hydro`)
 # =============================================================================
 
-def _pack_hummingbird_freeboard_stations(hb: dict, n_st: int = 41) -> tuple[list[float], int]:
-    """Packs 41 symmetric 7-vertex CCW demihull sections closed up to the deck for 2-DOF free-trim."""
-    st = hb["stations_m"]
-    lv = hb["levels_m"]
-    grid = hb["half_breadths_m"]
-    z_wl_idx = next(j for j, z in enumerate(lv) if abs(z) < 1e-9)
-    j_deck = len(lv) - 1
-    z_dk = float(lv[j_deck])
-    x_idx = [round(i * (len(st) - 1) / (n_st - 1)) for i in range(n_st)]
-    hull_flat: list[float] = []
-    for ix in x_idx:
-        x = float(st[ix])
-        row = grid[ix]
-        wet_j = [j for j in range(z_wl_idx + 1) if row[j] > 1e-6]
-        if not wet_j:
-            poly = [(0.0, 0.01), (1e-4, 0.05), (0.0, 0.09), (-1e-4, 0.05)]
-        else:
-            j0 = wet_j[0]
-            j1 = wet_j[len(wet_j) // 2]
-            z0 = float(lv[j0])
-            y1, z1 = float(row[j1]), float(lv[j1])
-            y_wl = max(float(row[z_wl_idx]), 1e-5)
-            y_dk = max(float(row[j_deck]), 1e-5)
-            poly = [
-                (0.0, z0),
-                (y1, z1),
-                (y_wl, 0.0),
-                (y_dk, z_dk),
-                (-y_dk, z_dk),
-                (-y_wl, 0.0),
-                (-y1, z1),
-            ]
-        hull_flat.append(x)
-        hull_flat.extend(pad_poly8(poly))
-    return hull_flat, n_st
-
-
 def run_trim2dof(
     hcache: KernelCache,
     rcache: RankineKernelCache,
@@ -889,14 +875,7 @@ def run_trim2dof(
     wl_c = build_waterline_segs(body_c, fs_c, nu, nv, y_sym=True, full_demihull=True)
     daw_c = build_dawson_rows_via_kernel(rcache, blk_c, U, g, backend="c")
     nb_c, nf_c, nw_c = len(body_c), len(fs_c), len(wl_c)
-    rk_prefix = (
-        [x for pp in body_c for x in pack_rankine_panel(pp)]
-        + [x for g0 in gs_c for x in pack_grad_st(g0)]
-        + [x for f in fs_c for x in pack_fs_panel(f)]
-        + [x for d in daw_c for x in pack_dawson(d)]
-        + [x for s in wl_c for x in pack_wl_seg(s)]
-        + [float(i) for i in range(nb_c + nf_c)]
-    )
+    rk_prefix = _pack_rankine_prefix(body_c, gs_c, fs_c, daw_c, wl_c)
 
     rk_results = {}
     print("  [HB-6a] lam_rankine + lam_hydro coupled 2-DOF:")
@@ -1048,18 +1027,8 @@ HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_pr
 
 
 def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
-    b = dict(brick)
-    b["fine_origin"] = (
-        float(brick["fine_origin"][0]) - lcg_m,
-        float(brick["fine_origin"][1]),
-        float(brick["fine_origin"][2]) - vcg_m,
-    )
-    b["coarse_origin"] = (
-        float(brick["coarse_origin"][0]) - lcg_m,
-        float(brick["coarse_origin"][1]),
-        float(brick["coarse_origin"][2]) - vcg_m,
-    )
-    return b
+    from sdf_brick_py import shift_brick_origin
+    return shift_brick_origin(brick, -lcg_m, 0.0, -vcg_m)
 
 
 def _make_hb_seakeeping_metal_src(
@@ -1627,27 +1596,15 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
     _build_tank(in_wv, w_amp=w_amp, w_kx=w_k, w_om0=w_om0, u_inf=U)
 
     def _wave_stats(rows: list[dict], kv: dict) -> dict:
-        t = np.array([float(r["t"]) for r in rows])
-        z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
-        p_deg = np.array([float(r["pitch_deg"]) for r in rows])
+        _, m, h_p2p, p_p2p, p_mean = _extract_wave_cycle_metrics(rows, T_e, 4)
         az_g = np.array([float(r["az"]) / g for r in rows])
         fx_full = np.array([float(r["fx_half"]) * 2.0 / rho_scale for r in rows])
-        t_end = float(t[-1])
-        t_start = t_end - 4.0 * T_e
-        m = t >= t_start
-        h_p2ps, p_p2ps = [], []
-        for k in range(4):
-            mk = (t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)
-            h_p2ps.append(float(np.max(z_mm[mk]) - np.min(z_mm[mk])))
-            p_p2ps.append(float(np.max(p_deg[mk]) - np.min(p_deg[mk])))
-        h_p2p = float(np.mean(h_p2ps))
-        p_p2p = float(np.mean(p_p2ps))
         return {
             "heave_p2p_mm": h_p2p,
             "heave_rao": h_p2p / (2000.0 * w_amp),
             "pitch_p2p_deg": p_p2p,
             "pitch_rao_slope": math.radians(0.5 * p_p2p) / (w_k * w_amp),
-            "pitch_mean_deg": float(np.mean(p_deg[m])),
+            "pitch_mean_deg": p_mean,
             "com_az_rms_g": float(np.sqrt(np.mean(az_g[m] ** 2))),
             "com_az_peak_g": float(np.max(np.abs(az_g[m]))),
             "Fx_hull_mean_N": float(np.mean(fx_full[m])),
@@ -1868,19 +1825,12 @@ def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
             i55_h=i55_h, foil_am_h=28.7 * (fscale_base ** 1.5), foil_chord=0.20 * math.sqrt(fscale_base),
         )
 
-        t = np.array([float(r["t"]) for r in rows])
-        z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
-        p_deg = np.array([float(r["pitch_deg"]) for r in rows])
+        n_cyc = 4 if u_c < 8.0 else 7
+        _, m, h_p2p, p_p2p, p_mean = _extract_wave_cycle_metrics(rows, T_e, n_cyc)
         az = np.array([float(r["az"]) for r in rows])
         ay_rad = np.radians(np.array([float(r["ay_deg"]) for r in rows]))
         foil_fz = np.array([float(r["foil_Fz_full"]) for r in rows])
         foil_d = np.array([float(r["foil_D_full"]) for r in rows])
-        n_cyc = 4 if u_c < 8.0 else 7
-        t_start = float(t[-1]) - n_cyc * T_e
-        m = t >= t_start
-        h_p2p = float(np.mean([np.max(z_mm[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) - np.min(z_mm[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) for k in range(n_cyc)]))
-        p_p2p = float(np.mean([np.max(p_deg[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) - np.min(p_deg[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) for k in range(n_cyc)]))
-        p_mean = float(np.mean(p_deg[m]))
         com_rms = float(np.sqrt(np.mean((az[m] / g) ** 2)))
         com_pk = float(np.max(np.abs(az[m] / g)))
         az_fwd = (az[m] - (3.67 - lcg_c) * ay_rad[m]) / g
@@ -2071,25 +2021,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     ddir = os.path.join(if_root, "if6")
     pdir_les = os.path.join(if_root, "pipe_les_mg1")
     pdir_sa = os.path.join(if_root, "pipe_sa_mg1")
-    def _digest_ok(root_dir: str, expected: str) -> bool:
-        try:
-            verify_work_digest(root_dir, expected)
-            return True
-        except RuntimeError:
-            return False
-
-    if not (
-        _digest_ok(if_root, if_digest)
-        and all(
-            os.path.isfile(p)
-            for p in (
-                os.path.join(gdir, "bench_metal"),
-                os.path.join(ddir, "bench_metal"),
-                os.path.join(pdir_les, "pipe_metal"),
-                os.path.join(pdir_sa, "pipe_metal"),
-            )
-        )
-    ):
+    if not _cached_bins_valid(if_root, if_digest, ("if0/bench_metal", "if6/bench_metal", "pipe_les_mg1/pipe_metal", "pipe_sa_mg1/pipe_metal")):
         os.makedirs(if_root, exist_ok=True)
         compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", gdir, dims=f"N={n_if},P={fp},S={fs},C={fc}", build_sim=False)
         compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
@@ -2135,17 +2067,15 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
             _, _, _, _, fx, fz = _struct.unpack("<6f", f.read(24))
         return fx * fscale_if, fz * fscale_if
 
+    far_brick_arrs = _two_level_brick_arrays(far_hull, pose, pack_two_level_dims_f32, pack_two_level_geom_f32, pack_pose_f32)
+
     def _raster_if(rot_deg: float) -> np.ndarray:
         foils = _make_foils(rot_deg, include_strut=True, z_center=z_foil)
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         with open(in_b, "wb") as f:
             base_tank.tofile(f)
-            far_hull["pool_f32"].tofile(f)
-            far_hull["slots"].astype(np.float32).tofile(f)
-            far_hull["coarse_f32"].tofile(f)
-            np.array(pack_two_level_dims_f32(far_hull), np.float32).tofile(f)
-            np.array(pack_two_level_geom_f32(far_hull), np.float32).tofile(f)
-            np.array(pack_pose_f32(*pose), np.float32).tofile(f)
+            for arr in far_brick_arrs:
+                arr.tofile(f)
             np.array([x for fo in foils for x in pack_foil3d_f32(fo)], np.float32).tofile(f)
             np.array([nx, ny, nz, *origin_if, dx_if, eps_if], np.float32).tofile(f)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
@@ -2209,17 +2139,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     l0_dir = os.path.join(lbm_root, "les0")
     l4_dir = os.path.join(lbm_root, "les4")
     l5_dir = os.path.join(lbm_root, "les5")
-    if not (
-        _digest_ok(lbm_root, les_digest)
-        and all(
-            os.path.isfile(p)
-            for p in (
-                os.path.join(l0_dir, "bench_metal"),
-                os.path.join(l4_dir, "sim_metal"),
-                os.path.join(l5_dir, "bench_metal"),
-            )
-        )
-    ):
+    if not _cached_bins_valid(lbm_root, les_digest, ("les0/bench_metal", "les4/sim_metal", "les5/bench_metal")):
         os.makedirs(lbm_root, exist_ok=True)
         compile_kernel(lam_bin, LES_CORPUS, "les0_sdf_two_level_craft_geom", l0_dir, dims=f"N={n_lbm},P={fp},S={fs},C={fc}", build_sim=False)
         compile_kernel(lam_bin, LES_CORPUS, "les4_sdf_d3q19_les_step", l4_dir, dims="N=1", build_sim=True, allow_cli_dims=True)
@@ -2235,10 +2155,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     for idx, rot in enumerate(rotations):
         foils = _make_foils(rot, include_strut=False, z_center=0.0)
         inp = np.concatenate([
-            far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
-            np.array(pack_two_level_dims_f32(far_hull), np.float32),
-            np.array(pack_two_level_geom_f32(far_hull), np.float32),
-            np.array(pack_pose_f32(*pose), np.float32),
+            *far_brick_arrs,
             np.array([x for f in foils for x in pack_foil3d_f32(f)], np.float32),
             np.array([lx, ly, lz, *origin_lbm, dx_lbm], np.float32),
             sponge_lbm.reshape(-1),
@@ -2407,48 +2324,26 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lam_hb_") as work_dir:
         cache = KernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
         rcache = RankineKernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
-        if "hydro" in only:
-            res, fl = run_hydro(cache, hb, bounds, args.backend)
-            summary["suites"]["hydro"] = res
-            all_failures.extend(fl)
-        if "kochin" in only:
-            res, fl = run_kochin(cache, hb, bounds, args.backend)
-            summary["suites"]["kochin"] = res
-            all_failures.extend(fl)
-        if "hullwave" in only:
-            res, fl = run_hullwave(lam_bin, work_dir, hb, bounds)
-            summary["suites"]["hullwave"] = res
-            all_failures.extend(fl)
-        if "rankine" in only:
-            res, fl = run_rankine(rcache, hb, bounds, args.backend)
-            summary["suites"]["rankine"] = res
-            all_failures.extend(fl)
-        if "wave_ib" in only:
-            res, fl = run_wave_ib(lam_bin, work_dir, hb, bounds, args.backend)
-            summary["suites"]["wave_ib"] = res
-            all_failures.extend(fl)
-        if "interfoam" in only:
-            res, fl = run_interfoam(lam_bin, work_dir, hb, bounds)
-            summary["suites"]["interfoam"] = res
-            all_failures.extend(fl)
-        if "trim2dof" in only:
-            res, fl = run_trim2dof(cache, rcache, lam_bin, work_dir, hb, bounds, args.backend)
-            summary["suites"]["trim2dof"] = res
-            all_failures.extend(fl)
         sk_ctx = None
-        if "seakeeping" in only or "parametric" in only:
-            sk_ctx = _build_hb_seakeeping_ctx(lam_bin, work_dir, hb)
-        if "seakeeping" in only:
-            res, fl = run_seakeeping(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)
-            summary["suites"]["seakeeping"] = res
-            all_failures.extend(fl)
-        if "parametric" in only:
-            res, fl = run_parametric(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)
-            summary["suites"]["parametric"] = res
-            all_failures.extend(fl)
-        if "foil_polar" in only:
-            res, fl = run_foil_polar(lam_bin, hb, bounds, foil_res=args.foil_res, z_shift_cells=args.foil_z_shift)
-            summary["suites"]["foil_polar"] = res
+        runners = [
+            ("hydro", lambda: run_hydro(cache, hb, bounds, args.backend)),
+            ("kochin", lambda: run_kochin(cache, hb, bounds, args.backend)),
+            ("hullwave", lambda: run_hullwave(lam_bin, work_dir, hb, bounds)),
+            ("rankine", lambda: run_rankine(rcache, hb, bounds, args.backend)),
+            ("wave_ib", lambda: run_wave_ib(lam_bin, work_dir, hb, bounds, args.backend)),
+            ("interfoam", lambda: run_interfoam(lam_bin, work_dir, hb, bounds)),
+            ("trim2dof", lambda: run_trim2dof(cache, rcache, lam_bin, work_dir, hb, bounds, args.backend)),
+            ("seakeeping", lambda: run_seakeeping(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)),
+            ("parametric", lambda: run_parametric(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)),
+            ("foil_polar", lambda: run_foil_polar(lam_bin, hb, bounds, foil_res=args.foil_res, z_shift_cells=args.foil_z_shift)),
+        ]
+        for key, fn in runners:
+            if key not in only:
+                continue
+            if key in ("seakeeping", "parametric") and sk_ctx is None:
+                sk_ctx = _build_hb_seakeeping_ctx(lam_bin, work_dir, hb)
+            res, fl = fn()
+            summary["suites"][key] = res
             all_failures.extend(fl)
 
     if args.json_out:

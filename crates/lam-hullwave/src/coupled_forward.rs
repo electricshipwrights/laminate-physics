@@ -7,7 +7,6 @@
 //! Runs natively on Apple Silicon Metal (`f32`) or C99 CPU (`f32`) via `lam_rt::Runtime`,
 //! replacing the inline Objective-C++ `hw_sc_*` engine from `scripts/validate_hullwave_surface.py`.
 
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, TableArtifact};
@@ -655,51 +654,13 @@ impl HullwaveCoupledSolver {
             },
         };
 
-        let mut summary = BTreeMap::new();
-        summary.insert("speed_mps".into(), cfg.speed);
-        summary.insert("dof_mask".into(), rigid.dof_mask as f64);
-        summary.insert("mass_kg".into(), res.mass_kg);
-        summary.insert("mean_surge_resistance_n".into(), res.mean_surge_resistance_n);
-        summary.insert("rms_heave_m".into(), res.rms_heave_m);
-        summary.insert("rms_roll_deg".into(), res.rms_roll_deg);
-        summary.insert("rms_pitch_deg".into(), res.rms_pitch_deg);
-        summary.insert("rms_az_mps2".into(), res.rms_az_mps2);
-
-        let table = TableArtifact {
-            title: "HullWave Forward 6-DOF Coupled RK4 Seakeeping Timeseries".to_string(),
-            columns: vec![
-                "t_s".into(),
-                "x_m".into(),
-                "y_m".into(),
-                "z_m".into(),
-                "roll_deg".into(),
-                "pitch_deg".into(),
-                "yaw_deg".into(),
-                "fx_n".into(),
-                "fy_n".into(),
-                "fz_n".into(),
-                "mx_nm".into(),
-                "my_nm".into(),
-                "mz_nm".into(),
-            ],
-            units: vec![
-                "s".into(),
-                "m".into(),
-                "m".into(),
-                "m".into(),
-                "deg".into(),
-                "deg".into(),
-                "deg".into(),
-                "N".into(),
-                "N".into(),
-                "N".into(),
-                "N*m".into(),
-                "N*m".into(),
-                "N*m".into(),
-            ],
+        let table = crate::seakeeping_td::build_td_seakeeping_table(
+            "HullWave Forward 6-DOF Coupled RK4 Seakeeping Timeseries",
+            cfg.speed,
+            &res,
             rows,
-            summary,
-        };
+            true,
+        );
 
         Ok((
             CoupledSeakeepingReport {

@@ -172,8 +172,6 @@ case class Jet(v, d, dd) {
   }
 }
 
-def jetVar(u) = Jet(u, 1.0, 0.0)
-
 // ---------------------------------------------------------------- section parameters
 
 // H105 section parameters, unit chord. Angles in radians. A `has*` flag > 0.5 means the matching override
@@ -388,8 +386,6 @@ def h105SignedHalfThicknessDualXi(c, u, xi) = {
   sse * Dual1(a0, a1 * etaD) + Dual1(b0, b1 * etaD) + xi.scale(sgn * 0.5 * c.teThk)
 }
 
-def h105SignedHalfThicknessDual(c, u) = h105SignedHalfThicknessDualXi(c, u, u * u)
-
 // 1st-order surface point (P(u), P'(u)) as Dual1s at scalar `uVal` (uses hardware `denTV.rsqrt`, zero batching muls).
 def h105PointDualAt(c, uVal) = {
   val xiV = uVal * uVal
@@ -468,87 +464,6 @@ def h105PointDual(c, u) = {
 }
 
 // ---------------------------------------------------------------- 2nd-order jet curves (P, P', P'')
-
-// Mean camber line at chord station `xi` (a Jet): returns (yc, dyc/dxi), both Jets in xi's parameter.
-// Uses scalar chain rule in `eta` for `ds`, `w`, and `yc`, eliminating Jet polynomial multiplies.
-def h105Camber(c, xi) = {
-  val gCm1 = c.gC - 1.0
-  val denV = 1.0 + gCm1 * xi.v
-  val denD = gCm1 * xi.d
-  val denDD = gCm1 * xi.dd
-  val r = 1.0 / denV
-  val detaV = c.gC * (r * r)
-  val denDR = denD * r
-  val detaD = -2.0 * detaV * denDR
-  val detaDD = detaV * (6.0 * denDR * denDR - 2.0 * denDD * r)
-  val ev = (c.gC * xi.v) * r
-  val etaD = detaV * xi.d
-  val etaDD = detaD * xi.d + detaV * xi.dd
-  val omV = 1.0 - ev
-  val sV = (((HPc4 * ev + HPc3) * ev + HPc2) * ev + HPc1) * ev + HPc0
-  val ds0 = ((((HDc5 * ev + HDc4) * ev + HDc3) * ev + HDc2) * ev + HDc1) * ev + HDc0
-  val ds1 = (((HDcD1_4 * ev + HDcD1_3) * ev + HDcD1_2) * ev + HDcD1_1) * ev + HDcD1_0
-  val ds2 = ((HDcD2_3 * ev + HDcD2_2) * ev + HDcD2_1) * ev + HDcD2_0
-  val isL = ev <= HEtaC0
-  val aC = select(isL, HInvEtaC0, HInvOmEtaC0)
-  val bC = select(isL, 1.0, HShiftEtaC0)
-  val w = ev * aC + bC
-  val w2 = w * w
-  val dm = select(isL, c.dmLE, -c.dmTE)
-  val ycV = (ev * omV * sV) * c.sC + select(isL, ev * c.dmLE, omV * c.dmTE) * (w2 * w)
-  val f0 = ds0 * c.sC + (w2 * (4.0 * w - 3.0)) * dm
-  val aDm = aC * dm
-  val f1 = ds1 * c.sC + (6.0 * w * (2.0 * w - 1.0)) * aDm
-  val f2 = ds2 * c.sC + (6.0 * (4.0 * w - 1.0)) * (aC * aDm)
-  val dyc = Jet(f0, f1 * etaD, f2 * (etaD * etaD) + f1 * etaDD) * Jet(detaV, detaD, detaDD)
-  (Jet(ycV, dyc.v * xi.d, dyc.d * xi.d + dyc.v * xi.dd), dyc)
-}
-
-// sign(u) * half thickness at xi = u^2 (a Jet in u) with precomputed `xi`, smooth through `u = 0`.
-// Uses `den.rsqrtJ` (1 sqrt + 1 div) and scalar chain rule in `eta`, reducing 17 Jet muls + 4 divs -> 2 Jet muls + 1 div.
-def h105SignedHalfThicknessXi(c, u, xi) = {
-  val gTm1 = c.gT - 1.0
-  val den = xi.scale(gTm1).addC(1.0)
-  val rsqDen = den.rsqrtJ
-  val r = rsqDen.v * rsqDen.v
-  val ev = (c.gT * xi.v) * r
-  val detaV = c.gT * (r * r)
-  val etaD = detaV * xi.d
-  val detaD = -2.0 * detaV * ((gTm1 * xi.d) * r)
-  val etaDD = detaD * xi.d + detaV * xi.dd
-  val om = 1.0 - ev
-  val sgn = select(u.v >= 0.0, 1.0, -1.0)
-  val sse = (u * rsqDen).scale(c.sqrtGT)
-  val s0 = ((((HPt5 * ev + HPt4) * ev + HPt3) * ev + HPt2) * ev + HPt1) * ev + HPt0
-  val s1 = (((HPtD1_4 * ev + HPtD1_3) * ev + HPtD1_2) * ev + HPtD1_1) * ev + HPtD1_0
-  val s2 = ((HPtD2_3 * ev + HPtD2_2) * ev + HPtD2_1) * ev + HPtD2_0
-  val isL = ev <= HEtaT0
-  val aT = select(isL, HInvEtaT0, HInvOmEtaT0)
-  val bT = select(isL, 1.0, HShiftEtaT0)
-  val w = ev * aT + bT
-  val w2 = w * w
-  val w3 = w2 * w
-  val dw3 = (3.0 * aT) * w2
-  val d2w3 = (6.0 * aT * aT) * w
-  val kL = select(isL, c.daLE, 0.0)
-  val a0 = c.sT * (om * s0) + kL * w3
-  val a1 = c.sT * (om * s1 - s0) + kL * dw3
-  val a2 = c.sT * (om * s2 - 2.0 * s1) + kL * d2w3
-  val om2 = om * om
-  val om4 = om2 * om2
-  val om5 = om4 * om
-  val kN = c.sT * (sgn * HBnose)
-  val kR = select(isL, 0.0, sgn * c.dsTE)
-  val b0 = kN * (ev * om5 * om) + kR * (om * w3)
-  val b1 = kN * (om5 * (1.0 - 7.0 * ev)) + kR * (om * dw3 - w3)
-  val b2 = kN * (om4 * (42.0 * ev - 12.0)) + kR * (om * d2w3 - 2.0 * dw3)
-  val etaD2 = etaD * etaD
-  val aJ = Jet(a0, a1 * etaD, a2 * etaD2 + a1 * etaDD)
-  val bJ = Jet(b0, b1 * etaD, b2 * etaD2 + b1 * etaDD)
-  sse * aJ + bJ + xi.scale(sgn * 0.5 * c.teThk)
-}
-
-def h105SignedHalfThickness(c, u) = h105SignedHalfThicknessXi(c, u, u * u)
 
 // Surface point P(u) = (x, z) as Jets in u at scalar parameter `uVal` (strictly inside Newton search before `.solves`).
 // Fast-paths symmetric sections (`sC == 0 && dmLE == 0 && dmTE == 0`) and uses hardware `denTV.rsqrt`.
@@ -641,16 +556,6 @@ def h105PointAt(c, uVal) = {
   }
 }
 
-// Surface point P(u) = (x, z) as Jets in u.
-def h105Point(c, u) = {
-  val xi = u * u
-  val (yc, dyc) = h105Camber(c, xi)
-  val yS = h105SignedHalfThicknessXi(c, u, xi)
-  val invH = rsqrt1pSqJ(dyc)
-  val ySInvH = yS * invH
-  (xi - ySInvH * dyc, yc + ySInvH)
-}
-
 // ---------------------------------------------------------------- distance
 
 // One trust-region Newton step on f(u) = (P(u) - q) . P'(u) toward the foot point of `q` (a Complex: re = x,
@@ -708,8 +613,6 @@ def h105FootWithDistKnown(c, q, u0, k1, k2) = {
   }
   (Complex(u, dSq), done && !merged)
 }
-
-def h105FootWithDist(c, q, u0) = h105FootWithDistKnown(c, q, u0, 99.0, 99.0)._1
 
 // Single guarded Newton polish step on the winning interior foot before `.solves` (only called when the
 // winning foot exhausted `FoilNewtonSteps` without converging to `stepTol`).
@@ -990,22 +893,6 @@ def h105Pick2Seeds(q, p0, p1, p2, p3, side) = {
   h105Pick2FromDistSq((q - p0).normSq, (q - p1).normSq, (q - p2).normSq, (q - p3).normSq, side)
 }
 
-// Newton starts on one side (side = +-1): the nearest two of the cell centres u = side * (k + 1/2) / FoilSeeds.
-// Uses scalar-only `h105DistSq` (~6x cheaper than 2nd-order Jet).
-def h105Seeds(c, q, side) = {
-  val h = side * HInvFoilSeeds
-  val (_, u1, _, u2, _) = (0 until FoilSeeds).foldLeft((-0.5 * h, 0.5 * h, 1e30, 0.5 * h, 1e30)) { (st, _) =>
-    val (uPrev, uB1, dB1, uB2, dB2) = st
-    val u = uPrev + h
-    val d = h105DistSq(c, q, u)
-    val first = d < dB1
-    val second = d < dB2
-    (u, select(first, u, uB1), select(first, d, dB1),
-      select(first, uB1, select(second, u, uB2)), select(first, dB1, select(second, d, dB2)))
-  }
-  (u1, u2)
-}
-
 def unitNormal(x, z) = {
   val invL = (x.d.sq + z.d.sq).max(1e-24).rsqrt
   Complex(-z.d * invL, x.d * invL)
@@ -1044,9 +931,6 @@ def h105Classify(c, q, u, te) = {
     (dx * n1.re + dz * n1.im, n1)
   }
 }
-
-// Zero-eval tie-breaker over `Complex(u, distSq)` candidates.
-def nearerFootPair(a, b) = select(a.im <= b.im, a, b)
 
 // Closed-form trailing-edge metadata at `u = +-1` (`xi = 1, eta = 1, yc = 0`), replacing 2 full `h105PointDual`
 // evaluations with ~22 scalar ops (with batched `1/(gC*gT)` and hardware `.rsqrt` tangent normalization).
@@ -1184,11 +1068,6 @@ def h105FindFootAndTe(c, q) = {
   (h105FindFootPrecomp(c, te, seeds, q), te)
 }
 
-def h105FindFootMaybeSeeds(c, te, usePreSeeds, seeds0, q) = {
-  val seeds = if (usePreSeeds) { seeds0 } else { h105EvalSeeds8WithTe(c, te.pU, te.pL) }
-  h105FindFootPrecomp(c, te, seeds, q)
-}
-
 def h105FinalizeFromFoot(c, q, uStar, te) = {
   val (phiC, gC) = h105Classify(c, q, uStar, te)
   val hasTe = c.teThk > 0.0
@@ -1204,28 +1083,9 @@ def h105FinalizeFromFoot(c, q, uStar, te) = {
   ((phi, g), (uStar, (useSeg, w)))
 }
 
-// Differentiable signed distance, spatial gradient, and foot metadata (runs `.solves` for IFT reverse-mode AD).
-// Returns ((phi, Complex(dphi/dx, dphi/dz)), (uStar, (useSeg, wSeg))).
-def h105Sdf2WithFoot(c, q) = {
-  val ((uRaw, conv), te) = h105FindFootAndTe(c, q)
-  val uPol = if (conv) { uRaw } else { h105FootPolish(c, q, uRaw) }
-  val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
-  h105FinalizeFromFoot(c, q, uStar, te)
-}
-
 // Differentiable signed distance with hoisted `(te, seeds)` for batch 2D callers where `c` is loop-invariant.
 def h105Sdf2WithFootPrecomp(c, te, seeds, q) = {
   val (uRaw, conv) = h105FindFootPrecomp(c, te, seeds, q)
-  val uPol = if (conv) { uRaw } else { h105FootPolish(c, q, uRaw) }
-  val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
-  h105FinalizeFromFoot(c, q, uStar, te)
-}
-
-// Differentiable signed distance with optional hoisted `seeds0` (only feeds initial guess + exact bounds before `.solves`,
-// so `@grad` derivatives wrt `c` — including spanwise morph at `dThickTip == 0 && dCambTip == 0` — are exact).
-def h105Sdf2WithFootMaybeSeeds(c, usePreSeeds, seeds0, q) = {
-  val te = h105TeMeta(c)
-  val (uRaw, conv) = h105FindFootMaybeSeeds(c, te, usePreSeeds, seeds0, q)
   val uPol = if (conv) { uRaw } else { h105FootPolish(c, q, uRaw) }
   val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
   h105FinalizeFromFoot(c, q, uStar, te)
@@ -1245,9 +1105,6 @@ def h105Sdf2PrimalWithFootPrecomp(c, te, seeds, q) = {
   h105FinalizeFromFoot(c, q, uRaw, te)
 }
 
-// Signed distance and gradient to the section, unit chord, in section coordinates (x aft, z up).
-// Returns (phi, Complex(dphi/dx, dphi/dz)).
-def h105Sdf2(c, q) = h105Sdf2WithFoot(c, q)._1
 def h105Sdf2Precomp(c, te, seeds, q) = h105Sdf2WithFootPrecomp(c, te, seeds, q)._1
 
 // ---------------------------------------------------------------- Spanwise section-morph derivatives (dP/ds)
@@ -1524,28 +1381,6 @@ def h105Foil3dSectionQuery(pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTi
   (spanLen, (inSpan, (s, (c, (ca, (sa, q))))))
 }
 
-// Differentiable 3D finite-span H105 foil/strut signed distance and world-space gradient `(phi, gradWorld)`.
-def h105Foil3dEvalBody(
-  section,
-  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
-  mountOrigin, mountRotT, symAxis, symValue, demiOff,
-  craftRotT, craftBodyPt,
-) = {
-  val (bFold, (symFlips, _)) = sdfFoldBodyPointFull(craftBodyPt, symAxis, symValue, demiOff)
-  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
-  val (spanLen, (inSpan, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
-    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
-  )
-  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
-  val sdf2Res = h105Sdf2WithFoot(coeffs, q)
-  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
-  h105Foil3dFinishEval(
-    sdf2Res, gDotDPDs,
-    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
-    mountRotT, symFlips, craftRotT, pFoil, spanLen, inSpan, c, ca, sa, q,
-  )
-}
-
 // Primal non-`.solves` 3D finite-span H105 `(phi, gradWorld)` for F32 forward/raymarcher pipelines (zero `FAULT_NOCONVERGE`).
 // DO NOT use inside `@grad` kernels (drops `.solves` IFT and short-circuits zero-morph `dP/ds`).
 def h105Foil3dEvalBodyPrimal(
@@ -1566,28 +1401,6 @@ def h105Foil3dEvalBodyPrimal(
     sdf2Res, gDotDPDs,
     spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
     mountRotT, symFlips, craftRotT, pFoil, spanLen, inSpan, c, ca, sa, q,
-  )
-}
-
-// Differentiable value-only 3D finite-span H105 foil/strut signed distance `phi` (runs `.solves` for `@grad` IFT).
-def h105Foil3dPhiBody(
-  section,
-  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
-  mountOrigin, mountRotT, symAxis, symValue, demiOff,
-  craftBodyPt,
-) = {
-  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
-  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
-  val (spanLen, (_, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
-    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
-  )
-  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
-  val sdf2Res = h105Sdf2WithFoot(coeffs, q)
-  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
-  h105Foil3dFinishPhi(
-    sdf2Res, gDotDPDs,
-    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
-    pFoil, spanLen, c, ca, sa, q,
   )
 }
 
@@ -1681,53 +1494,6 @@ def h105Foil3dPhiBodyPrecomp(
   )
 }
 
-// Differentiable 3D finite-span H105 `(phi, gradWorld)` with optional hoisted `seeds0` (`@grad`-safe:
-// `seeds0` only picks Newton starting points before `.solves`, while `coeffs`/`te`/`dP/ds` still depend on `secS`).
-def h105Foil3dEvalBodySeeds(
-  section,
-  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
-  mountOrigin, mountRotT, symAxis, symValue, demiOff,
-  usePreSeeds, seeds0,
-  craftRotT, craftBodyPt,
-) = {
-  val (bFold, (symFlips, _)) = sdfFoldBodyPointFull(craftBodyPt, symAxis, symValue, demiOff)
-  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
-  val (spanLen, (inSpan, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
-    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
-  )
-  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
-  val sdf2Res = h105Sdf2WithFootMaybeSeeds(coeffs, usePreSeeds, seeds0, q)
-  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
-  h105Foil3dFinishEval(
-    sdf2Res, gDotDPDs,
-    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
-    mountRotT, symFlips, craftRotT, pFoil, spanLen, inSpan, c, ca, sa, q,
-  )
-}
-
-// Differentiable value-only 3D finite-span H105 `phi` with optional hoisted `seeds0` (`@grad`-safe).
-def h105Foil3dPhiBodySeeds(
-  section,
-  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
-  mountOrigin, mountRotT, symAxis, symValue, demiOff,
-  usePreSeeds, seeds0,
-  craftBodyPt,
-) = {
-  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
-  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
-  val (spanLen, (_, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
-    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
-  )
-  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
-  val sdf2Res = h105Sdf2WithFootMaybeSeeds(coeffs, usePreSeeds, seeds0, q)
-  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
-  h105Foil3dFinishPhi(
-    sdf2Res, gDotDPDs,
-    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
-    pFoil, spanLen, c, ca, sa, q,
-  )
-}
-
 // Primal non-`.solves` value-only 3D finite-span H105 `phi` with hoisted `(c0, dc0, te0, seeds0, seeds1, morphPad)`:
 // uniform foils skip `h105SpanCoeffsFromRoot`, `h105TeMeta`, `h105LerpSeeds8`, and `dP/ds`; morphed foils reuse
 // hoisted `c0, dc0, seeds0, seeds1` (zero per-point seed evals or `h105Resolve`). DO NOT use inside `@grad` kernels.
@@ -1764,25 +1530,3 @@ def h105Foil3dPhiBodyPrimalPrecomp(
   }
 }
 
-// Primal non-`.solves` value-only 3D finite-span H105 `phi` for F32 forward/raymarcher pipelines (zero `FAULT_NOCONVERGE`).
-// DO NOT use inside `@grad` kernels (drops `.solves` IFT and short-circuits zero-morph `dP/ds`).
-def h105Foil3dPhiBodyPrimal(
-  section,
-  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
-  mountOrigin, mountRotT, symAxis, symValue, demiOff,
-  craftBodyPt,
-) = {
-  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
-  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
-  val (spanLen, (_, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
-    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
-  )
-  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
-  val sdf2Res = h105Sdf2PrimalWithFoot(coeffs, q)
-  val gDotDPDs = h105FootDerivDotSPrimal(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
-  h105Foil3dFinishPhi(
-    sdf2Res, gDotDPDs,
-    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
-    pFoil, spanLen, c, ca, sa, q,
-  )
-}

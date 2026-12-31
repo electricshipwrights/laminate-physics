@@ -57,18 +57,6 @@ def streamC19Grid[T: Float, N](
   }
 }
 
-// Periodic wrapped 3D flat index for delta in {-1, 0, +1}^3.
-def lbmWrapIdx(
-  ix: I32, iy: I32, iz: I32,
-  dx: I32, dy: I32, dz: I32,
-  nx: I32, ny: I32, nz: I32,
-): I32 = {
-  val sx = (ix + dx + nx) % nx
-  val sy = (iy + dy + ny) % ny
-  val sz = (iz + dz + nz) % nz
-  (sx * ny + sy) * nz + sz
-}
-
 // Cell-center world coordinates `(gridOrigin + (ix + 0.5, iy + 0.5, iz + 0.5) * dxPhys)` as a zero-DRAM View.
 def lbmGridPtsView[N](
   dims:       (I32, I32, I32),

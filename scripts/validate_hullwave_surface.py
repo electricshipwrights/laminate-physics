@@ -32,7 +32,15 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from hullwave_metal_common import HW_METAL_PREAMBLE_M, build_hw_metal_dylib
+from hullwave_metal_common import (
+    HW_MATH_HELPERS_M,
+    HW_METAL_PREAMBLE_M,
+    anderson_extrapolate,
+    build_hw_metal_dylib,
+    measure_heave_pitch_stiffness,
+    pack_hw_grid_and_brick,
+    set_kelvin_mats_on,
+)
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import (
     bake_sphere_brick,
@@ -58,7 +66,7 @@ from validate_hullwave_steady import (
 )
 
 
-DRIVER_SURFACE_M = "#define HW_CUSTOM_UNPACK_CUTCELL 1\n" + HW_METAL_PREAMBLE_M + r"""
+DRIVER_SURFACE_M = "#define HW_CUSTOM_UNPACK_CUTCELL 1\n" + HW_METAL_PREAMBLE_M + HW_MATH_HELPERS_M + r"""
 HW_DECL_KERNEL(k_asm);
 HW_DECL_KERNEL(k_mg);
 HW_DECL_KERNEL(k_sol);
@@ -146,12 +154,6 @@ int hw_surf_init(void) {
         g_inited = 1;
         return 0;
     }
-}
-
-static id<MTLBuffer> mk_buf_copy(const void* data, size_t nbytes) {
-    id<MTLBuffer> b = mk_buf(nbytes);
-    if (data && nbytes > 0) memcpy([b contents], data, nbytes);
-    return b;
 }
 
 static void unpack_cutcell_for_solve(const float* cd, float* op, float* mg0, int32_t N) {
@@ -336,17 +338,7 @@ void* hw_ss_create(
 ) {
     if (!g_inited && hw_surf_init() != 0) return NULL;
     HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)calloc(1, sizeof(HwSurfSteadyCtx));
-    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
-    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
-    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
-    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
-    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
-    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
-    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
-    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
-    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
-    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
-    c->P = P; c->S = S; c->C = C;
+    HW_INIT_GRID_DIMS(c, Nx, Ny, Nz, P, S, C);
     c->NT = NT; c->NT2 = 2 * NT;
     c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind;
     c->rtol = rtol; c->radiusFactor = radiusFactor;
@@ -357,50 +349,14 @@ void* hw_ss_create(
     memcpy(c->wsig, wsig, 5 * sizeof(double));
     memcpy(c->pivot, pivot, 3 * sizeof(double));
 
-    c->bx = mk_buf_copy(x, (size_t)Nx * 4u);
-    c->by = mk_buf_copy(y, (size_t)Ny * 4u);
-    c->bsig = mk_buf_copy(sig, (size_t)Nz * 4u);
-    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
-    c->bpool = mk_buf_copy(pool, (size_t)P * 4u);
-    c->bslots = mk_buf_copy(slots, (size_t)S * 4u);
-    c->bcoarse = mk_buf_copy(coarse, (size_t)C * 4u);
-    c->bsx_idx = mk_buf_copy(sx_idx, (size_t)Nx * 5u * 4u);
-    c->bsx_d1  = mk_buf_copy(sx_d1,  (size_t)Nx * 5u * 4u);
-    c->bsx_d4  = mk_buf_copy(sx_d4,  (size_t)Nx * 5u * 4u);
-    c->bsy_idx = mk_buf_copy(sy_idx, (size_t)Ny * 5u * 4u);
-    c->bsy_d1  = mk_buf_copy(sy_d1,  (size_t)Ny * 5u * 4u);
-    c->bsy_d4  = mk_buf_copy(sy_d4,  (size_t)Ny * 5u * 4u);
-    c->bnu = mk_buf_copy(nu, (size_t)c->NF * 4u);
-    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
-    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
+    HW_ALLOC_COMMON_GRID_BUFS(c, x, y, sig, sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4, nu, pool, slots, coarse);
     c->bsW = mk_buf_copy(sW, (size_t)c->NF * 4u);
-
-    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
-    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
-    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
-    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
-
     c->beta_raw = mk_buf((size_t)c->NF * 4u);
     c->bphiS_raw = mk_buf((size_t)c->NF * 4u);
-    c->beta = mk_buf((size_t)c->NF * 4u);
-    c->bphiS = mk_buf((size_t)c->NF * 4u);
-    c->bwp = mk_buf((size_t)c->NF * 20u);
-
-    c->bcut = mk_buf((size_t)c->N * 80u);
-    c->bop  = mk_buf((size_t)c->N * 40u);
-    c->bmg0 = mk_buf((size_t)c->N * 36u);
-    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
-    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
-    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
-    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
-    c->brhs = mk_buf((size_t)c->N * 4u);
-    c->bsol_tmp = mk_buf((size_t)c->N * 4u);
-    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
-    c->bzeroN = mk_buf((size_t)c->N * 4u); memset([c->bzeroN contents], 0, (size_t)c->N * 4u);
-    c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
-    c->bfs_out = mk_buf((size_t)c->NF * 12u);
+    c->bzeroN = mk_buf_zero((size_t)c->N * 4u);
+    c->bzeroNF = mk_buf_zero((size_t)c->NF * 4u);
     c->bres_c = mk_buf((size_t)c->NF * 8u);
-    c->bzero_c = mk_buf((size_t)c->NF * 8u); memset([c->bzero_c contents], 0, (size_t)c->NF * 8u);
+    c->bzero_c = mk_buf_zero((size_t)c->NF * 8u);
     c->bd_raw = mk_buf((size_t)c->NF * 8u);
     c->bd_out = mk_buf((size_t)c->NF * 8u);
     c->prev_wp_layer = (int32_t*)calloc((size_t)c->NF, sizeof(int32_t));
@@ -419,9 +375,9 @@ void* hw_ss_create(
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
-        c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
-        c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
-        c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
+        c->bshape_nt2 = mk_buf_zero((size_t)c->NT2 * 4u);
+        c->bshape_r = mk_buf_zero((size_t)c->NT2 * 15u * 4u);
+        c->bshape_a = mk_buf_zero((size_t)c->NT2 * 240u * 4u);
         double x_lo_all = 1.0e30, x_hi_all = -1.0e30;
         double tx_min = 1.0e30, tz_min = 1.0e30, tr_v_area = 0.0;
         for (int32_t k = 0; k < NT; k++) {
@@ -469,17 +425,9 @@ void hw_ss_destroy(void* ptr) {
     c->bvlm_gamma = nil; c->bvlm_gammadot = nil; c->bvlm_uext = nil;
     c->bvlm_pts = nil; c->bvlm_fs = nil; c->bvlm_crhs = nil; c->bphiS_r = nil;
     c->bvlm_qpts = nil; c->bvlm_qfld = nil;
-    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
-    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
-    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
-    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
-    c->bnu = nil; c->betaT = nil; c->bphiT = nil; c->bsW = nil;
-    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
-    c->beta_raw = nil; c->bphiS_raw = nil; c->beta = nil; c->bphiS = nil; c->bwp = nil;
-    c->bcut = nil; c->bop = nil; c->bmg0 = nil;
-    c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
-    c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bzeroN = nil; c->bzeroNF = nil;
-    c->bfs_out = nil; c->bres_c = nil; c->bzero_c = nil; c->bd_raw = nil; c->bd_out = nil;
+    HW_FREE_COMMON_GRID_BUFS(c);
+    c->bsW = nil; c->beta_raw = nil; c->bphiS_raw = nil; c->bzeroN = nil; c->bzeroNF = nil;
+    c->bres_c = nil; c->bzero_c = nil; c->bd_raw = nil; c->bd_out = nil;
     c->baMat = nil; c->bkInv = nil; c->bvy = nil; c->bvyInv = nil; c->bnuM = nil;
     c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
@@ -767,6 +715,63 @@ static int ss_run_pcg(HwSurfSteadyCtx* c, const double xG[3], double U, id<MTLBu
     return 0;
 }
 
+#define HW_RUN_VLM_IGV(c, dp, qp, rc) do { \
+    int32_t d_igv[6] = { (c)->NB, (c)->N, (c)->Nx, (c)->Ny, (c)->Nz, (c)->NF }; \
+    double sc_igv[5] = { 1.0, (c)->h, (double)(c)->Nx, (double)(c)->Ny, (double)(c)->Nz }; \
+    void* b_igv[9] = { \
+        (__bridge void*)(c)->bvlm_pts, (__bridge void*)(c)->bphi, (__bridge void*)(c)->bphiS_r, \
+        (__bridge void*)(c)->bcut, (__bridge void*)(c)->beta, (__bridge void*)(c)->bx, \
+        (__bridge void*)(c)->by, (__bridge void*)(c)->bsig, (__bridge void*)(c)->bvlm_uext \
+    }; \
+    (rc) = k_vlm_igv_run((dp), (qp), d_igv, b_igv, sc_igv, NULL); \
+} while (0)
+
+#define HW_RUN_FS_WITH_VLM(c, U_val, dp, qp, rc) do { \
+    if ((c)->has_vlm) { \
+        float* ph_ = (float*)[(c)->bphi contents]; \
+        const float* fs_vlm_ = (const float*)[(c)->bvlm_fs contents]; \
+        const float* e_cur_ = (const float*)[(c)->beta contents]; \
+        const float* sig_p_ = (const float*)[(c)->bsig contents]; \
+        int32_t nz_ = (c)->Nz; \
+        for (int32_t ij_ = 0; ij_ < (c)->NF; ij_++) { \
+            float pv_ = fs_vlm_[4 * ij_ + 0]; \
+            float wv_ = fs_vlm_[4 * ij_ + 3]; \
+            float dcol_ = (float)(c)->h + e_cur_[ij_]; \
+            if (dcol_ < 1.0e-6f) dcol_ = 1.0e-6f; \
+            int32_t base_ = ij_ * nz_; \
+            for (int k_ = 1; k_ <= 4 && k_ < nz_; k_++) { \
+                int32_t idx_ = base_ + (nz_ - 1 - k_); \
+                (c)->phi_top4_save[4 * ij_ + (k_ - 1)] = ph_[idx_]; \
+                ph_[idx_] += pv_ + dcol_ * sig_p_[nz_ - 1 - k_] * wv_; \
+            } \
+        } \
+    } \
+    int32_t d_fs_[7] = { (c)->N, (c)->Nx, (c)->Ny, (c)->Nz, (c)->NF, 5 * (c)->Nx, 5 * (c)->Ny }; \
+    double sc_fs_[12] = { \
+        (c)->wsig[0], (c)->wsig[1], (c)->wsig[2], (c)->wsig[3], (c)->wsig[4], \
+        (c)->h, (c)->grav, (U_val), (c)->upwind, (double)(c)->Nx, (double)(c)->Ny, (double)(c)->Nz \
+    }; \
+    void* b_fs_[16] = { \
+        (__bridge void*)(c)->bphi, (__bridge void*)(c)->bcut, (__bridge void*)(c)->bwp, \
+        (__bridge void*)(c)->bnu, (__bridge void*)(c)->betaT, (__bridge void*)(c)->bphiT, \
+        (__bridge void*)(c)->bx, (__bridge void*)(c)->by, (__bridge void*)(c)->bsig, \
+        (__bridge void*)(c)->bsx_idx, (__bridge void*)(c)->bsx_d1, (__bridge void*)(c)->bsx_d4, \
+        (__bridge void*)(c)->bsy_idx, (__bridge void*)(c)->bsy_d1, (__bridge void*)(c)->bsy_d4, \
+        (__bridge void*)(c)->bfs_out \
+    }; \
+    (rc) = k_fs_run((dp), (qp), d_fs_, b_fs_, sc_fs_, NULL); \
+    if ((c)->has_vlm) { \
+        float* ph_ = (float*)[(c)->bphi contents]; \
+        int32_t nz_ = (c)->Nz; \
+        for (int32_t ij_ = 0; ij_ < (c)->NF; ij_++) { \
+            int32_t base_ = ij_ * nz_; \
+            for (int k_ = 1; k_ <= 4 && k_ < nz_; k_++) { \
+                ph_[base_ + (nz_ - 1 - k_)] = (c)->phi_top4_save[4 * ij_ + (k_ - 1)]; \
+            } \
+        } \
+    } \
+} while (0)
+
 #define DEFINE_WLS_EVAL_SPLIT(FN_NAME, CTX_TYPE) \
 static int FN_NAME( \
     CTX_TYPE* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out, \
@@ -945,34 +950,10 @@ int hw_ss_eval_and_precond(
         }
     }
 
-    int32_t d_asm[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
-    double sc_asm[39];
-    sc_asm[0] = c->h; sc_asm[1] = (double)c->Nx; sc_asm[2] = (double)c->Ny; sc_asm[3] = (double)c->Nz;
-    memcpy(sc_asm + 4, c->brick_meta, 35 * sizeof(double));
-    void* b_asm[9] = {
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->beta,
-        (__bridge void*)c->bgrid_shape, (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
-        (__bridge void*)c->bcut
-    };
-    if ((rc = k_asm_run(dp, qp, d_asm, b_asm, sc_asm, NULL))) return 2000 + rc;
+    HW_RUN_ASM(c, dp, qp, rc);
     double t1 = CACurrentMediaTime();
 
-    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
-    id<MTLBuffer> mg_in[4] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3 };
-    id<MTLBuffer> mg_out[4] = { c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
-    id<MTLBuffer> mg_cs[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
-    int32_t mg_nf[4] = { c->N, c->N1, c->N2, c->N3 };
-    int32_t mg_nc[4] = { c->N1, c->N2, c->N3, c->N4 };
-    int32_t mg_fd[4][3] = {
-        {c->Nx, c->Ny, c->Nz}, {c->d1[0], c->d1[1], c->d1[2]},
-        {c->d2[0], c->d2[1], c->d2[2]}, {c->d3[0], c->d3[1], c->d3[2]}
-    };
-    for (int lv = 0; lv < 4; lv++) {
-        int32_t d_mg[2] = { mg_nf[lv], mg_nc[lv] };
-        double sc_mg[3] = { (double)mg_fd[lv][0], (double)mg_fd[lv][1], (double)mg_fd[lv][2] };
-        void* b_mg[3] = { (__bridge void*)mg_in[lv], (__bridge void*)mg_cs[lv], (__bridge void*)mg_out[lv] };
-        if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv * 10 + rc;
-    }
+    HW_RUN_MG_COARSEN(c, dp, qp, rc);
 
     if (c->has_hull && c->has_transom && c->transom_dry_frac > 1e-6) {
         // Detach ventilated stern-transom cut-cell Neumann source into the dry stern hollow (Doctors 2003).
@@ -1091,14 +1072,8 @@ int hw_ss_eval_and_precond(
 
         for (int32_t it = 0; it < max_vlm_it; it++) {
             if (c->vlm_phi_valid) {
-                int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-                double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-                void* b_igv[9] = {
-                    (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                    (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
-                    (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
-                };
-                if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) { free(g_in); free(r_prev); return 3810 + rc; }
+                HW_RUN_VLM_IGV(c, dp, qp, rc);
+                if (rc) { free(g_in); free(r_prev); return 3810 + rc; }
             } else {
                 memset([c->bvlm_uext contents], 0, (size_t)c->NB * 3u * 4u);
             }
@@ -1189,14 +1164,8 @@ int hw_ss_eval_and_precond(
         // Update diagnostic `u_r = grad(phi_r)` at foil collocation points for `k_vlm_frc_run`
         // WITHOUT mutating `bvlm_gamma`, `bvlm_fs`, or `bphiS_r` so `phi_r` remains exact for `k_fs_run`.
         {
-            int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-            void* b_igv[9] = {
-                (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
-                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
-            };
-            if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3850 + rc;
+            HW_RUN_VLM_IGV(c, dp, qp, rc);
+            if (rc) return 3850 + rc;
             const float* ue = (const float*)[c->bvlm_uext contents];
             double w_sum = 0.0;
             for (int32_t k = 0; k < c->NB; k++) w_sum += (double)ue[3 * k + 2];
@@ -1214,49 +1183,7 @@ int hw_ss_eval_and_precond(
     }
     double t2 = CACurrentMediaTime();
 
-    if (c->has_vlm) {
-        float* ph = (float*)[c->bphi contents];
-        const float* fs_vlm = (const float*)[c->bvlm_fs contents];
-        const float* e_cur = (const float*)[c->beta contents];
-        const float* sig_p = (const float*)[c->bsig contents];
-        int32_t nz = c->Nz;
-        for (int32_t ij = 0; ij < c->NF; ij++) {
-            float pv = fs_vlm[4 * ij + 0];
-            float wv = fs_vlm[4 * ij + 3];
-            float dcol = (float)c->h + e_cur[ij];
-            if (dcol < 1.0e-6f) dcol = 1.0e-6f;
-            int32_t base = ij * nz;
-            for (int k = 1; k <= 4 && k < nz; k++) {
-                int32_t idx = base + (nz - 1 - k);
-                c->phi_top4_save[4 * ij + (k - 1)] = ph[idx];
-                ph[idx] += pv + dcol * sig_p[nz - 1 - k] * wv;
-            }
-        }
-    }
-    int32_t d_fs[7] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, 5 * c->Nx, 5 * c->Ny };
-    double sc_fs[12] = {
-        c->wsig[0], c->wsig[1], c->wsig[2], c->wsig[3], c->wsig[4],
-        c->h, c->grav, U, c->upwind, (double)c->Nx, (double)c->Ny, (double)c->Nz
-    };
-    void* b_fs[16] = {
-        (__bridge void*)c->bphi, (__bridge void*)c->bcut, (__bridge void*)c->bwp,
-        (__bridge void*)c->bnu, (__bridge void*)c->betaT, (__bridge void*)c->bphiT,
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-        (__bridge void*)c->bsx_idx, (__bridge void*)c->bsx_d1, (__bridge void*)c->bsx_d4,
-        (__bridge void*)c->bsy_idx, (__bridge void*)c->bsy_d1, (__bridge void*)c->bsy_d4,
-        (__bridge void*)c->bfs_out
-    };
-    rc = k_fs_run(dp, qp, d_fs, b_fs, sc_fs, NULL);
-    if (c->has_vlm) {
-        float* ph = (float*)[c->bphi contents];
-        int32_t nz = c->Nz;
-        for (int32_t ij = 0; ij < c->NF; ij++) {
-            int32_t base = ij * nz;
-            for (int k = 1; k <= 4 && k < nz; k++) {
-                ph[base + (nz - 1 - k)] = c->phi_top4_save[4 * ij + (k - 1)];
-            }
-        }
-    }
+    HW_RUN_FS_WITH_VLM(c, U, dp, qp, rc);
     if (rc) return 5000 + rc;
 
     int32_t d_sr[1] = { c->NF };
@@ -1510,57 +1437,6 @@ typedef struct {
     int32_t n_steps, n_solves, n_noconverge;
 } HwSurfCoupledCtx;
 
-static void quat_normalize(double* q) {
-    double n = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
-    if (n > 1e-15) { q[0] /= n; q[1] /= n; q[2] /= n; q[3] /= n; }
-    else { q[0] = 1.0; q[1] = 0.0; q[2] = 0.0; q[3] = 0.0; }
-}
-
-static void quat_to_rot(const double* q, double* R) {
-    double w = q[0], x = q[1], y = q[2], z = q[3];
-    R[0] = 1.0 - 2.0*(y*y + z*z); R[1] = 2.0*(x*y - w*z);       R[2] = 2.0*(x*z + w*y);
-    R[3] = 2.0*(x*y + w*z);       R[4] = 1.0 - 2.0*(x*x + z*z); R[5] = 2.0*(y*z - w*x);
-    R[6] = 2.0*(x*z - w*y);       R[7] = 2.0*(y*z + w*x);       R[8] = 1.0 - 2.0*(x*x + y*y);
-}
-
-static void quat_deriv(const double* q, const double* om, double* dq) {
-    double w = q[0], x = q[1], y = q[2], z = q[3];
-    double ox = om[0], oy = om[1], oz = om[2];
-    dq[0] = 0.5 * (-ox*x - oy*y - oz*z);
-    dq[1] = 0.5 * ( ox*w + oy*z - oz*y);
-    dq[2] = 0.5 * (-ox*z + oy*w + oz*x);
-    dq[3] = 0.5 * ( ox*y - oy*x + oz*w);
-}
-
-static void solve_small_linear(int n, double* A, double* b, double* x) {
-    double M[6][7];
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) M[i][j] = A[i*n + j];
-        M[i][n] = b[i];
-    }
-    for (int k = 0; k < n; k++) {
-        int piv = k;
-        double mx = fabs(M[k][k]);
-        for (int i = k + 1; i < n; i++) {
-            if (fabs(M[i][k]) > mx) { mx = fabs(M[i][k]); piv = i; }
-        }
-        if (piv != k) {
-            for (int j = k; j <= n; j++) { double t = M[k][j]; M[k][j] = M[piv][j]; M[piv][j] = t; }
-        }
-        double d = M[k][k];
-        if (fabs(d) < 1e-18) d = 1e-18;
-        for (int i = k + 1; i < n; i++) {
-            double f = M[i][k] / d;
-            for (int j = k; j <= n; j++) M[i][j] -= f * M[k][j];
-        }
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double s = M[i][n];
-        for (int j = i + 1; j < n; j++) s -= M[i][j] * x[j];
-        x[i] = s / (fabs(M[i][i]) > 1e-18 ? M[i][i] : 1e-18);
-    }
-}
-
 static double wave_transparency(const HwSurfCoupledCtx* c, double t) {
     if (c->n_waves <= 0 && c->wave_amp <= 0.0) return 0.0;
     if (c->fade_dur <= 0.0) return (t < c->t_wave) ? 1.0 : 0.0;
@@ -1771,17 +1647,7 @@ void* hw_sc_create(
 ) {
     if (!g_inited && hw_surf_init() != 0) return NULL;
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)calloc(1, sizeof(HwSurfCoupledCtx));
-    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
-    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
-    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
-    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
-    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
-    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
-    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
-    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
-    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
-    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
-    c->P = P; c->S = S; c->C = C;
+    HW_INIT_GRID_DIMS(c, Nx, Ny, Nz, P, S, C);
     c->NT = NT; c->NT2 = 2 * NT;
     c->maxNH = (c->N < 16384) ? c->N : 16384;
     c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind;
@@ -1801,48 +1667,14 @@ void* hw_sc_create(
     quat_normalize(c->x0.q);
     c->state = c->x0;
 
-    c->bx = mk_buf_copy(x, (size_t)Nx * 4u);
-    c->by = mk_buf_copy(y, (size_t)Ny * 4u);
-    c->bsig = mk_buf_copy(sig, (size_t)Nz * 4u);
-    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
-    c->bpool = mk_buf_copy(pool, (size_t)P * 4u);
-    c->bslots = mk_buf_copy(slots, (size_t)S * 4u);
-    c->bcoarse = mk_buf_copy(coarse, (size_t)C * 4u);
-    c->bsx_idx = mk_buf_copy(sx_idx, (size_t)Nx * 5u * 4u);
-    c->bsx_d1  = mk_buf_copy(sx_d1,  (size_t)Nx * 5u * 4u);
-    c->bsx_d4  = mk_buf_copy(sx_d4,  (size_t)Nx * 5u * 4u);
-    c->bsy_idx = mk_buf_copy(sy_idx, (size_t)Ny * 5u * 4u);
-    c->bsy_d1  = mk_buf_copy(sy_d1,  (size_t)Ny * 5u * 4u);
-    c->bsy_d4  = mk_buf_copy(sy_d4,  (size_t)Ny * 5u * 4u);
-    c->bnu = mk_buf_copy(nu, (size_t)c->NF * 4u);
-    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
-    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
-    c->bitgt_out = mk_buf((size_t)c->NF * 8u); memset([c->bitgt_out contents], 0, (size_t)c->NF * 8u);
-    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
-    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
-    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
-    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
-    c->beta = mk_buf((size_t)c->NF * 4u); memset([c->beta contents], 0, (size_t)c->NF * 4u);
-    c->bphiS = mk_buf((size_t)c->NF * 4u); memset([c->bphiS contents], 0, (size_t)c->NF * 4u);
-    c->bwp = mk_buf((size_t)c->NF * 20u); memset([c->bwp contents], 0, (size_t)c->NF * 20u);
-    c->bcut = mk_buf((size_t)c->N * 80u);
-    c->bop  = mk_buf((size_t)c->N * 40u);
-    c->bmg0 = mk_buf((size_t)c->N * 36u);
-    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
-    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
-    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
-    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
-    c->brhs = mk_buf((size_t)c->N * 4u);
-    c->bsol_tmp = mk_buf((size_t)c->N * 4u);
-    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
-    c->bpsi0 = mk_buf((size_t)c->N * 4u); memset([c->bpsi0 contents], 0, (size_t)c->N * 4u);
+    HW_ALLOC_COMMON_GRID_BUFS(c, x, y, sig, sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4, nu, pool, slots, coarse);
+    c->bitgt_out = mk_buf_zero((size_t)c->NF * 8u);
+    c->bpsi0 = mk_buf_zero((size_t)c->N * 4u);
     for (int j = 0; j < 6; j++) {
-        c->bpsi[j] = mk_buf((size_t)c->N * 4u);
-        memset([c->bpsi[j] contents], 0, (size_t)c->N * 4u);
+        c->bpsi[j] = mk_buf_zero((size_t)c->N * 4u);
     }
-    c->bfs_out = mk_buf((size_t)c->NF * 12u);
     c->bpsi0_dir = mk_buf((size_t)c->NF * 4u);
-    c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
+    c->bzeroNF = mk_buf_zero((size_t)c->NF * 4u);
     if (NT > 0) {
         c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
@@ -1850,12 +1682,12 @@ void* hw_sc_create(
         c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bp0q  = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls_p0 = mk_buf((size_t)c->NT2 * 14u * 4u);
-        c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
+        c->bshape_nt2 = mk_buf_zero((size_t)c->NT2 * 4u);
     }
     int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;
     if (max_q < 1) max_q = 1;
-    c->bshape_r = mk_buf((size_t)max_q * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)max_q * 15u * 4u);
-    c->bshape_a = mk_buf((size_t)max_q * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)max_q * 240u * 4u);
+    c->bshape_r = mk_buf_zero((size_t)max_q * 15u * 4u);
+    c->bshape_a = mk_buf_zero((size_t)max_q * 240u * 4u);
     c->bhull_idx = mk_buf((size_t)c->maxNH * 4u);
     c->bcell_to_hull = mk_buf((size_t)c->N * 4u);
     c->bcq = mk_buf((size_t)c->maxNH * 8u * 4u);
@@ -1885,18 +1717,10 @@ void hw_sc_destroy(void* ptr) {
     c->bvlm_gammadot = nil; c->bvlm_uext = nil; c->bvlm_pts = nil;
     c->bvlm_am = nil; c->bvlm_fs = nil; c->bvlm_crhs = nil; c->bphiS_r = nil;
     c->bvlm_qpts = nil; c->bvlm_qfld = nil;
-    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
-    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
-    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
-    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
-    c->bnu = nil; c->betaT = nil; c->bphiT = nil;
-    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
-    c->beta = nil; c->bphiS = nil; c->bwp = nil;
-    c->bcut = nil; c->bop = nil; c->bmg0 = nil;
-    c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
-    c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bpsi0 = nil;
+    HW_FREE_COMMON_GRID_BUFS(c);
+    c->bpsi0 = nil;
     for (int j = 0; j < 6; j++) c->bpsi[j] = nil;
-    c->bfs_out = nil; c->bpsi0_dir = nil; c->bzeroNF = nil;
+    c->bpsi0_dir = nil; c->bzeroNF = nil;
     c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil; c->bp0q = nil; c->bwls_p0 = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
     c->bhull_idx = nil; c->bcell_to_hull = nil; c->bcq = nil; c->bcwls = nil;
@@ -2121,6 +1945,43 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
 // Dynamically consistent potential-split WLS evaluation (`phi_total = phi_r + phi_v`):
 DEFINE_WLS_EVAL_SPLIT(sc_wls_eval_split, HwSurfCoupledCtx)
 
+static int sc_run_wave_rhs(
+    HwSurfCoupledCtx* c, const BodyState* s, double U, double cw, double t,
+    double s_frame, id<MTLBuffer> bphiS_in
+) {
+    void* dp = (__bridge void*)g_dev;
+    void* qp = (__bridge void*)g_queue;
+    int rc = 0;
+    if (c->n_waves > 0) {
+        int32_t d_iwrhs[3] = { c->N, c->NF, c->n_waves };
+        double sc_iwrhs[18] = {
+            U + s->vG[0], s->vG[1], s->vG[2],
+            s->omega[0], s->omega[1], s->omega[2],
+            s->xG[0], s->xG[1], s->xG[2],
+            cw, t, s_frame, c->h, c->grav,
+            (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+        };
+        void* b_iwrhs[4] = {
+            (__bridge void*)c->bcut, (__bridge void*)bphiS_in,
+            (__bridge void*)c->bwaves, (__bridge void*)c->brhs
+        };
+        if ((rc = k_iwrhs_run(dp, qp, d_iwrhs, b_iwrhs, sc_iwrhs, NULL))) return 4000 + rc;
+    } else {
+        int32_t d_wrhs[2] = { c->N, c->NF };
+        double sc_wrhs[23] = {
+            U + s->vG[0], s->vG[1], s->vG[2],
+            s->omega[0], s->omega[1], s->omega[2],
+            s->xG[0], s->xG[1], s->xG[2],
+            c->wave_amp, c->wave_k, c->wave_omega, c->wave_beta, c->wave_phase,
+            cw, t, s_frame, c->h, c->grav,
+            (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+        };
+        void* b_wrhs[3] = { (__bridge void*)c->bcut, (__bridge void*)bphiS_in, (__bridge void*)c->brhs };
+        if ((rc = k_wrhs_run(dp, qp, d_wrhs, b_wrhs, sc_wrhs, NULL))) return 4000 + rc;
+    }
+    return 0;
+}
+
 void hw_sc_superpose_wave(void* ptr, double t, double s_frame) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
     if (c->n_waves <= 0 && c->wave_amp <= 0.0) return;
@@ -2175,62 +2036,15 @@ static int sc_eval_stage(
     double cw = wave_transparency(c, t);
 
     // 1. Waterplane fill (or open-water copy when `!c->has_hull`)
-    if (c->has_hull) {
-        int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
-        double sc_wp[37];
-        sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
-        memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
-        void* b_wp[8] = {
-            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
-            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
-        };
-        for (int pass = 0; pass < 2; pass++) {
-            if ((rc = k_wp_run(dp, qp, d_wp, b_wp, sc_wp, NULL))) return 1000 + rc;
-            extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
-        }
-    } else {
-        const float* e_src = (const float*)[c->beta contents];
-        const float* p_src = (const float*)[c->bphiS contents];
-        float* wp_dst = (float*)[c->bwp contents];
-        memset(wp_dst, 0, (size_t)c->NF * 20u);
-        for (int32_t i = 0; i < c->NF; i++) {
-            wp_dst[5*i + 0] = e_src[i];
-            wp_dst[5*i + 1] = p_src[i];
-        }
-    }
+    HW_RUN_WP_FILL(c, dp, qp, 2, rc);
     if (save_filled_y0) {
         memcpy(c->eta0, [c->beta contents], (size_t)c->NF * 4u);
         memcpy(c->phiS0, [c->bphiS contents], (size_t)c->NF * 4u);
     }
 
     // 2. Cut-cell assemble + MG coarsen
-    int32_t d_asm[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
-    double sc_asm[39];
-    sc_asm[0] = c->h; sc_asm[1] = (double)c->Nx; sc_asm[2] = (double)c->Ny; sc_asm[3] = (double)c->Nz;
-    memcpy(sc_asm + 4, c->brick_meta, 35 * sizeof(double));
-    void* b_asm[9] = {
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->beta,
-        (__bridge void*)c->bgrid_shape, (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
-        (__bridge void*)c->bcut
-    };
-    if ((rc = k_asm_run(dp, qp, d_asm, b_asm, sc_asm, NULL))) return 2000 + rc;
-
-    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
-    id<MTLBuffer> mg_in[4] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3 };
-    id<MTLBuffer> mg_out[4] = { c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
-    id<MTLBuffer> mg_cs[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
-    int32_t mg_nf[4] = { c->N, c->N1, c->N2, c->N3 };
-    int32_t mg_nc[4] = { c->N1, c->N2, c->N3, c->N4 };
-    int32_t mg_fd[4][3] = {
-        {c->Nx, c->Ny, c->Nz}, {c->d1[0], c->d1[1], c->d1[2]},
-        {c->d2[0], c->d2[1], c->d2[2]}, {c->d3[0], c->d3[1], c->d3[2]}
-    };
-    for (int lv = 0; lv < 4; lv++) {
-        int32_t d_mg[2] = { mg_nf[lv], mg_nc[lv] };
-        double sc_mg[3] = { (double)mg_fd[lv][0], (double)mg_fd[lv][1], (double)mg_fd[lv][2] };
-        void* b_mg[3] = { (__bridge void*)mg_in[lv], (__bridge void*)mg_cs[lv], (__bridge void*)mg_out[lv] };
-        if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv*10 + rc;
-    }
+    HW_RUN_ASM(c, dp, qp, rc);
+    HW_RUN_MG_COARSEN(c, dp, qp, rc);
 
     // 3. Clip surface triangles ONCE per stage if surface_wls enabled
     if (c->has_hull && c->use_surface_wls && c->NT > 0) {
@@ -2292,14 +2106,8 @@ static int sc_eval_stage(
         // incident Airy wave `phi_I + phi_scattered`); only seed with analytic Airy orbital
         // velocity on cold start before the first PCG solve so `grad(phi_I)` is never double-counted.
         if (c->vlm_phi_valid) {
-            int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-            void* b_igv[9] = {
-                (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
-                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
-            };
-            if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3810 + rc;
+            HW_RUN_VLM_IGV(c, dp, qp, rc);
+            if (rc) return 3810 + rc;
         } else {
             memset([c->bvlm_uext contents], 0, (size_t)c->NB * 3u * 4u);
             sc_add_airy_vel_at_pts(c, t, s_frame, c->NB, pts_v, (float*)[c->bvlm_uext contents]);
@@ -2380,33 +2188,7 @@ static int sc_eval_stage(
             float* pS_r = (float*)[c->bphiS_r contents];
             for (int32_t ij = 0; ij < c->NF; ij++) pS_r[ij] = pS_tot[ij] - fs_vlm[4*ij + 0];
 
-            if (c->n_waves > 0) {
-                int32_t d_iwrhs[3] = { c->N, c->NF, c->n_waves };
-                double sc_iwrhs[18] = {
-                    U + s.vG[0], s.vG[1], s.vG[2],
-                    s.omega[0], s.omega[1], s.omega[2],
-                    s.xG[0], s.xG[1], s.xG[2],
-                    cw, t, s_frame, c->h, c->grav,
-                    (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
-                };
-                void* b_iwrhs[4] = {
-                    (__bridge void*)c->bcut, (__bridge void*)c->bphiS_r,
-                    (__bridge void*)c->bwaves, (__bridge void*)c->brhs
-                };
-                if ((rc = k_iwrhs_run(dp, qp, d_iwrhs, b_iwrhs, sc_iwrhs, NULL))) return 4000 + rc;
-            } else {
-                int32_t d_wrhs[2] = { c->N, c->NF };
-                double sc_wrhs[23] = {
-                    U + s.vG[0], s.vG[1], s.vG[2],
-                    s.omega[0], s.omega[1], s.omega[2],
-                    s.xG[0], s.xG[1], s.xG[2],
-                    c->wave_amp, c->wave_k, c->wave_omega, c->wave_beta, c->wave_phase,
-                    cw, t, s_frame, c->h, c->grav,
-                    (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
-                };
-                void* b_wrhs[3] = { (__bridge void*)c->bcut, (__bridge void*)c->bphiS_r, (__bridge void*)c->brhs };
-                if ((rc = k_wrhs_run(dp, qp, d_wrhs, b_wrhs, sc_wrhs, NULL))) return 4000 + rc;
-            }
+            if ((rc = sc_run_wave_rhs(c, &s, U, cw, t, s_frame, c->bphiS_r))) return rc;
 
             if (c->has_hull) {
                 int32_t d_crhs[3] = { c->N, c->NB, c->NW };
@@ -2429,44 +2211,12 @@ static int sc_eval_stage(
             c->vlm_phi_valid = 1;
 
             if (it + 1 < n_it) {
-                int32_t d_igv[6] = { c->NB, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-                double sc_igv[5] = { 1.0, c->h, (double)c->Nx, (double)c->Ny, (double)c->Nz };
-                void* b_igv[9] = {
-                    (__bridge void*)c->bvlm_pts, (__bridge void*)c->bphi, (__bridge void*)c->bphiS_r,
-                    (__bridge void*)c->bcut, (__bridge void*)c->beta, (__bridge void*)c->bx,
-                    (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bvlm_uext
-                };
-                if ((rc = k_vlm_igv_run(dp, qp, d_igv, b_igv, sc_igv, NULL))) return 3850 + rc;
+                HW_RUN_VLM_IGV(c, dp, qp, rc);
+                if (rc) return 3850 + rc;
             }
         }
     } else {
-        if (c->n_waves > 0) {
-            int32_t d_iwrhs[3] = { c->N, c->NF, c->n_waves };
-            double sc_iwrhs[18] = {
-                U + s.vG[0], s.vG[1], s.vG[2],
-                s.omega[0], s.omega[1], s.omega[2],
-                s.xG[0], s.xG[1], s.xG[2],
-                cw, t, s_frame, c->h, c->grav,
-                (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
-            };
-            void* b_iwrhs[4] = {
-                (__bridge void*)c->bcut, (__bridge void*)c->bphiS,
-                (__bridge void*)c->bwaves, (__bridge void*)c->brhs
-            };
-            if ((rc = k_iwrhs_run(dp, qp, d_iwrhs, b_iwrhs, sc_iwrhs, NULL))) return 4000 + rc;
-        } else {
-            int32_t d_wrhs[2] = { c->N, c->NF };
-            double sc_wrhs[23] = {
-                U + s.vG[0], s.vG[1], s.vG[2],
-                s.omega[0], s.omega[1], s.omega[2],
-                s.xG[0], s.xG[1], s.xG[2],
-                c->wave_amp, c->wave_k, c->wave_omega, c->wave_beta, c->wave_phase,
-                cw, t, s_frame, c->h, c->grav,
-                (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
-            };
-            void* b_wrhs[3] = { (__bridge void*)c->bcut, (__bridge void*)c->bphiS, (__bridge void*)c->brhs };
-            if ((rc = k_wrhs_run(dp, qp, d_wrhs, b_wrhs, sc_wrhs, NULL))) return 4000 + rc;
-        }
+        if ((rc = sc_run_wave_rhs(c, &s, U, cw, t, s_frame, c->bphiS))) return rc;
         if ((rc = sc_run_pcg(c, c->brhs, c->bphi))) return 4100 + rc;
         {
             float* ph = (float*)[c->bphi contents];
@@ -2545,48 +2295,7 @@ static int sc_eval_stage(
 
     // 6. Free-surface Zakharov RHS (when VLM enabled, inject exact `phi_v + (h+eta)*sig*w_v` into top 4
     //    sub-surface nodes so `k_fs_run` evaluates exact `w_total = w_r + w_v` with `wp.phiS = phiS_total`!)
-    if (c->has_vlm) {
-        float* ph = (float*)[c->bphi contents];
-        const float* fs_vlm = (const float*)[c->bvlm_fs contents];
-        const float* e_cur = (const float*)[c->beta contents];
-        const float* sig_p = (const float*)[c->bsig contents];
-        int32_t nz = c->Nz;
-        for (int32_t ij = 0; ij < c->NF; ij++) {
-            float pv = fs_vlm[4*ij + 0];
-            float wv = fs_vlm[4*ij + 3];
-            float dcol = (float)c->h + e_cur[ij];
-            int32_t base = ij * nz;
-            for (int k = 1; k <= 4 && k < nz; k++) {
-                int32_t idx = base + (nz - 1 - k);
-                c->phi_top4_save[4*ij + (k - 1)] = ph[idx];
-                ph[idx] += pv + dcol * sig_p[nz - 1 - k] * wv;
-            }
-        }
-    }
-    int32_t d_fs[7] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, 5*c->Nx, 5*c->Ny };
-    double sc_fs[12] = {
-        c->wsig[0], c->wsig[1], c->wsig[2], c->wsig[3], c->wsig[4],
-        c->h, c->grav, U, c->upwind, (double)c->Nx, (double)c->Ny, (double)c->Nz
-    };
-    void* b_fs[16] = {
-        (__bridge void*)c->bphi, (__bridge void*)c->bcut, (__bridge void*)c->bwp,
-        (__bridge void*)c->bnu, (__bridge void*)c->betaT, (__bridge void*)c->bphiT,
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
-        (__bridge void*)c->bsx_idx, (__bridge void*)c->bsx_d1, (__bridge void*)c->bsx_d4,
-        (__bridge void*)c->bsy_idx, (__bridge void*)c->bsy_d1, (__bridge void*)c->bsy_d4,
-        (__bridge void*)c->bfs_out
-    };
-    rc = k_fs_run(dp, qp, d_fs, b_fs, sc_fs, NULL);
-    if (c->has_vlm) {
-        float* ph = (float*)[c->bphi contents];
-        int32_t nz = c->Nz;
-        for (int32_t ij = 0; ij < c->NF; ij++) {
-            int32_t base = ij * nz;
-            for (int k = 1; k <= 4 && k < nz; k++) {
-                ph[base + (nz - 1 - k)] = c->phi_top4_save[4*ij + (k - 1)];
-            }
-        }
-    }
+    HW_RUN_FS_WITH_VLM(c, U, dp, qp, rc);
     if (rc) return 5000 + rc;
     const float* fs_out = (const float*)[c->bfs_out contents];
     float* p0_dir = (float*)[c->bpsi0_dir contents];
@@ -3462,48 +3171,16 @@ class MetalSurfaceSteadySolver:
         self.sW = sW
         self.area = float(np.sum(sW * sW))
 
-        sx_i, sx_d1, sx_d4 = build_hstencil(x)
-        sy_i, sy_d1, sy_d4 = build_hstencil(y)
-        wsig = build_wsig(sig)
-
-        xf = np.ascontiguousarray(x, dtype=np.float32)
-        yf = np.ascontiguousarray(y, dtype=np.float32)
-        sf = np.ascontiguousarray(sig, dtype=np.float32)
-        sx_i32 = np.ascontiguousarray(sx_i, dtype=np.int32)
-        sx_1f = np.ascontiguousarray(sx_d1, dtype=np.float32)
-        sx_4f = np.ascontiguousarray(sx_d4, dtype=np.float32)
-        sy_i32 = np.ascontiguousarray(sy_i, dtype=np.int32)
-        sy_1f = np.ascontiguousarray(sy_d1, dtype=np.float32)
-        sy_4f = np.ascontiguousarray(sy_d4, dtype=np.float32)
-        wsig64 = np.ascontiguousarray(wsig, dtype=np.float64)
-        nuf = np.ascontiguousarray(nu.ravel(), dtype=np.float32)
-        sWf = np.ascontiguousarray(sW.ravel(), dtype=np.float32)
-        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
-        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
-        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
-        meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
-        meta[34] = float(demihull_offset)
+        _keep, common_args = pack_hw_grid_and_brick(
+            x, y, sig, brick, xG0, nu,
+            build_hstencil=build_hstencil, build_wsig=build_wsig, pack_brick_meta=pack_brick_meta,
+            sW=sW, demihull_offset=demihull_offset,
+        )
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
         trisf = np.ascontiguousarray(tris, dtype=np.float32)
 
         self.ptr = lib.hw_ss_create(
-            self.Nx, self.Ny, self.Nz,
-            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sx_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sy_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            wsig64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sWf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            *common_args,
             piv64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             len(trisf), trisf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             float(h), float(GRAV), float(RHO), float(upwind), float(rtol), float(radius_factor),
@@ -3511,19 +3188,7 @@ class MetalSurfaceSteadySolver:
         )
         if not self.ptr:
             raise RuntimeError("hw_ss_create returned NULL")
-        Af = np.ascontiguousarray(A, dtype=np.float32)
-        Kf = np.ascontiguousarray(k_inv, dtype=np.float32)
-        Vf = np.ascontiguousarray(Vy, dtype=np.float32)
-        Vif = np.ascontiguousarray(Vyinv, dtype=np.float32)
-        nmf = np.ascontiguousarray(nu_m, dtype=np.float32)
-        self.lib.hw_ss_set_kelvin(
-            self.ptr,
-            Af.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            Kf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            Vf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            Vif.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            nmf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        )
+        set_kelvin_mats_on(self.lib.hw_ss_set_kelvin, self.ptr, A, k_inv, Vy, Vyinv, nu_m)
 
     def reset_warm(self):
         self.lib.hw_ss_reset_warm(self.ptr)
@@ -3688,22 +3353,13 @@ def solve_steady_active_set_anderson(
     C_inv = np.eye(2, dtype=np.float64) if free_heave_pitch else None
 
     def update_c_inv(eta_ref: np.ndarray, phiS_ref: np.ndarray, z_ref: float = 0.0, th_ref: float = 0.0, freeze_m: bool = True):
-        dz, dth = 0.0015, 0.0015
-        _, _, _, _, f_zp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref + dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
-        _, _, _, _, f_zm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref - dz, pitch_rad=th_ref, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
-        _, _, _, _, f_tp = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref + dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
-        _, _, _, _, f_tm = solver.eval_and_precond(eta_ref, phiS_ref, z_off=z_ref, pitch_rad=th_ref - dth, do_forces=True, do_precond=False, freeze_wp_mask=freeze_m)
-        C = np.array([
-            [-(f_zp[2] - f_zm[2]) / (2 * dz), -(f_tp[2] - f_tm[2]) / (2 * dth)],
-            [-(f_zp[4] - f_zm[4]) / (2 * dz), -(f_tp[4] - f_tm[4]) / (2 * dth)],
-        ], dtype=np.float64)
-        Dr = np.array([1.0 / (rho_g * math.sqrt(A_wp)), 1.0 / (rho_g * math.sqrt(I_L))], dtype=np.float64)
-        Du = np.array([1.0, L_th], dtype=np.float64)
-        J_att = -(Dr[:, None] * C / Du[None, :])
-        for i_d in range(2):
-            if abs(J_att[i_d, i_d]) < 0.5:
-                J_att[i_d, i_d] = math.copysign(0.5, J_att[i_d, i_d]) if J_att[i_d, i_d] != 0.0 else -0.5
-        return np.linalg.inv(J_att)
+        return measure_heave_pitch_stiffness(
+            lambda dz_v, dth_v: solver.eval_and_precond(
+                eta_ref, phiS_ref, z_off=z_ref + dz_v, pitch_rad=th_ref + dth_v,
+                do_forces=True, do_precond=False, freeze_wp_mask=freeze_m,
+            )[4],
+            A_wp, I_L, rho_g, dz=0.0015, dth=0.0015, min_diag=0.5,
+        )
 
     def eval_u(u_vec, freeze_mask: bool, lock_att: bool = False):
         eta = u_vec[:NF]
@@ -3804,29 +3460,11 @@ def solve_steady_active_set_anderson(
             else:
                 X_hist.append(u - xprev)
                 F_hist.append(f - fprev)
-                if len(X_hist) > depth:
-                    X_hist.pop(0)
-                    F_hist.pop(0)
-                m = len(X_hist)
-                Fm = np.column_stack(F_hist) * weights[:, None]
-                fw = f * weights
-                with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-                    G = Fm.T @ Fm
-                    reg = 1e-10 * max(float(np.trace(G)) / m, 1e-30)
-                    G[np.arange(m), np.arange(m)] += reg
-                    try:
-                        gamma = np.linalg.solve(G, Fm.T @ fw)
-                        if not np.all(np.isfinite(gamma)):
-                            raise np.linalg.LinAlgError("non-finite gamma")
-                        Xm = np.column_stack(X_hist)
-                        Fm_raw = np.column_stack(F_hist)
-                        unew = u + beta * f - (Xm + beta * Fm_raw) @ gamma
-                        if not np.all(np.isfinite(unew)):
-                            raise np.linalg.LinAlgError("non-finite unew")
-                    except np.linalg.LinAlgError:
-                        unew = u + beta * f
-                        X_hist.clear(); F_hist.clear()
-                        fresh = True
+                unew = anderson_extrapolate(X_hist, F_hist, u, f, weights, beta, depth, trace_reg=True)
+                if unew is None:
+                    unew = u + beta * f
+                    X_hist.clear(); F_hist.clear()
+                    fresh = True
 
             du = unew - u
             max_de = float(np.max(np.abs(du[:NF])))
@@ -3942,26 +3580,11 @@ class MetalSurfaceCoupledSolver:
         self.lib = lib
         self.Nx, self.Ny, self.Nz = len(x), len(y), len(sig)
         self.NF = self.Nx * self.Ny
-        sx_i, sx_d1, sx_d4 = build_hstencil(x)
-        sy_i, sy_d1, sy_d4 = build_hstencil(y)
-        wsig = build_wsig(sig)
-
-        xf = np.ascontiguousarray(x, dtype=np.float32)
-        yf = np.ascontiguousarray(y, dtype=np.float32)
-        sf = np.ascontiguousarray(sig, dtype=np.float32)
-        sx_i32 = np.ascontiguousarray(sx_i, dtype=np.int32)
-        sx_1f = np.ascontiguousarray(sx_d1, dtype=np.float32)
-        sx_4f = np.ascontiguousarray(sx_d4, dtype=np.float32)
-        sy_i32 = np.ascontiguousarray(sy_i, dtype=np.int32)
-        sy_1f = np.ascontiguousarray(sy_d1, dtype=np.float32)
-        sy_4f = np.ascontiguousarray(sy_d4, dtype=np.float32)
-        wsig64 = np.ascontiguousarray(wsig, dtype=np.float64)
-        nuf = np.ascontiguousarray(nu.ravel(), dtype=np.float32)
-        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
-        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
-        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
-        meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
-        meta[34] = float(demihull_offset)
+        _keep, common_args = pack_hw_grid_and_brick(
+            x, y, sig, brick, xG0, nu,
+            build_hstencil=build_hstencil, build_wsig=build_wsig, pack_brick_meta=pack_brick_meta,
+            demihull_offset=demihull_offset,
+        )
         trisf = np.ascontiguousarray(tris, dtype=np.float32) if len(tris) > 0 else np.zeros((0, 13), dtype=np.float32)
         Ib64 = np.ascontiguousarray(Ib, dtype=np.float64).ravel()
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
@@ -3971,22 +3594,7 @@ class MetalSurfaceCoupledSolver:
         q64 = np.ascontiguousarray(q0, dtype=np.float64)
 
         self.ptr = lib.hw_sc_create(
-            self.Nx, self.Ny, self.Nz,
-            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sx_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sy_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            wsig64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            *common_args,
             len(trisf), trisf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             float(h), float(GRAV), float(RHO), float(upwind), float(rtol), float(radius_factor),
             int(max_it), int(use_cross), int(1 if has_hull else 0), int(1 if use_surface_wls else 0),
@@ -4157,23 +3765,11 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     eta_zero = np.zeros((41, 21), dtype=np.float32)
     q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
     piv0 = np.zeros(3, dtype=np.float64)
-    hyd = np.zeros(11, dtype=np.float64)
 
     a = 0.25
     sph_tris = make_sphere_tris(a, n_theta=32, n_phi=64)
     xG_sub = np.array([0.0, 0.0, -0.50], dtype=np.float64)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(sph_tris), 41, 21,
-        sph_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_sub.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, sph_tris, eta_zero, x_g, y_g, xG_sub, piv0, q_id)
     v_ex = 4.0 / 3.0 * math.pi * a ** 3
     s_ex = 4.0 * math.pi * a ** 2
     fz_ex = RHO * GRAV * v_ex
@@ -4184,18 +3780,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
 
     # Half-submerged sphere at z = 0
     xG_half = np.array([0.0, 0.0, 0.0], dtype=np.float64)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(sph_tris), 41, 21,
-        sph_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, sph_tris, eta_zero, x_g, y_g, xG_half, piv0, q_id)
     v_half_got = float(hyd[6])
     err_half = abs(hyd[6] - 0.5 * v_ex) / (0.5 * v_ex)
     print(f"  Half sphere:      V={hyd[6]:.6f} (ex {0.5*v_ex:.6f}, err={err_half*100:.3f}%), S={hyd[7]:.6f} (ex {0.5*s_ex:.6f})")
@@ -4203,18 +3788,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
 
     # Floating Wigley (L=2, B=0.2, T=0.125): calm + wavy + green water
     wig_tris = make_wigley_tris(L=2.0, B=0.2, T=0.125, F=0.125, nx=64, nz=24)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(wig_tris), 41, 21,
-        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, wig_tris, eta_zero, x_g, y_g, xG_half, piv0, q_id)
     v_wig_ex = (4.0 / 9.0) * 2.0 * 0.2 * 0.125
     v_wig_got = float(hyd[6])
     err_wig = abs(hyd[6] - v_wig_ex) / v_wig_ex
@@ -4224,18 +3798,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
 
     # Raised waterplane eta(x, y) = +0.025 (vertical wall above z=0 -> wetted area increases by 0.025 * perimeter)
     eta_up = np.full((41, 21), 0.025, dtype=np.float32)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(wig_tris), 41, 21,
-        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_up.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, wig_tris, eta_up, x_g, y_g, xG_half, piv0, q_id)
     xs_wl = np.linspace(-1.0, 1.0, 4001)
     dydx = -0.2 * xs_wl
     perim_ex = float(2.0 * np.trapezoid(np.sqrt(1.0 + dydx * dydx), xs_wl))
@@ -4246,36 +3809,15 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
 
     # Spatially varying tilted waterplane eta(x, y) = 0.04 * x (exercises non-flat bilinear clipping!)
     eta_tilt = np.broadcast_to((0.04 * x_g)[:, None], (41, 21)).astype(np.float32).copy()
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(wig_tris), 41, 21,
-        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_tilt.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
+    hyd = _eval_unit_clip_hyd(lib, wig_tris, eta_tilt, x_g, y_g, xG_half, piv0, q_id)
     print(f"  Tilted eta=0.04x: S={hyd[7]:.6f} (calm {s_wig_calm:.6f}), Fx={hyd[0]:+.4f} N, My={hyd[4]:+.4f} N*m, GW={hyd[8]:.0f}")
     # Odd eta(x) = 0.04*x on symmetric Wigley leaves total wetted area nearly unchanged while removing
     # aft submerged area (x < 0, z < 0), creating a clear negative pitching moment My < 0.
-    assert rc == 0 and hyd[8] == 0.0 and abs(hyd[7] - s_wig_calm) < 5e-3 and hyd[4] < -0.2
+    assert hyd[8] == 0.0 and abs(hyd[7] - s_wig_calm) < 5e-3 and hyd[4] < -0.2
 
     # Heaved Wigley (sink by dz = -0.025 m -> exact extra displaced volume 0.025 * A_wp)
     xG_sink = np.array([0.0, 0.0, -0.025], dtype=np.float64)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(wig_tris), 41, 21,
-        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_sink.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, wig_tris, eta_zero, x_g, y_g, xG_sink, piv0, q_id)
     v_sink_ex = v_wig_ex + 0.025 * (2.0 / 3.0) * 2.0 * 0.2
     err_sink = abs(hyd[6] - v_sink_ex) / v_sink_ex
     print(f"  Heaved Wigley:    V={hyd[6]:.6f} (ex {v_sink_ex:.6f}, err={err_sink*100:.3f}%), Fz={hyd[2]:.3f} N, GW={hyd[8]:.0f}")
@@ -4283,18 +3825,8 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
 
     # Green water check (submerged deck)
     xG_gw = np.array([0.0, 0.0, -0.15], dtype=np.float64)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(wig_tris), 41, 21,
-        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_gw.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0 and hyd[8] > 0
+    hyd = _eval_unit_clip_hyd(lib, wig_tris, eta_zero, x_g, y_g, xG_gw, piv0, q_id)
+    assert hyd[8] > 0
     print(f"  Green water test: GW sub-tris = {hyd[8]:.0f} (> 0 PASS)")
 
     # Transom box exact geometry check: L=1.0, B=0.20, T=0.10, F=0.05 (flat stern at x=-0.5 tagged flags=2)
@@ -4302,18 +3834,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     zs_box = np.array([-0.10, 0.0, 0.05], dtype=np.float64)
     hb_box = np.full((3, 3), 0.10, dtype=np.float64)
     box_tris = make_offset_hull_tris(xs_box, zs_box, hb_box, stride_x=1, stride_z=1)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(box_tris), 41, 21,
-        box_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, box_tris, eta_zero, x_g, y_g, xG_half, piv0, q_id)
     a_tr_ex = 0.20 * 0.10
     t_tr_ex = 0.10
     v_box_ex = 1.0 * 0.20 * 0.10
@@ -4760,28 +4281,48 @@ def compute_waterplane_props(xs_hw: np.ndarray, zs: np.ndarray, hb_hw: np.ndarra
     return A_wp, x_cf, I_L
 
 
-def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
-    print("\n=== Test 6.6: DTMB 5415 Real CAD Hull (Lpp=5.719m, Raked Transom + Sonar Dome) ===")
-    import bake_cad_bricks as bcb
-    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+def _eval_unit_clip_hyd(lib: ctypes.CDLL, tris, eta, x_g, y_g, xG, piv, q_id) -> np.ndarray:
+    hyd = np.zeros(11, dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(tris), len(x_g), len(y_g),
+        tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    return hyd
 
-    spec = bcb.HULLS["dtmb5415"]
-    cad_path, _ = bcb.fetch_cad("dtmb5415", spec)
-    T_raw = bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"])
-    T_body = bcb.to_body_frame(T_raw, spec)
-    h_tbl = 0.016
+
+def _load_cad_hull_for_hw(hull_key: str, h_tbl: float):
+    import bake_cad_bricks as bcb
+    from hull_sdf_baker import OffsetHull
+
+    spec = bcb.HULLS[hull_key]
+    cad_path, _ = bcb.fetch_cad(hull_key, spec)
+    T_body = bcb.to_body_frame(bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"]), spec)
     x_lo, x_hi = float(T_body[..., 0].min()), float(T_body[..., 0].max())
     z_lo, z_hi = float(T_body[..., 2].min()), float(T_body[..., 2].max())
     xs = np.linspace(x_lo, x_hi, max(16, int(round((x_hi - x_lo) / h_tbl))) + 1)
     zs = np.linspace(z_lo, z_hi, max(16, int(round((z_hi - z_lo) / h_tbl))) + 1)
-    hb = bcb.sample_half_breadth(T_body, xs, zs)
-    hb, n_holes = bcb.fill_holes(hb)
+    hb, n_holes = bcb.fill_holes(bcb.sample_half_breadth(T_body, xs, zs))
     # Flip X to HullWave convention (bow at +Lpp/2, stern/transom at -Lpp/2, forward speed +U)
-    Lpp = spec["ref"]["lpp_m"]
     x_mid = 0.5 * (xs[0] + xs[-1])
     xs_hw = (x_mid - xs)[::-1].copy()
     hb_hw = hb[::-1, :].copy()
-    hull = OffsetHull(xs_hw, zs, hb_hw)
+    return spec, OffsetHull(xs_hw, zs, hb_hw), xs_hw, zs, hb_hw, n_holes
+
+
+def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
+    print("\n=== Test 6.6: DTMB 5415 Real CAD Hull (Lpp=5.719m, Raked Transom + Sonar Dome) ===")
+    from hull_sdf_baker import bake_two_level_brick
+
+    spec, hull, xs_hw, zs, hb_hw, n_holes = _load_cad_hull_for_hw("dtmb5415", h_tbl=0.016)
+    Lpp = spec["ref"]["lpp_m"]
     tris = make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=4, stride_z=2)
     n_tr = int(np.sum(tris[:, 12].view(np.int32) == 2))
     print(f"  DTMB 5415 (HullWave +X bow): x=[{xs_hw[0]:.3f}, {xs_hw[-1]:.3f}] m, z=[{zs[0]:.3f}, {zs[-1]:.3f}] m, "
@@ -4793,19 +4334,7 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
     eta0 = np.zeros((41, 21), dtype=np.float32)
     xG0 = np.zeros(3, dtype=np.float64); piv0 = np.zeros(3, dtype=np.float64)
     q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    hyd = np.zeros(11, dtype=np.float64)
-    rc = lib.hw_surf_unit_clip_hyd(
-        len(tris), 41, 21,
-        tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        eta0.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        xG0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-    )
-    assert rc == 0
+    hyd = _eval_unit_clip_hyd(lib, tris, eta0, x_h, y_h, xG0, piv0, q_id)
     V_ref, S_ref = 0.554, 4.861
     v_err_pct = (hyd[6] - V_ref) / V_ref * 100.0
     LCB = float(-hyd[4] / max(hyd[2], 1e-12))
@@ -4996,28 +4525,15 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
 def test_6_8_kcs_cad(lib: ctypes.CDLL, full: bool = False):
     print("\n=== Test 6.8: KCS Tokyo 2015 Real CAD Hull (Lpp=7.2786m, Bulbous Bow + Cruiser Stern) ===")
     import json
-    import bake_cad_bricks as bcb
-    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+    from hull_sdf_baker import bake_two_level_brick
 
     with open(os.path.join(ROOT, "validation", "literature", "literature_validation.json"), encoding="utf-8") as f:
         kcs_lit = json.load(f)["cad_hull_benchmarks"]["kcs_tokyo_2015"]
     pts_all = [p for p in kcs_lit["points"] if p["Fn"] >= 0.19]
     pts = pts_all if full else [p for p in pts_all if p["Fn"] in (0.227, 0.260, 0.282)]
 
-    spec = bcb.HULLS["kcs"]
-    cad_path, _ = bcb.fetch_cad("kcs", spec)
-    T_body = bcb.to_body_frame(bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"]), spec)
-    h_tbl = 0.020
-    x_lo, x_hi = float(T_body[..., 0].min()), float(T_body[..., 0].max())
-    z_lo, z_hi = float(T_body[..., 2].min()), float(T_body[..., 2].max())
-    xs = np.linspace(x_lo, x_hi, max(16, int(round((x_hi - x_lo) / h_tbl))) + 1)
-    zs = np.linspace(z_lo, z_hi, max(16, int(round((z_hi - z_lo) / h_tbl))) + 1)
-    hb, n_holes = bcb.fill_holes(bcb.sample_half_breadth(T_body, xs, zs))
+    spec, hull, xs_hw, zs, hb_hw, n_holes = _load_cad_hull_for_hw("kcs", h_tbl=0.020)
     Lpp = spec["ref"]["lpp_m"]
-    x_mid = 0.5 * (xs[0] + xs[-1])
-    xs_hw = (x_mid - xs)[::-1].copy()
-    hb_hw = hb[::-1, :].copy()
-    hull = OffsetHull(xs_hw, zs, hb_hw)
     # KCS has a cruiser stern with a vertical flat transom (n_x = -1) above calm water; tighten
     # transom_nx_thresh to -0.85 so only the true flat transom is tagged (excluding sloped sternpost faces).
     tris = make_offset_hull_tris(xs_hw, zs, hb_hw, stride_x=4, stride_z=2, tag_transom=True, transom_nx_thresh=-0.85)

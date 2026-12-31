@@ -238,12 +238,15 @@ impl StretchedTankGrid {
         let mut bc = vec![0.0f32; n];
         let idx = |ix: usize, iy: usize, iz: usize| (ix * ny + iy) * nz + iz;
 
+        let sponge_ramp = |dist: usize, n_sp: usize| -> f32 {
+            let s = (1.0 - (dist as f64 + 0.5) / (n_sp as f64)).clamp(0.0, 1.0);
+            (s * s) as f32
+        };
         // Inlet (+bc) and outlet (-bc) sponges along x
         if nx_sp > 0 {
             let x_in_end = (nx_sp + 1).min(nx.saturating_sub(1));
             for ix in 1..x_in_end {
-                let s = (1.0 - ((ix as f64) - 0.5) / (nx_sp as f64)).clamp(0.0, 1.0);
-                let val = (s * s) as f32;
+                let val = sponge_ramp(ix - 1, nx_sp);
                 for iy in 0..ny {
                     for iz in 0..nz {
                         let k = idx(ix, iy, iz);
@@ -253,8 +256,7 @@ impl StretchedTankGrid {
             }
             let x_out_start = nx.saturating_sub(1 + nx_sp).max(1);
             for ix in x_out_start..(nx - 1) {
-                let s = (1.0 - (((nx - 2 - ix) as f64) + 0.5) / (nx_sp as f64)).clamp(0.0, 1.0);
-                let val = -((s * s) as f32);
+                let val = -sponge_ramp(nx - 2 - ix, nx_sp);
                 for iy in 0..ny {
                     for iz in 0..nz {
                         let k = idx(ix, iy, iz);
@@ -265,10 +267,7 @@ impl StretchedTankGrid {
         }
         // Side-wall absorbing sponges (-bc) along y
         if ny_sp > 0 {
-            let y_lo_end = (ny_sp + 1).min(ny.saturating_sub(1));
-            for iy in 1..y_lo_end {
-                let s = (1.0 - ((iy as f64) - 0.5) / (ny_sp as f64)).clamp(0.0, 1.0);
-                let val = -((s * s) as f32);
+            let mut apply_y_band = |iy: usize, val: f32| {
                 for ix in 0..nx {
                     for iz in 0..nz {
                         let k = idx(ix, iy, iz);
@@ -277,19 +276,14 @@ impl StretchedTankGrid {
                         }
                     }
                 }
+            };
+            let y_lo_end = (ny_sp + 1).min(ny.saturating_sub(1));
+            for iy in 1..y_lo_end {
+                apply_y_band(iy, -sponge_ramp(iy - 1, ny_sp));
             }
             let y_hi_start = ny.saturating_sub(1 + ny_sp).max(1);
             for iy in y_hi_start..(ny - 1) {
-                let s = (1.0 - (((ny - 2 - iy) as f64) + 0.5) / (ny_sp as f64)).clamp(0.0, 1.0);
-                let val = -((s * s) as f32);
-                for ix in 0..nx {
-                    for iz in 0..nz {
-                        let k = idx(ix, iy, iz);
-                        if bc[k] <= 0.0 {
-                            bc[k] = bc[k].min(val);
-                        }
-                    }
-                }
+                apply_y_band(iy, -sponge_ramp(ny - 2 - iy, ny_sp));
             }
         }
 
@@ -503,17 +497,19 @@ pub fn compute_sigma_grad_phi(
     let sig_span = (sigw[nz - 1] - sigw[0]).max(1.0e-12);
     let s01: Vec<f64> = sigw.iter().map(|&s| (s - sigw[0]) / sig_span).collect();
 
+    // Strided 1D gradient helper along an arbitrary `(base, stride)` line
+    let grad_strided = |src: &[f64], dst: &mut [f64], coords: &[f64], base: usize, stride: usize| {
+        let line: Vec<f64> = (0..coords.len()).map(|k| src[base + k * stride]).collect();
+        let d = grad1d_nonuniform(&line, coords);
+        for (k, &v) in d.iter().enumerate() {
+            dst[base + k * stride] = v;
+        }
+    };
+
     // deta/dx and deta/dy on (nx, ny)
     let mut deta_dx = vec![0.0; nf];
-    let mut col_x = vec![0.0; nx];
     for iy in 0..ny {
-        for ix in 0..nx {
-            col_x[ix] = eta_hw[ix * ny + iy];
-        }
-        let d = grad1d_nonuniform(&col_x, xw);
-        for ix in 0..nx {
-            deta_dx[ix * ny + iy] = d[ix];
-        }
+        grad_strided(eta_hw, &mut deta_dx, xw, iy, ny);
     }
     let mut deta_dy = vec![0.0; nf];
     for ix in 0..nx {
@@ -525,9 +521,7 @@ pub fn compute_sigma_grad_phi(
     let mut dphi_dx_s = vec![0.0; n];
     let mut dphi_dy_s = vec![0.0; n];
     let mut dphi_ds01 = vec![0.0; n];
-    let idx3 = |ix: usize, iy: usize, iz: usize| (ix * ny + iy) * nz + iz;
 
-    // Along z (contiguous!)
     for ix in 0..nx {
         for iy in 0..ny {
             let base = (ix * ny + iy) * nz;
@@ -535,30 +529,14 @@ pub fn compute_sigma_grad_phi(
             dphi_ds01[base..base + nz].copy_from_slice(&d);
         }
     }
-    // Along x
-    let mut line_x = vec![0.0; nx];
     for iy in 0..ny {
         for iz in 0..nz {
-            for ix in 0..nx {
-                line_x[ix] = phi_hw[idx3(ix, iy, iz)];
-            }
-            let d = grad1d_nonuniform(&line_x, xw);
-            for ix in 0..nx {
-                dphi_dx_s[idx3(ix, iy, iz)] = d[ix];
-            }
+            grad_strided(phi_hw, &mut dphi_dx_s, xw, iy * nz + iz, ny * nz);
         }
     }
-    // Along y
-    let mut line_y = vec![0.0; ny];
     for ix in 0..nx {
         for iz in 0..nz {
-            for iy in 0..ny {
-                line_y[iy] = phi_hw[idx3(ix, iy, iz)];
-            }
-            let d = grad1d_nonuniform(&line_y, yw);
-            for iy in 0..ny {
-                dphi_dy_s[idx3(ix, iy, iz)] = d[iy];
-            }
+            grad_strided(phi_hw, &mut dphi_dy_s, yw, ix * ny * nz + iz, nz);
         }
     }
 
@@ -1231,6 +1209,23 @@ impl SeakeepingWaveTankSolver {
             Ok((g5, kw_next))
         };
 
+        let slice_hull = |grid_buf: &lam_rt::Buffer<sk::Tuple2_22>,
+                          sk_cfg: sk::Tuple2_9|
+         -> Result<lam_rt::Buffer<sk::Tuple2_22>, String> {
+            kernels
+                .sk0_sdf_stretched_two_level_hull(
+                    grid_buf,
+                    &brick_gpu.pool,
+                    &brick_gpu.slots,
+                    &brick_gpu.coarse,
+                    brick_gpu.dims,
+                    brick_gpu.geom,
+                    demi,
+                    sk_cfg,
+                )
+                .map_err(|e| e.to_string())
+        };
+
         // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare matching `multifidelity_hull.py`
         let (fz_tare, my_tare) = if cfg.tare_static
             && (cfg.free_heave_pitch.is_some() || cfg.free_heave_pitch_auto)
@@ -1244,18 +1239,7 @@ impl SeakeepingWaveTankSolver {
                 .map_err(|e| e.to_string())?;
             let calm_cfg = make_sk_cfg(0.0, 0.0, 0.0, cfg.cg0, 0.0, 0.0, 0.0);
             let calm_sea = sk::Tuple2_20::default();
-            cal_grid = kernels
-                .sk0_sdf_stretched_two_level_hull(
-                    &cal_grid,
-                    &brick_gpu.pool,
-                    &brick_gpu.slots,
-                    &brick_gpu.coarse,
-                    brick_gpu.dims,
-                    brick_gpu.geom,
-                    demi,
-                    calm_cfg,
-                )
-                .map_err(|e| e.to_string())?;
+            cal_grid = slice_hull(&cal_grid, calm_cfg)?;
             let mut last_w = eval_forces(&cal_grid, calm_cfg)?;
             for _ in 0..2 {
                 (cal_grid, cal_kw) = step_stretched(&cal_grid, &cal_kw, calm_cfg, calm_sea)?;
@@ -1285,18 +1269,7 @@ impl SeakeepingWaveTankSolver {
         let mut wy = 0.0f64;
 
         let init_cfg = make_sk_cfg(cfg.u_inf, cfg.wave.amp_m, 0.0, cg, pitch_rad, 0.0, 0.0);
-        grid = kernels
-            .sk0_sdf_stretched_two_level_hull(
-                &grid,
-                &brick_gpu.pool,
-                &brick_gpu.slots,
-                &brick_gpu.coarse,
-                brick_gpu.dims,
-                brick_gpu.geom,
-                demi,
-                init_cfg,
-            )
-            .map_err(|e| e.to_string())?;
+        grid = slice_hull(&grid, init_cfg)?;
 
         let w0 = eval_forces(&grid, init_cfg)?;
         let initial_vol = w0._1.re as f64;
@@ -1382,18 +1355,7 @@ impl SeakeepingWaveTankSolver {
             let sk_sea = make_sk_sea(t_cur);
 
             if free_hp.is_some() && step_idx > sliced_for_step {
-                grid = kernels
-                    .sk0_sdf_stretched_two_level_hull(
-                        &grid,
-                        &brick_gpu.pool,
-                        &brick_gpu.slots,
-                        &brick_gpu.coarse,
-                        brick_gpu.dims,
-                        brick_gpu.geom,
-                        demi,
-                        sk_cfg,
-                    )
-                    .map_err(|e| e.to_string())?;
+                grid = slice_hull(&grid, sk_cfg)?;
                 sliced_for_step = step_idx;
             }
 
@@ -1411,43 +1373,33 @@ impl SeakeepingWaveTankSolver {
                 } else {
                     1.0
                 };
+                let step_1dof = |pos: &mut f64,
+                                 vel: &mut f64,
+                                 acc_f: &mut f64,
+                                 acc_raw: f64,
+                                 ref_pos: f64,
+                                 lim: f64| {
+                    *acc_f = gamma * acc_raw + (1.0 - gamma) * *acc_f;
+                    let v_new = *vel + dt * *acc_f;
+                    *pos += 0.5 * dt * (*vel + v_new);
+                    *vel = v_new;
+                    if *pos - ref_pos > lim {
+                        *pos = ref_pos + lim;
+                        if *vel > 0.0 {
+                            *vel = 0.0;
+                        }
+                    } else if *pos - ref_pos < -lim {
+                        *pos = ref_pos - lim;
+                        if *vel < 0.0 {
+                            *vel = 0.0;
+                        }
+                    }
+                };
                 let fz_net = (force[2] - fz_tare_eff) * ramp;
                 let my_net = (moment[1] - my_tare_eff) * ramp;
-
-                let az_raw = fz_net / mass_kg;
-                az_f = gamma * az_raw + (1.0 - gamma) * az_f;
-                let vz_new = vz + dt * az_f;
-                cg[2] += 0.5 * dt * (vz + vz_new);
-                vz = vz_new;
                 let z_lim = (0.45f64).max(1.5 * t_est);
-                if cg[2] - cfg.cg0[2] > z_lim {
-                    cg[2] = cfg.cg0[2] + z_lim;
-                    if vz > 0.0 {
-                        vz = 0.0;
-                    }
-                } else if cg[2] - cfg.cg0[2] < -z_lim {
-                    cg[2] = cfg.cg0[2] - z_lim;
-                    if vz < 0.0 {
-                        vz = 0.0;
-                    }
-                }
-
-                let ay_raw = my_net / i_yy;
-                ay_f = gamma * ay_raw + (1.0 - gamma) * ay_f;
-                let wy_new = wy + dt * ay_f;
-                pitch_rad += 0.5 * dt * (wy + wy_new);
-                wy = wy_new;
-                if pitch_rad > 0.65 {
-                    pitch_rad = 0.65;
-                    if wy > 0.0 {
-                        wy = 0.0;
-                    }
-                } else if pitch_rad < -0.65 {
-                    pitch_rad = -0.65;
-                    if wy < 0.0 {
-                        wy = 0.0;
-                    }
-                }
+                step_1dof(&mut cg[2], &mut vz, &mut az_f, fz_net / mass_kg, cfg.cg0[2], z_lim);
+                step_1dof(&mut pitch_rad, &mut wy, &mut ay_f, my_net / i_yy, 0.0, 0.65);
 
                 let want_this_frame =
                     (frame_every > 0 && (step_idx % frame_every == 0 || step_idx == n_steps))
@@ -1462,18 +1414,7 @@ impl SeakeepingWaveTankSolver {
                         vz,
                         wy,
                     );
-                    grid = kernels
-                        .sk0_sdf_stretched_two_level_hull(
-                            &grid,
-                        &brick_gpu.pool,
-                        &brick_gpu.slots,
-                        &brick_gpu.coarse,
-                        brick_gpu.dims,
-                        brick_gpu.geom,
-                        demi,
-                        sync_cfg,
-                        )
-                        .map_err(|e| e.to_string())?;
+                    grid = slice_hull(&grid, sync_cfg)?;
                     sliced_for_step = step_idx + 1;
                 }
             }
