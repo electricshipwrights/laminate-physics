@@ -781,55 +781,73 @@ fn les_ping_pong_step_parity() {
     let ctx_step =
         lam_cfd::les::pack_les_ctx([4, 4, 8], 0.05, 0.98, LesSgsModel::Vreman, [0.0, 0.0, 0.0], 0.0);
 
-    // 1. Voxel step_vox_n vs generated les4_d3q19_les_step
+    let assert_cells_bit_eq = |lhs: &[lg::Tuple2], rhs: &[lg::Tuple2]| {
+        assert_eq!(lhs.len(), rhs.len());
+        for (a, b) in lhs.iter().zip(rhs.iter()) {
+            let fa = lam_cfd::les::D3Q19Populations::from_raw(a._1).f;
+            let fb = lam_cfd::les::D3Q19Populations::from_raw(b._1).f;
+            for i in 0..19 {
+                assert_eq!((fa[i] as f32).to_bits(), (fb[i] as f32).to_bits());
+            }
+            assert_eq!(a._2._1.x.to_bits(), b._2._1.x.to_bits());
+            assert_eq!(a._2._1.y.to_bits(), b._2._1.y.to_bits());
+            assert_eq!(a._2._1.z.to_bits(), b._2._1.z.to_bits());
+            assert_eq!(a._2._2.to_bits(), b._2._2.to_bits());
+        }
+    };
+
+    // 1. Voxel step_vox_n vs generated les4_d3q19_les_step (steps = 0, 2, 3)
     let zero = rt.alloc_zeroed::<lg::Tuple2>(n).unwrap();
-    let mut ref_vox = solver
+    let init_vox = solver
         .kernels()
         .les4_d3q19_les_step(&zero, &sponge_mask, ctx_init)
         .unwrap();
-    let mut pp_vox = rt.buffer_from_slice(&ref_vox.to_vec()).unwrap();
+    let init_vox_v = init_vox.to_vec();
     let mut scratch = rt.alloc_zeroed::<lg::Tuple2>(n).unwrap();
-    for _ in 0..3 {
-        ref_vox = solver
-            .kernels()
-            .les4_d3q19_les_step(&ref_vox, &bc_fluid, ctx_step)
+
+    for steps in [0usize, 2, 3] {
+        let mut ref_vox = rt.buffer_from_slice(&init_vox_v).unwrap();
+        let mut pp_vox = rt.buffer_from_slice(&init_vox_v).unwrap();
+        for _ in 0..steps {
+            ref_vox = solver
+                .kernels()
+                .les4_d3q19_les_step(&ref_vox, &bc_fluid, ctx_step)
+                .unwrap();
+        }
+        solver
+            .step_vox_n(&mut pp_vox, &mut scratch, &bc_fluid, ctx_step, steps)
             .unwrap();
-    }
-    solver
-        .step_vox_n(&mut pp_vox, &mut scratch, &bc_fluid, ctx_step, 3)
-        .unwrap();
-    let ref_vox_v = ref_vox.to_vec();
-    let pp_vox_v = pp_vox.to_vec();
-    for (a, b) in ref_vox_v.iter().zip(pp_vox_v.iter()) {
-        assert_eq!(a._1._1.to_bits(), b._1._1.to_bits());
-        assert_eq!(a._2._1.x.to_bits(), b._2._1.x.to_bits());
-        assert_eq!(a._2._1.y.to_bits(), b._2._1.y.to_bits());
-        assert_eq!(a._2._1.z.to_bits(), b._2._1.z.to_bits());
-        assert_eq!(a._2._2.to_bits(), b._2._2.to_bits());
+        assert_cells_bit_eq(&ref_vox.to_vec(), &pp_vox.to_vec());
     }
 
-    // 2. SDF step_sdf_n vs generated les4_sdf_d3q19_les_step
-    let mut ref_sdf = solver
+    // 2. SDF step_sdf_n vs generated les4_sdf_d3q19_les_step (steps = 0, 2, 3)
+    let init_sdf = solver
         .kernels()
         .les4_sdf_d3q19_les_step(&zero, &geom_init, ctx_init)
         .unwrap();
-    let mut pp_sdf = rt.buffer_from_slice(&ref_sdf.to_vec()).unwrap();
-    for _ in 0..3 {
-        ref_sdf = solver
-            .kernels()
-            .les4_sdf_d3q19_les_step(&ref_sdf, &geom_run, ctx_step)
+    let init_sdf_v = init_sdf.to_vec();
+    for steps in [0usize, 2, 3] {
+        let mut ref_sdf = rt.buffer_from_slice(&init_sdf_v).unwrap();
+        let mut pp_sdf = rt.buffer_from_slice(&init_sdf_v).unwrap();
+        for _ in 0..steps {
+            ref_sdf = solver
+                .kernels()
+                .les4_sdf_d3q19_les_step(&ref_sdf, &geom_run, ctx_step)
+                .unwrap();
+        }
+        solver
+            .step_sdf_n(&mut pp_sdf, &mut scratch, &geom_run, ctx_step, steps)
             .unwrap();
+        assert_cells_bit_eq(&ref_sdf.to_vec(), &pp_sdf.to_vec());
     }
-    solver
-        .step_sdf_n(&mut pp_sdf, &mut scratch, &geom_run, ctx_step, 3)
-        .unwrap();
-    let ref_sdf_v = ref_sdf.to_vec();
-    let pp_sdf_v = pp_sdf.to_vec();
-    for (a, b) in ref_sdf_v.iter().zip(pp_sdf_v.iter()) {
-        assert_eq!(a._1._1.to_bits(), b._1._1.to_bits());
-        assert_eq!(a._2._1.x.to_bits(), b._2._1.x.to_bits());
-        assert_eq!(a._2._1.y.to_bits(), b._2._1.y.to_bits());
-        assert_eq!(a._2._1.z.to_bits(), b._2._1.z.to_bits());
-        assert_eq!(a._2._2.to_bits(), b._2._2.to_bits());
-    }
+
+    // 3. Input validation errors (even when steps == 0)
+    let mut pp_ok = rt.buffer_from_slice(&init_vox_v).unwrap();
+    let mut short_scr = rt.alloc_zeroed::<lg::Tuple2>(n - 1).unwrap();
+    assert!(solver.step_vox_n(&mut pp_ok, &mut short_scr, &bc_fluid, ctx_step, 0).is_err());
+    assert!(solver.step_sdf_n(&mut pp_ok, &mut short_scr, &geom_run, ctx_step, 0).is_err());
+    let bad_ctx =
+        lam_cfd::les::pack_les_ctx([4, 4, 7], 0.05, 0.98, LesSgsModel::Vreman, [0.0, 0.0, 0.0], 0.0);
+    assert!(solver.step_vox_into(&pp_ok, &bc_fluid, bad_ctx, &mut scratch).is_err());
+    assert!(solver.step_sdf_into(&pp_ok, &geom_run, bad_ctx, &mut scratch).is_err());
 }

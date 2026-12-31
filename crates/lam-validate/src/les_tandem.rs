@@ -20,7 +20,7 @@ use lam_cfd::les_gen as lg;
 use lam_rt::{Backend, Buffer, Runtime};
 use serde_json::{Map, Value, json};
 
-use crate::{CheckLine, ValidateOptions, load_json, max_or_nan, round_dp};
+use crate::{CheckLine, ValidateOptions, max_or_nan, round_dp};
 
 const U_INF: f64 = 0.085;
 const CHORD: f64 = 22.0;
@@ -1029,12 +1029,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     };
 
     let mut checks = Vec::new();
-
-    // Preserve any archived sections (e.g. legacy sa_urans) if already on disk
-    let mut root_map = load_json(&opts.repo_root, "lam_les/tandem_wake_results.json")
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let mut root_map = Map::new();
 
     // =========================================================================
     // Phase 2A: 96x48x48 (221k cells, Re=10^6, alpha=14 deg) Speed & Parity
@@ -1301,7 +1296,16 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         tandem_map.insert(name.to_string(), Value::Object(td_rec));
 
         checks.push(CheckLine::check(
-            out_td.all_finite && cl_iso > 0.0 && loss_pct.is_finite() && loss_pct > 0.0,
+            out_iso.all_finite
+                && cl_iso.is_finite()
+                && cd_iso.is_finite()
+                && cl_iso > 0.0
+                && out_td.all_finite
+                && cl_mn.is_finite()
+                && cl_st.is_finite()
+                && cd_st.is_finite()
+                && loss_pct.is_finite()
+                && loss_pct > 0.0,
             format!(
                 "Phase 2C tandem332k {name}: CL_main={cl_mn:.4}, CL_stab={cl_st:.4} (iso={cl_iso:.4}, downwash_loss={loss_pct:.1}%)"
             ),

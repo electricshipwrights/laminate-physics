@@ -435,6 +435,40 @@ fn resolve_manifest_kernel_index(
         .ok_or_else(|| format!("missing kernel index for `{qual_name}` in les manifest"))
 }
 
+fn validate_step_args(
+    n: usize,
+    other_len: usize,
+    out_len: usize,
+    ctx: lg::Tuple2_5,
+    op: &str,
+    other_name: &str,
+) -> Result<i32, String> {
+    if n == 0 {
+        return Err(format!("{op}: state buffer must be non-empty"));
+    }
+    if other_len != n || out_len != n {
+        return Err(format!(
+            "{op} buffer length mismatch: in={n}, {other_name}={other_len}, out={out_len}"
+        ));
+    }
+    let nx = ctx._1._1;
+    let ny = ctx._1._2._1;
+    let nz = ctx._1._2._2;
+    if nx <= 0 || ny <= 0 || nz <= 0 {
+        return Err(format!("{op}: invalid non-positive ctx dims ({nx}, {ny}, {nz})"));
+    }
+    let prod = (nx as usize)
+        .checked_mul(ny as usize)
+        .and_then(|v| v.checked_mul(nz as usize))
+        .ok_or_else(|| format!("{op}: ctx dims overflow ({nx}, {ny}, {nz})"))?;
+    if prod != n {
+        return Err(format!(
+            "{op}: ctx dims {nx}x{ny}x{nz}={prod} do not match buffer length {n}"
+        ));
+    }
+    i32::try_from(n).map_err(|_| format!("{op}: invalid N={n}"))
+}
+
 impl LesSolver {
     pub fn new(rt: &Runtime) -> Result<Self, String> {
         let kernels = lg::LesKernels::new(rt).map_err(|e| e.to_string())?;
@@ -459,6 +493,7 @@ impl LesSolver {
     }
 
     /// Executes one voxel D3Q19 LES step into a pre-allocated output buffer (zero per-step Metal allocation).
+    /// All buffers must have been allocated on `self.runtime()`.
     pub fn step_vox_into(
         &self,
         state_in: &Buffer<lg::Tuple2>,
@@ -466,15 +501,14 @@ impl LesSolver {
         ctx: lg::Tuple2_5,
         state_out: &mut Buffer<lg::Tuple2>,
     ) -> Result<(), String> {
-        let n = state_in.len();
-        if bc.len() != n || state_out.len() != n {
-            return Err(format!(
-                "step_vox_into buffer length mismatch: in={n}, bc={}, out={}",
-                bc.len(),
-                state_out.len()
-            ));
-        }
-        let dim_n = i32::try_from(n).map_err(|_| format!("invalid N={n}"))?;
+        let dim_n = validate_step_args(
+            state_in.len(),
+            bc.len(),
+            state_out.len(),
+            ctx,
+            "step_vox_into",
+            "bc",
+        )?;
         let dims_arr = [dim_n];
         unsafe {
             self.bundle
@@ -491,6 +525,7 @@ impl LesSolver {
     }
 
     /// Executes `steps` voxel D3Q19 LES steps ping-ponging between `state` and `scratch` with zero per-step allocations.
+    /// All buffers must have been allocated on `self.runtime()`.
     pub fn step_vox_n(
         &self,
         state: &mut Buffer<lg::Tuple2>,
@@ -499,6 +534,7 @@ impl LesSolver {
         ctx: lg::Tuple2_5,
         steps: usize,
     ) -> Result<(), String> {
+        validate_step_args(state.len(), bc.len(), scratch.len(), ctx, "step_vox_n", "bc")?;
         for _ in 0..steps {
             self.step_vox_into(state, bc, ctx, scratch)?;
             std::mem::swap(state, scratch);
@@ -507,6 +543,7 @@ impl LesSolver {
     }
 
     /// Executes one SDF Bouzidi D3Q19 LES step into a pre-allocated output buffer (zero per-step Metal allocation).
+    /// All buffers must have been allocated on `self.runtime()`.
     pub fn step_sdf_into(
         &self,
         state_in: &Buffer<lg::Tuple2>,
@@ -514,15 +551,14 @@ impl LesSolver {
         ctx: lg::Tuple2_5,
         state_out: &mut Buffer<lg::Tuple2>,
     ) -> Result<(), String> {
-        let n = state_in.len();
-        if geom.len() != n || state_out.len() != n {
-            return Err(format!(
-                "step_sdf_into buffer length mismatch: in={n}, geom={}, out={}",
-                geom.len(),
-                state_out.len()
-            ));
-        }
-        let dim_n = i32::try_from(n).map_err(|_| format!("invalid N={n}"))?;
+        let dim_n = validate_step_args(
+            state_in.len(),
+            geom.len(),
+            state_out.len(),
+            ctx,
+            "step_sdf_into",
+            "geom",
+        )?;
         let dims_arr = [dim_n];
         unsafe {
             self.bundle
@@ -539,6 +575,7 @@ impl LesSolver {
     }
 
     /// Executes `steps` SDF Bouzidi D3Q19 LES steps ping-ponging between `state` and `scratch` with zero per-step allocations.
+    /// All buffers must have been allocated on `self.runtime()`.
     pub fn step_sdf_n(
         &self,
         state: &mut Buffer<lg::Tuple2>,
@@ -547,6 +584,14 @@ impl LesSolver {
         ctx: lg::Tuple2_5,
         steps: usize,
     ) -> Result<(), String> {
+        validate_step_args(
+            state.len(),
+            geom.len(),
+            scratch.len(),
+            ctx,
+            "step_sdf_n",
+            "geom",
+        )?;
         for _ in 0..steps {
             self.step_sdf_into(state, geom, ctx, scratch)?;
             std::mem::swap(state, scratch);
@@ -777,7 +822,9 @@ impl LesSolver {
         let geom_init = self.bake_sdf_geom(body, cfg, &all_sponge)?;
         let geom_run = self.bake_sdf_geom(body, cfg, &run_sponge)?;
 
-        let zero_state: Buffer<lg::Tuple2> =
+        let mut scratch: Buffer<lg::Tuple2> =
+            rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+        let mut state: Buffer<lg::Tuple2> =
             rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let ctx_init = pack_les_ctx(
             cfg.dims,
@@ -787,10 +834,7 @@ impl LesSolver {
             [cfg.u_lat, 0.0, 0.0],
             1.0,
         );
-        let mut state = self
-            .kernels
-            .les4_sdf_d3q19_les_step(&zero_state, &geom_init, ctx_init)
-            .map_err(|e| e.to_string())?;
+        self.step_sdf_into(&scratch, &geom_init, ctx_init, &mut state)?;
 
         let ctx_run = pack_les_ctx(
             cfg.dims,
@@ -825,7 +869,6 @@ impl LesSolver {
         let stride = cfg.diag_every.max(1);
         let mut d_last = d0;
         let mut max_nu_ratio = d0.flow.max_nu_sgs_over_nu0;
-        let mut scratch: Buffer<lg::Tuple2> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         for step in 1..=cfg.steps {
             self.step_sdf_into(&state, &geom_run, ctx_run, &mut scratch)?;
             std::mem::swap(&mut state, &mut scratch);

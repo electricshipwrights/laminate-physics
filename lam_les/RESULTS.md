@@ -47,6 +47,8 @@
 
 ## 3. Phase 2 Marine Hydrofoil Tip-Vortex Wake & Tandem Aft-Stabilizer Calibration for `Chine` (`lam_les/tandem_wake_results.json`)
 
+- **Runner (`lamx validate run les_tandem --bench-gpu`, [`crates/lam-validate/src/les_tandem.rs`](../crates/lam-validate/src/les_tandem.rs))**: Reproduces Phases 2A–2C natively on Metal GPU or C99 CPU and emits `lam_les/tandem_wake_results.json`.
+
 ### 3A. `221,184`-Cell ($96 \times 48 \times 48, Re = 10^6, \alpha = 14^\circ$, `SPEED_SPONGE_RATE = 0.28`) 1-to-1 Throughput & Background $\nu_t$ Comparison
 
 > **Compiler-version note:** The tables below preserve the original Laminate v1 (`les.lam` / `urans.lam`) benchmark sweep (`0.79 ms/step` LES, `0.70 ms/step` URANS). With the current Laminate v2 compiler (`les.lay` / `urans.lay`, `laminate` `0fa959e`), `96×48×48` Apple M1 Metal step times measure **`0.89 ms/step`** (`248.5 MLUPS`, `60.6 GB/s` = `88.8%` M1 DRAM) for LES and **`0.85 ms/step`** (`260.2 MLUPS`, `50.0 GB/s` = `73.2%` M1 DRAM) for URANS.

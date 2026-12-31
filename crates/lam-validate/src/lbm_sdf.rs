@@ -251,20 +251,27 @@ fn h105_foil_spec(chord_m: f64, half_span_m: f64) -> SdfFoil3DSpec {
     }
 }
 
-fn load_or_bake_wigley_brick(opts: &ValidateOptions, rt: &Runtime) -> Result<SdfBrickArtifact, String> {
+fn load_or_bake_wigley_brick(
+    opts: &ValidateOptions,
+    rt: &Runtime,
+    h_fine: Option<f64>,
+) -> Result<SdfBrickArtifact, String> {
     let base = opts.repo_root.join("validation/bricks/wigley_kajitani.json");
     if base.is_file() {
         return SdfBrickArtifact::read_laminate(&base);
     }
     let baker = MeshSdfBaker::new(rt)?;
+    // Match `scripts/bake_reference_bricks.py` Wigley-Kajitani geometry:
+    // L = 2.5 m, B = 0.25 m, T = 0.15625 m, freeboard = 1.0 * T = 0.15625 m.
     let wig_mesh = MeshArtifact::from_tris_f64(
         "wigley_kajitani",
-        &MeshArtifact::wigley_tris_f64(2.5, 0.25, 0.15625, 0.125, 61, 24),
+        &MeshArtifact::wigley_tris_f64(2.5, 0.25, 0.15625, 0.15625, 61, 24),
     );
     let (brick, _) = baker.bake_mesh(
         &wig_mesh,
         &SdfBakeConfig {
             resolution: 48,
+            h_fine,
             sym_axis: 1,
             ..SdfBakeConfig::default()
         },
@@ -272,10 +279,18 @@ fn load_or_bake_wigley_brick(opts: &ValidateOptions, rt: &Runtime) -> Result<Sdf
     Ok(brick)
 }
 
-/// Fast CI smoke test exercising all 4 `lam_les` SDF & voxel kernels
-/// (`les0_sdf_two_level_craft_geom`, `les4_d3q19_les_step`, `les4_sdf_d3q19_les_step`,
-/// `les5_sdf_diagnostics`) on compact `24x16x16` grids (sub-cell sphere rest zero-force +
-/// Bouzidi drag, H105 craft rasterization, and Wigley brick rasterization + rest zero-force).
+fn req_bound(bounds: &Value, key: &str) -> Result<f64, String> {
+    bounds
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("missing or non-finite sdf_validation_bounds.lbm_sdf.{key}"))
+}
+
+/// Fast CI smoke test exercising all 3 `lam_les` SDF cut-cell kernels
+/// (`les0_sdf_two_level_craft_geom`, `les4_sdf_d3q19_les_step`, `les5_sdf_diagnostics`)
+/// on compact `24x16x16` grids (sub-cell sphere rest zero-force + Bouzidi drag, H105
+/// craft rasterization, and Wigley brick rasterization + rest zero-force).
 pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
     let sweep_backend = if opts.bench_gpu {
         Backend::Metal
@@ -408,7 +423,7 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
     ));
 
     // 3. Wigley two-level brick rasterization + rest zero-force & y-symmetry check
-    let wig_brick = load_or_bake_wigley_brick(opts, &rt)?;
+    let wig_brick = load_or_bake_wigley_brick(opts, &rt, None)?;
     let cfg_w = LesSdfWakeConfig {
         dims,
         grid_origin: [-1.80, -0.80, -0.80],
@@ -456,19 +471,19 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
     let baselines = load_json(&opts.repo_root, "validation/baselines.json")?;
     let bounds = &baselines["sdf_validation_bounds"]["lbm_sdf"];
-    let b_par = bounds["parity_25step_max"].as_f64().unwrap_or(1.0e-5);
-    let b_rest = bounds["rest_force_max"].as_f64().unwrap_or(1.0e-5);
-    let b_scd_lo = bounds["sphere_cd_min"].as_f64().unwrap_or(3.0);
-    let b_scd_hi = bounds["sphere_cd_max"].as_f64().unwrap_or(3.8);
-    let b_drho = bounds["max_drho_step_max"].as_f64().unwrap_or(0.005);
-    let b_cl_lo = bounds["h105_cl_min"].as_f64().unwrap_or(0.08);
-    let b_cl_hi = bounds["h105_cl_max"].as_f64().unwrap_or(0.25);
-    let b_cd_lo = bounds["h105_cd_min"].as_f64().unwrap_or(0.001);
-    let b_cd_hi = bounds["h105_cd_max"].as_f64().unwrap_or(0.06);
-    let b_dmass = bounds["wigley_dmass_max"].as_f64().unwrap_or(0.001);
-    let b_fy = bounds["wigley_fy_sym_max"].as_f64().unwrap_or(1.0e-4);
-    let b_fx_lo = bounds["wigley_fx_min"].as_f64().unwrap_or(0.020);
-    let b_fx_hi = bounds["wigley_fx_max"].as_f64().unwrap_or(0.060);
+    let b_par = req_bound(bounds, "parity_25step_max")?;
+    let b_rest = req_bound(bounds, "rest_force_max")?;
+    let b_scd_lo = req_bound(bounds, "sphere_cd_min")?;
+    let b_scd_hi = req_bound(bounds, "sphere_cd_max")?;
+    let b_drho = req_bound(bounds, "max_drho_step_max")?;
+    let b_cl_lo = req_bound(bounds, "h105_cl_min")?;
+    let b_cl_hi = req_bound(bounds, "h105_cl_max")?;
+    let b_cd_lo = req_bound(bounds, "h105_cd_min")?;
+    let b_cd_hi = req_bound(bounds, "h105_cd_max")?;
+    let b_dmass = req_bound(bounds, "wigley_dmass_max")?;
+    let b_fy = req_bound(bounds, "wigley_fy_sym_max")?;
+    let b_fx_lo = req_bound(bounds, "wigley_fx_min")?;
+    let b_fx_hi = req_bound(bounds, "wigley_fx_max")?;
 
     let mut checks = Vec::new();
 
@@ -691,6 +706,9 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
     let par_ok = par_les.is_none_or(|d| d.is_finite() && d <= b_par);
     let h105_ok = par_ok
+        && cl_lv.is_finite()
+        && cd_lv.is_finite()
+        && drho_lv.is_finite()
         && drho_ls.is_finite()
         && drho_ls <= b_drho
         && cl_ls.is_finite()
@@ -710,7 +728,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     // =========================================================================
     // TEST 3: Real Baked Two-Level Hull SDFBrick (`wigley_kajitani`, 112x32x32)
     // =========================================================================
-    let wig_brick = load_or_bake_wigley_brick(opts, &rt)?;
+    let wig_brick = load_or_bake_wigley_brick(opts, &rt, Some(0.012))?;
     let dims_w = [112usize, 32, 32];
     let [nx_w, ny_w, nz_w] = dims_w;
     let n_w = nx_w * ny_w * nz_w;
