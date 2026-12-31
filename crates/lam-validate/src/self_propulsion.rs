@@ -74,11 +74,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         "JBC Case 1.5a: n_SP={:.4} rps (EFD 7.80), KT={:.4} (EFD 0.217), bal_err={:.2e} N, peW/pdW err={:.2e}",
         op_jbc.nRps, op_jbc.kt, bal_err, eta_d_check
     );
-    checks.push(if jbc_ok {
-        CheckLine::pass(jbc_msg)
-    } else {
-        CheckLine::fail(jbc_msg)
-    });
+    checks.push(CheckLine::check(jbc_ok, jbc_msg));
 
     results.insert(
         "jbc_case_1_5a".to_string(),
@@ -203,11 +199,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let pow_msg = format!(
         "VP1304 vs @grad Opt-B powering (U=1.8..3.4 m/s): Opt-B lowers P_D at all 9 speeds ({dp_pct:+.1}% at 3.4 m/s)"
     );
-    checks.push(if all_opt_better {
-        CheckLine::pass(pow_msg)
-    } else {
-        CheckLine::fail(pow_msg)
-    });
+    checks.push(CheckLine::check(all_opt_better, pow_msg));
     results.insert(
         "vp1304_vs_opt_b_powering".to_string(),
         json!({ "vp1304": vp_rows, "opt_b": ob_rows }),
@@ -320,11 +312,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let disk_msg = format!(
         "202,752-cell actuator-disk conservation: T_err={t_rel_err:.2e} (sw={t_sw_err:.2e}), Q_err={q_rel_err:.2e} (sw={q_sw_err:.2e})"
     );
-    checks.push(if disk_ok {
-        CheckLine::pass(disk_msg)
-    } else {
-        CheckLine::fail(disk_msg)
-    });
+    checks.push(CheckLine::check(disk_ok, disk_msg));
 
     let (smp_key, inj_key) = if backend_name == "cpu" {
         ("c99_sample_ms", "c99_inject_ms")
@@ -417,11 +405,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let gov_msg = format!(
         "Closed-loop PI governor (dt=0.02 vs 0.005 s): n_err={c_err:.2e}/{f_err:.2e}, dt_inv(1s)={dt_inv_1s:.4} rps"
     );
-    checks.push(if gov_ok {
-        CheckLine::pass(gov_msg)
-    } else {
-        CheckLine::fail(gov_msg)
-    });
+    checks.push(CheckLine::check(gov_ok, gov_msg));
 
     results.insert(
         "closed_loop_governor".to_string(),
@@ -502,11 +486,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let gpu_msg = format!(
             "202,752-cell Metal GPU sp_disk_inject_f64: GPU={gpu_ms:.3} ms vs C99={c99_ms:.3} ms (max_diff={max_diff:.2e} < 1e-12)"
         );
-        checks.push(if gpu_ok {
-            CheckLine::pass(gpu_msg)
-        } else {
-            CheckLine::fail(gpu_msg)
-        });
+        checks.push(CheckLine::check(gpu_ok, gpu_msg));
         results.insert(
             "gpu_disk_bench".to_string(),
             json!({

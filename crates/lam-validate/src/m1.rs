@@ -163,7 +163,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         100.0 * max_cb_err,
         100.0 * max_slend_err
     );
-    checks.push(if h3_ok { CheckLine::pass(h3_msg) } else { CheckLine::fail(h3_msg) });
+    checks.push(CheckLine::check(h3_ok, h3_msg));
 
     let result = json!({
         "suite": "m1",

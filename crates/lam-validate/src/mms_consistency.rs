@@ -328,17 +328,10 @@ fn run_interfoam_proj_mms(
         let u_ord_23 = obs_order(u_errs[1], u_errs[2], 2.0);
         let ok = p_ord_23 >= 1.80 && u_ord_23 >= 1.80 && p_errs[2] < 5.0e-3;
         all_ok &= ok;
-        checks.push(if ok {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok, format!(
                 "interfoam_proj.{mode}: p~={p_ord_23:.2}, u~={u_ord_23:.2}, p_L2={:.2e}",
                 p_errs[2]
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "interfoam_proj.{mode}: p~={p_ord_23:.2}, u~={u_ord_23:.2}, p_L2={:.2e}",
-                p_errs[2]
-            ))
-        });
+            )));
         results.insert(
             mode.to_string(),
             json!({
@@ -447,15 +440,9 @@ fn run_interfoam_proj_mms(
     let u_ord_23 = obs_order(u_errs[1], u_errs[2], 2.0);
     let ok_w = p_ord_23 >= 1.80 && u_ord_23 >= 1.80;
     all_ok &= ok_w;
-    checks.push(if ok_w {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_w, format!(
             "interfoam_proj.closed_wall_neumann: p~={p_ord_23:.2}, u~={u_ord_23:.2}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "interfoam_proj.closed_wall_neumann: p~={p_ord_23:.2}, u~={u_ord_23:.2}"
-        ))
-    });
+        )));
     results.insert(
         "closed_wall_neumann".to_string(),
         json!({
@@ -893,15 +880,9 @@ fn run_interfoam_mom_mms(
         let ok_sadv = (0.85..=1.25).contains(&p_sst_adv);
         let ok_m = ok_mom && ok_visc && ok_sdiff && ok_sprod && ok_sadv;
         all_ok &= ok_m;
-        checks.push(if ok_m {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok_m, format!(
                 "interfoam_mom.{mode}: les={p_mom:.2}, visc={p_visc:.2}, sst_diff={p_sst_diff:.2}, sst_prod={p_sst_prod:.2}, sst_adv={p_sst_adv:.2}"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "interfoam_mom.{mode}: les={p_mom:.2}, visc={p_visc:.2}, sst_diff={p_sst_diff:.2}, sst_prod={p_sst_prod:.2}, sst_adv={p_sst_adv:.2}"
-            ))
-        });
+            )));
         results.insert(
             mode.to_string(),
             json!({
@@ -989,15 +970,9 @@ fn run_interfoam_mom_mms(
     let tg_analytic_err = rms_diff(&u16, &w16, &u_ex, &w_ex) / rms2(&u_ex, &w_ex);
     let ok_t = (0.80..=1.25).contains(&q_self) && diff_8_16 < diff_4_8 && tg_analytic_err < 0.02;
     all_ok &= ok_t;
-    checks.push(if ok_t {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_t, format!(
             "interfoam_mom.tgv_temporal: q~={q_self:.2}, L2={tg_analytic_err:.3e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "interfoam_mom.tgv_temporal: q~={q_self:.2}, L2={tg_analytic_err:.3e}"
-        ))
-    });
+        )));
     results.insert(
         "tgv_temporal".to_string(),
         json!({
@@ -1180,17 +1155,10 @@ fn run_hullwave_laplace_mms(
         let p_inf_23 = obs_order(linf_errs[1], linf_errs[2], 2.0);
         let ok = p_l2_23 >= 1.85 && p_inf_23 >= 1.80 && l2_errs[2] < 2.0e-3;
         all_ok &= ok;
-        checks.push(if ok {
-            CheckLine::pass(format!(
+        checks.push(CheckLine::check(ok, format!(
                 "hullwave_laplace.{mode}: L2 p~={p_l2_23:.2}, Linf p~={p_inf_23:.2}, L2={:.2e}",
                 l2_errs[2]
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_laplace.{mode}: L2 p~={p_l2_23:.2}, Linf p~={p_inf_23:.2}, L2={:.2e}",
-                l2_errs[2]
-            ))
-        });
+            )));
         results.insert(
             mode.to_string(),
             json!({
@@ -1583,24 +1551,12 @@ fn run_hullwave_fs_wls_mms(
     let ok_wls = p_wls_phi >= 3.0 && p_wls_grad >= 2.0 && grad_wls_errs[2] < 1.0e-2;
     let all_ok = ok_fs && ok_wls;
     let checks = vec![
-        if ok_fs {
-            CheckLine::pass(format!(
+        CheckLine::check(ok_fs, format!(
                 "hullwave_fs_wls.zakharov_fs_rhs: dEta~={p_de:.2}, dPhi~={p_dp:.2}, w~={p_w:.2} (>= 3.7)"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_fs_wls.zakharov_fs_rhs: dEta~={p_de:.2}, dPhi~={p_dp:.2}, w~={p_w:.2}"
-            ))
-        },
-        if ok_wls {
-            CheckLine::pass(format!(
+            )),
+        CheckLine::check(ok_wls, format!(
                 "hullwave_fs_wls.harmonic_wls: phi~={p_wls_phi:.2} (>=3), grad~={p_wls_grad:.2} (>=2)"
-            ))
-        } else {
-            CheckLine::fail(format!(
-                "hullwave_fs_wls.harmonic_wls: phi~={p_wls_phi:.2}, grad~={p_wls_grad:.2}"
-            ))
-        },
+            )),
     ];
     let json_val = json!({
         "zakharov_fs_rhs": {
@@ -1769,15 +1725,9 @@ fn run_consistency_suite(
         && hw_wavy_half_vs_full < 1.0e-11
         && hw_mirror_err < 1.0e-11
         && hw_half_vs_full < 1.0e-3;
-    checks.push(if ok_hw_sym {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_hw_sym, format!(
             "consistency.hullwave_symmetry_plane: wavy={hw_wavy_half_vs_full:.2e}, mir={hw_mirror_err:.2e}, hf={hw_half_vs_full:.2e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.hullwave_symmetry_plane: wavy={hw_wavy_half_vs_full:.2e}, mir={hw_mirror_err:.2e}, hf={hw_half_vs_full:.2e}"
-        ))
-    });
+        )));
 
     // 5b: lam_hullwave unbounded domain-size convergence
     let dom_widths = [0.5_f64, 0.8, 1.1, 1.5];
@@ -1868,17 +1818,10 @@ fn run_consistency_suite(
     let ok_dom = dom_trunc_errs[2] < dom_trunc_errs[1]
         && dom_trunc_errs[1] < dom_trunc_errs[0]
         && dom_trunc_errs[2] < 1.0e-2;
-    checks.push(if ok_dom {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_dom, format!(
             "consistency.hullwave_domain_size: trunc L2={:.2e}->{:.2e}->{:.2e} (< 1e-2)",
             dom_trunc_errs[0], dom_trunc_errs[1], dom_trunc_errs[2]
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.hullwave_domain_size: trunc L2={:?}",
-            dom_trunc_errs
-        ))
-    });
+        )));
 
     // 5c & 5d: lam_interfoam reflection symmetry & 3-offset GCIBM shift sweep (uniform + stretched)
     let (nx_i, ny_i, nz_i) = (24usize, 20usize, 20usize);
@@ -2111,15 +2054,9 @@ fn run_consistency_suite(
     let p_sym_err = p_err / p_scale;
     let ok_if_sym =
         ux_sym_err < 1.0e-4 && uy_asym_err < 1.0e-4 && uz_sym_err < 1.0e-4 && p_sym_err < 1.0e-4;
-    checks.push(if ok_if_sym {
-        CheckLine::pass(format!(
+    checks.push(CheckLine::check(ok_if_sym, format!(
             "consistency.interfoam_reflection_symmetry: ux={ux_sym_err:.2e}, uy={uy_asym_err:.2e}, uz={uz_sym_err:.2e}, p={p_sym_err:.2e}"
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.interfoam_reflection_symmetry: ux={ux_sym_err:.2e}, uy={uy_asym_err:.2e}, uz={uz_sym_err:.2e}, p={p_sym_err:.2e}"
-        ))
-    });
+        )));
 
     // 5d: Standardized 3-offset GCIBM sub-cell shift sweep (0, 0.25, 0.50 dx)
     let exact_buoy = RHO_W * GRAV * (4.0 / 3.0) * PI * r_sph.powi(3);
@@ -2181,23 +2118,13 @@ fn run_consistency_suite(
         && buoy_mean_err_s < 0.03
         && buoy_spread_s < 0.03
         && rest_fx_max_s < 1.0e-2;
-    checks.push(if ok_shift {
-        CheckLine::pass(format!(
-            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx={rest_fx_max:.2e}",
+    checks.push(CheckLine::check(ok_shift, format!(
+            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx=({rest_fx_max:.2e},{rest_fx_max_s:.2e})",
             100.0 * buoy_mean_err,
             100.0 * buoy_spread,
             100.0 * buoy_mean_err_s,
             100.0 * buoy_spread_s,
-        ))
-    } else {
-        CheckLine::fail(format!(
-            "consistency.interfoam_gcibm_3offset: unif=({:.2}%,{:.2}%), str=({:.2}%,{:.2}%), rest=({rest_fx_max:.2e},{rest_fx_max_s:.2e})",
-            100.0 * buoy_mean_err,
-            100.0 * buoy_spread,
-            100.0 * buoy_mean_err_s,
-            100.0 * buoy_spread_s,
-        ))
-    });
+        )));
 
     let all_ok = ok_hw_sym && ok_dom && ok_if_sym && ok_shift;
     let json_val = json!({
