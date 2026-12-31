@@ -28,7 +28,12 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from hullwave_metal_common import HW_METAL_PREAMBLE_M, build_hw_metal_dylib
+from hullwave_metal_common import (
+    HW_MATH_HELPERS_M,
+    HW_METAL_PREAMBLE_M,
+    build_hw_metal_dylib,
+    pack_hw_grid_and_brick,
+)
 from lam_cli import find_lam_bin
 from sdf_brick_py import build_two_level_brick_py
 from validate_hullwave_m1 import (
@@ -56,7 +61,7 @@ DOF_FIXED = 1
 DOF_PRESCRIBED = 2
 
 
-DRIVER_COUPLED_M = HW_METAL_PREAMBLE_M + r"""
+DRIVER_COUPLED_M = HW_METAL_PREAMBLE_M + HW_MATH_HELPERS_M + r"""
 HW_DECL_KERNEL(k_asm);
 HW_DECL_KERNEL(k_mg);
 HW_DECL_KERNEL(k_sol);
@@ -89,73 +94,6 @@ int hw_coupled_init(void) {
         if ((rc = k_mw_init(dp)))    return 1000 + rc;
         g_inited = 1;
         return 0;
-    }
-}
-
-// Quaternion helpers (Hamilton convention q = (w, x, y, z))
-static void quat_mul(const double p[4], const double q[4], double out[4]) {
-    out[0] = p[0]*q[0] - p[1]*q[1] - p[2]*q[2] - p[3]*q[3];
-    out[1] = p[0]*q[1] + p[1]*q[0] + p[2]*q[3] - p[3]*q[2];
-    out[2] = p[0]*q[2] - p[1]*q[3] + p[2]*q[0] + p[3]*q[1];
-    out[3] = p[0]*q[3] + p[1]*q[2] - p[2]*q[1] + p[3]*q[0];
-}
-
-static void quat_normalize(double q[4]) {
-    double n = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
-    if (n > 1e-24) { q[0] /= n; q[1] /= n; q[2] /= n; q[3] /= n; }
-    else { q[0] = 1.0; q[1] = q[2] = q[3] = 0.0; }
-}
-
-static void quat_rotmat(const double q[4], double R[9]) {
-    double w = q[0], x = q[1], y = q[2], z = q[3];
-    R[0] = 1.0 - 2.0*(y*y + z*z); R[1] = 2.0*(x*y - w*z);       R[2] = 2.0*(x*z + w*y);
-    R[3] = 2.0*(x*y + w*z);       R[4] = 1.0 - 2.0*(x*x + z*z); R[5] = 2.0*(y*z - w*x);
-    R[6] = 2.0*(x*z - w*y);       R[7] = 2.0*(y*z + w*x);       R[8] = 1.0 - 2.0*(x*x + y*y);
-}
-
-static void quat_deriv(const double q[4], const double w[3], double dq[4]) {
-    double wq[4] = {0.0, w[0], w[1], w[2]};
-    quat_mul(wq, q, dq);
-    for (int i = 0; i < 4; i++) dq[i] *= 0.5;
-}
-
-static void quat_from_rotvec(const double th[3], double out[4]) {
-    double a = sqrt(th[0]*th[0] + th[1]*th[1] + th[2]*th[2]);
-    if (a < 1e-24) { out[0] = 1.0; out[1] = out[2] = out[3] = 0.0; return; }
-    double s = sin(0.5 * a) / a;
-    out[0] = cos(0.5 * a);
-    out[1] = s * th[0];
-    out[2] = s * th[1];
-    out[3] = s * th[2];
-}
-
-// Dense partial-pivoting linear solve A*x = b (n <= 6)
-static void solve_small_linear(int n, double A[36], double b[6], double x[6]) {
-    double M[6][7];
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) M[i][j] = A[i * n + j];
-        M[i][n] = b[i];
-    }
-    for (int k = 0; k < n; k++) {
-        int piv = k;
-        double mx = fabs(M[k][k]);
-        for (int i = k + 1; i < n; i++) {
-            if (fabs(M[i][k]) > mx) { mx = fabs(M[i][k]); piv = i; }
-        }
-        if (piv != k) {
-            for (int j = k; j <= n; j++) { double tmp = M[k][j]; M[k][j] = M[piv][j]; M[piv][j] = tmp; }
-        }
-        double d = M[k][k];
-        if (fabs(d) < 1e-30) d = 1e-30;
-        for (int i = k + 1; i < n; i++) {
-            double f = M[i][k] / d;
-            for (int j = k + 1; j <= n; j++) M[i][j] -= f * M[k][j];
-        }
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double s = M[i][n];
-        for (int j = i + 1; j < n; j++) s -= M[i][j] * x[j];
-        x[i] = s / (fabs(M[i][i]) > 1e-30 ? M[i][i] : 1e-30);
     }
 }
 
@@ -419,17 +357,7 @@ void* hw_csim_create(
 ) {
     if (!g_inited && hw_coupled_init() != 0) return NULL;
     HwCoupledCtx* c = (HwCoupledCtx*)calloc(1, sizeof(HwCoupledCtx));
-    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
-    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
-    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
-    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
-    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
-    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
-    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
-    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
-    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
-    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
-    c->P = P; c->S = S; c->C = C;
+    HW_INIT_GRID_DIMS(c, Nx, Ny, Nz, P, S, C);
     c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind; c->rtol = rtol;
     c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
     memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
@@ -444,51 +372,11 @@ void* hw_csim_create(
     quat_normalize(c->x0.q);
     c->state = c->x0;
 
-    c->bx = mk_buf((size_t)Nx * 4u); memcpy([c->bx contents], x, (size_t)Nx * 4u);
-    c->by = mk_buf((size_t)Ny * 4u); memcpy([c->by contents], y, (size_t)Ny * 4u);
-    c->bsig = mk_buf((size_t)Nz * 4u); memcpy([c->bsig contents], sig, (size_t)Nz * 4u);
-    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
-
-    c->bpool = mk_buf((size_t)P * 4u); memcpy([c->bpool contents], pool, (size_t)P * 4u);
-    c->bslots = mk_buf((size_t)S * 4u); memcpy([c->bslots contents], slots, (size_t)S * 4u);
-    c->bcoarse = mk_buf((size_t)C * 4u); memcpy([c->bcoarse contents], coarse, (size_t)C * 4u);
-
-    c->bsx_idx = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_idx contents], sx_idx, (size_t)Nx * 5u * 4u);
-    c->bsx_d1  = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_d1 contents], sx_d1, (size_t)Nx * 5u * 4u);
-    c->bsx_d4  = mk_buf((size_t)Nx * 5u * 4u); memcpy([c->bsx_d4 contents], sx_d4, (size_t)Nx * 5u * 4u);
-    c->bsy_idx = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_idx contents], sy_idx, (size_t)Ny * 5u * 4u);
-    c->bsy_d1  = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_d1 contents], sy_d1, (size_t)Ny * 5u * 4u);
-    c->bsy_d4  = mk_buf((size_t)Ny * 5u * 4u); memcpy([c->bsy_d4 contents], sy_d4, (size_t)Ny * 5u * 4u);
-
-    c->bnu = mk_buf((size_t)c->NF * 4u); memcpy([c->bnu contents], nu, (size_t)c->NF * 4u);
-    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
-    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
-
-    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
-    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
-    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
-    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
-
-    c->beta = mk_buf((size_t)c->NF * 4u); memset([c->beta contents], 0, (size_t)c->NF * 4u);
-    c->bphiS = mk_buf((size_t)c->NF * 4u); memset([c->bphiS contents], 0, (size_t)c->NF * 4u);
-    c->bwp = mk_buf((size_t)c->NF * 20u); memset([c->bwp contents], 0, (size_t)c->NF * 20u);
-
-    c->bcut = mk_buf((size_t)c->N * 80u);
-    c->bop  = mk_buf((size_t)c->N * 40u);
-    c->bmg0 = mk_buf((size_t)c->N * 36u);
-    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
-    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
-    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
-    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
-    c->brhs = mk_buf((size_t)c->N * 4u);
-    c->bsol_tmp = mk_buf((size_t)c->N * 4u);
-    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
-    c->bpsi0 = mk_buf((size_t)c->N * 4u); memset([c->bpsi0 contents], 0, (size_t)c->N * 4u);
+    HW_ALLOC_COMMON_GRID_BUFS(c, x, y, sig, sx_idx, sx_d1, sx_d4, sy_idx, sy_d1, sy_d4, nu, pool, slots, coarse);
+    c->bpsi0 = mk_buf_zero((size_t)c->N * 4u);
     for (int j = 0; j < 6; j++) {
-        c->bpsi[j] = mk_buf((size_t)c->N * 4u);
-        memset([c->bpsi[j] contents], 0, (size_t)c->N * 4u);
+        c->bpsi[j] = mk_buf_zero((size_t)c->N * 4u);
     }
-    c->bfs_out = mk_buf((size_t)c->NF * 12u);
 
     c->eta0 = (float*)calloc((size_t)c->NF, 4u);
     c->phiS0 = (float*)calloc((size_t)c->NF, 4u);
@@ -504,18 +392,9 @@ void hw_csim_destroy(void* ptr) {
     HwCoupledCtx* c = (HwCoupledCtx*)ptr;
     free(c->eta0); free(c->phiS0);
     for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
-    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
-    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
-    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
-    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
-    c->bnu = nil; c->betaT = nil; c->bphiT = nil;
-    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
-    c->beta = nil; c->bphiS = nil; c->bwp = nil;
-    c->bcut = nil; c->bop = nil; c->bmg0 = nil;
-    c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
-    c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bpsi0 = nil;
+    HW_FREE_COMMON_GRID_BUFS(c);
+    c->bpsi0 = nil;
     for (int j = 0; j < 6; j++) c->bpsi[j] = nil;
-    c->bfs_out = nil;
     free(c);
 }
 
@@ -640,29 +519,7 @@ static int eval_coupled_stage(
 
     // 1. Waterplane classify + extend + harmonic fill (2 passes if hull present for waterline eta settling)
     double t0 = CACurrentMediaTime();
-    if (c->has_hull) {
-        int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
-        double sc_wp[37];
-        sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
-        memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
-        void* b_wp[8] = {
-            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
-            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
-        };
-        for (int pass = 0; pass < 2; pass++) {
-            if ((rc = k_wp_run(dp, qp, d_wp, b_wp, sc_wp, NULL))) return 1000 + rc;
-            extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
-        }
-    } else {
-        uint8_t* wpp = (uint8_t*)[c->bwp contents];
-        const float* ef = (const float*)[c->beta contents];
-        const float* pf = (const float*)[c->bphiS contents];
-        for (int32_t i = 0; i < c->NF; i++) {
-            float* fp = (float*)(wpp + (size_t)i * 20u);
-            int32_t* ip = (int32_t*)(wpp + (size_t)i * 20u + 8u);
-            fp[0] = ef[i]; fp[1] = pf[i]; *ip = 0; fp[3] = 0.0f; fp[4] = 0.0f;
-        }
-    }
+    HW_RUN_WP_FILL(c, dp, qp, 2, rc);
     if (save_filled_y0) {
         // Matches HullWave `body_problem.jl`: Stage 1 fills `y.eta` and `y.phiS` in place on TOP_E/TOP_W
         // before RK4 stages 2..4 and final combination read from `y`.
@@ -671,35 +528,11 @@ static int eval_coupled_stage(
     }
 
     // 2. Cut-cell assemble (ONCE per stage!)
-    int32_t d_asm[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
-    double sc_asm[39];
-    sc_asm[0] = c->h; sc_asm[1] = (double)c->Nx; sc_asm[2] = (double)c->Ny; sc_asm[3] = (double)c->Nz;
-    memcpy(sc_asm + 4, c->brick_meta, 35 * sizeof(double));
-    void* b_asm[9] = {
-        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->beta,
-        (__bridge void*)c->bgrid_shape, (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
-        (__bridge void*)c->bcut
-    };
-    if ((rc = k_asm_run(dp, qp, d_asm, b_asm, sc_asm, NULL))) return 2000 + rc;
+    HW_RUN_ASM(c, dp, qp, rc);
     double t1 = CACurrentMediaTime();
 
     // 3. Unpack + 5-level MG coarsen (ONCE per stage!)
-    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
-    id<MTLBuffer> mg_in[4] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3 };
-    id<MTLBuffer> mg_out[4] = { c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
-    id<MTLBuffer> mg_cs[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
-    int32_t mg_nf[4] = { c->N, c->N1, c->N2, c->N3 };
-    int32_t mg_nc[4] = { c->N1, c->N2, c->N3, c->N4 };
-    int32_t mg_fd[4][3] = {
-        {c->Nx, c->Ny, c->Nz}, {c->d1[0], c->d1[1], c->d1[2]},
-        {c->d2[0], c->d2[1], c->d2[2]}, {c->d3[0], c->d3[1], c->d3[2]}
-    };
-    for (int lv = 0; lv < 4; lv++) {
-        int32_t d_mg[2] = { mg_nf[lv], mg_nc[lv] };
-        double sc_mg[3] = { (double)mg_fd[lv][0], (double)mg_fd[lv][1], (double)mg_fd[lv][2] };
-        void* b_mg[3] = { (__bridge void*)mg_in[lv], (__bridge void*)mg_cs[lv], (__bridge void*)mg_out[lv] };
-        if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv*10 + rc;
-    }
+    HW_RUN_MG_COARSEN(c, dp, qp, rc);
     double t2 = CACurrentMediaTime();
 
     // 4. Velocity potential `phi` RHS (with Airy fade-in) + warm-started PCG solve
@@ -1051,27 +884,13 @@ class MetalCoupledSim:
         self.Nx, self.Ny, self.Nz = len(x), len(y), len(sig)
         self.N = self.Nx * self.Ny * self.Nz
         self.NF = self.Nx * self.Ny
-        sx_i, sx_d1, sx_d4 = build_hstencil(x)
-        sy_i, sy_d1, sy_d4 = build_hstencil(y)
-        wsig = build_wsig(sig)
         if nu is None:
             nu = np.zeros((self.Nx, self.Ny), dtype=np.float32)
 
-        xf = np.ascontiguousarray(x, dtype=np.float32)
-        yf = np.ascontiguousarray(y, dtype=np.float32)
-        sf = np.ascontiguousarray(sig, dtype=np.float32)
-        sx_i32 = np.ascontiguousarray(sx_i, dtype=np.int32)
-        sx_1f = np.ascontiguousarray(sx_d1, dtype=np.float32)
-        sx_4f = np.ascontiguousarray(sx_d4, dtype=np.float32)
-        sy_i32 = np.ascontiguousarray(sy_i, dtype=np.int32)
-        sy_1f = np.ascontiguousarray(sy_d1, dtype=np.float32)
-        sy_4f = np.ascontiguousarray(sy_d4, dtype=np.float32)
-        wsig64 = np.ascontiguousarray(wsig, dtype=np.float64)
-        nuf = np.ascontiguousarray(nu.ravel(), dtype=np.float32)
-        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
-        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
-        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
-        meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
+        _keep, common_args = pack_hw_grid_and_brick(
+            x, y, sig, brick, xG0, nu,
+            build_hstencil=build_hstencil, build_wsig=build_wsig, pack_brick_meta=pack_brick_meta,
+        )
         Ib64 = np.ascontiguousarray(Ib, dtype=np.float64).ravel()
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
         mode32 = np.ascontiguousarray(dof_mode, dtype=np.int32)
@@ -1079,22 +898,7 @@ class MetalCoupledSim:
         q0_64 = np.ascontiguousarray(q0, dtype=np.float64)
 
         self.ptr = lib.hw_csim_create(
-            self.Nx, self.Ny, self.Nz,
-            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sx_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sx_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            sy_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            sy_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            wsig64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            *common_args,
             float(h), float(grav), float(rho), float(upwind), float(rtol),
             int(max_it), int(use_cross), int(1 if has_hull else 0),
             float(mass),
