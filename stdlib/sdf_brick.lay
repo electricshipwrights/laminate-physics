@@ -390,50 +390,6 @@ grad sampleBrickPhi[T: Float, B, N] {
   }
 }
 
-// Differentiable sampler for a brick stored at `atlasOffset` inside a packed multi-brick `atlas: Buf[T, B]`.
-// Multiple calls in one `@grad` kernel accumulate their `dAtlas` cotangents cleanly in `O(27 * N)` via `scatterAdd`.
-@grad
-def sampleAtlasBrickPhi[T: Float, B, N](
-  atlas:       Buf[T, B],
-  atlasOffset: I32,
-  pts:         Buf[Vec3[T], N],
-  dims:        (I32, I32, I32),
-  symAxis:     I32,
-  geom:        SdfBrickGeom[T],
-  pose:        SdfPose[T],
-): Buf[T, N] = {
-  evalBrickPhiAtOffsetView(atlas, atlasOffset, pts.view, dims, symAxis, geom, pose).toBuf
-}
-
-grad sampleAtlasBrickPhi[T: Float, B, N] {
-  opaque type Tape = (Buf[T, B], I32, Buf[Vec3[T], N], (I32, I32, I32), I32, SdfBrickGeom[T], SdfPose[T])
-  case class Grad(
-    atlas: Buf[T, B],
-    pts:   Buf[Vec3[T], N],
-    geom:  SdfBrickGeom[T],
-    pose:  SdfPose[T],
-  )
-
-  def fwd(
-    atlas:       Buf[T, B],
-    atlasOffset: I32,
-    pts:         Buf[Vec3[T], N],
-    dims:        (I32, I32, I32),
-    symAxis:     I32,
-    geom:        SdfBrickGeom[T],
-    pose:        SdfPose[T],
-  ): (Buf[T, N], Tape) = {
-    val out = evalBrickPhiAtOffsetView(atlas, atlasOffset, pts.view, dims, symAxis, geom, pose).toBuf
-    (out, (atlas, atlasOffset, pts, dims, symAxis, geom, pose))
-  }
-
-  def bwd(tape: Tape, dOut: Buf[T, N]): Grad = {
-    val (atlas, atlasOffset, pts, dims, symAxis, geom, pose) = tape
-    val (dAtlas, dPts, dGeom, dPose) = bwdBrickAtOffset(atlas, atlasOffset, pts, dims, symAxis, geom, pose, dOut)
-    Grad(atlas = dAtlas, pts = dPts, geom = dGeom, pose = dPose)
-  }
-}
-
 // Fused single-dispatch differentiable sampler for two bricks stored in one shared `atlas: Buf[T, B]`,
 // materializing both `(phiA, phiB)` buffers in 1 GPU dispatch via `View.toBufs(...)` (`0` sibling-stage overhead)
 // and accumulating `(dAtlas, dPts, dGeomA, dPoseA, dGeomB, dPoseB)` in one fused `bwd` pass.

@@ -54,12 +54,6 @@ def katoRollRadius(beam, draft, cb, og) = {
   ((0.887 + 0.145 * cb) * (1.7 * draft + cb * beam) - 2.0 * og) / Pi
 }
 
-// Kawahara (2009) Eq. (23) approximate bare-hull wetted surface area `S_f` [m^2]
-// (prefer exact measured/baked wetted area whenever known).
-def katoWettedAreaApprox(lpp, draft, cb, beam) = {
-  lpp * (1.75 * draft + cb * beam)
-}
-
 // Kato laminar zero-speed skin-friction linear roll-damping coefficient `B_F` [N*m*s/rad].
 // Because `c_f ~ (phi_a)^(-1)` in laminar Kato form (Kawahara Eqs. 20-21), roll amplitude
 // cancels identically: `M_F(p) = -B_F * p`.
