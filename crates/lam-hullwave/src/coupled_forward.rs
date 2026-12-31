@@ -2709,14 +2709,15 @@ impl<'a> CoupledWorkspace<'a> {
                 ys.q[i] += w * kb[st - 1].q[i];
             }
             quat_normalize(&mut ys.q);
+            let dt_s = t_off[st - 1];
             let (ke, kp, kbi) = self.eval_stage(
                 &ys,
-                t0 + t_off[st - 1],
-                u_spd,
+                t0 + dt_s,
+                u_spd + u_dot * dt_s,
                 u_dot,
-                s_frame + u_spd * t_off[st - 1],
+                s_frame + u_spd * dt_s + 0.5 * u_dot * dt_s * dt_s,
                 false,
-                t_off[st - 1],
+                dt_s,
             )?;
             k_eta[st] = ke;
             k_phi[st] = kp;

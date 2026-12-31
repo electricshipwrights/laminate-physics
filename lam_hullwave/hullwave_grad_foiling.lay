@@ -23,6 +23,7 @@ package hydro.hullwave_grad_foiling
 import stdlib.core.*
 import stdlib.vec.*
 import stdlib.sdf_brick.*
+import lam_hullwave.hullwave_common.*
 import lam_hullwave.hullwave_grad_ops.*
 
 // Dimensionless reference panel coordinates for a structured `NC x NS = NB` lifting surface
@@ -53,15 +54,6 @@ case class HwgFoilWorldPanel[T: Float](
 // ============================================================================
 // 1. C^infinity Parametric Foil Transform & Branch-Free Vortex-Ring Operators
 // ============================================================================
-
-def hwgBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = {
-  val rT = quat.toRotTranspose
-  Mat3(
-    Vec3(rT.r0.x, rT.r1.x, rT.r2.x),
-    Vec3(rT.r0.y, rT.r1.y, rT.r2.y),
-    Vec3(rT.r0.z, rT.r1.z, rT.r2.z),
-  )
-}
 
 def hwgFoilBodyPoint(
   foilPos:    Vec3[F64],
@@ -96,7 +88,7 @@ def hwgBuildFoilWorldPanels[NB](
   wakeLen:     F64,
   poseAtt:     SdfPose[F64],
 ): Buf[HwgFoilWorldPanel[F64], NB] = {
-  val rot = hwgBodyToWorldRot(poseAtt.quat)
+  val rot = hwBodyToWorldRot(poseAtt.quat)
   val camber = foilSection.re
   val cMean = (0.5 * (foilGeom.x + foilGeom.y)).max(1.0e-3)
   val coreRad = 0.02 * cMean

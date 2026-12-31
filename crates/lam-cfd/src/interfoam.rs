@@ -1006,22 +1006,16 @@ impl InterfoamSolver {
         }
 
         for step in 1..=cfg.steps {
-            grid = self
-                .kernels
-                .if2_sdf_stretched_mom_les_predict(&grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?;
-            grid = self
-                .kernels
-                .if3_sdf_stretched_prgh_rhs_init(&grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?;
-            grid = self
-                .kernels
-                .if4_sdf_stretched_prgh_mg(&grid, dims_raw, if_cfg, &mg.s1, &mg.s2, &mg.s3, &mg.s4)
-                .map_err(|e| e.to_string())?;
-            grid = self
-                .kernels
-                .if5_sdf_stretched_plic_vof_vel_step(&grid, dims_raw, if_cfg)
-                .map_err(|e| e.to_string())?;
+            self.step_stretched_sdf(
+                &mut grid,
+                None,
+                dims_raw,
+                if_cfg,
+                &mg,
+                InterfoamTurbulence::Les,
+                InterfoamPressureSolver::Mg5,
+                InterfoamVofScheme::MycPlic,
+            )?;
 
             if step % stride == 0 || step == cfg.steps {
                 f_last = self.read_stretched_forces(&grid, dims_raw, if_cfg)?;
@@ -1318,7 +1312,7 @@ impl InterfoamSolver {
         for step in 1..=cfg.steps {
             self.step_stretched_sdf(
                 &mut grid,
-                &mut kw,
+                Some(&mut kw),
                 dims_raw,
                 if_cfg,
                 &mg,
@@ -1544,7 +1538,7 @@ impl InterfoamSolver {
                 for _ in 0..n_steps_used {
                     self.step_stretched_sdf(
                         &mut grid,
-                        &mut kw,
+                        Some(&mut kw),
                         dims_raw,
                         if_cfg,
                         &mg,
@@ -1705,7 +1699,7 @@ impl InterfoamSolver {
     fn step_stretched_sdf(
         &self,
         grid: &mut Buffer<IfSdfSCell>,
-        kw: &mut Buffer<ifg::Complex>,
+        kw: Option<&mut Buffer<ifg::Complex>>,
         dims_raw: IfDims,
         if_cfg: IfCfg,
         mg: &MgScratch,
@@ -1715,12 +1709,13 @@ impl InterfoamSolver {
     ) -> Result<(), String> {
         match turbulence {
             InterfoamTurbulence::Sst => {
+                let kw_buf = kw.ok_or_else(|| "SST turbulence requires a k-omega buffer".to_string())?;
                 let (g_next, kw_next) = self
                     .kernels
-                    .if2_sdf_stretched_mom_sst_predict(grid, kw, dims_raw, if_cfg)
+                    .if2_sdf_stretched_mom_sst_predict(grid, kw_buf, dims_raw, if_cfg)
                     .map_err(|e| e.to_string())?;
                 *grid = g_next;
-                *kw = kw_next;
+                *kw_buf = kw_next;
             }
             InterfoamTurbulence::Les => {
                 *grid = self

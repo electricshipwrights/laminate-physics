@@ -15,8 +15,9 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use lam_cfd::les::{D3Q19Populations, LesSgsModel, LesSolver, pack_les_ctx};
-use lam_cfd::les_gen as lg;
+use lam_cfd::les::{
+    D3Q19Populations, LesSgsModel, LesSolver, LesStateCell, make_les_state_cell, pack_les_ctx,
+};
 use lam_rt::{Backend, Buffer, Runtime};
 use serde_json::{Map, Value, json};
 
@@ -184,21 +185,15 @@ fn naca_cambered_sdf(
     }
 }
 
-fn make_cell(ux: f64, uy: f64, uz: f64) -> lg::Tuple2 {
-    lg::Tuple2 {
-        _1: D3Q19Populations::equilibrium(1.0, [ux, uy, uz]).to_raw(),
-        _2: lg::Tuple2_4 {
-            _1: lg::Vec3 {
-                x: ux as f32,
-                y: uy as f32,
-                z: uz as f32,
-            },
-            _2: 0.0,
-        },
-    }
+fn make_cell(ux: f64, uy: f64, uz: f64) -> LesStateCell {
+    make_les_state_cell(
+        &D3Q19Populations::equilibrium(1.0, [ux, uy, uz]),
+        [ux as f32, uy as f32, uz as f32],
+        0.0,
+    )
 }
 
-fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
+fn max_state_diff(a: &[LesStateCell], b: &[LesStateCell]) -> f64 {
     let mut d = 0.0_f64;
     for (ca, cb) in a.iter().zip(b.iter()) {
         let fa = D3Q19Populations::from_raw(ca._1).f;
@@ -231,7 +226,7 @@ fn wrap_idx(
 }
 
 fn momentum_exchange_forces(
-    cells: &[lg::Tuple2],
+    cells: &[LesStateCell],
     dims: [usize; 3],
     body_id: &[i8],
     target_body: i8,
@@ -265,7 +260,7 @@ fn momentum_exchange_forces(
 }
 
 fn decode_and_accumulate(
-    cells: &[lg::Tuple2],
+    cells: &[LesStateCell],
     ux_acc: &mut [f64],
     uy_acc: &mut [f64],
     uz_acc: &mut [f64],
@@ -784,7 +779,7 @@ fn build_wake_domain(
     include_stab: bool,
     alpha_main_deg: f64,
     alpha_stab_deg: f64,
-) -> (Vec<lg::Tuple2>, Vec<i32>, Vec<i8>) {
+) -> (Vec<LesStateCell>, Vec<i32>, Vec<i8>) {
     let [nx, ny, nz] = dims;
     let n_cells = nx * ny * nz;
     let mut cells = Vec::with_capacity(n_cells);
@@ -850,7 +845,7 @@ fn run_time_averaged_wake(
     spinup: usize,
     avg_samples: usize,
     avg_interval: usize,
-    init_cells: &[lg::Tuple2],
+    init_cells: &[LesStateCell],
     bc: &[i32],
     body_id: &[i8],
     tracked_bodies: &[i8],
@@ -866,7 +861,7 @@ fn run_time_averaged_wake(
     let mut state = rt
         .buffer_from_slice(init_cells)
         .map_err(|e| e.to_string())?;
-    let mut scratch: Buffer<lg::Tuple2> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+    let mut scratch: Buffer<LesStateCell> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     solver.step_vox_n(&mut state, &mut scratch, &bc_b, ctx, spinup)?;
     let mut step_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1061,7 +1056,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         }
     }
     let bc_a_b = rt.buffer_from_slice(&bc_a).map_err(|e| e.to_string())?;
-    let mut scratch_a: Buffer<lg::Tuple2> = rt.alloc_zeroed(n_a).map_err(|e| e.to_string())?;
+    let mut scratch_a: Buffer<LesStateCell> = rt.alloc_zeroed(n_a).map_err(|e| e.to_string())?;
     let mut speed_map = Map::new();
     for (name, sgs) in [
         ("vreman_les", LesSgsModel::Mixed { c_vreman: 0.07225, c_wale: 0.0 }),
@@ -1072,7 +1067,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             let rtc = sc.runtime();
             let bc_c = rtc.buffer_from_slice(&bc_a).map_err(|e| e.to_string())?;
             let mut st_c = rtc.buffer_from_slice(&cells_a).map_err(|e| e.to_string())?;
-            let mut scr_c: Buffer<lg::Tuple2> = rtc.alloc_zeroed(n_a).map_err(|e| e.to_string())?;
+            let mut scr_c: Buffer<LesStateCell> = rtc.alloc_zeroed(n_a).map_err(|e| e.to_string())?;
             let tc0 = Instant::now();
             sc.step_vox_n(&mut st_c, &mut scr_c, &bc_c, ctx_a, 25)?;
             let c_ms = tc0.elapsed().as_secs_f64() * 1000.0;

@@ -108,8 +108,8 @@ See the [V&V Framework](validation.html) page for Verification ($E_3, E_4$), 4-t
 | **Potential Flow — Propeller & Self-Propulsion** (`lamx prop`, `self-prop`) | ◐ | ✓ | **Blind EFD 6/6** (Mean V 0.996): Tokyo 2015 JBC Case 1.5a (`n_SP +0.47%`, `K_T +0.37%`) & PPTC VP1304 (`K_T -0.3%`, `10 K_Q +3.1%`); `@grad` FD (`≤ 3.0e-7`); blade opt (`+3.14..+3.51 pts η_O`, `-4.5% P_D`) |
 | **Strip Theory & Roll Co-Design** (`lamx seakeeping rao\|irregular\|strip-opt\|roll-opt`) | ◐ | ✓ | **Blind EFD 7/30** (Mean V 0.738): Journée Wigley IV (`5/6` heave) & ITTC S-175 (`0.04%` vol vs Capytaine); exact long-wave/dispersion limits & `@grad` FD (`3.35e-10` roll opt) |
 | **Single-Phase LES** (`lamx les`) | · | ✓ | **Code/Sol Verif:** 256³ spectral DNS 3D Taylor–Green Vortex (`Re = 1600`, `0.0011–0.0017` KE RMSE, 3-grid GCI `p̃ = 2.14`) & tandem-foil downwash; no foil EFD yet |
-| **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | **EFD 92/179** (Blind 31/51, Cal 61/128, Mean V 0.772): MARIN dam break, MYC-PLIC Stokes (`3.15%` loss), SUBOFF (`9/9`), SWATH (`16/16`), 12 transoms (`42/48`), AMC NACA 0009 (`8/9` on `s128`), KCS wake (`L5`) |
-| **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ◐ | ≈ | **EFD 35/68** (Blind 18/41, Cal 17/27, Mean V 0.761): Journée Wigley IV (`10/11`), Fridsma A (`7/9`), DTMB 5415 roll decay (`-0.1%`) & drift, Stage-2 Hybrid & HullWave→VOF warm-start (`2.45×` spin-up); 60 s JONSWAP `H_s` (`99.6%`) |
+| **Two-Phase VOF — Fixed-Body & Foils** (`lamx interfoam`) | ✓ | ✓ | **EFD 91/170** (Blind 31/51, Cal 60/119, Mean V 0.772): MARIN dam break, MYC-PLIC Stokes (`3.15%` loss), SUBOFF (`9/9`), SWATH (`16/16`), 12 transoms (`42/48`), AMC NACA 0009 (`8/9` on `s128`), KCS wake (`L5`) |
+| **Two-Phase VOF — 6-DOF Wave Basin** (`lamx seakeeping tank\|multifidelity`) | ◐ | ≈ | **EFD 23/51** (Blind 18/41, Cal 5/10, Mean V 0.772): Journée Wigley IV (`10/11`), Fridsma A (`7/9`), DTMB 5415 roll decay (`-0.1%`) & drift, Stage-2 Hybrid & HullWave→VOF warm-start (`2.45×` spin-up); 60 s JONSWAP `H_s` (`99.6%`) |
 
 ---
 

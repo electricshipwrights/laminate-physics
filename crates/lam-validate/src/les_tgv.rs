@@ -8,8 +8,9 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use lam_cfd::les::{D3Q19Populations, LesSgsModel, LesSolver, pack_les_ctx};
-use lam_cfd::les_gen as lg;
+use lam_cfd::les::{
+    D3Q19Populations, LesSgsModel, LesSolver, LesStateCell, make_les_state_cell, pack_les_ctx,
+};
 use lam_rt::{Backend, Buffer, Runtime};
 use serde_json::{Map, Value, json};
 
@@ -20,7 +21,7 @@ const U0_LBM: f64 = 0.08; // Ma = 0.08 * sqrt(3) = 0.1386
 
 /// Constructs exact Chapman-Enskog consistent D3Q19 initial populations
 /// `f_i(0) = f_i^eq + (1 - omega_0) * f_i^(1)` for the 3D Taylor-Green Vortex on `[0, 2*pi)^3`.
-fn build_tgv_initial_cells(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
+fn build_tgv_initial_cells(n: usize) -> (Vec<LesStateCell>, f64, f64) {
     let l_ref = (n as f64) / (2.0 * PI);
     let nu0 = (U0_LBM * l_ref) / RE_TGV;
     let omega0 = 1.0 / (0.5 + 3.0 * nu0);
@@ -97,17 +98,11 @@ fn build_tgv_initial_cells(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
                         xz_pm, xz_mp, yz_pp, yz_mm, yz_pm, yz_mp,
                     ],
                 };
-                cells.push(lg::Tuple2 {
-                    _1: pop.to_raw(),
-                    _2: lg::Tuple2_4 {
-                        _1: lg::Vec3 {
-                            x: ux as f32,
-                            y: uy as f32,
-                            z: uz as f32,
-                        },
-                        _2: 0.0,
-                    },
-                });
+                cells.push(make_les_state_cell(
+                    &pop,
+                    [ux as f32, uy as f32, uz as f32],
+                    0.0,
+                ));
             }
         }
     }
@@ -123,7 +118,7 @@ struct SnapshotStats {
     all_finite: bool,
 }
 
-fn analyze_snapshot(cells: &[lg::Tuple2], n: usize, nu0: f64, l_ref: f64) -> SnapshotStats {
+fn analyze_snapshot(cells: &[LesStateCell], n: usize, nu0: f64, l_ref: f64) -> SnapshotStats {
     let n3 = n * n * n;
     let mut ux = vec![0.0_f64; n3];
     let mut uy = vec![0.0_f64; n3];
@@ -226,7 +221,7 @@ fn interp_dns(dns_series: &[Value], t_val: f64, key: &str) -> Result<f64, String
     Ok(prev_v)
 }
 
-fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
+fn max_state_diff(a: &[LesStateCell], b: &[LesStateCell]) -> f64 {
     let mut d = 0.0_f64;
     for (ca, cb) in a.iter().zip(b.iter()) {
         let fa = D3Q19Populations::from_raw(ca._1).f;
@@ -247,7 +242,7 @@ fn run_model_tgv(
     solver: &LesSolver,
     cpu_solver: Option<&LesSolver>,
     n: usize,
-    init_cells: &[lg::Tuple2],
+    init_cells: &[LesStateCell],
     nu0: f64,
     l_ref: f64,
     dns_series: &[Value],
@@ -267,7 +262,7 @@ fn run_model_tgv(
 
     let ctx = pack_les_ctx([n, n, n], nu0, 0.98, sgs, [0.0, 0.0, 0.0], 0.0);
     let bc_fluid: Buffer<i32> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
-    let mut scratch: Buffer<lg::Tuple2> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+    let mut scratch: Buffer<LesStateCell> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
 
     // Optional C99 vs Metal parity check
     let mut parity_max_diff = None;
@@ -280,7 +275,7 @@ fn run_model_tgv(
         let mut st_c = rt_c
             .buffer_from_slice(init_cells)
             .map_err(|e| e.to_string())?;
-        let mut scr_c: Buffer<lg::Tuple2> = rt_c.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
+        let mut scr_c: Buffer<LesStateCell> = rt_c.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let tc0 = Instant::now();
         sc.step_vox_n(&mut st_c, &mut scr_c, &bc_c, ctx, parity_steps)?;
         let c_vec = st_c.to_vec();

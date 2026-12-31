@@ -4,7 +4,7 @@ use lam_cfd::{
     HydrofoilPolarConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamSolver,
     InterfoamTurbulence, InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel,
     LesSolver, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig, TaylorGreenConfig,
-    interfoam::make_wall_bounded_stretched_axis, interfoam_gen as ifg, les_gen as lg,
+    interfoam::make_wall_bounded_stretched_axis, interfoam_gen as ifg,
 };
 use lam_rt::{Backend, Runtime};
 
@@ -110,17 +110,14 @@ fn les_guide_goldens_and_taylor_green_decay() {
     let geom_init = solver
         .bake_sdf_geom(&LesBodyKind::Brick(plate), &cfg, &sponge_mask)
         .unwrap();
-    let zero_st = rt.alloc_zeroed::<lg::Tuple2>(128).unwrap();
+    let zero_st = rt.alloc_zeroed::<lam_cfd::les::LesStateCell>(128).unwrap();
     let ctx_init =
         lam_cfd::les::pack_les_ctx([4, 4, 8], 0.05, 0.98, LesSgsModel::None, [0.05, 0.0, 0.0], 1.0);
     let st0 = solver
         .kernels()
         .les4_sdf_d3q19_les_step(&zero_st, &geom_init, ctx_init)
         .unwrap();
-    let dims_raw = lg::Tuple2_6 {
-        _1: 4,
-        _2: lg::Tuple2_7 { _1: 4, _2: 8 },
-    };
+    let dims_raw = lam_cfd::les::pack_dims([4, 4, 8]);
     let d0 = solver.read_sdf_diag(&st0, &geom_run, dims_raw, 0.05).unwrap();
     assert!((d0.flow.mass - 96.0).abs() < 1.0e-4, "mass={}", d0.flow.mass);
     assert!(
@@ -781,7 +778,7 @@ fn les_ping_pong_step_parity() {
     let ctx_step =
         lam_cfd::les::pack_les_ctx([4, 4, 8], 0.05, 0.98, LesSgsModel::Vreman, [0.0, 0.0, 0.0], 0.0);
 
-    let assert_cells_bit_eq = |lhs: &[lg::Tuple2], rhs: &[lg::Tuple2]| {
+    let assert_cells_bit_eq = |lhs: &[lam_cfd::les::LesStateCell], rhs: &[lam_cfd::les::LesStateCell]| {
         assert_eq!(lhs.len(), rhs.len());
         for (a, b) in lhs.iter().zip(rhs.iter()) {
             let fa = lam_cfd::les::D3Q19Populations::from_raw(a._1).f;
@@ -797,13 +794,13 @@ fn les_ping_pong_step_parity() {
     };
 
     // 1. Voxel step_vox_n vs generated les4_d3q19_les_step (steps = 0, 2, 3)
-    let zero = rt.alloc_zeroed::<lg::Tuple2>(n).unwrap();
+    let zero = rt.alloc_zeroed::<lam_cfd::les::LesStateCell>(n).unwrap();
     let init_vox = solver
         .kernels()
         .les4_d3q19_les_step(&zero, &sponge_mask, ctx_init)
         .unwrap();
     let init_vox_v = init_vox.to_vec();
-    let mut scratch = rt.alloc_zeroed::<lg::Tuple2>(n).unwrap();
+    let mut scratch = rt.alloc_zeroed::<lam_cfd::les::LesStateCell>(n).unwrap();
 
     for steps in [0usize, 2, 3] {
         let mut ref_vox = rt.buffer_from_slice(&init_vox_v).unwrap();
@@ -843,7 +840,7 @@ fn les_ping_pong_step_parity() {
 
     // 3. Input validation errors (even when steps == 0)
     let mut pp_ok = rt.buffer_from_slice(&init_vox_v).unwrap();
-    let mut short_scr = rt.alloc_zeroed::<lg::Tuple2>(n - 1).unwrap();
+    let mut short_scr = rt.alloc_zeroed::<lam_cfd::les::LesStateCell>(n - 1).unwrap();
     assert!(solver.step_vox_n(&mut pp_ok, &mut short_scr, &bc_fluid, ctx_step, 0).is_err());
     assert!(solver.step_sdf_n(&mut pp_ok, &mut short_scr, &geom_run, ctx_step, 0).is_err());
     let bad_ctx =

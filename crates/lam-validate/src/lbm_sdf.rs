@@ -19,9 +19,9 @@ use std::time::Instant;
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact};
 use lam_cfd::foil_sdf::{H105SectionSpec, SdfFoil3DSpec, SdfPoseSpec};
 use lam_cfd::les::{
-    D3Q19Populations, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, pack_les_ctx,
+    D3Q19Populations, LesBodyKind, LesSdfGeom, LesSdfWakeConfig, LesSgsModel, LesSolver,
+    LesStateCell, make_les_state_cell, pack_dims, pack_les_ctx,
 };
-use lam_cfd::les_gen as lg;
 use lam_rt::{Backend, Runtime};
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use serde_json::{Map, Value, json};
@@ -70,16 +70,6 @@ const D3Q19_LINKS: [(usize, usize, (isize, isize, isize)); 18] = [
     (18, 17, (0, -1, 1)),
 ];
 
-fn pack_dims(dims: [usize; 3]) -> lg::Tuple2_6 {
-    lg::Tuple2_6 {
-        _1: dims[0] as i32,
-        _2: lg::Tuple2_7 {
-            _1: dims[1] as i32,
-            _2: dims[2] as i32,
-        },
-    }
-}
-
 fn wrap_idx(
     ix: usize,
     iy: usize,
@@ -100,7 +90,7 @@ fn build_sdf_geom_from_phi(
     phi_lat: &[f64],
     sponge_mask: &[i32],
     dims: [usize; 3],
-) -> Vec<lg::Tuple2_12> {
+) -> Vec<LesSdfGeom> {
     let [nx, ny, nz] = dims;
     let mut out = Vec::with_capacity(nx * ny * nz);
     for ix in 0..nx {
@@ -122,7 +112,7 @@ fn build_sdf_geom_from_phi(
                         (false, false) => 0,
                     }
                 };
-                out.push(lg::Tuple2_12 {
+                out.push(LesSdfGeom {
                     _1: bc,
                     _2: pc as f32,
                 });
@@ -132,34 +122,19 @@ fn build_sdf_geom_from_phi(
     out
 }
 
-fn pack_les_state(is_solid: &[bool], u_inf: f64) -> Vec<lg::Tuple2> {
-    let eq_solid = D3Q19Populations::equilibrium(1.0, [0.0, 0.0, 0.0]).to_raw();
-    let eq_fluid = D3Q19Populations::equilibrium(1.0, [u_inf, 0.0, 0.0]).to_raw();
+fn pack_les_state(is_solid: &[bool], u_inf: f64) -> Vec<LesStateCell> {
+    let eq_solid = D3Q19Populations::equilibrium(1.0, [0.0, 0.0, 0.0]);
+    let eq_fluid = D3Q19Populations::equilibrium(1.0, [u_inf, 0.0, 0.0]);
+    let cell_solid = make_les_state_cell(&eq_solid, [0.0, 0.0, 0.0], 0.0);
+    let cell_fluid = make_les_state_cell(&eq_fluid, [u_inf as f32, 0.0, 0.0], 0.0);
     is_solid
         .iter()
-        .map(|&sol| {
-            let (raw, ux) = if sol {
-                (eq_solid, 0.0f32)
-            } else {
-                (eq_fluid, u_inf as f32)
-            };
-            lg::Tuple2 {
-                _1: raw,
-                _2: lg::Tuple2_4 {
-                    _1: lg::Vec3 {
-                        x: ux,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    _2: 0.0,
-                },
-            }
-        })
+        .map(|&sol| if sol { cell_solid } else { cell_fluid })
         .collect()
 }
 
 fn staircase_ladd_force(
-    cells: &[lg::Tuple2],
+    cells: &[LesStateCell],
     dims: [usize; 3],
     is_solid: &[bool],
 ) -> [f64; 3] {
@@ -191,7 +166,7 @@ fn staircase_ladd_force(
     [fx, fy, fz]
 }
 
-fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
+fn max_state_diff(a: &[LesStateCell], b: &[LesStateCell]) -> f64 {
     let mut d = 0.0_f64;
     for (ca, cb) in a.iter().zip(b.iter()) {
         let fa = D3Q19Populations::from_raw(ca._1).f;
@@ -207,7 +182,7 @@ fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
     d
 }
 
-fn max_fluid_drho(prev: &[lg::Tuple2], next: &[lg::Tuple2], is_solid: &[bool]) -> f64 {
+fn max_fluid_drho(prev: &[LesStateCell], next: &[LesStateCell], is_solid: &[bool]) -> f64 {
     let mut m = 0.0_f64;
     for ((p, q), &sol) in prev.iter().zip(next.iter()).zip(is_solid.iter()) {
         if sol {
@@ -340,7 +315,7 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
     let mut st_sdf = rt
         .buffer_from_slice(&pack_les_state(&is_sol, u_sp))
         .map_err(|e| e.to_string())?;
-    let mut scr_sdf = rt.alloc_zeroed::<lg::Tuple2>(n_cells).map_err(|e| e.to_string())?;
+    let mut scr_sdf = rt.alloc_zeroed::<LesStateCell>(n_cells).map_err(|e| e.to_string())?;
     solver.step_sdf_n(&mut st_sdf, &mut scr_sdf, &geom_b, ctx_sph, 20)?;
     let d_run = solver.read_sdf_diag(&st_sdf, &geom_b, dims_raw, nu_sp)?;
     let sph_ok = rest_f.is_finite()
@@ -402,7 +377,7 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         let sc = LesSolver::new(&rtc)?;
         let gf_c = rtc.buffer_from_slice(&geom_f_host).map_err(|e| e.to_string())?;
         let mut st_c = rtc.buffer_from_slice(&st0_f).map_err(|e| e.to_string())?;
-        let mut scr_c = rtc.alloc_zeroed::<lg::Tuple2>(n_cells).map_err(|e| e.to_string())?;
+        let mut scr_c = rtc.alloc_zeroed::<LesStateCell>(n_cells).map_err(|e| e.to_string())?;
         sc.step_sdf_n(&mut st_c, &mut scr_c, &gf_c, ctx_f, 10)?;
         par_f = Some(max_state_diff(&st_c.to_vec(), &st_f.to_vec()));
     }
@@ -504,7 +479,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         }
     }
     let dims_s_raw = pack_dims(dims_s);
-    let mut scr_s = rt.alloc_zeroed::<lg::Tuple2>(n_s).map_err(|e| e.to_string())?;
+    let mut scr_s = rt.alloc_zeroed::<LesStateCell>(n_s).map_err(|e| e.to_string())?;
     let mut sphere_json = Map::new();
     for r_sph in [4.15_f64, 4.50, 4.85] {
         let nu_sp = u_sp * (2.0 * r_sph) / 20.0;
@@ -632,7 +607,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let st0_f = pack_les_state(&is_sol_f, u_foil);
     let dims_f_raw = pack_dims(dims_f);
 
-    let mut scr_f = rt.alloc_zeroed::<lg::Tuple2>(n_f).map_err(|e| e.to_string())?;
+    let mut scr_f = rt.alloc_zeroed::<LesStateCell>(n_f).map_err(|e| e.to_string())?;
 
     // 25-step C99 vs Metal parity check when --bench-gpu
     let par_les = if opts.bench_gpu {
@@ -640,7 +615,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let sc = LesSolver::new(&rtc)?;
         let gf_c = rtc.buffer_from_slice(&geom_f_host).map_err(|e| e.to_string())?;
         let mut st_c = rtc.buffer_from_slice(&st0_f).map_err(|e| e.to_string())?;
-        let mut scr_c = rtc.alloc_zeroed::<lg::Tuple2>(n_f).map_err(|e| e.to_string())?;
+        let mut scr_c = rtc.alloc_zeroed::<LesStateCell>(n_f).map_err(|e| e.to_string())?;
         sc.step_sdf_n(&mut st_c, &mut scr_c, &gf_c, ctx_f, 25)?;
         let mut st_m = rt.buffer_from_slice(&st0_f).map_err(|e| e.to_string())?;
         solver.step_sdf_n(&mut st_m, &mut scr_f, &geom_f_b, ctx_f, 25)?;
@@ -778,7 +753,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let mut st_w = rt
         .buffer_from_slice(&pack_les_state(&is_sol_w, u_w))
         .map_err(|e| e.to_string())?;
-    let mut scr_w = rt.alloc_zeroed::<lg::Tuple2>(n_w).map_err(|e| e.to_string())?;
+    let mut scr_w = rt.alloc_zeroed::<LesStateCell>(n_w).map_err(|e| e.to_string())?;
     let t0_w = Instant::now();
     solver.step_sdf_n(&mut st_w, &mut scr_w, &geom_w_b, ctx_w, 1000)?;
     let mut w_step_ms = t0_w.elapsed().as_secs_f64() * 1000.0;
