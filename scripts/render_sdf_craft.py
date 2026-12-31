@@ -140,78 +140,38 @@ static inline float _lam_aces1(float v) {
 # Two-level format-v2 Metal runner
 # =============================================================================
 
-def compile_two_level_runner(force: bool = False) -> str:
-    os.makedirs(BUILD_DIR, mode=0o700, exist_ok=True)
-    lam_bin = find_lam_bin(ROOT)
-    digest = _runner_digest(lam_bin, "render_two_level_sdf")
-    runner_bin = os.path.join(BUILD_DIR, "render_two_level_runner")
-    if not _needs_rebuild(runner_bin, digest, force=force):
-        return runner_bin
-
-    out_dir = os.path.join(BUILD_DIR, "two_level")
+def _compile_lam_metal_entry(lam_bin: str, corpus: str, entry: str, out_dir: str):
+    """Compile a Laminate Metal entry and extract its ObjC body, PSO init snippet, and param type lookup."""
     os.makedirs(out_dir, exist_ok=True)
     subprocess.run(
-        [lam_bin, "compile", "-corpus", CORPUS, "-entry", "render_two_level_sdf", "-out", out_dir],
+        [lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", out_dir],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
     )
-
     bench_m = os.path.join(out_dir, "bench_metal.m")
     src = open(bench_m, "r", encoding="utf-8").read()
     main_idx = src.index("\nint main(")
     body = src[:main_idx]
     pso_names = re.findall(r'newFunctionWithName:@"([^"]+)"', src[main_idx:])
     metal_path = os.path.join(out_dir, "kernel.metal")
-
-    m_sig = re.search(r'static void lam_geom__sdf_raymarch__render_two_level_sdf_metal_run\(([^)]+)\)', body)
+    m_sig = re.search(rf"static void lam_geom__sdf_raymarch__{re.escape(entry)}_metal_run\(([^)]+)\)", body)
     sig_params = m_sig.group(1)
 
-    def _ptype(pname):
-        return re.search(rf'([A-Za-z0-9_]+)\s*\*?\s+{pname}\b', sig_params).group(1)
-
-    t_dims = _ptype("in_dims")
-    t_geom = _ptype("in_geom")
-    t_pose = _ptype("in_pose")
-    t_wcfg = _ptype("in_wcfg")
-    t_rcfg = _ptype("in_rcfg")
+    def _ptype(pname: str) -> str:
+        return re.search(rf"([A-Za-z0-9_]+)\s*\*?\s+{pname}\b", sig_params).group(1)
 
     pso_init = "\n".join(
         f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{nm}"] error:&err];'
         f' if (!psos[{i}]) {{ fprintf(stderr, "PSO {nm} failed\\n"); return {10 + i}; }}'
         for i, nm in enumerate(pso_names)
     )
+    return body, pso_names, metal_path, _ptype, pso_init
 
-    runner_m = os.path.join(BUILD_DIR, "render_two_level_runner.m")
-    runner_src = f"""
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-{body}
-{_aces_srgb_c_helper()}
 
-static id<MTLBuffer> _load_f32_buf(id<MTLDevice> dev, const char* path, int32_t count) {{
-    NSUInteger nBytes = (NSUInteger)(count > 0 ? count : 1) * 4u;
-    id<MTLBuffer> buf = [dev newBufferWithLength:nBytes options:MTLResourceStorageModeShared];
-    memset([buf contents], 0, nBytes);
-    if (count > 0 && path && strcmp(path, "-") != 0) {{
-        FILE* f = fopen(path, "rb");
-        if (!f || fread([buf contents], 4, (size_t)count, f) != (size_t)count) {{
-            fprintf(stderr, "failed reading %d f32 from %s\\n", count, path);
-            if (f) fclose(f);
-            return nil;
-        }}
-        fclose(f);
-    }}
-    return buf;
-}}
-
-// Args: <pool> <P> <slots> <S> <coarse> <C> <dPool|-> <DP> <dCoarse|-> <DC> <waveEta|-> <W> <brick_cfg.txt> <shots.txt>
-int main(int argc, char** argv) {{
-    @autoreleasepool {{
-        if (argc < 15) {{ fprintf(stderr, "usage: runner pool P slots S coarse C dPool DP dCoarse DC wave W cfg shots\\n"); return 2; }}
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+def _metal_init_c(metal_path: str, n_psos: int, pso_init: str) -> str:
+    return f"""        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal device\\n"); return 3; }}
         NSError* err = nil;
         NSString* mslSrc = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
@@ -220,9 +180,115 @@ int main(int argc, char** argv) {{
         if (@available(macOS 15.0, *)) {{ opts.mathMode = MTLMathModeSafe; opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise; }}
         id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];
         if (!lib) {{ fprintf(stderr, "MTL compile err: %s\\n", [[err localizedDescription] UTF8String]); return 5; }}
-        id<MTLComputePipelineState> psos[{len(pso_names)}];
+        id<MTLComputePipelineState> psos[{n_psos}];
 {pso_init}
-        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLCommandQueue> q = [dev newCommandQueue];"""
+
+
+def _load_f32_buf_c() -> str:
+    return """
+static id<MTLBuffer> _load_f32_buf(id<MTLDevice> dev, const char* path, int32_t count) {
+    NSUInteger nBytes = (NSUInteger)(count > 0 ? count : 1) * 4u;
+    id<MTLBuffer> buf = [dev newBufferWithLength:nBytes options:MTLResourceStorageModeShared];
+    memset([buf contents], 0, nBytes);
+    if (count > 0 && path && strcmp(path, "-") != 0) {
+        FILE* f = fopen(path, "rb");
+        if (!f || fread([buf contents], 4, (size_t)count, f) != (size_t)count) {
+            fprintf(stderr, "failed reading %d f32 from %s\\n", count, path);
+            if (f) fclose(f);
+            return nil;
+        }
+        fclose(f);
+    }
+    return buf;
+}
+"""
+
+
+def _ssaa_shot_exec_c(call_stmt: str) -> str:
+    return f"""            uint32_t flt = 0u;
+            double t0 = CACurrentMediaTime();
+            int nPasses = (ssaa >= 4) ? 4 : 1;
+            if (nPasses == 1) {{
+                rcfg.f_jitterX = 0.5f; rcfg.f_jitterY = 0.5f;
+                rcfg.f_outputLinear = 0;
+                {call_stmt};
+                double ms = (CACurrentMediaTime() - t0) * 1e3;
+                printf("shot %d (%s, %dx%d, mode=%d, 1spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
+                FILE* fo = fopen(outRaw, "wb");
+                fwrite([outBuf contents], 12, (size_t)Npix, fo);
+                fclose(fo);
+            }} else {{
+                float* accum = (float*)calloc((size_t)Npix * 3u, sizeof(float));
+                rcfg.f_outputLinear = 1;
+                for (int k = 0; k < 4; k++) {{
+                    rcfg.f_jitterX = kJitter4[k][0];
+                    rcfg.f_jitterY = kJitter4[k][1];
+                    {call_stmt};
+                    const float* srcP = (const float*)[outBuf contents];
+                    for (size_t i = 0; i < (size_t)Npix * 3u; i++) accum[i] += srcP[i];
+                }}
+                for (size_t i = 0; i < (size_t)Npix * 3u; i++) {{
+                    accum[i] = _lam_srgb1(_lam_aces1(accum[i] * 0.25f));
+                }}
+                double ms = (CACurrentMediaTime() - t0) * 1e3;
+                printf("shot %d (%s, %dx%d, mode=%d, 4spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
+                FILE* fo = fopen(outRaw, "wb");
+                fwrite(accum, 12, (size_t)Npix, fo);
+                fclose(fo);
+                free(accum);
+            }}"""
+
+
+def _build_metal_runner(runner_m: str, runner_src: str, runner_bin: str, digest: str) -> str:
+    open(runner_m, "w", encoding="utf-8").write(runner_src)
+    subprocess.run(
+        _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", runner_m,
+                        "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", runner_bin],
+        check=True,
+    )
+    with open(runner_bin + ".build_stamp", "w", encoding="utf-8") as sf:
+        sf.write(digest + "\n")
+    return runner_bin
+
+
+def compile_two_level_runner(force: bool = False) -> str:
+    os.makedirs(BUILD_DIR, mode=0o700, exist_ok=True)
+    lam_bin = find_lam_bin(ROOT)
+    digest = _runner_digest(lam_bin, "render_two_level_sdf")
+    runner_bin = os.path.join(BUILD_DIR, "render_two_level_runner")
+    if not _needs_rebuild(runner_bin, digest, force=force):
+        return runner_bin
+
+    body, pso_names, metal_path, _ptype, pso_init = _compile_lam_metal_entry(
+        lam_bin, CORPUS, "render_two_level_sdf", os.path.join(BUILD_DIR, "two_level"),
+    )
+    t_dims = _ptype("in_dims")
+    t_geom = _ptype("in_geom")
+    t_pose = _ptype("in_pose")
+    t_wcfg = _ptype("in_wcfg")
+    t_rcfg = _ptype("in_rcfg")
+
+    call_stmt = (
+        "lam_geom__sdf_raymarch__render_two_level_sdf_metal_run(\n"
+        "                    dev, q, psos, P, S, C, DP, DC, W, Npix,\n"
+        "                    poolBuf, slotsBuf, coarseBuf, dPoolBuf, dCoarseBuf, waveBuf,\n"
+        "                    dims, geom, pose, wcfg, rcfg, outBuf, &flt)"
+    )
+    runner_m = os.path.join(BUILD_DIR, "render_two_level_runner.m")
+    runner_src = f"""
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+{body}
+{_aces_srgb_c_helper()}
+{_load_f32_buf_c()}
+
+// Args: <pool> <P> <slots> <S> <coarse> <C> <dPool|-> <DP> <dCoarse|-> <DC> <waveEta|-> <W> <brick_cfg.txt> <shots.txt>
+int main(int argc, char** argv) {{
+    @autoreleasepool {{
+        if (argc < 15) {{ fprintf(stderr, "usage: runner pool P slots S coarse C dPool DP dCoarse DC wave W cfg shots\\n"); return 2; }}
+{_metal_init_c(metal_path, len(pso_names), pso_init)}
 
         int32_t P  = atoi(argv[2]);
         int32_t S  = atoi(argv[4]);
@@ -324,60 +390,14 @@ int main(int argc, char** argv) {{
             rcfg.f_showFloor = (uint8_t)showFl;
             rcfg.f_floorZ = floorZ;
             rcfg.f_adjScale = adjScale;
-
-            uint32_t flt = 0u;
-            double t0 = CACurrentMediaTime();
-            int nPasses = (ssaa >= 4) ? 4 : 1;
-            if (nPasses == 1) {{
-                rcfg.f_jitterX = 0.5f; rcfg.f_jitterY = 0.5f;
-                rcfg.f_outputLinear = 0;
-                lam_geom__sdf_raymarch__render_two_level_sdf_metal_run(
-                    dev, q, psos, P, S, C, DP, DC, W, Npix,
-                    poolBuf, slotsBuf, coarseBuf, dPoolBuf, dCoarseBuf, waveBuf,
-                    dims, geom, pose, wcfg, rcfg, outBuf, &flt);
-                double ms = (CACurrentMediaTime() - t0) * 1e3;
-                printf("shot %d (%s, %dx%d, mode=%d, 1spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
-                FILE* fo = fopen(outRaw, "wb");
-                fwrite([outBuf contents], 12, (size_t)Npix, fo);
-                fclose(fo);
-            }} else {{
-                float* accum = (float*)calloc((size_t)Npix * 3u, sizeof(float));
-                rcfg.f_outputLinear = 1;
-                for (int k = 0; k < 4; k++) {{
-                    rcfg.f_jitterX = kJitter4[k][0];
-                    rcfg.f_jitterY = kJitter4[k][1];
-                    lam_geom__sdf_raymarch__render_two_level_sdf_metal_run(
-                        dev, q, psos, P, S, C, DP, DC, W, Npix,
-                        poolBuf, slotsBuf, coarseBuf, dPoolBuf, dCoarseBuf, waveBuf,
-                        dims, geom, pose, wcfg, rcfg, outBuf, &flt);
-                    const float* srcP = (const float*)[outBuf contents];
-                    for (size_t i = 0; i < (size_t)Npix * 3u; i++) accum[i] += srcP[i];
-                }}
-                for (size_t i = 0; i < (size_t)Npix * 3u; i++) {{
-                    accum[i] = _lam_srgb1(_lam_aces1(accum[i] * 0.25f));
-                }}
-                double ms = (CACurrentMediaTime() - t0) * 1e3;
-                printf("shot %d (%s, %dx%d, mode=%d, 4spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
-                FILE* fo = fopen(outRaw, "wb");
-                fwrite(accum, 12, (size_t)Npix, fo);
-                fclose(fo);
-                free(accum);
-            }}
+{_ssaa_shot_exec_c(call_stmt)}
         }}
         fclose(fs);
         return 0;
     }}
 }}
 """
-    open(runner_m, "w", encoding="utf-8").write(runner_src)
-    subprocess.run(
-        _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", runner_m,
-                        "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", runner_bin],
-        check=True,
-    )
-    with open(runner_bin + ".build_stamp", "w", encoding="utf-8") as sf:
-        sf.write(digest + "\n")
-    return runner_bin
+    return _build_metal_runner(runner_m, runner_src, runner_bin, digest)
 
 
 def _compute_two_level_bounds(brick: dict, demi: float):
@@ -886,40 +906,15 @@ def compile_craft_runner(force: bool = False) -> str:
     if not _needs_rebuild(runner_bin, digest, force=force):
         return runner_bin
 
-    out_dir = os.path.join(BUILD_DIR, "raymarch")
-    os.makedirs(out_dir, exist_ok=True)
-    subprocess.run(
-        [lam_bin, "compile", "-corpus", CORPUS, "-entry", "render_sdf_craft", "-out", out_dir],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
+    body, pso_names, metal_path, _ptype, pso_init = _compile_lam_metal_entry(
+        lam_bin, CORPUS, "render_sdf_craft", os.path.join(BUILD_DIR, "raymarch"),
     )
-
-    bench_m = os.path.join(out_dir, "bench_metal.m")
-    src = open(bench_m, "r", encoding="utf-8").read()
-    main_idx = src.index("\nint main(")
-    body = src[:main_idx]
-    pso_names = re.findall(r'newFunctionWithName:@"([^"]+)"', src[main_idx:])
-    metal_path = os.path.join(out_dir, "kernel.metal")
-
-    m_sig = re.search(r'static void lam_geom__sdf_raymarch__render_sdf_craft_metal_run\(([^)]+)\)', body)
-    sig_params = m_sig.group(1)
-
-    def _ptype(pname):
-        return re.search(rf'([A-Za-z0-9_]+)\s*\*?\s+{pname}\b', sig_params).group(1)
-
     t_comps = _ptype("in_comps")
     t_cg = _ptype("in_cg")
     t_quat = _ptype("in_quat")
     t_rcfg = _ptype("in_rcfg")
 
-    pso_init = "\n".join(
-        f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{nm}"] error:&err];'
-        f' if (!psos[{i}]) {{ fprintf(stderr, "PSO {nm} failed\\n"); return {10 + i}; }}'
-        for i, nm in enumerate(pso_names)
-    )
-
+    call_stmt = "lam_geom__sdf_raymarch__render_sdf_craft_metal_run(dev, q, psos, B, Npix, atlasBuf, comps, cg, quat, rcfg, outBuf, &flt)"
     runner_m = os.path.join(BUILD_DIR, "render_runner.m")
     runner_src = f"""
 #import <Foundation/Foundation.h>
@@ -931,18 +926,7 @@ def compile_craft_runner(force: bool = False) -> str:
 int main(int argc, char** argv) {{
     @autoreleasepool {{
         if (argc < 5) {{ fprintf(stderr, "usage\\n"); return 2; }}
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) {{ fprintf(stderr, "No Metal device\\n"); return 3; }}
-        NSError* err = nil;
-        NSString* mslSrc = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
-        if (!mslSrc) return 4;
-        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-        if (@available(macOS 15.0, *)) {{ opts.mathMode = MTLMathModeSafe; opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise; }}
-        id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];
-        if (!lib) {{ fprintf(stderr, "MTL compile err: %s\\n", [[err localizedDescription] UTF8String]); return 5; }}
-        id<MTLComputePipelineState> psos[{len(pso_names)}];
-{pso_init}
-        id<MTLCommandQueue> q = [dev newCommandQueue];
+{_metal_init_c(metal_path, len(pso_names), pso_init)}
 
         int32_t B = atoi(argv[2]);
         id<MTLBuffer> atlasBuf = [dev newBufferWithLength:(NSUInteger)B * 4u options:MTLResourceStorageModeShared];
@@ -1008,54 +992,14 @@ int main(int argc, char** argv) {{
             rcfg.f_showFloor = (uint8_t)(showW ? 0 : 1);
             rcfg.f_floorZ = -0.32f;
             rcfg.f_adjScale = 1.0f;
-
-            uint32_t flt = 0u;
-            double t0 = CACurrentMediaTime();
-            int nPasses = (ssaa >= 4) ? 4 : 1;
-            if (nPasses == 1) {{
-                rcfg.f_jitterX = 0.5f; rcfg.f_jitterY = 0.5f;
-                rcfg.f_outputLinear = 0;
-                lam_geom__sdf_raymarch__render_sdf_craft_metal_run(dev, q, psos, B, Npix, atlasBuf, comps, cg, quat, rcfg, outBuf, &flt);
-                double ms = (CACurrentMediaTime() - t0) * 1e3;
-                printf("shot %d (%s, %dx%d, mode=%d, 1spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
-                FILE* fo = fopen(outRaw, "wb");
-                fwrite([outBuf contents], 12, (size_t)Npix, fo);
-                fclose(fo);
-            }} else {{
-                float* accum = (float*)calloc((size_t)Npix * 3u, sizeof(float));
-                rcfg.f_outputLinear = 1;
-                for (int k = 0; k < 4; k++) {{
-                    rcfg.f_jitterX = kJitter4[k][0];
-                    rcfg.f_jitterY = kJitter4[k][1];
-                    lam_geom__sdf_raymarch__render_sdf_craft_metal_run(dev, q, psos, B, Npix, atlasBuf, comps, cg, quat, rcfg, outBuf, &flt);
-                    const float* srcP = (const float*)[outBuf contents];
-                    for (size_t i = 0; i < (size_t)Npix * 3u; i++) accum[i] += srcP[i];
-                }}
-                for (size_t i = 0; i < (size_t)Npix * 3u; i++) {{
-                    accum[i] = _lam_srgb1(_lam_aces1(accum[i] * 0.25f));
-                }}
-                double ms = (CACurrentMediaTime() - t0) * 1e3;
-                printf("shot %d (%s, %dx%d, mode=%d, 4spp): %.2f ms (fault=0x%x)\\n", s, outRaw, w, h, mode, ms, flt);
-                FILE* fo = fopen(outRaw, "wb");
-                fwrite(accum, 12, (size_t)Npix, fo);
-                fclose(fo);
-                free(accum);
-            }}
+{_ssaa_shot_exec_c(call_stmt)}
         }}
         fclose(fs);
         return 0;
     }}
 }}
 """
-    open(runner_m, "w", encoding="utf-8").write(runner_src)
-    subprocess.run(
-        _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", runner_m,
-                        "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", runner_bin],
-        check=True,
-    )
-    with open(runner_bin + ".build_stamp", "w", encoding="utf-8") as sf:
-        sf.write(digest + "\n")
-    return runner_bin
+    return _build_metal_runner(runner_m, runner_src, runner_bin, digest)
 
 
 def render_legacy_catamaran(args):
