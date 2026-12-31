@@ -2329,15 +2329,21 @@ def csfCurvField[T: Float, N](
   val smSt = aSm2.stencil6(dims, Halo.Periodic)
   val epsGrad: T = selectPrec(1.0e-12, 1.0e-24)
   val nHatBuf = View.map(smSt, mSt) { (a, m) =>
+    val sxM = select(m.xm > 0.5, oneT, zeroT)
+    val sxP = select(m.xp > 0.5, oneT, zeroT)
+    val syM = select(m.ym > 0.5, oneT, zeroT)
+    val syP = select(m.yp > 0.5, oneT, zeroT)
+    val szM = select(m.zm > 0.5, oneT, zeroT)
+    val szP = select(m.zp > 0.5, oneT, zeroT)
     val axm = select(m.xm > 0.5, a.xm, a.c)
     val axp = select(m.xp > 0.5, a.xp, a.c)
     val aym = select(m.ym > 0.5, a.ym, a.c)
     val ayp = select(m.yp > 0.5, a.yp, a.c)
     val azm = select(m.zm > 0.5, a.zm, a.c)
     val azp = select(m.zp > 0.5, a.zp, a.c)
-    val gx = 0.5 * (axp - axm)
-    val gy = 0.5 * (ayp - aym)
-    val gz = 0.5 * (azp - azm)
+    val gx = (axp - axm) / (sxM + sxP).max(oneT)
+    val gy = (ayp - aym) / (syM + syP).max(oneT)
+    val gz = (azp - azm) / (szM + szP).max(oneT)
     val gSq = gx.sq + gy.sq + gz.sq
     if (gSq > epsGrad) {
       val invG = gSq.rsqrt

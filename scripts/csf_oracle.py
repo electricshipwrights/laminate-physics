@@ -184,9 +184,15 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
     n_hat = []
     for i in range(len(alpha)):
         ac = a_sm2[i]
-        gx = 0.5 * ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac))
-        gy = 0.5 * ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac))
-        gz = 0.5 * ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac))
+        sxm_w = 1.0 if mxm[i] > 0.5 else 0.0
+        sxp_w = 1.0 if mxp[i] > 0.5 else 0.0
+        sym_w = 1.0 if mym[i] > 0.5 else 0.0
+        syp_w = 1.0 if myp[i] > 0.5 else 0.0
+        szm_w = 1.0 if mzm[i] > 0.5 else 0.0
+        szp_w = 1.0 if mzp[i] > 0.5 else 0.0
+        gx = ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac)) / max(sxm_w + sxp_w, 1.0)
+        gy = ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac)) / max(sym_w + syp_w, 1.0)
+        gz = ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac)) / max(szm_w + szp_w, 1.0)
         gsq = gx * gx + gy * gy + gz * gz
         if gsq > 1.0e-12:
             inv_g = 1.0 / math.sqrt(gsq)

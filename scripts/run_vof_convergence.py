@@ -110,7 +110,7 @@ def build_leveque_3d_tensor(n, n_steps):
                 alpha0 += ((xy_s + z_s[None, None, :]) <= r2_lim).astype(np.float64) * (1.0 / 64.0)
 
     d_theta = math.pi / n_steps
-    tp0 = 0.5 * d_theta
+    tp0 = 0.0
 
     cells = np.empty((n, n, n, 7), dtype=np.float32)
     cells[..., 0] = alpha0.astype(np.float32)
@@ -367,7 +367,7 @@ def main():
             pipe_half_iters = (half_steps // 2) if is_plic else half_steps
             d_theta = math.pi / n_steps
             dt_dx = (PERIOD_T / n_steps) / dx
-            cells_np[..., 1] = np.float32(0.5 * d_theta)
+            cells_np[..., 1] = np.float32(0.0)
             tail = pack_tail_bytes(n, dt_dx, d_theta, sc_tuple)
             write_full_input(in_bin, cells_np, tail)
 
