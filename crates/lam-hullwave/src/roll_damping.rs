@@ -1972,11 +1972,12 @@ pub fn extract_offset_table_from_brick(
     let xs: Vec<f64> = (0..n_x)
         .map(|i| x_lo + (x_hi - x_lo) * (i as f64) / ((n_x - 1) as f64))
         .collect();
-    let zs: Vec<f64> = if z_lo < 0.0 && z_hi > 0.0 {
+    let zs: Vec<f64> = if z_lo < 0.0 && z_hi > 0.0 && n_z >= 3 {
         let n_below = (((n_z as f64) * (-z_lo) / (z_hi - z_lo).max(1.0e-6)).round() as usize)
             .max(12.min(n_z - 1))
+            .max(2)
             .min(n_z - 1);
-        let n_above = (n_z - n_below + 1).max(2);
+        let n_above = (n_z - n_below + 1).max(6);
         let mut v = Vec::with_capacity(n_below + n_above - 1);
         for k in 0..n_below {
             v.push(z_lo + (0.0 - z_lo) * (k as f64) / ((n_below - 1) as f64));
@@ -2033,12 +2034,24 @@ pub fn offset_table_to_mesh(
             hb_in.len()
         ));
     }
+    if xs_in.iter().any(|v| !v.is_finite())
+        || zs_in.iter().any(|v| !v.is_finite())
+        || hb_in.iter().any(|v| !v.is_finite())
+    {
+        return Err("offset table contains non-finite coordinates or half-breadths".to_string());
+    }
+    if zs_in.windows(2).any(|w| !(w[1] > w[0])) {
+        return Err("offset table zs must be strictly ascending".to_string());
+    }
     let reverse_x = xs_in[nx_in - 1] < xs_in[0];
     let xs: Vec<f64> = if reverse_x {
         xs_in.iter().rev().copied().collect()
     } else {
         xs_in.to_vec()
     };
+    if xs.windows(2).any(|w| !(w[1] > w[0])) {
+        return Err("offset table xs must be strictly monotonic".to_string());
+    }
     let zs: Vec<f64> = match z_cap {
         Some(zc) => {
             let mut v: Vec<f64> = zs_in.iter().copied().filter(|&z| z < zc - 1.0e-12).collect();
@@ -2238,6 +2251,12 @@ pub fn bake_offset_hull_brick(
     if coarse_factor == 0 {
         return Err("coarse_factor must be >= 1".to_string());
     }
+    if xs.iter().any(|v| !v.is_finite())
+        || zs.iter().any(|v| !v.is_finite())
+        || hb.iter().any(|v| !v.is_finite())
+    {
+        return Err("offset table contains non-finite coordinates or half-breadths".to_string());
+    }
     if xs.windows(2).any(|w| !(w[1] > w[0])) || zs.windows(2).any(|w| !(w[1] > w[0])) {
         return Err("offset table xs and zs must be strictly ascending".to_string());
     }
@@ -2358,7 +2377,7 @@ pub fn bake_offset_hull_brick(
         } else {
             (1.0 - tz) * h00 + tx * h11 + (tz - tx) * h01
         };
-        y_abs <= h_val
+        h_val >= 1.0e-10 && y_abs < h_val
     };
 
     let signed_dist = |x: f64, y_raw: f64, z: f64| -> f64 {
@@ -2554,7 +2573,16 @@ pub fn bake_offset_hull_brick(
     let cny = checked_dim((f_y_end + pad_c) - c_oy, h_c, "coarse y")?;
     let cnz = checked_dim((f_z_end + pad_c) - c_oz, h_c, "coarse z")?;
     let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
-    let mut coarse = vec![0.0_f32; pcx * pcy * pcz];
+    let total_coarse = pcx
+        .checked_mul(pcy)
+        .and_then(|v| v.checked_mul(pcz))
+        .ok_or_else(|| "baked coarse grid dims overflow".to_string())?;
+    if total_coarse > 64_000_000 {
+        return Err(format!(
+            "baked coarse grid {pcx}x{pcy}x{pcz} ({total_coarse} nodes) exceeds 64M node safety cap"
+        ));
+    }
+    let mut coarse = vec![0.0_f32; total_coarse];
     for ix in 0..pcx {
         let x = c_ox + ((ix as isize) - 1) as f64 * h_c;
         for iy in 0..pcy {

@@ -439,9 +439,11 @@ pub fn sigma_nodes_stretched(nz_nodes: usize, ratio: f64) -> Vec<f64> {
 /// Canonical face-aligned Wigley tank grid (`x in [-4.5, 2.6], y in [-2.4, 2.4], h = 0.8`)
 /// with `x = +-1.0` and `y = 0.0` strictly on cell faces (zero nodes on the keel medial axis),
 /// matching `validate_hullwave_steady.py:build_wigley_grid_face_aligned`.
+/// Non-positive/non-finite `delta` defaults to `0.04`; valid inputs are clamped to `[0.002, 0.25]`
+/// to guarantee strictly monotonic axes and bounded memory.
 pub fn build_wigley_grid_face_aligned(delta: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) {
     let delta = if delta.is_finite() && delta > 0.0 {
-        delta
+        delta.clamp(0.002, 0.25)
     } else {
         0.04
     };
@@ -529,9 +531,27 @@ pub fn build_scaled_isotropic_grid(
     h_over_l: f64,
     fn_num: Option<f64>,
 ) -> TankGridSpec {
+    let length = if length.is_finite() && length > 0.0 {
+        length
+    } else {
+        2.0
+    };
+    let delta_over_l = if delta_over_l.is_finite() && delta_over_l > 0.0 {
+        delta_over_l.clamp(0.001, 0.125)
+    } else {
+        0.02
+    };
+    let h_over_l = if h_over_l.is_finite() && h_over_l > 0.0 {
+        h_over_l
+    } else {
+        0.40
+    };
     let sc = length / 2.0;
     let (x2, y2, sig, h2) = build_wigley_grid_face_aligned(delta_over_l * 2.0);
-    let fn_eff = fn_num.unwrap_or(0.35);
+    let fn_eff = match fn_num {
+        Some(f) if f.is_finite() && f >= 0.0 => f,
+        _ => 0.35,
+    };
     let x: Vec<f64> = x2.into_iter().map(|v| v * sc).collect();
     let y: Vec<f64> = y2.into_iter().map(|v| v * sc).collect();
     if h_over_l <= 0.45 && 2.8 * fn_eff * fn_eff <= 0.41 {
@@ -590,11 +610,36 @@ pub fn build_catamaran_grid(
     h_over_l: f64,
     fn_num: Option<f64>,
 ) -> TankGridSpec {
+    let length = if length.is_finite() && length > 0.0 {
+        length
+    } else {
+        2.0
+    };
+    let delta_over_l = if delta_over_l.is_finite() && delta_over_l > 0.0 {
+        delta_over_l.clamp(0.001, 0.125)
+    } else {
+        0.02
+    };
+    let h_over_l = if h_over_l.is_finite() && h_over_l > 0.0 {
+        h_over_l
+    } else {
+        0.40
+    };
+    let b_demi = if b_demi.is_finite() && b_demi > 0.0 {
+        b_demi
+    } else {
+        0.10 * length
+    };
+    let demihull_offset = if demihull_offset.is_finite() {
+        demihull_offset.abs()
+    } else {
+        0.15 * length
+    };
     let base = build_scaled_isotropic_grid(length, delta_over_l, h_over_l, fn_num);
-    let y_demi = demihull_offset.abs().max(0.05 * length);
+    let y_demi = demihull_offset.max(0.05 * length).min(2.0 * length);
     let gap = (2.0 * y_demi - b_demi).max(0.04 * length);
     let dy_target = (delta_over_l * length).min((gap / 6.0).max(0.008 * length));
-    let m_tunnel = ((y_demi / dy_target).round() as isize).max(6);
+    let m_tunnel = ((y_demi / dy_target).round() as isize).clamp(6, 512);
     let dy_core = y_demi / (m_tunnel as f64);
 
     let y_wall = y_demi + 1.20 * length;

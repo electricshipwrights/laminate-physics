@@ -2950,4 +2950,49 @@ fn steady_grid_builders_form_factor_and_offset_hull_baker() {
         .expect("wet transom steady eval");
     assert_eq!(rep_wet.diagnostics.transom_dry_frac, 0.0);
     assert_eq!(rep_wet.diagnostics.transom_sep_frac, 0.0);
+
+    // 7. Regression tests for overhang/cutaway `h == 0` at `y = 0`, `n_z == 2`, unsorted/NaN inputs,
+    //    and clamped grid builder inputs.
+    let xs_ov = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
+    let zs_ov = [-0.2, -0.1, 0.0, 0.1];
+    // Overhanging stern/bow: cell (i=0..1, k=0..1) has h == 0 at all 4 corners (open water below overhang),
+    // while upper overhang (k >= 2) and midbody (i >= 2) are solid (h = 0.15).
+    let mut hb_ov = vec![0.0_f64; xs_ov.len() * zs_ov.len()];
+    for i in 0..xs_ov.len() {
+        for k in 0..zs_ov.len() {
+            if (i >= 2 && i <= 4) || (k >= 2 && i >= 1 && i <= 4) {
+                hb_ov[i * zs_ov.len() + k] = 0.15;
+            }
+        }
+    }
+    let brick_ov = bake_offset_hull_brick(&xs_ov, &zs_ov, &hb_ov, 0.04, 2).unwrap();
+    // Point at y = 0 inside the bounding box where h(x, z) == 0 MUST be strictly positive (open water)
+    let phi_cutaway = brick_ov.sample_phi([-0.85, 0.0, -0.15]);
+    assert!(
+        phi_cutaway > 0.05,
+        "cutaway node on y=0 where h==0 must be positive exterior, got {phi_cutaway}"
+    );
+    // Interior solid centerline point must stay strictly negative
+    assert!(brick_ov.sample_phi([0.0, 0.0, 0.0]) < -0.05);
+
+    // `n_z == 2` across z = 0 must not produce NaN
+    let (_ex2_x, ex2_z, _ex2_hb) = extract_offset_table_from_brick(&brick, 5, 2).unwrap();
+    assert!(ex2_z.iter().all(|v| v.is_finite()));
+
+    // Unsorted zs and non-finite half-breadths must be rejected
+    assert!(offset_table_to_mesh("bad_z", &xs_ov, &[0.1, 0.0, -0.1, -0.2], &hb_ov, None).is_err());
+    let mut hb_nan = hb_ov.clone();
+    hb_nan[0] = f64::NAN;
+    assert!(offset_table_to_mesh("bad_nan", &xs_ov, &zs_ov, &hb_nan, None).is_err());
+    assert!(bake_offset_hull_brick(&xs_ov, &zs_ov, &hb_nan, 0.04, 2).is_err());
+
+    // Extreme/invalid grid builder inputs clamp cleanly to finite, strictly ascending axes
+    let (xw_big, yw_big, sig_big, _) = build_wigley_grid_face_aligned(5.0);
+    assert!(xw_big.windows(2).all(|w| w[1] > w[0]));
+    assert!(yw_big.windows(2).all(|w| w[1] > w[0]));
+    assert!(sig_big.len() >= 4 && sig_big.windows(2).all(|w| w[1] > w[0]));
+    let gs_bad = build_scaled_isotropic_grid(-1.0, 0.0, -1.0, Some(f64::NAN));
+    assert!(gs_bad.h_depth.is_finite() && gs_bad.h_depth > 0.0);
+    let gc_bad = build_catamaran_grid(0.0, f64::NAN, -1.0, 0.0, 0.0, None);
+    assert!(gc_bad.y.windows(2).all(|w| w[1] > w[0]));
 }

@@ -122,7 +122,7 @@ lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coo
 lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
 lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
 lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --layout split --slice-field u_mag --apng /tmp/study/tow_vel.apng --storyboard /tmp/study/tow_vel_sb.png
-# 17 native Rust validation suites (14 scorecard + standalone hydro_m1, stokes2, vlm_unsteady): m1, strip, self_propulsion, hullwave_grad, hullwave_grad_td, hullwave_vlm, hullwave_vlm_grad, hull_cad, prop_cad, vof_swirl, les_tgv, solution_verification, mms_consistency, uq_ensemble, hydro_m1, stokes2, vlm_unsteady
+# 22 native Rust validation suites (15 fast + 7 full)
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast

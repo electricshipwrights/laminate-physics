@@ -147,7 +147,7 @@ fn compute_waterplane_props(xs_hw: &[f64], zs: &[f64], hb_hw: &[f64]) -> (f64, f
     let iz = zs
         .iter()
         .enumerate()
-        .min_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+        .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .map(|(k, _)| k)
         .unwrap_or(0);
     let y_wl: Vec<f64> = (0..xs_hw.len()).map(|i| hb_hw[i * nz + iz]).collect();
@@ -556,7 +556,7 @@ fn run_hullwave_suite(
             .zs
             .iter()
             .enumerate()
-            .min_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
             .map(|(k, _)| k)
             .unwrap_or(0);
         let hb_wl: Vec<f64> = (0..hull.xs_hw.len())
@@ -645,8 +645,11 @@ fn run_hullwave_suite(
             zs_raw.len(),
             "series60.half_breadths_m",
         )?;
-        let xs_r = linspace(xs_raw[0], *xs_raw.last().unwrap(), 81);
-        let zs_r = linspace(zs_raw[0], *zs_raw.last().unwrap(), 25);
+        if xs_raw.len() < 2 || zs_raw.len() < 2 {
+            return Err("series60_cb060.json requires >= 2 stations and levels".to_string());
+        }
+        let xs_r = linspace(xs_raw[0], xs_raw[xs_raw.len() - 1], 81);
+        let zs_r = linspace(zs_raw[0], zs_raw[zs_raw.len() - 1], 25);
         let nz_raw = zs_raw.len();
         let mut hb_r = vec![0.0_f64; xs_r.len() * zs_r.len()];
         let mut tmp_row = vec![0.0_f64; nz_raw];
@@ -786,7 +789,10 @@ fn run_hullwave_suite(
         let brick_raw = load_brick_file(opts, "dsyhs_sysser01")?;
         let (xs_b, zs_b, hb_b) = extract_offset_table_from_brick(&brick_raw, 73, 41)?;
         let l_y = r_hs["lwl0"].as_f64().ok_or("missing DSYHS lwl0")?;
-        let l_oa = *xs_b.last().unwrap() - xs_b[0];
+        if xs_b.len() < 2 {
+            return Err("extracted DSYHS offset table has fewer than 2 stations".to_string());
+        }
+        let l_oa = xs_b[xs_b.len() - 1] - xs_b[0];
         let hull = prepare_hw_hull("dsyhs_sysser01_hw", &xs_b, &zs_b, &hb_b, l_oa, 0.008, 1, 1)?;
         let tank = build_scaled_isotropic_grid(l_oa, 0.02 * (l_y / l_oa), 0.40, None);
         let hyd0 = coupled.calm_water_mesh_hydrostatics(
@@ -886,7 +892,7 @@ fn run_hullwave_suite(
             .zs
             .iter()
             .enumerate()
-            .min_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
             .map(|(k, _)| k)
             .unwrap_or(0);
         let hb_wl: Vec<f64> = (0..hull.xs_hw.len())
@@ -1017,7 +1023,7 @@ fn run_hullwave_suite(
             let trim_efd = row["trim_bow_up_deg"].as_f64();
             let cw_wc = row["Cw_wavecut_trunc_corr_e3"].as_f64();
             let trim_pred = -rep.result.trim_deg;
-            let rt_rel_err = r_efd.map(|re| (rt_n - re) / re);
+            let rt_rel_err = r_efd.filter(|re| re.abs() > 1.0e-12).map(|re| (rt_n - re) / re);
             all_fin &= rt_n.is_finite();
             rows.push(json!({
                 "Fn": fn_val,
@@ -1375,7 +1381,7 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         .zs
         .iter()
         .enumerate()
-        .min_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+        .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .map(|(k, _)| k)
         .unwrap_or(0);
     let hb_wl: Vec<f64> = (0..hull.xs_hw.len())
@@ -1430,12 +1436,27 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
 
     // On partial `LAM_LIT_POTENTIAL_ONLY` runs, seed unselected sections from existing JSON if present.
     let mut suites_obj = if !(run_hydro && run_hw) {
-        opts.json_out
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("suites").and_then(Value::as_object).cloned())
-            .unwrap_or_default()
+        if let Some(p) = &opts.json_out {
+            match std::fs::read_to_string(p) {
+                Ok(s) => {
+                    let v: Value = serde_json::from_str(&s)
+                        .map_err(|e| format!("parse existing partial JSON {}: {e}", p.display()))?;
+                    v.get("suites")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!(
+                                "existing partial JSON {} missing object `suites`",
+                                p.display()
+                            )
+                        })?
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+                Err(e) => return Err(format!("read existing partial JSON {}: {e}", p.display())),
+            }
+        } else {
+            Map::new()
+        }
     } else {
         Map::new()
     };
