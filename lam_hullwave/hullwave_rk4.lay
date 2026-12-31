@@ -601,18 +601,6 @@ kernel def hw1_cutcell_rhs_f32[N, NF](
   hwCutCellRhsCore[F32, N, NF](cutData, phiD, uBody, omega, xG, dims, useCross)
 }
 
-kernel def hw1_cutcell_rhs_f64[N, NF](
-  cutData:  Buf[HwCutCellData[F64], N],
-  phiD:     Buf[F64, NF],
-  uBody:    Vec3[F64],
-  omega:    Vec3[F64],
-  xG:       Vec3[F64],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F64, N] = {
-  hwCutCellRhsCore[F64, N, NF](cutData, phiD, uBody, omega, xG, dims, useCross)
-}
-
 kernel def hw_fs_rhs_f32[N, NX, NY, NZ, NF, NX5, NY5](
   phi:     Buf[F32, N],
   cutData: Buf[HwCutCellData[F32], N],
@@ -704,23 +692,3 @@ kernel def hw1_cutcell_forces_f32[N, NX, NY, NZ, NF](
   hwCutCellForcesCore[F32, N, NX, NY, NZ, NF](phi, dPhiDt, cutData, phiS, eta, x, y, sig, h, rho, grav, uFrame, uBody, omega, xG, dims)
 }
 
-kernel def hw1_cutcell_forces_f64[N, NX, NY, NZ, NF](
-  phi:     Buf[F64, N],
-  dPhiDt:  Buf[F64, N],
-  cutData: Buf[HwCutCellData[F64], N],
-  phiS:    Buf[F64, NF],
-  eta:     Buf[F64, NF],
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  sig:     Buf[F64, NZ],
-  h:       F64,
-  rho:     F64,
-  grav:    F64,
-  uFrame:  F64,
-  uBody:   Vec3[F64],
-  omega:   Vec3[F64],
-  xG:      Vec3[F64],
-  dims:    (I32, I32, I32),
-): HwForceBreakdown[F64] = {
-  hwCutCellForcesCore[F64, N, NX, NY, NZ, NF](phi, dPhiDt, cutData, phiS, eta, x, y, sig, h, rho, grav, uFrame, uBody, omega, xG, dims)
-}

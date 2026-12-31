@@ -153,25 +153,7 @@ def main() -> int:
         awp_sp = math.pi * 0.42 * 0.31
         il_sp = 0.25 * math.pi * (0.42 ** 3) * 0.31
 
-        # 1. Direct 2-pass coupled VLM + Cut-Cell Laplace `@grad` kernel (2x2 = 4 panels)
-        j1_out, _, _, flt1 = runner_foil.run(
-            "hw_grad_laplace_foiling_drag_f64",
-            [
-                grid_sp, eta3_k1, phiS3_k1,
-                foil_ref_lap, foil_topo_lap, foil_pos, foil_angles, foil_geom, foil_sec,
-                np.array([nu_visc]), np.array([wake_len]),
-                np.array([h_depth]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
-                np.array([Nx, Ny, Nz]), np.array([1e-14]), np.array([400]),
-                np.array([0.15]), np.array([0.25]),
-                b_pool, b_slots, b_coarse, b_meta,
-            ],
-            dict(N=N, NB=NB_lap, P=len(b_pool), S=len(b_slots), C=len(b_coarse)),
-        )
-        j1 = float(j1_out[0])
-        assert flt1 == 0 and math.isfinite(j1), f"laplace_foiling failed flt=0x{flt1:x} j1={j1}"
-        print(f"  [foiling-hull] hw_grad_laplace_foiling_drag_f64     J = {j1:.12e}")
-
-        # 2. Simultaneous 2-DOF + potential-split VLM equilibrium diagnostic & `@grad` kernels
+        # Simultaneous 2-DOF + potential-split VLM equilibrium diagnostic & `@grad` kernels
         steady_dims = dict(
             N=N, NX=Nx, NY=Ny, NF=NF,
             NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
@@ -252,38 +234,6 @@ def main() -> int:
     j_slots = encode_int_buf(b_slots)
     j_coarse = encode_float_buf(b_coarse, False)
 
-    t1 = {
-        "in": [
-            j_grid,
-            encode_float_buf(eta3_k1, False),
-            encode_float_buf(phiS3_k1, False),
-            j_fref_lap,
-            j_ftopo_lap,
-            j_fpos,
-            j_fang,
-            j_fgeom,
-            j_fsec,
-            jflt(nu_visc, False),
-            jflt(wake_len, False),
-            jflt(h_depth, False),
-            jflt(RHO, False),
-            jflt(GRAV, False),
-            jflt(u_frame, False),
-            j_dims3,
-            jflt(1e-14, False),
-            jint(400),
-            jflt(0.15, False),
-            jflt(0.25, False),
-            j_pool,
-            j_slots,
-            j_coarse,
-            j_bdims,
-            j_bgeom,
-            j_pose,
-        ],
-        "out": jflt(j1, False),
-    }
-
     def make_steady_in(u_init: np.ndarray, att_init: np.ndarray, g_init: np.ndarray, conv_tol_val: float, conv_max_it_val: int) -> list:
         return [
             j_grid,
@@ -345,20 +295,6 @@ def main() -> int:
     )
 
     problems = [
-        {
-            "id": "hw_grad_laplace_foiling_drag_f64",
-            "tol": 1.0e-9,
-            "max_dispatches": 290,
-            "max_w_dyn": 27300.0,
-            "grad_active": [
-                False, True, True,
-                False, False, True, True, True, True, True, True,
-                True, True, True, True,
-                False, False, False, True, True,
-                True, False, True, False, True, True,
-            ],
-            "tests": [t1],
-        },
         {
             "id": "hw_foiling_steady_2dof_diag_f64",
             "tol": 1.0e-8,

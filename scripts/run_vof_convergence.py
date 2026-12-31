@@ -29,7 +29,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOF_DIR = os.path.join(ROOT, "lam_vof")
 CORPUS = os.path.join(VOF_DIR, "vof3d.lay")
 PROBS = os.path.join(VOF_DIR, "problems.json")
-SCHEDULE = "vof1_mules_limiters:1,vof2_mules_advance:1"
 SCHEDULE_PLIC = "vof4_plic_xyz:1,vof4_plic_zyx:1"
 
 SPHERE_R = 0.15
@@ -39,12 +38,6 @@ SPHERE_EXACT_VOL = (4.0 / 3.0) * math.pi * (SPHERE_R ** 3)
 PERIOD_T = 1.5
 
 SCHEMES = [
-    ("upwind",         "1st-Order Donor Upwind",                        (0.0, 0.00, 0.0, 0.0), 1),
-    ("van_leer",       "2nd-Order Van Leer TVD + 2-Pass MULES",         (1.0, 0.00, 0.0, 0.0), 1),
-    ("weller_1d",      "1D-Axis Weller + 2-Pass MULES",                 (1.0, 1.20, 0.0, 0.0), 1),
-    ("weller_3d",      "3D Iso-Normal Weller + 2-Pass MULES",           (1.0, 1.20, 1.0, 0.0), 1),
-    ("cicsam_3d",      "3D CICSAM (Hyper-C/UQ) + 2-Pass MULES",         (0.0, 0.00, 1.0, 1.0), 1),
-    ("cicsam_3d_sub3", "3D CICSAM + 2-Pass MULES (3x Sub-Cycled, CFL=0.20)", (0.0, 0.00, 1.0, 1.0), 3),
     ("plic_myc_wy",    "3D Geometric PLIC (MYC + Weymouth-Yue)",        (0.0, 0.00, 1.0, 2.0), 1),
 ]
 
@@ -202,50 +195,25 @@ def main():
 
     res_list = [int(x) for x in args.resolutions.split(",") if x.strip()]
 
-    # 1. Compile multi-stage C99 & Metal GPU pipelines into digest-keyed per-user cache dirs
+    # 1. Compile multi-stage C99 & Metal GPU PLIC pipelines into digest-keyed per-user cache dirs
     lam_bin = find_lam_bin(ROOT)
     build_dirs = {}
     plic_build_dirs = {}
     work_dirs = {}
-    need_mules = (not args.append_scheme) or (args.append_scheme != "plic_myc_wy")
-    need_plic = (not args.append_scheme) or (args.append_scheme == "plic_myc_wy")
     for n in res_list:
         n_cells = n ** 3
-        if need_mules:
-            print(f"[Compile] Ensuring 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells ...")
-            bdir, digest = ensure_cached_pipeline(
-                lam_bin,
-                CORPUS,
-                SCHEDULE,
-                n_cells,
-                prefix=f"lam_vof_{n}",
-                required_bins=("pipe_c", "pipe_metal"),
-                force=args.force_compile,
-            )
-            build_dirs[n] = bdir
-            work_dirs[n] = user_work_dir(f"lam_vof_{n}_{digest}")
-            if n == res_list[-1]:
-                msl_src = os.path.join(bdir, "pipeline.metal")
-                if os.path.exists(msl_src):
-                    with open(msl_src, "r", encoding="utf-8") as fi:
-                        msl = fi.read()
-                    saved_msl = os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")
-                    with open(saved_msl, "w", encoding="utf-8") as fo:
-                        fo.write(msl)
-                    print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
-        if need_plic:
-            print(f"[Compile] Ensuring Geometric PLIC pipeline for {n}^3 = {n_cells:,} cells ...")
-            pdir, pdigest = ensure_cached_pipeline(
-                lam_bin,
-                CORPUS,
-                SCHEDULE_PLIC,
-                n_cells,
-                prefix=f"lam_vof_plic_{n}",
-                required_bins=("pipe_c", "pipe_metal"),
-                force=args.force_compile,
-            )
-            plic_build_dirs[n] = pdir
-            work_dirs.setdefault(n, user_work_dir(f"lam_vof_plic_{n}_{pdigest}"))
+        print(f"[Compile] Ensuring Geometric PLIC pipeline for {n}^3 = {n_cells:,} cells ...")
+        pdir, pdigest = ensure_cached_pipeline(
+            lam_bin,
+            CORPUS,
+            SCHEDULE_PLIC,
+            n_cells,
+            prefix=f"lam_vof_plic_{n}",
+            required_bins=("pipe_c", "pipe_metal"),
+            force=args.force_compile,
+        )
+        plic_build_dirs[n] = pdir
+        work_dirs[n] = user_work_dir(f"lam_vof_plic_{n}_{pdigest}")
 
     # 2. Prepare 64^3 C99 -O3 20-step reference (runs cleanly inside sandbox!)
     parity_info = {}

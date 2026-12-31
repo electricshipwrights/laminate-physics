@@ -679,14 +679,6 @@ kernel def hw1_cutcell_modal_rhs_f32[N](
   hwCutCellModalRhsCore[F32, N](cutData, xG, modeIdx)
 }
 
-kernel def hw1_cutcell_modal_rhs_f64[N](
-  cutData: Buf[HwCutCellData[F64], N],
-  xG:      Vec3[F64],
-  modeIdx: I32,
-): Buf[F64, N] = {
-  hwCutCellModalRhsCore[F64, N](cutData, xG, modeIdx)
-}
-
 kernel def hw1_cutcell_wave_rhs_f32[N, NF](
   cutData:   Buf[HwCutCellData[F32], N],
   phiD:      Buf[F32, NF],
@@ -763,30 +755,6 @@ kernel def hw1_cutcell_psi0_rhs_f32[N, NX, NY, NZ, NF](
   )
 }
 
-kernel def hw1_cutcell_psi0_rhs_f64[N, NX, NY, NZ, NF](
-  phi:      Buf[F64, N],
-  cutData:  Buf[HwCutCellData[F64], N],
-  fsRates:  Buf[Vec3[F64], NF],
-  phiS:     Buf[F64, NF],
-  eta:      Buf[F64, NF],
-  x:        Buf[F64, NX],
-  y:        Buf[F64, NY],
-  sig:      Buf[F64, NZ],
-  h:        F64,
-  uFrame:   F64,
-  uDot:     F64,
-  vG:       Vec3[F64],
-  omega:    Vec3[F64],
-  xG:       Vec3[F64],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F64, N] = {
-  hwCutCellPsi0RhsCore[F64, N, NX, NY, NZ, NF](
-    phi, cutData, fsRates, phiS, eta, x, y, sig,
-    h, uFrame, uDot, vG, omega, xG, dims, useCross,
-  )
-}
-
 kernel def hw1_cutcell_modal_wrench_f32[N](
   psiJ:    Buf[F32, N],
   cutData: Buf[HwCutCellData[F32], N],
@@ -795,16 +763,6 @@ kernel def hw1_cutcell_modal_wrench_f32[N](
   dims:    (I32, I32, I32),
 ): HwWrench[F32] = {
   hwCutCellModalWrenchCore[F32, N](psiJ, cutData, rho, xG, dims)
-}
-
-kernel def hw1_cutcell_modal_wrench_f64[N](
-  psiJ:    Buf[F64, N],
-  cutData: Buf[HwCutCellData[F64], N],
-  rho:     F64,
-  xG:      Vec3[F64],
-  dims:    (I32, I32, I32),
-): HwWrench[F64] = {
-  hwCutCellModalWrenchCore[F64, N](psiJ, cutData, rho, xG, dims)
 }
 
 kernel def hw_irreg_wave_target_f32[NX, NY, NF, NW](
@@ -818,19 +776,6 @@ kernel def hw_irreg_wave_target_f32[NX, NY, NF, NW](
   dims:    (I32, I32),
 ): Buf[Complex[F32], NF] = {
   hwIrregWaveTargetCore[F32, NX, NY, NF, NW](x, y, fsShape, waves, tWave, sFrame, grav, dims)
-}
-
-kernel def hw_irreg_wave_target_f64[NX, NY, NF, NW](
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  fsShape: Buf[I32, NF],
-  waves:   Buf[HwWaveComp[F64], NW],
-  tWave:   F64,
-  sFrame:  F64,
-  grav:    F64,
-  dims:    (I32, I32),
-): Buf[Complex[F64], NF] = {
-  hwIrregWaveTargetCore[F64, NX, NY, NF, NW](x, y, fsShape, waves, tWave, sFrame, grav, dims)
 }
 
 kernel def hw1_cutcell_irreg_wave_rhs_f32[N, NF, NW](
@@ -849,27 +794,6 @@ kernel def hw1_cutcell_irreg_wave_rhs_f32[N, NF, NW](
   useCross: I32,
 ): Buf[F32, N] = {
   hwCutCellIrregWaveRhsCore[F32, N, NF, NW](
-    cutData, phiD, waves, uBody, omega, xG,
-    waveFade, tWave, sFrame, hDepth, grav, dims, useCross,
-  )
-}
-
-kernel def hw1_cutcell_irreg_wave_rhs_f64[N, NF, NW](
-  cutData:  Buf[HwCutCellData[F64], N],
-  phiD:     Buf[F64, NF],
-  waves:    Buf[HwWaveComp[F64], NW],
-  uBody:    Vec3[F64],
-  omega:    Vec3[F64],
-  xG:       Vec3[F64],
-  waveFade: F64,
-  tWave:    F64,
-  sFrame:   F64,
-  hDepth:   F64,
-  grav:     F64,
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F64, N] = {
-  hwCutCellIrregWaveRhsCore[F64, N, NF, NW](
     cutData, phiD, waves, uBody, omega, xG,
     waveFade, tWave, sFrame, hDepth, grav, dims, useCross,
   )
@@ -912,32 +836,6 @@ kernel def hw_stokes2_wave_target_f64[NX, NY, NF](
 ): Buf[Complex[F64], NF] = {
   hwStokes2WaveTargetCore[F64, NX, NY, NF](
     x, y, fsShape, waveAmp, waveK, waveOmega, waveBeta, wavePhase, tWave, sFrame, hDepth, grav, dims,
-  )
-}
-
-kernel def hw1_cutcell_stokes2_wave_rhs_f32[N, NF](
-  cutData:   Buf[HwCutCellData[F32], N],
-  phiD:      Buf[F32, NF],
-  uBody:     Vec3[F32],
-  omega:     Vec3[F32],
-  xG:        Vec3[F32],
-  waveAmp:   F32,
-  waveK:     F32,
-  waveOmega: F32,
-  waveBeta:  F32,
-  wavePhase: F32,
-  waveFade:  F32,
-  tWave:     F32,
-  sFrame:    F32,
-  hDepth:    F32,
-  grav:      F32,
-  dims:      (I32, I32, I32),
-  useCross:  I32,
-): Buf[F32, N] = {
-  hwCutCellStokes2WaveRhsCore[F32, N, NF](
-    cutData, phiD, uBody, omega, xG,
-    waveAmp, waveK, waveOmega, waveBeta, wavePhase, waveFade, tWave, sFrame, hDepth, grav,
-    dims, useCross,
   )
 }
 

@@ -1496,16 +1496,6 @@ def main() -> int:
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_fwd_new, f)
     print(f"Wrote {len(sk_kept) + len(sk_fwd_new)} problems to {sk_path}")
-
-    vof_path = os.path.join(ROOT, "lam_vof", "problems.json")
-    with open(vof_path, "r", encoding="utf-8") as f:
-        vof_probs = json.load(f)
-    vof_kept = [p for p in vof_probs if p["id"] not in VOF_NEW_IDS]
-    vof_new = [build_vof3_evolve_two_level_test()]
-    with open(vof_path, "w", encoding="utf-8") as f:
-        json.dump(vof_kept + vof_new, f, indent=2)
-        f.write("\n")
-    print(f"Wrote {len(vof_kept) + len(vof_new)} problems to {vof_path}")
     return 0
 
 

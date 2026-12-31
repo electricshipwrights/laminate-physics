@@ -279,69 +279,71 @@ def main():
                     "g3_budget": budget,
                 })
 
-            # 1. hw_surf_clip
-            out_shape = np.zeros(NT2, dtype=np.int32)
-            wet_out, _, _, _ = runner.run(
-                f"hw_surf_clip_{dtype}",
-                [tris.ravel(), eta.ravel(), x, y, out_shape, xG, pivot, q_pose, np.array([Nx, Ny])],
-                dict(NT=NT, NT2=NT2, NX=Nx, NY=Ny, NF=NF),
-            )
-            wet = wet_out.reshape(NT2, 18)
-            j_wet = [encode_wet_tri(row, as_f32) for row in wet]
-            add_prob(
-                f"hw_surf_clip_{dtype}", 2e-5 if as_f32 else 1e-11,
-                [j_tris, j_eta, j_x, j_y, encode_int_buf(out_shape), jvec3(xG, as_f32), jvec3(pivot, as_f32), jquat(q_pose, as_f32), j_dims2],
-                j_wet,
-                f"{dtype.upper()} branchless 1-pass Sutherland-Hodgman waterline clip + deck/transom flags",
-            )
+            # 1..4 are f32-only (hw_wls_eval is the only f64 kernel in hullwave_surface.lay)
+            if as_f32:
+                # 1. hw_surf_clip
+                out_shape = np.zeros(NT2, dtype=np.int32)
+                wet_out, _, _, _ = runner.run(
+                    f"hw_surf_clip_{dtype}",
+                    [tris.ravel(), eta.ravel(), x, y, out_shape, xG, pivot, q_pose, np.array([Nx, Ny])],
+                    dict(NT=NT, NT2=NT2, NX=Nx, NY=Ny, NF=NF),
+                )
+                wet = wet_out.reshape(NT2, 18)
+                j_wet = [encode_wet_tri(row, as_f32) for row in wet]
+                add_prob(
+                    f"hw_surf_clip_{dtype}", 2e-5,
+                    [j_tris, j_eta, j_x, j_y, encode_int_buf(out_shape), jvec3(xG, as_f32), jvec3(pivot, as_f32), jquat(q_pose, as_f32), j_dims2],
+                    j_wet,
+                    f"{dtype.upper()} branchless 1-pass Sutherland-Hodgman waterline clip + deck/transom flags",
+                )
 
-            # 2. hw_surf_hydrostatics
-            hyd_out, _, _, _ = runner.run(
-                f"hw_surf_hydrostatics_{dtype}",
-                [wet.ravel(), xG, RHO, GRAV],
-                dict(NT2=NT2),
-            )
-            assert hyd_out[8] >= 1.0, f"Expected green water >= 1.0, got {hyd_out[8]}"
-            assert hyd_out[9] > 1e-3 and hyd_out[10] > 0.1, (
-                f"Expected nonzero transomArea/transomDepth, got {hyd_out[9]}, {hyd_out[10]}"
-            )
-            assert abs(hyd_out[2] - RHO * GRAV * hyd_out[6]) < 1e-2, "Buoyancy Fz != rho*g*V!"
-            add_prob(
-                f"hw_surf_hydrostatics_{dtype}", 2e-4 if as_f32 else 1e-10,
-                [j_wet, jvec3(xG, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32)],
-                encode_hydrostatics(hyd_out, as_f32),
-                f"{dtype.upper()} 3-pt Gauss clipped-surface hydrostatics (force, moment, volume, area, green water, transom)",
-            )
+                # 2. hw_surf_hydrostatics
+                hyd_out, _, _, _ = runner.run(
+                    f"hw_surf_hydrostatics_{dtype}",
+                    [wet.ravel(), xG, RHO, GRAV],
+                    dict(NT2=NT2),
+                )
+                assert hyd_out[8] >= 1.0, f"Expected green water >= 1.0, got {hyd_out[8]}"
+                assert hyd_out[9] > 1e-3 and hyd_out[10] > 0.1, (
+                    f"Expected nonzero transomArea/transomDepth, got {hyd_out[9]}, {hyd_out[10]}"
+                )
+                assert abs(hyd_out[2] - RHO * GRAV * hyd_out[6]) < 1e-2, "Buoyancy Fz != rho*g*V!"
+                add_prob(
+                    f"hw_surf_hydrostatics_{dtype}", 2e-4,
+                    [j_wet, jvec3(xG, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32)],
+                    encode_hydrostatics(hyd_out, as_f32),
+                    f"{dtype.upper()} 3-pt Gauss clipped-surface hydrostatics (force, moment, volume, area, green water, transom)",
+                )
 
-            # 3. hw_surf_wls_queries
-            sq_out, _, _, _ = runner.run(
-                f"hw_surf_wls_queries_{dtype}",
-                [wet.ravel(), u_frame, u_body, omega, xG],
-                dict(NT2=NT2),
-            )
-            sq = sq_out.reshape(NT2, 8)
-            j_sq = [encode_wls_query(row, as_f32) for row in sq]
-            add_prob(
-                f"hw_surf_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
-                [j_wet, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
-                j_sq,
-                f"{dtype.upper()} GPU surface WLS query builder from clipped wetted triangles",
-            )
+                # 3. hw_surf_wls_queries
+                sq_out, _, _, _ = runner.run(
+                    f"hw_surf_wls_queries_{dtype}",
+                    [wet.ravel(), u_frame, u_body, omega, xG],
+                    dict(NT2=NT2),
+                )
+                sq = sq_out.reshape(NT2, 8)
+                j_sq = [encode_wls_query(row, as_f32) for row in sq]
+                add_prob(
+                    f"hw_surf_wls_queries_{dtype}", 2e-5,
+                    [j_wet, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
+                    j_sq,
+                    f"{dtype.upper()} GPU surface WLS query builder from clipped wetted triangles",
+                )
 
-            # 4. hw_cutcell_wls_queries
-            cq_out, _, _, _ = runner.run(
-                f"hw_cutcell_wls_queries_{dtype}",
-                [hull_indices, cut_data.ravel(), u_frame, u_body, omega, xG],
-                dict(NH=NH, N=N),
-            )
-            cq = cq_out.reshape(NH, 8)
-            j_cq = [encode_wls_query(row, as_f32) for row in cq]
-            add_prob(
-                f"hw_cutcell_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
-                [encode_int_buf(hull_indices), j_cut, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
-                j_cq,
-                f"{dtype.upper()} GPU compact hull cut-cell WLS query builder",
-            )
+                # 4. hw_cutcell_wls_queries
+                cq_out, _, _, _ = runner.run(
+                    f"hw_cutcell_wls_queries_{dtype}",
+                    [hull_indices, cut_data.ravel(), u_frame, u_body, omega, xG],
+                    dict(NH=NH, N=N),
+                )
+                cq = cq_out.reshape(NH, 8)
+                j_cq = [encode_wls_query(row, as_f32) for row in cq]
+                add_prob(
+                    f"hw_cutcell_wls_queries_{dtype}", 2e-5,
+                    [encode_int_buf(hull_indices), j_cut, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
+                    j_cq,
+                    f"{dtype.upper()} GPU compact hull cut-cell WLS query builder",
+                )
 
             # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification + 6-DOF catamaran tunnel guard!)
             NQ = len(wls_queries)
@@ -674,6 +676,9 @@ def main():
                 "g3_budget": f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (monohull + 6-DOF body-frame catamaran tunnel guard + sparse deg-1/deg-0 fallback)",
             })
 
+            if not as_f32:
+                continue
+
             # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
             wls_surf = np.zeros((NT2, 14), dtype=np.float64)
             for k in range(NT2):
@@ -900,18 +905,7 @@ def main():
         "hw_surf_psi0_wls_queries_f32": (2, 35.65),
         "hw_surf_forces_wls_psi0_f32": (4, 22.50),
         "hw_wls_psi0_rhs_f32": (2, 24.68),
-        "hw_surf_clip_f64": (3, 1096.94),
-        "hw_surf_hydrostatics_f64": (3, 276.00),
-        "hw_surf_wls_queries_f64": (2, 77.55),
-        "hw_cutcell_wls_queries_f64": (2, 196.65),
         "hw_wls_eval_f64": (2, 97459.05),
-        "hw_surf_forces_f64": (4, 39.43),
-        "hw_surf_modal_wrench_f64": (4, 49.18),
-        "hw_surf_modal_wls_queries_f64": (2, 55.20),
-        "hw_surf_modal_wrench_wls_f64": (3, 289.15),
-        "hw_surf_psi0_wls_queries_f64": (2, 202.40),
-        "hw_surf_forces_wls_psi0_f64": (4, 67.90),
-        "hw_wls_psi0_rhs_f64": (2, 74.90),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]

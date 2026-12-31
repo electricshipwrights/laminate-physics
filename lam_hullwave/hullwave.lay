@@ -1469,24 +1469,6 @@ kernel def hw1_cutcell_assemble_f64[N, NX, NY, NZ, NF, P, S, C](
   hwCutCellAssembleCore[F64, N, NX, NY, NZ, NF, P, S, C](x, y, sig, eta, gridShape, h, dims, pool, slots, coarse, brickDims, brickGeom, pose)
 }
 
-kernel def hw1_cutcell_apply_f32[N](
-  v:        Buf[F32, N],
-  op:       Buf[HwCutCellOp[F32], N],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F32, N] = {
-  hwCutCellApplyDirect[F32, N](v, op, dims, useCross)
-}
-
-kernel def hw1_cutcell_apply_f64[N](
-  v:        Buf[F64, N],
-  op:       Buf[HwCutCellOp[F64], N],
-  dims:     (I32, I32, I32),
-  useCross: I32,
-): Buf[F64, N] = {
-  hwCutCellApplyDirect[F64, N](v, op, dims, useCross)
-}
-
 kernel def hw1_cutcell_solve_f32[N, N1, N2, N3, N4](
   op:       Buf[HwCutCellOp[F32], N],
   mg1:      Buf[HwMgCell[F32], N1],

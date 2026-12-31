@@ -1644,15 +1644,6 @@ kernel def hw_vlm_eval_fs_f64[NB, NW, NF, NX, NY](
   hwVlmEvalFsCore[F64, NB, NW, NF, NX, NY](wPanels, gamma, wake, x, y, eta, ny)
 }
 
-kernel def hw_vlm_eval_points_f32[NB, NW, NP](
-  wPanels: Buf[HwVlmWorldPanel[F32], NB],
-  gamma:   Buf[F32, NB],
-  wake:    Buf[HwVlmRing[F32], NW],
-  pts:     Buf[Vec3[F32], NP],
-): Buf[HwVlmField[F32], NP] = {
-  hwVlmEvalPointsCore[F32, NB, NW, NP](wPanels, gamma, wake, pts)
-}
-
 kernel def hw_vlm_eval_points_f64[NB, NW, NP](
   wPanels: Buf[HwVlmWorldPanel[F64], NB],
   gamma:   Buf[F64, NB],
@@ -1696,21 +1687,6 @@ kernel def hw_vlm_cutcell_rhs_f64[N, NB, NW](
   wake:    Buf[HwVlmRing[F64], NW],
 ): Buf[F64, N] = {
   hwVlmCutCellRhsCore[F64, N, NB, NW](cutData, wPanels, gamma, wake)
-}
-
-kernel def hw_vlm_interp_grid_vel_f32[NP, N, NX, NY, NZ, NF](
-  pts:    Buf[Vec3[F32], NP],
-  phiR:   Buf[F32, N],
-  phiTop: Buf[F32, NF],
-  useTop: I32,
-  eta:    Buf[F32, NF],
-  x:      Buf[F32, NX],
-  y:      Buf[F32, NY],
-  sig:    Buf[F32, NZ],
-  h:      F32,
-  dims:   (I32, I32, I32),
-): Buf[Vec3[F32], NP] = {
-  hwVlmInterpGridVelCore[F32, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, eta, x, y, sig, h, dims)
 }
 
 kernel def hw_vlm_interp_grid_vel_f64[NP, N, NX, NY, NZ, NF](
