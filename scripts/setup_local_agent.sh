@@ -110,6 +110,37 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+is_pos_int() {
+    case "$1" in
+        ""|0|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+is_signed_int() {
+    local v="$1"
+    case "$v" in
+        -*) v="${v#-}" ;;
+    esac
+    case "$v" in
+        ""|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+if ! is_pos_int "$PORT" || [ "$PORT" -gt 65535 ]; then
+    echo "ERROR: --port must be an integer between 1 and 65535 (got '$PORT')." >&2
+    exit 2
+fi
+if ! is_pos_int "$CTX_SIZE"; then
+    echo "ERROR: --ctx-size must be a positive integer (got '$CTX_SIZE')." >&2
+    exit 2
+fi
+if ! is_signed_int "$SLEEP_IDLE_SECONDS"; then
+    echo "ERROR: LAMX_LLAMA_SLEEP_IDLE must be an integer (got '$SLEEP_IDLE_SECONDS')." >&2
+    exit 2
+fi
+
 expand_tilde() {
     case "$1" in
         "~") printf '%s\n' "$HOME" ;;
@@ -118,9 +149,14 @@ expand_tilde() {
     esac
 }
 
-MODELS_DIR="$(expand_tilde "$MODELS_DIR")"
-PREFIX="$(expand_tilde "$PREFIX")"
-PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+canonicalize_dir() {
+    local dir
+    dir="$(expand_tilde "$1")"
+    mkdir -p "$dir"
+    (cd "$dir" && pwd)
+}
+
+PI_AGENT_DIR="$(canonicalize_dir "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}")"
 
 case "$MODEL_PRESET" in
     iq4xs)
@@ -160,6 +196,13 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     fi
 fi
 
+require_curl() {
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "ERROR: 'curl' is required but was not found on \$PATH." >&2
+        exit 1
+    fi
+}
+
 # 1. Verify lamx and install its embedded skill.
 if ! command -v lamx >/dev/null 2>&1; then
     echo "ERROR: 'lamx' was not found on \$PATH." >&2
@@ -187,17 +230,20 @@ else
     echo "==> Found Pi: $(command -v pi)"
 fi
 
-# 3. Install Pi extension + local-harness skill into ~/.pi/agent/.
+# 3. Install Pi extension + local-harness skill atomically into ~/.pi/agent/.
 mkdir -p "$PI_AGENT_DIR/extensions" "$PI_AGENT_DIR/skills/lamx-local-harness"
 
 install_pi_file() {
     local rel_path="$1"
     local dest_path="$2"
+    local tmp_path="${dest_path}.tmp.$$"
     if [ -n "$REPO_PI_DIR" ]; then
-        cp "$REPO_PI_DIR/$rel_path" "$dest_path"
+        cp "$REPO_PI_DIR/$rel_path" "$tmp_path"
     else
-        curl --proto '=https' --tlsv1.2 -fsSL "${RAW_BASE%/}/integrations/pi-lamx/${rel_path}" -o "$dest_path"
+        require_curl
+        curl --proto '=https' --tlsv1.2 -fsSL "${RAW_BASE%/}/integrations/pi-lamx/${rel_path}" -o "$tmp_path"
     fi
+    mv -f "$tmp_path" "$dest_path"
 }
 
 echo "==> Installing Pi lamx extension and local-harness skill into $PI_AGENT_DIR"
@@ -214,6 +260,10 @@ if [ "$PI_ONLY" -eq 1 ]; then
     exit 0
 fi
 
+# Canonicalize absolute paths now that we are configuring llama-server.
+MODELS_DIR="$(canonicalize_dir "$MODELS_DIR")"
+PREFIX="$(canonicalize_dir "$PREFIX")"
+
 # 4. Ensure llama-server (llama.cpp) is installed.
 if ! command -v llama-server >/dev/null 2>&1; then
     if [ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
@@ -228,7 +278,7 @@ else
     echo "==> Found llama-server: $(command -v llama-server)"
 fi
 
-# 5. Download GGUF weights + multimodal vision projector (resumable).
+# 5. Download GGUF weights + multimodal vision projector (safe resumable download).
 MODEL_DIR="$MODELS_DIR/$MODEL_SUBDIR"
 GGUF_PATH="$MODEL_DIR/$GGUF_FILE"
 MMPROJ_PATH="$MODEL_DIR/$MMPROJ_FILE"
@@ -239,7 +289,8 @@ download_file() {
     local out_dir="$2"
     local out_name="$3"
     local dest="$out_dir/$out_name"
-    if [ -f "$dest" ] && [ ! -f "${dest}.aria2" ] && [ -s "$dest" ]; then
+    local part="${dest}.part"
+    if [ -f "$dest" ] && [ ! -f "${dest}.aria2" ] && [ ! -f "$part" ] && [ -s "$dest" ]; then
         echo "    [skip] $dest already exists"
         return 0
     fi
@@ -247,7 +298,9 @@ download_file() {
     if command -v aria2c >/dev/null 2>&1; then
         aria2c -c -x 8 -s 8 -d "$out_dir" -o "$out_name" "$url"
     else
-        curl --proto '=https' --tlsv1.2 -fL -C - "$url" -o "$dest"
+        require_curl
+        curl --proto '=https' --tlsv1.2 -fL -C - "$url" -o "$part"
+        mv -f "$part" "$dest"
     fi
 }
 
@@ -259,29 +312,25 @@ else
     echo "==> Skipping model download (--skip-download)"
 fi
 
-# 6. Write/update presets.ini and install ~/.local/bin/lamx-llama-server.
+# 6. Write/update presets.ini (line-anchored section parser) and install lamx-llama-server.
 PRESETS_FILE="$MODELS_DIR/presets.ini"
 echo "==> Updating $PRESETS_FILE for [$PRESET_ID]"
 node - "$PRESETS_FILE" "$PRESET_ID" "$GGUF_PATH" "$MMPROJ_PATH" "$CTX_SIZE" "$SLEEP_IDLE_SECONDS" <<'NODE'
 const fs = require("node:fs");
 const [presetsPath, presetId, ggufPath, mmprojPath, ctxSize, sleepIdle] = process.argv.slice(2);
 
-let text = fs.existsSync(presetsPath) ? fs.readFileSync(presetsPath, "utf8") : "";
-if (!text.trim()) {
-  text = [
-    "version = 1",
-    "",
-    "[*]",
-    "flash-attn = on",
-    "cache-type-k = q8_0",
-    "cache-type-v = q8_0",
-    "ctx-checkpoints = 32",
-    `sleep-idle-seconds = ${sleepIdle}`,
-    "",
-  ].join("\n");
-}
+const defaultHeader = [
+  "version = 1",
+  "",
+  "[*]",
+  "flash-attn = on",
+  "cache-type-k = q8_0",
+  "cache-type-v = q8_0",
+  "ctx-checkpoints = 32",
+  `sleep-idle-seconds = ${sleepIdle}`,
+];
 
-const sectionBlock = [
+const sectionLines = [
   `[${presetId}]`,
   `model = ${ggufPath}`,
   `mmproj = ${mmprojPath}`,
@@ -292,30 +341,72 @@ const sectionBlock = [
   "top-p = 0.95",
   "top-k = 20",
   "min-p = 0.0",
-].join("\n");
+];
 
-const escaped = presetId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const sectionRe = new RegExp(`(^|\\n)\\[${escaped}\\][^\\[]*`, "m");
-if (sectionRe.test(text)) {
-  text = text.replace(sectionRe, `$1${sectionBlock}\n\n`);
-} else {
-  if (!text.endsWith("\n")) text += "\n";
-  if (!text.endsWith("\n\n")) text += "\n";
-  text += `${sectionBlock}\n`;
+const existing = fs.existsSync(presetsPath) ? fs.readFileSync(presetsPath, "utf8") : "";
+if (!existing.trim()) {
+  const out = [...defaultHeader, "", ...sectionLines, ""].join("\n");
+  fs.writeFileSync(presetsPath, out, "utf8");
+  process.exit(0);
 }
 
-fs.writeFileSync(presetsPath, text.replace(/\n{3,}/g, "\n\n"), "utf8");
+const lines = existing.replace(/\r\n/g, "\n").split("\n");
+const headerRe = /^\s*\[([^\]]+)\]\s*$/;
+const outLines = [];
+let replaced = false;
+let inTargetSection = false;
+
+for (const line of lines) {
+  const m = line.match(headerRe);
+  if (m) {
+    if (inTargetSection) {
+      inTargetSection = false;
+    }
+    if (m[1].trim() === presetId) {
+      inTargetSection = true;
+      if (!replaced) {
+        if (outLines.length > 0 && outLines[outLines.length - 1].trim() !== "") {
+          outLines.push("");
+        }
+        outLines.push(...sectionLines, "");
+        replaced = true;
+      }
+      continue;
+    }
+  }
+  if (!inTargetSection) {
+    outLines.push(line);
+  }
+}
+
+if (!replaced) {
+  while (outLines.length > 0 && outLines[outLines.length - 1].trim() === "") {
+    outLines.pop();
+  }
+  outLines.push("", ...sectionLines);
+}
+
+const finalText = `${outLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+fs.writeFileSync(presetsPath, finalText, "utf8");
 NODE
 
 mkdir -p "$PREFIX/bin"
 HELPER_BIN="$PREFIX/bin/lamx-llama-server"
-cat > "$HELPER_BIN" <<EOF
+HELPER_TMP="${HELPER_BIN}.tmp.$$"
+Q_PRESETS="$(printf '%q' "$PRESETS_FILE")"
+Q_HOST="$(printf '%q' "$HOST")"
+Q_PORT="$(printf '%q' "$PORT")"
+cat > "$HELPER_TMP" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-PRESETS="\${LAMX_LLAMA_PRESETS:-$PRESETS_FILE}"
-HOST="\${LAMX_LLAMA_HOST:-$HOST}"
-PORT="\${LAMX_LLAMA_PORT:-$PORT}"
+DEFAULT_PRESETS=${Q_PRESETS}
+DEFAULT_HOST=${Q_HOST}
+DEFAULT_PORT=${Q_PORT}
+
+PRESETS="\${LAMX_LLAMA_PRESETS:-\$DEFAULT_PRESETS}"
+HOST="\${LAMX_LLAMA_HOST:-\$DEFAULT_HOST}"
+PORT="\${LAMX_LLAMA_PORT:-\$DEFAULT_PORT}"
 
 exec llama-server \\
   --models-preset "\$PRESETS" \\
@@ -324,7 +415,8 @@ exec llama-server \\
   --port "\$PORT" \\
   "\$@"
 EOF
-chmod 755 "$HELPER_BIN"
+chmod 755 "$HELPER_TMP"
+mv -f "$HELPER_TMP" "$HELPER_BIN"
 echo "==> Installed launcher: $HELPER_BIN"
 
 # 7. Safely merge Pi auth.json and settings.json (preserving existing user config).
@@ -346,9 +438,19 @@ function readJson(filePath) {
 
 const authPath = path.join(agentDir, "auth.json");
 const auth = readJson(authPath);
+const prevLlama =
+  auth["llama.cpp"] && typeof auth["llama.cpp"] === "object" && !Array.isArray(auth["llama.cpp"])
+    ? auth["llama.cpp"]
+    : {};
+const prevEnv =
+  prevLlama.env && typeof prevLlama.env === "object" && !Array.isArray(prevLlama.env)
+    ? prevLlama.env
+    : {};
 auth["llama.cpp"] = {
+  ...prevLlama,
   type: "api_key",
   env: {
+    ...prevEnv,
     LLAMA_BASE_URL: serverUrl,
   },
 };
@@ -386,6 +488,7 @@ NODE
 
 # 8. Optionally start lamx-llama-server, load the preset, and sync Pi's llama.cpp catalog.
 if [ "$SKIP_START" -eq 0 ]; then
+    require_curl
     if ! curl -fsS "${SERVER_URL}/models" >/dev/null 2>&1; then
         STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
         mkdir -p "$STATE_DIR"
@@ -416,26 +519,53 @@ if [ "$SKIP_START" -eq 0 ]; then
             STATUS="$(get_model_status)"
             if [ "$STATUS" = "loaded" ] || [ "$STATUS" = "sleeping" ]; then
                 echo "==> Preset '$PRESET_ID' already ready (status: $STATUS)"
+            elif [ "$STATUS" = "missing" ]; then
+                echo "WARNING: Running llama-server at ${SERVER_URL} does not list preset '${PRESET_ID}'." >&2
+                echo "         Restart your llama-server process (using '${HELPER_BIN}') to reload ${PRESETS_FILE}." >&2
             else
                 echo "==> Loading preset '$PRESET_ID' so Pi detects thinking and vision capabilities..."
-                curl -fsS -X POST "${SERVER_URL}/models/load" \
+                if curl -fsS -X POST "${SERVER_URL}/models/load" \
                     -H "Content-Type: application/json" \
-                    -d "{\"model\":\"${PRESET_ID}\"}" >/dev/null || true
-                for _ in $(seq 1 60); do
-                    STATUS="$(get_model_status)"
-                    if [ "$STATUS" = "loaded" ] || [ "$STATUS" = "sleeping" ] || [ "$STATUS" = "failed" ]; then
-                        echo "    model status: $STATUS"
-                        break
-                    fi
-                    sleep 2
-                done
+                    -d "{\"model\":\"${PRESET_ID}\"}" >/dev/null; then
+                    for _ in $(seq 1 60); do
+                        STATUS="$(get_model_status)"
+                        if [ "$STATUS" = "loaded" ] || [ "$STATUS" = "sleeping" ] || [ "$STATUS" = "failed" ]; then
+                            echo "    model status: $STATUS"
+                            break
+                        fi
+                        sleep 2
+                    done
+                else
+                    echo "WARNING: Failed to request load for preset '${PRESET_ID}'; check llama-server logs." >&2
+                fi
             fi
         fi
 
-        PI_PKG_ROOT="$(npm root -g)/@earendil-works/pi-coding-agent"
-        if [ -d "$PI_PKG_ROOT/dist" ]; then
+        PI_BIN="$(command -v pi)"
+        PI_PKG_ROOT="$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            let dir = path.dirname(fs.realpathSync(process.argv[1]));
+            for (let i = 0; i < 6; i++) {
+                const pkg = path.join(dir, "package.json");
+                if (fs.existsSync(pkg)) {
+                    try {
+                        const meta = JSON.parse(fs.readFileSync(pkg, "utf8"));
+                        if (meta.name === "@earendil-works/pi-coding-agent") {
+                            console.log(dir);
+                            process.exit(0);
+                        }
+                    } catch {}
+                }
+                const parent = path.dirname(dir);
+                if (parent === dir) break;
+                dir = parent;
+            }
+        ' "$PI_BIN" 2>/dev/null || true)"
+
+        if [ -n "$PI_PKG_ROOT" ] && [ -d "$PI_PKG_ROOT/dist" ]; then
             echo "==> Syncing Pi's llama.cpp model catalog..."
-            node --input-type=module - "$PI_PKG_ROOT" <<'NODE'
+            if node --input-type=module - "$PI_PKG_ROOT" <<'NODE'
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -453,18 +583,37 @@ const res = await services.modelRuntime.refresh({
   allowNetwork: true,
   signal: AbortSignal.timeout(15000),
 });
+if (res.aborted) {
+  console.error("Catalog refresh timed out.");
+  process.exit(1);
+}
 if (res.errors.size > 0) {
   console.error("Catalog refresh errors:", [...res.errors.entries()]);
   process.exit(1);
 }
 NODE
-            echo "==> Available Pi models:"
-            pi --list-models
+            then
+                echo "==> Available Pi models:"
+                pi --list-models
+            else
+                echo "WARNING: Could not pre-sync Pi's llama.cpp catalog; open Pi and run '/llama' to refresh." >&2
+            fi
+        else
+            echo "Note: Skipping automatic catalog pre-sync; open Pi and run '/llama' to refresh."
         fi
     else
         echo "WARNING: llama-server did not come up at ${SERVER_URL}; check logs or run '$HELPER_BIN' manually." >&2
     fi
 fi
+
+case ":${PATH:-}:" in
+    *":${PREFIX}/bin:"*) ;;
+    *)
+        echo ""
+        echo "Note: ${PREFIX}/bin is not currently on your \$PATH. Add it with:"
+        echo "  export PATH=\"${PREFIX}/bin:\$PATH\""
+        ;;
+esac
 
 echo ""
 echo "Setup complete."

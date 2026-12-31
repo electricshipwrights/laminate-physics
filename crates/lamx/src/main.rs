@@ -6553,16 +6553,22 @@ fn emit_workflow_op_schema(schema: &serde_json::Value, op_query: &str) -> Result
     let target = op_query.trim();
     let variants = workflow_step_variants(schema);
     let Some((_, variant)) = variants.iter().find(|(op, _)| op == target) else {
-        let suggestions: Vec<&str> = variants
-            .iter()
-            .filter(|(op, _)| {
-                op.contains(target)
-                    || target
-                        .split('.')
-                        .any(|part| !part.is_empty() && op.contains(part))
-            })
-            .map(|(op, _)| op.as_str())
-            .collect();
+        let suggestions: Vec<&str> = if target.is_empty() {
+            Vec::new()
+        } else {
+            let target_lc = target.to_ascii_lowercase();
+            variants
+                .iter()
+                .filter(|(op, _)| {
+                    let op_lc = op.to_ascii_lowercase();
+                    op_lc.contains(&target_lc)
+                        || target_lc
+                            .split('.')
+                            .any(|part| !part.is_empty() && op_lc.contains(part))
+                })
+                .map(|(op, _)| op.as_str())
+                .collect()
+        };
         if !suggestions.is_empty() {
             return Err(format!(
                 "unknown workflow op `{target}` (closest matches: {})",
@@ -6576,12 +6582,16 @@ fn emit_workflow_op_schema(schema: &serde_json::Value, op_query: &str) -> Result
         ));
     };
 
+    let (defs_key, all_defs_opt) = if let Some(defs) = schema.get("definitions").and_then(|v| v.as_object()) {
+        ("definitions", Some(defs))
+    } else if let Some(defs) = schema.get("$defs").and_then(|v| v.as_object()) {
+        ("$defs", Some(defs))
+    } else {
+        ("definitions", None)
+    };
+
     let mut referenced_defs = serde_json::Map::new();
-    if let Some(all_defs) = schema
-        .get("definitions")
-        .or_else(|| schema.get("$defs"))
-        .and_then(|v| v.as_object())
-    {
+    if let Some(all_defs) = all_defs_opt {
         collect_referenced_defs(variant, all_defs, &mut referenced_defs);
     }
 
@@ -6590,7 +6600,7 @@ fn emit_workflow_op_schema(schema: &serde_json::Value, op_query: &str) -> Result
     payload.insert("schema".to_string(), (*variant).clone());
     if !referenced_defs.is_empty() {
         payload.insert(
-            "definitions".to_string(),
+            defs_key.to_string(),
             serde_json::Value::Object(referenced_defs),
         );
     }

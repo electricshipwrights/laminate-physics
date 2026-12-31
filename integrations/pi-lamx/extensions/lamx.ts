@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -19,15 +19,33 @@ interface StepVariant {
 	[key: string]: unknown;
 }
 
+interface FileSig {
+	mtimeMs: number;
+	size: number;
+}
+
 let cachedWorkflowSchema: JsonSchema | null = null;
 
-function loadWorkflowSchemaFallback(): JsonSchema {
+function isUnsupportedFlagError(stderr: string): boolean {
+	const lc = stderr.toLowerCase();
+	return (
+		lc.includes("unexpected argument") ||
+		lc.includes("unrecognized") ||
+		lc.includes("unknown argument") ||
+		lc.includes("wasn't expected")
+	);
+}
+
+async function loadWorkflowSchemaFallback(cwd: string, signal?: AbortSignal): Promise<JsonSchema> {
 	if (cachedWorkflowSchema) return cachedWorkflowSchema;
-	const raw = execFileSync("lamx", ["schema", "workflow"], {
-		encoding: "utf8",
-		maxBuffer: 16 * 1024 * 1024,
-	});
-	cachedWorkflowSchema = JSON.parse(raw) as JsonSchema;
+	const res = await runCommand("lamx", ["schema", "workflow"], cwd, signal);
+	if (signal?.aborted) {
+		throw new Error("Aborted");
+	}
+	if (res.code !== 0) {
+		throw new Error(res.stderr.trim() || `lamx schema workflow failed with exit ${res.code}`);
+	}
+	cachedWorkflowSchema = JSON.parse(res.stdout) as JsonSchema;
 	return cachedWorkflowSchema;
 }
 
@@ -112,8 +130,30 @@ function summarizeValue(val: unknown, depth = 0): unknown {
 	return out;
 }
 
-function listFilesWithMtime(dir: string): Map<string, number> {
-	const result = new Map<string, number>();
+function collectPngPathsFromJson(node: unknown, outDir: string, found: Set<string>, depth = 0): void {
+	if (!node || depth > 8) return;
+	if (typeof node === "string") {
+		if (node.toLowerCase().endsWith(".png")) {
+			const resolved = path.isAbsolute(node) ? node : path.resolve(outDir, node);
+			if (fs.existsSync(resolved)) {
+				found.add(resolved);
+			}
+		}
+		return;
+	}
+	if (Array.isArray(node)) {
+		for (const item of node) collectPngPathsFromJson(item, outDir, found, depth + 1);
+		return;
+	}
+	if (typeof node === "object") {
+		for (const val of Object.values(node as Record<string, unknown>)) {
+			collectPngPathsFromJson(val, outDir, found, depth + 1);
+		}
+	}
+}
+
+function listFilesWithSig(dir: string): Map<string, FileSig> {
+	const result = new Map<string, FileSig>();
 	if (!fs.existsSync(dir)) return result;
 	const walk = (d: string, depth: number) => {
 		if (depth > 3) return;
@@ -123,7 +163,8 @@ function listFilesWithMtime(dir: string): Map<string, number> {
 				walk(full, depth + 1);
 			} else if (entry.isFile()) {
 				try {
-					result.set(full, fs.statSync(full).mtimeMs);
+					const st = fs.statSync(full);
+					result.set(full, { mtimeMs: st.mtimeMs, size: st.size });
 				} catch {
 					// ignore transient files
 				}
@@ -140,16 +181,19 @@ function runCommand(
 	cwd: string,
 	signal?: AbortSignal,
 	onStderrChunk?: (chunk: string) => void,
-): Promise<{ code: number; stdout: string; stderr: string }> {
+): Promise<{ code: number; stdout: string; stderr: string; aborted: boolean }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
+		let aborted = false;
 		const onAbort = () => {
+			aborted = true;
 			child.kill("SIGTERM");
 		};
 		if (signal) {
 			if (signal.aborted) {
+				aborted = true;
 				child.kill("SIGTERM");
 			} else {
 				signal.addEventListener("abort", onAbort, { once: true });
@@ -170,7 +214,7 @@ function runCommand(
 		});
 		child.on("close", (code) => {
 			signal?.removeEventListener("abort", onAbort);
-			resolve({ code: code ?? 1, stdout, stderr });
+			resolve({ code: code ?? 1, stdout, stderr, aborted });
 		});
 	});
 }
@@ -196,32 +240,52 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			if (params.op) {
-				const target = params.op.trim();
+			const target = params.op?.trim();
+			if (target) {
 				// Prefer native `lamx schema workflow --op <op>` when available.
 				const native = await runCommand("lamx", ["schema", "workflow", "--op", target], ctx.cwd, signal);
+				if (native.aborted || signal?.aborted) {
+					return {
+						isError: true,
+						content: [{ type: "text", text: "Aborted lamx_op_schema lookup." }],
+						details: { op: target, aborted: true },
+					};
+				}
 				if (native.code === 0 && native.stdout.trim()) {
 					return {
 						content: [{ type: "text", text: native.stdout.trim() }],
 						details: { op: target, source: "native" },
 					};
 				}
-				if (native.stderr.includes("unknown workflow op")) {
+				if (!isUnsupportedFlagError(native.stderr)) {
 					return {
 						isError: true,
-						content: [{ type: "text", text: native.stderr.trim() }],
-						details: { op: target },
+						content: [
+							{
+								type: "text",
+								text: (native.stderr || native.stdout || `lamx schema workflow --op ${target} failed`).trim(),
+							},
+						],
+						details: { op: target, exitCode: native.code },
 					};
 				}
 
 				// Fallback for older `lamx` binaries without `--op`.
-				const schema = loadWorkflowSchemaFallback();
+				const schema = await loadWorkflowSchemaFallback(ctx.cwd, signal);
 				const variants = getStepVariants(schema);
+				const defsKey = schema.definitions ? "definitions" : "$defs";
 				const allDefs = (schema.definitions ?? schema.$defs ?? {}) as Record<string, unknown>;
 				const found = variants.find((v) => v.op === target);
 				if (!found) {
+					const targetLc = target.toLowerCase();
 					const suggestions = variants
-						.filter((v) => v.op.includes(target) || target.split(".").some((p) => p && v.op.includes(p)))
+						.filter((v) => {
+							const opLc = v.op.toLowerCase();
+							return (
+								opLc.includes(targetLc) ||
+								targetLc.split(".").some((p) => p && opLc.includes(p))
+							);
+						})
 						.map((v) => v.op);
 					return {
 						isError: true,
@@ -245,7 +309,7 @@ export default function (pi: ExtensionAPI) {
 					schema: found.variant,
 				};
 				if (Object.keys(referencedDefs).length > 0) {
-					payload.definitions = referencedDefs;
+					payload[defsKey] = referencedDefs;
 				}
 				return {
 					content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
@@ -261,6 +325,13 @@ export default function (pi: ExtensionAPI) {
 				ctx.cwd,
 				signal,
 			);
+			if (nativeList.aborted || signal?.aborted) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Aborted lamx_op_schema list." }],
+					details: { aborted: true },
+				};
+			}
 			if (nativeList.code === 0 && nativeList.stdout.trim()) {
 				try {
 					const parsed = JSON.parse(nativeList.stdout) as {
@@ -273,11 +344,23 @@ export default function (pi: ExtensionAPI) {
 						}));
 					}
 				} catch {
-					// fall through to full schema parser
+					// fall through if unexpected output
 				}
+			} else if (!isUnsupportedFlagError(nativeList.stderr)) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: (nativeList.stderr || nativeList.stdout || "lamx schema workflow --list-ops failed").trim(),
+						},
+					],
+					details: { exitCode: nativeList.code },
+				};
 			}
+
 			if (!ops) {
-				const schema = loadWorkflowSchemaFallback();
+				const schema = await loadWorkflowSchemaFallback(ctx.cwd, signal);
 				ops = getStepVariants(schema).map((v) => ({
 					op: v.op,
 					description: (v.variant.description ?? "").split("\n")[0]?.trim() ?? "",
@@ -292,7 +375,9 @@ export default function (pi: ExtensionAPI) {
 				  )
 				: ops;
 
-			const lines = filtered.map((item) => (item.description ? `- ${item.op}: ${item.description}` : `- ${item.op}`));
+			const lines = filtered.map((item) =>
+				item.description ? `- ${item.op}: ${item.description}` : `- ${item.op}`,
+			);
 			return {
 				content: [
 					{
@@ -322,6 +407,13 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const topic = params.topic.trim();
 			const res = await runCommand("lamx", ["guide", topic], ctx.cwd, signal);
+			if (res.aborted || signal?.aborted) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `Aborted lamx guide ${topic}.` }],
+					details: { topic, aborted: true },
+				};
+			}
 			if (res.code !== 0) {
 				return {
 					isError: true,
@@ -348,13 +440,34 @@ export default function (pi: ExtensionAPI) {
 				Type.Boolean({ description: "If true, stop after `--dry-run` validation without executing kernels." }),
 			),
 			filename: Type.Optional(
-				Type.String({ description: "TOML filename inside out_dir (default: 'study.workflow.toml')." }),
+				Type.String({
+					description: "Plain TOML filename inside out_dir (no path separators; default: 'study.workflow.toml').",
+				}),
 			),
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outDir = path.resolve(ctx.cwd, params.out_dir);
-			fs.mkdirSync(outDir, { recursive: true });
 			const filename = params.filename?.trim() || "study.workflow.toml";
+			if (
+				path.basename(filename) !== filename ||
+				filename === "." ||
+				filename === ".." ||
+				filename.includes("/") ||
+				filename.includes("\\")
+			) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: `Invalid filename "${filename}": must be a plain filename inside out_dir without path separators or '..'.`,
+						},
+					],
+					details: { filename },
+				};
+			}
+
+			fs.mkdirSync(outDir, { recursive: true });
 			const workflowPath = path.join(outDir, filename);
 			fs.writeFileSync(workflowPath, params.toml, "utf8");
 
@@ -363,7 +476,19 @@ export default function (pi: ExtensionAPI) {
 				details: { stage: "dry-run", workflowPath },
 			});
 
-			const dry = await runCommand("lamx", ["run", workflowPath, "--dry-run"], ctx.cwd, signal);
+			const dry = await runCommand(
+				"lamx",
+				["run", workflowPath, "--out-dir", outDir, "--dry-run"],
+				ctx.cwd,
+				signal,
+			);
+			if (dry.aborted || signal?.aborted) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `Aborted dry-run validation for ${workflowPath}.` }],
+					details: { stage: "dry-run", aborted: true, workflowPath },
+				};
+			}
 			if (dry.code !== 0) {
 				return {
 					isError: true,
@@ -389,7 +514,7 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			const beforeFiles = listFilesWithMtime(outDir);
+			const beforeFiles = listFilesWithSig(outDir);
 			onUpdate?.({
 				content: [{ type: "text", text: `Dry-run passed. Executing ${workflowPath} in ${outDir}...` }],
 				details: { stage: "run", workflowPath, outDir },
@@ -414,6 +539,13 @@ export default function (pi: ExtensionAPI) {
 				},
 			);
 
+			if (run.aborted || signal?.aborted) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `Aborted lamx run for ${workflowPath}.` }],
+					details: { stage: "run", aborted: true, workflowPath },
+				};
+			}
 			if (run.code !== 0) {
 				return {
 					isError: true,
@@ -430,10 +562,11 @@ export default function (pi: ExtensionAPI) {
 			const rawResultPath = path.join(outDir, "run_result.json");
 			fs.writeFileSync(rawResultPath, run.stdout, "utf8");
 
+			let parsedJson: unknown = null;
 			let summaryText: string;
 			try {
-				const parsed = JSON.parse(run.stdout);
-				summaryText = JSON.stringify(summarizeValue(parsed), null, 2);
+				parsedJson = JSON.parse(run.stdout);
+				summaryText = JSON.stringify(summarizeValue(parsedJson), null, 2);
 				if (summaryText.length > 16000) {
 					summaryText = `${summaryText.slice(0, 16000)}\n… [truncated; full JSON saved at ${rawResultPath}]`;
 				}
@@ -444,18 +577,23 @@ export default function (pi: ExtensionAPI) {
 						: run.stdout;
 			}
 
-			const afterFiles = listFilesWithMtime(outDir);
+			const afterFiles = listFilesWithSig(outDir);
 			const updatedFiles: string[] = [];
-			for (const [file, mtime] of afterFiles.entries()) {
+			for (const [file, sig] of afterFiles.entries()) {
 				const prev = beforeFiles.get(file);
-				if (prev === undefined || mtime > prev) {
+				if (prev === undefined || sig.mtimeMs > prev.mtimeMs || sig.size !== prev.size) {
 					if (file !== workflowPath && file !== rawResultPath) {
 						updatedFiles.push(file);
 					}
 				}
 			}
 			updatedFiles.sort();
-			const pngFiles = updatedFiles.filter((f) => f.toLowerCase().endsWith(".png"));
+
+			const pngSet = new Set<string>(updatedFiles.filter((f) => f.toLowerCase().endsWith(".png")));
+			if (parsedJson) {
+				collectPngPathsFromJson(parsedJson, outDir, pngSet);
+			}
+			const pngFiles = [...pngSet].sort();
 
 			const parts = [
 				`Workflow succeeded: ${workflowPath}`,
