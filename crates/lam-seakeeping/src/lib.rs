@@ -24,8 +24,9 @@ pub use strip::{
 };
 pub use stretched_tank::{
     StretchedTankGrid, StretchedWaveTankConfig, VofWarmStart, WarmStartStats,
-    compute_sigma_grad_phi, estimate_brick_dimensions, hw_to_sk_pose, make_stretched_axis,
-    measure_settling_step, project_hullwave_to_vof_ic,
+    compute_sigma_grad_phi, estimate_brick_dimensions, hw_to_sk_pose, ittc57_cf,
+    ittc57_friction_drag, make_dual_focus_axis, make_stretched_axis, measure_settling_step,
+    project_hullwave_to_vof_ic,
 };
 pub use wave_tank::{
     SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver, WaveTankConfig,

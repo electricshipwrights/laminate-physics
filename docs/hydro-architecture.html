@@ -950,7 +950,8 @@
     <h2>Zero-Translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> Projection &amp; Warm-Start</h2>
     <p>
       Because every canonical hull brick in <code>validation/bricks/*</code> uses one frame
-      (<code>forward: &minus;x, starboard: +y, up: +z</code>), <code>scripts/multifidelity_hull.py</code> runs the
+      (<code>forward: &minus;x, starboard: +y, up: +z</code>), <code>lamx seakeeping multifidelity</code>
+      (<code>crates/lam-seakeeping/src/stretched_tank.rs</code>) runs the
       exact same brick through both solvers with zero re-baking, then projects the converged 3D potential-flow
       solution into VOF&rsquo;s stretched grid in ~45&ndash;50 ms.
     </p>
@@ -1186,7 +1187,7 @@
             <td><a href="https://github.com/electricshipwrights/laminate-physics/pull/231">#231</a></td>
             <td><span class="badge badge-ok">Merged</span></td>
             <td>Zero-translation <code>lam_hullwave</code> &rarr; <code>lam_seakeeping</code> field projector, <code>yaw180</code> &amp; <code>tare_static</code> steady solver extensions, Stage-2 Hybrid warm-start runner, and Bazel unit test suite</td>
-            <td>CI green; <code>//scripts:test_multifidelity_phase4</code> 4/4 PASS; Bazel build sync &amp; verification coverage PASS</td>
+            <td>CI green; <code>//crates/lam-seakeeping:lam_seakeeping_test</code> PASS; Bazel build sync &amp; verification coverage PASS</td>
           </tr>
           <tr>
             <td><strong>Headless Render</strong></td>
@@ -1229,13 +1230,9 @@
 
     <div class="grid-2" style="margin-top: 18px;">
       <div>
-        <h3>Run Multi-Fidelity Workflow (Python / Metal GPU)</h3>
-        <pre><code># Run Wigley IV (Fn=0.20), asymmetric NPL 4b (Fn=0.45) &amp; NPL 4b catamaran:
-# Fidelity 1 (lam_hullwave) -&gt; 45 ms projection -&gt; Cold vs Warm VOF
-python3 scripts/multifidelity_hull.py --cases wigley4,npl4b,npl4b_cat --vof-steps 800
-
-# Run fast deterministic CPU bridge &amp; chain-rule unit tests
-python3 scripts/test_multifidelity_phase4.py</code></pre>
+        <h3>Run Multi-Fidelity Unit &amp; Bridge Tests (Rust)</h3>
+        <pre><code># Fast deterministic CPU bridge, dual-focus catamaran &amp; chain-rule unit tests
+bazel test -c opt //crates/lam-seakeeping:lam_seakeeping_test</code></pre>
       </div>
       <div>
         <h3>Run Native Rust <code>lamx</code> Multi-Fidelity &amp; <code>workflow.toml</code></h3>

@@ -173,15 +173,6 @@ lam_py_test(
     tags = ["fast", "focused"],
 )
 
-lam_py_test(
-    name = "test_multifidelity_phase4",
-    script = "test_multifidelity_phase4.py",
-    data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
 # ---------------------------------------------------------------------------
 # Fixture reproducibility & Validation suites
 # ---------------------------------------------------------------------------
