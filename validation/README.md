@@ -184,7 +184,7 @@ LAM_U1_FOIL_FINE=1 lamx validate run u1_foil --bench-gpu  # adds s128 2D and fin
 # Rectilinear stretched-grid k-ω SST + 3D Geometric MYC-PLIC parity, hydrostatics, DARPA SUBOFF (230k) & deep-water Series 62 (Metal GPU)
 python3 scripts/validate_stretched_grid.py --backend both
 python3 scripts/validate_literature_viscous.py --only interfoam
-python3 scripts/validate_literature_pass2.py --only swath,drift_roll
+LAM_LIT_PASS2_ONLY=swath,drift_roll lamx validate run lit_pass2 --bench-gpu
 
 # Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (active suites: `HB-1`, `HB-3b`, `HB-5`, `HB-7`, `HB-8`, `HB-9`)
 # Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-3b..HB-8

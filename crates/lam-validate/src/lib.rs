@@ -14,6 +14,7 @@ pub mod hydro_m1;
 pub mod lbm_sdf;
 pub mod les_tandem;
 pub mod les_tgv;
+pub mod lit_pass2;
 pub mod lit_potential;
 pub mod local_fields;
 pub mod m1;
@@ -78,6 +79,7 @@ lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
 lamx validate run hullwave_cad_seakeeping --bench-gpu
 lamx validate run lit_potential --bench-gpu
+lamx validate run lit_pass2 --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -357,6 +359,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "lit_pass2",
+        title: "Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing",
+        solver: "multi",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -536,6 +546,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "sdf_grid" => sdf_grid::run(opts)?,
         "local_fields" => local_fields::run(opts)?,
         "u1_foil" => u1_foil::run(opts)?,
+        "lit_pass2" => lit_pass2::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

@@ -10687,7 +10687,7 @@
     "status": "ok",
     "wall_s": 495.7
    },
-   "script": "scripts/validate_literature_pass2.py",
+   "script": "lamx validate run lit_pass2",
    "solver": "multi",
    "status_lines": {
     "fail": 0,
