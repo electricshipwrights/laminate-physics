@@ -80,7 +80,7 @@
       <span class="item"><span class="sym sym-ok">&#10003;</span> validated / reliable</span>
       <span class="item"><span class="sym sym-tr">&approx;</span> trends / uncalibrated</span>
       <span class="item"><span class="sym sym-pt">&#9680;</span> partial / restricted</span>
-      <span class="item"><span class="sym sym-cv">&triangle;</span> low absolute accuracy</span>
+      <span class="item"><span class="sym sym-cv">&#9651;</span> low absolute accuracy</span>
       <span class="item"><span class="sym sym-no">&middot;</span> not supported</span>
     </div>
     <p class="mut">Every mode runs inside <code>lamx</code> over shared geometry from <code>lamx cad</code>, <code>lamx hull</code>, and <code>lamx sdf</code> (<a href="sdf-brick.html">SDF brick explainer</a>). See <a href="hydro-architecture.html">Architecture</a> for how the modes share one <code>stdlib</code> layer and connect via the HullWave&rarr;VOF warm-start bridge.</p>
@@ -514,7 +514,7 @@
       <div class="card">
         <div class="eyebrow">Single-Phase LES</div>
         <h3><code>lamx les</code></h3>
-        <p>Matches 256<sup>3</sup> DNS Taylor&ndash;Green vortex decay (<code>0.0011&ndash;0.0017</code> KE RMSE) and tandem-foil downwash, but coarse staircase bounce-back under-predicts absolute foil <code>C_L</code> (&triangle;); SDF + Spalding kernels are not yet wind-tunnel calibrated.</p>
+        <p>Matches 256<sup>3</sup> DNS Taylor&ndash;Green vortex decay (<code>0.0011&ndash;0.0017</code> KE RMSE) and tandem-foil downwash, but coarse staircase bounce-back under-predicts absolute foil <code>C_L</code> (&#9651;); SDF + Spalding kernels are not yet wind-tunnel calibrated.</p>
       </div>
       <div class="card">
         <div class="eyebrow">Two-Phase VOF &middot; Fixed-Body &amp; Foils</div>
