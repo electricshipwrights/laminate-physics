@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::coupled_forward::CoupledVlmFoilSpec;
 use crate::forward_common::{
-    ForwardGridGpu, ForwardSurfaceGpu, cutcell_hw_to_rk4, cutcell_hw_to_surf, cutcell_hw_to_vlm,
+    AutoreleasePool, ForwardGridGpu, ForwardSurfaceGpu, cutcell_hw_to_rk4, cutcell_hw_to_surf,
+    cutcell_hw_to_vlm,
     default_gmg_max_it, default_gmg_rtol, default_radius_factor, default_true, eval_wls_split,
     hw_sdf_pose, rk4_dims_tup, rk4_sdf_pose, surf_dims_tup, vlm_eval_forces_f32,
     vlm_transform_f32, vlm_v3,
@@ -1645,6 +1646,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         do_precond: bool,
         freeze_wp_mask: bool,
     ) -> Result<EvalOutputs, String> {
+        let _pool = AutoreleasePool::new();
         let rt = self.solver.runtime();
         let mut pose = self.base_pose;
         pose.cg[2] += z_off;

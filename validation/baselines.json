@@ -429,7 +429,7 @@
     }
   },
   "hullwave_radiation_and_roll_damping_gpu": {
-    "description": "Apple Silicon Metal GPU validation baselines for scripts/validate_roll_damping_and_hulme.py (Hulme 1982 floating hemisphere finite-frequency forced radiation with 40-sample half-open lstsq DFT & C^2 quintic ramp + DTMB 5512 6-DOF roll decay with Kato/Ikeda/bilge-keel viscous roll damping, B_W excluded via RollForceLedger) and lam_hydro/hull_roll_opt.lay live C99 @grad VJP B-spline hull + bilge-keel co-design.",
+    "description": "Apple Silicon Metal GPU validation baselines for `lamx validate run roll_hulme --bench-gpu` (`crates/lam-validate/src/roll_hulme.rs`: Hulme 1982 floating hemisphere finite-frequency forced radiation with 40-sample half-open lstsq DFT & C^2 quintic ramp + DTMB 5512 6-DOF roll decay with Kato/Ikeda/bilge-keel viscous roll damping, B_W excluded via RollForceLedger) and lam_hydro/hull_roll_opt.lay live C99 @grad VJP B-spline hull + bilge-keel co-design.",
     "hulme_1982_hemisphere": {
       "source": "validation/literature/hulme_1982_hemisphere.json",
       "inf_heave_a33_gpu": 0.5011,

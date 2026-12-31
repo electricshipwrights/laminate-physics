@@ -13,6 +13,53 @@ use crate::hullwave_vlm_gen as vlm;
 use crate::steady_forward::{make_catamaran_surf_tris, pack_surf_tris_from_mesh};
 
 // ============================================================================
+// Scoped macOS Objective-C Autorelease Pool Guard
+// ============================================================================
+
+/// Scoped Objective-C autorelease pool guard on macOS (`objc_autoreleasePoolPush`/`Pop`).
+/// Ensures autoreleased `MTLBuffer` references created by `-[MTLBuffer contents]`
+/// (`NS_RETURNS_INNER_POINTER` in `lam_rt_metal_buf_host_ptr`) are drained every solver
+/// step instead of accumulating on the Rust thread until process exit.
+pub(crate) struct AutoreleasePool {
+    #[cfg(target_os = "macos")]
+    token: *mut std::ffi::c_void,
+}
+
+impl AutoreleasePool {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "objc")]
+            unsafe extern "C" {
+                fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+            }
+            Self {
+                token: unsafe { objc_autoreleasePoolPush() },
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for AutoreleasePool {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "objc")]
+            unsafe extern "C" {
+                fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+            }
+            unsafe { objc_autoreleasePoolPop(self.token) };
+        }
+    }
+}
+
+// ============================================================================
 // Shared Config Defaults
 // ============================================================================
 

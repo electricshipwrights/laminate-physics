@@ -2431,3 +2431,226 @@ fn vlm_cutcell_interp_and_analytic_hessian_invariants() {
     .fold(0.0f64, f64::max);
     assert!(max_h_err < 1.0e-3, "analytic VLM Hessian FD mismatch: max_err={max_h_err}");
 }
+
+#[test]
+fn roll_damping_ledger_jonswap_and_brick_helpers() {
+    use lam_hullwave::{
+        JonswapDiscretization, JonswapSeaSpec, RollDampingParams, RollForceLedger,
+        VerticalForceLedger, bake_analytic_sphere_brick, compute_hull_roll_damping,
+        extract_offset_mesh_from_brick, extract_sections_from_mesh, make_sphere_mesh,
+        radial_sponge, scale_recenter_flip_x_brick, synthesize_jonswap_td_waves,
+    };
+
+    // 1. Force-ownership ledgers reject double-counting B_W and VOF layering
+    assert!(RollForceLedger::default().validate().is_ok());
+    assert!(RollForceLedger::new("potential_flow", "ikeda_kato", true).validate().is_err());
+    assert!(RollForceLedger::new("vof", "ikeda_kato", false).validate().is_err());
+    assert!(RollForceLedger::new("empirical", "ikeda_kato", true).validate().is_ok());
+    assert!(VerticalForceLedger::default().validate().is_ok());
+    assert!(
+        VerticalForceLedger {
+            wave_radiation_owner: "potential_flow".into(),
+            viscous_vertical_owner: "cross_flow_eddy".into(),
+            include_wave_term: true,
+        }
+        .validate()
+        .is_err()
+    );
+
+    // 2. Kato/Ikeda bare-hull + bilge-keel + forward-speed damping on Wigley mesh
+    let wig = MeshArtifact::from_tris_f64(
+        "wigley_rd",
+        &MeshArtifact::wigley_tris_f64(3.0, 0.3, 0.1875, 0.15, 48, 16),
+    );
+    let secs = extract_sections_from_mesh(&wig, 61, 0.0);
+    assert!(secs.len() >= 55);
+    let base = RollDampingParams {
+        rho: 1000.0,
+        nu: 1.004e-6,
+        omega: 4.0,
+        lpp: 3.0,
+        beam: 0.3,
+        draft: 0.1875,
+        cb: 0.444,
+        cm: 0.667,
+        og: 0.0,
+        s_wet: None,
+        sections: Some(&secs),
+        u_fwd: 0.0,
+        b_bk: 0.0,
+        l_bk: 0.0,
+        sigma_bk: None,
+        phi_ref: 10.0_f64.to_radians(),
+        ledger: RollForceLedger::default(),
+    };
+    let (bl0, bq0, brk0) = compute_hull_roll_damping(&base).unwrap();
+    assert!(bl0 > 0.0 && bq0 >= 0.0 && brk0.b_l == 0.0);
+    let mut with_bk = base.clone();
+    with_bk.b_bk = 0.015;
+    with_bk.l_bk = 1.0;
+    let (bl_bk, bq_bk, _) = compute_hull_roll_damping(&with_bk).unwrap();
+    assert!(bl_bk > bl0 && bq_bk > bq0);
+    let mut adv = with_bk.clone();
+    adv.u_fwd = 1.0;
+    let (bl_u, _, brk_u) = compute_hull_roll_damping(&adv).unwrap();
+    assert!(brk_u.b_l > 0.0 && brk_u.b_bk_lift > 0.0 && bl_u > bl_bk);
+
+    // 3. Equal-energy & jittered JONSWAP wave synthesis
+    let eq = synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        hs: 0.0418,
+        tp: 1.471,
+        gamma: 3.3,
+        beta_deg: 65.0,
+        h_depth: 1.6,
+        k_comp: 24,
+        seed: 7,
+        discretization: JonswapDiscretization::EqualEnergy,
+        ..JonswapSeaSpec::default()
+    })
+    .unwrap();
+    assert_eq!(eq.waves.len(), 24);
+    assert!((eq.hs_discrete - 0.0418).abs() / 0.0418 < 1.0e-12);
+    assert!(eq.peak_dw_over_fwhm.unwrap() < 0.25);
+
+    // 4. Radial sponge smoothstep bounds & empty-slice guard
+    let nu = radial_sponge(&[-2.0, 0.0, 2.0], &[0.0], 1.0, 2.0, 5.0);
+    assert!((nu[0] - 5.0).abs() < 1.0e-12);
+    assert!(nu[1].abs() < 1.0e-12);
+    assert!((nu[2] - 5.0).abs() < 1.0e-12);
+    assert!(lam_hullwave::grid::smoothstep_relaxation_coeff(&[], &[0.0], 5.0, 1.0, 1.0, 1.0, 1.0).is_empty());
+    assert!(radial_sponge(&[], &[0.0], 1.0, 2.0, 5.0).is_empty());
+
+    // 4b. Golden Python (`scripts/roll_damping.py`) parity spot checks & invalid-input rejection
+    let (bl_g, bq_g, bd_g) = compute_hull_roll_damping(&RollDampingParams {
+        rho: 1000.0,
+        nu: 1.004e-6,
+        omega: 3.8,
+        lpp: 3.048,
+        beam: 0.409,
+        draft: 0.132,
+        cb: 0.506,
+        cm: 0.82,
+        og: 0.0,
+        s_wet: Some(1.459),
+        sections: None,
+        u_fwd: 0.75,
+        b_bk: 0.010,
+        l_bk: 0.914,
+        sigma_bk: None,
+        phi_ref: 10.0_f64.to_radians(),
+        ledger: RollForceLedger::default(),
+    })
+    .unwrap();
+    assert!((bl_g - 0.2615583741228545).abs() < 1.0e-10, "bl_g={bl_g}");
+    assert!((bq_g - 0.2687442922281468).abs() < 1.0e-10, "bq_g={bq_g}");
+    assert!((bd_g.b_f - 0.0493703662118033).abs() < 1.0e-10);
+    assert!((bd_g.b_e2 - 0.027681949221484255).abs() < 1.0e-10);
+    assert!((bd_g.b_l - 0.10729960419853041).abs() < 1.0e-10);
+    assert!((bd_g.b_bk_lin - 0.09635561647503912).abs() < 1.0e-10);
+    assert!((bd_g.b_bk_quad - 0.24106234300666254).abs() < 1.0e-10);
+    assert!((bd_g.b_bk_lift - 0.008532787237481661).abs() < 1.0e-10);
+    assert!(synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        h_depth: -1.0,
+        ..JonswapSeaSpec::default()
+    })
+    .is_err());
+    assert!(synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        w_lo_over_wp: 2.0,
+        w_hi_over_wp: 1.0,
+        ..JonswapSeaSpec::default()
+    })
+    .is_err());
+
+    // 5. Analytic sphere brick, non-block-aligned zero-padded scale/flip-X, mesh extraction & hydrostatics
+    let mut b = bake_analytic_sphere_brick(0.25, 0.015);
+    // Deliberately make `bx_old = bdx - 1` active AND zero-pad its trailing `px > nx + 1` slices
+    // (matching `hull_sdf_baker.py:614-621` on `dsyhs_sysser01/16` and `dtmb5415`).
+    assert_ne!(b.meta.dims[0] % b.meta.block_size, 0, "expected non-block-aligned dims[0]");
+    {
+        let [nx, _ny, _nz] = b.meta.dims;
+        let [bdx, bdy, bdz] = b.meta.block_dims;
+        let bs = b.meta.block_size;
+        let be = bs + 2;
+        let blk_len = be * be * be;
+        let bx_last = bdx - 1;
+        // Force at least one active block in the last X-slab with zero-padded trailing slices
+        let mut last_slab_active = 0usize;
+        for by in 0..bdy {
+            for bz in 0..bdz {
+                let s = b.slots[(bx_last * bdy + by) * bdz + bz];
+                if s >= 0 {
+                    last_slab_active += 1;
+                    let base = (s as usize) * blk_len;
+                    for lx in 0..be {
+                        if bx_last * bs + lx > nx + 1 {
+                            for ly in 0..be {
+                                for lz in 0..be {
+                                    b.pool[base + (lx * be + ly) * be + lz] = 0.0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(last_slab_active > 0, "sphere brick should have active blocks in last X-slab");
+    }
+    assert!(b.sample_phi([0.0, 0.0, 0.0]) < -0.20);
+    assert!(b.sample_phi([0.25, 0.0, 0.0]).abs() < 1.0e-3);
+    assert!((b.sample_phi([0.22, 0.0, 0.0]) - (-0.03)).abs() < 1.0e-3);
+
+    let b2 = scale_recenter_flip_x_brick(&b, 2.0, true).unwrap();
+    b2.validate().unwrap();
+    assert_eq!(b2.meta.dims[0], b.meta.dims[0], "flip_x must preserve exact dims[0]");
+    assert!(b2.sample_phi([0.0, 0.0, 0.0]) < -0.40);
+    assert!(b2.sample_phi([0.50, 0.0, 0.0]).abs() < 2.0e-3);
+    assert!((b2.sample_phi([-0.44, 0.0, 0.0]) - (-0.06)).abs() < 2.0e-3);
+    // Verify ZERO phantom solid points behind the stern (`x < -0.52` must stay strictly positive!)
+    for &x_test in &[-0.60, -0.58, -0.56, -0.54, -0.52] {
+        let p = b2.sample_phi([x_test, 0.0, 0.0]);
+        let p_exact = x_test.abs() - 0.50;
+        assert!(
+            p > 0.0 && (p - p_exact).abs() < 5.0e-3,
+            "phantom solid or stern distortion at x={x_test}: phi={p} vs exact={p_exact}"
+        );
+    }
+    let m_ext2 = extract_offset_mesh_from_brick("sph_ext_flipped", &b2, 24, 16).unwrap();
+    let ext2_audit = m_ext2.audit();
+    assert!(
+        (ext2_audit.bbox_min[0] - (-0.50)).abs() < 0.02
+            && (ext2_audit.bbox_max[0] - 0.50).abs() < 0.02,
+        "flipped brick extracted mesh x-bounds should match +-0.50 (no phantom stern slab), got [{}, {}]",
+        ext2_audit.bbox_min[0],
+        ext2_audit.bbox_max[0]
+    );
+    assert!(extract_offset_mesh_from_brick("bad", &b, 0, 16).is_err());
+
+    let m_ext = extract_offset_mesh_from_brick("sph_ext", &b, 24, 16).unwrap();
+    assert!(!m_ext.tris.is_empty());
+    let ext_audit = m_ext.audit();
+    assert!(
+        ext_audit.enclosed_volume > 0.05,
+        "extracted sphere mesh must have positive outward volume, got {}",
+        ext_audit.enclosed_volume
+    );
+    assert!(
+        (ext_audit.bbox_min[2] - (-0.25)).abs() < 0.01
+            && (ext_audit.bbox_max[2] - 0.25).abs() < 0.01,
+        "extracted sphere mesh z-bounds should tightly match +-0.25, got [{}, {}]",
+        ext_audit.bbox_min[2],
+        ext_audit.bbox_max[2]
+    );
+
+    let rt = Runtime::new(Backend::Cpu).unwrap();
+    let solver = HullwaveCoupledSolver::new(&rt).unwrap();
+    let sph = make_sphere_mesh(0.25, 20, 40);
+    let hyd = solver
+        .calm_water_mesh_hydrostatics(&sph, false, [0.0; 3], [0.0; 3], [1.0, 0.0, 0.0, 0.0], 1000.0, 9.81)
+        .unwrap();
+    let v_exact = (2.0 / 3.0) * std::f64::consts::PI * 0.25_f64.powi(3);
+    assert!(
+        (hyd.volume_m3 - v_exact).abs() / v_exact < 0.02,
+        "hemisphere volume={} vs exact={v_exact}",
+        hyd.volume_m3
+    );
+}
