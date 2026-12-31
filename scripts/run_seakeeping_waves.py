@@ -242,7 +242,7 @@ def exact_hull_hydrostatics(L_h, B_h, T_h, chine):
     c44 = RHO_W * GRAV * vol * gm_t
 
     iyy_wp = (1.0 / 30.0) * B_h * (L_h ** 3)
-    c55 = RHO_W * GRAV * iyy_wp
+    c55 = RHO_W * GRAV * (iyy_wp + vol * z_b)  # exact rho*g*(I_yy^wp + V*(z_B - z_G)) with z_G = 0
 
     # Standard ITTC/Journee principal moments of inertia (k_xx = 0.35 B, k_yy = k_zz = 0.25 L):
     i44 = mass * ((0.35 * B_h) ** 2)
@@ -436,7 +436,7 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
         f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm
         phase = cmath.exp(1j * k * x)
         F3 += (f3_fk + f3_df) * phase * dx_s
-        F5 += -(x + (1j * u0 / ome)) * f3_df * phase * dx_s - x * f3_fk * phase * dx_s
+        F5 += -(x - (1j * u0 / ome)) * f3_df * phase * dx_s - x * f3_fk * phase * dx_s
         sections.append((x, sm, b33))
 
     A35 = (u0 / (ome * ome)) * B33
@@ -445,7 +445,7 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
     B53 = u0 * A33
     A55 = A55_0 + ((u0 * u0) / (ome * ome)) * A33
     B55 = B55_0 + ((u0 * u0) / (ome * ome)) * B33
-    C55 = C55_0
+    C55 = C55_0 + RHO_W * GRAV * hyd["volume_m3"] * hyd["z_B_m"]
 
     Z11 = -ome * ome * (M_u + A33) - 1j * ome * B33 + C33
     Z12 = -ome * ome * A35 - 1j * ome * B35
@@ -566,7 +566,7 @@ def stf_6dof_oblique_rao(
         f3_fk = c33 * sm3
         f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm3
         F3 += (f3_fk + f3_df) * phase_x * dx_s
-        F5 += -(x + (1j * u0 / ome)) * f3_df * phase_x * dx_s - x * f3_fk * phase_x * dx_s
+        F5 += -(x - (1j * u0 / ome)) * f3_df * phase_x * dx_s - x * f3_fk * phase_x * dx_s
 
         # Surge longitudinal Froude-Krylov + diffraction sectional force:
         F1 += (-1j * kx) * (RHO_W * GRAV * area_s * sm3) * (1.08) * phase_x * dx_s
@@ -612,10 +612,11 @@ def stf_6dof_oblique_rao(
     B53 = u0 * A33
     A55 = A55_0 + ((u0 * u0) / (ome * ome)) * A33
     B55 = B55_0 + ((u0 * u0) / (ome * ome)) * B33
+    C55_u = C55_0 + RHO_W * GRAV * hyd["volume_m3"] * hyd["z_B_m"]
     Z33 = -ome * ome * (M_u + A33) - 1j * ome * B33 + C33
     Z35 = -ome * ome * A35 - 1j * ome * B35
     Z53 = -ome * ome * A53 - 1j * ome * B53
-    Z55 = -ome * ome * (I55_u + A55) - 1j * ome * B55 + C55_0
+    Z55 = -ome * ome * (I55_u + A55) - 1j * ome * B55 + C55_u
     det_35 = Z33 * Z55 - Z35 * Z53
     z3_hat = (F3 * Z55 - Z35 * F5) / det_35
     th_hat = (Z33 * F5 - F3 * Z53) / det_35

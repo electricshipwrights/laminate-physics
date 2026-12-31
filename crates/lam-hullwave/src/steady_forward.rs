@@ -9,14 +9,18 @@
 use std::collections::BTreeMap;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, TableArtifact};
-use lam_rt::{Buffer, FaultBits, LamError, Runtime};
+use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::coupled_forward::CoupledVlmFoilSpec;
-use crate::grid::{
-    HullBrickMetrics, KelvinTables, TankGridSpec, build_hstencil, invert_dense,
+use crate::forward_common::{
+    ForwardGridGpu, ForwardSurfaceGpu, cutcell_hw_to_rk4, cutcell_hw_to_surf, cutcell_hw_to_vlm,
+    default_gmg_max_it, default_gmg_rtol, default_radius_factor, default_true, eval_wls_split,
+    hw_dims_tup, hw_sdf_pose, rk4_dims_tup, rk4_sdf_pose, surf_dims_tup,
+    unpack_cutcell_for_solve, unyaw_quat, vlm_dims_tup, vlm_quat, vlm_v3,
 };
+use crate::grid::{HullBrickMetrics, KelvinTables, TankGridSpec, invert_dense};
 use crate::hullwave_gen as hw;
 use crate::hullwave_rk4_gen as rk4;
 use crate::hullwave_steady_gen as st;
@@ -102,18 +106,6 @@ pub struct ForwardSteadyConfig {
     pub form_factor_1pk: f64,
 }
 
-fn default_gmg_rtol() -> f64 {
-    1.0e-6
-}
-fn default_gmg_max_it() -> i32 {
-    120
-}
-fn default_true() -> bool {
-    true
-}
-fn default_radius_factor() -> f64 {
-    2.5
-}
 fn default_max_outer() -> usize {
     3
 }
@@ -410,7 +402,7 @@ impl HullwaveForwardSolver {
         let nf = ws.nf;
         let z0 = vec![0.0f64; nf];
         let eval = ws.eval_and_precond(&z0, &z0, 0.0, 0.0, true, false, false)?;
-        let sw = if ws.nt > 0 {
+        let sw = if ws.surf.nt > 0 {
             Some(ws.last_hyd.wettedArea as f64)
         } else {
             None
@@ -511,7 +503,7 @@ impl HullwaveForwardSolver {
             None => {
                 // Always resolve rest displacement from pure hydrostatic buoyancy (`Fz_hydro`, U = 0),
                 // never from the speed-U double-body total force (which includes Bernoulli squat suction).
-                let fz0 = if ws.use_surface_forces && ws.nt > 0 {
+                let fz0 = if ws.use_surface_forces && ws.surf.nt > 0 {
                     ws.last_hyd.force.z as f64
                 } else {
                     ws.last_cut_fz_hydro
@@ -526,7 +518,7 @@ impl HullwaveForwardSolver {
         };
 
         let t_tr0 = ws.last_hyd.transomDepth as f64;
-        let (mut dry_frac, sep_frac) = if ws.has_transom {
+        let (mut dry_frac, sep_frac) = if ws.surf.has_transom {
             match cfg.transom_mode {
                 TransomMode::Dry => (1.0, 1.0),
                 TransomMode::Wet => (0.0, 0.0),
@@ -706,7 +698,7 @@ impl HullwaveForwardSolver {
             last_outer = outer;
             let (mut r, mut f, _) = eval_u(&mut ws, &u, &c_inv, false, false)?;
             last_flips = ws.last_wp_flips;
-            if ws.has_transom && cfg.transom_mode == TransomMode::Auto {
+            if ws.surf.has_transom && cfg.transom_mode == TransomMode::Auto {
                 let new_dry =
                     transom_dry_frac_doctors(u_spd, ws.last_hyd.transomDepth as f64, grav);
                 if (new_dry - dry_frac).abs() > 1.0e-4 {
@@ -916,7 +908,7 @@ impl HullwaveForwardSolver {
             false,
             use_frozen_final,
         )?;
-        if ws.has_transom && cfg.transom_mode == TransomMode::Auto {
+        if ws.surf.has_transom && cfg.transom_mode == TransomMode::Auto {
             let new_dry =
                 transom_dry_frac_doctors(u_spd, ws.last_hyd.transomDepth as f64, grav);
             if (new_dry - dry_frac).abs() > 1.0e-4 {
@@ -939,7 +931,7 @@ impl HullwaveForwardSolver {
         let my_nm = final_eval.moment[1];
         let sw_eff = match cfg.steady.wetted_area_m2 {
             Some(sw) if sw > 0.0 => Some(sw),
-            None if ws.nt > 0 && ws.last_hyd.wettedArea > 0.0 => {
+            None if ws.surf.nt > 0 && ws.last_hyd.wettedArea > 0.0 => {
                 Some(ws.last_hyd.wettedArea as f64)
             }
             _ => None,
@@ -1244,9 +1236,6 @@ struct ForwardSteadyWorkspace<'a> {
     ny: usize,
     nz: usize,
     nf: usize,
-    mg_dims: [[usize; 3]; 5],
-    nt: usize,
-    nt2: usize,
     h_depth: f64,
     grav: f64,
     rho: f64,
@@ -1258,49 +1247,23 @@ struct ForwardSteadyWorkspace<'a> {
     use_cross: bool,
     use_surface_forces: bool,
     base_pose: HullPoseSpec,
-    wsig: [f32; 5],
     s_w_f64: Vec<f64>,
     area: f64,
 
-    // Brick metadata in both `hw` and `rk4` generated struct types
-    hw_bdims: hw::SdfTwoLevelDims,
-    hw_bgeom: hw::SdfTwoLevelGeom_lay_F32,
-    rk4_bdims: rk4::SdfTwoLevelDims,
-    rk4_bgeom: rk4::SdfTwoLevelGeom_lay_F32,
+    // Shared tank, brick & surface GPU workspaces
+    g: ForwardGridGpu,
+    surf: ForwardSurfaceGpu,
 
-    // Static uploaded buffers
-    bx: Buffer<f32>,
-    by: Buffer<f32>,
-    bsig: Buffer<f32>,
-    bgrid_shape: Buffer<i32>,
-    bpool: Buffer<f32>,
-    bslots: Buffer<i32>,
-    bcoarse: Buffer<f32>,
-    bsx_idx: Buffer<i32>,
-    bsx_d1: Buffer<f32>,
-    bsx_d4: Buffer<f32>,
-    bsy_idx: Buffer<i32>,
-    bsy_d1: Buffer<f32>,
-    bsy_d4: Buffer<f32>,
-    bnu: Buffer<f32>,
+    // Steady-specific static buffers
     beta_t: Buffer<f32>,
     bphi_t: Buffer<f32>,
     bs_w: Buffer<f32>,
-    bcs: [Buffer<i32>; 4],
-    bzero_n: Buffer<f32>,
-    bzero_nf: Buffer<f32>,
     bzero_c: Buffer<st::Complex>,
     ba_mat: Buffer<f32>,
     bk_inv: Buffer<f32>,
     bvy: Buffer<f32>,
     bvy_inv: Buffer<f32>,
     bnu_m: Buffer<f32>,
-
-    // Optional surface quadrature static buffers (`nt > 0`)
-    btris: Option<Buffer<surf::HwSurfTri_lay_F32>>,
-    bshape_nt2: Option<Buffer<i32>>,
-    bshape_r: Option<Buffer<i32>>,
-    bshape_a: Option<Buffer<i32>>,
 
     // Optional M7 steady VLM potential-split state (`has_vlm == true`)
     has_vlm: bool,
@@ -1319,7 +1282,6 @@ struct ForwardSteadyWorkspace<'a> {
     phi_s_r_warm: Vec<f32>,
     x_f64: Vec<f64>,
     y_f64: Vec<f64>,
-    sig_f32: Vec<f32>,
 
     // Mutable solver state across Anderson evaluations
     phi_warm: Vec<f32>,
@@ -1330,12 +1292,9 @@ struct ForwardSteadyWorkspace<'a> {
     has_wp_mask: bool,
     last_wp_flips: usize,
 
-    // Transom metadata & ventilation state
-    has_transom: bool,
+    // Transom ventilation state
     transom_dry_frac: f64,
     transom_sep_frac: f64,
-    transom_x_bound: f64,
-    transom_z_min: f64,
 
     // Last diagnostics
     last_cut_force: [f64; 3],
@@ -1364,74 +1323,22 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let (nx, ny, nz) = tank.dims();
         let n = nx * ny * nz;
         let nf = nx * ny;
-        let mg_dims = mg_level_dims(nx, ny, nz);
 
         let kelvin = KelvinTables::build(tank, u_frame, cfg.steady.upwind, cfg.steady.grav)?;
-        let (sx_idx_u, sx_d1_d, sx_d4_d) = build_hstencil(&tank.x);
-        let (sy_idx_u, sy_d1_d, sy_d4_d) = build_hstencil(&tank.y);
-
-        let flatten_idx = |v: &[[usize; 5]]| -> Vec<i32> {
-            let mut out = Vec::with_capacity(v.len() * 5);
-            for row in v {
-                for &idx in row {
-                    out.push(idx as i32);
-                }
-            }
-            out
-        };
-        let flatten_f32 = |v: &[[f64; 5]]| -> Vec<f32> {
-            let mut out = Vec::with_capacity(v.len() * 5);
-            for row in v {
-                for &val in row {
-                    out.push(val as f32);
-                }
-            }
-            out
-        };
         let to_f32 = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
+        let g = ForwardGridGpu::new(rt, tank, brick, &kelvin.nu, kelvin.wsig)?;
+        let surf = ForwardSurfaceGpu::new(
+            rt,
+            mesh,
+            &brick.meta,
+            cfg.steady.pose.yaw180,
+            cfg.steady.pose.demihull_offset,
+            cfg.steady.pose.cg[2] - cfg.steady.pose.pivot[2],
+        )?;
 
-        let bx = rt.buffer_from_slice(&to_f32(&tank.x)).map_err(|e| e.to_string())?;
-        let by = rt.buffer_from_slice(&to_f32(&tank.y)).map_err(|e| e.to_string())?;
-        let bsig = rt.buffer_from_slice(&to_f32(&tank.sig)).map_err(|e| e.to_string())?;
-        let bgrid_shape = rt.alloc_zeroed::<i32>(n).map_err(|e| e.to_string())?;
-
-        let pool_fallback;
-        let pool_slice: &[f32] = if brick.pool.is_empty() {
-            let e = brick.meta.block_size.max(4) + 2;
-            pool_fallback = vec![0.0f32; e * e * e];
-            &pool_fallback
-        } else {
-            &brick.pool
-        };
-        let bpool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
-        let bslots = rt.buffer_from_slice(&brick.slots).map_err(|e| e.to_string())?;
-        let bcoarse = rt.buffer_from_slice(&brick.coarse).map_err(|e| e.to_string())?;
-
-        let bsx_idx = rt.buffer_from_slice(&flatten_idx(&sx_idx_u)).map_err(|e| e.to_string())?;
-        let bsx_d1 = rt.buffer_from_slice(&flatten_f32(&sx_d1_d)).map_err(|e| e.to_string())?;
-        let bsx_d4 = rt.buffer_from_slice(&flatten_f32(&sx_d4_d)).map_err(|e| e.to_string())?;
-        let bsy_idx = rt.buffer_from_slice(&flatten_idx(&sy_idx_u)).map_err(|e| e.to_string())?;
-        let bsy_d1 = rt.buffer_from_slice(&flatten_f32(&sy_d1_d)).map_err(|e| e.to_string())?;
-        let bsy_d4 = rt.buffer_from_slice(&flatten_f32(&sy_d4_d)).map_err(|e| e.to_string())?;
-
-        let bnu = rt.buffer_from_slice(&to_f32(&kelvin.nu)).map_err(|e| e.to_string())?;
         let beta_t = rt.alloc_zeroed::<f32>(nf).map_err(|e| e.to_string())?;
         let bphi_t = rt.alloc_zeroed::<f32>(nf).map_err(|e| e.to_string())?;
         let bs_w = rt.buffer_from_slice(&to_f32(&kelvin.s_w)).map_err(|e| e.to_string())?;
-
-        let bcs = [
-            rt.alloc_zeroed::<i32>(mg_dims[1][0] * mg_dims[1][1] * mg_dims[1][2])
-                .map_err(|e| e.to_string())?,
-            rt.alloc_zeroed::<i32>(mg_dims[2][0] * mg_dims[2][1] * mg_dims[2][2])
-                .map_err(|e| e.to_string())?,
-            rt.alloc_zeroed::<i32>(mg_dims[3][0] * mg_dims[3][1] * mg_dims[3][2])
-                .map_err(|e| e.to_string())?,
-            rt.alloc_zeroed::<i32>(mg_dims[4][0] * mg_dims[4][1] * mg_dims[4][2])
-                .map_err(|e| e.to_string())?,
-        ];
-
-        let bzero_n = rt.alloc_zeroed::<f32>(n).map_err(|e| e.to_string())?;
-        let bzero_nf = rt.alloc_zeroed::<f32>(nf).map_err(|e| e.to_string())?;
         let bzero_c = rt
             .buffer_from_slice(&vec![st::Complex { re: 0.0, im: 0.0 }; nf])
             .map_err(|e| e.to_string())?;
@@ -1441,175 +1348,6 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let bvy = rt.buffer_from_slice(&to_f32(&kelvin.vy)).map_err(|e| e.to_string())?;
         let bvy_inv = rt.buffer_from_slice(&to_f32(&kelvin.vy_inv)).map_err(|e| e.to_string())?;
         let bnu_m = rt.buffer_from_slice(&to_f32(&kelvin.nu_m)).map_err(|e| e.to_string())?;
-
-        let m = &brick.meta;
-        let hw_bdims = hw::SdfTwoLevelDims {
-            nx: m.dims[0] as i32,
-            ny: m.dims[1] as i32,
-            nz: m.dims[2] as i32,
-            blockSize: m.block_size as i32,
-            bdx: m.block_dims[0] as i32,
-            bdy: m.block_dims[1] as i32,
-            bdz: m.block_dims[2] as i32,
-            cnx: m.coarse.dims[0] as i32,
-            cny: m.coarse.dims[1] as i32,
-            cnz: m.coarse.dims[2] as i32,
-            symAxis: m.sym_axis,
-        };
-        let hw_bgeom = hw::SdfTwoLevelGeom_lay_F32 {
-            fineOrigin: hw::Vec3 {
-                x: m.origin[0] as f32,
-                y: m.origin[1] as f32,
-                z: m.origin[2] as f32,
-            },
-            fineSpacing: hw::Vec3 {
-                x: m.spacing[0] as f32,
-                y: m.spacing[1] as f32,
-                z: m.spacing[2] as f32,
-            },
-            coarseOrigin: hw::Vec3 {
-                x: m.coarse.origin[0] as f32,
-                y: m.coarse.origin[1] as f32,
-                z: m.coarse.origin[2] as f32,
-            },
-            coarseSpacing: hw::Vec3 {
-                x: m.coarse.spacing[0] as f32,
-                y: m.coarse.spacing[1] as f32,
-                z: m.coarse.spacing[2] as f32,
-            },
-            symValue: m.sym_value as f32,
-        };
-        let rk4_bdims = rk4::SdfTwoLevelDims {
-            nx: hw_bdims.nx,
-            ny: hw_bdims.ny,
-            nz: hw_bdims.nz,
-            blockSize: hw_bdims.blockSize,
-            bdx: hw_bdims.bdx,
-            bdy: hw_bdims.bdy,
-            bdz: hw_bdims.bdz,
-            cnx: hw_bdims.cnx,
-            cny: hw_bdims.cny,
-            cnz: hw_bdims.cnz,
-            symAxis: hw_bdims.symAxis,
-        };
-        let rk4_bgeom = rk4::SdfTwoLevelGeom_lay_F32 {
-            fineOrigin: rk4::Vec3 {
-                x: hw_bgeom.fineOrigin.x,
-                y: hw_bgeom.fineOrigin.y,
-                z: hw_bgeom.fineOrigin.z,
-            },
-            fineSpacing: rk4::Vec3 {
-                x: hw_bgeom.fineSpacing.x,
-                y: hw_bgeom.fineSpacing.y,
-                z: hw_bgeom.fineSpacing.z,
-            },
-            coarseOrigin: rk4::Vec3 {
-                x: hw_bgeom.coarseOrigin.x,
-                y: hw_bgeom.coarseOrigin.y,
-                z: hw_bgeom.coarseOrigin.z,
-            },
-            coarseSpacing: rk4::Vec3 {
-                x: hw_bgeom.coarseSpacing.x,
-                y: hw_bgeom.coarseSpacing.y,
-                z: hw_bgeom.coarseSpacing.z,
-            },
-            symValue: hw_bgeom.symValue,
-        };
-
-        // Optional M6 surface triangles + transom geometry detection
-        let mut surf_tris = mesh
-            .map(|m_art| pack_surf_tris_from_mesh(m_art, cfg.steady.pose.yaw180))
-            .unwrap_or_default();
-        if !surf_tris.is_empty() && cfg.steady.pose.demihull_offset > 1.0e-9 {
-            // Mirror a single centered demihull to `y = +-demihull_offset` (even at tight s/B_demi >= 1.0).
-            let y_max = surf_tris
-                .iter()
-                .flat_map(|t| [t.v0.y.abs(), t.v1.y.abs(), t.v2.y.abs()])
-                .fold(0.0f32, f32::max) as f64;
-            if y_max <= 1.01 * cfg.steady.pose.demihull_offset {
-                surf_tris = make_catamaran_surf_tris(&surf_tris, cfg.steady.pose.demihull_offset);
-            }
-        }
-        let nt = surf_tris.len();
-        let nt2 = nt
-            .checked_mul(2)
-            .ok_or_else(|| format!("surface triangle count overflow: nt={nt}"))?;
-        let (btris, bshape_nt2, bshape_r, bshape_a, has_transom, transom_x_bound, transom_z_min) =
-            if nt > 0 {
-                let mut x_lo_all = f64::INFINITY;
-                let mut x_hi_all = f64::NEG_INFINITY;
-                let mut tx_fwd = if cfg.steady.pose.yaw180 {
-                    f64::INFINITY
-                } else {
-                    f64::NEG_INFINITY
-                };
-                let mut tz_min = f64::INFINITY;
-                let mut tr_v_area = 0.0f64;
-                let aft_sign = if cfg.steady.pose.yaw180 { 1.0 } else { -1.0 };
-                let z_shift = cfg.steady.pose.cg[2] - cfg.steady.pose.pivot[2];
-
-                for t in &surf_tris {
-                    for v in [t.v0, t.v1, t.v2] {
-                        let vx = v.x as f64;
-                        x_lo_all = x_lo_all.min(vx);
-                        x_hi_all = x_hi_all.max(vx);
-                    }
-                    if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.50 {
-                        let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64)
-                            + z_shift;
-                        if z_min_t < -1.0e-4 {
-                            let ax = (t.v1.x - t.v0.x) as f64;
-                            let ay = (t.v1.y - t.v0.y) as f64;
-                            let az = (t.v1.z - t.v0.z) as f64;
-                            let bx = (t.v2.x - t.v0.x) as f64;
-                            let by = (t.v2.y - t.v0.y) as f64;
-                            let bz = (t.v2.z - t.v0.z) as f64;
-                            let cx = ay * bz - az * by;
-                            let cy = az * bx - ax * bz;
-                            let cz = ax * by - ay * bx;
-                            tr_v_area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
-                            for v in [t.v0, t.v1, t.v2] {
-                                let vx = v.x as f64;
-                                let vz = v.z as f64;
-                                // Track the forward-most submerged transom vertex so raked
-                                // transoms spanning > 2.5*dx_brick stay detached across their
-                                // full axial face (identical to aft-most on vertical transoms).
-                                if cfg.steady.pose.yaw180 {
-                                    tx_fwd = tx_fwd.min(vx);
-                                } else {
-                                    tx_fwd = tx_fwd.max(vx);
-                                }
-                                tz_min = tz_min.min(vz);
-                            }
-                        }
-                    }
-                }
-                let l_all = (x_hi_all - x_lo_all).max(1.0e-3);
-                let has_tr = tr_v_area > 2.5e-4 * l_all * l_all;
-                let tx_bound = if cfg.steady.pose.yaw180 {
-                    tx_fwd - 2.5 * m.spacing[0]
-                } else {
-                    tx_fwd + 2.5 * m.spacing[0]
-                };
-                let tz_bound = tz_min - 2.0 * m.spacing[2];
-                let r_len = nt2
-                    .checked_mul(15)
-                    .ok_or_else(|| format!("WLS row buffer overflow for nt2={nt2}"))?;
-                let a_len = nt2
-                    .checked_mul(240)
-                    .ok_or_else(|| format!("WLS aug buffer overflow for nt2={nt2}"))?;
-                (
-                    Some(rt.buffer_from_slice(&surf_tris).map_err(|e| e.to_string())?),
-                    Some(rt.alloc_zeroed::<i32>(nt2).map_err(|e| e.to_string())?),
-                    Some(rt.alloc_zeroed::<i32>(r_len).map_err(|e| e.to_string())?),
-                    Some(rt.alloc_zeroed::<i32>(a_len).map_err(|e| e.to_string())?),
-                    has_tr,
-                    tx_bound,
-                    tz_bound,
-                )
-            } else {
-                (None, None, None, None, false, 0.0, 0.0)
-            };
 
         let (
             has_vlm,
@@ -1657,13 +1395,6 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         };
 
         let area: f64 = kelvin.s_w.iter().map(|&w| w * w).sum();
-        let wsig = [
-            kelvin.wsig[0] as f32,
-            kelvin.wsig[1] as f32,
-            kelvin.wsig[2] as f32,
-            kelvin.wsig[3] as f32,
-            kelvin.wsig[4] as f32,
-        ];
 
         Ok(Self {
             solver,
@@ -1671,9 +1402,6 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             ny,
             nz,
             nf,
-            mg_dims,
-            nt,
-            nt2,
             h_depth: tank.h_depth,
             grav: cfg.steady.grav,
             rho: cfg.steady.rho,
@@ -1685,43 +1413,19 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             use_cross: cfg.use_cross,
             use_surface_forces: cfg.use_surface_forces,
             base_pose: cfg.steady.pose,
-            wsig,
             s_w_f64: kelvin.s_w,
             area: area.max(1.0e-12),
-            hw_bdims,
-            hw_bgeom,
-            rk4_bdims,
-            rk4_bgeom,
-            bx,
-            by,
-            bsig,
-            bgrid_shape,
-            bpool,
-            bslots,
-            bcoarse,
-            bsx_idx,
-            bsx_d1,
-            bsx_d4,
-            bsy_idx,
-            bsy_d1,
-            bsy_d4,
-            bnu,
+            g,
+            surf,
             beta_t,
             bphi_t,
             bs_w,
-            bcs,
-            bzero_n,
-            bzero_nf,
             bzero_c,
             ba_mat,
             bk_inv,
             bvy,
             bvy_inv,
             bnu_m,
-            btris,
-            bshape_nt2,
-            bshape_r,
-            bshape_a,
             has_vlm,
             vlm_nb,
             vlm_ns,
@@ -1738,7 +1442,6 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             phi_s_r_warm: vec![0.0f32; nf],
             x_f64: tank.x.clone(),
             y_f64: tank.y.clone(),
-            sig_f32: to_f32(&tank.sig),
             phi_warm: vec![0.0f32; n],
             last_eta_filled: vec![0.0f32; nf],
             last_phi_s_filled: vec![0.0f32; nf],
@@ -1754,11 +1457,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             prev_wp_is_surface: vec![false; nf],
             has_wp_mask: false,
             last_wp_flips: 0,
-            has_transom,
             transom_dry_frac: 0.0,
             transom_sep_frac: 0.0,
-            transom_x_bound,
-            transom_z_min,
             last_cut_force: [0.0; 3],
             last_cut_fz_hydro: 0.0,
             last_surf_force: [0.0; 3],
@@ -1928,7 +1628,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         dry_frac: f64,
         sep_frac: f64,
     ) -> ForwardSteadyDiagnostics {
-        let used_surf = self.use_surface_forces && self.nt > 0;
+        let used_surf = self.use_surface_forces && self.surf.nt > 0;
         ForwardSteadyDiagnostics {
             solver: if used_surf {
                 "hullwave_forward_gmg_wls".to_string()
@@ -1945,26 +1645,26 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             used_surface_wls: used_surf,
             n_wet_tris: self.last_n_wet,
             n_wls_ok: self.last_n_ok,
-            has_transom: self.has_transom,
+            has_transom: self.surf.has_transom,
             transom_dry_frac: dry_frac,
             transom_sep_frac: sep_frac,
-            transom_depth_m: if self.nt > 0 {
+            transom_depth_m: if self.surf.nt > 0 {
                 self.last_hyd.transomDepth as f64
             } else {
                 0.0
             },
-            surface_volume_m3: if self.nt > 0 {
+            surface_volume_m3: if self.surf.nt > 0 {
                 Some(self.last_hyd.volume as f64)
             } else {
                 None
             },
-            surface_wetted_area_m2: if self.nt > 0 {
+            surface_wetted_area_m2: if self.surf.nt > 0 {
                 Some(self.last_hyd.wettedArea as f64)
             } else {
                 None
             },
             cutcell_wave_drag_n: -self.last_cut_force[0],
-            surface_wave_drag_n: if self.nt > 0 {
+            surface_wave_drag_n: if self.surf.nt > 0 {
                 Some(-self.last_surf_force[0])
             } else {
                 None
@@ -2034,8 +1734,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     &self.bzero_c,
                     &bwp_st,
                     &self.bs_w,
-                    &self.bx,
-                    &self.by,
+                    &self.g.bx,
+                    &self.g.by,
                     1.0f32,
                     st::Tuple2 {
                         _1: self.nx as i32,
@@ -2057,46 +1757,24 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             let wp_s = wp_rk4_to_steady(&wp_r);
             (ef, pf, wp_r, wp_s)
         } else {
-            let rk4_pose = rk4::SdfPose_lay_F32 {
-                cg: rk4::Vec3 {
-                    x: x_g[0] as f32,
-                    y: x_g[1] as f32,
-                    z: x_g[2] as f32,
-                },
-                pivot: rk4::Vec3 {
-                    x: piv[0] as f32,
-                    y: piv[1] as f32,
-                    z: piv[2] as f32,
-                },
-                quat: rk4::Quat2x2 {
-                    wx: rk4::Complex {
-                        re: qw as f32,
-                        im: qx as f32,
-                    },
-                    yz: rk4::Complex {
-                        re: qy as f32,
-                        im: qz as f32,
-                    },
-                },
-                demihullOffset: pose.demihull_offset as f32,
-            };
+            let rk4_pose = rk4_sdf_pose(x_g, piv, [qw, qx, qy, qz], pose.demihull_offset);
             let bwp = self
                 .solver
                 .rk4_k
                 .hw_fs_waterplane_fill_f32(
                     &beta_raw,
                     &bphi_s_raw,
-                    &self.bx,
-                    &self.by,
+                    &self.g.bx,
+                    &self.g.by,
                     rk4::Tuple2 {
                         _1: self.nx as i32,
                         _2: self.ny as i32,
                     },
-                    &self.bpool,
-                    &self.bslots,
-                    &self.bcoarse,
-                    self.rk4_bdims,
-                    self.rk4_bgeom,
+                    &self.g.bpool,
+                    &self.g.bslots,
+                    &self.g.bcoarse,
+                    self.g.rk4_bdims,
+                    self.g.rk4_bgeom,
                     rk4_pose,
                 )
                 .map_err(|e| e.to_string())?;
@@ -2129,45 +1807,23 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let bwp_st = rt.buffer_from_slice(&wp_st).map_err(|e| e.to_string())?;
 
         // 2. Assemble 15-point GCL cut-cell sigma-Laplace operator
-        let hw_pose = hw::SdfPose_lay_F32 {
-            cg: hw::Vec3 {
-                x: x_g[0] as f32,
-                y: x_g[1] as f32,
-                z: x_g[2] as f32,
-            },
-            pivot: hw::Vec3 {
-                x: piv[0] as f32,
-                y: piv[1] as f32,
-                z: piv[2] as f32,
-            },
-            quat: hw::Quat2x2 {
-                wx: hw::Complex {
-                    re: qw as f32,
-                    im: qx as f32,
-                },
-                yz: hw::Complex {
-                    re: qy as f32,
-                    im: qz as f32,
-                },
-            },
-            demihullOffset: pose.demihull_offset as f32,
-        };
+        let hw_pose = hw_sdf_pose(x_g, piv, [qw, qx, qy, qz], pose.demihull_offset);
         let bcut_hw = self
             .solver
             .hw_k
             .hw1_cutcell_assemble_f32(
-                &self.bx,
-                &self.by,
-                &self.bsig,
+                &self.g.bx,
+                &self.g.by,
+                &self.g.bsig,
                 &beta,
-                &self.bgrid_shape,
+                &self.g.bgrid_shape,
                 self.h_depth as f32,
                 hw_dims_tup(self.nx, self.ny, self.nz),
-                &self.bpool,
-                &self.bslots,
-                &self.bcoarse,
-                self.hw_bdims,
-                self.hw_bgeom,
+                &self.g.bpool,
+                &self.g.bslots,
+                &self.g.bcoarse,
+                self.g.hw_bdims,
+                self.g.hw_bgeom,
                 hw_pose,
             )
             .map_err(|e| e.to_string())?;
@@ -2178,20 +1834,10 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let (op_vec, mg0_vec) = unpack_cutcell_for_solve(&cut_hw_vec);
         let bop = rt.buffer_from_slice(&op_vec).map_err(|e| e.to_string())?;
         let bmg0 = rt.buffer_from_slice(&mg0_vec).map_err(|e| e.to_string())?;
-        let mut mgs: Vec<Buffer<hw::HwMgCell_lay_F32>> = Vec::with_capacity(4);
-        for lv in 0..4 {
-            let [fx, fy, fz] = self.mg_dims[lv];
-            let fine_ref = if lv == 0 { &bmg0 } else { &mgs[lv - 1] };
-            let next = self
-                .solver
-                .hw_k
-                .hw_mg_coarsen_f32(fine_ref, &self.bcs[lv], hw_dims_tup(fx, fy, fz))
-                .map_err(|e| e.to_string())?;
-            mgs.push(next);
-        }
+        let mgs = self.g.coarsen_gmg_levels(&self.solver.hw_k, &bmg0)?;
 
         // 4. Detach ventilated stern-transom cut-cell Neumann source (Doctors 2003)
-        if self.has_transom && self.transom_dry_frac > 1.0e-6 {
+        if self.surf.has_transom && self.transom_dry_frac > 1.0e-6 {
             let r_tr = (1.0 - self.transom_dry_frac).max(0.0) as f32;
             let rt00 = 1.0 - 2.0 * (qy * qy + qz * qz);
             let rt01 = 2.0 * (qx * qy + qw * qz);
@@ -2215,11 +1861,11 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                         let xb_x = piv[0] + rt00 * dxw + rt01 * dyw + rt02 * dzw;
                         let xb_z = piv[2] + rt20 * dxw + rt21 * dyw + rt22 * dzw;
                         let in_transom_x = if self.base_pose.yaw180 {
-                            xb_x >= self.transom_x_bound
+                            xb_x >= self.surf.transom_x_bound
                         } else {
-                            xb_x <= self.transom_x_bound
+                            xb_x <= self.surf.transom_x_bound
                         };
-                        if in_transom_x && xb_z >= self.transom_z_min {
+                        if in_transom_x && xb_z >= self.surf.transom_z_min {
                             cs.hullS.x *= r_tr;
                             cs.hullS.y *= r_tr;
                             cs.hullS.z *= r_tr;
@@ -2249,16 +1895,16 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             z: x_g[2] as f32,
         };
         let dims_rk4 = rk4_dims_tup(self.nx, self.ny, self.nz);
-        let dims_hw = hw_dims_tup(self.nx, self.ny, self.nz);
         let nx_l = self.nx;
         let ny_l = self.ny;
         let nz_l = self.nz;
         let max_pcg_it = self.max_pcg_it;
-        let use_cross_i = if self.use_cross { 1 } else { 0 };
-        let rtol_f32 = self.rtol.max(2.0e-6);
+        let use_cross = self.use_cross;
+        let use_cross_i = if use_cross { 1 } else { 0 };
+        let rtol = self.rtol;
 
         let run_pcg_solve = |solver: &HullwaveForwardSolver,
-                             bzero_n: &Buffer<f32>,
+                             g: &ForwardGridGpu,
                              pcg_fallbacks: &mut usize,
                              phi_warm: &mut [f32],
                              bphi_s_top: &Buffer<f32>,
@@ -2266,24 +1912,20 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                              brhs_in: &Buffer<f32>,
                              vlm_crhs_opt: Option<&[f32]>|
          -> Result<(), String> {
-            let bphi_init = rt.buffer_from_slice(phi_warm).map_err(|e| e.to_string())?;
-            let sol_res = solver.hw_k.hw1_cutcell_solve_f32(
+            let mut n_solves_tmp = 0usize;
+            let mut sol_vec = g.run_pcg_with_fallback(
+                rt,
+                &solver.hw_k,
                 &bop,
-                &mgs[0],
-                &mgs[1],
-                &mgs[2],
-                &mgs[3],
+                &mgs,
                 brhs_in,
-                &bphi_init,
-                dims_hw,
-                use_cross_i,
-                rtol_f32,
+                phi_warm,
+                use_cross,
+                rtol,
                 max_pcg_it,
-            );
-            let bsol = match sol_res {
-                Ok(b) => b,
-                Err(LamError::KernelFault { .. }) => {
-                    *pcg_fallbacks += 1;
+                &mut n_solves_tmp,
+                pcg_fallbacks,
+                || {
                     let brhs_fb_base = solver
                         .rk4_k
                         .hw1_cutcell_rhs_f32(
@@ -2296,58 +1938,17 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                             0,
                         )
                         .map_err(|e| e.to_string())?;
-                    let brhs_fb = if let Some(cr) = vlm_crhs_opt {
+                    if let Some(cr) = vlm_crhs_opt {
                         let mut rv = brhs_fb_base.to_vec();
                         for (dst, &src) in rv.iter_mut().zip(cr.iter()) {
                             *dst += src;
                         }
-                        rt.buffer_from_slice(&rv).map_err(|e| e.to_string())?
+                        rt.buffer_from_slice(&rv).map_err(|e| e.to_string())
                     } else {
-                        brhs_fb_base
-                    };
-                    let fallback_tols = [rtol_f32, rtol_f32.max(2.0e-5), rtol_f32.max(1.0e-4)];
-                    let mut solved = None;
-                    let mut last_err = String::new();
-                    for &ftol in &fallback_tols {
-                        match solver.hw_k.hw1_cutcell_solve_f32(
-                            &bop,
-                            &mgs[0],
-                            &mgs[1],
-                            &mgs[2],
-                            &mgs[3],
-                            &brhs_fb,
-                            bzero_n,
-                            dims_hw,
-                            0,
-                            ftol,
-                            max_pcg_it * 3,
-                        ) {
-                            Ok(b) => {
-                                solved = Some(b);
-                                break;
-                            }
-                            Err(LamError::KernelFault { bits, .. })
-                                if bits.0 == FaultBits::NOCONVERGE =>
-                            {
-                                last_err =
-                                    format!("hw1_cutcell_solve_f32 NOCONVERGE at rtol={ftol:e}");
-                                continue;
-                            }
-                            Err(e) => {
-                                return Err(format!(
-                                    "hw1_cutcell_solve_f32 failed on 7-pt fallback: {e}"
-                                ));
-                            }
-                        }
+                        Ok(brhs_fb_base)
                     }
-                    solved.ok_or(last_err)?
-                }
-                Err(e) => return Err(format!("hw1_cutcell_solve_f32 failed: {e}")),
-            };
-            let mut sol_vec = bsol.to_vec();
-            if sol_vec.iter().any(|v| !v.is_finite()) {
-                return Err("non-finite potential returned by hw1_cutcell_solve_f32".to_string());
-            }
+                },
+            )?;
             let nz_m1 = nz_l - 1;
             for ix in 0..nx_l {
                 for iy in 0..ny_l {
@@ -2481,9 +2082,9 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                             1,
                             &bcut_vlm,
                             &beta,
-                            &self.bx,
-                            &self.by,
-                            &self.bsig,
+                            &self.g.bx,
+                            &self.g.by,
+                            &self.g.bsig,
                             self.h_depth as f32,
                             dims_vlm,
                         )
@@ -2581,8 +2182,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                         &bwp,
                         &bgam_cur,
                         &bwk_cur,
-                        &self.bx,
-                        &self.by,
+                        &self.g.bx,
+                        &self.g.by,
                         &beta_eval,
                         self.ny as i32,
                     )
@@ -2622,7 +2223,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 let brhs_v = rt.buffer_from_slice(&rhs_vec).map_err(|e| e.to_string())?;
                 run_pcg_solve(
                     self.solver,
-                    &self.bzero_n,
+                    &self.g,
                     &mut self.pcg_fallbacks,
                     &mut self.phi_warm,
                     &bps_r,
@@ -2657,9 +2258,9 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     1,
                     &bcut_vlm,
                     &beta,
-                    &self.bx,
-                    &self.by,
-                    &self.bsig,
+                    &self.g.bx,
+                    &self.g.by,
+                    &self.g.bsig,
                     self.h_depth as f32,
                     dims_vlm,
                 )
@@ -2688,7 +2289,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 .map_err(|e| e.to_string())?;
             run_pcg_solve(
                 self.solver,
-                &self.bzero_n,
+                &self.g,
                 &mut self.pcg_fallbacks,
                 &mut self.phi_warm,
                 &bphi_s,
@@ -2718,7 +2319,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 for k in 1..=4 {
                     if k < nz {
                         let idx = base + (nz - 1 - k);
-                        phi_fs_vec[idx] += pv + dcol * self.sig_f32[nz - 1 - k] * wv;
+                        phi_fs_vec[idx] += pv + dcol * self.g.sig_f32[nz - 1 - k] * wv;
                     }
                 }
             }
@@ -2734,23 +2335,23 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 bphi_for_fs,
                 &bcut_rk4,
                 &bwp_rk4,
-                &self.bnu,
+                &self.g.bnu,
                 &self.beta_t,
                 &self.bphi_t,
-                &self.bx,
-                &self.by,
-                &self.bsig,
-                &self.bsx_idx,
-                &self.bsx_d1,
-                &self.bsx_d4,
-                &self.bsy_idx,
-                &self.bsy_d1,
-                &self.bsy_d4,
-                self.wsig[0],
-                self.wsig[1],
-                self.wsig[2],
-                self.wsig[3],
-                self.wsig[4],
+                &self.g.bx,
+                &self.g.by,
+                &self.g.bsig,
+                &self.g.bsx_idx,
+                &self.g.bsx_d1,
+                &self.g.bsx_d4,
+                &self.g.bsy_idx,
+                &self.g.bsy_d1,
+                &self.g.bsy_d4,
+                self.g.wsig[0],
+                self.g.wsig[1],
+                self.g.wsig[2],
+                self.g.wsig[3],
+                self.g.wsig[4],
                 self.h_depth as f32,
                 self.grav as f32,
                 self.u_frame as f32,
@@ -2797,13 +2398,13 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 .rk4_k
                 .hw1_cutcell_forces_f32(
                     &bphi,
-                    &self.bzero_n,
+                    &self.g.bzero_n,
                     &bcut_rk4,
                     bphi_s_for_phi,
                     &beta,
-                    &self.bx,
-                    &self.by,
-                    &self.bsig,
+                    &self.g.bx,
+                    &self.g.by,
+                    &self.g.bsig,
                     self.h_depth as f32,
                     self.rho as f32,
                     self.grav as f32,
@@ -2827,11 +2428,11 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             ];
 
             let mut surf_moment = [0.0f64; 3];
-            if self.nt > 0 {
-                let btris = self.btris.as_ref().unwrap();
-                let bshape_nt2 = self.bshape_nt2.as_ref().unwrap();
-                let bshape_r = self.bshape_r.as_ref().unwrap();
-                let bshape_a = self.bshape_a.as_ref().unwrap();
+            if self.surf.nt > 0 {
+                let btris = self.surf.btris.as_ref().unwrap();
+                let bshape_nt2 = self.surf.bshape_nt2.as_ref().unwrap();
+                let bshape_r = self.surf.bshape_r.as_ref().unwrap();
+                let bshape_a = self.surf.bshape_a.as_ref().unwrap();
 
                 let xg_s = surf::Vec3 {
                     x: x_g[0] as f32,
@@ -2859,8 +2460,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     .hw_surf_clip_f32(
                         btris,
                         &beta,
-                        &self.bx,
-                        &self.by,
+                        &self.g.bx,
+                        &self.g.by,
                         bshape_nt2,
                         xg_s,
                         piv_s,
@@ -2903,96 +2504,37 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     .buffer_from_slice(&cut_surf_vec)
                     .map_err(|e| e.to_string())?;
                 let dims_surf = surf_dims_tup(self.nx, self.ny, self.nz);
-
-                let mut q_mod = bsq.to_vec();
-                let mut active_map: Vec<usize> = Vec::new();
-                let mut vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
-                if self.has_vlm {
-                    if let (Some(bwp), Some(bg), Some(bwk)) =
-                        (bwpanels_vlm.as_ref(), bgamma_vlm.as_ref(), bwake_vlm.as_ref())
-                    {
-                        let mut qpts = Vec::new();
-                        for (k, q) in q_mod.iter().enumerate() {
-                            if q.active > 0.5 {
-                                active_map.push(k);
-                                qpts.push(vlm::Vec3 {
-                                    x: q.pos.x,
-                                    y: q.pos.y,
-                                    z: q.pos.z,
-                                });
-                            }
-                        }
-                        if !qpts.is_empty() {
-                            let bqpts =
-                                rt.buffer_from_slice(&qpts).map_err(|e| e.to_string())?;
-                            vlm_fields = self
-                                .solver
-                                .vlm_k
-                                .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bqpts)
-                                .map_err(|e| e.to_string())?
-                                .to_vec();
-                            for (m, &k) in active_map.iter().enumerate() {
-                                let fv = vlm_fields[m].vel;
-                                let nrm = q_mod[k].norm;
-                                q_mod[k].gn -= fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z;
-                            }
-                        }
-                    }
-                }
-                let bsq_use = if self.has_vlm && !active_map.is_empty() {
-                    rt.buffer_from_slice(&q_mod).map_err(|e| e.to_string())?
+                let queries_vec = bsq.to_vec();
+                let vlm_opt = if self.has_vlm {
+                    bwpanels_vlm
+                        .as_ref()
+                        .zip(bgamma_vlm.as_ref())
+                        .zip(bwake_vlm.as_ref())
+                        .map(|((a, b), c)| (a, b, c))
                 } else {
-                    bsq
+                    None
                 };
-
-                let bwls_raw = self
-                    .solver
-                    .surf_k
-                    .hw_wls_eval_f32(
-                        &bsq_use,
-                        &bphi,
-                        &bcut_surf,
-                        &beta,
-                        bphi_s_for_phi,
-                        &self.bx,
-                        &self.by,
-                        &self.bsig,
-                        bshape_r,
-                        bshape_a,
-                        self.h_depth as f32,
-                        self.radius_factor as f32,
-                        xg_s,
-                        piv_s,
-                        q_s,
-                        pose.demihull_offset.abs() as f32,
-                        dims_surf,
-                    )
-                    .map_err(|e| e.to_string())?;
-                let mut wls_vec = bwls_raw.to_vec();
-                if self.has_vlm && !active_map.is_empty() {
-                    for (m, &k) in active_map.iter().enumerate() {
-                        let fg = &vlm_fields[m];
-                        let nrm = q_mod[k].norm;
-                        wls_vec[k].phiVal += fg.phi;
-                        wls_vec[k].gradPhi.x += fg.vel.x;
-                        wls_vec[k].gradPhi.y += fg.vel.y;
-                        wls_vec[k].gradPhi.z += fg.vel.z;
-                        wls_vec[k].hessDiag.x += fg.hessDiag.x;
-                        wls_vec[k].hessDiag.y += fg.hessDiag.y;
-                        wls_vec[k].hessDiag.z += fg.hessDiag.z;
-                        wls_vec[k].hessOff.x += fg.hessOff.x;
-                        wls_vec[k].hessOff.y += fg.hessOff.y;
-                        wls_vec[k].hessOff.z += fg.hessOff.z;
-                        wls_vec[k].hessN.x += fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
-                        wls_vec[k].hessN.y += fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
-                        wls_vec[k].hessN.z += fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
-                    }
-                }
-                let bwls = if self.has_vlm && !active_map.is_empty() {
-                    rt.buffer_from_slice(&wls_vec).map_err(|e| e.to_string())?
-                } else {
-                    bwls_raw
-                };
+                let wls_vec = eval_wls_split(
+                    rt,
+                    &self.solver.surf_k,
+                    &self.solver.vlm_k,
+                    &self.g,
+                    &queries_vec,
+                    &bphi,
+                    &bcut_surf,
+                    &beta,
+                    bphi_s_for_phi,
+                    bshape_r,
+                    bshape_a,
+                    self.h_depth,
+                    self.radius_factor,
+                    x_g,
+                    piv,
+                    [qw, qx, qy, qz],
+                    pose.demihull_offset,
+                    vlm_opt,
+                )?;
+                let bwls = rt.buffer_from_slice(&wls_vec).map_err(|e| e.to_string())?;
 
                 let sfb = self
                     .solver
@@ -3000,14 +2542,14 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     .hw_surf_forces_f32(
                         &bwet,
                         &bwls,
-                        &self.bzero_n,
-                        &self.bzero_nf,
+                        &self.g.bzero_n,
+                        &self.g.bzero_nf,
                         0,
                         &bcut_surf,
                         &beta,
-                        &self.bx,
-                        &self.by,
-                        &self.bsig,
+                        &self.g.bx,
+                        &self.g.by,
+                        &self.g.bsig,
                         self.h_depth as f32,
                         self.rho as f32,
                         self.grav as f32,
@@ -3033,7 +2575,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 let wet_vec = bwet.to_vec();
                 let mut nwet = 0usize;
                 let mut nok = 0usize;
-                for k in 0..self.nt2 {
+                for k in 0..self.surf.nt2 {
                     if wet_vec[k].area > 1.0e-14 {
                         nwet += 1;
                         if wls_vec[k].ok != 0 {
@@ -3045,7 +2587,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 self.last_n_ok = nok;
             }
 
-            if self.use_surface_forces && self.nt > 0 {
+            if self.use_surface_forces && self.surf.nt > 0 {
                 force_out = self.last_surf_force;
                 moment_out = surf_moment;
             } else {
@@ -3109,7 +2651,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     &bres_c,
                     &bwp_st,
                     &self.bs_w,
-                    &self.bx,
+                    &self.g.bx,
                     &self.ba_mat,
                     &self.bk_inv,
                     &self.bvy,
@@ -3128,8 +2670,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     &bres_c,
                     &bwp_st,
                     &self.bs_w,
-                    &self.bx,
-                    &self.by,
+                    &self.g.bx,
+                    &self.g.by,
                     self.u_frame as f32,
                     dims2_st,
                 )
@@ -3285,78 +2827,6 @@ fn l2_norm(v: &[f64]) -> f64 {
     v.iter().map(|&x| x * x).sum::<f64>().sqrt()
 }
 
-fn mg_level_dims(nx: usize, ny: usize, nz: usize) -> [[usize; 3]; 5] {
-    let mut d = [[nx, ny, nz]; 5];
-    for k in 1..5 {
-        let [px, py, pz] = d[k - 1];
-        d[k] = [px.div_ceil(2), py.div_ceil(2), pz.div_ceil(2)];
-    }
-    d
-}
-
-fn hw_dims_tup(nx: usize, ny: usize, nz: usize) -> hw::Tuple2 {
-    hw::Tuple2 {
-        _1: nx as i32,
-        _2: hw::Tuple2_2 {
-            _1: ny as i32,
-            _2: nz as i32,
-        },
-    }
-}
-
-fn rk4_dims_tup(nx: usize, ny: usize, nz: usize) -> rk4::Tuple2_2 {
-    rk4::Tuple2_2 {
-        _1: nx as i32,
-        _2: rk4::Tuple2 {
-            _1: ny as i32,
-            _2: nz as i32,
-        },
-    }
-}
-
-fn surf_dims_tup(nx: usize, ny: usize, nz: usize) -> surf::Tuple2_2 {
-    surf::Tuple2_2 {
-        _1: nx as i32,
-        _2: surf::Tuple2 {
-            _1: ny as i32,
-            _2: nz as i32,
-        },
-    }
-}
-
-fn unpack_cutcell_for_solve(
-    cd: &[hw::HwCutCellData_lay_F32],
-) -> (Vec<hw::HwCutCellOp_lay_F32>, Vec<hw::HwMgCell_lay_F32>) {
-    let mut op = Vec::with_capacity(cd.len());
-    let mut mg0 = Vec::with_capacity(cd.len());
-    for c in cd {
-        op.push(hw::HwCutCellOp_lay_F32 {
-            cx: c.cx,
-            cy: c.cy,
-            cz: c.cz,
-            cXs: c.cXs,
-            cYs: c.cYs,
-            dex: c.dex,
-            act: c.act,
-        });
-        let d = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex;
-        let inv_d = if c.act > 0.5 && d > 1.0e-14 {
-            1.0 / d
-        } else {
-            0.0
-        };
-        mg0.push(hw::HwMgCell_lay_F32 {
-            cx: c.cx,
-            cy: c.cy,
-            cz: c.cz,
-            invDiag: inv_d,
-            dex: c.dex,
-            act: c.act,
-        });
-    }
-    (op, mg0)
-}
-
 fn wp_rk4_to_steady(src: &[rk4::HwWaterplaneNode_lay_F32]) -> Vec<st::HwWaterplaneNode_lay_F32> {
     src.iter()
         .map(|w| st::HwWaterplaneNode_lay_F32 {
@@ -3366,162 +2836,6 @@ fn wp_rk4_to_steady(src: &[rk4::HwWaterplaneNode_lay_F32]) -> Vec<st::HwWaterpla
             nh: st::Complex {
                 re: w.nh.re,
                 im: w.nh.im,
-            },
-        })
-        .collect()
-}
-
-fn cutcell_hw_to_rk4(src: &[hw::HwCutCellData_lay_F32]) -> Vec<rk4::HwCutCellData_lay_F32> {
-    src.iter()
-        .map(|c| rk4::HwCutCellData_lay_F32 {
-            cx: rk4::Complex {
-                re: c.cx.re,
-                im: c.cx.im,
-            },
-            cy: rk4::Complex {
-                re: c.cy.re,
-                im: c.cy.im,
-            },
-            cz: rk4::Complex {
-                re: c.cz.re,
-                im: c.cz.im,
-            },
-            cXs: c.cXs,
-            cYs: c.cYs,
-            dex: c.dex,
-            act: c.act,
-            phiSdf: c.phiSdf,
-            hullS: rk4::Vec3 {
-                x: c.hullS.x,
-                y: c.hullS.y,
-                z: c.hullS.z,
-            },
-            hullXB: rk4::Vec3 {
-                x: c.hullXB.x,
-                y: c.hullXB.y,
-                z: c.hullXB.z,
-            },
-            hullNB: rk4::Vec3 {
-                x: c.hullNB.x,
-                y: c.hullNB.y,
-                z: c.hullNB.z,
-            },
-        })
-        .collect()
-}
-
-fn cutcell_hw_to_surf(src: &[hw::HwCutCellData_lay_F32]) -> Vec<surf::HwCutCellData_lay_F32> {
-    src.iter()
-        .map(|c| surf::HwCutCellData_lay_F32 {
-            cx: surf::Complex {
-                re: c.cx.re,
-                im: c.cx.im,
-            },
-            cy: surf::Complex {
-                re: c.cy.re,
-                im: c.cy.im,
-            },
-            cz: surf::Complex {
-                re: c.cz.re,
-                im: c.cz.im,
-            },
-            cXs: c.cXs,
-            cYs: c.cYs,
-            dex: c.dex,
-            act: c.act,
-            phiSdf: c.phiSdf,
-            hullS: surf::Vec3 {
-                x: c.hullS.x,
-                y: c.hullS.y,
-                z: c.hullS.z,
-            },
-            hullXB: surf::Vec3 {
-                x: c.hullXB.x,
-                y: c.hullXB.y,
-                z: c.hullXB.z,
-            },
-            hullNB: surf::Vec3 {
-                x: c.hullNB.x,
-                y: c.hullNB.y,
-                z: c.hullNB.z,
-            },
-        })
-        .collect()
-}
-
-fn unyaw_quat(q_in: [f64; 4], yaw180: bool) -> [f64; 4] {
-    if yaw180 {
-        [q_in[3], -q_in[2], q_in[1], -q_in[0]]
-    } else {
-        q_in
-    }
-}
-
-fn vlm_dims_tup(nx: usize, ny: usize, nz: usize) -> vlm::Tuple2 {
-    vlm::Tuple2 {
-        _1: nx as i32,
-        _2: vlm::Tuple2_2 {
-            _1: ny as i32,
-            _2: nz as i32,
-        },
-    }
-}
-
-fn vlm_v3(v: [f64; 3]) -> vlm::Vec3 {
-    vlm::Vec3 {
-        x: v[0] as f32,
-        y: v[1] as f32,
-        z: v[2] as f32,
-    }
-}
-
-fn vlm_quat(q: [f64; 4]) -> vlm::Quat2x2 {
-    vlm::Quat2x2 {
-        wx: vlm::Complex {
-            re: q[0] as f32,
-            im: q[1] as f32,
-        },
-        yz: vlm::Complex {
-            re: q[2] as f32,
-            im: q[3] as f32,
-        },
-    }
-}
-
-fn cutcell_hw_to_vlm(src: &[hw::HwCutCellData_lay_F32]) -> Vec<vlm::HwCutCellData_lay_F32> {
-    src.iter()
-        .map(|c| vlm::HwCutCellData_lay_F32 {
-            cx: vlm::Complex {
-                re: c.cx.re,
-                im: c.cx.im,
-            },
-            cy: vlm::Complex {
-                re: c.cy.re,
-                im: c.cy.im,
-            },
-            cz: vlm::Complex {
-                re: c.cz.re,
-                im: c.cz.im,
-            },
-            cXs: c.cXs,
-            cYs: c.cYs,
-            dex: c.dex,
-            act: c.act,
-            phiSdf: c.phiSdf,
-            hullS: vlm::Vec3 {
-                x: c.hullS.x,
-                y: c.hullS.y,
-                z: c.hullS.z,
-            },
-            hullXB: vlm::Vec3 {
-                x: c.hullXB.x,
-                y: c.hullXB.y,
-                z: c.hullXB.z,
-            },
-            hullNB: vlm::Vec3 {
-                x: c.hullNB.x,
-                y: c.hullNB.y,
-                z: c.hullNB.z,
             },
         })
         .collect()

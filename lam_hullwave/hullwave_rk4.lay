@@ -19,43 +19,7 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.sdf_brick.*
 import stdlib.rigid6dof.*
-
-// ============================================================================
-// ABI-Matched Data Structures (zero-copy with `hydro.hullwave.HwCutCellData`)
-// ============================================================================
-
-// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars).
-case class HwCutCellData[T: Float](
-  cx:     Complex[T],
-  cy:     Complex[T],
-  cz:     Complex[T],
-  cXs:    T,
-  cYs:    T,
-  dex:    T,
-  act:    T,
-  phiSdf: T,
-  hullS:  Vec3[T],
-  hullXB: Vec3[T],
-  hullNB: Vec3[T],
-)
-
-// Top-plane waterplane state after SDF classification, extension onto E, and harmonic fill of W.
-case class HwWaterplaneNode[T: Float](
-  eta:   T,           // Free-surface elevation (filled across S, E, W)
-  phiS:  T,           // Free-surface potential (filled across S, E, W)
-  layer: I32,         // 0 = TOP_S (outside hull), 1..3 = TOP_E (extension band), 99 = TOP_W (interior)
-  nh:    Complex[T],  // Horizontal unit outward normal (nx, ny) at waterline/E (0 if undefined)
-)
-
-// 6-DOF hydrodynamic force & moment with hydrostatic / dynamic-steady / unsteady drag breakdown.
-case class HwForceBreakdown[T: Float](
-  force:      Vec3[T],  // Total fluid force on hull (Fx, Fy, Fz) [N]
-  moment:     Vec3[T],  // Total fluid moment about xG (Mx, My, Mz) [N*m]
-  fxHydro:    T,        // Hydrostatic surge component (-int (-rho*g*z) Sx) [N]
-  fxSteady:   T,        // Dynamic steady surge (-int (-rho*(-U*phi_x + 0.5|grad phi|^2)) Sx) [N]
-  fxUnsteady: T,        // Unsteady surge (-int (-rho*dphi/dt) Sx) [N]
-  fzHydro:    T,        // Hydrostatic buoyancy (-int (-rho*g*z) Sz) [N]
-)
+import lam_hullwave.hullwave_common.*
 
 // ============================================================================
 // 1. Waterplane Classification, 3-Layer Extension (E), and 2D Harmonic Fill (W)
@@ -65,21 +29,19 @@ case class HwForceBreakdown[T: Float](
 // fills nodes with `layer == targetLayer` (or unassigned `layer == 99` adjacent to `targetLayer - 1`)
 // using `w_k = max(0.01, nh . (x_k - x) / |x_k - x|)` over already-filled 8-neighbors (`layer < targetLayer`).
 def hwExtendLayerPass[T: Float, NX, NY, NF](
-  fA:          Buf[T, NF],
-  fB:          Buf[T, NF],
+  fBuf:        Buf[Complex[T], NF],
   layerBuf:    Buf[I32, NF],
   nhBuf:       Buf[Complex[T], NF],
   x:           Buf[T, NX],
   y:           Buf[T, NY],
   dims2:       (I32, I32),
   targetLayer: I32,
-): (Buf[T, NF], Buf[T, NF], Buf[I32, NF]) = {
+): (Buf[Complex[T], NF], Buf[I32, NF]) = {
   val (nx, ny) = dims2
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val epsW: T = 0.01
   val prevLayer = targetLayer - 1
-  View.map(0 until NF, fA, fB, layerBuf, nhBuf) { (idx, aC, bC, curL, nh) =>
+  View.map(0 until NF, fBuf, layerBuf, nhBuf) { (idx, fC, curL, nh) =>
     if (curL == 99) {
       val ix = idx / ny
       val iy = idx - ix * ny
@@ -92,9 +54,7 @@ def hwExtendLayerPass[T: Float, NX, NY, NF](
         val qx = ix + di
         if (qx >= 0 && qx < nx) {
           val dx = x(qx) - xp
-          val dx2 = dx * dx
           val rowBase = qx * ny
-          val nhxDx = nh.re * dx
           (0 until 3).foldLeft(stX) { (st, b) =>
             val dj = b - 1
             val qy = iy + dj
@@ -102,15 +62,10 @@ def hwExtendLayerPass[T: Float, NX, NY, NF](
               val qi = rowBase + qy
               val qL = layerBuf(qi)
               if (qL <= prevLayer) {
-                val dy = y(qy) - yp
-                val w = if (hasNh) {
-                  val dist = (dx2 + dy * dy).max(1.0e-24).sqrt
-                  ((nhxDx + nh.im * dy) / dist).max(epsW)
-                } else {
-                  oneT
-                }
+                val w = hwExtendDirWeight(nh, hasNh, dx, y(qy) - yp)
+                val fq = fBuf(qi)
                 val hitPrev = select(qL == prevLayer, 1, st._4)
-                (st._1 + w * fA(qi), st._2 + w * fB(qi), st._3 + w, hitPrev)
+                (st._1 + w * fq.re, st._2 + w * fq.im, st._3 + w, hitPrev)
               } else {
                 st
               }
@@ -125,18 +80,17 @@ def hwExtendLayerPass[T: Float, NX, NY, NF](
 
       if (acc._3 > zeroT && acc._4 != 0) {
         val invW = oneT / acc._3
-        (acc._1 * invW, acc._2 * invW, targetLayer)
+        (Complex(acc._1 * invW, acc._2 * invW), targetLayer)
       } else {
-        (aC, bC, curL)
+        (fC, curL)
       }
     } else {
-      (aC, bC, curL)
+      (fC, curL)
     }
   }.unzipToBuf
 }
 
-// Fixed-mask 3-channel layer pass (extends `(dEta/dt, dPhiS/dt, w)` onto `TOP_E` so
-// Eulerian time-derivative `psi0_D = dPhiS/dt - w * dEta/dt` remains exact on overhangs/waterlines).
+// Fixed-mask 3-channel layer pass (extends `(dEta/dt, dPhiS/dt, w)` onto `TOP_E`).
 def hwExtendLayerPassFixed3[T: Float, NX, NY, NF](
   fA:          Buf[T, NF],
   fB:          Buf[T, NF],
@@ -151,7 +105,6 @@ def hwExtendLayerPassFixed3[T: Float, NX, NY, NF](
   val (nx, ny) = dims2
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val epsW: T = 0.01
   val prevLayer = targetLayer - 1
   View.map(0 until NF, fA, fB, fC, layerBuf, nhBuf) { (idx, aC, bC, cC, curL, nh) =>
     if (curL == targetLayer) {
@@ -166,22 +119,14 @@ def hwExtendLayerPassFixed3[T: Float, NX, NY, NF](
         val qx = ix + di
         if (qx >= 0 && qx < nx) {
           val dx = x(qx) - xp
-          val dx2 = dx * dx
           val rowBase = qx * ny
-          val nhxDx = nh.re * dx
           (0 until 3).foldLeft(stX) { (st, b) =>
             val dj = b - 1
             val qy = iy + dj
             if ((di != 0 || dj != 0) && qy >= 0 && qy < ny) {
               val qi = rowBase + qy
               if (layerBuf(qi) <= prevLayer) {
-                val dy = y(qy) - yp
-                val w = if (hasNh) {
-                  val dist = (dx2 + dy * dy).max(1.0e-24).sqrt
-                  ((nhxDx + nh.im * dy) / dist).max(epsW)
-                } else {
-                  oneT
-                }
+                val w = hwExtendDirWeight(nh, hasNh, dx, y(qy) - yp)
                 (st._1 + w * fA(qi), st._2 + w * fB(qi), st._3 + w * fC(qi), st._4 + w)
               } else {
                 st
@@ -207,46 +152,6 @@ def hwExtendLayerPassFixed3[T: Float, NX, NY, NF](
   }.unzipToBuf
 }
 
-// One Red (`parity == 0`) or Black (`parity == 1`) 2D 5-point Laplace sweep on `TOP_W` (`layer == 99`),
-// using precomputed normalized non-uniform second-difference weights `(wX, wY)`.
-def hwHarmonicFillRbHalf[T: Float, NF](
-  fA:           Buf[T, NF],
-  fB:           Buf[T, NF],
-  layerBuf:     Buf[I32, NF],
-  wX:           Buf[Complex[T], NF],
-  wY:           Buf[Complex[T], NF],
-  dims2:        (I32, I32),
-  targetParity: I32,
-): (Buf[T, NF], Buf[T, NF]) = {
-  val (nx, ny) = dims2
-  View.map(0 until NF, fA, fB, layerBuf, wX, wY) { (idx, aC, bC, lyr, wx, wy) =>
-    if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val s = ix + iy
-      val parity = s - (s / 2) * 2
-      if (parity == targetParity) {
-        val ixM = if (ix > 0) { ix - 1 } else if (nx > 1) { 1 } else { 0 }
-        val ixP = if (ix + 1 < nx) { ix + 1 } else if (nx > 1) { nx - 2 } else { 0 }
-        val iyM = if (iy > 0) { iy - 1 } else if (ny > 1) { 1 } else { 0 }
-        val iyP = if (iy + 1 < ny) { iy + 1 } else if (ny > 1) { ny - 2 } else { 0 }
-        val ixmIdx = ixM * ny + iy
-        val ixpIdx = ixP * ny + iy
-        val iymIdx = ix * ny + iyM
-        val iypIdx = ix * ny + iyP
-        (
-          wx.re * fA(ixmIdx) + wx.im * fA(ixpIdx) + wy.re * fA(iymIdx) + wy.im * fA(iypIdx),
-          wx.re * fB(ixmIdx) + wx.im * fB(ixpIdx) + wy.re * fB(iymIdx) + wy.im * fB(iypIdx),
-        )
-      } else {
-        (aC, bC)
-      }
-    } else {
-      (aC, bC)
-    }
-  }.unzipToBuf
-}
-
 def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
   etaIn:     Buf[T, NF],
   phiSIn:    Buf[T, NF],
@@ -260,10 +165,9 @@ def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
   brickGeom: SdfTwoLevelGeom[T],
   pose:      SdfPose[T],
 ): Buf[HwWaterplaneNode[T], NF] = {
-  val (nx, ny) = dims2
+  val (_, ny) = dims2
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val twoT: T = 2.0
   val zeroC = Complex(zeroT, zeroT)
 
   // Zero-DRAM View of top-plane query points fed directly into two-level SDF brick sampler.
@@ -274,7 +178,7 @@ def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
   }
 
   val sTop = sampleTwoLevelPoints(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-  val (layer0, nhBuf) = sTop.map { s =>
+  val (ep0, layer0, nhBuf) = View.map(etaIn, phiSIn, sTop) { (eIn, pIn, s) =>
     val l: I32 = select(s.phi > zeroT, 0, 99)
     val n2 = s.dPhi.x * s.dPhi.x + s.dPhi.y * s.dPhi.y
     val nh = if (n2 > 1.0e-6) {
@@ -283,74 +187,28 @@ def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
     } else {
       zeroC
     }
-    (l, nh)
+    (Complex(eIn, pIn), l, nh)
   }.unzipToBuf
 
-  // 3-layer normal-weighted extension onto E (discovering layers 1, 2, 3 from TOP_S)
-  val (e3, p3, l3) = Solver.loop((etaIn, phiSIn, layer0), 3) { (st, k) =>
-    val (eCur, pCur, lCur) = st
-    hwExtendLayerPass(eCur, pCur, lCur, nhBuf, x, y, dims2, k + 1)
+  // 3-layer normal-weighted extension onto E (discovering layers 1, 2, 3 from TOP_S).
+  val (ep3, l3) = Solver.loop((ep0, layer0), 3) { (st, k) =>
+    val (epCur, lCur) = st
+    hwExtendLayerPass(epCur, lCur, nhBuf, x, y, dims2, k + 1)
   }
 
   // Precompute normalized 2D Laplace stencil weights ONCE for TOP_W (`layer == 99`).
-  val (wX, wY) = View.map(0 until NF, l3) { (idx, lyr) =>
-    if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val (cxm, cxp) = if (nx > 1) {
-        val hm = if (ix > 0) { x(ix) - x(ix - 1) } else { x(1) - x(0) }
-        val hp = if (ix + 1 < nx) { x(ix + 1) - x(ix) } else { x(nx - 1) - x(nx - 2) }
-        val invDen = twoT / (hm + hp).max(1.0e-24)
-        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
-      } else { (zeroT, zeroT) }
-      val (cym, cyp) = if (ny > 1) {
-        val hm = if (iy > 0) { y(iy) - y(iy - 1) } else { y(1) - y(0) }
-        val hp = if (iy + 1 < ny) { y(iy + 1) - y(iy) } else { y(ny - 1) - y(ny - 2) }
-        val invDen = twoT / (hm + hp).max(1.0e-24)
-        (invDen / hm.max(1.0e-24), invDen / hp.max(1.0e-24))
-      } else { (zeroT, zeroT) }
-      val invDiag = oneT / (cxm + cxp + cym + cyp).max(1.0e-24)
-      (Complex(cxm * invDiag, cxp * invDiag), Complex(cym * invDiag, cyp * invDiag))
-    } else {
-      (zeroC, zeroC)
-    }
-  }.unzipToBuf
+  val (wX, wY) = hwWaterplaneLaplaceWeights(l3, x, y, dims2)
 
   // 16 Red-Black Gauss-Seidel sweeps of 2D 5-pt Laplace on W (layer == 99), fusing final Black half-sweep with output pack.
-  val (e15, p15) = Solver.loop((e3, p3), 15) { (st, _) =>
-    val (a0, b0) = st
-    val (a1, b1) = hwHarmonicFillRbHalf(a0, b0, l3, wX, wY, dims2, 0)
-    hwHarmonicFillRbHalf(a1, b1, l3, wX, wY, dims2, 1)
+  val ep15 = Solver.loop(ep3, 15) { (cur, _) =>
+    val rHalf = hwHarmonicRbHalfComplex(cur, l3, wX, wY, dims2, 0)
+    hwHarmonicRbHalfComplex(rHalf, l3, wX, wY, dims2, 1)
   }
-  val (ea7, pa7) = hwHarmonicFillRbHalf(e15, p15, l3, wX, wY, dims2, 0)
+  val ep15r = hwHarmonicRbHalfComplex(ep15, l3, wX, wY, dims2, 0)
 
-  View.map(0 until NF, ea7, pa7, l3, wX, wY, nhBuf) { (idx, eaC, paC, lyr, wx, wy, nh) =>
-    if (lyr == 99) {
-      val ix = idx / ny
-      val iy = idx - ix * ny
-      val s = ix + iy
-      val parity = s - (s / 2) * 2
-      if (parity == 1) {
-        val ixM = if (ix > 0) { ix - 1 } else if (nx > 1) { 1 } else { 0 }
-        val ixP = if (ix + 1 < nx) { ix + 1 } else if (nx > 1) { nx - 2 } else { 0 }
-        val iyM = if (iy > 0) { iy - 1 } else if (ny > 1) { 1 } else { 0 }
-        val iyP = if (iy + 1 < ny) { iy + 1 } else if (ny > 1) { ny - 2 } else { 0 }
-        val ixmIdx = ixM * ny + iy
-        val ixpIdx = ixP * ny + iy
-        val iymIdx = ix * ny + iyM
-        val iypIdx = ix * ny + iyP
-        HwWaterplaneNode(
-          wx.re * ea7(ixmIdx) + wx.im * ea7(ixpIdx) + wy.re * ea7(iymIdx) + wy.im * ea7(iypIdx),
-          wx.re * pa7(ixmIdx) + wx.im * pa7(ixpIdx) + wy.re * pa7(iymIdx) + wy.im * pa7(iypIdx),
-          lyr,
-          nh,
-        )
-      } else {
-        HwWaterplaneNode(eaC, paC, lyr, nh)
-      }
-    } else {
-      HwWaterplaneNode(eaC, paC, lyr, nh)
-    }
+  val ep16 = hwHarmonicRbHalfView(ep15r, l3, wX, wY, dims2, 1)
+  View.map(ep16, l3, nhBuf) { (ep, lyr, nh) =>
+    HwWaterplaneNode(ep.re, ep.im, lyr, nh)
   }.toBuf
 }
 
@@ -367,36 +225,11 @@ def hwCutCellRhsCore[T: Float, N, NF](
   dims:     (I32, I32, I32),
   useCross: I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  val twoT: T = 2.0
-
-  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
-
-  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
+  val bDirView = hwDirichletTopLiftView(cutData, phiD, dims, useCross)
+  bDirView.map { cb =>
+    val (cd, bDir) = cb
     if (cd.act > 0.5) {
-      val iz = idx % nz
-      val bDir = if (iz + 2 == nz) {
-        val ix = idx / nyz
-        val iy = (idx - ix * nyz) / nz
-        val ij = ix * ny + iy
-        val base = cd.dex * phiD(ij)
-        val crossLift = if (useCross != 0) {
-          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
-          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
-          (xP - xM) + (yP - yM)
-        } else {
-          zeroT
-        }
-        base + crossLift
-      } else {
-        zeroT
-      }
-
       val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
       val bHull = if (hasHull) {
         val vPt = rigidPointVel(cd.hullXB, xG, uBody, omega)
@@ -404,7 +237,6 @@ def hwCutCellRhsCore[T: Float, N, NF](
       } else {
         zeroT
       }
-
       bDir + bHull
     } else {
       zeroT
@@ -750,16 +582,7 @@ def hwCutCellForcesCore[T: Float, N, NX, NY, NZ, NF](
       }
   }
 
-  cellForces.fold(zeroF) { (a, b) =>
-    HwForceBreakdown(
-      Vec3(a.force.x + b.force.x, a.force.y + b.force.y, a.force.z + b.force.z),
-      Vec3(a.moment.x + b.moment.x, a.moment.y + b.moment.y, a.moment.z + b.moment.z),
-      a.fxHydro + b.fxHydro,
-      a.fxSteady + b.fxSteady,
-      a.fxUnsteady + b.fxUnsteady,
-      a.fzHydro + b.fzHydro,
-    )
-  }
+  cellForces.fold(zeroF) { (a, b) => hwForceBreakdownAdd(a, b) }
 }
 
 // ============================================================================
