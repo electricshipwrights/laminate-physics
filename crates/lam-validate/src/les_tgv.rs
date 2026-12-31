@@ -20,7 +20,7 @@ const U0_LBM: f64 = 0.08; // Ma = 0.08 * sqrt(3) = 0.1386
 
 /// Constructs exact Chapman-Enskog consistent D3Q19 initial populations
 /// `f_i(0) = f_i^eq + (1 - omega_0) * f_i^(1)` for the 3D Taylor-Green Vortex on `[0, 2*pi)^3`.
-fn build_tgv_initial_cells(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
+fn build_tgv_initial_cells(n: usize) -> (Vec<lg::Tuple2>, f64, f64) {
     let l_ref = (n as f64) / (2.0 * PI);
     let nu0 = (U0_LBM * l_ref) / RE_TGV;
     let omega0 = 1.0 / (0.5 + 3.0 * nu0);
@@ -97,9 +97,9 @@ fn build_tgv_initial_cells(n: usize) -> (Vec<lg::Tuple2_9>, f64, f64) {
                         xz_pm, xz_mp, yz_pp, yz_mm, yz_pm, yz_mp,
                     ],
                 };
-                cells.push(lg::Tuple2_9 {
+                cells.push(lg::Tuple2 {
                     _1: pop.to_raw(),
-                    _2: lg::Tuple2_10 {
+                    _2: lg::Tuple2_4 {
                         _1: lg::Vec3 {
                             x: ux as f32,
                             y: uy as f32,
@@ -123,7 +123,7 @@ struct SnapshotStats {
     all_finite: bool,
 }
 
-fn analyze_snapshot(cells: &[lg::Tuple2_9], n: usize, nu0: f64, l_ref: f64) -> SnapshotStats {
+fn analyze_snapshot(cells: &[lg::Tuple2], n: usize, nu0: f64, l_ref: f64) -> SnapshotStats {
     let n3 = n * n * n;
     let mut ux = vec![0.0_f64; n3];
     let mut uy = vec![0.0_f64; n3];
@@ -226,7 +226,7 @@ fn interp_dns(dns_series: &[Value], t_val: f64, key: &str) -> Result<f64, String
     Ok(prev_v)
 }
 
-fn max_state_diff(a: &[lg::Tuple2_9], b: &[lg::Tuple2_9]) -> f64 {
+fn max_state_diff(a: &[lg::Tuple2], b: &[lg::Tuple2]) -> f64 {
     let mut d = 0.0_f64;
     for (ca, cb) in a.iter().zip(b.iter()) {
         let fa = D3Q19Populations::from_raw(ca._1).f;
@@ -247,7 +247,7 @@ fn run_model_tgv(
     kernels: &lg::LesKernels,
     cpu_kernels: Option<&lg::LesKernels>,
     n: usize,
-    init_cells: &[lg::Tuple2_9],
+    init_cells: &[lg::Tuple2],
     nu0: f64,
     l_ref: f64,
     dns_series: &[Value],
