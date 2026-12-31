@@ -189,6 +189,10 @@ _RUST_VALIDATE_EXTRA: dict[str, tuple[str, ...]] = {
         "crates/lam-validate/src/vv_convergence.rs",
         "crates/lam-validate/src/solution_verification.rs",
     ),
+    "uq_ensemble": (
+        "crates/lam-validate/src/vv_uq_ensemble.rs",
+        "crates/lam-validate/src/vv_metrics.rs",
+    ),
 }
 
 

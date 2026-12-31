@@ -1943,6 +1943,7 @@ SUITES: tuple[Suite, ...] = (
         applications=(APP_MONOHULL, APP_PROPULSION),
         extract=uq_ensemble,
         extra_sources=("lam_hullwave/self_propulsion.lay", "lam_seakeeping/seakeeping_strip.lay"),
+        rust_suite="uq_ensemble",
     ),
 )
 

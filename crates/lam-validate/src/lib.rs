@@ -16,6 +16,8 @@ pub mod self_propulsion;
 pub mod solution_verification;
 pub mod strip;
 pub mod vv_convergence;
+pub mod vv_metrics;
+pub mod vv_uq_ensemble;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -214,6 +216,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "uq_ensemble",
+        title: "Input UQ LHS ensembles & @grad sensitivity ranking against E1 (JBC self-propulsion, Journée Wigley IV strip)",
+        solver: "multi",
+        tier: "fast",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -379,6 +389,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "solution_verification" => solution_verification::run(opts)?,
         "mms_consistency" => mms_consistency::run(opts)?,
         "hydro_m1" => hydro_m1::run(opts)?,
+        "uq_ensemble" => vv_uq_ensemble::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
