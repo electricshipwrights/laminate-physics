@@ -6,7 +6,7 @@
 // `hw_fs_rhs_*`, `hw1_cutcell_forces_*`) to execute HullWave Algorithm 10.1 100% GPU-resident
 // on Apple Silicon Metal with zero WLS ghost fits, zero triangle meshes, and zero sparse LU:
 //   1. `hw1_cutcell_modal_rhs_{f32,f64}`   : Modal acceleration-potential RHS `-N_j dS` (psi_j = 0 on FS)
-//   2. `hw1_cutcell_wave_rhs_f32`          : Velocity-potential RHS with Airy incident-wave fade-in transparency
+//   2. `hw1_cutcell_wave_rhs_{f32,f64}`    : Velocity-potential RHS with Airy incident-wave fade-in transparency
 //   3. `hw1_cutcell_psi0_rhs_{f32,f64}`    : Acceleration-potential `psi_0` RHS (Dirichlet `dPhiS - w*dEta` +
 //                                            manual eq. 8.6 `q_B dS` including sigma-chain Hessian `H_phi w`)
 //   4. `hw1_cutcell_modal_wrench_{f32,f64}`: Added-mass column `A_{:,j} = -rho * int psi_j N dS`
@@ -699,6 +699,32 @@ kernel def hw1_cutcell_wave_rhs_f32[N, NF](
   useCross:  I32,
 ): Buf[F32, N] = {
   hwCutCellWaveRhsCore[F32, N, NF](
+    cutData, phiD, uBody, omega, xG,
+    waveAmp, waveK, waveOmega, waveBeta, wavePhase, waveFade, tWave, sFrame, hDepth, grav,
+    dims, useCross,
+  )
+}
+
+kernel def hw1_cutcell_wave_rhs_f64[N, NF](
+  cutData:   Buf[HwCutCellData[F64], N],
+  phiD:      Buf[F64, NF],
+  uBody:     Vec3[F64],
+  omega:     Vec3[F64],
+  xG:        Vec3[F64],
+  waveAmp:   F64,
+  waveK:     F64,
+  waveOmega: F64,
+  waveBeta:  F64,
+  wavePhase: F64,
+  waveFade:  F64,
+  tWave:     F64,
+  sFrame:    F64,
+  hDepth:    F64,
+  grav:      F64,
+  dims:      (I32, I32, I32),
+  useCross:  I32,
+): Buf[F64, N] = {
+  hwCutCellWaveRhsCore[F64, N, NF](
     cutData, phiD, uBody, omega, xG,
     waveAmp, waveK, waveOmega, waveBeta, wavePhase, waveFade, tWave, sFrame, hDepth, grav,
     dims, useCross,
