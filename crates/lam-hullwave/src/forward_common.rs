@@ -1,0 +1,868 @@
+//! Shared GPU grid, surface, GMG-PCG, WLS, quaternion, and generated-struct conversion helpers
+//! for the forward Metal/CPU HullWave solvers (`steady_forward` and `coupled_forward`).
+
+use lam_artifacts::{MeshArtifact, SdfBrickArtifact, SdfBrickMeta};
+use lam_rt::{Buffer, FaultBits, LamError, Runtime};
+
+use crate::grid::{TankGridSpec, build_hstencil};
+use crate::hullwave_coupled_gen as cpl;
+use crate::hullwave_gen as hw;
+use crate::hullwave_rk4_gen as rk4;
+use crate::hullwave_surface_gen as surf;
+use crate::hullwave_vlm_gen as vlm;
+use crate::steady_forward::{make_catamaran_surf_tris, pack_surf_tris_from_mesh};
+
+// ============================================================================
+// Shared Config Defaults
+// ============================================================================
+
+pub(crate) fn default_gmg_rtol() -> f64 {
+    1.0e-6
+}
+pub(crate) fn default_gmg_max_it() -> i32 {
+    120
+}
+pub(crate) fn default_true() -> bool {
+    true
+}
+pub(crate) fn default_radius_factor() -> f64 {
+    2.5
+}
+
+// ============================================================================
+// Quaternion & Small Linear Algebra Helpers
+// ============================================================================
+
+pub(crate) fn quat_normalize(q: &mut [f64; 4]) {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 1.0e-15 {
+        for v in q.iter_mut() {
+            *v /= n;
+        }
+    } else {
+        *q = [1.0, 0.0, 0.0, 0.0];
+    }
+}
+
+pub(crate) fn quat_to_rot(q: [f64; 4]) -> [f64; 9] {
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    [
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y - w * z),
+        2.0 * (x * z + w * y),
+        2.0 * (x * y + w * z),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y),
+        2.0 * (y * z + w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    ]
+}
+
+pub(crate) fn quat_deriv(q: [f64; 4], om: [f64; 3]) -> [f64; 4] {
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let (ox, oy, oz) = (om[0], om[1], om[2]);
+    [
+        0.5 * (-ox * x - oy * y - oz * z),
+        0.5 * (ox * w + oy * z - oz * y),
+        0.5 * (-ox * z + oy * w + oz * x),
+        0.5 * (ox * y - oy * x + oz * w),
+    ]
+}
+
+pub(crate) fn euler_zyx_to_quat(rpy: [f64; 3]) -> [f64; 4] {
+    let (sr, cr) = (0.5 * rpy[0]).sin_cos();
+    let (sp, cp) = (0.5 * rpy[1]).sin_cos();
+    let (sy, cy) = (0.5 * rpy[2]).sin_cos();
+    [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ]
+}
+
+pub(crate) fn unyaw_quat(q_in: [f64; 4], yaw180: bool) -> [f64; 4] {
+    if yaw180 {
+        // Right-multiply by q_yaw180^{-1} = (0, 0, 0, -1) -> (z, -y, x, -w)
+        [q_in[3], -q_in[2], q_in[1], -q_in[0]]
+    } else {
+        q_in
+    }
+}
+
+pub(crate) fn quat_yaw_unyawed(q_in: [f64; 4], yaw180: bool) -> f64 {
+    let q = unyaw_quat(q_in, yaw180);
+    let (qw, qx, qy, qz) = (q[0], q[1], q[2], q[3]);
+    let siny_cosp = 2.0 * (qw * qz + qx * qy);
+    let cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
+    siny_cosp.atan2(cosy_cosp)
+}
+
+pub(crate) fn quat_to_euler_zyx_deg_unyawed(q_in: [f64; 4], yaw180: bool) -> [f64; 3] {
+    let q = unyaw_quat(q_in, yaw180);
+    let (qw, qx, qy, qz) = (q[0], q[1], q[2], q[3]);
+    let sinr_cosp = 2.0 * (qw * qx + qy * qz);
+    let cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy);
+    let sinp = (2.0 * (qw * qy - qz * qx)).clamp(-1.0, 1.0);
+    let siny_cosp = 2.0 * (qw * qz + qx * qy);
+    let cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
+    [
+        sinr_cosp.atan2(cosr_cosp).to_degrees(),
+        sinp.asin().to_degrees(),
+        siny_cosp.atan2(cosy_cosp).to_degrees(),
+    ]
+}
+
+pub(crate) fn solve_small_linear(n: usize, a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut m = vec![vec![0.0f64; n + 1]; n];
+    for i in 0..n {
+        for j in 0..n {
+            m[i][j] = a[i * n + j];
+        }
+        m[i][n] = b[i];
+    }
+    for k in 0..n {
+        let mut piv = k;
+        let mut mx = m[k][k].abs();
+        for i in (k + 1)..n {
+            if m[i][k].abs() > mx {
+                mx = m[i][k].abs();
+                piv = i;
+            }
+        }
+        if piv != k {
+            m.swap(k, piv);
+        }
+        let d = if m[k][k].abs() < 1.0e-18 {
+            1.0e-18
+        } else {
+            m[k][k]
+        };
+        for i in (k + 1)..n {
+            let f = m[i][k] / d;
+            for j in k..=n {
+                m[i][j] -= f * m[k][j];
+            }
+        }
+    }
+    let mut x = vec![0.0f64; n];
+    for i in (0..n).rev() {
+        let mut s = m[i][n];
+        for j in (i + 1)..n {
+            s -= m[i][j] * x[j];
+        }
+        let d = if m[i][i].abs() > 1.0e-18 {
+            m[i][i]
+        } else {
+            1.0e-18
+        };
+        x[i] = s / d;
+    }
+    x
+}
+
+// ============================================================================
+// Generated Struct Converters (Dimensions, Vec3, Quat, Pose, CutCell)
+// ============================================================================
+
+pub(crate) fn mg_level_dims(nx: usize, ny: usize, nz: usize) -> [[usize; 3]; 5] {
+    let mut d = [[nx, ny, nz]; 5];
+    for k in 1..5 {
+        let [px, py, pz] = d[k - 1];
+        d[k] = [px.div_ceil(2), py.div_ceil(2), pz.div_ceil(2)];
+    }
+    d
+}
+
+macro_rules! define_dims_tup {
+    ($fn_name:ident, $m:ident, $outer:ident, $inner:ident) => {
+        pub(crate) fn $fn_name(nx: usize, ny: usize, nz: usize) -> $m::$outer {
+            $m::$outer {
+                _1: nx as i32,
+                _2: $m::$inner {
+                    _1: ny as i32,
+                    _2: nz as i32,
+                },
+            }
+        }
+    };
+}
+
+define_dims_tup!(hw_dims_tup, hw, Tuple2, Tuple2_2);
+define_dims_tup!(rk4_dims_tup, rk4, Tuple2_2, Tuple2);
+define_dims_tup!(cpl_dims_tup, cpl, Tuple2, Tuple2_2);
+define_dims_tup!(surf_dims_tup, surf, Tuple2_2, Tuple2);
+define_dims_tup!(vlm_dims_tup, vlm, Tuple2, Tuple2_2);
+
+macro_rules! define_v3_conv {
+    ($fn_name:ident, $m:ident) => {
+        pub(crate) fn $fn_name(v: [f64; 3]) -> $m::Vec3 {
+            $m::Vec3 {
+                x: v[0] as f32,
+                y: v[1] as f32,
+                z: v[2] as f32,
+            }
+        }
+    };
+}
+
+define_v3_conv!(hw_v3, hw);
+define_v3_conv!(rk4_v3, rk4);
+define_v3_conv!(cpl_v3, cpl);
+define_v3_conv!(surf_v3, surf);
+define_v3_conv!(vlm_v3, vlm);
+
+macro_rules! define_quat_conv {
+    ($fn_name:ident, $m:ident) => {
+        pub(crate) fn $fn_name(q: [f64; 4]) -> $m::Quat2x2 {
+            $m::Quat2x2 {
+                wx: $m::Complex {
+                    re: q[0] as f32,
+                    im: q[1] as f32,
+                },
+                yz: $m::Complex {
+                    re: q[2] as f32,
+                    im: q[3] as f32,
+                },
+            }
+        }
+    };
+}
+
+define_quat_conv!(hw_quat, hw);
+define_quat_conv!(rk4_quat, rk4);
+define_quat_conv!(surf_quat, surf);
+define_quat_conv!(vlm_quat, vlm);
+
+pub(crate) fn hw_sdf_pose(
+    cg: [f64; 3],
+    pivot: [f64; 3],
+    q: [f64; 4],
+    demihull_offset: f64,
+) -> hw::SdfPose_lay_F32 {
+    hw::SdfPose_lay_F32 {
+        cg: hw_v3(cg),
+        pivot: hw_v3(pivot),
+        quat: hw_quat(q),
+        demihullOffset: demihull_offset as f32,
+    }
+}
+
+pub(crate) fn rk4_sdf_pose(
+    cg: [f64; 3],
+    pivot: [f64; 3],
+    q: [f64; 4],
+    demihull_offset: f64,
+) -> rk4::SdfPose_lay_F32 {
+    rk4::SdfPose_lay_F32 {
+        cg: rk4_v3(cg),
+        pivot: rk4_v3(pivot),
+        quat: rk4_quat(q),
+        demihullOffset: demihull_offset as f32,
+    }
+}
+
+pub(crate) fn unpack_cutcell_for_solve(
+    cd: &[hw::HwCutCellData_lay_F32],
+) -> (Vec<hw::HwCutCellOp_lay_F32>, Vec<hw::HwMgCell_lay_F32>) {
+    let mut op = Vec::with_capacity(cd.len());
+    let mut mg0 = Vec::with_capacity(cd.len());
+    for c in cd {
+        op.push(hw::HwCutCellOp_lay_F32 {
+            cx: c.cx,
+            cy: c.cy,
+            cz: c.cz,
+            cXs: c.cXs,
+            cYs: c.cYs,
+            dex: c.dex,
+            act: c.act,
+        });
+        let d = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex;
+        let inv_d = if c.act > 0.5 && d > 1.0e-14 {
+            1.0 / d
+        } else {
+            0.0
+        };
+        mg0.push(hw::HwMgCell_lay_F32 {
+            cx: c.cx,
+            cy: c.cy,
+            cz: c.cz,
+            invDiag: inv_d,
+            dex: c.dex,
+            act: c.act,
+        });
+    }
+    (op, mg0)
+}
+
+macro_rules! define_cutcell_conv {
+    ($fn_name:ident, $m:ident) => {
+        pub(crate) fn $fn_name(
+            src: &[hw::HwCutCellData_lay_F32],
+        ) -> Vec<$m::HwCutCellData_lay_F32> {
+            src.iter()
+                .map(|c| $m::HwCutCellData_lay_F32 {
+                    cx: $m::Complex {
+                        re: c.cx.re,
+                        im: c.cx.im,
+                    },
+                    cy: $m::Complex {
+                        re: c.cy.re,
+                        im: c.cy.im,
+                    },
+                    cz: $m::Complex {
+                        re: c.cz.re,
+                        im: c.cz.im,
+                    },
+                    cXs: c.cXs,
+                    cYs: c.cYs,
+                    dex: c.dex,
+                    act: c.act,
+                    phiSdf: c.phiSdf,
+                    hullS: $m::Vec3 {
+                        x: c.hullS.x,
+                        y: c.hullS.y,
+                        z: c.hullS.z,
+                    },
+                    hullXB: $m::Vec3 {
+                        x: c.hullXB.x,
+                        y: c.hullXB.y,
+                        z: c.hullXB.z,
+                    },
+                    hullNB: $m::Vec3 {
+                        x: c.hullNB.x,
+                        y: c.hullNB.y,
+                        z: c.hullNB.z,
+                    },
+                })
+                .collect()
+        }
+    };
+}
+
+define_cutcell_conv!(cutcell_hw_to_rk4, rk4);
+define_cutcell_conv!(cutcell_hw_to_cpl, cpl);
+define_cutcell_conv!(cutcell_hw_to_surf, surf);
+define_cutcell_conv!(cutcell_hw_to_vlm, vlm);
+
+macro_rules! pack_brick_meta_f32 {
+    ($m:ident, $meta:expr) => {{
+        let m = $meta;
+        let v3 = |a: [f64; 3]| $m::Vec3 {
+            x: a[0] as f32,
+            y: a[1] as f32,
+            z: a[2] as f32,
+        };
+        (
+            $m::SdfTwoLevelDims {
+                nx: m.dims[0] as i32,
+                ny: m.dims[1] as i32,
+                nz: m.dims[2] as i32,
+                blockSize: m.block_size as i32,
+                bdx: m.block_dims[0] as i32,
+                bdy: m.block_dims[1] as i32,
+                bdz: m.block_dims[2] as i32,
+                cnx: m.coarse.dims[0] as i32,
+                cny: m.coarse.dims[1] as i32,
+                cnz: m.coarse.dims[2] as i32,
+                symAxis: m.sym_axis,
+            },
+            $m::SdfTwoLevelGeom_lay_F32 {
+                fineOrigin: v3(m.origin),
+                fineSpacing: v3(m.spacing),
+                coarseOrigin: v3(m.coarse.origin),
+                coarseSpacing: v3(m.coarse.spacing),
+                symValue: m.sym_value as f32,
+            },
+        )
+    }};
+}
+
+// ============================================================================
+// Shared Static Tank + Brick GPU Workspace (`ForwardGridGpu`)
+// ============================================================================
+
+pub(crate) struct ForwardGridGpu {
+    pub nx: usize,
+    pub ny: usize,
+    pub nz: usize,
+    pub mg_dims: [[usize; 3]; 5],
+    pub wsig: [f32; 5],
+    pub x_f32: Vec<f32>,
+    pub y_f32: Vec<f32>,
+    pub sig_f32: Vec<f32>,
+
+    pub hw_bdims: hw::SdfTwoLevelDims,
+    pub hw_bgeom: hw::SdfTwoLevelGeom_lay_F32,
+    pub rk4_bdims: rk4::SdfTwoLevelDims,
+    pub rk4_bgeom: rk4::SdfTwoLevelGeom_lay_F32,
+
+    pub bx: Buffer<f32>,
+    pub by: Buffer<f32>,
+    pub bsig: Buffer<f32>,
+    pub bgrid_shape: Buffer<i32>,
+    pub bpool: Buffer<f32>,
+    pub bslots: Buffer<i32>,
+    pub bcoarse: Buffer<f32>,
+    pub bsx_idx: Buffer<i32>,
+    pub bsx_d1: Buffer<f32>,
+    pub bsx_d4: Buffer<f32>,
+    pub bsy_idx: Buffer<i32>,
+    pub bsy_d1: Buffer<f32>,
+    pub bsy_d4: Buffer<f32>,
+    pub bnu: Buffer<f32>,
+    pub bcs: [Buffer<i32>; 4],
+    pub bzero_n: Buffer<f32>,
+    pub bzero_nf: Buffer<f32>,
+}
+
+impl ForwardGridGpu {
+    pub(crate) fn new(
+        rt: &Runtime,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        nu_f64: &[f64],
+        wsig_f64: [f64; 5],
+    ) -> Result<Self, String> {
+        let (nx, ny, nz) = tank.dims();
+        let n = nx * ny * nz;
+        let nf = nx * ny;
+        let mg_dims = mg_level_dims(nx, ny, nz);
+
+        let (sx_idx_u, sx_d1_d, sx_d4_d) = build_hstencil(&tank.x);
+        let (sy_idx_u, sy_d1_d, sy_d4_d) = build_hstencil(&tank.y);
+
+        let flatten_idx = |v: &[[usize; 5]]| -> Vec<i32> {
+            v.iter().flat_map(|r| r.iter().map(|&i| i as i32)).collect()
+        };
+        let flatten_f32 = |v: &[[f64; 5]]| -> Vec<f32> {
+            v.iter().flat_map(|r| r.iter().map(|&x| x as f32)).collect()
+        };
+        let x_f32: Vec<f32> = tank.x.iter().map(|&v| v as f32).collect();
+        let y_f32: Vec<f32> = tank.y.iter().map(|&v| v as f32).collect();
+        let sig_f32: Vec<f32> = tank.sig.iter().map(|&v| v as f32).collect();
+        let nu_f32: Vec<f32> = nu_f64.iter().map(|&v| v as f32).collect();
+
+        let bx = rt.buffer_from_slice(&x_f32).map_err(|e| e.to_string())?;
+        let by = rt.buffer_from_slice(&y_f32).map_err(|e| e.to_string())?;
+        let bsig = rt.buffer_from_slice(&sig_f32).map_err(|e| e.to_string())?;
+        let bgrid_shape = rt.alloc_zeroed::<i32>(n).map_err(|e| e.to_string())?;
+
+        let pool_fallback;
+        let pool_slice: &[f32] = if brick.pool.is_empty() {
+            let e = brick.meta.block_size.max(4) + 2;
+            pool_fallback = vec![0.0f32; e * e * e];
+            &pool_fallback
+        } else {
+            &brick.pool
+        };
+        let bpool = rt.buffer_from_slice(pool_slice).map_err(|e| e.to_string())?;
+        let bslots = rt.buffer_from_slice(&brick.slots).map_err(|e| e.to_string())?;
+        let bcoarse = rt.buffer_from_slice(&brick.coarse).map_err(|e| e.to_string())?;
+
+        let bsx_idx = rt.buffer_from_slice(&flatten_idx(&sx_idx_u)).map_err(|e| e.to_string())?;
+        let bsx_d1 = rt.buffer_from_slice(&flatten_f32(&sx_d1_d)).map_err(|e| e.to_string())?;
+        let bsx_d4 = rt.buffer_from_slice(&flatten_f32(&sx_d4_d)).map_err(|e| e.to_string())?;
+        let bsy_idx = rt.buffer_from_slice(&flatten_idx(&sy_idx_u)).map_err(|e| e.to_string())?;
+        let bsy_d1 = rt.buffer_from_slice(&flatten_f32(&sy_d1_d)).map_err(|e| e.to_string())?;
+        let bsy_d4 = rt.buffer_from_slice(&flatten_f32(&sy_d4_d)).map_err(|e| e.to_string())?;
+        let bnu = rt.buffer_from_slice(&nu_f32).map_err(|e| e.to_string())?;
+
+        let bcs = [
+            rt.alloc_zeroed::<i32>(mg_dims[1][0] * mg_dims[1][1] * mg_dims[1][2])
+                .map_err(|e| e.to_string())?,
+            rt.alloc_zeroed::<i32>(mg_dims[2][0] * mg_dims[2][1] * mg_dims[2][2])
+                .map_err(|e| e.to_string())?,
+            rt.alloc_zeroed::<i32>(mg_dims[3][0] * mg_dims[3][1] * mg_dims[3][2])
+                .map_err(|e| e.to_string())?,
+            rt.alloc_zeroed::<i32>(mg_dims[4][0] * mg_dims[4][1] * mg_dims[4][2])
+                .map_err(|e| e.to_string())?,
+        ];
+        let bzero_n = rt.alloc_zeroed::<f32>(n).map_err(|e| e.to_string())?;
+        let bzero_nf = rt.alloc_zeroed::<f32>(nf).map_err(|e| e.to_string())?;
+
+        let (hw_bdims, hw_bgeom) = pack_brick_meta_f32!(hw, &brick.meta);
+        let (rk4_bdims, rk4_bgeom) = pack_brick_meta_f32!(rk4, &brick.meta);
+        let wsig = wsig_f64.map(|v| v as f32);
+
+        Ok(Self {
+            nx,
+            ny,
+            nz,
+            mg_dims,
+            wsig,
+            x_f32,
+            y_f32,
+            sig_f32,
+            hw_bdims,
+            hw_bgeom,
+            rk4_bdims,
+            rk4_bgeom,
+            bx,
+            by,
+            bsig,
+            bgrid_shape,
+            bpool,
+            bslots,
+            bcoarse,
+            bsx_idx,
+            bsx_d1,
+            bsx_d4,
+            bsy_idx,
+            bsy_d1,
+            bsy_d4,
+            bnu,
+            bcs,
+            bzero_n,
+            bzero_nf,
+        })
+    }
+
+    pub(crate) fn coarsen_gmg_levels(
+        &self,
+        hw_k: &hw::HullwaveKernels,
+        bmg0: &Buffer<hw::HwMgCell_lay_F32>,
+    ) -> Result<Vec<Buffer<hw::HwMgCell_lay_F32>>, String> {
+        let mut mgs: Vec<Buffer<hw::HwMgCell_lay_F32>> = Vec::with_capacity(4);
+        for lv in 0..4 {
+            let [fx, fy, fz] = self.mg_dims[lv];
+            let fine_ref = if lv == 0 { bmg0 } else { &mgs[lv - 1] };
+            let next = hw_k
+                .hw_mg_coarsen_f32(fine_ref, &self.bcs[lv], hw_dims_tup(fx, fy, fz))
+                .map_err(|e| e.to_string())?;
+            mgs.push(next);
+        }
+        Ok(mgs)
+    }
+
+    /// Solves the cut-cell 3D Laplace system via 5-level GMG-PCG with automatic 7-point
+    /// zero-initial-guess fallback on `NOCONVERGE`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_pcg_with_fallback<F>(
+        &self,
+        rt: &Runtime,
+        hw_k: &hw::HullwaveKernels,
+        bop: &Buffer<hw::HwCutCellOp_lay_F32>,
+        mgs: &[Buffer<hw::HwMgCell_lay_F32>],
+        brhs: &Buffer<f32>,
+        warm: &[f32],
+        use_cross: bool,
+        rtol: f64,
+        max_pcg_it: i32,
+        n_solves: &mut usize,
+        pcg_fallbacks: &mut usize,
+        build_fallback_rhs: F,
+    ) -> Result<Vec<f32>, String>
+    where
+        F: FnOnce() -> Result<Buffer<f32>, String>,
+    {
+        let rtol_f32 = rtol.max(2.0e-6);
+        let use_cross_i = if use_cross { 1 } else { 0 };
+        let dims_hw = hw_dims_tup(self.nx, self.ny, self.nz);
+        let bx0 = rt.buffer_from_slice(warm).map_err(|e| e.to_string())?;
+        *n_solves += 1;
+        let res = hw_k.hw1_cutcell_solve_f32(
+            bop,
+            &mgs[0],
+            &mgs[1],
+            &mgs[2],
+            &mgs[3],
+            brhs,
+            &bx0,
+            dims_hw,
+            use_cross_i,
+            rtol_f32,
+            max_pcg_it,
+        );
+        let bsol = match res {
+            Ok(b) => b,
+            Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
+                *pcg_fallbacks += 1;
+                let brhs_fb = if use_cross {
+                    Some(build_fallback_rhs()?)
+                } else {
+                    None
+                };
+                let rhs_ref = brhs_fb.as_ref().unwrap_or(brhs);
+                let fallback_tols = [rtol_f32, rtol_f32.max(2.0e-5), rtol_f32.max(1.0e-4)];
+                let mut solved = None;
+                let mut last_err = String::new();
+                for &ftol in &fallback_tols {
+                    *n_solves += 1;
+                    match hw_k.hw1_cutcell_solve_f32(
+                        bop,
+                        &mgs[0],
+                        &mgs[1],
+                        &mgs[2],
+                        &mgs[3],
+                        rhs_ref,
+                        &self.bzero_n,
+                        dims_hw,
+                        0,
+                        ftol,
+                        max_pcg_it * 3,
+                    ) {
+                        Ok(b) => {
+                            solved = Some(b);
+                            break;
+                        }
+                        Err(LamError::KernelFault { bits, .. })
+                            if bits.0 == FaultBits::NOCONVERGE =>
+                        {
+                            last_err = format!("hw1_cutcell_solve_f32 NOCONVERGE at rtol={ftol:e}");
+                            continue;
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "hw1_cutcell_solve_f32 failed on 7-pt fallback: {e}"
+                            ));
+                        }
+                    }
+                }
+                solved.ok_or(last_err)?
+            }
+            Err(e) => return Err(format!("hw1_cutcell_solve_f32 failed: {e}")),
+        };
+        let sol = bsol.to_vec();
+        if sol.iter().any(|v| !v.is_finite()) {
+            return Err("non-finite potential returned by hw1_cutcell_solve_f32".to_string());
+        }
+        Ok(sol)
+    }
+}
+
+// ============================================================================
+// Shared M6 Surface Mesh + Transom Geometry GPU Buffers (`ForwardSurfaceGpu`)
+// ============================================================================
+
+pub(crate) struct ForwardSurfaceGpu {
+    pub nt: usize,
+    pub nt2: usize,
+    pub btris: Option<Buffer<surf::HwSurfTri_lay_F32>>,
+    pub bshape_nt2: Option<Buffer<i32>>,
+    pub bshape_r: Option<Buffer<i32>>,
+    pub bshape_a: Option<Buffer<i32>>,
+    pub has_transom: bool,
+    pub transom_x_bound: f64,
+    pub transom_z_min: f64,
+}
+
+impl ForwardSurfaceGpu {
+    pub(crate) fn new(
+        rt: &Runtime,
+        mesh: Option<&MeshArtifact>,
+        brick_meta: &SdfBrickMeta,
+        yaw180: bool,
+        demihull_offset: f64,
+        z_shift: f64,
+    ) -> Result<Self, String> {
+        let mut surf_tris = mesh
+            .map(|m_art| pack_surf_tris_from_mesh(m_art, yaw180))
+            .unwrap_or_default();
+        if !surf_tris.is_empty() && demihull_offset > 1.0e-9 {
+            let y_max = surf_tris
+                .iter()
+                .flat_map(|t| [t.v0.y.abs(), t.v1.y.abs(), t.v2.y.abs()])
+                .fold(0.0f32, f32::max) as f64;
+            if y_max <= 1.01 * demihull_offset {
+                surf_tris = make_catamaran_surf_tris(&surf_tris, demihull_offset);
+            }
+        }
+        let nt = surf_tris.len();
+        let nt2 = nt
+            .checked_mul(2)
+            .ok_or_else(|| format!("surface triangle count overflow: nt={nt}"))?;
+        if nt == 0 {
+            return Ok(Self {
+                nt: 0,
+                nt2: 0,
+                btris: None,
+                bshape_nt2: None,
+                bshape_r: None,
+                bshape_a: None,
+                has_transom: false,
+                transom_x_bound: 0.0,
+                transom_z_min: 0.0,
+            });
+        }
+
+        let mut x_lo_all = f64::INFINITY;
+        let mut x_hi_all = f64::NEG_INFINITY;
+        let mut tx_fwd = if yaw180 {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        };
+        let mut tz_min = f64::INFINITY;
+        let mut tr_v_area = 0.0f64;
+        let aft_sign = if yaw180 { 1.0 } else { -1.0 };
+
+        for t in &surf_tris {
+            for v in [t.v0, t.v1, t.v2] {
+                let vx = v.x as f64;
+                x_lo_all = x_lo_all.min(vx);
+                x_hi_all = x_hi_all.max(vx);
+            }
+            if (t.flags & 2) != 0 && (t.nBody.x as f64) * aft_sign > 0.50 {
+                let z_min_t = (t.v0.z as f64).min(t.v1.z as f64).min(t.v2.z as f64) + z_shift;
+                if z_min_t < -1.0e-4 {
+                    let ax = (t.v1.x - t.v0.x) as f64;
+                    let ay = (t.v1.y - t.v0.y) as f64;
+                    let az = (t.v1.z - t.v0.z) as f64;
+                    let bx = (t.v2.x - t.v0.x) as f64;
+                    let by = (t.v2.y - t.v0.y) as f64;
+                    let bz = (t.v2.z - t.v0.z) as f64;
+                    let cx = ay * bz - az * by;
+                    let cy = az * bx - ax * bz;
+                    let cz = ax * by - ay * bx;
+                    tr_v_area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+                    for v in [t.v0, t.v1, t.v2] {
+                        let vx = v.x as f64;
+                        let vz = v.z as f64;
+                        if yaw180 {
+                            tx_fwd = tx_fwd.min(vx);
+                        } else {
+                            tx_fwd = tx_fwd.max(vx);
+                        }
+                        tz_min = tz_min.min(vz);
+                    }
+                }
+            }
+        }
+        let l_all = (x_hi_all - x_lo_all).max(1.0e-3);
+        let has_transom = tr_v_area > 2.5e-4 * l_all * l_all;
+        let transom_x_bound = if yaw180 {
+            tx_fwd - 2.5 * brick_meta.spacing[0]
+        } else {
+            tx_fwd + 2.5 * brick_meta.spacing[0]
+        };
+        let transom_z_min = tz_min - 2.0 * brick_meta.spacing[2];
+        let r_len = nt2
+            .checked_mul(15)
+            .ok_or_else(|| format!("WLS row buffer overflow for nt2={nt2}"))?;
+        let a_len = nt2
+            .checked_mul(240)
+            .ok_or_else(|| format!("WLS aug buffer overflow for nt2={nt2}"))?;
+
+        Ok(Self {
+            nt,
+            nt2,
+            btris: Some(rt.buffer_from_slice(&surf_tris).map_err(|e| e.to_string())?),
+            bshape_nt2: Some(rt.alloc_zeroed::<i32>(nt2).map_err(|e| e.to_string())?),
+            bshape_r: Some(rt.alloc_zeroed::<i32>(r_len).map_err(|e| e.to_string())?),
+            bshape_a: Some(rt.alloc_zeroed::<i32>(a_len).map_err(|e| e.to_string())?),
+            has_transom,
+            transom_x_bound,
+            transom_z_min,
+        })
+    }
+}
+
+// ============================================================================
+// Shared M6 + M7 Potential-Split WLS Surface Evaluation (`eval_wls_split`)
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_wls_split(
+    rt: &Runtime,
+    surf_k: &surf::HullwaveSurfaceKernels,
+    vlm_k: &vlm::HullwaveVlmKernels,
+    grid: &ForwardGridGpu,
+    queries: &[surf::HwWlsQuery_lay_F32],
+    bphi: &Buffer<f32>,
+    bcut_surf: &Buffer<surf::HwCutCellData_lay_F32>,
+    beta: &Buffer<f32>,
+    bphi_s_for_wls: &Buffer<f32>,
+    bshape_r: &Buffer<i32>,
+    bshape_a: &Buffer<i32>,
+    h_depth: f64,
+    radius_factor: f64,
+    x_g: [f64; 3],
+    pivot: [f64; 3],
+    q: [f64; 4],
+    demihull_offset: f64,
+    vlm_opt: Option<(
+        &Buffer<vlm::HwVlmWorldPanel_lay_F32>,
+        &Buffer<f32>,
+        &Buffer<vlm::HwVlmRing_lay_F32>,
+    )>,
+) -> Result<Vec<surf::HwWlsResult_lay_F32>, String> {
+    let mut q_mod = queries.to_vec();
+    let mut active_map: Vec<usize> = Vec::new();
+    let mut vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
+
+    if let Some((bwp, bg, bwk)) = vlm_opt {
+        let mut pts = Vec::new();
+        for (k, qry) in q_mod.iter().enumerate() {
+            if qry.active > 0.5 {
+                active_map.push(k);
+                pts.push(vlm::Vec3 {
+                    x: qry.pos.x,
+                    y: qry.pos.y,
+                    z: qry.pos.z,
+                });
+            }
+        }
+        if !pts.is_empty() {
+            let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
+            vlm_fields = vlm_k
+                .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bpts)
+                .map_err(|e| e.to_string())?
+                .to_vec();
+            for (m, &k) in active_map.iter().enumerate() {
+                let fv = vlm_fields[m].vel;
+                let nrm = q_mod[k].norm;
+                q_mod[k].gn -= fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z;
+            }
+        }
+    }
+
+    let bq = rt.buffer_from_slice(&q_mod).map_err(|e| e.to_string())?;
+    let mut res = surf_k
+        .hw_wls_eval_f32(
+            &bq,
+            bphi,
+            bcut_surf,
+            beta,
+            bphi_s_for_wls,
+            &grid.bx,
+            &grid.by,
+            &grid.bsig,
+            bshape_r,
+            bshape_a,
+            h_depth as f32,
+            radius_factor as f32,
+            surf_v3(x_g),
+            surf_v3(pivot),
+            surf_quat(q),
+            demihull_offset.abs() as f32,
+            surf_dims_tup(grid.nx, grid.ny, grid.nz),
+        )
+        .map_err(|e| e.to_string())?
+        .to_vec();
+
+    if !active_map.is_empty() {
+        for (m, &k) in active_map.iter().enumerate() {
+            let fg = &vlm_fields[m];
+            let nrm = q_mod[k].norm;
+            res[k].phiVal += fg.phi;
+            res[k].gradPhi.x += fg.vel.x;
+            res[k].gradPhi.y += fg.vel.y;
+            res[k].gradPhi.z += fg.vel.z;
+            res[k].hessDiag.x += fg.hessDiag.x;
+            res[k].hessDiag.y += fg.hessDiag.y;
+            res[k].hessDiag.z += fg.hessDiag.z;
+            res[k].hessOff.x += fg.hessOff.x;
+            res[k].hessOff.y += fg.hessOff.y;
+            res[k].hessOff.z += fg.hessOff.z;
+            res[k].hessN.x +=
+                fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
+            res[k].hessN.y +=
+                fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
+            res[k].hessN.z +=
+                fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
+        }
+    }
+    Ok(res)
+}
