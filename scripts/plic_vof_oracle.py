@@ -204,7 +204,7 @@ def plic_myc_normal_from_diffs(a_xm, a_xp, a_ym, a_yp, a_zm, a_zp,
     y_inv = 1.0 / math.sqrt(y_norm_sq)
     ny = (yx * y_inv, yy * y_inv, yz * y_inv)
     y_dom = max(abs(ny[0]), abs(ny[1]), abs(ny[2]))
-    return ny if y_dom < c_dom else nc
+    return ny if (y_dom + 1.0e-5) < c_dom else nc
 
 
 def plic_van_leer_scalar(q_ll, q_l, q_r, q_rr, op_w, op_ee, phi, f32=False):
@@ -470,55 +470,6 @@ def plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims):
     ]
 
 
-def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True, dil_mask=None, gate_open=True):
-    delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
-    neg1 = (-delta[0], -delta[1], -delta[2])
-    n = len(alpha)
-    f_out, (ox_w, oy_w, oz_w) = _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=f32)
-    op_ax = op_x if ax == 0 else (op_y if ax == 1 else op_z)
-    op_ax_w = ox_w if ax == 0 else (oy_w if ax == 1 else oz_w)
-    f_out_p = _shift3d(f_out, dims, delta)
-    f_out_m = _shift3d(f_out, dims, neg1)
-    out = []
-    for i in range(n):
-        pe, pw = op_ax[i][1], op_ax_w[i][1]
-        fe = f_out[i][0] if pe >= 0.0 else -f_out_p[i][1]
-        fw = f_out_m[i][0] if pw >= 0.0 else -f_out[i][1]
-        if dil_mask is not None and cancel_dil:
-            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
-            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            other_div = (o1e - o1w) + (o2e - o2w)
-            dil_term = lerp(other_div, -(pe - pw), dil_mask[i])
-            d_alpha = ((fe - fw) + cc[i] * dil_term) / vol_fracs[i]
-        elif cancel_dil:
-            op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
-            op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
-            all_open = (not gate_open) or ((op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999)
-            other_div = (op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])
-            dil_term = other_div if all_open else -(pe - pw)
-            d_alpha = ((fe - fw) + cc[i] * dil_term) / vol_fracs[i]
-        else:
-            d_alpha = ((fe - fw) - cc[i] * (pe - pw)) / vol_fracs[i]
-        out.append(clamp01(alpha[i] - d_alpha))
-    return out
-
-
-def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None, gate_open=True):
-    cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
-    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
-    ax = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 0, False, f32=f32)
-    ay = plic_axis_sweep_volfrac(ax, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32, dil_mask=dm, gate_open=gate_open)
-
-
-def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None, gate_open=True):
-    cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
-    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
-    az = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 2, False, f32=f32)
-    ay = plic_axis_sweep_volfrac(az, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32, dil_mask=dm, gate_open=gate_open)
-
-
 def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True, gate_open=True):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
@@ -675,7 +626,7 @@ def plic_myc_normal_stretched_from_diffs(
         y_inv = 1.0 / math.sqrt(y_norm_sq)
         ny = (yx * y_inv, yy * y_inv, yz * y_inv)
         y_dom = max(abs(ny[0]), abs(ny[1]), abs(ny[2]))
-        n_phys = ny if y_dom < c_dom else nc
+        n_phys = ny if (y_dom + 1.0e-5) < c_dom else nc
     return (n_phys[0] * d_c[0], n_phys[1] * d_c[1], n_phys[2] * d_c[2])
 
 

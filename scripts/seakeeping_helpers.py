@@ -82,54 +82,6 @@ def write_stretched_hull_bin(path: str, brick: dict, demi_off: float = 0.0) -> N
         np.array([float(demi_off)], dtype=np.float32).tofile(f)
 
 
-def analytic_wigley_model4_phi(x, y, z, L_h=L_M4, B_h=B_M4, T_h=T_M4, F_h=F_M4, a2=A2_M4):
-    """Sampson-normalized SDF for Journée Model IV: y_h = (B/2)*(1 - xi^2)*(1 + a2*xi^2)*(1 - s^2)."""
-    half_L = 0.5 * L_h
-    hx = max(-half_L, min(half_L, x))
-    hz = max(-T_h, min(F_h, z))
-    dx_box = abs(x) - half_L
-    dz_box = max(-T_h - z, z - F_h)
-
-    xi = (2.0 * hx) / L_h
-    xi2 = xi * xi
-    fx = max(0.0, (1.0 - xi2) * (1.0 + a2 * xi2))
-    dfx_dx = -(4.0 / L_h) * xi * (1.0 - a2 + 2.0 * a2 * xi2)
-
-    s = max(0.0, -hz / T_h)
-    fz = 1.0 - s * s
-    w_sub = max(0.0, min(1.0, 0.5 - z / (0.5 * T_h)))
-    dfz_dz = w_sub * (2.0 * s / T_h)
-
-    half_B = 0.5 * B_h
-    yh = half_B * fx * fz
-    hy_x = half_B * dfx_dx * fz
-    hy_z = half_B * fx * dfz_dz
-
-    g_side = abs(y) - yh
-    grad_norm = math.sqrt(1.0 + hy_x * hy_x + hy_z * hy_z)
-    d_side = g_side / grad_norm
-    d_max = max(d_side, max(dx_box, dz_box))
-    if d_max > 0.0:
-        return math.sqrt(max(d_side, 0.0) ** 2 + max(dx_box, 0.0) ** 2 + max(dz_box, 0.0) ** 2)
-    return d_max
-
-
-def bake_model4_two_level_brick():
-    return build_two_level_brick_py(
-        exact_fn=analytic_wigley_model4_phi,
-        fine_dims=(96, 24, 24),
-        fine_origin=(-0.55 * L_M4, 0.0, -T_M4 - 0.13),
-        fine_spacing=((1.10 * L_M4) / 95.0, (0.5 * B_M4 + 0.15) / 23.0, (T_M4 + F_M4 + 0.27) / 23.0),
-        coarse_dims=(16, 8, 8),
-        coarse_origin=(-0.80 * L_M4, 0.0, -0.80),
-        coarse_spacing=((1.60 * L_M4) / 15.0, 1.20 / 7.0, 1.50 / 7.0),
-        block_size=4,
-        band=0.12,
-        sym_axis=1,
-        sym_value=0.0,
-    )
-
-
 def exact_hull_hydrostatics(L_h, B_h, T_h, chine):
     vol = L_h * B_h * T_h * (4.0 / 9.0 - chine / 9.0)
     mass = RHO_W * vol

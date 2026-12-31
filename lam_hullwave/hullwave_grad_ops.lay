@@ -33,9 +33,6 @@ def hwgSmoothOpen[T: Float](phi: T, eps: T): T = {
   sdfSmoothOpenInv(phi, halfT / eps.max(epsFloor))
 }
 
-// Symmetric 4-point positive-weight C1 smooth quadrature on a linear triangle (a, b, c).
-def hwgTriOpen4[T: Float](a: T, b: T, c: T, inv2Eps: T): T = sdfTriOpen4(a, b, c, inv2Eps)
-
 // Direct 5-point (exact face center pC + 4 exact face corners c00..c01) 4-triangle fan
 // smooth cut-face open-area fraction (delegated to `stdlib.sdf_brick.sdfFan4SmoothOpen`).
 def hwgFan4Open[T: Float](pC: T, c00: T, c10: T, c11: T, c01: T, eps: T): T = {
@@ -51,7 +48,7 @@ def hwgSmoothOpenDeriv[T: Float](phi: T, inv2Eps: T): T = {
   6.0 * t * (oneT - t) * inv2Eps
 }
 
-// Analytical pullback of `hwgTriOpen4(a, b, c, inv2Eps)` scaled by weight `w` -> `(da, db, dc, dEps)`.
+// Analytical pullback of `sdfTriOpen4(a, b, c, inv2Eps)` scaled by weight `w` -> `(da, db, dc, dEps)`.
 def hwgTriOpen4Grad[T: Float](a: T, b: T, c: T, inv2Eps: T, invEps: T, w: T): (T, T, T, T) = {
   val third: T = 0.3333333333333333
   val twoThird: T = 0.6666666666666666
@@ -1456,28 +1453,6 @@ case class HwgApplyCell[T: Float](
   act:    T,
 )
 
-def hwgBuildApplyData[T: Float, N](
-  cd:   Buf[HwgCutCell[T], N],
-  dims: (I32, I32, I32),
-): (Buf[HwgApplyCell[T], N], Buf[T, N]) = {
-  val (cXsBuf, cYsBuf) = cd.view.map { c => (c.cXs, c.cYs) }.unzipToBuf
-  val cXsXmm = cXsBuf.view.shift3d(dims, (-1, 0, -1), Halo.Zero)
-  val cXsXm = cXsBuf.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cXsZm = cXsBuf.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val cYsYmm = cYsBuf.view.shift3d(dims, (0, -1, -1), Halo.Zero)
-  val cYsYm = cYsBuf.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val cYsZm = cYsBuf.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  cd.view
-    .zip(cXsXmm.zip(cXsXm).zip(cXsZm))
-    .zip(cYsYmm.zip(cYsYm).zip(cYsZm))
-    .map { (left, y3) =>
-      val (c, ((xmm, xm), xzm)) = left
-      val ((ymm, ym), yzm) = y3
-      val diag = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex
-      (HwgApplyCell(c.cx, c.cy, c.cz, diag, c.cXs, xmm, xm, xzm, c.cYs, ymm, ym, yzm, c.act), c.act)
-    }.unzipToBuf
-}
-
 def hwgCutCellApplyShift3D[T: Float, N](
   u:      Buf[T, N],
   ap:     Buf[HwgApplyCell[T], N],
@@ -1519,7 +1494,7 @@ def hwgCutCellApplyShift3D[T: Float, N](
 
 type HwgMgLevel[T: Float, N] = ((I32, I32, I32), ((Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N]), Buf[Vec3[T], N]))
 
-// Fuses `(cXsBuf, cYsBuf)` for `hwgBuildApplyData` + MG Level-0 `(cX, cY, cZ, diagInfo)` + `rbMask0`
+// Fuses `(cXsBuf, cYsBuf)` + MG Level-0 `(cX, cY, cZ, diagInfo)` + `rbMask0`
 // into a single `N`-thread pass over `cd` via `.toBufs` (3 dispatches -> 1 dispatch, 0 sibling stages).
 def hwgBuildApplyAndMgL0[T: Float, N](
   cd:   Buf[HwgCutCell[T], N],

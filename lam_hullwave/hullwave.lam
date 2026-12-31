@@ -54,12 +54,6 @@ def hwFaceOpen2x2(f00, f10, f20, f01, f11, f21, f02, f12, f22) = {
   )
 }
 
-// C1 cubic smoothstep on [0, 1].
-def hwSmoothstep(t) = {
-  val u = t.clamp(0.0, 1.0)
-  u * u * (3.0 - 2.0 * u)
-}
-
 // Exact 1D series conductance (a * b) / (a + b) for trilinear GMG coarse face conductances.
 // On a uniform grid (a == b == T), returns 0.5 * T, matching exact 1D P^T A P Galerkin coarsening.
 def hwSeriesAvg(a, b) = {

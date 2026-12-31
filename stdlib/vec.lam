@@ -18,7 +18,6 @@ case class Complex(re, im) {
   def normSq = re.sq + im.sq
   def dot(other) = re * other.re + im * other.im
   def cross(other) = re * other.im - im * other.re
-  def rotateCwBy(cs) = Complex(re * cs.re + im * cs.im, cs.re * im - cs.im * re)
   def cexp = {
     val ea = re.exp
     Complex(ea * im.cos, ea * im.sin)

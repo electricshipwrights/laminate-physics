@@ -1174,10 +1174,6 @@ pub struct StretchedWaveTankConfig {
     pub dt: Option<f64>,
     #[serde(default)]
     pub u_inf: f64,
-    /// Retained for config compatibility; stretched seakeeping always runs Stage-2 Hybrid SST
-    /// (`sk2_stretched_mom_sst_hybrid_predict` + `sk6_stretched_forces_moments_hybrid`).
-    #[serde(default = "default_true")]
-    pub use_hybrid: bool,
     /// Use 8-level MG-PCG (`sk4_stretched_prgh_poisson_pcg`) instead of 5-level MG (`sk4_stretched_prgh_mg`).
     #[serde(default)]
     pub use_pcg: bool,
@@ -1231,7 +1227,6 @@ impl StretchedWaveTankConfig {
             dx_core,
             dt: None,
             u_inf,
-            use_hybrid: true,
             use_pcg: false,
             wave: WaveTankWaveSpec::default(),
             irregular_sea: None,
@@ -1632,11 +1627,7 @@ impl SeakeepingWaveTankSolver {
         let extract_snapshot =
             |grid_buf: &lam_rt::Buffer<SkSCell>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
                 let cells = grid_buf.to_vec();
-                let name = if cfg.use_hybrid {
-                    "seakeeping_stretched_hybrid"
-                } else {
-                    "seakeeping_stretched"
-                };
+                let name = "seakeeping_stretched_hybrid";
                 let vf = unpack_sk_volume_field(
                     name,
                     tank.cx.clone(),

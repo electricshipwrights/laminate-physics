@@ -279,26 +279,6 @@ def evalFoil3dPhiBodyPrimalPrecomp[T: Float](
   )
 }
 
-// Forward-only non-`.solves` 3D foil `(phi, gradWorld)` for F32 raymarchers / forward pipelines
-// (avoids `FAULT_NOCONVERGE` on grazing F32 pixels). DO NOT use inside `@grad` kernels.
-def evalFoil3dBodyPrimal[T: Float](
-  foil:        SdfFoil3D[T],
-  mountRotT:   Mat3[Vec3[T]],
-  craftRotT:   Mat3[Vec3[T]],
-  craftBodyPt: Vec3[T],
-): SdfSample[T] = {
-  val pf = foil.planform
-  val (phi, g) = h105Foil3dEvalBodyPrimal(
-    foil.section,
-    pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
-    pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
-    pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
-    foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    craftRotT, craftBodyPt,
-  )
-  SdfSample(phi, g)
-}
-
 // ============================================================================
 // Standalone 3D Foil Sampling (`View` & `@grad` `Buf`)
 // ============================================================================
