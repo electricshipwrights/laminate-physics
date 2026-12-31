@@ -9640,7 +9640,7 @@
     "status": "ok",
     "wall_s": 2590.4
    },
-   "script": "scripts/validate_literature_viscous.py",
+   "script": "lamx validate run lit_viscous",
    "solver": "multi",
    "status_lines": {
     "fail": 0,

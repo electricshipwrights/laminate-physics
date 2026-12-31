@@ -16,6 +16,7 @@ pub mod les_tandem;
 pub mod les_tgv;
 pub mod lit_pass2;
 pub mod lit_potential;
+pub mod lit_viscous;
 pub mod local_fields;
 pub mod m1;
 pub mod mms_consistency;
@@ -80,6 +81,7 @@ lamx validate run vlm_unsteady
 lamx validate run roll_hulme --bench-gpu
 lamx validate run hullwave_cad_seakeeping --bench-gpu
 lamx validate run lit_potential --bench-gpu
+lamx validate run lit_viscous --bench-gpu
 lamx validate run lit_pass2 --bench-gpu
 lamx validate run stretched_grid --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
@@ -377,6 +379,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "lit_viscous",
+        title: "Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves",
+        solver: "multi",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -558,6 +568,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "u1_foil" => u1_foil::run(opts)?,
         "lit_pass2" => lit_pass2::run(opts)?,
         "stretched_grid" => stretched_grid::run(opts)?,
+        "lit_viscous" => lit_viscous::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();
