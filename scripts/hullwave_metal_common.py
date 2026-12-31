@@ -10,7 +10,7 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from lam_sim import _clang_cmd
+from lam_sim import _clang_cmd, _patch_metal_driver_for_batching, emit_read_val, emit_write_val, parse_metal_abi
 
 HW_METAL_PREAMBLE_M = r"""
 #import <Foundation/Foundation.h>
@@ -405,6 +405,108 @@ def anderson_extrapolate(
 
 
 
+def _make_kernel_unit_m(out_dir: str, entry: str, unit_tag: str) -> str:
+    """
+    Wraps a `lam compile`-generated `bench_metal.m` into an isolated Objective-C translation
+    unit exporting:
+      - `int <unit_tag>_init(void* dev_ptr)`
+      - `int <unit_tag>_run(void* dev_ptr, void* queue_ptr, const int32_t* dims, void** bufs, const double* scalars, double* scalar_out)`
+    Zero symbol clashes across kernels; PSOs compiled once at init; buffers stay GPU-resident!
+    """
+    abi, driver_src = parse_metal_abi(out_dir)
+    patched = _patch_metal_driver_for_batching(driver_src, abi.fn_name)
+    n_psos = max(1, len(abi.pso_names))
+
+    lines = [
+        patched,
+        f"static id<MTLComputePipelineState> g_{unit_tag}_psos[{n_psos}];",
+        f"static id<MTLBuffer> g_{unit_tag}_fault = nil;",
+        f"int {unit_tag}_init(void* dev_ptr) {{",
+        "    @autoreleasepool {",
+        "        id<MTLDevice> dev = (__bridge id<MTLDevice>)dev_ptr;",
+        "        NSError* err = nil;",
+        f'        NSString* mslSrc = [NSString stringWithContentsOfFile:@"{abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
+        '        if (!mslSrc) { fprintf(stderr, "msl read error: %s\\n", [[err localizedDescription] UTF8String]); return 1; }',
+        "        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
+        "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
+        "        if (@available(macOS 15.0, *)) {",
+        "            opts.mathMode = MTLMathModeSafe;",
+        "            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
+        "        } else {",
+        '            #pragma clang diagnostic push',
+        '            #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
+        "            opts.fastMathEnabled = NO;",
+        '            #pragma clang diagnostic pop',
+        "        }",
+        "#else",
+        "        opts.fastMathEnabled = NO;",
+        "#endif",
+        "        id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
+        '        if (!lib) { fprintf(stderr, "Metal lib error (%s): %s\\n", "' + unit_tag + '", [[err localizedDescription] UTF8String]); return 2; }',
+    ]
+    for i, sn in enumerate(abi.pso_names):
+        lines.append(
+            f'        g_{unit_tag}_psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
+        )
+        lines.append(f"        if (!g_{unit_tag}_psos[{i}]) return {10 + i};")
+    lines.extend([
+        f"        g_{unit_tag}_fault = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];",
+        "        return 0;",
+        "    }",
+        "}",
+        "",
+        f"int {unit_tag}_run(void* dev_ptr, void* queue_ptr, const int32_t* dims_in, void** bufs_in, const double* scalars_in, double* scalar_out) {{",
+        "    @autoreleasepool {",
+        "        id<MTLDevice> dev = (__bridge id<MTLDevice>)dev_ptr;",
+        "        id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queue_ptr;",
+        f"        *(uint32_t*)[g_{unit_tag}_fault contents] = 0u;",
+        "        id<MTLCommandBuffer> cb = nil;",
+        "        id<MTLComputeCommandEncoder> enc = nil;",
+        "        uint32_t _flt = 0u;",
+        "        const double* _rp = scalars_in;",
+        "        int _bi = 0;",
+    ])
+    call_args = ["dev", "queue", "&cb", "&enc", f"g_{unit_tag}_fault", f"g_{unit_tag}_psos"]
+    for i, d in enumerate(abi.dims):
+        lines.append(f"        int32_t {d} = dims_in[{i}];")
+        call_args.append(d)
+    for i, inp in enumerate(abi.inputs):
+        if inp.is_buf:
+            lines.append(f"        id<MTLBuffer> _in_{i} = (__bridge id<MTLBuffer>)bufs_in[_bi++];")
+            call_args.append(f"_in_{i}")
+        else:
+            lines.append(f"        {inp.c_type} _in_{i}; memset(&_in_{i}, 0, sizeof(_in_{i}));")
+            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "        ", io_c="double"))
+            call_args.append(f"_in_{i}")
+    for i, outp in enumerate(abi.outputs):
+        if outp.is_buf:
+            lines.append(f"        id<MTLBuffer> _out_{i} = (__bridge id<MTLBuffer>)bufs_in[_bi++];")
+            call_args.append(f"_out_{i}")
+        else:
+            lines.append(f"        {outp.c_type} _out_{i}; memset(&_out_{i}, 0, sizeof(_out_{i}));")
+            call_args.append(f"&_out_{i}")
+    call_args.append("&_flt")
+    lines.extend([
+        f"        {abi.fn_name}_metal_encode({', '.join(call_args)});",
+        "        lam_flush_gpu(&cb, &enc);",
+        f"        _flt |= *(const uint32_t*)[g_{unit_tag}_fault contents];",
+    ])
+    if any(not o.is_buf for o in abi.outputs):
+        lines.append("        double* _wp = scalar_out;")
+        for i, outp in enumerate(abi.outputs):
+            if not outp.is_buf:
+                lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "        ", io_c="double"))
+    lines.extend([
+        "        return (int)_flt;",
+        "    }",
+        "}",
+    ])
+    m_path = os.path.join(out_dir, f"unit_{unit_tag}.m")
+    with open(m_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return m_path
+
+
 def build_hw_metal_dylib(
     lam_bin: str,
     build_dir: str,
@@ -414,7 +516,7 @@ def build_hw_metal_dylib(
     specs: Sequence[tuple[str, str, str]],
     src_files: Sequence[str],
     label: str,
-    make_unit_fn: Callable[[str, str, str], str],
+    make_unit_fn: Callable[[str, str, str], str] = _make_kernel_unit_m,
     *,
     rebuild: bool = False,
     check_driver_diff: bool = False,
