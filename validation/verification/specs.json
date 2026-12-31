@@ -167,9 +167,6 @@
       "vv_category": "code_verification",
       "test_role": "algorithm_verification",
       "kernels": [
-        "if3_prgh_rhs_init",
-        "if4_prgh_poisson_pcg",
-        "if5_vel_correct",
         "if3_sdf_stretched_prgh_rhs_init",
         "if4_sdf_stretched_prgh_poisson_pcg",
         "if5_sdf_stretched_vel_correct",
@@ -227,7 +224,6 @@
         "hw1_cutcell_solve_f64",
         "les4_d3q19_les_step",
         "les5_flow_diagnostics",
-        "if1_plic_advect",
         "if2_sdf_mom_sst_predict",
         "if3_sdf_prgh_rhs_init",
         "if4_sdf_prgh_mg",

@@ -3457,72 +3457,7 @@ def generate_problems():
             tcs.append({"in": j_in, "out": j_out})
         return tcs
 
-    problems = [
-        {
-            "id": "if2_mom_les_visc",
-            "title": "3D Viscous + Free-Surface-Damped Vreman SGS + Spalding Wall-Shear Predictor (Consistent PLIC)",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Viscous and Vreman SGS momentum predictor without non-conservative velocity advection, paired with start-of-step consistent PLIC mass-momentum transport in if1_plic_advect.",
-            "tests": make_tc(oracle_if2_mom_les_visc),
-        },
-        {
-            "id": "if3_prgh_rhs_init",
-            "title": "3D Balanced-Force Buoyancy + Velocity Divergence Poisson RHS Assembly (pEqn.H)",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Forms the variable-density p_rgh elliptic RHS from predicted face velocities + balanced-force ghf*snGrad(rho) buoyancy and initializes Heavy-Ball pressure history.",
-            "tests": make_tc(oracle_if3_prgh_rhs_init),
-        },
-        {
-            "id": "if4_prgh_poisson",
-            "title": "3D Variable-Density (833:1) Heavy-Ball Elliptic p_rgh Pressure-Poisson Sweep",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Executes one translation-invariant Heavy-Ball accelerated variable-density div((1/rho_f) grad p_rgh) = rhs elliptic sweep.",
-            "tol": 5e-6,
-            "g3_budget": "F32 833:1 air-water density-weighted Jacobi Poisson division (~1.6e-6 rel vs 64-bit C99 oracle)",
-            "tests": make_tc(oracle_if4_prgh_poisson),
-        },
-        {
-            "id": "if4_prgh_poisson_pcg",
-            "title": "3D Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Solves the strictly SPD variable-density p_rgh elliptic system (with exact fixed-point sponge penalty and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
-            "tol": 2e-4,
-            "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere domains (kappa * 5e-7 solution error)",
-            "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
-        },
-        {
-            "id": "if4_prgh_mg",
-            "title": "3D Variable-Density (833:1) Sync-Free 5-Level Exact-Galerkin Multigrid p_rgh Projection",
-            "effect": "( StateGrid Dims Cfg S1 S2 S3 S4 -- StateGrid )",
-            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles (with L4 symmetric RB-SOR) for variable-density p_rgh pressure projection with zero host reductions and zero GPU command-buffer waits.",
-            "tol": 5e-5,
-            "g3_budget": "F32 833:1 air-water 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
-            "tests": make_tc(oracle_if4_prgh_mg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)], with_mg_shapes=True),
-        },
-        {
-            "id": "if5_vel_correct",
-            "title": "3D Balanced-Force Two-Phase Velocity Reconstruction & Boundary Projection",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho) with a CFL-derived +/-0.5*dx/dt safety guard (2 unclamped projection fixtures + 1 explicit guard-trip fixture).",
-            "tests": make_tc(oracle_if5_vel_correct, grids=if5_grids),
-        },
-        {
-            "id": "if6_two_phase_forces",
-            "title": "3D Two-Phase Conservation & VOF-Mixture Craft Force Diagnostics (postProcessing/forces)",
-            "effect": "( StateGrid Dims Cfg -- Diag6 )",
-            "description": "Reduces total water volume, two-phase mixture kinetic energy & momentum, and 3D craft pressure + mixture-viscous forces (Fx, Fz).",
-            "tests": make_tc(oracle_if6_two_phase_forces, is_diag=True),
-        },
-        {
-            "id": "if1_plic_advect",
-            "title": "3D Start-of-Step Geometric VOF (MYC-PLIC + Weymouth-Yue) + Consistent Mass-Momentum Transport",
-            "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Reconstructs solenoidal Rhie-Chow face Courant fluxes from projected state (alpha^n, u^n, p_rgh^n), runs 2 Strang-symmetric (XYZ/ZYX) dilatation-cancelled MYC-PLIC sweeps advecting both alpha and velocity with exact geometric mass flux m_f = rho_a*phi_f + drho*F_PLIC, and shifts p_rgh continuously.",
-            "tol": 2e-5,
-            "g3_budget": "F32 3D PLIC slab plane inversion + Rhie-Chow face flux + 833:1 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies F32 alpha rounding",
-            "tests": make_tc(oracle_if1_plic_advect, grids=if5_grids),
-        },
-    ]
+    problems = []
 
     # =========================================================================
     # SDF Cut-Cell + Shared Spalding Wall-Modelled interFoam Milestones (`if0_sdf`..`if6_sdf`)
@@ -3877,13 +3812,6 @@ def generate_problems():
             "tests": make_sdf_cav_tc(oracle_if5_sdf_cav_vof_vel_step, cav_vof_cases),
         },
         {
-            "id": "if6_cfl_diag",
-            "title": "On-GPU CFL & Velocity/VOF-Clipping Diagnostic Reducer",
-            "effect": "( Grid Dims Cfg -- Diag6 )",
-            "description": "Single-dispatch GPU reducer returning (maxCoAxis, maxUWater, maxUAir, velClipHits, vofClipHits, maxPhiFull) across active fluid cells.",
-            "tests": make_tc(oracle_if6_cfl_diag, is_diag=True, grids=if5_grids),
-        },
-        {
             "id": "if6_sdf_cfl_diag",
             "title": "SDF Cut-Cell On-GPU CFL & Velocity/VOF-Clipping Diagnostic Reducer",
             "effect": "( SdfGrid Dims Cfg -- Diag6 )",
@@ -4169,15 +4097,6 @@ def generate_problems():
     ])
 
     perf_budgets = {
-        "if2_mom_les_visc": (2, 305.0),
-        "if3_prgh_rhs_init": (2, 51.0),
-        "if4_prgh_poisson": (2, 39.0),
-        "if4_prgh_poisson_pcg": (350, 3100.0),
-        "if4_prgh_mg": (181, 865.0),
-        "if5_vel_correct": (2, 77.0),
-        "if6_two_phase_forces": (3, 59.0),
-        "if6_cfl_diag": (3, 72.0),
-        "if1_plic_advect": (235, 9500.0),
         "if0_sdf_two_level_geom": (4, 12400.0),
         "if0_sdf_two_level_craft_geom": (4, 35700.0),
         "if2_sdf_mom_sa_predict": (2, 1060.0),

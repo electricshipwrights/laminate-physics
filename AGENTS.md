@@ -10,8 +10,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 | Technique / Kernel(s) | Status | Preferred Replacement |
 |---|---|---|
-| Heavy-Ball Jacobi Poisson: `if4_prgh_poisson`, `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Parity oracle / legacy regression only (5×–80× slower) | Sync-free 5-level Exact-Galerkin MG (`if4_prgh_mg`, `if4_sdf_prgh_mg`, `sk4_prgh_mg`) or 8-level FV-scaled MG-PCG (`if4_prgh_poisson_pcg`, `if4_sdf_prgh_poisson_pcg`, `sk4_prgh_poisson_pcg`) |
-| Block-mask `lam_interfoam` (`if1..if6`) on curved hulls/foils | Staircase geometry (14–20% buoyancy error on spheres) | Sharp fluid-side GCIBM SDF pipeline (`if0_sdf_{stretched_,}two_level_{geom,craft_geom}` + `if1..if6_sdf{,_stretched}`). Use block-mask `if1..if6` only for axis-aligned tanks/boxes (e.g. MARIN dam break). |
+| Heavy-Ball Jacobi Poisson: `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Parity oracle / legacy regression only (5×–80× slower) | Sync-free 5-level Exact-Galerkin MG (`if4_sdf_prgh_mg`, `sk4_prgh_mg`) or 8-level FV-scaled MG-PCG (`if4_sdf_prgh_poisson_pcg`, `sk4_prgh_poisson_pcg`) |
 | Single-equation SA predictors (`if2_sdf_mom_sa_predict`, `sk2_mom_sa_predict`) on irregular seas or separating/high-AoA foils | Faster attached-flow baseline (~2.5×/step, zero aux buffer), but overdamps long irregular waves & collapses early in stall | Menter (2003) two-equation `k-ω SST` with Larsen–Fuhrman (2018) wave limiter & Egorov (2004) free-surface damping (`if2_sdf_mom_sst_predict`, `sk2_mom_sst_predict`) |
 
 ### Active Solver Selection Quick Map

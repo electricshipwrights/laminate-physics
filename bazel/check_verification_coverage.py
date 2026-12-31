@@ -53,7 +53,6 @@ _GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)
 # Superseded legacy kernels retained in active `.lay` files solely for golden parity oracles
 # and legacy regression baselines (must stay aligned with AGENTS.md "Superseded Internal Kernels").
 SUPERSEDED_KERNELS: dict[str, str] = {
-    "if4_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_prgh_mg / if4_prgh_poisson_pcg)",
     "if4_sdf_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by if4_sdf_prgh_mg / if4_sdf_prgh_poisson_pcg)",
     "sk4_prgh_poisson": "Heavy-Ball Jacobi Poisson parity oracle (superseded by sk4_prgh_mg / sk4_prgh_poisson_pcg)",
 }
@@ -110,8 +109,8 @@ ACTIVE_PIPELINES: tuple[PipelineCombo, ...] = (
     PipelineCombo(
         "interfoam_adaptive_cfl",
         "lam_interfoam",
-        "High-speed adaptive-CFL stepping diagnostics (uniform & SDF)",
-        ("if6_cfl_diag", "if6_sdf_cfl_diag"),
+        "High-speed adaptive-CFL stepping diagnostics (SDF)",
+        ("if6_sdf_cfl_diag",),
         ("scripts/validate_high_speed_cfl.py",),
         ("lam_interfoam/problems.json",),
     ),

@@ -128,14 +128,14 @@ class VerificationCoverageTests(unittest.TestCase):
                     "bad_pipeline",
                     "lam_interfoam",
                     "Deliberately broken pipeline for test",
-                    ("if4_prgh_poisson", "if2_sdf_mom_sst_predict"),
+                    ("if4_sdf_prgh_poisson", "if2_sdf_mom_sst_predict"),
                     ("scripts/run_validation.py",),
                     (),
                 ),
             )
             _, failures = cvc.audit_verification_coverage(ROOT)
             joined = "\n".join(failures)
-            self.assertIn("active pipeline `bad_pipeline` references superseded kernel `if4_prgh_poisson`", joined)
+            self.assertIn("active pipeline `bad_pipeline` references superseded kernel `if4_sdf_prgh_poisson`", joined)
             self.assertIn("pipeline `bad_pipeline` kernel `if2_sdf_mom_sst_predict` is not exercised", joined)
         finally:
             cvc.ACTIVE_PIPELINES = orig_pipelines

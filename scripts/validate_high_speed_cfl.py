@@ -5,13 +5,11 @@ High-Speed Two-Phase Verification Suite for Issue #174
 and On-GPU CFL/Clipping Diagnostics across `lam_interfoam` and `lam_seakeeping`):
 
   Suite 1 — Adaptive-CFL C99 vs Metal Parity (`Co = 0.65`, `U = 15 m/s`, `nSub = 5` / `nPairs = 3`):
-    Verifies tight bit/F32 parity between C99 and Metal GPU for `if5_vof_vel_step`,
-    `if5_sdf_vof_vel_step`, `sk5_vof_vel_step`, `if1_plic_advect`, `sk1_plic_advect`,
-    and on-GPU diagnostic reducers `if6_cfl_diag`, `if6_sdf_cfl_diag`, `sk6_cfl_diag`.
+    Verifies tight bit/F32 parity between C99 and Metal GPU for `if5_sdf_vof_vel_step`,
+    `sk5_vof_vel_step`, `sk1_plic_advect`, and on-GPU diagnostic reducers `if6_sdf_cfl_diag`,
+    `sk6_cfl_diag`.
 
   Suite 2 — `lam_interfoam` High-Speed Two-Phase Hydrofoil (`U = 10 m/s` & `U = 15 m/s`):
-    - Voxel two-phase (`if2_mom_les_predict` + `if4_prgh_mg` + `if5_vof_vel_step` + `if6_cfl_diag`)
-      at `U = 10 m/s` (`Co = 0.45`) and `U = 15 m/s` (`Co = 0.45`, `0.65`).
     - SDF cut-cell two-phase submerged NACA 0012 (`if2_sdf_mom_les_predict` + `if4_sdf_prgh_mg` +
       `if5_sdf_vof_vel_step` + `if6_sdf_cfl_diag`) at `U = 10 m/s` (`Co = 0.45`) and
       `U = 15 m/s` (`Co = 0.45`, `0.65`).
@@ -144,29 +142,19 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     gz = GRAV * (Z - 0.15)
     alpha0 = np.clip(0.5 + (0.15 - Z) / dx + 0.25 * np.sin(2.0 * math.pi * X / (nx * dx)), 0.0, 1.0)
 
-    # 1a. Voxel interFoam kernels
-    if_cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
-    if_cells[..., 0] = alpha0
-    if_cells[..., 1] = 2e-4
-    if_cells[..., 2] = gz
-    if_cells[..., 3] = 0.0
-    if_cells[:, :, 0, 3] = -1.0
-    if_cells[:, :, -1, 3] = -2.0
-    if_cells[..., 4] = u_inf + 0.4 * np.cos(4.0 * X)
-    if_cells[..., 5] = 0.3 * np.sin(5.0 * Y)
-    if_cells[..., 6] = -0.25 * np.cos(6.0 * Z)
-    if_cells[..., 7] = 12.0 * np.sin(3.0 * X) * np.cos(4.0 * Z)
-    if_cells[..., 8] = if_cells[..., 7]
+    # 1b. SDF interFoam kernels
+    bc_arr = np.zeros((nx, ny, nz), dtype=np.float32)
+    bc_arr[:, :, 0] = -1.0
+    bc_arr[:, :, -1] = -2.0
     if_cfg = (dt, dx, u_inf, 1.0, 0.78, 0.50)
 
-    # 1b. SDF interFoam kernels
     phi = np.sqrt((X - 0.30) ** 2 + (Y - 0.15) ** 2 + (Z - 0.12) ** 2) - 0.06
     chi = _smoothstep_chi(phi, 0.75 * dx)
     sdf_cells = np.zeros((nx, ny, nz, 15), dtype=np.float32)
     sdf_cells[..., 0] = alpha0
     sdf_cells[..., 1] = 2e-4 * (1.0 - chi)
     sdf_cells[..., 2] = gz
-    sdf_cells[..., 3] = if_cells[..., 3]
+    sdf_cells[..., 3] = bc_arr
     sdf_cells[..., 4] = phi
     sdf_cells[..., 5] = chi
     fl_s = (sdf_cells[..., 3] > -0.5) & (phi > 0.0)
@@ -210,8 +198,6 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     sk_tail_nosea = np.array([float(nx), float(ny), float(nz)] + [float(v) for v in sk_cfg31], dtype=np.float32)
 
     cases = [
-        (IF_CORPUS, "if1_plic_advect", if_cells, None, if_cfg, 1e-4),
-        (IF_CORPUS, "if6_cfl_diag", if_cells, None, if_cfg, 1e-5),
         (IF_CORPUS, "if5_sdf_vof_vel_step", sdf_cells, None, if_cfg, 1e-4),
         (IF_CORPUS, "if6_sdf_cfl_diag", sdf_cells, None, if_cfg, 1e-5),
         (SK_CORPUS, "sk5_vof_vel_step", sk_cells, sk_tail_sea, None, 1e-4),
@@ -262,55 +248,6 @@ def run_suite_interfoam_foil(lam_bin: str, work_dir: str, use_metal: bool, n_ste
     phi_foil = _naca0012_sdf(X, Z, x0=0.80, z0=z_fs - 0.27, chord=0.36, alpha_deg=6.0)
     span_mask = np.abs(Y - 0.5 * ny * dx) <= 0.21
     phi_3d = np.where(span_mask, phi_foil, np.hypot(np.maximum(phi_foil, 0.0), np.abs(Y - 0.5 * ny * dx) - 0.21))
-
-    # 2a. Voxel two-phase hydrofoil (periodic x/y closed-volume tank for exact mass conservation!)
-    vox_sched = "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vel_correct:1"
-    vp_c, vp_m = compile_pipeline(lam_bin, IF_CORPUS, vox_sched, n_cells, os.path.join(work_dir, "if_vox_pipe"), build_metal=use_metal)
-    vox_bin = vp_m if use_metal else vp_c
-    vd_dir = os.path.join(work_dir, "if6_cfl_diag")
-    compile_kernel(lam_bin, IF_CORPUS, "if6_cfl_diag", vd_dir, dims=f"N={n_cells}", build_sim=False, build_metal=use_metal)
-    vd_bin = os.path.join(vd_dir, "bench_metal" if use_metal else "bench_c")
-
-    for label, u_inf, co_tgt in [
-        ("IF_vox_foil_U10_Co0.45", 10.0, 0.45),
-        ("IF_vox_foil_U15_Co0.45", 15.0, 0.45),
-        ("IF_vox_foil_U15_Co0.65", 15.0, 0.65),
-    ]:
-        dt = co_tgt * dx / u_inf
-        cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
-        cells[..., 0] = np.clip(0.5 + (z_fs - Z) / dx, 0.0, 1.0)
-        cells[..., 1] = 1e-5
-        cells[..., 2] = gz
-        bc = np.zeros((nx, ny, nz), dtype=np.float32)
-        bc[:, :, 0] = -1.0
-        bc[:, :, -1] = -2.0
-        bc[phi_3d <= 0.0] = -1.25
-        cells[..., 3] = bc
-        fl = bc > -0.5
-        cells[..., 4] = np.where(fl | (bc < -1.5), u_inf, 0.0)
-        vol0 = float(np.sum(cells[..., 0][fl], dtype=np.float64) * (dx ** 3))
-        cfg = (dt, dx, u_inf, 1.0, 0.78, 0.50)
-
-        in_p = os.path.join(work_dir, f"{label}_in.bin")
-        out_p = os.path.join(work_dir, f"{label}_out.bin")
-        d_out = os.path.join(work_dir, f"{label}_diag.bin")
-        _write_if(in_p, cells, dims, cfg)
-        run_out = _run([vox_bin, in_p, out_p, str(n_steps)], label)
-        st = np.fromfile(out_p, dtype=np.float32).reshape((nx, ny, nz, 10))
-        assert np.all(np.isfinite(st)), f"Non-finite state in {label}"
-        _write_if(in_p, st, dims, cfg)
-        _run([vd_bin, in_p, d_out, "1"], f"{label}_diag")
-        d_co, d_uw, d_ua, d_vel_hits, d_vof_hits, d_phi = _read_diag6(d_out)
-        py_co, py_vof, py_vel = check_cfl_limits(st, dx, dt, warn=False, label=label)
-        vol1 = float(np.sum(st[..., 0][fl], dtype=np.float64) * (dx ** 3))
-        dvol_pct = (vol1 - vol0) / max(vol0, 1e-12) * 100.0
-        print(
-            f"  [PASS] {label:24s} | U={u_inf:4.1f} Co_max={d_co:.3f} u_wat={d_uw:5.2f} u_air={d_ua:5.2f} m/s | "
-            f"clip=(vel:{int(d_vel_hits)}, vof:{int(d_vof_hits)}) | dVol={dvol_pct:+.4f}% | {run_out}"
-        )
-        assert d_vel_hits == 0.0 and d_vof_hits == 0.0 and py_vel == 0 and py_vof == 0
-        assert d_uw >= u_inf * 0.99, f"{label}: water speed truncated ({d_uw} < {u_inf})"
-        assert abs(dvol_pct) <= 0.5, f"{label}: volume drift {dvol_pct:+.4f}% exceeds 0.5%"
 
     # 2b. SDF cut-cell two-phase submerged NACA 0012 hydrofoil (`if2_sdf_mom_les_predict` + `if4_sdf_prgh_mg` + `if5_sdf_vof_vel_step`)
     sdf_sched = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
@@ -370,7 +307,7 @@ def run_suite_interfoam_foil(lam_bin: str, work_dir: str, use_metal: bool, n_ste
         assert d_uw >= u_inf * 0.99, f"{label}: water speed truncated ({d_uw} < {u_inf})"
         # Note: if5_sdf_vof_vel_step uses non-conservative AdvDiv for sharp-GCIBM cut-cell alpha
         # boundedness, so a lifting 6-deg foil in a periodic box sees ~2% cut-face AdvDiv drift;
-        # conservative mass conservation (<= 0.5%) is enforced on IF_vox_foil, Hummingbird & USNA N15.
+        # conservative mass conservation (<= 0.5%) is enforced on Hummingbird & USNA N15.
         assert abs(dvol_pct) <= 3.0, f"{label}: unexpected SDF volume drift {dvol_pct:+.4f}%"
 
 

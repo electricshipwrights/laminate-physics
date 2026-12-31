@@ -235,6 +235,28 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
     assert_eq!(fb_sum.vel_clip_hits, 0);
     assert_eq!(fb_sum.vof_clip_hits, 0);
 
+    // 1b. MARIN dam-break obstacle SDF smoke test (coarse dx = 0.16 m where box is 1 cell thick in x & z).
+    let (marin_sum, _marin_tbl, marin_field) = solver
+        .run_dambreak_with_field(&DambreakConfig {
+            preset: DambreakPreset::Marin,
+            dx: 0.16,
+            dt: Some(0.005),
+            steps: 3,
+            diag_every: 1,
+        })
+        .expect("Marin");
+    assert!(marin_sum.initial_water_vol_m3 > 0.3 && marin_sum.final_water_vol_m3.is_finite());
+    assert!(marin_sum.vol_drift_pct < 0.5, "marin vol_drift_pct={}", marin_sum.vol_drift_pct);
+    assert!(marin_sum.final_ke_j > 0.0 && marin_sum.final_ke_j.is_finite());
+    assert_eq!(marin_sum.vel_clip_hits, 0);
+    assert_eq!(marin_sum.vof_clip_hits, 0);
+    let phi_m = &marin_field.scalars["phi"];
+    assert!(phi_m.iter().any(|&p| p <= -0.07), "expected solid box cells with phi <= -0.5*dx");
+    assert!(
+        phi_m.iter().any(|&p| (p - 0.08).abs() < 1.0e-4),
+        "expected box-adjacent fluid cells with exact phi = +0.5*dx"
+    );
+
     // 2. Uniform SDF `6 x 1 x 4` hydrostatic bulkhead (`19.5965 N`) + 1 SST/MG/MYC-PLIC step invariance.
     let bulkhead = build_interfoam_guide_bulkhead_brick();
     let mut sdf_cells = Vec::with_capacity(24);
@@ -331,7 +353,7 @@ fn interfoam_block_sdf_and_stretched_guide_goldens() {
                 0.0
             };
             let gz = 9.81 * (zcs[iz] - 0.3);
-            s_cells.push(ifg::Tuple2_11 {
+            s_cells.push(lam_cfd::interfoam::IfSdfSCell {
                 _1: lam_cfd::interfoam::make_sdf_cell(
                     alpha,
                     0.0,
@@ -442,7 +464,7 @@ fn amc_naca0009_sdf_parity_and_viscous_polar_antisymmetry() {
     };
     let dummy_scells: Vec<_> = dummy_cells
         .iter()
-        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
         .collect();
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &SdfPoseSpec::default())
@@ -601,7 +623,7 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
     };
     let dummy_scells: Vec<_> = dummy_cells
         .iter()
-        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .map(|&c| lam_cfd::interfoam::IfSdfSCell { _1: c, _2: d_vec })
         .collect();
     let baked_s = solver
         .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &pose)
