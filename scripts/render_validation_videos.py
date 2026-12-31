@@ -53,10 +53,10 @@ from seakeeping_helpers import (
     SK6_OUT_FLOATS,
     SK_STRETCHED_STAGES,
     TAIL_FLOATS,
+    _compile_stretched_sk0_module,
     write_stretched_hull_bin,
 )
 from validate_literature_viscous import _shift_brick_origin
-from validate_stretched_grid import _compile_stretched_sk0_module
 
 G = 9.81
 CORPUS_RM = os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay")

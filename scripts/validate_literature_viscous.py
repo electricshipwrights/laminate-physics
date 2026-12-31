@@ -1050,8 +1050,7 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str, sk_hulls: set[str] | None 
     import glob
     import shutil
     import irregular_sea
-    from seakeeping_helpers import CORPUS as SK_CORPUS
-    from validate_stretched_grid import _compile_stretched_sk0_module
+    from seakeeping_helpers import CORPUS as SK_CORPUS, _compile_stretched_sk0_module
 
     print("\n" + "=" * 78)
     print("SUITE 7: 3D TWO-PHASE 2-DOF REGULAR HEAD-WAVE SEAKEEPING (`lam_seakeeping` Stretched 4-Wall Basin)")
@@ -1068,7 +1067,7 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str, sk_hulls: set[str] | None 
     os.makedirs(bdir, exist_ok=True)
     k_digest = compute_source_digest(
         lam_bin, SK_CORPUS, f"lit_sk_stretched_k:{nx}x{ny}x{nz}:{','.join(SK_STRETCHED_STAGES)}",
-        extra_files=[os.path.join(ROOT, "scripts", "validate_stretched_grid.py")],
+        extra_files=[os.path.join(ROOT, "scripts", "seakeeping_helpers.py")],
     )
     need_kernels = True
     if os.path.isdir(sk0_dir) and os.path.isdir(st_dir) and not os.path.islink(sk0_dir) and not os.path.islink(st_dir):

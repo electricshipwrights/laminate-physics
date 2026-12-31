@@ -25,6 +25,7 @@ pub mod sdf_grid;
 pub mod self_propulsion;
 pub mod solution_verification;
 pub mod stokes2;
+pub mod stretched_grid;
 pub mod strip;
 pub mod u1_foil;
 pub mod vlm_unsteady;
@@ -367,6 +368,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "stretched_grid",
+        title: "Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep water",
+        solver: "multi",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -547,6 +556,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "local_fields" => local_fields::run(opts)?,
         "u1_foil" => u1_foil::run(opts)?,
         "lit_pass2" => lit_pass2::run(opts)?,
+        "stretched_grid" => stretched_grid::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

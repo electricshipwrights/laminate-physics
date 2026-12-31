@@ -182,7 +182,7 @@ lamx validate run u1_foil --bench-gpu
 LAM_U1_FOIL_FINE=1 lamx validate run u1_foil --bench-gpu  # adds s128 2D and finer-grid AMC convergence runs
 
 # Rectilinear stretched-grid k-ω SST + 3D Geometric MYC-PLIC parity, hydrostatics, DARPA SUBOFF (230k) & deep-water Series 62 (Metal GPU)
-python3 scripts/validate_stretched_grid.py --backend both
+lamx validate run stretched_grid --bench-gpu
 python3 scripts/validate_literature_viscous.py --only interfoam
 LAM_LIT_PASS2_ONLY=swath,drift_roll lamx validate run lit_pass2 --bench-gpu
 
