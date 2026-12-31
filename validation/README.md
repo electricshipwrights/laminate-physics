@@ -166,9 +166,8 @@ python3 scripts/validate_mms_and_consistency.py --backend c
 # Formal 3-Grid Solution Verification (A3: observed order p~, Roache GCI E4, iterative & temporal sensitivity, 21/21 targets)
 python3 scripts/validate_solution_verification.py --backend c
 
-# Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (Metal GPU)
-python3 scripts/multifidelity_hull.py --cases wigley4,npl4b
-python3 scripts/multifidelity_hull.py --cases wigley4 --waves
+# Multi-fidelity HullWave -> Stage-2 stretched VOF warm-start & cross-fidelity comparison (native Rust)
+lamx seakeeping multifidelity validation/bricks/wigley_kajitani.json --speed 1.085 --steps 40 --free-2dof --compare-cold -o /tmp/mf.table.json
 
 # Score six recorded result files (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates`.
 # The scorecard includes these targets; this prints them on their own. Runs no solver.
